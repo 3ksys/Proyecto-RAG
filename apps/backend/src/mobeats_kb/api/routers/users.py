@@ -1,59 +1,82 @@
-"""Router for the three ``/users`` routes (design §7 S3/S3b, spec api-endpoints).
+"""Router for the four ``/users`` routes (design §7 S3/S3b, spec api-endpoints).
 
-    GET  /users            — admin management listing (require_org(ADMIN))
-    POST /users             — create a pending user + grant (require_org(ADMIN))
-    GET  /users/directory   — recipient picker (authenticated only, R10)
+    GET   /users              — admin management listing (require_org)
+    POST  /users              — create a pending user with its subject (require_org)
+    PATCH /users/{user_id}    — assign/clear the subject of an existing row (require_org)
+    GET   /users/directory    — recipient picker (authenticated only, R10)
+
+``PATCH`` GATEA CON OTRO PERMISO QUE ``POST``, Y NO ES UN DESCUIDO
+------------------------------------------------------------------
+``POST``/``GET`` exigen ``crear_editar_desactivar_usuarios``; ``PATCH`` exige
+``asignar_area_subarea_nivel``. Son dos de los 6 permisos de administracion del
+catalogo (``domain/value_objects/access.py``) y el requerimiento los enumera por
+separado: dar de alta a alguien y decidir a que Area y Nivel accede son dos
+decisiones distintas, y colapsarlas en un permiso volveria imposible conceder
+una sin la otra.
 
 TWO SURFACES, TWO AUTHORIZATION LEVELS — MECHANICAL SEPARATION, NOT A SHARED
 PARAMETER (design §7 S3b)
 -----------------------------------------------------------------------------
 ``GET /users`` and ``GET /users/directory`` are separate endpoints with
 separate FastAPI dependencies on purpose. A single endpoint gated by a query
-parameter (e.g. ``?purpose=recipients``) that changes the authorization level
-is exactly the kind of branch a future refactor deletes without noticing —
-the two endpoints below cannot be collapsed into one by a mechanical change,
-they would have to be deliberately merged AND have someone re-derive the
-authorization split by hand. Same "molde" as ``GET /projects``
-(``api/routers/projects.py``) for the directory: authenticated, not nested
-under a project_id, so it does not touch the ``require()`` guardrail either.
+parameter that changes the AUTHORIZATION LEVEL is exactly the kind of branch a
+future refactor deletes without noticing — the two endpoints below cannot be
+collapsed into one by a mechanical change, they would have to be deliberately
+merged AND have someone re-derive the authorization split by hand. Same "molde"
+as ``GET /projects`` (``api/routers/projects.py``) for the directory:
+authenticated, not nested under a project_id, so it does not touch the
+``require()`` guardrail either.
+
+THAT ARGUMENT USED TO NAME ``?purpose=recipients`` AS ITS EXAMPLE, AND PR5 ADDED
+A ``purpose`` PARAMETER — so the distinction has to be stated rather than left
+looking like a contradiction. What the paragraph rejects is a parameter that
+decides WHO MAY CALL. ``/users/directory``'s ``purpose`` decides WHICH ROWS COME
+BACK, under one authorization level that never varies with it, and it only ever
+NARROWS: ``share_recipients`` is a strict subset of the default listing. The
+failure mode the rejection protects against — a refactor collapsing two
+authorization levels into one — is not reachable through a parameter that has no
+authorization branch to collapse.
 
 ``GET /users`` and ``POST /users`` are NOT nested under ``/projects/{project_id}``
-— they are org-scoped resources, so ``require_org(Action.ADMIN)`` is what
+— they are org-scoped resources, so
+``require_org("crear_editar_desactivar_usuarios")`` is what
 authorizes them; nesting under a project would be a category error (design
 §7 S3's "Colisión con el test guardián" table — nesting is the REJECTED option).
 
 HEXAGONAL BOUNDARY: this module is in ``api/`` — the composition root — so it
 MAY talk directly to the database via the shared sessionmaker + set_tenant_guc,
 same pattern as ``api/routers/projects.py`` and ``api/routers/conversations.py``.
-There is no dedicated port/adapter for ``users``/``role_grants`` yet — the two
-handlers below are the first and only writers/readers of those tables outside
-``identity_adapter.py`` and the CLI scripts, and the queries are simple enough
-(no scope-resolution logic) that a bespoke repository would be one extra layer
-with a single caller each.
+There is no dedicated port/adapter for ``users`` yet — the handlers below are
+the first and only writers/readers of that table outside ``identity_adapter.py``
+and the CLI scripts, and the queries are simple enough (no scope-resolution
+logic) that a bespoke repository would be one extra layer with a single caller
+each. (This used to say ``users``/``role_grants``: PR2b dropped that table, and
+this module no longer touches it at all.)
 """
 
 from __future__ import annotations
 
 import uuid
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import text
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import Row, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
 from mobeats_kb.api.dependencies.rbac import require_org
 from mobeats_kb.api.middleware.auth import get_current_claims
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.schemas.users import (
+    AssignUserSubjectRequest,
     CreateUserRequest,
     CreateUserResponse,
     ListUsersDirectoryResponse,
     ListUsersResponse,
-    RoleGrantOut,
     UserDirectoryItem,
     UserManagementItem,
+    UserSubjectOut,
 )
-from mobeats_kb.application.services.rbac import Action
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
@@ -70,95 +93,242 @@ _AUTH_RESPONSES: dict[int | str, dict[str, object]] = {
     },
 }
 
-_LIST_USERS_SQL = text("SELECT id, email, display_name, status FROM users ORDER BY email")
-# area_id (identity-authz-and-areas S4, already shipped ahead of this batch on
-# this branch) is read alongside collection_id — exactly one of the two is
-# non-NULL per row for scope_type in {'area', 'collection'} (role_grants_scope_shape),
-# never both. Reading only collection_id here would silently misreport every
-# area-scoped grant as scope_id=None.
-_GRANTS_FOR_USERS_SQL = text(
-    "SELECT user_id, scope_type, collection_id, area_id, role FROM role_grants "
-    "WHERE user_id = ANY(:user_ids)"
+# PR2b: el listado de gestion devuelve el SUJETO, no el `role` del enum
+# retirado. `users` guarda `is_admin`/`level_id`/`subarea_id` y NO `area_id`: el
+# Area se DERIVA del Nivel o de la Sub-area, porque dos fuentes para el mismo
+# hecho divergen. `COALESCE` en ese orden y no al reves: el Nivel es la
+# identidad funcional del sujeto (es lo que decide el acceso), la Sub-area es
+# informativa (§1, UC-A3), asi que si por algun motivo discreparan, la que manda
+# es la del Nivel.
+#
+# LEFT JOIN en los tres y no INNER: un usuario SIN sujeto asignado todavia es el
+# estado normal de un alta self-service (PR2a cerro su fail-open), y un INNER lo
+# haria DESAPARECER del listado de gestion — o sea que el Admin no podria verlo
+# para asignarle Area y Nivel, que es exactamente lo que tiene que hacer con el.
+_LIST_USERS_SQL = text(
+    """
+    SELECT u.id, u.email, u.display_name, u.status, u.is_admin,
+           u.level_id, lv.level_number, lv.alias AS level_alias,
+           u.subarea_id, sa.name AS subarea_name,
+           COALESCE(lv.area_id, sa.area_id) AS area_id,
+           ar.name                          AS area_name
+      FROM users u
+      LEFT JOIN area_levels lv ON lv.id = u.level_id
+      LEFT JOIN subareas    sa ON sa.id = u.subarea_id
+      LEFT JOIN areas       ar ON ar.id = COALESCE(lv.area_id, sa.area_id)
+     ORDER BY u.email
+    """
 )
 _EXISTING_EMAIL_SQL = text("SELECT id FROM users WHERE email = :email")
-_INSERT_USER_SQL = text(
-    "INSERT INTO users (id, org_id, email, display_name, status) "
-    "VALUES (:id, :org_id, :email, :display_name, 'pending')"
+# Verificacion de COHERENCIA del sujeto, no de existencia.
+#
+# Las FKs compuestas `(level_id, org_id)` y `(subarea_id, org_id)` ya garantizan
+# que el Nivel y la Sub-area son de la organizacion del llamante. Lo que NINGUNA
+# constraint garantiza es que el Nivel y la Sub-area pertenezcan a la MISMA
+# Area, ni que esa Area sea la que el cuerpo declara: `area_levels` y `subareas`
+# apuntan a `areas` por separado. Sin esta consulta, un alta con el Nivel 2 de
+# Tecnologia y la Sub-area de Marketing se aceptaria y quedaria una fila cuyo
+# sujeto no significa nada — el tipo de estado que despues nadie sabe como
+# interpretar.
+#
+# Devuelve una fila con las dos areas resueltas; el handler compara. Un `area_id`
+# o `level_id` inexistente da 0 filas, que tambien es 422 (y no 500 por FK).
+#
+# `LEFT JOIN subareas` Y NO `JOIN`, Y NO ES COSMETICO
+# ----------------------------------------------------
+# La Sub-area es OPCIONAL (informativa y no filtrante, §1). Con `JOIN`, un
+# cuerpo sin Sub-area pasaba `NULL` y la consulta devolvia 0 filas, o sea 422
+# para un cuerpo perfectamente valido. Peor: `subareas` nace vacia y no tiene
+# ningun escritor, asi que con `JOIN` el endpoint respondia 422 a CUALQUIER alta
+# de Miembro en todo despliegue.
+#
+# Lo que el `LEFT JOIN` obliga a distinguir en el handler: la fila vuelve con
+# `subarea_area_id`/`subarea_name` en NULL tanto cuando el cuerpo NO pidio
+# Sub-area como cuando pidio una que no existe. Sin esa distincion, un id
+# inventado llegaria al INSERT y saldria como violacion de FK -- un 500 por un
+# cuerpo malo. Cada uno de los dos casos tiene su test.
+_SUBJECT_COHERENCE_SQL = text(
+    """
+    SELECT lv.area_id AS level_area_id, lv.level_number, lv.alias AS level_alias,
+           sa.area_id AS subarea_area_id, sa.name AS subarea_name,
+           ar.name AS area_name
+      FROM area_levels lv
+      LEFT JOIN subareas sa ON sa.id = :subarea_id
+      JOIN areas       ar ON ar.id = :area_id
+     WHERE lv.id = :level_id
+    """
 )
-# `granted_via` va EXPLÍCITO, aunque el DEFAULT de la columna diera el mismo valor.
+_INSERT_USER_SQL = text(
+    "INSERT INTO users (id, org_id, email, display_name, status, "
+    "is_admin, level_id, subarea_id) "
+    "VALUES (:id, :org_id, :email, :display_name, 'pending', "
+    ":is_admin, :level_id, :subarea_id)"
+)
+# PR2b: SALIO `_INSERT_ORG_GRANT_SQL`.
 #
-# Dos razones, y la segunda es la que importa. La primera: `design.md` D3 y el docstring
-# de la migración `f3a4b5c6d7e8` YA afirmaban que este INSERT lo escribe explícitamente,
-# y no lo hacía — una contradicción entre prosa y código que `sdd-verify` encontró, y que
-# se cierra volviendo la prosa verdadera en vez de corrigiéndola a la baja.
+# El alta escribia un `role_grants` de alcance `org` con el `role` del enum. Ese
+# grant era la autoridad de los 13 endpoints; ahora la autoridad es el SUJETO del
+# usuario, que son columnas de `users` y se escriben en el mismo INSERT. No hay
+# segunda fila que escribir, asi que tampoco hay dos escrituras que puedan
+# divergir.
 #
-# La segunda: apoyarse en un DEFAULT para un valor de PROCEDENCIA es frágil de una manera
-# silenciosa. Si algún día el DEFAULT cambia, este endpoint cambia de significado sin que
-# nadie lo edite y sin que ningún test lo note. El valor que este escritor quiere decir es
-# 'admin' porque un admin lo creó; decirlo es lo que lo hace independiente del default.
-_INSERT_ORG_GRANT_SQL = text(
-    "INSERT INTO role_grants (id, org_id, user_id, scope_type, role, granted_by, granted_via) "
-    "VALUES (:grant_id, :org_id, :user_id, 'org', :role, :granted_by, 'admin')"
+# Lo que se pierde con el, y esta bien que se pierda: el argumento sobre
+# `granted_via` explicito ("apoyarse en un DEFAULT para un valor de PROCEDENCIA
+# es fragil de una manera silenciosa"). Sigue siendo correcto y sigue aplicando
+# a `level_area_access.granted_by`, pero esa columna la escribe la semilla y la
+# pantalla de configuracion de accesos (2b.6 / UC-R2), no este endpoint.
+# El objetivo del PATCH: identidad + TIPO de sujeto.
+#
+# `is_admin` viaja aunque el endpoint no lo escriba nunca, porque es lo que
+# decide si el cuerpo es aplicable: asignarle un Nivel a un Admin viola
+# `users_subject_shape` en la base, o sea un 500 por algo que se puede ver
+# antes. Los otros tres campos son para poder devolver la fila completa con la
+# MISMA forma que `GET /users` sin un segundo request.
+#
+# RLS hace el trabajo del `WHERE org_id`: sin la GUC del tenant la consulta
+# devuelve 0 filas, que es el mismo 404 que un id inexistente — y eso es
+# deliberado, porque distinguirlos seria un oraculo de existencia cross-tenant.
+_SELECT_USER_SQL = text(
+    "SELECT id, email, display_name, status, is_admin FROM users WHERE id = :id"
+)
+# La escritura nombra EXACTAMENTE las dos columnas del sujeto de Miembro.
+#
+# NO nombra `is_admin` ni `status`, y esa ausencia es la garantia: el tipo de
+# sujeto no puede cambiar por esta via ni por accidente, porque no hay ninguna
+# ruta de codigo que lo escriba. Un `UPDATE ... SET is_admin = :is_admin` con un
+# default hubiera sido un cambio de tipo silencioso a un `None` de distancia.
+_UPDATE_USER_SUBJECT_SQL = text(
+    "UPDATE users SET level_id = :level_id, subarea_id = :subarea_id WHERE id = :id"
 )
 _DIRECTORY_SQL = text(
     "SELECT id, display_name, email FROM users WHERE status = 'active' ORDER BY display_name"
 )
-
-
-def _role_for_grants(grants: list[RoleGrantOut]) -> str:
-    """The caller-facing 'role' summary for a management row (module docstring).
-
-    Mirrors ``ResolvedIdentity.org_role``/``require_org()``'s own semantics:
-    the ORG-scoped grant if one exists, never inferred from collection-scoped
-    grants. ``"none"`` when the user holds no org-scoped grant at all — the
-    same value ``RbacService.authorize_org`` falls back to internally.
+# PR5 — EL MISMO ENDPOINT EN MODO BUSCADOR DE DESTINATARIOS.
+#
+# `conversation-sharing-area-level §el-buscador-de-destinatarios-filtra-server-side`
+# y el delta de `api-endpoints`: el filtro `Area = X AND Nivel = Y` MUST correr
+# EN EL SERVIDOR, y el listado completo de usuarios de otras areas y niveles
+# MUST NOT viajar al navegador *"ni siquiera marcado como no elegible"*. Un
+# filtro del lado del cliente satisface al picker y le regala el organigrama a
+# cualquiera que abra la pestania de red.
+#
+# EL AREA Y EL NIVEL SALEN DEL LLAMANTE, NO DE PARAMETROS DEL CLIENTE. El spec de
+# la capability describe el escenario del frontend diciendo que la peticion
+# "lleva el area y el nivel como parametros del servidor"; el delta de
+# `api-endpoints` —que es el que norma el MECANISMO— dice "filtrarse server-side
+# por Area y Nivel DEL LLAMANTE". Se implementa lo segundo: un filtro que el
+# cliente elige es un filtro que el cliente puede cambiar, y entonces no filtra
+# nada. La contradiccion queda reportada, no resuelta en silencio.
+#
+# `me` SE RESUELVE EN LA MISMA SENTENCIA, y no en una consulta previa cuyo
+# resultado despues se pasa como parametro: dos consultas dejan una ventana en la
+# que el sujeto leido y el comparado pueden diferir, y sobre todo dejan al
+# llamante la obligacion de no confundirse de valor. Aca el motor compara la
+# fila del llamante contra las candidatas y no hay ningun valor intermedio que
+# alguien pueda pasar mal.
+#
+# `u.id <> me.id`: uno no es destinatario de si mismo. Compartirse una
+# conversacion produce una segunda copia de algo que ya se tiene, con
+# `shared_by_user_id` apuntando al propio dueño.
+#
+# JOIN y no LEFT JOIN en los dos lados: sin Nivel no hay sujeto que comparar, ni
+# del lado del llamante (un Admin no puede compartir) ni del lado de la
+# candidata (un usuario sin asignar todavia no es destinatario de nadie). Cero
+# filas es la respuesta correcta y fail-closed para los dos casos.
+_DIRECTORY_SHARE_RECIPIENTS_SQL = text(
     """
-    for grant in grants:
-        if grant.scope_type == "org":
-            return grant.role
-    return "none"
+    SELECT u.id, u.display_name, u.email
+      FROM users u
+      JOIN area_levels lv    ON lv.id = u.level_id
+      JOIN users me          ON me.id = :caller_id
+      JOIN area_levels me_lv ON me_lv.id = me.level_id
+     WHERE u.status = 'active'
+       AND NOT u.is_admin
+       AND u.id <> me.id
+       AND lv.area_id      = me_lv.area_id
+       AND lv.level_number = me_lv.level_number
+     ORDER BY u.display_name
+    """
+)
+
+
+def _subject_of(row: Row[Any]) -> UserSubjectOut:
+    """Proyectar una fila de ``_LIST_USERS_SQL`` a su sujeto.
+
+    REEMPLAZA a ``_role_for_grants``, que resumia los grants de un usuario en un
+    unico ``role`` del enum. Ese resumen no tiene traduccion: el modelo nuevo no
+    tiene un valor escalar que responda "que es esta persona", tiene un sujeto
+    con forma —Admin, o Area+Sub-area+Nivel, o todavia ninguno.
+
+    Escrita como funcion y no inline en la comprension de abajo porque
+    ``POST /users`` arma el MISMO objeto: dos construcciones a mano del mismo
+    payload divergen, y la forma de la divergencia seria que crear un usuario y
+    listarlo devuelvan formas distintas del mismo hecho.
+    """
+    # Acceso DIRECTO a los atributos, sin `getattr(row, k, None)`. Un default
+    # convertiria un typo en el SELECT de arriba en un sujeto silenciosamente
+    # vacio: el usuario apareceria "sin Area ni Nivel" en la pantalla de
+    # gestion y nadie sabria que la consulta esta mal. Sin default, el mismo
+    # typo es un AttributeError en el primer request.
+    if bool(row.is_admin):
+        # `users_subject_shape` garantiza que un Admin no tiene Nivel, pero NO
+        # dice nada de la Sub-area. Se normaliza a None igual: un Admin no es de
+        # un area, y devolver una Sub-area residual seria afirmar que si.
+        return UserSubjectOut(is_admin=True)
+    return UserSubjectOut(
+        is_admin=False,
+        area_id=_as_str(row.area_id),
+        area_name=_as_str(row.area_name),
+        subarea_id=_as_str(row.subarea_id),
+        subarea_name=_as_str(row.subarea_name),
+        level_id=_as_str(row.level_id),
+        level_number=None if row.level_number is None else int(row.level_number),
+        level_alias=_as_str(row.level_alias),
+    )
+
+
+def _as_str(value: object) -> str | None:
+    """``str(uuid)`` sin convertir ``None`` en el literal ``"None"``.
+
+    El modo de falla que cierra: ``str(None)`` es ``"None"``, una cadena
+    perfectamente valida que Pydantic acepta en un ``str | None`` y que el
+    frontend dibujaria como texto. Un usuario sin sujeto mostraria "None" como
+    nombre de area.
+    """
+    return None if value is None else str(value)
 
 
 @router.get(
     "/users",
     response_model=ListUsersResponse,
-    summary="List every user of the caller's organization, with role and status",
+    summary="List every user of the caller's organization, with its subject and status",
     tags=["users"],
     responses=_AUTH_RESPONSES,
 )
 async def list_users(
-    claims: Claims = Depends(require_org(Action.ADMIN)),
+    claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios")),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> ListUsersResponse:
     """spec api-endpoints §get-users-gestion-de-org-admin.
 
-    Admin-only management listing — email, status, display_name, and every
-    grant, per user. NEVER ``idp_subject`` (privacy-barred everywhere).
+    Listado de gestion — email, status, display_name y el SUJETO de cada
+    usuario. NUNCA ``idp_subject`` (privacy-barred en todas las proyecciones).
+
+    PR2b: salio el campo ``role`` y salio ``grants[]``. Los dos se leian de
+    ``role_grants``, que 2b.4 dropea, y ninguno de los dos es "renombrable": el
+    modelo nuevo no tiene un escalar que responda "que es esta persona", tiene
+    un sujeto con forma. Es un cambio de contrato de API declarado en el delta.
+
+    UNA sola consulta, no dos. La version anterior hacia un segundo round-trip
+    (``_GRANTS_FOR_USERS_SQL``) porque los grants eran una relacion 1-a-N; el
+    sujeto es 1-a-1, asi que entra en el JOIN. Ademas desaparece el
+    ``if user_ids else []``, que existia solo para no mandar
+    ``ANY(ARRAY[]::uuid[])``.
     """
     async with sm() as session, session.begin():
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
         user_rows = (await conn.execute(_LIST_USERS_SQL)).all()
-        user_ids = [row.id for row in user_rows]
-        grant_rows = (
-            (await conn.execute(_GRANTS_FOR_USERS_SQL, {"user_ids": user_ids})).all()
-            if user_ids
-            else []
-        )
-
-    grants_by_user: dict[str, list[RoleGrantOut]] = {str(uid): [] for uid in user_ids}
-    for row in grant_rows:
-        # Exactly one of collection_id/area_id is non-NULL for a non-org grant
-        # (role_grants_scope_shape) — same "pick whichever is set" pattern
-        # identity_adapter.py's _fetch_grants already uses.
-        scope_id = row.collection_id if row.collection_id is not None else row.area_id
-        grants_by_user.setdefault(str(row.user_id), []).append(
-            RoleGrantOut(
-                scope_type=str(row.scope_type),
-                scope_id=str(scope_id) if scope_id is not None else None,
-                role=str(row.role),
-            )
-        )
 
     items = [
         UserManagementItem(
@@ -166,8 +336,7 @@ async def list_users(
             email=str(row.email),
             display_name=str(row.display_name),
             status=str(row.status),
-            role=_role_for_grants(grants_by_user[str(row.id)]),
-            grants=grants_by_user[str(row.id)],
+            subject=_subject_of(row),
         )
         for row in user_rows
     ]
@@ -178,20 +347,28 @@ async def list_users(
     "/users",
     status_code=201,
     response_model=CreateUserResponse,
-    summary="Create a pending user and its role grant",
+    summary="Create a pending user with its subject: Area+Subarea+Level, or the admin flag",
     tags=["users"],
     responses={
         **_AUTH_RESPONSES,
         409: {"model": ProblemDetail, "description": "A user with this email already exists"},
-        422: {"model": ProblemDetail, "description": "Invalid email or role"},
+        422: {
+            "model": ProblemDetail,
+            "description": (
+                "Invalid body: blank name/email, an administrator carrying an "
+                "area/subarea/level, an incomplete (area, level) pair, a subarea "
+                "without that pair, or a level/subarea that does not belong to "
+                "the declared area"
+            ),
+        },
     },
 )
 async def create_user(
     body: CreateUserRequest,
-    claims: Claims = Depends(require_org(Action.ADMIN)),
+    claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios")),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> CreateUserResponse:
-    """spec api-endpoints §post-users-crea-usuario-pending-con-rol.
+    """spec api-endpoints §post-users-crea-usuario-pending-con-area-y-nivel-o-admin.
 
     Creates the row as ``status='pending'`` with ``idp_subject = NULL`` —
     NEVER ``active`` at creation (identity-provisioning's
@@ -205,13 +382,47 @@ async def create_user(
     between that check and the INSERT (``users.email`` is globally UNIQUE) —
     the spec's requirement is "409, not 500" unconditionally, not "409 only
     when checked sequentially."
+
+    PR2b — DOS COSAS CAMBIAN, Y LAS DOS SON DE CONTRATO
+    ----------------------------------------------------
+    1. El cuerpo ya no es ``{email, role}``: es nombre, apellido, email y la
+       disyuncion Admin / Area+Sub-area+Nivel (UC-R1). La FORMA la valida
+       ``CreateUserRequest`` (Pydantic, 422); la COHERENCIA la valida este
+       handler contra la base, porque ninguna constraint puede verla.
+    2. Ya no escribe un segundo INSERT en ``role_grants``. El sujeto son
+       columnas de ``users``, asi que las dos escrituras se volvieron una: no
+       queda ninguna pareja de filas que pueda divergir.
+
+    ``display_name`` se DERIVA de nombre + apellido. Antes salia del local-part
+    del email porque era el unico dato que el cuerpo traia; ahora que el alta
+    pide los dos nombres, seguir usando el email seria saludar a la gente con su
+    usuario de correo teniendo el nombre a la vista.
     """
-    display_name = body.email.split("@", 1)[0]
+    display_name = f"{body.first_name.strip()} {body.last_name.strip()}"
     user_id = str(uuid.uuid4())
+    subject = UserSubjectOut(is_admin=True)
     try:
         async with sm() as session, session.begin():
             conn = await session.connection()
             await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+
+            if not body.is_admin:
+                # El sujeto es OPCIONAL: sin Nivel no hay nada que verificar, y
+                # correr la consulta con tres NULL devolveria 0 filas, o sea un
+                # 422 para todo alta sin sujeto. `level_id` es el centinela
+                # correcto y no `area_id`: `_validate_member_subject_shape` ya
+                # garantizo que los dos van juntos, y el Nivel es lo que el
+                # INSERT persiste.
+                subject = (
+                    UserSubjectOut(is_admin=False)
+                    if body.level_id is None
+                    else await _verified_subject(
+                        conn,
+                        area_id=body.area_id,
+                        subarea_id=body.subarea_id,
+                        level_id=body.level_id,
+                    )
+                )
 
             existing = (await conn.execute(_EXISTING_EMAIL_SQL, {"email": body.email})).first()
             if existing is not None:
@@ -224,16 +435,9 @@ async def create_user(
                     "org_id": claims.org_id,
                     "email": body.email,
                     "display_name": display_name,
-                },
-            )
-            await conn.execute(
-                _INSERT_ORG_GRANT_SQL,
-                {
-                    "grant_id": str(uuid.uuid4()),
-                    "org_id": claims.org_id,
-                    "user_id": user_id,
-                    "role": body.role,
-                    "granted_by": claims.sub,
+                    "is_admin": body.is_admin,
+                    "level_id": body.level_id,
+                    "subarea_id": body.subarea_id,
                 },
             )
     except IntegrityError as exc:
@@ -247,7 +451,168 @@ async def create_user(
         email=body.email,
         display_name=display_name,
         status="pending",
-        role=body.role,
+        subject=subject,
+    )
+
+
+async def _verified_subject(
+    conn: AsyncConnection, *, area_id: str | None, subarea_id: str | None, level_id: str
+) -> UserSubjectOut:
+    """Resolver y VERIFICAR el sujeto de un Miembro contra la base.
+
+    UNA sola funcion para ``POST /users`` y ``PATCH /users/{id}``, y toma los
+    tres ids en vez del modelo del request precisamente para eso: la coherencia
+    cross-area es la MISMA propiedad en el alta y en la asignacion, y dos copias
+    divergirian — la forma de la divergencia seria que la asignacion aceptara
+    una fila que el alta declara imposible.
+
+    Lo que las constraints ya cubren y esto NO repite: las FKs compuestas
+    ``(level_id, org_id)`` y ``(subarea_id, org_id)`` garantizan que el Nivel y
+    la Sub-area son de la organizacion del llamante.
+
+    Lo que NINGUNA constraint cubre, y por eso existe esta funcion:
+    ``area_levels`` y ``subareas`` apuntan a ``areas`` por SEPARADO, asi que un
+    sujeto con el Nivel 2 de Tecnologia y la Sub-area de Marketing pasa las dos
+    FKs y queda una fila cuyo sujeto no significa nada. Se rechaza con 422, no
+    con 500: el cuerpo es incoherente, no el servidor.
+
+    ``level_id`` es ``str`` y no ``str | None`` a proposito: el llamante decide
+    si hay sujeto que verificar. Con un ``None`` aceptable aca, esta funcion
+    tendria una rama "no verifiques nada" y el 422 permanente de un sujeto vacio
+    volveria a ser expresable.
+
+    Devuelve el sujeto YA RESUELTO (con los nombres del area y de la sub-area, y
+    el numero del Nivel) para que la respuesta tenga la misma forma que una fila
+    del listado sin pagar un segundo request. La alternativa —devolver solo los
+    ids que el cliente ya mando— dejaria al cliente adivinando si el servidor
+    entendio lo mismo que el.
+    """
+    row = (
+        await conn.execute(
+            _SUBJECT_COHERENCE_SQL,
+            {"level_id": level_id, "subarea_id": subarea_id, "area_id": area_id},
+        )
+    ).first()
+    if row is None:
+        # 0 filas = el Area o el Nivel no existen (o no son visibles bajo RLS,
+        # que para el llamante es lo mismo). La Sub-area ya NO cae aca: entra por
+        # `LEFT JOIN`, asi que su ausencia devuelve fila con columnas en NULL.
+        # 422 y no 404: lo que esta mal es el cuerpo, y un 404 diria que el
+        # endpoint no existe.
+        raise HTTPException(422, detail="unknown area or level")
+    if str(row.level_area_id) != area_id:
+        raise HTTPException(422, detail="the level must belong to the declared area")
+    if subarea_id is not None:
+        if str(row.subarea_area_id) != area_id:
+            raise HTTPException(422, detail="the subarea must belong to the declared area")
+    return UserSubjectOut(
+        is_admin=False,
+        area_id=area_id,
+        area_name=str(row.area_name),
+        subarea_id=subarea_id,
+        subarea_name=_as_str(row.subarea_name),
+        level_id=level_id,
+        level_number=int(row.level_number),
+        level_alias=_as_str(row.level_alias),
+    )
+
+
+@router.patch(
+    "/users/{user_id}",
+    response_model=UserManagementItem,
+    summary="Assign or clear the Area+Level (and optional Subarea) of an existing user",
+    tags=["users"],
+    responses={
+        **_AUTH_RESPONSES,
+        404: {"model": ProblemDetail, "description": "No such user for this organization"},
+        422: {
+            "model": ProblemDetail,
+            "description": (
+                "Invalid body: an incomplete (area, level) pair, a subarea without "
+                "that pair, a level/subarea that does not belong to the declared "
+                "area, an unknown id, or a target that is an administrator"
+            ),
+        },
+    },
+)
+async def assign_user_subject(
+    user_id: str,
+    body: AssignUserSubjectRequest,
+    claims: Claims = Depends(require_org("asignar_area_subarea_nivel")),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> UserManagementItem:
+    """spec api-endpoints §patch-users-asigna-el-sujeto-de-un-usuario-existente.
+
+    LO QUE ESTE ENDPOINT DESBLOQUEA
+    --------------------------------
+    ``POST /users`` solo crea filas NUEVAS. Un usuario auto-aprovisionado queda
+    sin Area, sin Nivel y sin marca de administrador (PR2a cerro su fail-open),
+    y desde que el sujeto del alta es OPCIONAL ese estado es tambien el de un
+    usuario creado a mano. Sin esta ruta, "sin sujeto" es un estado del que NO
+    SE SALE por API: la fila existe, no tiene ningun acceso, y ninguna pantalla
+    podia cambiarlo porque no habia endpoint que escribiera el sujeto de una
+    fila existente.
+
+    EL ORDEN DE LAS TRES VERIFICACIONES, Y POR QUE ES ESE
+    ------------------------------------------------------
+    1. **Existe el objetivo?** 404 primero: un PATCH a un usuario que no existe
+       es 404 sea el cuerpo valido o no. Lo que falta es el recurso de la URL.
+    2. **Es un Admin?** 422 antes de tocar la base: Admin y Miembro son tipos
+       mutuamente excluyentes, y el UPDATE violaria ``users_subject_shape``
+       — un 500 por algo visible de antemano.
+    3. **Es coherente el sujeto?** La MISMA funcion que el alta
+       (``_verified_subject``), porque es la misma propiedad: el Nivel y la
+       Sub-area tienen que ser de la Area declarada, y ninguna constraint lo
+       cubre (``area_levels`` y ``subareas`` apuntan a ``areas`` por separado).
+
+    La forma del cuerpo —par completo o ninguno, Sub-area opcional pero nunca
+    sola— la valida ``AssignUserSubjectRequest``, que hereda el predicado del
+    alta en vez de repetirlo.
+
+    Devuelve ``UserManagementItem``, la MISMA forma que una fila de
+    ``GET /users``: la pantalla que acaba de asignar y la que lista leen la
+    misma estructura, asi que no hay dos formas del mismo hecho que puedan
+    divergir.
+    """
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+
+        target = (await conn.execute(_SELECT_USER_SQL, {"id": user_id})).first()
+        if target is None:
+            # Inexistente o invisible bajo RLS: el mismo 404 a proposito.
+            raise HTTPException(404, detail="No such user.")
+        if bool(target.is_admin):
+            raise HTTPException(
+                422,
+                detail=(
+                    "this user is an administrator; an administrator takes no "
+                    "area, subarea or level"
+                ),
+            )
+
+        subject = (
+            UserSubjectOut(is_admin=False)
+            if body.level_id is None
+            else await _verified_subject(
+                conn,
+                area_id=body.area_id,
+                subarea_id=body.subarea_id,
+                level_id=body.level_id,
+            )
+        )
+
+        await conn.execute(
+            _UPDATE_USER_SUBJECT_SQL,
+            {"id": user_id, "level_id": body.level_id, "subarea_id": body.subarea_id},
+        )
+
+    return UserManagementItem(
+        id=str(target.id),
+        email=str(target.email),
+        display_name=str(target.display_name),
+        status=str(target.status),
+        subject=subject,
     )
 
 
@@ -259,22 +624,48 @@ async def create_user(
     responses={401: {"model": ProblemDetail, "description": "Not authenticated"}},
 )
 async def list_users_directory(
+    purpose: Literal["directory", "share_recipients"] = Query(
+        "directory",
+        description=(
+            "`share_recipients` filters the payload server-side to the caller's own "
+            "area and level — the share modal's recipient search (UC-R3)."
+        ),
+    ),
     claims: Claims = Depends(get_current_claims),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> ListUsersDirectoryResponse:
     """spec api-endpoints §get-users-directory-solo-autenticado-sin-datos-sensibles (R10).
 
     Authenticated only — deliberately NOT ``require()`` nor ``require_org()``:
-    a viewer must be able to pick a share recipient, so this cannot demand
+    a Miembro must be able to pick a share recipient, so this cannot demand
     ADMIN, and it must never be confused with ``GET /users`` (see module
     docstring). ``UserDirectoryItem`` declares ONLY id/display_name/email —
     role, status and idp_subject are omitted BY CONSTRUCTION, not by
     discipline.
+
+    ``purpose`` IS A MODE, NOT A FLAG, AND IT DEFAULTS TO THE OLD BEHAVIOUR.
+    The delta writes the requirement as conditional — *"el directorio MUST
+    filtrarse server-side por Area y Nivel del llamante CUANDO se lo usa para
+    elegir destinatario"* — and keeps its two pre-existing scenarios ("any
+    authenticated user gets 200", "the payload omits role/status/idp_subject")
+    unchanged. Filtering unconditionally would have quietly rewritten both:
+    the second one uses "un token valido cualquiera", and an Admin caller has
+    no Nivel, so under an unconditional filter that test would assert over an
+    EMPTY list and pass while verifying nothing.
+
+    ``Literal`` and not ``str``: an unknown value is a 422 from FastAPI rather
+    than a silent fall-through to the unfiltered branch. A typo in the query
+    string MUST NOT be the way the full directory leaks.
     """
     async with sm() as session, session.begin():
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
-        rows = (await conn.execute(_DIRECTORY_SQL)).all()
+        if purpose == "share_recipients":
+            rows = (
+                await conn.execute(_DIRECTORY_SHARE_RECIPIENTS_SQL, {"caller_id": claims.sub})
+            ).all()
+        else:
+            rows = (await conn.execute(_DIRECTORY_SQL)).all()
 
     return ListUsersDirectoryResponse(
         users=[

@@ -16,6 +16,8 @@ Every fixture skips when the Docker daemon is unreachable; with
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import time
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -594,7 +596,7 @@ def _http_claims(*, email: str, sub: str) -> Any:
     )
 
 
-async def test_get_me_reflects_database_grants_not_token_claims(
+async def test_get_me_reflects_database_access_not_token_claims(
     owner_conn: AsyncConnection,
     org: str,
     app_engine_url: str,
@@ -618,20 +620,46 @@ async def test_get_me_reflects_database_grants_not_token_claims(
     user_id = await _insert_user(
         owner_conn, org_id=org, email=email, status="active", idp_subject="sub-me"
     )
+    # PR2b: el acceso se concede por el modelo nuevo. Una fila de `role_grants`
+    # ya no la lee nadie —y la tabla se dropea en 2b.4— asi que el seed ata los
+    # tres hechos que el resolver SI lee: el Nivel del usuario, la concesion de
+    # ese Nivel sobre una `(area, sensibilidad)`, y la clasificacion de la
+    # coleccion en esa misma `(area, sensibilidad)`.
     project_id = str(uuid.uuid4())
+    area_id = str(uuid.uuid4())
+    level_id = str(uuid.uuid4())
     await owner_conn.execute(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
     )
     await owner_conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
-        {"id": project_id, "org": org, "n": "Me Test Project"},
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+        {"id": area_id, "org": org, "n": "Me Test Area"},
     )
     await owner_conn.execute(
         sa.text(
-            "INSERT INTO role_grants (id, org_id, user_id, scope_type, collection_id, role) "
-            "VALUES (:id, :org, :uid, 'collection', :pid, 'analyst')"
+            "INSERT INTO area_levels (id, org_id, area_id, level_number, alias) "
+            "VALUES (:id, :org, :a, 2, :alias)"
         ),
-        {"id": str(uuid.uuid4()), "org": org, "uid": user_id, "pid": project_id},
+        {"id": level_id, "org": org, "a": area_id, "alias": "Jefatura"},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO collections (id, org_id, name, area_id, sensitivity) "
+            "VALUES (:id, :org, :n, :a, 'restringido')"
+        ),
+        {"id": project_id, "org": org, "n": "Me Test Project", "a": area_id},
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET level_id = :lvl WHERE id = :uid"),
+        {"lvl": level_id, "uid": user_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :org, 'level', :lvl, :a, 'restringido')"
+        ),
+        {"id": str(uuid.uuid4()), "org": org, "lvl": level_id, "a": area_id},
     )
     await owner_conn.commit()
 
@@ -670,8 +698,31 @@ async def test_get_me_reflects_database_grants_not_token_claims(
     body = resp.json()
     assert body["org_id"] == org
     assert body["status"] == "active"
-    assert body["project_ids"] == [project_id]
-    assert body["roles"] == {project_id: "analyst"}
+    # PR2b: `project_ids` y `roles` SALIERON del payload de `/me`
+    # (`design.md:271`). Asercion sobre claves AUSENTES y no solo sobre las
+    # presentes: un modelo que siguiera DECLARANDO los campos con `[]` y `{}`
+    # transportaria el contrato viejo con valores vacios, y un cliente lo leeria
+    # como "esta persona no tiene acceso a nada" en vez de como "este campo ya
+    # no significa nada". Eso es exactamente lo que habria pasado tras el drop
+    # de 2b.4 si se hubieran dejado.
+    assert "project_ids" not in body, f"`project_ids` se retiro de /me: {body!r}"
+    assert "roles" not in body, f"`roles` se retiro de /me: {body!r}"
+    # Y el eje NUEVO si tiene que reflejar lo que la base dice: el Nivel
+    # resuelto y la sensibilidad concedida sobre su area. Sin estas dos, el test
+    # solo probaria que dos campos desaparecieron — no que su reemplazo funciona,
+    # que es la mitad que importa.
+    assert body["is_admin"] is False
+    assert body["level"] is not None, f"el Nivel del sujeto no se resolvio: {body!r}"
+    assert body["level"]["area_id"] == area_id
+    assert body["level"]["level_number"] == 2
+    assert body["level"]["alias"] == "Jefatura"
+    assert body["area_access"] == [
+        {
+            "area_id": area_id,
+            "area_name": "Me Test Area",
+            "sensitivities": ["restringido"],
+        }
+    ], f"el acceso resuelto no refleja la fila de `level_area_access`: {body!r}"
     # google-idp-and-backend-session: the DISPLAY source for the greeting and the
     # user menu. It has to come from the `users` ROW, because the session token the
     # backend signs carries no `email` at all (design D4) and its `sub` is
@@ -690,7 +741,7 @@ async def test_get_me_includes_display_name_from_the_database(
 ) -> None:
     """Spec identity-provisioning §GET /me devuelve el display_name real.
 
-    Same HTTP wiring as ``test_get_me_reflects_database_grants_not_token_claims``
+    Same HTTP wiring as ``test_get_me_reflects_database_access_not_token_claims``
     right above, narrowed to the field Phase 1's migration GRANT exists to
     expose. ``display_name`` is set to something the email's local part could
     never coincidentally produce — same non-vacuity reasoning as that test's own
@@ -794,15 +845,41 @@ async def _seed_active_user_with_a_grant(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
     )
     await owner_conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": project_id, "org": org, "n": f"Project for {email}"},
+    )
+    # PR2b (2b.4): el acceso se concede por el modelo nuevo. `role_grants` se
+    # dropeo, y su reemplazo no es una fila sino tres hechos atados: el Nivel del
+    # usuario, la concesion de ese Nivel sobre una `(area, sensibilidad)`, y la
+    # clasificacion de la coleccion en esa MISMA pareja. Los tres tienen que
+    # nombrar la misma area o el conjunto resuelto sale vacio.
+    area_id = str(uuid.uuid4())
+    level_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+        {"id": area_id, "org": org, "n": f"Area for {email}"},
     )
     await owner_conn.execute(
         sa.text(
-            "INSERT INTO role_grants (id, org_id, user_id, scope_type, collection_id, role) "
-            "VALUES (:id, :org, :uid, 'collection', :pid, 'analyst')"
+            "INSERT INTO area_levels (id, org_id, area_id, level_number) VALUES (:id, :org, :a, 1)"
         ),
-        {"id": str(uuid.uuid4()), "org": org, "uid": user_id, "pid": project_id},
+        {"id": level_id, "org": org, "a": area_id},
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE collections SET area_id = :a, sensitivity = 'restringido' WHERE id = :id"),
+        {"a": area_id, "id": project_id},
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET level_id = :lvl WHERE id = :uid"),
+        {"lvl": level_id, "uid": user_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :org, 'level', :lvl, :a, 'restringido')"
+        ),
+        {"id": str(uuid.uuid4()), "org": org, "lvl": level_id, "a": area_id},
     )
     await owner_conn.commit()
     return user_id
@@ -826,13 +903,27 @@ async def test_resolve_by_user_id_matches_resolve_by_email(
     assert by_id.user_id == by_email.user_id
     assert by_id.org_id == by_email.org_id
     assert by_id.status == by_email.status
-    assert by_id.project_ids == by_email.project_ids
-    assert by_id.roles == by_email.roles
-    assert by_id.org_role == by_email.org_role
     assert by_id.email == by_email.email
     assert by_id.display_name == by_email.display_name
-    # Not an empty-vs-empty comparison — the seed grants one collection.
-    assert by_id.roles, "the seeded grant should produce at least one effective role"
+    # PR2b (2b.4): `project_ids`/`roles`/`org_role` salieron de
+    # `ResolvedIdentity` con `role_grants`. Los dos caminos se comparan ahora por
+    # el eje que SI resuelven: el `AccessProfile` completo.
+    #
+    # La comparacion del objeto ENTERO y no campo por campo es a proposito: un
+    # campo nuevo en `AccessProfile` queda cubierto automaticamente, y la razon
+    # por la que este test existe —que los dos caminos de resolucion no
+    # divergan— se debilita cada vez que alguien agrega un campo y se olvida de
+    # aserverarlo aca. `AccessProfile` es un dataclass frozen, asi que la
+    # igualdad es estructural.
+    assert by_id.access == by_email.access
+    # NO es una comparacion de vacio contra vacio — la semilla concede una
+    # coleccion, asi que el perfil tiene contenido. Sin esta mitad, la igualdad
+    # de arriba pasaria igual con los dos perfiles vacios.
+    assert by_id.access.collection_ids, (
+        "la semilla concede una coleccion, asi que el conjunto resuelto NO puede estar "
+        "vacio; con los dos lados vacios la igualdad de arriba no prueba nada"
+    )
+    assert by_id.access.level is not None, "la semilla asigna un Nivel al usuario"
     # Same non-vacuity reasoning applied to `email`, and it is not decorative: the
     # equality assertion above passes just as happily with BOTH sides empty. `email`
     # is the display source for GET /me and this by-id path is the one production
@@ -1113,17 +1204,33 @@ def _generate_rsa_pair() -> tuple[str, str]:
 _PROVISION_PRIVATE_PEM, _PROVISION_PUBLIC_PEM = _generate_rsa_pair()
 
 
-async def test_login_unknown_email_provisions_active_user_with_self_service_grant(
+async def test_login_unknown_email_provisions_active_user_without_any_grant(
     adapter: PostgresIdentityAdapter,
     owner_conn: AsyncConnection,
     org: str,
     self_service_enabled: None,
 ) -> None:
-    """Spec: un email verificado sin fila se aprovisiona activo con su grant por default.
+    """Spec (MODIFIED): se aprovisiona activo y SIN ningun acceso.
 
     ``status='active'`` DIRECTLY, never `pending` (Decisión B): the subject was
     already verified by the crypto layer moments before `resolve()` is even
-    called, so `pending` — "invited, not yet proven" — does not apply.
+    called, so `pending` — "invited, not yet proven" — does not apply. Eso NO
+    cambia.
+
+    LO QUE CAMBIA ES EL GRANT, Y ES UN ARREGLO DE SEGURIDAD
+    -------------------------------------------------------
+    El default era ``scope_type='org'``, ``role='viewer'``, que expande
+    DINAMICAMENTE a toda coleccion del org, incluidas las que todavia no
+    existen. El propio spec declaraba que ese default era seguro SOLO hasta que
+    existiera contenido restringido, y que "el disparador es la PRIMERA ingesta
+    restringida, no una fecha". Este cambio ES ese disparador: la unidad 2a.1
+    introduce ``collections.sensitivity``. Sin este arreglo, cada cuenta de
+    Google Workspace del dominio permitido leeria ``Confidencial`` desde su
+    primer request.
+
+    El renombre del test no es cosmetico: el nombre viejo AFIRMABA que se crea
+    un grant. Un test cuyo nombre miente es peor que uno ausente, porque se
+    lee como cobertura de lo contrario.
     """
     email = "brand-new@tekiio.com.ar"
     sub = "google-sub-brand-new"
@@ -1135,8 +1242,17 @@ async def test_login_unknown_email_provisions_active_user_with_self_service_gran
     assert identity.status == "active"
     assert identity.email == email
     assert identity.display_name == "Ada Lovelace"
-    assert identity.org_role == "viewer"
     assert identity.org_id == org
+    # PR2b (2b.4): las aserciones sobre `org_role`/`project_ids`/`roles` salieron
+    # con los campos. Lo que las reemplaza —y es mas fuerte, porque el eje viejo
+    # ya no decidia nada— es que el UNICO eje que queda arranque vacio: sin
+    # sujeto asignado no hay area, ni nivel, ni permisos nombrados.
+    assert identity.access.is_admin is False
+    assert identity.access.level is None
+    assert identity.access.area_access == ()
+    assert identity.access.platform_permissions == ()
+    assert identity.access.admin_permissions == ()
+    assert identity.access.collection_ids == ()
 
     row = (
         await owner_conn.execute(
@@ -1150,22 +1266,25 @@ async def test_login_unknown_email_provisions_active_user_with_self_service_gran
     assert row.display_name == "Ada Lovelace"
     assert str(row.org_id) == org
 
-    grant = (
+    # CERO filas de grant. El eje viejo (`role_grants`) ya no existe —2b.4 lo
+    # dropeo— asi que la asercion queda sobre el unico eje que hay: un usuario
+    # sin sujeto no puede tener ninguna fila de `level_area_access`, porque esa
+    # tabla se indexa por NIVEL y este usuario no tiene ninguno.
+
+    # Y sin sujeto asignado en la propia fila de `users`: ni Area, ni Nivel, ni
+    # marca de administrador. La friccion es deliberada — alguien tiene que
+    # asignarle Area y Nivel, y esa asignacion es una accion AUDITADA de un
+    # Admin (UC-R1), no un efecto colateral de loguearse.
+    subject = (
         await owner_conn.execute(
-            sa.text(
-                "SELECT scope_type, role, granted_via, granted_by FROM role_grants "
-                "WHERE user_id = :uid"
-            ),
+            sa.text("SELECT is_admin, level_id, subarea_id FROM users WHERE id = :uid"),
             {"uid": identity.user_id},
         )
     ).first()
-    assert grant is not None
-    assert grant.scope_type == "org"
-    assert grant.role == "viewer"
-    # granted_via MUST NOT rely on the granted_by IS NULL coincidence (spec) — the
-    # bootstrap CLI also leaves granted_by NULL for a totally different reason.
-    assert grant.granted_via == "self_service"
-    assert grant.granted_by is None
+    assert subject is not None
+    assert subject.is_admin is False
+    assert subject.level_id is None
+    assert subject.subarea_id is None
 
 
 async def test_provisioning_falls_back_to_email_local_part_when_name_claim_is_absent(
@@ -1190,42 +1309,64 @@ async def test_provisioning_falls_back_to_email_local_part_when_name_claim_is_ab
     assert row.display_name == "no-name-claim"
 
 
-async def test_self_service_viewer_sees_collections_created_after_provisioning(
+async def test_self_service_user_does_not_see_collections_created_after_provisioning(
     adapter: PostgresIdentityAdapter,
     owner_conn: AsyncConnection,
     org: str,
     self_service_enabled: None,
 ) -> None:
-    """Spec: el grant por default alcanza collections creadas DESPUÉS del aprovisionamiento.
+    """Spec (MODIFIED): una collection creada DESPUES NO es visible para el usuario nuevo.
 
-    The default grant is `scope_type='org'`, which expands DYNAMICALLY to every
-    collection in the org (`_ORG_COLLECTIONS_SQL`) — this is the concrete
-    mechanism behind the spec's declared invariant, not a paraphrase of it.
+    ESTE TEST ES EL INVERSO EXACTO DEL QUE REEMPLAZA, Y ESA INVERSION ES EL PUNTO
+    ------------------------------------------------------------------------------
+    El mecanismo que antes demostraba por que el default dejaba de ser seguro
+    —``scope_type='org'`` expandiendo DINAMICAMENTE via ``_ORG_COLLECTIONS_SQL``
+    a toda coleccion del org, incluidas las futuras— ahora demuestra que ya no
+    expande.
+
+    MUST NOT borrarse. Es el UNICO test que prueba la propiedad de
+    no-expansion; borrarlo dejaria el fail-open sin guardia, y el sintoma no
+    seria un test rojo sino contenido ``Confidencial`` en la respuesta de un
+    desconocido.
+
+    La coleccion se crea CLASIFICADA (``restringido``), que es la unica forma
+    de que el eje nuevo pudiera alcanzarla: una coleccion sin clasificar es
+    inalcanzable por construccion, asi que probar la no-expansion contra una
+    sin clasificar seria un test que no puede fallar.
     """
-    email = "sees-new-collections@tekiio.com.ar"
+    email = "no-new-collections@tekiio.com.ar"
     identity = await adapter.resolve(
-        email=email, sub="sub-sees-new-collections", iat=_FRESH_IAT, raw={"name": "New Person"}
+        email=email, sub="sub-no-new-collections", iat=_FRESH_IAT, raw={"name": "New Person"}
     )
-    # NOT asserting `project_ids == ()` here: `org` is a MODULE-scoped fixture
-    # shared with every other test in this file, several of which create their
-    # own projects in it — this row's `org_id` legitimately already has
-    # collections from unrelated tests. The scenario this test proves is
-    # narrower and does not need an empty starting set: THIS SPECIFIC project,
-    # created AFTER provisioning, must appear.
-    project_id = str(uuid.uuid4())
-    assert project_id not in identity.project_ids, "sanity: not created yet"
+    assert identity.access.collection_ids == (), "un usuario auto-aprovisionado arranca sin nada"
+
+    area_id = str(uuid.uuid4())
+    collection_id = str(uuid.uuid4())
     await owner_conn.execute(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
     )
     await owner_conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
-        {"id": project_id, "org": org, "n": "Created After Provisioning"},
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :o, :n)"),
+        {"id": area_id, "o": org, "n": f"Area post-provisioning {area_id[:8]}"},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO collections (id, org_id, name, area_id, sensitivity) "
+            "VALUES (:id, :org, :n, :a, 'restringido')"
+        ),
+        {"id": collection_id, "org": org, "n": "Created After Provisioning", "a": area_id},
     )
     await owner_conn.commit()
 
     resolved_again = await adapter.resolve_by_user_id(user_id=identity.user_id, iat=_FRESH_IAT)
-    assert project_id in resolved_again.project_ids
-    assert resolved_again.roles[project_id] == "viewer"
+
+    # PR2b: la asercion sobre el eje viejo (`project_ids`) salio con el campo.
+    # Queda la del unico eje que resuelve algo, que es la que importaba.
+    assert collection_id not in resolved_again.access.collection_ids
+    assert resolved_again.access.area_access == ()
+    # Y la consulta en modo General le devuelve 0 chunks sin error: el conjunto
+    # vacio es un conjunto, no "sin filtro" (`general-query-scope`).
+    assert resolved_again.access.collection_ids == ()
 
 
 async def test_login_with_failed_crypto_checks_never_creates_a_user_row(
@@ -1404,17 +1545,22 @@ async def test_concurrent_first_logins_for_the_same_new_email_create_exactly_one
     assert row is not None
     assert row.n == 1
 
-    grants = (
+    # La asercion sobre grants se REAPUNTA al unico eje que queda (2b.4 dropeo
+    # `role_grants`). Sigue siendo util por la misma razon que antes: si la
+    # recuperacion de la carrera empezara a escribir un grant, esto lo detecta.
+    # Y sigue siendo CERO, no una: el aprovisionamiento self-service no concede
+    # nada (2a.6), asi que exigir exactamente una probaria lo contrario del
+    # comportamiento vigente.
+    assert (
         await owner_conn.execute(
             sa.text(
-                "SELECT count(*) AS n FROM role_grants rg JOIN users u ON u.id = rg.user_id "
+                "SELECT count(*) FROM level_area_access laa "
+                "JOIN users u ON u.level_id = laa.subject_level_id "
                 "WHERE u.email = :e"
             ),
             {"e": email},
         )
-    ).first()
-    assert grants is not None
-    assert grants.n == 1
+    ).scalar_one() == 0
 
 
 async def test_provisioning_race_against_a_concurrently_admin_created_pending_row_activates_it(
@@ -1441,6 +1587,26 @@ async def test_provisioning_race_against_a_concurrently_admin_created_pending_ro
     sub = "sub-admin-race-pending"
     admin_user_id = str(uuid.uuid4())
 
+    # El admin no crea una fila pelada: le ASIGNA un sujeto (Area+Nivel), que
+    # es lo que UC-R1 hace de verdad. Sin sujeto asignado, la asercion de
+    # abajo —"el sujeto sobrevive"— no tendria nada que observar y pasaria
+    # sola.
+    area_id, level_id = str(uuid.uuid4()), str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
+    )
+    await owner_conn.execute(
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :o, :n)"),
+        {"id": area_id, "o": org, "n": f"Area admin-race {area_id[:8]}"},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO area_levels (id, org_id, area_id, level_number) VALUES (:id, :o, :a, 2)"
+        ),
+        {"id": level_id, "o": org, "a": area_id},
+    )
+    await owner_conn.commit()
+
     admin_engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
     try:
         async with admin_engine.connect() as admin_conn:
@@ -1449,10 +1615,16 @@ async def test_provisioning_race_against_a_concurrently_admin_created_pending_ro
             )
             await admin_conn.execute(
                 sa.text(
-                    "INSERT INTO users (id, org_id, email, display_name, status) "
-                    "VALUES (:id, :org, :email, :name, 'pending')"
+                    "INSERT INTO users (id, org_id, email, display_name, status, level_id) "
+                    "VALUES (:id, :org, :email, :name, 'pending', :lvl)"
                 ),
-                {"id": admin_user_id, "org": org, "email": email, "name": email.split("@")[0]},
+                {
+                    "id": admin_user_id,
+                    "org": org,
+                    "email": email,
+                    "name": email.split("@")[0],
+                    "lvl": level_id,
+                },
             )
             # Deliberately NOT committed yet.
             provision_task = asyncio.create_task(
@@ -1472,7 +1644,8 @@ async def test_provisioning_race_against_a_concurrently_admin_created_pending_ro
 
     row = (
         await owner_conn.execute(
-            sa.text("SELECT status, idp_subject FROM users WHERE email = :e"), {"e": email}
+            sa.text("SELECT status, idp_subject, level_id, is_admin FROM users WHERE email = :e"),
+            {"e": email},
         )
     ).first()
     assert row is not None
@@ -1486,6 +1659,16 @@ async def test_provisioning_race_against_a_concurrently_admin_created_pending_ro
     ).first()
     assert count is not None
     assert count.n == 1
+
+    # Spec (MODIFIED): el sujeto que el admin le asigno SE CONSERVA. El camino
+    # self-service MUST NOT sobreescribirlo con el default vacio — pisarlo
+    # dejaria a la persona sin acceso justo despues de que un admin se lo
+    # configuro, y el sintoma seria "se me borro la configuracion al loguearme".
+    assert str(row.level_id) == level_id
+    assert row.is_admin is False
+    assert identity.access.level is not None
+    assert identity.access.level.level_number == 2
+    assert identity.access.level.area_id == area_id
 
 
 async def test_provisioned_user_revocation_floor_comes_from_token_iat(
@@ -1720,3 +1903,909 @@ async def test_a_self_service_org_that_names_no_org_row_is_not_swallowed_as_a_ra
     ).first()
     assert count is not None
     assert count.n == 0
+
+
+# ---------------------------------------------------------------------------
+# areas-niveles-proyectos-mvp1 — unidad 2a.4: el MeResponse del modelo nuevo.
+#
+# Spec: level-access-grants §la-resolucion-de-accesos-viaja-en-la-respuesta-de-identidad
+# Reconciliacion D7: el CONJUNTO de colecciones existe y es lo que filtra el
+# retrieval, pero NO viaja en el payload. Con ~100 areas serian 300 UUID por
+# usuario para un cliente que elige un AREA o el modo General y nunca una
+# coleccion. Lo que viaja son las areas con acceso, dispersas: la ausencia es
+# ausencia tambien en el cable.
+# ---------------------------------------------------------------------------
+
+
+async def _seed_area_level_and_folders(
+    owner_conn: AsyncConnection, org_id: str, area_name: str
+) -> tuple[str, str, dict[str, str]]:
+    """Crear un area con su Nivel 1 y sus 3 carpetas. Devuelve (area, level, carpetas)."""
+    area_id, level_id = str(uuid.uuid4()), str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+    await owner_conn.execute(
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :o, :n)"),
+        {"id": area_id, "o": org_id, "n": area_name},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO area_levels (id, org_id, area_id, level_number) VALUES (:id, :o, :a, 1)"
+        ),
+        {"id": level_id, "o": org_id, "a": area_id},
+    )
+    folders: dict[str, str] = {}
+    for sensitivity in ("publico_interno", "restringido", "confidencial"):
+        collection_id = str(uuid.uuid4())
+        folders[sensitivity] = collection_id
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO collections (id, org_id, name, area_id, sensitivity) "
+                "VALUES (:id, :o, :n, :a, :s)"
+            ),
+            {
+                "id": collection_id,
+                "o": org_id,
+                "n": f"{area_name} / {sensitivity}",
+                "a": area_id,
+                "s": sensitivity,
+            },
+        )
+    return area_id, level_id, folders
+
+
+async def _get_me(
+    *, email: str, sub: str, app_engine_url: str, identity_engine_url: str
+) -> dict[str, Any]:
+    """``GET /me`` contra la app REAL con el adapter REAL. Devuelve el body.
+
+    Extraida porque las tres pruebas de 2a.4 necesitan exactamente la misma
+    danza de overrides, y copiarla seria copiar tambien la parte facil de
+    olvidar: limpiar las caches de engine en el ``finally``. Un test que
+    olvide ese finally envenena a TODOS los que corran despues en el modulo.
+    """
+    import os
+
+    from fastapi.testclient import TestClient
+
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
+    from mobeats_kb.api.main import app
+    from mobeats_kb.infrastructure.persistence.postgres.identity_session import (
+        get_identity_engine,
+        get_identity_sessionmaker,
+    )
+    from mobeats_kb.infrastructure.persistence.postgres.session import (
+        get_engine,
+        get_sessionmaker,
+    )
+    from tests.conftest import make_auth_override
+
+    def _clear() -> None:
+        get_engine.cache_clear()
+        get_sessionmaker.cache_clear()
+        get_identity_engine.cache_clear()
+        get_identity_sessionmaker.cache_clear()
+        get_identity_resolver.cache_clear()
+
+    _clear()
+    os.environ["APP_DATABASE_URL"] = app_engine_url
+    os.environ["IDENTITY_DATABASE_URL"] = identity_engine_url
+    app.dependency_overrides[get_auth_port] = lambda: make_auth_override(
+        _http_claims(email=email, sub=sub)
+    )
+    app.dependency_overrides.pop(get_identity_resolver, None)
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        response = client.get("/me", headers={"Authorization": "Bearer irrelevant"})
+    finally:
+        app.dependency_overrides.pop(get_auth_port, None)
+        _clear()
+
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+async def test_me_response_reflects_area_sensitivity_grants(
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+    identity_engine_url: str,
+) -> None:
+    """Spec: el payload refleja el grant recien otorgado, y SOLO ese.
+
+    El escenario exige las dos mitades: ``(Marketing, R)`` presente **y**
+    ``(Marketing, P)``/``(Marketing, C)`` ausentes. La segunda es la que
+    detecta un resolver que rellena hacia abajo — un ``R`` que arrastra ``P``
+    pasa la primera mitad sin problemas.
+    """
+    email = "me-area-grants@example.com"
+    area_id, level_id, _folders = await _seed_area_level_and_folders(
+        owner_conn, org, f"Marketing {uuid.uuid4().hex[:6]}"
+    )
+    user_id = await _insert_user(
+        owner_conn, org_id=org, email=email, status="active", idp_subject="sub-me-area"
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET level_id = :lvl WHERE id = :id"),
+        {"lvl": level_id, "id": user_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :o, 'level', :lvl, :a, 'restringido')"
+        ),
+        {"id": str(uuid.uuid4()), "o": org, "lvl": level_id, "a": area_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO platform_permission_grants "
+            "(id, org_id, subject_kind, subject_level_id, permission_key) "
+            "VALUES (:id, :o, 'level', :lvl, 'crear_proyectos')"
+        ),
+        {"id": str(uuid.uuid4()), "o": org, "lvl": level_id},
+    )
+    await owner_conn.commit()
+
+    body = await _get_me(
+        email=email,
+        sub="sub-me-area",
+        app_engine_url=app_engine_url,
+        identity_engine_url=identity_engine_url,
+    )
+
+    access = {entry["area_id"]: entry for entry in body["area_access"]}
+    assert area_id in access, f"el area otorgada no viaja: {body['area_access']}"
+    assert access[area_id]["sensitivities"] == ["restringido"]
+    assert "publico_interno" not in access[area_id]["sensitivities"]
+    assert "confidencial" not in access[area_id]["sensitivities"]
+
+    assert body["is_admin"] is False
+    assert body["level"]["area_id"] == area_id
+    assert body["level"]["level_number"] == 1
+    assert body["platform_permissions"] == ["crear_proyectos"]
+    assert body["admin_permissions"] == []
+
+    # D7: los collection_id NO viajan. Con ~100 areas serian 300 UUID que el
+    # cliente no usa — elige un area o General, nunca una coleccion.
+    assert "collection_ids" not in body
+    for entry in body["area_access"]:
+        assert "collection_ids" not in entry
+
+
+async def test_me_response_empty_sets_for_user_without_grants(
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+    identity_engine_url: str,
+) -> None:
+    """Spec §5.3: sin ninguna carpeta habilitada, la respuesta es 200 con conjuntos vacios.
+
+    NO un 403 ni un 404. Un usuario recien creado al que todavia nadie le
+    asigno Area y Nivel es el caso normal —UC-R1 asigna el sujeto DESPUES de
+    crear la fila— y devolverle un error lo haria indistinguible de una cuenta
+    rota.
+    """
+    email = "me-no-grants@example.com"
+    await _insert_user(
+        owner_conn, org_id=org, email=email, status="active", idp_subject="sub-me-empty"
+    )
+    await owner_conn.commit()
+
+    body = await _get_me(
+        email=email,
+        sub="sub-me-empty",
+        app_engine_url=app_engine_url,
+        identity_engine_url=identity_engine_url,
+    )
+
+    assert body["area_access"] == []
+    assert body["platform_permissions"] == []
+    assert body["admin_permissions"] == []
+    assert body["is_admin"] is False
+    assert body["level"] is None
+
+
+async def test_me_response_gives_an_admin_the_minimum_permission_with_no_rows(
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+    identity_engine_url: str,
+) -> None:
+    """Design D5: el minimo llega por el resolver, sin ninguna fila sembrada.
+
+    Es el arranque en frio: el primer administrador existe antes de que exista
+    cualquier configuracion de permisos, y sin el minimo no podria abrir la
+    pantalla donde se configura todo lo demas.
+    """
+    from mobeats_kb.domain.value_objects.access import MINIMUM_ADMIN_PERMISSION_KEY
+
+    email = "me-admin-minimum@example.com"
+    await _insert_user(
+        owner_conn, org_id=org, email=email, status="active", idp_subject="sub-me-admin"
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET is_admin = true WHERE email = :e"), {"e": email}
+    )
+    await owner_conn.commit()
+
+    body = await _get_me(
+        email=email,
+        sub="sub-me-admin",
+        app_engine_url=app_engine_url,
+        identity_engine_url=identity_engine_url,
+    )
+
+    assert body["is_admin"] is True
+    assert body["admin_permissions"] == [MINIMUM_ADMIN_PERMISSION_KEY]
+    assert body["platform_permissions"] == []
+
+
+async def test_me_response_reflects_the_admin_subject_grants(
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+    identity_engine_url: str,
+) -> None:
+    """Spec §7.2: el Admin es un sujeto de la MISMA tabla, y sus filas llegan a /me.
+
+    LA RAMA QUE NINGUN TEST TOCABA
+    -------------------------------
+    `_ACCESS_GRANTS_SQL` y `_PERMISSION_GRANTS_SQL` tienen cada una un
+    `OR (:is_admin AND subject_kind = 'admin')`. Verificado por mutacion: borrar
+    las dos clausulas dejaba 51 tests verdes. El unico test de Admin que existia
+    no sembraba ninguna fila de sujeto `admin` — comprobaba el permiso MINIMO,
+    que el resolver concede como CONSTANTE aunque la consulta no devuelva nada,
+    asi que pasaba igual con la rama borrada.
+
+    Con la rama rota, un Admin recibe `area_access: []` y pierde las 9 areas x 3
+    sensibilidades y los 6 permisos que la semilla escribe a proposito: la
+    pantalla de administracion se queda sin su unico consumidor real y los
+    checkboxes vuelven a ser decorativos (riesgo R2).
+
+    Y la mitad NEGATIVA importa igual: la rama de Admin MUST NOT arrastrar las
+    filas de un sujeto Nivel ajeno. Sin ella, `OR subject_kind = 'admin'`
+    reemplazado por un `OR true` pasaria.
+    """
+    from mobeats_kb.domain.value_objects.access import MINIMUM_ADMIN_PERMISSION_KEY
+
+    email = "me-admin-subject-grants@example.com"
+    suffix = uuid.uuid4().hex[:6]
+    admin_area_id, _admin_level_id, _f1 = await _seed_area_level_and_folders(
+        owner_conn, org, f"Direccion {suffix}"
+    )
+    # Un area cuyo acceso pertenece a un sujeto NIVEL ajeno: el Admin no debe
+    # heredarla por esta rama.
+    other_area_id, other_level_id, _f2 = await _seed_area_level_and_folders(
+        owner_conn, org, f"Ajena {suffix}"
+    )
+
+    for sensitivity in ("restringido", "confidencial"):
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO level_area_access "
+                "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+                "VALUES (:id, :o, 'admin', NULL, :a, :s)"
+            ),
+            {"id": str(uuid.uuid4()), "o": org, "a": admin_area_id, "s": sensitivity},
+        )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :o, 'level', :lvl, :a, 'publico_interno')"
+        ),
+        {"id": str(uuid.uuid4()), "o": org, "lvl": other_level_id, "a": other_area_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO platform_permission_grants "
+            "(id, org_id, subject_kind, subject_level_id, permission_key) "
+            "VALUES (:id, :o, 'admin', NULL, 'vincular_carpetas_drive')"
+        ),
+        {"id": str(uuid.uuid4()), "o": org},
+    )
+
+    await _insert_user(
+        owner_conn, org_id=org, email=email, status="active", idp_subject="sub-me-admin-grants"
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET is_admin = true WHERE email = :e"), {"e": email}
+    )
+    await owner_conn.commit()
+
+    body = await _get_me(
+        email=email,
+        sub="sub-me-admin-grants",
+        app_engine_url=app_engine_url,
+        identity_engine_url=identity_engine_url,
+    )
+
+    assert body["is_admin"] is True
+    assert body["level"] is None, "un Admin no tiene Area ni Nivel"
+
+    access = {entry["area_id"]: entry for entry in body["area_access"]}
+    assert admin_area_id in access, (
+        f"las filas de sujeto 'admin' no llegan a /me: {body['area_access']}"
+    )
+    assert access[admin_area_id]["sensitivities"] == ["restringido", "confidencial"]
+    assert other_area_id not in access, (
+        "la rama de Admin arrastro el grant de un sujeto Nivel ajeno"
+    )
+
+    # El permiso sembrado llega ADEMAS del minimo, y en el orden del catalogo.
+    assert body["admin_permissions"] == [
+        "vincular_carpetas_drive",
+        MINIMUM_ADMIN_PERMISSION_KEY,
+    ]
+    # Una fila de sujeto 'admin' NO aporta permisos de PLATAFORMA (§6.4).
+    assert body["platform_permissions"] == []
+
+
+# ---------------------------------------------------------------------------
+# areas-niveles-proyectos-mvp1 (correccion C4) — el estado CERO-ACCESO emite senal.
+#
+# Tres causas operativamente distintas producen el MISMO observable
+# (`/me` con `area_access: []`) y hasta esta correccion ninguna emitia nada:
+#
+#   (a) usuario sin sujeto Area+Nivel todavia. ESPERABLE, y masivo al principio:
+#       UC-R1 asigna el sujeto DESPUES de crear la fila. No debe ser ruidoso.
+#   (b) `seed_access_matrix.py` nunca corrido tras la Migracion 2. TODA la
+#       organizacion sin acceso, Admins incluidos. Es un incidente.
+#   (c) la fila de `users` no es visible bajo el GUC de org: `_access_profile`
+#       devuelve un `AccessProfile()` MUDO. Es un incidente.
+#
+# CAPLOG ESTA PROHIBIDO EN ESTOS TESTS, por la misma razon que en
+# `tests/unit/observability/test_logging_bootstrap.py` (invariante I-LOG-1):
+# `caplog` instala su propio handler y sortea la configuracion real del proceso,
+# asi que sobrevive exactamente a la mutacion que mas importa —bajar un `.error`
+# a `.debug` deja la app muda en produccion y el test verde—. Estos tests
+# afirman sobre lo que EFECTIVAMENTE llega al logger root configurado.
+# ---------------------------------------------------------------------------
+
+
+class _RecordingHandler(logging.Handler):
+    """Guarda los records que el arbol de logging real le entrega."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+@contextlib.contextmanager
+def _records_reaching_the_configured_root() -> Iterator[list[logging.LogRecord]]:
+    """Lo que llega al root REAL tras `configure_logging` en su nivel de produccion.
+
+    No se toca ningun nivel despues de configurar: que un `.debug` NO aparezca
+    aca es una propiedad afirmable, y es la que distingue el caso esperable de
+    los dos incidentes.
+    """
+    from mobeats_kb.api.logging_config import (
+        _reset_log_configured_for_tests,
+        configure_logging,
+    )
+
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    saved_level = root.level
+    root.handlers.clear()
+    _reset_log_configured_for_tests()
+    configure_logging()
+    handler = _RecordingHandler()
+    root.addHandler(handler)
+    try:
+        yield handler.records
+    finally:
+        root.removeHandler(handler)
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+
+
+def _zero_access_records(records: list[logging.LogRecord], cause: str) -> list[logging.LogRecord]:
+    return [record for record in records if getattr(record, "zero_access_cause", None) == cause]
+
+
+async def _fresh_org(owner_conn: AsyncConnection, name: str) -> str:
+    """Una org NUEVA, sin ninguna fila de grant. Necesaria para el caso (b).
+
+    La org del modulo acumula grants de otros tests, asi que reutilizarla haria
+    que "esta organizacion nunca se sembro" fuera falso por contaminacion de
+    orden — y el test pasaria o no segun quien corriera antes.
+    """
+    org_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+    await owner_conn.execute(
+        sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n)"), {"id": org_id, "n": name}
+    )
+    await owner_conn.commit()
+    return org_id
+
+
+async def test_zero_access_of_an_unseeded_org_is_logged_as_an_incident(
+    owner_conn: AsyncConnection,
+    adapter: PostgresIdentityAdapter,
+) -> None:
+    """Causa (b): la organizacion no tiene NINGUNA fila de grant. Incidente.
+
+    Es el peor de los tres y el mas invisible: nadie de la organizacion tiene
+    acceso, Admins incluidos, y el sintoma en cada cuenta es identico al de un
+    usuario nuevo esperando que le asignen un Nivel. Sin esta senal, el operador
+    diagnostica 200 cuentas rotas una por una en vez de correr un script.
+    """
+    org_id = await _fresh_org(owner_conn, "Org sin sembrar")
+    user_id = await _insert_user(
+        owner_conn,
+        org_id=org_id,
+        email="unseeded-org@example.com",
+        status="active",
+        idp_subject="sub-unseeded",
+    )
+
+    with _records_reaching_the_configured_root() as records:
+        identity = await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+    assert identity.access.area_access == ()
+
+    emitted = _zero_access_records(records, "org_not_seeded")
+    assert emitted, (
+        "un incidente que deja sin acceso a toda la organizacion no emitio nada "
+        f"al root real: {[r.getMessage() for r in records]}"
+    )
+    assert emitted[0].levelno >= logging.ERROR
+    message = emitted[0].getMessage()
+    assert org_id in message
+    assert "seed_access_matrix" in message, "la senal debe nombrar la accion del operador"
+
+
+async def test_zero_access_of_a_user_without_subject_is_not_noisy(
+    owner_conn: AsyncConnection,
+    org: str,
+    adapter: PostgresIdentityAdapter,
+) -> None:
+    """Causa (a): usuario sin Area+Nivel en una org SI sembrada. Esperable, no ruidoso.
+
+    Va a ser masivo al principio. Emitirlo al nivel de un incidente entrenaria al
+    operador a ignorar la senal, que es como se pierde la unica que importa.
+    """
+    org_id = await _fresh_org(owner_conn, "Org sembrada")
+    area_id = str(uuid.uuid4())
+    level_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+    await owner_conn.execute(
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :o, 'Alguna')"),
+        {"id": area_id, "o": org_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO area_levels (id, org_id, area_id, level_number) VALUES (:id, :o, :a, 1)"
+        ),
+        {"id": level_id, "o": org_id, "a": area_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :o, 'level', :lvl, :a, 'publico_interno')"
+        ),
+        {"id": str(uuid.uuid4()), "o": org_id, "lvl": level_id, "a": area_id},
+    )
+    await owner_conn.commit()
+
+    user_id = await _insert_user(
+        owner_conn,
+        org_id=org_id,
+        email="no-subject-yet@example.com",
+        status="active",
+        idp_subject="sub-no-subject",
+    )
+
+    with _records_reaching_the_configured_root() as records:
+        identity = await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+    assert identity.access.area_access == ()
+
+    # La causa se DISTINGUE (esta clasificada), pero no llega al root en su nivel
+    # de produccion: la organizacion esta sana y esto es el flujo normal.
+    assert _zero_access_records(records, "org_not_seeded") == []
+    assert _zero_access_records(records, "subject_row_invisible") == []
+    assert _zero_access_records(records, "no_subject_assigned") == [], (
+        "el caso esperable no debe llegar al root en el nivel de produccion"
+    )
+
+
+async def test_zero_access_of_an_invisible_users_row_is_logged_as_an_incident(
+    app_sessionmaker: async_sessionmaker[AsyncSession],
+    adapter: PostgresIdentityAdapter,
+    org: str,
+) -> None:
+    """Causa (c): no hay fila de `users` bajo el GUC de org. Incidente, no silencio.
+
+    La resolucion de identidad ya encontro la fila con el rol privilegiado, asi
+    que llegar aca y NO verla significa que la fila y el GUC discrepan: RLS la
+    esta filtrando. Devolver un `AccessProfile()` mudo es la direccion segura y
+    se conserva; lo que no se puede conservar es que sea indistinguible del
+    usuario nuevo que todavia no tiene Nivel.
+    """
+    ghost_user_id = str(uuid.uuid4())
+
+    with _records_reaching_the_configured_root() as records:
+        async with app_sessionmaker() as session, session.begin():
+            connection = await session.connection()
+            await connection.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
+            )
+            profile = await adapter._access_profile(connection, ghost_user_id, org)  # noqa: SLF001
+
+    assert profile.area_access == ()
+    assert profile.is_admin is False
+
+    emitted = _zero_access_records(records, "subject_row_invisible")
+    assert emitted, (
+        f"el perfil vacio por fila invisible se devolvia MUDO: {[r.getMessage() for r in records]}"
+    )
+    assert emitted[0].levelno >= logging.ERROR
+    assert ghost_user_id in emitted[0].getMessage()
+
+
+def test_the_three_zero_access_causes_have_distinct_labels() -> None:
+    """Las tres causas MUST ser distinguibles por una etiqueta estable, no por prosa.
+
+    Un operador filtra por campo, no por subcadena de un mensaje que alguien
+    reescribe. Y tres etiquetas iguales serian el mismo estado colapsado que
+    esta correccion existe para separar.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.identity_adapter import (
+        ZERO_ACCESS_CAUSES,
+    )
+
+    assert set(ZERO_ACCESS_CAUSES) == {
+        "no_subject_assigned",
+        "org_not_seeded",
+        "subject_row_invisible",
+    }
+    assert len(ZERO_ACCESS_CAUSES) == 3
+
+
+# ---------------------------------------------------------------------------
+# C5 — LA CUARTA CAUSA: identidad sana, corpus inalcanzable.
+#
+# Las tres causas de `zero_access_cause` comparten UN estado: `area_access ==
+# []`. Esta no. Aca el sujeto tiene Area+Nivel y grants, `/me` devuelve accesos
+# —el gate del frontend lo deja entrar y la UI se ve sana— y sin embargo el
+# conjunto de colecciones autorizadas es VACIO: `POST /query` responde 200 con 0
+# chunks y `GET /projects` devuelve []. `resolve_access` las hace independientes
+# a proposito (`area_sensitivities` sale de los grants, `collection_ids` de la
+# interseccion con las colecciones CLASIFICADAS), asi que el par "grants no
+# vacios + cero colecciones" es alcanzable.
+#
+# POR QUE UN CAMPO PROPIO Y NO UNA CUARTA ENTRADA DE `ZERO_ACCESS_CAUSES`
+# -------------------------------------------------------------------------
+# Porque son dos triages distintos y porque el requirement
+# `level-access-grants §el-estado-cero-acceso-distingue-sus-tres-causas-en-los-logs`
+# gobierna el OTRO: su dominio literal es "un acceso resuelto VACIO" y su
+# escenario "las tres etiquetas son distintas" exige EXACTAMENTE tres. Meter la
+# cuarta ahi falsifica ese MUST y colapsa "esta persona no tiene identidad" con
+# "esta persona tiene identidad y el corpus no esta".
+# ---------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _records_reaching_the_root_including_debug() -> Iterator[list[logging.LogRecord]]:
+    """Igual que el de arriba, pero baja el root a DEBUG DESPUES de configurar.
+
+    Existe SOLO para el control positivo. Sin el, el control seria vacuo: el
+    mutante "emitir la senal siempre" cae en la rama esperable, que loguea a
+    DEBUG, que no llega al root en su nivel de produccion — o sea que el test
+    pasaria y la mutacion sobreviviria. Con el, la ausencia que el control
+    afirma es la ausencia de CUALQUIER record de corpus vacio, a cualquier
+    nivel.
+    """
+    from mobeats_kb.api.logging_config import (
+        _reset_log_configured_for_tests,
+        configure_logging,
+    )
+
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    saved_level = root.level
+    root.handlers.clear()
+    _reset_log_configured_for_tests()
+    configure_logging()
+    root.setLevel(logging.DEBUG)
+    handler = _RecordingHandler()
+    handler.setLevel(logging.DEBUG)
+    root.addHandler(handler)
+    try:
+        yield handler.records
+    finally:
+        root.removeHandler(handler)
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+
+
+def _empty_corpus_records(records: list[logging.LogRecord], cause: str) -> list[logging.LogRecord]:
+    return [record for record in records if getattr(record, "empty_corpus_cause", None) == cause]
+
+
+def _any_empty_corpus_record(records: list[logging.LogRecord]) -> list[logging.LogRecord]:
+    return [record for record in records if hasattr(record, "empty_corpus_cause")]
+
+
+async def _new_area(owner_conn: AsyncConnection, *, org_id: str, name: str) -> str:
+    area_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+    await owner_conn.execute(
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :o, :n)"),
+        {"id": area_id, "o": org_id, "n": name},
+    )
+    await owner_conn.commit()
+    return area_id
+
+
+async def _new_collection(
+    owner_conn: AsyncConnection,
+    *,
+    org_id: str,
+    name: str,
+    area_id: str | None = None,
+    sensitivity: str | None = None,
+) -> str:
+    """Una fila de `collections`. Sin `area_id`/`sensitivity` es el corpus PREVIO.
+
+    Asi nace toda coleccion que existia antes de la Migracion 2: la columna se
+    agrego `NULL` y sin backfill a proposito (ponerle un DEFAULT la clasificaria
+    en silencio, que es el fail-open que el cambio cierra en el otro extremo).
+    """
+    collection_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO collections (id, org_id, name, area_id, sensitivity) "
+            "VALUES (:id, :o, :n, :a, :s)"
+        ),
+        {"id": collection_id, "o": org_id, "n": name, "a": area_id, "s": sensitivity},
+    )
+    await owner_conn.commit()
+    return collection_id
+
+
+async def _subject_with_a_content_grant(
+    owner_conn: AsyncConnection,
+    *,
+    org_id: str,
+    email: str,
+    area_id: str,
+    sensitivity: str = "publico_interno",
+) -> str:
+    """Usuario ACTIVO con Area+Nivel y un grant de contenido. Devuelve su id.
+
+    Es lo que separa esta causa de las tres de `zero_access_cause`: el sujeto
+    esta BIEN configurado, asi que `area_access` no puede salir vacio.
+    """
+    level_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO area_levels (id, org_id, area_id, level_number) VALUES (:id, :o, :a, 1)"
+        ),
+        {"id": level_id, "o": org_id, "a": area_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :o, 'level', :lvl, :a, :s)"
+        ),
+        {"id": str(uuid.uuid4()), "o": org_id, "lvl": level_id, "a": area_id, "s": sensitivity},
+    )
+    await owner_conn.commit()
+
+    user_id = await _insert_user(
+        owner_conn,
+        org_id=org_id,
+        email=email,
+        status="active",
+        idp_subject=f"sub-{uuid.uuid4()}",
+    )
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET level_id = :lvl WHERE id = :id"),
+        {"lvl": level_id, "id": user_id},
+    )
+    await owner_conn.commit()
+    return user_id
+
+
+async def test_empty_corpus_of_an_org_without_classified_collections_is_an_incident(
+    owner_conn: AsyncConnection,
+    adapter: PostgresIdentityAdapter,
+) -> None:
+    """La cuarta causa, en su forma de incidente: el corpus entero es inalcanzable.
+
+    Es el estado que deja la Migracion 2 sobre un entorno que YA tenia
+    colecciones y fuentes: `collections.sensitivity` nace NULL, el resolver
+    descarta toda coleccion sin clasificar, y nadie —Admins incluidos— recupera
+    un solo chunk. Sin esta senal el sistema responde exactamente igual que si
+    la pregunta no tuviera respuesta: 200, 0 chunks, cero movimiento en la tasa
+    de error.
+    """
+    org_id = await _fresh_org(owner_conn, "Org con corpus sin clasificar")
+    area_id = await _new_area(owner_conn, org_id=org_id, name="Tecnologia")
+    user_id = await _subject_with_a_content_grant(
+        owner_conn, org_id=org_id, email="corpus-huerfano@example.com", area_id=area_id
+    )
+    # TRES, no una: `"1" in mensaje` es subcadena de cualquier uuid, asi que un
+    # conteo de 1 no distingue una asercion que mide de una que se cuelga del
+    # ruido (el mismo defecto que ya se cazo en la guarda del downgrade).
+    for index in range(3):
+        await _new_collection(owner_conn, org_id=org_id, name=f"Corpus historico {index}")
+
+    with _records_reaching_the_configured_root() as records:
+        identity = await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+    # La identidad se ve SANA. Ese es el punto entero de esta causa.
+    assert identity.access.area_access != ()
+    assert identity.access.collection_ids == ()
+
+    emitted = _empty_corpus_records(records, "org_has_no_classified_collections")
+    assert emitted, (
+        "el corpus entero quedo inalcanzable y no llego NADA al root real: "
+        f"{[r.getMessage() for r in records]}"
+    )
+    assert emitted[0].levelno >= logging.ERROR
+    message = emitted[0].getMessage()
+    assert org_id in message
+    assert "3 unclassified" in message, "la senal debe medir el tamano del corpus huerfano"
+    assert "classify_collection" in message, "la senal debe nombrar la accion del operador"
+
+    # Y NO se colapsa con las tres de cero-acceso: son triages distintos.
+    for zero_access_cause in ("no_subject_assigned", "org_not_seeded", "subject_row_invisible"):
+        assert _zero_access_records(records, zero_access_cause) == []
+
+
+async def test_empty_corpus_with_classified_collections_elsewhere_is_not_noisy(
+    owner_conn: AsyncConnection,
+    adapter: PostgresIdentityAdapter,
+) -> None:
+    """La cuarta causa en su forma ESPERABLE: la org esta sana, el sujeto no alcanza nada.
+
+    `general-query-scope §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error`
+    declara de primera clase al Miembro cuyo Nivel no tiene ninguna carpeta
+    habilitada: el conjunto vacio es una configuracion LEGAL. Emitirlo como
+    incidente entrenaria al operador a ignorar la senal — que es exactamente
+    como se pierde la unica que importa.
+    """
+    org_id = await _fresh_org(owner_conn, "Org sana, sujeto sin carpetas")
+    granted_area = await _new_area(owner_conn, org_id=org_id, name="Tecnologia")
+    other_area = await _new_area(owner_conn, org_id=org_id, name="Marketing")
+    # La org SI tiene carpetas clasificadas... en otra area.
+    await _new_collection(
+        owner_conn,
+        org_id=org_id,
+        name="Marketing - Publico interno",
+        area_id=other_area,
+        sensitivity="publico_interno",
+    )
+    user_id = await _subject_with_a_content_grant(
+        owner_conn, org_id=org_id, email="sin-carpetas@example.com", area_id=granted_area
+    )
+
+    with _records_reaching_the_configured_root() as records:
+        identity = await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+    assert identity.access.area_access != ()
+    assert identity.access.collection_ids == ()
+
+    assert _empty_corpus_records(records, "org_has_no_classified_collections") == [], (
+        "una org con carpetas clasificadas NO es el incidente de corpus inalcanzable"
+    )
+    assert _empty_corpus_records(records, "granted_areas_have_no_classified_collections") == [], (
+        "el caso esperable no debe llegar al root en el nivel de produccion"
+    )
+
+
+async def test_no_empty_corpus_signal_when_the_granted_area_has_its_collection(
+    owner_conn: AsyncConnection,
+    adapter: PostgresIdentityAdapter,
+) -> None:
+    """CONTROL POSITIVO: con la coleccion clasificada, NINGUNA senal de corpus vacio.
+
+    Sin este test, una implementacion que emitiera la senal SIEMPRE pasaria los
+    dos anteriores, y un reporte que se dispara siempre no informa nada. Captura
+    a DEBUG a proposito: el mutante "emitir siempre" cae en la rama esperable,
+    que loguea a DEBUG, y un capturador en nivel de produccion no lo veria.
+    """
+    org_id = await _fresh_org(owner_conn, "Org sana con carpeta alcanzable")
+    area_id = await _new_area(owner_conn, org_id=org_id, name="Tecnologia")
+    await _new_collection(
+        owner_conn,
+        org_id=org_id,
+        name="Tecnologia - Publico interno",
+        area_id=area_id,
+        sensitivity="publico_interno",
+    )
+    user_id = await _subject_with_a_content_grant(
+        owner_conn, org_id=org_id, email="con-carpeta@example.com", area_id=area_id
+    )
+
+    with _records_reaching_the_root_including_debug() as records:
+        identity = await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+    # Lo que hace NO VACUO al control: el conjunto autorizado no es vacio.
+    assert identity.access.collection_ids != ()
+    assert _any_empty_corpus_record(records) == [], (
+        "se emitio una senal de corpus vacio para un sujeto que SI alcanza su "
+        f"coleccion: {[r.getMessage() for r in _any_empty_corpus_record(records)]}"
+    )
+
+
+async def test_a_zero_access_subject_does_not_also_emit_the_empty_corpus_signal(
+    owner_conn: AsyncConnection,
+    adapter: PostgresIdentityAdapter,
+) -> None:
+    """Las dos familias son EXCLUYENTES, y esa exclusion es codigo, no coincidencia.
+
+    Sin grants, `collection_ids` tambien sale vacio por construccion. Si la
+    deteccion nueva no fuera una rama `elif` de la vieja, TODO usuario de
+    cero-acceso emitiria ademas un incidente de corpus vacio — dos senales para
+    un solo estado, y la mitad de ellas mintiendo sobre la causa.
+    """
+    org_id = await _fresh_org(owner_conn, "Org sin sembrar, sin corpus")
+    user_id = await _insert_user(
+        owner_conn,
+        org_id=org_id,
+        email="sin-sujeto-ni-corpus@example.com",
+        status="active",
+        idp_subject="sub-sin-sujeto-ni-corpus",
+    )
+
+    with _records_reaching_the_root_including_debug() as records:
+        identity = await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+    assert identity.access.area_access == ()
+    assert _zero_access_records(records, "org_not_seeded"), (
+        "el caso sigue siendo cero-acceso y esa senal no puede desaparecer"
+    )
+    assert _any_empty_corpus_record(records) == [], (
+        "un sujeto SIN identidad no es un caso de corpus inalcanzable"
+    )
+
+
+def test_the_empty_corpus_causes_are_a_separate_catalogue_from_zero_access() -> None:
+    """Cuatro causas, dos campos, cero solapamiento de etiquetas.
+
+    El requirement `el-estado-cero-acceso-distingue-sus-tres-causas-en-los-logs`
+    exige que `ZERO_ACCESS_CAUSES` tenga EXACTAMENTE tres etiquetas. La cuarta
+    causa vive en su propio catalogo y su propio campo (`empty_corpus_cause`)
+    justamente para no falsificarlo — y porque un operador que filtra
+    `zero_access_cause` esta buscando "esta persona no tiene identidad", no
+    "esta persona tiene identidad y el corpus no esta".
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.identity_adapter import (
+        EMPTY_CORPUS_CAUSES,
+        ZERO_ACCESS_CAUSES,
+    )
+
+    assert set(EMPTY_CORPUS_CAUSES) == {
+        "org_has_no_classified_collections",
+        "granted_areas_have_no_classified_collections",
+    }
+    assert set(EMPTY_CORPUS_CAUSES) & set(ZERO_ACCESS_CAUSES) == set()
+    assert len(ZERO_ACCESS_CAUSES) == 3

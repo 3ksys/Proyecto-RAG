@@ -1,4 +1,18 @@
-"""Router for GET /projects (returns name+id for projects in the token claims)."""
+"""Router for GET /projects: name+id de cada COLECCION del acceso resuelto.
+
+Dos correcciones sobre lo que esta linea decia antes — "returns name+id for
+projects in the token claims" — y las dos importaban:
+
+* LA FUENTE NO ES EL TOKEN. Es ``AccessProfile.collection_ids``, resuelto en
+  Postgres por request (ADR-038). Leia ``claims.project_ids`` hasta PR2b; el
+  docstring de ``list_projects`` ya contaba el cambio y por que no podia
+  esperar a 2b.4, mientras esta linea seguia anunciando la fuente vieja.
+* NO SON "projects". El SQL de abajo consulta ``collections``, y desde PR4
+  ``project`` nombra OTRA cosa en este backend (``personal_projects``, el
+  agrupador personal). La ruta sigue siendo ``/projects`` porque renombrarla es
+  la Decision 5, todavia abierta — el path es lo unico que quedo con el nombre
+  viejo, no el contenido.
+"""
 
 from __future__ import annotations
 
@@ -7,10 +21,14 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from mobeats_kb.api.middleware.auth import get_current_claims
+from mobeats_kb.api.middleware.auth import (
+    get_current_access_profile,
+    get_current_claims,
+)
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
+from mobeats_kb.ports.identity_port import AccessProfile
 
 router = APIRouter()
 
@@ -28,20 +46,33 @@ class ProjectInfo(BaseModel):
 )
 async def list_projects(
     claims: Claims = Depends(get_current_claims),
+    access: AccessProfile = Depends(get_current_access_profile),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> list[ProjectInfo]:
-    """Return id + name for each project_id in the JWT claims."""
-    if not claims.project_ids:
+    """Return id + name for each collection in the caller's RESOLVED access set.
+
+    PR2b: leia ``claims.project_ids``, o sea el conjunto que el token cargaba.
+    Ahora lee ``AccessProfile.collection_ids``, resuelto en Postgres por request
+    (ADR-038) — la MISMA fuente que autoriza los otros 13 endpoints. Que sea la
+    misma es lo que impide que este listado muestre una carpeta que
+    ``require()`` despues rechaza.
+
+    POR QUE NO PODIA ESPERAR A 2b.4: cuando ``role_grants`` se dropea,
+    ``claims.project_ids`` queda en ``()`` para todo el mundo. Este endpoint no
+    habria fallado — habria devuelto ``[]``, o sea "no tenes ninguna carpeta",
+    en silencio y con 200.
+    """
+    if not access.collection_ids:
         return []
 
-    ids = list(claims.project_ids)
+    ids = list(access.collection_ids)
 
     async with sm() as session:
         async with session.begin():
             conn = await session.connection()
             await set_tenant_guc(conn, claims)
             result = await conn.execute(
-                text("SELECT id, name FROM projects WHERE id = ANY(:ids)"),
+                text("SELECT id, name FROM collections WHERE id = ANY(:ids)"),
                 {"ids": ids},
             )
             rows = result.fetchall()

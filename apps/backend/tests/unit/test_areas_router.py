@@ -1,0 +1,395 @@
+"""Unit tests: ``GET /areas`` — el catalogo ASIGNABLE de Areas (PR3b, unidad 1).
+
+Spec: api-endpoints
+  §get-areas-catalogo-asignable-con-niveles-y-subareas
+
+STRICT TDD: escrito PRIMERO (RED) — ``api/schemas/areas.py``,
+``api/routers/areas.py`` y su linea de ``include_router`` no existian.
+
+POR QUE ESTE ENDPOINT NO SE PUEDE REEMPLAZAR DERIVANDO EL CATALOGO DE
+``GET /users``
+----------------------------------------------------------------------
+Es la trampa de arranque que este archivo existe para cerrar. Las opciones de
+FILTRO de la pantalla de gestion se pueden derivar de las filas ya cargadas
+—solo se puede filtrar lo que se cargo—, pero las opciones ASIGNABLES no: la
+PRIMERA persona de un Area no seria creable nunca (ningun usuario cargado la
+nombra) y un Area recien creada seria invisible. Las dos derivaciones se ven
+iguales y solo una es valida.
+
+Molde de este archivo: ``tests/unit/test_users_router.py`` — un sessionmaker
+mockeado devuelve filas fijas, asi que la frontera de autorizacion y el
+contrato de respuesta se verifican SIN Docker y SIN testcontainers.
+
+LO QUE ESTE ARCHIVO NO PUEDE AFIRMAR, y por eso hay un modulo de integracion
+----------------------------------------------------------------------------
+El spy devuelve las filas que el test le pone, asi que la propiedad "las dos
+relaciones 1-a-N se agrupan sin producto cartesiano" es del SQL y no del
+handler: contra un doble seria verde con una sola consulta con dos JOIN, que
+en Postgres devolveria 3x2 filas duplicadas. Eso vive en
+``tests/integration/test_areas_catalog.py``.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+from fastapi.testclient import TestClient
+
+from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
+from mobeats_kb.api.main import app
+from mobeats_kb.ports.auth_port import Claims
+from mobeats_kb.ports.identity_port import AccessProfile, ResolvedIdentity
+
+_BEARER = {"Authorization": "Bearer some.valid.token"}
+_ORG_ID = str(uuid.uuid4())
+_ADMIN_ID = str(uuid.uuid4())
+
+_RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+_PROBLEM_CT = "application/problem+json"
+
+#: El permiso que gatea este endpoint. NO es el de gestion de usuarios: quien
+#: asigna sujeto necesita ver las Areas, asi que el piso es esta clave (ver el
+#: requirement y el docstring del router para el detalle de la eleccion).
+_ASSIGN_SUBJECT = "asignar_area_subarea_nivel"
+_MANAGE_USERS = "crear_editar_desactivar_usuarios"
+
+_AREA_TECH = str(uuid.uuid4())
+_AREA_MKT = str(uuid.uuid4())
+_LEVEL_1 = str(uuid.uuid4())
+_LEVEL_2 = str(uuid.uuid4())
+_LEVEL_3 = str(uuid.uuid4())
+_SUBAREA_A = str(uuid.uuid4())
+_SUBAREA_B = str(uuid.uuid4())
+
+
+# ---------------------------------------------------------------------------
+# Fake connection + sessionmaker — same shape as test_users_router.py
+# ---------------------------------------------------------------------------
+
+
+class _FakeResult:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[Any]:
+        return list(self._rows)
+
+    def first(self) -> Any:
+        return self._rows[0] if self._rows else None
+
+
+class _Row:
+    def __init__(self, **fields: Any) -> None:
+        self.__dict__.update(fields)
+
+
+class _SpyConnection:
+    """Registra cada statement; las filas fijas las consumen SOLO los statements
+    de negocio (``set_config`` no consume nada de la cola).
+    """
+
+    def __init__(self, results: list[list[Any]]) -> None:
+        self._results = list(results)
+        self.executions: list[tuple[str, Any]] = []
+
+    async def execute(self, statement: Any, parameters: Any = None) -> _FakeResult:
+        sql = str(statement)
+        self.executions.append((sql, parameters))
+        if "set_config" in sql.lower():
+            return _FakeResult([])
+        rows = self._results.pop(0) if self._results else []
+        return _FakeResult(rows)
+
+    @property
+    def statements(self) -> list[str]:
+        return [sql for sql, _params in self.executions]
+
+
+def _make_sessionmaker(spy: _SpyConnection) -> Any:
+    session = AsyncMock()
+    session.connection = AsyncMock(return_value=spy)
+
+    begin_ctx = AsyncMock()
+    begin_ctx.__aenter__ = AsyncMock(return_value=None)
+    begin_ctx.__aexit__ = AsyncMock(return_value=False)
+    session.begin = MagicMock(return_value=begin_ctx)
+
+    session_ctx = AsyncMock()
+    session_ctx.__aenter__ = AsyncMock(return_value=session)
+    session_ctx.__aexit__ = AsyncMock(return_value=False)
+    return MagicMock(return_value=session_ctx)
+
+
+class _SubjectResolver:
+    def __init__(self, *, user_id: str, is_admin: bool, admin_permissions: tuple[str, ...]) -> None:
+        self._user_id = user_id
+        self._is_admin = is_admin
+        self._admin_permissions = admin_permissions
+
+    async def resolve(
+        self, *, email: str, sub: str, iat: int | None, raw: dict[str, Any] | None = None
+    ) -> ResolvedIdentity:
+        del email, sub, iat, raw
+        return ResolvedIdentity(
+            user_id=self._user_id,
+            org_id=_ORG_ID,
+            status="active",
+            email="areas-router@test.invalid",
+            display_name="Areas Router Test",
+            access=AccessProfile(
+                is_admin=self._is_admin,
+                admin_permissions=self._admin_permissions,
+            ),
+        )
+
+
+def _override(
+    *,
+    sub: str = _ADMIN_ID,
+    is_admin: bool = True,
+    admin_permissions: tuple[str, ...] = (_MANAGE_USERS, _ASSIGN_SUBJECT),
+) -> None:
+    mock_auth = AsyncMock()
+    mock_auth.verify_token.return_value = Claims(
+        sub=sub,
+        org_id=_ORG_ID,
+        project_ids=(),
+        roles={},
+        jti="jti-areas",
+        exp=9_999_999_999,
+    )
+    app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    app.dependency_overrides[get_identity_resolver] = lambda: _SubjectResolver(
+        user_id=sub, is_admin=is_admin, admin_permissions=admin_permissions
+    )
+
+
+def _cleanup() -> None:
+    app.dependency_overrides.clear()
+
+
+def _install_rows(*, areas: list[Any], levels: list[Any], subareas: list[Any]) -> _SpyConnection:
+    from mobeats_kb.api.dependencies import get_sessionmaker
+
+    spy = _SpyConnection([areas, levels, subareas])
+    app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+    return spy
+
+
+# ---------------------------------------------------------------------------
+# Autorizacion
+# ---------------------------------------------------------------------------
+
+
+def test_get_areas_without_the_assignment_permission_returns_403() -> None:
+    """spec api-endpoints §get-areas-catalogo-asignable-con-niveles-y-subareas.
+
+    El llamante **es** Admin y **si** tiene la gestion de usuarios: el unico eje
+    que falla es la clave de asignacion. Con un llamante que no fuera Admin, el
+    403 llegaria por la disyuncion de sujetos y el test seria verde sin probar
+    el permiso que dice probar (la misma leccion que el 403 del PATCH).
+    """
+    _override(is_admin=True, admin_permissions=(_MANAGE_USERS,))
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.get("/areas", headers=_BEARER)
+        assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+        assert set(resp.json().keys()) == _RFC7807_KEYS
+    finally:
+        _cleanup()
+
+
+def test_get_areas_is_not_gated_by_the_user_management_permission() -> None:
+    """El permiso MUST NOT ser mas restrictivo que ``asignar_area_subarea_nivel``.
+
+    Un administrador que SOLO tiene la clave de asignacion —y NO la de gestion
+    de usuarios— MUST poder leer el catalogo: es exactamente la persona que
+    tiene que elegir Area y Nivel para una fila que ya existe. Este test es lo
+    que fija la eleccion del permiso; sin el, gatear con
+    ``crear_editar_desactivar_usuarios`` pasaria el resto de la suite.
+    """
+    _override(is_admin=True, admin_permissions=(_ASSIGN_SUBJECT,))
+    try:
+        _install_rows(areas=[], levels=[], subareas=[])
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.get("/areas", headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        assert resp.json() == {"areas": []}
+    finally:
+        _cleanup()
+
+
+def test_get_areas_sets_the_tenant_guc_before_any_business_sql() -> None:
+    """RLS: la GUC del tenant va ANTES de la primera consulta de negocio.
+
+    Sin esta asercion, un handler que consultara las tres tablas sin fijar
+    ``app.current_org_id`` devolveria cero filas —o, con la GUC de otro
+    request, las de otra organizacion— y el test del payload seguiria verde
+    porque el spy no aplica RLS.
+    """
+    _override()
+    try:
+        spy = _install_rows(areas=[], levels=[], subareas=[])
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.get("/areas", headers=_BEARER)
+        assert resp.status_code == 200, resp.text
+        assert spy.statements, "el handler no ejecuto ninguna consulta"
+        assert "set_config" in spy.statements[0].lower(), (
+            f"la primera sentencia MUST ser la GUC del tenant, fue: {spy.statements[0]!r}"
+        )
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# Contrato de respuesta
+# ---------------------------------------------------------------------------
+
+
+def test_get_areas_returns_each_area_with_its_levels_and_subareas() -> None:
+    """spec api-endpoints §get-areas-catalogo-asignable-con-niveles-y-subareas.
+
+    Los tres selectores de la pantalla —Area, Nivel, Sub-area— salen de UN
+    request. El caso tiene DOS areas y las filas hijas vienen entremezcladas a
+    proposito: un agrupador que se apoyara en que las filas llegan ordenadas por
+    area colgaria las de la segunda area en la primera.
+    """
+    _override()
+    try:
+        spy = _install_rows(
+            areas=[
+                _Row(id=_AREA_MKT, name="Marketing"),
+                _Row(id=_AREA_TECH, name="Tecnologia"),
+            ],
+            levels=[
+                _Row(id=_LEVEL_1, area_id=_AREA_TECH, level_number=1, alias=None),
+                _Row(id=_LEVEL_2, area_id=_AREA_MKT, level_number=1, alias="Base"),
+                _Row(id=_LEVEL_3, area_id=_AREA_TECH, level_number=2, alias="Jefatura"),
+            ],
+            subareas=[
+                _Row(id=_SUBAREA_B, area_id=_AREA_TECH, name="Plataforma"),
+                _Row(id=_SUBAREA_A, area_id=_AREA_MKT, name="Contenidos"),
+            ],
+        )
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.get("/areas", headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        body = resp.json()
+
+        # El ORDEN de las areas es el de la consulta, no el de insercion del
+        # fixture: el handler MUST NOT reordenar lo que el SELECT ya ordeno.
+        assert [area["name"] for area in body["areas"]] == ["Marketing", "Tecnologia"]
+
+        by_id = {area["id"]: area for area in body["areas"]}
+        tech = by_id[_AREA_TECH]
+        assert tech["levels"] == [
+            {"id": _LEVEL_1, "level_number": 1, "alias": None},
+            {"id": _LEVEL_3, "level_number": 2, "alias": "Jefatura"},
+        ]
+        assert tech["subareas"] == [{"id": _SUBAREA_B, "name": "Plataforma"}]
+
+        mkt = by_id[_AREA_MKT]
+        assert mkt["levels"] == [{"id": _LEVEL_2, "level_number": 1, "alias": "Base"}]
+        assert mkt["subareas"] == [{"id": _SUBAREA_A, "name": "Contenidos"}]
+
+        # Non-vacuity: tres consultas de negocio, una por relacion. Con UNA sola
+        # consulta con dos JOIN el payload de arriba se puede reconstruir igual
+        # contra un doble, y en Postgres devolveria el producto cartesiano.
+        business = [sql for sql in spy.statements if "set_config" not in sql.lower()]
+        assert len(business) == 3, (
+            "el catalogo MUST resolverse con tres consultas (areas, niveles, "
+            f"sub-areas) y no con un JOIN cartesiano; se ejecutaron {len(business)}"
+        )
+    finally:
+        _cleanup()
+
+
+def test_get_areas_returns_an_area_without_subareas_as_an_empty_list() -> None:
+    """Una Area sin Sub-areas MUST traer ``subareas: []``, no faltar el campo.
+
+    Y no es un caso de borde teorico: ``subareas`` nace vacia y NO tiene ningun
+    escritor todavia (cero ``INSERT INTO subareas`` en ``src/`` y en las
+    migraciones), asi que **hoy este es el caso NORMAL en todo despliegue**. Si
+    el campo faltara o llegara ``null``, el selector de Sub-area del alta
+    reventaria justo en el unico estado que existe.
+    """
+    _override()
+    try:
+        _install_rows(
+            areas=[_Row(id=_AREA_TECH, name="Tecnologia")],
+            levels=[
+                _Row(id=_LEVEL_1, area_id=_AREA_TECH, level_number=1, alias=None),
+                _Row(id=_LEVEL_2, area_id=_AREA_TECH, level_number=2, alias=None),
+                _Row(id=_LEVEL_3, area_id=_AREA_TECH, level_number=3, alias=None),
+            ],
+            subareas=[],
+        )
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.get("/areas", headers=_BEARER)
+        assert resp.status_code == 200, resp.text
+        area = resp.json()["areas"][0]
+        assert area["subareas"] == []
+        assert len(area["levels"]) == 3
+    finally:
+        _cleanup()
+
+
+def test_get_areas_does_not_fabricate_the_three_fixed_levels() -> None:
+    """Los Niveles son fijos —3 por Area— y aun asi se DEVUELVEN los que HAY.
+
+    La tentacion es sintetizar los tres desde el numero, dado que el modelo los
+    declara fijos y creados con el Area. Seria un id inventado: el selector
+    mandaria un ``level_id`` que no existe y ``POST /users`` responderia 422
+    ``unknown area or level``. Un Area con dos Niveles en la base devuelve DOS.
+    """
+    _override()
+    try:
+        _install_rows(
+            areas=[_Row(id=_AREA_TECH, name="Tecnologia")],
+            levels=[
+                _Row(id=_LEVEL_1, area_id=_AREA_TECH, level_number=1, alias=None),
+                _Row(id=_LEVEL_2, area_id=_AREA_TECH, level_number=3, alias=None),
+            ],
+            subareas=[],
+        )
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.get("/areas", headers=_BEARER)
+        assert resp.status_code == 200, resp.text
+        levels = resp.json()["areas"][0]["levels"]
+        assert [level["level_number"] for level in levels] == [1, 3], (
+            "MUST devolver los Niveles que existen, no tres sintetizados"
+        )
+    finally:
+        _cleanup()
+
+
+def test_get_areas_drops_orphan_children_instead_of_inventing_an_area() -> None:
+    """Un Nivel o una Sub-area cuya Area NO vino MUST NOT crear un area en el payload.
+
+    Es el modo de falla de agrupar con un ``defaultdict`` sobre las filas hijas:
+    una fila hija de un ``area_id`` ausente —lo que RLS produce si las politicas
+    de las tres tablas divergieran— fabricaria un Area sin nombre. Mejor un hijo
+    de menos que un Area inventada con ``name: null``.
+    """
+    _override()
+    try:
+        _install_rows(
+            areas=[_Row(id=_AREA_TECH, name="Tecnologia")],
+            levels=[
+                _Row(id=_LEVEL_1, area_id=_AREA_TECH, level_number=1, alias=None),
+                _Row(id=_LEVEL_2, area_id=_AREA_MKT, level_number=1, alias=None),
+            ],
+            subareas=[_Row(id=_SUBAREA_A, area_id=_AREA_MKT, name="Huerfana")],
+        )
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.get("/areas", headers=_BEARER)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert [area["id"] for area in body["areas"]] == [_AREA_TECH]
+        assert body["areas"][0]["levels"] == [{"id": _LEVEL_1, "level_number": 1, "alias": None}]
+        assert body["areas"][0]["subareas"] == []
+    finally:
+        _cleanup()

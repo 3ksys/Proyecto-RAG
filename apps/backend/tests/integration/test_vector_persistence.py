@@ -88,7 +88,7 @@ async def _insert_org(conn: AsyncConnection, org_id: str, name: str) -> None:
 async def _insert_project(conn: AsyncConnection, project_id: str, org_id: str, name: str) -> None:
     """Insert a project under the given org (GUC must already be set)."""
     await conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": project_id, "org": org_id, "n": name},
     )
 
@@ -104,7 +104,7 @@ async def _insert_source(
     """Insert a source row. GUC must be set to org_id before calling."""
     await conn.execute(
         sa.text(
-            "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+            "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
             "VALUES (:id, :org, :proj, :name, :stype)"
         ),
         {"id": source_id, "org": org_id, "proj": project_id, "name": name, "stype": source_type},
@@ -875,7 +875,7 @@ async def test_embedding_column_rejects_wrong_dimension(
             await owner_conn.execute(
                 sa.text(
                     "INSERT INTO chunks "
-                    "(id, org_id, project_id, source_id, text, source_type, chunk_index, embedding) "
+                    "(id, org_id, collection_id, source_id, text, source_type, chunk_index, embedding) "
                     "VALUES (:id, :org, :proj, :src, :text, :stype, :cidx, "
                     "CAST(:emb AS vector))"
                 ),

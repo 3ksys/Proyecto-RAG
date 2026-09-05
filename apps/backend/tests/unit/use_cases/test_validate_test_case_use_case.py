@@ -65,7 +65,7 @@ async def test_validate_use_case_execute_accepts_dict_test_case():
         )
         result = await uc.execute(
             test_case={"title": "TC-1", "steps": []},
-            project_id="proj-1",
+            collection_ids=("proj-1",),
             org_id="org-1",
             top_k=10,
         )
@@ -87,7 +87,7 @@ async def test_validate_use_case_execute_rejects_str_test_case():
     with pytest.raises(TypeError):
         await uc.execute(
             test_case="not a dict",  # type: ignore[arg-type]
-            project_id="proj-1",
+            collection_ids=("proj-1",),
             org_id="org-1",
         )
 
@@ -118,7 +118,7 @@ async def test_validate_use_case_maps_full_graph_result():
         )
         result = await uc.execute(
             test_case={"title": "TC-2"},
-            project_id="proj-1",
+            collection_ids=("proj-1",),
             org_id="org-1",
         )
 
@@ -154,7 +154,7 @@ async def test_validate_use_case_returns_none_confidence_when_missing():
         )
         result = await uc.execute(
             test_case={"title": "TC-3"},
-            project_id="proj-1",
+            collection_ids=("proj-1",),
             org_id="org-1",
         )
 
@@ -215,7 +215,7 @@ async def test_validate_passes_fast_to_analyzer_keeps_validator_primary():
             retrieval=MagicMock(),
             fast_llm=fast,
         )
-        await uc.execute(test_case={"title": "TC"}, project_id="p", org_id="o")
+        await uc.execute(test_case={"title": "TC"}, collection_ids=("p",), org_id="o")
 
     assert captured["llm"] is llm
     assert captured["query_analyzer_llm"] is fast
@@ -263,7 +263,7 @@ async def test_validate_use_case_builds_graph_with_guard_disabled():
         uc = ValidateTestCaseUseCase(
             embedding=MagicMock(), search=MagicMock(), llm=MagicMock(), retrieval=MagicMock()
         )
-        await uc.execute(test_case={"title": "TC"}, project_id="p", org_id="o")
+        await uc.execute(test_case={"title": "TC"}, collection_ids=("p",), org_id="o")
 
     assert captured.get("aggregate_guard_enabled") is False
     assert captured.get("source_format_reader") is None
@@ -311,7 +311,7 @@ async def test_validate_use_case_survives_aggregate_misclassification_with_no_re
     uc = ValidateTestCaseUseCase(embedding=embedding, search=search, llm=llm, retrieval=retrieval)
 
     # Must NOT raise (no AttributeError from a None source_format_reader).
-    result = await uc.execute(test_case={"title": "TC"}, project_id="p", org_id="o")
+    result = await uc.execute(test_case={"title": "TC"}, collection_ids=("p",), org_id="o")
 
     # Degrades to generator (is_valid absent) — same class of pre-existing behavior
     # as a "query" misclassification, not a new crash.

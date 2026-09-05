@@ -18,9 +18,10 @@ from typing import Any
 import pytest
 
 from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import (
+    COLLECTION_FILTER_FIELD,
     OpenSearchSearchAdapter,
 )
-from mobeats_kb.ports.search_port import SearchPort
+from mobeats_kb.ports.search_port import SearchPort, StaleSearchIndexError
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -31,7 +32,7 @@ _INDEX = "mobeats-kb-chunks-test"
 _FULL_DOC: dict[str, Any] = {
     "text": "inteligencia artificial para todos",
     "org_id": "uuid-org-A",
-    "project_id": "uuid-proj-1",
+    COLLECTION_FILTER_FIELD: "uuid-proj-1",
     "source_id": "uuid-src-1",
     "chunk_index": 0,
     "language": "es",
@@ -117,8 +118,17 @@ async def test_index_creates_mapping_with_bm25_text_and_tenant_metadata(
     # text field must be analysed (type=text, not keyword)
     assert props["text"]["type"] == "text"
     # tenant metadata fields must be keywords (exact filter, not analysed)
-    for field in ("org_id", "project_id", "source_id", "language"):
+    for field in ("org_id", COLLECTION_FILTER_FIELD, "source_id", "language"):
         assert props[field]["type"] == "keyword", f"{field} must be keyword"
+    # PR3: the field the retrieval filter names MUST exist in the mapping. A
+    # `terms` clause on an unmapped field matches NOTHING, so the mismatch would
+    # be fail-closed and MUTE — every lexical search returning 0 hits with no
+    # error. `ensure_index` now verifies this too; the assertion is repeated here
+    # because a guard and its own test failing together is how a stale mapping
+    # gets waved through.
+    assert COLLECTION_FILTER_FIELD in props, (
+        f"{COLLECTION_FILTER_FIELD!r} missing from the mapping; got {sorted(props)!r}"
+    )
     assert props["chunk_index"]["type"] == "integer"
 
 
@@ -157,7 +167,7 @@ async def test_indexed_document_preserves_all_tenant_metadata(
     doc = {
         "text": "hello world",
         "org_id": "uuid-org-A",
-        "project_id": "uuid-proj-1",
+        COLLECTION_FILTER_FIELD: "uuid-proj-1",
         "source_id": "uuid-src-99",
         "chunk_index": 3,
         "language": "en",
@@ -268,7 +278,13 @@ async def test_lexical_search_method_exists_and_is_not_stub(
     index_name = f"{_INDEX}-lex-stub-check"
     await adapter.ensure_index(index_name)
 
-    results = await adapter.lexical_search(index_name, "anything")
+    # Un filtro de coleccion es OBLIGATORIO desde PR3. Esta llamada pasaba SIN
+    # filtros hasta ahora, o sea que recorria el indice compartido completo — el
+    # test que documentaba "no es un stub" era tambien el que demostraba que la
+    # guarda hacia falta.
+    results = await adapter.lexical_search(
+        index_name, "anything", filters={COLLECTION_FILTER_FIELD: ["uuid-proj-1"]}
+    )
     assert isinstance(results, list)
 
 
@@ -330,7 +346,12 @@ async def test_lexical_search_includes_chunk_id_in_hits(
     await adapter.index(index_name, doc2_id, doc2)
     await adapter._client.indices.refresh(index=index_name)
 
-    hits = await adapter.lexical_search(index_name, "neural networks", size=2)
+    hits = await adapter.lexical_search(
+        index_name,
+        "neural networks",
+        size=2,
+        filters={COLLECTION_FILTER_FIELD: ["uuid-proj-1"]},
+    )
 
     assert len(hits) >= 1, "Expected at least 1 hit for 'neural networks'"
     for hit in hits:
@@ -342,7 +363,7 @@ async def test_lexical_search_includes_chunk_id_in_hits(
         # _source fields must still be present (additive change, not destructive)
         assert "text" in hit
         assert "org_id" in hit
-        assert "project_id" in hit
+        assert COLLECTION_FILTER_FIELD in hit
         # B5 F3: source_url must round-trip so the reranker can cite lexical-only hits.
         assert hit["source_url"] == "https://example.com/docs/ia.pdf"
 
@@ -370,5 +391,163 @@ async def test_lexical_search_returns_empty_list_on_no_results(
         index_name,
         "zxqwerty1234nonexistentterm",
         size=10,
+        filters={COLLECTION_FILTER_FIELD: ["uuid-proj-1"]},
+    )
+    assert results == []
+
+
+# ---------------------------------------------------------------------------
+# Requirement: la-rama-lexica-rechaza-una-consulta-sin-filtro-de-coleccion
+# (read-path half — areas-niveles-proyectos-mvp1 PR3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_terms_clause_on_an_unmapped_field_matches_nothing_without_raising(
+    opensearch_container: dict[str, Any],
+) -> None:
+    """MEASURE the premise the whole fix rests on, instead of assuming it.
+
+    Everything downstream — the adapter guard, the retriever's degradation
+    reason, the runbook — is built on one claim about OpenSearch: a ``terms``
+    filter on a field the mapping does not declare is NOT an error, it simply
+    matches nothing. If that claim were false (say it answered 400) the existing
+    ``except`` in the retriever would already have caught the condition and none
+    of this work would be needed.
+
+    So this test asserts the DEFECT, not the fix: raw client, old mapping,
+    HTTP 200, zero hits, no exception.
+    """
+    adapter = _make_adapter(opensearch_container)
+    index_name = f"{_INDEX}-premise-unmapped-terms"
+
+    # An index created BEFORE the project_id -> collection_id rename.
+    await adapter._client.indices.create(
+        index=index_name,
+        body={
+            "mappings": {
+                "properties": {
+                    "text": {"type": "text"},
+                    "org_id": {"type": "keyword"},
+                    "project_id": {"type": "keyword"},
+                }
+            }
+        },
+    )
+    await adapter._client.index(
+        index=index_name,
+        id="doc-pre-rename",
+        body={"text": "inteligencia artificial", "org_id": "uuid-org-A", "project_id": "p-1"},
+    )
+    await adapter._client.indices.refresh(index=index_name)
+
+    body = {
+        "query": {
+            "bool": {
+                "must": [{"match": {"text": "inteligencia"}}],
+                "filter": [{"terms": {COLLECTION_FILTER_FIELD: ["p-1"]}}],
+            }
+        },
+        "size": 10,
+    }
+    resp = await adapter._client.search(index=index_name, body=body)
+
+    assert resp["hits"]["hits"] == [], (
+        "PREMISE BROKEN: a terms clause on an unmapped field returned hits. "
+        "If OpenSearch ever starts matching here, the stale-index guard is "
+        "solving a problem that no longer exists."
+    )
+    # And the control: the SAME document IS reachable through the mapped field,
+    # so the empty result above is caused by the unmapped field and not by the
+    # document, the analyzer or the refresh.
+    control = await adapter._client.search(
+        index=index_name,
+        body={
+            "query": {
+                "bool": {
+                    "must": [{"match": {"text": "inteligencia"}}],
+                    "filter": [{"terms": {"project_id": ["p-1"]}}],
+                }
+            },
+            "size": 10,
+        },
+    )
+    assert len(control["hits"]["hits"]) == 1, (
+        "the control MUST find the document through the OLD field; without it "
+        "this test would pass on an empty index and prove nothing"
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_lexical_search_on_a_pre_rename_index_raises_instead_of_answering_empty(
+    opensearch_container: dict[str, Any],
+) -> None:
+    """The adapter MUST turn that silent empty answer into ``StaleSearchIndexError``.
+
+    Same index shape as the test above, now through ``lexical_search``. Note the
+    index is created directly with the old mapping and ``ensure_index`` is never
+    called: that is precisely the deployment this defect describes — one whose
+    index predates the rename and where nothing has been ingested since, so the
+    write-path guard has never run.
+    """
+    adapter = _make_adapter(opensearch_container)
+    index_name = f"{_INDEX}-stale-read-path"
+
+    await adapter._client.indices.create(
+        index=index_name,
+        body={
+            "mappings": {
+                "properties": {
+                    "text": {"type": "text"},
+                    "org_id": {"type": "keyword"},
+                    "project_id": {"type": "keyword"},
+                }
+            }
+        },
+    )
+    await adapter._client.index(
+        index=index_name,
+        id="doc-pre-rename",
+        body={"text": "inteligencia artificial", "org_id": "uuid-org-A", "project_id": "p-1"},
+    )
+    await adapter._client.indices.refresh(index=index_name)
+
+    with pytest.raises(StaleSearchIndexError) as excinfo:
+        await adapter.lexical_search(
+            index_name,
+            "inteligencia",
+            size=10,
+            filters={"org_id": "uuid-org-A", COLLECTION_FILTER_FIELD: ["p-1"]},
+        )
+
+    assert "backfill_search_index" in str(excinfo.value)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_lexical_search_on_a_current_index_still_answers_empty_quietly(
+    opensearch_container: dict[str, Any],
+) -> None:
+    """The control against a real cluster: a healthy index keeps returning ``[]``.
+
+    ``test_lexical_search_returns_empty_list_on_no_results`` above covers the
+    same contract, but this one exists next to the stale case on purpose: the two
+    differ ONLY in the index mapping, which is what makes the pair evidence that
+    the guard keys on staleness and not on emptiness.
+    """
+    adapter = _make_adapter(opensearch_container)
+    index_name = f"{_INDEX}-healthy-quiet"
+
+    await adapter.ensure_index(index_name)
+    await adapter.index(index_name, "doc-1", {**_FULL_DOC, "text": "completamente diferente"})
+    await adapter._client.indices.refresh(index=index_name)
+
+    results = await adapter.lexical_search(
+        index_name,
+        "zxqwerty1234nonexistentterm",
+        size=10,
+        filters={"org_id": "uuid-org-A", COLLECTION_FILTER_FIELD: ["uuid-proj-1"]},
     )
     assert results == []

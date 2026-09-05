@@ -186,13 +186,17 @@ describe("ShareConversationModal — confirm step (F.27)", () => {
     const onOpenChange = vi.fn();
     const onShare = vi
       .fn()
-      .mockRejectedValue(new Error("El destinatario no tiene acceso a esta colección."));
+      .mockRejectedValue(
+        new Error("Solo se puede compartir con personas de tu misma área y nivel.")
+      );
     const { user } = await advanceToConfirm({ onOpenChange, onShare });
 
     await user.click(screen.getByRole("button", { name: /^compartir$/i }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("El destinatario no tiene acceso a esta colección.");
+    expect(alert).toHaveTextContent(
+      "Solo se puede compartir con personas de tu misma área y nivel."
+    );
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 

@@ -31,7 +31,7 @@ from fastapi import Depends, HTTPException, Request, status
 from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.ports.auth_port import AuthPort, Claims
-from mobeats_kb.ports.identity_port import IdentityResolverPort
+from mobeats_kb.ports.identity_port import AccessProfile, IdentityResolverPort
 
 # Every 401 from the auth layer advertises the Bearer scheme (RFC 6750).
 _WWW_AUTHENTICATE = {"WWW-Authenticate": "Bearer"}
@@ -135,20 +135,40 @@ async def get_current_claims(
     claims = Claims(
         sub=identity.user_id,
         org_id=identity.org_id,
-        project_ids=identity.project_ids,
-        roles=identity.roles,
+        # PR2b (2b.4): ESTOS DOS YA NO SON ENTRADA DE AUTORIZACION, Y VUELVEN A
+        # SALIR DEL TOKEN.
+        #
+        # Salian de `identity.project_ids`/`identity.roles`, resueltos de
+        # `role_grants` — la tabla que 2b.4 dropea. Lo que autoriza ahora es el
+        # `AccessProfile` (`request.state.identity_access`, mas abajo), resuelto
+        # en Postgres por request: ADR-038 sigue en pie y de hecho se endurece,
+        # porque el eje que el token cargaba dejo de tener cualquier efecto.
+        #
+        # Se conservan como PASSTHROUGH del token en vez de vaciarse a `()`/`{}`
+        # por dos razones. La primera es honesta: `()` seria una AFIRMACION
+        # ("esta persona no es miembro de nada") y el passthrough no afirma nada
+        # mas que "esto decia el token". La segunda es de alcance: varios tests
+        # de AUTENTICACION —que es lo que sigue existiendo— asertan que los
+        # custom claims cruzan el borde intactos, y retirar los campos del
+        # dataclass es un barrido de 29 archivos que enterraria este cambio.
+        #
+        # Lo que impide que alguien vuelva a autorizar con ellos NO es este
+        # comentario: es `test_no_production_module_authorizes_on_claims_project_ids`,
+        # que falla si cualquier modulo de `src/` los lee.
+        project_ids=token_claims.project_ids,
+        roles=token_claims.roles,
         jti=token_claims.jti,
         exp=token_claims.exp,
         raw=token_claims.raw,
     )
     request.state.claims = claims
     request.state.identity_status = identity.status
-    # identity-authz-and-areas (design §7 S3): the ORG-scoped role, read by
-    # require_org() on every org-scoped admin endpoint — see
-    # ResolvedIdentity.org_role for why this cannot be derived from
-    # claims.roles/project_ids. Same request.state precedent as
-    # identity_status just above (a real reader, not a decorative field).
-    request.state.identity_org_role = identity.org_role
+    # PR2b (2b.4): SALIO `request.state.identity_org_role`.
+    #
+    # Su unico lector era `require_org()`, que ahora autoriza contra un
+    # `permission_key` de administracion del `AccessProfile`. El estado se
+    # retira junto con `get_current_org_role`: un campo de `request.state` sin
+    # lector es peor que uno inexistente, porque parece disponible.
     # google-idp-and-backend-session: DISPLAY data for GET /me, read by
     # get_current_identity_email below. Same request.state precedent as
     # identity_status, and deliberately NOT a field on Claims — Claims is
@@ -157,7 +177,49 @@ async def get_current_claims(
     # self-service-tekiio-provisioning Phase 2: same shape and same reason as
     # identity_email just above. Read by get_current_identity_display_name below.
     request.state.identity_display_name = identity.display_name
+    # areas-niveles-proyectos-mvp1 (PR2a): el perfil de acceso del modelo nuevo,
+    # leido por get_current_access_profile mas abajo. UN objeto y no cinco
+    # campos de estado, porque los cinco se resuelven juntos: separarlos abriria
+    # la posibilidad de que uno quede desactualizado respecto de los otros.
+    request.state.identity_access = identity.access
     return claims
+
+
+def get_current_access_profile(
+    request: Request,
+    claims: Claims = Depends(get_current_claims),
+) -> AccessProfile:
+    """Leer el ``AccessProfile`` que resolvio ``get_current_claims``, para ``GET /me``.
+
+    Misma forma y misma razon que ``get_current_identity_status``, incluido el
+    parametro ``claims`` deliberadamente sin usar: es el borde de dependencia
+    explicito que fuerza a ``get_current_claims`` a correr —y por lo tanto a
+    poblar ``request.state.identity_access``— ANTES que esta funcion. Dos
+    ``Depends()`` independientes sobre el MISMO endpoint no tienen orden
+    garantizado entre si; solo un borde explicito lo tiene.
+
+    Estado ausente es 401, NO un perfil vacio. Las dos respuestas se parecen
+    —ninguna concede acceso— pero significan cosas distintas: un perfil vacio
+    dice "esta persona todavia no tiene sujeto asignado", que es un estado
+    normal y esperado, y devolverlo aca convertiria "no estas autenticado" en
+    "estas autenticado y no tenes nada", que es indistinguible de una cuenta
+    recien creada.
+    """
+    del claims
+    profile = getattr(request.state, "identity_access", None)
+    # `isinstance` y no `is None`: `request.state` es un bolso sin tipar, asi que
+    # mypy no puede probar que lo guardado sea un AccessProfile. Estrechar aca
+    # convierte "el estado tiene algo raro" en el mismo 401 que "no hay estado",
+    # en vez de dejar que un objeto de otro tipo llegue al serializador y
+    # explote como 500 en la ruta de auth — donde el error sale por encima del
+    # middleware de CORS y el browser lo reporta como un opaco "CORS error".
+    if not isinstance(profile, AccessProfile):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers=_WWW_AUTHENTICATE,
+        )
+    return profile
 
 
 def get_current_identity_status(
@@ -239,30 +301,3 @@ def get_current_identity_display_name(
             headers=_WWW_AUTHENTICATE,
         )
     return str(display_name_value)
-
-
-def get_current_org_role(
-    request: Request,
-    claims: Claims = Depends(get_current_claims),
-) -> str | None:
-    """Read the caller's ORG-scoped role, resolved by ``get_current_claims``.
-
-    Used by ``require_org()`` (``api/dependencies/rbac.py``, design §7 S3).
-    Same explicit-dependency-edge pattern as ``get_current_identity_status``
-    right above: declaring ``claims: Claims = Depends(get_current_claims)``
-    here — even though the value is unused — is what makes FastAPI resolve
-    ``get_current_claims`` (and therefore populate
-    ``request.state.identity_org_role``) BEFORE this function runs. Two
-    independent ``Depends()`` parameters on the same endpoint have no
-    guaranteed ordering against each other; only an explicit dependency edge
-    does.
-
-    Returns ``None`` when the caller holds no org-scoped grant at all — a
-    legitimate state (e.g. a person with only collection-scoped grants), not
-    an error. ``require_org()`` maps that to ``Role.NONE`` (empty
-    permissions), not to a 401 — the caller IS authenticated, they simply
-    hold no org-scoped authority.
-    """
-    del claims
-    org_role = getattr(request.state, "identity_org_role", None)
-    return str(org_role) if org_role is not None else None

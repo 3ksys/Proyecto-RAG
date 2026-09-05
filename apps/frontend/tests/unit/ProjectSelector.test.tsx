@@ -1,11 +1,15 @@
 /**
  * ProjectSelector.test.tsx — Strict TDD (RED first)
  *
- * Spec: project-selector-populado-desde-claims
+ * Spec: selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat
+ *   (RENAMED by Addendum 5 from `project-selector-populado-desde-claims`: the old slug
+ *   named `claims.project_ids` as the source, and PR2b retired that claim from
+ *   `MeResponse` and from `Claims`. The list comes from `GET /projects` — the set
+ *   RESOLVED on the server — which is where this page already read the NAMES from.)
  * Tests:
- *   test_project_selector_renders_claims_project_ids
+ *   test_project_selector_renders_the_resolved_project_ids
  *   test_project_selector_calls_on_select_with_new_id
- *   test_project_selector_empty_disables_submit
+ *   test_project_selector_empty_informs_without_disabling_submit
  */
 
 import { describe, it, expect, vi } from "vitest";
@@ -14,7 +18,7 @@ import userEvent from "@testing-library/user-event";
 import { ProjectSelector } from "@/components/molecules/ProjectSelector";
 
 describe("ProjectSelector", () => {
-  it("test_project_selector_renders_claims_project_ids", () => {
+  it("test_project_selector_renders_the_resolved_project_ids", () => {
     render(
       <ProjectSelector
         projectIds={["proj-1", "proj-2"]}
@@ -45,17 +49,34 @@ describe("ProjectSelector", () => {
     expect(spy).toHaveBeenCalledWith("p2");
   });
 
-  it("test_project_selector_empty_disables_submit", () => {
+  it("test_project_selector_empty_informs_without_disabling_submit", () => {
+    // A5 INVERTS the clause this test used to be named after. The requirement used to
+    // demand that an empty list DISABLE the question's submit; that MUST is the
+    // normative source of the closed chat screen, because an empty set is a LEGAL
+    // configuration (a Member whose Level enables no folder) and a General-mode
+    // question needs no collection at all.
+    //
+    // The old name also lied about its own body: it asserted only the message and
+    // never a disabled control, so it would have passed either way. The sibling below
+    // is what makes the new name checkable — a control OUTSIDE this molecule, which
+    // the molecule must leave alone.
     render(
-      <ProjectSelector
-        projectIds={[]}
-        activeProjectId={null}
-        onSelect={vi.fn()}
-      />
+      <div>
+        <ProjectSelector
+          projectIds={[]}
+          activeProjectId={null}
+          onSelect={vi.fn()}
+        />
+        <button type="submit">Enviar</button>
+      </div>
     );
-    // Shows "no projects" message
+    // Informs...
     expect(
       screen.getByText(/No hay proyectos asignados/i)
     ).toBeInTheDocument();
+    // ...and disables/hides nothing that is not its own.
+    const submit = screen.getByRole("button", { name: "Enviar" });
+    expect(submit).toBeInTheDocument();
+    expect(submit).toBeEnabled();
   });
 });

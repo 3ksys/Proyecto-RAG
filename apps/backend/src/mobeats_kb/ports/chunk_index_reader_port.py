@@ -28,7 +28,7 @@ class IndexableChunk:
 
     id: str
     org_id: str
-    project_id: str
+    collection_id: str
     source_id: str
     text: str
     source_url: str

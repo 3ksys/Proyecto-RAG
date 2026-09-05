@@ -1,10 +1,10 @@
-"""Unit tests: the four conversation routes — contract, bounds, RBAC, GUC order.
+"""Unit tests: the five conversation routes — contract, bounds, RBAC, GUC order.
 
 Spec: conversation-endpoints
-  §rutas-de-conversacion-anidadas-bajo-projects
-  §listado-de-conversaciones-propias-por-proyecto-ordenado-por-actividad (bounds)
+  §rutas-de-conversacion-propia-sin-coleccion-en-el-path
+  §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad (bounds)
   §detalle-de-conversacion-con-turnos-acotados-por-limit (bounds)
-  §renombrado-autoriza-con-action-read-desvio-declarado (validation)
+  §renombrado-de-conversacion-propia-no-exige-permiso-nombrado (validation)
   §esquemas-de-conversacion-no-exponen-owner-user-id-ni-org-id
   §handlers-de-conversacion-setean-el-guc-antes-de-cualquier-sql-de-negocio
 Design: Decision 8 (nothing leaks identity or tenancy), Decision 11 (one owner
@@ -16,10 +16,10 @@ authorization paths are verified with NO Docker and NO testcontainers.
 
 WHAT IS PROVEN HERE VERSUS IN ``tests/integration/test_conversation_endpoints.py``
 --------------------------------------------------------------------------------
-Here: the routes exist and are nested, the OpenAPI documents the error
-responses, ``limit``/``title`` bounds produce 422, no response model can carry
-``owner_user_id`` or ``org_id``, and ``set_tenant_guc`` runs before the first
-business statement. All of that is decidable from the app object and a fake
+Here: the routes exist and carry NO collection segment, the OpenAPI documents
+the error responses, ``limit``/``title`` bounds produce 422, no response model
+can carry ``owner_user_id`` or ``org_id``, and ``set_tenant_guc`` runs before
+the first business statement. All of that is decidable from the app object and a fake
 connection, so none of it can skip itself away when Docker is down.
 
 There: real RLS, real 404-not-403, real ordering, the most-recent-window
@@ -58,15 +58,36 @@ _BEARER = {"Authorization": "Bearer some.valid.token"}
 
 _STAMP = datetime(2026, 8, 20, 12, 0, tzinfo=UTC)
 
-_LIST_PATH = f"/projects/{_PROJECT_ID}/conversations"
-_DETAIL_PATH = f"/projects/{_PROJECT_ID}/conversations/{_CONVERSATION_ID}"
+_LIST_PATH = "/conversations"
+_DETAIL_PATH = f"/conversations/{_CONVERSATION_ID}"
 
-#: The OpenAPI path templates the four routes MUST register under.
-_LIST_TEMPLATE = "/projects/{project_id}/conversations"
-_DETAIL_TEMPLATE = "/projects/{project_id}/conversations/{conversation_id}"
+#: The OpenAPI path templates the five routes MUST register under. NOT ONE of
+#: them carries a collection segment any more (A3): the four that used to be
+#: nested under ``/projects/{project_id}/`` lost it, because demanding a
+#: collection to reach WHAT IS YOURS left the owner whose authorized set is
+#: legitimately empty (§5.3) with a conversation they could create and never
+#: open, rename or delete.
+_LIST_TEMPLATE = "/conversations"
+_DETAIL_TEMPLATE = "/conversations/{conversation_id}"
+_SHARE_TEMPLATE = "/conversations/{conversation_id}/share"
+
+#: The nested shapes A3 RETIRES. Kept as constants so the negative control below
+#: names them exactly rather than grepping for a substring that also matches the
+#: ``sources`` routes, which stay nested and are not affected.
+_RETIRED_NESTED_LIST_TEMPLATE = "/projects/{project_id}/conversations"
+_RETIRED_NESTED_DETAIL_TEMPLATE = "/projects/{project_id}/conversations/{conversation_id}"
 
 #: Row shapes the adapter reads, so the fake connection can answer like Postgres.
-_SUMMARY_ROW = (_CONVERSATION_ID, "Onboarding RRHH", _STAMP, 3)
+#: The listing/rename row as the adapter reads it. FIVE columns since the
+#: personal grouper joined the projection; the trailing `None` is a conversation
+#: that is not grouped, which is a real state and not a placeholder.
+_SUMMARY_ROW = (_CONVERSATION_ID, "Onboarding RRHH", _STAMP, 3, None)
+#: What the PARENT delete's ``RETURNING`` produces. THREE columns since A3:
+#: ``id::text, scope_kind, area_id::text``. The audit line used to carry the
+#: ``project_id`` OF THE PATH, and that segment no longer exists; the row's own
+#: declared scope replaces it. ``area_id`` is None here because the scope is
+#: General, which is the shape ``POST /query`` writes for every row it creates.
+_DELETED_ROW = (_CONVERSATION_ID, "general", None)
 _HEADER_ROW = (_CONVERSATION_ID, "Onboarding RRHH", _STAMP)
 _TURN_ROW = (
     _MESSAGE_ID,
@@ -148,7 +169,7 @@ class _SpyConnection:
         transaction-local `set_config('lock_timeout', ...)` to bound the delete
         gate's row-lock wait (RESI-001). That statement IS a `set_config`, but it
         is not a tenant GUC: it configures statement behaviour, not identity, and
-        counting it here made the "exactly THREE tenant GUCs" assertion fail for a
+        counting it here made the "exactly N tenant GUCs" assertion fail for a
         change that never touched tenancy. Narrowing the classifier keeps the
         assertion meaningful; loosening the count to four would have destroyed it.
         """
@@ -229,6 +250,18 @@ def _make_client(
 
     spy = _SpyConnection(results or [])
     rbac = MagicMock(spec=RbacService)
+    # THE AUTHORIZED SET IS AN EMPTY TUPLE, NOT A `MagicMock`, AND THAT IS LOAD
+    # BEARING. Left unconfigured, `authorize_scope` returns a `MagicMock`, which
+    # is TRUTHY — so `AuthorizedScope.collection_ids` was a value no handler
+    # could ever find empty, and a handler that reintroduced
+    # `if not authorized.collection_ids: raise 403` (A3's defect, expressed
+    # minimally) SURVIVED the whole file. Measured: that mutant passed 46 of 46
+    # tests here before this line existed.
+    #
+    # `()` and not a populated tuple: the empty set is the §5.3 Miembro's LEGAL
+    # configuration and the exact subject A3 exists for, so it is also the right
+    # default for a mock of a service whose contract returns a tuple.
+    rbac.authorize_scope.return_value = ()
     if raise_forbidden:
         rbac.authorize.side_effect = ForbiddenError("Forbidden")
 
@@ -297,41 +330,141 @@ def _assert_problem_json(resp: Any, expected_status: int) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Routes are nested, and the router is wired
+# The five routes carry no collection segment, and the router is wired
 # ---------------------------------------------------------------------------
 
 
-def test_conversation_routes_are_nested_under_projects() -> None:
-    """spec §Scenario: las cuatro rutas están registradas bajo el prefijo de proyecto.
+def test_conversation_routes_carry_no_collection_segment() -> None:
+    """spec §Scenario: las cinco rutas de conversación existen sin ningún segmento de colección.
 
-    Nesting is MECHANICAL, not aesthetic. ``_resolve_project_id`` reads the
-    ``project_id`` from the path or from the JSON body, and a protected route
-    with neither would be refused by the existing guardrail
-    ``test_no_protected_endpoint_allows_optional_project_id``. A
-    ``GET /conversations/{id}`` has no body, so it would need brand-new RBAC
-    machinery that consults the database BEFORE authorizing. Nesting reuses the
-    already-proven ``GET /projects/{project_id}/sources`` shape and touches no
-    RBAC code at all.
+    Re-pointed from ``test_conversation_routes_are_nested_under_projects``,
+    whose docstring argued the nesting was MECHANICAL: ``_resolve_project_id``
+    reads the ``project_id`` from the path or the body, and a protected route
+    with neither is refused by ``test_no_protected_endpoint_allows_optional_project_id``.
+    That premise died twice over. ``require_scope()`` resolves the
+    ``AccessProfile`` against the database before authorizing and demands no
+    ``project_id`` anywhere; and a titleholder whose authorized set is EMPTY had
+    no legal value to put in the segment, so the routes were unreachable for
+    exactly the subject §5.3 declares first-class.
     """
     from mobeats_kb.api.main import app
 
     paths = app.openapi()["paths"]
-    assert _LIST_TEMPLATE in paths, (
-        f"{_LIST_TEMPLATE!r} is not registered. Registered paths: {sorted(paths)!r}"
-    )
-    assert _DETAIL_TEMPLATE in paths, (
-        f"{_DETAIL_TEMPLATE!r} is not registered. Registered paths: {sorted(paths)!r}"
-    )
+    for template in (_LIST_TEMPLATE, _DETAIL_TEMPLATE, _SHARE_TEMPLATE):
+        assert template in paths, (
+            f"{template!r} is not registered. Registered paths: {sorted(paths)!r}"
+        )
     assert "get" in paths[_LIST_TEMPLATE]
     assert "get" in paths[_DETAIL_TEMPLATE]
     assert "patch" in paths[_DETAIL_TEMPLATE]
     assert "delete" in paths[_DETAIL_TEMPLATE]
+    assert "post" in paths[_SHARE_TEMPLATE]
 
-    conversation_paths = [p for p in paths if "conversations" in p]
-    offenders = [p for p in conversation_paths if not p.startswith("/projects/{project_id}/")]
-    assert offenders == [], (
-        f"every conversation route MUST be nested under /projects/{{project_id}}/; these are not: "
-        f"{offenders!r}"
+    for template in (_LIST_TEMPLATE, _DETAIL_TEMPLATE, _SHARE_TEMPLATE):
+        assert "{project_id}" not in template, (
+            f"{template!r} MUST NOT carry a collection segment: with an empty authorized set "
+            f"there is no legal value for it, and the client has nothing to put there"
+        )
+
+
+def test_no_conversation_route_remains_under_the_projects_prefix() -> None:
+    """spec §Scenario: no queda ninguna ruta de conversación anidada bajo projects (A3).
+
+    NEGATIVE CONTROL of the test above, and it is the one that matters. Without
+    it, ADDING the five unnested routes and LEAVING the nested ones passes the
+    whole scenario above, and the 403 that A3.2 exists to close stays alive
+    through the old path.
+
+    The ``sources`` routes stay nested and are NOT affected: the segment still
+    authorizes CONTENT, where membership of the collection is exactly the right
+    question. Asserting "no route under /projects/ at all" would therefore be
+    wrong and would fail for the right reason on the wrong routes.
+    """
+    from mobeats_kb.api.main import app
+
+    paths = app.openapi()["paths"]
+
+    for retired in (_RETIRED_NESTED_LIST_TEMPLATE, _RETIRED_NESTED_DETAIL_TEMPLATE):
+        assert retired not in paths, (
+            f"{retired!r} is STILL registered. A3 retires it; leaving it alive keeps the 403 "
+            f"that locks the empty-set owner out of their own history"
+        )
+
+    nested_conversation_paths = [
+        path
+        for path in paths
+        if path.startswith("/projects/{project_id}/") and "conversation" in path
+    ]
+    assert nested_conversation_paths == [], (
+        f"no conversation route may remain under the /projects/{{project_id}}/ prefix; only "
+        f"the sources routes belong there. Found: {nested_conversation_paths!r}"
+    )
+
+    still_nested = sorted(p for p in paths if p.startswith("/projects/{project_id}/"))
+    assert still_nested, (
+        "setup: the /projects/{project_id}/ prefix MUST still hold the sources routes, or "
+        "this test would pass over an app that lost them too and nobody would notice"
+    )
+
+
+def test_conversation_routes_all_authorize_with_require_scope() -> None:
+    """spec §Scenario: las cinco autorizan con require_scope y ninguna con require (A3).
+
+    Read out of the closure CELL, the same technique
+    ``test_destructive_route_authorization`` uses, rather than re-invoking the
+    factory and hoping two calls compare equal.
+
+    ``require()`` is excluded and not merely absent: it fail-closes without a
+    ``project_id``, so on a route that no longer carries one it would answer 403
+    to EVERYBODY. ``require_org()`` and ``require_admin_subject()`` are
+    admin-only and fail silently in the worse direction — green for whoever
+    writes the route with an admin token, 403 for every Member.
+    """
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.main import app
+
+    expected = {
+        ("GET", _LIST_TEMPLATE): None,
+        ("GET", _DETAIL_TEMPLATE): None,
+        ("PATCH", _DETAIL_TEMPLATE): None,
+        ("DELETE", _DETAIL_TEMPLATE): None,
+        ("POST", _SHARE_TEMPLATE): "compartir_conversaciones",
+    }
+
+    found: dict[tuple[str, str], Any] = {}
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        for method in route.methods:
+            key = (method, route.path)
+            if key not in expected:
+                continue
+            qualnames = [
+                getattr(d.call, "__qualname__", "") for d in route.dependant.dependencies if d.call
+            ]
+            assert any(q.startswith("require_scope.") for q in qualnames), (
+                f"{method} {route.path} MUST authorize with require_scope(); got {qualnames!r}"
+            )
+            for forbidden in ("require.", "require_org.", "require_admin_subject."):
+                assert not any(q.startswith(forbidden) for q in qualnames), (
+                    f"{method} {route.path} MUST NOT authorize with {forbidden[:-1]}(); "
+                    f"got {qualnames!r}"
+                )
+            dep = next(
+                d
+                for d in route.dependant.dependencies
+                if getattr(d.call, "__qualname__", "").startswith("require_scope.")
+            )
+            call = dep.call
+            freevars = call.__code__.co_freevars  # type: ignore[union-attr]
+            closure = call.__closure__  # type: ignore[union-attr]
+            assert closure is not None and "permission" in freevars
+            found[key] = closure[freevars.index("permission")].cell_contents
+
+    assert found == expected, (
+        f"four of the five MUST demand NO named permission and POST .../share MUST demand "
+        f"compartir_conversaciones; got {found!r}"
     )
 
 
@@ -354,6 +487,7 @@ def test_conversation_router_is_included_and_documented_in_openapi() -> None:
         (_DETAIL_TEMPLATE, "get", {"401", "403", "404", "422"}),
         (_DETAIL_TEMPLATE, "patch", {"401", "403", "404", "422"}),
         (_DETAIL_TEMPLATE, "delete", {"204", "401", "403", "404", "409", "422"}),
+        (_SHARE_TEMPLATE, "post", {"401", "403", "404", "422"}),
     )
     for path, method, required in expectations:
         documented = set(paths[path][method]["responses"])
@@ -374,6 +508,7 @@ def test_conversation_routes_are_tagged_conversations() -> None:
         (_DETAIL_TEMPLATE, "get"),
         (_DETAIL_TEMPLATE, "patch"),
         (_DETAIL_TEMPLATE, "delete"),
+        (_SHARE_TEMPLATE, "post"),
     ):
         tags = paths[path][method].get("tags", [])
         assert "conversations" in tags, f"{method.upper()} {path} tags were {tags!r}"
@@ -503,7 +638,9 @@ def test_patch_conversation_title_is_trimmed_before_persisting() -> None:
     ``_strip_title`` left this test green — verified by mutation — and no other
     test in the backend covers the trim.
     """
-    client, spy = _make_client(_claims(), results=[[(_CONVERSATION_ID, "Onboarding", _STAMP, 3)]])
+    client, spy = _make_client(
+        _claims(), results=[[(_CONVERSATION_ID, "Onboarding", _STAMP, 3, None)]]
+    )
     try:
         resp = client.patch(_DETAIL_PATH, json={"title": "  Onboarding  "}, headers=_BEARER)
         assert resp.status_code == 200, resp.text
@@ -641,14 +778,15 @@ def test_conversation_routes_without_token_return_401() -> None:
 
 
 def test_conversation_routes_with_viewer_role_are_allowed() -> None:
-    """spec §renombrado-autoriza-con-action-read — the capability READ preserves.
+    """spec §renombrado-de-conversacion-propia-no-exige-permiso-nombrado.
 
-    All three routes authorize with ``Action.READ``, INCLUDING the ``PATCH``, and
-    that is a DECLARED deviation (Q1/D5). ``Action.WRITE`` in this codebase gates
-    changes to the project's SHARED knowledge — sources, documents. The title of
-    your own conversation is not shared knowledge, and the real boundary is
-    ``owner_user_id``, enforced by the database. Choosing WRITE would leave a
-    ``viewer`` with conversations it cannot title.
+    All the owner-scoped routes authorize with NO named permission, INCLUDING
+    the ``PATCH``, and that is a RULE and not a per-route deviation. A named
+    write capability in this codebase gates changes to the collection's SHARED
+    knowledge — sources, documents. The title of your own conversation is not
+    shared knowledge, and the real boundary is ``owner_user_id``, enforced by
+    the database. Demanding one would leave a read-only subject with
+    conversations it can create and cannot title.
     """
     viewer = _claims(roles={_PROJECT_ID: "viewer"})
 
@@ -669,19 +807,76 @@ def test_conversation_routes_with_viewer_role_are_allowed() -> None:
         _cleanup()
 
 
-def test_conversation_route_with_foreign_project_id_returns_403() -> None:
-    """A ``project_id`` outside the claims is a 403, and that rule does NOT change.
+def test_conversation_routes_do_not_403_on_collection_membership() -> None:
+    """spec §Scenario: el dueño sin ninguna colección autorizada puede abrir/renombrar/borrar (A3).
 
-    Two different resources, two different answers, and both are deliberate:
-    ``project_id`` outside ``claims.project_ids`` is resolved BEFORE touching the
-    database and answers 403 (returning 404 would leak whether projects of other
-    organizations exist); a ``conversation_id`` invisible under RLS answers 404
-    (returning 403 would confirm the row exists).
+    Re-pointed from ``test_conversation_route_with_foreign_project_id_returns_403``,
+    which is NOT EXPRESSIBLE any more: there is no ``project_id`` in these paths
+    to make foreign. The 403-on-foreign-collection rule survives untouched for
+    the CONTENT routes (``GET|POST /projects/{project_id}/sources``), where
+    membership of the collection is exactly the right question, and
+    ``test_require_dependency`` guards it there.
+
+    What replaces it is the property A3 buys, asserted at the cheapest level
+    that can see it: with ``rbac.authorize`` raising ``ForbiddenError`` for every
+    collection — which is EXACTLY what an empty ``profile.collection_ids``
+    produces — all four owner-scoped routes still answer 2xx. Put ``require()``
+    back on any of them and this goes red immediately, because that factory
+    routes through ``authorize`` and this one does not.
+
+    The behavioural twin over a real Postgres is
+    ``test_owner_with_an_empty_authorized_set_completes_the_full_conversation_lifecycle``;
+    neither replaces the other, and this half is the one that cannot self-skip
+    when Docker is down.
     """
-    client, spy = _make_client(_claims(), raise_forbidden=True)
+    # `raise_forbidden=True` arms `rbac.authorize`, the entry point `require()`
+    # uses. `require_scope()` calls `authorize_scope` instead, so a route on the
+    # right factory never reaches the armed one.
+    client, spy = _make_client(
+        _claims(project_ids=()), results=[[_SUMMARY_ROW]], raise_forbidden=True
+    )
     try:
-        _assert_problem_json(client.get(_LIST_PATH, headers=_BEARER), 403)
-        assert spy.business_statements == []
+        listing = client.get(_LIST_PATH, headers=_BEARER)
+        assert listing.status_code == 200, (
+            f"the person-scoped listing MUST NOT depend on collection membership: {listing.text}"
+        )
+        assert spy.business_statements, (
+            "and it MUST actually reach the database, or this test would pass over a route "
+            "that answered 200 without doing anything"
+        )
+    finally:
+        _cleanup()
+
+    client, _ = _make_client(
+        _claims(project_ids=()), results=[[_HEADER_ROW], [_TURN_ROW]], raise_forbidden=True
+    )
+    try:
+        detail = client.get(_DETAIL_PATH, headers=_BEARER)
+        assert detail.status_code == 200, f"detail: {detail.text}"
+    finally:
+        _cleanup()
+
+    client, _ = _make_client(
+        _claims(project_ids=()), results=[[_SUMMARY_ROW]], raise_forbidden=True
+    )
+    try:
+        renamed = client.patch(_DETAIL_PATH, json={"title": "Mine"}, headers=_BEARER)
+        assert renamed.status_code == 200, f"rename: {renamed.text}"
+    finally:
+        _cleanup()
+
+    client, _ = _make_client(
+        _claims(project_ids=()),
+        results=[[(_CONVERSATION_ID,)], [(), (), ()], [_DELETED_ROW]],
+        raise_forbidden=True,
+    )
+    try:
+        deleted = client.delete(_DETAIL_PATH, headers=_BEARER)
+        assert deleted.status_code == 204, (
+            f"the owner of an EMPTY authorized set MUST be able to delete what is theirs — a "
+            f"row they can create and never destroy is the 'permanently undeletable row' this "
+            f"module already declares actively WRONG: {deleted.text}"
+        )
     finally:
         _cleanup()
 
@@ -694,10 +889,15 @@ def test_conversation_handlers_set_guc_before_any_conversation_sql() -> None:
     assertion is over the real ORDER of what was executed, not over a call to a
     mock.
 
-    All THREE GUC statements are required before the first business statement,
-    not just the org one: the conversation policies compare against
-    ``app.current_user_id``, so a business statement issued after the org GUC
-    but before the user GUC would read ZERO rows and look like an empty list.
+    LOS DOS GUCs son requeridos antes de la primera sentencia de negocio, no
+    solo el de org: las politicas de conversaciones comparan contra
+    ``app.current_user_id``, asi que una sentencia de negocio emitida despues del
+    GUC de org pero antes del de usuario leeria CERO filas y se veria como una
+    lista vacia.
+
+    (Eran TRES hasta PR2b: ``app.current_project_ids`` se retiro en 2b.4 por
+    decorativo — ninguna politica lo leia — y porque su valor dejo de significar
+    algo con el drop de ``role_grants``.)
     """
     cases = (
         ("list", _LIST_PATH, "get", [[_SUMMARY_ROW]]),
@@ -716,8 +916,11 @@ def test_conversation_handlers_set_guc_before_any_conversation_sql() -> None:
         finally:
             _cleanup()
 
-        assert len(spy.guc_statements) == 3, (
-            f"{name}: expected all THREE tenant GUCs to be armed, got {spy.guc_statements!r}"
+        assert len(spy.guc_statements) == 2, (
+            f"{name}: expected BOTH tenant GUCs to be armed, got {spy.guc_statements!r}"
+        )
+        assert not [s for s in spy.guc_statements if "app.current_project_ids" in s], (
+            f"{name}: `app.current_project_ids` se retiro en PR2b y NO debe volver"
         )
         assert spy.business_statements, (
             f"{name}: no business statement was captured — the spy did not hook and the ordering "
@@ -741,7 +944,7 @@ def test_conversation_handlers_set_guc_before_any_conversation_sql() -> None:
     # no RETURNING), the parent delete's RETURNING produces one row.
     client, spy = _make_client(
         _claims(),
-        results=[[(_CONVERSATION_ID,)], [(), (), ()], [(_CONVERSATION_ID,)]],
+        results=[[(_CONVERSATION_ID,)], [(), (), ()], [_DELETED_ROW]],
     )
     try:
         resp = client.delete(_DETAIL_PATH, headers=_BEARER)
@@ -749,8 +952,11 @@ def test_conversation_handlers_set_guc_before_any_conversation_sql() -> None:
     finally:
         _cleanup()
 
-    assert len(spy.guc_statements) == 3, (
-        f"delete: expected all THREE tenant GUCs to be armed, got {spy.guc_statements!r}"
+    assert len(spy.guc_statements) == 2, (
+        f"delete: expected BOTH tenant GUCs to be armed, got {spy.guc_statements!r}"
+    )
+    assert not [s for s in spy.guc_statements if "app.current_project_ids" in s], (
+        "delete: `app.current_project_ids` se retiro en PR2b y NO debe volver"
     )
     assert spy.business_statements, (
         f"delete: no business statement was captured — the spy did not hook and the ordering "
@@ -802,7 +1008,7 @@ def test_conversation_handlers_ignore_client_supplied_org_id() -> None:
     # In the delete too: a forged org_id/owner_user_id in the query string MUST NOT
     # change what is bound into the tenant GUCs. `project_id` is unaffected —
     # it comes from the path, which the query string cannot forge.
-    delete_results = [[(_CONVERSATION_ID,)], [(), (), ()], [(_CONVERSATION_ID,)]]
+    delete_results = [[(_CONVERSATION_ID,)], [(), (), ()], [_DELETED_ROW]]
     client, spy_plain_delete = _make_client(_claims(), results=list(delete_results))
     try:
         plain_delete = client.delete(_DETAIL_PATH, headers=_BEARER)
@@ -996,7 +1202,7 @@ def test_delete_executes_gate_before_any_destructive_statement() -> None:
     """
     client, spy, _begin_ctx = _make_delete_client(
         _claims(),
-        results=[[(_CONVERSATION_ID,)], [(), (), ()], [(_CONVERSATION_ID,)]],
+        results=[[(_CONVERSATION_ID,)], [(), (), ()], [_DELETED_ROW]],
     )
     try:
         resp = client.delete(_DETAIL_PATH, headers=_BEARER)
@@ -1034,7 +1240,7 @@ def test_delete_conversation_with_malformed_uuid_returns_404_and_destroys_nothin
     malformed = "not-a-uuid-at-all"
     client, spy = _make_client(_claims())
     try:
-        resp = client.delete(f"/projects/{_PROJECT_ID}/conversations/{malformed}", headers=_BEARER)
+        resp = client.delete(f"/conversations/{malformed}", headers=_BEARER)
         _assert_problem_json(resp, 404)
         assert spy.business_statements == [], (
             f"a malformed id MUST NOT reach the database; statements: {spy.statements!r}"
@@ -1090,24 +1296,34 @@ def test_delete_conversation_translates_fk_violation_to_409_not_500() -> None:
     )
 
 
-def test_owner_scoped_conversation_handlers_all_authorize_with_action_read() -> None:
-    """spec §autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones.
+def test_owner_scoped_handlers_demand_no_named_permission() -> None:
+    """spec §autorizacion-owner-scoped-sin-permiso-nombrado-una-regla-sin-excepciones.
 
     A RULE, not three scattered per-route deviation notes (design D4): every
-    owner-scoped handler — the four conversation routes plus ``POST
-    /query`` — authorizes with ``Action.READ``. Walks the real dependency
-    tree with the SAME detection technique
-    ``test_no_protected_endpoint_allows_optional_project_id``
-    (``tests/unit/test_require_dependency.py``) uses to find a protected
-    route, extended to read WHICH action ``require()``'s returned closure was
-    built with: ``action`` is a free variable of ``_dep``, so its value is
-    read straight off the closure cell instead of re-invoking ``require()``
-    and hoping the two calls would compare equal.
+    owner-scoped handler — the four conversation routes plus ``POST /query`` —
+    authorizes WITHOUT demanding a named permission.
+
+    PR2b REEXPRESO LA REGLA SIN DEBILITARLA. Decia "todos autorizan con
+    ``Action.READ``", el tier mas bajo de una escalera monotona. Esa escalera se
+    retiro (ver ``RbacService``), asi que la misma propiedad se escribe hoy como
+    ``require()`` sin ``permission``: la decision de autorizacion de estas rutas
+    es la pertenencia de la coleccion al conjunto resuelto y nada mas. Es la
+    AUSENCIA de un eje de capacidad, no el peldano mas bajo de uno — y el borde
+    resultante es identico, porque en los dos casos lo unico que protege la fila
+    es RLS sobre ``owner_user_id``.
+
+    OJO CON EL DETALLE QUE VOLVERIA VACUO A ESTE TEST SI SE COPIA MAL: la free
+    variable del closure se llama ahora ``permission``, no ``action``. Leyendo la
+    vieja, ``_required_permission`` devolveria ``None`` para TODAS las rutas — y
+    ``None`` es justo lo que "sin permiso nombrado" esperaria, asi que el test
+    quedaria VERDE sin haber leido nada. Por eso el sentinel es explicito
+    (``_NO_PERMISSION``) y hay una asercion de que la free variable existe.
     """
     from fastapi.routing import APIRoute
 
     from mobeats_kb.api.main import app
-    from mobeats_kb.application.services.rbac import Action
+
+    _NO_PERMISSION = "<none>"
 
     def _walk(dependant: Any) -> Any:
         stack = list(dependant.dependencies)
@@ -1116,24 +1332,43 @@ def test_owner_scoped_conversation_handlers_all_authorize_with_action_read() -> 
             yield dep
             stack.extend(dep.dependencies)
 
-    def _required_action(route: APIRoute) -> str | None:
+    def _required_permission(route: APIRoute) -> str | None:
         for dep in _walk(route.dependant):
             call = getattr(dep, "call", None)
             qn = getattr(call, "__qualname__", "")
-            if qn.startswith("require.") and "_dep" in qn:
+            # BOTH factories, and that is not a widening of the rule -- it is
+            # what keeps the rule from going blind. PR3c unidad 3.5 moved
+            # `POST /query` from `require()` to `require_scope()`; a guard that
+            # matched only `require.` would have found no dependency at all on
+            # that route, returned `None`, and reported the endpoint as an
+            # offender OR (had the sentinel been `None`) passed vacuously. The
+            # property is "no NAMED PERMISSION", which is orthogonal to which
+            # of the four factories decides.
+            if qn.startswith(("require.", "require_scope.")) and "_dep" in qn:
                 freevars = call.__code__.co_freevars
                 closure = call.__closure__
-                if closure is not None and "action" in freevars:
-                    return closure[freevars.index("action")].cell_contents
+                assert closure is not None and "permission" in freevars, (
+                    f"{qn}'s closure MUST expose `permission` as a free variable; "
+                    f"got freevars={freevars!r}. Without it this guard reads nothing "
+                    "and passes vacuously."
+                )
+                value = closure[freevars.index("permission")].cell_contents
+                return _NO_PERMISSION if value is None else str(value)
         return None
 
-    owner_scoped = (
-        (_LIST_TEMPLATE, "GET"),
-        (_DETAIL_TEMPLATE, "GET"),
-        (_DETAIL_TEMPLATE, "PATCH"),
-        (_DETAIL_TEMPLATE, "DELETE"),
-        ("/query", "POST"),
-    )
+    # FIVE without a capability plus the ONE exception, and the exception is
+    # asserted POSITIVELY rather than skipped. A test that only listed the five
+    # would stay green if `compartir_conversaciones` fell off `POST .../share`,
+    # which is the one route in this module where a capability is the right
+    # answer and the only one of the 13 migrated endpoints that GAINED a gate.
+    expected: dict[tuple[str, str], str] = {
+        (_LIST_TEMPLATE, "GET"): _NO_PERMISSION,
+        (_DETAIL_TEMPLATE, "GET"): _NO_PERMISSION,
+        (_DETAIL_TEMPLATE, "PATCH"): _NO_PERMISSION,
+        (_DETAIL_TEMPLATE, "DELETE"): _NO_PERMISSION,
+        ("/query", "POST"): _NO_PERMISSION,
+        (_SHARE_TEMPLATE, "POST"): "compartir_conversaciones",
+    }
     routes_by_key = {
         (route.path, method): route
         for route in app.routes
@@ -1142,16 +1377,21 @@ def test_owner_scoped_conversation_handlers_all_authorize_with_action_read() -> 
     }
 
     offenders = []
-    for path, method in owner_scoped:
+    for (path, method), demanded in expected.items():
         route = routes_by_key.get((path, method))
         assert route is not None, f"{method} {path} is not a registered route"
-        action = _required_action(route)
-        if action != Action.READ:
-            offenders.append((method, path, action))
+        demand = _required_permission(route)
+        if demand != demanded:
+            offenders.append((method, path, demand, demanded))
 
     assert offenders == [], (
-        f"every owner-scoped handler MUST authorize with Action.READ; these do not "
-        f"(method, path, action found): {offenders!r}"
+        f"every owner-scoped handler MUST authorize WITHOUT a named permission, and "
+        f"POST .../share MUST demand compartir_conversaciones; these do not "
+        f"(method, path, demand found, demand expected): {offenders!r}"
+    )
+    assert _NO_PERMISSION not in {_required_permission(routes_by_key[(_SHARE_TEMPLATE, "POST")])}, (
+        "the share route MUST NOT read as 'no capability' — if it does, the rule has been "
+        "widened to a route the requirement carves out"
     )
 
 
@@ -1258,3 +1498,128 @@ def test_share_request_rejects_an_empty_recipient_user_id() -> None:
         ShareConversationRequest(recipient_user_id="")
 
     assert "recipient_user_id" in str(exc_info.value)
+
+
+# ---------------------------------------------------------------------------
+# PR3c unidad 3.5 -- the person-scoped listing
+#
+# Spec: `conversation-endpoints`
+#       §rutas-de-conversacion-propia-sin-coleccion-en-el-path (RENAMED +
+#       MODIFIED), §listado-de-conversaciones-propias-por-persona-ordenado-por-
+#       actividad (RENAMED + MODIFIED)
+# ---------------------------------------------------------------------------
+
+#: The same template as ``_LIST_TEMPLATE`` since A3 -- kept as its own name
+#: because the tests below are about the PERSON axis specifically, and merging
+#: the two names would erase which property each test is really about.
+_PERSON_LIST_TEMPLATE = _LIST_TEMPLATE
+
+
+def test_person_scoped_conversation_list_route_exists_without_a_collection_segment() -> None:
+    """spec §Scenario: existe un listado de conversaciones sin coleccion en el path.
+
+    A General conversation has ``collection_id IS NULL``, so no nested route can
+    list it: there is no legal value for the ``{project_id}`` segment. Without
+    this route, unidad 3.5 creates rows the owner loses the moment the page
+    reloads -- operable if you already hold the id, and unreachable from any
+    screen. Measured, not assumed: ``_LIST_CONVERSATIONS_SQL`` filtered
+    ``c.collection_id = :collection_id`` unconditionally, and ``= NULL`` is
+    never true.
+    """
+    from mobeats_kb.api.main import app
+
+    paths = app.openapi()["paths"]
+
+    assert _PERSON_LIST_TEMPLATE in paths, (
+        f"{_PERSON_LIST_TEMPLATE!r} is not registered. Registered paths: {sorted(paths)!r}"
+    )
+    assert "get" in paths[_PERSON_LIST_TEMPLATE]
+
+
+def test_the_person_scoped_list_authorizes_with_require_scope_not_require_or_require_org() -> None:
+    """spec §Scenario …: its authorization dependency is ``require_scope()``.
+
+    All three exclusions are asserted because each fails differently and two of
+    them fail SILENTLY IN THE WRONG DIRECTION:
+
+    * ``require()`` fail-closes without a ``project_id`` -- unconditionally,
+      since S3 -- so the route would answer 403 to everybody. Relaxing it is
+      forbidden by ``general-query-scope``.
+    * ``require_org()`` is admin-only, so the route would be green for whoever
+      wrote it (they test with an admin token) and 403 for every Member,
+      locking a person's OWN history behind an administration permission.
+    * no dependency at all would leave a protected route unguarded.
+    """
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.main import app
+
+    route = next(
+        r
+        for r in app.routes
+        if isinstance(r, APIRoute) and r.path == _PERSON_LIST_TEMPLATE and "GET" in r.methods
+    )
+    qualnames = [
+        getattr(d.call, "__qualname__", "") for d in route.dependant.dependencies if d.call
+    ]
+
+    assert any(q.startswith("require_scope.") for q in qualnames), (
+        f"GET /conversations MUST authorize with require_scope(); got {qualnames!r}"
+    )
+    assert not any(q.startswith("require.") for q in qualnames), (
+        "require() fail-closes without a project_id, so it would 403 this route for "
+        f"everybody; got {qualnames!r}"
+    )
+    assert not any(q.startswith("require_org.") for q in qualnames), (
+        "require_org() is admin-only: it would lock a Member's own history behind an "
+        f"administration permission, green only for whoever tests with an admin token; "
+        f"got {qualnames!r}"
+    )
+
+
+def test_list_conversations_accepts_no_collection_or_area_parameter() -> None:
+    """spec §Scenario: el listado no acepta ningún parámetro de colección ni de área (A3).
+
+    Re-pointed from ``test_the_nested_list_is_the_person_list_with_a_bound_filter``,
+    which fixed *"the nested route is the person list with its path collection
+    bound"*. A3 does not rename that route, it RETIRES it, so the scenario is
+    not expressible: there is no second route to compare against.
+
+    What the retirement needs instead is a NEGATIVE control, and this is it.
+    Without one, leaving the ``collection_id`` parameter wired up and simply not
+    documenting it passes every other scenario of the listing, and the inert
+    axis survives. Two halves, because two different mutants exist:
+
+    1. The OpenAPI query parameters are exactly ``limit`` and the personal
+       project. A parameter that exists is a parameter a client will send.
+    2. Sending one anyway MUST NOT alter what reaches the database. FastAPI
+       ignores unknown query parameters, so the bind dictionary is where the
+       proof is: a route that quietly forwarded it would show it here.
+    """
+    from mobeats_kb.api.main import app
+
+    parameters = app.openapi()["paths"][_LIST_TEMPLATE]["get"].get("parameters", [])
+    names = {p["name"] for p in parameters}
+    assert names == {"limit", "project_id"}, (
+        f"the listing accepts EXACTLY the limit and the personal-project filter; a collection "
+        f"or area parameter is the retired axis coming back. Got {sorted(names)!r}"
+    )
+
+    client, spy = _make_client(_claims(), results=[[_SUMMARY_ROW]])
+    try:
+        resp = client.get(
+            f"{_LIST_TEMPLATE}?limit=7&collection_id={_PROJECT_ID}&area_id={_PROJECT_ID}",
+            headers=_BEARER,
+        )
+    finally:
+        _cleanup()
+
+    assert resp.status_code == 200, resp.text
+    assert spy.business_parameters[0] == {"project_id": None, "limit": 7}, (
+        "a collection or area parameter MUST NOT reach the statement: the listing binds only "
+        f"the personal-project filter and the limit; got {spy.business_parameters[0]!r}"
+    )
+    statement = spy.business_statements[0].lower()
+    assert "collection_id" not in statement and "area_id" not in statement, (
+        f"and the statement itself MUST NOT name either axis (A3.4); got {statement!r}"
+    )

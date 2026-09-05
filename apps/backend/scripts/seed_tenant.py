@@ -1,10 +1,16 @@
-"""Seed the local tenant (org + project) into Postgres — local dev only.
+"""Seed the local tenant (org + collection) into Postgres — local dev only.
+
+NOMBRE HEREDADO: los flags siguen diciendo ``--project-id`` / ``--project-name``
+porque son los mismos ids que el realm de Keycloak pone en el token de
+``analyst-local``, y renombrar el flag sin renombrar el realm rompe el enlace.
+La TABLA si se renombro (``projects`` -> ``collections``, Migracion 1): el
+INSERT de abajo apuntaba a una tabla inexistente desde ese rename.
 
 WHY THIS EXISTS
 ---------------
 The Keycloak realm seeds the USER (``analyst-local``) with ``org_id`` / ``project_ids``
 claims baked into its JWT, but NOTHING seeds the matching rows in Postgres. The
-``sources`` table has FKs to ``orgs(id)`` and ``projects(id, org_id)`` — so without
+``sources`` table has FKs to ``orgs(id)`` and ``collections(id, org_id)`` — so without
 these rows the very first ``POST /sources`` fails with a ForeignKeyViolationError.
 This script closes that gap. It is IDEMPOTENT (ON CONFLICT) — safe to re-run.
 
@@ -17,7 +23,7 @@ Only the human-readable ``--org-name`` / ``--project-name`` are free.
 
 RLS NOTE
 --------
-``orgs`` / ``projects`` have ``FORCE ROW LEVEL SECURITY``, so even the table owner is
+``orgs`` / ``collections`` have ``FORCE ROW LEVEL SECURITY``, so even the table owner is
 filtered. We set the tenant GUC (``app.current_org_id``) via ``set_config(..., is_local=true)``
 inside the transaction so the INSERT passes the ``WITH CHECK`` policy (id/org_id = GUC).
 
@@ -91,7 +97,7 @@ async def seed(org_id: str, project_id: str, org_name: str, project_name: str) -
             )
             await conn.execute(
                 """
-                INSERT INTO projects (id, org_id, name) VALUES ($1, $2, $3)
+                INSERT INTO collections (id, org_id, name) VALUES ($1, $2, $3)
                 ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
                 """,
                 project_id,

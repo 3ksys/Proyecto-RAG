@@ -167,10 +167,12 @@ register_exception_handlers(app)
 # Business routers (B3.2 — Fase 3)
 # ---------------------------------------------------------------------------
 from mobeats_kb.api.routers import (  # noqa: E402
+    areas,
     auth,
     conversations,
     generate,
     identity,
+    personal_projects,
     projects,
     query,
     sources,
@@ -228,6 +230,27 @@ app.include_router(
 app.include_router(
     users.router,
     tags=["users"],
+)
+# areas-niveles-proyectos-mvp1, PR3b: GET /areas — el catalogo ASIGNABLE de
+# Areas con sus Niveles y sus Sub-areas. Gateado con
+# require_org("asignar_area_subarea_nivel") y NO con la clave de gestion de
+# usuarios: quien asigna sujeto es justamente quien necesita ver las Areas
+# (ver el docstring del router para la asimetria declarada con POST /users).
+# Org-scoped — no anidado bajo /projects/{project_id}, misma razon que /users.
+app.include_router(
+    areas.router,
+    tags=["areas"],
+)
+# areas-niveles-proyectos-mvp1, PR4: el agrupador ESTRICTAMENTE PERSONAL de
+# conversaciones. Prefijo propio `/personal-projects` y NO `/projects/...`:
+# `_resolve_project_id` lee ese segmento como COLECCION y se lo pasa a
+# `rbac.authorize(collection_id=...)`, asi que un proyecto personal montado ahi
+# daria URLs que se ven legales y 403 sistematico. Ver el docstring del router.
+# Crear esta gateado con `require_scope("crear_proyectos")`; el resto de las
+# rutas van sin permiso nombrado y su frontera es RLS por `owner_user_id`.
+app.include_router(
+    personal_projects.router,
+    tags=["personal-projects"],
 )
 
 

@@ -1,7 +1,7 @@
 /**
  * useDeleteConversation.test.ts — Strict TDD (RED first).
  *
- * Tests: DELETE /projects/{projectId}/conversations/{conversationId} via apiClient.
+ * Tests: DELETE /conversations/{conversationId} via apiClient.
  * Mirrors useDeleteSource.ts's invalidate-on-success shape, with ONE deliberate
  * divergence backed by the router's own docstring
  * (`api/routers/conversations.py::delete_conversation`): "Not idempotent BY DESIGN:
@@ -70,7 +70,7 @@ describe("useDeleteConversation — HTTP contract", () => {
     vi.mocked(apiClient).mockResolvedValueOnce(undefined);
 
     const { useDeleteConversation } = await import("@/lib/api/useDeleteConversation");
-    const { result } = renderHook(() => useDeleteConversation("proj-1"), {
+    const { result } = renderHook(() => useDeleteConversation(), {
       wrapper: makeWrapper(),
     });
 
@@ -79,7 +79,7 @@ describe("useDeleteConversation — HTTP contract", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
     expect(apiClient).toHaveBeenCalledWith(
-      "/projects/proj-1/conversations/c-1",
+      "/conversations/c-1",
       expect.objectContaining({ method: "DELETE" })
     );
   });
@@ -92,7 +92,7 @@ describe("useDeleteConversation — HTTP contract", () => {
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
 
     const { useDeleteConversation } = await import("@/lib/api/useDeleteConversation");
-    const { result } = renderHook(() => useDeleteConversation("p1"), {
+    const { result } = renderHook(() => useDeleteConversation(), {
       wrapper: makeWrapper(queryClient),
     });
 
@@ -101,7 +101,7 @@ describe("useDeleteConversation — HTTP contract", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
     expect(invalidateSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ queryKey: ["conversations", "p1"] })
+      expect.objectContaining({ queryKey: ["conversations"] })
     );
   });
 
@@ -114,7 +114,7 @@ describe("useDeleteConversation — HTTP contract", () => {
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
 
     const { useDeleteConversation } = await import("@/lib/api/useDeleteConversation");
-    const { result } = renderHook(() => useDeleteConversation("p1"), {
+    const { result } = renderHook(() => useDeleteConversation(), {
       wrapper: makeWrapper(queryClient),
     });
 
@@ -123,7 +123,7 @@ describe("useDeleteConversation — HTTP contract", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(result.current.isError).toBe(false);
     expect(invalidateSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ queryKey: ["conversations", "p1"] })
+      expect.objectContaining({ queryKey: ["conversations"] })
     );
   });
 
@@ -140,7 +140,7 @@ describe("useDeleteConversation — HTTP contract", () => {
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
 
     const { useDeleteConversation } = await import("@/lib/api/useDeleteConversation");
-    const { result } = renderHook(() => useDeleteConversation("p1"), {
+    const { result } = renderHook(() => useDeleteConversation(), {
       wrapper: makeWrapper(queryClient),
     });
 
@@ -162,7 +162,7 @@ describe("useDeleteConversation — HTTP contract", () => {
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
 
     const { useDeleteConversation } = await import("@/lib/api/useDeleteConversation");
-    const { result } = renderHook(() => useDeleteConversation("p1"), {
+    const { result } = renderHook(() => useDeleteConversation(), {
       wrapper: makeWrapper(queryClient),
     });
 
@@ -171,7 +171,7 @@ describe("useDeleteConversation — HTTP contract", () => {
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect((result.current.error as { timeout?: boolean } | null)?.timeout).toBe(true);
     expect(invalidateSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ queryKey: ["conversations", "p1"] })
+      expect.objectContaining({ queryKey: ["conversations"] })
     );
   });
 });

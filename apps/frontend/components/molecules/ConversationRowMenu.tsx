@@ -45,15 +45,53 @@
  * Spec: F.25/F.30 conversation chevron/kebab menu.
  */
 
-import { Pencil, Share2, Trash2 } from "lucide-react";
+import { FolderMinus, FolderPlus, Pencil, Share2, Trash2 } from "lucide-react";
 
 export interface ConversationRowMenuProps {
   /** The conversation's title — used ONLY to label the menu for assistive tech,
    *  so multiple rows' menus are distinguishable in the accessibility tree. */
   title: string;
+  /**
+   * The personal project this conversation is grouped in, `null` when it is not
+   * grouped. It is what decides whether "Quitar del proyecto" is OFFERED at
+   * all (UC-P3).
+   *
+   * `string | null` AND REQUIRED, never optional. An optional prop would make a
+   * caller that FORGOT to pass it indistinguishable from a row that genuinely
+   * is not grouped, and the offer would then silently disappear for every
+   * grouped row — a capability loss that compiles. The contract behind it is
+   * required for exactly the same reason (`types/api.ts`, `Conversation`).
+   *
+   * NOT an area, and MUST NOT be rendered or used to derive an area label: a
+   * personal project is the owner's grouper and it spans areas.
+   */
+  projectId: string | null;
   /** Called when "Renombrar" is activated. Does not close the menu itself —
    *  the caller (which owns open/closed state) decides that. */
   onRename: () => void;
+  /**
+   * Called when "Agregar a proyecto" is activated (UC-P2). Same closing
+   * contract as onRename.
+   *
+   * Sits between "Renombrar" and "Compartir" on purpose: the first two are
+   * PERSONAL operations on the caller's own row, "Compartir" is the only one
+   * that leaves the caller, and "Eliminar" stays last as the destructive one.
+   * It is an ADDITION to a Figma-designed menu whose frame predates personal
+   * projects — declared here rather than left as an unexplained fourth item.
+   */
+  onAddToProject: () => void;
+  /**
+   * Called when "Quitar del proyecto" is activated (UC-P3). Same closing
+   * contract as onRename.
+   *
+   * Sits immediately after "Agregar a proyecto" because they are the SAME axis
+   * — grouping — and both stay ahead of "Compartir", the only item that leaves
+   * the caller, and of the destructive "Eliminar". It is rendered ONLY for a
+   * grouped row, so this callback is unreachable for an ungrouped one; it is
+   * still required rather than optional, so a caller cannot mount the grouped
+   * variant with no handler and produce a dead menu item.
+   */
+  onRemoveFromProject: () => void;
   /** Called when "Compartir" is activated. Same closing contract as onRename. */
   onShare: () => void;
   /** Called when "Eliminar" is activated. Same closing contract as onRename. */
@@ -67,7 +105,10 @@ const MENU_ITEM_BASE_CLASSES =
 
 export function ConversationRowMenu({
   title,
+  projectId,
   onRename,
+  onAddToProject,
+  onRemoveFromProject,
   onShare,
   onDelete,
 }: ConversationRowMenuProps) {
@@ -86,6 +127,43 @@ export function ConversationRowMenu({
         <Pencil className="h-4 w-4" aria-hidden="true" />
         Renombrar
       </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={onAddToProject}
+        className={`${MENU_ITEM_BASE_CLASSES} text-popover-foreground`}
+      >
+        <FolderPlus className="h-4 w-4" aria-hidden="true" />
+        Agregar a proyecto
+      </button>
+      {/*
+        UC-P3. Rendered only for a GROUPED row, and that condition is the
+        requirement: *"La UI MUST ofrecer 'quitar' SOLO sobre una conversacion
+        agrupada, y MUST NOT ofrecerla sobre una que no lo esta."* Offering it
+        unconditionally would put an action on screen whose request the server
+        answers with a 404, and the person would have no way to tell that from a
+        broken feature.
+
+        `projectId !== null` and not a truthiness check: the empty string is not
+        a state this field can hold, and a truthy test would quietly treat a
+        future `""` as ungrouped instead of failing.
+
+        `text-popover-foreground`, NOT `text-destructive`: ungrouping destroys
+        nothing — the conversation stays in the general history — and the
+        destructive token would teach the user the opposite of what the
+        confirmation dialog says.
+      */}
+      {projectId !== null && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={onRemoveFromProject}
+          className={`${MENU_ITEM_BASE_CLASSES} text-popover-foreground`}
+        >
+          <FolderMinus className="h-4 w-4" aria-hidden="true" />
+          Quitar del proyecto
+        </button>
+      )}
       <button
         type="button"
         role="menuitem"

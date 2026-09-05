@@ -10,6 +10,7 @@ or any vendor SDK (anthropic, etc.).
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 from mobeats_kb.rag.graph import build_graph
@@ -46,17 +47,20 @@ class ValidateTestCaseUseCase:
         self,
         *,
         test_case: dict[str, Any],
-        project_id: str,
+        collection_ids: Sequence[str],
         org_id: str,
         top_k: int = 10,
     ) -> dict[str, Any]:
         """Validate a test case.
 
         Args:
-            test_case:  Dict describing the test case (title, steps, assertions, etc.).
-            project_id: Project knowledge base to validate against.
-            org_id:     Organization identifier (multi-tenant isolation).
-            top_k:      Number of chunks to retrieve for reference context.
+            test_case:      Dict describing the test case (title, steps, assertions).
+            collection_ids: The caller's RESOLVED scope — the set of collections
+                            the reference context is read from. Required for the
+                            same reason as in ``QueryKnowledgeUseCase``: there is
+                            no safe default for a scope.
+            org_id:         Organization identifier (multi-tenant isolation).
+            top_k:          Number of chunks to retrieve for reference context.
 
         Returns:
             Dict with keys: is_valid (bool|None), issues (list[str]),
@@ -75,7 +79,7 @@ class ValidateTestCaseUseCase:
         state: dict[str, Any] = {
             "question": question,
             "test_case": test_case,
-            "project_id": project_id,
+            "collection_ids": tuple(collection_ids),
             "org_id": org_id,
             "top_k": top_k,
         }

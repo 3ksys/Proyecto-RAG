@@ -367,6 +367,31 @@ def client(mock_queue: _MockQueuePort) -> TestClient:
 
 
 @pytest.fixture
+def admin_subject_client(mock_queue: _MockQueuePort) -> TestClient:
+    """TestClient cuyo sujeto resuelto es el ADMIN + fake RAG adapters.
+
+    Lo necesitan los dos endpoints del hueco declarado
+    (``/documents/generate`` y ``/validate/test-case``): ninguno de los 11
+    ``permission_key`` del requerimiento los nombra, asi que exigen el sujeto
+    Admin. ``org_admin`` es el rol viejo que la traduccion de
+    ``tests/conftest.py`` mapea a ese sujeto.
+    """
+    from mobeats_kb.api.main import app
+
+    admin_claims = _make_claims(roles={_PROJECT_ID: "org_admin"})
+    mock_auth = _make_auth_mock(admin_claims)
+    mock_sm = _make_mock_sessionmaker()
+
+    app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    app.dependency_overrides[get_queue_port] = lambda: mock_queue
+    app.dependency_overrides[get_sessionmaker] = lambda: mock_sm
+    _apply_rag_overrides(app)
+    tc = TestClient(app, raise_server_exceptions=False)
+    yield tc
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
 def viewer_client(mock_queue: _MockQueuePort) -> TestClient:
     """TestClient with viewer claims (READ only) + fake RAG adapters."""
     from mobeats_kb.api.main import app
@@ -637,7 +662,7 @@ def test_post_query_viewer_returns_200_contract(viewer_client: TestClient) -> No
     """
     resp = viewer_client.post(
         "/query",
-        json={"project_id": _PROJECT_ID, "question": "What is the project?"},
+        json={"scope_kind": "general", "question": "What is the project?"},
         headers=_BEARER,
     )
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
@@ -666,7 +691,7 @@ def test_post_query_no_auth_returns_401(no_auth_client: TestClient) -> None:
     """No auth → POST /query → 401 problem+json."""
     resp = no_auth_client.post(
         "/query",
-        json={"project_id": _PROJECT_ID, "question": "test"},
+        json={"scope_kind": "general", "question": "test"},
         headers=_BEARER,
     )
     _assert_problem_json(resp, 401)
@@ -677,9 +702,20 @@ def test_post_query_no_auth_returns_401(no_auth_client: TestClient) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_post_documents_generate_analyst_returns_202(client: TestClient) -> None:
-    """Analyst → POST /documents/generate → 202 with job_id and status_url."""
-    resp = client.post(
+def test_post_documents_generate_admin_subject_returns_202(
+    admin_subject_client: TestClient,
+) -> None:
+    """Sujeto ADMIN → POST /documents/generate → 202 con job_id y status_url.
+
+    (Reapuntado en PR2b: era ``analyst``. Ninguno de los 11 ``permission_key``
+    del requerimiento nombra la generacion de documentos, asi que el endpoint
+    exige el sujeto Admin — fail-closed, reversible y DECLARADO. Se midio que
+    este endpoint no tiene llamador de producto: cero referencias a
+    ``/documents/generate`` en ``apps/frontend/``, asi que la restriccion no
+    quita nada que alguien pueda hacer hoy desde la aplicacion. Ver
+    ``RbacService.authorize_admin_subject``.)
+    """
+    resp = admin_subject_client.post(
         "/documents/generate",
         json={"project_id": _PROJECT_ID, "template": "report"},
         headers=_BEARER,
@@ -695,7 +731,11 @@ def test_post_documents_generate_analyst_returns_202(client: TestClient) -> None
 
 
 def test_post_documents_generate_viewer_returns_403(viewer_client: TestClient) -> None:
-    """Viewer → POST /documents/generate (WRITE) → 403 problem+json."""
+    """Un sujeto sin capacidad → POST /documents/generate → 403 problem+json.
+
+    Sigue siendo el negativo del test de arriba: un Miembro no alcanza el sujeto
+    Admin por muchos permisos de plataforma que tenga (ejes disjuntos).
+    """
     resp = viewer_client.post(
         "/documents/generate",
         json={"project_id": _PROJECT_ID, "template": "report"},
@@ -716,14 +756,21 @@ def test_post_documents_generate_viewer_returns_403(viewer_client: TestClient) -
 # ---------------------------------------------------------------------------
 
 
-def test_post_validate_test_case_analyst_returns_200_contract(client: TestClient) -> None:
-    """Analyst → POST /validate/test-case → 200 with real pipeline contract shape (F6).
+def test_post_validate_test_case_admin_subject_returns_200_contract(
+    admin_subject_client: TestClient,
+) -> None:
+    """Sujeto ADMIN → POST /validate/test-case → 200 con la forma del pipeline (F6).
+
+    (Reapuntado en PR2b por la misma razon que ``/documents/generate``: ningun
+    ``permission_key`` lo nombra, y de ``/validate/test-case`` solo quedan
+    DEFINICIONES DE TIPO en el frontend —``types/api.ts``— sin funcion cliente,
+    hook ni e2e que lo invoque.)
 
     F6: /validate now runs the real RAG pipeline (with fake adapters injected).
     The fake LLM returns a validator tool result; status is "ok" (no longer stub).
     RECONCILIATION: response field is "is_valid" (NOT "valid" — design §2.1).
     """
-    resp = client.post(
+    resp = admin_subject_client.post(
         "/validate/test-case",
         json={"project_id": _PROJECT_ID, "test_case": {"steps": []}},
         headers=_BEARER,
@@ -840,8 +887,9 @@ def test_delete_source_no_auth_returns_401(no_auth_client: TestClient) -> None:
 def test_delete_source_analyst_returns_403(client: TestClient) -> None:
     """Analyst role (WRITE, not DELETE) → DELETE .../sources/{id} → 403.
 
-    Action.DELETE is org_admin/project_manager only (first router use of that
-    tier, design.md RBAC line) — analyst holding Action.WRITE must NOT pass.
+    El borrado exige el SUJETO Admin (hueco declarado): ningun permiso de
+    plataforma alcanza, por muchos que tenga. No es "un tier mas abajo" — es el
+    eje equivocado.
     """
     resp = client.delete(
         f"/projects/{_PROJECT_ID}/sources/{uuid.uuid4()}",
@@ -901,7 +949,7 @@ async def _seed_dup_tenant(owner_url: str) -> None:
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n) "
+                    "INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n) "
                     "ON CONFLICT (id) DO NOTHING"
                 ),
                 {"id": _DUP_PROJECT_ID, "org": _DUP_ORG_ID, "n": "Project Dup"},
@@ -965,7 +1013,7 @@ async def _count_dup_sources_named(conn: AsyncConnection, name: str) -> int:
         return (
             await conn.execute(
                 sa.text(
-                    "SELECT count(*) FROM sources WHERE project_id = :pid "
+                    "SELECT count(*) FROM sources WHERE collection_id = :pid "
                     "AND lower(btrim(name)) = lower(btrim(:name)) AND deleted_at IS NULL"
                 ),
                 {"pid": _DUP_PROJECT_ID, "name": name},

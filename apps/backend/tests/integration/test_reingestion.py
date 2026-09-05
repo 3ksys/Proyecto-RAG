@@ -128,14 +128,14 @@ async def _seed_tenant(
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n) "
+                    "INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n) "
                     "ON CONFLICT (id) DO NOTHING"
                 ),
                 {"id": project_id, "org": org_id, "n": f"Test Proj {project_id[:8]}"},
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO sources (id, org_id, project_id, name, source_type, version) "
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type, version) "
                     "VALUES (:id, :org, :proj, :name, :stype, :ver) "
                     "ON CONFLICT (id) DO NOTHING"
                 ),
@@ -179,7 +179,7 @@ async def _insert_chunks(
                     await conn.execute(
                         sa.text(
                             "INSERT INTO chunks "
-                            "(id, org_id, project_id, source_id, text, source_type, "
+                            "(id, org_id, collection_id, source_id, text, source_type, "
                             "chunk_index, version, deleted_at) "
                             "VALUES (:id, :org, :proj, :src, :text, :stype, "
                             ":cidx, :ver, now() - interval '1 year')"
@@ -199,7 +199,7 @@ async def _insert_chunks(
                     await conn.execute(
                         sa.text(
                             "INSERT INTO chunks "
-                            "(id, org_id, project_id, source_id, text, source_type, "
+                            "(id, org_id, collection_id, source_id, text, source_type, "
                             "chunk_index, version) "
                             "VALUES (:id, :org, :proj, :src, :text, :stype, :cidx, :ver)"
                         ),

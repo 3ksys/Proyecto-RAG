@@ -6,14 +6,102 @@ the exact point where the old custom-claims Claims used to be built
 (``api/middleware/auth.py``, between ``verify_token`` and
 ``request.state.claims = claims``). ``set_tenant_guc``/``RbacService``/the
 eight existing routers do not change — this port only decides what goes INTO
-``Claims.org_id``/``project_ids``/``roles`` before they reach those.
+``Claims.org_id`` and the caller's ``AccessProfile`` before they reach those.
 """
 
 from __future__ import annotations
 
 import abc
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any
+
+
+@dataclass(frozen=True)
+class LevelRef:
+    """El sujeto Area+Nivel del usuario, ya resuelto a datos legibles.
+
+    ``level_number`` (1/2/3) es la IDENTIDAD estable del Nivel; el nombre se
+    deriva del numero y es de solo lectura (§3). ``alias`` es opcional, editable
+    y SIN efecto funcional: es dato de apoyo para el selector del alta de
+    usuario, y nada lo lee para decidir acceso.
+    """
+
+    area_id: str
+    area_name: str
+    level_number: int
+    alias: str | None
+
+
+@dataclass(frozen=True)
+class AreaAccess:
+    """Un area a la que el sujeto llega, con las sensibilidades que tiene.
+
+    DISPERSO tambien en el cable: solo aparecen las areas con al menos una
+    sensibilidad. Con ~100 areas, mandar las 300 celdas serian 300 booleanos de
+    los cuales ~88% dirian "no" — la misma redundancia que el modelo de datos
+    rechaza al no materializar filas ``false``.
+    """
+
+    area_id: str
+    area_name: str
+    sensitivities: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class AccessProfile:
+    """Todo lo que el modelo MVP1 resuelve para un sujeto, en un solo objeto.
+
+    UN objeto y no cinco campos sueltos en ``ResolvedIdentity``: los cinco se
+    calculan juntos, del mismo recorrido, y separarlos abre la puerta a que uno
+    quede desactualizado respecto de los otros — que es exactamente la
+    divergencia que ``_effective_permissions`` existe para impedir en el eje
+    viejo.
+
+    ``collection_ids`` VIVE aca y NO viaja en el payload de ``/me`` (D7). Es el
+    otro consumidor de la misma resolucion: lo que filtra el retrieval. Que los
+    dos salgan del MISMO objeto es la garantia estructural de que ``/me`` no
+    puede mostrar una sensibilidad que el filtro SQL no aplique.
+
+    ``area_collection_ids`` ES LA MISMA RESOLUCION EN LA FORMA QUE UN SCOPE DE
+    AREA NECESITA, Y TAMPOCO VIAJA EN ``/me`` (PR3c, unidad 3.5)
+    ---------------------------------------------------------------------------
+    ``collection_ids`` es la union —el conjunto del modo General— y no dice a
+    que area pertenece cada id. Una consulta a UN area necesita justamente esa
+    particion, y derivarla en el consumidor obligaria a leer ``collections``
+    otra vez: una SEGUNDA fuente de la misma verdad, que es la divergencia que
+    este objeto existe para impedir. Los dos campos salen del mismo recorrido
+    de ``resolve_access`` y ``collection_ids`` se DERIVA del mapa, asi que no
+    pueden discrepar.
+
+    Va en el MISMO objeto y NO dentro de ``AreaAccess``, a proposito:
+    ``AreaAccess`` es lo que ``/me`` serializa, y meter ahi los ids de
+    coleccion los pondria en el cable — exactamente lo que D7 prohibe.
+
+    Una clave AUSENTE significa "sin ninguna sensibilidad concedida en esa
+    area" (el consumidor MUST responder 403); una clave presente con ``()``
+    significa "concedida pero sin ninguna coleccion clasificada dentro" (MUST
+    responder 200 con 0 chunks). Colapsar las dos convierte un scope vacio
+    legitimo en un rechazo.
+
+    Todos los campos tienen default VACIO, al reves que ``email`` y
+    ``display_name``. La razon es que aca el default seguro existe y alla no:
+    un perfil vacio es "sin acceso" (fail-closed), mientras que un
+    ``display_name`` vacio es la UI saludando a una persona con un UUID. Un
+    resolver que se olvide de poblarlo deniega, no filtra.
+    """
+
+    is_admin: bool = False
+    level: LevelRef | None = None
+    area_access: tuple[AreaAccess, ...] = ()
+    platform_permissions: tuple[str, ...] = ()
+    admin_permissions: tuple[str, ...] = ()
+    collection_ids: tuple[str, ...] = ()
+    # `field(default_factory=dict)`, no `= {}`: un default mutable compartido
+    # entre instancias es la forma de que el perfil de un request contamine al
+    # del siguiente. Default VACIO = "sin acceso" (fail-closed), igual que los
+    # otros cinco.
+    area_collection_ids: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -26,16 +114,28 @@ class ResolvedIdentity:
     "field with one reader" smell as ``app.current_project_ids``); callers
     that need it read it from the same resolution result, not from ``Claims``.
 
-    ``org_role`` (identity-authz-and-areas, S3) is DIFFERENT from ``status``:
-    it has a real reader, ``require_org()``, on every org-scoped admin
-    endpoint added in S3. ``resolve_effective_grants`` EXPANDS every grant
-    into ``{collection_id: role}``, which destroys the scope a grant came
-    from — an org grant and a collection grant that happens to cover the
-    same single collection are indistinguishable in that expanded map. This
-    field is sourced from the RAW ``role_grants`` row with ``scope_type =
-    'org'`` (at most one per user — ``role_grants_org_uq``), never inferred
-    from the expanded ``roles``/``project_ids``. ``None`` means the caller
-    holds no org-scoped grant at all (only collection-scoped ones, or none).
+    ``project_ids``, ``roles`` Y ``org_role`` SE RETIRARON (PR2b, unidad 2b.4)
+    ---------------------------------------------------------------------------
+    Los tres salian de ``role_grants``, la tabla que esta unidad dropea, y los
+    tres eran el eje de autorizacion VIEJO. Ya no tienen productor ni lector:
+    ``require()``/``require_org()``/``require_admin_subject()`` deciden contra
+    ``access`` (abajo), que se resuelve en la misma transaccion.
+
+    ``org_role`` merece su parrafo porque su razon de existir era buena y ya no
+    aplica: guardaba el rol del grant de alcance ``org`` en CRUDO, porque la
+    expansion a ``{collection_id: role}`` destruia el alcance del que venia cada
+    grant. El modelo nuevo no expande nada —un grant nombra
+    ``(area, sensibilidad)`` y la coleccion se identifica por esa pareja— asi
+    que no hay informacion que rescatar del crudo.
+
+    ``Claims.project_ids``/``Claims.roles`` SIGUEN EXISTIENDO, y es deuda con
+    destino declarado. Ya no salen de la base (nada las resuelve) sino del TOKEN
+    tal como el adapter lo parseo, y NINGUN modulo de produccion las lee para
+    autorizar — lo asevera
+    ``test_no_production_module_authorizes_on_claims_project_ids``. Retirarlas
+    del dataclass es un barrido mecanico de 29 archivos y ~49 sitios de
+    construccion que enterraria el cambio de autorizacion en churn; va en su
+    propia unidad.
 
     ``email`` is DISPLAY data with exactly one reader, ``GET /me`` — the same
     shape as ``status``, and it lives here for the same reason: on ``Claims`` it
@@ -66,11 +166,14 @@ class ResolvedIdentity:
     user_id: str
     org_id: str
     status: str
-    project_ids: tuple[str, ...]
-    roles: dict[str, str]
     email: str
     display_name: str
-    org_role: str | None = None
+    # areas-niveles-proyectos-mvp1: el UNICO eje de autorizacion desde PR2b.
+    # PR2a lo agrego de forma aditiva —convivia con `project_ids`/`roles`
+    # mientras `role_grants` seguia siendo la autoridad de los 13 endpoints— y
+    # 2b.4 retiro el otro. El default vacio es fail-closed a proposito: un
+    # resolver que se olvide de poblarlo DENIEGA, no filtra.
+    access: AccessProfile = field(default_factory=AccessProfile)
 
 
 class IdentityResolutionError(Exception):
@@ -145,11 +248,16 @@ class IdentityResolverPort(abc.ABC):
                 only WHETHER a row must already exist changed, not that.
 
         May PROVISION. When the implementation's self-service gate is configured,
-        "no row for ``email``" creates the ``users`` row and its default
-        ``role_grants`` entry instead of rejecting (self-service-tekiio-
-        provisioning D1-D3). Every OTHER rejection below stays a rejection:
-        provisioning is reachable only through the "no row" branch, never through
-        one that already found a row.
+        "no row for ``email``" creates the ``users`` row instead of rejecting
+        (self-service-tekiio-provisioning D1-D3). Every OTHER rejection below
+        stays a rejection: provisioning is reachable only through the "no row"
+        branch, never through one that already found a row.
+
+        The row is created with NO grant and NO subject (areas-niveles-
+        proyectos-mvp1, unidad 2a.6). The previous default —an ``org``-scoped
+        ``viewer`` grant— expanded dynamically to every collection in the org,
+        including ones created later; that stopped being safe the moment
+        ``collections.sensitivity`` existed, which is this same change.
 
         Raises:
             IdentityResolutionError: ``email`` is blank (there is nothing to key
@@ -178,8 +286,8 @@ class IdentityResolverPort(abc.ABC):
 
         MUST NOT WRITE. ``resolve`` writes on TWO paths — it UPDATEs a ``pending``
         row to ``active``, and (with the self-service gate configured) INSERTs a
-        new ``users`` row plus its ``role_grants`` entry. Both need an
-        ``idp_subject`` this token does not carry, so both belong to the login.
+        new ``users`` row. Both need an ``idp_subject`` this token does not
+        carry, so both belong to the login.
         Keeping the per-request path read-only also removes a write that could
         previously fire on any request from any user.
 

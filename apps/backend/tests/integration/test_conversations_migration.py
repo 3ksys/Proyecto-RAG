@@ -103,6 +103,7 @@ _POLICIES = (
 _TRIGGER = "conversations_set_updated_at"
 _TRIGGER_FUNCTION = "conversations_touch_updated_at"
 _ACTIVITY_INDEX = "ix_conversations_owner_activity"
+_PROJECT_ACTIVITY_INDEX = "ix_conversations_project_activity"
 
 #: The exact column sets these tables carry TODAY — used by
 #: ``test_conversation_tables_have_no_soft_delete_column`` to catch ANY new
@@ -118,17 +119,29 @@ _ACTIVITY_INDEX = "ix_conversations_owner_activity"
 #: ``conversations.shared_by_user_id`` (identity-authz-and-areas task 5.5 —
 #: provenance of a shared COPY, nullable, NOT a visibility marker: the delete
 #: stays hard). ``a8b9c0d1e2f3`` added nothing to either.
+#: ``a4b5c6d7e8f9`` (areas-niveles-proyectos-mvp1 PR1) renamed ``project_id`` to
+#: ``collection_id`` AND added a NEW, unrelated ``project_id`` — the personal
+#: grouper of the MVP1. Both names appear below on purpose: the old one is not
+#: a leftover, it is a different axis that happens to reuse the freed word.
+#: ``b5c6d7e8f9a0`` (PR2a) added ``scope_kind`` + ``area_id``: el eje de scope
+#: de la consulta (Area o General). ``scope_kind`` entra con DEFAULT 'general'
+#: y NO 'area' — con 'area' el CHECK ``conversations_scope_shape`` exige
+#: ``area_id NOT NULL`` y rechaza todo INSERT que no nombre las dos columnas,
+#: o sea el unico camino de creacion que existe hasta la unidad 3.5.
 _EXPECTED_COLUMNS = {
     "conversations": frozenset(
         {
             "id",
             "org_id",
+            "collection_id",
             "project_id",
             "owner_user_id",
             "title",
             "created_at",
             "updated_at",
             "shared_by_user_id",
+            "scope_kind",
+            "area_id",
         }
     ),
     "conversation_messages": frozenset(
@@ -232,7 +245,7 @@ async def org_b_seeded_conversation(owner_engine_url: str) -> dict[str, str]:
             await _seed_org_project(conn, ORG_B, project_b)
             await conn.execute(
                 sa.text(
-                    "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
+                    "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
                     "VALUES (:id, :org, :proj, :sub, :title)"
                 ),
                 {
@@ -309,7 +322,7 @@ async def _seed_org_project(conn: AsyncConnection, org_id: str, project_id: str)
         {"id": org_id, "n": "Org A (conversations migration)"},
     )
     await conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": project_id, "org": org_id, "n": "Project A"},
     )
 
@@ -408,16 +421,23 @@ async def test_conversation_messages_policy_includes_owner_user_id_term(
         )
 
 
-async def test_conversations_activity_index_covers_org_owner_project_updated_at(
+async def test_conversations_activity_index_covers_org_owner_updated_at(
     owner_conn: AsyncConnection,
 ) -> None:
-    """Spec §Scenario: el índice de actividad existe con las columnas esperadas.
+    """Spec §Scenario: el índice de actividad es por PERSONA, sin eje de contenido.
 
     Column ORDER is asserted, not just membership: it is the exact tuple of the
-    listing query, and isolation is per person AND per project (question Q2), so
-    ``project_id`` belongs inside the key rather than as a filter afterwards.
-    ``updated_at DESC`` is part of the assertion because the list is ordered by
-    activity.
+    listing query, and ``updated_at DESC`` is part of the assertion because the
+    list is ordered by activity.
+
+    WHY THE KEY LOST ``project_id`` (migration ``a4b5c6d7e8f9``)
+    ------------------------------------------------------------
+    It did not lose it to the rename — ``RENAME COLUMN`` would have rewritten
+    the index in place with ``collection_id``. It lost it because the MVP1
+    history is per PERSON: a user's conversation list spans every area and the
+    General mode, so an index keyed on a content grouper cannot serve it. The
+    per-project detail view is a DIFFERENT query and gets its own partial index
+    (see the next test).
     """
     row = (
         await owner_conn.execute(
@@ -429,9 +449,39 @@ async def test_conversations_activity_index_covers_org_owner_project_updated_at(
     indexdef = row[0].lower()
     columns = indexdef.split("(", 1)[1].rsplit(")", 1)[0]
     normalized = [part.strip() for part in columns.split(",")]
-    assert normalized == ["org_id", "owner_user_id", "project_id", "updated_at desc"], (
-        f"{_ACTIVITY_INDEX} must cover (org_id, owner_user_id, project_id, updated_at DESC) in "
+    assert normalized == ["org_id", "owner_user_id", "updated_at desc"], (
+        f"{_ACTIVITY_INDEX} must cover (org_id, owner_user_id, updated_at DESC) in "
         f"that order; got {normalized!r} from {indexdef!r}"
+    )
+
+
+async def test_conversations_project_activity_index_is_partial_on_project_id(
+    owner_conn: AsyncConnection,
+) -> None:
+    """Spec §Scenario: el índice del proyecto personal existe, parcial y en forma final.
+
+    Created in PR1 rather than in PR4 deliberately: recreating an index twice
+    over the same table is what the design's "forma final, una sola vez" rule
+    exists to avoid. The ``WHERE project_id IS NOT NULL`` predicate is asserted
+    because without it the index would cover every conversation ever written —
+    today ALL of them, since no row carries a project until PR4.
+    """
+    row = (
+        await owner_conn.execute(
+            sa.text("SELECT indexdef FROM pg_indexes WHERE indexname = :i"),
+            {"i": _PROJECT_ACTIVITY_INDEX},
+        )
+    ).first()
+    assert row is not None, f"{_PROJECT_ACTIVITY_INDEX} not found"
+    indexdef = " ".join(row[0].lower().split())
+    columns = indexdef.split("(", 1)[1].split(")", 1)[0]
+    normalized = [part.strip() for part in columns.split(",")]
+    assert normalized == ["org_id", "owner_user_id", "project_id", "updated_at desc"], (
+        f"{_PROJECT_ACTIVITY_INDEX} must cover (org_id, owner_user_id, project_id, "
+        f"updated_at DESC) in that order; got {normalized!r} from {indexdef!r}"
+    )
+    assert "where (project_id is not null)" in indexdef, (
+        f"{_PROJECT_ACTIVITY_INDEX} must be PARTIAL on project_id IS NOT NULL: {indexdef!r}"
     )
 
 
@@ -860,7 +910,7 @@ async def test_conversation_downgrade_loses_persisted_rows_by_design(
             await _set_gucs(conn, ORG_A, OWNER_A)
             await conn.execute(
                 sa.text(
-                    "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
+                    "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
                     "VALUES (:id, :org, :proj, :sub, :title)"
                 ),
                 {
@@ -1137,8 +1187,15 @@ async def test_conversation_messages_still_has_no_project_id_column(
         )
     ).fetchall()
     names = {row[0] for row in columns}
+    # BOTH names, since a4b5c6d7e8f9: `collection_id` is the content grouper the
+    # child inherits through its parent, and `project_id` is the NEW personal
+    # grouper. Asserting only one of them would leave the other free to appear.
     assert "project_id" not in names, (
         f"conversation_messages must NOT gain a project_id column; found columns: {sorted(names)!r}"
+    )
+    assert "collection_id" not in names, (
+        f"conversation_messages must NOT gain a collection_id column either; it inherits the "
+        f"collection through its parent. Found columns: {sorted(names)!r}"
     )
 
     fk_rows = (

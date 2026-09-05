@@ -14,38 +14,62 @@
  *   ------------------  -------------------------------------------
  *   Nombre (flex-1)     user name
  *   Email  (flex-1)     user email
- *   Rol    (flex-1)     PLAIN TEXT — no chip wrapper (verified: the row's
- *                        role cell is a bare `<p>`, unlike Sincronización's
+ *   Acceso (flex-1)     PLAIN TEXT — no chip wrapper (verified: the row's
+ *                        third cell is a bare `<p>`, unlike Sincronización's
  *                        two `Badge`-wrapped chips on the sources table)
  *   Estado (w-300)      UserStatusPill (ledger D.2)
  *   (blank, w-64)       Icon button — arrow_forward
  *
- * "Rol" — uses the 5-role IMPLEMENTED vocabulary (`ROLE_LABELS`,
- * `lib/auth/roleLabel.ts`, additive-exported for this exact reuse), NOT the
- * design's 7 role names — see `types/users.ts`'s module docstring for why:
- * rendering a role the authorization layer cannot represent would be a UI
- * promise the system cannot keep.
+ * PR3b — LA COLUMNA "ROL" MUERE Y LA REEMPLAZA EL SUJETO
+ * -------------------------------------------------------
+ * Renderizaba `ROLE_LABELS[user.role]`, y `role` es un campo que
+ * `UserManagementItem` dejó de emitir en PR2b: la expresión era
+ * `ROLE_LABELS[undefined]` → `undefined`, que React dibuja como **celda
+ * vacía**. Degradaba en silencio, y el silencio ES el defecto: un usuario sin
+ * sujeto es el estado normal de un alta self-service, así que la celda en
+ * blanco era exactamente el caso que había que ver.
  *
- * arrow_forward action — ALWAYS disabled. No user-detail screen exists in
- * this section's Figma frames (verified: only "usuarios - page" and the two
- * "nuevo usuario"/"editar usuario"/"desactivar usuario" modals, ledger
- * D.3-D.6, none of which is a detail route) and this sub-batch (D-i) does not
- * invent one. Disabled rather than a documented no-op — mirrors
- * `SourceTableRow.tsx`'s `SyncToggle` rationale exactly: a control with
- * nothing real to do must also LOOK and BEHAVE disabled (native `disabled`
- * blocks every activation path), not fire silently on click.
+ * Tres señales para ese estado y ninguna redundante: el TEXTO ("Sin asignar",
+ * nunca una cadena vacía), el ESTADO estructural (`data-subject-state`, que no
+ * depende de la copia y es lo que un test puede aseverar sin acoplarse al
+ * texto) y el MOTIVO (`title`, qué le falta y para qué).
  *
- * PURE: no hooks, no store reads, no HTTP calls — mirrors `SourceTableRow.tsx`'s
- * own documented contract.
+ * El encabezado dice "Acceso" y no "Sujeto": "sujeto" es vocabulario del
+ * modelo, y lo que la columna responde para las tres formas —Administrador,
+ * Área+Nivel, o nada todavía— es a qué tiene acceso esta persona.
+ *
+ * arrow_forward action — CORRECTED, PR3b unidad 5. The module docstring used
+ * to say this action was ALWAYS disabled because "no user-detail screen
+ * exists in this section's Figma frames" and Figma names no other row-level
+ * control. That premise assumed "detail" meant a separate PAGE route, and
+ * none was ever designed — but the two "editar usuario" frames (ledger D.4/
+ * D.5, `EditUserModal.tsx`) already ARE this row's detail/edit surface, and
+ * `PATCH /users/{id}` (commit `a44e764`) now backs them. Re-purposing the
+ * SAME action slot Figma drew — not adding a second one next to it — opens
+ * "Asignar acceso" for this row: enabled exactly when a caller wires
+ * `onEditUser`, disabled otherwise. That "disabled tracks the absence of a
+ * handler, not a hardcoded state" idiom mirrors D.3's own fix for the
+ * "Nuevo usuario" button (see `figma-migration-ledger.json`, ref D.3,
+ * "wiring").
+ *
+ * PURE: no hooks, no store reads, no HTTP calls — `onEditUser` is a prop, the
+ * caller (`UsersPage`) owns the `PATCH` call via `useAssignUserSubject`.
  */
 
 import { ArrowRight } from "lucide-react";
-import { ROLE_LABELS } from "@/lib/auth/roleLabel";
+import {
+  UNASSIGNED_SUBJECT_HINT,
+  subjectLabel,
+  subjectState,
+} from "@/lib/users/userSubject";
 import { UserStatusPill } from "@/components/molecules/UserStatusPill";
 import type { UserRecord } from "@/types/users";
 
 export interface UserTableRowProps {
   user: UserRecord;
+  /** Opens "Asignar acceso" (`EditUserModal`) for this row. Undefined keeps
+   * the action disabled — see module docstring. */
+  onEditUser?: (user: UserRecord) => void;
 }
 
 /**
@@ -53,7 +77,10 @@ export interface UserTableRowProps {
  * "Usuarios" page (ledger D.1). See module docstring for the verified column
  * mapping and the arrow_forward action's always-disabled contract.
  */
-export function UserTableRow({ user }: UserTableRowProps) {
+export function UserTableRow({ user, onEditUser }: UserTableRowProps) {
+  const state = subjectState(user.subject);
+  const unassigned = state === "unassigned";
+
   return (
     <tr data-testid="user-table-row" data-user-id={user.id}>
       {/* Nombre */}
@@ -66,12 +93,18 @@ export function UserTableRow({ user }: UserTableRowProps) {
         {user.email}
       </td>
 
-      {/* Rol — plain text, no chip (see module docstring's column mapping). */}
+      {/* Acceso — el SUJETO, texto plano sin chip (ver el mapeo de columnas). */}
       <td
-        className="border-b border-muted p-4 align-top text-sm text-foreground"
-        data-testid="user-table-row-role"
+        className={
+          unassigned
+            ? "border-b border-muted p-4 align-top text-sm italic text-muted-foreground"
+            : "border-b border-muted p-4 align-top text-sm text-foreground"
+        }
+        data-testid="user-table-row-subject"
+        data-subject-state={state}
+        title={unassigned ? UNASSIGNED_SUBJECT_HINT : undefined}
       >
-        {ROLE_LABELS[user.role]}
+        {subjectLabel(user.subject)}
       </td>
 
       {/* Estado — UserStatusPill (ledger D.2). */}
@@ -79,14 +112,23 @@ export function UserTableRow({ user }: UserTableRowProps) {
         <UserStatusPill status={user.status} />
       </td>
 
-      {/* Acciones — arrow_forward, always disabled (see module docstring). */}
+      {/* Acciones — arrow_forward, abre "Asignar acceso" (ver docstring del módulo). */}
       <td className="w-[64px] border-b border-muted px-4 py-[18px] align-middle">
         <div className="flex items-center justify-center">
           <button
             type="button"
-            aria-label={`Ver detalle de ${user.display_name} (no disponible)`}
-            title="No disponible: esta sección todavía no tiene una pantalla de detalle."
-            disabled
+            aria-label={
+              onEditUser
+                ? `Asignar acceso a ${user.display_name}`
+                : `Asignar acceso a ${user.display_name} (no disponible)`
+            }
+            title={
+              onEditUser
+                ? "Asignar Área, Sub-área y Nivel"
+                : "No disponible: no hay ninguna acción cableada para esta fila."
+            }
+            disabled={!onEditUser}
+            onClick={() => onEditUser?.(user)}
             className="flex size-8 items-center justify-center rounded-full text-foreground disabled:cursor-not-allowed disabled:opacity-40"
           >
             <ArrowRight className="size-5" aria-hidden="true" />

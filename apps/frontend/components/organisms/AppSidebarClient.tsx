@@ -32,8 +32,14 @@
  * figma-conversation-chrome, slice a, unit 7 (sidebar-consultas-shell re-scoped,
  * sidebar-agente-de-soporte-variant-renders-conversation-list): variant selection now
  * happens here, by pathname. Under `/chat` (and any `/chat/*` sub-route), this renders
- * `AppSidebar`'s `agente-de-soporte` variant: `useConversations(activeProjectId)`
- * supplies the list; the active conversation id is read directly from the pathname's
+ * `AppSidebar`'s `agente-de-soporte` variant: `useConversations()` supplies the
+ * list — the person's OWN history, called with NO arguments (PR3c). It is the
+ * *historial general del usuario* UC-P3/UC-P4 name as the place a conversation
+ * RETURNS to when it leaves a project, it spans every area and General mode, and
+ * it MUST NOT be filtered by the active project: `/query` creates every
+ * conversation without a collection, so a collection-filtered listing could not
+ * contain the row the user just created. The third state gated below is therefore
+ * the SESSION, not the active project id; the active conversation id is read directly from the pathname's
  * `/chat/{id}` segment (a pure string match — this does NOT require the
  * `chat/[conversationId]` route file to exist yet, so it is safe to land ahead of that
  * route's own slice). The rails `activePath` is normalized to the bare "/chat" for
@@ -65,6 +71,8 @@ import type { NavItem } from "@/components/molecules/AppNav";
 import { useAuth } from "@/lib/auth/useAuth";
 import { useActiveProjectId } from "@/stores/projectStore";
 import { useConversations } from "@/lib/api/useConversations";
+import { usePersonalProjects } from "@/lib/api/usePersonalProjects";
+import { pinnedOnly } from "@/lib/personalProjects";
 import { MODULE_REGISTRY, visibleModules } from "@/lib/navigation/modules";
 
 /**
@@ -79,7 +87,7 @@ function conversationIdFromPathname(pathname: string): string | null {
 
 export function AppSidebarClient() {
   const pathname = usePathname();
-  const { claims } = useAuth();
+  const { claims, isAuthed } = useAuth();
   const activeProjectId = useActiveProjectId();
 
   const isChatRoute = pathname.startsWith("/chat");
@@ -87,7 +95,16 @@ export function AppSidebarClient() {
   // distinct from /chat — this is what closes chat-module-rail-double-highlight-
   // declared-deviation (CHANGELOG.md:39). Mirrors `isChatRoute`'s own shape.
   const isProjectAssistantRoute = pathname.startsWith("/project-assistant");
-  const conversationsQuery = useConversations(isChatRoute ? activeProjectId : null);
+  const conversationsQuery = useConversations();
+  // PR4 — the "PROYECTOS" section. The pinned set is a FILTER over the SAME
+  // list the projects screen renders, never a second endpoint: two sources for
+  // the same rows can disagree, and the visible symptom (pinned here, unpinned
+  // there) would read as a backend bug. `undefined` while unresolved, so
+  // `AppSidebar` can tell "not known yet" from "nothing pinned".
+  const projectsQuery = usePersonalProjects();
+  const pinnedProjects = projectsQuery.data
+    ? pinnedOnly(projectsQuery.data)
+    : undefined;
 
   const items: NavItem[] = visibleModules(MODULE_REGISTRY, claims).map(
     (mod) => {
@@ -111,7 +128,9 @@ export function AppSidebarClient() {
         conversations={conversationsQuery.data ?? []}
         activeConversationId={conversationIdFromPathname(pathname)}
         isConversationsLoading={conversationsQuery.isLoading}
-        isProjectResolved={activeProjectId != null}
+        // The person history's precondition is the SESSION. An unresolved
+        // session is a third state, distinct from a resolved-and-empty list.
+        isPreconditionResolved={isAuthed}
       />
     );
   }
@@ -132,10 +151,16 @@ export function AppSidebarClient() {
         // /chat branch above.
         activePath="/project-assistant"
         projectConversations={[]}
-        isProjectResolved={activeProjectId != null}
+        isPreconditionResolved={activeProjectId != null}
       />
     );
   }
 
-  return <AppSidebar items={items} activePath={pathname} />;
+  return (
+    <AppSidebar
+      items={items}
+      activePath={pathname}
+      pinnedProjects={pinnedProjects}
+    />
+  );
 }

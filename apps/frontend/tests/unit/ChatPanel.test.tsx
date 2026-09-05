@@ -449,6 +449,73 @@ describe("ChatPanel", () => {
     expect(screen.getByText("segunda respuesta del servidor")).toBeInTheDocument();
   });
 
+  it("test_chat_panel_loads_turns_from_the_unnested_conversation_route", () => {
+    // spec (chat-query) §Scenario: recargar la página mantiene el mismo transcript.
+    //
+    // `test_chat_panel_loads_turns_from_server_on_mount` right above does NOT
+    // assert the address, so it passes with the OLD route and with the new one.
+    // This one reads what the panel actually handed the hook: ONE argument, the
+    // conversation id. A panel that kept passing its `projectId` — which it still
+    // holds, for the mutation's cache key and for the identity of the issuing
+    // context — would build `/projects/{id}/conversations/{cid}` again, and
+    // `useConversationTurns.test.ts` pins that the single argument becomes that
+    // URL.
+    mockHook({});
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+
+    const calls = vi.mocked(useConversationTurns).mock.calls;
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) {
+      expect(call).toEqual(["conv-1"]);
+    }
+  });
+
+  it("test_chat_panel_loads_the_transcript_with_no_active_project", () => {
+    // spec (chat-query) §Scenario: el transcript carga sin ningún proyecto activo.
+    //
+    // The empty-set titleholder's case on the client side, and without it the
+    // frontend unnesting has no killer: with A project available, the old route
+    // and the new one behave identically.
+    //
+    // EXPRESSED AS INDEPENDENCE RATHER THAN AS AN ABSENT VALUE, deliberately, and
+    // A5 does not change that. `projectId` is now `string | null` (the chat PAGES
+    // mount the panel with no selected collection), but "the transcript does not
+    // depend on the project" is a stronger claim than "it survives one particular
+    // value": rendering the SAME conversation under two DIFFERENT projects and
+    // demanding an identical turn-load address catches a panel that still built the
+    // URL from its project, which passing `null` alone would not.
+    //
+    // The `null` case is covered where it is actually reachable — at the PAGE, in
+    // `ChatConversationPage.test.tsx`'s
+    // `test_chat_detail_page_renders_the_transcript_with_an_empty_project_catalogue`.
+    // That split is deliberate: this test mounts the panel BY HAND, so it cannot see
+    // a page that never mounts it, and it stayed green through the entire closed-
+    // screen defect.
+    mockHook({});
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
+
+    const first = render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    expect(screen.getByText("primera pregunta del servidor")).toBeInTheDocument();
+    const callsUnderP1 = vi.mocked(useConversationTurns).mock.calls.slice();
+    first.unmount();
+
+    vi.mocked(useConversationTurns).mockClear();
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
+    render(<ChatPanel projectId="a-completely-different-project" conversationId="conv-1" />);
+
+    expect(screen.getByText("primera pregunta del servidor")).toBeInTheDocument();
+    expect(screen.getByText("segunda respuesta del servidor")).toBeInTheDocument();
+    const callsUnderOther = vi.mocked(useConversationTurns).mock.calls;
+
+    expect(callsUnderP1.length).toBeGreaterThan(0);
+    expect(callsUnderOther.length).toBeGreaterThan(0);
+    expect(new Set(callsUnderOther.map((c) => JSON.stringify(c)))).toEqual(
+      new Set(callsUnderP1.map((c) => JSON.stringify(c)))
+    );
+    expect(callsUnderOther).toContainEqual(["conv-1"]);
+  });
+
   it("test_open_sources_uses_string_turn_id", async () => {
     const user = userEvent.setup();
     mockHook({});
@@ -1086,6 +1153,7 @@ describe("ChatPanel", () => {
     title: "conversación retomada",
     updated_at: "2026-08-21T00:00:00Z",
     message_count: 1,
+    project_id: null,
   };
 
   it("test_prop_change_from_resume_latest_to_null_clears_history", () => {

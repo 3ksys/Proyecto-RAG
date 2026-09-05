@@ -1,11 +1,18 @@
 /**
  * useCreateUser.test.ts — Strict TDD (RED first).
  *
- * TanStack Query mutation hook for `POST /users` (identity-authz-and-areas,
- * task 5.9). Body is EXACTLY `{email, role}` (`CreateUserRequest`,
- * `types/api.ts`) — no `display_name`, no `active`, see that type's own
- * docstring for why. Invalidates `["users"]` on success, mirroring
- * `useRenameConversation`'s invalidate-on-success shape.
+ * TanStack Query mutation hook para `POST /users`.
+ *
+ * PR3b: el cuerpo NO es `{email, role}` — es nombre, apellido, email y la
+ * disyunción Administrador / Área+Nivel (+Sub-área opcional). `display_name`
+ * sigue derivándose en el servidor, ahora de nombre + apellido, y no hay ningún
+ * campo de `status`/`active`: el usuario nace `pending` y se activa en su primer
+ * login. Invalida `["users"]` al terminar bien, misma forma que
+ * `useRenameConversation`.
+ *
+ * El cuerpo se serializa TAL CUAL, sin limpiar ni completar nada: los `null` de
+ * Área/Sub-área/Nivel son significativos —"sin sujeto"— y convertirlos en `""`
+ * o en campos ausentes cambiaría lo que el servidor entiende.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -13,6 +20,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import type { ReactNode } from "react";
+import type { CreateUserRequest, CreateUserResponse } from "@/types/api";
 
 vi.mock("@/lib/api/client", () => ({
   apiClient: vi.fn(),
@@ -47,34 +55,93 @@ describe("useCreateUser", () => {
     vi.clearAllMocks();
   });
 
-  it("test_use_create_user_posts_exactly_email_and_role", async () => {
+  it("test_use_create_user_posts_the_identity_and_the_member_subject", async () => {
     const { apiClient } = await import("@/lib/api/client");
-    vi.mocked(apiClient).mockResolvedValueOnce({
+    const created: CreateUserResponse = {
       id: "u-2",
       email: "nuevo@tekiio.com",
-      display_name: "nuevo",
+      display_name: "Nuevo Miembro",
       status: "pending",
-      role: "viewer",
+      subject: {
+        is_admin: false,
+        area_id: "a-tech",
+        area_name: "Tecnología",
+        subarea_id: null,
+        subarea_name: null,
+        level_id: "l-tech-2",
+        level_number: 2,
+        level_alias: "Jefatura",
+      },
+    };
+    vi.mocked(apiClient).mockResolvedValueOnce(created);
+
+    const { useCreateUser } = await import("@/lib/api/useCreateUser");
+    const { Wrapper } = makeWrapper();
+    const { result } = renderHook(() => useCreateUser(), { wrapper: Wrapper });
+
+    const body: CreateUserRequest = {
+      first_name: "Nuevo",
+      last_name: "Miembro",
+      email: "nuevo@tekiio.com",
+      is_admin: false,
+      area_id: "a-tech",
+      subarea_id: null,
+      level_id: "l-tech-2",
+    };
+    result.current.mutate(body);
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(apiClient).toHaveBeenCalledWith("/users", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    expect(result.current.data).toEqual(created);
+  });
+
+  it("test_use_create_user_posts_the_three_subject_nulls_verbatim_when_there_is_no_subject", async () => {
+    // Los `null` son significativos: "crear sin sujeto" es válido y deja a la
+    // persona en el mismo estado que un auto-aprovisionado. Un hook que
+    // limpiara los `null` mandaría un cuerpo distinto del que el llamante armó,
+    // y con `is_admin: true` la diferencia es un 422 ("un administrador MUST NOT
+    // traer Área ni Nivel" es un rechazo, no una omisión).
+    const { apiClient } = await import("@/lib/api/client");
+    vi.mocked(apiClient).mockResolvedValueOnce({
+      id: "u-9",
+      email: "sin.sujeto@tekiio.com",
+      display_name: "Sin Sujeto",
+      status: "pending",
+      subject: {
+        is_admin: false,
+        area_id: null,
+        area_name: null,
+        subarea_id: null,
+        subarea_name: null,
+        level_id: null,
+        level_number: null,
+        level_alias: null,
+      },
     });
 
     const { useCreateUser } = await import("@/lib/api/useCreateUser");
     const { Wrapper } = makeWrapper();
     const { result } = renderHook(() => useCreateUser(), { wrapper: Wrapper });
 
-    result.current.mutate({ email: "nuevo@tekiio.com", role: "viewer" });
+    const body: CreateUserRequest = {
+      first_name: "Sin",
+      last_name: "Sujeto",
+      email: "sin.sujeto@tekiio.com",
+      is_admin: false,
+      area_id: null,
+      subarea_id: null,
+      level_id: null,
+    };
+    result.current.mutate(body);
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-
     expect(apiClient).toHaveBeenCalledWith("/users", {
       method: "POST",
-      body: JSON.stringify({ email: "nuevo@tekiio.com", role: "viewer" }),
-    });
-    expect(result.current.data).toEqual({
-      id: "u-2",
-      email: "nuevo@tekiio.com",
-      display_name: "nuevo",
-      status: "pending",
-      role: "viewer",
+      body: JSON.stringify(body),
     });
   });
 
@@ -83,9 +150,18 @@ describe("useCreateUser", () => {
     vi.mocked(apiClient).mockResolvedValueOnce({
       id: "u-3",
       email: "otro@tekiio.com",
-      display_name: "otro",
+      display_name: "Otro Admin",
       status: "pending",
-      role: "analyst",
+      subject: {
+        is_admin: true,
+        area_id: null,
+        area_name: null,
+        subarea_id: null,
+        subarea_name: null,
+        level_id: null,
+        level_number: null,
+        level_alias: null,
+      },
     });
 
     const { useCreateUser } = await import("@/lib/api/useCreateUser");
@@ -93,7 +169,15 @@ describe("useCreateUser", () => {
     const invalidateSpy = vi.spyOn(client, "invalidateQueries");
     const { result } = renderHook(() => useCreateUser(), { wrapper: Wrapper });
 
-    result.current.mutate({ email: "otro@tekiio.com", role: "analyst" });
+    result.current.mutate({
+      first_name: "Otro",
+      last_name: "Admin",
+      email: "otro@tekiio.com",
+      is_admin: true,
+      area_id: null,
+      subarea_id: null,
+      level_id: null,
+    });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["users"] });
@@ -109,7 +193,15 @@ describe("useCreateUser", () => {
     const { Wrapper } = makeWrapper();
     const { result } = renderHook(() => useCreateUser(), { wrapper: Wrapper });
 
-    result.current.mutate({ email: "duplicado@tekiio.com", role: "viewer" });
+    result.current.mutate({
+      first_name: "Duplicado",
+      last_name: "Existente",
+      email: "duplicado@tekiio.com",
+      is_admin: false,
+      area_id: null,
+      subarea_id: null,
+      level_id: null,
+    });
 
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect((result.current.error as InstanceType<typeof ApiError>).status).toBe(409);

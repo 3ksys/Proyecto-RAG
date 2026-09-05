@@ -30,8 +30,11 @@ import type { MeResponse } from "@/types/api";
 const ME_ACTIVE: MeResponse = {
   org_id: "org-1",
   status: "active",
-  project_ids: ["p-1"],
-  roles: { "p-1": "analyst" },
+  // PR2b: el gate de sesion perdio el disyunto `project_ids`, asi que un
+  // `/me` sin `area_access` y sin `is_admin` ahora es NO-ACCESO. Estas
+  // fixtures miden otra cosa (el flujo OIDC, el guard de ruta), asi que
+  // declaran acceso para no fallar por una razon que no es la suya.
+  area_access: [{ area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"] }],
 };
 
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -385,7 +388,7 @@ describe("handleCallback — tells the failure reasons apart", () => {
     expect(push).toHaveBeenCalledWith("/login?error=callback_failed");
   });
 
-  it("redirects with no_project_access when GET /me resolves zero project_ids", async () => {
+  it("redirects with no_project_access when GET /me resolves no grant on any axis", async () => {
     // The token is OURS and valid here, so this is an access-level denial that only
     // GET /me can see — the backend cannot, because zero grants is not a login failure.
     await seedCallback("?code=abc");
@@ -399,7 +402,11 @@ describe("handleCallback — tells the failure reasons apart", () => {
       .mockResolvedValue({
         ok: true,
         status: 200,
-        json: async () => ({ ...ME_ACTIVE, project_ids: [], roles: {} }),
+        json: async () => ({ ...ME_ACTIVE, is_admin: false, area_access: [] }),
+        // PR2b: el caso "cero acceso en cualquier eje" se escribe con
+        // `area_access: []` y sin `is_admin`. `project_ids` era el tercer
+        // disyunto del gate y murio con `role_grants`; nombrarlo aca ya no
+        // construiria el caso, porque nadie lo lee.
       });
     vi.stubGlobal("fetch", fetchMock);
     const push = vi.fn();

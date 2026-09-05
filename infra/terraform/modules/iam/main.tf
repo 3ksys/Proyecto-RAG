@@ -99,6 +99,102 @@ resource "aws_iam_role_policy" "backend" {
 }
 
 # ---------------------------------------------------------------------------
+# Rol del JOB DE VACIADO DE DEV (reset:dev-wipe). SEPARADO DEL BACKEND.
+#
+# POR QUÉ NO SE LE AGREGAN ESTOS PERMISOS AL ROL DEL BACKEND
+# ----------------------------------------------------------
+# El bucket raw tiene VERSIONING (modules/data/s3.tf). En un bucket versionado,
+# `s3:DeleteObject` sólo escribe un delete marker: la versión anterior queda. Para
+# vaciarlo de verdad hacen falta `s3:DeleteObjectVersion` y `s3:ListBucketVersions`,
+# que el rol del backend NO tiene — y NO debe tener.
+#
+# Eso no es un descuido del rol del backend: es una garantía a nivel IAM de la que
+# depende un requirement vivo. `source-duplicate-detection`
+# §raw-s3-anterior-se-conserva-siempre dice que una sobrescritura MUST NOT purgar el
+# objeto anterior, apoyándose en la "regla de oro" del PRD §4.3 (los originales se
+# conservan y la reingesta es siempre posible). Hoy, aunque un bug de la app
+# intentara borrar una versión, IAM lo rechaza. Darle `DeleteObjectVersion` al
+# backend eliminaría ese respaldo para toda la aplicación, a cambio de habilitar un
+# Job que corre a mano un par de veces por año.
+#
+# Es el mismo criterio con el que este stack ya separa `mobeats_app` (NOBYPASSRLS),
+# `mobeats_identity` y `mobeats_reconciler`: la capacidad destructiva vive en una
+# identidad propia, y quien la usa tiene que pedirla explícitamente.
+#
+# ALCANCE: sólo S3, y sólo el bucket raw. NADA de Bedrock. OpenSearch tampoco hace
+# falta acá — el `es:ESHttpDelete` que dropea el índice ya lo tiene el backend, y el
+# Job de vaciado se anota con ESTE rol, así que se le concede el mínimo de OpenSearch
+# que necesita: borrar el índice y consultarlo.
+# ---------------------------------------------------------------------------
+data "aws_iam_policy_document" "reset_assume" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [var.oidc_provider_arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "${local.oidc_host}:sub"
+      values   = ["system:serviceaccount:${var.app_namespace}:${var.reset_service_account}"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "${local.oidc_host}:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "reset" {
+  name               = "${var.name_prefix}-reset-irsa"
+  assume_role_policy = data.aws_iam_policy_document.reset_assume.json
+  tags               = var.tags
+}
+
+data "aws_iam_policy_document" "reset" {
+  statement {
+    sid    = "S3RawPurgeVersions"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+      "s3:GetObjectVersion",
+      "s3:DeleteObject",
+      # LA razón por la que este rol existe: sin esto el purgado deja los bytes.
+      "s3:DeleteObjectVersion",
+    ]
+    resources = ["${var.s3_bucket_arn}/*"]
+  }
+
+  statement {
+    sid    = "S3RawListVersions"
+    effect = "Allow"
+    # `list_object_versions` exige ListBucketVersions; ListBucket NO alcanza y el
+    # síntoma es un AccessDenied a mitad del vaciado, con Postgres ya truncado si
+    # el orden fuera otro (por eso S3 va ANTES que Postgres).
+    actions   = ["s3:ListBucket", "s3:ListBucketVersions"]
+    resources = [var.s3_bucket_arn]
+  }
+
+  statement {
+    sid       = "OpenSearchDropIndex"
+    effect    = "Allow"
+    actions   = ["es:ESHttpGet", "es:ESHttpHead", "es:ESHttpDelete"]
+    resources = ["${var.opensearch_domain_arn}/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "reset" {
+  name   = "${var.name_prefix}-reset"
+  role   = aws_iam_role.reset.id
+  policy = data.aws_iam_policy_document.reset.json
+}
+
+# ---------------------------------------------------------------------------
 # Rol del EXTERNAL SECRETS OPERATOR: leer los secrets de Secrets Manager
 # ---------------------------------------------------------------------------
 data "aws_iam_policy_document" "eso_assume" {

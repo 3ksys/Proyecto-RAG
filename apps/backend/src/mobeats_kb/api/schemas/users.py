@@ -3,13 +3,13 @@
 Spec: api-endpoints
   §get-users-gestion-de-org-admin
   §get-users-directory-solo-autenticado-sin-datos-sensibles
-  §post-users-crea-usuario-pending-con-rol
+  §post-users-crea-usuario-pending-con-area-y-nivel-o-admin
 
 TWO DISTINCT SURFACES, TWO DISTINCT PAYLOADS — DO NOT MERGE THEM
 ------------------------------------------------------------------
-``GET /users`` (management, ``require_org(Action.ADMIN)``) and ``GET
-/users/directory`` (recipient picker, authenticated only) share the same
-underlying table but MUST expose different shapes. The directory model
+``GET /users`` (management, ``require_org("crear_editar_desactivar_usuarios")``)
+and ``GET /users/directory`` (recipient picker, authenticated only) share the
+same underlying table but MUST expose different shapes. The directory model
 (``UserDirectoryItem``) declares ONLY ``id``/``display_name``/``email`` —
 never ``role``, ``status``, or ``idp_subject`` — so that omission is
 enforced BY CONSTRUCTION (same precedent as
@@ -26,95 +26,282 @@ corrected 2026-08-25, READ-010: this very change RENAMED that column to
 name that no longer exists. The rule never needed the analogy: the reason is
 that ``idp_subject`` is an IdP-side identifier, full stop.)
 
-WHY ``UserManagementItem`` HAS BOTH ``role`` AND ``grants``
---------------------------------------------------------------
-The requirement text says the admin listing returns "sus grants" (plural);
-its own scenario asserts each item includes singular ``role``. Both are
-satisfied here without contradiction: ``role`` mirrors ``require_org()``'s
-own semantics — the caller's ORG-scoped grant if they hold one, else
-``"none"`` (never inferred from collection-scoped grants, same reasoning as
-``ResolvedIdentity.org_role``) — and ``grants`` is the full raw list for
-anyone who needs more than the summary.
+PR2b — ``role`` Y ``grants`` SALEN DEL PAYLOAD, Y ES UN CAMBIO DE CONTRATO
+---------------------------------------------------------------------------
+``UserManagementItem`` tenia ``role: str`` + ``grants: list[RoleGrantOut]``,
+los dos leidos de ``role_grants``. Esa tabla se dropea en la unidad 2b.4 y el
+enum ``Role`` con ella, asi que el payload no es "renombrable": lo que el
+requirement pide ahora es el **SUJETO** del usuario —Area, Sub-area y Nivel, o
+la marca de administrador— y su ``status``.
+
+Cualquier cliente que hoy lea ``item.role`` deja de funcionar. Es deliberado y
+esta declarado en el delta (`api-endpoints` §get-users-gestion-de-org-admin:
+*"MUST NOT devolver un campo `role` con un valor del enum retirado"*).
+
+``UserSubjectOut`` es un objeto ANIDADO y no seis campos planos, por la misma
+razon que ``AccessProfile`` es un objeto: los seis se resuelven juntos, del
+mismo JOIN, y aplanarlos abre la puerta a que uno quede desactualizado respecto
+de los otros. Ademas hace expresable la disyuncion —Admin **o** Area+Nivel— en
+un solo lugar: ``is_admin=True`` con los otros cinco en ``None``.
+
+POR QUE EL AREA VIAJA PERO NO SE PERSISTE EN ``users``
+--------------------------------------------------------
+``users`` tiene ``is_admin``, ``level_id`` y ``subarea_id``; NO tiene
+``area_id``. El Area se DERIVA (``area_levels.area_id`` / ``subareas.area_id``),
+que es lo correcto: dos fuentes para el mismo hecho divergen. Viaja en el
+payload porque el requirement lo pide y porque la UI lo necesita para dibujar
+la fila sin un segundo request.
 """
 
 from __future__ import annotations
 
-from pydantic import BaseModel, field_validator
-
-from mobeats_kb.domain.value_objects.enums import Role
-
-#: Roles a grant may be created with — every ``Role`` member except ``NONE``,
-#: which is not a grantable role (design D5 — this derives from the domain
-#: enum instead of hand-copying a 5th vocabulary list; see design §7 R7).
-_GRANTABLE_ROLES: tuple[str, ...] = tuple(role.value for role in Role if role != Role.NONE)
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 
-class RoleGrantOut(BaseModel):
-    """One row of ``role_grants``, projected — no ``org_id``, no internal ids."""
+class UserSubjectOut(BaseModel):
+    """El SUJETO de un usuario: Admin, o Area+Sub-area+Nivel, o nada todavia.
 
-    scope_type: str
-    scope_id: str | None
-    role: str
+    Los tres estados son reales y distinguibles:
+
+    - ``is_admin=True`` y los demas en ``None`` — el sujeto Admin. La
+      constraint ``users_subject_shape`` garantiza que un Admin no puede tener
+      Nivel.
+    - ``is_admin=False`` con ``level_id`` poblado — un Miembro de area.
+    - ``is_admin=False`` y todo en ``None`` — un usuario **sin sujeto asignado
+      todavia**, que es el estado normal de un alta self-service (PR2a cerro su
+      fail-open: no recibe ningun acceso hasta que un Admin le asigna Area y
+      Nivel). NO es un error, y la UI tiene que poder dibujarlo.
+    """
+
+    is_admin: bool
+    area_id: str | None = None
+    area_name: str | None = None
+    subarea_id: str | None = None
+    subarea_name: str | None = None
+    level_id: str | None = None
+    level_number: int | None = None
+    level_alias: str | None = None
 
 
 class UserManagementItem(BaseModel):
     """One row of the ``GET /users`` admin listing.
 
-    ``role`` is the caller's ORG-scoped role (``"none"`` if they hold no
-    org-scoped grant at all) — see module docstring. Deliberately NO
-    ``idp_subject`` field: privacy-barred on this model even though the
-    caller is an org_admin.
+    Deliberately NO ``idp_subject`` field: privacy-barred on this model even
+    though the caller is an administrator. And deliberately NO ``role``: el enum
+    se retiro y el sujeto lo reemplaza (ver el docstring del modulo).
     """
 
     id: str
     email: str
     display_name: str
     status: str
-    role: str
-    grants: list[RoleGrantOut]
+    subject: UserSubjectOut
 
 
 class ListUsersResponse(BaseModel):
     users: list[UserManagementItem]
 
 
-class CreateUserRequest(BaseModel):
-    """Body for ``POST /users`` — MUST validate ``{email, role}`` only.
+class SubjectAssignmentMixin(BaseModel):
+    """La forma del sujeto de un Miembro, compartida por el alta y la asignacion.
 
-    ``display_name`` is NOT part of this contract (spec api-endpoints
-    §post-users-crea-usuario-pending-con-rol names only ``email``/``role``)
-    even though ``users.display_name`` is ``NOT NULL`` — the handler derives
-    it from the email's local part, the SAME fallback
-    ``scripts/bootstrap_admin.py`` already uses for the first admin
-    (``display_name = args.display_name or args.email.split("@", 1)[0]``).
+    Vive en un mixin y no duplicada en los dos modelos porque
+    ``POST /users`` y ``PATCH /users/{id}`` MUST aceptar exactamente la MISMA
+    forma. Dos copias del predicado divergen, y la forma de la divergencia seria
+    la peor posible: un cuerpo que el alta rechaza y la asignacion acepta deja
+    filas que el alta declaro imposibles.
+
+    LAS TRES REGLAS, Y DE DONDE SALE CADA UNA
+    ------------------------------------------
+    1. **Area y Nivel van juntos o no van.** Los grants de contenido estan
+       keyeados por ``(area, nivel)`` en ``level_area_access``, asi que un
+       usuario con Area y sin Nivel no tiene NINGUN grant posible: "Area sola"
+       no denota nada. Son un par OPCIONAL — los dos, o ninguno— y el par
+       incompleto es 422 nombrando el campo que falta.
+    2. **La Sub-area es opcional por si misma**, porque el requerimiento la
+       declara informativa y no filtrante (§1, UC-A3): no condiciona ningun
+       acceso.
+    3. **Pero "opcional" es "se puede omitir", NO "se puede mandar sola".** Una
+       fila con Sub-area y sin Nivel DERIVA un Area en ``GET /users``
+       (``COALESCE(lv.area_id, sa.area_id)``), asi que la pantalla de gestion
+       mostraria el nombre de un Area para alguien que no tiene ni un grant —
+       una etiqueta que promete un acceso inexistente. Y la coherencia
+       cross-area (el Nivel y la Sub-area de la MISMA Area) no se podria
+       verificar, porque no habria Area declarada contra la cual comparar.
+
+    DIVERGENCIA DELIBERADA DE UC-R1 — A VALIDAR CON TEKIIO
+    -------------------------------------------------------
+    UC-R1 dice textualmente: *"Si no tilda: se muestran y son **obligatorios**:
+    Area, Sub-area, Nivel."* Este modelo NO lo cumple, a proposito: el
+    auto-aprovisionamiento no obliga a asignar Area, asi que la creacion
+    tampoco. Un usuario creado sin sujeto queda en el MISMO estado que un
+    auto-aprovisionado —existe, sin acceso, esperando asignacion— y
+    ``PATCH /users/{id}`` es la via de asignacion. Esta declarado como
+    divergencia en el delta de ``api-endpoints``, no reescrito como si el spec
+    siempre hubiera dicho esto.
     """
 
+    area_id: str | None = None
+    subarea_id: str | None = None
+    level_id: str | None = None
+
+    def _validate_member_subject_shape(self) -> None:
+        """Las tres reglas del docstring, escritas UNA vez.
+
+        Se llama desde el ``model_validator`` de cada modelo concreto en vez de
+        ser ella misma el validator: el alta tiene ademas la rama de
+        administrador (que MUST NOT aceptar ninguno de los tres) y la asignacion
+        no la tiene, asi que el orden de las comprobaciones no es el mismo.
+        """
+        if self.area_id is None and self.level_id is not None:
+            raise ValueError("area and level are a pair; missing: area_id")
+        if self.level_id is None and self.area_id is not None:
+            raise ValueError("area and level are a pair; missing: level_id")
+        if self.level_id is None and self.subarea_id is not None:
+            # Los dos son None acá (la regla 1 ya paso), asi que el mensaje
+            # nombra los dos campos: la Sub-area sola no alcanza para ninguno.
+            raise ValueError(
+                "a subarea requires the area and level pair; missing: area_id, level_id"
+            )
+
+
+class CreateUserRequest(SubjectAssignmentMixin):
+    """Body for ``POST /users`` — UC-R1.
+
+    La forma la fija `api-endpoints` §post-users-crea-usuario-pending-con-area-y-nivel-o-admin:
+    nombre, apellido y email siempre; y despues:
+
+    - con la marca de administrador, el cuerpo MUST NOT aceptar Area, Sub-area
+      ni Nivel;
+    - sin la marca, el sujeto es OPCIONAL, con la forma que fija
+      ``SubjectAssignmentMixin`` (par ``(Area, Nivel)`` completo o ausente,
+      Sub-area opcional pero nunca sola).
+
+    LO QUE CAMBIO, Y POR QUE NO ES UN RENOMBRE
+    --------------------------------------------
+    Antes de este cambio los tres campos eran OBLIGATORIOS sin la marca. Esa
+    rama era **inalcanzable en todo despliegue**: ``subareas`` nace vacia y no
+    tiene ningun escritor —cero ``INSERT INTO subareas`` en ``src/``, en
+    ``scripts/`` y en las 16 versiones de Alembic— asi que el ``JOIN subareas``
+    de la verificacion devolvia 0 filas y el handler respondia 422 para
+    CUALQUIER cuerpo de Miembro. El unico alta que funcionaba era la de
+    administrador.
+
+    POR QUE "MUST NOT ACEPTAR" Y NO "IGNORA" (la rama de administrador)
+    -------------------------------------------------------------------
+    Un campo que el servidor recibe y descarta en silencio es la peor de las dos
+    opciones: el cliente cree haber configurado algo. Un 422 dice que el cuerpo
+    era incoherente, que es la verdad. Es la misma razon por la que
+    ``users_subject_shape`` es un CHECK y no una convencion.
+
+    ``display_name`` NO viaja en el cuerpo: se DERIVA de nombre + apellido. Antes
+    se derivaba del local-part del email (``email.split("@")[0]``), que era el
+    unico dato disponible; ahora que el alta pide nombre y apellido, seguir
+    saludando a la gente con su usuario de correo seria peor con la informacion
+    a la vista.
+    """
+
+    first_name: str
+    last_name: str
     email: str
-    role: str
+    is_admin: bool = False
 
-    @field_validator("email")
+    @field_validator("email", "first_name", "last_name")
     @classmethod
-    def _email_must_not_be_blank(cls, v: str) -> str:
+    def _must_not_be_blank(cls, v: str) -> str:
         if not v.strip():
-            raise ValueError("email must not be blank")
+            raise ValueError("must not be blank")
         return v
 
-    @field_validator("role")
-    @classmethod
-    def _role_must_be_grantable(cls, v: str) -> str:
-        if v not in _GRANTABLE_ROLES:
-            raise ValueError(f"role must be one of {_GRANTABLE_ROLES}")
-        return v
+    @model_validator(mode="after")
+    def _subject_shape(self) -> CreateUserRequest:
+        """La disyuncion Admin / Miembro, en un solo lugar.
+
+        El espejo en Pydantic de ``users_subject_shape``. Las dos capas hacen
+        falta y no son redundantes: el CHECK cubre `is_admin` + `level_id`
+        (lo que la tabla puede expresar), y esto cubre ademas la Sub-area y el
+        rechazo del cuerpo incoherente, que la tabla no puede ver.
+        """
+        if self.is_admin:
+            named = [
+                key
+                for key, value in (
+                    ("area_id", self.area_id),
+                    ("subarea_id", self.subarea_id),
+                    ("level_id", self.level_id),
+                )
+                if value is not None
+            ]
+            if named:
+                raise ValueError(
+                    "an administrator takes no area, subarea or level; "
+                    f"remove: {', '.join(sorted(named))}"
+                )
+            return self
+        self._validate_member_subject_shape()
+        return self
+
+
+class AssignUserSubjectRequest(SubjectAssignmentMixin):
+    """Body for ``PATCH /users/{user_id}`` — asignar sujeto a una fila existente.
+
+    Hereda la forma del sujeto del mixin, asi que la regla del par y la de la
+    Sub-area son LITERALMENTE las mismas que las del alta. No es una comodidad:
+    los dos endpoints producen el MISMO estado en la MISMA tabla, y dos copias
+    del predicado divergirian — la forma de la divergencia seria que la
+    asignacion aceptara una fila que el alta declara imposible.
+
+    ``extra="forbid"`` Y NO EL DEFAULT DE PYDANTIC
+    -----------------------------------------------
+    El default DESCARTA los campos desconocidos en silencio. Aca eso significa
+    que un cuerpo con ``is_admin: true`` recibiria 200 y el servidor no habria
+    convertido a nadie en administrador: el cliente cree haber cambiado el tipo
+    de sujeto y no cambio nada. Con ``forbid`` es 422, que es la verdad. Misma
+    razon por la que la rama de administrador del alta RECHAZA Area/Nivel en vez
+    de ignorarlos.
+
+    POR QUE NO HAY UN CAMPO ``is_admin`` NI UN CAMPO ``status``
+    -----------------------------------------------------------
+    Admin y Miembro son tipos de sujeto MUTUAMENTE EXCLUYENTES (§3), y el CHECK
+    ``NOT (is_admin AND level_id IS NOT NULL)`` lo sostiene en la base. Ofrecer
+    el cambio de tipo por esta via obligaria a limpiar el eje que sale
+    (``level_id``/``subarea_id`` al volverse Admin) y ese "limpiar" es
+    exactamente el tipo de escritura correlacionada que se olvida. Este endpoint
+    hace UNA cosa: el sujeto de Miembro. El cambio de tipo, si hace falta,
+    necesita su propia decision y su propio requirement.
+
+    ``status`` tampoco: activar es del primer login (D6, la constraint
+    ``users_active_requires_idp_subject``), no de la pantalla de gestion.
+
+    TODOS LOS CAMPOS SON OPCIONALES Y EL CUERPO VACIO ES SIGNIFICATIVO: ``{}``
+    RETIRA el sujeto. Es la rama "o ninguno" del par, y hace falta — sin ella
+    una asignacion equivocada no se revierte por API.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _subject_shape(self) -> AssignUserSubjectRequest:
+        self._validate_member_subject_shape()
+        return self
 
 
 class CreateUserResponse(BaseModel):
-    """Response for ``POST /users`` — the freshly created ``pending`` row."""
+    """Response for ``POST /users`` — the freshly created ``pending`` row.
+
+    Devuelve el sujeto con la MISMA forma que ``GET /users``
+    (``UserSubjectOut``) en vez de repetir los campos planos del request: un
+    cliente que acaba de crear un usuario y otro que lista usuarios leen la
+    misma estructura. ``area_name``/``subarea_name``/``level_number`` van
+    poblados desde el JOIN de verificacion que el handler ya hizo, asi que no
+    son un segundo request ni un campo vacio decorativo.
+    """
 
     id: str
     email: str
     display_name: str
     status: str
-    role: str
+    subject: UserSubjectOut
 
 
 class UserDirectoryItem(BaseModel):

@@ -122,19 +122,37 @@ _APP_PASSWORD = "mobeats_app_local"  # noqa: S105 - throwaway test container cre
 _ORG_ID = str(uuid.uuid4())
 _PROJECT_ID = str(uuid.uuid4())
 
-# W8: a project_id that is a MEMBER of the token's claims.project_ids (so RBAC
-# authorizes it) but is NEVER inserted by `_seed_tenancy` — the row-existence
-# gap the fix closes. Deliberately module-level and fixed, same shape as
-# `_PROJECT_ID`: only the ROW's absence matters, not per-test uniqueness.
-_PHANTOM_PROJECT_ID = str(uuid.uuid4())
+# THE FOUR AREAS THIS SUITE NEEDS, AND WHY EACH ONE EXISTS (PR3c unidad 3.5)
+# ---------------------------------------------------------------------------
+# The authorization axis is the SCOPE now, so the interesting cases are no
+# longer "row present / row absent" but "present in the resolved access map /
+# absent from it", crossed with "is a real `areas` row / is not".
+#
+#   `_AREA_ID`         granted, real row, resolves to {_PROJECT_ID}. The happy
+#                      path, and the only one that can reach the `conversations`
+#                      INSERT — `area_id` carries a composite FK to
+#                      `areas (id, org_id)`, so an area-scoped row REQUIRES a
+#                      real area.
+#   `_EMPTY_AREA_ID`   granted, real row, resolves to (). The control that an
+#                      `if not` collapses: a granted area whose sensitivity
+#                      classifies no folder is a LEGITIMATE scope that answers
+#                      200 with 0 chunks, never 403.
+#   `_FOREIGN_AREA_ID` a real `areas` row the subject has NO grant on. The
+#                      "ajena" arm of the 403.
+#   `_PHANTOM_AREA_ID` never inserted under any org. The "fantasma" arm.
+#
+# The last two MUST be indistinguishable from outside: a distinguishable answer
+# would turn the endpoint into an existence oracle over areas.
+_AREA_ID = str(uuid.uuid4())
+_EMPTY_AREA_ID = str(uuid.uuid4())
+_FOREIGN_AREA_ID = str(uuid.uuid4())
+_PHANTOM_AREA_ID = str(uuid.uuid4())
 
-# RELI-001: a project that IS a real row in `projects`, but under a
-# DIFFERENT org than the caller's. `_PHANTOM_PROJECT_ID` above never exists
-# under ANY org, so it can only ever drive the "row absent entirely" branch
-# of step 4b's `WHERE id = :project_id AND org_id = :org_id`; this pair
-# exists to drive the OTHER branch — "row present under someone else's org".
-_FOREIGN_ORG_ID = str(uuid.uuid4())
-_FOREIGN_ORG_PROJECT_ID = str(uuid.uuid4())
+# A collection the caller CANNOT read, used only to prove that a `project_id`
+# smuggled into the body has no effect at all. It is never seeded and never
+# granted: if the endpoint still read the field, the request would either widen
+# or narrow, and both are observable.
+_UNREACHABLE_COLLECTION_ID = str(uuid.uuid4())
 
 _OWNER_A = "auth0|query-owner-a"
 _OWNER_B = "auth0|query-owner-b"
@@ -230,7 +248,7 @@ class _NeverCalledLLM(_FakeLLM):
         temperature: float = 0.0,
     ) -> str:
         self._calls.append("generate")
-        raise AssertionError("generate() must not be called for a phantom project_id")
+        raise AssertionError("generate() must not be called for an unreachable scope")
 
     async def generate_tool(
         self,
@@ -240,7 +258,7 @@ class _NeverCalledLLM(_FakeLLM):
         tool_choice: Any = None,
     ) -> dict[str, Any]:
         self._calls.append("generate_tool")
-        raise AssertionError("generate_tool() must not be called for a phantom project_id")
+        raise AssertionError("generate_tool() must not be called for an unreachable scope")
 
 
 class _FakeEmbedding:
@@ -285,12 +303,18 @@ class _FakeSearch:
 
 
 async def _seed_tenancy(owner_url: str) -> None:
-    """One organization and one project.
+    """One organization, one collection, and THREE real areas.
 
-    NOT optional scaffolding: ``conversations`` carries
-    ``FOREIGN KEY (project_id, org_id) REFERENCES projects(id, org_id)``, so a
-    ``POST /query`` for a project that does not exist as a ROW fails the FK and
-    takes the whole transaction down. The claims alone are not enough.
+    NOT optional scaffolding, on both axes and for the same reason:
+    ``conversations`` carries ``FOREIGN KEY (collection_id, org_id)`` AND, since
+    the MVP1 access migration, ``FOREIGN KEY (area_id, org_id) REFERENCES
+    areas (id, org_id)``. A conversation scoped to an area that is not a ROW
+    fails the FK and takes the whole transaction down, so the resolved access
+    map alone is not enough.
+
+    ``_PHANTOM_AREA_ID`` is deliberately NOT seeded: it is the arm of the 403
+    where the id is not a row at all, and seeding it would silently turn that
+    test into a duplicate of the "ajena" one.
     """
     engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
     async with engine.begin() as conn:
@@ -302,43 +326,36 @@ async def _seed_tenancy(owner_url: str) -> None:
             {"id": _ORG_ID, "n": "Query Persistence Org"},
         )
         await conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": _PROJECT_ID, "org": _ORG_ID, "n": "Query Persistence Project"},
         )
+        for area_id, name in (
+            (_AREA_ID, "Granted Area"),
+            (_EMPTY_AREA_ID, "Granted But Empty Area"),
+            (_FOREIGN_AREA_ID, "Real But Not Granted Area"),
+        ):
+            await conn.execute(
+                sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+                {"id": area_id, "org": _ORG_ID, "n": name},
+            )
     await engine.dispose()
 
 
-async def _seed_foreign_org_project(owner_url: str) -> None:
-    """RELI-001 fixture: a second org, with ONE real project row under it alone.
-
-    Same idiom as ``_seed_tenancy`` above: ``orgs``/``projects`` are FORCE ROW
-    LEVEL SECURITY, so even the OWNER connection needs
-    ``app.current_org_id`` set to the org being written before its own INSERT
-    is visible to it. Org and project land in the SAME transaction, both
-    under ``_FOREIGN_ORG_ID`` — never under ``_ORG_ID``. A caller's JWT can
-    later claim ``_FOREIGN_ORG_PROJECT_ID`` while authenticated for
-    ``_ORG_ID``: ``RbacService.authorize`` only checks claim membership,
-    never the row's actual org, so that claim alone reaches step 4b's SQL.
-    """
-    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
-    async with engine.begin() as conn:
-        await conn.execute(
-            sa.text("SELECT set_config('app.current_org_id', :o, true)"),
-            {"o": _FOREIGN_ORG_ID},
-        )
-        await conn.execute(
-            sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
-            {"id": _FOREIGN_ORG_ID, "n": "RELI-001 Foreign Org"},
-        )
-        await conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
-            {
-                "id": _FOREIGN_ORG_PROJECT_ID,
-                "org": _FOREIGN_ORG_ID,
-                "n": "RELI-001 Foreign Org Project",
-            },
-        )
-    await engine.dispose()
+# `_seed_foreign_org_project` LIVED HERE and is retired with the check it fed
+# (PR3c unidad 3.5). It seeded a real collection under a DIFFERENT org so a
+# forged `claims.project_ids` could reach step 4b's
+# `SELECT 1 FROM collections WHERE id = :project_id AND org_id = :org_id` on its
+# "row present under somebody else's org" branch.
+#
+# There is no such branch any more. The axis no longer comes from the token, so
+# there is no token value left to verify: `AccessProfile` is resolved against
+# the database on every request, and an area that is not in the resolved map is
+# refused with 403 in the dependency, before the transaction opens. The
+# "existe pero no es tuya" case is now `_FOREIGN_AREA_ID`, and
+# `test_post_query_with_phantom_area_id_returns_403_and_writes_nothing`
+# asserts it answers IDENTICALLY to the phantom one -- which is a stronger
+# statement than the retired test made, because it pins the non-oracle
+# property rather than just the status code.
 
 
 @pytest.fixture(scope="module")
@@ -381,8 +398,58 @@ async def two_conns(app_engine_url: str) -> AsyncIterator[tuple[AsyncConnection,
     await engine.dispose()
 
 
-def _claims(*, sub: str = _OWNER_A, role: str = "analyst") -> Claims:
-    return make_claims(_ORG_ID, (_PROJECT_ID,), roles={_PROJECT_ID: role}, sub=sub)
+def _access_profile(*, role: str, area_collection_ids: Any = None) -> Any:
+    """The ``AccessProfile`` the database would have resolved for this subject.
+
+    DECLARED EXPLICITLY (``kb_access``) RATHER THAN TRANSLATED FROM THE OLD ROLE.
+    ``tests/conftest.py``'s ``_legacy_access_profile`` can only produce
+    ``collection_ids`` -- it has no way to express ``area_collection_ids``, and
+    that map is the whole input to ``authorize_scope``. ``kb_access`` wins over
+    the translation by design (see its docstring): the translation exists so
+    dozens of older tests keep working, not to beat a test that says which
+    subject it means.
+
+    The role still decides the PLATFORM permissions, because this suite also
+    drives the conversation routes, and collapsing a read-only subject into a
+    fully-permissioned one would turn the D3 regression test green for the
+    wrong reason.
+
+    Resolving the access profile itself is NOT what this file covers --
+    ``test_mvp1_access_model.py`` and the identity-provisioning suite own that.
+    What is exercised here for real is everything downstream of it: the
+    dependency's 403, the FK on ``areas``, RLS, and the rows that land.
+    """
+    from mobeats_kb.domain.value_objects.access import PLATFORM_PERMISSION_KEYS
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    resolved = (
+        area_collection_ids
+        if area_collection_ids is not None
+        else {_AREA_ID: (_PROJECT_ID,), _EMPTY_AREA_ID: ()}
+    )
+    return AccessProfile(
+        is_admin=False,
+        collection_ids=tuple(sorted({cid for ids in resolved.values() for cid in ids})),
+        platform_permissions=() if role == "viewer" else PLATFORM_PERMISSION_KEYS,
+        area_collection_ids=resolved,
+    )
+
+
+def _claims(
+    *, sub: str = _OWNER_A, role: str = "analyst", area_collection_ids: Any = None
+) -> Claims:
+    """A verified identity PLUS the access profile the request will authorize on.
+
+    ``project_ids``/``roles`` are still populated because ``Claims`` still
+    carries them as a passthrough of the token, but nothing authorizes on them
+    any more -- ``kb_access`` below is what ``require()`` and ``require_scope()``
+    actually read.
+    """
+    claims = make_claims(_ORG_ID, (_PROJECT_ID,), roles={_PROJECT_ID: role}, sub=sub)
+    object.__setattr__(
+        claims, "kb_access", _access_profile(role=role, area_collection_ids=area_collection_ids)
+    )
+    return claims
 
 
 @pytest.fixture
@@ -437,7 +504,7 @@ async def _seed_conversation(conn: AsyncConnection, *, owner_user_id: str) -> st
     )
     await conn.execute(
         sa.text(
-            "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
+            "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
             "VALUES (:id, :org, :proj, :sub, :title)"
         ),
         {
@@ -447,6 +514,32 @@ async def _seed_conversation(conn: AsyncConnection, *, owner_user_id: str) -> st
             "sub": owner_user_id,
             "title": "Seeded by the fixture",
         },
+    )
+    await conn.commit()
+    return conversation_id
+
+
+async def _seed_general_conversation(conn: AsyncConnection, *, owner_user_id: str) -> str:
+    """Seed a GENERAL conversation: ``collection_id IS NULL``, ``scope_kind = 'general'``.
+
+    Unit 3.5 is what will make the product create these rows; until then this
+    fixture is the only writer, on purpose. The identity-axis move has to be
+    verifiable BEFORE the feature that depends on it exists, or it ships blind —
+    and measured, that is exactly what nearly happened: six of the seven
+    identity predicates had zero coverage of the collection axis.
+    """
+    conversation_id = str(uuid.uuid4())
+    await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
+    await conn.execute(
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
+    )
+    await conn.execute(
+        sa.text(
+            "INSERT INTO conversations "
+            "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
+            "VALUES (:id, :org, NULL, :sub, :title, 'general', NULL)"
+        ),
+        {"id": conversation_id, "org": _ORG_ID, "sub": owner_user_id, "title": "General, seeded"},
     )
     await conn.commit()
     return conversation_id
@@ -472,9 +565,40 @@ async def _count_rows(conn: AsyncConnection, table: str, owner_user_id: str) -> 
 
 
 def _post_query(client: TestClient, **body: Any) -> Any:
-    payload: dict[str, Any] = {"project_id": _PROJECT_ID, "question": _QUESTION}
+    """POST a body that DECLARES ITS SCOPE, which is what 3.5 made mandatory.
+
+    The default is the AREA scope and not General on purpose: it is the richer
+    of the two shapes -- it is the one that writes ``(scope_kind, area_id)`` and
+    therefore the one that exercises the composite FK on ``areas`` -- and it is
+    the one a degenerate handler that 403s every area would break.
+
+    ``project_id`` is GONE from the payload. It is not merely ignored here: the
+    schema no longer declares it, and a default that kept sending it would let a
+    handler that still read it stay green.
+    """
+    payload: dict[str, Any] = {
+        "scope_kind": "area",
+        "area_id": _AREA_ID,
+        "question": _QUESTION,
+    }
     payload.update(body)
     return client.post("/query", json=payload, headers=_BEARER)
+
+
+def _list_own(client: TestClient) -> Any:
+    """The PERSON-scoped listing -- the only one that can see what ``/query`` writes.
+
+    ``/query`` creates rows with ``collection_id IS NULL`` (an area spans N
+    folders, so there is no honest single collection to name), and
+    ``GET /projects/{id}/conversations`` filtered by that column, so asking the
+    nested route for a conversation ``/query`` had just created returned an
+    empty list. A3.4 finished the job: that route is RETIRED and the collection
+    filter with it, because a predicate that can only ever match legacy rows is
+    structure ageing towards zero. This helper is the only listing left.
+    """
+    resp = client.get("/conversations", headers=_BEARER)
+    assert resp.status_code == 200, resp.text
+    return resp.json()["conversations"]
 
 
 # ---------------------------------------------------------------------------
@@ -524,9 +648,7 @@ async def test_post_query_without_conversation_id_creates_one_and_returns_ids(
     assert resp.status_code == 200, resp.text
     conversation_id = resp.json()["conversation_id"]
 
-    listed = client.get(f"/projects/{_PROJECT_ID}/conversations", headers=_BEARER)
-    assert listed.status_code == 200, listed.text
-    conversations = listed.json()["conversations"]
+    conversations = _list_own(client)
     assert len(conversations) == 1, f"expected exactly one conversation, got {conversations}"
     assert conversations[0]["id"] == conversation_id
     assert conversations[0]["message_count"] == 1
@@ -556,7 +678,7 @@ async def test_post_query_with_conversation_id_appends_turn_to_same_conversation
     assert second.json()["conversation_id"] == conversation_id
     assert second.json()["message_id"] != first_message_id
 
-    detail = client.get(f"/projects/{_PROJECT_ID}/conversations/{conversation_id}", headers=_BEARER)
+    detail = client.get(f"/conversations/{conversation_id}", headers=_BEARER)
     assert detail.status_code == 200, detail.text
     turns = detail.json()["turns"]
     assert [t["turn_index"] for t in turns] == [0, 1], (
@@ -606,8 +728,7 @@ async def test_post_query_with_viewer_role_persists_its_own_turn(
     assert resp.status_code == 200, f"a viewer MUST be able to query: {resp.text}"
     conversation_id = resp.json()["conversation_id"]
 
-    listed = client.get(f"/projects/{_PROJECT_ID}/conversations", headers=_BEARER)
-    assert [c["id"] for c in listed.json()["conversations"]] == [conversation_id]
+    assert [c["id"] for c in _list_own(client)] == [conversation_id]
 
 
 @pytest.mark.asyncio
@@ -626,7 +747,7 @@ async def test_post_query_persists_turn_readable_through_detail_endpoint(
     posted = _post_query(client).json()
 
     detail = client.get(
-        f"/projects/{_PROJECT_ID}/conversations/{posted['conversation_id']}",
+        f"/conversations/{posted['conversation_id']}",
         headers=_BEARER,
     )
     assert detail.status_code == 200, detail.text
@@ -666,7 +787,7 @@ async def test_derived_title_is_accepted_verbatim_by_the_rename_endpoint(
     assert posted.status_code == 200, posted.text
     conversation_id = posted.json()["conversation_id"]
 
-    detail = client.get(f"/projects/{_PROJECT_ID}/conversations/{conversation_id}", headers=_BEARER)
+    detail = client.get(f"/conversations/{conversation_id}", headers=_BEARER)
     assert detail.status_code == 200, detail.text
     derived_title = detail.json()["title"]
     assert derived_title.endswith("…"), (
@@ -675,7 +796,7 @@ async def test_derived_title_is_accepted_verbatim_by_the_rename_endpoint(
     )
 
     renamed = client.patch(
-        f"/projects/{_PROJECT_ID}/conversations/{conversation_id}",
+        f"/conversations/{conversation_id}",
         json={"title": derived_title},
         headers=_BEARER,
     )
@@ -725,40 +846,318 @@ async def test_post_query_with_foreign_conversation_id_returns_404_and_writes_no
 
 
 @pytest.mark.asyncio
-async def test_post_query_with_phantom_project_id_returns_403_and_writes_nothing(
+async def test_post_query_with_phantom_area_id_returns_403_and_writes_nothing(
     client_factory: Any,
     app_conn: AsyncConnection,
 ) -> None:
-    """A project_id claimed by the token but ABSENT from `projects`: 403, nothing written.
+    """An area absent from the resolved map: 403, nothing written, and NO ORACLE.
 
-    ``claims.project_ids`` only proves token-time membership (RBAC passes);
-    this asserts the row itself must also exist. Only the new-conversation
-    branch is exercised: a conversation tied to a phantom project could never
-    have been created in the first place, since it would have failed the same
-    composite FK at INSERT time — there is no existing-conversation branch to
-    test here. Uses the default ``_FakeLLM``: this test is about the
-    write-nothing guarantee, not about retrieval/generation ordering
-    (``test_phantom_project_id_rejected_before_retrieval_and_llm`` covers that).
+    Reapuntado desde ``..._with_phantom_project_id_...``. What that test pinned
+    was never "a row of ``projects`` exists"; it was that an UNREACHABLE SCOPE is
+    refused with 403 and leaves no trace written, and that property survives the
+    change of axis intact.
+
+    THE TWO ARMS ARE RUN IN THE SAME TEST AND COMPARED BYTE FOR BYTE, and that
+    comparison is the load-bearing part. ``_PHANTOM_AREA_ID`` is not a row of
+    ``areas`` at all; ``_FOREIGN_AREA_ID`` IS a real row the subject simply has
+    no grant on. If the endpoint answered them differently -- a different status,
+    a different body, any field that distinguishes them -- it would be an
+    existence oracle over other organizations' areas. Asserting the two
+    separately would let that difference exist unnoticed.
+
+    Only the new-conversation branch is exercised, for the same reason as before:
+    a conversation scoped to an area that is not a row could not have been
+    created, since ``area_id`` carries a composite FK to ``areas``.
     """
     asker = f"auth0|phantom-write-{uuid.uuid4()}"
-    claims = make_claims(
-        _ORG_ID, (_PHANTOM_PROJECT_ID,), roles={_PHANTOM_PROJECT_ID: "analyst"}, sub=asker
-    )
     conversations_before = await _count_rows(app_conn, "conversations", asker)
     turns_before = await _count_rows(app_conn, "conversation_messages", asker)
 
-    client = client_factory(claims)
-    resp = _post_query(client, project_id=_PHANTOM_PROJECT_ID)
+    client = client_factory(_claims(sub=asker))
+    phantom = _post_query(client, area_id=_PHANTOM_AREA_ID)
+    foreign = _post_query(client, area_id=_FOREIGN_AREA_ID)
 
-    assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
-    assert _PROBLEM_CT in resp.headers.get("content-type", "")
+    assert phantom.status_code == 403, f"Expected 403, got {phantom.status_code}: {phantom.text}"
+    assert _PROBLEM_CT in phantom.headers.get("content-type", "")
+    assert foreign.status_code == phantom.status_code, (
+        "an area that IS a row but is not granted MUST be indistinguishable from one that is "
+        f"not a row at all; got {foreign.status_code} vs {phantom.status_code}"
+    )
+    assert foreign.json() == phantom.json(), (
+        "the two 403 bodies MUST be identical -- any field that tells them apart makes the "
+        f"endpoint an existence oracle over areas; phantom={phantom.json()} foreign={foreign.json()}"
+    )
 
     assert await _count_rows(app_conn, "conversations", asker) == conversations_before, (
-        "the rejected request MUST NOT have created a conversation"
+        "the rejected requests MUST NOT have created a conversation"
     )
     assert await _count_rows(app_conn, "conversation_messages", asker) == turns_before, (
-        "the rejected request MUST NOT have written a turn"
+        "the rejected requests MUST NOT have written a turn"
     )
+
+
+@pytest.mark.asyncio
+async def test_query_on_unauthorized_area_is_forbidden(
+    client_factory: Any,
+) -> None:
+    """spec ``general-query-scope`` §pedir un area sin acceso es 403, no un resultado vacio.
+
+    THE DISTINCTION IS 403 VERSUS AN EMPTY 200, and it is not cosmetic. An empty
+    result would tell the caller "that area has nothing for you", which is a
+    statement about the AREA; 403 says "you cannot ask about that area", which is
+    a statement about the CALLER. Answering empty would also make an area the
+    subject has no grant on indistinguishable from a granted one that classifies
+    no folder -- and ``general-query-scope`` declares those two distinct and
+    forbids collapsing them (the granted-but-empty case has its own test, and it
+    MUST be 200).
+
+    ``_FOREIGN_AREA_ID`` is a REAL row of ``areas`` under the caller's own org,
+    simply absent from the resolved access map. Using a nonexistent id would
+    prove a weaker thing.
+
+    "AND no se ejecuta ninguna busqueda" is asserted with the retrieval spy, not
+    inferred from the status code.
+    """
+    retrieval_calls: list[str] = []
+
+    async def _spy_semantic_search(
+        self: Any, query_vector: Any, project_id: str, top_k: int = 10
+    ) -> list:  # type: ignore[type-arg]
+        retrieval_calls.append("semantic_search")
+        return []
+
+    client = client_factory(_claims(sub=f"auth0|unauthorized-area-{uuid.uuid4()}"))
+    with patch(
+        "mobeats_kb.infrastructure.persistence.postgres.retrieval_adapter"
+        ".PgVectorRetrievalAdapter.semantic_search",
+        new=_spy_semantic_search,
+    ):
+        resp = _post_query(client, area_id=_FOREIGN_AREA_ID)
+
+    assert resp.status_code == 403, (
+        "an area with no granted sensitivity MUST be 403, never an empty 200 -- an empty "
+        f"result would answer about the AREA instead of about the CALLER; got "
+        f"{resp.status_code}: {resp.text}"
+    )
+    assert _PROBLEM_CT in resp.headers.get("content-type", "")
+    assert retrieval_calls == [], (
+        f"no search may run for an area the caller cannot reach; got {retrieval_calls}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_post_query_with_a_granted_existing_area_returns_200_and_writes_the_turn(
+    client_factory: Any,
+    app_conn: AsyncConnection,
+) -> None:
+    """The positive control the test above cannot supply for itself.
+
+    Without this, a handler that answered 403 to EVERY area scope would satisfy
+    the phantom scenario AND its "nothing was written" clause -- the negative
+    passes on its own. This is what forces the 403 to DISCRIMINATE.
+    """
+    asker = f"auth0|granted-area-{uuid.uuid4()}"
+    client = client_factory(_claims(sub=asker))
+
+    resp = _post_query(client, area_id=_AREA_ID)
+
+    assert resp.status_code == 200, f"a granted, existing area MUST answer 200: {resp.text}"
+    uuid.UUID(resp.json()["conversation_id"])
+    uuid.UUID(resp.json()["message_id"])
+    assert await _count_rows(app_conn, "conversations", asker) == 1
+    assert await _count_rows(app_conn, "conversation_messages", asker) == 1
+
+
+@pytest.mark.asyncio
+async def test_query_on_a_granted_area_with_an_empty_set_returns_200_with_zero_chunks(
+    client_factory: Any,
+) -> None:
+    """A granted area whose resolved set is ``()`` is a LEGITIMATE scope: 200, not 403.
+
+    This is the part an ``if not`` breaks, and it is the reason the phantom test
+    above is not sufficient on its own: an implementation that refused every
+    scope whose set is falsy would pass the phantom scenario and collapse
+    ABSENT with EMPTY, which ``general-query-scope`` declares distinct and
+    forbids collapsing.
+
+    The status is the whole assertion. "0 chunks" is not discriminating in this
+    file -- no chunks are seeded anywhere, so every request retrieves zero -- and
+    saying so is the point: what separates a correct implementation from the
+    broken one here is 200 versus 403, and the ``sources == []`` line below
+    documents the shape rather than proving the branch.
+    """
+    client = client_factory(_claims(sub=f"auth0|empty-set-{uuid.uuid4()}"))
+
+    resp = _post_query(client, area_id=_EMPTY_AREA_ID)
+
+    assert resp.status_code == 200, (
+        "a granted area that classifies no folder MUST answer 200 with zero chunks, never "
+        f"403 -- absent and empty are different scopes; got {resp.status_code}: {resp.text}"
+    )
+    assert resp.json()["sources"] == []
+    assert resp.json()["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_query_with_an_unresolvable_scope_is_403_not_422_or_500(
+    client_factory: Any,
+) -> None:
+    """The three illegal scope shapes are all 403, and none of them spends a token.
+
+    403 and not 422: the authorization is what decides, and a 422 would leak the
+    SHAPE of the scope before anything authorized it. 403 and not 500: an
+    unresolvable discriminator is an input this system rejects on purpose, not a
+    crash -- ``ConversationScope.from_wire`` raises and ``require_scope()``
+    translates that into a negative authorization decision.
+    """
+    llm_calls: list[str] = []
+    client = client_factory(
+        _claims(sub=f"auth0|unresolvable-{uuid.uuid4()}"), llm=_NeverCalledLLM(llm_calls)
+    )
+
+    shapes = (
+        {"scope_kind": "galaxy", "area_id": None},
+        {"scope_kind": "area", "area_id": None},
+        {"scope_kind": "general", "area_id": _AREA_ID},
+    )
+    for shape in shapes:
+        resp = client.post("/query", json={"question": _QUESTION, **shape}, headers=_BEARER)
+        assert resp.status_code == 403, (
+            f"an unresolvable scope MUST be 403, never 422 nor 500; {shape} got "
+            f"{resp.status_code}: {resp.text}"
+        )
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+
+    assert llm_calls == [], f"no unresolvable scope may reach the model; got {llm_calls}"
+
+
+@pytest.mark.asyncio
+async def test_post_query_ignores_a_project_id_in_the_body(
+    client_factory: Any,
+) -> None:
+    """A smuggled ``project_id`` has NO effect -- not on authorization, not on retrieval.
+
+    Without this, an implementation that KEPT accepting the field and used it to
+    filter alongside the scope would pass every other scenario in this file: the
+    old axis would still be alive and nobody would see it, which is precisely the
+    defect this change exists to close.
+
+    Asserted as byte equality against the same request without the field. A
+    status-code comparison would not be enough -- a second live axis could narrow
+    the retrieved set while leaving the status at 200.
+    """
+    client = client_factory(_claims(sub=f"auth0|smuggled-{uuid.uuid4()}"))
+
+    without = _post_query(client, question="Does the smuggled field matter?")
+    smuggled = _post_query(
+        client,
+        question="Does the smuggled field matter?",
+        project_id=_UNREACHABLE_COLLECTION_ID,
+    )
+
+    assert without.status_code == 200, without.text
+    assert smuggled.status_code == without.status_code, (
+        "a project_id in the body MUST NOT change the authorization outcome; got "
+        f"{smuggled.status_code} vs {without.status_code}: {smuggled.text}"
+    )
+
+    # The two server-assigned ids necessarily differ (two requests, two rows), so
+    # they are dropped before comparing. Everything else -- answer, sources,
+    # status, both confidence fields, usage -- MUST be identical.
+    def _comparable(payload: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in payload.items() if k not in {"conversation_id", "message_id"}}
+
+    assert _comparable(smuggled.json()) == _comparable(without.json()), (
+        "the response MUST be the same with and without the field; "
+        f"with={smuggled.json()} without={without.json()}"
+    )
+    assert _UNREACHABLE_COLLECTION_ID not in smuggled.text, (
+        "the smuggled id MUST NOT be reflected anywhere in the response"
+    )
+
+
+@pytest.mark.asyncio
+async def test_query_persists_the_scope_that_authorized_the_request(
+    client_factory: Any,
+    app_conn: AsyncConnection,
+) -> None:
+    """The ROW carries the scope the dependency authorized -- and no invented folder.
+
+    The two halves are observable separately and nothing else compares them, so
+    an implementation that authorized on one scope and persisted another would
+    pass the whole suite. Both legal shapes are checked, because a handler that
+    hard-coded either one would satisfy whichever single case was written.
+
+    ``collection_id IS NULL`` is asserted in both: an area spans N folders and
+    picking one to store would be the "lying row" ADR-040 rejected.
+    """
+    owner = f"auth0|persisted-scope-{uuid.uuid4()}"
+    client = client_factory(_claims(sub=owner))
+
+    async def _row(conversation_id: str) -> Any:
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner}
+        )
+        return (
+            await app_conn.execute(
+                sa.text(
+                    "SELECT scope_kind, area_id::text, collection_id::text "
+                    "FROM conversations WHERE id = :id"
+                ),
+                {"id": conversation_id},
+            )
+        ).fetchone()
+
+    area_resp = _post_query(client, area_id=_AREA_ID, question="An area question")
+    assert area_resp.status_code == 200, area_resp.text
+    area_row = await _row(area_resp.json()["conversation_id"])
+    assert area_row is not None
+    assert area_row[0] == "area"
+    assert area_row[1] == _AREA_ID, (
+        f"the row MUST carry the area the dependency authorized; got {area_row[1]!r}"
+    )
+    assert area_row[2] is None, "/query MUST NOT invent a collection_id for an area scope"
+
+    general_resp = _post_query(
+        client, scope_kind="general", area_id=None, question="A general question"
+    )
+    assert general_resp.status_code == 200, general_resp.text
+    general_row = await _row(general_resp.json()["conversation_id"])
+    assert general_row is not None
+    assert general_row[0] == "general"
+    assert general_row[1] is None, "General MUST NOT claim an area"
+    assert general_row[2] is None, "/query MUST NOT invent a collection_id for General either"
+
+
+@pytest.mark.asyncio
+async def test_query_response_omits_org_id_and_collection_identifiers(
+    client_factory: Any,
+) -> None:
+    """Neither mode leaks ``org_id`` nor any scalar collection identifier.
+
+    Control positivo-por-ausencia: without it the prohibition is a MUST that
+    lives only in prose. ``org_id`` comes from the JWT claim and belongs in
+    neither the body nor the response; a collection identifier at the top level
+    would be the lying row again.
+    """
+    client = client_factory(_claims(sub=f"auth0|no-leak-{uuid.uuid4()}"))
+
+    area_body = _post_query(client, area_id=_AREA_ID).json()
+    general_body = _post_query(client, scope_kind="general", area_id=None).json()
+
+    for label, body in (("area", area_body), ("general", general_body)):
+        assert "org_id" not in body, f"{label}: org_id MUST NOT travel in the response: {body}"
+        for forbidden in ("project_id", "collection_id", "area_id", "scope_kind"):
+            assert forbidden not in body, (
+                f"{label}: {forbidden!r} MUST NOT appear at the top level of the response; "
+                f"a scope of Area spans N folders and naming one would be a row that lies: {body}"
+            )
+        assert _ORG_ID not in str(body), (
+            f"{label}: the org id MUST NOT leak under any key either: {body}"
+        )
 
 
 @pytest.mark.asyncio
@@ -799,14 +1198,22 @@ async def test_foreign_conversation_id_rejected_before_retrieval_and_writes_noth
 
 
 @pytest.mark.asyncio
-async def test_phantom_project_id_rejected_before_retrieval_and_llm(
+async def test_phantom_area_id_rejected_before_retrieval_and_llm(
     client_factory: Any,
 ) -> None:
     """The 403 lands BEFORE the LLM AND before retrieval — neither fake fires.
 
-    Claims come from ``make_claims`` (not ``_claims()``): the phantom
-    project_id must be a MEMBER of ``claims.project_ids`` so RBAC authorizes
-    it and only the new row-existence check can produce the 403.
+    REAPUNTADO desde ``test_phantom_project_id_rejected_before_retrieval_and_llm``
+    WITH THE SAME INSTRUMENT, deliberately: the LLM fake that explodes on either
+    entry point plus the ``semantic_search`` spy. What this test verifies is not
+    the existence of a row -- it is that AN UNREACHABLE SCOPE COSTS NEITHER A
+    SEARCH NOR A TOKEN OF GENERATION, and that property survives the change of
+    axis untouched. Deleting it along with its MUST would have been coverage
+    LOST, not moved.
+
+    The guard is even earlier than it used to be: ``require_scope()`` is a
+    FastAPI dependency, so it refuses before the handler opens the session,
+    whereas the retired ``SELECT 1`` ran inside ``session.begin()``.
 
     THE LOAD-BEARING ASSERTION IS ``llm_calls``, checked BEFORE the status
     code and BEFORE the retrieval spy. ``query_analyzer`` (an LLM tool call)
@@ -819,23 +1226,24 @@ async def test_phantom_project_id_rejected_before_retrieval_and_llm(
     self-reports into ``llm_calls`` BEFORE raising: that is the earliest
     observable proof that the pipeline started at all. The status code
     cannot discriminate either: the router's own ``except Exception`` parks
-    this ``AssertionError`` and lets execution continue to the (possibly
-    misplaced) project check, which still answers 403 on its own, and
+    this ``AssertionError`` and lets execution continue, and
     ``_http_exception_handler`` flattens every 403 body to the same generic
     detail regardless.
 
-    Exercised with AND without ``conversation_id`` (a freshly generated,
-    never-seeded UUID for the "with" case — a conversation actually tied to a
-    phantom project cannot exist, so there is no real existing-conversation
-    row to test against): the check sits before conversation resolution
-    entirely, so it MUST gate both branches identically.
+    Run over BOTH unreachable arms (not a row at all, and a real row without a
+    grant) and, for each, with AND without ``conversation_id`` -- a freshly
+    generated, never-seeded UUID for the "with" case. The refusal happens before
+    conversation resolution entirely, so it MUST gate every branch identically.
     """
     asker = f"auth0|phantom-order-{uuid.uuid4()}"
-    claims = make_claims(
-        _ORG_ID, (_PHANTOM_PROJECT_ID,), roles={_PHANTOM_PROJECT_ID: "analyst"}, sub=asker
-    )
+    claims = _claims(sub=asker)
 
-    for extra_body in ({}, {"conversation_id": str(uuid.uuid4())}):
+    cases = [
+        {"area_id": area, **extra}
+        for area in (_PHANTOM_AREA_ID, _FOREIGN_AREA_ID)
+        for extra in ({}, {"conversation_id": str(uuid.uuid4())})
+    ]
+    for extra_body in cases:
         llm_calls: list[str] = []
         retrieval_calls: list[str] = []
         client = client_factory(claims, llm=_NeverCalledLLM(llm_calls))
@@ -851,95 +1259,43 @@ async def test_phantom_project_id_rejected_before_retrieval_and_llm(
             ".PgVectorRetrievalAdapter.semantic_search",
             new=_spy_semantic_search,
         ):
-            resp = _post_query(client, project_id=_PHANTOM_PROJECT_ID, **extra_body)
+            resp = _post_query(client, **extra_body)
 
         assert llm_calls == [], (
-            f"the LLM MUST NOT be touched for a phantom project_id; got {llm_calls} "
+            f"the LLM MUST NOT be touched for an unreachable area scope; got {llm_calls} "
             f"(extra_body={extra_body}) — this is the earliest signal that "
             "uc.execute() ran at all, strictly before retrieval"
         )
         assert retrieval_calls == [], (
-            f"retrieval MUST NOT run for a phantom project_id; got {retrieval_calls} "
+            f"retrieval MUST NOT run for an unreachable area scope; got {retrieval_calls} "
             f"(extra_body={extra_body})"
         )
         assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
 
 
-@pytest.mark.asyncio
-async def test_post_query_with_project_id_from_a_different_org_returns_403_and_writes_nothing(
-    client_factory: Any,
-    app_conn: AsyncConnection,
-    pg_container: PostgresEndpoint,
-) -> None:
-    """RELI-001: a project that REALLY EXISTS, but under a DIFFERENT org, is still 403.
-
-    ``_PHANTOM_PROJECT_ID`` (the two tests above) is NEVER inserted under ANY
-    org, so both of them only drive the "row absent entirely" branch of step
-    4b's predicate — ``SELECT 1 FROM projects WHERE id = :project_id AND
-    org_id = :org_id``. This test is the only one where the row GENUINELY
-    EXISTS and is still refused.
-
-    HONEST LIMIT, measured rather than assumed: this test does NOT isolate the
-    ``AND org_id = :org_id`` half, and NO black-box test can. ``projects`` runs
-    under FORCE ROW LEVEL SECURITY with a policy on
-    ``current_setting('app.current_org_id')``, the ``mobeats_app`` role is
-    NOBYPASSRLS, and ``set_tenant_guc`` (step 3) has already set that GUC by
-    the time step 4b runs — so Postgres re-adds the same restriction whatever
-    the SQL text says. Probed directly: the UNQUALIFIED query returns zero rows
-    as the caller's org and one row as the owning org, for the same row.
-    Dropping the clause therefore leaves this test GREEN and every HTTP
-    response byte-identical.
-
-    What this test DOES pin is step 4b as a whole: disabling the check turns it
-    red with ``Expected 403, got 500`` — a composite FK violation at the final
-    INSERT, which is the exact W8 failure mode the check exists to prevent. Do
-    not read its green as evidence that the ``org_id`` clause is unnecessary;
-    it is defense in depth, redundant only for as long as the RLS policy on
-    ``projects`` stays exactly as it is today.
-
-    The scenario is a forged or stale ``project_ids`` claim: a token for
-    ``_ORG_ID`` naming ``_FOREIGN_ORG_PROJECT_ID``, a project seeded (by
-    ``_seed_foreign_org_project``) under ``_FOREIGN_ORG_ID`` instead.
-    ``RbacService.authorize`` only checks that the id is a MEMBER of
-    ``claims.project_ids`` — it never inspects which org the row actually
-    belongs to — so this claim alone clears RBAC and reaches step 4b, which
-    is exactly the threat the SQL predicate has to catch on its own.
-
-    Uses ``_NeverCalledLLM`` so the write-nothing and llm-never-called
-    guarantees are asserted from the SAME request, for the same reason
-    ``test_phantom_project_id_rejected_before_retrieval_and_llm`` gives:
-    ``query_analyzer`` is the RAG graph's FIRST node, strictly before
-    retrieval (``QueryKnowledgeUseCase``'s own docstring), so a
-    ``semantic_search`` spy would read empty EITHER WAY and cannot, by
-    itself, prove the org check ran before generation — only the LLM fake,
-    which self-reports into ``calls`` before raising, is load-bearing here.
-    """
-    await _seed_foreign_org_project(pg_container.owner_url())
-    asker = f"auth0|cross-org-{uuid.uuid4()}"
-    claims = make_claims(
-        _ORG_ID,
-        (_FOREIGN_ORG_PROJECT_ID,),
-        roles={_FOREIGN_ORG_PROJECT_ID: "analyst"},
-        sub=asker,
-    )
-    conversations_before = await _count_rows(app_conn, "conversations", asker)
-    turns_before = await _count_rows(app_conn, "conversation_messages", asker)
-    llm_calls: list[str] = []
-
-    client = client_factory(claims, llm=_NeverCalledLLM(llm_calls))
-    resp = _post_query(client, project_id=_FOREIGN_ORG_PROJECT_ID)
-
-    assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
-    assert _PROBLEM_CT in resp.headers.get("content-type", "")
-    assert llm_calls == [], (
-        f"the LLM MUST NOT be touched for a project id from a different org; got {llm_calls}"
-    )
-    assert await _count_rows(app_conn, "conversations", asker) == conversations_before, (
-        "the rejected request MUST NOT have created a conversation"
-    )
-    assert await _count_rows(app_conn, "conversation_messages", asker) == turns_before, (
-        "the rejected request MUST NOT have written a turn"
-    )
+# `test_post_query_with_project_id_from_a_different_org_returns_403_and_writes_nothing`
+# LIVED HERE and is retired with the check it pinned (PR3c unidad 3.5).
+#
+# It was the RELI-001 test: a collection that REALLY EXISTS under a DIFFERENT
+# org, reached through a forged `claims.project_ids`, had to be refused by step
+# 4b's `SELECT 1 FROM collections WHERE id = :project_id AND org_id = :org_id`.
+# Its own docstring already recorded that it could not isolate the `org_id`
+# half -- RLS re-adds the same restriction whatever the SQL says -- so what it
+# actually pinned was the existence probe as a whole.
+#
+# THERE IS NO PROBE LEFT TO PIN. The axis stopped coming from the token, so
+# there is no token-supplied identifier whose row has to be verified:
+# `AccessProfile` is resolved against the database on every request and an area
+# outside the resolved map is refused in the dependency. The threat the test
+# described -- a forged or stale claim reaching business SQL -- cannot be
+# expressed any more, because `RbacService.authorize_scope` reads the resolved
+# map and never the claim.
+#
+# NO SPEC CITES THIS TEST BY NAME (grepped across `openspec/` before removing
+# it), so nothing is left dangling. The surviving coverage is strictly stronger:
+# `test_post_query_with_phantom_area_id_returns_403_and_writes_nothing` asserts
+# the "real row, no grant" and "not a row at all" arms are BYTE-IDENTICAL, which
+# is the non-oracle property this retired test only gestured at.
 
 
 @pytest.mark.asyncio
@@ -1056,17 +1412,13 @@ async def test_failed_pipeline_persists_turn_with_null_answer_and_returns_proble
     )
 
     reader = client_factory(_claims(sub=owner))
-    listed = reader.get(f"/projects/{_PROJECT_ID}/conversations", headers=_BEARER)
-    assert listed.status_code == 200, listed.text
-    conversations = listed.json()["conversations"]
+    conversations = _list_own(reader)
     assert len(conversations) == 1, (
         f"the failed turn's conversation MUST have been committed; got {conversations}"
     )
     assert conversations[0]["message_count"] == 1
 
-    detail = reader.get(
-        f"/projects/{_PROJECT_ID}/conversations/{conversations[0]['id']}", headers=_BEARER
-    )
+    detail = reader.get(f"/conversations/{conversations[0]['id']}", headers=_BEARER)
     turns = detail.json()["turns"]
     assert len(turns) == 1
     assert turns[0]["answer"] is None, (
@@ -1203,9 +1555,7 @@ async def test_a_new_turn_lifts_its_conversation_above_another_in_the_activity_o
     client = client_factory(_claims(sub=owner))
 
     def _listed_ids() -> list[str]:
-        resp = client.get(f"/projects/{_PROJECT_ID}/conversations", headers=_BEARER)
-        assert resp.status_code == 200, resp.text
-        return [c["id"] for c in resp.json()["conversations"]]
+        return [c["id"] for c in _list_own(client)]
 
     older = _post_query(client, question="The older conversation")
     assert older.status_code == 200, older.text
@@ -1279,7 +1629,7 @@ async def _run_delete_own(
             sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
         )
         repo = PostgresConversationRepository(conn)
-        return await repo.delete_own(conversation_id, _PROJECT_ID)
+        return await repo.delete_own(conversation_id)
 
 
 async def _run_query_turn(
@@ -1307,7 +1657,7 @@ async def _run_query_turn(
             sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
         )
         repo = PostgresConversationRepository(conn)
-        existing = await repo.find_own(conversation_id, _PROJECT_ID)
+        existing = await repo.find_own(conversation_id)
         assert existing is not None, "setup: the conversation must be visible to its own owner"
         inserted = await repo.insert_message(
             ConversationMessage(
@@ -1364,7 +1714,7 @@ async def test_query_persistence_raises_conversation_vanished_when_deleted_durin
             )
             repo_a = PostgresConversationRepository(conn_a)
 
-            existing = await repo_a.find_own(conversation_id, _PROJECT_ID)
+            existing = await repo_a.find_own(conversation_id)
             assert existing is not None, (
                 "setup: the probe must see the conversation before the race"
             )
@@ -1409,7 +1759,7 @@ async def test_delete_blocks_until_inflight_query_turn_commits_then_returns_204(
     two_conns: tuple[AsyncConnection, AsyncConnection],
     app_conn: AsyncConnection,
 ) -> None:
-    """spec (conversation-endpoints) §compuerta-de-tres-ejes-con-for-update...:
+    """spec (conversation-endpoints) §compuerta-de-identidad-con-for-update...:
     the REVERSE interleave from the test above, and the ONE reliable
     executioner for mutation M2 (dropping ``FOR UPDATE`` from the gate).
 
@@ -1495,3 +1845,159 @@ async def test_delete_blocks_until_inflight_query_turn_commits_then_returns_204(
     assert remaining_turns == 0, (
         f"the delete must leave zero turns once it finally proceeds; found {remaining_turns}"
     )
+
+
+@pytest.mark.asyncio
+async def test_post_query_appends_a_turn_to_a_general_conversation_with_null_collection(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """A General conversation stays continuable: ``find_own`` and ``touch`` match on ``id`` alone.
+
+    These are two of the SIX identity predicates measured to have ZERO coverage
+    of the collection axis, and they are the two ``/query`` owns. Under the
+    ``(id, collection_id)`` pair neither could ever match a row whose
+    ``collection_id`` is NULL — ``collection_id = :cid`` against NULL is NULL,
+    never true — so a General conversation answered 404 to its own owner on the
+    very next question, after having been created successfully.
+
+    The ``updated_at`` assertion is not decoration: ``touch`` is a SEPARATE
+    statement with its own copy of the predicate, and an INSERT into the child
+    does not fire the parent's trigger. Without it, a ``touch`` that silently
+    matched nothing would leave this test green while the activity ordering
+    quietly stopped working for every General conversation.
+    """
+    owner = f"auth0|general-continue-{uuid.uuid4()}"
+    conversation_id = await _seed_general_conversation(app_conn, owner_user_id=owner)
+
+    async def _updated_at() -> Any:
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner}
+        )
+        return (
+            await app_conn.execute(
+                sa.text("SELECT updated_at FROM conversations WHERE id = :id"),
+                {"id": conversation_id},
+            )
+        ).scalar_one()
+
+    before = await _updated_at()
+
+    client = client_factory(_claims(sub=owner))
+    resp = _post_query(client, conversation_id=conversation_id)
+
+    assert resp.status_code == 200, (
+        "a General conversation MUST stay continuable by its own owner; "
+        f"got {resp.status_code}: {resp.text}"
+    )
+    assert resp.json()["conversation_id"] == conversation_id, (
+        "the turn MUST land on the SAME conversation, not on a freshly created one"
+    )
+
+    turns = await _count_rows(app_conn, "conversation_messages", owner)
+    assert turns == 1, f"exactly one turn MUST have been stored; found {turns}"
+
+    after = await _updated_at()
+    assert after > before, (
+        "the activity touch MUST have matched the General row too — an INSERT into the "
+        f"child does not fire the parent trigger; before={before} after={after}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Addendum 3 — el-titular-de-conjunto-vacio-alcanza-su-propio-historial
+#
+# THE END-TO-END SEQUENCE, AND IT LIVES HERE BECAUSE `POST /query` DOES.
+# Every step of the cycle is covered on its own in
+# `tests/integration/test_conversation_endpoints.py`. What was broken was the
+# SEQUENCE: the subject could CREATE and LIST, and could not OPEN, RENAME or
+# DELETE, so no single-step test could see it.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_owner_with_an_empty_authorized_set_completes_the_full_conversation_lifecycle(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el ciclo completo de una conversación con conjunto autorizado vacío (A3).
+
+    THE SUBJECT IS FIRST-CLASS, NOT AN EDGE CASE.
+    ``general-query-scope §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error``
+    names a *"Miembro de área cuyo Nivel no tenga ninguna carpeta habilitada en
+    ninguna área (§5.3)"*: correctly provisioned, with an Area and a Level, and
+    an EMPTY authorized set anyway. So the defect could not be closed by
+    provisioning — the configuration that produces it is legal and specified.
+
+    ``area_collection_ids={}`` is that profile exactly: the map is empty, so
+    ``collection_ids`` derives to ``()``. General always passes the membership
+    gate (UC-A5 declares it always available) and ``authorize_scope`` returns the
+    empty set, which is a LEGITIMATE scope and MUST NOT be collapsed with an
+    unresolvable one.
+
+    WHAT USED TO HAPPEN, and it is the CRITICAL this closes: step 1 succeeded and
+    PERSISTED the conversation; step 2 listed it; and steps 3 to 5 went through
+    ``/projects/{project_id}/conversations/...``, whose ``require()`` refuses
+    every collection outside the resolved set. With an EMPTY set no value passes,
+    and ``GET /projects`` returns none to put in the URL — a permanently
+    undeletable row, which ``api/routers/conversations.py`` itself calls
+    *"actively WRONG"*.
+
+    The DELETE is asserted against the database and not only against its 204:
+    a handler that answered 204 and destroyed nothing would satisfy the status
+    code and leave the defect exactly where it was.
+    """
+    owner = f"auth0|empty-set-lifecycle-{uuid.uuid4()}"
+    client = client_factory(_claims(sub=owner, area_collection_ids={}))
+
+    # 1. CREATE. General with an empty set: 200, zero chunks, row persisted.
+    created = _post_query(
+        client, scope_kind="general", area_id=None, question="Can I even ask this?"
+    )
+    assert created.status_code == 200, (
+        "an empty authorized set is a LEGAL configuration and MUST degrade to zero chunks, "
+        f"never to a 403: {created.status_code} {created.text}"
+    )
+    conversation_id = created.json()["conversation_id"]
+    assert created.json()["sources"] == [], (
+        f"zero chunks is the point of the degradation; got {created.json()['sources']!r}"
+    )
+
+    # 2. LIST — this half already worked, and it is what made the row visible
+    #    and unreachable at the same time.
+    listed = _list_own(client)
+    assert [c["id"] for c in listed] == [conversation_id], (
+        f"the conversation MUST appear in its owner's history; got {listed!r}"
+    )
+
+    # 3. OPEN.
+    detail = client.get(f"/conversations/{conversation_id}", headers=_BEARER)
+    assert detail.status_code == 200, (
+        f"opening it MUST NOT require belonging to a collection — never 403: {detail.text}"
+    )
+    assert len(detail.json()["turns"]) == 1, (
+        f"and the turn just written MUST be in it; got {detail.json()!r}"
+    )
+
+    # 4. RENAME.
+    renamed = client.patch(
+        f"/conversations/{conversation_id}", json={"title": "Mine"}, headers=_BEARER
+    )
+    assert renamed.status_code == 200, f"renaming MUST NOT 403 either: {renamed.text}"
+    assert renamed.json()["title"] == "Mine"
+
+    # 5. DELETE — the step the CRITICAL was really about.
+    deleted = client.delete(f"/conversations/{conversation_id}", headers=_BEARER)
+    assert deleted.status_code == 204, (
+        "every state the system lets a subject CREATE, it MUST let them DESTROY. Got "
+        f"{deleted.status_code}: {deleted.text}"
+    )
+
+    remaining_conversations = await _count_rows(app_conn, "conversations", owner)
+    remaining_turns = await _count_rows(app_conn, "conversation_messages", owner)
+    assert remaining_conversations == 0, (
+        f"the row MUST be gone, not merely reported gone; found {remaining_conversations}"
+    )
+    assert remaining_turns == 0, f"and its turn with it; found {remaining_turns}"
+    assert _list_own(client) == [], "and the history MUST be empty again"

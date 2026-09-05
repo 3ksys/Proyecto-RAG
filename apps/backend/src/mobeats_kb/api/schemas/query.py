@@ -46,7 +46,15 @@ class QueryRequest(BaseModel):
     """Request body for POST /query.
 
     Args:
-        project_id: The project to query against (used for RBAC and RAG scope).
+        scope_kind: The query SCOPE this request declares -- ``"area"`` for one
+            concrete area, ``"general"`` for every area the subject reaches.
+            ``None`` means "not declared" and resolves to General; see
+            ``_resolve_conversation_scope`` in ``api/dependencies/rbac.py`` for
+            why that default is the conservative one and not a fail-open.
+        area_id: The area, required if and only if ``scope_kind == "area"``.
+            The two illegal shapes -- an area naming no area, a General claiming
+            one -- are refused with 403 by ``require_scope()``, not 422: an
+            unresolvable scope is a negative AUTHORIZATION decision.
         question: The natural language question to answer (design §2.1 field name).
         top_k: Number of source chunks to retrieve (default 10, bounded 1..100).
         conversation_id: OPTIONAL id of an existing conversation of the CALLER to
@@ -61,9 +69,39 @@ class QueryRequest(BaseModel):
     is a live endpoint's contract and tightening it belongs to its own change.
     That is exactly why ``derive_title``'s blank-question fallback constant is
     load-bearing rather than defensive — a blank question IS reachable here.
+
+    ``project_id`` IS GONE (PR3c unidad 3.5), AND THAT IS A BREAKING CHANGE SAID
+    OUT LOUD
+    ---------------------------------------------------------------------------
+    It used to be the whole axis: ``require()`` resolved it from this body to
+    authorize, and the retrieval was filtered by exactly ``{project_id}``.
+    ``query-answering`` §router-composition-root… now states that *"el endpoint
+    MUST NOT tomar ninguna decision de autorizacion ni de filtrado de retrieval
+    a partir de un identificador de coleccion escalar del body"*, because a
+    scope is 0..N collections -- one area spans its three sensitivity folders --
+    and a scalar cannot name that.
+
+    It is REMOVED rather than kept-and-ignored. Keeping it would leave a field
+    that looks like it decides something and does not: a client that kept
+    sending its old ``project_id`` would silently receive a WIDER scope
+    (General, the default) with nothing anywhere saying so. Removing it makes
+    the same client's request fail visibly if it also relies on the old
+    behaviour, which is the honest outcome. Pydantic ignores unknown keys, so a
+    client that merely leaves the field in its payload still gets a valid
+    request -- it just has to declare its scope to get a narrow one.
     """
 
-    project_id: str
+    scope_kind: str | None = Field(
+        default=None,
+        description=(
+            "The query scope: 'area' (with area_id) or 'general'. Absent resolves "
+            "to General. An unresolvable shape is refused with 403, not 422."
+        ),
+    )
+    area_id: str | None = Field(
+        default=None,
+        description="The area to scope this query to. Required iff scope_kind == 'area'.",
+    )
     question: str
     # Bounded so an invalid value is rejected at the edge (422) instead of reaching
     # the SQL `LIMIT :k`: top_k <= 0 would make Postgres raise "LIMIT must not be
@@ -174,7 +212,7 @@ class QueryResponse(BaseModel):
         message_id: The persisted turn's id, as a UUID string. Same contract as
             ``conversation_id``: nullable in the schema, always populated on a
             200. It is the handle a client uses to find this exact turn in
-            ``GET /projects/{project_id}/conversations/{conversation_id}``.
+            ``GET /conversations/{conversation_id}``.
 
     THE TRAP THIS DOCSTRING EXISTS TO NAME: ``status`` defaults to
     ``"not_implemented_until_b5"`` (a MODEL default pinned by

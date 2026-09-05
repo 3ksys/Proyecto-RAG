@@ -150,7 +150,7 @@ async def test_build_graph_ainvoke_query_path_returns_answer():
     result = await graph.ainvoke(
         {
             "question": "what is X?",
-            "project_id": "proj-1",
+            "collection_ids": ("proj-1",),
             "org_id": "org-1",
             "top_k": 5,
         }
@@ -201,7 +201,7 @@ async def test_build_graph_ainvoke_validate_path_returns_is_valid():
         {
             "question": "validate this",
             "test_case": {"title": "TC-1", "steps": []},
-            "project_id": "proj-1",
+            "collection_ids": ("proj-1",),
             "org_id": "org-1",
             "top_k": 5,
         }
@@ -251,7 +251,9 @@ async def test_build_graph_per_node_llm_uses_fast_for_query_analyzer_and_generat
         query_analyzer_llm=fast,
         generator_llm=fast,
     )
-    result = await graph.ainvoke({"question": "q", "project_id": "p", "org_id": "o", "top_k": 5})
+    result = await graph.ainvoke(
+        {"question": "q", "collection_ids": ("p",), "org_id": "o", "top_k": 5}
+    )
 
     assert result["answer"] == "FAST"
     fast.generate_with_usage.assert_awaited()  # generator used the fast llm
@@ -291,7 +293,7 @@ async def test_build_graph_per_node_llm_keeps_validator_on_primary():
         {
             "question": "v",
             "test_case": {"title": "TC"},
-            "project_id": "p",
+            "collection_ids": ("p",),
             "org_id": "o",
             "top_k": 5,
         }
@@ -361,7 +363,7 @@ async def test_build_graph_aggregate_over_tabular_source_declines():
         source_format_reader=source_format_reader,
     )
     result = await graph.ainvoke(
-        {"question": "total de débitos", "project_id": "p", "org_id": "o", "top_k": 5}
+        {"question": "total de débitos", "collection_ids": ("p",), "org_id": "o", "top_k": 5}
     )
 
     assert result["sources"] == []
@@ -407,7 +409,7 @@ async def test_build_graph_aggregate_over_non_tabular_source_proceeds_to_generat
         source_format_reader=source_format_reader,
     )
     result = await graph.ainvoke(
-        {"question": "how many meetings in Q3", "project_id": "p", "org_id": "o", "top_k": 5}
+        {"question": "how many meetings in Q3", "collection_ids": ("p",), "org_id": "o", "top_k": 5}
     )
 
     assert result["answer"] == "generator answer"
@@ -452,7 +454,7 @@ async def test_build_graph_aggregate_guard_disabled_bypasses_guard_entirely():
         aggregate_guard_enabled=False,
     )
     result = await graph.ainvoke(
-        {"question": "total de débitos", "project_id": "p", "org_id": "o", "top_k": 5}
+        {"question": "total de débitos", "collection_ids": ("p",), "org_id": "o", "top_k": 5}
     )
 
     assert result["answer"] == "generator answer"
@@ -518,7 +520,9 @@ async def test_build_graph_generator_usage_reflects_fast_model():
         query_analyzer_llm=fast,
         generator_llm=fast,
     )
-    result = await graph.ainvoke({"question": "q", "project_id": "p", "org_id": "o", "top_k": 5})
+    result = await graph.ainvoke(
+        {"question": "q", "collection_ids": ("p",), "org_id": "o", "top_k": 5}
+    )
 
     # The badge id is the generator's ACTUAL model (Haiku), never the primary Sonnet.
     assert result["usage"]["model"] == "us.anthropic.claude-haiku-4-5"

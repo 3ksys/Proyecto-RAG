@@ -1,7 +1,8 @@
 """Router for POST /projects/{project_id}/sources (B3.2 + B3.11, design §2.2).
 
 Entrypoint for source ingestion:
-  1. Authorize WRITE on the project (require(Action.WRITE)).
+  1. Authorize the named permission on the collection
+     (require("gestionar_fuentes_propias")).
   2. Generate a source_id (UUID) and build the Source domain entity.
   3. Persist the Source row via SourceRepositoryPort (status='queued').
   4. Enqueue the ingest_source job via QueuePort.
@@ -54,7 +55,7 @@ from mobeats_kb.api.dependencies import (
     get_search_adapter,
     get_storage_port,
 )
-from mobeats_kb.api.dependencies.rbac import require
+from mobeats_kb.api.dependencies.rbac import require, require_admin_subject
 from mobeats_kb.api.schemas.formats import (
     _FORMAT_META,
     SupportedFormat,
@@ -71,7 +72,6 @@ from mobeats_kb.api.schemas.sources import (
     SourceSummary,
 )
 from mobeats_kb.api.settings import Settings, get_settings
-from mobeats_kb.application.services.rbac import Action
 from mobeats_kb.application.services.source_naming import (
     DuplicateSourceNameError,
     StaleOverwriteConflictError,
@@ -139,7 +139,7 @@ router = APIRouter()
 async def create_source(
     project_id: str,
     body: CreateSourceRequest,
-    claims: Claims = Depends(require(Action.WRITE)),
+    claims: Claims = Depends(require("gestionar_fuentes_propias")),
     queue: QueuePort = Depends(get_queue_port),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> CreateSourceResponse:
@@ -237,7 +237,13 @@ async def create_source(
         "ingest_source",
         {
             "org_id": claims.org_id,
-            "project_ids": list(claims.project_ids),
+            # PR2b: LA coleccion en la que se ingesta, no el conjunto entero
+            # del llamante. La ingesta de una fuente scopea a una coleccion --la
+            # que `require("gestionar_fuentes_propias")` acaba de autorizar-- y
+            # el resto del conjunto nunca tuvo nada que hacer en este payload.
+            # Tras 2b.4 `claims.project_ids` queda en () para todo el mundo, y
+            # esto habria mandado un contexto de tenant VACIO al worker.
+            "project_ids": [project_id],
             "source_id": source_id,
             "source_type": body.config.type,
             "config": config_dict,
@@ -264,7 +270,7 @@ _LIST_SOURCES_SQL = text(
         s.config->>'content_type'
     FROM sources s
     LEFT JOIN chunks c ON c.source_id = s.id AND c.org_id = s.org_id
-    WHERE s.project_id = :pid
+    WHERE s.collection_id = :pid
       AND s.deleted_at IS NULL
     GROUP BY s.id, s.name, s.source_type, s.status
     ORDER BY s.created_at DESC
@@ -393,13 +399,14 @@ def _failure_code(status: str, raw: str | None) -> str | None:
 )
 async def list_sources(
     project_id: str,
-    claims: Claims = Depends(require(Action.READ)),
+    claims: Claims = Depends(require()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> ListSourcesResponse:
     """Return a read-only list of sources for a project with their chunk counts (R-GS-01..07).
 
     Security:
-      - RBAC: require(Action.READ) — Viewer and above.
+      - RBAC: require() — no named permission; the collection being in the
+        caller's resolved set IS the decision.
       - RLS: tenant GUC (app.current_org_id) set via SET LOCAL inside the transaction.
         After COMMIT on a pooled connection the GUC resets to '' → RLS sees NULLIF('',
         '')::uuid = NULL → 0 rows (fail-safe). Cross-tenant queries return [].
@@ -496,12 +503,12 @@ def _build_supported_formats(parsers: ParserFactory, settings: Settings) -> list
 )
 async def get_supported_formats(
     project_id: str,
-    claims: Claims = Depends(require(Action.READ)),
+    claims: Claims = Depends(require()),
     parsers: ParserFactory = Depends(get_parser_factory),
 ) -> SupportedFormatsResponse:
     """Return the currently supported upload formats plus the size cap (D3).
 
-    Security: require(Action.READ) — viewer and above. Project-scoped (rather
+    Security: require() — no named permission. Collection-scoped (rather
     than a bare, unscoped route) so the guardrail
     ``test_no_protected_endpoint_allows_optional_project_id`` covers it for
     free — an unscoped route would either be public (leaking the ingestion
@@ -624,7 +631,7 @@ async def _put_raw_object(
 async def upload_source(
     project_id: str,
     request: Request,
-    claims: Claims = Depends(require(Action.WRITE)),
+    claims: Claims = Depends(require("gestionar_fuentes_propias")),
     queue: QueuePort = Depends(get_queue_port),
     storage: StoragePort = Depends(get_storage_port),
     parsers: ParserFactory = Depends(get_parser_factory),
@@ -681,8 +688,9 @@ async def upload_source(
        worker's ALREADY-TESTED re-ingestion branch (``ingest_document.py``,
        behind Fence A/B) does the soft-delete-old-chunks + bump-version work;
        this router NEVER writes ``chunks`` or ``sources.version`` (I-DUP-1).
-    e. RBAC: ``Action.WRITE`` — same tier as create (design.md D10, decision
-       8), deliberately NOT escalated to ``Action.DELETE`` despite retiring
+    e. RBAC: ``gestionar_fuentes_propias`` — the same named permission as
+       create (design.md D10, decision 8), deliberately NOT escalated to the
+       Admin-subject guard despite retiring
        old chunk content (the old chunks are soft-deleted, not physically
        removed, and the raw S3 object survives per D9).
 
@@ -733,7 +741,7 @@ async def upload_source(
     Security: ``org_id`` ALWAYS from claims (never the request body); the
     storage key prefix is ``{org_id}/...`` and ``sanitize_filename`` rejects
     path segments, so no cross-org key is reachable (threat matrix: path
-    traversal). RBAC: ``Action.WRITE`` (analyst and above).
+    traversal). RBAC: ``gestionar_fuentes_propias``.
     """
     settings = get_settings()
     limit = settings.upload_max_bytes
@@ -1059,7 +1067,8 @@ async def upload_source(
                 "ingest_source",
                 {
                     "org_id": claims.org_id,
-                    "project_ids": list(claims.project_ids),
+                    # PR2b: idem create_source -- LA coleccion del path.
+                    "project_ids": [project_id],
                     "source_id": source_id,
                     "source_type": "manual",
                     "config": config_dict,
@@ -1105,7 +1114,10 @@ async def upload_source(
         401: {"model": ProblemDetail, "description": "Not authenticated"},
         403: {
             "model": ProblemDetail,
-            "description": "Forbidden — requires Action.DELETE (org_admin/project_manager)",
+            "description": (
+                "Forbidden — requires the ADMIN subject (declared hole: none of the "
+                "11 named permissions covers deleting a foreign source)"
+            ),
         },
         404: {"model": ProblemDetail, "description": "Source not found in this project"},
         409: {
@@ -1117,15 +1129,23 @@ async def upload_source(
 async def delete_source(
     project_id: str,
     source_id: str,
-    claims: Claims = Depends(require(Action.DELETE)),
+    claims: Claims = Depends(require_admin_subject()),
     search: SearchPort = Depends(get_search_adapter),
     storage: StoragePort = Depends(get_storage_port),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> Response:
     """Soft-delete a source and purge every trace of its raw object (design.md D6).
 
-    RBAC: ``Action.DELETE`` — the FIRST router use of this tier (org_admin and
-    project_manager only; analyst/qa hold WRITE, not DELETE, and are refused).
+    RBAC: ``require_admin_subject()`` — the DECLARED, REVERSIBLE HOLE of the
+    new model. None of the 11 named permissions of the requirement covers
+    deleting a source somebody else uploaded: the 5 platform ones reach
+    "add/deactivate one's OWN sources" ("deactivate" is not "delete", "own" is
+    not "foreign") and the 6 admin ones never mention sources at all.
+    ``api-endpoints`` §delete-source-action-delete-tier resolves it with an
+    explicit assumption — restricted to the Admin subject, and MUST NOT be
+    grantable to an Area+Nivel subject. Opening it later is one permission and
+    one grant; closing it later would be a leak. See
+    ``RbacService.authorize_admin_subject``.
 
     Ordering is NON-NEGOTIABLE (D6): DB transaction (soft-delete the source row
     + its chunks) -> OpenSearch purge -> S3 purge. DB-first keeps the purge

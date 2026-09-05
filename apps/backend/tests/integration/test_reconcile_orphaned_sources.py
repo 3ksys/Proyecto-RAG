@@ -97,7 +97,7 @@ async def _seed(endpoint: PostgresEndpoint, rows: list[tuple[str, str, str, str,
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO projects (id, org_id, name) VALUES (:i, :o, :n) "
+                    "INSERT INTO collections (id, org_id, name) VALUES (:i, :o, :n) "
                     "ON CONFLICT DO NOTHING"
                 ),
                 {"i": proj, "o": org, "n": f"proj-{proj[:8]}"},
@@ -105,7 +105,7 @@ async def _seed(endpoint: PostgresEndpoint, rows: list[tuple[str, str, str, str,
         for sid, org, proj, status, age in rows:
             await conn.execute(
                 sa.text(
-                    "INSERT INTO sources (id, org_id, project_id, name, source_type, status) "
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type, status) "
                     "VALUES (:i, :o, :p, :n, 'manual', :s)"
                 ),
                 {"i": sid, "o": org, "p": proj, "n": f"src-{sid[:8]}", "s": status},

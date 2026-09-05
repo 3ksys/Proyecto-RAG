@@ -34,7 +34,6 @@ import { useDeleteConversation } from "@/lib/api/useDeleteConversation";
 import { DeleteConversationDialog } from "@/components/molecules/DeleteConversationDialog";
 
 export interface ConversationDeleteFlowProps {
-  projectId: string;
   conversationId: string;
   conversationTitle: string;
   /** Whether this row IS the conversation the current route has open. */
@@ -45,14 +44,17 @@ export interface ConversationDeleteFlowProps {
 }
 
 export function ConversationDeleteFlow({
-  projectId,
   conversationId,
   conversationTitle,
   isActiveConversation,
   onClose,
 }: ConversationDeleteFlowProps) {
   const router = useRouter();
-  const deleteMutation = useDeleteConversation(projectId);
+  // A3: the hook lost its `projectId` and this component MUST NOT reintroduce
+  // one. For the titleholder whose authorized set is empty (§5.3) there is no
+  // value to pass, and demanding one would put reaching their OWN conversation
+  // behind a project they do not have.
+  const deleteMutation = useDeleteConversation();
 
   const errorStatus = deleteMutation.isError
     ? (deleteMutation.error as { status?: number } | null)?.status ?? null

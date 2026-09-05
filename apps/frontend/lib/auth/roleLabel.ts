@@ -1,5 +1,25 @@
 /**
- * lib/auth/roleLabel.ts — Spanish display label for the user's RBAC role.
+ * lib/auth/roleLabel.ts — etiqueta en español de lo que ES el usuario.
+ *
+ * PR2b: DEJO DE SER "TU ROL EN ESTE PROYECTO"
+ * --------------------------------------------
+ * Devolvía el rol del enum `Role` para la colección que se estaba viendo, con
+ * un chequeo de membresía que espejaba a `canDo`. Los dos ejes de esa frase se
+ * retiraron: no hay rol, y el sujeto no es por colección — un Nivel es del
+ * ÁREA. La etiqueta ahora es el SUJETO: "Administrador", o
+ * "<Área> — <alias o Nivel N>".
+ *
+ * `ROLE_LABELS` — RETIRADO en PR3b, unidad 3b.4
+ * ------------------------------------------------
+ * Su docstring anterior decía que sobrevivía porque borrarlo "rompería la
+ * compilación de seis archivos sin arreglar ninguno". Los seis ya pasaron al
+ * SUJETO: `UsersFilterBar`, `UserTableRow` y `lib/users/usersFilter.ts` en
+ * 3b.2, `NewUserModal` en 3b.3 (vía `MemberSubjectFields`, que reemplazó a
+ * `RoleSelectField`), y `EditUserModal` en esta unidad. `RoleSelectField.tsx`
+ * queda sin consumidores y se retira con él.
+ *
+ * --- documentación anterior, conservada por su razonamiento sobre el display ---
+ * Spanish display label for the user's RBAC role.
  *
  * Maps EXACTLY the five roles the backend issues (mirrors `enums.py` /
  * `application/services/rbac.py`, PRD §3.1) to a display string. Figma's
@@ -33,24 +53,8 @@
  * up before).
  */
 
+import { ADMIN_SUBJECT_LABEL, levelDisplayName } from "@/lib/users/userSubject";
 import type { Claims } from "@/types/api";
-
-/**
- * Exported (additive — was module-private) so the "Usuarios" mock module
- * (ledger batch D, `lib/users/mockUsers.ts`) can reuse the EXACT SAME role-key
- * -> Spanish-label mapping instead of re-declaring a second copy that could
- * drift — the same additive-export idiom `SourceList.tsx` already established
- * for `getStatusConfig`. Zero behavior change for `roleLabel()` below, which
- * reads the same const it always did.
- */
-export const ROLE_LABELS: Record<string, string> = {
-  org_admin: "Administrador",
-  project_manager: "Gerente de proyecto",
-  analyst: "Analista",
-  qa: "QA",
-  viewer: "Lector",
-  none: "Sin rol",
-};
 
 /**
  * Resolve the Spanish display label for the user's role in the project they are
@@ -64,27 +68,31 @@ export const ROLE_LABELS: Record<string, string> = {
  * backend didn't issue.
  */
 export function roleLabel(claims: Claims | null, activeProjectId: string | null): string | null {
+  // `activeProjectId` se conserva en la firma y se IGNORA. No es descuido:
+  // el sujeto del modelo nuevo NO depende de la colección que se esté viendo.
+  // Un Nivel es del ÁREA, no del proyecto, así que "tu rol en este proyecto"
+  // dejó de existir como concepto. Se conserva el parámetro para no editar los
+  // call sites en el mismo diff que cambia la semántica; su retiro va con la
+  // unidad que rehaga la pantalla de Usuarios.
+  void activeProjectId;
   if (!claims) return null;
 
-  if (activeProjectId) {
-    // Mirror `canDo`'s membership-before-role check (useCan.ts): never trust a role
-    // entry for a project the user isn't a member of.
-    if (!claims.project_ids.includes(activeProjectId)) return null;
+  // El sujeto ADMIN primero: no tiene Área ni Nivel por definición
+  // (`users_subject_shape`), así que preguntar por su Nivel daría `null` y la
+  // etiqueta desaparecería justo para la persona que más necesita saber qué es.
+  if (claims.is_admin === true) return ADMIN_SUBJECT_LABEL;
 
-    const role = claims.roles[activeProjectId];
-    return role ? ROLE_LABELS[role] ?? null : null;
-  }
+  const level = claims.level;
+  if (!level) return null;
 
-  // No active project selected: fall back to the single membership the user actually
-  // holds, membership-checked the same way — never a role for a project they don't
-  // belong to.
-  const verifiedRoles = claims.project_ids
-    .filter((projectId) => claims.roles[projectId])
-    .map((projectId) => claims.roles[projectId]);
-
-  if (verifiedRoles.length === 1) {
-    return ROLE_LABELS[verifiedRoles[0]] ?? null;
-  }
-
-  return null;
+  // El ALIAS gana sobre el número cuando existe: es el nombre que la
+  // organización le puso al Nivel, y `areas-folders-levels` lo declara sin
+  // efecto funcional pero visible. Sin alias, el número — nunca ninguno de los
+  // dos inventado.
+  //
+  // PR3b: la composición se DELEGA a `levelDisplayName` en vez de repetirse.
+  // La celda de la tabla y esta etiqueta describen a la misma persona, y dos
+  // composiciones a mano divergen — la forma de la divergencia sería que la
+  // barra superior y la fila digan cosas distintas del mismo Nivel.
+  return `${level.area_name} — ${levelDisplayName(level.level_number, level.alias)}`;
 }

@@ -65,8 +65,6 @@ function makeAuthState(overrides: {
       ? {
           sub,
           org_id: "org-1",
-          project_ids: ["p-1"],
-          roles: {},
           jti: "jti-x",
           exp: 9999999999,
           ...(email !== undefined ? { email } : {}),

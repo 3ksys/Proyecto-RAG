@@ -19,13 +19,20 @@ import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from mobeats_kb.api.settings import get_settings
-from mobeats_kb.application.services.permission_resolution import (
-    Grant,
-    resolve_effective_grants,
+from mobeats_kb.application.services.access_resolution import (
+    AreaSensitivityGrant,
+    ClassifiedCollection,
+    resolve_access,
+    resolve_admin_permissions,
+    resolve_platform_permissions,
 )
+from mobeats_kb.domain.value_objects.access import Sensitivity
 from mobeats_kb.ports.identity_port import (
+    AccessProfile,
+    AreaAccess,
     IdentityResolutionError,
     IdentityResolverPort,
+    LevelRef,
     ResolvedIdentity,
 )
 
@@ -95,19 +102,170 @@ _ACTIVATE_PENDING_SQL = sa.text(
 
 _REREAD_STATUS_SQL = sa.text("SELECT status, idp_subject FROM users WHERE id = :id")
 
-_GRANTS_SQL = sa.text(
-    "SELECT scope_type, collection_id, area_id, role FROM role_grants WHERE user_id = :id"
+# PR2b (2b.4): SALIERON `_GRANTS_SQL` y `_ORG_COLLECTIONS_SQL`.
+#
+# La primera leia `role_grants`, la tabla que esta unidad dropea. La segunda
+# existia solo para EXPANDIR un grant de alcance `org` o `area` al conjunto
+# de colecciones, y esa expansion no tiene lugar en el modelo nuevo: un
+# grant ya nombra `(area, sensibilidad)` y la coleccion se identifica por esa
+# MISMA pareja (`collections_area_sensitivity_uq` la vuelve biyectiva). Son
+# dos consultas menos en el camino que TODO request protegido recorre.
+
+# ---------------------------------------------------------------------------
+# areas-niveles-proyectos-mvp1 (PR2a) — el modelo de acceso NUEVO.
+#
+# Convive con las consultas de arriba a proposito: hasta PR2b `role_grants`
+# sigue siendo la autoridad de los 13 endpoints con `require()`, asi que
+# retirar el eje viejo aca dejaria la autorizacion sin sujeto en el medio de la
+# cadena. PR2b borra el viejo; este PR solo agrega el nuevo.
+#
+# Todas se leen bajo el GUC de org ya seteado (RLS ordinaria, rol
+# `mobeats_app`), en la MISMA transaccion que el resto de la resolucion.
+# ---------------------------------------------------------------------------
+
+_USER_SUBJECT_SQL = sa.text("SELECT is_admin, level_id FROM users WHERE id = :id")
+
+_LEVEL_REF_SQL = sa.text(
+    "SELECT al.area_id, al.level_number, al.alias, a.name AS area_name "
+    "FROM area_levels al JOIN areas a ON a.id = al.area_id AND a.org_id = al.org_id "
+    "WHERE al.id = :level_id"
 )
 
-# design.md §6, Paso 1: ONE query answers both expansions. An `org` grant
-# expands to every collection in the org; an `area` grant to that area's
-# subset. Both live in the same `projects` rows, so reading `area_id`
-# alongside `id` costs nothing over reading `id` alone — and this runs on
-# identity resolution, which is the path EVERY protected request takes, so a
-# second round trip here is a second round trip on every request.
+# El filtro por sujeto va en SQL y no en Python: es un predicado indexado
+# (`level_area_access_level_uq` / `level_area_access_admin_uq`), y resolverlo en
+# memoria obligaria a traer la matriz entera de la organizacion para descartar
+# casi todo. `CAST(:level_id AS uuid) IS NOT NULL` deja la rama de nivel inerte para un
+# Admin sin nivel, en vez de compararla contra NULL.
+_ACCESS_GRANTS_SQL = sa.text(
+    "SELECT area_id, sensitivity FROM level_area_access "
+    "WHERE org_id = :org AND ("
+    "   (CAST(:level_id AS uuid) IS NOT NULL AND subject_level_id = CAST(:level_id AS uuid)) "
+    "OR (:is_admin AND subject_kind = 'admin'))"
+)
+
+_PERMISSION_GRANTS_SQL = sa.text(
+    "SELECT permission_key, subject_kind FROM platform_permission_grants "
+    "WHERE org_id = :org AND ("
+    "   (CAST(:level_id AS uuid) IS NOT NULL AND subject_level_id = CAST(:level_id AS uuid)) "
+    "OR (:is_admin AND subject_kind = 'admin'))"
+)
+
+# `sensitivity IS NOT NULL` es fail-closed, no una optimizacion: una coleccion
+# sin clasificar no cae en ninguna de las 3 carpetas, asi que ningun grant puede
+# nombrarla y nadie la ve hasta que un Admin la clasifique.
+_CLASSIFIED_COLLECTIONS_SQL = sa.text(
+    "SELECT id, area_id, sensitivity FROM collections "
+    "WHERE org_id = :org AND sensitivity IS NOT NULL AND area_id IS NOT NULL"
+)
+
+_AREA_NAMES_SQL = sa.text("SELECT id, name FROM areas WHERE org_id = :org")
+
+# ---------------------------------------------------------------------------
+# CERO-ACCESO: tres causas, un solo observable.
 #
-# Read under the org GUC already set (ordinary RLS, role `mobeats_app`).
-_ORG_COLLECTIONS_SQL = sa.text("SELECT id, area_id FROM projects WHERE org_id = :org")
+# `area_access` vacio en `/me` lo producen tres situaciones operativamente
+# DISTINTAS, y sin clasificarlas el operador no puede saber cual esta viendo:
+#
+#   `no_subject_assigned`    — el usuario todavia no tiene Area+Nivel. ESPERABLE
+#                              y masivo al principio (UC-R1 asigna el sujeto
+#                              DESPUES de crear la fila), asi que se registra a
+#                              nivel DEBUG: emitirlo como incidente entrenaria
+#                              al operador a ignorar la senal.
+#   `org_not_seeded`         — la organizacion no tiene NI UNA fila de grant:
+#                              `seed_access_matrix.py` no se corrio tras la
+#                              Migracion 2. Nadie tiene acceso, Admins
+#                              incluidos. INCIDENTE.
+#   `subject_row_invisible`  — no hay fila de `users` bajo el GUC de org, o sea
+#                              que la resolucion privilegiada vio la fila y RLS
+#                              no. INCIDENTE.
+#
+# La etiqueta viaja como campo `zero_access_cause` del record, no como subcadena
+# del mensaje: un operador filtra por campo, y la prosa la reescribe cualquiera.
+# ---------------------------------------------------------------------------
+
+ZERO_ACCESS_CAUSES: tuple[str, ...] = (
+    "no_subject_assigned",
+    "org_not_seeded",
+    "subject_row_invisible",
+)
+
+# Solo se consulta cuando el acceso resuelto ES vacio, que es lo que distingue
+# `no_subject_assigned` (org sana) de `org_not_seeded` (org sin sembrar). En el
+# camino con acceso no se paga nada, y en el camino vacio es un EXISTS sobre el
+# indice de org.
+_ORG_HAS_ANY_CONTENT_GRANT_SQL = sa.text(
+    "SELECT EXISTS (SELECT 1 FROM level_area_access WHERE org_id = :org) AS present"
+)
+
+# ---------------------------------------------------------------------------
+# CORPUS INALCANZABLE: la CUARTA causa, y vive en OTRO campo a proposito.
+#
+# Las tres de arriba comparten un estado: `area_access == []`. Esta no. Aca el
+# sujeto tiene Area+Nivel y grants —`/me` devuelve accesos, el gate del
+# frontend lo deja entrar, la UI se ve sana— y el conjunto de colecciones
+# autorizadas es VACIO igual. `resolve_access` construye los dos conjuntos por
+# caminos INDEPENDIENTES (`area_sensitivities` de los grants;
+# `collection_ids` de la interseccion con las colecciones CLASIFICADAS), asi
+# que "grants no vacios + cero colecciones" es alcanzable, y su docstring lo
+# declara estado legal de primera clase. Observable: `POST /query` responde 200
+# con 0 chunks y `GET /projects` devuelve []. Cero logs, cero movimiento en la
+# tasa de error, y todo el corpus previo desaparecido.
+#
+#   `org_has_no_classified_collections`
+#       — la organizacion no tiene NI UNA coleccion con `(area_id, sensitivity)`.
+#         Es lo que deja la Migracion 2 sobre un entorno que ya tenia
+#         colecciones y fuentes: la columna nace NULL y sin backfill. NADIE
+#         recupera nada, Admins incluidos. INCIDENTE.
+#   `granted_areas_have_no_classified_collections`
+#       — la organizacion SI tiene carpetas clasificadas; las areas de ESTE
+#         sujeto no. Es el Miembro que `general-query-scope
+#         §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error` declara
+#         de primera clase: configuracion LEGAL, no error. DEBUG.
+#
+# POR QUE NO ES UNA CUARTA ENTRADA DE `ZERO_ACCESS_CAUSES`
+# ---------------------------------------------------------
+# Dos razones independientes:
+#
+# 1. Semantica. El requirement `level-access-grants
+#    §el-estado-cero-acceso-distingue-sus-tres-causas-en-los-logs` gobierna "un
+#    acceso resuelto VACIO", o sea `area_sensitivities == {}`. Este estado tiene
+#    `area_sensitivities` NO vacio: esta FUERA de su dominio. Y el triage es
+#    opuesto — alla la accion es sobre la identidad (asignar un Nivel, correr la
+#    semilla), aca es sobre el contenido (clasificar colecciones).
+# 2. Contrato. Ese mismo requirement exige EXACTAMENTE tres etiquetas y su
+#    escenario "las tres etiquetas son distintas" lo verifica. Agregar la cuarta
+#    ahi lo falsifica.
+#
+# Un operador filtra por campo: `zero_access_cause` responde "por que esta
+# persona no tiene identidad" y `empty_corpus_cause` responde "por que esta
+# persona, que SI tiene identidad, no alcanza contenido". Colapsarlos es
+# exactamente el silencio que la clasificacion de arriba existe para romper.
+# ---------------------------------------------------------------------------
+
+EMPTY_CORPUS_CAUSES: tuple[str, ...] = (
+    "org_has_no_classified_collections",
+    "granted_areas_have_no_classified_collections",
+)
+
+# El WHERE es el de `_CLASSIFIED_COLLECTIONS_SQL`, palabra por palabra. Si los
+# dos divergen, esta consulta responde "la org tiene carpetas" sobre filas que
+# el resolver descarta, y el incidente se degrada a la rama silenciosa — el
+# mismo modo de falla que se esta cerrando, reintroducido por una copia.
+_ORG_HAS_ANY_CLASSIFIED_COLLECTION_SQL = sa.text(
+    "SELECT EXISTS ("
+    "SELECT 1 FROM collections "
+    "WHERE org_id = :org AND sensitivity IS NOT NULL AND area_id IS NOT NULL"
+    ") AS present"
+)
+
+# El COMPLEMENTO exacto del anterior: lo que el resolver descarta. El numero no
+# es decorativo — es el tamano del corpus que dejo de existir para todo el
+# mundo, y es lo que convierte "algo esta mal" en "hay 47 colecciones que
+# clasificar".
+_UNCLASSIFIED_COLLECTIONS_COUNT_SQL = sa.text(
+    "SELECT count(*) FROM collections "
+    "WHERE org_id = :org AND (sensitivity IS NULL OR area_id IS NULL)"
+)
 
 # Self-service auto-provisioning (design D1-D3). `status='active'` directly, never
 # `pending`: the subject was already verified by the crypto layer BEFORE this row
@@ -121,16 +279,35 @@ _INSERT_PROVISIONED_USER_SQL = sa.text(
     "VALUES (:id, :org, :email, :display_name, 'active', :sub, now(), to_timestamp(:iat))"
 )
 
-# `granted_via='self_service'` (D3) — MUST NOT rely on the implicit
-# `granted_by IS NULL` coincidence the bootstrap CLI also produces for a different
-# reason (`role='org_admin'`). `scope_type='org'`/`role='viewer'` is the default
-# grant (spec `aprovisionamiento-self-service-en-el-primer-login`); `collection_id`/
-# `area_id` stay unspecified (NULL), matching `role_grants_scope_shape`'s
-# `scope_type = 'org' AND collection_id IS NULL`.
-_INSERT_SELF_SERVICE_GRANT_SQL = sa.text(
-    "INSERT INTO role_grants (id, org_id, user_id, scope_type, role, granted_by, granted_via) "
-    "VALUES (:grant_id, :org, :user_id, 'org', 'viewer', NULL, 'self_service')"
-)
+# EL GRANT POR DEFAULT SE RETIRA — areas-niveles-proyectos-mvp1, unidad 2a.6.
+#
+# Aca vivia `_INSERT_SELF_SERVICE_GRANT_SQL`, que escribia
+# `scope_type='org'`, `role='viewer'`. Ese grant expande DINAMICAMENTE a toda
+# coleccion del org (`_ORG_COLLECTIONS_SQL` no tiene fecha de corte), o sea que
+# alcanzaba tambien a las colecciones creadas DESPUES del aprovisionamiento.
+#
+# El spec declaraba explicitamente que el default era seguro "SOLO hasta que
+# exista contenido restringido (...) El disparador es la PRIMERA ingesta
+# restringida, no una fecha". Este cambio ES ese disparador: la Migracion 2
+# introduce `collections.sensitivity`. Si el default sobreviviera junto al eje
+# de sensibilidad, cada cuenta de Google Workspace del dominio permitido leeria
+# `Confidencial` desde su primer request.
+#
+# El invariante queda satisfecho POR ELIMINACION DE SU CAUSA, no por
+# implementar el modelo: ya no hay un default que expanda. Un usuario recien
+# aprovisionado consulta en modo General sobre un conjunto vacio y recibe 0
+# chunks sin error. La friccion es deliberada — alguien tiene que asignarle
+# Area y Nivel, y esa asignacion es una accion AUDITADA de un Admin (UC-R1), no
+# un efecto colateral de loguearse.
+#
+# `granted_via='self_service'` NO desaparece del esquema: sigue siendo la unica
+# forma de distinguir el origen de los grants que un Admin le asigne despues,
+# sin depender de la coincidencia implicita `granted_by IS NULL` que el
+# bootstrap CLI tambien produce por otra razon.
+#
+# El comentario se conserva en vez de borrar la constante en silencio: sin el,
+# un lector futuro no encuentra rastro del default y lo reintroduce como "falta
+# el grant inicial".
 
 
 class PostgresIdentityAdapter(IdentityResolverPort):
@@ -276,14 +453,12 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             if status == "pending":
                 status = await self._activate_pending(connection, user_id, sub)
 
-            effective, org_role = await self._effective_permissions(connection, user_id, org_id)
+            access = await self._access_profile(connection, user_id, org_id)
 
         return ResolvedIdentity(
             user_id=user_id,
             org_id=org_id,
             status=status,
-            project_ids=tuple(effective.keys()),
-            roles=effective,
             # The IdP-verified email this resolution keyed on — the same value the
             # `users` row holds, since the lookup found the row BY it.
             email=email,
@@ -292,13 +467,18 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             # admin-set display name would be silently overwritten on every login.
             # Only `_provision` below writes this column from the token.
             display_name=display_name,
-            org_role=org_role,
+            access=access,
         )
 
     async def _provision(
         self, *, email: str, sub: str, iat: int | None, raw: dict[str, object] | None
     ) -> ResolvedIdentity:
         """Auto-provision a Workspace subject with no existing row (design D1-D3).
+
+        El grant por default se RETIRO en la unidad 2a.6 de
+        areas-niveles-proyectos-mvp1: la fila de `users` se crea sin ningun
+        acceso y sin sujeto asignado. Ver el bloque de comentario que reemplazo
+        a `_INSERT_SELF_SERVICE_GRANT_SQL` para la razon completa.
 
         Reached ONLY from `resolve()`'s dispatcher, ONLY after `_resolve_existing`
         raised `CODE_UNKNOWN_USER` with the self-service feature gate on. There is
@@ -343,15 +523,17 @@ class PostgresIdentityAdapter(IdentityResolverPort):
                         "iat": iat,
                     },
                 )
-                await connection.execute(
-                    _INSERT_SELF_SERVICE_GRANT_SQL,
-                    {"grant_id": str(uuid.uuid4()), "org": org_id, "user_id": user_id},
-                )
-                # SAME transaction as both INSERTs above (spec's own MUST): a
+                # NINGUN grant por default (unidad 2a.6 — ver el bloque que
+                # reemplazo a `_INSERT_SELF_SERVICE_GRANT_SQL` arriba). La fila
+                # de `users` entra SIN sujeto: `is_admin` toma su DEFAULT
+                # `false` y `level_id`/`subarea_id` quedan NULL, que es un
+                # estado valido gracias a `users_subject_shape`.
+                #
+                # SAME transaction as the INSERT above (spec's own MUST): a
                 # second transaction here would be a second implementation of
                 # "what can this person see", the exact divergence
                 # `_effective_permissions` exists to prevent.
-                effective, org_role = await self._effective_permissions(connection, user_id, org_id)
+                access = await self._access_profile(connection, user_id, org_id)
         except IntegrityError as exc:
             # ONLY a UNIQUE violation is the race. This used to catch every
             # `IntegrityError`, and the cost was concrete rather than
@@ -403,11 +585,9 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             user_id=user_id,
             org_id=org_id,
             status="active",
-            project_ids=tuple(effective.keys()),
-            roles=effective,
             email=email,
             display_name=display_name,
-            org_role=org_role,
+            access=access,
         )
 
     async def resolve_by_user_id(self, *, user_id: str, iat: int | None) -> ResolvedIdentity:
@@ -444,20 +624,18 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             # The GUC is transaction-local (`set_config(..., true)`), so this needs a
             # transaction even though nothing is written.
             await connection.execute(_SET_ORG_GUC_SQL, {"org": org_id})
-            effective, org_role = await self._effective_permissions(connection, user_id, org_id)
+            access = await self._access_profile(connection, user_id, org_id)
 
         return ResolvedIdentity(
             user_id=user_id,
             org_id=org_id,
             status=status,
-            project_ids=tuple(effective.keys()),
-            roles=effective,
             # From the `users` row, NOT from the token: the session token carries no
             # `email` at all (design D4). This is the only source on this path.
             email=email,
             # Same source, same reason as `email` just above.
             display_name=display_name,
-            org_role=org_role,
+            access=access,
         )
 
     @staticmethod
@@ -488,27 +666,242 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         if iat < int(tokens_valid_from.timestamp()):
             raise IdentityResolutionError("token issued before tokens_valid_from")
 
-    async def _effective_permissions(
+    async def _access_profile(
         self, connection: AsyncConnection, user_id: str, org_id: str
-    ) -> tuple[dict[str, str], str | None]:
-        """Effective grants + org role. ONE implementation, used by both resolutions.
+    ) -> AccessProfile:
+        """El perfil de acceso del modelo MVP1: sujeto, areas, permisos, colecciones.
 
-        Extracted rather than duplicated because the spec requires the two paths to
-        agree (`identity-provisioning` §resolucion-de-identidad-por-id-de-usuario). Two
-        independent copies of "what can this person see" are free to drift, and the
-        symptom of that drift is somebody reaching a collection that is not theirs.
+        Cinco lecturas cortas y UNA resolucion. Las cinco caben en la
+        transaccion que el llamador ya abrio, asi que no agregan un round trip
+        de conexion; y la resolucion es la funcion PURA de
+        ``access_resolution``, la misma que alimenta el filtro del retrieval.
+        Una funcion, dos consumidores: es lo que impide que ``/me`` muestre una
+        sensibilidad que la consulta no aplica.
         """
-        grants = await self._fetch_grants(connection, user_id)
-        all_collection_ids, areas = await self._fetch_org_collections(connection, org_id)
-        effective = resolve_effective_grants(
-            grants=grants, areas=areas, all_collection_ids=all_collection_ids
+        subject = (await connection.execute(_USER_SUBJECT_SQL, {"id": user_id})).first()
+        if subject is None:
+            # RLS ya filtro por org, asi que "no hay fila" aca significa que el
+            # usuario no pertenece a la org resuelta. Perfil vacio = sin
+            # acceso, que es la direccion segura, y se conserva.
+            #
+            # Lo que NO se conserva es el silencio. La resolucion de identidad ya
+            # encontro la fila con el rol privilegiado; llegar aca y no verla
+            # significa que la fila y el GUC discrepan. Devuelto mudo, este
+            # incidente era indistinguible del usuario nuevo que todavia no tiene
+            # Nivel — el mismo `area_access: []` para dos causas que piden
+            # acciones opuestas.
+            logger.error(
+                "zero-access (%s): no `users` row visible for user_id=%s under "
+                "org_id=%s. The privileged resolution found the row and RLS did "
+                "not, so the access profile is EMPTY for a reason that is NOT "
+                "'this person has no Area+Level yet'.",
+                "subject_row_invisible",
+                user_id,
+                org_id,
+                extra={"zero_access_cause": "subject_row_invisible"},
+            )
+            return AccessProfile()
+
+        is_admin = bool(subject.is_admin)
+        level_id = str(subject.level_id) if subject.level_id is not None else None
+
+        level: LevelRef | None = None
+        if level_id is not None:
+            level_row = (await connection.execute(_LEVEL_REF_SQL, {"level_id": level_id})).first()
+            if level_row is not None:
+                level = LevelRef(
+                    area_id=str(level_row.area_id),
+                    area_name=str(level_row.area_name),
+                    level_number=int(level_row.level_number),
+                    alias=None if level_row.alias is None else str(level_row.alias),
+                )
+
+        subject_params = {"org": org_id, "level_id": level_id, "is_admin": is_admin}
+        grant_rows = (await connection.execute(_ACCESS_GRANTS_SQL, subject_params)).fetchall()
+        permission_rows = (
+            await connection.execute(_PERMISSION_GRANTS_SQL, subject_params)
+        ).fetchall()
+        collection_rows = (
+            await connection.execute(_CLASSIFIED_COLLECTIONS_SQL, {"org": org_id})
+        ).fetchall()
+        area_names = {
+            str(row.id): str(row.name)
+            for row in (await connection.execute(_AREA_NAMES_SQL, {"org": org_id})).fetchall()
+        }
+
+        resolved = resolve_access(
+            grants=tuple(
+                AreaSensitivityGrant(
+                    area_id=str(row.area_id), sensitivity=Sensitivity(row.sensitivity)
+                )
+                for row in grant_rows
+            ),
+            collections=tuple(
+                ClassifiedCollection(
+                    collection_id=str(row.id),
+                    area_id=str(row.area_id),
+                    sensitivity=Sensitivity(row.sensitivity),
+                )
+                for row in collection_rows
+            ),
         )
-        # org_role comes from the RAW grant row, never from `effective` (design
-        # §7 S3 — see ResolvedIdentity.org_role docstring for why the expanded
-        # map cannot answer "does this user hold an ORG grant"). At most one
-        # `scope_type == 'org'` row exists per user (role_grants_org_uq).
-        org_role = next((g.role for g in grants if g.scope_type == "org"), None)
-        return effective, org_role
+
+        # `permission_key` se separa por SUJETO, no solo por catalogo: una fila
+        # de Nivel no aporta un permiso de administracion aunque alguien la
+        # escriba a mano en la base (§6.4 lo declara escalada de privilegios), y
+        # una fila de Admin no aporta permisos de plataforma.
+        level_keys = tuple(r.permission_key for r in permission_rows if r.subject_kind == "level")
+        admin_keys = tuple(r.permission_key for r in permission_rows if r.subject_kind == "admin")
+
+        # `elif`, y NO dos `if`. Sin grants, `collection_ids` sale vacio POR
+        # CONSTRUCCION, asi que con dos ramas independientes todo usuario de
+        # cero-acceso emitiria ademas un incidente de corpus inalcanzable: dos
+        # senales para un solo estado, y la segunda nombrando una causa que no
+        # es la suya. Las dos familias son excluyentes y esto es lo que lo hace
+        # cierto en el codigo en vez de por coincidencia.
+        if not resolved.area_sensitivities:
+            await self._report_zero_access(connection, user_id=user_id, org_id=org_id)
+        elif not resolved.collection_ids:
+            await self._report_empty_corpus(connection, user_id=user_id, org_id=org_id)
+
+        return AccessProfile(
+            is_admin=is_admin,
+            level=level,
+            area_access=tuple(
+                AreaAccess(
+                    area_id=area_id,
+                    area_name=area_names.get(area_id, ""),
+                    # Ordenadas por el orden del ENUM, no por el de la base: un
+                    # payload cuyo orden depende del plan de consulta convierte
+                    # una asercion de igualdad en una loteria.
+                    sensitivities=tuple(
+                        member.value for member in Sensitivity if member in sensitivities
+                    ),
+                )
+                for area_id, sensitivities in sorted(resolved.area_sensitivities.items())
+            ),
+            platform_permissions=resolve_platform_permissions(granted_keys=level_keys),
+            admin_permissions=resolve_admin_permissions(granted_keys=admin_keys, is_admin=is_admin),
+            collection_ids=resolved.collection_ids,
+            # LOS DOS SALEN DEL MISMO `resolved`, y ese es el punto. Armar el
+            # mapa por area aca —con una segunda consulta, o particionando
+            # `collection_ids` contra otra lectura de `collections`— seria la
+            # segunda fuente de la misma verdad que `resolve_access` existe
+            # para impedir: `/me` podria mostrar una sensibilidad que el filtro
+            # de una consulta por area no aplica.
+            area_collection_ids=resolved.area_collection_ids,
+        )
+
+    @staticmethod
+    async def _report_zero_access(
+        connection: AsyncConnection, *, user_id: str, org_id: str
+    ) -> None:
+        """Clasificar y registrar un acceso resuelto VACIO. Nunca lanza.
+
+        Se llama SOLO cuando el acceso resuelto es vacio, asi que el EXISTS no
+        entra en el camino de un usuario con acceso.
+
+        La distincion es la unica razon de este metodo: sin ella, una
+        organizacion a la que nadie le corrio la semilla se ve exactamente igual
+        que doscientas cuentas nuevas esperando que un Admin les asigne un
+        Nivel, y el operador diagnostica una por una en vez de correr un script.
+
+        El caso esperable va a DEBUG a proposito: es masivo al principio, y
+        emitirlo al nivel de un incidente entrena a ignorar la senal — que es
+        como se pierde la unica que importa.
+        """
+        org_is_seeded = bool(
+            (await connection.execute(_ORG_HAS_ANY_CONTENT_GRANT_SQL, {"org": org_id})).scalar_one()
+        )
+
+        if not org_is_seeded:
+            logger.error(
+                "zero-access (%s): org_id=%s has NO rows in `level_area_access` at "
+                "all, so EVERY user of this organisation resolves with no access, "
+                "Admins included. `scripts/seed_access_matrix.py` was most likely "
+                "never run after the MVP1 access-model migration. Symptom on each "
+                "account (user_id=%s here) is identical to a user awaiting an "
+                "Area+Level assignment, which is why this line exists.",
+                "org_not_seeded",
+                org_id,
+                user_id,
+                extra={"zero_access_cause": "org_not_seeded"},
+            )
+            return
+
+        logger.debug(
+            "zero-access (%s): user_id=%s in org_id=%s resolved no area access. The "
+            "organisation IS seeded, so this is the EXPECTED state of a user who "
+            "has no Area+Level subject yet — an Admin has to assign one.",
+            "no_subject_assigned",
+            user_id,
+            org_id,
+            extra={"zero_access_cause": "no_subject_assigned"},
+        )
+
+    @staticmethod
+    async def _report_empty_corpus(
+        connection: AsyncConnection, *, user_id: str, org_id: str
+    ) -> None:
+        """Clasificar y registrar un sujeto CON accesos y SIN corpus. Nunca lanza.
+
+        Se llama SOLO cuando los grants no son vacios y el conjunto de
+        colecciones SI, asi que el EXISTS no entra en el camino de un usuario
+        que recupera algo.
+
+        Es la unica senal de este estado que existe. `/me` devuelve accesos, el
+        gate del frontend deja entrar, `POST /query` responde 200, el span dice
+        `rag.chunks_retrieved=0` — que es tambien lo que dice una pregunta sin
+        respuesta— y la tasa de error no se mueve. Sin esta linea, "el corpus
+        entero es invisible" y "no encontre nada sobre eso" son el MISMO
+        observable.
+
+        LA RAMA ESPERABLE VA A DEBUG, y no es un detalle de volumen: el conjunto
+        vacio es una configuracion LEGAL (`general-query-scope
+        §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error` declara de
+        primera clase al Miembro cuyo Nivel no tiene ninguna carpeta
+        habilitada). Registrarla como incidente convertiria en alarma un estado
+        que el producto declara valido, y entrenaria al operador a ignorar la
+        etiqueta — que es como se pierde la unica que importa.
+        """
+        org_has_classified_collections = bool(
+            (
+                await connection.execute(_ORG_HAS_ANY_CLASSIFIED_COLLECTION_SQL, {"org": org_id})
+            ).scalar_one()
+        )
+
+        if org_has_classified_collections:
+            logger.debug(
+                "empty-corpus (%s): user_id=%s in org_id=%s has content grants but NO "
+                "classified collection falls inside them. The organisation DOES have "
+                "classified collections elsewhere, so this is the EXPECTED state of a "
+                "Member whose Level has no enabled folder in the areas it was granted.",
+                "granted_areas_have_no_classified_collections",
+                user_id,
+                org_id,
+                extra={"empty_corpus_cause": "granted_areas_have_no_classified_collections"},
+            )
+            return
+
+        unclassified = int(
+            (
+                await connection.execute(_UNCLASSIFIED_COLLECTIONS_COUNT_SQL, {"org": org_id})
+            ).scalar_one()
+        )
+        logger.error(
+            "empty-corpus (%s): org_id=%s has content grants but NOT ONE collection with "
+            "both `area_id` and `sensitivity` set, so EVERY subject of this organisation "
+            "retrieves 0 chunks while `/me` reports a healthy access profile (user_id=%s "
+            "here). %d unclassified collections are invisible to everyone, Admins "
+            "included. `collections.sensitivity` is added NULL and never backfilled, and "
+            "no endpoint writes it: run `scripts/classify_collection.py --report` to list "
+            "them and then classify each one.",
+            "org_has_no_classified_collections",
+            org_id,
+            user_id,
+            unclassified,
+            extra={"empty_corpus_cause": "org_has_no_classified_collections"},
+        )
 
     async def _lookup(self, email: str) -> tuple[str, str, str, str | None, datetime | None, str]:
         """Step (A): read the row as ``mobeats_identity``, no GUC set."""
@@ -622,48 +1015,3 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         if reread.status == "active":
             raise IdentityResolutionError("subject does not match the activated user")
         raise IdentityResolutionError(f"user is {reread.status!r} after activation race")
-
-    async def _fetch_grants(self, connection: AsyncConnection, user_id: str) -> tuple[Grant, ...]:
-        rows = (await connection.execute(_GRANTS_SQL, {"id": user_id})).all()
-        grants = []
-        for scope_type, collection_id, area_id, role in rows:
-            # Exactly one of collection_id/area_id is non-NULL per row — the
-            # role_grants_scope_shape CHECK (design §1.2) is what guarantees
-            # that, so picking "whichever one is set" never has to guess.
-            scope_id = collection_id if collection_id is not None else area_id
-            grants.append(
-                Grant(
-                    scope_type=str(scope_type),
-                    scope_id=str(scope_id) if scope_id is not None else None,
-                    role=str(role),
-                )
-            )
-        return tuple(grants)
-
-    async def _fetch_org_collections(
-        self, connection: AsyncConnection, org_id: str
-    ) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]]:
-        """Read the org's collections once, as both shapes the resolution needs.
-
-        Returns ``(all_collection_ids, area_id -> (collection_id, ...))`` —
-        what an ``org`` grant expands to, and what an ``area`` grant expands
-        to. One query, because both answers come from the same rows.
-
-        An area with zero collections never appears as a key in the mapping.
-        That is deliberate: ``resolve_effective_grants`` treats a missing key
-        as the empty set (task 6.1), so an area nobody has filled yet grants
-        access to nothing rather than raising.
-        """
-        rows = (await connection.execute(_ORG_COLLECTIONS_SQL, {"org": org_id})).all()
-
-        all_collection_ids: list[str] = []
-        areas: dict[str, list[str]] = {}
-        for project_id, area_id in rows:
-            all_collection_ids.append(str(project_id))
-            if area_id is not None:
-                areas.setdefault(str(area_id), []).append(str(project_id))
-
-        return (
-            tuple(all_collection_ids),
-            {area_id: tuple(project_ids) for area_id, project_ids in areas.items()},
-        )

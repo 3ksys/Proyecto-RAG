@@ -77,36 +77,138 @@ def test_create_source_response_has_required_fields() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_query_request_requires_project_id_and_question() -> None:
-    """QueryRequest requires both project_id and question fields."""
+def test_query_request_requires_question_and_declared_scope() -> None:
+    """``question`` sigue siendo obligatorio; ``project_id`` deja de existir.
+
+    Reapuntado desde ``test_query_request_requires_project_id_and_question``,
+    que aseveraba literalmente lo contrario --que omitir ``project_id`` lanza
+    ``ValidationError``-- y es el test que la unidad 3.5 falsifica de frente.
+
+    La tercera assertion es la que impide que el eje viejo sobreviva como campo
+    residual: si ``project_id`` volviera al modelo como requerido, construir sin
+    el volveria a lanzar y este test lo diria.
+    """
     from mobeats_kb.api.schemas.query import QueryRequest
 
-    # Missing question
+    # Sin `question` sigue siendo invalido.
     with pytest.raises(ValidationError):
-        QueryRequest(project_id="proj-1")
+        QueryRequest(scope_kind="general")
 
-    # Missing project_id
-    with pytest.raises(ValidationError):
-        QueryRequest(question="What is X?")
+    # Con `question` y un scope declarado NO lanza, y los campos son accesibles.
+    general = QueryRequest(question="What is X?", scope_kind="general")
+    assert general.question == "What is X?"
+    assert general.scope_kind == "general"
+    assert general.area_id is None
+
+    # `scope_kind='area'` SIN `area_id` NO es un error de validacion aca: un
+    # scope irresoluble es una decision de AUTORIZACION (403), nunca un 422, y
+    # un 422 delataria la forma del scope antes de autorizar. El rechazo lo hace
+    # `require_scope()`, y su escenario vive en los tests del endpoint.
+    half = QueryRequest(question="What is X?", scope_kind="area")
+    assert half.area_id is None
+
+    # Y la ausencia de `project_id` NO es un error de validacion.
+    assert QueryRequest(question="What is X?").question == "What is X?"
 
 
 def test_query_request_field_is_question_not_query_text() -> None:
-    """QueryRequest uses 'question' field (design §2.1) — NOT 'query_text' (old spec)."""
+    """QueryRequest uses 'question' field (design §2.1) — NOT 'query_text' (old spec).
+
+    El ``project_id`` ausente es el control que impide que el eje viejo
+    sobreviva como campo aceptado y silenciosamente ignorado: Pydantic descarta
+    las claves desconocidas, asi que un cliente que siga mandandolo obtiene un
+    request valido -- lo que NO puede pasar es que el modelo lo exponga como
+    atributo, porque entonces algo podria volver a leerlo.
+    """
     from mobeats_kb.api.schemas.query import QueryRequest
 
-    req = QueryRequest(project_id="proj-1", question="What is X?")
+    req = QueryRequest(question="What is X?", scope_kind="general")
     assert req.question == "What is X?"
-    assert req.project_id == "proj-1"
     # Should NOT have query_text
     assert not hasattr(req, "query_text")
+    assert not hasattr(req, "project_id"), (
+        "project_id MUST NOT volver al schema: el eje de autorizacion es el "
+        "scope, y un identificador de coleccion escalar seria un segundo eje "
+        "vivo y no observado"
+    )
 
 
 def test_query_request_default_top_k() -> None:
-    """QueryRequest has top_k with default 10."""
+    """``top_k`` conserva su default 10 y sus dos cotas.
+
+    Las cotas existen para que un valor invalido se rechace en el borde (422) y
+    no llegue al ``LIMIT :k`` de Postgres como un 500.
+    """
     from mobeats_kb.api.schemas.query import QueryRequest
 
-    req = QueryRequest(project_id="proj-1", question="test")
+    req = QueryRequest(question="test", scope_kind="general")
     assert req.top_k == 10
+
+    with pytest.raises(ValidationError):
+        QueryRequest(question="test", scope_kind="general", top_k=0)
+    with pytest.raises(ValidationError):
+        QueryRequest(question="test", scope_kind="general", top_k=101)
+
+
+def test_query_response_sources_contain_source_url_and_chunk_index() -> None:
+    """Cada elemento de ``sources`` lleva ``source_url`` y ``chunk_index`` (D-citas).
+
+    Cita colgada PREEXISTENTE: el requirement la nombraba y el test no existia.
+    El nombre se conserva porque describe exactamente la propiedad; lo que
+    faltaba era el test.
+
+    Se asevera sobre ``model_dump()`` y no sobre el objeto: lo que el cliente
+    recibe es el JSON serializado, y un campo que sobrevive en el modelo pero se
+    pierde al serializar es indistinguible de uno presente si solo se mira el
+    atributo.
+    """
+    from mobeats_kb.api.schemas.query import QueryResponse
+
+    resp = QueryResponse(
+        sources=[
+            {"source_url": "s3://b/f.pdf", "chunk_index": 3, "text": "..."},
+            {"source_url": "s3://b/g.pdf", "chunk_index": 0, "text": "..."},
+        ]
+    )
+
+    dumped = resp.model_dump()
+    assert len(dumped["sources"]) == 2
+    for element in dumped["sources"]:
+        assert "source_url" in element
+        assert "chunk_index" in element
+
+
+def test_query_response_omits_org_id_and_collection_identifiers() -> None:
+    """La respuesta NO filtra ``org_id`` ni ningun identificador de coleccion.
+
+    Control positivo-por-ausencia del parrafo de campos privados de
+    ``query-answering §contrato-completo-post-query-json-schema``. Sin el, la
+    prohibicion es un MUST que solo existe en prosa.
+
+    ``org_id`` sale del claim JWT y nunca del body ni de la respuesta; un
+    identificador de coleccion escalar en el nivel superior seria la "fila
+    mentirosa" de ADR-040, porque un scope de Area abarca N carpetas.
+
+    Se afirma sobre el NIVEL SUPERIOR a proposito: los elementos de ``sources``
+    describen chunks concretos y pueden nombrar su origen; lo prohibido es que
+    la RESPUESTA declare una coleccion como si fuera el scope.
+    """
+    from mobeats_kb.api.schemas.query import QueryResponse
+
+    dumped = QueryResponse(
+        answer="una respuesta",
+        sources=[{"source_url": "s3://b/f.pdf", "chunk_index": 1}],
+        status="ok",
+        conversation_id="33333333-3333-3333-3333-333333333333",
+        message_id="44444444-4444-4444-4444-444444444444",
+    ).model_dump()
+
+    assert "org_id" not in dumped
+    for forbidden in ("project_id", "collection_id", "area_id", "scope_kind"):
+        assert forbidden not in dumped, (
+            f"{forbidden!r} MUST NOT viajar en el nivel superior de QueryResponse: "
+            "un scope de Area abarca N carpetas y nombrar una seria una fila que miente"
+        )
 
 
 def test_query_response_defaults_contract() -> None:

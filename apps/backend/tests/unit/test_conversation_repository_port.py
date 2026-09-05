@@ -72,8 +72,9 @@ _ALL_PROJECTIONS = (
     ConversationDetail,
 )
 
-#: The nine methods: Decision 8's seven, plus `delete_own` (conversation-hard-delete),
-#: plus `share_as_copy` (identity-authz-and-areas, design §7 S3b / D10).
+#: The ten methods: Decision 8's seven, plus `delete_own` (conversation-hard-delete),
+#: plus `share_as_copy` (identity-authz-and-areas, design §7 S3b / D10), plus
+#: `find_own_for_share` (PR3c).
 _EXPECTED_METHODS = frozenset(
     {
         "find_own",
@@ -91,6 +92,13 @@ _EXPECTED_METHODS = frozenset(
         # contract-in-the-name discipline: a name asserting "eight" while the
         # body asserts nine is exactly the defect this test exists to prevent.
         "share_as_copy",
+        # Added by PR3c. NOT a convenience split of `find_own`: the recipient's
+        # authorization decision sits BETWEEN this read and the copy, and it
+        # needs this read's `collection_id` — the source row's, never the
+        # request path's — to decide. Reading the row once and threading the
+        # value through both halves is what makes "checked against X, copied
+        # into Y" structurally impossible.
+        "find_own_for_share",
     }
 )
 
@@ -115,20 +123,20 @@ def _import_lines(path: pathlib.Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def test_conversation_repository_port_is_abstract_with_nine_methods() -> None:
-    """Decision 8 plus `conversation-hard-delete` plus S3b's `share_as_copy`:
-    exactly nine abstract async methods, no more, no fewer.
+def test_conversation_repository_port_is_abstract_with_ten_methods() -> None:
+    """Decision 8, plus `delete_own`, `share_as_copy` and `find_own_for_share`:
+    exactly ten abstract async methods, no more, no fewer.
 
-    Renamed from ``..._with_eight_methods`` (which was itself renamed from
-    ``..._with_seven_methods``): no live requirement pins either older name
-    (the only references are ARCHIVED apply-progress records of past runs),
-    and leaving a factual count in the name that the body contradicts is the
-    defect this test exists to prevent.
+    Renamed from ``..._with_nine_methods`` (itself renamed from eight, and
+    before that seven): no live requirement pins any older name — the only
+    references are ARCHIVED apply-progress records of past runs — and leaving a
+    factual count in the name that the body contradicts is the defect this test
+    exists to prevent.
     """
     assert inspect.isabstract(ConversationRepositoryPort)
     assert set(ConversationRepositoryPort.__abstractmethods__) == _EXPECTED_METHODS, (
-        "the port must declare exactly the eight methods of Decision 8, the "
-        "hard-delete addition, and S3b's share_as_copy; got "
+        "the port must declare exactly the seven methods of Decision 8, the "
+        "hard-delete addition, S3b's share_as_copy and PR3c's find_own_for_share; got "
         f"{sorted(ConversationRepositoryPort.__abstractmethods__)}"
     )
     for name in sorted(_EXPECTED_METHODS):
@@ -244,11 +252,28 @@ def test_lint_imports_conversation_port_types_connection_under_type_checking() -
 # ---------------------------------------------------------------------------
 
 
-def test_conversation_list_item_exposes_only_id_title_updated_at_message_count() -> None:
-    """Spec §Scenario: la proyección de listado expone exactamente cuatro campos."""
+def test_conversation_list_item_exposes_exactly_the_five_projection_fields() -> None:
+    """Spec §Scenario: la proyección de listado expone exactamente cinco campos.
+
+    Repointed from ``..._exposes_only_id_title_updated_at_message_count``. The
+    property is unchanged -- the projection is CLOSED, and a field appearing here
+    is a contract decision rather than an accident -- but the closed set grew by
+    one: ``project_id``, the personal grouper UC-P3 needs and which no client can
+    reconstruct from anything else the API returns.
+
+    ``collection_id`` is asserted ABSENT as well. The equality above already
+    implies it; the second assertion still earns its place because it names the
+    field a future reader is most likely to add "for symmetry", and its message
+    says why symmetry is the wrong argument.
+    """
     names = {f.name for f in dataclasses.fields(ConversationSummary)}
-    assert names == {"id", "title", "updated_at", "message_count"}, (
-        f"ConversationSummary must expose exactly those four fields, got {sorted(names)}"
+    assert names == {"id", "title", "updated_at", "message_count", "project_id"}, (
+        f"ConversationSummary must expose exactly those five fields, got {sorted(names)}"
+    )
+    assert "collection_id" not in names, (
+        "collection_id MUST NOT enter the listing projection: nothing in this cycle reads it "
+        "there, and adding it for symmetry with project_id would be inert structure "
+        "(conversation-persistence §proyecciones-frozen-angostas-...)"
     )
 
 
@@ -269,7 +294,9 @@ def test_conversation_projections_are_frozen() -> None:
     instances = (
         ConversationRef(id="c1"),
         InsertedMessageRef(id="m1", turn_index=0),
-        ConversationSummary(id="c1", title="t", updated_at=_A_DATETIME, message_count=1),
+        ConversationSummary(
+            id="c1", title="t", updated_at=_A_DATETIME, message_count=1, project_id=None
+        ),
         _a_turn(),
         ConversationDetail(id="c1", title="t", updated_at=_A_DATETIME, turns=(_a_turn(),)),
     )
@@ -413,11 +440,18 @@ _PROJECT = "22222222-2222-2222-2222-222222222222"
 _CONVERSATION = "33333333-3333-3333-3333-333333333333"
 _MESSAGE = "44444444-4444-4444-4444-444444444444"
 _OWNER = "auth0|owner-a"
+#: The PERSONAL grouper. Deliberately a different literal from _PROJECT,
+#: which is the COLLECTION: the two axes share a column name in Python and
+#: nothing else, so a test that reused one value could not tell a swapped bind
+#: from a correct one.
+_PERSONAL_PROJECT = "55555555-5555-5555-5555-555555555555"
+_OTHER_CONVERSATION = "77777777-7777-7777-7777-777777777777"
 
 
 def _a_conversation() -> object:
     from mobeats_kb.domain.entities.conversation import Conversation
     from mobeats_kb.domain.value_objects.ids import ConversationId, OrgId, ProjectId
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
 
     return Conversation(
         id=ConversationId(_CONVERSATION),
@@ -427,6 +461,7 @@ def _a_conversation() -> object:
         title="Onboarding",
         created_at=_A_DATETIME,
         updated_at=_A_DATETIME,
+        scope=ConversationScope.general(),
     )
 
 
@@ -465,14 +500,14 @@ async def _exercise_every_method(conn: _RecordingConnection) -> None:
     )
 
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
-    await repo.find_own(_CONVERSATION, _PROJECT)
+    await repo.find_own(_CONVERSATION)
     await repo.insert_conversation(_a_conversation())  # type: ignore[arg-type]
     await repo.insert_message(_a_message())  # type: ignore[arg-type]
-    await repo.touch(_CONVERSATION, _PROJECT)
-    await repo.list_own(_PROJECT, 20)
-    await repo.get_own_detail(_CONVERSATION, _PROJECT, 50, None)
-    await repo.rename(_CONVERSATION, _PROJECT, "New title")
-    await repo.delete_own(_CONVERSATION, _PROJECT)
+    await repo.touch(_CONVERSATION)
+    await repo.list_own(project_id=None, limit=20)
+    await repo.get_own_detail(_CONVERSATION, 50, None)
+    await repo.rename(_CONVERSATION, "New title")
+    await repo.delete_own(_CONVERSATION)
 
 
 def _canned_results() -> list[list[tuple[object, ...]]]:
@@ -482,14 +517,17 @@ def _canned_results() -> list[list[tuple[object, ...]]]:
         [(_CONVERSATION,)],  # insert_conversation RETURNING id::text
         [(_MESSAGE, 0)],  # insert_message RETURNING id::text, turn_index
         [(_CONVERSATION,)],  # touch RETURNING id::text
-        [(_CONVERSATION, "Onboarding", _A_DATETIME, 3)],  # list_own
+        [(_CONVERSATION, "Onboarding", _A_DATETIME, 3, None)],  # list_own
         [(_CONVERSATION, "Onboarding", _A_DATETIME)],  # get_own_detail header
         [(_MESSAGE, 0, "q", "a", 0.5, 0.5, [], None, _A_DATETIME)],  # get_own_detail page
-        [(_CONVERSATION, "New title", _A_DATETIME, 3)],  # rename
+        [(_CONVERSATION, "New title", _A_DATETIME, 3, None)],  # rename
         [("5000",)],  # delete_own: the lock_timeout bound (RESI-001)
         [(_CONVERSATION,)],  # delete_own: the FOR UPDATE gate matches
         [(1,), (1,), (1,)],  # delete_own: child DELETE, rowcount 3
-        [(_CONVERSATION,)],  # delete_own: parent DELETE RETURNING id::text
+        # delete_own: parent DELETE RETURNING id::text, scope_kind, area_id::text.
+        # THREE columns since A3 moved the audit line off the path's project_id and
+        # onto the row's own declared scope.
+        [(_CONVERSATION, "general", None)],
     ]
 
 
@@ -611,8 +649,8 @@ def test_list_conversations_sql_counts_with_correlated_subquery_not_group_by() -
     What differs is the PLAN. Grouping has to aggregate EVERY conversation the
     owner has in the project before ``ORDER BY updated_at DESC LIMIT`` can be
     applied, discarding the ordering
-    ``ix_conversations_owner_activity (org_id, owner_user_id, project_id,
-    updated_at DESC)`` already provides. With the subquery the planner can walk
+    ``ix_conversations_owner_activity (org_id, owner_user_id, updated_at DESC)``
+    already provides. With the subquery the planner can walk
     the index in order, cut at LIMIT, and count only the surviving rows.
 
     This test therefore asserts the SQL TEXT. It is mutation-provable (rewrite
@@ -720,7 +758,7 @@ async def test_get_own_detail_binds_before_as_a_parameter_on_both_shapes() -> No
     for cursor in (7, None):
         conn = _RecordingConnection([list(header), list(turns)])
         repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
-        await repo.get_own_detail(_CONVERSATION, _PROJECT, 5, cursor)
+        await repo.get_own_detail(_CONVERSATION, 5, cursor)
 
         page_params = conn.params[-1]
         assert isinstance(page_params, dict), f"expected a parameter mapping, got {page_params!r}"
@@ -758,7 +796,7 @@ async def test_get_own_detail_returns_turns_in_ascending_order() -> None:
     conn = _RecordingConnection([header, turns_desc])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    detail = await repo.get_own_detail(_CONVERSATION, _PROJECT, 3, None)
+    detail = await repo.get_own_detail(_CONVERSATION, 3, None)
 
     assert detail is not None
     assert [t.turn_index for t in detail.turns] == [0, 1, 2], (
@@ -783,7 +821,7 @@ async def test_get_own_detail_returns_none_when_no_visible_conversation() -> Non
     conn = _RecordingConnection([[]])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    detail = await repo.get_own_detail(_CONVERSATION, _PROJECT, 50, None)
+    detail = await repo.get_own_detail(_CONVERSATION, 50, None)
 
     assert detail is None
     assert len(conn.statements) == 1, (
@@ -926,7 +964,7 @@ async def test_find_own_returns_none_when_the_row_is_not_visible() -> None:
     conn = _RecordingConnection([[]])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    ref = await repo.find_own(_CONVERSATION, _PROJECT)
+    ref = await repo.find_own(_CONVERSATION)
 
     assert ref is None, (
         f"an invisible conversation MUST be reported as None, not as an empty projection; got "
@@ -953,10 +991,377 @@ async def test_find_own_returns_the_canonical_id_from_the_row() -> None:
     conn = _RecordingConnection([[("canonical-id-from-row",)]])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    ref = await repo.find_own(_CONVERSATION, _PROJECT)
+    ref = await repo.find_own(_CONVERSATION)
 
     assert ref is not None
     assert ref.id == "canonical-id-from-row", (
         f"the id MUST come from the matched row, never be echoed from the caller's string; got "
         f"{ref.id!r}"
+    )
+
+
+# ===========================================================================
+# PR3c unidad 3.5 — the scope is a PERSISTED value, and the listing filter is
+# OPTIONAL
+#
+# Spec: `general-query-scope` §el-scope-de-conversacion-es-un-valor-persistido
+# Spec: `conversation-endpoints`
+#   §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad
+# ===========================================================================
+
+_AREA = "66666666-6666-6666-6666-666666666666"
+
+
+def _a_scoped_conversation(scope: object, project_id: object = None) -> object:
+    from mobeats_kb.domain.entities.conversation import Conversation
+    from mobeats_kb.domain.value_objects.ids import ConversationId, OrgId
+
+    return Conversation(
+        id=ConversationId(_CONVERSATION),
+        org_id=OrgId(_ORG),
+        project_id=project_id,  # type: ignore[arg-type]
+        owner_user_id=_OWNER,
+        title="Onboarding",
+        created_at=_A_DATETIME,
+        updated_at=_A_DATETIME,
+        scope=scope,  # type: ignore[arg-type]
+    )
+
+
+async def test_the_conversation_insert_persists_the_scope_of_a_general_row() -> None:
+    """A General conversation is written with ``scope_kind='general'`` and NO collection.
+
+    Reading the scope back off ``collection_id IS NULL`` would be the absence
+    ``general-query-scope`` forbids, so both halves are asserted: the scope
+    columns carry the value, and ``collection_id`` binds to ``None`` rather
+    than to an invented folder.
+    """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[(_CONVERSATION,)]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    await repo.insert_conversation(_a_scoped_conversation(ConversationScope.general()))
+
+    statement = conn.statements[0]
+    params = conn.params[0]
+    assert isinstance(params, dict)
+    assert "scope_kind" in statement and "area_id" in statement, (
+        f"the INSERT MUST name both scope columns; got {statement!r}"
+    )
+    assert params["scope_kind"] == "general"
+    assert params["area_id"] is None
+    assert params["collection_id"] is None, (
+        "/query MUST NOT invent a collection_id: an area spans N folders and picking "
+        "one is the lying row ADR-040 rejected (design.md Addendum 2)"
+    )
+
+
+async def test_the_conversation_insert_persists_the_area_of_an_area_scoped_row() -> None:
+    """Triangulation: the AREA form writes its area, and still no collection.
+
+    Without this, an adapter that hard-coded ``'general'``/``None`` would pass
+    the test above — the exact shape of a test that goes green for a reason
+    other than its name.
+    """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[(_CONVERSATION,)]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    await repo.insert_conversation(_a_scoped_conversation(ConversationScope.area(_AREA)))
+
+    params = conn.params[0]
+    assert isinstance(params, dict)
+    assert params["scope_kind"] == "area"
+    assert params["area_id"] == _AREA
+    assert params["collection_id"] is None
+
+
+async def test_a_legacy_row_can_still_be_inserted_with_its_collection() -> None:
+    """POSITIVE CONTROL: ``collection_id`` is LEGACY, not removed from the write path.
+
+    ``_INSERT_CONVERSATION_SQL`` MUST keep binding whatever the entity carries.
+    An adapter that hard-bound ``None`` would satisfy both tests above and would
+    make the historical rows — whose populated ``collection_id`` is the only
+    scope they ever declared, and the value the share guard reads — impossible
+    to express.
+    """
+    from mobeats_kb.domain.value_objects.ids import ProjectId
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[(_CONVERSATION,)]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    await repo.insert_conversation(
+        _a_scoped_conversation(ConversationScope.general(), project_id=ProjectId(_PROJECT))
+    )
+
+    params = conn.params[0]
+    assert isinstance(params, dict)
+    assert params["collection_id"] == _PROJECT
+
+
+async def test_list_own_binds_no_collection_filter_at_all() -> None:
+    """A3.4: the collection filter is RETIRED, not merely defaulted to ``None``.
+
+    Re-pointed from the pair
+    ``test_list_own_without_a_collection_filter_binds_none_and_does_not_restrict``
+    / ``test_list_own_with_a_collection_filter_binds_it``. The second is not
+    expressible any more -- there is no argument to pass -- and the first would
+    keep passing over a statement that still carried the predicate with ``None``
+    bound into it, which is exactly the inert axis the requirement retires.
+
+    So the property flips: the bind dictionary MUST NOT mention a collection at
+    all. That is what a leftover ``:collection_id`` in the statement could not
+    survive, because ``sa.text()`` raises for an unbound parameter the moment the
+    statement executes for real.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    await repo.list_own(project_id=None, limit=20)
+
+    params = conn.params[0]
+    assert isinstance(params, dict)
+    assert "collection_id" not in params, (
+        f"the listing MUST NOT bind a collection filter -- A3.4 retires the axis instead of "
+        f"passing None through it, because a bound None keeps the predicate alive in the "
+        f"statement. Got: {params!r}"
+    )
+    assert set(params) == {"project_id", "limit"}, (
+        f"the listing binds EXACTLY the personal-project filter and the limit; anything else "
+        f"is an axis nobody decided on. Got: {params!r}"
+    )
+    assert params["limit"] == 20
+
+
+# ---------------------------------------------------------------------------
+# Requirement: listado-de-conversaciones-propias-por-persona-ordenado-por-actividad
+# (personal-projects §el-par-que-uc-p3-necesita-viaja-en-la-respuesta) — the
+# personal grouper travels in the projection AND is an independent, optional
+# filter.
+# ---------------------------------------------------------------------------
+
+
+def test_list_conversations_sql_projects_the_personal_project_and_filters_by_it() -> None:
+    """SHAPE guard over the listing constant, and honest about being one.
+
+    Four separate properties, because four separate mutants exist:
+
+    1. ``c.project_id`` is in the SELECT list. Without it the adapter cannot
+       populate the field at all and UC-P3 stays inconstructible.
+    2. The filter predicate is NULL-tolerant, so ``project_id=None`` does NOT
+       restrict — the unfiltered history MUST stay a strict superset.
+    3. The bind is written ``CAST(:project_id AS uuid)`` and NOT
+       ``:project_id`` followed by a double colon. ``sa.text()`` cannot parse the
+       latter: the cast operator following a bindparam reaches the driver
+       verbatim. A MEASURED gotcha in this repo, so it gets an assertion.
+    4. The COLLECTION is not named at all (A3.4). Property 4 used to be the
+       OPPOSITE -- *"the collection filter survives"* -- and the requirement
+       reverses it: ``/query`` writes no ``collection_id``, so the predicate
+       could only ever hit legacy rows. Asserting its ABSENCE is what stops the
+       axis from being restored by a copy-paste, and it is textual precisely
+       because a behavioural test cannot see a predicate that is always true.
+
+    The behavioural halves live in the integration file (null-when-ungrouped,
+    the project filter, the strict-superset control, and the EXPLAIN plan over
+    the partial index).
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _LIST_CONVERSATIONS_SQL,
+    )
+
+    sql = str(_LIST_CONVERSATIONS_SQL)
+    normalized = " ".join(sql.split()).lower()
+    colon_cast = ":project_id" + ":" + ":"
+
+    assert "c.project_id::text as project_id" in normalized, (
+        f"the listing MUST project the personal grouper — UC-P3 needs the pair "
+        f"(project, conversation) and the client cannot reconstruct the first half. Got: {sql!r}"
+    )
+    assert "cast(:project_id as uuid) is null" in normalized, (
+        f"the project filter MUST be NULL-tolerant: absent means 'do not restrict', so the "
+        f"unfiltered history stays a strict superset of any filtered one. Got: {sql!r}"
+    )
+    assert "c.project_id = cast(:project_id as uuid)" in normalized, (
+        f"a present project filter MUST actually narrow. Got: {sql!r}"
+    )
+    assert colon_cast not in normalized, (
+        f"MUST NOT write the bindparam followed by a cast operator — sa.text() cannot parse it "
+        f"and hands it to the driver verbatim. Use CAST(... AS uuid). Got: {sql!r}"
+    )
+    assert "collection_id" not in normalized, (
+        f"the listing MUST NOT name collection_id at all (A3.4). /query is the only writer of "
+        f"conversations and binds no collection, so the predicate could only ever match LEGACY "
+        f"rows -- an axis ageing towards zero. Got: {sql!r}"
+    )
+    assert "area_id" not in normalized, (
+        f"and NO area filter replaces it (A3.4): no requirement, use case or frame asks for a "
+        f"history filtered by area, so adding one would swap an inert axis for another one with "
+        f"a new name. The area travels as a per-ROW label, which is a different thing. Got: {sql!r}"
+    )
+
+
+def test_rename_conversation_sql_returns_the_personal_project_too() -> None:
+    """The rename body is THE SAME projection, so it MUST carry the same field.
+
+    ``conversation-endpoints`` says it in one sentence: *"El mismo esquema es el
+    cuerpo del renombrado (PATCH), que devuelve esa misma proyeccion."* A rename
+    answering with four fields while the listing answers with five would be two
+    shapes behind one response model — the drift this repo keeps paying for.
+
+    Read from the RENAMED row, not echoed: the CTE's ``RETURNING`` is what makes
+    the value the row's own rather than something the handler assumed.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _RENAME_CONVERSATION_SQL,
+    )
+
+    sql = str(_RENAME_CONVERSATION_SQL)
+    normalized = " ".join(sql.split()).lower()
+
+    assert "returning id, title, updated_at, project_id" in normalized, (
+        f"the data-modifying CTE MUST return the grouper from the UPDATED row, so the body "
+        f"reports the row's own value and not a re-read or an assumption. Got: {sql!r}"
+    )
+    assert "r.project_id::text as project_id" in normalized, (
+        f"the rename body MUST carry project_id — it is the same projection as the listing. "
+        f"Got: {sql!r}"
+    )
+
+
+async def test_list_own_without_a_project_filter_binds_none_and_does_not_restrict() -> None:
+    """``project_id=None`` MUST bind NULL, which the NULL-tolerant predicate ignores."""
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    await repo.list_own(project_id=None, limit=20)
+
+    params = conn.params[0]
+    assert isinstance(params, dict)
+    assert params["project_id"] is None
+
+
+async def test_list_own_with_a_project_filter_binds_it() -> None:
+    """POSITIVE CONTROL: without this, an implementation that drops the argument
+    on the floor passes the test above exactly like the correct one."""
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    await repo.list_own(project_id=_PERSONAL_PROJECT, limit=20)
+
+    params = conn.params[0]
+    assert isinstance(params, dict)
+    assert params["project_id"] == _PERSONAL_PROJECT
+    assert "collection_id" not in params, (
+        "the personal project MUST NOT be bound into a collection slot -- A3.4 removed that "
+        "slot, and the transposition bug it used to enable is now unrepresentable instead of "
+        "merely unlikely"
+    )
+
+
+async def test_list_own_takes_exactly_one_filter_and_it_is_the_personal_project() -> None:
+    """Re-pointed from ``test_list_own_binds_the_two_filters_as_independent_axes``.
+
+    That test fixed *"los dos filtros son ejes distintos y MUST poder combinarse
+    sin que uno anule al otro"*, and after A3.4 there is no second filter left to
+    combine with -- the scenario is not expressible. What replaces it is the
+    property the retirement actually needs: the signature admits ONE filter, so
+    the transposition the old test guarded against cannot be written at all.
+
+    Read off the SIGNATURE and not off a comment, because a comment cannot fail,
+    and off BOTH the port and the adapter, because a port that narrowed while its
+    adapter kept the old keyword would type-check and diverge in silence.
+    """
+    import inspect
+
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+    from mobeats_kb.ports.conversation_repository_port import ConversationRepositoryPort
+
+    for owner in (ConversationRepositoryPort, PostgresConversationRepository):
+        params = inspect.signature(owner.list_own).parameters
+        assert set(params) == {"self", "project_id", "limit"}, (
+            f"{owner.__name__}.list_own MUST take exactly the personal-project filter and the "
+            f"limit; a collection parameter is the retired axis coming back. Got {set(params)!r}"
+        )
+        assert params["project_id"].kind is inspect.Parameter.KEYWORD_ONLY, (
+            f"{owner.__name__}.list_own's filter MUST stay keyword-only: positionally, 'every "
+            f"conversation of this person' and 'only this project's' are indistinguishable at "
+            f"the call site"
+        )
+        assert params["project_id"].default is inspect.Parameter.empty, (
+            f"{owner.__name__}.list_own's filter MUST have NO default, or a call site can forget "
+            f"the axis and still compile while silently meaning 'unfiltered'"
+        )
+
+
+async def test_list_own_reads_the_project_id_off_the_row_not_a_default() -> None:
+    """The adapter MUST read the projected column, not hardcode ``None``.
+
+    The mutant this kills is the cheapest one available: ``project_id=None`` in
+    the constructor. It passes the field-enumeration test, passes the SQL shape
+    tests, and makes every conversation look ungrouped — which is precisely the
+    state in which UC-P3 offers nothing at all.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection(
+        [
+            [
+                (_CONVERSATION, "Grouped", _A_DATETIME, 2, _PERSONAL_PROJECT),
+                (_OTHER_CONVERSATION, "Loose", _A_DATETIME, 0, None),
+            ]
+        ]
+    )
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    rows = await repo.list_own(project_id=None, limit=20)
+
+    assert [r.project_id for r in rows] == [_PERSONAL_PROJECT, None], (
+        f"the grouped row MUST carry its project and the loose one MUST carry None; got "
+        f"{[r.project_id for r in rows]!r}"
+    )
+
+
+async def test_rename_reads_the_project_id_off_the_renamed_row() -> None:
+    """Same mutant, other route: the PATCH body is the same projection."""
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[(_CONVERSATION, "New title", _A_DATETIME, 2, _PERSONAL_PROJECT)]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    summary = await repo.rename(_CONVERSATION, "New title")
+
+    assert summary is not None
+    assert summary.project_id == _PERSONAL_PROJECT, (
+        f"the rename body MUST report the grouper the renamed row actually has; got "
+        f"{summary.project_id!r}"
     )

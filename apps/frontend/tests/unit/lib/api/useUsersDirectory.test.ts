@@ -58,10 +58,44 @@ describe("useUsersDirectory", () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-    expect(apiClient).toHaveBeenCalledWith("/users/directory");
+    expect(apiClient).toHaveBeenCalledWith("/users/directory?purpose=share_recipients");
     expect(result.current.data).toEqual([
       { id: "u-1", display_name: "Valentina Castro", email: "valentina@tekiio.com" },
       { id: "u-2", display_name: "Martín Fernández", email: "martin@tekiio.com" },
     ]);
+  });
+
+  it("share modal delegates recipient filtering to the server", async () => {
+    // spec conversation-sharing-area-level
+    //   §el-buscador-de-destinatarios-filtra-server-side
+    //
+    // The requirement's own words are about what MUST NOT reach the browser:
+    // the list of users from other areas and levels MUST NOT travel to it, "ni
+    // siquiera marcado como no elegible". A client-side filter looks identical
+    // in the UI and hands the org chart to anybody who opens the network tab.
+    //
+    // TWO ASSERTIONS, AND BOTH ARE NECESSARY. The first pins the REQUEST: the
+    // recipient mode has to be asked for, or the server returns the unfiltered
+    // directory and the whole server-side filter never runs in production. The
+    // second pins the RESPONSE HANDLING: whatever the server returns is passed
+    // through verbatim. If this hook ever grew an eligibility filter of its own,
+    // it would be a second implementation of the rule — and the one that drifts
+    // silently, because it would keep the UI looking right.
+    const { apiClient } = await import("@/lib/api/client");
+    const serverRows = [
+      { id: "u-1", display_name: "Valentina Castro", email: "valentina@tekiio.com" },
+      { id: "u-2", display_name: "Martín Fernández", email: "martin@tekiio.com" },
+      { id: "u-3", display_name: "Lucía Gómez", email: "lucia@tekiio.com" },
+    ];
+    vi.mocked(apiClient).mockResolvedValueOnce({ users: serverRows });
+
+    const { useUsersDirectory } = await import("@/lib/api/useUsersDirectory");
+    const { result } = renderHook(() => useUsersDirectory(), { wrapper: makeWrapper() });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    const [url] = vi.mocked(apiClient).mock.calls[0] as [string];
+    expect(url).toContain("purpose=share_recipients");
+    expect(result.current.data).toEqual(serverRows);
   });
 });

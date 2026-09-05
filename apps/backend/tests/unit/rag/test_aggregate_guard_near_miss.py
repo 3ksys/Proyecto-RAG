@@ -101,7 +101,7 @@ async def test_single_cell_lookup_over_tabular_source_still_reaches_generator() 
     result = await graph.ainvoke(
         {
             "question": "¿Cuál es el Saldo del movimiento con Registro 12?",
-            "project_id": "p",
+            "collection_ids": ("p",),
             "org_id": "o",
             "top_k": 5,
         }
@@ -133,7 +133,7 @@ async def test_filtered_lookup_over_tabular_source_still_reaches_generator() -> 
     result = await graph.ainvoke(
         {
             "question": "¿Qué movimientos hay en la fecha 2026-03-01?",
-            "project_id": "p",
+            "collection_ids": ("p",),
             "org_id": "o",
             "top_k": 5,
         }
@@ -181,7 +181,7 @@ async def test_aggregate_sounding_word_on_single_record_question_is_not_guarded(
     result = await graph.ainvoke(
         {
             "question": "¿Cuál es el total en la fila con Registro 45?",
-            "project_id": "p",
+            "collection_ids": ("p",),
             "org_id": "o",
             "top_k": 5,
         }
@@ -212,7 +212,7 @@ async def test_non_tabular_aggregate_question_is_not_refused() -> None:
         answer_text="There were 6 meetings in Q3 based on the retrieved notes.",
     )
     result = await graph.ainvoke(
-        {"question": "how many meetings in Q3", "project_id": "p", "org_id": "o", "top_k": 5}
+        {"question": "how many meetings in Q3", "collection_ids": ("p",), "org_id": "o", "top_k": 5}
     )
 
     assert result["answer"] == "There were 6 meetings in Q3 based on the retrieved notes."

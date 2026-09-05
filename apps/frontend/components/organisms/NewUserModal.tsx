@@ -1,55 +1,48 @@
 /**
- * NewUserModal.tsx — Organism: the "Nuevo usuario" modal (ledger D.3, frame 943:23543,
- * openspec/metrics/figma-migration-ledger.json batch D — sub-batch D-ii).
+ * NewUserModal.tsx — Organism: el modal "Nuevo usuario" (ledger D.3, frame
+ * 943:23543). Shell: `FormModalShell`.
  *
- * Shell: `FormModalShell` (extracted from `CreateSourceModal.tsx`, ledger C.3).
+ * PR3b — EL CUERPO DEL ALTA CAMBIÓ ENTERO
+ * ----------------------------------------
+ * `CreateUserRequest` ya no es `{email, role}`: es nombre, apellido, email y la
+ * disyunción **Administrador / Área+Nivel (+Sub-área opcional)**.
  *
- * CORRECTION (identity-authz-and-areas, task 5.9 — real `POST /users` wiring):
- * the ORIGINAL mock version of this modal rendered a "Nombre" text field and
- * an "Activo" switch, matching the Figma frame literally. Neither survives
- * real wiring — verified by reading `api/schemas/users.py`'s
- * `CreateUserRequest` directly:
- *   - "Nombre": the request body accepts ONLY `{email, role}`. `display_name`
- *     is NOT part of the contract — the handler derives it from the email's
- *     local part. A "Nombre" input would be typed into, submitted, and
- *     silently DISCARDED by the server — an invented-looking-real control
- *     with no effect, exactly the failure mode this task's brief warns
- *     against. Removed rather than kept as dead input.
- *   - "Activo" switch: a created user's `status` is UNCONDITIONALLY
- *     `"pending"` (`users_active_requires_idp_subject` CHECK makes an active
- *     row without an OIDC subject impossible at the database layer;
- *     activation happens on that person's FIRST login, never at creation). A
- *     switch that implied "you can make this account active right now" would
- *     misrepresent that. Replaced with a static, non-interactive note.
+ * - **"Nombre" VUELVE, y "Apellido" con él.** La versión anterior los había
+ *   quitado con un argumento correcto para su momento —el cuerpo aceptaba sólo
+ *   `{email, role}` y `display_name` se derivaba del local-part del email, así
+ *   que un input "Nombre" habría sido tipeado y descartado en silencio—. Ahora
+ *   el cuerpo los pide y `display_name` se deriva de los dos.
+ * - **"Rol" MUERE** con el enum: `RoleSelectField` ofrecía 5 valores que el
+ *   servidor ya no acepta.
+ * - **"Activo" sigue afuera**, por la razón de siempre: el usuario nace
+ *   `pending` y se activa en su primer login
+ *   (`users_active_requires_idp_subject` lo hace imposible de otra forma).
  *
- * Fields: Email (`components/ui/text-field.tsx`) and Rol (`RoleSelectField`,
- * shared with `EditUserModal.tsx`). Submit is disabled until BOTH are filled
- * — not because the design specifies it, but because submitting either blank
- * to the real endpoint is a guaranteed 422 round trip; gating client-side
- * avoids it without inventing a stricter rule than the backend already has
- * (`CreateUserRequest`'s own validators: non-blank email, grantable role).
+ * UC-R1 — CON LA MARCA TILDADA, LOS TRES CAMPOS NO SE MUESTRAN
+ * -------------------------------------------------------------
+ * No "se muestran deshabilitados": el cuerpo de un administrador MUST NOT
+ * aceptar Área/Sub-área/Nivel —el servidor responde 422, no los ignora—, así
+ * que un control presente prometería una configuración que el alta rechaza.
  *
- * Real wiring, explicit states:
- *   - pristine: freshly opened, empty Email, no Rol selected.
- *   - dirty: either field edited via the controlled inputs below.
- *   - submitting: `onCreateUser`'s promise is in flight — submit AND
- *     Cancelar are both disabled (Cancelar too, so a close mid-flight can
- *     never let the request resolve/reject against an unmounted component).
- *   - error: the promise rejected — an inline `role="alert"` message renders
- *     (the same `text-xs text-destructive` recipe `CreateSourceForm.tsx`
- *     already ships), the modal stays open, and both controls re-enable. The
- *     CALLER (`UsersPage`) is responsible for turning a 409 (duplicate email)
- *     or other HTTP status into a tailored message before it reaches here —
- *     this component stays unaware of `ApiError`/HTTP status (architectural
- *     boundary: components/ MUST NOT import `lib/api/client.ts`, including
- *     type-only imports).
+ * Y tildarla **LIMPIA** lo ya elegido. Es la parte que un test tiene que fijar:
+ * un campo oculto con estado vivo es la forma más común de mandar exactamente
+ * lo que el usuario cree haber descartado.
  *
- * Every field resets to its pristine default each time the modal transitions
- * from closed to open (not just on first mount) — otherwise a stale error
- * message or a half-filled form from a previous open would leak into the
- * next one, since this component stays mounted across `open`/`onOpenChange`
- * toggles (only `FormModalShell`'s Radix `Dialog` portal unmounts/remounts
- * its content).
+ * EL SUJETO ES OPCIONAL — DIVERGENCIA DECLARADA DE UC-R1
+ * ------------------------------------------------------
+ * UC-R1 dice textualmente que sin la marca los tres campos son *obligatorios*.
+ * Este formulario no lo cumple, a propósito y de acuerdo con el backend: el
+ * auto-aprovisionamiento no obliga a asignar Área, así que la creación tampoco.
+ * Quien se crea sin sujeto queda en el mismo estado que un auto-aprovisionado y
+ * `PATCH /users/{id}` es la vía de asignación.
+ *
+ * LO QUE EL BOTÓN DE SUBMIT GATEA, Y POR QUÉ NO ES INVENTAR REGLAS
+ * ----------------------------------------------------------------
+ * Identidad completa (los tres no en blanco) y el sujeto en una forma que el
+ * servidor acepta (par completo o ausente). No es una regla más estricta que la
+ * del backend: es la MISMA, escrita una vez en
+ * `lib/users/memberSubjectDraft.ts`. Lo que evita es el viaje a un 422 seguro y,
+ * más importante, que la UI permita ARMAR la disyunción inválida.
  */
 
 "use client";
@@ -59,8 +52,14 @@ import type { FormEvent } from "react";
 import { Check } from "lucide-react";
 import { FormModalShell } from "@/components/organisms/FormModalShell";
 import { TextField } from "@/components/ui/text-field";
-import { RoleSelectField } from "@/components/molecules/RoleSelectField";
-import type { CreateUserFormInput, UserRole } from "@/types/users";
+import { MemberSubjectFields } from "@/components/molecules/MemberSubjectFields";
+import {
+  EMPTY_MEMBER_SUBJECT_DRAFT,
+  isMemberSubjectDraftComplete,
+} from "@/lib/users/memberSubjectDraft";
+import type { MemberSubjectDraft } from "@/lib/users/memberSubjectDraft";
+import type { Area } from "@/types/api";
+import type { CreateUserFormInput } from "@/types/users";
 
 // No parameter: a true no-op never reads its input, and a 0-arg function is
 // assignable wherever a 1-arg `(input: CreateUserFormInput) => Promise<void>` is
@@ -71,11 +70,27 @@ async function defaultCreateUser(): Promise<void> {
   // caller/test that mounts the modal standalone.
 }
 
-const PRISTINE_FORM: CreateUserFormInput = { email: "", role: "" };
+const PRISTINE_FORM: CreateUserFormInput = {
+  first_name: "",
+  last_name: "",
+  email: "",
+  is_admin: false,
+  subject: EMPTY_MEMBER_SUBJECT_DRAFT,
+};
 
 export interface NewUserModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** El catálogo real de `GET /areas` (`useAreas`) — nunca derivado de la lista. */
+  areas: Area[];
+  /**
+   * Por qué el catálogo no está disponible, cuando no está. `GET /areas` está
+   * gateado con `asignar_area_subarea_nivel` y el alta con
+   * `crear_editar_desactivar_usuarios`, así que un 403 del catálogo es un caso
+   * REAL, no defensivo. Con esto puesto, los tres campos no se dibujan: tres
+   * selectores vacíos se leerían como "no hay Áreas".
+   */
+  areasNotice?: string | null;
   /** Injectable for tests/callers; defaults to a mock that resolves immediately. */
   onCreateUser?: (input: CreateUserFormInput) => Promise<void>;
 }
@@ -83,6 +98,8 @@ export interface NewUserModalProps {
 export function NewUserModal({
   open,
   onOpenChange,
+  areas,
+  areasNotice = null,
   onCreateUser = defaultCreateUser,
 }: NewUserModalProps) {
   const [form, setForm] = useState<CreateUserFormInput>(PRISTINE_FORM);
@@ -99,7 +116,30 @@ export function NewUserModal({
   }, [open]);
 
   const isPending = status === "pending";
-  const canSubmit = form.email.trim().length > 0 && form.role !== "";
+  const identityComplete =
+    form.first_name.trim().length > 0 &&
+    form.last_name.trim().length > 0 &&
+    form.email.trim().length > 0;
+  // Con la marca tildada el sujeto no participa: el estado ya está limpio
+  // (`setAdmin` lo limpia), y volver a consultarlo acá invitaría a que un
+  // borrador residual decidiera si el botón se habilita.
+  const canSubmit =
+    identityComplete && (form.is_admin || isMemberSubjectDraftComplete(form.subject));
+
+  /**
+   * Tildar la marca LIMPIA el sujeto en el mismo `setState` que la enciende.
+   *
+   * Escrito así y no en dos efectos separados: un `useEffect` que limpiara al
+   * ver `is_admin: true` dejaría un render intermedio con los dos vivos, y ese
+   * render es exactamente el que puede enviarse si el usuario aprieta Enter.
+   */
+  function setAdmin(isAdmin: boolean) {
+    setForm((f) => ({ ...f, is_admin: isAdmin, subject: EMPTY_MEMBER_SUBJECT_DRAFT }));
+  }
+
+  function setSubject(subject: MemberSubjectDraft) {
+    setForm((f) => ({ ...f, subject }));
+  }
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -125,6 +165,20 @@ export function NewUserModal({
       <form onSubmit={handleSubmit}>
         <div className="flex flex-col gap-5">
           <TextField
+            label="Nombre"
+            value={form.first_name}
+            onChange={(e) => setForm((f) => ({ ...f, first_name: e.target.value }))}
+            disabled={isPending}
+          />
+
+          <TextField
+            label="Apellido"
+            value={form.last_name}
+            onChange={(e) => setForm((f) => ({ ...f, last_name: e.target.value }))}
+            disabled={isPending}
+          />
+
+          <TextField
             label="Email"
             type="email"
             placeholder="correo@tekiio.com"
@@ -133,11 +187,29 @@ export function NewUserModal({
             disabled={isPending}
           />
 
-          <RoleSelectField
-            value={form.role}
-            onChange={(role: UserRole) => setForm((f) => ({ ...f, role }))}
-            disabled={isPending}
-          />
+          <label className="flex items-center gap-3 text-sm text-foreground">
+            <input
+              type="checkbox"
+              checked={form.is_admin}
+              onChange={(e) => setAdmin(e.target.checked)}
+              disabled={isPending}
+              className="size-4 rounded border-input bg-background text-accent focus:ring-2 focus:ring-ring"
+            />
+            Es administrador de la organización
+          </label>
+
+          {/* UC-R1: con la marca tildada, los tres campos NO se muestran. */}
+          {!form.is_admin &&
+            (areasNotice !== null ? (
+              <p className="text-xs text-muted-foreground">{areasNotice}</p>
+            ) : (
+              <MemberSubjectFields
+                value={form.subject}
+                areas={areas}
+                onChange={setSubject}
+                disabled={isPending}
+              />
+            ))}
 
           {/* Static, non-interactive note — replaces the "Activo" switch. See
               module docstring: a created user is ALWAYS `pending`, never active

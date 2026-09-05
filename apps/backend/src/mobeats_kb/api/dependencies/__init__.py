@@ -57,9 +57,9 @@ NOTE ON CIRCULAR IMPORTS (B3.0 finding 4):
     graph (not a hidden ``getattr`` call), and FastAPI's DI container ensures it runs
     as part of the declared dependency chain.
 
-    For protected endpoints that compose ``require(Action)`` (B3.2) +
+    For protected endpoints that compose ``require(permission)`` (B3.2) +
     ``get_db_session``, the chain becomes:
-        require(Action) → get_current_claims → sets request.state.claims
+        require(permission) → get_current_claims → sets request.state.claims
         get_db_session  → _get_claims_from_state → reads request.state.claims
     FastAPI resolves sibling dependencies concurrently but ``_get_claims_from_state``
     reads from ``request.state`` (already populated by the ASGI layer before
@@ -327,7 +327,7 @@ def _get_claims_from_state(request: Request) -> Claims | None:
       DI container makes the data-flow visible and auditable. The previous
       ``getattr(request.state, 'claims', None)`` was invisible to the DI graph.
 
-    NOTE: For protected endpoints, ``get_current_claims`` (via ``require(Action)``,
+    NOTE: For protected endpoints, ``get_current_claims`` (via ``require(permission)``,
       B3.2) is always declared as a sibling or ancestor dependency, guaranteeing
       that ``request.state.claims`` is populated before ``get_db_session`` runs.
       For public endpoints (no auth required) this returns ``None`` and the GUC
@@ -347,7 +347,7 @@ async def get_db_session(
          — NOT from a hidden getattr call. This makes the data flow visible to the
          FastAPI DI container and to code reviewers.
       3. If claims is not None: call set_tenant_guc(conn, claims)
-         → SET LOCAL app.current_org_id + app.current_project_ids
+         → SET LOCAL app.current_org_id + app.current_user_id
          → the GUC lives only inside this transaction (is_local=True)
          → discarded at COMMIT/ROLLBACK — never leaks to the pool
       4. yield session — the endpoint runs its queries inside this transaction

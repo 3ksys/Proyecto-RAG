@@ -55,6 +55,21 @@ vi.mock("@/lib/api/useRenameConversation", () => ({
   useRenameConversation: () => ({ mutate: () => {}, isPending: false }),
 }));
 
+// PR4 adds the fourth: the sidebar's "PROYECTOS" section reads
+// `usePersonalProjects`. The note above says to wrap in a provider instead —
+// that advice is INCOMPLETE here: a provider satisfies `useQueryClient` but
+// then the query RUNS, and `usePersonalProjects` is `enabled` on the token
+// this file seeds, so a composition test would start issuing a real `fetch`.
+// The stub is what keeps it off the network.
+//
+// Found by the FULL suite, not by the targeted set — `app-layout.test.tsx` was
+// the file the change looked like it touched, and this one mounts the same
+// shell. Exactly the blind spot `CLAUDE.md` records.
+vi.mock("@/lib/api/usePersonalProjects", () => ({
+  PERSONAL_PROJECTS_QUERY_KEY: ["personal-projects"],
+  usePersonalProjects: () => ({ data: [], isLoading: false, isError: false }),
+}));
+
 // Import AFTER the mock is set up
 import AppLayout from "@/app/(app)/layout";
 import HomePage from "@/app/(app)/page";
@@ -85,8 +100,6 @@ describe("app/(app)/page — inicio at /", () => {
       claims: {
         sub: "u-1",
         org_id: "org-1",
-        project_ids: ["p-1"],
-        roles: { "p-1": "analyst" },
         jti: "jti-xyz",
         exp: 9999999999,
         name: "Mara",

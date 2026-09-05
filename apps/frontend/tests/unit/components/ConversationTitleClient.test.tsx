@@ -31,6 +31,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { projectStore } from "@/stores/projectStore";
+import { authStore } from "@/stores/authStore";
 import { ConversationTitleClient } from "@/components/organisms/ConversationTitleClient";
 import { useConversations } from "@/lib/api/useConversations";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
@@ -99,6 +100,9 @@ const RENAME_TRIGGER_NAME = /Renombrar conversación/i;
 beforeEach(() => {
   vi.clearAllMocks();
   projectStore.setState({ activeProjectId: "p-1" });
+  // PR3c: the real `useConversations` is gated on the session token, not on the
+  // active project — the integration test below drives the real hook.
+  authStore.setState({ accessToken: "test-token", claims: null, status: "authed" });
   mockUsePathname.mockReturnValue("/chat/c-1");
   mockUseSearchParams.mockReturnValue(new URLSearchParams());
   mockConversationsList([]);
@@ -110,7 +114,7 @@ describe("ConversationTitleClient", () => {
   it("test_navbar_renders_active_conversation_title_in_left_slot", () => {
     mockUsePathname.mockReturnValue("/chat/c-1");
     mockConversationsList([
-      { id: "c-1", title: "Acordes de guitarra", updated_at: "2026-08-21T10:00:00Z", message_count: 2 },
+      { id: "c-1", title: "Acordes de guitarra", updated_at: "2026-08-21T10:00:00Z", message_count: 2, project_id: null },
     ]);
 
     render(<ConversationTitleClient />);
@@ -120,7 +124,7 @@ describe("ConversationTitleClient", () => {
 
   it("test_activating_navbar_title_switches_to_edit_mode", () => {
     mockConversationsList([
-      { id: "c-1", title: "Acordes de guitarra", updated_at: "2026-08-21T10:00:00Z", message_count: 2 },
+      { id: "c-1", title: "Acordes de guitarra", updated_at: "2026-08-21T10:00:00Z", message_count: 2, project_id: null },
     ]);
 
     render(<ConversationTitleClient />);
@@ -149,7 +153,7 @@ describe("ConversationTitleClient", () => {
 
   it("test_navbar_conversation_title_renders_fallback_title_verbatim_in_english", () => {
     mockConversationsList([
-      { id: "c-1", title: "Untitled conversation", updated_at: "2026-08-21T10:00:00Z", message_count: 0 },
+      { id: "c-1", title: "Untitled conversation", updated_at: "2026-08-21T10:00:00Z", message_count: 0, project_id: null },
     ]);
 
     render(<ConversationTitleClient />);
@@ -163,7 +167,7 @@ describe("ConversationTitleClient", () => {
 
   it("test_navbar_rename_enter_commits_new_title", () => {
     mockConversationsList([
-      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1 },
+      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null },
     ]);
     const mutate = mockRename();
 
@@ -184,9 +188,47 @@ describe("ConversationTitleClient", () => {
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   });
 
+  it("test_navbar_rename_commits_with_no_active_project", () => {
+    // spec (frontend-app-shell) §Scenario: el rename funciona sin ningún proyecto
+    // activo (A3).
+    //
+    // WITHOUT THIS THE UNNESTING OF THE NAVBAR HAS NO KILLER: with an active
+    // project available, an implementation that keeps reading one passes the six
+    // scenarios above unchanged. `useRenameConversation()` no longer takes a
+    // project, and the navbar MUST NOT reintroduce it on its own — for the
+    // titleholder whose authorized set is empty (`conversation-endpoints` A3.2)
+    // there is no value to pass, and demanding one would put renaming what is
+    // theirs behind a project they do not have.
+    projectStore.setState({ activeProjectId: null });
+    mockConversationsList([
+      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null },
+    ]);
+    const mutate = mockRename();
+
+    render(<ConversationTitleClient />);
+    fireEvent.click(screen.getByRole("button", { name: RENAME_TRIGGER_NAME }));
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "Renamed with no project" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(mutate).toHaveBeenCalledTimes(1);
+    expect(mutate).toHaveBeenCalledWith({
+      conversationId: "c-1",
+      title: "Renamed with no project",
+    });
+    expect(screen.getByText("Renamed with no project")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    // And the hook was constructed WITHOUT arguments: the `?? ""` this replaces
+    // would have kept the rename compiling while sending a project id that is
+    // not one.
+    expect(vi.mocked(useRenameConversation).mock.calls.every((c) => c.length === 0)).toBe(
+      true
+    );
+  });
+
   it("test_navbar_rename_blur_commits_edited_title", () => {
     mockConversationsList([
-      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1 },
+      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null },
     ]);
     const mutate = mockRename();
 
@@ -204,7 +246,7 @@ describe("ConversationTitleClient", () => {
 
   it("test_navbar_rename_escape_cancels_without_request", () => {
     mockConversationsList([
-      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1 },
+      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null },
     ]);
     const mutate = mockRename();
 
@@ -221,7 +263,7 @@ describe("ConversationTitleClient", () => {
 
   it("test_navbar_rename_empty_title_cancels_instead_of_erroring", () => {
     mockConversationsList([
-      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1 },
+      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null },
     ]);
     const mutate = mockRename();
 
@@ -238,7 +280,7 @@ describe("ConversationTitleClient", () => {
 
   it("test_navbar_rename_input_caps_at_eighty_characters", () => {
     mockConversationsList([
-      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1 },
+      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null },
     ]);
     mockRename();
 
@@ -270,14 +312,14 @@ describe("ConversationTitleClient", () => {
 
     const { apiClient } = await import("@/lib/api/client");
     const beforeRename: Conversation[] = [
-      { id: "c-3", title: "Third", updated_at: "2026-08-21T12:00:00Z", message_count: 1 },
-      { id: "c-2", title: "Second", updated_at: "2026-08-21T11:00:00Z", message_count: 1 },
-      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1 },
+      { id: "c-3", title: "Third", updated_at: "2026-08-21T12:00:00Z", message_count: 1, project_id: null },
+      { id: "c-2", title: "Second", updated_at: "2026-08-21T11:00:00Z", message_count: 1, project_id: null },
+      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null },
     ];
     const afterRename: Conversation[] = [
-      { id: "c-1", title: "New title", updated_at: "2026-08-21T13:00:00Z", message_count: 1 },
-      { id: "c-3", title: "Third", updated_at: "2026-08-21T12:00:00Z", message_count: 1 },
-      { id: "c-2", title: "Second", updated_at: "2026-08-21T11:00:00Z", message_count: 1 },
+      { id: "c-1", title: "New title", updated_at: "2026-08-21T13:00:00Z", message_count: 1, project_id: null },
+      { id: "c-3", title: "Third", updated_at: "2026-08-21T12:00:00Z", message_count: 1, project_id: null },
+      { id: "c-2", title: "Second", updated_at: "2026-08-21T11:00:00Z", message_count: 1, project_id: null },
     ];
 
     vi.mocked(apiClient)
@@ -308,7 +350,8 @@ describe("ConversationTitleClient", () => {
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 
     await waitFor(() => {
-      const cached = queryClient.getQueryData<Conversation[]>(["conversations", "p-1"]);
+      // PR3c: the person-scoped key. `["conversations", "p-1"]` no longer exists.
+      const cached = queryClient.getQueryData<Conversation[]>(["conversations", "me"]);
       expect(cached?.[0]).toEqual(
         expect.objectContaining({ id: "c-1", title: "New title" })
       );

@@ -2,9 +2,9 @@
 
 Spec: conversation-endpoints
   §guarda-de-sub-vacio-en-el-borde-antes-de-abrir-la-transaccion (connection-level half)
-  §listado-de-conversaciones-propias-por-proyecto-ordenado-por-actividad
+  §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad
   §detalle-de-conversacion-con-turnos-acotados-por-limit
-  §renombrado-autoriza-con-action-read-desvio-declarado
+  §renombrado-de-conversacion-propia-no-exige-permiso-nombrado
   §conversacion-invisible-por-rls-responde-404-no-403
   §handlers-de-conversacion-setean-el-guc-antes-de-cualquier-sql-de-negocio
 
@@ -118,7 +118,7 @@ async def _seed_tenancy(owner_url: str) -> None:
             (_FOREIGN_PROJECT_ID, "Endpoints Foreign Project"),
         ):
             await conn.execute(
-                sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+                sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
                 {"id": project_id, "org": _ORG_ID, "n": name},
             )
     await engine.dispose()
@@ -220,7 +220,7 @@ async def _seed_conversation(
     if updated_at is None:
         await conn.execute(
             sa.text(
-                "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
+                "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
                 "VALUES (:id, :org, :proj, :sub, :title)"
             ),
             {
@@ -235,7 +235,7 @@ async def _seed_conversation(
         await conn.execute(
             sa.text(
                 "INSERT INTO conversations "
-                "(id, org_id, project_id, owner_user_id, title, created_at, updated_at) "
+                "(id, org_id, collection_id, owner_user_id, title, created_at, updated_at) "
                 "VALUES (:id, :org, :proj, :sub, :title, :ts, :ts)"
             ),
             {
@@ -247,6 +247,40 @@ async def _seed_conversation(
                 "ts": updated_at,
             },
         )
+    return conversation_id
+
+
+async def _seed_general_conversation(
+    conn: AsyncConnection,
+    *,
+    owner_user_id: str,
+    title: str = "General conversation",
+) -> str:
+    """Seed a conversation in GENERAL mode: ``collection_id IS NULL``.
+
+    Raw SQL and not ``_seed_conversation(project_id=None)``: the two rows differ
+    in ``scope_kind`` too, and the CHECK added by ``b5c6d7e8f9a0`` ties the pair
+    (``general`` requires ``area_id IS NULL``). Writing it out here keeps the
+    shape of a General row explicit at the seed, so a test reading NULL never
+    has to wonder whether the fixture merely forgot the collection.
+
+    Unit 3.5 is what will make the PRODUCT create these rows. Until then this
+    fixture is the only writer, and that is on purpose: the axis move must be
+    verifiable BEFORE the feature that depends on it exists, or it ships blind.
+    """
+    conversation_id = str(uuid.uuid4())
+    await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
+    await conn.execute(
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
+    )
+    await conn.execute(
+        sa.text(
+            "INSERT INTO conversations "
+            "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
+            "VALUES (:id, :org, NULL, :sub, :title, 'general', NULL)"
+        ),
+        {"id": conversation_id, "org": _ORG_ID, "sub": owner_user_id, "title": title},
+    )
     return conversation_id
 
 
@@ -308,12 +342,42 @@ def _assert_problem_json(resp: Any, expected_status: int) -> dict[str, Any]:
     return body
 
 
-def _list_path(project_id: str = _PROJECT_ID) -> str:
-    return f"/projects/{project_id}/conversations"
+def _person_list_path(project_id: str | None = None) -> str:
+    """The listing whose axis is the PERSON, with ONE optional filter.
+
+    ``None`` returns the caller's whole history -- including the General
+    conversations, whose ``collection_id`` is NULL and which therefore appeared
+    in no listing of any collection at all.
+
+    THE COLLECTION FILTER IS GONE (A3.4), and with it ``_list_path``, the helper
+    that built ``GET /projects/{project_id}/conversations``. That route is
+    RETIRED rather than renamed: a nested listing would be the same promise as
+    this one with a filter, and two paths with the same promise are two places
+    to diverge.
+
+    The query string is assembled from whichever filter was asked for rather
+    than emitting an empty parameter: ``?project_id=`` is a present-but-blank
+    value, which is a different request from an absent filter and would let a
+    422 or a silent no-op masquerade as "no filter".
+    """
+    params = [f"project_id={project_id}"] if project_id is not None else []
+    return "/conversations" + ("?" + "&".join(params) if params else "")
 
 
-def _detail_path(conversation_id: str, project_id: str = _PROJECT_ID) -> str:
-    return f"/projects/{project_id}/conversations/{conversation_id}"
+def _ids(resp: Any) -> list[str]:
+    assert resp.status_code == 200, resp.text
+    return [item["id"] for item in resp.json()["conversations"]]
+
+
+def _detail_path(conversation_id: str) -> str:
+    """The three per-conversation routes, WITHOUT any collection segment (A3).
+
+    The ``project_id`` parameter this helper used to take is gone with the
+    segment. That parameter was how the two "addressed from another collection"
+    scenarios expressed themselves, and those requests are simply not
+    constructible any more -- see the re-pointed tests that replaced them.
+    """
+    return f"/conversations/{conversation_id}"
 
 
 # ---------------------------------------------------------------------------
@@ -328,8 +392,12 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
 
     Three conversations with EXPLICIT, distinct ``updated_at`` values, so the
     expected order is unambiguous rather than a function of insert timing. Each
-    element must carry exactly the four projection keys — no more, which is where
+    element must carry exactly the FIVE projection keys — no more, which is where
     an identity leak would show up, and no fewer, which is what #2b-2 depends on.
+
+    Body modified (same property, fifth key): the projection grew ``project_id``,
+    the personal grouper UC-P3 needs. The equality is what makes this a contract
+    assertion instead of a smoke test, so it had to move with the contract.
     """
     project = str(uuid.uuid4())
     async with app_conn.begin():
@@ -337,7 +405,7 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
         )
         await app_conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, 'Ordered')"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, 'Ordered')"),
             {"id": project, "org": _ORG_ID},
         )
         oldest = await _seed_conversation(
@@ -370,7 +438,7 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
         )
 
     client = client_factory(_claims(project_ids=(project, _PROJECT_ID, _OTHER_PROJECT_ID)))
-    resp = client.get(_list_path(project), headers=_BEARER)
+    resp = client.get(_person_list_path(), headers=_BEARER)
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -381,8 +449,12 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
         f"newest={newest!r} middle={middle!r} oldest={oldest!r}"
     )
     for item in body["conversations"]:
-        assert set(item) == {"id", "title", "updated_at", "message_count"}, (
-            f"each element MUST carry exactly the four projection keys; got {sorted(item)!r}"
+        assert set(item) == {"id", "title", "updated_at", "message_count", "project_id"}, (
+            f"each element MUST carry exactly the five projection keys; got {sorted(item)!r}"
+        )
+        assert "collection_id" not in item, (
+            "collection_id is declared OUT OF SCOPE for this projection; adding it for symmetry "
+            "with project_id would be inert structure"
         )
     counts = {item["id"]: item["message_count"] for item in body["conversations"]}
     assert counts[middle] == 1, f"the middle conversation has one turn; got {counts[middle]}"
@@ -391,37 +463,159 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
     )
 
 
-async def test_list_conversations_is_scoped_per_project(
+async def test_list_conversations_returns_rows_of_every_collection_and_of_none(
     app_conn: AsyncConnection, client_factory: Any
 ) -> None:
-    """spec §Scenario: la misma persona con dos proyectos obtiene dos listas disjuntas (Q2).
+    """spec §Scenario: el listado devuelve filas de toda colección y de ninguna, sin partición (A3).
 
-    Isolation is per person AND per project. The same caller, two projects in the
-    claims, two disjoint lists. If ``project_id`` ever dropped out of the WHERE
-    clause, RLS alone would still pass every per-person test while merging the two
-    lists — this is the only test that notices.
+    RE-POINTED, twice over. It began as ``test_list_conversations_is_scoped_per_project``
+    ("two projects mean two disjoint lists"), became
+    ``test_list_conversations_collection_filter_returns_only_that_collection``
+    ("the collection axis actually NARROWS"), and A3.4 retires the axis itself.
+    The property those two fixed is not weakened, it is INVERTED: the collection
+    MUST NOT bound anything.
+
+    That is the honest replacement rather than a deletion. A filter that could
+    only ever hit legacy rows -- ``/query`` writes no ``collection_id`` at all --
+    was structure ageing towards zero, and the control the old test provided (a
+    filter that really filters) is carried entirely by the PERSONAL-project
+    filter, which has a consumer (UC-P3) and an index of its own.
+
+    A fresh owner per run: the container is module scoped and this listing is
+    keyed by PERSON, so a shared subject would make the result depend on which
+    other tests already ran.
     """
+    owner = f"auth0|every-collection-{uuid.uuid4()}"
     async with app_conn.begin():
         in_first = await _seed_conversation(
-            app_conn, owner_user_id=_OWNER_A, project_id=_PROJECT_ID, title="in project one"
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="in collection one"
         )
         in_second = await _seed_conversation(
-            app_conn, owner_user_id=_OWNER_A, project_id=_OTHER_PROJECT_ID, title="in project two"
+            app_conn, owner_user_id=owner, project_id=_OTHER_PROJECT_ID, title="in collection two"
+        )
+        general = await _seed_general_conversation(app_conn, owner_user_id=owner)
+
+    client = client_factory(_claims(sub=owner))
+    everything = set(_ids(client.get(_person_list_path(), headers=_BEARER)))
+
+    assert everything == {in_first, in_second, general}, (
+        f"the history MUST contain the caller's rows of EVERY collection and of NONE, with no "
+        f"partition; got {sorted(everything)!r}"
+    )
+
+
+async def test_a_general_conversation_appears_in_its_owners_list(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: una conversación General aparece en el listado de su dueño.
+
+    THE TEST THAT MAKES UNIDAD 3.5 OPERABLE, AND THE ONE THAT WAS MISSING.
+    A General conversation has ``collection_id IS NULL``, and the listing used to
+    filter ``c.collection_id = :collection_id`` unconditionally -- ``= NULL`` is
+    never true in SQL, so such a row appeared in NO listing of ANY collection.
+    ``/query`` in General mode would create a conversation the owner loses the
+    moment the page reloads, and every other test in this suite would stay green
+    while that happened.
+
+    The negative control USED to be the collection-filtered listing: the same id
+    MUST be absent from it. A3.4 retires that filter, so the control moves to the
+    PERSONAL-project filter, which is the one that still has a consumer and an
+    index -- and it is a strictly better control, because a General row is
+    ungrouped and a grouped row is not, so an implementation ignoring the filter
+    fails it exactly as it used to.
+
+    The detail, rename and delete round trip is asserted too, because the
+    requirement says the id must RESOLVE there as well and those handlers carry
+    their own copies of the identity predicate -- a listing that finds the row
+    while the detail 404s is a half-fixed feature.
+    """
+    owner = f"auth0|general-listed-{uuid.uuid4()}"
+    async with app_conn.begin():
+        personal = await _seed_personal_project(app_conn, owner_user_id=owner, name="grouped")
+        general = await _seed_general_conversation(
+            app_conn, owner_user_id=owner, title="A General conversation"
+        )
+        in_collection = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="In a collection"
+        )
+        await _group_into(app_conn, conversation_id=in_collection, project_id=personal)
+
+    client = client_factory(_claims(sub=owner))
+
+    unfiltered = _ids(client.get(_person_list_path(), headers=_BEARER))
+    assert general in unfiltered, (
+        "a General conversation (collection_id IS NULL) MUST appear in its owner's history; "
+        f"got {unfiltered!r}. This is the row the owner would otherwise lose on reload"
+    )
+    assert in_collection in unfiltered, (
+        "the unfiltered history MUST also contain the collection-bound ones"
+    )
+
+    filtered = _ids(client.get(_person_list_path(project_id=personal), headers=_BEARER))
+    assert general not in filtered, (
+        "the ungrouped General row MUST NOT leak into a personal project's list; got "
+        f"{filtered!r}. Without this assertion an implementation that ignored the filter "
+        "would pass the one above"
+    )
+    assert filtered == [in_collection], (
+        f"and the filter MUST actually return the grouped one; got {filtered!r}"
+    )
+
+    detail = client.get(_detail_path(general), headers=_BEARER)
+    assert detail.status_code == 200, (
+        f"the same id MUST resolve in the detail; got {detail.status_code}: {detail.text}"
+    )
+    renamed = client.patch(
+        _detail_path(general), json={"title": "Renamed General"}, headers=_BEARER
+    )
+    assert renamed.status_code == 200, (
+        f"the same id MUST resolve in the rename; got {renamed.status_code}: {renamed.text}"
+    )
+    deleted = client.delete(_detail_path(general), headers=_BEARER)
+    assert deleted.status_code == 204, (
+        f"the same id MUST resolve in the delete; got {deleted.status_code}: {deleted.text}"
+    )
+    assert general not in _ids(client.get(_person_list_path(), headers=_BEARER))
+
+
+async def test_the_nested_conversation_routes_are_gone(client_factory: Any) -> None:
+    """spec §Scenario: la ruta anidada de borrado ya no existe (A3).
+
+    NEGATIVE CONTROL over the real ASGI app, and it replaces
+    ``test_nested_route_matches_the_person_list_filtered_by_that_collection``,
+    whose property -- *"the nested route is the person list filtered by its path
+    collection"* -- has no subject any more.
+
+    Without a control like this, ADDING the five unnested routes and LEAVING the
+    nested ones passes every other scenario, and the 403 that locks the empty-set
+    owner out of their own history stays alive through the old URL. The unit
+    twin reads the OpenAPI table; this one issues the request, which is the half
+    that would catch a route registered outside the schema.
+    """
+    client = client_factory(_claims())
+    conversation_id = str(uuid.uuid4())
+
+    for method, path in (
+        ("get", f"/projects/{_PROJECT_ID}/conversations"),
+        ("get", f"/projects/{_PROJECT_ID}/conversations/{conversation_id}"),
+        ("patch", f"/projects/{_PROJECT_ID}/conversations/{conversation_id}"),
+        ("delete", f"/projects/{_PROJECT_ID}/conversations/{conversation_id}"),
+        ("post", f"/projects/{_PROJECT_ID}/conversations/{conversation_id}/share"),
+    ):
+        request = getattr(client, method)
+        resp = (
+            request(path, json={}, headers=_BEARER)
+            if method in {"patch", "post"}
+            else request(path, headers=_BEARER)
+        )
+        assert resp.status_code == 404, (
+            f"{method.upper()} {path} MUST NOT be a registered route any more; it answered "
+            f"{resp.status_code}: {resp.text}"
         )
 
-    client = client_factory(_claims())
-    first = client.get(_list_path(_PROJECT_ID), headers=_BEARER).json()["conversations"]
-    second = client.get(_list_path(_OTHER_PROJECT_ID), headers=_BEARER).json()["conversations"]
-
-    first_ids = {item["id"] for item in first}
-    second_ids = {item["id"] for item in second}
-    assert in_first in first_ids, "project one's list must contain project one's conversation"
-    assert in_second in second_ids, "project two's list must contain project two's conversation"
-    assert first_ids & second_ids == set(), (
-        f"the two lists MUST be disjoint; both contained {sorted(first_ids & second_ids)!r}"
-    )
-    assert in_second not in first_ids
-    assert in_first not in second_ids
+    # POSITIVE CONTROL: the unnested route really exists, so the 404s above are
+    # "this shape is retired" and not "the router failed to load at all".
+    assert client.get(_person_list_path(), headers=_BEARER).status_code == 200
 
 
 async def test_list_conversations_excludes_other_owners_same_org(
@@ -439,7 +633,7 @@ async def test_list_conversations_excludes_other_owners_same_org(
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
         )
         await app_conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, 'Two owners')"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, 'Two owners')"),
             {"id": project, "org": _ORG_ID},
         )
         a_conversation = await _seed_conversation(
@@ -453,13 +647,13 @@ async def test_list_conversations_excludes_other_owners_same_org(
     client_a = client_factory(_claims(sub=_OWNER_A, project_ids=pids))
     a_ids = {
         item["id"]
-        for item in client_a.get(_list_path(project), headers=_BEARER).json()["conversations"]
+        for item in client_a.get(_person_list_path(), headers=_BEARER).json()["conversations"]
     }
 
     client_b = client_factory(_claims(sub=_OWNER_B, project_ids=pids))
     b_ids = {
         item["id"]
-        for item in client_b.get(_list_path(project), headers=_BEARER).json()["conversations"]
+        for item in client_b.get(_person_list_path(), headers=_BEARER).json()["conversations"]
     }
 
     assert a_conversation in a_ids, "owner A must see its own conversation"
@@ -476,7 +670,7 @@ def test_list_conversations_without_token_returns_401(client_factory: Any) -> No
     conversations".
     """
     client = client_factory(None)
-    _assert_problem_json(client.get(_list_path(), headers=_BEARER), 401)
+    _assert_problem_json(client.get(_person_list_path(), headers=_BEARER), 401)
 
 
 # ---------------------------------------------------------------------------
@@ -746,7 +940,10 @@ async def test_patch_conversation_title_returns_200_with_new_title(
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["title"] == "Onboarding RRHH"
-    assert set(body) == {"id", "title", "updated_at", "message_count"}
+    # The rename body is THE SAME projection as a listing row, so it carries the
+    # fifth key too. Asserted as an EQUALITY, not a superset: a rename that
+    # started emitting a field the listing does not is the drift this pins.
+    assert set(body) == {"id", "title", "updated_at", "message_count", "project_id"}
     assert body["updated_at"] > "2026-08-01T09:00:00", (
         f"the trigger must have advanced updated_at; got {body['updated_at']!r}"
     )
@@ -767,7 +964,7 @@ async def test_patch_conversation_title_returns_200_with_new_title(
     assert stored == "Onboarding RRHH", f"the row itself must have changed; stored {stored!r}"
 
 
-async def test_patch_conversation_title_with_viewer_role_returns_200(
+async def test_patch_conversation_title_without_any_write_permission_returns_200(
     app_conn: AsyncConnection, client_factory: Any
 ) -> None:
     """spec §Scenario: un viewer puede renombrar su propia conversación.
@@ -810,46 +1007,50 @@ async def test_rename_lifts_conversation_to_top_of_activity_order(
     will see an old conversation jump to the top after a rename with no way to
     know it was intentional.
     """
+    # A FRESH OWNER PER RUN, and A3 is why it became necessary. The ordering used
+    # to be read through the COLLECTION-filtered listing, which this test seeded
+    # exclusively; with the filter retired the read is the whole PERSON history,
+    # the container is module scoped, and a shared subject makes the expected
+    # order depend on which other tests already ran.
+    owner = f"auth0|rename-lift-{uuid.uuid4()}"
     project = str(uuid.uuid4())
     async with app_conn.begin():
         await app_conn.execute(
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
         )
         await app_conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, 'Rename lift')"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, 'Rename lift')"),
             {"id": project, "org": _ORG_ID},
         )
         conv_a = await _seed_conversation(
             app_conn,
-            owner_user_id=_OWNER_A,
+            owner_user_id=owner,
             project_id=project,
             title="A (older)",
             updated_at=datetime(2026, 8, 1, 9, 0, tzinfo=UTC),
         )
         conv_b = await _seed_conversation(
             app_conn,
-            owner_user_id=_OWNER_A,
+            owner_user_id=owner,
             project_id=project,
             title="B (newer)",
             updated_at=datetime(2026, 8, 10, 9, 0, tzinfo=UTC),
         )
 
-    client = client_factory(_claims(project_ids=(project, _PROJECT_ID)))
+    client = client_factory(_claims(sub=owner, project_ids=(project, _PROJECT_ID)))
 
     before = [
         item["id"]
-        for item in client.get(_list_path(project), headers=_BEARER).json()["conversations"]
+        for item in client.get(_person_list_path(), headers=_BEARER).json()["conversations"]
     ]
     assert before == [conv_b, conv_a], f"the fixture must start as [B, A]; got {before!r}"
 
-    patch = client.patch(
-        _detail_path(conv_a, project), json={"title": "A renamed"}, headers=_BEARER
-    )
+    patch = client.patch(_detail_path(conv_a), json={"title": "A renamed"}, headers=_BEARER)
     assert patch.status_code == 200, patch.text
 
     after = [
         item["id"]
-        for item in client.get(_list_path(project), headers=_BEARER).json()["conversations"]
+        for item in client.get(_person_list_path(), headers=_BEARER).json()["conversations"]
     ]
     assert after == [conv_a, conv_b], (
         f"a rename MUST lift the conversation to the top (accepted trigger consequence); got "
@@ -953,23 +1154,35 @@ def test_malformed_conversation_id_returns_404_not_500_on_get_and_patch(
     )
 
 
-def test_conversation_route_with_foreign_project_id_returns_403(client_factory: Any) -> None:
-    """spec §Scenario: un project_id fuera de los claims sigue respondiendo 403.
+def test_a_foreign_collection_no_longer_gates_a_conversation_route(client_factory: Any) -> None:
+    """spec §A3.3: the segment excluded nobody who had one collection, and everybody who had none.
 
-    The rule from ``api-endpoints`` does NOT change, and the two rules coexist
-    because they protect different resources: ``project_id`` membership is
-    resolved from the claims BEFORE the database is touched, and answering 404
-    there would leak whether projects of other organizations exist. A
-    ``conversation_id`` invisible under RLS is 404 because 403 would confirm the
-    row exists.
+    RE-POINTED from ``test_conversation_route_with_foreign_project_id_returns_403``,
+    which is NOT EXPRESSIBLE any more: there is no collection segment on a
+    conversation route to make foreign. The 403-on-foreign-collection rule
+    survives UNTOUCHED for the CONTENT routes -- ``api-endpoints
+    §proyecto-invisible-retorna-403`` and ``GET|POST /projects/{project_id}/sources``
+    -- and its own tests keep it there.
 
-    ``_FOREIGN_PROJECT_ID`` is a project that really EXISTS and is simply not in
-    the caller's claims, so this is a membership check and not a check against a
-    non-existent id. The REAL ``RbacService`` is in play; a mocked one would make
-    this test assert its own mock.
+    What is asserted here instead is the half the retirement rests on: the
+    check being removed never excluded an attacker. Anybody with a valid token
+    and ONE collection passed it by naming that collection, which is exactly what
+    ``_FOREIGN_PROJECT_ID`` used to prove in the negative. So the honest
+    replacement is that a caller whose claims contain NO collection at all --
+    the §5.3 Miembro -- now reaches their own history, where before they got the
+    403 this test used to celebrate.
+
+    The REAL ``RbacService`` is in play; a mocked one would make this assert its
+    own mock.
     """
-    client = client_factory(_claims())
-    _assert_problem_json(client.get(_list_path(_FOREIGN_PROJECT_ID), headers=_BEARER), 403)
+    client = client_factory(_claims(project_ids=()))
+    resp = client.get(_person_list_path(), headers=_BEARER)
+    assert resp.status_code == 200, (
+        f"a caller with an EMPTY set of collections MUST reach their own history: the "
+        f"membership check that used to answer 403 here gated a person's access to what is "
+        f"theirs, and it excluded only legitimate titleholders. Got {resp.status_code}: "
+        f"{resp.text}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -990,9 +1203,9 @@ async def test_conversation_handlers_ignore_client_supplied_org_id(
         await _seed_conversation(app_conn, owner_user_id=_OWNER_A, title="tenancy from claims")
 
     client = client_factory(_claims())
-    plain = client.get(_list_path(), headers=_BEARER)
+    plain = client.get(_person_list_path(), headers=_BEARER)
     forged = client.get(
-        f"{_list_path()}?org_id={uuid.uuid4()}&owner_user_id={_OWNER_B}", headers=_BEARER
+        f"{_person_list_path()}?org_id={uuid.uuid4()}&owner_user_id={_OWNER_B}", headers=_BEARER
     )
 
     assert plain.status_code == 200, plain.text
@@ -1018,7 +1231,7 @@ async def test_non_empty_sub_claim_passes_the_edge_guard(
         await _seed_conversation(app_conn, owner_user_id=_OWNER_A, title="normal caller")
 
     client = client_factory(_claims())
-    resp = client.get(_list_path(), headers=_BEARER)
+    resp = client.get(_person_list_path(), headers=_BEARER)
     assert resp.status_code == 200, resp.text
 
 
@@ -1099,7 +1312,7 @@ async def test_empty_sub_claim_returns_403_before_opening_transaction(
 
         conversation_id = str(uuid.uuid4())
         responses = {
-            "list": client.get(_list_path(), headers=_BEARER),
+            "list": client.get(_person_list_path(), headers=_BEARER),
             "detail": client.get(_detail_path(conversation_id), headers=_BEARER),
             "rename": client.patch(
                 _detail_path(conversation_id), json={"title": "x"}, headers=_BEARER
@@ -1107,7 +1320,7 @@ async def test_empty_sub_claim_returns_403_before_opening_transaction(
             "delete": client.delete(_detail_path(delete_target), headers=_BEARER),
             "query": client.post(
                 "/query",
-                json={"project_id": _PROJECT_ID, "question": "anything"},
+                json={"scope_kind": "general", "question": "anything"},
                 headers=_BEARER,
             ),
         }
@@ -1236,7 +1449,7 @@ async def test_delete_own_conversation_returns_204_and_removes_it_from_list_and_
     assert resp.status_code == 204, resp.text
     assert resp.content == b"", f"a 204 MUST have no body, got {resp.content!r}"
 
-    listing = client.get(_list_path(), headers=_BEARER).json()
+    listing = client.get(_person_list_path(), headers=_BEARER).json()
     assert conversation_id not in {c["id"] for c in listing["conversations"]}, (
         f"the deleted conversation still appears in the list: {listing!r}"
     )
@@ -1385,76 +1598,213 @@ async def test_other_owner_conversation_delete_returns_404_and_leaves_it_intact(
     )
 
 
-async def test_delete_with_wrong_project_id_destroys_nothing_and_returns_404(
+async def test_delete_destroys_only_the_named_conversation_regardless_of_collection(
     app_conn: AsyncConnection, client_factory: Any
 ) -> None:
-    """spec §Scenario: un project_id equivocado no destruye NADA.
+    """spec §Scenario: el borrado destruye la fila nombrada y sólo esa, sin importar la colección (A3).
 
-    THIS is the scenario that would have caught the data-loss bug design D2
-    exists to prevent: without the three-axis gate, "children then parent"
-    with a WRONG ``project_id`` (one the caller is still a MEMBER of, per
-    ``_claims``'s default ``project_ids``) destroys every turn (the child
-    delete cannot filter by a column ``conversation_messages`` does not
-    have), matches zero parents, commits, and answers 404 — turns destroyed,
-    caller told nothing happened. Mutation M3 targets exactly this.
+    REPOINTED TWICE, never deleted. It began as
+    ``test_delete_with_wrong_project_id_destroys_nothing_and_returns_404`` -- the
+    ONLY killer the collection axis ever had (measured: mutating the axis out of
+    the other six identity predicates left the suite green) -- then became
+    ``test_delete_own_conversation_from_another_collection_path_returns_204_and_destroys_only_that_row``
+    when identity moved to ``id``.
 
-    Positive control: the SAME delete, this time against the RIGHT
-    ``project_id`` (``_PROJECT_ID``), returns 204 and leaves zero turns —
-    without it, "nothing destroyed" above could pass merely because the
-    fixture never seeded anything reachable at all.
+    A3 makes that second name unbuildable: there is no path collection to
+    address the row from. The property that SURVIVES, and the one that actually
+    carried the weight in both versions, is the bystander: a delete matching by
+    ``id`` alone MUST destroy exactly the row the URL named and nothing else.
+    Three neighbours are seeded -- one in another collection and one General --
+    so "204 and the turns are gone" cannot pass for a statement that deleted
+    more than it was asked to.
+
+    What still closes the delete against ANOTHER OWNER is the policy (``org_id``
+    AND ``owner_user_id``), covered by
+    ``test_other_owner_conversation_delete_returns_404_and_leaves_it_intact``.
     """
     async with app_conn.begin():
-        conversation_id = await _seed_conversation(
+        in_col_1 = await _seed_conversation(
             app_conn, owner_user_id=_OWNER_A, project_id=_PROJECT_ID, title="in proj-1"
         )
         for index in range(3):
             await _seed_turn(
                 app_conn,
                 owner_user_id=_OWNER_A,
-                conversation_id=conversation_id,
+                conversation_id=in_col_1,
                 turn_index=index,
                 question=f"q{index}",
             )
+        in_col_2 = await _seed_conversation(
+            app_conn, owner_user_id=_OWNER_A, project_id=_OTHER_PROJECT_ID, title="in proj-2"
+        )
+        await _seed_turn(
+            app_conn,
+            owner_user_id=_OWNER_A,
+            conversation_id=in_col_2,
+            turn_index=0,
+            question="untouched",
+        )
 
-    # The caller is a member of BOTH projects (`_claims`'s default
-    # `project_ids`), so RBAC authorizes a DELETE against `_OTHER_PROJECT_ID`
-    # even though the conversation itself lives in `_PROJECT_ID`.
+    # No collection anywhere in the request (A3). The caller's membership is
+    # irrelevant to this route now; what bounds it is the owner policy.
     client = client_factory(_claims(sub=_OWNER_A))
-    wrong_project_resp = client.delete(
-        _detail_path(conversation_id, project_id=_OTHER_PROJECT_ID), headers=_BEARER
-    )
-    _assert_problem_json(wrong_project_resp, 404)
+    resp = client.delete(_detail_path(in_col_1), headers=_BEARER)
+    assert resp.status_code == 204, resp.text
+    assert resp.content == b"", f"204 MUST have no body; got {resp.content!r}"
 
     async with app_conn.begin():
-        parent_still_there = await _conversation_row_exists(
-            app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
+        target_still_there = await _conversation_row_exists(
+            app_conn, owner_user_id=_OWNER_A, conversation_id=in_col_1
         )
-        remaining_turns = await _turn_count(
-            app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
+        target_turns = await _turn_count(app_conn, owner_user_id=_OWNER_A, conversation_id=in_col_1)
+        bystander_still_there = await _conversation_row_exists(
+            app_conn, owner_user_id=_OWNER_A, conversation_id=in_col_2
         )
-    assert parent_still_there, "a wrong project_id MUST NOT remove the conversation row"
-    assert remaining_turns == 3, (
-        f"a wrong project_id MUST destroy NOTHING — this is the data-loss bug design D2 exists "
-        f"to prevent; found {remaining_turns} of 3 turns remaining"
-    )
+        bystander_turns = await _turn_count(
+            app_conn, owner_user_id=_OWNER_A, conversation_id=in_col_2
+        )
 
-    # Positive control: the SAME delete against the RIGHT project succeeds and
-    # really does remove everything.
-    right_project_resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
-    assert right_project_resp.status_code == 204, right_project_resp.text
+    assert not target_still_there, "the addressed conversation MUST be gone"
+    assert target_turns == 0, f"its three turns MUST be gone; found {target_turns}"
+    assert bystander_still_there, (
+        "the caller's OTHER conversation MUST survive — a delete matching by id alone "
+        "MUST destroy exactly the row the URL named"
+    )
+    assert bystander_turns == 1, f"the bystander's turn MUST survive; found {bystander_turns} of 1"
+
+
+async def test_delete_a_general_conversation_with_null_collection_returns_204(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: una conversación General sin colección es borrable por su dueño.
+
+    THE reason the axis moves. Under the ``(id, collection_id)`` pair no row
+    with ``collection_id IS NULL`` can ever match — ``collection_id = :cid``
+    against NULL is NULL, never true — so the gate returned ``None`` and the
+    owner got a 404 on their own conversation. That is the "lying structure" in
+    its worst form, because creation would have passed.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(app_conn, owner_user_id=_OWNER_A)
+        for index in range(2):
+            await _seed_turn(
+                app_conn,
+                owner_user_id=_OWNER_A,
+                conversation_id=conversation_id,
+                turn_index=index,
+                question=f"general q{index}",
+            )
+
+    client = client_factory(_claims(sub=_OWNER_A))
+    resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
+    assert resp.status_code == 204, resp.text
 
     async with app_conn.begin():
-        remaining_after_right = await _turn_count(
+        still_there = await _conversation_row_exists(
             app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
         )
-    assert remaining_after_right == 0, (
-        f"the positive control MUST leave zero turns; found {remaining_after_right}"
+        remaining = await _turn_count(
+            app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
+        )
+    assert not still_there, "a General conversation MUST be deletable by its own owner"
+    assert remaining == 0, f"its two turns MUST be gone; found {remaining}"
+
+
+async def test_read_and_rename_a_general_conversation_with_null_collection_succeed(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """The same NULL-collection trap, on the detail read and the rename.
+
+    Not named by a scenario, and written anyway: ``_GET_CONVERSATION_SQL`` and
+    ``_RENAME_CONVERSATION_SQL`` are two of the SIX identity predicates measured
+    to have ZERO coverage of the collection axis. Without this test the axis
+    could come back to either of them and every suite would stay green while a
+    General conversation became unreadable and unrenamable for its own owner —
+    the exact failure the delta is retiring, in two of its five shapes.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(
+            app_conn, owner_user_id=_OWNER_A, title="General, unnamed"
+        )
+        await _seed_turn(
+            app_conn,
+            owner_user_id=_OWNER_A,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="what is general mode?",
+        )
+
+    client = client_factory(_claims(sub=_OWNER_A))
+
+    detail = client.get(_detail_path(conversation_id), headers=_BEARER)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["id"] == conversation_id
+    assert len(detail.json()["turns"]) == 1
+
+    renamed = client.patch(
+        _detail_path(conversation_id), json={"title": "General, renamed"}, headers=_BEARER
     )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["title"] == "General, renamed"
+
+
+async def test_read_and_rename_a_collection_bound_conversation_need_no_collection(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """The collection stops being an axis of the read and the rename, in BOTH directions.
+
+    RE-POINTED from
+    ``test_read_and_rename_own_conversation_from_another_collection_path_succeed``,
+    whose request -- addressing a row of ``col-1`` through the path of ``col-2``
+    -- A3 makes unbuildable.
+
+    The property survives with its second half intact. Together with the
+    NULL-collection test above, the pair pins both directions of the move for
+    ``_GET_CONVERSATION_SQL`` and ``_RENAME_CONVERSATION_SQL``: a row with NO
+    collection matches, AND a row that HAS one is reachable without naming it.
+    Only the first would leave the axis half unpinned -- a statement still
+    filtering ``collection_id = :cid`` would pass it whenever the bind happened
+    to be right.
+
+    The caller here holds NO collections at all (``project_ids=()``), which is
+    what makes "without naming it" mean something: under the old route this same
+    subject had no legal value to put in the segment and got a 403.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(
+            app_conn,
+            owner_user_id=_OWNER_A,
+            project_id=_PROJECT_ID,
+            title="reachable without its collection",
+        )
+        await _seed_turn(
+            app_conn,
+            owner_user_id=_OWNER_A,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="q0",
+        )
+
+    client = client_factory(_claims(sub=_OWNER_A, project_ids=()))
+    path = _detail_path(conversation_id)
+
+    detail = client.get(path, headers=_BEARER)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["id"] == conversation_id
+    assert len(detail.json()["turns"]) == 1, (
+        f"the turn MUST come back too, or a 200 over an empty body would pass; got "
+        f"{detail.json()!r}"
+    )
+
+    renamed = client.patch(path, json={"title": "renamed without a collection"}, headers=_BEARER)
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["title"] == "renamed without a collection"
 
 
 # ---------------------------------------------------------------------------
-# conversation-hard-delete, U3 — Action.READ preserves what Action.DELETE
-# would have denied (spec §autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones)
+# conversation-hard-delete, U3 — the ABSENCE of a named permission preserves what
+# demanding one would have denied
+# (spec §autorizacion-owner-scoped-sin-permiso-nombrado-una-regla-sin-excepciones)
 # ---------------------------------------------------------------------------
 
 
@@ -1529,18 +1879,48 @@ async def test_analyst_created_conversation_is_deletable_by_its_owner(
 # ---------------------------------------------------------------------------
 
 
-async def test_delete_conversation_logs_one_audit_line_with_org_project_id_and_turn_count(
+async def test_delete_conversation_logs_one_audit_line_with_org_scope_and_turn_count(
     app_conn: AsyncConnection, client_factory: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """spec §Scenario: un borrado exitoso emite exactamente una línea de auditoría.
+    """spec §Scenario: delete exitoso emite exactamente una línea de auditoría.
+
+    RE-POINTED from ``..._with_org_project_id_and_turn_count``. The line used to
+    carry the ``project_id`` OF THE PATH and A3 retires that segment, so the
+    field is replaced by the row's own ``(scope_kind, area_id)``.
+
+    IT IS NOT REPLACED BY THE ROW'S ``collection_id``, AND THAT IS THE DECISION
+    THIS TEST PINS. ``POST /query`` is the only writer of conversations and binds
+    no collection, so such a field would read ``None`` for 100% of future
+    deletions -- a constant audit column is noise that looks like data. The
+    assertion below is therefore in BOTH directions: the scope is present, and
+    ``project_id=`` is absent.
+
+    An AREA-scoped conversation deliberately, so ``area_id`` is a real value and
+    not vacuously absent; the General branch has its own test right below, which
+    is what stops a hardcoded area from passing this one.
 
     Two turns seeded deliberately (task 5.1's exact number), so the count in
     the log line is not trivially right by construction (0 or 1 would not
     distinguish "the real rowcount" from "a hardcoded constant").
     """
+    area_id = str(uuid.uuid4())
     async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :name)"),
+            {"id": area_id, "org": _ORG_ID, "name": f"Audited area {area_id[:8]}"},
+        )
         conversation_id = await _seed_conversation(
             app_conn, owner_user_id=_OWNER_A, title="audited"
+        )
+        await app_conn.execute(
+            sa.text(
+                "UPDATE conversations SET scope_kind = 'area', area_id = CAST(:area AS uuid) "
+                "WHERE id = CAST(:id AS uuid)"
+            ),
+            {"area": area_id, "id": conversation_id},
         )
         for index in range(2):
             await _seed_turn(
@@ -1565,11 +1945,63 @@ async def test_delete_conversation_logs_one_audit_line_with_org_project_id_and_t
     assert record.levelname == "INFO"
     message = record.getMessage()
     assert _ORG_ID in message, f"the audit line MUST carry org_id: {message!r}"
-    assert _PROJECT_ID in message, f"the audit line MUST carry project_id: {message!r}"
     assert conversation_id in message, f"the audit line MUST carry conversation_id: {message!r}"
+    assert "scope_kind=area" in message, (
+        f"the audit line MUST carry the row's declared scope kind: {message!r}"
+    )
+    assert f"area_id={area_id}" in message, (
+        f"and its area, read back from the row that was destroyed: {message!r}"
+    )
     assert "turns_deleted=2" in message, (
         f"the turn count MUST come from the child delete's rowcount (2 seeded), not a "
         f"hardcoded value: {message!r}"
+    )
+    assert "project_id=" not in message, (
+        f"the path's project_id is GONE and MUST NOT come back -- neither from the path, "
+        f"which no longer exists, nor as the row's collection_id, which would be None for "
+        f"every conversation /query creates: {message!r}"
+    )
+    assert "collection_id" not in message, (
+        f"a constant audit column is noise that looks like data (A3): {message!r}"
+    )
+
+
+async def test_delete_of_a_general_conversation_audits_general_scope_with_no_area(
+    app_conn: AsyncConnection, client_factory: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """spec §Scenario: el borrado de una conversación General audita scope general sin área.
+
+    POSITIVE CONTROL of the test above, and it is load-bearing: without it a
+    line with ``area_id`` hardcoded to some fixed value passes the area case
+    exactly like the correct implementation.
+
+    General is also the shape ``POST /query`` writes for every row it creates
+    today, so this is the branch that will produce almost all real audit lines.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(
+            app_conn, owner_user_id=_OWNER_A, title="general, audited"
+        )
+
+    client = client_factory(_claims(sub=_OWNER_A))
+    with caplog.at_level("INFO"):
+        resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
+    assert resp.status_code == 204, resp.text
+
+    audit_records = [r for r in caplog.records if "delete_conversation" in r.getMessage()]
+    assert len(audit_records) == 1, (
+        f"expected exactly ONE audit line; found {[r.getMessage() for r in audit_records]!r}"
+    )
+    message = audit_records[0].getMessage()
+    assert "scope_kind=general" in message, (
+        f"a General conversation MUST audit as General: {message!r}"
+    )
+    assert "area_id=None" in message, (
+        f"and MUST carry no area -- an area hardcoded to a fixed value would pass the "
+        f"area-scoped test above and be caught only here: {message!r}"
+    )
+    assert "turns_deleted=0" in message, (
+        f"the count MUST still be the real rowcount, zero included: {message!r}"
     )
 
 
@@ -1623,4 +2055,530 @@ async def test_delete_conversation_gate_miss_emits_no_audit_line(
     assert audit_records == [], (
         f"a 404 (gate miss) MUST NOT emit any audit line; found "
         f"{[r.getMessage() for r in audit_records]!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# personal-projects §el-par-que-uc-p3-necesita-viaja-en-la-respuesta —
+# the pair UC-P3 needs travels in the response, and the project is a second,
+# independent filter.
+# ---------------------------------------------------------------------------
+
+
+async def _seed_personal_project(
+    conn: AsyncConnection, *, owner_user_id: str, name: str = "Personal project"
+) -> str:
+    """Insert one row of ``personal_projects`` owned by ``owner_user_id``.
+
+    Raw SQL rather than the endpoint: this file's fixtures seed state, and going
+    through ``POST /personal-projects`` would make every assertion below depend
+    on that route's own permission gate (``crear_proyectos``) as well as on the
+    property under test.
+    """
+    project_id = str(uuid.uuid4())
+    await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
+    await conn.execute(
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
+    )
+    await conn.execute(
+        sa.text(
+            "INSERT INTO personal_projects (id, org_id, owner_user_id, name) "
+            "VALUES (:id, :org, :sub, :name)"
+        ),
+        {"id": project_id, "org": _ORG_ID, "sub": owner_user_id, "name": name},
+    )
+    return project_id
+
+
+async def _group_into(conn: AsyncConnection, *, conversation_id: str, project_id: str) -> None:
+    """Set the personal grouper on an already-seeded conversation."""
+    await conn.execute(
+        sa.text("UPDATE conversations SET project_id = :pid WHERE id = :cid"),
+        {"pid": project_id, "cid": conversation_id},
+    )
+
+
+def _rows(resp: Any) -> dict[str, dict[str, Any]]:
+    assert resp.status_code == 200, resp.text
+    return {item["id"]: item for item in resp.json()["conversations"]}
+
+
+async def test_list_rows_carry_project_id_null_when_ungrouped_and_set_when_grouped(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: project_id viaja por fila y distingue agrupada de no agrupada.
+
+    THE PAIR IS THE POINT. Without both rows, a ``project_id`` hardwired to
+    ``null`` passes the projection-keys assertion exactly like the correct
+    implementation, and UC-P3 still cannot offer "quitar" from the history: an
+    always-null field is indistinguishable from no field at all as far as the
+    decision the UI makes.
+
+    The PATCH half is asserted in the same test on purpose. The rename body is
+    THE SAME projection, so verifying it elsewhere would let the two drift.
+    """
+    owner = f"auth0|pair-{uuid.uuid4()}"
+    async with app_conn.begin():
+        project = await _seed_personal_project(app_conn, owner_user_id=owner)
+        grouped = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="grouped"
+        )
+        loose = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="ungrouped"
+        )
+        await _group_into(app_conn, conversation_id=grouped, project_id=project)
+
+    client = client_factory(_claims(sub=owner))
+
+    rows = _rows(client.get(_person_list_path(), headers=_BEARER))
+    assert rows[grouped]["project_id"] == project, (
+        f"the grouped row MUST carry its personal project; got {rows[grouped]['project_id']!r}"
+    )
+    assert rows[loose]["project_id"] is None, (
+        f"the ungrouped row MUST carry an EXPLICIT null — omitting the key would make "
+        f"'not grouped' indistinguishable from 'the server did not send it', which is exactly "
+        f"the distinction UC-P3 decides on. Got: {rows[loose]!r}"
+    )
+
+    renamed = client.patch(
+        _detail_path(grouped),
+        json={"title": "renamed while grouped"},
+        headers=_BEARER,
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["project_id"] == project, (
+        f"the PATCH body is the SAME projection and MUST carry the same grouper; got "
+        f"{renamed.json()!r}"
+    )
+
+
+async def test_list_conversations_project_filter_returns_only_that_project(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el filtro por proyecto personal devuelve sólo las de ese proyecto."""
+    owner = f"auth0|pfilter-{uuid.uuid4()}"
+    async with app_conn.begin():
+        first = await _seed_personal_project(app_conn, owner_user_id=owner, name="p-1")
+        second = await _seed_personal_project(app_conn, owner_user_id=owner, name="p-2")
+        in_first = await _seed_conversation(app_conn, owner_user_id=owner, title="in p-1")
+        in_second = await _seed_conversation(app_conn, owner_user_id=owner, title="in p-2")
+        loose = await _seed_conversation(app_conn, owner_user_id=owner, title="ungrouped")
+        await _group_into(app_conn, conversation_id=in_first, project_id=first)
+        await _group_into(app_conn, conversation_id=in_second, project_id=second)
+
+    client = client_factory(_claims(sub=owner))
+
+    assert _ids(client.get(_person_list_path(project_id=first), headers=_BEARER)) == [in_first]
+    assert _ids(client.get(_person_list_path(project_id=second), headers=_BEARER)) == [in_second]
+    for project in (first, second):
+        assert loose not in _ids(
+            client.get(_person_list_path(project_id=project), headers=_BEARER)
+        ), "an ungrouped conversation MUST NOT appear in ANY project's filtered list"
+
+
+async def test_unfiltered_list_is_a_strict_superset_of_the_project_filtered_one(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el listado sin filtro de proyecto es superconjunto estricto del filtrado.
+
+    POSITIVE CONTROL, and the test above is vacuous without it: an
+    implementation that IGNORES the filter and one that applies it always pass
+    the previous test by different routes when each project holds exactly one
+    row. Here the unfiltered call MUST return strictly more.
+    """
+    owner = f"auth0|superset-{uuid.uuid4()}"
+    async with app_conn.begin():
+        first = await _seed_personal_project(app_conn, owner_user_id=owner, name="p-1")
+        second = await _seed_personal_project(app_conn, owner_user_id=owner, name="p-2")
+        in_first = await _seed_conversation(app_conn, owner_user_id=owner, title="in p-1")
+        in_second = await _seed_conversation(app_conn, owner_user_id=owner, title="in p-2")
+        loose = await _seed_conversation(app_conn, owner_user_id=owner, title="ungrouped")
+        await _group_into(app_conn, conversation_id=in_first, project_id=first)
+        await _group_into(app_conn, conversation_id=in_second, project_id=second)
+
+    client = client_factory(_claims(sub=owner))
+
+    unfiltered = set(_ids(client.get(_person_list_path(), headers=_BEARER)))
+    filtered = set(_ids(client.get(_person_list_path(project_id=first), headers=_BEARER)))
+
+    assert {in_first, in_second, loose} <= unfiltered, (
+        f"the unfiltered history MUST contain every conversation of this owner, grouped or not; "
+        f"got {unfiltered!r}"
+    )
+    assert filtered == {in_first}
+    assert filtered < unfiltered, (
+        f"the filtered list MUST be a STRICT subset — an implementation that ignored the filter "
+        f"would make these equal. filtered={filtered!r} unfiltered={unfiltered!r}"
+    )
+
+
+async def test_the_project_filter_ignores_the_collection_a_conversation_belongs_to(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §A3.4: a personal project crosses collections BY DESIGN.
+
+    RE-POINTED from ``test_collection_and_project_filters_compose_without_cancelling_each_other``,
+    whose property -- *"los dos filtros son ejes independientes y componen"* --
+    needs two filters and there is only one left.
+
+    What replaces it is the reason the retired axis could never have been the
+    right one to keep: ``docs/requirements/casos-de-uso…:99`` says a project
+    *"puede agrupar conversaciones de distintas áreas — no está atado a una
+    sola"*. So the project filter MUST return rows from DIFFERENT collections and
+    from none at all. A listing that still narrowed by collection somewhere would
+    return a strict subset of this and fail.
+    """
+    owner = f"auth0|crosses-collections-{uuid.uuid4()}"
+    async with app_conn.begin():
+        project = await _seed_personal_project(app_conn, owner_user_id=owner, name="p-1")
+        in_col_1 = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="col-1, grouped"
+        )
+        in_col_2 = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_OTHER_PROJECT_ID, title="col-2, grouped"
+        )
+        general = await _seed_general_conversation(app_conn, owner_user_id=owner)
+        ungrouped = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="col-1, ungrouped"
+        )
+        for conversation_id in (in_col_1, in_col_2, general):
+            await _group_into(app_conn, conversation_id=conversation_id, project_id=project)
+
+    client = client_factory(_claims(sub=owner))
+
+    grouped = set(_ids(client.get(_person_list_path(project_id=project), headers=_BEARER)))
+    assert grouped == {in_col_1, in_col_2, general}, (
+        f"a personal project groups conversations of DIFFERENT collections and of none, so the "
+        f"filter MUST return all three; got {sorted(grouped)!r}"
+    )
+    assert ungrouped not in grouped, (
+        f"and the ungrouped row of the SAME collection MUST NOT appear -- otherwise the filter "
+        f"is not filtering; got {sorted(grouped)!r}"
+    )
+
+
+async def test_filtering_by_a_foreign_project_returns_an_empty_list(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: filtrar por un proyecto ajeno devuelve vacío, no contenido ajeno.
+
+    200 with zero elements, NEVER 403: the filter is not an authorization axis.
+    A 403 would confirm the foreign project exists, and the real boundary is RLS
+    on ``owner_user_id``, which already makes a foreign row unreachable.
+    """
+    owner = f"auth0|mine-{uuid.uuid4()}"
+    stranger = f"auth0|theirs-{uuid.uuid4()}"
+    async with app_conn.begin():
+        foreign_project = await _seed_personal_project(
+            app_conn, owner_user_id=stranger, name="not yours"
+        )
+        theirs = await _seed_conversation(
+            app_conn, owner_user_id=stranger, title="the stranger's own"
+        )
+        await _group_into(app_conn, conversation_id=theirs, project_id=foreign_project)
+        await _seed_conversation(app_conn, owner_user_id=owner, title="mine, ungrouped")
+
+    client = client_factory(_claims(sub=owner))
+    resp = client.get(_person_list_path(project_id=foreign_project), headers=_BEARER)
+
+    assert resp.status_code == 200, (
+        f"a foreign project id MUST be an empty page, never a 403 — a 403 would confirm it "
+        f"exists. Got {resp.status_code}: {resp.text}"
+    )
+    assert resp.json()["conversations"] == [], f"MUST NOT return a foreign row; got {resp.json()!r}"
+
+
+# ---------------------------------------------------------------------------
+# Addendum 3 — el-titular-de-conjunto-vacio-alcanza-su-propio-historial
+#
+# THE CLASS OF USER THIS EXISTS FOR IS NOT AN EDGE CASE. `general-query-scope
+# §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error` names it
+# first-class: a *"Miembro de área cuyo Nivel no tenga ninguna carpeta habilitada
+# en ninguna área (§5.3)"*. That subject HAS an Area and a Level, is correctly
+# provisioned, and their authorized set is empty anyway — so the defect cannot be
+# closed by provisioning, and `authorize_scope` is forbidden from collapsing
+# *empty scope* with *unresolvable scope*.
+#
+# `project_ids=()` is what produces that profile here: `tests/conftest.py`'s
+# `_legacy_access_profile` translates `claims.project_ids` into
+# `AccessProfile.collection_ids` exactly.
+# ---------------------------------------------------------------------------
+
+
+def _empty_set_claims(sub: str) -> Claims:
+    """The §5.3 Miembro: correctly provisioned, and `collection_ids == ()`.
+
+    ``role="analyst"`` on purpose, so the subject DOES hold the platform
+    permissions. Otherwise a 403 could be blamed on a missing capability and the
+    tests below would not be about the collection axis at all — which is the one
+    thing they exist to isolate.
+    """
+    return _claims(sub=sub, project_ids=())
+
+
+async def test_owner_with_an_empty_authorized_set_can_open_their_own_conversation(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el dueño sin ninguna colección autorizada puede abrir lo suyo (A3)."""
+    owner = f"auth0|empty-open-{uuid.uuid4()}"
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(
+            app_conn, owner_user_id=owner, title="born from a General query"
+        )
+        for index in range(2):
+            await _seed_turn(
+                app_conn,
+                owner_user_id=owner,
+                conversation_id=conversation_id,
+                turn_index=index,
+                question=f"q{index}",
+            )
+
+    client = client_factory(_empty_set_claims(owner))
+    resp = client.get(_detail_path(conversation_id), headers=_BEARER)
+
+    assert resp.status_code == 200, (
+        f"a titleholder whose authorized set is EMPTY MUST be able to open their own "
+        f"conversation — never 403. Got {resp.status_code}: {resp.text}"
+    )
+    assert len(resp.json()["turns"]) == 2, (
+        f"and the turns MUST come back, or a 200 over an empty body would pass; got {resp.json()!r}"
+    )
+
+
+async def test_owner_with_an_empty_authorized_set_can_rename_their_own_conversation(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el dueño sin ninguna colección autorizada puede renombrar lo suyo (A3)."""
+    owner = f"auth0|empty-rename-{uuid.uuid4()}"
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(app_conn, owner_user_id=owner)
+
+    client = client_factory(_empty_set_claims(owner))
+    resp = client.patch(
+        _detail_path(conversation_id), json={"title": "Mine to name"}, headers=_BEARER
+    )
+
+    assert resp.status_code == 200, (
+        f"renaming what is YOURS MUST NOT require belonging to a collection — never 403. "
+        f"Got {resp.status_code}: {resp.text}"
+    )
+    assert resp.json()["title"] == "Mine to name"
+
+
+async def test_owner_with_an_empty_authorized_set_can_delete_their_own_conversation(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el dueño sin ninguna colección autorizada puede borrar lo suyo (A3).
+
+    WITHOUT THIS SCENARIO THE UNNESTING HAS NO KILLER. With ONE collection in
+    the set, the nested route and the unnested one behave identically and no
+    other test tells them apart: the owner simply names that collection in the
+    path. Only the EMPTY set distinguishes them, and it is precisely the state
+    §5.3 declares legal.
+
+    The row is created the way ``POST /query`` creates it — General, with
+    ``collection_id IS NULL`` — because that is the only way a conversation
+    comes into existence (there is no ``POST /conversations`` by design), and it
+    is what made the old state *"a permanently undeletable row"*.
+    """
+    owner = f"auth0|empty-delete-{uuid.uuid4()}"
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(app_conn, owner_user_id=owner)
+        for index in range(2):
+            await _seed_turn(
+                app_conn,
+                owner_user_id=owner,
+                conversation_id=conversation_id,
+                turn_index=index,
+                question=f"q{index}",
+            )
+
+    client = client_factory(_empty_set_claims(owner))
+    resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
+
+    assert resp.status_code == 204, (
+        f"the owner of an EMPTY authorized set MUST be able to destroy what they were "
+        f"allowed to create — a row that is creatable and not destroyable is exactly the "
+        f"state api/routers/conversations.py declares 'actively WRONG'. Got "
+        f"{resp.status_code}: {resp.text}"
+    )
+
+    async with app_conn.begin():
+        still_there = await _conversation_row_exists(
+            app_conn, owner_user_id=owner, conversation_id=conversation_id
+        )
+        remaining = await _turn_count(
+            app_conn, owner_user_id=owner, conversation_id=conversation_id
+        )
+    assert not still_there, "the conversation MUST be gone"
+    assert remaining == 0, f"and its two turns with it; found {remaining}"
+
+
+async def test_owner_with_collections_completes_the_same_lifecycle(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: control positivo — un titular con colecciones sigue teniendo el mismo ciclo.
+
+    Without this control, an implementation that BROKE the ordinary case in
+    order to fix the empty one passes every test above.
+    """
+    owner = f"auth0|with-collections-{uuid.uuid4()}"
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="area bound"
+        )
+        await _seed_turn(
+            app_conn,
+            owner_user_id=owner,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="q0",
+        )
+
+    client = client_factory(_claims(sub=owner))
+
+    assert conversation_id in _ids(client.get(_person_list_path(), headers=_BEARER))
+    assert client.get(_detail_path(conversation_id), headers=_BEARER).status_code == 200
+    assert (
+        client.patch(
+            _detail_path(conversation_id), json={"title": "renamed"}, headers=_BEARER
+        ).status_code
+        == 200
+    )
+    assert client.delete(_detail_path(conversation_id), headers=_BEARER).status_code == 204
+
+    async with app_conn.begin():
+        still_there = await _conversation_row_exists(
+            app_conn, owner_user_id=owner, conversation_id=conversation_id
+        )
+    assert not still_there, "the delete MUST destroy the row for an ordinary owner too"
+
+
+async def test_an_empty_set_subject_still_cannot_reach_another_owners_conversation(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: la frontera de propietario NO se relaja (A3).
+
+    THE CONTROL THAT STOPS THIS REQUIREMENT FROM BEING READ AS AN OPENING, and
+    it is a security boundary, so it is also covered by mutation. The set of
+    reachable rows did not change: it is *the caller's own*, and
+    ``tenant_owner_isolation_conversations`` (``org_id`` + ``owner_user_id``,
+    ``FORCE``) enforces that in the DATABASE. Removing the collection check
+    could not widen it, and this asserts that literally.
+
+    404 and never 403, for the standard existence-oracle reason: a 403 would
+    confirm somebody else's conversation exists.
+    """
+    owner = f"auth0|the-owner-{uuid.uuid4()}"
+    stranger = f"auth0|empty-stranger-{uuid.uuid4()}"
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(
+            app_conn, owner_user_id=owner, title="not the stranger's"
+        )
+        await _seed_turn(
+            app_conn,
+            owner_user_id=owner,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="q0",
+        )
+
+    client = client_factory(_empty_set_claims(stranger))
+
+    _assert_problem_json(client.get(_detail_path(conversation_id), headers=_BEARER), 404)
+    _assert_problem_json(
+        client.patch(_detail_path(conversation_id), json={"title": "mine now"}, headers=_BEARER),
+        404,
+    )
+    _assert_problem_json(client.delete(_detail_path(conversation_id), headers=_BEARER), 404)
+
+    async with app_conn.begin():
+        still_there = await _conversation_row_exists(
+            app_conn, owner_user_id=owner, conversation_id=conversation_id
+        )
+        remaining = await _turn_count(
+            app_conn, owner_user_id=owner, conversation_id=conversation_id
+        )
+    assert still_there, "the owner's conversation MUST survive untouched"
+    assert remaining == 1, f"and so MUST its turn; found {remaining}"
+
+
+async def test_a_subject_with_no_content_capability_can_use_all_own_conversation_routes(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: un sujeto sin ninguna capacidad de contenido ejerce las cinco rutas.
+
+    POSITIVE CONTROL of ``test_owner_scoped_handlers_demand_no_named_permission``,
+    and the one that makes it more than a signature read: reading the demand off
+    a dependency does not prove the request arrives. An implementation that
+    gated ANY of the four on a capability fails here and passes there.
+
+    ``role="viewer"`` translates to a Miembro with ZERO platform permissions
+    (``tests/conftest.py``), which is exactly the subject a capability gate
+    would lock out of its own history. ``POST .../share`` is deliberately NOT in
+    this list: sharing IS a capability, and its 403 for this subject is the
+    correct answer, pinned by ``test_share_forbidden_when_permission_is_off``.
+    """
+    owner = f"auth0|no-capability-{uuid.uuid4()}"
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(
+            app_conn, owner_user_id=owner, title="a read-only subject's own"
+        )
+        await _seed_turn(
+            app_conn,
+            owner_user_id=owner,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="q0",
+        )
+
+    client = client_factory(_claims(sub=owner, role="viewer"))
+
+    listing = client.get(_person_list_path(), headers=_BEARER)
+    assert listing.status_code == 200, f"list: {listing.text}"
+    assert conversation_id in _ids(listing)
+
+    detail = client.get(_detail_path(conversation_id), headers=_BEARER)
+    assert detail.status_code == 200, f"detail: {detail.text}"
+
+    renamed = client.patch(
+        _detail_path(conversation_id), json={"title": "still mine"}, headers=_BEARER
+    )
+    assert renamed.status_code == 200, f"rename: {renamed.text}"
+
+    deleted = client.delete(_detail_path(conversation_id), headers=_BEARER)
+    assert deleted.status_code == 204, (
+        f"a subject with no content capability MUST be able to delete its own conversation — "
+        f"gating it would leave that subject with a permanently undeletable row: "
+        f"{deleted.text}"
+    )
+
+
+async def test_person_scoped_list_does_not_require_an_admin_subject(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el listado por persona no exige ser administrador.
+
+    This scenario exists because the failure mode is SILENT IN THE WRONG
+    DIRECTION: wiring the route with ``require_org()`` leaves it green for
+    whoever writes it — they test with an admin token — and 403 for every
+    Member, locking a person's own history behind an administration permission.
+    """
+    owner = f"auth0|plain-member-{uuid.uuid4()}"
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(app_conn, owner_user_id=owner)
+
+    # `role="viewer"` is a Miembro with ZERO platform permissions and, crucially,
+    # `is_admin=False`. `require_org()`/`require_admin_subject()` would both 403.
+    client = client_factory(_claims(sub=owner, role="viewer", project_ids=()))
+    resp = client.get(_person_list_path(), headers=_BEARER)
+
+    assert resp.status_code == 200, (
+        f"an area Member with no administration permission MUST see their own history: "
+        f"{resp.status_code} {resp.text}"
+    )
+    assert conversation_id in _ids(resp), (
+        f"and the conversation MUST be in it, or a 200 over an empty list would pass; got "
+        f"{resp.json()!r}"
     )

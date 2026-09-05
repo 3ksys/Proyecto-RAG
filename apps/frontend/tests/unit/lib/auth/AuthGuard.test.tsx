@@ -36,8 +36,11 @@ const VALID_JWT = makeJwt({ sub: "u-1", jti: "jti-xyz", exp: 9999999999 });
 const ME_ACTIVE: MeResponse = {
   org_id: "org-1",
   status: "active",
-  project_ids: ["p-1"],
-  roles: { "p-1": "analyst" },
+  // PR2b: el gate de sesion perdio el disyunto `project_ids`, asi que un
+  // `/me` sin `area_access` y sin `is_admin` ahora es NO-ACCESO. Estas
+  // fixtures miden otra cosa (el flujo OIDC, el guard de ruta), asi que
+  // declaran acceso para no fallar por una razon que no es la suya.
+  area_access: [{ area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"] }],
 };
 
 /** Stubs global fetch to answer GET /me (setSession calls it via raw fetch). */

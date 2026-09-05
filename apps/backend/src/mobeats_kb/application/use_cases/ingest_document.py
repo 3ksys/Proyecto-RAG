@@ -38,7 +38,7 @@ from mobeats_kb.domain.entities.chunk import Chunk
 from mobeats_kb.domain.value_objects.enums import SourceType
 from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, SourceId
 from mobeats_kb.ports.chunk_repository_port import ChunkRepositoryPort
-from mobeats_kb.ports.search_port import DEFAULT_INDEX
+from mobeats_kb.ports.search_port import COLLECTION_FILTER_FIELD, DEFAULT_INDEX
 from mobeats_kb.ports.storage_port import StoragePort
 
 if TYPE_CHECKING:
@@ -410,7 +410,7 @@ class IngestDocumentUseCase:
 
         # Step 6d — B4.7 (D8): index each chunk in OpenSearch AFTER persist_chunks.
         # doc_id = chunk.id (idempotent — reproceso no duplica, D8).
-        # Metadata multi-tenant: org_id, project_id, source_id, chunk_index, language.
+        # Metadata multi-tenant: org_id, collection_id, source_id, chunk_index, language.
         # Fails → propagates → rollback PG + Source 'failed' (same dead-letter as embed).
         if self._search_port is not None:
             # Keep OpenSearch consistent with PG (the source of truth): remove ANY prior
@@ -441,7 +441,7 @@ class IngestDocumentUseCase:
                             {
                                 "text": chunk.text,
                                 "org_id": str(chunk.org_id.value),
-                                "project_id": str(chunk.project_id.value),
+                                COLLECTION_FILTER_FIELD: str(chunk.project_id.value),
                                 "source_id": str(chunk.source_id.value),
                                 # B5 F3: index source_url so BM25-only (lexical) hits can
                                 # be cited at retrieval time. pgvector chunks carry

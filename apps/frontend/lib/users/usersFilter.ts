@@ -1,25 +1,49 @@
 /**
- * usersFilter.ts — pure client-side "Rol" filtering for the "Usuarios" table
- * (Figma migration ledger D.1; real backend wiring in identity-authz-and-areas,
- * task 5.9).
+ * usersFilter.ts — filtrado puro por SUJETO para la tabla "Usuarios".
  *
- * `GET /users` has no `?role=` query param, so filtering stays client-side over
- * the already-fetched list (`useUsers`), same shape `lib/sourcesFilter.ts`
- * already established for its own client-side filters: pure and total — no
- * input (including an empty array) throws or returns `undefined`.
+ * `GET /users` no tiene ningún query param de filtrado, así que el filtro vive
+ * del lado del cliente sobre la lista ya traída (`useUsers`), misma forma que
+ * `lib/sourcesFilter.ts`: puro y total — ninguna entrada, ni la lista vacía,
+ * tira ni devuelve `undefined`.
  *
- * CORRECTION (task 5.9): the "Responsable" filter is REMOVED along with the
- * `responsible` field — verified against the real `GET /users` response
- * (`UserManagementRow`, `types/api.ts`): no such concept exists on the backend.
- * `filterUsersByRoleAndResponsible` is renamed to `filterUsersByRole`.
+ * PR3b: `filterUsersByRole` MURIÓ CON EL ENUM, Y NO ES UN RENOMBRE
+ * ----------------------------------------------------------------
+ * El eje viejo era UN valor ordenado por usuario. El nuevo es una disyunción de
+ * tres estados —Administrador, Miembro de un Área concreta, o **sin asignar**—
+ * y ese tercero es un valor FILTRABLE que antes no existía: `role: "none"` sólo
+ * aparecía bajo "Todos". Es el filtro que la pantalla más necesita, porque es
+ * la lista de trabajo del administrador: a quién le falta acceso.
+ *
+ * Las opciones del filtro las deriva `subjectFilterOptions` de las filas
+ * cargadas, y es correcto. Las opciones ASIGNABLES del alta no —salen de
+ * `GET /areas`—: ver `lib/users/userSubject.ts`.
  */
 
-import type { UserRecord, UserRole } from "@/types/users";
+import { subjectState } from "@/lib/users/userSubject";
+import type { SubjectFilterValue } from "@/lib/users/userSubject";
+import type { UserRecord } from "@/types/users";
 
-export function filterUsersByRole(
+export function filterUsersBySubject(
   users: UserRecord[],
-  roleFilter: UserRole | "all"
+  filter: SubjectFilterValue
 ): UserRecord[] {
-  if (roleFilter === "all") return users;
-  return users.filter((user) => user.role === roleFilter);
+  if (filter === "all") return users;
+  if (filter === "admin") {
+    return users.filter((user) => subjectState(user.subject) === "admin");
+  }
+  if (filter === "unassigned") {
+    return users.filter((user) => subjectState(user.subject) === "unassigned");
+  }
+
+  // `area:<uuid>` — se compara el ID y NO el nombre: dos Áreas pueden llamarse
+  // parecido, y filtrar por nombre mezclaría gente de organigramas distintos.
+  // El `subjectState === "member"` no es redundante con `area_id`: un Admin
+  // tiene los cinco campos de área en `null`, pero una fila con Sub-área y sin
+  // Nivel DERIVA un `area_id` en `GET /users` (`COALESCE(lv.area_id, sa.area_id)`)
+  // sin tener ningún grant — devolverla bajo un filtro de Área afirmaría un
+  // acceso que no existe.
+  const areaId = filter.slice("area:".length);
+  return users.filter(
+    (user) => subjectState(user.subject) === "member" && user.subject.area_id === areaId
+  );
 }

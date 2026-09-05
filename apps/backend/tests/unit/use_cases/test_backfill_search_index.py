@@ -32,6 +32,7 @@ from mobeats_kb.application.use_cases.backfill_search_index import (
     BackfillSearchIndexUseCase,
 )
 from mobeats_kb.ports.chunk_index_reader_port import IndexableChunk
+from mobeats_kb.ports.search_port import COLLECTION_FILTER_FIELD
 
 _ORG_A = "11111111-1111-1111-1111-111111111111"
 _ORG_B = "22222222-2222-2222-2222-222222222222"
@@ -45,7 +46,7 @@ def _chunk(
     return IndexableChunk(
         id=chunk_id,
         org_id=org,
-        project_id=proj,
+        collection_id=proj,
         source_id=src,
         text=f"texto de {chunk_id}",
         source_url=f"https://x/{src}",
@@ -112,16 +113,16 @@ def _uc(reader: _FakeReader, search: _FakeSearch) -> BackfillSearchIndexUseCase:
 async def test_documento_usa_los_ids_de_la_fila_no_los_del_loop() -> None:
     """La RLS aísla por org pero NO por project: usar la variable de scope mezcla proyectos.
 
-    El org A tiene chunks de DOS proyectos. Si el use case arma el doc con un project_id
-    de scope, ambos quedarían bajo el mismo — y sin ningún error.
+    El org A tiene chunks de DOS colecciones. Si el use case arma el doc con un
+    collection_id de scope, ambos quedarían bajo el mismo — y sin ningún error.
     """
     reader = _FakeReader({_ORG_A: {"s1": [_chunk("c1", proj=_PROJ_1), _chunk("c2", proj=_PROJ_2)]}})
     search = _FakeSearch()
 
     await _uc(reader, search).run(org_ids=[_ORG_A])
 
-    assert search.docs["c1"]["project_id"] == _PROJ_1
-    assert search.docs["c2"]["project_id"] == _PROJ_2
+    assert search.docs["c1"][COLLECTION_FILTER_FIELD] == _PROJ_1
+    assert search.docs["c2"][COLLECTION_FILTER_FIELD] == _PROJ_2
 
 
 async def test_documento_tiene_exactamente_los_campos_de_la_ingesta() -> None:
@@ -137,7 +138,7 @@ async def test_documento_tiene_exactamente_los_campos_de_la_ingesta() -> None:
     assert set(search.docs["c1"]) == {
         "text",
         "org_id",
-        "project_id",
+        COLLECTION_FILTER_FIELD,
         "source_id",
         "source_url",
         "chunk_index",

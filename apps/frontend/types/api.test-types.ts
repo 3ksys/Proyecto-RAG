@@ -39,19 +39,40 @@ import type {
 // QueryRequest — correct shape
 // ---------------------------------------------------------------------------
 const queryReq: QueryRequest = {
-  project_id: "proj-123",
+  scope_kind: "general",
   question: "What is the project status?",
   top_k: 10,
   conversation_id: null,
 };
 
+// An area-scoped request carries its area beside the kind.
+const queryReqArea: QueryRequest = {
+  scope_kind: "area",
+  area_id: "area-1",
+  question: "What is the project status?",
+  conversation_id: null,
+};
+void queryReqArea;
+
 // QueryRequest minimal (top_k is optional; conversation_id is required —
 // explicit null for a brand-new conversation, figma-conversation-domain 1.1/1.2)
+// `scope_kind` is optional too: absent resolves to General server-side.
 const queryReqMinimal: QueryRequest = {
-  project_id: "proj-abc",
   question: "Hello",
   conversation_id: null,
 };
+
+// PR3c unidad 3.5 — `project_id` is NOT a POST /query body field. Same guard as
+// CreateSourceRequest below: the whole point of removing it is that a leftover
+// would be dropped in silence, so nothing at runtime can catch a regression here.
+const _badQueryRequest: QueryRequest = {
+  scope_kind: "general",
+  question: "Hello",
+  conversation_id: null,
+  // @ts-expect-error project_id must not be a QueryRequest body field
+  project_id: "proj-abc",
+};
+void _badQueryRequest;
 
 // ---------------------------------------------------------------------------
 // QuerySource — correct shape
@@ -118,14 +139,14 @@ const queryRespLowConf: QueryResponse = {
 // QueryRequest / QueryResponse — conversation identity fields (figma-conversation-domain 1.1/1.2)
 // ---------------------------------------------------------------------------
 const queryReqWithConversation: QueryRequest = {
-  project_id: "proj-123",
+  scope_kind: "general",
   question: "What is the project status?",
   top_k: 10,
   conversation_id: null,
 };
 
 const queryReqFollowUp: QueryRequest = {
-  project_id: "proj-123",
+  scope_kind: "general",
   question: "And after that?",
   conversation_id: "conv-1",
 };
@@ -143,12 +164,38 @@ const queryRespWithIdentity: QueryResponse = {
 // ---------------------------------------------------------------------------
 // Conversation / ConversationDetail / ConversationTurn — figma-conversation-domain 1.1/1.2
 // ---------------------------------------------------------------------------
+// A GROUPED conversation: `project_id` names the personal project the owner put
+// it in. UC-P3 ("quitar del proyecto") needs this half of the pair and the
+// client cannot reconstruct it from anything else the API returned.
 const conversation: Conversation = {
   id: "conv-1",
   title: "First conversation",
   updated_at: "2026-08-21T00:00:00Z",
   message_count: 2,
+  project_id: "pp-1",
 };
+
+// An UNGROUPED conversation carries an EXPLICIT null, not an absent key. That is
+// the whole point of typing the field `string | null` rather than optional:
+// `undefined` would collapse "not grouped" into "the server did not send it",
+// and that is exactly the distinction the row's menu decides on.
+const conversationUngrouped: Conversation = {
+  id: "conv-2",
+  title: "Not in any project",
+  updated_at: "2026-08-21T00:02:00Z",
+  message_count: 0,
+  project_id: null,
+};
+
+// NEGATIVE fixture — `project_id` is REQUIRED. Kept on ONE line so the type
+// error lands on the line immediately after the directive.
+// @ts-expect-error Conversation must carry project_id
+const _badConversationWithoutProjectId: Conversation = { id: "conv-3", title: "x", updated_at: "2026-08-21T00:00:00Z", message_count: 0 };
+
+// NEGATIVE fixture — `project_id` must be `string | null`, never `undefined`.
+// An optional field would accept this and make the two states indistinguishable.
+// @ts-expect-error project_id must not be undefined
+const _badConversationUndefinedProjectId: Conversation = { id: "conv-4", title: "x", updated_at: "2026-08-21T00:00:00Z", message_count: 0, project_id: undefined };
 
 // ConversationTurn — answer is nullable (RAG failure), both confidence fields present.
 const conversationTurnAnswered: ConversationTurn = {
@@ -283,13 +330,12 @@ const createSourceResp: CreateSourceResponse = {
 const claims: Claims = {
   sub: "user-uuid-123",
   org_id: "org-456",
-  project_ids: ["proj-1", "proj-2"],
-  roles: {
-    "proj-1": "analyst",
-    "proj-2": "viewer",
-  },
   jti: "jti-abc-123",
   exp: 1717000000,
+  // PR2b: el eje de autorizacion del sujeto reemplaza a `project_ids`/`roles`.
+  is_admin: false,
+  platform_permissions: ["gestionar_fuentes_propias"],
+  admin_permissions: [],
 };
 
 // ---------------------------------------------------------------------------
@@ -440,6 +486,9 @@ export {
   queryReqFollowUp,
   queryRespWithIdentity,
   conversation,
+  conversationUngrouped,
+  _badConversationWithoutProjectId,
+  _badConversationUndefinedProjectId,
   conversationDetail,
   conversationTurnAnswered,
   conversationTurnNullAnswer,

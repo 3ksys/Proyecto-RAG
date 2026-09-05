@@ -39,7 +39,6 @@ describe("ConversationInlineRenameField", () => {
     mockRename();
     render(
       <ConversationInlineRenameField
-        projectId="p-1"
         conversationId="c-1"
         initialTitle="Titulo original"
         onDone={vi.fn()}
@@ -56,7 +55,6 @@ describe("ConversationInlineRenameField", () => {
     const onDone = vi.fn();
     render(
       <ConversationInlineRenameField
-        projectId="p-1"
         conversationId="c-1"
         initialTitle="Titulo original"
         onDone={onDone}
@@ -76,7 +74,6 @@ describe("ConversationInlineRenameField", () => {
     const onDone = vi.fn();
     render(
       <ConversationInlineRenameField
-        projectId="p-1"
         conversationId="c-1"
         initialTitle="Titulo original"
         onDone={onDone}
@@ -96,7 +93,6 @@ describe("ConversationInlineRenameField", () => {
     const onDone = vi.fn();
     render(
       <ConversationInlineRenameField
-        projectId="p-1"
         conversationId="c-1"
         initialTitle="Titulo original"
         onDone={onDone}
@@ -116,7 +112,6 @@ describe("ConversationInlineRenameField", () => {
     const onDone = vi.fn();
     render(
       <ConversationInlineRenameField
-        projectId="p-1"
         conversationId="c-1"
         initialTitle="Titulo original"
         onDone={onDone}
@@ -136,7 +131,6 @@ describe("ConversationInlineRenameField", () => {
     const onDone = vi.fn();
     render(
       <ConversationInlineRenameField
-        projectId="p-1"
         conversationId="c-1"
         initialTitle="Titulo original"
         onDone={onDone}

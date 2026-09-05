@@ -89,7 +89,7 @@ describe("useQueryKnowledge", () => {
       {
         method: "POST",
         body: JSON.stringify({
-          project_id: "p1",
+          scope_kind: "general",
           question: "¿qué es un acorde?",
           top_k: 10,
           conversation_id: null,
@@ -104,7 +104,7 @@ describe("useQueryKnowledge", () => {
   // existed only for ["sources", ...] keys anywhere in the tree
   // (useDeleteSource.ts:81,85, useUploadSource.ts:107,111); a brand-new
   // conversation never reached the sidebar without this.
-  it("test_query_knowledge_success_invalidates_conversations_query", async () => {
+  it("test_query_knowledge_success_invalidates_the_whole_conversations_prefix", async () => {
     vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
 
     const queryClient = new QueryClient({
@@ -126,8 +126,12 @@ describe("useQueryKnowledge", () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
+    // The FULL prefix, with no second segment. `/query` creates the
+    // conversation without a `collection_id`, so the mutation cannot know which
+    // filtered lists it affects: any narrower key is unsound BY CONSTRUCTION,
+    // not by oversight.
     expect(invalidateSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ queryKey: ["conversations", "p1"] })
+      expect.objectContaining({ queryKey: ["conversations"] })
     );
   });
 
@@ -138,18 +142,24 @@ describe("useQueryKnowledge", () => {
   // never by calling invalidateQueries directly — a direct call would only
   // prove TanStack's own prefix matching and pass vacuously regardless of
   // whether useQueryKnowledge invalidates anything at all.
-  it("test_conversations_prefix_invalidation_reaches_latest_query", async () => {
+  it("test_conversations_prefix_invalidation_reaches_latest_and_filtered_lists", async () => {
     vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
 
     const queryClient = new QueryClient({
       defaultOptions: { mutations: { retry: false } },
     });
-    queryClient.setQueryData(["conversations", "p1", "latest"], {
+    const cachedConversation = {
       id: "conv-1",
       title: "Existing conversation",
       updated_at: "2026-08-21T10:00:00Z",
       message_count: 1,
-    });
+    };
+    queryClient.setQueryData(["conversations", "me"], [cachedConversation]);
+    queryClient.setQueryData(["conversations", "me", "latest"], cachedConversation);
+    queryClient.setQueryData(
+      ["conversations", "collection", "col-1"],
+      [cachedConversation]
+    );
 
     const { result } = renderHook(() => useQueryKnowledge(), {
       wrapper: makeWrapper(queryClient),
@@ -165,9 +175,13 @@ describe("useQueryKnowledge", () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-    expect(
-      queryClient.getQueryState(["conversations", "p1", "latest"])?.isInvalidated
-    ).toBe(true);
+    for (const key of [
+      ["conversations", "me"],
+      ["conversations", "me", "latest"],
+      ["conversations", "collection", "col-1"],
+    ]) {
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+    }
   });
 
   // Task 2.4 — /query has its own SLA-derived tier (design.md D1: 15x the
@@ -249,7 +263,7 @@ describe("useQueryKnowledge", () => {
       {
         method: "POST",
         body: JSON.stringify({
-          project_id: "p1",
+          scope_kind: "general",
           question: "¿qué es un acorde?",
           top_k: 10,
           conversation_id: null,
@@ -281,7 +295,7 @@ describe("useQueryKnowledge", () => {
       {
         method: "POST",
         body: JSON.stringify({
-          project_id: "p1",
+          scope_kind: "general",
           question: "¿y después?",
           top_k: 10,
           conversation_id: "conv-1",
@@ -324,7 +338,10 @@ describe("useQueryKnowledge", () => {
 
     // What each invocation saw: `renderMarker` comes from the closure (props/state),
     // `issuedProjectId` comes from the forwarded variables.
-    const seen: Array<{ renderMarker: string; issuedProjectId: string }> = [];
+    // `issuedProjectId` mirrors `QueryInput['project_id']`, which A5 widened to
+    // `string | null` — the chat routes now mount with no selected collection, and
+    // `null` is the honest value for a person whose `GET /projects` returns `[]`.
+    const seen: Array<{ renderMarker: string; issuedProjectId: string | null }> = [];
 
     const { result, rerender } = renderHook(
       ({ renderMarker }: { renderMarker: string }) =>
@@ -357,6 +374,76 @@ describe("useQueryKnowledge", () => {
     expect(seen[0].renderMarker).toBe("render-after-switch");
     // Fact 2 — the variables are still the ones the mutation was issued with.
     expect(seen[0].issuedProjectId).toBe("p-issuing");
+  });
+
+  // -------------------------------------------------------------------------
+  // PR3c follow-up — THE SCOPE IS DECLARED, NOT INFERRED.
+  //
+  // PR3c moved POST /query's axis from a scalar collection id to the authorized
+  // SCOPE (`apps/backend/src/mobeats_kb/api/schemas/query.py`): `scope_kind` is
+  // "area" | "general" | absent, and ABSENT RESOLVES TO GENERAL. Pydantic drops
+  // unknown keys, so the old `{project_id, ...}` body kept returning 200 while
+  // silently resolving to General — a WIDER scope than the one the user picked,
+  // with nothing anywhere saying so.
+  //
+  // These two tests pin the declaration itself, and they are deliberately a PAIR:
+  //   - the first asserts the value that IS sent;
+  //   - the second asserts the key that is NOT.
+  // Only the first would still pass if `project_id` were left in the payload
+  // beside `scope_kind`, and a leftover `project_id` is exactly the shape that
+  // looks like it decides something and does not.
+  //
+  // This declares General ON PURPOSE. It does NOT restore the user's intent —
+  // that needs the "Área de consulta" selector (`general-query-scope`
+  // §"el selector de área no ofrece áreas sin ninguna carpeta habilitada",
+  // marked *a crear*), which is PR6a. What it buys is that an accidental General
+  // and a correct one stop being indistinguishable.
+  it("test_query_body_declares_general_scope_explicitly", async () => {
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      result.current.mutate({
+        project_id: "p1",
+        question: "q",
+        conversation_id: null,
+      });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    const [, init] = vi.mocked(apiClient).mock.calls[0] as [string, RequestInit, number];
+    const body = JSON.parse(init.body as string);
+    expect(body.scope_kind).toBe("general");
+  });
+
+  it("test_query_body_does_not_carry_a_scalar_collection_id", async () => {
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      result.current.mutate({
+        project_id: "p1",
+        question: "q",
+        conversation_id: null,
+      });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    const [, init] = vi.mocked(apiClient).mock.calls[0] as [string, RequestInit, number];
+    const body = JSON.parse(init.body as string);
+    // `project_id` is still a mutation INPUT (it keys the cache and identifies the
+    // issuing project for a late answer) — it is not a request FIELD.
+    expect(Object.keys(body).sort()).toEqual(
+      ["conversation_id", "question", "scope_kind", "top_k"].sort()
+    );
   });
 
   it("test_no_component_imports_api_client_directly", async () => {

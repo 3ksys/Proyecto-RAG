@@ -17,9 +17,40 @@
 // POST /query
 // ---------------------------------------------------------------------------
 
-/** Request body for POST /query (mirrors QueryRequest Pydantic schema). */
+/**
+ * Request body for POST /query (mirrors QueryRequest Pydantic schema).
+ *
+ * THE AXIS IS THE SCOPE, NOT A COLLECTION ID (PR3c unidad 3.5)
+ * ---------------------------------------------------------------------------
+ * `project_id` was REMOVED from the backend schema. It used to be the whole
+ * axis — `require()` authorized from it and retrieval filtered by exactly
+ * `{project_id}` — and it cannot survive, because a scope is 0..N collections
+ * (one area spans its sensitivity folders) and a scalar cannot name that.
+ *
+ * It is removed here rather than kept-and-ignored: Pydantic drops unknown keys,
+ * so a client still sending it gets a valid request that silently resolves to
+ * General — a WIDER scope than intended, with nothing saying so. A field that
+ * looks like it decides something and does not is worse than an absent one.
+ */
 export interface QueryRequest {
-  project_id: string;
+  /**
+   * The declared query scope: `"area"` (with `area_id`) or `"general"`.
+   *
+   * ABSENT RESOLVES TO GENERAL, server-side. `useQueryKnowledge` sends
+   * `"general"` EXPLICITLY anyway, so an accidental General and a chosen one
+   * are distinguishable in the request itself.
+   */
+  scope_kind?: "area" | "general";
+  /**
+   * The area to scope this query to. Required if and only if
+   * `scope_kind === "area"`. The two illegal shapes — an area naming no area, a
+   * General claiming one — are refused with 403 (an unresolvable scope is a
+   * negative AUTHORIZATION decision), NOT 422.
+   *
+   * Nothing sends this yet: it needs the "Área de consulta" selector
+   * (`general-query-scope`), which is PR6a.
+   */
+  area_id?: string;
   question: string;
   /** Number of source chunks to retrieve. Default 10, bounded 1..100. */
   top_k?: number;
@@ -94,12 +125,38 @@ export interface QueryResponse {
 // GET /projects/{project_id}/conversations, GET .../conversations/{id}
 // ---------------------------------------------------------------------------
 
-/** One conversation summary returned by GET /projects/{project_id}/conversations. */
+/**
+ * One conversation summary returned by `GET /conversations` (and by the
+ * collection-filtered `GET /projects/{project_id}/conversations`). It is also
+ * the body of a successful rename (`PATCH`) — the same projection on both.
+ *
+ * `project_id` IS THE PERSONAL PROJECT THAT GROUPS THE CONVERSATION, AND IT IS
+ * `string | null`, NEVER OPTIONAL
+ * ---------------------------------------------------------------------------
+ * The backend emits it ALWAYS, with `null` for a conversation that is not
+ * grouped (`conversation-endpoints`
+ * §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad).
+ * Typing it `string | undefined` or optional would make "not grouped"
+ * indistinguishable from "the server did not send it", and that is exactly the
+ * distinction UC-P3 uses to decide whether to OFFER the remove-from-project
+ * action. Same defect family as reading an absent `confidence` as
+ * `undefined` and then calling `.toFixed()` on it.
+ *
+ * It is NOT an area, and it MUST NOT be used to derive one. A personal project
+ * is the owner's grouper and can span several areas; the area is an access axis
+ * over the content. Deriving an area label from this field would fabricate the
+ * datum by another route — explicitly forbidden by `chat-query`
+ * §sidebar-area-label-requires-a-contract-that-today-does-not-exist.
+ *
+ * There is deliberately no `collection_id` here: nothing reads it from a list
+ * row, and adding it for symmetry would be inert structure.
+ */
 export interface Conversation {
   id: string;
   title: string;
   updated_at: string;
   message_count: number;
+  project_id: string | null;
 }
 
 /**
@@ -251,21 +308,50 @@ export interface CreateSourceResponse {
  *   `stores/authStore.ts`. The session token the backend signs carries neither
  *   claim at all (design D4), so "decodes straight from the JWT" would describe
  *   a source that is empty in the deployed mode.
- * - `org_id`, `project_ids`, `roles` are resolved from `GET /me` (see `MeResponse`
- *   below) — the JWT's custom claims for these are ignored even though the backend
- *   may still emit them during the S1→S2 transition.
+ * - `org_id` y el eje de autorización (`is_admin`/`platform_permissions`/
+ *   `admin_permissions`) se resuelven desde `GET /me` (ver `MeResponse` abajo) —
+ *   los custom claims del JWT se ignoran como fuente de permisos (ADR-038).
  *
- * Note: project_ids is string[] here (not tuple) — JSON does not have tuples.
- * roles: Record<string, string> — project_id → role name.
+ * PR2b: `project_ids`/`roles` SALIERON de esta interfaz. `/me` ya no los
+ * devuelve, así que dejarlos habría sido un campo que siempre llega vacío — y
+ * un `[]` no dice "este campo se retiró", dice "esta persona no es miembro de
+ * nada", que es peor que la ausencia.
  */
 export interface Claims {
   sub: string;
   org_id: string;
-  project_ids: string[];
-  /** Map of project_id → role (e.g. "analyst", "viewer", "org_admin"). */
-  roles: Record<string, string>;
   jti: string;
   exp: number;
+  /**
+   * PR2b — EL EJE DE AUTORIZACIÓN DEL FRONTEND, resuelto en `GET /me`.
+   *
+   * Reemplaza a `project_ids: string[]` + `roles: Record<string, string>`, que
+   * se retiraron con `role_grants`. No es un renombre: los dos viejos expresaban
+   * "en qué colecciones sos miembro y con qué TIER"; estos tres expresan "qué
+   * tipo de sujeto sos y qué capacidades nombradas tenés", que es un modelo
+   * distinto (sin orden entre permisos, y con los dos ejes disjuntos).
+   *
+   * `collection_ids` NO está acá, y es deliberado (design D7): el conjunto de
+   * colecciones accesibles existe en el backend —es lo que filtra el
+   * retrieval— y NO viaja al frontend. Por eso `useCan` no puede decidir sobre
+   * una colección concreta.
+   *
+   * Opcionales para que un frontend nuevo contra una api vieja no rompa la
+   * validación de la sesión; `canDo` los trata como vacíos, que es fail-closed.
+   */
+  is_admin?: boolean;
+  platform_permissions?: string[];
+  admin_permissions?: string[];
+  /**
+   * El Nivel del sujeto, para DISPLAY (la etiqueta del menú de usuario).
+   *
+   * Es la otra mitad de "qué es esta persona": `is_admin` responde por el
+   * sujeto Admin, esto por el sujeto Área+Nivel. NO es una fuente de permisos —
+   * `canDo` no lo lee— y por eso vive acá y no en un store aparte: sale del
+   * MISMO `GET /me` que el resto del sujeto, así que no puede quedar
+   * desactualizado respecto de él.
+   */
+  level?: LevelRef | null;
   /**
    * OIDC ID token claims — present when the IdP includes 'email profile' scope.
    * Optional: must NOT fail validation when absent (required fields: sub, jti, exp).
@@ -280,10 +366,13 @@ export interface Claims {
 
 /**
  * Response body for GET /me. Mirrors `MeResponse` in
- * `api/routers/identity.py`. `org_id`/`project_ids`/`roles` are resolved from
- * the database (`role_grants`), NOT from the JWT's custom claims — those are
- * now ignored as a source of permissions (frontend-auth delta, requirement
- * jwt-decodificado-a-claims). `status` reflects the `users` row's lifecycle
+ * `api/routers/identity.py`. Todo se resuelve desde la base, NUNCA desde los
+ * custom claims del JWT — ignorados como fuente de permisos (frontend-auth
+ * delta, requirement jwt-decodificado-a-claims; ADR-038).
+ *
+ * PR2b: `project_ids`/`roles` SALIERON del payload junto con `role_grants`
+ * (`design.md:271`). Es un cambio de contrato de API, no una omisión.
+ * `status` reflects the `users` row's lifecycle
  * (design D6: pending/active/inactive) — `pending` never reaches this
  * response (the backend auto-activates on first successful token use), so in
  * practice this is `"active"` or `"inactive"`.
@@ -291,8 +380,6 @@ export interface Claims {
 export interface MeResponse {
   org_id: string;
   status: string;
-  project_ids: string[];
-  roles: Record<string, string>;
   /**
    * The caller's own email, from their `users` row — the DISPLAY source for the
    * greeting and the user menu (google-idp-and-backend-session).
@@ -329,6 +416,63 @@ export interface MeResponse {
    * corrected and this copy was missed.)
    */
   display_name?: string;
+
+  // -------------------------------------------------------------------------
+  // areas-niveles-proyectos-mvp1 (PR2a) — el EJE NUEVO de acceso.
+  //
+  // PR2b: ES EL UNICO EJE. Convivia con `project_ids`/`roles` mientras
+  // (`api/routers/identity.py`'s `MeResponse`): `role_grants` era todavia la
+  // autoridad de los 13 endpoints con `require()` hasta PR2b. El eje viejo se
+  // retira en el mismo commit que migra esos endpoints.
+  //
+  // TODOS OPCIONALES, por la misma asimetria deliberada que `email` y
+  // `display_name`: esto es un tipo de cable y un despliegue rodante puede
+  // poner un frontend nuevo contra una api que precede a estos campos.
+  // Estrictos en lo que emitimos, tolerantes en lo que consumimos.
+  // -------------------------------------------------------------------------
+
+  /**
+   * Si el sujeto es Admin. El Admin NO tiene Area ni Nivel: es un sujeto
+   * distinto de la misma tabla de grants, y el resolver le concede el permiso
+   * minimo aunque no exista ninguna fila (design D5).
+   */
+  is_admin?: boolean;
+  /** El sujeto Area+Nivel. `null` mientras nadie se lo asigno — estado normal. */
+  level?: LevelRef | null;
+  /**
+   * DISPERSO: solo las areas con al menos una sensibilidad concedida. Los
+   * `collection_id` NO viajan (D7).
+   */
+  area_access?: AreaAccessEntry[];
+  /** Los permisos de plataforma ya RESUELTOS por el backend. */
+  platform_permissions?: string[];
+  /** Los permisos de administracion ya RESUELTOS por el backend. */
+  admin_permissions?: string[];
+}
+
+/**
+ * El sujeto Area+Nivel del usuario. Espeja `LevelRefResponse` del backend.
+ */
+export interface LevelRef {
+  area_id: string;
+  area_name: string;
+  level_number: number;
+  alias?: string | null;
+}
+
+/**
+ * Un area alcanzable con las sensibilidades concretas que el sujeto tiene.
+ * Espeja `AreaAccessResponse` del backend.
+ *
+ * `sensitivities` es `string[]` y no una union de literales A PROPOSITO: el
+ * catalogo de sensibilidades es del backend (el CHECK del DDL y el enum de
+ * dominio son su fuente), y un espejo local de literales es exactamente la
+ * clase de tabla duplicada que el delta de `frontend-auth` retira.
+ */
+export interface AreaAccessEntry {
+  area_id: string;
+  area_name: string;
+  sensitivities: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -504,26 +648,54 @@ export interface DuplicateSourceNameProblem extends ProblemDetail {
 // omission of role/status/idp_subject.
 // ---------------------------------------------------------------------------
 
-/** One row of `role_grants`, projected. Mirrors `RoleGrantOut`. */
-export interface RoleGrant {
-  scope_type: string;
-  scope_id: string | null;
-  role: string;
+/**
+ * El SUJETO de un usuario. Mirrors `UserSubjectOut`.
+ *
+ * PR3b — REEMPLAZA A `role` Y `grants`, Y NO ES UN RENOMBRE. `RoleGrant` y
+ * `UserManagementRow.role`/`.grants` se leían de `role_grants`, tabla que PR2b
+ * dropeó junto con el enum `Role`. **Este archivo era la raíz del 422**: el
+ * contrato de cable había cambiado y el frontend seguía mandando y leyendo el
+ * anterior.
+ *
+ * Los TRES estados son reales y distinguibles, y el tercero es el que importa:
+ *   - `is_admin: true` y los otros siete en `null` — el sujeto Admin.
+ *   - `is_admin: false` con `level_id` poblado — un Miembro de área.
+ *   - `is_admin: false` y todo en `null` — **sin sujeto asignado todavía**, que
+ *     es el estado NORMAL de un alta self-service. NO es un error, y la UI
+ *     tiene que poder dibujarlo (ver `lib/users/userSubject.ts`).
+ *
+ * Un objeto anidado y no ocho campos planos, por la misma razón que
+ * `AccessProfile`: los ocho se resuelven juntos, del mismo JOIN, y aplanarlos
+ * abre la puerta a que uno quede desactualizado respecto de los otros.
+ */
+export interface UserSubject {
+  is_admin: boolean;
+  area_id: string | null;
+  area_name: string | null;
+  subarea_id: string | null;
+  subarea_name: string | null;
+  level_id: string | null;
+  level_number: number | null;
+  level_alias: string | null;
 }
 
 /**
- * One row of the `GET /users` admin listing. Mirrors `UserManagementItem`.
- * `role` is the caller-facing ORG-scoped role summary, or `"none"` when the
- * user holds no org-scoped grant at all — never `idp_subject` (privacy-barred
- * on every projection in `api/schemas/users.py`).
+ * One row of the `GET /users` admin listing. Mirrors `UserManagementItem` —
+ * never `idp_subject` (privacy-barred on every projection in
+ * `api/schemas/users.py`), y desde PR2b tampoco `role` ni `grants`.
+ *
+ * La correspondencia campo a campo con el modelo Pydantic la verifica
+ * `tests/unit/lib/usersWireContract.test.ts` contra el archivo REAL del
+ * backend. Hace falta porque este archivo se mantiene a mano: un fixture
+ * tipado contra estas interfaces no caduca cuando el contrato cambia si las
+ * interfaces quedaron rancias con él.
  */
 export interface UserManagementRow {
   id: string;
   email: string;
   display_name: string;
   status: string;
-  role: string;
-  grants: RoleGrant[];
+  subject: UserSubject;
 }
 
 export interface ListUsersResponse {
@@ -531,24 +703,69 @@ export interface ListUsersResponse {
 }
 
 /**
- * Body for `POST /users`. MUST be exactly `{email, role}` — mirrors
- * `CreateUserRequest`'s own docstring: `display_name` is deliberately NOT part
- * of this contract (the handler derives it from the email's local part) and
- * there is no field for `status`/`active` at all (a created user is always
- * `pending`; activation happens on first login, never at creation).
+ * Body for `POST /users`. Mirrors `CreateUserRequest` + `SubjectAssignmentMixin`.
+ *
+ * PR3b — YA NO ES `{email, role}`, Y NO ES UN RENOMBRE
+ * ----------------------------------------------------
+ * Es nombre, apellido, email y la disyunción **Administrador / Área+Nivel**:
+ *
+ * - con `is_admin: true`, el cuerpo MUST NOT traer Área, Sub-área ni Nivel —el
+ *   servidor responde 422, no los ignora, así que mandarlos no es inocuo—;
+ * - sin la marca, el par `(area_id, level_id)` va **completo o ausente**, y la
+ *   Sub-área es opcional pero MUST NOT viajar sola.
+ *
+ * Los tres ids son `string | null` y NO opcionales: `null` es "sin sujeto" y es
+ * un valor significativo, no un campo que se puede omitir. `lib/users/memberSubjectDraft.ts`
+ * es el único lugar que traduce el borrador del formulario a esta forma.
+ *
+ * `display_name` sigue fuera del contrato —el servidor lo deriva, ahora de
+ * nombre + apellido en vez del local-part del email— y no hay ningún campo de
+ * `status`/`active`: el usuario nace `pending` y se activa en su primer login.
  */
 export interface CreateUserRequest {
+  first_name: string;
+  last_name: string;
   email: string;
-  role: string;
+  is_admin: boolean;
+  area_id: string | null;
+  subarea_id: string | null;
+  level_id: string | null;
 }
 
-/** Response for `POST /users` — the freshly created `pending` row. */
+/**
+ * Response for `POST /users` — the freshly created `pending` row.
+ *
+ * Lleva el SUJETO con la MISMA forma que una fila de `GET /users`, no los
+ * campos planos del request: quien acaba de crear un usuario y quien lista
+ * usuarios leen la misma estructura, así que no hay dos formas del mismo hecho
+ * que puedan divergir.
+ */
 export interface CreateUserResponse {
   id: string;
   email: string;
   display_name: string;
   status: string;
-  role: string;
+  subject: UserSubject;
+}
+
+/**
+ * Body for `PATCH /users/{user_id}`. Mirrors `AssignUserSubjectRequest` /
+ * `SubjectAssignmentMixin` (`api/schemas/users.py`) — SIN `is_admin`, y no es
+ * un olvido: el endpoint declara `extra="forbid"`, así que el CHECK
+ * `users_subject_shape` rechazaría un cuerpo que trajera el tipo de sujeto en
+ * vez de sólo escribirlo. Admin y Miembro son mutuamente excluyentes y cambiar
+ * de tipo necesita su propio requirement, todavía sin backend.
+ *
+ * El par `(area_id, level_id)` va completo o ausente — el mismo predicado que
+ * `CreateUserRequest`, escrito una vez en `lib/users/memberSubjectDraft.ts`
+ * (`SubjectPayload`, que esta interfaz espeja campo a campo). Los tres en
+ * `null` RETIRA el sujeto: es la rama "o ninguno" del par, y sin ella una
+ * asignación equivocada no se revierte por API.
+ */
+export interface AssignUserSubjectRequest {
+  area_id: string | null;
+  subarea_id: string | null;
+  level_id: string | null;
 }
 
 /**
@@ -566,6 +783,60 @@ export interface ListUsersDirectoryResponse {
 }
 
 // ---------------------------------------------------------------------------
+// Areas — GET /areas (areas-niveles-proyectos-mvp1, PR3b)
+//
+// El catalogo ASIGNABLE: las Areas de la organizacion con sus Niveles y sus
+// Sub-areas. Mirrors `api/schemas/areas.py` field-by-field.
+//
+// POR QUE ES UN ENDPOINT Y NO SE DERIVA DE `GET /users`
+// -----------------------------------------------------
+// Es una trampa de arranque con la firma de funcionar. Las opciones de FILTRO
+// se derivan de las filas cargadas y esta bien —solo se puede filtrar lo que se
+// cargo—, pero derivar las ASIGNABLES de la misma lista dejaria a la PRIMERA
+// persona de un Area sin poder ser creada nunca y a un Area recien creada
+// invisible. Las dos derivaciones se ven iguales y solo una es valida.
+// ---------------------------------------------------------------------------
+
+/**
+ * Un Nivel de un Area. Mirrors `AreaLevelOut`.
+ *
+ * `id` viaja porque es lo que `users.level_id` persiste. Los Niveles son fijos
+ * —3 por Area, creados con el Area— asi que sintetizarlos desde `level_number`
+ * PARECE seguro: produciria un id inexistente y un 422 `unknown area or level`.
+ * El catalogo devuelve los que HAY.
+ */
+export interface AreaLevel {
+  id: string;
+  level_number: number;
+  alias: string | null;
+}
+
+/** Una Sub-area — informativa y no filtrante. Mirrors `AreaSubareaOut`. */
+export interface AreaSubarea {
+  id: string;
+  name: string;
+}
+
+/**
+ * Un Area con sus Niveles y sus Sub-areas. Mirrors `AreaOut`.
+ *
+ * Las dos listas pueden venir VACIAS y ninguna es un caso teorico:
+ * `subareas: []` es el estado NORMAL de todo despliegue hoy —la tabla no tiene
+ * ningun escritor todavia— y `levels: []` describe un Area creada sin sus
+ * Niveles.
+ */
+export interface Area {
+  id: string;
+  name: string;
+  levels: AreaLevel[];
+  subareas: AreaSubarea[];
+}
+
+export interface ListAreasResponse {
+  areas: Area[];
+}
+
+// ---------------------------------------------------------------------------
 // Conversation sharing — POST /projects/{project_id}/conversations/{id}/share
 // (identity-authz-and-areas, design.md D10 — copy/snapshot, not shared access)
 // ---------------------------------------------------------------------------
@@ -580,4 +851,40 @@ export interface ShareConversationRequest {
  *  conversation id, owned by the recipient. */
 export interface ShareConversationResponse {
   id: string;
+}
+
+// ---------------------------------------------------------------------------
+// /personal-projects — el agrupador ESTRICTAMENTE PERSONAL (PR4)
+// ---------------------------------------------------------------------------
+
+/**
+ * One personal project, exactly as every `/personal-projects` route returns it.
+ *
+ * NOT `ProjectInfo`. `ProjectInfo` (above) is a COLLECTION — the content axis
+ * `GET /projects` serves and `useProjects`/`projectStore`/`ProjectSelector`
+ * consume. The two shapes overlap on `{id, name}`, so pointing a collection
+ * call site at a personal project COMPILES CLEAN and produces a screen that
+ * offers personal projects as an upload destination, each of which 403s. The
+ * distinct type is what makes that a typecheck error instead of a runtime one.
+ *
+ * `updated_at` is part of the contract, not a convenience: it is the field the
+ * list order rests on, and the requirement
+ * `el-orden-de-la-lista-viaja-en-la-respuesta` says an order the client cannot
+ * reproduce from the payload MUST NOT be considered implemented.
+ *
+ * `pinned` is a BOOLEAN and stays one. §7.4 declares the ordering criterion
+ * BETWEEN pinned projects out of scope and forbids inventing it in apply; a
+ * `pinned_at` would express that total order by construction.
+ */
+export interface PersonalProject {
+  id: string;
+  name: string;
+  pinned: boolean;
+  /** ISO-8601 timestamp. The ordering field — see the note above. */
+  updated_at: string;
+}
+
+/** Response body for `GET /personal-projects`. */
+export interface ListPersonalProjectsResponse {
+  projects: PersonalProject[];
 }

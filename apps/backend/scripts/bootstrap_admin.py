@@ -1,4 +1,11 @@
-"""Bootstrap the first org_admin user — local/dev, idempotent CLI.
+"""Bootstrap the first administrator — local/dev, idempotent CLI.
+
+DOS EJES A LA VEZ, MIENTRAS DURE LA CADENA
+-------------------------------------------
+Marca `users.is_admin` (el sujeto del modelo MVP1, PR2a) **y** crea el grant
+`('org', NULL, 'org_admin')` (el eje viejo, que sigue siendo la autoridad de los
+13 endpoints con `require()` hasta PR2b). Los dos, no uno: retirar el grant
+antes de que esos endpoints migren dejaria al primer administrador sin acceso.
 
 WHY THIS EXISTS (design.md §7 "El bootstrap del primer admin")
 ------------------------------------------------------------------
@@ -20,14 +27,12 @@ constraint violation (identity-provisioning
 DO NOTHING`` on the user row, and the grant insert is likewise guarded so a
 re-run is a no-op, not a crash.
 
-``granted_by`` IS NULL FOR THIS GRANT, DELIBERATELY (design.md open question,
-resolved: nullable). There is no earlier admin to attribute it to.
-
 RLS NOTE
 --------
-Same as ``seed_tenant.py``: ``users``/``role_grants`` have ``FORCE ROW LEVEL
-SECURITY``, so the org GUC is set (``is_local=true``) inside the transaction
-before either INSERT, or the ``WITH CHECK`` on both tables rejects the write.
+Same as ``seed_tenant.py``: ``users`` has ``FORCE ROW LEVEL SECURITY``, so the
+org GUC is set (``is_local=true``) inside the transaction before the INSERT, or
+the ``WITH CHECK`` rejects the write. (Decia ``users``/``role_grants``: PR2b
+dropeo esa tabla y este script ya no la escribe.)
 
 RUN
 ---
@@ -99,44 +104,61 @@ async def bootstrap(email: str, org_id: str, display_name: str) -> None:
                 )
                 print(f"✓ usuario creado: id={user_id} email={email!r} status=pending")
 
-            grant_existing = await conn.fetchrow(
-                "SELECT id FROM role_grants WHERE user_id = $1 AND scope_type = 'org'",
+            # LA MARCA DE SUJETO ADMIN — areas-niveles-proyectos-mvp1, PR2a.
+            #
+            # Va en un UPDATE incondicional y no dentro del INSERT de arriba a
+            # proposito: la rama "el usuario ya existía" NO pasa por el INSERT,
+            # asi que marcarlo solo ahi dejaria sin marca a toda fila creada
+            # antes de este cambio — o sea a todo entorno ya bootstrapeado, que
+            # es justamente donde hace falta.
+            #
+            # `level_id`/`subarea_id` quedan NULL: §3 declara los tipos de
+            # sujeto mutuamente excluyentes, y `users_subject_shape` lo hace
+            # imposible de todos modos.
+            #
+            # `is_admin = true` es AHORA la marca completa, no una mitad. En
+            # PR2a convivia con un grant `org_admin` en `role_grants` porque esa
+            # tabla era la autoridad de los 13 endpoints; 2b.4 la dropea y este
+            # UPDATE queda como el unico escritor del sujeto Admin.
+            #
+            # Este script gana importancia con el cambio: como el
+            # aprovisionamiento self-service ya no concede nada (unidad 2a.6),
+            # es el UNICO camino para que exista el primer sujeto con capacidad
+            # de asignar sujetos. Antes era una conveniencia; ahora es el
+            # arranque en frio.
+            await conn.execute(
+                "UPDATE users SET is_admin = true WHERE id = $1 AND is_admin IS DISTINCT FROM true",
                 user_id,
             )
-            if grant_existing is not None:
-                print("✓ ya tenía un grant de alcance org — sin cambios en role_grants")
-            else:
-                # `granted_via` va EXPLÍCITO y no por el DEFAULT de la columna.
-                #
-                # self-service-tekiio-provisioning agregó
-                # `granted_via text NOT NULL DEFAULT 'admin' CHECK (IN ('admin','bootstrap',
-                # 'self_service'))` para que, el día que se acote el alcance del grant por
-                # defecto, alguien pueda encontrar EXACTAMENTE los auto-creados sin tocar los
-                # que un admin dio a mano.
-                #
-                # Dejarlo al default rompía eso de dos maneras a la vez: cada corrida futura
-                # de este script crearía un grant etiquetado `'admin'` —que es justo lo que NO
-                # es—, y el valor `'bootstrap'` del enum quedaría muerto sin haberse usado
-                # nunca. La línea de abajo ya imprimía "(bootstrap)", así que el mensaje y la
-                # columna se habrían contradicho.
-                #
-                # Distinto del mislabel que el diseño SÍ aceptó (D3): ése es la fila que ya
-                # existe, y no se puede corregir porque un `UPDATE` de migración corre bajo
-                # FORCE RLS sin GUC de org y afecta cero filas en silencio. Esto es un
-                # escritor que todavía puede escribir bien.
-                await conn.execute(
-                    """
-                    INSERT INTO role_grants
-                        (id, org_id, user_id, scope_type, role, granted_by, granted_via)
-                    VALUES ($1, $2, $3, 'org', 'org_admin', NULL, 'bootstrap')
-                    """,
-                    str(uuid.uuid4()),
-                    org_id,
-                    user_id,
-                )
-                print(
-                    "✓ grant creado: scope=org role=org_admin granted_by=NULL granted_via=bootstrap"
-                )
+            # SIN ACENTOS, y no es descuido. `test_bootstrap_admin_cli.py` lee
+            # este stdout con `subprocess.run(text=True)`, que decodifica con la
+            # codificacion local: en Windows es cp1252, donde el byte 0x81 NO
+            # existe. La "A" con tilde se codifica en UTF-8 como C3 81, asi que
+            # la decodificacion falla y subprocess devuelve `stdout=None` — con
+            # `returncode=0`. Medido: el test murio con
+            # `TypeError: argument of type 'NoneType' is not iterable`, que no
+            # nombra la causa por ningun lado. El "OK" en vez del tilde de
+            # verificacion sigue la misma regla.
+            print("OK marcado como sujeto Admin (is_admin=true, sin Area ni Nivel)")
+
+            # PR2b (2b.4): SALIO EL GRANT `('org', NULL, 'org_admin')`.
+            #
+            # Lo escribia este script porque `role_grants` era la autoridad de
+            # los 13 endpoints con `require()`, y sin el el primer administrador
+            # no llegaba a nada. Esa razon caduco: la unidad 2b.1 migro los 13 al
+            # `AccessProfile`, y lo que hace administrador al primer usuario es
+            # `users.is_admin = true`, que el UPDATE de arriba ya escribe. La
+            # tabla se dropea en esta misma unidad, asi que el INSERT tampoco
+            # podria correr.
+            #
+            # Es el punto N4 de "lo que PR2a no cerro, con destino": el delta de
+            # `identity-provisioning` ya declaraba este retiro, y PR2a lo dejo
+            # explicitamente para el commit que migrara los endpoints.
+            #
+            # Lo que NO cambia: este script sigue siendo el ARRANQUE EN FRIO. El
+            # aprovisionamiento self-service no concede nada (2a.6), asi que es
+            # el unico camino para que exista el primer sujeto con capacidad de
+            # asignar sujetos.
     finally:
         await conn.close()
 

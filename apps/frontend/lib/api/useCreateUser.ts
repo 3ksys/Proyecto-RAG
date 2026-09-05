@@ -2,10 +2,19 @@
  * useCreateUser.ts — TanStack Query mutation hook for `POST /users`
  * (identity-authz-and-areas, design.md §7 S3/S3b, task 5.9).
  *
- * The ONLY module that calls `POST /users`. Body is EXACTLY
- * `{email, role}` (`CreateUserRequest`, `types/api.ts`) — no `display_name`
- * (the handler derives it from the email's local part), no `active` (a
- * created user is always `status: "pending"`, never active at creation).
+ * The ONLY module that calls `POST /users`.
+ *
+ * PR3b: el cuerpo NO es `{email, role}` — es nombre, apellido, email y la
+ * disyunción Administrador / Área+Nivel (+Sub-área opcional). `display_name`
+ * sigue derivándose en el servidor, ahora de nombre + apellido; sigue sin haber
+ * ningún campo de `active` (el usuario nace `pending` y se activa en su primer
+ * login).
+ *
+ * El cuerpo se serializa TAL CUAL, sin limpiar ni completar nada. Los `null` de
+ * Área/Sub-área/Nivel son SIGNIFICATIVOS —"sin sujeto"— y con `is_admin: true`
+ * la diferencia es un 422: el servidor RECHAZA un administrador que trae
+ * Área/Nivel, no los ignora. Un hook que "normalizara" el cuerpo mandaría algo
+ * distinto de lo que el llamante armó.
  *
  * Invalidates `["users"]` on success, mirroring `useRenameConversation`'s
  * invalidate-on-success shape (`lib/api/useRenameConversation.ts`).

@@ -3,7 +3,7 @@
  *
  * Figma migration ledger D.1 ("usuarios - page", frame 943:23503,
  * openspec/metrics/figma-migration-ledger.json batch D). Wraps the Figma
- * table's header row (Nombre/Email/Rol/Estado — verified column mapping,
+ * table's header row (Nombre/Email/Acceso/Estado — verified column mapping,
  * see `UserTableRow.tsx`) around one `UserTableRow` per user, reusing the
  * `components/ui/table` primitive unchanged from ledger batch C.
  *
@@ -27,11 +27,13 @@ import type { UserRecord } from "@/types/users";
 export interface UsersTableProps {
   /** Already filtered + paginated — this component renders exactly what it is given. */
   users: UserRecord[];
+  /** Passed through to every `UserTableRow` — see its own docstring (PR3b unidad 5). */
+  onEditUser?: (user: UserRecord) => void;
 }
 
 const COLUMN_COUNT = 5;
 
-export function UsersTable({ users }: UsersTableProps) {
+export function UsersTable({ users, onEditUser }: UsersTableProps) {
   return (
     <div className="w-full overflow-hidden rounded-lg shadow-m3-1">
       <Table>
@@ -44,7 +46,7 @@ export function UsersTable({ users }: UsersTableProps) {
               Email
             </TableHead>
             <TableHead scope="col" className="border-b border-border px-4 py-[18px] text-left text-sm">
-              Rol
+              Acceso
             </TableHead>
             <TableHead
               scope="col"
@@ -71,7 +73,9 @@ export function UsersTable({ users }: UsersTableProps) {
               </td>
             </TableRow>
           ) : (
-            users.map((user) => <UserTableRow key={user.id} user={user} />)
+            users.map((user) => (
+              <UserTableRow key={user.id} user={user} onEditUser={onEditUser} />
+            ))
           )}
         </TableBody>
       </Table>

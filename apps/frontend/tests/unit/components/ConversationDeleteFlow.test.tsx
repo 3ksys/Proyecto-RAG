@@ -56,7 +56,6 @@ describe("ConversationDeleteFlow", () => {
     mockDelete();
     render(
       <ConversationDeleteFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="Como configuro una nota de credito"
         isActiveConversation={false}
@@ -77,7 +76,6 @@ describe("ConversationDeleteFlow", () => {
     const mutate = mockDelete();
     render(
       <ConversationDeleteFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="conversacion"
         isActiveConversation={false}
@@ -99,7 +97,6 @@ describe("ConversationDeleteFlow", () => {
     const onClose = vi.fn();
     render(
       <ConversationDeleteFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="conversacion"
         isActiveConversation={false}
@@ -117,7 +114,6 @@ describe("ConversationDeleteFlow", () => {
     mockDelete({ isPending: true });
     render(
       <ConversationDeleteFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="conversacion"
         isActiveConversation={false}
@@ -132,7 +128,6 @@ describe("ConversationDeleteFlow", () => {
     mockDelete({ isError: true, error: { status: 409 } });
     render(
       <ConversationDeleteFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="conversacion"
         isActiveConversation={false}
@@ -147,7 +142,6 @@ describe("ConversationDeleteFlow", () => {
     mockDelete({ isError: true, error: { timeout: true } });
     render(
       <ConversationDeleteFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="conversacion"
         isActiveConversation={false}
@@ -169,7 +163,6 @@ describe("ConversationDeleteFlow", () => {
     mockDelete({ mutate });
     render(
       <ConversationDeleteFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="conversacion"
         isActiveConversation
@@ -192,7 +185,6 @@ describe("ConversationDeleteFlow", () => {
     mockDelete({ mutate });
     render(
       <ConversationDeleteFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="conversacion"
         isActiveConversation={false}

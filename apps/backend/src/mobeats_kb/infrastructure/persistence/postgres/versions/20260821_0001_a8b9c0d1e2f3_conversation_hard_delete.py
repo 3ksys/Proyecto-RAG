@@ -33,7 +33,7 @@ Two ``GRANT DELETE`` statements. Nothing else.
   * NO FK change, NO new index, NO new column. In particular,
     ``conversation_messages`` does NOT gain a ``project_id`` column: the
     project axis is not covered by RLS on either table (see
-    ``conversation-endpoints/compuerta-de-tres-ejes-con-for-update-...`` — the
+    ``conversation-endpoints/compuerta-de-identidad-con-for-update-...`` — the
     application-level gate is what closes that axis, not this migration).
 
 THE PRIVILEGE IS THE FLAG

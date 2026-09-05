@@ -31,16 +31,38 @@ const VALID_JWT = makeJwt({ sub: "u-1", jti: "jti-xyz", exp: 9999999999 });
 const ME_ACTIVE: MeResponse = {
   org_id: "org-1",
   status: "active",
-  project_ids: ["p-1", "p-2"],
-  roles: { "p-1": "analyst", "p-2": "viewer" },
+  // PR2b: el eje de acceso viaja en la fixture y no en `mockMe`, porque hay
+  // tests que la resuelven a mano (el del estado `resolving` pasa el body a un
+  // `resolvePending`, sin tocar `mockMe`). Sin esto, ese test observa
+  // correctamente el `resolving` intermedio y despues falla en el `authed`
+  // final, con un sintoma que apunta al estado equivocado.
+  area_access: [{ area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"] }],
 };
 
 /** Stubs global fetch to answer GET /me with the given response body/status. */
+/**
+ * PR2b: el default de `area_access` es NO VACIO, y hace falta.
+ *
+ * El gate de sesion pasó de tres disyuntos a dos (`is_admin` o `area_access` no
+ * vacio): el tercero, `project_ids`, murio con `role_grants`. Decenas de tests
+ * de este archivo mockean `/me` sin nombrar ningun eje de acceso porque lo que
+ * miden es OTRA cosa —el token, el rehidratado, el logging— y antes pasaban
+ * porque llevaban `project_ids` por costumbre.
+ *
+ * Sin este default, esos tests fallan con `no_access` y el sintoma no nombra la
+ * causa. Con el, el que quiere probar "sin acceso" lo dice explicitamente
+ * (`area_access: []`), que es lo correcto: el caso interesante se declara, el
+ * caso de fondo no.
+ */
 function mockMe(body: MeResponse, ok = true, status = 200): ReturnType<typeof vi.fn> {
+  const withAccess: MeResponse = {
+    area_access: [{ area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"] }],
+    ...body,
+  };
   const fetchMock = vi.fn().mockResolvedValue({
     ok,
     status,
-    json: async () => body,
+    json: async () => withAccess,
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
@@ -114,7 +136,6 @@ describe("setSession — permissions resolved from GET /me, not the JWT payload"
       jti: "jti-xyz",
       exp: 9999999999,
       org_id: "decoy-org",
-      project_ids: ["decoy-p"],
       roles_json: JSON.stringify({ "decoy-p": "org_admin" }),
     });
     mockMe(ME_ACTIVE);
@@ -127,8 +148,6 @@ describe("setSession — permissions resolved from GET /me, not the JWT payload"
     expect(claims).toMatchObject({
       sub: "u-1",
       org_id: "org-1",
-      project_ids: ["p-1", "p-2"],
-      roles: { "p-1": "analyst", "p-2": "viewer" },
       jti: "jti-xyz",
       exp: 9999999999,
     });
@@ -181,7 +200,7 @@ describe("setSession — 'resolving' state while GET /me is in flight", () => {
 
 describe("setSession — GET /me resolves no_access", () => {
   it("test_set_session_no_access_when_status_is_inactive", async () => {
-    mockMe({ org_id: "org-1", status: "inactive", project_ids: ["p-1"], roles: {} });
+    mockMe({ org_id: "org-1", status: "inactive", area_access: [{ area_id: "a-1", area_name: "T", sensitivities: ["restringido"] }] });
 
     const result = await store.getState().setSession(VALID_JWT);
 
@@ -191,12 +210,114 @@ describe("setSession — GET /me resolves no_access", () => {
     expect(store.getState().accessToken).toBeNull();
   });
 
-  it("test_set_session_no_access_when_project_ids_is_empty", async () => {
-    mockMe({ org_id: "org-1", status: "active", project_ids: [], roles: {} });
+  it("test_set_session_no_access_when_no_axis_grants_anything", async () => {
+    // PR2b: ya no hay eje viejo que consultar. Sin `area_access` y sin ser
+    // Admin, es el UNICO estado que significa "sin acceso" — y ahora es el
+    // unico que existe, en vez de uno de tres.
+    mockMe({ org_id: "org-1", status: "active", area_access: [] });
 
     const result = await store.getState().setSession(VALID_JWT);
 
-    expect(result).toEqual({ ok: false, reason: "no_access", cause: "empty_project_ids" });
+    expect(result).toEqual({ ok: false, reason: "no_access", cause: "no_access_grants" });
+    expect(store.getState().status).toBe("anon");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// El gate de acceso mira los DOS ejes y el sujeto Admin (RISK-001 / C1).
+//
+// El PR que vacio el grant por default del self-service dejo a todo usuario
+// auto-aprovisionado con `project_ids: []`. Con un gate que solo miraba ese eje,
+// asignarle Area y Nivel —el UNICO remedio que el modelo nuevo ofrece— no lo
+// desbloqueaba: el frontend borraba la sesion y rebotaba a
+// `/login?error=no_project_access` para siempre.
+// ---------------------------------------------------------------------------
+
+describe("setSession — que significa 'tiene acceso' para cada tipo de sujeto", () => {
+  it("test_set_session_admits_an_admin_without_areas_or_projects", async () => {
+    // El arranque en frio: `bootstrap_admin` marca `is_admin` y el Admin existe
+    // ANTES de que exista cualquier configuracion de accesos. Exigirle
+    // `area_access` no vacio dejaria afuera a la unica persona que puede
+    // otorgarselo a los demas.
+    mockMe({
+      org_id: "org-1",
+      status: "active",
+      is_admin: true,
+      level: null,
+      area_access: [],
+    });
+
+    const result = await store.getState().setSession(VALID_JWT);
+
+    expect(result).toEqual({ ok: true });
+    expect(store.getState().status).toBe("authed");
+  });
+
+  it("test_set_session_admits_a_level_subject_with_area_access_and_no_projects", async () => {
+    // El remedio que el modelo nuevo SI ofrece: un Admin le asigna Area y Nivel.
+    // Sin esta rama el remedio no existe y el usuario queda fuera para siempre.
+    mockMe({
+      org_id: "org-1",
+      status: "active",
+      is_admin: false,
+      level: { area_id: "a-1", area_name: "Marketing", level_number: 2, alias: null },
+      area_access: [{ area_id: "a-1", area_name: "Marketing", sensitivities: ["restringido"] }],
+    });
+
+    const result = await store.getState().setSession(VALID_JWT);
+
+    expect(result).toEqual({ ok: true });
+    expect(store.getState().status).toBe("authed");
+  });
+
+  it("test_set_session_denies_a_member_without_area_access", async () => {
+    // INVERTIDO en PR2b (2b.5), y la inversion es el punto de la unidad.
+    //
+    // Este test se llamaba `test_set_session_still_admits_a_legacy_role_grants_user_without_area_access`
+    // y aseveraba lo CONTRARIO: que un usuario con `project_ids` no vacio y sin
+    // `area_access` entraba igual. Ese disyunto era deuda con fecha —existia
+    // para que nadie perdiera el login al mergearse PR2a— y la fecha era esta
+    // unidad: con `role_grants` dropeada, `project_ids` dejo de poblarse y de
+    // viajar en `/me`.
+    //
+    // Asi que la propiedad se invierte a proposito: un Miembro sin `area_access`
+    // y que no es Admin NO tiene acceso, y la sesion se limpia con la causa que
+    // dice cual es la accion de operador que lo arregla (un Admin le asigna Area
+    // y Nivel). Dejar el test viejo verde habria requerido conservar un eje
+    // muerto decidiendo el login.
+    mockMe({
+      org_id: "org-1",
+      status: "active",
+      is_admin: false,
+      level: null,
+      area_access: [],
+    });
+
+    const result = await store.getState().setSession(VALID_JWT);
+
+    expect(result).toEqual({
+      ok: false,
+      reason: "no_access",
+      cause: "no_access_grants",
+    });
+    expect(store.getState().status).toBe("anon");
+    expect(store.getState().claims).toBeNull();
+  });
+
+  it("test_set_session_denies_an_inactive_admin", async () => {
+    // `is_admin` no es un pase libre sobre el ciclo de vida de la cuenta: una
+    // cuenta desactivada esta desactivada aunque el sujeto sea Admin.
+    mockMe({
+      org_id: "org-1",
+      status: "inactive",
+      is_admin: true,
+      level: null,
+      area_access: [],
+    });
+
+    const result = await store.getState().setSession(VALID_JWT);
+
+    expect(result).toEqual({ ok: false, reason: "no_access", cause: "inactive_status" });
     expect(store.getState().status).toBe("anon");
   });
 });
@@ -597,7 +718,7 @@ describe("rehydrateFromSessionStorage", () => {
   });
 
   it("logs the cause when the stored token resolves no_access", async () => {
-    mockMe({ org_id: "org-1", status: "inactive", project_ids: [], roles: {} });
+    mockMe({ org_id: "org-1", status: "inactive" });
     const { rehydrateFromSessionStorage, SESSION_STORAGE_KEY } = await import(
       "@/stores/authStore"
     );

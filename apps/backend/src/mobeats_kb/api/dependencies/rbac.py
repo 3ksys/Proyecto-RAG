@@ -1,22 +1,41 @@
 """RBAC dependency factories — require(Action) and require_org(Action) (B3.2,
 design §3, §7 S3, G6).
 
-``require(action)`` is a dependency FACTORY: it takes a required action and
-returns a FastAPI dependency that composes authentication (B2 get_current_claims)
-with authorization (B2 RbacService) in a single declarative line per endpoint::
+``require(permission)`` is a dependency FACTORY: it takes the
+``permission_key`` the operation requires (or ``None`` for pure content reads)
+and returns a FastAPI dependency that composes authentication
+(B2 get_current_claims) with authorization (RbacService over the request's
+``AccessProfile``) in a single declarative line per endpoint::
 
-    claims: Claims = Depends(require(Action.WRITE))
+    claims: Claims = Depends(require("gestionar_fuentes_propias"))
 
-``require_org(action)`` (identity-authz-and-areas, design §7 S3) is the same
-shape for endpoints scoped to the ORGANIZATION rather than a project —
-authorizes against the caller's org-scoped grant and never resolves a
+``require_org(permission)`` (identity-authz-and-areas, design 7 S3) is the same
+shape for endpoints scoped to the ORGANIZATION rather than a collection --
+authorizes against an ADMIN named permission and never resolves a
 ``project_id``::
 
-    claims: Claims = Depends(require_org(Action.ADMIN))
+    claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios"))
+
+``require_admin_subject()`` is the third form: collection-scoped like
+``require()``, but it demands the ADMIN subject instead of a named permission.
+It exists only for the three endpoints none of the 11 keys of the requirement
+covers -- the declared, reversible hole, documented on
+``RbacService.authorize_admin_subject``.
+
+``require_scope(permission)`` (general-query-scope, PR3c unidad 3.4) is the
+FOURTH form, and the only one that hands the handler a VALUE rather than just
+``Claims``. Its axis is the query SCOPE -- one Area (its enabled folders) or
+General (every Area the subject reaches) -- which is 0..N collections, not the
+scalar one ``require()`` decides on. Like ``require_org()`` it MUST NOT resolve
+or demand a ``project_id`` anywhere in the request::
+
+    authorized: AuthorizedScope = Depends(require_scope())
 
 The generalized invariant this module now enforces: **every protected
-endpoint uses ``require()`` or ``require_org()``** —
-``tests/unit/test_require_dependency.py`` guards it.
+endpoint uses ``require()``, ``require_org()``, ``require_admin_subject()`` or
+``require_scope()``** -- ``tests/unit/test_require_dependency.py`` guards it.
+Las CUATRO son decisiones de autorizacion validas; lo que el guardrail prohibe
+es que un endpoint protegido no use NINGUNA.
 
 Design decisions (design §3, §7 S3):
 - Fail-closed: any failure in auth or RBAC raises a 401/403 exception. NEVER
@@ -61,15 +80,18 @@ Import-linter constraint: this file is in ``api/`` — it may import from
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from functools import lru_cache
 
 from fastapi import Depends, Request
 
-from mobeats_kb.api.middleware.auth import get_current_claims, get_current_org_role
+from mobeats_kb.api.middleware.auth import get_current_access_profile, get_current_claims
 from mobeats_kb.application.services.rbac import RbacService
-from mobeats_kb.domain.exceptions import ForbiddenError
+from mobeats_kb.domain.exceptions import ForbiddenError, ValidationError
 from mobeats_kb.domain.value_objects.ids import ProjectId
+from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.ports.auth_port import Claims
+from mobeats_kb.ports.identity_port import AccessProfile
 
 
 @lru_cache(maxsize=1)
@@ -142,177 +164,388 @@ async def _resolve_project_id(request: Request) -> str | None:
     return None
 
 
-def require(action: str) -> Callable[..., Awaitable[Claims]]:
-    """Dependency factory: compose auth + RBAC in one declarative line.
+def require(permission: str | None = None) -> Callable[..., Awaitable[Claims]]:
+    """Dependency factory: auth + autorizacion sobre UNA coleccion, en una linea.
 
-    Usage::
+    Uso::
 
         @router.post("/projects/{project_id}/sources", status_code=201)
         async def create_source(
             project_id: str,
-            claims: Claims = Depends(require(Action.WRITE)),
+            claims: Claims = Depends(require("gestionar_fuentes_propias")),
         ) -> ...:
             ...
 
-    The returned dependency ``_dep``:
-    1. Resolves ``Claims`` via ``get_current_claims`` (B2) — raises 401 if
-       the token is missing/invalid.
-    2. Resolves ``project_id`` from path or body.
-    3. Calls ``rbac.authorize(claims, action, ProjectId(project_id))`` — raises
-       ForbiddenError (→ 403) if the user is not a member or lacks the role.
-    4. Returns the verified ``Claims`` to the endpoint handler.
+    PR2b: el parametro paso de ``action`` (un tier del enum ``Role``) a
+    ``permission`` (un ``permission_key`` nombrado del catalogo de
+    ``domain/value_objects/access.py``), y ``None`` significa "solo lectura de
+    contenido": el conjunto resuelto de colecciones YA es la decision completa.
+    No es el tier mas bajo de una escalera -- es la ausencia de un eje. Ver el
+    docstring de ``RbacService`` para por que la escalera no podia sobrevivir.
 
-    FAIL-CLOSED (design §3): any exception in the chain propagates immediately.
-    There is NO try/except that could silently swallow a failure and let a
-    request through.
+    La dependencia devuelta ``_dep``:
+    1. Resuelve ``Claims`` via ``get_current_claims`` (B2) -- 401 si el token
+       falta o es invalido.
+    2. Resuelve el ``AccessProfile`` del request via
+       ``get_current_access_profile`` -- el conjunto de colecciones y los
+       permisos nombrados, leidos de POSTGRES por request y nunca del token
+       (ADR-038).
+    3. Resuelve el ``project_id`` del path o del body.
+    4. Llama ``rbac.authorize(...)`` -- 403 si la coleccion no esta en el
+       conjunto resuelto, o si falta el permiso nombrado.
+    5. Devuelve los ``Claims`` verificados al handler.
+
+    FAIL-CLOSED (design 3): cualquier excepcion de la cadena propaga. NO hay
+    ningun try/except que pueda tragarse una falla y dejar pasar el request.
 
     Args:
-        action: One of ``Action.READ``, ``Action.WRITE``, ``Action.DELETE``,
-            ``Action.ADMIN`` (from ``application.services.rbac``).
+        permission: el ``permission_key`` que la operacion exige, o ``None`` si
+            es solo lectura de contenido.
 
     Returns:
-        An async FastAPI dependency that resolves to ``Claims``.
+        Una dependencia async de FastAPI que resuelve a ``Claims``.
     """
 
     async def _dep(
         request: Request,
         claims: Claims = Depends(get_current_claims),
+        profile: AccessProfile = Depends(get_current_access_profile),
         rbac: RbacService = Depends(get_rbac_service),
     ) -> Claims:
-        """Inner async dependency — resolves project_id and authorizes.
+        """Dependencia interna -- resuelve project_id y autoriza.
 
-        SECURITY MODEL (design §7 S3 — fail-closed UNCONDITIONALLY):
-        El ``project_id`` SIEMPRE debe estar presente para un endpoint
-        protegido por ``require()`` — del path param
-        (``/projects/{project_id}/...``) o como campo REQUERIDO del body model.
-        Cuando falta en el body, quien contesta es ESTA función, con 403:
-        FastAPI resuelve las sub-dependencies ANTES de validar el body contra el
-        modelo Pydantic, así que Pydantic no llega a correr. Ver la nota de orden
-        corregido en el docstring del módulo, que es la fuente de verdad.
-
-        (Corregido 2026-08-25, READ-002: este párrafo seguía afirmando lo
-        contrario —"FastAPI/Pydantic devuelve 422 … ANTES de ejecutar esta
-        dependency — el orden correcto del design §3"— que es exactamente la
-        creencia que el docstring del módulo fue corregido para refutar. Un
-        docstring interno contradiciendo al de su propio módulo, sobre el orden
-        de ejecución del que depende el código de estado que ve el usuario, es
-        peor que no tener ninguno: los dos parecen autoridad.)
+        SECURITY MODEL (design 7 S3 -- fail-closed INCONDICIONAL):
+        El ``project_id`` SIEMPRE debe estar presente para un endpoint protegido
+        por ``require()`` -- del path param (``/projects/{project_id}/...``) o
+        como campo REQUERIDO del body model. Cuando falta en el body, quien
+        contesta es ESTA funcion, con 403: FastAPI resuelve las sub-dependencies
+        ANTES de validar el body contra el modelo Pydantic, asi que Pydantic no
+        llega a correr. Ver la nota de orden corregido en el docstring del
+        modulo, que es la fuente de verdad.
 
         ``_resolve_project_id`` devuelve ``None`` cuando el body no trae la key
-        O cuando el endpoint simplemente no tiene ningún project_id que
-        resolver. **Previamente** esta rama hacía ``return claims`` sin llamar
-        ``rbac.authorize`` — fail-OPEN, cerrado solo por el guardrail de abajo,
-        nunca por esta función. S3 agrega endpoints de alcance ORG (``GET
-        /users``, sin project_id en ningún lado), así que "inalcanzable hoy"
-        deja de ser cierto en el momento en que existen. Ahora ``project_id is
-        None`` lanza ``ForbiddenError`` INCONDICIONALMENTE, sin excepción: un
-        endpoint que necesita alcance de organización usa ``require_org()``,
+        O cuando el endpoint simplemente no tiene ningun project_id que
+        resolver. Esa rama lanza ``ForbiddenError`` INCONDICIONALMENTE: un
+        endpoint que necesita alcance de organizacion usa ``require_org()``,
         nunca ``require()`` con project_id opcional.
 
         El GUARDRAIL ``test_no_protected_endpoint_allows_optional_project_id``
         sigue existiendo y sigue fallando si CUALQUIER endpoint protegido por
-        ``require()`` no exige project_id (path o body requerido) — pero ya no
-        es la ÚNICA capa: es defensa en profundidad sobre una función que ahora
-        también es fail-closed por sí misma.
+        ``require()`` no exige project_id -- pero ya no es la UNICA capa: es
+        defensa en profundidad sobre una funcion que tambien es fail-closed por
+        si misma.
 
         EMPTY-``sub`` GUARD (conversation-domain-backend, design Decision 6).
-        Rejected HERE, before ``rbac.authorize`` and therefore before any
-        handler opens its transaction. Same treatment ``_resolve_project_id``
-        gives ``project_id=""`` right above: a falsy identity is not "absent",
-        it is invalid, and carrying it forward into SQL is what has to be
-        prevented.
+        Rechazado ACA, antes de autorizar y por lo tanto antes de que cualquier
+        handler abra su transaccion. Mismo tratamiento que
+        ``_resolve_project_id`` le da a ``project_id=""``: una identidad falsy no
+        es "ausente", es invalida, y lo que hay que evitar es arrastrarla al SQL.
 
-        WHY THE EDGE AND NOT RLS: with an empty ``sub`` the conversation
-        policies still fail closed — ``NULLIF(current_setting(
-        'app.current_user_id', true), '')`` is NULL and matches nothing — but
-        the caller would then get a 404 on a conversation that really is theirs,
-        or a 500 from a ``WITH CHECK`` violation on a write. Neither answer is
-        true. RLS contains; the edge is what fails LOUDLY.
+        POR QUE EN EL BORDE Y NO EN RLS: con un ``sub`` vacio las politicas de
+        conversaciones siguen cerrando --``NULLIF(current_setting(
+        'app.current_user_id', true), '')`` es NULL y no matchea nada-- pero el
+        llamante recibiria un 404 sobre una conversacion que SI es suya, o un
+        500 por violacion de ``WITH CHECK`` en una escritura. Ninguna de las dos
+        respuestas es verdadera. RLS contiene; el borde es lo que falla FUERTE.
 
-        WHY IN ``require`` AND NOT PER ROUTER: one guard covers ``/query``, the
-        four conversation routes and every protected endpoint added later. Five
-        per-router copies today is N tomorrow, and whoever forgets one ships an
-        RLS artefact instead of a 403.
-
-        WHY NOT INSIDE ``set_tenant_guc``: the ingest worker builds
-        ``Claims(sub="worker", ...)`` and shares that helper. Raising there would
-        couple a background worker to an HTTP status code. (Hardening the token
-        verifier instead — rejecting an empty ``sub`` in ``OidcAdapter`` — is
-        correct in principle but moves the 401/403 boundary for every existing
-        token and test fixture: a wider blast radius than this change needs, and
-        recorded as future work rather than done here.)
+        POR QUE EN ``require`` Y NO POR ROUTER: una guarda cubre ``/query``, las
+        rutas de conversaciones y todo endpoint protegido que se agregue
+        despues. Cinco copias por router hoy son N manana, y quien se olvide de
+        una embarca un artefacto de RLS en vez de un 403.
         """
         if not claims.sub:
             raise ForbiddenError("Forbidden")
 
         project_id = await _resolve_project_id(request)
         if project_id is None:
-            # identity-authz-and-areas (design §7 S3): this branch used to
-            # `return claims` — fail-OPEN, reachable only because every
-            # endpoint using require() happened to make project_id mandatory
-            # (path param or required body field), enforced by the guardrail
-            # test rather than by this function itself. S3 adds endpoints
-            # scoped to the ORG (no project_id anywhere), so "inalcanzable
-            # hoy" stops being true the moment they exist. require() is now
-            # fail-closed UNCONDITIONALLY: no project_id means no project-scoped
-            # authorization decision was made, so this MUST reject — never
-            # fall through to a handler with unauthorized claims. An endpoint
-            # with no project in scope belongs on require_org(), not require().
+            # Fail-OPEN historico, cerrado en identity-authz-and-areas 7 S3:
+            # sin project_id no se tomo ninguna decision de autorizacion sobre
+            # una coleccion, asi que esto MUST rechazar -- nunca caer a un
+            # handler con claims no autorizados. Un endpoint sin coleccion en
+            # scope pertenece a require_org(), no a require().
             raise ForbiddenError("Forbidden")
-        # Raises ForbiddenError (→ 403 via error handler) on authorization failure.
-        rbac.authorize(claims, action, ProjectId(project_id))
+        # Lanza ForbiddenError (-> 403 via el error handler) si la coleccion no
+        # esta en el conjunto resuelto, o si falta el permiso nombrado.
+        rbac.authorize(
+            profile=profile,
+            collection_id=str(ProjectId(project_id)),
+            permission=permission,
+        )
         return claims
 
     return _dep
 
 
-def require_org(action: str) -> Callable[..., Awaitable[Claims]]:
-    """Dependency factory: authorize against the caller's ORG-scoped grant.
+@dataclass(frozen=True)
+class AuthorizedScope:
+    """Lo que ``require_scope()`` entrega al handler: la identidad Y el conjunto.
 
-    Usage::
+    POR QUE ESTA FACTORY DEVUELVE UN OBJETO Y LAS OTRAS TRES DEVUELVEN ``Claims``
+    -----------------------------------------------------------------------------
+    Las otras tres contestan si/no y el handler ya sabe sobre que coleccion
+    opera: viene en el path. Esta contesta si/no **y con que conjunto**, porque
+    un scope son de 0 a N colecciones que nadie escribio en la URL. Devolver
+    solo ``claims`` obligaria al handler a rearmar ese conjunto desde
+    ``profile.collection_ids``, y el comentario que vivia en
+    ``api/routers/query.py`` ya advertia por que eso es exactamente lo que no
+    hay que hacer: "seria autorizar por alcance en el handler, que es el eje que
+    el design separa a proposito". Con el conjunto viniendo de la misma llamada
+    que lo autorizo, esa divergencia no tiene donde ocurrir.
 
-        @router.get("/users")
-        async def list_users(
-            claims: Claims = Depends(require_org(Action.ADMIN)),
+    Attributes:
+        claims: la identidad verificada, igual que devuelven las otras tres.
+        scope: el scope resuelto — un area concreta, o General.
+        collection_ids: las colecciones que este request puede leer. Vacio
+            significa 0 chunks, NUNCA "sin filtro".
+    """
+
+    claims: Claims
+    scope: ConversationScope
+    collection_ids: tuple[str, ...]
+
+
+async def _resolve_conversation_scope(request: Request) -> ConversationScope:
+    """Resolver el scope de consulta del request. Fail-closed ante lo ilegible.
+
+    Orden de resolucion:
+
+    1. Campo ``scope_kind`` del body JSON (mas ``area_id`` cuando lo nombra).
+       Una forma ilegal —discriminador desconocido, ``area`` sin area,
+       ``general`` reclamando una— se rechaza con ``ForbiddenError``, no con
+       ``ValidationError``: un scope irresoluble es una decision de
+       autorizacion negativa, no un fallo del servidor, y dejar escapar el
+       ``ValidationError`` lo convertiria en un 500.
+
+    2. Sin ``scope_kind`` en el body -> **General**.
+
+    POR QUE EL DEFAULT ES GENERAL Y NO UN RECHAZO, Y POR QUE NO ES EL FAIL-OPEN
+    QUE S3 CERRO
+    ---------------------------------------------------------------------------
+    Los endpoints de conversacion no declaran scope en el request: el scope de
+    una conversacion vive en su FILA (``scope_kind``/``area_id``), no en la URL
+    ni en el body, y a la altura de una dependencia todavia no hay transaccion
+    con la que leerla. La alternativa —rechazar— dejaria sin guarda posible a
+    los cinco endpoints, y la alternativa de leer la fila aca convertiria una
+    dependencia en un consumidor de base de datos.
+
+    General es la eleccion CONSERVADORA, no la permisiva, y es la MISMA que la
+    migracion ``b5c6d7e8f9a0`` tomo para el DEFAULT de la columna, con la razon
+    escrita alli: "una conversacion cuyo scope nadie declaro no deberia
+    reclamar en silencio un area que no tiene". Su conjunto autorizado es
+    ``profile.collection_ids``, o sea EXACTAMENTE lo que el llamante ya tenia
+    resuelto: no concede nada nuevo, y para un sujeto sin grants es vacio.
+
+    Y NO es el fail-open que ``require()`` cerro en S3: alla la rama devolvia
+    ``claims`` sin llamar a ``rbac`` en absoluto. Aca ``authorize_scope``
+    SIEMPRE corre —incluida la puerta del permiso nombrado—; lo unico que el
+    default elige es cual de los dos scopes legales se autoriza.
+
+    LA GUARDA CONTRA EL ABUSO DE ESE DEFAULT YA EXISTE (A3)
+    ---------------------------------------------------------------------------
+    Es ``test_require_scope_routes_declare_a_scope_or_are_allowlisted``
+    (``tests/unit/test_require_scope_scope_declaration.py``): toda ruta
+    protegida por ``require_scope()`` declara ``scope_kind`` en su request o
+    figura en una lista razonada —con una razon escrita por entrada, igual que
+    ``_NO_AUTHORIZATION_DECISION``—, de modo que poner un endpoint de contenido
+    en esta factory sin declarar su scope es un acto visible y revisable en vez
+    de una omision silenciosa.
+
+    ESTE PARRAFO DECIA QUE EL GUARDRAIL NO SE PODIA ESCRIBIR, y tenia razon
+    cuando se escribio: ``require_scope()`` tenia CERO call sites, asi que el
+    test habria recorrido un conjunto vacio y habria pasado sin poder fallar —
+    verde por vacuidad, la clase de test que este repo ya midio tres veces. A3
+    le da a la factory sus rutas de conversacion, y el guardrail entra con
+    ellas; su asercion de conjunto no vacio, y de igualdad exacta contra un
+    inventario declarado, es lo que impide que la vacuidad vuelva.
+    """
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 — body ausente o ilegible: no declara scope
+        # Swallow deliberado y ACOTADO: "no hay body" no es "el scope es
+        # invalido". Un body que SI parsea y trae una forma ilegal cae en el
+        # bloque de abajo, que rechaza.
+        return ConversationScope.general()
+
+    if not isinstance(body, dict) or "scope_kind" not in body:
+        return ConversationScope.general()
+
+    try:
+        return ConversationScope.from_wire(kind=body["scope_kind"], area_id=body.get("area_id"))
+    except ValidationError as exc:
+        # Traducido a 403 a proposito. El mensaje generico es el mismo que el de
+        # RbacService: la forma exacta del scope pedido no vuelve al llamante.
+        raise ForbiddenError("Forbidden") from exc
+
+
+def require_scope(permission: str | None = None) -> Callable[..., Awaitable[AuthorizedScope]]:
+    """Dependency factory: autorizar por SCOPE de consulta — la CUARTA forma.
+
+    Uso::
+
+        @router.post("/query")
+        async def query(
+            body: QueryRequest,
+            authorized: AuthorizedScope = Depends(require_scope()),
         ) -> ...:
             ...
 
-    Unlike ``require(action)``, this dependency MUST NOT resolve or require a
-    ``project_id`` anywhere in the request — it exists precisely for
-    endpoints that have no collection/project in scope at all (design §7 S3,
-    spec api-endpoints §require-org-para-endpoints-de-alcance-organizacion).
-    Every endpoint protected by this change MUST use ``require()`` **or**
-    ``require_org()`` — never neither (the generalized guardrail,
-    ``tests/unit/test_require_dependency.py``, enforces this invariant).
+    EL HERMANO EXPLICITO, Y ``require()`` NO SE RELAJA
+    ---------------------------------------------------
+    ``general-query-scope §la-autorizacion-de-scope-es-explicita-y-fail-closed``
+    lo exige literalmente: *"``require()`` MUST NOT relajarse para aceptar un
+    scope ausente: su fail-closed incondicional y su guardrail
+    ``test_no_protected_endpoint_allows_optional_project_id`` MUST permanecer
+    intactos. Los endpoints con scope de conversacion MUST usar una dependencia
+    hermana explicita, del mismo modo que ``require_org()`` es el precedente
+    para los endpoints sin coleccion en scope."*
 
-    The returned dependency ``_dep``:
-    1. Resolves ``Claims`` via ``get_current_claims`` (401 on missing/invalid token).
-    2. Resolves the caller's org-scoped role via ``get_current_org_role``.
-    3. Calls ``rbac.authorize_org(org_role, action)`` — raises ForbiddenError
-       (→ 403) if the caller holds no org-scoped grant, or the grant's role
-       lacks the permission.
-    4. Returns the verified ``Claims`` to the endpoint handler.
+    Esta factory es esa hermana. Como ``require_org()``, MUST NOT resolver ni
+    exigir un ``project_id`` en ningun lado del request: su eje es el scope, no
+    la carpeta. Resolverlo volveria a conflar los dos ejes que este cambio
+    separa.
 
-    FAIL-CLOSED, same posture as ``require()``: an empty ``claims.sub`` is
-    rejected before authorization is even attempted (same edge guard,
-    documented at length on ``require()`` above — it applies equally here).
+    La dependencia devuelta ``_dep``:
+    1. Rechaza un ``claims.sub`` vacio — la MISMA guarda de borde de D6 que las
+       otras tres tienen, y por la misma razon (documentada largo en
+       ``require()``): una identidad falsy en el SQL produce un 404 sobre una
+       conversacion propia o un 500 de ``WITH CHECK``, y ninguna de las dos
+       respuestas es verdadera.
+    2. Resuelve el scope del request (``_resolve_conversation_scope``).
+    3. Llama ``rbac.authorize_scope(...)`` — 403 si el area no esta en el mapa
+       resuelto del sujeto, o si falta el permiso nombrado. Un scope que
+       resuelve VACIO se acepta y devuelve 0 chunks: scope irresoluble y scope
+       vacio MUST NOT colapsarse.
+    4. Devuelve ``AuthorizedScope`` con el conjunto que se autorizo.
+
+    FAIL-CLOSED, misma postura que las otras tres: ninguna excepcion de la
+    cadena se traga.
 
     Args:
-        action: One of ``Action.READ``, ``Action.WRITE``, ``Action.DELETE``,
-            ``Action.ADMIN`` (from ``application.services.rbac``).
+        permission: el ``permission_key`` que la operacion exige, o ``None`` si
+            es solo lectura de contenido.
 
     Returns:
-        An async FastAPI dependency that resolves to ``Claims``.
+        Una dependencia async de FastAPI que resuelve a ``AuthorizedScope``.
     """
 
     async def _dep(
+        request: Request,
         claims: Claims = Depends(get_current_claims),
-        org_role: str | None = Depends(get_current_org_role),
+        profile: AccessProfile = Depends(get_current_access_profile),
+        rbac: RbacService = Depends(get_rbac_service),
+    ) -> AuthorizedScope:
+        if not claims.sub:
+            raise ForbiddenError("Forbidden")
+        scope = await _resolve_conversation_scope(request)
+        collection_ids = rbac.authorize_scope(profile=profile, scope=scope, permission=permission)
+        return AuthorizedScope(claims=claims, scope=scope, collection_ids=collection_ids)
+
+    return _dep
+
+
+def require_admin_subject() -> Callable[..., Awaitable[Claims]]:
+    """Dependency factory: coleccion en el conjunto resuelto **y** sujeto ADMIN.
+
+    EL HUECO DECLARADO DEL MODELO NUEVO, FAIL-CLOSED Y REVERSIBLE
+    --------------------------------------------------------------
+    Existe para los TRES endpoints que ninguno de los 11 ``permission_key`` del
+    requerimiento nombra: ``DELETE /projects/{id}/sources/{id}``,
+    ``POST /documents/generate`` y ``POST /validate/test-case``. La razon
+    completa --incluida la medicion de que los dos ultimos no tienen llamador de
+    producto, y por que no se invento un 12.o permiso-- esta en el docstring de
+    ``RbacService.authorize_admin_subject``.
+
+    Es una TERCERA forma de decision de autorizacion, no un ``require()`` con un
+    flag. Escrita asi, ``grep require_admin_subject`` devuelve exactamente los
+    tres endpoints del hueco: un booleano en la firma de ``require()`` los
+    volveria indistinguibles del resto en una auditoria.
+
+    El guardrail generalizado (``tests/unit/test_require_dependency.py``) acepta
+    las CUATRO --``require()``, ``require_org()``, ``require_admin_subject()`` y
+    ``require_scope()``-- y sigue prohibiendo que un endpoint protegido no use
+    NINGUNA.
+
+    Returns:
+        Una dependencia async de FastAPI que resuelve a ``Claims``.
+    """
+
+    async def _dep(
+        request: Request,
+        claims: Claims = Depends(get_current_claims),
+        profile: AccessProfile = Depends(get_current_access_profile),
         rbac: RbacService = Depends(get_rbac_service),
     ) -> Claims:
         if not claims.sub:
             raise ForbiddenError("Forbidden")
-        rbac.authorize_org(org_role, action)
+        project_id = await _resolve_project_id(request)
+        if project_id is None:
+            raise ForbiddenError("Forbidden")
+        rbac.authorize_admin_subject(
+            profile=profile,
+            collection_id=str(ProjectId(project_id)),
+        )
+        return claims
+
+    return _dep
+
+
+def require_org(permission: str) -> Callable[..., Awaitable[Claims]]:
+    """Dependency factory: autorizar contra un permiso de ADMINISTRACION del llamante.
+
+    Uso::
+
+        @router.get("/users")
+        async def list_users(
+            claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios")),
+        ) -> ...:
+            ...
+
+    A diferencia de ``require(permission)``, esta dependencia MUST NOT resolver
+    ni exigir un ``project_id`` en ningun lado del request -- existe justamente
+    para los endpoints que no tienen ninguna coleccion en scope (design 7 S3,
+    spec api-endpoints require-org-para-endpoints-de-alcance-organizacion).
+
+    PR2b: el parametro paso de ``action`` (un tier del enum) al
+    ``permission_key`` de administracion concreto que la operacion exige, y el
+    sujeto paso del "grant de alcance ``org``" de ``role_grants`` --tabla que
+    2b.4 dropea-- al ``AccessProfile`` resuelto en Postgres. Tener el permiso de
+    administracion ES el hecho de membresia: MUST NOT mirar ``collection_ids``,
+    porque un administrador recien creado, sin ninguna carpeta concedida, tiene
+    que poder entrar a la pantalla de usuarios.
+
+    Todo endpoint protegido de este cambio MUST usar ``require()``,
+    ``require_org()``, ``require_admin_subject()`` o ``require_scope()`` --
+    nunca ninguna (el guardrail generalizado,
+    ``tests/unit/test_require_dependency.py``, lo asegura).
+
+    La dependencia devuelta ``_dep``:
+    1. Resuelve ``Claims`` via ``get_current_claims`` (401 si el token falta o
+       es invalido).
+    2. Resuelve el ``AccessProfile`` del request.
+    3. Llama ``rbac.authorize_org(...)`` -- 403 si el sujeto no es Admin o si no
+       tiene concedido ese permiso.
+    4. Devuelve los ``Claims`` verificados.
+
+    FAIL-CLOSED, misma postura que ``require()``: un ``claims.sub`` vacio se
+    rechaza antes de intentar autorizar (la misma guarda de borde, documentada
+    largo en ``require()`` arriba -- aplica igual aca).
+
+    Args:
+        permission: uno de los ``ADMIN_PERMISSION_KEYS`` de
+            ``domain/value_objects/access.py``.
+
+    Returns:
+        Una dependencia async de FastAPI que resuelve a ``Claims``.
+    """
+
+    async def _dep(
+        claims: Claims = Depends(get_current_claims),
+        profile: AccessProfile = Depends(get_current_access_profile),
+        rbac: RbacService = Depends(get_rbac_service),
+    ) -> Claims:
+        if not claims.sub:
+            raise ForbiddenError("Forbidden")
+        rbac.authorize_org(profile=profile, permission=permission)
         return claims
 
     return _dep

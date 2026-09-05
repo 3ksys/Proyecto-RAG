@@ -18,15 +18,19 @@
  * invariant `chat/page.tsx` already honours (chat-route-single-column-without-two-
  * pane-layout, MODIFIED in this slice to name this route too).
  *
+ * A5: mounts `ChatPanel` whether or not an `activeProjectId` exists — see
+ * `chat/page.tsx`'s header for the full argument, which this route mirrors verbatim
+ * along with the rest of the shell.
+ *
  * Spec: conversation-route-intent-resolves-panel-state,
- *       chat-route-single-column-without-two-pane-layout
+ *       chat-route-single-column-without-two-pane-layout,
+ *       las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada
  * MUST NOT import lib/api/client or lib/auth/oidc directly (architectural boundary,
  * mirrors chat/page.tsx's own header note).
  */
 
 "use client";
 
-import { useAuth } from "@/lib/auth/useAuth";
 import { projectStore, useActiveProjectId } from "@/stores/projectStore";
 import { ProjectSelector } from "@/components/molecules/ProjectSelector";
 import { ChatPanel } from "@/components/organisms/ChatPanel";
@@ -46,11 +50,15 @@ export default function ChatConversationPage({ params }: ChatConversationPagePro
 }
 
 function ChatConversationPageContent({ conversationId }: { conversationId: string }) {
-  const { claims } = useAuth();
   const activeProjectId = useActiveProjectId();
   const { data: projects } = useProjects();
 
-  const projectIds = claims?.project_ids ?? [];
+  // PR2b: los ids salen de `GET /projects` —el conjunto RESUELTO en
+  // Postgres— y no de `claims.project_ids`, que se retiro con
+  // `role_grants`. Es la misma fuente de la que ya salian los NOMBRES en
+  // este mismo componente, asi que desaparece la posibilidad de que la
+  // lista de ids y la de nombres discrepen.
+  const projectIds = (projects ?? []).map((project) => project.id);
 
   const projectNames: Record<string, string> = {};
   for (const p of projects ?? []) {
@@ -104,16 +112,16 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
       </div>
 
       {/* Single column: ChatPanel directly, no two-pane wrapper — pinned to the
-          route's own conversationId, never resume-latest. */}
-      {activeProjectId ? (
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          <ChatPanel projectId={activeProjectId} conversationId={conversationId} />
-        </div>
-      ) : (
-        <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-          Seleccioná un proyecto para comenzar.
-        </div>
-      )}
+          route's own conversationId, never resume-latest.
+
+          UNCONDITIONAL (A5, las-rutas-de-chat-no-se-gatean-con-una-coleccion-
+          seleccionada). This route was the worse half of the defect: the sidebar
+          LISTS the conversation (its precondition is the SESSION) and this page
+          answered "Seleccioná un proyecto para comenzar." — one screen contradicting
+          itself, with an instruction the empty-set titleholder cannot carry out. */}
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        <ChatPanel projectId={activeProjectId} conversationId={conversationId} />
+      </div>
     </div>
   );
 }

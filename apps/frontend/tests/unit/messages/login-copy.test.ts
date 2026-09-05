@@ -74,7 +74,12 @@ describe("login copy — IdP and access-model wording", () => {
   // frontend can never actually show.
   it.each(LOCALES)("names the operator action for each distinguishable cause ($name)", ({ messages }) => {
     expect(messages.auth.errorInactiveAccount.toLowerCase()).toMatch(/reactiv/);
-    expect(messages.auth.errorNoProjectAccess.toLowerCase()).toMatch(/acceso|access/);
+    // La accion cambio con el modelo de Areas y Niveles (RISK-001): el remedio ya
+    // NO es "otorgar acceso a una coleccion" (eso era un `role_grants`, el eje que
+    // el modelo nuevo no puebla), sino ASIGNAR un Area y un Nivel. Y se afirma el
+    // VERBO, no la palabra "acceso": un mensaje puede decir "no tenes acceso" sin
+    // nombrar ninguna accion, y esa asercion pasaba igual.
+    expect(messages.auth.errorNoProjectAccess.toLowerCase()).toMatch(/asign|assign/);
   });
 
   it.each(LOCALES)(

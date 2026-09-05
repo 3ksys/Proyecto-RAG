@@ -54,7 +54,7 @@ async def test_decline_node_output_does_not_interpolate_any_state_value() -> Non
     tenant_marker = "ORG_SECRET_MARKER_should_never_leak"
     state: dict[str, Any] = {
         "question": tenant_marker,
-        "project_id": tenant_marker,
+        "collection_ids": (tenant_marker,),
         "org_id": tenant_marker,
     }
     result = await decline(state)  # type: ignore[arg-type]

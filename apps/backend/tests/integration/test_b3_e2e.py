@@ -184,7 +184,7 @@ async def _seed_base_tenants(owner_url: str) -> None:
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n) "
+                    "INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n) "
                     "ON CONFLICT (id) DO NOTHING"
                 ),
                 {"id": _PROJECT_1_ID, "org": _ORG_A_ID, "n": "E2E Project 1"},
@@ -220,7 +220,7 @@ async def _seed_source(
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO sources (id, org_id, project_id, name, source_type, status) "
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type, status) "
                     "VALUES (:id, :org, :proj, :name, :stype, :status) "
                     "ON CONFLICT (id) DO NOTHING"
                 ),
@@ -249,7 +249,7 @@ async def _get_chunks_metadata(owner_url: str, org_id: str, source_id: str) -> l
             rows = (
                 await conn.execute(
                     sa.text(
-                        "SELECT id, org_id, project_id, source_id, chunk_index "
+                        "SELECT id, org_id, collection_id, source_id, chunk_index "
                         "FROM chunks WHERE source_id = :sid AND deleted_at IS NULL "
                         "ORDER BY chunk_index"
                     ),
@@ -414,8 +414,21 @@ class InlineExecutingQueuePort:
 # ---------------------------------------------------------------------------
 
 
-def _analyst_token(make_jwt: Callable[..., str], org_id: str, project_id: str) -> str:
-    """Sign a valid RS256 JWT for an analyst on project_id in org_id."""
+def _subject_token(
+    make_jwt: Callable[..., str], org_id: str, project_id: str, *, legacy_role: str
+) -> str:
+    """Firmar un JWT RS256 valido cuyo SUJETO resuelto se deriva de ``legacy_role``.
+
+    PR2b: habia un helper por rol (``_analyst_token``, ``_viewer_token``) porque
+    el rol era la decision. Ahora la decision es el sujeto, y el rol viejo solo
+    sobrevive en ``roles_json`` como dato de AUTENTICACION que varios tests
+    asertan que llega intacto al handler. La traduccion rol -> sujeto vive en
+    ``_legacy_access_profile`` (``tests/conftest.py``), en un solo lugar.
+
+    Escrito como UN builder parametrizado en vez de tres copias: las tres solo
+    diferian en un literal, y una copia de mas es donde se cuela un ``exp`` o un
+    ``hd`` desincronizado que despues se lee como falla de autenticacion.
+    """
     import time as _time
 
     claims = {
@@ -424,7 +437,7 @@ def _analyst_token(make_jwt: Callable[..., str], org_id: str, project_id: str) -
         "aud": _AUDIENCE,
         "org_id": org_id,
         "project_ids": [project_id],
-        "roles_json": f'{{"{project_id}": "analyst"}}',
+        "roles_json": f'{{"{project_id}": "{legacy_role}"}}',
         "jti": f"jti-e2e-{uuid.uuid4()}",
         "exp": int(_time.time()) + 3600,
         "iat": int(_time.time()),
@@ -432,6 +445,30 @@ def _analyst_token(make_jwt: Callable[..., str], org_id: str, project_id: str) -
         "hd": _GOOGLE_WORKSPACE_HD,
     }
     return make_jwt(claims)
+
+
+def _member_subject_token(make_jwt: Callable[..., str], org_id: str, project_id: str) -> str:
+    """Un MIEMBRO de area: tiene los 5 permisos de plataforma.
+
+    Entre ellos ``gestionar_fuentes_propias``, que es lo que exige el alta de
+    fuentes. Se llamaba ``_analyst_token``.
+
+    NO sirve para ``/documents/generate`` ni ``/validate/test-case``: esos exigen
+    el sujeto Admin, y los dos ejes son DISJUNTOS — un Miembro con los 5
+    permisos sigue recibiendo 403. Por eso hay dos helpers y no uno con un flag:
+    un flag invita a probar el que no corresponde y leer el 403 como un bug.
+    """
+    return _subject_token(make_jwt, org_id, project_id, legacy_role="analyst")
+
+
+def _admin_subject_token(make_jwt: Callable[..., str], org_id: str, project_id: str) -> str:
+    """El sujeto ADMIN: tiene los 6 permisos de administracion y NINGUNO de plataforma.
+
+    Lo exigen ``/documents/generate`` y ``/validate/test-case``, porque ninguno
+    de los 11 ``permission_key`` del requerimiento los nombra (hueco declarado y
+    reversible — ver ``RbacService.authorize_admin_subject``).
+    """
+    return _subject_token(make_jwt, org_id, project_id, legacy_role="org_admin")
 
 
 def _viewer_token(make_jwt: Callable[..., str], org_id: str, project_id: str) -> str:
@@ -719,7 +756,7 @@ async def test_e2e_post_sources_pdf_produces_chunks_in_db(
 
     try:
         client = TestClient(app, raise_server_exceptions=False)
-        token = _analyst_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
+        token = _member_subject_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
 
         resp = client.post(
             f"/projects/{_PROJECT_1_ID}/sources",
@@ -760,8 +797,8 @@ async def test_e2e_post_sources_pdf_produces_chunks_in_db(
         assert str(chunk["org_id"]) == _ORG_A_ID, (
             f"chunk.org_id must be {_ORG_A_ID}, got {chunk['org_id']}"
         )
-        assert str(chunk["project_id"]) == _PROJECT_1_ID, (
-            f"chunk.project_id must be {_PROJECT_1_ID}, got {chunk['project_id']}"
+        assert str(chunk["collection_id"]) == _PROJECT_1_ID, (
+            f"chunk.collection_id must be {_PROJECT_1_ID}, got {chunk['collection_id']}"
         )
         assert str(chunk["source_id"]) == generated_source_id
 
@@ -832,7 +869,7 @@ async def test_e2e_ingested_chunks_isolated_by_rls(
 
     try:
         client = TestClient(app, raise_server_exceptions=False)
-        token = _analyst_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
+        token = _member_subject_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
 
         resp = client.post(
             f"/projects/{_PROJECT_1_ID}/sources",
@@ -976,7 +1013,7 @@ def test_e2e_invalid_config_returns_422(
 
     try:
         client = TestClient(app, raise_server_exceptions=False)
-        token = _analyst_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
+        token = _member_subject_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
 
         resp = client.post(
             f"/projects/{_PROJECT_1_ID}/sources",
@@ -1045,11 +1082,11 @@ def test_e2e_query_returns_contract(
 
     try:
         client = TestClient(app, raise_server_exceptions=False)
-        token = _analyst_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
+        token = _member_subject_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
 
         resp = client.post(
             "/query",
-            json={"project_id": _PROJECT_1_ID, "question": "What is in the knowledge base?"},
+            json={"scope_kind": "general", "question": "What is in the knowledge base?"},
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:
@@ -1098,7 +1135,7 @@ def test_e2e_generate_returns_job_id(
 
     try:
         client = TestClient(app, raise_server_exceptions=False)
-        token = _analyst_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
+        token = _admin_subject_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
 
         resp = client.post(
             "/documents/generate",
@@ -1169,7 +1206,7 @@ def test_e2e_validate_returns_contract(
 
     try:
         client = TestClient(app, raise_server_exceptions=False)
-        token = _analyst_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
+        token = _admin_subject_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
 
         resp = client.post(
             "/validate/test-case",

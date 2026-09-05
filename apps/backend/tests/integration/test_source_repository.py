@@ -106,7 +106,7 @@ async def _seed_tenants(owner_url: str) -> None:
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n) "
+                    "INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n) "
                     "ON CONFLICT (id) DO NOTHING"
                 ),
                 {"id": _PROJECT_A_ID, "org": ORG_A, "n": "Project A"},
@@ -191,7 +191,7 @@ async def test_insert_persists_source_with_queued_status(
         row = (
             await app_conn.execute(
                 sa.text(
-                    "SELECT org_id, project_id, name, source_type, config, status, "
+                    "SELECT org_id, collection_id, name, source_type, config, status, "
                     "created_at FROM sources WHERE id = :id"
                 ),
                 {"id": str(source.id.value)},
@@ -201,7 +201,7 @@ async def test_insert_persists_source_with_queued_status(
     assert row is not None, "insert() did not persist the source row"
     m = row._mapping
     assert str(m["org_id"]) == ORG_A
-    assert str(m["project_id"]) == proj_a_id
+    assert str(m["collection_id"]) == proj_a_id
     assert m["name"] == "Repo Test Source"
     assert m["source_type"] == "manual"
     assert m["status"] == "queued", f"new source must be 'queued', got {m['status']!r}"

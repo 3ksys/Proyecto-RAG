@@ -1,11 +1,29 @@
 /**
  * useUsers.test.ts — Strict TDD (RED first).
  *
- * TanStack Query hook for `GET /users` (identity-authz-and-areas, task 5.9). The
- * admin management listing — `require_org(Action.ADMIN)` on the backend, so a
- * non-admin caller gets 403, which this hook must simply relay (no client-side
- * pre-check exists: `GET /me` does not expose an org-scoped role today, see
- * `types/api.ts`'s `MeResponse`, so the UI cannot know in advance).
+ * TanStack Query hook para `GET /users` — el listado de gestión, gateado con
+ * `require_org("crear_editar_desactivar_usuarios")`, así que un llamante sin ese
+ * permiso recibe 403 y este hook sólo lo relaya (no hay pre-chequeo del lado
+ * del cliente).
+ *
+ * REESCRITO EN PR3b, Y EL MOTIVO ES UNA LECCIÓN
+ * ----------------------------------------------
+ * La versión anterior de este archivo construía **a mano** el fixture
+ * `{ role: "org_admin", grants: [{...}] }` — la forma de cable de ANTES de PR2b.
+ * O sea que era VERDE probando que el mapper copia un campo que producción ya no
+ * manda: pasaba por una razón distinta a su nombre, y es la primera instancia de
+ * esa clase que aparece en el frontend de este repo.
+ *
+ * **Un fixture escrito a mano no caduca cuando cambia el contrato.** Las dos
+ * defensas que se agregan acá, y ninguna sola alcanza:
+ *
+ * 1. El fixture está **tipado** como `ListUsersResponse` en vez de pasar por el
+ *    `any` de `mockResolvedValueOnce`, así que un campo que salga del contrato
+ *    rompe `npm run typecheck`, que es un gate del CI.
+ * 2. Y como `types/api.ts` también se mantiene a mano —los dos podrían quedar
+ *    rancios JUNTOS—, `tests/unit/lib/usersWireContract.test.ts` compara los
+ *    nombres de campo contra los modelos Pydantic REALES. Esa es la aserción que
+ *    se rompe cuando el contrato del backend cambia.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -13,6 +31,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import type { ReactNode } from "react";
+import type { ListUsersResponse, UserSubject } from "@/types/api";
 
 vi.mock("@/lib/api/client", () => ({
   apiClient: vi.fn(),
@@ -39,25 +58,48 @@ function makeWrapper() {
   };
 }
 
+const MEMBER_SUBJECT: UserSubject = {
+  is_admin: false,
+  area_id: "area-tech",
+  area_name: "Tecnología",
+  subarea_id: "sub-plataforma",
+  subarea_name: "Plataforma",
+  level_id: "level-2",
+  level_number: 2,
+  level_alias: "Jefatura",
+};
+
+const EMPTY_SUBJECT: UserSubject = {
+  is_admin: false,
+  area_id: null,
+  area_name: null,
+  subarea_id: null,
+  subarea_name: null,
+  level_id: null,
+  level_number: null,
+  level_alias: null,
+};
+
 describe("useUsers", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("test_use_users_fetches_get_users_and_maps_to_user_record: display_name/email/status/role survive, grants is dropped", async () => {
+  it("test_use_users_fetches_get_users_and_maps_the_subject_verbatim", async () => {
     const { apiClient } = await import("@/lib/api/client");
-    vi.mocked(apiClient).mockResolvedValueOnce({
+    // TIPADO, no un objeto libre: es la defensa 1 del docstring.
+    const response: ListUsersResponse = {
       users: [
         {
           id: "u-1",
           email: "sofia@tekiio.com",
           display_name: "Sofía Ramírez",
           status: "active",
-          role: "org_admin",
-          grants: [{ scope_type: "org", scope_id: null, role: "org_admin" }],
+          subject: MEMBER_SUBJECT,
         },
       ],
-    });
+    };
+    vi.mocked(apiClient).mockResolvedValueOnce(response);
 
     const { useUsers } = await import("@/lib/api/useUsers");
     const { result } = renderHook(() => useUsers(), { wrapper: makeWrapper() });
@@ -71,8 +113,69 @@ describe("useUsers", () => {
         email: "sofia@tekiio.com",
         display_name: "Sofía Ramírez",
         status: "active",
-        role: "org_admin",
+        subject: MEMBER_SUBJECT,
       },
+    ]);
+  });
+
+  it("test_use_users_keeps_a_user_without_a_subject_instead_of_dropping_it", async () => {
+    // La razón por la que `GET /users` usa `LEFT JOIN`: un usuario sin sujeto es
+    // el estado NORMAL de un alta self-service, y el único que puede asignarle
+    // Área y Nivel tiene que poder verlo. Un mapper que filtrara o normalizara
+    // ese sujeto a `null` reintroduciría el defecto del lado del cliente.
+    const { apiClient } = await import("@/lib/api/client");
+    const response: ListUsersResponse = {
+      users: [
+        {
+          id: "u-2",
+          email: "sin.acceso@tekiio.com",
+          display_name: "Sin Acceso",
+          status: "pending",
+          subject: EMPTY_SUBJECT,
+        },
+      ],
+    };
+    vi.mocked(apiClient).mockResolvedValueOnce(response);
+
+    const { useUsers } = await import("@/lib/api/useUsers");
+    const { result } = renderHook(() => useUsers(), { wrapper: makeWrapper() });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data).toHaveLength(1);
+    expect(result.current.data?.[0].subject).toEqual(EMPTY_SUBJECT);
+  });
+
+  it("test_use_users_maps_no_field_the_wire_response_does_not_carry", async () => {
+    // La aserción que habría matado al test vacuo: las claves del `UserRecord`
+    // son EXACTAMENTE las que el contrato trae. Un mapper que agregara un campo
+    // derivado —una etiqueta ya compuesta, un `role` reconstruido— haría fallar
+    // esto, y es lo que se quiere: el label lo compone `subjectLabel`, para que
+    // haya UNA sola forma de decir qué es esta persona.
+    const { apiClient } = await import("@/lib/api/client");
+    const response: ListUsersResponse = {
+      users: [
+        {
+          id: "u-3",
+          email: "a@tekiio.com",
+          display_name: "A",
+          status: "active",
+          subject: EMPTY_SUBJECT,
+        },
+      ],
+    };
+    vi.mocked(apiClient).mockResolvedValueOnce(response);
+
+    const { useUsers } = await import("@/lib/api/useUsers");
+    const { result } = renderHook(() => useUsers(), { wrapper: makeWrapper() });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    const record = result.current.data?.[0] ?? {};
+    expect(Object.keys(record).sort()).toEqual([
+      "display_name",
+      "email",
+      "id",
+      "status",
+      "subject",
     ]);
   });
 

@@ -1,4 +1,4 @@
-"""Unit tests for the require(Action) dependency factory (B3.2, Fase 3.1).
+"""Unit tests for the require(permission) dependency factory (B3.2, Fase 3.1).
 
 Strict TDD — RED first. Tests are written before the implementation.
 All tests MUST FAIL on first run (require + get_rbac_service do not exist yet).
@@ -17,11 +17,22 @@ from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 
-from mobeats_kb.application.services.rbac import Action, RbacService
+from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.ports.auth_port import Claims
 from tests.conftest import make_identity_override
+
+# PR2b: el enum `Action` se retiro con la matriz `rol x accion`. Los tests que
+# ejercitan `require()`/`require_org()` mockean `RbacService`, asi que el valor
+# que se le pasa a la factory es opaco para ellos: lo unico que importa es que
+# sea el TIPO que la firma declara. Se usan `permission_key` reales del catalogo
+# en vez de literales inventados para que un renombre del catalogo rompa aca
+# tambien, en vez de dejar tests verdes contra claves que ya no existen.
+_WRITE_PERMISSION = "gestionar_fuentes_propias"
+_READ_PERMISSION = None  # lectura de contenido: NINGUN permiso nombrado
+_ADMIN_PERMISSION = "crear_editar_desactivar_usuarios"
 
 # ---------------------------------------------------------------------------
 # Helpers — build Claims + mock RbacService
@@ -50,7 +61,7 @@ def _claims(
 
 def _make_app(
     *,
-    action: str,
+    action: str | None,
     claims_to_return: Claims | None,
     rbac_side_effect: Exception | None = None,
     route_path: str = "/test/{project_id}",
@@ -117,7 +128,7 @@ def _make_app(
 def test_require_write_with_sufficient_role_returns_claims() -> None:
     """analyst on a project → require(WRITE) returns the Claims to the handler."""
     c = _claims()
-    app = _make_app(action=Action.WRITE, claims_to_return=c)
+    app = _make_app(action=_WRITE_PERMISSION, claims_to_return=c)
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.post(f"/test/{_VALID_PROJECT}", headers=_BEARER)
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
@@ -135,7 +146,7 @@ def test_require_write_viewer_role_raises_403() -> None:
     """viewer role → require(WRITE) must propagate ForbiddenError → 403."""
     c = _claims(roles={_VALID_PROJECT: "viewer"})
     app = _make_app(
-        action=Action.WRITE,
+        action=_WRITE_PERMISSION,
         claims_to_return=c,
         rbac_side_effect=ForbiddenError("Forbidden"),
     )
@@ -161,7 +172,7 @@ def test_require_read_viewer_allowed() -> None:
     """viewer can READ — require(READ) returns Claims without raising."""
     c = _claims(roles={_VALID_PROJECT: "viewer"})
     # No side effect → rbac.authorize returns None (authorized)
-    app = _make_app(action=Action.READ, claims_to_return=c)
+    app = _make_app(action=_READ_PERMISSION, claims_to_return=c)
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.post(f"/test/{_VALID_PROJECT}", headers=_BEARER)
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
@@ -178,7 +189,7 @@ def test_require_non_member_raises_403() -> None:
     other_project = str(uuid.uuid4())
     c = _claims(project_ids=(other_project,), roles={other_project: "analyst"})
     app = _make_app(
-        action=Action.WRITE,
+        action=_WRITE_PERMISSION,
         claims_to_return=c,
         rbac_side_effect=ForbiddenError("Forbidden"),
     )
@@ -199,7 +210,7 @@ def test_require_resolves_project_id_from_path() -> None:
     from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
     from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
     from mobeats_kb.api.error_handlers import register_exception_handlers
-    from mobeats_kb.domain.value_objects.ids import ProjectId
+    from mobeats_kb.ports.identity_port import AccessProfile
 
     pid = str(uuid.uuid4())
     captured_pid: list[Any] = []
@@ -214,8 +225,17 @@ def test_require_resolves_project_id_from_path() -> None:
 
     mock_rbac = MagicMock(spec=RbacService)
 
-    def capture_authorize(claims: Claims, action: str, project_id: ProjectId) -> None:
-        captured_pid.append(str(project_id))
+    def capture_authorize(
+        *, profile: AccessProfile, collection_id: str, permission: str | None = None
+    ) -> None:
+        # PR2b: `authorize` paso a keyword-only y sus parametros cambiaron de
+        # `(claims, action, project_id)` a `(profile, collection_id, permission)`.
+        # El doble tiene que declarar la firma NUEVA: con la vieja, el mock
+        # levantaba un TypeError que el handler de errores convertia en 500 -- o
+        # sea que el test fallaba por la forma de la llamada, no por el
+        # project_id que dice verificar.
+        del profile, permission
+        captured_pid.append(str(collection_id))
         # authorized → no exception
 
     mock_rbac.authorize.side_effect = capture_authorize
@@ -223,7 +243,7 @@ def test_require_resolves_project_id_from_path() -> None:
     @test_app.post("/test/{project_id}")
     async def ep(
         project_id: str,
-        claims: Claims = Depends(require(Action.READ)),
+        claims: Claims = Depends(require()),
     ) -> dict[str, Any]:
         return {"ok": True}
 
@@ -256,7 +276,7 @@ def test_require_resolves_project_id_from_body() -> None:
     from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
     from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
     from mobeats_kb.api.error_handlers import register_exception_handlers
-    from mobeats_kb.domain.value_objects.ids import ProjectId
+    from mobeats_kb.ports.identity_port import AccessProfile
 
     pid = str(uuid.uuid4())
     captured_pid: list[Any] = []
@@ -271,8 +291,17 @@ def test_require_resolves_project_id_from_body() -> None:
 
     mock_rbac = MagicMock(spec=RbacService)
 
-    def capture_authorize(claims: Claims, action: str, project_id: ProjectId) -> None:
-        captured_pid.append(str(project_id))
+    def capture_authorize(
+        *, profile: AccessProfile, collection_id: str, permission: str | None = None
+    ) -> None:
+        # PR2b: `authorize` paso a keyword-only y sus parametros cambiaron de
+        # `(claims, action, project_id)` a `(profile, collection_id, permission)`.
+        # El doble tiene que declarar la firma NUEVA: con la vieja, el mock
+        # levantaba un TypeError que el handler de errores convertia en 500 -- o
+        # sea que el test fallaba por la forma de la llamada, no por el
+        # project_id que dice verificar.
+        del profile, permission
+        captured_pid.append(str(collection_id))
 
     mock_rbac.authorize.side_effect = capture_authorize
 
@@ -286,7 +315,7 @@ def test_require_resolves_project_id_from_body() -> None:
     # docstring of `api/dependencies/rbac.py` was corrected to refute.
     @test_app.post("/query-body-test")
     async def ep(
-        claims: Claims = Depends(require(Action.READ)),
+        claims: Claims = Depends(require()),
     ) -> dict[str, Any]:
         return {"ok": True}
 
@@ -313,7 +342,7 @@ def test_require_resolves_project_id_from_body() -> None:
 
 def test_require_no_auth_header_returns_401() -> None:
     """Missing Authorization header → require must propagate 401, never 200."""
-    app = _make_app(action=Action.WRITE, claims_to_return=None)  # None → 401
+    app = _make_app(action=_WRITE_PERMISSION, claims_to_return=None)  # None → 401
     client = TestClient(app, raise_server_exceptions=False)
     # No Authorization header at all
     resp = client.post(f"/test/{_VALID_PROJECT}")
@@ -381,7 +410,7 @@ def test_require_missing_project_id_in_body_returns_403_not_422() -> None:
     @test_app.post("/query")
     async def ep(
         body: BodyWithProject,
-        claims: Claims = Depends(require(Action.READ)),
+        claims: Claims = Depends(require()),
     ) -> dict[str, Any]:
         return {"ok": True}
 
@@ -444,7 +473,7 @@ def test_require_empty_string_project_id_in_body_returns_403_not_500() -> None:
     @test_app.post("/query-empty-pid")
     async def ep(
         body: BodyWithProject,
-        claims: Claims = Depends(require(Action.READ)),
+        claims: Claims = Depends(require()),
     ) -> dict[str, Any]:
         return {"ok": True}
 
@@ -506,7 +535,7 @@ def test_require_empty_string_project_id_in_body_for_generate_returns_403() -> N
     @test_app.post("/documents/generate-test")
     async def ep(
         body: GenerateBody,
-        claims: Claims = Depends(require(Action.WRITE)),
+        claims: Claims = Depends(require(_WRITE_PERMISSION)),
     ) -> dict[str, Any]:
         return {"ok": True}
 
@@ -558,7 +587,7 @@ def test_require_with_project_id_none_raises_forbidden_unconditionally() -> None
     """spec api-endpoints §dependency-require-action:
     'require con project_id ausente rechaza incondicionalmente'.
 
-    An endpoint protected by ``require(Action)`` whose body has NO
+    An endpoint protected by ``require(permission)`` whose body has NO
     ``project_id`` key at all (and no ``{project_id}`` path param) resolves
     ``project_id`` to ``None``. ``require()`` MUST raise ``ForbiddenError``
     (→ 403) — it must NEVER return the claims unauthorized.
@@ -589,7 +618,7 @@ def test_require_with_project_id_none_raises_forbidden_unconditionally() -> None
     @test_app.post("/test-no-project-id-anywhere")
     async def endpoint(
         body: dict[str, Any],
-        claims: Claims = Depends(require(Action.READ)),
+        claims: Claims = Depends(require()),
     ) -> dict[str, Any]:
         return {"ok": True}
 
@@ -635,11 +664,12 @@ def _walk_dependant(dependant: Any) -> Any:
 def _has_dependency_qualname_prefix(route: Any, prefix: str) -> bool:
     """True if some dependency's ``__qualname__`` starts with ``prefix`` and is a ``_dep``.
 
-    ``require(Action)``/``require_org(Action)`` both return closures whose
-    ``__qualname__`` is ``"require.<locals>._dep"`` / ``"require_org.<locals>._dep"``
-    respectively. The trailing ``.`` in each prefix is deliberate: it is what
-    keeps ``"require_org.<locals>._dep"`` from matching the ``"require."``
-    prefix too.
+    Las TRES factories devuelven closures cuyo ``__qualname__`` es
+    ``"require.<locals>._dep"``, ``"require_org.<locals>._dep"`` o
+    ``"require_admin_subject.<locals>._dep"``. El ``.`` final de cada prefijo es
+    deliberado: es lo que impide que ``"require_org.<locals>._dep"`` y
+    ``"require_admin_subject.<locals>._dep"`` matcheen tambien el prefijo
+    ``"require."``, que los volveria indistinguibles del primero.
     """
     for dep in _walk_dependant(route.dependant):
         qn = getattr(getattr(dep, "call", None), "__qualname__", "")
@@ -656,12 +686,44 @@ def _uses_require_org(route: Any) -> bool:
     return _has_dependency_qualname_prefix(route, "require_org.")
 
 
+def _uses_require_admin_subject(route: Any) -> bool:
+    return _has_dependency_qualname_prefix(route, "require_admin_subject.")
+
+
+def _uses_require_scope(route: Any) -> bool:
+    return _has_dependency_qualname_prefix(route, "require_scope.")
+
+
 def _is_protected(route: Any) -> bool:
-    """spec §require-org-para-endpoints-de-alcance-organizacion: the REAL
-    invariant is 'require() OR require_org()' — either is a valid
-    authorization decision, neither alone is mandatory.
+    """spec §require-org-para-endpoints-de-alcance-organizacion: el invariante
+    REAL es 'una de las CUATRO decisiones de autorizacion', ninguna obligatoria
+    por si sola.
+
+    PR2b agrego la tercera, ``require_admin_subject()``, para los 3 endpoints
+    que ningun ``permission_key`` del requerimiento cubre. PR3c agrega la
+    cuarta, ``require_scope()``, para los endpoints cuyo eje es el SCOPE de
+    consulta (un area, o General) y no una coleccion escalar. El invariante NO
+    se debilita —sigue prohibiendo que un endpoint protegido no use NINGUNA— y
+    se generaliza, que es la misma operacion que S3 hizo al agregar
+    ``require_org()``.
+
+    POR QUE FACTORIES SEPARADAS Y NO FLAGS EN ``require()``: con booleanos, los
+    endpoints del hueco declarado y los de scope quedarian indistinguibles del
+    resto en una auditoria. Asi, ``grep require_admin_subject`` y
+    ``grep require_scope`` devuelven exactamente los suyos.
+
+    OJO CON EL PREFIJO: ``_uses_require`` matchea ``"require."``, no
+    ``"require"``. ``require_scope.<locals>._dep`` NO debe contar como
+    ``require()`` — si contara, el guardrail de project_id acusaria a los
+    endpoints de scope de no exigir algo que esa factory no tiene por diseno.
+    Fijado por ``test_require_scope_is_not_mistaken_for_require_by_the_guardrail``.
     """
-    return _uses_require(route) or _uses_require_org(route)
+    return (
+        _uses_require(route)
+        or _uses_require_org(route)
+        or _uses_require_admin_subject(route)
+        or _uses_require_scope(route)
+    )
 
 
 # Routes that legitimately carry NO authorization decision. This set is the
@@ -775,7 +837,7 @@ def test_no_protected_endpoint_allows_optional_project_id() -> None:
     require_protected = [r for r in protected if _uses_require(r)]
     offenders = [r.path for r in require_protected if not _requires_project_id(r)]
     assert not offenders, (
-        "FAIL-OPEN RISK (design §3): these endpoints are protected by require(Action) "
+        "FAIL-OPEN RISK (design §3): these endpoints are protected by require(permission) "
         f"but do NOT require a project_id (path param or required body field): {offenders}. "
         "require() would previously return claims WITHOUT authorizing when project_id "
         "resolved to None (now closed, 5.1/5.2) — but an endpoint like this still needs "
@@ -865,7 +927,7 @@ def test_guard_accepts_require_org_as_valid_authorization_decision() -> None:
 
     @test_app.post("/org-scoped-probe")
     async def endpoint(
-        claims: Claims = Depends(require_org(Action.ADMIN)),
+        claims: Claims = Depends(require_org(_ADMIN_PERMISSION)),
     ) -> dict[str, Any]:
         return {"ok": True}
 
@@ -895,17 +957,32 @@ def test_guard_accepts_require_org_as_valid_authorization_decision() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _app_with_require_org(*, action: str, org_role: str | None, sub: str = "user-1") -> FastAPI:
-    """Build a minimal app exercising require_org(action) via TestClient.
+def _app_with_require_org(
+    *,
+    action: str,
+    is_admin: bool,
+    admin_permissions: tuple[str, ...] = (),
+    sub: str = "user-1",
+) -> FastAPI:
+    """Build a minimal app exercising require_org(permission) via TestClient.
 
     Overrides get_identity_resolver directly (not make_identity_override's
-    passthrough, which never sets org_role) so the resolved identity carries
-    the exact org_role this test wants to exercise.
+    passthrough) so the resolved identity carries the exact ``AccessProfile``
+    this test wants to exercise.
+
+    PR2b: el sujeto pasó de ``org_role: str | None`` (el rol del grant de
+    alcance ``org``, de ``role_grants``) a ``is_admin`` + ``admin_permissions``
+    (el ``AccessProfile`` resuelto). No es un renombre del parametro: el eje
+    viejo tenia UN valor ordenado por usuario y el nuevo tiene un booleano de
+    tipo de sujeto mas un conjunto disperso de permisos, asi que
+    "insuficiente" dejo de significar "un tier mas abajo" y pasa a significar
+    "esa clave no esta en el conjunto".
     """
+    del sub
     from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
     from mobeats_kb.api.dependencies.rbac import require_org
     from mobeats_kb.api.error_handlers import register_exception_handlers
-    from mobeats_kb.ports.identity_port import ResolvedIdentity
+    from mobeats_kb.ports.identity_port import AccessProfile, ResolvedIdentity
 
     test_app = FastAPI()
     register_exception_handlers(test_app)
@@ -914,7 +991,7 @@ def _app_with_require_org(*, action: str, org_role: str | None, sub: str = "user
     mock_auth = AsyncMock()
     mock_auth.verify_token.return_value = c
 
-    class _OrgRoleResolver:
+    class _SubjectResolver:
         async def resolve(
             self, *, email: str, sub: str, iat: int | None, raw: dict[str, Any] | None = None
         ) -> ResolvedIdentity:
@@ -923,11 +1000,12 @@ def _app_with_require_org(*, action: str, org_role: str | None, sub: str = "user
                 user_id="user-1",
                 org_id=c.org_id,
                 status="active",
-                project_ids=(),
-                roles={},
                 email="org-role@test.invalid",
                 display_name="Org Role Test",
-                org_role=org_role,
+                access=AccessProfile(
+                    is_admin=is_admin,
+                    admin_permissions=admin_permissions,
+                ),
             )
 
     @test_app.post("/org-only")
@@ -937,7 +1015,7 @@ def _app_with_require_org(*, action: str, org_role: str | None, sub: str = "user
         return {"ok": True, "sub": claims.sub}
 
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
-    test_app.dependency_overrides[get_identity_resolver] = lambda: _OrgRoleResolver()
+    test_app.dependency_overrides[get_identity_resolver] = lambda: _SubjectResolver()
     return test_app
 
 
@@ -945,11 +1023,21 @@ def test_require_org_authorizes_without_project_id() -> None:
     """spec api-endpoints §require-org-para-endpoints-de-alcance-organizacion:
     'require_org autoriza sin mirar project_id'.
 
-    A caller with an org-scoped 'org_admin' grant passes require_org(ADMIN)
-    with NO project_id anywhere in the request — the endpoint declares no
-    {project_id} path param and no project_id body field at all.
+    El sujeto Admin con el permiso de administracion concedido pasa
+    ``require_org(...)`` sin NINGUN project_id en el request — el endpoint no
+    declara ni path param ``{project_id}`` ni campo ``project_id`` en el body.
+
+    (Reapuntado en PR2b: el cuerpo del test cambia de sujeto —de un grant de
+    alcance ``org`` con rol ``org_admin`` al sujeto Admin con su
+    ``permission_key``— y conserva el nombre porque conserva la propiedad, tal
+    como el delta lo autoriza: "si el nombre se conserva, MUST actualizarse su
+    cuerpo".)
     """
-    app = _app_with_require_org(action=Action.ADMIN, org_role="org_admin")
+    app = _app_with_require_org(
+        action=_ADMIN_PERMISSION,
+        is_admin=True,
+        admin_permissions=(_ADMIN_PERMISSION,),
+    )
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.post("/org-only", headers=_BEARER)
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
@@ -957,11 +1045,18 @@ def test_require_org_authorizes_without_project_id() -> None:
 
 
 def test_require_org_without_org_grant_raises_403() -> None:
-    """A caller with NO org-scoped grant at all (org_role is None) MUST be
-    refused by require_org(ADMIN) — None maps to Role.NONE (empty
-    permissions), never to an implicit pass.
+    """Un llamante que NO es el sujeto Admin MUST ser rechazado.
+
+    Antes: ``org_role=None`` mapeaba a ``Role.NONE`` (permisos vacios). Ahora:
+    ``is_admin=False``, y la disyuncion de sujetos de ``is_permission_granted``
+    lo rechaza aunque la clave estuviera en su conjunto. Nunca un pase
+    implicito.
     """
-    app = _app_with_require_org(action=Action.ADMIN, org_role=None)
+    app = _app_with_require_org(
+        action=_ADMIN_PERMISSION,
+        is_admin=False,
+        admin_permissions=(_ADMIN_PERMISSION,),
+    )
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.post("/org-only", headers=_BEARER)
     assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
@@ -969,10 +1064,19 @@ def test_require_org_without_org_grant_raises_403() -> None:
 
 
 def test_require_org_with_insufficient_org_role_raises_403() -> None:
-    """An org-scoped 'viewer' grant does NOT satisfy require_org(ADMIN) —
-    the permission matrix is checked exactly like it is for require().
+    """Un Admin al que le falta ESE permiso no satisface ``require_org(...)``.
+
+    Antes lo probaba un grant ``viewer`` contra ``ADMIN``, o sea "un tier mas
+    abajo". Ese encuadre ya no existe: aca el sujeto es el correcto y lo que
+    falta es la CLAVE. Es una propiedad mas fuerte que la vieja, porque no
+    depende de que exista un orden entre permisos — depende de que la concesion
+    sea dispersa.
     """
-    app = _app_with_require_org(action=Action.ADMIN, org_role="viewer")
+    app = _app_with_require_org(
+        action=_ADMIN_PERMISSION,
+        is_admin=True,
+        admin_permissions=("vincular_carpetas_drive",),
+    )
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.post("/org-only", headers=_BEARER)
     assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
@@ -1016,8 +1120,14 @@ class _StatementSpyConnection:
 async def test_set_tenant_guc_sets_current_user_id_as_set_local() -> None:
     """spec conversation-persistence §guc-app-current-user-id-aterriza-con-politica-que-lo-consume.
 
-    `set_tenant_guc` MUST execute THREE statements, and the third MUST set
-    `app.current_user_id` from `claims.sub`:
+    `set_tenant_guc` MUST execute DOS statements, y la SEGUNDA MUST setear
+    `app.current_user_id` desde `claims.sub`.
+
+    (Eran TRES hasta PR2b. `app.current_project_ids` se retiro en la unidad
+    2b.4: se seteaba en TODO request, NINGUNA politica lo leia, y su valor salia
+    de `claims.project_ids`, que dejo de ser un eje de autorizacion. Lo encontro
+    `test_no_production_module_authorizes_on_claims_project_ids`, no una
+    revision de codigo.)
 
     - via `set_config(..., true)` — the function form of SET LOCAL, so the value
       dies with the transaction. A session-global `SET` is the R7 vector the
@@ -1043,34 +1153,46 @@ async def test_set_tenant_guc_sets_current_user_id_as_set_local() -> None:
 
     await set_tenant_guc(spy, claims)  # type: ignore[arg-type]
 
-    assert len(spy.calls) == 3, (
-        f"set_tenant_guc MUST execute THREE statements (org_id, project_ids, user_sub); "
+    assert len(spy.calls) == 2, (
+        f"set_tenant_guc MUST execute DOS statements (org_id, user_sub); "
         f"got {len(spy.calls)}: {[sql for sql, _ in spy.calls]!r}"
+    )
+    # Y NINGUNA de las dos puede ser el GUC retirado. Sin esta asercion, un
+    # `== 2` se satisface tambien si alguien saca el de usuario y deja el de
+    # project_ids: el conteo seria el mismo y el test verde, con las politicas
+    # de conversaciones leyendo cero filas.
+    assert not [sql for sql, _ in spy.calls if "app.current_project_ids" in sql], (
+        "`app.current_project_ids` se retiro en PR2b y NO debe volver: "
+        f"{[sql for sql, _ in spy.calls]!r}"
     )
 
     user_sub_idxs = [i for i, (sql, _) in enumerate(spy.calls) if "app.current_user_id" in sql]
-    assert user_sub_idxs == [2], (
-        f"exactly ONE statement must name app.current_user_id, and it must be the third; "
+    assert user_sub_idxs == [1], (
+        f"exactly ONE statement must name app.current_user_id, and it must be the second; "
         f"found it at {user_sub_idxs!r} of {[sql for sql, _ in spy.calls]!r}"
     )
 
-    third_sql, third_params = spy.calls[2]
-    assert "set_config(" in third_sql, (
-        f"the user_sub GUC MUST be set with set_config(..., true) — the SET LOCAL form. Got: {third_sql!r}"
+    # `spy.calls[1]`, no `[2]`: `app.current_project_ids` era la segunda de
+    # tres y se retiro en PR2b, asi que el GUC de usuario paso a ser la
+    # ULTIMA de dos. El indice se DERIVA de `user_sub_idxs` de arriba en vez
+    # de repetirse a mano, para que las dos aserciones no puedan discrepar.
+    user_guc_sql, user_guc_params = spy.calls[user_sub_idxs[0]]
+    assert "set_config(" in user_guc_sql, (
+        f"the user_sub GUC MUST be set with set_config(..., true) — the SET LOCAL form. Got: {user_guc_sql!r}"
     )
-    assert ", true)" in third_sql, (
+    assert ", true)" in user_guc_sql, (
         f"set_config's third argument MUST be true (SET LOCAL semantics). A global SET leaks the "
-        f"caller's identity onto the next transaction of a pooled connection (R7). Got: {third_sql!r}"
+        f"caller's identity onto the next transaction of a pooled connection (R7). Got: {user_guc_sql!r}"
     )
-    assert not third_sql.strip().upper().startswith("SET "), (
-        f"MUST NOT be a session-global SET statement. Got: {third_sql!r}"
+    assert not user_guc_sql.strip().upper().startswith("SET "), (
+        f"MUST NOT be a session-global SET statement. Got: {user_guc_sql!r}"
     )
-    assert third_params == {"sub": sub}, (
-        f"claims.sub MUST travel as a bound parameter named 'sub'. Got: {third_params!r}"
+    assert user_guc_params == {"sub": sub}, (
+        f"claims.sub MUST travel as a bound parameter named 'sub'. Got: {user_guc_params!r}"
     )
-    assert sub not in third_sql, (
+    assert sub not in user_guc_sql, (
         f"the sub literal MUST NOT appear in the statement text (that would be string "
-        f"interpolation, not binding). Statement: {third_sql!r}"
+        f"interpolation, not binding). Statement: {user_guc_sql!r}"
     )
 
 
@@ -1112,7 +1234,7 @@ def _app_with_session_spy(claims: Claims, spy: _ExplodingSessionFactory) -> Fast
     @test_app.get("/projects/{project_id}/conversations-probe")
     async def probe(
         project_id: str,
-        _claims: Claims = Depends(require(Action.READ)),
+        _claims: Claims = Depends(require()),
         sm: Any = Depends(get_sessionmaker),
     ) -> dict[str, Any]:
         sm()  # the composition root's step 2 — opening the request transaction
@@ -1121,7 +1243,7 @@ def _app_with_session_spy(claims: Claims, spy: _ExplodingSessionFactory) -> Fast
     @test_app.delete("/projects/{project_id}/conversations-probe")
     async def delete_probe(
         project_id: str,
-        _claims: Claims = Depends(require(Action.READ)),
+        _claims: Claims = Depends(require()),
         sm: Any = Depends(get_sessionmaker),
     ) -> dict[str, Any]:
         # conversation-hard-delete: the SAME guard, exercised through a DELETE
@@ -1214,3 +1336,689 @@ def test_non_empty_sub_claim_reaches_the_session_factory() -> None:
     assert resp.status_code == 500, (
         f"the spy raises on purpose once reached; expected 500, got {resp.status_code}"
     )
+
+
+# =========================================================================== #
+# PR3c, unidad 3.4 — `require_scope()`, la CUARTA factory                     #
+#                                                                             #
+# spec general-query-scope §la-autorizacion-de-scope-es-explicita-y-fail-closed#
+#                                                                             #
+# `require()` NO se relaja: su rama `project_id is None` sigue siendo          #
+# fail-closed INCONDICIONAL y su guardrail sigue exigiendo project_id a todo   #
+# endpoint que la use. Lo que se agrega es el hermano explicito para los       #
+# endpoints cuyo scope es una CONVERSACION (un area, o General) y no una       #
+# coleccion escalar — el mismo precedente que `require_org()` fijo para los    #
+# endpoints sin coleccion en scope.                                            #
+# =========================================================================== #
+
+_SCOPE_AREA = str(uuid.uuid4())
+
+
+def _scope_claims(*, sub: str = "user-1", access: Any = None) -> Claims:
+    """Claims con el `AccessProfile` NUEVO declarado explicitamente.
+
+    `kb_access` gana sobre la traduccion del rol viejo que hace
+    `_legacy_access_profile` — ver su docstring: la traduccion existe para no
+    editar decenas de tests viejos, no para ganarle a uno que dice
+    explicitamente que sujeto quiere probar.
+    """
+    claims = Claims(
+        sub=sub,
+        org_id=str(uuid.uuid4()),
+        project_ids=(),
+        roles={},
+        jti="jti-scope",
+        exp=9999999999,
+    )
+    if access is not None:
+        object.__setattr__(claims, "kb_access", access)
+    return claims
+
+
+def _make_scope_app(
+    *,
+    permission: str | None = None,
+    claims_to_return: Claims | None = None,
+    authorize_scope_return: tuple[str, ...] = (),
+    authorize_scope_side_effect: Exception | None = None,
+) -> tuple[FastAPI, MagicMock]:
+    """App minima que ejercita `require_scope(permission)` y expone lo que devuelve.
+
+    Devuelve tambien el mock de `RbacService` para poder aseverar CON QUE scope
+    se llamo — que es la mitad que un 200 no prueba.
+    """
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope, get_rbac_service, require_scope
+    from mobeats_kb.api.error_handlers import register_exception_handlers
+
+    test_app = FastAPI()
+    register_exception_handlers(test_app)
+
+    mock_auth = AsyncMock()
+    mock_auth.verify_token.return_value = claims_to_return or _scope_claims()
+
+    mock_rbac = MagicMock(spec=RbacService)
+    if authorize_scope_side_effect is not None:
+        mock_rbac.authorize_scope.side_effect = authorize_scope_side_effect
+    else:
+        mock_rbac.authorize_scope.return_value = authorize_scope_return
+
+    @test_app.post("/scoped")
+    async def endpoint(
+        body: dict[str, Any],
+        authorized: AuthorizedScope = Depends(require_scope(permission)),
+    ) -> dict[str, Any]:
+        del body
+        return {
+            "sub": authorized.claims.sub,
+            "scope_kind": authorized.scope.kind,
+            "area_id": authorized.scope.area_id,
+            "collection_ids": list(authorized.collection_ids),
+        }
+
+    test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
+    test_app.dependency_overrides[get_rbac_service] = lambda: mock_rbac
+    return test_app, mock_rbac
+
+
+def test_require_scope_authorizes_a_declared_area_scope() -> None:
+    """El scope declarado en el body llega a `authorize_scope` tal cual."""
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+
+    app, rbac = _make_scope_app(authorize_scope_return=("col-1", "col-2"))
+    with TestClient(app) as client:
+        response = client.post(
+            "/scoped",
+            json={"scope_kind": "area", "area_id": _SCOPE_AREA},
+            headers=_BEARER,
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["scope_kind"] == "area"
+    assert response.json()["area_id"] == _SCOPE_AREA
+    assert rbac.authorize_scope.call_args.kwargs["scope"] == ConversationScope.area(_SCOPE_AREA)
+
+
+def test_require_scope_hands_the_authorized_set_to_the_handler() -> None:
+    """LA RAZON POR LA QUE ESTA FACTORY DEVUELVE UN OBJETO Y NO SOLO `Claims`.
+
+    El conjunto que el handler usa MUST ser EXACTAMENTE el que se autorizo. Si
+    la dependencia solo devolviera `claims`, el handler tendria que rearmarlo
+    desde `profile.collection_ids` — el propio comentario de `query.py` ya
+    advertia que eso seria "autorizar por alcance en el handler", que es el eje
+    que el design separa a proposito.
+    """
+    app, _ = _make_scope_app(authorize_scope_return=("col-A", "col-B"))
+    with TestClient(app) as client:
+        response = client.post("/scoped", json={"scope_kind": "general"}, headers=_BEARER)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["collection_ids"] == ["col-A", "col-B"]
+
+
+def test_require_scope_rejects_an_unknown_discriminator_with_403_not_500() -> None:
+    """UN SCOPE IRRESOLUBLE SE RECHAZA, y por el camino de autorizacion.
+
+    Spec: "Un request cuyo scope no se pueda resolver MUST rechazarse". El
+    `ValidationError` del valor MUST NO escaparse como 500: un discriminador
+    desconocido es una decision de autorizacion negativa, no un fallo del
+    servidor. Y MUST NOT degradar a General, que los uniria del lado permisivo.
+    """
+    app, rbac = _make_scope_app()
+    with TestClient(app) as client:
+        response = client.post("/scoped", json={"scope_kind": "organizacion"}, headers=_BEARER)
+
+    assert response.status_code == 403, response.text
+    rbac.authorize_scope.assert_not_called()
+
+
+def test_require_scope_rejects_an_area_scope_that_names_no_area() -> None:
+    """La otra forma ilegal del CHECK de la base, rechazada en el borde.
+
+    Sin esta mitad llegaria al motor y saldria como un 500 de constraint en vez
+    de un rechazo.
+    """
+    app, rbac = _make_scope_app()
+    with TestClient(app) as client:
+        response = client.post("/scoped", json={"scope_kind": "area"}, headers=_BEARER)
+
+    assert response.status_code == 403, response.text
+    rbac.authorize_scope.assert_not_called()
+
+
+def test_require_scope_with_no_declared_scope_falls_back_to_general() -> None:
+    """AUSENTE NO ES IRRESOLUBLE, y la direccion del default esta razonada.
+
+    Un request que no declara scope —los endpoints de conversacion, cuyo scope
+    vive en la fila y no en el request— resuelve a General, que es SIEMPRE
+    autorizable (UC-A5) y cuyo conjunto es el propio del llamante: no concede
+    nada que no tuviera. Es la MISMA direccion que la migracion `b5c6d7e8f9a0`
+    eligio para el DEFAULT de la columna, y por la misma razon escrita alli:
+    "una conversacion cuyo scope nadie declaro no deberia reclamar en silencio
+    un area que no tiene".
+
+    NO es el fail-open que S3 cerro en `require()`: alli la rama devolvia
+    `claims` SIN llamar a `rbac` en absoluto. Aca se autoriza, con el scope mas
+    conservador que existe. `authorize_scope` SI se llama — eso es lo que este
+    test fija.
+    """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+
+    app, rbac = _make_scope_app()
+    with TestClient(app) as client:
+        response = client.post("/scoped", json={"question": "hola"}, headers=_BEARER)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["scope_kind"] == "general"
+    rbac.authorize_scope.assert_called_once()
+    assert rbac.authorize_scope.call_args.kwargs["scope"] == ConversationScope.general()
+
+
+def test_require_scope_rejects_an_empty_sub_before_authorizing() -> None:
+    """LA GUARDA DE BORDE DE D6, REPETIDA EN LA CUARTA FACTORY.
+
+    Las otras tres la tienen. Si esta se la saltea, un `sub` vacio llega al SQL
+    y el llamante recibe un 404 sobre una conversacion que SI es suya, o un 500
+    por violacion de `WITH CHECK` en una escritura. RLS contiene; el borde es lo
+    que falla FUERTE.
+    """
+    app, rbac = _make_scope_app(claims_to_return=_scope_claims(sub=""))
+    with TestClient(app) as client:
+        response = client.post("/scoped", json={"scope_kind": "general"}, headers=_BEARER)
+
+    assert response.status_code == 403, response.text
+    rbac.authorize_scope.assert_not_called()
+
+
+def test_require_scope_propagates_the_services_refusal() -> None:
+    """Un area ajena -> 403, sin que la dependencia se lo trague."""
+    app, _ = _make_scope_app(authorize_scope_side_effect=ForbiddenError("Forbidden"))
+    with TestClient(app) as client:
+        response = client.post(
+            "/scoped",
+            json={"scope_kind": "area", "area_id": _SCOPE_AREA},
+            headers=_BEARER,
+        )
+
+    assert response.status_code == 403, response.text
+
+
+def test_require_scope_passes_the_named_permission_through() -> None:
+    """Autorizar por scope NO reemplaza al permiso nombrado.
+
+    Sin esto, mover un endpoint de `require("compartir_conversaciones")` a
+    `require_scope()` le quitaria su permiso en silencio.
+    """
+    app, rbac = _make_scope_app(permission="compartir_conversaciones")
+    with TestClient(app) as client:
+        response = client.post("/scoped", json={"scope_kind": "general"}, headers=_BEARER)
+
+    assert response.status_code == 200, response.text
+    assert rbac.authorize_scope.call_args.kwargs["permission"] == "compartir_conversaciones"
+
+
+def test_require_scope_never_resolves_a_project_id() -> None:
+    """LO QUE DISTINGUE A LA CUARTA FACTORY, y por que el guardrail no le exige
+    project_id.
+
+    `require_scope()` MUST NOT resolver ni exigir un identificador de coleccion
+    —igual que `require_org()`—: su eje es el scope, no la carpeta. Si lo
+    resolviera, un body con `project_id` cambiaria la decision y volveriamos a
+    tener los dos ejes conflados, que es exactamente lo que este cambio separa.
+    """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+
+    app, rbac = _make_scope_app()
+    with TestClient(app) as client:
+        response = client.post(
+            "/scoped",
+            json={"project_id": str(uuid.uuid4()), "question": "hola"},
+            headers=_BEARER,
+        )
+
+    assert response.status_code == 200, response.text
+    assert rbac.authorize_scope.call_args.kwargs["scope"] == ConversationScope.general()
+    rbac.authorize.assert_not_called()
+
+
+def test_require_scope_is_not_mistaken_for_require_by_the_guardrail() -> None:
+    """EL FALSO POSITIVO QUE UN PREFIJO DE QUALNAME PRODUCE.
+
+    `_uses_require` matchea el prefijo `"require."`. `require_scope`
+    qualifica como `"require_scope.<locals>._dep"`, que NO empieza con
+    `"require."` — pero es la clase de coincidencia que se rompe sola si
+    alguien cambia el prefijo por un `startswith("require")`. Fijado con un
+    test para que la rotura sea visible en vez de convertir a `require_scope`
+    en un endpoint que el guardrail acusa de no exigir project_id.
+    """
+    from mobeats_kb.api.dependencies.rbac import require, require_scope
+
+    assert require_scope().__qualname__.startswith("require_scope.")
+    assert not require_scope().__qualname__.startswith("require.")
+    assert require().__qualname__.startswith("require.")
+
+
+def test_the_guardrail_accepts_require_scope_as_a_valid_authorization_decision() -> None:
+    """El invariante se GENERALIZA a cuatro; no se debilita.
+
+    Sigue prohibiendo que un endpoint protegido no use NINGUNA de las cuatro.
+    Lo que cambia es el conjunto de las validas, la misma operacion que S3 hizo
+    al agregar `require_org()` y PR2b al agregar `require_admin_subject()`.
+    """
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require_scope
+
+    probe = FastAPI()
+
+    @probe.post("/probe")
+    async def _handler(
+        authorized: AuthorizedScope = Depends(require_scope()),
+    ) -> dict[str, bool]:
+        del authorized
+        return {"ok": True}
+
+    route = next(r for r in probe.routes if isinstance(r, APIRoute) and r.path == "/probe")
+
+    assert _uses_require_scope(route)
+    assert _is_protected(route), (
+        "el guardrail generalizado MUST aceptar require_scope() como decision de "
+        "autorizacion valida; si no, todo endpoint que la use se reporta como sin guarda"
+    )
+    assert not _uses_require(route), (
+        "require_scope() MUST NOT contarse como require(): el guardrail le exigiria "
+        "project_id, que es justamente lo que esta factory no tiene"
+    )
+
+
+# ---------------------------------------------------------------------------
+# PR3c unidad 3.4 -- the `require_scope()` guardrail, finally writable
+#
+# Spec: `query-answering`
+#   §Scenario: el guardrail de scope declarado deja de ser verde por vacuidad
+# Spec: `conversation-endpoints` §rutas-de-conversacion-propia-sin-coleccion-en-el-path
+# Spec: `conversation-endpoints`
+#   §toda-ruta-de-require-scope-declara-su-scope-o-esta-en-una-lista-razonada
+# ---------------------------------------------------------------------------
+
+#: Routes protected by ``require_scope()`` that do NOT declare a scope in the
+#: request, each with the reason why that is correct rather than an omission.
+#:
+#: This list is the whole point of the guardrail. ``_resolve_conversation_scope``
+#: defaults an undeclared scope to General -- deliberately, and argued at length
+#: in ``api/dependencies/rbac.py``: the conversation endpoints cannot declare a
+#: scope, because a conversation's scope lives in its ROW and a dependency has no
+#: transaction with which to read it. General is the CONSERVATIVE choice there
+#: (its set is exactly ``profile.collection_ids``, i.e. what the caller already
+#: had), not a permissive one. But a default that is right for those routes is
+#: silent for a content endpoint that simply forgot to declare, so putting one
+#: here has to be a visible, reviewable act instead of an omission nobody sees.
+_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE: dict[tuple[str, str], str] = {
+    ("GET", "/conversations"): (
+        "The person-scoped conversation listing has no body to declare a scope in, and "
+        "there is nothing for it to declare: its axis is the PERSON, and its boundary is "
+        "RLS comparing owner_user_id against app.current_user_id. It uses require_scope() "
+        "because the other three factories are wrong here -- require() fail-closes without "
+        "a project_id (and relaxing it is forbidden by general-query-scope), and "
+        "require_org() is admin-only and would lock a Member's own history behind an "
+        "administration permission. The undeclared scope resolves to General, whose "
+        "authorized set this handler deliberately does not use as a filter."
+    ),
+}
+
+#: areas-niveles-proyectos-mvp1 PR4 — the personal grouping. Same reason on all
+#: seven routes, written once and applied by the loop below rather than pasted
+#: seven times: a copied paragraph is where one of them would quietly acquire a
+#: DIFFERENT reason nobody re-read.
+_PERSONAL_PROJECT_REASON = (
+    "A personal project has no content scope to declare. Its axis is the PERSON, and its "
+    "boundary is RLS comparing owner_user_id against app.current_user_id -- the same shape "
+    "as GET /conversations, which is why it lands in the same allowlist. The other three "
+    "factories are mechanically wrong here: require() fail-closes without a project_id (and "
+    "relaxing it is forbidden by general-query-scope); require_org() demands the ADMIN "
+    "subject, and is_permission_granted() returns `not is_admin and ...` for a platform key, "
+    "so an Admin can never hold crear_proyectos and a Member is not an Admin -- 403 in both "
+    "directions; require_admin_subject() is admin + collection. The undeclared scope resolves "
+    "to General, whose authorized set NONE of these handlers uses as a filter: a personal "
+    "project has no collection_id at all, so there is nothing for that set to filter."
+)
+_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE.update(
+    dict.fromkeys(
+        (
+            ("POST", "/personal-projects"),
+            ("GET", "/personal-projects"),
+            ("GET", "/personal-projects/{project_id}"),
+            ("PATCH", "/personal-projects/{project_id}"),
+            ("DELETE", "/personal-projects/{project_id}"),
+            ("PUT", "/personal-projects/{project_id}/conversations/{conversation_id}"),
+            ("DELETE", "/personal-projects/{project_id}/conversations/{conversation_id}"),
+        ),
+        _PERSONAL_PROJECT_REASON,
+    )
+)
+
+#: areas-niveles-proyectos-mvp1 Addendum 3 — the four routes that STOPPED being
+#: nested under ``/projects/{project_id}/`` and moved from ``require()`` to
+#: ``require_scope()``. Same reason on all four, written once and applied by the
+#: loop below for the same reason as the personal-project block above.
+#:
+#: The requirement spells the reason out and this is it verbatim in English: the
+#: scope of a conversation lives in its ROW (``scope_kind``/``area_id``), not in
+#: the URL and not in a body, and at the height of a dependency there is no
+#: transaction with which to read it; its boundary is the OWNER RLS policy, not
+#: the scope. ``POST /query`` deliberately does NOT belong here — it declares its
+#: scope in the body, which is what the positive control further down pins.
+_UNNESTED_CONVERSATION_REASON = (
+    "A conversation's scope lives in its ROW (scope_kind/area_id), never in the URL and "
+    "never in a body, and a dependency has no transaction with which to read the row. Its "
+    "boundary is the owner RLS policy (tenant_owner_isolation_conversations), not the query "
+    "scope, so the undeclared scope resolving to General grants nothing: General's set is "
+    "exactly profile.collection_ids -- what the caller already had -- and none of these "
+    "handlers uses it as a filter. The other three factories are mechanically wrong here, "
+    "and A3 is why the route can no longer use the first: require() fail-closes without a "
+    "project_id and these routes no longer carry one, because demanding a collection left "
+    "the owner whose authorized set is legitimately EMPTY (§5.3) unable to open, rename or "
+    "delete what POST /query had just persisted for them. require_org() and "
+    "require_admin_subject() are admin-only and would lock a Member's own history behind an "
+    "administration permission."
+)
+_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE.update(
+    dict.fromkeys(
+        (
+            ("GET", "/conversations/{conversation_id}"),
+            ("PATCH", "/conversations/{conversation_id}"),
+            ("DELETE", "/conversations/{conversation_id}"),
+            ("POST", "/conversations/{conversation_id}/share"),
+        ),
+        _UNNESTED_CONVERSATION_REASON,
+    )
+)
+
+#: The routes that DECLARE their scope, listed explicitly so the inventory below
+#: is CLOSED in both directions. Without this half, "the traversed set matches
+#: the declared inventory" could not be asserted at all: a new declaring route
+#: would slip in unremarked, and the requirement asks for the opposite.
+_REQUIRE_SCOPE_DECLARING_ITS_SCOPE: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/query"),
+    }
+)
+
+
+class _NoScopeBody(BaseModel):
+    """Fixture body for the positive control below. MODULE level, not local.
+
+    This file has ``from __future__ import annotations``, so a handler's
+    parameter annotation is a STRING that FastAPI resolves against the
+    function's ``__globals__``. A model defined inside the test function is not
+    there, so ``body_field`` comes out ``None`` and ``_declares_a_scope``
+    answers ``False`` for BOTH fixtures -- which is exactly the false green the
+    positive control exists to rule out. Measured, not guessed: the first
+    version of that test failed on its own accept-case for this reason.
+    """
+
+    question: str
+
+
+class _ScopedBody(BaseModel):
+    """The declaring counterpart of ``_NoScopeBody``. Same reason for living here."""
+
+    scope_kind: str | None = None
+    question: str
+
+
+def _declares_a_scope(route: Any) -> bool:
+    """True when the route's body model can carry a ``scope_kind``.
+
+    Read off the BODY MODEL and not off the handler's parameters: the scope is
+    resolved by ``_resolve_conversation_scope`` from the raw JSON body, so what
+    matters is whether a client has a documented field to declare it in. A
+    handler-signature check would pass for an endpoint whose OpenAPI never
+    mentions the field, which is the same as not being declarable.
+    """
+    model = _body_model(route)
+    return "scope_kind" in getattr(model, "model_fields", {})
+
+
+def _require_scope_routes(app: Any) -> list[tuple[str, str, Any]]:
+    """``(method, path, route)`` for every ``require_scope()`` route of ``app``.
+
+    Extracted from the guardrail body so the two fixture controls below can run
+    the SAME reader over a deliberately broken app. Inlined, the empty-reason
+    branch would have no killer at all.
+    """
+    from fastapi.routing import APIRoute
+
+    return [
+        (method, r.path, r)
+        for r in app.routes
+        if isinstance(r, APIRoute) and _uses_require_scope(r)
+        for method in sorted(r.methods)
+        if method not in {"HEAD", "OPTIONS"}
+    ]
+
+
+def _scope_declaration_offenders(
+    app: Any, allowlist: dict[tuple[str, str], str] | None = None
+) -> list[tuple[str, str]]:
+    """Every ``require_scope()`` route that neither declares a scope nor carries
+    an allowlist entry WITH A NON-EMPTY REASON.
+
+    An entry whose reason is blank is not a decision, it is a silencer, and
+    whitespace counts as blank on purpose: ``" "`` would otherwise be the
+    cheapest way to turn this guardrail off for one route.
+    """
+    entries = _REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE if allowlist is None else allowlist
+    offenders: list[tuple[str, str]] = []
+    for method, path, route in _require_scope_routes(app):
+        if _declares_a_scope(route):
+            continue
+        reason = entries.get((method, path))
+        if reason is None or not reason.strip():
+            offenders.append((method, path))
+    return offenders
+
+
+def test_require_scope_routes_declare_a_scope_or_are_allowlisted() -> None:
+    """GUARDRAIL: a ``require_scope()`` route declares its scope, or says why not.
+
+    WHY THIS COULD NOT BE WRITTEN UNTIL NOW, AND WHY WRITING IT ANYWAY WOULD HAVE
+    BEEN WORSE THAN NOT HAVING IT
+    ---------------------------------------------------------------------------
+    ``require_scope()`` had ZERO call sites from the moment unidad 3.4 created
+    it until unidad 3.5 gave it ``POST /query``. This loop would have walked an
+    EMPTY set and passed without being able to fail -- a guardrail that protects
+    nothing and additionally ASSERTS that it does. This repo has measured that
+    exact class three times (three tests that could not fail, found by mutation
+    and by a review lens, never by a green suite), so the debt was documented in
+    ``rbac.py``'s docstring instead, citing no test that did not exist.
+
+    ``query-answering`` therefore requires it in the SAME COMMIT as the first
+    call site, and its scenario requires the traversed set to be NON-EMPTY. That
+    non-vacuity assertion is the first one below and it is not ceremony: it is
+    the only thing standing between this guardrail and the defect it exists to
+    catch.
+
+    ADDENDUM 3 TOOK THE SET FROM NINE ROUTES TO THIRTEEN, AND THE REQUIREMENT
+    SAYS SIX. THE CODE WINS, AND SAYING SO IS THE POINT
+    ---------------------------------------------------------------------------
+    ``conversation-endpoints
+    §toda-ruta-de-require-scope-declara-su-scope-o-esta-en-una-lista-razonada``
+    reads *"A3 lleva los endpoints de require_scope() de uno a SEIS"* and its
+    scenario asks for exactly six entries. Measured against the app that number
+    is wrong twice over: it counts ``GET /conversations`` + the four routes A3
+    unnests + ``POST /query``, and MISSES the SEVEN ``personal-projects`` routes
+    PR4 registered on this same factory — so the set was already NINE before A3,
+    not one, and it is THIRTEEN after. Hard-coding six would make this guardrail
+    RED against a correct app, which is worse than one that is vacuous.
+
+    What the requirement actually asks for — *"que el conjunto recorrido no
+    esta vacio y que su tamano coincide con el inventario declarado"* — is
+    enforced below by EXACT SET EQUALITY against the declared inventory, which
+    is strictly stronger than any single number and does not rot the way a
+    number does.
+    """
+    from mobeats_kb.api.main import app
+
+    scoped = _require_scope_routes(app)
+
+    assert scoped, (
+        "NON-VACUITY: require_scope() has no call sites, so this guardrail just walked "
+        "an empty set and would pass for any implementation whatsoever. Either the "
+        "introspection broke, or the factory lost its endpoints -- do not read this "
+        "test as green until at least POST /query is in the set."
+    )
+    assert ("POST", "/query") in [(m, p) for m, p, _ in scoped], (
+        "POST /query is require_scope()'s first and defining call site "
+        f"(query-answering, unidad 3.5); the set found was {[(m, p) for m, p, _ in scoped]!r}"
+    )
+
+    offenders = _scope_declaration_offenders(app)
+    assert not offenders, (
+        "these endpoints authorize with require_scope() but declare no scope in the "
+        f"request: {offenders}. An undeclared scope silently resolves to General, which "
+        "is the WIDEST set the caller can reach -- correct for the conversation routes "
+        "(their scope lives in the row) and almost certainly wrong for a content "
+        "endpoint. Declare `scope_kind` in the body model, or add the route to "
+        "_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE with the reason why."
+    )
+
+    live = {(m, p) for m, p, _ in scoped}
+    stale = sorted(
+        f"{m} {p}" for (m, p) in _REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE if (m, p) not in live
+    )
+    assert not stale, (
+        f"_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE lists routes that are no longer "
+        f"protected by require_scope(): {stale}. Remove them, or the allowlist keeps "
+        "excusing something that stopped existing."
+    )
+
+    # THE SIZE OF THE TRAVERSED SET MATCHES THE DECLARED INVENTORY, asserted as
+    # exact SET equality and not as a count. A count would let one route leave
+    # and another arrive on the same commit without anybody noticing; a set
+    # cannot. The two halves of the inventory are the allowlisted routes and the
+    # declaring ones, and A3 is the reason the second half needed writing down:
+    # until it existed, "the inventory" was only the allowlist, so a NEW route
+    # that declared its scope was invisible to this assertion.
+    declared = set(_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE) | set(
+        _REQUIRE_SCOPE_DECLARING_ITS_SCOPE
+    )
+    assert live == declared, (
+        f"the traversed set and the DECLARED inventory of require_scope() routes MUST be "
+        f"identical, so neither an undeclared newcomer nor a stale entry can hide behind a "
+        f"matching total. registered={sorted(live)!r} declared={sorted(declared)!r}"
+    )
+    assert not (
+        set(_REQUIRE_SCOPE_DECLARING_ITS_SCOPE) & set(_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE)
+    ), (
+        "a route cannot both declare its scope and be excused for not declaring it; an "
+        "overlap means one of the two halves carries a reason nobody re-reads"
+    )
+
+
+def test_the_scope_guardrail_would_catch_an_undeclared_content_endpoint() -> None:
+    """POSITIVE CONTROL: the guardrail above can actually FAIL.
+
+    Every assertion in it is over the LIVE app, where the answer is currently
+    "clean". A guard that only ever sees a clean input is indistinguishable from
+    one whose predicate is broken -- the failure mode the non-vacuity assertion
+    guards against at the set level, applied here at the predicate level. This
+    builds the offending shape on purpose and checks the predicate refuses it.
+    """
+    from fastapi import Depends, FastAPI
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require_scope
+
+    app = FastAPI()
+
+    @app.post("/undeclared")
+    async def _undeclared(
+        body: _NoScopeBody,
+        authorized: AuthorizedScope = Depends(require_scope()),
+    ) -> dict[str, str]:
+        return {}
+
+    @app.post("/declared")
+    async def _declared(
+        body: _ScopedBody,
+        authorized: AuthorizedScope = Depends(require_scope()),
+    ) -> dict[str, str]:
+        return {}
+
+    routes = {r.path: r for r in app.routes if isinstance(r, APIRoute)}
+
+    assert not _declares_a_scope(routes["/undeclared"]), (
+        "the predicate MUST refuse a require_scope() route whose body cannot carry a "
+        "scope_kind — otherwise the guardrail is green for every input"
+    )
+    assert _declares_a_scope(routes["/declared"]), (
+        "and it MUST accept one that can, or it would be green by always failing, "
+        "which is the same uselessness with the opposite sign"
+    )
+
+
+def test_an_undeclared_require_scope_route_fails_the_guardrail() -> None:
+    """spec Scenario: una ruta de require_scope sin scope y sin entrada en la lista falla.
+
+    The control WITHOUT WHICH THE LIST CAN GROW BY ITSELF: if the guardrail were
+    implemented by reading the allowlist as the source of truth instead of
+    reading the APP, it could never fail. The test above pins the PREDICATE; this
+    one pins the OFFENDER FUNCTION built on top of it, which is the part the
+    guardrail actually calls.
+    """
+    from fastapi import Depends, FastAPI
+
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require_scope
+
+    app = FastAPI()
+
+    @app.post("/fixture/undeclared-scope")
+    async def _undeclared(
+        body: _NoScopeBody,
+        authorized: AuthorizedScope = Depends(require_scope()),
+    ) -> dict[str, str]:
+        return {}
+
+    assert _scope_declaration_offenders(app, {}) == [("POST", "/fixture/undeclared-scope")], (
+        "a require_scope() route that declares no scope and has no allowlist entry MUST be "
+        "reported by method and path -- if it is not, the guardrail is walking the allowlist "
+        "instead of the app"
+    )
+
+
+def test_an_allowlist_entry_without_a_reason_fails_the_guardrail() -> None:
+    """spec Scenario: una entrada de la lista con razon vacia falla el guardrail.
+
+    The allowlist exists so that putting a content endpoint on this factory is a
+    VISIBLE, REVIEWABLE act. An entry with no reason is not a decision, it is a
+    silencer, and it would be the cheapest possible way to turn the guardrail off
+    for exactly the route somebody did not want reviewed.
+
+    Whitespace counts as empty deliberately: without ``.strip()`` a single space
+    silences the route and reads as a reason in a diff.
+    """
+    from fastapi import Depends, FastAPI
+
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require_scope
+
+    app = FastAPI()
+
+    @app.post("/fixture/reasonless")
+    async def _reasonless(
+        body: _NoScopeBody,
+        authorized: AuthorizedScope = Depends(require_scope()),
+    ) -> dict[str, str]:
+        return {}
+
+    key = ("POST", "/fixture/reasonless")
+
+    assert _scope_declaration_offenders(app, {key: "a real, written reason"}) == [], (
+        "with a real reason the route IS allowlisted and MUST NOT be reported -- otherwise "
+        "the assertions below would pass for the wrong reason"
+    )
+    for blank in ("", "   ", "\t\n"):
+        assert _scope_declaration_offenders(app, {key: blank}) == [key], (
+            f"an allowlist entry whose reason is {blank!r} MUST NOT silence the guardrail"
+        )

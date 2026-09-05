@@ -173,7 +173,7 @@ async def guc_test_seed(owner_url: str, sources_table: None) -> dict[str, str]:
             {"id": seed_org, "n": "GUC Test Org"},
         )
         await conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": seed_project, "org": seed_org, "n": "GUC Test Project"},
         )
     await engine.dispose()
@@ -226,7 +226,7 @@ def _build_test_app(app_database_url: str) -> FastAPI:
         )
         await session.execute(
             sa.text(
-                "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
                 "VALUES (:id, :org, :proj, :name, :stype)"
             ),
             {
@@ -791,13 +791,13 @@ async def test_org_a_cannot_see_org_b_sources_via_http(
             {"id": str(org_a_id), "n": "Iso Test Org A"},
         )
         await conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": str(proj_a_id), "org": str(org_a_id), "n": "Iso Project A"},
         )
         for i in range(2):
             await conn.execute(
                 sa.text(
-                    "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
                     "VALUES (:id, :org, :proj, :name, :stype)"
                 ),
                 {
@@ -818,13 +818,13 @@ async def test_org_a_cannot_see_org_b_sources_via_http(
             {"id": str(org_b_id), "n": "Iso Test Org B"},
         )
         await conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": str(proj_b_id), "org": str(org_b_id), "n": "Iso Project B"},
         )
         for i in range(2):
             await conn.execute(
                 sa.text(
-                    "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
                     "VALUES (:id, :org, :proj, :name, :stype)"
                 ),
                 {
@@ -887,7 +887,7 @@ async def test_session_without_guc_sees_no_rows(
         )
         await conn.execute(
             sa.text(
-                "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
                 "VALUES (:id, :org, :proj, :name, :stype)"
             ),
             {
@@ -968,7 +968,7 @@ async def test_user_sub_guc_does_not_leak_across_pooled_connections(
         )
         await conn.execute(
             sa.text(
-                "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
+                "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
                 "VALUES (:id, :org, :proj, :sub, :title)"
             ),
             {

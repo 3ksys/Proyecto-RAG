@@ -4,8 +4,17 @@
  *
  * Mirrors useDeleteSource.ts (`lib/api/useDeleteSource.ts:69-89`), which
  * invalidates on success. The ONLY module that calls
- * PATCH /projects/{projectId}/conversations/{conversationId}
- * (`api/routers/conversations.py:277-330`).
+ * PATCH /conversations/{conversationId}
+ * (`api/routers/conversations.py`).
+ *
+ * THE `projectId` PARAMETER IS GONE (conversation-endpoints Addendum 3), AND IT
+ * IS NOT LEFT OPTIONAL. The route lost its collection segment because there was
+ * no legal value for it: a titleholder whose authorized set is empty — §5.3's
+ * Miembro, correctly provisioned and with an Area and a Level — has no project
+ * to name, and `GET /projects` returns none. Removing the parameter turns every
+ * stale call site into a compile error, which is the cheapest lever available
+ * here; leaving it optional would let the arrangement that produced the defect
+ * survive the fix.
  *
  * The title is trimmed and bounded to 1..80 characters before the request
  * is sent (server-side bound: `api/schemas/conversations.py:153`,
@@ -14,10 +23,15 @@
  * (proposal.md D8): the mutation resolves without calling apiClient and
  * without invalidating the list, since nothing changed server-side.
  *
- * Invalidates ["conversations", projectId] on success (conversation-
- * mutations-invalidate-sidebar-list-query) — under TanStack Query's default
- * non-exact key matching, this single call also invalidates
- * ["conversations", projectId, "latest"] (useLatestConversation.ts:28).
+ * Invalidates the COMPLETE ["conversations"] prefix on success, with no second
+ * segment (conversation-mutations-invalidate-sidebar-list-query). Under
+ * TanStack Query's default non-exact key matching that one call reaches
+ * ["conversations", "me"], ["conversations", "me", "latest"] and any cached
+ * ["conversations", "collection", ...].
+ *
+ * There is no `projectId` left to keep OUT of the invalidation key either: the
+ * key was already the complete `["conversations"]` prefix because the sidebar
+ * history is per person, and now the route agrees with it.
  *
  * Spec: use-rename-conversation-hook-commits-title-patch,
  * conversation-mutations-invalidate-sidebar-list-query.
@@ -41,14 +55,13 @@ export interface RenameConversationVariables {
 // ---------------------------------------------------------------------------
 
 /**
- * Mutation hook: PATCH /projects/{projectId}/conversations/{conversationId}.
+ * Mutation hook: PATCH /conversations/{conversationId}.
  *
- * @param projectId - The project UUID the conversation belongs to.
  * @returns TanStack Query mutation. `mutate({ conversationId, title })`.
  * Resolves with the updated Conversation, or `null` when the title was
  * blank after trimming and no request was sent.
  */
-export function useRenameConversation(projectId: string) {
+export function useRenameConversation() {
   const queryClient = useQueryClient();
 
   return useMutation<Conversation | null, Error, RenameConversationVariables>({
@@ -57,17 +70,14 @@ export function useRenameConversation(projectId: string) {
       if (!trimmedTitle) {
         return null;
       }
-      return apiClient<Conversation>(
-        `/projects/${projectId}/conversations/${conversationId}`,
-        {
-          method: "PATCH",
-          body: JSON.stringify({ title: trimmedTitle }),
-        }
-      );
+      return apiClient<Conversation>(`/conversations/${conversationId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ title: trimmedTitle }),
+      });
     },
     onSuccess: (data) => {
       if (data === null) return;
-      queryClient.invalidateQueries({ queryKey: ["conversations", projectId] });
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
     },
   });
 }

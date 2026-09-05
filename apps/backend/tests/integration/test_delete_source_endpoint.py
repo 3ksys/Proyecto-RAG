@@ -82,7 +82,7 @@ async def _seed_tenant(owner_url: str) -> None:
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n) "
+                    "INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n) "
                     "ON CONFLICT (id) DO NOTHING"
                 ),
                 {"id": _PROJECT_ID, "org": _ORG_ID, "n": "Project Delete"},
@@ -142,7 +142,7 @@ async def _seed_source(
         await conn.execute(
             sa.text(
                 "INSERT INTO sources "
-                "(id, org_id, project_id, name, source_type, config, status, storage_key) "
+                "(id, org_id, collection_id, name, source_type, config, status, storage_key) "
                 "VALUES (:id, :org, :proj, :name, :stype, CAST(:config AS jsonb), :status, :sk)"
             ),
             {
@@ -164,7 +164,7 @@ async def _seed_active_chunk(conn: AsyncConnection, *, chunk_id: str, source_id:
         await conn.execute(
             sa.text(
                 "INSERT INTO chunks "
-                "(id, org_id, project_id, source_id, text, source_type, chunk_index) "
+                "(id, org_id, collection_id, source_id, text, source_type, chunk_index) "
                 "VALUES (:id, :org, :proj, :src, :text, :stype, 0)"
             ),
             {
@@ -261,8 +261,15 @@ class _RecordingStorage(StoragePort):
 def delete_client(app_engine_url: str):
     """Yields (TestClient, storage_fake, search_fake) wired against a REAL sessionmaker.
 
-    Claims default to project_manager — the positive Action.DELETE case
-    (org_admin and project_manager hold DELETE; analyst/qa hold WRITE only).
+    Claims default to ``org_admin`` — el caso POSITIVO del borrado.
+
+    PR2b: era ``project_manager``. El borrado de una fuente ajena no lo cubre
+    ninguno de los 11 ``permission_key`` del requerimiento, asi que el endpoint
+    exige el SUJETO Admin (hueco declarado y reversible, ver
+    ``RbacService.authorize_admin_subject``), y ``org_admin`` es el unico rol
+    viejo que la traduccion de ``tests/conftest.py`` mapea a ese sujeto.
+    ``project_manager`` PIERDE esta capacidad, y es la consecuencia declarada de
+    cerrar el hueco en la direccion segura.
     """
     from mobeats_kb.api.main import app
 
@@ -272,7 +279,7 @@ def delete_client(app_engine_url: str):
     storage = _RecordingStorage()
     search = _RecordingSearch()
 
-    pm_claims = make_claims(_ORG_ID, (_PROJECT_ID,), roles={_PROJECT_ID: "project_manager"})
+    pm_claims = make_claims(_ORG_ID, (_PROJECT_ID,), roles={_PROJECT_ID: "org_admin"})
 
     app.dependency_overrides[get_auth_port] = lambda: make_auth_override(pm_claims)
     app.dependency_overrides[get_rbac_service] = lambda: RbacService()
@@ -371,7 +378,13 @@ def test_delete_unknown_source_returns_404(delete_client: Any) -> None:
 
 
 def test_delete_analyst_returns_403(delete_client: Any, app_conn: AsyncConnection) -> None:
-    """analyst holds Action.WRITE, NOT Action.DELETE — must be refused."""
+    """Un sujeto Area+Nivel es rechazado, aunque tenga los 5 permisos.
+
+    (Reapuntado: probaba que ``analyst`` tenia ``WRITE`` y no ``DELETE``. La
+    propiedad es mas fuerte ahora — no hay orden entre permisos, asi que no es
+    "un tier mas abajo" sino "el eje equivocado": ninguna cantidad de permisos
+    de plataforma alcanza el sujeto Admin.)
+    """
     from mobeats_kb.api.main import app
 
     client, _storage, _search = delete_client

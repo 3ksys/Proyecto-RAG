@@ -15,6 +15,7 @@ NO DB, NO asyncpg, NO containers. Pure structural inspection.
 
 from __future__ import annotations
 
+import collections.abc as cabc
 import inspect
 from dataclasses import fields
 
@@ -54,24 +55,59 @@ class TestRetrievalPortIsABC:
             RetrievalPort()  # type: ignore[abstract]
 
     def test_semantic_search_signature_matches_design(self) -> None:
-        """semantic_search must accept (query_vector, project_id, top_k=10) and annotate list.
+        """semantic_search acepta (query_vector, collection_ids, top_k=10).
 
-        Design §3: async semantic_search(query_vector: Sequence[float], project_id: str,
-                                         top_k: int = 10) -> list[RetrievedChunk]
+        Design D2: el scope de recuperacion es un CONJUNTO de colecciones.
         """
         from mobeats_kb.ports.retrieval_port import RetrievalPort
 
         sig = inspect.signature(RetrievalPort.semantic_search)
         params = list(sig.parameters.keys())
 
-        # Must have self, query_vector, project_id, top_k
         assert "query_vector" in params, "semantic_search missing query_vector parameter"
-        assert "project_id" in params, "semantic_search missing project_id parameter"
+        assert "collection_ids" in params, "semantic_search missing collection_ids parameter"
         assert "top_k" in params, "semantic_search missing top_k parameter"
 
         # top_k must default to 10
         top_k_param = sig.parameters["top_k"]
         assert top_k_param.default == 10, f"top_k default must be 10, got {top_k_param.default!r}"
+
+    def test_retrieval_port_scope_is_not_a_scalar_collection_id(self) -> None:
+        """El scope MUST NOT ser un identificador escalar de coleccion.
+
+        Spec: semantic-retrieval §Scenario la firma del puerto ya no acepta una
+        coleccion escalar.
+
+        DOS ASERCIONES, Y LA SEGUNDA ES LA QUE NO SE PUEDE SALTEAR. Que el
+        parametro no se llame ``project_id`` es barato de satisfacer: alcanza con
+        renombrarlo y seguir pasando un ``str``. Un ``str`` ES iterable, asi que
+        ``collection_id = ANY(:cids)`` con un string recibiria la lista de sus
+        CARACTERES y no matchearia nada: fail-closed, si, pero mudo — el
+        retrieval devolveria 0 chunks para todo el mundo y ningun test de forma
+        lo veria. Por eso la anotacion se asevera explicitamente contra un tipo
+        de secuencia.
+        """
+        import typing
+
+        from mobeats_kb.ports.retrieval_port import RetrievalPort
+
+        sig = inspect.signature(RetrievalPort.semantic_search)
+        assert "project_id" not in sig.parameters, (
+            "la firma del puerto todavia nombra `project_id`; el scope dejo de "
+            "ser una coleccion escalar (D2)"
+        )
+
+        hints = typing.get_type_hints(RetrievalPort.semantic_search)
+        scope = hints["collection_ids"]
+        origin = typing.get_origin(scope) or scope
+        assert origin is not str, (
+            "`collection_ids` esta anotado como `str`. Un str es iterable, asi que "
+            "el `ANY(:cids)` recibiria sus caracteres y el retrieval devolveria 0 "
+            "chunks silenciosamente."
+        )
+        assert issubclass(origin, cabc.Sequence), (
+            f"`collection_ids` MUST ser una secuencia de ids, got {scope!r}"
+        )
 
 
 class TestRetrievedChunkFrozenDataclass:

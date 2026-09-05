@@ -1,262 +1,186 @@
 /**
- * useCan.test.ts — RED first, then GREEN.
+ * useCan.test.ts — `canDo` / `isAdminSubject`, lógica pura sin React.
  *
- * Tests RBAC mapping: roles[projectId] -> READ/WRITE/DELETE/ADMIN exactly per rbac.py
- * Pure logic — no component render needed.
+ * REESCRITO en PR2b (unidad 2b.5). El archivo anterior recorría la matriz
+ * `rol × acción` que `useCan` espejaba a mano; esa tabla se retiró y con ella
+ * el sujeto de cada uno de esos casos.
  *
- * identity-authz-and-areas (frontend-auth delta): `project_ids`/`roles` now come from
- * GET /me, resolved inside `authStore.setSession` — not from the JWT payload. Tests
- * seed the store via `setSession` + a stubbed `fetch("/me")`.
- *
- * Spec requirement: use-can-mapea-rol-a-permisos-espejando-el-backend
+ * Traza a spec `rbac-authorization` §autorizacion-por-sujeto-y-permiso-nombrado
+ * y a `level-access-grants` §gating-transversal-permiso-apagado-accion-ausente.
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { createAuthStore, type AuthStore } from "@/stores/authStore";
-import { canDo, canDoAnywhere } from "@/lib/auth/useCan";
-import { makeJwt } from "@/tests/unit/helpers/jwt";
-import type { StoreApi } from "zustand";
-import type { MeResponse } from "@/types/api";
+import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+import { canDo, isAdminSubject } from "@/lib/auth/useCan";
+import type { PermissionKey } from "@/lib/auth/useCan";
+import type { Claims } from "@/types/api";
 
-const IDENTITY_JWT = makeJwt({ sub: "u-1", jti: "jti-xyz", exp: 9999999999 });
+const PLATFORM_KEYS: PermissionKey[] = [
+  "crear_proyectos",
+  "compartir_conversaciones",
+  "gestionar_fuentes_propias",
+  "marcar_no_relevante",
+  "ver_consumo",
+];
 
-/** Stubs GET /me and seeds the store via setSession with the given project/role map. */
-async function seedStore(
-  store: StoreApi<AuthStore>,
-  projectRoles: Record<string, string>
-): Promise<void> {
-  const me: MeResponse = {
+const ADMIN_KEYS: PermissionKey[] = [
+  "crear_editar_eliminar_areas",
+  "vincular_carpetas_drive",
+  "crear_editar_subareas",
+  "configurar_roles_y_permisos",
+  "crear_editar_desactivar_usuarios",
+  "asignar_area_subarea_nivel",
+];
+
+function member(platform: PermissionKey[] = []): Claims {
+  return {
+    sub: "user-1",
     org_id: "org-1",
-    status: "active",
-    project_ids: Object.keys(projectRoles),
-    roles: projectRoles,
+    jti: "jti-1",
+    exp: 9999999999,
+    is_admin: false,
+    platform_permissions: platform,
+    admin_permissions: [],
   };
-  vi.stubGlobal(
-    "fetch",
-    vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => me })
-  );
-  await store.getState().setSession(IDENTITY_JWT);
 }
 
-let store: StoreApi<AuthStore>;
+function admin(adminPerms: PermissionKey[] = ADMIN_KEYS): Claims {
+  return {
+    sub: "admin-1",
+    org_id: "org-1",
+    jti: "jti-2",
+    exp: 9999999999,
+    is_admin: true,
+    platform_permissions: [],
+    admin_permissions: adminPerms,
+  };
+}
 
-beforeEach(() => {
-  sessionStorage.clear();
-  store = createAuthStore();
-});
+describe("canDo — fail-closed y disperso", () => {
+  it("sin claims deniega todo", () => {
+    for (const key of [...PLATFORM_KEYS, ...ADMIN_KEYS]) {
+      expect(canDo(key, null)).toBe(false);
+    }
+  });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+  it("test_use_can_does_not_infer_permissions: un permiso NO implica ningún otro", () => {
+    // El test que la unidad 2b.5 nombra. La tabla vieja era una escalera: con
+    // `analyst` (WRITE) el hook devolvía `true` también para READ, porque el
+    // tier alto contenía al bajo. Acá, con UNO concedido, los otros cuatro dan
+    // `false` — no hay nada de dónde inferirlos.
+    const claims = member(["compartir_conversaciones"]);
+    expect(canDo("compartir_conversaciones", claims)).toBe(true);
+    const others = PLATFORM_KEYS.filter((k) => k !== "compartir_conversaciones");
+    expect(others).toHaveLength(4);
+    for (const key of others) {
+      expect(canDo(key, claims)).toBe(false);
+    }
+  });
 
-// ---------------------------------------------------------------------------
-// Scenario: viewer solo puede READ, no puede WRITE ni ADMIN
-// ---------------------------------------------------------------------------
+  it("ausencia de la clave = denegado, no default permisivo", () => {
+    const claims = member([]);
+    for (const key of PLATFORM_KEYS) {
+      expect(canDo(key, claims)).toBe(false);
+    }
+  });
 
-describe("useCan — viewer", () => {
-  it("test_use_can_viewer_can_only_read", async () => {
-    await seedStore(store, { "p-1": "viewer" });
-    const claims = store.getState().claims;
-
-    expect(canDo("READ", "p-1", claims)).toBe(true);
-    expect(canDo("WRITE", "p-1", claims)).toBe(false);
-    expect(canDo("ADMIN", "p-1", claims)).toBe(false);
-    expect(canDo("DELETE", "p-1", claims)).toBe(false);
+  it("un conjunto ausente (api vieja) se trata como vacío, no como permisivo", () => {
+    // `platform_permissions` es opcional en `Claims` para que un frontend nuevo
+    // contra una api vieja no rompa la validación de sesión. El default MUST ser
+    // vacío: `undefined ?? []` y no "si no vino, dejalo pasar".
+    const claims: Claims = {
+      sub: "u",
+      org_id: "o",
+      jti: "j",
+      exp: 1,
+      is_admin: false,
+    };
+    for (const key of PLATFORM_KEYS) {
+      expect(canDo(key, claims)).toBe(false);
+    }
   });
 });
 
-// ---------------------------------------------------------------------------
-// Scenario: analyst puede READ y WRITE pero no ADMIN ni DELETE
-// ---------------------------------------------------------------------------
+describe("canDo — los dos ejes son DISJUNTOS", () => {
+  it("el sujeto Admin NO obtiene permisos de plataforma por serlo", () => {
+    // La tupla de plataforma va POBLADA a propósito: es el estado que la base no
+    // produce hoy (un Admin no tiene Nivel, así que no tiene filas de
+    // plataforma), y por eso hay que probarlo. Si mañana un Admin gana un Nivel,
+    // esta propiedad tiene que seguir en pie.
+    const claims: Claims = { ...admin(), platform_permissions: PLATFORM_KEYS };
+    for (const key of PLATFORM_KEYS) {
+      expect(canDo(key, claims)).toBe(false);
+    }
+  });
 
-describe("useCan — analyst", () => {
-  it("test_use_can_analyst_can_read_and_write_not_admin", async () => {
-    await seedStore(store, { "p-1": "analyst" });
-    const claims = store.getState().claims;
+  it("un sujeto Área+Nivel NO obtiene permisos de administración", () => {
+    const claims: Claims = { ...member(), admin_permissions: ADMIN_KEYS };
+    for (const key of ADMIN_KEYS) {
+      expect(canDo(key, claims)).toBe(false);
+    }
+  });
 
-    expect(canDo("READ", "p-1", claims)).toBe(true);
-    expect(canDo("WRITE", "p-1", claims)).toBe(true);
-    expect(canDo("ADMIN", "p-1", claims)).toBe(false);
-    expect(canDo("DELETE", "p-1", claims)).toBe(false);
+  it("el Admin SÍ tiene los suyos — el positivo que hace falsificables a los dos de arriba", () => {
+    const claims = admin();
+    for (const key of ADMIN_KEYS) {
+      expect(canDo(key, claims)).toBe(true);
+    }
+  });
+
+  it("un Admin al que le falta ESA clave es denegado", () => {
+    const claims = admin(["configurar_roles_y_permisos"]);
+    expect(canDo("configurar_roles_y_permisos", claims)).toBe(true);
+    expect(canDo("crear_editar_desactivar_usuarios", claims)).toBe(false);
   });
 });
 
-// ---------------------------------------------------------------------------
-// qa has same permissions as analyst (READ + WRITE, no ADMIN, no DELETE)
-// ---------------------------------------------------------------------------
-
-describe("useCan — qa", () => {
-  it("test_use_can_qa_can_read_and_write_not_admin", async () => {
-    await seedStore(store, { "p-1": "qa" });
-    const claims = store.getState().claims;
-
-    expect(canDo("READ", "p-1", claims)).toBe(true);
-    expect(canDo("WRITE", "p-1", claims)).toBe(true);
-    expect(canDo("ADMIN", "p-1", claims)).toBe(false);
-    expect(canDo("DELETE", "p-1", claims)).toBe(false);
+describe("isAdminSubject", () => {
+  it("distingue el sujeto Admin de un Miembro con todos los permisos", () => {
+    expect(isAdminSubject(admin())).toBe(true);
+    expect(isAdminSubject(member(PLATFORM_KEYS))).toBe(false);
+    expect(isAdminSubject(null)).toBe(false);
   });
 });
 
-// ---------------------------------------------------------------------------
-// project_manager: READ + WRITE + DELETE (no ADMIN)
-// ---------------------------------------------------------------------------
-
-describe("useCan — project_manager", () => {
-  it("test_use_can_project_manager_can_read_write_delete_not_admin", async () => {
-    await seedStore(store, { "p-1": "project_manager" });
-    const claims = store.getState().claims;
-
-    expect(canDo("READ", "p-1", claims)).toBe(true);
-    expect(canDo("WRITE", "p-1", claims)).toBe(true);
-    expect(canDo("DELETE", "p-1", claims)).toBe(true);
-    expect(canDo("ADMIN", "p-1", claims)).toBe(false);
+describe("test_frontend_has_no_local_permission_table", () => {
+  it("`useCan.ts` no declara ninguna tabla que mapee sujeto -> permisos", () => {
+    // El test que la unidad 2b.5 nombra, y es un guard de FUENTE porque el
+    // defecto que previene no es observable desde el comportamiento: una tabla
+    // local recién copiada del backend da las MISMAS respuestas que el
+    // conjunto resuelto. Lo que la vuelve un defecto es que puede DIVERGIR
+    // después, y para entonces ningún test de comportamiento la distingue.
+    const raw = fs.readFileSync(
+      path.join(process.cwd(), "lib", "auth", "useCan.ts"),
+      "utf-8"
+    );
+    // SIN COMENTARIOS, y no es un detalle: el docstring del modulo CITA
+    // `Record<string, Set<Action>>` y los cinco nombres de rol para explicar
+    // que se retiraron. Un guard sobre el archivo entero se dispara con su
+    // propia explicacion — que es la peor forma de falso positivo, porque
+    // castiga documentar la decision. Se miran solo las lineas de codigo.
+    const source = raw
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("//"))
+      .join("\n");
+    // Los nombres de los 5 roles retirados: si alguno reaparece como CLAVE de
+    // un objeto o de un Set, volvio la tabla.
+    for (const role of ["org_admin", "project_manager", "analyst", "qa", "viewer"]) {
+      expect(source).not.toContain(`${role}:`);
+      expect(source).not.toContain(`"${role}"`);
+    }
+    // Y ninguna estructura que mapee UN SUJETO a un conjunto de permisos. Se
+    // busca la FORMA y no el nombre viejo, para que renombrar la tabla no
+    // esquive el guard: un `Record<...>` cuyo valor sea un `Set` o un array de
+    // permisos es la tabla, se llame como se llame.
+    expect(source).not.toMatch(/Record<[^>]*Set</);
+    expect(source).not.toMatch(/Record<[^>]*(Action|Permission)\[\]/);
+    // `ADMIN_PERMISSIONS` SI existe y es legitimo: es el CATALOGO de los 6, o
+    // sea a que EJE pertenece cada clave — no que sujeto tiene que permiso. La
+    // diferencia es la que separa "traducir un nombre" de "decidir un acceso",
+    // y por eso el guard busca `Record<...>` y no la palabra PERMISSIONS.
+    expect(source).toContain("ADMIN_PERMISSIONS");
   });
 });
-
-// ---------------------------------------------------------------------------
-// Scenario: org_admin puede todas las acciones
-// ---------------------------------------------------------------------------
-
-describe("useCan — org_admin", () => {
-  it("test_use_can_org_admin_can_all_actions", async () => {
-    await seedStore(store, { "p-1": "org_admin" });
-    const claims = store.getState().claims;
-
-    expect(canDo("READ", "p-1", claims)).toBe(true);
-    expect(canDo("WRITE", "p-1", claims)).toBe(true);
-    expect(canDo("DELETE", "p-1", claims)).toBe(true);
-    expect(canDo("ADMIN", "p-1", claims)).toBe(true);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Scenario: useCan retorna false para claims null
-// ---------------------------------------------------------------------------
-
-describe("useCan — no claims", () => {
-  it("test_use_can_returns_false_when_no_claims", () => {
-    // claims is null — user not authenticated
-    expect(canDo("READ", "p-1", null)).toBe(false);
-    expect(canDo("WRITE", "p-1", null)).toBe(false);
-    expect(canDo("ADMIN", "p-1", null)).toBe(false);
-    expect(canDo("DELETE", "p-1", null)).toBe(false);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Requirement: useCan MUST fail closed while claims are unresolved ('resolving').
-// A caller that only ever reads `claims` (never `status` directly) must still get
-// `false`, not a stale/optimistic `true`, before GET /me has answered.
-// ---------------------------------------------------------------------------
-
-describe("useCan — 'resolving' (permissions not yet known)", () => {
-  it("test_use_can_returns_false_while_resolving_fail_closed", () => {
-    // Simulates the mid-flight state directly (no fetch resolution needed): claims
-    // null, status resolving — exactly what setSession sets before GET /me answers.
-    store.setState({ accessToken: "tok", claims: null, status: "resolving" });
-    const claims = store.getState().claims;
-
-    expect(canDo("READ", "p-1", claims)).toBe(false);
-    expect(canDoAnywhere("READ", claims)).toBe(false);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Scenario: useCan retorna false para rol desconocido o ausente
-// ---------------------------------------------------------------------------
-
-describe("useCan — missing role", () => {
-  it("test_use_can_returns_false_for_missing_role", async () => {
-    // /me requires a non-empty project_ids for an active user — seed with a
-    // placeholder role, then override to isolate "member, but no role for p-1".
-    await seedStore(store, { seed: "viewer" });
-    store.setState({
-      claims: { ...store.getState().claims!, project_ids: ["p-1"], roles: {} },
-    });
-    const claims = store.getState().claims;
-
-    expect(canDo("READ", "p-1", claims)).toBe(false);
-    expect(canDo("WRITE", "p-1", claims)).toBe(false);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Scenario: rol presente pero el proyecto NO está en project_ids (no es miembro)
-// → false, espejando rbac.py (membership ANTES que el rol). Defense-in-depth (AD-B6-4):
-// el backend deniega con 403; la UI no debe mostrar controles para ese proyecto.
-// ---------------------------------------------------------------------------
-
-describe("useCan — role present but not a project member", () => {
-  it("test_use_can_returns_false_when_role_present_but_not_member", async () => {
-    await seedStore(store, { "p-9": "org_admin" });
-    // Miembro SOLO de p-1 aunque el rol map (del backend) diga org_admin para p-9.
-    store.setState({
-      claims: { ...store.getState().claims!, project_ids: ["p-1"] },
-    });
-    const claims = store.getState().claims;
-
-    // Aunque roles diga org_admin en p-9, NO es miembro de p-9 -> todo false.
-    expect(canDo("READ", "p-9", claims)).toBe(false);
-    expect(canDo("WRITE", "p-9", claims)).toBe(false);
-    expect(canDo("ADMIN", "p-9", claims)).toBe(false);
-    // Sanity: sí es miembro de p-1 (pero sin rol ahí) -> también false, por el rol.
-    expect(canDo("READ", "p-1", claims)).toBe(false);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// canDoAnywhere — used by `inicio` (design.md Decision 4), which has no active
-// project selected. Reuses `canDo` over every project in `claims.project_ids`
-// instead of forking a parallel permission table (AD-B6-4).
-// ---------------------------------------------------------------------------
-
-describe("canDoAnywhere", () => {
-  it("test_can_do_anywhere_true_when_user_has_permission_in_any_project", async () => {
-    // No role at all in p-1/p-3; only p-2 grants WRITE (analyst). canDoAnywhere
-    // must find that ONE project, without the caller naming it up front.
-    await seedStore(store, { "p-2": "analyst" });
-    store.setState({
-      claims: { ...store.getState().claims!, project_ids: ["p-1", "p-2", "p-3"] },
-    });
-    const claims = store.getState().claims;
-
-    expect(canDoAnywhere("READ", claims)).toBe(true);
-    expect(canDoAnywhere("WRITE", claims)).toBe(true);
-    // No project grants ADMIN (analyst tops out at WRITE) -> false everywhere.
-    expect(canDoAnywhere("ADMIN", claims)).toBe(false);
-  });
-
-  it("returns false when claims is null", () => {
-    expect(canDoAnywhere("READ", null)).toBe(false);
-  });
-
-  it("returns false when no project grants the action (fail closed)", async () => {
-    await seedStore(store, { seed: "viewer" }); // placeholder — overridden below
-    store.setState({
-      claims: { ...store.getState().claims!, project_ids: ["p-1", "p-2"], roles: {} },
-    });
-    const claims = store.getState().claims;
-
-    expect(canDoAnywhere("READ", claims)).toBe(false);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Lote 13 (finding #7 of the 4R readability follow-up) removed `useCanAnywhere`, an
-// unused React-hook wrapper around `canDoAnywhere`, and added a module-shape guard
-// here to pin that decision.
-//
-// Lote 15 (correction, finding F4) removed that guard again. It asserted
-// `"useCanAnywhere" in useCanModule === false`, which cannot distinguish "unused" from
-// "used": re-adding the hook WITH real production consumers turns this test red too,
-// for exactly the same reason as a legitimate re-introduction with zero consumers. A
-// permissions-suite test that fails on legitimate future work while proving nothing
-// about an authorization decision is worse than no test — an unused-export check is a
-// lint/dead-code-analysis concern (`next lint`, `ts-prune`, etc.), not a unit-test
-// concern. No replacement guard was added: this file's job is testing access
-// decisions (`canDo`/`canDoAnywhere`), not module shape.
-// ---------------------------------------------------------------------------

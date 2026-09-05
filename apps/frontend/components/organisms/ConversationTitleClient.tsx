@@ -30,7 +30,7 @@
  * `test_new_param_url_is_canonicalized_after_first_answer` (answer -> pathname).
  *
  * One transient remains, and it is not the old gap: the title appears only once the
- * `["conversations", projectId]` list refetch triggered by
+ * `["conversations"]` list refetch triggered by
  * `conversation-mutations-invalidate-sidebar-list-query` lands, so there is a brief
  * window where the lookup misses and this renders nothing. Previously it rendered
  * nothing FOREVER on such a tab.
@@ -63,7 +63,6 @@
 
 import { useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useActiveProjectId } from "@/stores/projectStore";
 import { useConversations } from "@/lib/api/useConversations";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
 import { useRenameConversation } from "@/lib/api/useRenameConversation";
@@ -88,15 +87,22 @@ function conversationIdFromPathname(pathname: string): string | null {
 export function ConversationTitleClient() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const activeProjectId = useActiveProjectId();
+  // A3: THE ACTIVE PROJECT IS NOT READ HERE AT ALL ANY MORE. Its only reader
+  // was `useRenameConversation(activeProjectId ?? "")`, and both halves of
+  // that expression were the defect: the hook no longer takes a project, and
+  // the `?? ""` was an admission that there is no honest value to pass for a
+  // caller who has none. Renaming what is yours cannot depend on a project.
 
   const idFromPath = conversationIdFromPathname(pathname);
   const isFreshComposer = idFromPath === null && searchParams.get("new") === "1";
 
-  const conversationsQuery = useConversations(idFromPath ? activeProjectId : null);
-  const latestQuery = useLatestConversation(
-    idFromPath === null && !isFreshComposer ? activeProjectId : null
-  );
+  // PR3c: both hooks lost their `projectId` — the history is the person's, not a
+  // collection's (see `useConversations.ts`). This component reads the SAME cache
+  // entry the sidebar already populates, so the lookup below costs no extra
+  // request; which conversation is active is still decided by the route, in the
+  // derivation right underneath.
+  const conversationsQuery = useConversations();
+  const latestQuery = useLatestConversation();
 
   const conversation =
     idFromPath !== null
@@ -119,7 +125,11 @@ export function ConversationTitleClient() {
     title: string;
   } | null>(null);
 
-  const renameMutation = useRenameConversation(activeProjectId ?? "");
+  // A3: `useRenameConversation()` takes no project. The `?? ""` this replaces was
+  // already the tell — there was no honest value for a user with no active
+  // project, and an empty string is not one. The navbar MUST NOT need an active
+  // project to rename what is the caller's own.
+  const renameMutation = useRenameConversation();
 
   if (!conversation) return null;
 

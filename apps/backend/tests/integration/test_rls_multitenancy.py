@@ -8,8 +8,8 @@ policies as the app role ``mobeats_app`` (which has NO BYPASSRLS).
 
 Strict TDD: these tests were written BEFORE the migration existed (RED → GREEN).
 They cover spec ``rls-multitenancy``:
-  - tablas-usuarios-roles-proyectos        (schema of users/projects/project_roles)
-  - politicas-rls-por-org-y-proyecto       (RLS enabled + per-org filtering)
+  - tablas-usuarios-y-colecciones          (schema of users/collections)
+  - politicas-rls-por-org-y-coleccion      (RLS enabled + per-org filtering)
   - app-conecta-sin-bypassrls              (mobeats_app no BYPASSRLS, owner != app)
   - propagacion-de-tenant-desde-claims     (SET LOCAL GUC before query)
   - aislamiento-cross-tenant               (2-orgs count=3 not 5; JOIN isolation)
@@ -65,9 +65,34 @@ _APP_PASSWORD = "mobeats_app_local"  # noqa: S105 - throwaway test container cre
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]  # apps/backend/
 
-# Base-seed orgs (3+2 users / 2+1 projects) — seeded ONCE per module.
+# Base-seed orgs (3+2 users / 2+1 collections) — seeded ONCE per module.
 ORG_A = str(uuid.uuid4())
 ORG_B = str(uuid.uuid4())
+
+# PR2b (2b.4): SALIO `_INSERT_COLLECTION_GRANT_SQL`.
+#
+# El seed escribia un grant de coleccion en `role_grants`, la tabla que esta
+# unidad dropea. El vector de integridad cross-tenant que vivia ahi ya se mudo
+# a `level_area_access` en la unidad 2b.2 —los dos tests CRITICAL de mas
+# abajo— y el seed gana en su lugar un area y su Nivel 1 por organizacion
+# (`_seed_area_with_level`), que es el sujeto que el modelo nuevo usa.
+
+# The SECOND repointing of the two CRITICAL cross-tenant vectors (Decision 4 of
+# `openspec/changes/areas-niveles-proyectos-mvp1/tasks.md`). PR1 moved them from
+# `project_roles` to `role_grants`; PR2b moves them to `level_area_access`,
+# whose two COMPOSITE FKs — `(subject_level_id, org_id) -> area_levels(id, org_id)`
+# and `(area_id, org_id) -> areas(id, org_id)` — carry the SAME property. The
+# property under test was never the table's: it is the composite FK's.
+#
+# `id` is named explicitly (no DEFAULT on the column); `granted_at` has one and is
+# deliberately not named. `subject_kind='level'` is the shape the negative case
+# needs: an `admin` row has `subject_level_id IS NULL`, so it could not exercise
+# the level axis at all.
+_INSERT_LEVEL_AREA_ACCESS_SQL = (
+    "INSERT INTO level_area_access "
+    "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+    "VALUES (:id, :org, 'level', :lvl, :area, :sens)"
+)
 
 
 def _async_url(host: str, port: int, user: str, password: str) -> str:
@@ -153,18 +178,56 @@ async def _insert_org(conn: AsyncConnection, org_id: str, name: str) -> None:
     )
 
 
+async def _seed_area_with_level(
+    conn: AsyncConnection, *, org_id: str, created: dict[str, list[str]], suffix: str
+) -> None:
+    """Seed one ``areas`` row plus its Nivel 1 for ``org_id`` (PR2b).
+
+    The GUC is already set to ``org_id`` by ``_insert_org`` — both tables are
+    FORCE RLS, so even the owner needs it. ``level_number=1`` is arbitrary and
+    functionally irrelevant here: nothing in these tests reads the number, only
+    the composite FK target ``(id, org_id)``.
+    """
+    area_id, level_id = str(uuid.uuid4()), str(uuid.uuid4())
+    created[f"area_{suffix}"].append(area_id)
+    created[f"level_{suffix}"].append(level_id)
+    await conn.execute(
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+        {"id": area_id, "org": org_id, "n": f"Area {suffix.upper()}"},
+    )
+    await conn.execute(
+        sa.text(
+            "INSERT INTO area_levels (id, org_id, area_id, level_number) VALUES (:id, :org, :a, 1)"
+        ),
+        {"id": level_id, "org": org_id, "a": area_id},
+    )
+
+
 @pytest.fixture(scope="module")
 async def seeded(owner_engine_url: str) -> dict[str, list[str]]:
-    """Seed org A (3 users, 2 projects) and org B (2 users, 1 project) ONCE.
+    """Seed org A (3 users, 2 collections) and org B (2 users, 1 collection) ONCE.
 
     Inserts run as the OWNER with the GUC set per-org because FORCE RLS applies
     even to the table owner. Module-scoped so the row counts (3 / 2) stay stable
     across the read-only isolation tests; mutating tests use their OWN org ids.
     """
     engine = create_async_engine(owner_engine_url)
-    created: dict[str, list[str]] = {"users_a": [], "users_b": [], "proj_a": [], "proj_b": []}
+    created: dict[str, list[str]] = {
+        "users_a": [],
+        "users_b": [],
+        "coll_a": [],
+        "coll_b": [],
+        # PR2b: the subject/object axis the two repointed CRITICAL vectors need.
+        # One area and its Nivel 1 per org — the MINIMUM that lets a negative case
+        # differ from its positive control in exactly one field.
+        "area_a": [],
+        "area_b": [],
+        "level_a": [],
+        "level_b": [],
+    }
     async with engine.begin() as conn:
         await _insert_org(conn, ORG_A, "Org A")
+        await _seed_area_with_level(conn, org_id=ORG_A, created=created, suffix="a")
         for _ in range(3):
             uid = str(uuid.uuid4())
             created["users_a"].append(uid)
@@ -176,22 +239,16 @@ async def seeded(owner_engine_url: str) -> dict[str, list[str]]:
                 {"id": uid, "org": ORG_A, "email": f"{uid}@a.test", "dn": "A user"},
             )
         for _ in range(2):
-            pid = str(uuid.uuid4())
-            created["proj_a"].append(pid)
+            cid = str(uuid.uuid4())
+            created["coll_a"].append(cid)
             await conn.execute(
-                sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
-                {"id": pid, "org": ORG_A, "n": "Project A"},
+                sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
+                {"id": cid, "org": ORG_A, "n": "Collection A"},
             )
-        await conn.execute(
-            sa.text(
-                "INSERT INTO project_roles (user_id, project_id, org_id, role) "
-                "VALUES (:u, :p, :org, 'analyst')"
-            ),
-            {"u": created["users_a"][0], "p": created["proj_a"][0], "org": ORG_A},
-        )
 
     async with engine.begin() as conn:
         await _insert_org(conn, ORG_B, "Org B")
+        await _seed_area_with_level(conn, org_id=ORG_B, created=created, suffix="b")
         for _ in range(2):
             uid = str(uuid.uuid4())
             created["users_b"].append(uid)
@@ -202,18 +259,11 @@ async def seeded(owner_engine_url: str) -> dict[str, list[str]]:
                 ),
                 {"id": uid, "org": ORG_B, "email": f"{uid}@b.test", "dn": "B user"},
             )
-        pid = str(uuid.uuid4())
-        created["proj_b"].append(pid)
+        cid = str(uuid.uuid4())
+        created["coll_b"].append(cid)
         await conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
-            {"id": pid, "org": ORG_B, "n": "Project B"},
-        )
-        await conn.execute(
-            sa.text(
-                "INSERT INTO project_roles (user_id, project_id, org_id, role) "
-                "VALUES (:u, :p, :org, 'qa')"
-            ),
-            {"u": created["users_b"][0], "p": created["proj_b"][0], "org": ORG_B},
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
+            {"id": cid, "org": ORG_B, "n": "Collection B"},
         )
     await engine.dispose()
     return created
@@ -233,17 +283,94 @@ async def _set_org(conn: AsyncConnection, org_id: str) -> None:
 
 
 async def test_tables_exist_after_migration(app_conn: AsyncConnection) -> None:
-    """orgs/users/projects/project_roles exist after ``alembic upgrade head``."""
+    """orgs/users/collections exist after ``alembic upgrade head``.
+
+    Spec ``tablas-usuarios-y-colecciones``: the pinned query is over
+    ``('users','collections')`` and MUST return exactly 2 rows. ``orgs`` is
+    asserted alongside because it is a tenant table this module also covers and
+    dropping it from the set would silently narrow the check.
+    """
     rows = (
         await app_conn.execute(
             sa.text(
                 "SELECT tablename FROM pg_tables WHERE schemaname='public' "
-                "AND tablename IN ('orgs','users','projects','project_roles')"
+                "AND tablename IN ('users','collections')"
             )
         )
     ).fetchall()
-    names = {r[0] for r in rows}
-    assert names == {"orgs", "users", "projects", "project_roles"}
+    assert {r[0] for r in rows} == {"users", "collections"}
+    assert len(rows) == 2
+
+    orgs = (
+        await app_conn.execute(
+            sa.text("SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename='orgs'")
+        )
+    ).scalar_one()
+    assert orgs == 1
+
+
+async def test_legacy_project_tables_are_gone(app_conn: AsyncConnection) -> None:
+    """Spec ``tablas-usuarios-y-colecciones``: the old names MUST NOT exist.
+
+    ``projects`` is not merely renamed out of sight — the name has to be FREE,
+    because the MVP1 personal grouper (capability ``personal-projects``) claims
+    it later. A leftover table would make that later ``CREATE TABLE projects``
+    fail, and would leave two things called "project" meaning different axes.
+    """
+    count = (
+        await app_conn.execute(
+            sa.text(
+                "SELECT count(*) FROM pg_tables WHERE schemaname='public' "
+                "AND tablename IN ('project_roles','projects')"
+            )
+        )
+    ).scalar_one()
+    assert count == 0
+
+
+async def test_role_grants_table_is_gone(app_conn: AsyncConnection) -> None:
+    """PR2b (2b.4): la tabla `role_grants` MUST NOT existir tras las migraciones.
+
+    ESTE TEST REEMPLAZA A `test_role_grants_has_no_role_column`, QUE EL PLAN
+    TRAIA ESCRITO Y ERA VACUO. Con la TABLA borrada, "la columna `role` no
+    existe" es trivialmente cierto: ese test no podia fallar, y un test que no
+    puede fallar es la clase de defecto que este ciclo ya midio tres veces.
+    Aseverar la ausencia de la TABLA si puede fallar — de hecho falla si alguien
+    revierte la migracion.
+
+    Se asevera ademas que NINGUN objeto del modelo viejo sobrevivio: ni la
+    politica, ni los tres indices unicos parciales. Un `DROP TABLE` los arrastra
+    a todos, asi que la asercion es sobre el EFECTO y no sobre la sintaxis del
+    DDL: si manana alguien cambia el `DROP TABLE` por un `RENAME`, este test lo
+    dice en vez de quedar verde porque la palabra "drop" sigue en el archivo.
+    """
+    tables = (
+        await app_conn.execute(
+            sa.text(
+                "SELECT count(*) FROM pg_tables WHERE schemaname='public' "
+                "AND tablename = 'role_grants'"
+            )
+        )
+    ).scalar_one()
+    assert tables == 0, "`role_grants` sigue existiendo despues de la migracion de 2b.4"
+
+    policies = (
+        await app_conn.execute(
+            sa.text("SELECT count(*) FROM pg_policies WHERE tablename = 'role_grants'")
+        )
+    ).scalar_one()
+    assert policies == 0, "quedo una politica huerfana de `role_grants`"
+
+    indexes = (
+        await app_conn.execute(
+            sa.text(
+                "SELECT count(*) FROM pg_indexes WHERE schemaname='public' "
+                "AND indexname IN "
+                "('role_grants_org_uq','role_grants_collection_uq','role_grants_area_uq')"
+            )
+        )
+    ).scalar_one()
+    assert indexes == 0, "quedo un indice huerfano de `role_grants`"
 
 
 async def test_users_table_schema(app_conn: AsyncConnection) -> None:
@@ -264,62 +391,260 @@ async def test_users_table_schema(app_conn: AsyncConnection) -> None:
     assert "timestamp" in cols["created_at"]
 
 
-async def test_project_roles_table_schema(app_conn: AsyncConnection) -> None:
-    """project_roles has FK columns, a role CHECK over the 5 roles + none, PK (user,project)."""
-    cols = (
-        await app_conn.execute(
-            sa.text(
-                "SELECT column_name FROM information_schema.columns "
-                "WHERE table_name='project_roles'"
-            )
-        )
-    ).fetchall()
-    colset = {c[0] for c in cols}
-    assert {"user_id", "project_id", "org_id", "role"}.issubset(colset)
+async def test_collections_table_schema(app_conn: AsyncConnection) -> None:
+    """Spec ``tablas-usuarios-y-colecciones``: ``collections`` keeps the shape ``projects`` had.
 
-    # CHECK constraint enumerates the 5 roles + 'none'.
-    check_clauses = (
+    Inherits the INTENT of the retired ``test_project_roles_table_schema``: the
+    thing worth pinning is not the old grant table but the tuple that makes the
+    child tables' composite FKs legal. ``UNIQUE (id, org_id)`` is asserted
+    explicitly because a rename that lost it would leave every
+    ``FOREIGN KEY (x, org_id) REFERENCES collections(id, org_id)`` uncreatable
+    — and the failure would surface far from here.
+    """
+    cols = dict(
+        (
+            await app_conn.execute(
+                sa.text(
+                    "SELECT column_name, is_nullable FROM information_schema.columns "
+                    "WHERE table_name='collections'"
+                )
+            )
+        ).fetchall()
+    )
+    assert {"id", "org_id", "name", "created_at", "area_id"}.issubset(set(cols))
+    assert cols["org_id"] == "NO", "collections.org_id must stay NOT NULL"
+    assert cols["area_id"] == "YES", "collections.area_id stays nullable"
+
+    # UNIQUE (id, org_id) — the tuple the composite FKs of chunks / sources /
+    # conversations target. (`role_grants` estaba en esta lista hasta PR2b.)
+    uniques = (
         await app_conn.execute(
             sa.text(
                 "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c "
                 "JOIN pg_class t ON t.oid = c.conrelid "
-                "WHERE t.relname='project_roles' AND c.contype='c'"
+                "WHERE t.relname='collections' AND c.contype='u'"
             )
         )
     ).fetchall()
-    check_text = " ".join(row[0] for row in check_clauses)
-    for role in ("org_admin", "project_manager", "analyst", "qa", "viewer", "none"):
-        assert role in check_text, f"role {role} missing from CHECK: {check_text}"
+    unique_defs = {" ".join(row[0].split()) for row in uniques}
+    assert "UNIQUE (id, org_id)" in unique_defs, f"got {unique_defs!r}"
 
-    # Composite PK on (user_id, project_id).
-    pk = (
+    # Composite FK (area_id, org_id) -> areas(id, org_id): the area axis cannot
+    # cross organizations.
+    fks = (
         await app_conn.execute(
             sa.text(
-                "SELECT a.attname FROM pg_index i "
-                "JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) "
-                "JOIN pg_class t ON t.oid = i.indrelid "
-                "WHERE t.relname='project_roles' AND i.indisprimary"
+                "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c "
+                "JOIN pg_class t ON t.oid = c.conrelid "
+                "WHERE t.relname='collections' AND c.contype='f'"
             )
         )
     ).fetchall()
-    assert {r[0] for r in pk} == {"user_id", "project_id"}
+    fk_defs = {" ".join(row[0].split()) for row in fks}
+    assert any(
+        "FOREIGN KEY (area_id, org_id) REFERENCES areas(id, org_id)" in d for d in fk_defs
+    ), f"the composite area FK must survive the rename; got {fk_defs!r}"
+
+
+# The three composite FKs that point at ``collections(id, org_id)``.
+# ``project_roles`` had a fourth and was retired with the rename migration.
+#
+# PR3 (decision N1) finishes what PR1 started: the CHILD columns of ``chunks``
+# and ``sources`` were still named ``project_id`` while their FK already pointed
+# at ``collections``, so the name asserted a table that no longer existed. They
+# are now ``collection_id`` on both tables, which is why this tuple no longer
+# carries two different spellings of the same axis.
+_COMPOSITE_FKS_TO_COLLECTIONS: tuple[tuple[str, str], ...] = (
+    ("chunks", "collection_id"),
+    ("sources", "collection_id"),
+    ("conversations", "collection_id"),
+    # `("role_grants", "collection_id")` salio con la tabla en PR2b (2b.4). Su
+    # propiedad —toda FK hacia una tabla de tenant es COMPUESTA con `org_id`— la
+    # cubre ahora `test_new_mvp1_foreign_keys_are_composite_with_org_id`
+    # (`test_mvp1_access_model.py`) sobre `level_area_access` y las otras tres
+    # tablas nuevas.
+)
+
+
+async def test_composite_fks_survive_rename(app_conn: AsyncConnection) -> None:
+    """The rename preserves every composite FK and index — VERIFIED, not assumed.
+
+    ``design.md:139-146`` states that in PostgreSQL ``ALTER TABLE ... RENAME TO``
+    preserves the foreign keys that point at the table (they bind the relation's
+    OID, not its name) and ``RENAME COLUMN`` preserves the constraints and
+    indexes that name the column (they follow ``attnum``). That claim is the
+    entire reason ``ADR-040:97-99`` was corrected and the reason PR1 does NOT
+    drop and recreate five composite FKs — which would open a window with no
+    cross-tenant integrity at all.
+
+    It was labelled NOT VERIFIED BY EXECUTION. This is the execution. A
+    documented engine property that nobody ran is indistinguishable from a
+    documented engine property that is wrong.
+
+    Three separate claims, three separate assertions:
+
+    1. every composite FK still targets ``collections(id, org_id)`` and still
+       carries ``org_id`` on BOTH sides;
+    2. the renamed index and policy exist under their NEW names;
+    3. nothing is left in the catalog under a ``projects``-flavoured name — the
+       part Postgres does NOT do by itself, so it is the part that can silently
+       not have been done.
+    """
+    # --- 1. the composite FKs -------------------------------------------- #
+    rows = (
+        await app_conn.execute(
+            sa.text(
+                "SELECT t.relname, c.conname, pg_get_constraintdef(c.oid) "
+                "FROM pg_constraint c "
+                "JOIN pg_class t ON t.oid = c.conrelid "
+                "JOIN pg_class r ON r.oid = c.confrelid "
+                "WHERE c.contype = 'f' AND r.relname = 'collections'"
+            )
+        )
+    ).fetchall()
+    by_table = {row[0]: " ".join(row[2].split()) for row in rows}
+
+    for table, column in _COMPOSITE_FKS_TO_COLLECTIONS:
+        assert table in by_table, (
+            f"{table} lost its foreign key to collections during the rename; "
+            f"surviving references: {sorted(by_table)!r}"
+        )
+        expected = f"FOREIGN KEY ({column}, org_id) REFERENCES collections(id, org_id)"
+        assert by_table[table] == expected, (
+            f"{table}'s FK must stay COMPOSITE with org_id on both sides. "
+            f"Expected {expected!r}, got {by_table[table]!r}"
+        )
+    assert len(by_table) == len(_COMPOSITE_FKS_TO_COLLECTIONS), (
+        f"unexpected extra reference to collections: {sorted(by_table)!r}"
+    )
+
+    # --- 2. the renamed index and policy exist under the NEW names -------- #
+    index = (
+        await app_conn.execute(
+            sa.text("SELECT indexdef FROM pg_indexes WHERE indexname = 'collections_area_idx'")
+        )
+    ).first()
+    assert index is not None, "collections_area_idx not found (ALTER INDEX ... RENAME did not run)"
+    assert "collections" in index[0].lower()
+
+    policies = {
+        row[0]
+        for row in (
+            await app_conn.execute(
+                sa.text("SELECT policyname FROM pg_policies WHERE tablename = 'collections'")
+            )
+        ).fetchall()
+    }
+    assert policies == {"tenant_isolation_collections"}, (
+        f"collections must carry exactly the renamed isolation policy; got {policies!r}"
+    )
+
+    # --- 3. nothing left under the old name ------------------------------- #
+    # This is the half Postgres does NOT do on its own, so it is the half that
+    # can silently not have happened: a rename that skipped a constraint looks
+    # exactly like one that renamed it.
+    stale_constraints = {
+        row[0]
+        for row in (
+            await app_conn.execute(
+                sa.text(
+                    "SELECT c.conname FROM pg_constraint c "
+                    "JOIN pg_class t ON t.oid = c.conrelid "
+                    "WHERE t.relname = 'collections' AND c.conname LIKE 'projects%'"
+                )
+            )
+        ).fetchall()
+    }
+    assert not stale_constraints, (
+        f"constraints on collections still named after the old table: {stale_constraints!r}"
+    )
+
+    stale_indexes = {
+        row[0]
+        for row in (
+            await app_conn.execute(
+                sa.text(
+                    "SELECT indexname FROM pg_indexes "
+                    "WHERE tablename = 'collections' AND indexname LIKE 'projects%'"
+                )
+            )
+        ).fetchall()
+    }
+    assert not stale_indexes, f"indexes still named after the old table: {stale_indexes!r}"
+
+
+async def test_chunks_and_sources_name_the_collection_axis_collection_id(
+    app_conn: AsyncConnection,
+) -> None:
+    """PR3 / decision N1: the content axis of ``chunks`` and ``sources`` is ``collection_id``.
+
+    Why this is its own test and not one more assertion inside
+    ``test_composite_fks_survive_rename``: that one proves the FK still points at
+    ``collections(id, org_id)``, and it proved exactly that BEFORE this rename
+    too, with the column called ``project_id``. A FK definition cannot detect a
+    lying column name — ``FOREIGN KEY (project_id, org_id) REFERENCES
+    collections(id, org_id)`` is a perfectly valid constraint. So the property
+    this test pins is the one the other one structurally cannot see: that no
+    column called ``project_id`` survives on either table.
+
+    The negative half is the load-bearing one. Adding ``collection_id`` while
+    leaving ``project_id`` behind would satisfy every positive assertion in this
+    module and leave two columns for one axis, which is the shape that makes a
+    later reader pick the wrong one.
+
+    ``conversations`` is deliberately NOT in this check: it carries BOTH
+    ``collection_id`` (the content axis) and a nullable ``project_id`` (the
+    PERSONAL grouper PR4 fills), and there the two names mean two different
+    things (``conversation-persistence
+    §conversations-admite-conversacion-sin-coleccion-y-agrupador-personal-opcional``).
+    """
+    rows = (
+        await app_conn.execute(
+            sa.text(
+                "SELECT table_name, column_name, is_nullable "
+                "FROM information_schema.columns "
+                "WHERE table_name IN ('chunks', 'sources') "
+                "  AND column_name IN ('collection_id', 'project_id')"
+            )
+        )
+    ).fetchall()
+    found = {(row[0], row[1]): row[2] for row in rows}
+
+    for table in ("chunks", "sources"):
+        assert (table, "collection_id") in found, (
+            f"{table} must name its content axis `collection_id`; columns found: {sorted(found)!r}"
+        )
+        assert found[(table, "collection_id")] == "NO", (
+            f"{table}.collection_id must stay NOT NULL — a chunk with no collection "
+            "would be unreachable by the retrieval filter AND invisible to any "
+            "authorization decision, which is worse than absent."
+        )
+        assert (table, "project_id") not in found, (
+            f"{table} still carries a `project_id` column. The rename left TWO "
+            "columns for one axis; drop the old one or the next reader picks it."
+        )
 
 
 async def test_rls_enabled_on_tenant_tables(app_conn: AsyncConnection) -> None:
-    """rowsecurity = t on orgs/users/projects/project_roles (orgs IS a tenant table)."""
+    """rowsecurity = t on orgs/users/collections/level_area_access.
+
+    (`orgs` IS a tenant table. PR2b cambio el cuarto elemento: `role_grants` se
+    dropeo y `level_area_access` es la tabla de grants que la reemplaza, asi que
+    el conjunto sigue cubriendo las cuatro tablas que este modulo vigila.)
+    """
     rows = (
         await app_conn.execute(
             sa.text(
                 "SELECT tablename, rowsecurity FROM pg_tables "
-                "WHERE tablename IN ('orgs','users','projects','project_roles')"
+                "WHERE tablename IN ('orgs','users','collections','level_area_access')"
             )
         )
     ).fetchall()
     flags = dict(rows)
     assert flags["orgs"] is True
     assert flags["users"] is True
-    assert flags["projects"] is True
-    assert flags["project_roles"] is True
+    assert flags["collections"] is True
+    assert flags["level_area_access"] is True
 
 
 async def test_force_rls_active_on_tenant_tables(app_conn: AsyncConnection) -> None:
@@ -328,15 +653,15 @@ async def test_force_rls_active_on_tenant_tables(app_conn: AsyncConnection) -> N
         await app_conn.execute(
             sa.text(
                 "SELECT relname, relforcerowsecurity FROM pg_class "
-                "WHERE relname IN ('orgs','users','projects','project_roles')"
+                "WHERE relname IN ('orgs','users','collections','level_area_access')"
             )
         )
     ).fetchall()
     forced = dict(rows)
     assert forced["orgs"] is True
     assert forced["users"] is True
-    assert forced["projects"] is True
-    assert forced["project_roles"] is True
+    assert forced["collections"] is True
+    assert forced["level_area_access"] is True
 
 
 async def test_app_role_has_no_bypassrls(app_conn: AsyncConnection) -> None:
@@ -369,11 +694,11 @@ async def test_table_owner_is_not_app_role(app_conn: AsyncConnection) -> None:
         await app_conn.execute(
             sa.text(
                 "SELECT tablename, tableowner FROM pg_tables "
-                "WHERE tablename IN ('orgs','users','projects','project_roles')"
+                "WHERE tablename IN ('orgs','users','collections','level_area_access')"
             )
         )
     ).fetchall()
-    assert {r[0] for r in rows} == {"orgs", "users", "projects", "project_roles"}
+    assert {r[0] for r in rows} == {"orgs", "users", "collections", "level_area_access"}
     for _name, owner in rows:
         assert owner != _APP_USER
 
@@ -406,27 +731,49 @@ async def test_rls_users_filtered_by_org_id(
     assert all(str(r[0]) == ORG_A for r in rows)
 
 
-async def test_rls_projects_filtered_by_org_id(
+async def test_rls_collections_filtered_by_org_id(
     app_conn: AsyncConnection,
     seeded: dict[str, list[str]],
 ) -> None:
-    """GUC=org A → 2 projects of org A, not the 1 of org B."""
+    """GUC=org A → 2 collections of org A, not the 1 of org B."""
     async with app_conn.begin():
         await _set_org(app_conn, ORG_A)
-        rows = (await app_conn.execute(sa.text("SELECT org_id FROM projects"))).fetchall()
+        rows = (await app_conn.execute(sa.text("SELECT org_id FROM collections"))).fetchall()
     assert len(rows) == 2
     assert all(str(r[0]) == ORG_A for r in rows)
 
 
-async def test_rls_project_roles_filtered_by_org(
+async def test_rls_level_area_access_filtered_by_org(
     app_conn: AsyncConnection,
     seeded: dict[str, list[str]],
 ) -> None:
-    """GUC=org A → project_roles only for org A's projects."""
-    async with app_conn.begin():
+    """GUC=org A → solo las filas de `level_area_access` de org A.
+
+    Reapuntado de `test_rls_role_grants_filtered_by_org` con el drop de
+    `role_grants` (2b.4). La propiedad es la misma —la politica por `org_id`
+    filtra la tabla de grants— y el sujeto cambio de tabla.
+
+    NO-VACUIDAD: el seed de este modulo no escribe filas de `level_area_access`
+    (los dos tests CRITICAL las insertan y REVIERTEN), asi que este test siembra
+    la suya y la revierte igual. Sin eso, `rows` seria vacio y `all(...)` sobre
+    una lista vacia es `True`: el test pasaria sin haber filtrado nada, que es
+    exactamente la forma de un test que no puede fallar.
+    """
+    async with app_conn.begin() as trans:
         await _set_org(app_conn, ORG_A)
-        rows = (await app_conn.execute(sa.text("SELECT org_id FROM project_roles"))).fetchall()
-    assert rows, "expected org A project_roles"
+        await app_conn.execute(
+            sa.text(_INSERT_LEVEL_AREA_ACCESS_SQL),
+            {
+                "id": str(uuid.uuid4()),
+                "org": ORG_A,
+                "lvl": seeded["level_a"][0],
+                "area": seeded["area_a"][0],
+                "sens": "publico_interno",
+            },
+        )
+        rows = (await app_conn.execute(sa.text("SELECT org_id FROM level_area_access"))).fetchall()
+        await trans.rollback()
+    assert rows, "se esperaba al menos la fila de org A que este test acaba de sembrar"
     assert all(str(r[0]) == ORG_A for r in rows)
 
 
@@ -456,14 +803,36 @@ async def test_cross_tenant_join_isolation(
     app_conn: AsyncConnection,
     seeded: dict[str, list[str]],
 ) -> None:
-    """JOIN users x project_roles with GUC=org A returns no org B rows."""
-    async with app_conn.begin():
+    """Un JOIN entre dos tablas de tenant con GUC=org A no devuelve filas de org B.
+
+    Reapuntado en 2b.4, y NO al eje obvio. El JOIN era
+    `users JOIN role_grants ON users.id = role_grants.user_id`, y
+    `level_area_access` **no tiene `user_id`**: su sujeto es un NIVEL o la marca
+    Admin, no una persona. O sea que el JOIN viejo no es expresable sobre la
+    tabla nueva, tal como el delta de `rls-multitenancy` lo declaro.
+
+    Lo que SI es expresable —y es la misma propiedad— es el JOIN por el eje que
+    el modelo nuevo si tiene: `users.level_id -> area_levels.id`. Dos tablas de
+    tenant, dos politicas independientes, y ninguna fila de la otra org.
+
+    NO-VACUIDAD: el seed de este modulo crea usuarios SIN Nivel, asi que sin
+    asignarle uno el JOIN devolveria cero filas y `all(...)` seria `True` sobre
+    la lista vacia. Este test asigna el Nivel de org A a un usuario de org A y
+    revierte.
+    """
+    async with app_conn.begin() as trans:
         await _set_org(app_conn, ORG_A)
+        await app_conn.execute(
+            sa.text("UPDATE users SET level_id = :lvl WHERE id = :uid"),
+            {"lvl": seeded["level_a"][0], "uid": seeded["users_a"][0]},
+        )
         rows = (
             await app_conn.execute(
-                sa.text("SELECT u.org_id FROM users u JOIN project_roles pr ON u.id = pr.user_id")
+                sa.text("SELECT u.org_id FROM users u JOIN area_levels al ON al.id = u.level_id")
             )
         ).fetchall()
+        await trans.rollback()
+    assert rows, "se esperaba al menos un usuario de org A con Nivel para que el JOIN no sea vacuo"
     assert all(str(r[0]) == ORG_A for r in rows)
 
 
@@ -513,89 +882,141 @@ async def test_update_moving_row_to_other_org_rejected_by_with_check(
     assert "policy" in msg or "row-level security" in msg or "row level security" in msg
 
 
-async def test_project_roles_cross_tenant_project_id_rejected(
+async def _insert_level_area_access_rolled_back(
+    app_conn: AsyncConnection, *, org_id: str, level_id: str, area_id: str
+) -> None:
+    """POSITIVE CONTROL: the same row shape, all inside one org, MUST insert.
+
+    Without this, "the INSERT was rejected" proves nothing about the ORG axis.
+    ``level_area_access`` is unusually fertile ground for that failure: it carries
+    ``level_area_access_subject_shape``, a ``subject_kind`` CHECK, a ``sensitivity``
+    NOT NULL with its own CHECK and TWO partial unique indexes, so a badly built
+    row has at least five ways to be refused while never touching the tenant
+    boundary. This repo has already measured five tests that passed for a reason
+    other than their name. The transaction is rolled back so the module-scoped
+    seed keeps its row counts.
+    """
+    async with app_conn.begin() as trans:
+        await _set_org(app_conn, org_id)
+        await app_conn.execute(
+            sa.text(_INSERT_LEVEL_AREA_ACCESS_SQL),
+            {
+                "id": str(uuid.uuid4()),
+                "org": org_id,
+                "lvl": level_id,
+                "area": area_id,
+                "sens": "restringido",
+            },
+        )
+        await trans.rollback()
+
+
+async def test_level_area_access_cross_org_subject_level_rejected(
     app_conn: AsyncConnection,
     seeded: dict[str, list[str]],
 ) -> None:
-    """CRITICAL integrity vector: a project_role row whose org_id matches the GUC but
-    whose project_id/user_id belong to ANOTHER org MUST be rejected.
+    """CRITICAL integrity vector: a ``level_area_access`` row whose ``org_id`` matches
+    the GUC but whose ``subject_level_id`` belongs to ANOTHER org MUST be rejected.
 
-    The naive policy only checked ``org_id = GUC``. An attacker authenticated as org A
-    (GUC=org A) could INSERT a project_role with ``org_id = org A`` (passes the org
-    check) but ``project_id`` / ``user_id`` pointing at org B's rows — the FK is
-    validated as the constraint owner and is NOT subject to projects/users RLS, so
-    org B's rows are visible to the FK. The result is a cross-tenant grant: org A
-    writes a row that references org B's resources. The policy MUST tie the project
-    AND the user to the tenant, not just the literal org_id column.
+    SECOND repointing (Decision 4 of the change's ``tasks.md``). The vector started on
+    ``project_roles``, moved to ``role_grants`` in PR1, and lands here in PR2b because
+    ``role_grants`` is dropped by unit 2b.4. ADR-040 Enmienda 1 pto. 2: the test MOVES,
+    it is not deleted. The property under test never belonged to any of the three
+    tables — it belongs to the COMPOSITE FK
+    ``(subject_level_id, org_id) -> area_levels (id, org_id)``.
+
+    The vector: an attacker authenticated as org A (GUC = org A) INSERTs a grant with
+    ``org_id = org A`` (passes any naive ``org_id = GUC`` check) whose SUBJECT is org
+    B's Nivel. FK validation runs as the constraint owner and is NOT subject to
+    ``area_levels`` RLS, so org B's rows are visible to the FK. Without the ``org_id``
+    half of that FK the row would be accepted, and org B's Nivel would hold access to
+    org A's content.
+
+    Positive and negative differ in EXACTLY ONE field — ``subject_level_id`` — so a
+    green negative can only be explained by that composite FK.
     """
-    with pytest.raises(Exception) as excinfo:  # FK or policy violation — both are deny
+    # 1. Positive control: identical shape, single org -> accepted.
+    await _insert_level_area_access_rolled_back(
+        app_conn,
+        org_id=ORG_A,
+        level_id=seeded["level_a"][0],
+        area_id=seeded["area_a"][0],
+    )
+
+    # 2. Negative: ONLY the subject Nivel changes, to org B's.
+    with pytest.raises(Exception) as excinfo:  # FK or policy violation - both are deny
         async with app_conn.begin():
             await _set_org(app_conn, ORG_A)
             await app_conn.execute(
-                sa.text(
-                    "INSERT INTO project_roles (user_id, project_id, org_id, role) "
-                    "VALUES (:u, :p, :org, 'analyst')"
-                ),
+                sa.text(_INSERT_LEVEL_AREA_ACCESS_SQL),
                 {
-                    # users_b[1] has NO seeded role on proj_b[0], so the composite PK
-                    # (user_id, project_id) is free — the rejection comes from the
-                    # cross-tenant guard, NOT from a PK collision with the seeded grant.
-                    "u": seeded["users_b"][1],  # user of org B
-                    "p": seeded["proj_b"][0],  # project of org B
-                    "org": ORG_A,  # forged org_id matches the GUC → passes naive check
+                    # A fresh id, and no seeded row for this tuple, so neither the PK
+                    # nor `level_area_access_level_uq` can be what refuses this row.
+                    "id": str(uuid.uuid4()),
+                    "org": ORG_A,  # forged org_id matches the GUC -> naive check passes
+                    "lvl": seeded["level_b"][0],  # Nivel of org B
+                    "area": seeded["area_a"][0],  # own area - only ONE field crosses
+                    "sens": "restringido",
                 },
             )
     msg = str(excinfo.value).lower()
-    # The composite FK (user_id, org_id)/(project_id, org_id) rejects with a FK
-    # violation; a policy predicate would reject with an RLS error. Either is a
-    # legitimate cross-tenant deny — the row MUST NOT be created.
-    assert any(
-        token in msg
-        for token in (
-            "foreign key",
-            "violates foreign key",
-            "policy",
-            "row-level security",
-            "row level security",
-        )
-    ), f"expected a cross-tenant rejection, got: {msg}"
+    # Assert the NAME of the offended constraint, not merely "something raised":
+    # only a composite FK that carries org_id proves the org axis is what refused.
+    # `subject_shape`, the `subject_kind`/`sensitivity` CHECKs and the two partial
+    # unique indexes would each satisfy a bare `pytest.raises` while proving nothing.
+    assert "level_area_access_subject_level_id_org_id_fkey" in msg, (
+        "the rejection must come from the composite (subject_level_id, org_id) FK - any "
+        f"other constraint would mean the test stopped covering the org axis: {msg}"
+    )
 
 
-async def test_project_roles_org_a_user_cross_org_project_rejected(
+async def test_level_area_access_cross_org_area_rejected(
     app_conn: AsyncConnection,
     seeded: dict[str, list[str]],
 ) -> None:
-    """Variant: own user (org A) granted on ANOTHER org's project must be rejected.
+    """Variant: own Nivel (org A) granted access to ANOTHER org's area must be rejected.
 
-    Even when the user_id belongs to org A, attaching it to a project_id of org B
-    (with the forged org_id = GUC) crosses the tenant boundary. The policy must
-    reject because the referenced project does not belong to the GUC tenant.
+    Second repointing of the other CRITICAL vector, whose ``role_grants`` incarnation
+    asserted the ``(collection_id, org_id)`` FK. Here it covers the OTHER composite FK
+    of the same table, ``(area_id, org_id) -> areas (id, org_id)`` — the OBJECT axis
+    rather than the subject axis.
+
+    Two FKs, two tests, one killer each: relaxing either FK to a simple one leaves
+    exactly one of these two red. That is what makes unit 2b.3's mutation round
+    informative instead of decorative, and it is why the two negatives cross on
+    DIFFERENT axes instead of both crossing on everything (a negative that violates
+    both FKs at once is rescued by whichever one is left standing, so it survives the
+    mutation of the other and reports nothing).
+
+    Positive and negative differ in EXACTLY ONE field — the ``area_id``.
     """
-    with pytest.raises(Exception) as excinfo:  # FK or policy violation — both are deny
+    # 1. Positive control: same Nivel, same org, an org-A area -> accepted.
+    await _insert_level_area_access_rolled_back(
+        app_conn,
+        org_id=ORG_A,
+        level_id=seeded["level_a"][0],
+        area_id=seeded["area_a"][0],
+    )
+
+    # 2. Negative: ONLY the area changes, to one of org B.
+    with pytest.raises(Exception) as excinfo:  # FK or policy violation - both are deny
         async with app_conn.begin():
             await _set_org(app_conn, ORG_A)
             await app_conn.execute(
-                sa.text(
-                    "INSERT INTO project_roles (user_id, project_id, org_id, role) "
-                    "VALUES (:u, :p, :org, 'analyst')"
-                ),
+                sa.text(_INSERT_LEVEL_AREA_ACCESS_SQL),
                 {
-                    "u": seeded["users_a"][1],  # user of org A
-                    "p": seeded["proj_b"][0],  # project of org B
+                    "id": str(uuid.uuid4()),
                     "org": ORG_A,
+                    "lvl": seeded["level_a"][0],  # own Nivel
+                    "area": seeded["area_b"][0],  # area of org B
+                    "sens": "restringido",
                 },
             )
     msg = str(excinfo.value).lower()
-    assert any(
-        token in msg
-        for token in (
-            "foreign key",
-            "violates foreign key",
-            "policy",
-            "row-level security",
-            "row level security",
-        )
-    ), f"expected a cross-tenant rejection, got: {msg}"
+    assert "level_area_access_area_id_org_id_fkey" in msg, (
+        "the rejection must come from the composite (area_id, org_id) FK - any "
+        f"other constraint would mean the test stopped covering the org axis: {msg}"
+    )
 
 
 async def test_org_id_guc_set_before_query(
@@ -789,50 +1210,16 @@ async def test_preexisting_role_with_bypassrls_is_corrected_by_migration() -> No
         container.stop()
 
 
-async def test_persisted_role_none_grants_no_access(
-    app_conn: AsyncConnection,
-    owner_engine_url: str,
-) -> None:
-    """A project_role with role='none' is storable but grants no effective access.
-
-    Aligns with rbac.py: a persisted 'none' is indistinguishable from absence in
-    authorization. Uses its OWN org (isolated from the base seed) so it does not
-    perturb the 3/2 counts of the cross-tenant tests.
-    """
-    org_c = str(uuid.uuid4())
-    uid = str(uuid.uuid4())
-    pid = str(uuid.uuid4())
-    engine = create_async_engine(owner_engine_url)
-    async with engine.begin() as conn:
-        await _insert_org(conn, org_c, "Org C")
-        await conn.execute(
-            sa.text(
-                "INSERT INTO users (id, org_id, email, display_name) VALUES (:id, :org, :e, :dn)"
-            ),
-            {"id": uid, "org": org_c, "e": f"{uid}@none.test", "dn": "none user"},
-        )
-        await conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
-            {"id": pid, "org": org_c, "n": "P none"},
-        )
-        # CHECK must ACCEPT 'none' (completeness of the Role value object).
-        await conn.execute(
-            sa.text(
-                "INSERT INTO project_roles (user_id, project_id, org_id, role) "
-                "VALUES (:u, :p, :org, 'none')"
-            ),
-            {"u": uid, "p": pid, "org": org_c},
-        )
-    await engine.dispose()
-
-    # The row exists and is just data; role='none' carries no permission (rbac.py
-    # maps it to an empty permission set, indistinguishable from absence).
-    async with app_conn.begin():
-        await _set_org(app_conn, org_c)
-        role = (
-            await app_conn.execute(
-                sa.text("SELECT role FROM project_roles WHERE user_id = :u"),
-                {"u": uid},
-            )
-        ).scalar_one()
-    assert role == "none"
+# ``test_persisted_role_none_grants_no_access`` was RETIRED with ``project_roles``,
+# not repointed, and the distinction matters (ADR-040 Enmienda 1 pto. 2 forbids
+# deleting a test without an equivalent replacement).
+#
+# What it asserted was that ``project_roles.role`` ACCEPTS the literal ``'none'`` —
+# the persistence half of the ``Role`` value object's sixth member. That property
+# is UNREPRESENTABLE in ``role_grants``: its CHECK is
+# ``role IN ('org_admin','project_manager','analyst','qa','viewer')`` and has never
+# admitted ``'none'`` (20260824_0002:226-227). So there is no row to move the test
+# onto — the subject of the assertion, not just its table, ceases to exist. No live
+# requirement cited it (verified by grep over ``openspec/specs/``), so no MUST is
+# left dangling. The enum ``Role`` itself is retired in PR2b, where the authorization
+# half of the same claim is replaced by the named-permission model.

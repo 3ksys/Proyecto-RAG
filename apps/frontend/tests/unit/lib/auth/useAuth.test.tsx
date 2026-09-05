@@ -23,8 +23,6 @@ vi.mock("@/lib/auth/oidc", () => ({
 const VALID_CLAIMS: Claims = {
   sub: "u-1",
   org_id: "org-1",
-  project_ids: ["p-1"],
-  roles: { "p-1": "analyst" },
   jti: "jti-xyz",
   exp: 9999999999,
 };

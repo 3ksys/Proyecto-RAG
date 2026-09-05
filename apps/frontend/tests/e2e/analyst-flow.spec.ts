@@ -201,12 +201,14 @@ test.describe("analyst flow", () => {
     expect(capturedAuthHeader).not.toBe("Bearer undefined");
   });
 
-  // Req: e2e-mock-backend-stubs-conversation-routes. ChatPanel (slice b) now calls
-  // GET /projects/{id}/conversations (useLatestConversation, resume-latest) and GET
-  // /projects/{id}/conversations/{cid} (useConversationTurns) on mount. Today's mock
-  // fixture only stubs **/query and **/projects/*/sources — this asserts both
-  // conversation GET routes are intercepted (fails today: no stub exists, so either
-  // an unhandled/failed request or a non-2xx response reaches Playwright).
+  // Req: e2e-mock-backend-stubs-conversation-routes. On mount, /chat calls
+  // GET /conversations?limit=1 (useLatestConversation, resume-latest),
+  // GET /conversations (useConversations, the sidebar's person-scoped history) and
+  // GET /conversations/{cid} (useConversationTurns). A3 moved the LAST of the
+  // three off the nested route, so all three now share the "/conversations"
+  // prefix and the fixture's two globs have to stay distinguishable — the
+  // assertion below is that a list GET and a detail GET are BOTH intercepted,
+  // which is exactly what a too-wide detail glob would break.
   test("mock_backend_intercepts_conversation_get_routes", async ({ page }) => {
     await mockQueryEndpoint(page);
     await mockConversationEndpoints(page);

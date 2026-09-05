@@ -19,19 +19,62 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("@/lib/api/useUsers", () => ({ useUsers: vi.fn() }));
 vi.mock("@/lib/api/useCreateUser", () => ({ useCreateUser: vi.fn() }));
+vi.mock("@/lib/api/useAreas", () => ({ useAreas: vi.fn() }));
+vi.mock("@/lib/api/useAssignUserSubject", () => ({ useAssignUserSubject: vi.fn() }));
 
 import UsersPage from "@/app/(app)/users/page";
 import { useUsers } from "@/lib/api/useUsers";
 import { useCreateUser } from "@/lib/api/useCreateUser";
+import { useAreas } from "@/lib/api/useAreas";
+import { useAssignUserSubject } from "@/lib/api/useAssignUserSubject";
+import type { Area, UserSubject } from "@/types/api";
 import type { UserRecord } from "@/types/users";
+
+const EMPTY_SUBJECT: UserSubject = {
+  is_admin: false,
+  area_id: null,
+  area_name: null,
+  subarea_id: null,
+  subarea_name: null,
+  level_id: null,
+  level_number: null,
+  level_alias: null,
+};
+
+const ADMIN_SUBJECT: UserSubject = { ...EMPTY_SUBJECT, is_admin: true };
+
+function memberSubject(areaId: string, areaName: string): UserSubject {
+  return {
+    ...EMPTY_SUBJECT,
+    area_id: areaId,
+    area_name: areaName,
+    level_id: `${areaId}-level-2`,
+    level_number: 2,
+  };
+}
 
 const mockUseUsers = vi.mocked(useUsers);
 const mockUseCreateUser = vi.mocked(useCreateUser);
+const mockUseAreas = vi.mocked(useAreas);
+const mockUseAssignUserSubject = vi.mocked(useAssignUserSubject);
+
+/** El catalogo REAL de `GET /areas` — nunca derivado de la lista de usuarios. */
+const AREAS: Area[] = [
+  {
+    id: "a-tech",
+    name: "Tecnología",
+    levels: [
+      { id: "l-tech-1", level_number: 1, alias: null },
+      { id: "l-tech-2", level_number: 2, alias: "Jefatura" },
+    ],
+    subareas: [],
+  },
+];
 
 function buildUsers(): UserRecord[] {
   return [
@@ -39,28 +82,30 @@ function buildUsers(): UserRecord[] {
       id: "user-1",
       display_name: "Sofía Ramírez",
       email: "sofia.ramirez@tekiio.com",
-      role: "org_admin",
+      subject: ADMIN_SUBJECT,
       status: "active",
     },
     {
       id: "user-2",
       display_name: "Martín Gómez",
       email: "martin.gomez@tekiio.com",
-      role: "project_manager",
+      subject: memberSubject("a-tech", "Tecnología"),
       status: "active",
     },
     {
       id: "user-3",
       display_name: "Lucía Fernández",
       email: "lucia.fernandez@tekiio.com",
-      role: "analyst",
+      subject: memberSubject("a-mkt", "Marketing"),
       status: "inactive",
     },
     {
+      // Sin sujeto: el estado NORMAL de un alta self-service, y el que la
+      // pantalla dibujaba en blanco antes de PR3b.
       id: "user-4",
       display_name: "Camila Sosa",
       email: "camila.sosa@tekiio.com",
-      role: "qa",
+      subject: EMPTY_SUBJECT,
       status: "pending",
     },
   ];
@@ -72,6 +117,9 @@ function setupMocks(overrides?: {
   isError?: boolean;
   errorStatus?: number;
   createUserMutate?: ReturnType<typeof vi.fn>;
+  areas?: Area[];
+  areasErrorStatus?: number;
+  assignSubjectMutate?: ReturnType<typeof vi.fn>;
 }) {
   mockUseUsers.mockReturnValue({
     data: overrides?.isError ? undefined : overrides?.users ?? buildUsers(),
@@ -84,6 +132,19 @@ function setupMocks(overrides?: {
     mutateAsync: overrides?.createUserMutate ?? vi.fn().mockResolvedValue(undefined),
     isPending: false,
   } as unknown as ReturnType<typeof useCreateUser>);
+
+  const areasFailed = overrides?.areasErrorStatus !== undefined;
+  mockUseAreas.mockReturnValue({
+    data: areasFailed ? undefined : overrides?.areas ?? AREAS,
+    isLoading: false,
+    isError: areasFailed,
+    error: areasFailed ? { status: overrides?.areasErrorStatus } : null,
+  } as unknown as ReturnType<typeof useAreas>);
+
+  mockUseAssignUserSubject.mockReturnValue({
+    mutateAsync: overrides?.assignSubjectMutate ?? vi.fn().mockResolvedValue(undefined),
+    isPending: false,
+  } as unknown as ReturnType<typeof useAssignUserSubject>);
 }
 
 beforeEach(() => {
@@ -100,7 +161,10 @@ describe("UsersPage — composition", () => {
   it("test_users_page_renders_the_filter_bar_and_an_enabled_nuevo_usuario_button", async () => {
     render(<UsersPage />);
 
-    expect(screen.getByLabelText("Rol")).toBeInTheDocument();
+    expect(screen.getByLabelText("Acceso")).toBeInTheDocument();
+    // El enum se retiro: un filtro "Rol" sobre `UserRecord.role` devolvia cero
+    // filas en cada una de sus cinco opciones.
+    expect(screen.queryByLabelText("Rol")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Responsable")).not.toBeInTheDocument();
 
     const button = screen.getByRole("button", { name: "Nuevo usuario" });
@@ -122,16 +186,62 @@ describe("UsersPage — composition", () => {
     }
   });
 
-  it("test_users_page_filtering_by_role_narrows_the_table", async () => {
+  it("test_users_page_filtering_by_subject_narrows_the_table", async () => {
     const user = userEvent.setup();
     const users = buildUsers();
     setupMocks({ users });
     render(<UsersPage />);
 
-    await user.selectOptions(screen.getByLabelText("Rol"), "org_admin");
+    await user.selectOptions(screen.getByLabelText("Acceso"), "area:a-tech");
 
-    const expectedCount = users.filter((u) => u.role === "org_admin").length;
+    const expectedCount = users.filter((u) => u.subject.area_id === "a-tech").length;
     expect(screen.getAllByTestId("user-table-row")).toHaveLength(expectedCount);
+  });
+
+  it("test_users_page_offers_only_the_options_the_loaded_rows_support", async () => {
+    // Las opciones se DERIVAN de las filas cargadas. Ofrecer un Área que
+    // ninguna fila tiene sería un filtro que no puede devolver nada, y se
+    // leería como "no hay nadie ahí" en vez de "eso no cargó".
+    setupMocks({ users: buildUsers() });
+    render(<UsersPage />);
+
+    const options = Array.from(
+      screen.getByLabelText("Acceso").querySelectorAll("option")
+    ).map((o) => o.textContent);
+    expect(options).toEqual([
+      "Todos",
+      "Administrador",
+      "Sin asignar",
+      "Marketing",
+      "Tecnología",
+    ]);
+  });
+
+  it("test_users_page_filtering_by_sin_asignar_lists_the_users_without_access", async () => {
+    const user = userEvent.setup();
+    setupMocks({ users: buildUsers() });
+    render(<UsersPage />);
+
+    await user.selectOptions(screen.getByLabelText("Acceso"), "unassigned");
+
+    const rows = screen.getAllByTestId("user-table-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveAttribute("data-user-id", "user-4");
+  });
+
+  it("test_users_page_never_renders_an_empty_access_cell: el defecto exacto de PR2b", () => {
+    // La fila `user-4` no tiene sujeto. Antes de PR3b su celda de "Rol" era
+    // `ROLE_LABELS[undefined]`, o sea vacía, y nadie podía saber que a esa
+    // persona le faltaba acceso.
+    setupMocks({ users: buildUsers() });
+    render(<UsersPage />);
+
+    const cells = screen.getAllByTestId("user-table-row-subject");
+    expect(cells).toHaveLength(4);
+    for (const cell of cells) {
+      expect(cell.textContent?.trim()).not.toBe("");
+      expect(cell.textContent).not.toContain("undefined");
+    }
   });
 
   it("test_users_page_renders_every_status_variant_present_in_the_fetched_data", () => {
@@ -173,18 +283,79 @@ describe("UsersPage — other fetch errors render a generic retry message", () =
 });
 
 describe("UsersPage — Nuevo usuario wired to POST /users", () => {
+  async function openAndFill(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
+    await user.type(screen.getByLabelText("Nombre"), "Nuevo");
+    await user.type(screen.getByLabelText("Apellido"), "Usuario");
+    await user.type(screen.getByLabelText("Email"), "nuevo@tekiio.com");
+  }
+
   it("test_users_page_new_user_modal_submit_calls_use_create_user_mutate_async", async () => {
     const user = userEvent.setup();
     const mutateAsync = vi.fn().mockResolvedValue(undefined);
     setupMocks({ createUserMutate: mutateAsync });
     render(<UsersPage />);
 
-    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
-    await user.type(screen.getByLabelText("Email"), "nuevo@tekiio.com");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "viewer");
+    await openAndFill(user);
+    await user.selectOptions(screen.getByLabelText("Área"), "a-tech");
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-2");
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
-    expect(mutateAsync).toHaveBeenCalledWith({ email: "nuevo@tekiio.com", role: "viewer" });
+    // El cuerpo del CABLE, no el borrador del formulario: `toSubjectPayload` es
+    // el único traductor, y la Sub-área no elegida viaja como `null` —nunca
+    // como `""`, que sería un id inexistente y un 422—.
+    expect(mutateAsync).toHaveBeenCalledWith({
+      first_name: "Nuevo",
+      last_name: "Usuario",
+      email: "nuevo@tekiio.com",
+      is_admin: false,
+      area_id: "a-tech",
+      subarea_id: null,
+      level_id: "l-tech-2",
+    });
+  });
+
+  it("test_users_page_new_user_modal_creates_an_administrator_without_any_subject", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockResolvedValue(undefined);
+    setupMocks({ createUserMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await openAndFill(user);
+    await user.click(screen.getByRole("checkbox", { name: /administrador/i }));
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    expect(mutateAsync).toHaveBeenCalledWith({
+      first_name: "Nuevo",
+      last_name: "Usuario",
+      email: "nuevo@tekiio.com",
+      is_admin: true,
+      area_id: null,
+      subarea_id: null,
+      level_id: null,
+    });
+  });
+
+  it("test_users_page_new_user_modal_creates_a_user_without_a_subject", async () => {
+    // Crear sin sujeto es VÁLIDO: deja a la persona en el mismo estado que un
+    // auto-aprovisionado, y `PATCH /users/{id}` es la vía de asignación.
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockResolvedValue(undefined);
+    setupMocks({ createUserMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await openAndFill(user);
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    expect(mutateAsync).toHaveBeenCalledWith({
+      first_name: "Nuevo",
+      last_name: "Usuario",
+      email: "nuevo@tekiio.com",
+      is_admin: false,
+      area_id: null,
+      subarea_id: null,
+      level_id: null,
+    });
   });
 
   it("test_users_page_new_user_modal_maps_a_409_to_a_duplicate_email_message", async () => {
@@ -193,9 +364,7 @@ describe("UsersPage — Nuevo usuario wired to POST /users", () => {
     setupMocks({ createUserMutate: mutateAsync });
     render(<UsersPage />);
 
-    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
-    await user.type(screen.getByLabelText("Email"), "duplicado@tekiio.com");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "viewer");
+    await openAndFill(user);
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/ya existe un usuario/i);
@@ -207,11 +376,122 @@ describe("UsersPage — Nuevo usuario wired to POST /users", () => {
     setupMocks({ createUserMutate: mutateAsync });
     render(<UsersPage />);
 
-    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
-    await user.type(screen.getByLabelText("Email"), "otro@tekiio.com");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "viewer");
+    await openAndFill(user);
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/no tenés permisos/i);
+  });
+});
+
+describe("UsersPage — el catálogo de Áreas puede no estar disponible", () => {
+  it("test_users_page_says_why_the_member_fields_are_missing_on_a_403_from_areas", async () => {
+    // `GET /areas` se gatea con `asignar_area_subarea_nivel` y el alta con
+    // `crear_editar_desactivar_usuarios`: son claves DISTINTAS, así que este
+    // 403 es un caso REAL. Tres selectores vacíos afirmarían que la
+    // organización no tiene Áreas.
+    const user = userEvent.setup();
+    setupMocks({ areasErrorStatus: 403 });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
+
+    expect(screen.queryByLabelText("Área")).not.toBeInTheDocument();
+    expect(screen.getByText(/no tenés permiso para asignar/i)).toBeInTheDocument();
+  });
+
+  it("test_users_page_distinguishes_a_failed_areas_fetch_from_a_missing_permission", async () => {
+    // Dos estados distintos que un usuario resolvería distinto: "no tenés
+    // permiso" no se arregla reintentando.
+    const user = userEvent.setup();
+    setupMocks({ areasErrorStatus: 500 });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
+
+    expect(screen.getByText(/no pudimos cargar las áreas/i)).toBeInTheDocument();
+  });
+
+  it("test_users_page_can_still_create_an_administrator_without_the_catalog", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockResolvedValue(undefined);
+    setupMocks({ areasErrorStatus: 403, createUserMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
+    await user.type(screen.getByLabelText("Nombre"), "Otro");
+    await user.type(screen.getByLabelText("Apellido"), "Admin");
+    await user.type(screen.getByLabelText("Email"), "otro.admin@tekiio.com");
+    await user.click(screen.getByRole("checkbox", { name: /administrador/i }));
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    expect(mutateAsync).toHaveBeenCalledWith({
+      first_name: "Otro",
+      last_name: "Admin",
+      email: "otro.admin@tekiio.com",
+      is_admin: true,
+      area_id: null,
+      subarea_id: null,
+      level_id: null,
+    });
+  });
+});
+
+describe("UsersPage — Asignar acceso wired to PATCH /users/{id} (PR3b unidad 5)", () => {
+  it("test_users_page_arrow_forward_opens_asignar_acceso_for_that_row", async () => {
+    const user = userEvent.setup();
+    setupMocks({ users: buildUsers() });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Martín Gómez" }));
+
+    const heading = screen.getByRole("heading", { name: "Asignar acceso" });
+    expect(heading).toBeInTheDocument();
+    // Scoped to the dialog: "Martín Gómez" also renders in the table row behind it.
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("martin.gomez@tekiio.com")).toBeInTheDocument();
+  });
+
+  it("test_users_page_edit_user_modal_submit_calls_use_assign_user_subject_mutate_async", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockResolvedValue(undefined);
+    setupMocks({ users: buildUsers(), assignSubjectMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Martín Gómez" }));
+    await user.selectOptions(screen.getByLabelText("Área"), "a-tech");
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
+    await user.click(screen.getByTestId("edit-user-modal-submit-btn"));
+
+    expect(mutateAsync).toHaveBeenCalledWith({
+      userId: "user-2",
+      subject: { area_id: "a-tech", subarea_id: null, level_id: "l-tech-1" },
+    });
+  });
+
+  it("test_users_page_edit_user_modal_maps_a_403_to_a_permission_message", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockRejectedValue({ status: 403 });
+    setupMocks({ users: buildUsers(), assignSubjectMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Martín Gómez" }));
+    await user.selectOptions(screen.getByLabelText("Área"), "a-tech");
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
+    await user.click(screen.getByTestId("edit-user-modal-submit-btn"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no tenés permisos/i);
+  });
+
+  it("test_users_page_edit_user_modal_closes_on_cancelar_without_calling_mutate", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn();
+    setupMocks({ users: buildUsers(), assignSubjectMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Martín Gómez" }));
+    await user.click(screen.getByRole("button", { name: "Cancelar" }));
+
+    expect(screen.queryByRole("heading", { name: "Asignar acceso" })).not.toBeInTheDocument();
+    expect(mutateAsync).not.toHaveBeenCalled();
   });
 });

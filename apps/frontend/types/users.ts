@@ -11,53 +11,34 @@
  * `UserDirectoryEntry`, ...), per that file's own "do not fold these in until a
  * real backend contract exists" instruction.
  *
- * What REMAINS mock-only here, and why: `EditableUserFields`/`EditUserChanges`
- * (the "Editar usuario" modal) and `DeactivateUserTarget` (the "Desactivar
- * usuario" modal) — verified by re-reading `api/routers/users.py`: it declares
- * exactly THREE routes (GET /users, POST /users, GET /users/directory), no
- * PATCH/PUT for editing a user's role/status and no deactivate endpoint at all.
- * `EditUserModal`/`DeactivateUserModal` therefore stay UNWIRED (same mock
- * `onSaveUser`/`onDeactivateUser` no-op defaults they always had) — wiring them
- * would mean fabricating a backend endpoint that does not exist, which is out
- * of scope for a frontend task and exactly the "mock next to real, indistinguishable"
+ * CORRECTED (PR3b unidad 5): this docstring used to say `api/routers/users.py`
+ * declared exactly THREE routes and that neither "Editar usuario" nor
+ * "Desactivar usuario" could be wired for the same reason. `PATCH
+ * /users/{user_id}` (commit `a44e764`) makes that a FOURTH route, and it is
+ * exactly what "Asignar acceso" (`EditUserModal`, `AssignSubjectTarget` below)
+ * needs — `UsersPage` now mounts it, backed by `useAssignUserSubject`.
+ *
+ * `DeactivateUserTarget` (the "Desactivar usuario" modal) stays mock-only:
+ * re-verified by re-reading `api/routers/users.py` — of its four routes (GET
+ * /users, POST /users, PATCH /users/{user_id}, GET /users/directory), none
+ * deactivates a user. `DeactivateUserModal` therefore stays UNWIRED (same
+ * mock `onDeactivateUser` no-op default it always had) — wiring it would mean
+ * fabricating a backend endpoint that does not exist, which is out of scope
+ * for a frontend task and exactly the "mock next to real, indistinguishable"
  * failure mode this file's own history already warns about.
  *
- * `UserRole`/`ALL_USER_ROLES`/`UserStatus` stay here (not `types/api.ts`): they
- * are UI vocabulary — the 5 grantable roles `RoleSelectField` renders as options,
- * and the display-only status literal — not a response body shape.
- */
-
-/**
- * Mirrors ONLY the 5 keys `ROLE_LABELS` (`lib/auth/roleLabel.ts`) actually declares
- * — the same 5 roles RBAC / the RLS migration's `_ROLE_CHECK` constrain the DB to.
+ * `UserStatus` stays here (not `types/api.ts`): es vocabulario de UI —el literal
+ * display-only—, no la forma de un body.
  *
- * The Figma frame for this screen (943:23503) shows 7 DIFFERENT role names (Admin,
- * Líder de área Loc, Líder de área Producto, Asesor comercial, Consultor, Líder
- * proyecto, PM) that have no counterpart in the implemented model at all — two of
- * them ("Líder de área Loc"/"Líder de área Producto") name a concept the system does
- * not have. Rendering one of those would be a UI promise the authorization layer
- * cannot keep, so the mock data below uses the IMPLEMENTED vocabulary instead. This
- * is a product decision (reconciling the two vocabularies belongs with the unbuilt
- * users backend), not a copy/rename of the design's labels.
+ * PR3b, unidad 3b.4: `UserRole`/`ALL_USER_ROLES` SE RETIRAN. Su docstring
+ * anterior avisaba que sobrevivían sólo porque borrarlos "rompería la
+ * compilación de tres archivos sin arreglar ninguno" — con `RoleSelectField`
+ * retirado (reemplazado por `MemberSubjectFields` en el alta, y por los mismos
+ * tres selectores en `EditUserModal`), ya no queda ningún consumidor.
  */
-export type UserRole = "org_admin" | "project_manager" | "analyst" | "qa" | "viewer";
 
-/**
- * All five implemented roles, in the same fixed order `ROLE_LABELS` declares them.
- * Exported (ledger D-ii, D.3/D.4/D.5) so both the "Nuevo usuario" and "Editar usuario"
- * modals' `RoleSelectField` share ONE declaration of the option list, instead of each
- * re-typing the same five-element array. `UsersFilterBar.tsx` (ledger D.1) keeps its
- * own pre-existing local `ALL_ROLES` — left untouched rather than refactored onto this
- * constant, since touching a working D-i file for a cosmetic dedupe was not part of
- * this sub-batch's assigned scope (D.3/D.4/D.5 only).
- */
-export const ALL_USER_ROLES: UserRole[] = [
-  "org_admin",
-  "project_manager",
-  "analyst",
-  "qa",
-  "viewer",
-];
+import type { MemberSubjectDraft } from "@/lib/users/memberSubjectDraft";
+import type { UserSubject } from "@/types/api";
 
 /**
  * "status usuario backoffice" (ledger D.2, frame 943:23536) — three variants
@@ -88,73 +69,81 @@ export type UserStatus = "active" | "inactive" | "pending";
  * `name` -> `display_name`, matching the backend's own field name exactly, since this
  * type now maps a real response instead of standing in for one.
  *
- * `role` widens to `UserRole | "none"`: `_role_for_grants` (`api/routers/users.py`)
- * returns `"none"` for a user with no org-scoped grant at all — a real, reachable
- * value the mock model never had to represent.
+ * PR3b: `role` MUERE Y LO REEMPLAZA `subject`, Y NO ES UN RENOMBRE
+ * -----------------------------------------------------------------
+ * `_role_for_grants` resumía los grants de un usuario en un valor del enum; ese
+ * resumen no tiene traducción, porque el modelo nuevo no tiene un escalar que
+ * responda "qué es esta persona": tiene un sujeto con FORMA —Administrador, o
+ * Área (+ Sub-área) + Nivel, o todavía ninguno—.
+ *
+ * `subject` es el objeto del cable TAL CUAL (`UserSubject`, `types/api.ts`) y no
+ * una etiqueta ya compuesta: la etiqueta la produce `subjectLabel`
+ * (`lib/users/userSubject.ts`) en UN solo lugar, y guardarla acá obligaría a
+ * cada consumidor a decidir si confía en la etiqueta o en los ids.
  */
 export interface UserRecord {
   id: string;
   display_name: string;
   email: string;
-  role: UserRole | "none";
+  subject: UserSubject;
   status: UserStatus;
 }
 
 /**
- * Payload for the "Nuevo usuario" modal's REAL submit (`POST /users`, mirrors
- * `CreateUserRequest` in `types/api.ts`).
+ * Payload del submit del modal "Nuevo usuario" (`POST /users`).
  *
- * CORRECTION (task 5.9): the mock version of this type had `name`/`active` fields,
- * matching a "Nombre" text input and an "Activo" switch the ORIGINAL mock modal
- * rendered. Neither survives real wiring:
- *   - `name`: `POST /users`'s `CreateUserRequest` validates ONLY `{email, role}` —
- *     `display_name` is deliberately NOT part of the contract (the handler derives it
- *     from the email's local part, `api/schemas/users.py`'s own docstring). A "Nombre"
- *     input would be typed into, submitted, and silently discarded — exactly the kind
- *     of invented-looking-real control this task's brief calls out.
- *   - `active`: a created user's `status` is UNCONDITIONALLY `"pending"` — activation
- *     happens on that person's first login, never at creation (identity-provisioning's
- *     `users_active_requires_idp_subject` CHECK makes an active row without a subject
- *     impossible at the database layer). A switch that implies "you can make this
- *     account active right now" would misrepresent that. `NewUserModal.tsx` replaces
- *     the switch with a static, non-interactive note instead.
+ * PR3b: NO ES `{email, role}` NI UN RENOMBRE DE ESO
+ * --------------------------------------------------
+ * El cuerpo del alta pasó a nombre + apellido + email + la disyunción
+ * Administrador / Área+Nivel (+Sub-área opcional). Los cambios de esta forma y
+ * su razón:
+ *
+ * - **`role` MUERE.** El enum se retiró; el sujeto no es un escalar.
+ * - **`first_name`/`last_name` VUELVEN.** La versión anterior no tenía "Nombre"
+ *   con un argumento correcto para su momento —el cuerpo aceptaba sólo
+ *   `{email, role}` y `display_name` se derivaba del local-part del email, así
+ *   que el input habría sido tipeado y descartado en silencio—. Ahora el cuerpo
+ *   los pide y `display_name` se deriva de los dos.
+ * - **`active` sigue afuera**: el usuario nace `pending` y se activa en su
+ *   primer login.
+ *
+ * `subject` es el BORRADOR del formulario (`MemberSubjectDraft`, con cadenas
+ * vacías para "no elegido") y no la forma del cable: la traducción a
+ * `area_id`/`subarea_id`/`level_id` con sus `null` la hace `toSubjectPayload` en
+ * un solo lugar. Mezclar las dos formas en un tipo obligaría a cada consumidor
+ * a saber si `""` significa "no elegido" o "id vacío".
+ *
+ * Con `is_admin: true` el `subject` MUST estar vacío, y el modal lo garantiza
+ * limpiándolo al tildar la marca: el servidor responde 422 si un administrador
+ * trae Área o Nivel —los rechaza, no los ignora—.
  */
 export interface CreateUserFormInput {
+  first_name: string;
+  last_name: string;
   email: string;
-  role: UserRole | "";
+  is_admin: boolean;
+  subject: MemberSubjectDraft;
 }
 
 /**
- * Editable fields for the "Editar usuario" modal (ledger D.4 pristine / D.5 dirty,
- * frames 943:23559 / 943:23575). `active` is modeled as a PLAIN BOOLEAN — the same
- * shape the "Nuevo usuario" switch already uses (ledger D.3) — deliberately DECOUPLED
- * from `UserRecord.status`'s three-way model ("active"|"inactive"|"pending"). Neither
- * the two Figma frames nor this sub-batch's brief specifies how a "pending" user's
- * status should map onto this boolean switch, and inventing that mapping here would be
- * a guess, not a verified decision (the same reasoning ledger D.1 already applied to
- * the role vocabulary). The caller supplies `active` explicitly; reconciling it with
- * `UserRecord.status` is deferred to whoever wires this modal to a real table row.
+ * Target user for "Asignar acceso" — PR3b, unidad 3b.4. Reemplaza a
+ * `EditableUserFields`: el modal ya no edita `name`/`role`/`active` (ninguno de
+ * los tres tiene endpoint — `PATCH /users/{id}` acepta SÓLO Área, Sub-área y
+ * Nivel), así que lo único que necesita del usuario es su identidad EN
+ * LECTURA (`display_name`/`email`, deshabilitados) y el `subject` ACTUAL, del
+ * que `draftFromSubject` (`lib/users/memberSubjectDraft.ts`) deriva los
+ * valores originales del formulario.
  */
-export interface EditableUserFields {
+export interface AssignSubjectTarget {
   id: string;
-  name: string;
+  display_name: string;
   email: string;
-  role: UserRole;
-  active: boolean;
+  subject: UserSubject;
 }
-
-/**
- * Fields the "Editar usuario" modal may actually change — excludes `id` (identifies,
- * never changes) and `email` (rendered disabled in edit mode, see `EditUserModal.tsx`'s
- * module docstring: an existing user's email cannot be changed, a deliberate design
- * decision, not a rendering accident).
- */
-export type EditUserChanges = Pick<EditableUserFields, "name" | "role" | "active">;
 
 /**
  * Target user for the "Desactivar usuario" modal (ledger D.6, frame 943:23591). Only
  * `id` (the mock deactivate call's argument) and `email` (interpolated into the
- * confirmation copy, "Al desactivar al usuario {email} ...") are needed — unlike
- * `EditableUserFields`, this modal shows or changes nothing else about the user.
+ * confirmation copy, "Al desactivar al usuario {email} ...") are needed.
  */
 export type DeactivateUserTarget = Pick<UserRecord, "id" | "email">;

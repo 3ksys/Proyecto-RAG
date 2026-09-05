@@ -79,8 +79,11 @@ export type AuthStatus = "anon" | "authenticating" | "resolving" | "authed";
  * - no_access: GET /me resolved successfully but the backend says this identity
  *   has no usable access — TWO distinct causes are carried in `cause` rather than
  *   collapsed into one, because they call for different operator action: an
- *   inactive user needs reactivating, an active user with zero project_ids needs a
- *   role_grants row.
+ *   inactive user needs reactivating; an active user with no grant on EITHER axis
+ *   (`area_access` empty, `project_ids` empty, and not an Admin) needs an Admin to
+ *   assign them an Area and a Level. The old wording named `role_grants` — the
+ *   axis the new model does not populate, so it described a remedy that could not
+ *   work (RISK-001).
  * - me_request_failed: GET /me itself failed (network, 401, 403, 5xx, timeout).
  *   Deliberately fail-CLOSED — see setSession for the reasoning — rather than
  *   leaving the user 'authed' with empty permissions (fail-open, silently).
@@ -90,7 +93,7 @@ export type SetSessionResult =
   | { ok: false; reason: "malformed_token" }
   | { ok: false; reason: "missing_claims"; missing: string[] }
   | { ok: false; reason: "expired" }
-  | { ok: false; reason: "no_access"; cause: "inactive_status" | "empty_project_ids" }
+  | { ok: false; reason: "no_access"; cause: "inactive_status" | "no_access_grants" }
   | { ok: false; reason: "me_request_failed" };
 
 export interface AuthStore {
@@ -242,20 +245,59 @@ export function createAuthStore() {
         return { ok: false, reason: "me_request_failed" };
       }
 
-      const projectIds = Array.isArray(me.project_ids) ? me.project_ids : [];
       const isActive = me.status === "active";
-      const hasProjects = !isClaimAbsent(projectIds);
 
-      if (!isActive || !hasProjects) {
+      // QUE SIGNIFICA "TIENE ACCESO", POR TIPO DE SUJETO (RISK-001)
+      // -----------------------------------------------------------
+      // Este gate miraba SOLO `project_ids`, y el PR que vacio el grant por
+      // default del aprovisionamiento self-service lo convirtio en un cierre
+      // total: todo usuario auto-aprovisionado nace con `project_ids: []`, asi
+      // que la sesion se borraba y rebotaba a `/login` para siempre. Peor: el
+      // unico remedio que el modelo nuevo ofrece —un Admin le asigna Area y
+      // Nivel— NO desbloqueaba nada, porque el gate no miraba ese eje.
+      //
+      // Hay TRES sujetos y cada uno tiene acceso por una razon distinta:
+      //
+      // 1. Admin (`is_admin`). Tiene acceso SIEMPRE (mientras la cuenta este
+      //    activa). No tiene Area ni Nivel por definicion, y en el arranque en
+      //    frio existe ANTES que cualquier configuracion de accesos: exigirle
+      //    `area_access` no vacio dejaria afuera a la unica persona que puede
+      //    otorgarselo a los demas.
+      // 2. Sujeto Area+Nivel. Tiene acceso cuando `area_access` no esta vacio
+      //    — el eje NUEVO, que es lo que la asignacion de un Admin puebla.
+      // EL TERCER DISYUNTO SE RETIRO EN PR2b (unidad 2b.5), Y TENIA FECHA
+      // --------------------------------------------------------------------
+      // Habia un tercero: "sujeto del eje VIEJO, tiene acceso cuando
+      // `project_ids` no esta vacio". Sobrevivio a proposito mientras
+      // `role_grants` era la autoridad de los 13 endpoints, para que ningun
+      // usuario que ya entraba perdiera el login al mergearse PR2a.
+      //
+      // Esa fecha es esta unidad. Con `role_grants` dropeada (2b.4),
+      // `project_ids` dejo de poblarse y `/me` dejo de devolverlo: el disyunto
+      // se habria vuelto un EJE MUERTO decidiendo el login. Y su modo de falla
+      // no es un error — es un `[]` que el gate lee como "sin acceso", o sea la
+      // misma expulsion total que el disyunto se agrego para evitar, esta vez
+      // sin que nada lo diga.
+      //
+      // La union de los dos que quedan no es un agujero: este gate no es una
+      // decision de autorizacion —el backend sigue siendo la autoridad final
+      // por endpoint— sino la respuesta a "esta persona puede usar la
+      // aplicacion".
+      const isAdminSubject = me.is_admin === true;
+      const hasAreaAccess = Array.isArray(me.area_access) && me.area_access.length > 0;
+      const hasAnyAccess = isAdminSubject || hasAreaAccess;
+
+      if (!isActive || !hasAnyAccess) {
         get().clear();
         return {
           ok: false,
           reason: "no_access",
           // Two distinct causes on purpose (design note in the apply brief): an
-          // inactive user needs reactivating; an active user with zero project_ids
-          // needs a role_grants row. Collapsing them into one reason would hide
-          // which operator action actually fixes it.
-          cause: !isActive ? "inactive_status" : "empty_project_ids",
+          // inactive user needs reactivating; an active user with NO grant on
+          // either axis needs an Admin to assign them an Area and a Level.
+          // Collapsing them into one reason would hide which operator action
+          // actually fixes it.
+          cause: !isActive ? "inactive_status" : "no_access_grants",
         };
       }
 
@@ -301,10 +343,19 @@ export function createAuthStore() {
       const claims: Claims = {
         sub: decoded.sub as string,
         org_id: me.org_id,
-        project_ids: projectIds,
-        roles: { ...me.roles },
         jti: decoded.jti as string,
         exp: decoded.exp as number,
+        // PR2b: el eje de autorizacion del frontend. `useCan` lee EXACTAMENTE
+        // estos tres campos y ninguna tabla local — ver `lib/auth/useCan.ts`.
+        is_admin: me.is_admin === true,
+        platform_permissions: Array.isArray(me.platform_permissions)
+          ? me.platform_permissions
+          : [],
+        admin_permissions: Array.isArray(me.admin_permissions) ? me.admin_permissions : [],
+        // DISPLAY, no permiso: la etiqueta del menu de usuario. Sale del
+        // MISMO `/me` que el resto del sujeto, asi que no puede quedar
+        // desactualizada respecto de `is_admin`.
+        level: me.level ?? null,
         ...(displayEmail ? { email: displayEmail } : {}),
         ...(displayName ? { name: displayName } : {}),
       };

@@ -145,7 +145,7 @@ async def seeded(pg_container: PostgresEndpoint) -> AsyncIterator[dict[str, str]
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO projects (id, org_id, name) VALUES (:id, :o, :n) "
+                    "INSERT INTO collections (id, org_id, name) VALUES (:id, :o, :n) "
                     "ON CONFLICT DO NOTHING"
                 ),
                 {"id": proj, "o": org, "n": f"proj-{proj[:8]}"},
@@ -161,7 +161,7 @@ async def seeded(pg_container: PostgresEndpoint) -> AsyncIterator[dict[str, str]
         for sid, org, proj, status, age, deleted in rows:
             await conn.execute(
                 sa.text(
-                    "INSERT INTO sources (id, org_id, project_id, name, source_type, status) "
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type, status) "
                     "VALUES (:id, :o, :p, :n, 'manual', :s)"
                 ),
                 {"id": sid, "o": org, "p": proj, "n": f"src-{sid[:8]}", "s": status},

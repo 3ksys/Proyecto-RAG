@@ -62,7 +62,7 @@ async def _seed_tenant(owner_url: str) -> None:
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n) "
+                    "INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n) "
                     "ON CONFLICT (id) DO NOTHING"
                 ),
                 {"id": _PROJECT_ID, "org": _ORG_ID, "n": "Project Race"},
@@ -160,7 +160,7 @@ async def test_concurrent_same_name_creates_can_both_succeed(app_engine_url: str
                 count = (
                     await verify_conn.execute(
                         sa.text(
-                            "SELECT count(*) FROM sources WHERE project_id = :pid "
+                            "SELECT count(*) FROM sources WHERE collection_id = :pid "
                             "AND lower(btrim(name)) = lower(btrim(:name)) "
                             "AND deleted_at IS NULL"
                         ),

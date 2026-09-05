@@ -72,6 +72,25 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/lib/api/useConversations");
 
+// PR4: the sidebar gained the "PROYECTOS" section, which reads
+// `usePersonalProjects`. Mocked here for the same reason `useConversations`
+// already is — this file tests what the sidebar RENDERS given resolved data,
+// not the fetching. `PERSONAL_PROJECTS_QUERY_KEY` is kept real because other
+// modules import it as a value.
+vi.mock("@/lib/api/usePersonalProjects", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("@/lib/api/usePersonalProjects")
+  >();
+  return {
+    ...actual,
+    usePersonalProjects: vi.fn(() => ({
+      data: [],
+      isLoading: false,
+      isError: false,
+    })),
+  };
+});
+
 function mockConversations(overrides: Partial<ReturnType<typeof useConversations>> = {}) {
   vi.mocked(useConversations).mockReturnValue({
     data: [],
@@ -90,8 +109,6 @@ function authenticateWithRecognizedRole(sub: string) {
   authenticate({
     sub,
     org_id: "org-1",
-    project_ids: ["p-1"],
-    roles: { "p-1": "analyst" },
     jti: `jti-${sub}`,
     exp: 9999999999,
   });
@@ -110,8 +127,6 @@ describe("AppSidebarClient", () => {
     authenticate({
       sub: "u-1",
       org_id: "org-1",
-      project_ids: ["p-1"],
-      roles: { "p-1": "analyst" },
       jti: "jti-1",
       exp: 9999999999,
     });
@@ -136,32 +151,37 @@ describe("AppSidebarClient", () => {
     ).toBeInTheDocument();
   });
 
-  it("test_sidebar_module_links_fail_closed_for_unrecognized_role (T2): hides both module links when the session has memberships but no recognized role", () => {
+  it("test_sidebar_module_links_fail_closed_for_unrecognized_role (T2): el sidebar y las tarjetas coinciden, y ninguno depende de un rol", () => {
+    // INVERTIDO en PR2b (2b.5), igual que su gemelo de `HomeClient`.
+    //
+    // La propiedad que T2 protegia —el sidebar y las tarjetas de `inicio` NO
+    // pueden discrepar, porque salen del MISMO selector— sigue intacta y sigue
+    // siendo la razon de este test. Lo que se invierte es su caso: un sujeto
+    // sin permisos nombrados ya no oculta nada, porque los dos modulos
+    // declaran `requires: null`.
     authenticate({
-      sub: "u-3",
+      sub: "u-2",
       org_id: "org-1",
-      project_ids: ["p-1", "p-2"],
-      roles: {},
-      jti: "jti-3",
+      jti: "jti-2",
       exp: 9999999999,
+      is_admin: false,
+      platform_permissions: [],
+      admin_permissions: [],
     });
 
     render(<AppSidebarClient />);
 
-    expect(
-      screen.queryByRole("link", { name: /Agente de Soporte/i })
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("link", { name: /Asistente de Proyecto/i })
-    ).not.toBeInTheDocument();
+    // Los dos links presentes con el sujeto mas pobre: es el caso que la
+    // version vieja ocultaba, y el que prueba que el selector ya no consulta
+    // un eje inexistente.
+    expect(screen.getByRole("link", { name: /Agente de Soporte/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Asistente de Proyecto/i })).toBeInTheDocument();
   });
 
   it("test_sidebar_module_links_render_for_recognized_role: both module links render, and ONLY the two modules (D1: no /sources entry)", () => {
     authenticate({
       sub: "u-4",
       org_id: "org-1",
-      project_ids: ["p-1"],
-      roles: { "p-1": "viewer" },
       jti: "jti-4",
       exp: 9999999999,
     });
@@ -194,6 +214,7 @@ describe("AppSidebarClient", () => {
         title: "Como configuro una nota de credito",
         updated_at: "2026-08-20T00:00:00Z",
         message_count: 2,
+        project_id: null,
       },
     ];
     mockConversations({ data: conversations, isLoading: false });
@@ -234,19 +255,35 @@ describe("AppSidebarClient", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("test_sidebar_distinguishes_unresolved_project_from_empty_conversation_list", () => {
+  // PR3c reframes the THIRD state, it does not remove it. The history is per
+  // PERSON, so what must be resolved before the panel may claim "you have no
+  // conversations" is the SESSION, not the active project.
+  it("test_sidebar_distinguishes_an_unresolved_session_from_an_empty_conversation_list", () => {
     mockUsePathname.mockReturnValue("/chat");
-    // activeProjectId is deliberately left unresolved (null) — do not call
-    // setActiveProjectId. A resolved-and-empty list and an unresolved project must
-    // render distinctly: neither renders the empty state's copy.
+    // No session at all — `beforeEach` leaves the store 'anon'.
     mockConversations({ data: undefined, isLoading: false });
-    authenticateWithRecognizedRole("u-8");
 
     render(<AppSidebarClient />);
 
     expect(
       screen.queryByText(/no tenes consultas|no tenés consultas/i)
     ).not.toBeInTheDocument();
+  });
+
+  // Positive control of the test above, and the assertion that pins the gate to
+  // the session rather than the project: WITHOUT it, an implementation still
+  // gated on `activeProjectId` passes the negative check identically.
+  it("test_sidebar_renders_the_empty_state_with_a_resolved_session_and_no_active_project", () => {
+    mockUsePathname.mockReturnValue("/chat");
+    // activeProjectId deliberately left null — it is not an axis of this list.
+    mockConversations({ data: [], isLoading: false });
+    authenticateWithRecognizedRole("u-8");
+
+    render(<AppSidebarClient />);
+
+    expect(
+      screen.getByText(/no tenes consultas|no tenés consultas/i)
+    ).toBeInTheDocument();
   });
 
   it("test_sidebar_agente_de_soporte_variant_shows_no_backoffice_destinations", () => {
@@ -312,12 +349,14 @@ describe("AppSidebarClient", () => {
         title: "Primera conversacion",
         updated_at: "2026-08-19T00:00:00Z",
         message_count: 1,
+        project_id: null,
       },
       {
         id: "c-2",
         title: "Segunda conversacion",
         updated_at: "2026-08-20T00:00:00Z",
         message_count: 3,
+        project_id: null,
       },
     ];
     mockConversations({ data: conversations, isLoading: false });

@@ -120,12 +120,12 @@ async def _insert_base_data(
         {"id": org_id, "n": org_name},
     )
     await conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": proj_id, "org": org_id, "n": f"Project of {org_name}"},
     )
     await conn.execute(
         sa.text(
-            "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+            "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
             "VALUES (:id, :org, :proj, :name, 'manual')"
         ),
         {"id": source_id, "org": org_id, "proj": proj_id, "name": f"Source of {org_name}"},
@@ -152,7 +152,7 @@ async def _insert_chunk(
     await conn.execute(
         sa.text(
             "INSERT INTO chunks "
-            "(id, org_id, project_id, source_id, text, source_type, source_url, "
+            "(id, org_id, collection_id, source_id, text, source_type, source_url, "
             "chunk_index, language, version, embedding, deleted_at) "
             "VALUES (:id, :org, :proj, :src, :text, 'manual', :url, "
             ":cidx, 'en', 1, CAST(:emb AS vector), :deleted_at)"
@@ -331,7 +331,7 @@ async def test_semantic_search_returns_chunks_ordered_by_cosine_similarity_desc(
     async with app_conn.begin():
         await _set_org(app_conn, ORG_A)
         adapter = _make_adapter(app_conn)
-        results = await adapter.semantic_search(query_vector, proj_id, top_k=3)
+        results = await adapter.semantic_search(query_vector, (proj_id,), top_k=3)
 
     # Only care about our 3 inserted chunks
     our_ids = {cid_a, cid_b, cid_c}
@@ -395,7 +395,7 @@ async def test_semantic_search_respects_top_k_parameter(
     async with app_conn.begin():
         await _set_org(app_conn, ORG_A)
         adapter = _make_adapter(app_conn)
-        results = await adapter.semantic_search(query_vector, proj_id, top_k=2)
+        results = await adapter.semantic_search(query_vector, (proj_id,), top_k=2)
 
     our_results = [r for r in results if r.chunk_id in set(chunk_ids)]
     assert len(our_results) == 2, f"top_k=2 must return at most 2 results, got {len(our_results)}"
@@ -421,12 +421,12 @@ async def test_semantic_search_returns_all_when_top_k_exceeds_count(
     async with owner_conn.begin():
         await _set_org(owner_conn, ORG_A)
         await owner_conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": proj_id_isolated, "org": ORG_A, "n": "Isolated project top-k"},
         )
         await owner_conn.execute(
             sa.text(
-                "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
                 "VALUES (:id, :org, :proj, 'isolated-src', 'manual')"
             ),
             {"id": source_id_isolated, "org": ORG_A, "proj": proj_id_isolated},
@@ -453,7 +453,9 @@ async def test_semantic_search_returns_all_when_top_k_exceeds_count(
     async with app_conn.begin():
         await _set_org(app_conn, ORG_A)
         adapter = _make_adapter(app_conn)
-        results = await adapter.semantic_search(_unit_vector(dim, 10), proj_id_isolated, top_k=10)
+        results = await adapter.semantic_search(
+            _unit_vector(dim, 10), (proj_id_isolated,), top_k=10
+        )
 
     assert len(results) == 3, f"Expected exactly 3 chunks (all available), got {len(results)}"
 
@@ -519,7 +521,7 @@ async def test_rls_isolates_org_a_from_org_b(
     async with app_conn.begin():
         await _set_org(app_conn, ORG_A)
         adapter = _make_adapter(app_conn)
-        results_a = await adapter.semantic_search(query_vector, proj_a, top_k=10)
+        results_a = await adapter.semantic_search(query_vector, (proj_a,), top_k=10)
 
     result_ids = {r.chunk_id for r in results_a}
     assert cid_org_b not in result_ids, (
@@ -570,7 +572,7 @@ async def test_semantic_search_returns_empty_without_guc(
                 )
 
                 adapter = PgVectorRetrievalAdapter(conn_no_guc)
-                results = await adapter.semantic_search(_unit_vector(dim, 6), proj_a, top_k=10)
+                results = await adapter.semantic_search(_unit_vector(dim, 6), (proj_a,), top_k=10)
 
         assert results == [], (
             f"Expected [] without GUC (fail-closed), got {len(results)} results: {results}"
@@ -580,19 +582,26 @@ async def test_semantic_search_returns_empty_without_guc(
 
 
 # ---------------------------------------------------------------------------
-# Requirement: filtra-project-id-explicito
+# Requirement: filtra-colecciones-explicito
 # ---------------------------------------------------------------------------
 
 
-async def test_semantic_search_filters_by_project_id(
+async def test_semantic_search_filters_by_collection_set(
     app_conn: AsyncConnection,
     owner_conn: AsyncConnection,
     seeded: dict[str, Any],
 ) -> None:
-    """semantic_search filters by project_id explicitly (not only by RLS org_id).
+    """semantic_search filtra por el CONJUNTO de colecciones, no por un escalar.
 
-    Spec: §Scenario filtro project_id excluye chunks de otro project de la misma org
-    Design §3: WHERE project_id = :pid (explicit, in addition to RLS by org_id).
+    Spec: semantic-retrieval §Scenario el filtro de coleccion excluye chunks de
+    otra coleccion de la misma org.
+    Design D2: ``AND collection_id = ANY(:cids)``, explicito y ademas de RLS por
+    ``org_id``.
+
+    Reapuntado desde ``test_semantic_search_filters_by_project_id``: la propiedad
+    es la misma (un chunk de una coleccion fuera del scope MUST NOT aparecer) y
+    lo que cambio es que el scope pasa de escalar a conjunto. El nombre viejo
+    describia un filtro que ya no existe.
     """
     dim = 1024
     query_vector = _unit_vector(dim, 7)
@@ -606,12 +615,12 @@ async def test_semantic_search_filters_by_project_id(
     async with owner_conn.begin():
         await _set_org(owner_conn, ORG_A)
         await owner_conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": proj_y, "org": ORG_A, "n": "Project Y (filter test)"},
         )
         await owner_conn.execute(
             sa.text(
-                "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
                 "VALUES (:id, :org, :proj, 'src-y', 'manual')"
             ),
             {"id": source_y, "org": ORG_A, "proj": proj_y},
@@ -648,41 +657,217 @@ async def test_semantic_search_filters_by_project_id(
     async with app_conn.begin():
         await _set_org(app_conn, ORG_A)
         adapter = _make_adapter(app_conn)
-        results = await adapter.semantic_search(query_vector, proj_x, top_k=10)
+        results = await adapter.semantic_search(query_vector, (proj_x,), top_k=10)
 
     result_ids = {r.chunk_id for r in results}
-    assert cid_x in result_ids, "chunk_x (in project-X) must be in results"
+    assert cid_x in result_ids, "chunk_x (coleccion X, dentro del scope) MUST estar"
     assert cid_y not in result_ids, (
-        "chunk_y (in project-Y) must NOT be in project-X results — project_id filter broken!"
+        "chunk_y (coleccion Y, FUERA del scope) MUST NOT aparecer — el filtro de "
+        "coleccion esta roto"
     )
 
 
-async def test_semantic_search_returns_empty_for_project_without_chunks(
+async def test_semantic_search_sensitivity_set_changes_returned_chunks(
+    app_conn: AsyncConnection,
+    owner_conn: AsyncConnection,
+) -> None:
+    """Destildar una sensibilidad cambia el conjunto de chunks devuelto.
+
+    Spec: semantic-retrieval §Scenario destildar una sensibilidad cambia el
+    conjunto de chunks devuelto (REESCRITO por la consecuencia de D1 — unidad 3.6).
+    Es el criterio de exito n.o 1 de la propuesta.
+
+    POR QUE EL ESCENARIO ORIGINAL ERA IMPOSIBLE Y ESTE NO LO REINTERPRETA
+    ----------------------------------------------------------------------
+    El spec pedia *"una coleccion con 2 chunks P, 2 R y 2 C"*. Con la
+    sensibilidad viviendo en ``collections`` (D1), una coleccion tiene
+    EXACTAMENTE UNA sensibilidad, asi que esa siembra no se puede construir. Se
+    reescribe con TRES colecciones de la MISMA area, una por sensibilidad, que
+    es lo que las 3 carpetas fijas de un area son.
+
+    LO QUE ESTE TEST PRUEBA Y EL DE AL LADO NO
+    -------------------------------------------
+    ``test_semantic_search_filters_by_collection_set`` recibe el conjunto ya
+    armado, asi que prueba el SQL. Este arranca en los GRANTS y pasa por
+    ``resolve_access``, asi que prueba la cadena completa
+    ``grant -> collection_ids -> SQL``, que es la que el riesgo R1 nombra: un
+    checkbox que llega al payload de ``/me`` y no al filtro. Sin este eslabon,
+    los dos podrian discrepar y los dos estarian verdes.
+
+    Un solo eje por asercion: las tres colecciones comparten area, org, source y
+    embedding, y difieren UNICAMENTE en ``sensitivity``. Si el negativo cruzara
+    dos ejes, relajar uno lo rescataria el otro.
+    """
+    from mobeats_kb.application.services.access_resolution import (
+        AreaSensitivityGrant,
+        ClassifiedCollection,
+        resolve_access,
+    )
+    from mobeats_kb.domain.value_objects.access import Sensitivity
+
+    dim = 1024
+    query_vector = _unit_vector(dim, 21)
+    area_id = str(uuid.uuid4())
+
+    # (sensibilidad, collection_id, source_id, chunk_id)
+    folders = {
+        sensitivity: (str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4()))
+        for sensitivity in Sensitivity
+    }
+
+    async with owner_conn.begin():
+        await _set_org(owner_conn, ORG_A)
+        await owner_conn.execute(
+            sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+            {"id": area_id, "org": ORG_A, "n": "Area de las 3 carpetas"},
+        )
+        for sensitivity, (col_id, src_id, _chunk_id) in folders.items():
+            await owner_conn.execute(
+                sa.text(
+                    "INSERT INTO collections (id, org_id, name, area_id, sensitivity) "
+                    "VALUES (:id, :org, :n, :area, :sens)"
+                ),
+                {
+                    "id": col_id,
+                    "org": ORG_A,
+                    "n": f"Carpeta {sensitivity.value}",
+                    "area": area_id,
+                    "sens": sensitivity.value,
+                },
+            )
+            await owner_conn.execute(
+                sa.text(
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
+                    "VALUES (:id, :org, :col, :n, 'manual')"
+                ),
+                {"id": src_id, "org": ORG_A, "col": col_id, "n": f"src {sensitivity.value}"},
+            )
+
+    async with owner_conn.begin():
+        await _set_org(owner_conn, ORG_A)
+        for sensitivity, (col_id, src_id, chunk_id) in folders.items():
+            await _insert_chunk(
+                owner_conn,
+                chunk_id=chunk_id,
+                org_id=ORG_A,
+                project_id=col_id,
+                source_id=src_id,
+                text=f"contenido {sensitivity.value}",
+                source_url=f"https://example.com/{sensitivity.value}.pdf",
+                chunk_index=700,
+                embedding=_unit_vector(dim, 21),
+            )
+
+    classified = tuple(
+        ClassifiedCollection(collection_id=col_id, area_id=area_id, sensitivity=sensitivity)
+        for sensitivity, (col_id, _src, _chunk) in folders.items()
+    )
+
+    def scope_for(*granted: Sensitivity) -> tuple[str, ...]:
+        return resolve_access(
+            grants=tuple(AreaSensitivityGrant(area_id=area_id, sensitivity=s) for s in granted),
+            collections=classified,
+        ).collection_ids
+
+    chunk_of = {s: folders[s][2] for s in Sensitivity}
+
+    only_public = scope_for(Sensitivity.PUBLICO_INTERNO)
+    public_and_confidential = scope_for(Sensitivity.PUBLICO_INTERNO, Sensitivity.CONFIDENCIAL)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        adapter = _make_adapter(app_conn)
+        first = await adapter.semantic_search(query_vector, only_public, top_k=10)
+        second = await adapter.semantic_search(query_vector, public_and_confidential, top_k=10)
+
+    first_ids = {r.chunk_id for r in first}
+    second_ids = {r.chunk_id for r in second}
+
+    assert first_ids == {chunk_of[Sensitivity.PUBLICO_INTERNO]}, (
+        f"con solo P otorgado, el resultado MUST ser exactamente el chunk P; got {first_ids!r}"
+    )
+    assert second_ids == {
+        chunk_of[Sensitivity.PUBLICO_INTERNO],
+        chunk_of[Sensitivity.CONFIDENCIAL],
+    }, f"con P y C otorgados, MUST venir P y C y NINGUN R; got {second_ids!r}"
+    assert chunk_of[Sensitivity.RESTRINGIDO] not in second_ids, (
+        "R no fue otorgado. Si aparece, la sensibilidad se esta resolviendo por "
+        "JERARQUIA (C implica R), que es exactamente lo que §5.2 prohibe."
+    )
+
+
+async def test_semantic_search_returns_empty_for_collection_without_chunks(
     app_conn: AsyncConnection,
     owner_conn: AsyncConnection,
     seeded: dict[str, Any],
 ) -> None:
-    """semantic_search returns [] for a project with no chunks.
+    """Una coleccion sin chunks devuelve ``[]``.
 
-    Spec: §Scenario project sin chunks retorna lista vacia
+    Spec: semantic-retrieval §Scenario coleccion sin chunks retorna lista vacia.
+    Distinto de ``test_semantic_search_returns_empty_for_empty_scope``: aca el
+    scope NO es vacio (nombra una coleccion real), lo que esta vacio es el
+    contenido. Los dos casos dan ``[]`` por razones diferentes y ninguno de los
+    dos MUST colapsarse en el otro.
     """
     dim = 1024
-    # Create a new empty project
+    # Create a new empty collection
     proj_empty = str(uuid.uuid4())
 
     async with owner_conn.begin():
         await _set_org(owner_conn, ORG_A)
         await owner_conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
-            {"id": proj_empty, "org": ORG_A, "n": "Empty project"},
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
+            {"id": proj_empty, "org": ORG_A, "n": "Empty collection"},
         )
 
     async with app_conn.begin():
         await _set_org(app_conn, ORG_A)
         adapter = _make_adapter(app_conn)
-        results = await adapter.semantic_search(_unit_vector(dim, 0), proj_empty, top_k=10)
+        results = await adapter.semantic_search(_unit_vector(dim, 0), (proj_empty,), top_k=10)
 
-    assert results == [], f"Expected [] for empty project, got {results}"
+    assert results == [], f"Expected [] for a collection with no chunks, got {results}"
+
+
+async def test_semantic_search_returns_empty_for_empty_scope(
+    app_conn: AsyncConnection,
+    seeded: dict[str, Any],
+) -> None:
+    """Un scope VACIO devuelve ``[]`` sin error, y NUNCA "sin filtro".
+
+    Spec: semantic-retrieval §Scenario scope vacio retorna lista vacia sin error.
+    Design D2, guarda 2: ``ANY('{}')`` no matchea ninguna fila, asi que §5.3 —el
+    Miembro cuyo Nivel no tiene ninguna carpeta habilitada— degrada a 0 chunks
+    con 200 en vez de 500.
+
+    LA DIRECCION DE ESTA ASERCION ES LO IMPORTANTE. El modo de falla que este
+    test existe para atrapar no es "lanza una excepcion": es que un conjunto
+    vacio se interprete como AUSENCIA de filtro y la consulta devuelva el indice
+    entero de la organizacion. Por eso el container esta sembrado con chunks
+    visibles bajo este mismo GUC —los que ``seeded`` dejo en ``proj_a``— y la
+    asercion es que NO aparecen. Con un container vacio el test pasaria con el
+    filtro roto.
+    """
+    dim = 1024
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        adapter = _make_adapter(app_conn)
+        # Control: con la coleccion sembrada en el scope, SI hay resultados. Sin
+        # esto, un `[]` de la llamada de abajo podria venir de que no habia nada
+        # que devolver y el test no probaria el conjunto vacio.
+        control = await adapter.semantic_search(_unit_vector(dim, 0), (seeded["proj_a"],), top_k=10)
+        results = await adapter.semantic_search(_unit_vector(dim, 0), (), top_k=10)
+
+    assert control, (
+        "control vacio: el GUC no ve ningun chunk de proj_a, asi que el `[]` de "
+        "la llamada con scope vacio no prueba nada. Arreglar el fixture antes de "
+        "confiar en este test."
+    )
+    assert results == [], (
+        f"un scope vacio MUST devolver [] y NUNCA el indice completo; got {len(results)} chunks. "
+        "Si la clausula de coleccion desaparece cuando el conjunto es vacio, esto "
+        "es una fuga cross-collection dentro de la org."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -747,7 +932,7 @@ async def test_semantic_search_excludes_null_embedding_chunks(
     async with app_conn.begin():
         await _set_org(app_conn, ORG_A)
         adapter = _make_adapter(app_conn)
-        results = await adapter.semantic_search(_unit_vector(dim, 8), proj_id, top_k=10)
+        results = await adapter.semantic_search(_unit_vector(dim, 8), (proj_id,), top_k=10)
 
     result_ids = {r.chunk_id for r in results}
     assert cid_with_emb in result_ids, "Chunk with embedding must appear in results"
@@ -806,7 +991,7 @@ async def test_semantic_search_excludes_soft_deleted_chunks(
     async with app_conn.begin():
         await _set_org(app_conn, ORG_A)
         adapter = _make_adapter(app_conn)
-        results = await adapter.semantic_search(_unit_vector(dim, 9), proj_id, top_k=10)
+        results = await adapter.semantic_search(_unit_vector(dim, 9), (proj_id,), top_k=10)
 
     result_ids = {r.chunk_id for r in results}
     assert cid_active in result_ids, "Active chunk must appear in results"
@@ -832,12 +1017,12 @@ async def test_semantic_search_returns_empty_when_all_chunks_deleted(
     async with owner_conn.begin():
         await _set_org(owner_conn, ORG_A)
         await owner_conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": proj_all_deleted, "org": ORG_A, "n": "All deleted project"},
         )
         await owner_conn.execute(
             sa.text(
-                "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
                 "VALUES (:id, :org, :proj, 'src-del', 'manual')"
             ),
             {"id": source_all_deleted, "org": ORG_A, "proj": proj_all_deleted},
@@ -863,7 +1048,9 @@ async def test_semantic_search_returns_empty_when_all_chunks_deleted(
     async with app_conn.begin():
         await _set_org(app_conn, ORG_A)
         adapter = _make_adapter(app_conn)
-        results = await adapter.semantic_search(_unit_vector(dim, 11), proj_all_deleted, top_k=10)
+        results = await adapter.semantic_search(
+            _unit_vector(dim, 11), (proj_all_deleted,), top_k=10
+        )
 
     assert results == [], (
         f"Expected [] when all chunks are soft-deleted, got {len(results)}: {results}"
@@ -909,7 +1096,7 @@ async def test_semantic_search_casts_query_vector_correctly(
     async with app_conn.begin():
         await _set_org(app_conn, ORG_A)
         adapter = _make_adapter(app_conn)
-        results = await adapter.semantic_search(query_vector, proj_id, top_k=1)
+        results = await adapter.semantic_search(query_vector, (proj_id,), top_k=1)
 
     our = [r for r in results if r.chunk_id == cid]
     assert len(our) >= 1, "At least 1 result expected after valid vector cast"
@@ -950,7 +1137,7 @@ async def test_retrieved_chunk_includes_source_url_and_chunk_index(
     async with app_conn.begin():
         await _set_org(app_conn, ORG_A)
         adapter = _make_adapter(app_conn)
-        results = await adapter.semantic_search(_unit_vector(dim, 13), proj_id, top_k=1)
+        results = await adapter.semantic_search(_unit_vector(dim, 13), (proj_id,), top_k=1)
 
     our = [r for r in results if r.chunk_id == cid]
     assert our, f"Chunk {cid} not found in results"

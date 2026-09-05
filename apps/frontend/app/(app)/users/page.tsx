@@ -3,11 +3,18 @@
 import { useState } from "react";
 import { useUsers } from "@/lib/api/useUsers";
 import { useCreateUser } from "@/lib/api/useCreateUser";
+import { useAreas } from "@/lib/api/useAreas";
+import { useAssignUserSubject } from "@/lib/api/useAssignUserSubject";
 import { Spinner } from "@/components/atoms/Spinner";
 import { UsersFilterBar } from "@/components/molecules/UsersFilterBar";
 import { NewUserModal } from "@/components/organisms/NewUserModal";
+import { EditUserModal } from "@/components/organisms/EditUserModal";
 import { UsersTableSection } from "@/components/molecules/UsersTableSection";
-import type { CreateUserFormInput, UserRole } from "@/types/users";
+import { subjectFilterOptions } from "@/lib/users/userSubject";
+import { toSubjectPayload } from "@/lib/users/memberSubjectDraft";
+import type { SubjectFilterValue } from "@/lib/users/userSubject";
+import type { SubjectPayload } from "@/lib/users/memberSubjectDraft";
+import type { CreateUserFormInput, UserRecord, AssignSubjectTarget } from "@/types/users";
 
 /**
  * Users management page — Figma migration ledger D.1 ("usuarios - page",
@@ -22,14 +29,24 @@ import type { CreateUserFormInput, UserRole } from "@/types/users";
  * `GET /users/directory`, is the share flow's recipient picker
  * (`ShareConversationModal.tsx`), not this page.
  *
- * `EditUserModal`/`DeactivateUserModal` stay UNWIRED and unmounted: the
- * router declares no PATCH/PUT for editing a user's role/status and no
- * deactivate endpoint at all (verified by re-reading the router file — three
- * routes, no fourth). Wiring either would mean fabricating a backend
- * endpoint that does not exist; that is out of scope for a frontend task
- * and exactly the "invented control next to a real one" failure mode this
- * task's brief warns against. `UserTableRow`'s `arrow_forward` action stays
- * disabled for the same reason it always was (no detail route).
+ * `EditUserModal` MOUNTED, `DeactivateUserModal` STILL NOT (PR3b unidad 5)
+ * -------------------------------------------------------------------------
+ * This module used to say both modals stayed unwired because the router
+ * declared "three routes, no fourth". That was true when it was written and
+ * stopped being true for ONE of the two: `PATCH /users/{user_id}` landed in
+ * commit `a44e764`, gated with `asignar_area_subarea_nivel`, and it is
+ * exactly the endpoint `EditUserModal`'s "Asignar acceso" needs
+ * (`useAssignUserSubject`). `DeactivateUserModal` stays unwired and
+ * unmounted for the ORIGINAL reason, which is still current: there is no
+ * deactivate endpoint anywhere in `api/routers/users.py` (verified by
+ * re-reading the router file), and mounting it would mean fabricating one.
+ *
+ * `UserTableRow`'s `arrow_forward` action is re-purposed rather than left
+ * disabled or given a second, invented control next to it: it now opens
+ * `EditUserModal` for that row (`handleEditUser` below), reusing the ONLY
+ * per-row action slot Figma's frames draw. `onAssignSubject` is injected the
+ * same way `NewUserModal.onCreateUser` already is, backed by
+ * `useAssignUserSubject`.
  *
  * `responsible`/"Responsable" (the mock-only field the ORIGINAL D-i page
  * rendered) is REMOVED, not kept fed by mock data next to the now-real
@@ -76,15 +93,28 @@ import type { CreateUserFormInput, UserRole } from "@/types/users";
  */
 export default function UsersPage() {
   const { data: users, isLoading, isError, error } = useUsers();
+  const areasQuery = useAreas();
   const createUserMutation = useCreateUser();
+  const assignSubjectMutation = useAssignUserSubject();
 
-  const [roleFilter, setRoleFilter] = useState<UserRole | "all">("all");
+  const [subjectFilter, setSubjectFilter] = useState<SubjectFilterValue>("all");
   const [page, setPage] = useState(1);
   const [newUserOpen, setNewUserOpen] = useState(false);
   const [pageSize, setPageSize] = useState(10);
+  // `null` = cerrado. Guarda el usuario en vez de un boolean separado porque
+  // `EditUserModal.user` es obligatorio (lee identidad + sujeto ACTUAL) — no
+  // hay forma válida de "abierto sin usuario".
+  const [editingUser, setEditingUser] = useState<AssignSubjectTarget | null>(null);
 
-  function handleRoleFilterChange(value: UserRole | "all") {
-    setRoleFilter(value);
+  // Las opciones se DERIVAN de las filas cargadas, y para filtrar es correcto:
+  // solo se puede filtrar lo que se cargo. Las opciones ASIGNABLES del alta NO
+  // pueden derivarse igual —salen de `GET /areas`—: derivadas de la lista, la
+  // primera persona de un Area no seria creable nunca y un Area nueva seria
+  // invisible. Las dos derivaciones se ven iguales y solo una es valida.
+  const subjectOptions = subjectFilterOptions(users ?? []);
+
+  function handleSubjectFilterChange(value: SubjectFilterValue) {
+    setSubjectFilter(value);
     setPage(1);
   }
 
@@ -100,9 +130,16 @@ export default function UsersPage() {
    * `ConversationDeleteFlow.tsx` already uses.
    */
   async function handleCreateUser(input: CreateUserFormInput) {
-    if (input.role === "") return; // guarded by the modal's own disabled submit
     try {
-      await createUserMutation.mutateAsync({ email: input.email, role: input.role });
+      await createUserMutation.mutateAsync({
+        first_name: input.first_name,
+        last_name: input.last_name,
+        email: input.email,
+        is_admin: input.is_admin,
+        // `toSubjectPayload` es el UNICO traductor del borrador al cable: las
+        // cadenas vacias se vuelven `null` y nunca viajan como ids.
+        ...toSubjectPayload(input.subject),
+      });
     } catch (err) {
       const status = (err as { status?: number } | null)?.status;
       if (status === 409) {
@@ -115,7 +152,54 @@ export default function UsersPage() {
     }
   }
 
+  /** `UserTableRow`'s `arrow_forward` handler — opens "Asignar acceso" for that row. */
+  function handleEditUser(user: UserRecord) {
+    setEditingUser({
+      id: user.id,
+      display_name: user.display_name,
+      email: user.email,
+      subject: user.subject,
+    });
+  }
+
+  /**
+   * Wraps `useAssignUserSubject`'s mutation so `EditUserModal` never has to
+   * know about HTTP status codes — same idiom as `handleCreateUser` above.
+   * `subject` (`SubjectPayload`) matches `AssignUserSubjectRequest` field for
+   * field (see `useAssignUserSubject.ts`'s own docstring).
+   */
+  async function handleAssignSubject(userId: string, subject: SubjectPayload) {
+    try {
+      // No `setEditingUser(null)` here: `EditUserModal` itself calls
+      // `onOpenChange(false)` right after this resolves, which the modal
+      // below already wires to `setEditingUser(null)`. A single source of
+      // truth for "closed" avoids a redundant double-close race.
+      await assignSubjectMutation.mutateAsync({ userId, subject });
+    } catch (err) {
+      const status = (err as { status?: number } | null)?.status;
+      if (status === 403) {
+        throw new Error("No tenés permisos para asignar Área y Nivel.");
+      }
+      if (status === 404) {
+        throw new Error("Este usuario ya no existe. Actualizá la lista.");
+      }
+      throw new Error("No se pudo asignar el acceso. Intentá de nuevo.");
+    }
+  }
+
   const forbidden = isError && (error as { status?: number } | null)?.status === 403;
+
+  // El catalogo de Areas se gatea con `asignar_area_subarea_nivel` y el alta con
+  // `crear_editar_desactivar_usuarios`: son claves DISTINTAS, asi que un 403 de
+  // `/areas` es un caso REAL —un administrador que puede crear usuarios y no
+  // asignarles Area—. Se DICE explicitamente; tres selectores vacios se leerian
+  // como "no hay Areas", que es una afirmacion falsa sobre la organizacion.
+  const areasStatus = (areasQuery.error as { status?: number } | null)?.status;
+  const areasNotice = !areasQuery.isError
+    ? null
+    : areasStatus === 403
+      ? "No tenés permiso para asignar Área y Nivel, así que sólo podés crear administradores. Pedile a otro administrador que le asigne el acceso."
+      : "No pudimos cargar las Áreas. Podés crear el usuario sin acceso y asignárselo después.";
 
   // `min-h-full`, not `min-h-screen` — same fix and same reason as `sources/page.tsx`:
   // no inner scroll container here, so the page grows and the shell's `<main>` stays
@@ -131,8 +215,9 @@ export default function UsersPage() {
       </div>
 
       <UsersFilterBar
-        roleFilter={roleFilter}
-        onRoleFilterChange={handleRoleFilterChange}
+        subjectFilter={subjectFilter}
+        subjectOptions={subjectOptions}
+        onSubjectFilterChange={handleSubjectFilterChange}
         onNewUser={() => setNewUserOpen(true)}
       />
 
@@ -154,19 +239,35 @@ export default function UsersPage() {
       {!isLoading && !isError && (
         <UsersTableSection
           users={users ?? []}
-          roleFilter={roleFilter}
+          subjectFilter={subjectFilter}
           page={page}
           pageSize={pageSize}
           onPageChange={setPage}
           onPageSizeChange={handlePageSizeChange}
+          onEditUser={handleEditUser}
         />
       )}
 
       <NewUserModal
         open={newUserOpen}
         onOpenChange={setNewUserOpen}
+        areas={areasQuery.data ?? []}
+        areasNotice={areasNotice}
         onCreateUser={handleCreateUser}
       />
+
+      {editingUser && (
+        <EditUserModal
+          open
+          onOpenChange={(open) => {
+            if (!open) setEditingUser(null);
+          }}
+          user={editingUser}
+          areas={areasQuery.data ?? []}
+          areasNotice={areasNotice}
+          onAssignSubject={handleAssignSubject}
+        />
+      )}
     </main>
   );
 }

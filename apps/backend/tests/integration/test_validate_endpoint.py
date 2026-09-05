@@ -105,12 +105,12 @@ async def _insert_base_data(
         {"id": org_id, "n": org_name},
     )
     await conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": proj_id, "org": org_id, "n": f"Project of {org_name}"},
     )
     await conn.execute(
         sa.text(
-            "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+            "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
             "VALUES (:id, :org, :proj, :name, 'manual')"
         ),
         {"id": source_id, "org": org_id, "proj": proj_id, "name": f"Source of {org_name}"},
@@ -134,7 +134,7 @@ async def _insert_chunk(
     await conn.execute(
         sa.text(
             "INSERT INTO chunks "
-            "(id, org_id, project_id, source_id, text, source_type, source_url, "
+            "(id, org_id, collection_id, source_id, text, source_type, source_url, "
             "chunk_index, language, version, embedding) "
             "VALUES (:id, :org, :proj, :src, :text, 'manual', :url, "
             ":cidx, 'en', 1, CAST(:emb AS vector))"
@@ -256,7 +256,7 @@ def _mint_token(
     make_jwt: Callable[..., str],
     org_id: str,
     project_id: str,
-    role: str = "analyst",
+    role: str = "org_admin",
 ) -> str:
     import time as _time
 
@@ -478,7 +478,7 @@ def test_validate_endpoint_returns_422_for_non_dict_test_case(
 
     auth_adapter = _build_real_auth_adapter()
     proj_a = seeded_validate["proj_a"]
-    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="analyst")
+    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="org_admin")
     app_sm = async_sessionmaker(
         create_async_engine(app_engine_url_validate, poolclass=sa.pool.NullPool),
         expire_on_commit=False,
@@ -513,7 +513,7 @@ def test_validate_endpoint_returns_200_with_valid_result(
 
     auth_adapter = _build_real_auth_adapter()
     proj_a = seeded_validate["proj_a"]
-    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="analyst")
+    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="org_admin")
     app_sm = async_sessionmaker(
         create_async_engine(app_engine_url_validate, poolclass=sa.pool.NullPool),
         expire_on_commit=False,
@@ -557,7 +557,7 @@ def test_validate_endpoint_calls_set_tenant_guc_before_use_case(
 
     auth_adapter = _build_real_auth_adapter()
     proj_a = seeded_validate["proj_a"]
-    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="analyst")
+    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="org_admin")
     app_sm = async_sessionmaker(
         create_async_engine(app_engine_url_validate, poolclass=sa.pool.NullPool),
         expire_on_commit=False,
@@ -631,7 +631,7 @@ def test_validate_endpoint_rls_org_a_cannot_see_org_b_chunks(
     auth_adapter = _build_real_auth_adapter()
     proj_a = seeded_validate["proj_a"]
     source_url_b = seeded_validate["source_url_b"]
-    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="analyst")
+    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="org_admin")
     app_sm = async_sessionmaker(
         create_async_engine(app_engine_url_validate, poolclass=sa.pool.NullPool),
         expire_on_commit=False,

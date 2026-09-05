@@ -5,7 +5,7 @@
  * ONLY module that calls DELETE /projects/{project_id}/sources/{source_id}.
  * Requires Action.DELETE on the backend (org_admin + project_manager) — the
  * frontend tier gate itself lives in the SourcesPanel organism via
- * useCan("DELETE", projectId), NOT in this hook.
+ * useIsAdminSubject(), NOT in this hook.
  *
  * Invalidates ["sources", projectId] on success, and ALSO on an
  * `ApiTimeoutError` specifically (see the bound-by-DELETE_TIMEOUT_MS

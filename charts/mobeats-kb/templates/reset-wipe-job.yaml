@@ -1,0 +1,170 @@
+{{- if .Values.resetJob.wipeEnabled }}
+{{- if ne (.Values.global.env | default "") "dev" }}
+{{- fail (printf "reset-wipe-job: global.env es %q y este Job SOLO se renderiza para 'dev'. Es la capa 1 del guard de entorno: el manifiesto no debe poder existir fuera de dev." (.Values.global.env | default "")) }}
+{{- end }}
+{{/*
+Job de VACIADO de dev — `python -m mobeats_kb.infrastructure.ops.reset_dev`.
+
+POR QUE EXISTE
+--------------
+`dev` se va a vaciar y resembrar VARIAS veces. Un procedimiento a mano no es
+repetible: el runbook archivado
+(`openspec/changes/archive/identity-authz-and-areas/runbook-reset-dev.md`) es la
+prueba — enumeraba `DELETE FROM ...` tabla por tabla, y ese DELETE es un NO-OP
+SILENCIOSO bajo `FORCE ROW LEVEL SECURITY` (medido: `DELETE 0` con filas
+presentes, sin ningun error). Por que `TRUNCATE` y no `DELETE` /
+`alembic downgrade base` / `DROP SCHEMA public CASCADE`: docstring del modulo.
+
+POR QUE CORRE ACA Y NO EN EL RUNNER DE GITLAB
+---------------------------------------------
+Igual que `migration-job.yaml`: el runner de GitLab **no tiene ruta al RDS** ni
+al dominio de OpenSearch, que son privados de la VPC (ver la cabecera de
+`.gitlab/ci/deploy.yml`). Este Job corre la imagen de la api DENTRO del cluster,
+que es donde si hay ruta, con IRSA (sin ninguna clave estatica) — pero con SU
+PROPIO ServiceAccount, no el del backend: necesita `s3:DeleteObjectVersion` y
+`s3:ListBucketVersions`, que el rol de la app no tiene NI DEBE TENER (ver
+`aws_iam_role.reset` en infra/terraform/modules/iam/main.tf).
+
+EL DSN DE OWNER SE ARMA INLINE, POR LA MISMA RAZON QUE EN LA MIGRACION
+----------------------------------------------------------------------
+No existe ningun env var con el rol owner: la app corre como `mobeats_app`
+(NOBYPASSRLS, sin DDL) a proposito. Host/puerto/base salen de
+`externalPostgres` y usuario/password del Secret que ExternalSecrets genera
+desde el master password administrado del RDS.
+
+**Sin `set -x`**: el DSN lleva la password y un `-x` la escribiria en los logs
+del pod — exactamente la fuga que este repo ya arreglo una vez con `redact_dsn`.
+
+LAS TRES GUARDAS
+----------------
+1. `when: manual` + regla atada a la rama `dev` — vive en `.gitlab/ci/deploy.yml`.
+2. Entorno, en DOS capas que NO comparten fuente:
+   - el `fail` de arriba: fuera de `dev` el manifiesto NO SE RENDERIZA;
+   - `resetJob.expect.*`: valores que un humano escribio en values-dev.yaml SOLO
+     para autorizar destruccion, comparados contra el destino real. La
+     duplicacion con `externalPostgres` / `appConfig` es DELIBERADA y es lo unico
+     que hace la comprobacion no-circular: derivar las dos puntas del mismo valor
+     seria una comparacion que siempre pasa. Asi, re-apuntar dev a otro RDS
+     obliga a tocar TAMBIEN el bloque cuyo unico proposito es habilitar el
+     borrado. Encima de eso, `current_database()` lo contesta el SERVIDOR, que es
+     el unico hecho que no sale de ningun archivo de este repo.
+     Lo que esto NO prueba: que el host no sea un alias DNS a otro servidor.
+3. Confirmacion tipeada: sin `RESET_CONFIRM` con el token exacto, el Job imprime
+   el inventario y **sale sin tocar nada**. Correrlo sin la variable es el
+   dry-run, y no hay modo "borrar por accidente".
+
+`activeDeadlineSeconds` alto a proposito: el purgado de un bucket versionado
+pagina, y matarlo a la mitad deja un vaciado parcial.
+*/}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "mobeats-kb-reset-wipe-%s" (.Values.image.tag | replace ":" "-" | trunc 36 | trimSuffix "-") }}
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-dev" }}
+  labels:
+    {{- include "mobeats-kb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: "reset-wipe"
+spec:
+  # Sin reintentos: un vaciado que fallo a mitad necesita que alguien LEA el
+  # error. Las tres operaciones son idempotentes, asi que re-lanzar el Job es la
+  # reparacion — pero es la decision de una persona, no un backoff automatico.
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        {{- include "mobeats-kb.labels" . | nindent 8 }}
+        app.kubernetes.io/component: "reset-wipe"
+    spec:
+      restartPolicy: Never
+      # SU PROPIO SA, no el del backend: este Job necesita `s3:DeleteObjectVersion`
+      # y `s3:ListBucketVersions`, que el rol de la app no tiene NI DEBE TENER.
+      serviceAccountName: {{ ((.Values.resetJob).serviceAccount).name | default "mobeats-kb-reset" }}
+      containers:
+        - name: reset-wipe
+          image: "{{ .Values.image.repository }}/api:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
+          workingDir: /app
+          command: ["sh", "-c"]
+          args:
+            # `set --` y no `${RESET_CONFIRM:+--confirm "$RESET_CONFIRM"}`: esa
+            # expansion NO conserva el argumento entero. El token lleva un espacio
+            # ("WIPE base@host") y el word splitting lo partiria en dos argumentos,
+            # asi que la confirmacion CORRECTA seria rechazada y el vaciado no
+            # correria nunca. Con `set --` el argumento viaja intacto.
+            - |
+              set -eu
+              : "${PG_USER:?falta username en el Secret {{ .Values.externalPostgres.secretRef }}}"
+              : "${PG_PASSWORD:?falta password en el Secret {{ .Values.externalPostgres.secretRef }}}"
+              if [ -n "${RESET_CONFIRM:-}" ]; then
+                set -- --confirm "$RESET_CONFIRM"
+              else
+                set --
+              fi
+              exec python -m mobeats_kb.infrastructure.ops.reset_dev \
+                --environment "$KB_ENVIRONMENT" \
+                --database-url "postgresql+asyncpg://${PG_USER}:${PG_PASSWORD}@${PG_HOST}:${PG_PORT}/${PG_DB}" \
+                --expect-postgres-host "$KB_EXPECT_PG_HOST" \
+                --expect-database "$KB_EXPECT_PG_DB" \
+                --opensearch-url "$KB_OPENSEARCH_URL" \
+                --expect-opensearch-host "$KB_EXPECT_OPENSEARCH_HOST" \
+                --opensearch-auth-mode "$KB_OPENSEARCH_AUTH_MODE" \
+                --opensearch-region "$KB_OPENSEARCH_REGION" \
+                --bucket "$KB_BUCKET" \
+                --expect-bucket "$KB_EXPECT_BUCKET" \
+                --s3-region "$KB_S3_REGION" \
+                --s3-endpoint-url "$KB_S3_ENDPOINT_URL" \
+                "$@"
+          env:
+            # `global.env`, no un literal: si alguien aplicara un render viejo en
+            # otro entorno, el script se niega ANTES de conectar.
+            - name: KB_ENVIRONMENT
+              value: {{ .Values.global.env | quote }}
+            # ---- DESTINO REAL (mismos valores que consumen api/worker) ----------
+            - name: PG_HOST
+              value: {{ .Values.externalPostgres.host | quote }}
+            - name: PG_PORT
+              value: {{ .Values.externalPostgres.port | default 5432 | quote }}
+            - name: PG_DB
+              value: {{ .Values.externalPostgres.database | default "mobeats_kb" | quote }}
+            - name: PG_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalPostgres.secretRef | quote }}
+                  key: {{ .Values.migrationJob.usernameKey | default "username" | quote }}
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalPostgres.secretRef | quote }}
+                  key: {{ .Values.migrationJob.passwordKey | default "password" | quote }}
+            - name: KB_OPENSEARCH_URL
+              value: {{ (.Values.appConfig).opensearchUrl | quote }}
+            - name: KB_OPENSEARCH_AUTH_MODE
+              value: {{ (.Values.appConfig).opensearchAuthMode | default "sigv4" | quote }}
+            - name: KB_OPENSEARCH_REGION
+              value: {{ (.Values.appConfig).opensearchAwsRegion | default "us-east-1" | quote }}
+            - name: KB_BUCKET
+              value: {{ (.Values.appConfig).storageBucketRaw | quote }}
+            - name: KB_S3_REGION
+              value: {{ (.Values.appConfig).storageRegion | default "us-east-1" | quote }}
+            - name: KB_S3_ENDPOINT_URL
+              value: {{ (.Values.appConfig).storageEndpointUrl | default "" | quote }}
+            # ---- LO ESPERADO (bloque aparte, escrito a mano, fail-closed) -------
+            # Los defaults de values.yaml estan VACIOS: un chart que no declare
+            # este bloque no puede vaciar nada, porque "" nunca coincide con el
+            # destino real y el script se niega.
+            - name: KB_EXPECT_PG_HOST
+              value: {{ (.Values.resetJob.expect).postgresHost | default "" | quote }}
+            - name: KB_EXPECT_PG_DB
+              value: {{ (.Values.resetJob.expect).database | default "" | quote }}
+            - name: KB_EXPECT_OPENSEARCH_HOST
+              value: {{ (.Values.resetJob.expect).opensearchHost | default "" | quote }}
+            - name: KB_EXPECT_BUCKET
+              value: {{ (.Values.resetJob.expect).bucket | default "" | quote }}
+            # El token que alguien tiene que TIPEAR. Vacio = modo inventario.
+            - name: RESET_CONFIRM
+              value: {{ .Values.resetJob.confirm | default "" | quote }}
+          resources:
+            {{- toYaml .Values.resetJob.resources | nindent 12 }}
+{{- end }}

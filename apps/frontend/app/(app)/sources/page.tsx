@@ -2,7 +2,6 @@
 
 import { useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useAuth } from "@/lib/auth/useAuth";
 import { projectStore, useActiveProjectId } from "@/stores/projectStore";
 import { useProjects } from "@/lib/api/useProjects";
 import { SourcesFilterBar } from "@/components/molecules/SourcesFilterBar";
@@ -63,7 +62,14 @@ import { DEFAULT_SOURCES_VIEW, type SourcesViewState } from "@/lib/sourcesView";
  * through `SourcesPanel.renderList` exactly like the RBAC gate already
  * worked before this batch.
  *
- * Spec requirement: sources-management (B6.4), project-selector-populado-desde-claims
+ * A5 scope boundary: this page KEEPS its own project prompt. Sources are CONTENT under
+ * `/projects/{project_id}/sources` — a route that is still nested and still gated by
+ * membership — so here a selected project really does decide what is requested. The
+ * chat routes lost their gate; this one MUST NOT.
+ *
+ * Spec requirement: sources-management (B6.4),
+ *   selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat
+ *   (RENAMED by Addendum 5 from `project-selector-populado-desde-claims`)
  */
 export default function SourcesPage() {
   const queryClientRef = useRef<QueryClient | null>(null);
@@ -81,11 +87,15 @@ export default function SourcesPage() {
 }
 
 function SourcesPageContent() {
-  const { claims } = useAuth();
   const activeProjectId = useActiveProjectId();
   const { data: projects } = useProjects();
 
-  const projectIds = claims?.project_ids ?? [];
+  // PR2b: los ids salen de `GET /projects` —el conjunto RESUELTO en
+  // Postgres— y no de `claims.project_ids`, que se retiro con
+  // `role_grants`. Es la misma fuente de la que ya salian los NOMBRES en
+  // este mismo componente, asi que desaparece la posibilidad de que la
+  // lista de ids y la de nombres discrepen.
+  const projectIds = (projects ?? []).map((project) => project.id);
   const projectNames: Record<string, string> = {};
   for (const project of projects ?? []) {
     projectNames[project.id] = project.name;

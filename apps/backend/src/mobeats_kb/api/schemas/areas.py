@@ -1,0 +1,103 @@
+"""Pydantic schemas for ``GET /areas`` — el catalogo ASIGNABLE (PR3b, unidad 1).
+
+Spec: api-endpoints §get-areas-catalogo-asignable-con-niveles-y-subareas
+
+POR QUE HACE FALTA UN ENDPOINT Y NO ALCANZA CON DERIVAR EL CATALOGO DE
+``GET /users``
+----------------------------------------------------------------------
+Es una trampa de arranque con la firma de funcionar, y las dos derivaciones se
+ven iguales:
+
+- Las opciones de **filtro** de la pantalla de gestion SI se pueden derivar de
+  las filas ya cargadas: solo se puede filtrar lo que se cargo.
+- Las opciones **asignables** NO. Derivadas de la lista, la PRIMERA persona de
+  un Area no seria creable nunca —ningun usuario cargado la nombra— y un Area
+  recien creada seria invisible.
+
+TRES MODELOS ANIDADOS Y NO SEIS CAMPOS PLANOS
+----------------------------------------------
+Los tres selectores de la pantalla —Area, Nivel, Sub-area— estan ENCADENADOS:
+el Nivel elegible depende del Area, y la Sub-area tambien. Una lista plana de
+niveles con su ``area_id`` obligaria a cada cliente a reagrupar, y dos clientes
+reagrupando divergen. La forma anidada hace que la pertenencia sea del PAYLOAD
+y no de la disciplina del consumidor — la misma razon por la que
+``UserSubjectOut`` es un objeto y no seis campos sueltos.
+
+LO QUE ESTE PAYLOAD **NO** LLEVA, Y POR QUE
+--------------------------------------------
+- **Ninguna coleccion ni sensibilidad.** El Area tiene 3 carpetas fijas
+  (``collections_area_sensitivity_uq``), pero eso es el eje de ACCESO A
+  CONTENIDO y lo resuelve ``level_area_access``. Este endpoint responde una
+  sola pregunta: que Areas, Niveles y Sub-areas se pueden ASIGNAR como sujeto.
+  Mezclar las dos cosas convertiria un catalogo de identidad en una vista de
+  permisos, que es la pantalla 2b.6 (UC-R2) y tiene su propio requirement.
+- **Ningun conteo de usuarios.** Nada en los tres selectores lo lee, y un campo
+  que nadie lee es dato muerto que igual hay que mantener coherente.
+"""
+
+from __future__ import annotations
+
+from pydantic import BaseModel
+
+
+class AreaLevelOut(BaseModel):
+    """Un Nivel de un Area — la unidad que el sujeto de un Miembro referencia.
+
+    ``level_number`` es la IDENTIDAD estable del Nivel (§3) y ``alias`` es
+    opcional y SIN efecto funcional: nada lo lee para decidir acceso. Viajan
+    los dos porque la UI muestra el alias cuando existe y el numero cuando no,
+    y decidir eso en el servidor obligaria a mandar una etiqueta ya compuesta
+    que el cliente no podria volver a separar.
+
+    ``id`` viaja porque es lo que el cuerpo de ``POST /users`` y
+    ``PATCH /users/{id}`` persiste (``users.level_id``). Sin el, el cliente
+    tendria que adivinarlo del numero, y **derivar un id de un numero es
+    exactamente lo que este endpoint existe para evitar**: los Niveles son
+    fijos —3 por Area, creados con el Area— asi que sintetizar los tres desde el
+    numero PARECE seguro y produce un id inexistente que el alta rechaza con
+    422 ``unknown area or level``.
+    """
+
+    id: str
+    level_number: int
+    alias: str | None = None
+
+
+class AreaSubareaOut(BaseModel):
+    """Una Sub-area — informativa y no filtrante (§1, UC-A3).
+
+    Solo ``id`` y ``name``: no condiciona ningun acceso, asi que no hay ningun
+    otro atributo suyo que un selector necesite.
+    """
+
+    id: str
+    name: str
+
+
+class AreaOut(BaseModel):
+    """Un Area con sus Niveles y sus Sub-areas.
+
+    ``levels`` y ``subareas`` son listas que pueden venir VACIAS, y ninguna de
+    las dos es un caso teorico:
+
+    - ``subareas: []`` es el estado NORMAL de todo despliegue hoy — la tabla
+      nace vacia y no tiene ningun escritor (el CRUD es trabajo de PR6, su
+      permiso ``crear_editar_subareas`` ya existe en el catalogo).
+    - ``levels: []`` describe un Area creada sin sus Niveles. El modelo los
+      declara fijos, pero el payload devuelve **los que hay**, no tres
+      sintetizados: ver el docstring de ``AreaLevelOut``.
+    """
+
+    id: str
+    name: str
+    levels: list[AreaLevelOut]
+    subareas: list[AreaSubareaOut]
+
+
+class ListAreasResponse(BaseModel):
+    """Envuelto en un objeto y no un array desnudo, igual que
+    ``ListUsersResponse``: deja agregar un campo hermano (un cursor, un total)
+    sin romper a todos los clientes.
+    """
+
+    areas: list[AreaOut]

@@ -92,12 +92,15 @@ def _make_body(conversation_id: str | None = None, question: str = "what is a ch
 
     Deliberate: a ``MagicMock`` body would make ``body.conversation_id`` a
     truthy mock and silently send every test down the append path.
+
+    PR3c unidad 3.5: the body no longer carries a collection id. The SCOPE it
+    declares is read by ``require_scope()`` from the raw request, not by the
+    handler from this model, so the tests here inject the already-authorized
+    scope through ``_call_handler`` instead.
     """
     from mobeats_kb.api.schemas.query import QueryRequest
 
-    return QueryRequest(
-        project_id=_PROJECT, question=question, top_k=5, conversation_id=conversation_id
-    )
+    return QueryRequest(question=question, top_k=5, conversation_id=conversation_id)
 
 
 class _RecordingRepo:
@@ -121,9 +124,9 @@ class _RecordingRepo:
         self._insert_message_error = insert_message_error
         self.inserted_conversations: list[Any] = []
         self.inserted_messages: list[Any] = []
-        self.touched: list[tuple[str, str]] = []
+        self.touched: list[str] = []
 
-    async def find_own(self, conversation_id: str, project_id: str) -> ConversationRef | None:
+    async def find_own(self, conversation_id: str) -> ConversationRef | None:
         self.calls.append(_FIND_OWN)
         return self._find_own_result
 
@@ -139,9 +142,9 @@ class _RecordingRepo:
             raise self._insert_message_error
         return InsertedMessageRef(id=_DB_MESSAGE_ID, turn_index=7)
 
-    async def touch(self, conversation_id: str, project_id: str) -> bool:
+    async def touch(self, conversation_id: str) -> bool:
         self.calls.append(_TOUCH)
-        self.touched.append((conversation_id, project_id))
+        self.touched.append(conversation_id)
         return True
 
 
@@ -173,24 +176,25 @@ class _TxnRecorder:
         return False  # never suppress — mirrors AsyncSessionTransaction
 
 
-def _make_sm(calls: list[str], *, project_exists: bool = True) -> Any:
-    """Build a sessionmaker mock whose transaction exit is recorded."""
-    # `conn` USED to be inert -- "only ever handed to (patched) adapter
-    # constructors" -- and that comment is what let 18 tests here break silently
-    # when step 4b was added. `/query` now calls `await conn.execute(...)`
-    # DIRECTLY on this connection to verify the project row exists, so a bare
-    # MagicMock raises `TypeError: object MagicMock can't be used in 'await'
-    # expression` before any assertion in this file is reached.
-    #
-    # `project_exists=True` is the right default: every test in this file
-    # exercises a path where the project is present, and the 403 branch has
-    # dedicated integration coverage against a real database. The parameter
-    # exists so that branch is reachable from a unit test too, without another
-    # container round-trip.
+def _make_sm(calls: list[str], *, conn_holder: list[Any] | None = None) -> Any:
+    """Build a sessionmaker mock whose transaction exit is recorded.
+
+    `conn.execute` stays an `AsyncMock` even though PR3c unidad 3.5 retired the
+    only statement the handler ran on it directly (the `SELECT 1 FROM
+    collections` existence probe of step 6). It is what lets
+    `test_the_handler_no_longer_probes_a_collection_row` assert ZERO awaits: a
+    bare `MagicMock` would raise `TypeError` on the first `await` instead, which
+    is a less specific failure than the count. `conn_holder` hands the same
+    connection object back to that test.
+
+    The history is worth keeping: this mock USED to be documented as inert
+    -- "only ever handed to (patched) adapter constructors" -- and that comment
+    is what let 18 tests here break silently when the probe was added.
+    """
     conn = MagicMock()
-    project_probe = MagicMock()
-    project_probe.first = MagicMock(return_value=(1,) if project_exists else None)
-    conn.execute = AsyncMock(return_value=project_probe)
+    conn.execute = AsyncMock(return_value=MagicMock())
+    if conn_holder is not None:
+        conn_holder.append(conn)
 
     session = MagicMock()
     session.connection = AsyncMock(return_value=conn)
@@ -235,13 +239,35 @@ async def _call_handler(
     body: Any,
     uc: Any,
     repo: _RecordingRepo,
-    project_exists: bool = True,
+    scope: Any = None,
+    collection_ids: tuple[str, ...] = (_PROJECT,),
+    sm: Any = None,
 ) -> Any:
-    """Invoke the handler with every infrastructure edge patched out."""
+    """Invoke the handler with every infrastructure edge patched out.
+
+    PR3c unidad 3.5: the handler receives an ``AuthorizedScope`` -- identity AND
+    authorized set -- instead of bare ``Claims``, because ``require_scope()`` is
+    the only one of the four factories that hands the handler a VALUE. Building
+    the real dataclass here (not a mock) is deliberate: a mock would make
+    ``authorized.collection_ids`` a truthy ``MagicMock`` and every retrieval
+    assertion below would pass without meaning anything.
+
+    ``collection_ids`` defaults to the one-element set the old ``require()``
+    path effectively authorized, so the pre-existing tests in this file keep
+    exercising the same behaviour they always did.
+    """
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope
     from mobeats_kb.api.routers.query import query_knowledge_base
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
 
     async def _spy_guc(conn: Any, claims: Any) -> None:
         calls.append(_GUC)
+
+    authorized = AuthorizedScope(
+        claims=_make_claims(),
+        scope=scope if scope is not None else ConversationScope.general(),
+        collection_ids=collection_ids,
+    )
 
     with (
         patch("mobeats_kb.api.routers.query.QueryKnowledgeUseCase", return_value=uc),
@@ -252,8 +278,8 @@ async def _call_handler(
     ):
         return await query_knowledge_base(
             body=body,
-            claims=_make_claims(),
-            sm=_make_sm(calls, project_exists=project_exists),
+            authorized=authorized,
+            sm=sm if sm is not None else _make_sm(calls),
             llm=MagicMock(),
             fast_llm=MagicMock(),
             embedding=MagicMock(),
@@ -396,7 +422,11 @@ async def test_existing_conversation_resolves_first_and_touches_last() -> None:
         _TXN_EXIT_CLEAN,
     ], f"unexpected sequence: {calls}"
     assert _INSERT_CONVERSATION not in calls, "the conversation already existed"
-    assert repo.touched == [(_DB_CONVERSATION_ID, _PROJECT)]
+    # PR3c: `touch` identifies the row by id alone. Asserting the id it was
+    # given still matters — it MUST be the id the DATABASE returned, never the
+    # one the request carried (RISK-001), which is what `_DB_CONVERSATION_ID`
+    # differing from the request's id makes observable here.
+    assert repo.touched == [_DB_CONVERSATION_ID]
 
 
 @pytest.mark.asyncio
@@ -468,44 +498,27 @@ async def test_invisible_conversation_returns_404_before_spending_generation() -
 
 
 # ---------------------------------------------------------------------------
-# The phantom project — 403, before any spend
+# The phantom scope -- 403, before any spend, and now EARLIER than step 6 was
+#
+# `test_a_project_that_no_longer_exists_is_a_403_before_generation` lived here
+# and is RETIRED WITH THE STEP IT COVERED, not lost. The property it asserted
+# -- an unreachable scope costs neither a search nor a generation token -- is
+# repointed to `test_phantom_area_id_rejected_before_retrieval_and_llm`
+# (`tests/integration/test_query_endpoint.py`), with the SAME instrument (an
+# `LLMPort` that raises on invocation plus a `semantic_search` spy).
+#
+# The guard moved EARLIER and to a stronger instrument. Step 6 ran inside
+# `session.begin()`; `require_scope()` is a FastAPI dependency, so it refuses
+# before the handler opens the session at all. And the defect class closes BY
+# DERIVATION rather than by a later check: `AccessProfile` is resolved against
+# the database on every request, so an id that is not a row cannot enter the
+# authorized set. The probe existed only because the old axis came from the
+# TOKEN, which can name a deleted row.
+#
+# There is no unit-level twin because there is no branch left in the handler to
+# exercise: the refusal is the dependency's, and its own unit coverage lives in
+# `tests/unit/test_require_dependency.py`.
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_a_project_that_no_longer_exists_is_a_403_before_generation() -> None:
-    """Step 4b rejects a vanished project BEFORE the LLM is paid for (W8).
-
-    This is the unit-level twin of the integration coverage, and the only fast
-    test of the branch: RBAC confirms `project_id` is in the token's claims, but
-    a token outlives the row it names, so membership at token time is not
-    existence at request time. Without step 4b the composite FK fires at the
-    final INSERT instead -- a 500 AFTER a full generation was already paid for.
-
-    403 and not 404, for the same reason the invisible conversation above is 404
-    and not 403: the response must not become an existence oracle over projects.
-    """
-    from fastapi import HTTPException
-
-    calls: list[str] = []
-    repo = _RecordingRepo(calls, find_own_result=ConversationRef(id=_DB_CONVERSATION_ID))
-    uc = _make_uc(calls, result=_uc_result())
-
-    with pytest.raises(HTTPException) as exc_info:
-        await _call_handler(calls=calls, body=_make_body(), uc=uc, repo=repo, project_exists=False)
-
-    assert exc_info.value.status_code == 403, (
-        f"a vanished project MUST be 403, not {exc_info.value.status_code} -- "
-        f"a 404 would confirm the row is absent rather than merely unreachable"
-    )
-    assert _GENERATE not in calls, (
-        f"the whole point is that the 403 lands BEFORE generation is paid for; got {calls}"
-    )
-    assert _INSERT_CONVERSATION not in calls
-    assert _INSERT_MESSAGE not in calls
-    assert calls[-1] == _TXN_EXIT_ERROR, (
-        f"the 403 must leave the transaction with an exception, i.e. a ROLLBACK; got {calls}"
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -672,7 +685,13 @@ async def test_the_written_rows_take_org_and_owner_from_the_claims() -> None:
     conversation = repo.inserted_conversations[0]
     assert str(conversation.org_id) == _ORG
     assert conversation.owner_user_id == _OWNER_SUB
-    assert str(conversation.project_id) == _PROJECT
+    # The third assertion here used to be `str(project_id) == _PROJECT`, i.e.
+    # "the collection came from the body". PR3c unidad 3.5 removed that field
+    # from the body, so the assertion is repointed to the property that is now
+    # true and load-bearing: the row claims NO collection. It is not dropped —
+    # "where did this column's value come from" is exactly what this test is
+    # about, and "from nowhere, on purpose" is an answer worth pinning.
+    assert conversation.project_id is None
 
     message = repo.inserted_messages[0]
     assert str(message.org_id) == _ORG
@@ -754,27 +773,39 @@ async def test_the_persisted_turn_carries_both_confidence_fields_and_the_sources
 # ---------------------------------------------------------------------------
 
 
-def test_the_router_still_authorizes_with_action_read() -> None:
-    """D3: ``Action.READ`` STAYS, even though the endpoint now writes.
+def test_the_router_still_demands_no_named_permission() -> None:
+    """D3: ``POST /query`` no exige NINGUN permiso nombrado, aunque escriba.
 
-    The row written is the asker's own turn — a side effect of an action they
-    are already authorized to perform. Promoting this to ``Action.WRITE`` would
-    deny a ``viewer`` the ability to query AT ALL, a real product regression
-    pinned by the viewer scenario. The write boundary is RLS on ``owner_user_id``,
-    not the RBAC action.
+    La fila que escribe es el turno propio del que pregunta — un efecto de una
+    accion que ya esta autorizado a hacer. Exigirle una capacidad de escritura
+    dejaria sin poder consultar a un sujeto que solo puede leer, una regresion
+    de producto real. La frontera de escritura es RLS sobre ``owner_user_id``,
+    no un eje de capacidad.
+
+    PR2b: el argumento sobrevive intacto y solo cambia su vocabulario. Antes se
+    escribia ``require(Action.READ)`` —el tier mas bajo de una escalera— y ahora
+    ``require()`` sin permiso, que es la ausencia del eje.
     """
     import inspect
 
     from mobeats_kb.api.routers import query as query_router
 
     source = inspect.getsource(query_router.query_knowledge_base)
-    assert "require(Action.READ)" in source, (
-        "POST /query MUST keep Action.READ (D3). A write action would leave a viewer "
-        "unable to query, which the viewer scenario forbids."
+    assert "Depends(require_scope())" in source, (
+        "POST /query MUST demand no named permission (D3). Any capability would "
+        "leave a read-only subject unable to query, which its scenario forbids. "
+        "PR3c unidad 3.5 moved the factory from require() to require_scope(); the "
+        "ABSENCE of a named permission is what this test is about and it survives."
     )
-    # Matched as the exact dependency expression, not as a bare word: the
-    # docstring is allowed to DISCUSS the rejected alternative.
-    assert "require(Action.WRITE)" not in source
+    # Matcheado como la EXPRESION exacta de la dependencia, no como palabra
+    # suelta: el docstring tiene permitido DISCUTIR la alternativa rechazada.
+    # El patron con parentesis-y-comilla cubre CUALQUIER permiso nombrado de una
+    # sola vez, en vez de enumerar los 11 y quedar ciego ante el 12.o.
+    assert 'Depends(require_scope("' not in source, (
+        "POST /query MUST NOT be gated on any named permission"
+    )
+    assert 'Depends(require("' not in source
+    assert "require_admin_subject()" not in source
 
 
 def test_the_resolve_read_does_not_lock_the_parent_row() -> None:
@@ -1001,4 +1032,227 @@ def test_real_app_registers_the_conversation_vanished_handler() -> None:
     assert ConversationVanishedError in app.exception_handlers, (
         "the real app does not register a handler for ConversationVanishedError; "
         f"it registers {sorted(str(k) for k in app.exception_handlers)!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# PR3c unidad 3.5 -- `/query` authorizes by SCOPE, and the scope is persisted
+#
+# Spec: `query-answering`
+#   §router-composition-root-set-tenant-guc-antes-de-retrieval (MODIFIED)
+# Spec: `general-query-scope`
+#   §la-autorizacion-de-scope-es-explicita-y-fail-closed
+# ---------------------------------------------------------------------------
+
+
+def test_the_router_authorizes_with_require_scope_and_not_with_require() -> None:
+    """Step 1 is ``require_scope()``, and ``require()`` MUST NOT survive on this route.
+
+    Asserted by INTROSPECTION of the live route rather than by reading the
+    source: the property is "this endpoint's authorization decision is the scope
+    one", and a grep over the module would also match a comment. Both
+    directions matter -- leaving ``require()`` in place would keep resolving a
+    scalar collection id from the body, which is the exact axis this unit
+    separates.
+    """
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.main import app
+
+    route = next(
+        r
+        for r in app.routes
+        if isinstance(r, APIRoute) and r.path == "/query" and "POST" in r.methods
+    )
+    qualnames = [
+        getattr(d.call, "__qualname__", "") for d in route.dependant.dependencies if d.call
+    ]
+
+    assert any(q.startswith("require_scope.") for q in qualnames), (
+        f"POST /query MUST authorize with require_scope(); dependencies were {qualnames!r}"
+    )
+    assert not any(q.startswith("require.") for q in qualnames), (
+        "POST /query MUST NOT keep require(): it resolves a scalar collection id from "
+        f"the body, which is the axis 3.5 retires. Dependencies were {qualnames!r}"
+    )
+
+
+def test_the_request_body_no_longer_carries_a_collection_id() -> None:
+    """``QueryRequest`` MUST NOT keep ``project_id``, and MUST declare its scope.
+
+    A field that no longer authorizes anything but still looks like it does is
+    worse than a removed one: a client would keep sending it and would silently
+    get a scope it did not ask for. ``query-answering`` states it as a MUST --
+    *"el endpoint MUST NOT tomar ninguna decision de autorizacion ni de filtrado
+    de retrieval a partir de un identificador de coleccion escalar del body"*.
+    """
+    from mobeats_kb.api.schemas.query import QueryRequest
+
+    fields = QueryRequest.model_fields
+
+    assert "project_id" not in fields, (
+        "project_id MUST be gone from the body: it stopped being the authorization "
+        "axis and stopped filtering the retrieval, so keeping it would be a field "
+        "that lies about what it does"
+    )
+    assert "scope_kind" in fields and "area_id" in fields, (
+        f"the body MUST be able to declare its scope; got {sorted(fields)!r}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_retrieval_set_is_the_one_the_dependency_authorized() -> None:
+    """The handler filters retrieval by ``AuthorizedScope.collection_ids``, verbatim.
+
+    NOT re-derived from the profile. The comment this replaces already argued
+    why: deriving the set in the handler *"seria autorizar por alcance ahi, que
+    es exactamente el eje que este cambio separa"*. With the decision and the
+    set coming out of the same call, the two cannot disagree.
+    """
+    calls: list[str] = []
+    seen: dict[str, Any] = {}
+
+    async def _execute(**kwargs: Any) -> dict[str, Any]:
+        calls.append(_GENERATE)
+        seen.update(kwargs)
+        return _uc_result()
+
+    uc = MagicMock()
+    uc.execute = _execute
+    authorized_set = ("col-1", "col-2", "col-3")
+
+    await _call_handler(
+        calls=calls,
+        body=_make_body(),
+        uc=uc,
+        repo=_RecordingRepo(calls),
+        collection_ids=authorized_set,
+    )
+
+    assert seen["collection_ids"] == authorized_set, (
+        "the retrieval MUST be filtered by exactly the set require_scope() returned; "
+        f"got {seen.get('collection_ids')!r}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_authorized_but_empty_set_means_zero_chunks_never_no_filter() -> None:
+    """An empty authorized set is passed THROUGH, not treated as "unfiltered".
+
+    ``general-query-scope`` §general-con-conjunto-vacio... makes the empty set a
+    legitimate scope that answers 200 with 0 chunks. The failure mode this
+    catches is the opposite of a 403: a handler that read the empty tuple as
+    falsy and omitted the filter would return EVERY chunk in the organization.
+    """
+    calls: list[str] = []
+    seen: dict[str, Any] = {}
+
+    async def _execute(**kwargs: Any) -> dict[str, Any]:
+        calls.append(_GENERATE)
+        seen.update(kwargs)
+        return _uc_result(answer=None, confidence=0.0)
+
+    uc = MagicMock()
+    uc.execute = _execute
+
+    response = await _call_handler(
+        calls=calls, body=_make_body(), uc=uc, repo=_RecordingRepo(calls), collection_ids=()
+    )
+
+    assert seen["collection_ids"] == (), (
+        "an empty authorized set MUST reach the use case as an empty set -- 0 chunks, "
+        f"NEVER 'no filter'; got {seen.get('collection_ids')!r}"
+    )
+    assert response.status == "ok"
+
+
+@pytest.mark.asyncio
+async def test_the_created_conversation_persists_the_scope_that_authorized_it() -> None:
+    """The row carries the scope from the dependency, and NO invented collection.
+
+    Both halves are asserted because they fail independently: persisting a
+    different scope than the one authorized is invisible to every other test
+    (the two are observable separately and nothing compares them), and inventing
+    a ``collection_id`` is the "lying row" ADR-040 rejected.
+    """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+    area = "77777777-7777-7777-7777-777777777777"
+
+    await _call_handler(
+        calls=calls,
+        body=_make_body(),
+        uc=_make_uc(calls, result=_uc_result()),
+        repo=repo,
+        scope=ConversationScope.area(area),
+    )
+
+    written = repo.inserted_conversations[0]
+    assert written.scope == ConversationScope.area(area), (
+        f"the row MUST carry the scope the dependency authorized; got {written.scope!r}"
+    )
+    assert written.project_id is None, (
+        "/query MUST NOT invent a collection_id -- an area spans N folders (design.md Addendum 2)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_general_request_persists_general_and_no_area() -> None:
+    """Triangulation for the test above: the General form is not the area one.
+
+    Without this, a handler that hard-coded one scope kind would pass whichever
+    single test was written.
+    """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+
+    await _call_handler(
+        calls=calls,
+        body=_make_body(),
+        uc=_make_uc(calls, result=_uc_result()),
+        repo=repo,
+        scope=ConversationScope.general(),
+    )
+
+    written = repo.inserted_conversations[0]
+    assert written.scope.kind == "general"
+    assert written.scope.area_id is None
+    assert written.project_id is None
+
+
+@pytest.mark.asyncio
+async def test_the_handler_no_longer_probes_a_collection_row() -> None:
+    """Step 6 is GONE -- the ``SELECT 1 FROM collections`` existence probe.
+
+    It existed because the axis came from the TOKEN (``claims.project_ids``),
+    which can name a deleted row. With ``require_scope()`` the set is DERIVED
+    from the database on every request, so an id that is not a row cannot enter
+    it, and an area that is absent from the resolved map is refused with 403 IN
+    THE DEPENDENCY -- before the handler opens the session, i.e. EARLIER than
+    the probe ever ran.
+
+    Asserted as "the handler runs no raw SQL of its own", which is the shape of
+    the thing removed rather than the text of it.
+    """
+    calls: list[str] = []
+    conn_holder: list[Any] = []
+    sm = _make_sm(calls, conn_holder=conn_holder)
+
+    await _call_handler(
+        calls=calls,
+        body=_make_body(),
+        uc=_make_uc(calls, result=_uc_result()),
+        repo=_RecordingRepo(calls),
+        sm=sm,
+    )
+
+    conn = conn_holder[0]
+    assert conn.execute.await_count == 0, (
+        "the handler MUST NOT execute raw SQL any more: the collection existence probe "
+        f"is retired with the axis it verified; it executed {conn.execute.await_count} "
+        "statement(s)"
     )

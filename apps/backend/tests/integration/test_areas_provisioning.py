@@ -177,7 +177,9 @@ async def _insert_project(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
     )
     await owner_conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name, area_id) VALUES (:id, :org, :n, :area)"),
+        sa.text(
+            "INSERT INTO collections (id, org_id, name, area_id) VALUES (:id, :org, :n, :area)"
+        ),
         {"id": project_id, "org": org_id, "n": name, "area": area_id},
     )
     await owner_conn.commit()
@@ -214,147 +216,45 @@ async def _insert_user(
     return user_id
 
 
-async def _insert_role_grant(
-    owner_conn: AsyncConnection,
-    *,
-    org_id: str,
-    user_id: str,
-    scope_type: str,
-    role: str,
-    area_id: str | None = None,
-    collection_id: str | None = None,
-) -> None:
-    await owner_conn.execute(
-        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
-    )
-    await owner_conn.execute(
-        sa.text(
-            "INSERT INTO role_grants (id, org_id, user_id, scope_type, area_id, "
-            "collection_id, role) VALUES (:id, :org, :uid, :scope, :area, :coll, :role)"
-        ),
-        {
-            "id": str(uuid.uuid4()),
-            "org": org_id,
-            "uid": user_id,
-            "scope": scope_type,
-            "area": area_id,
-            "coll": collection_id,
-            "role": role,
-        },
-    )
-    await owner_conn.commit()
-
-
-# ---------------------------------------------------------------------------
-# rls-multitenancy §role-grants-alcance-polimorfico-org-area-collection-con-rls
+# PR2b (2b.4): SE RETIRARON `_insert_role_grant` Y LOS OCHO TESTS QUE LO USABAN
 #
-# Task 2.2 (S1b — org/collection scope) shipped `role_grants`, its composite
-# FKs, and its two partial unique indexes without any test of its own; only
-# the LATER `area` extension (below) ever got equivalents. Modeled 1:1 on
-# `test_project_area_id_cannot_cross_org` / `test_areas_isolated_by_org_guc` /
-# `test_second_area_scope_grant_for_the_same_area_is_rejected`, reusing the
-# same fixtures and `_insert_*` helpers.
-# ---------------------------------------------------------------------------
-
-
-async def test_role_grant_collection_cannot_cross_org(
-    owner_conn: AsyncConnection, orgs: tuple[str, str]
-) -> None:
-    """Un grant de collection no puede cruzar de org (FK compuesta (collection_id, org_id))."""
-    org_a, org_b = orgs
-    project_of_b = await _insert_project(
-        owner_conn, org_id=org_b, name="Project B for collection FK test"
-    )
-    user_of_a = await _insert_user(
-        owner_conn,
-        org_id=org_a,
-        email="collection-fk-guard@example.com",
-        idp_subject="sub-collection-fk",
-    )
-
-    with pytest.raises(IntegrityError):
-        await _insert_role_grant(
-            owner_conn,
-            org_id=org_a,
-            user_id=user_of_a,
-            scope_type="collection",
-            role="analyst",
-            collection_id=project_of_b,
-        )
-
-
-async def test_role_grants_isolated_by_org_guc(
-    owner_conn: AsyncConnection, app_conn: AsyncConnection, orgs: tuple[str, str]
-) -> None:
-    """RLS aísla `role_grants` por organización."""
-    org_a, org_b = orgs
-    user_a1 = await _insert_user(
-        owner_conn, org_id=org_a, email="grant-isolation-a1@example.com", idp_subject="sub-grant-a1"
-    )
-    user_a2 = await _insert_user(
-        owner_conn, org_id=org_a, email="grant-isolation-a2@example.com", idp_subject="sub-grant-a2"
-    )
-    user_b1 = await _insert_user(
-        owner_conn, org_id=org_b, email="grant-isolation-b1@example.com", idp_subject="sub-grant-b1"
-    )
-    project_a = await _insert_project(
-        owner_conn, org_id=org_a, name="Project A for grant isolation"
-    )
-
-    await _insert_role_grant(
-        owner_conn, org_id=org_a, user_id=user_a1, scope_type="org", role="org_admin"
-    )
-    await _insert_role_grant(
-        owner_conn,
-        org_id=org_a,
-        user_id=user_a2,
-        scope_type="collection",
-        role="analyst",
-        collection_id=project_a,
-    )
-    await _insert_role_grant(
-        owner_conn, org_id=org_b, user_id=user_b1, scope_type="org", role="org_admin"
-    )
-
-    async with app_conn.begin():
-        await app_conn.execute(
-            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_a}
-        )
-        rows = (await app_conn.execute(sa.text("SELECT org_id FROM role_grants"))).fetchall()
-
-    assert rows, "expected at least the org A role_grants seeded by this test"
-    assert all(str(r[0]) == org_a for r in rows), (
-        "an org B role_grant leaked into an org A GUC-scoped SELECT on `role_grants`"
-    )
-
-
-async def test_second_org_scope_grant_for_same_user_rejected(
-    owner_conn: AsyncConnection, orgs: tuple[str, str]
-) -> None:
-    """A lo sumo un grant de alcance org por usuario — índice único parcial `role_grants_org_uq`.
-
-    This is what lets `require_org` (identity_adapter) take `next(...)` over the
-    raw org-scope grants and treat the result as THE org grant: without this
-    index, a second org-scope row for the same user would make that pick
-    arbitrary instead of deterministic.
-    """
-    org_a, _org_b = orgs
-    user_id = await _insert_user(
-        owner_conn, org_id=org_a, email="org-scope-unique@example.com", idp_subject="sub-org-unique"
-    )
-
-    await _insert_role_grant(
-        owner_conn, org_id=org_a, user_id=user_id, scope_type="org", role="org_admin"
-    )
-    with pytest.raises(IntegrityError):
-        await _insert_role_grant(
-            owner_conn, org_id=org_a, user_id=user_id, scope_type="org", role="viewer"
-        )
-
-
-# ---------------------------------------------------------------------------
-# rls-multitenancy §areas-y-projects-area-id-con-rls
-# ---------------------------------------------------------------------------
+# `test_role_grant_collection_cannot_cross_org`,
+# `test_role_grants_isolated_by_org_guc`,
+# `test_second_org_scope_grant_for_same_user_rejected`,
+# `test_area_grant_with_collection_id_also_set_is_rejected`,
+# `test_second_area_scope_grant_for_the_same_area_is_rejected`,
+# `test_adapter_resolves_area_grant_to_its_collections`,
+# `test_adapter_resolves_area_grant_with_no_collections_to_empty_set` y
+# `test_adapter_collection_grant_still_wins_over_area_grant`.
+#
+# NO es un reapuntado disfrazado: en cada uno lo que desaparece es el SUJETO de
+# la afirmacion, no solo su tabla.
+#
+# - El vector cross-tenant de un grant y el aislamiento por `org_id` se mudaron
+#   a `level_area_access` en la unidad 2b.2: los dos tests CRITICAL y
+#   `test_rls_level_area_access_filtered_by_org` (`test_rls_multitenancy.py`).
+# - "un segundo grant de alcance `org` para el mismo usuario es rechazado" es
+#   IRREPRESENTABLE: no hay alcance `org` en el modelo nuevo. El sujeto Admin es
+#   una fila con `subject_kind='admin'` y su unicidad la garantiza
+#   `level_area_access_admin_uq`.
+# - "un grant de area no puede tener tambien `collection_id`" tampoco: la tabla
+#   nueva NO TIENE `collection_id`. Una coleccion se identifica por
+#   `(area_id, sensitivity)`, asi que la forma que ese test prohibia no es
+#   escribible. Lo que si queda cubierto es la forma del SUJETO
+#   (`test_level_area_access_rejects_a_row_whose_subject_shape_is_wrong`).
+# - "a lo sumo un grant por (usuario, area)" pasa a ser
+#   "(nivel, area, sensibilidad)": `level_area_access_level_uq`.
+# - Los TRES tests del adapter probaban la EXPANSION de un grant de area al
+#   conjunto de colecciones, y el most-specific-wins entre alcances. El modelo
+#   nuevo no expande —un grant ya nombra `(area, sensibilidad)` y la coleccion se
+#   identifica por esa pareja— y no compara: UNE.
+#   `test_sensitivity_grants_are_independent_not_hierarchical` y
+#   `test_overlapping_grants_are_unioned_not_ranked`
+#   (`tests/unit/services/test_access_resolution.py`) son su reemplazo, y
+#   afirman lo CONTRARIO a proposito.
+#
+# El delta de `rls-multitenancy` lo declara escenario por escenario, en el
+# bloque `REMOVED role-grants-alcance-polimorfico-org-area-collection-con-rls`.
 
 
 async def test_areas_isolated_by_org_guc(
@@ -378,195 +278,22 @@ async def test_areas_isolated_by_org_guc(
     )
 
 
-async def test_project_area_id_cannot_cross_org(
+async def test_collection_area_id_cannot_cross_org(
     owner_conn: AsyncConnection, orgs: tuple[str, str]
 ) -> None:
     """Un área no puede referenciarse desde otra organización (FK compuesta)."""
     org_a, org_b = orgs
     area_of_a = await _insert_area(owner_conn, org_id=org_a, name="Area cross-org guard")
-    project_of_b = await _insert_project(owner_conn, org_id=org_b, name="Project B for FK test")
+    collection_of_b = await _insert_project(
+        owner_conn, org_id=org_b, name="Collection B for FK test"
+    )
 
     await owner_conn.execute(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_b}
     )
     with pytest.raises(IntegrityError):
         await owner_conn.execute(
-            sa.text("UPDATE projects SET area_id = :area WHERE id = :pid"),
-            {"area": area_of_a, "pid": project_of_b},
+            sa.text("UPDATE collections SET area_id = :area WHERE id = :pid"),
+            {"area": area_of_a, "pid": collection_of_b},
         )
         await owner_conn.commit()
-
-
-async def test_area_grant_with_collection_id_also_set_is_rejected(
-    owner_conn: AsyncConnection, orgs: tuple[str, str]
-) -> None:
-    """Un grant de área no puede tener también collection_id (role_grants_scope_shape)."""
-    org_a, _org_b = orgs
-    area_id = await _insert_area(owner_conn, org_id=org_a, name="Area shape guard")
-    project_id = await _insert_project(owner_conn, org_id=org_a, name="Project shape guard")
-    user_id = await _insert_user(
-        owner_conn, org_id=org_a, email="shape-guard@example.com", idp_subject="sub-shape"
-    )
-
-    with pytest.raises(IntegrityError):
-        await _insert_role_grant(
-            owner_conn,
-            org_id=org_a,
-            user_id=user_id,
-            scope_type="area",
-            role="analyst",
-            area_id=area_id,
-            collection_id=project_id,
-        )
-
-
-async def test_second_area_scope_grant_for_the_same_area_is_rejected(
-    owner_conn: AsyncConnection, orgs: tuple[str, str]
-) -> None:
-    """A lo sumo un grant por (usuario, área) — índice único parcial `role_grants_area_uq`."""
-    org_a, _org_b = orgs
-    area_id = await _insert_area(owner_conn, org_id=org_a, name="Area uniqueness guard")
-    user_id = await _insert_user(
-        owner_conn, org_id=org_a, email="area-unique@example.com", idp_subject="sub-unique"
-    )
-
-    await _insert_role_grant(
-        owner_conn, org_id=org_a, user_id=user_id, scope_type="area", role="viewer", area_id=area_id
-    )
-    with pytest.raises(IntegrityError):
-        await _insert_role_grant(
-            owner_conn,
-            org_id=org_a,
-            user_id=user_id,
-            scope_type="area",
-            role="analyst",
-            area_id=area_id,
-        )
-
-
-# ---------------------------------------------------------------------------
-# identity-provisioning §resolucion-de-permisos-a-tres-niveles-mas-especifico-gana
-# — the ADAPTER wiring, end to end (task 6.3 GREEN)
-# ---------------------------------------------------------------------------
-
-
-async def test_adapter_resolves_area_grant_to_its_collections(
-    adapter: PostgresIdentityAdapter,
-    owner_conn: AsyncConnection,
-    orgs: tuple[str, str],
-) -> None:
-    """An `area`-scoped grant MUST expand to every collection that area contains.
-
-    Mutation target (task 6.1/6.3): removing the area-membership fetch (or
-    leaving ``areas={}`` hardcoded in ``PostgresIdentityAdapter.resolve``) MUST
-    make this test die — an area grant that resolves to zero collections is
-    an area grant that authorizes nothing.
-    """
-    org_a, _org_b = orgs
-    area_id = await _insert_area(owner_conn, org_id=org_a, name="Area wiring test")
-    project_in_area_1 = await _insert_project(
-        owner_conn, org_id=org_a, name="In-area 1", area_id=area_id
-    )
-    project_in_area_2 = await _insert_project(
-        owner_conn, org_id=org_a, name="In-area 2", area_id=area_id
-    )
-    # A collection OUTSIDE the area — must NOT be granted by the area grant.
-    await _insert_project(owner_conn, org_id=org_a, name="Outside the area")
-
-    email = "area-wiring@example.com"
-    user_id = await _insert_user(
-        owner_conn, org_id=org_a, email=email, status="active", idp_subject="sub-area-wiring"
-    )
-    await _insert_role_grant(
-        owner_conn,
-        org_id=org_a,
-        user_id=user_id,
-        scope_type="area",
-        role="analyst",
-        area_id=area_id,
-    )
-
-    identity = await adapter.resolve(email=email, sub="sub-area-wiring", iat=_FRESH_IAT)
-
-    assert set(identity.project_ids) == {project_in_area_1, project_in_area_2}, (
-        f"expected exactly the area's two collections, got {identity.project_ids!r}"
-    )
-    assert identity.roles == {
-        project_in_area_1: "analyst",
-        project_in_area_2: "analyst",
-    }
-
-
-async def test_adapter_resolves_area_grant_with_no_collections_to_empty_set(
-    adapter: PostgresIdentityAdapter,
-    owner_conn: AsyncConnection,
-    orgs: tuple[str, str],
-) -> None:
-    """An area grant for an area with ZERO collections resolves to nothing, not an error."""
-    org_a, _org_b = orgs
-    empty_area_id = await _insert_area(owner_conn, org_id=org_a, name="Area with no projects")
-
-    email = "area-empty-wiring@example.com"
-    user_id = await _insert_user(
-        owner_conn, org_id=org_a, email=email, status="active", idp_subject="sub-area-empty"
-    )
-    await _insert_role_grant(
-        owner_conn,
-        org_id=org_a,
-        user_id=user_id,
-        scope_type="area",
-        role="analyst",
-        area_id=empty_area_id,
-    )
-
-    identity = await adapter.resolve(email=email, sub="sub-area-empty", iat=_FRESH_IAT)
-
-    assert identity.project_ids == ()
-    assert identity.roles == {}
-
-
-async def test_adapter_collection_grant_still_wins_over_area_grant(
-    adapter: PostgresIdentityAdapter,
-    owner_conn: AsyncConnection,
-    orgs: tuple[str, str],
-) -> None:
-    """Specificity survives real DB wiring: a collection grant beats an area grant.
-
-    Mutation target (task 6.3): inverting the area/collection precedence in
-    ``resolve_effective_grants`` MUST make this test die too — it exercises the
-    same collision the pure-function unit test does, but through the real
-    adapter and real rows, not hand-built ``Grant`` tuples.
-    """
-    org_a, _org_b = orgs
-    area_id = await _insert_area(owner_conn, org_id=org_a, name="Area precedence test")
-    collection_id = await _insert_project(
-        owner_conn, org_id=org_a, name="Precedence collection", area_id=area_id
-    )
-
-    email = "area-precedence@example.com"
-    user_id = await _insert_user(
-        owner_conn, org_id=org_a, email=email, status="active", idp_subject="sub-precedence"
-    )
-    await _insert_role_grant(
-        owner_conn,
-        org_id=org_a,
-        user_id=user_id,
-        scope_type="area",
-        role="analyst",
-        area_id=area_id,
-    )
-    await _insert_role_grant(
-        owner_conn,
-        org_id=org_a,
-        user_id=user_id,
-        scope_type="collection",
-        role="viewer",
-        collection_id=collection_id,
-    )
-
-    identity = await adapter.resolve(email=email, sub="sub-precedence", iat=_FRESH_IAT)
-
-    assert identity.roles[collection_id] == "viewer", (
-        "the collection-scoped grant MUST win over the area-scoped grant on "
-        "the collection they both cover"
-    )

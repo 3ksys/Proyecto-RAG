@@ -31,7 +31,7 @@ const BOTH_MODULES: AppModule[] = [
     description: "Consultá la documentación oficial de NetSuite",
     href: "/chat",
     icon: Headset,
-    requires: "READ",
+    requires: null,
   },
   {
     id: "project-assistant",
@@ -39,7 +39,7 @@ const BOTH_MODULES: AppModule[] = [
     description: "Consultá la información específica de proyectos",
     href: "/chat",
     icon: FileText,
-    requires: "READ",
+    requires: null,
   },
 ];
 

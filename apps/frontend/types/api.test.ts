@@ -20,6 +20,7 @@ import {
   queryReqFollowUp,
   queryRespWithIdentity,
   conversation,
+  conversationUngrouped,
   conversationDetail,
   conversationTurnAnswered,
   conversationTurnNullAnswer,
@@ -32,9 +33,20 @@ import {
  */
 describe("types/api.ts — fixture runtime checks (task 0.4)", () => {
   it("QueryRequest has required fields", () => {
-    expect(queryReq.project_id).toBe("proj-123");
     expect(queryReq.question).toBeTruthy();
     expect(queryReq.top_k).toBe(10);
+  });
+
+  // PR3c follow-up. `project_id` used to be the whole axis of POST /query; the
+  // backend removed it (`api/schemas/query.py`) because a scope is 0..N
+  // collections and a scalar cannot name one. The runtime assertion below is
+  // NOT redundant with the typecheck: `tsc` erases at build time, so only an
+  // executed `in` check proves the FIXTURE — the thing this file exists to keep
+  // honest — actually stopped carrying the field. The compile-time half is the
+  // `@ts-expect-error` in api.test-types.ts.
+  it("QueryRequest declares a scope and carries no scalar collection id", () => {
+    expect(queryReq.scope_kind).toBe("general");
+    expect("project_id" in queryReq).toBe(false);
   });
 
   it("QueryResponse with answer and sources", () => {
@@ -109,13 +121,19 @@ describe("types/api.ts — fixture runtime checks (task 0.4)", () => {
     expect(createSourceResp.status).toBe("queued");
   });
 
-  it("Claims has sub, org_id, project_ids array, roles record, jti, exp", () => {
+  it("Claims has sub, org_id, jti, exp y el eje de autorizacion del sujeto", () => {
     expect(claims.sub).toBeTruthy();
     expect(claims.org_id).toBeTruthy();
-    expect(Array.isArray(claims.project_ids)).toBe(true);
-    expect(typeof claims.roles).toBe("object");
     expect(claims.jti).toBeTruthy();
     expect(claims.exp).toBeGreaterThan(0);
+    // PR2b: `project_ids`/`roles` salieron de `Claims`. La asercion se reapunta
+    // al eje que SI decide algo, y se hace sobre las claves AUSENTES tambien:
+    // un `Claims` que siguiera declarandolas transportaria el contrato viejo.
+    expect("project_ids" in claims).toBe(false);
+    expect("roles" in claims).toBe(false);
+    expect(typeof claims.is_admin).toBe("boolean");
+    expect(Array.isArray(claims.platform_permissions)).toBe(true);
+    expect(Array.isArray(claims.admin_permissions)).toBe(true);
   });
 
   it("ProblemDetail has RFC 7807 shape", () => {
@@ -157,5 +175,31 @@ describe("types/api.ts — fixture runtime checks (task 0.4)", () => {
     expect(getConfigDetail(transcriptConfig)).toBe(transcriptConfig.meeting_id);
     expect(getConfigDetail(videoConfig)).toBe(videoConfig.video_url);
     expect(getConfigDetail(manualConfig)).toContain(manualConfig.filename);
+  });
+});
+
+describe("Conversation — the personal grouper travels in the row", () => {
+  /**
+   * The RUNTIME half, and it is NOT redundant with the typecheck.
+   *
+   * `tsc` erases at build time, so the `@ts-expect-error` fixtures prove the
+   * INTERFACE requires `project_id` and nothing more. Only an executed `in`
+   * check proves the FIXTURE — the thing this file exists to keep honest —
+   * actually stopped mirroring the old four-field shape. This repo already paid
+   * for that distinction once, with `project_id` on `QueryRequest` just above.
+   */
+  it("Conversation carries the personal project grouping id", () => {
+    expect("project_id" in conversation).toBe(true);
+    expect(conversation.project_id).toBe("pp-1");
+  });
+
+  it("an ungrouped Conversation carries an explicit null, not an absent key", () => {
+    // Both halves are load-bearing. `=== null` alone passes for a fixture that
+    // omits the key (`undefined === null` is false, but `toBeNull` on a missing
+    // property would already have failed) — asserting the key's PRESENCE is what
+    // distinguishes "the server said not grouped" from "the server said
+    // nothing", which is the state UC-P3 decides on.
+    expect("project_id" in conversationUngrouped).toBe(true);
+    expect(conversationUngrouped.project_id).toBeNull();
   });
 });

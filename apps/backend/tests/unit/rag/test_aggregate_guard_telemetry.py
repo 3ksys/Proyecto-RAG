@@ -98,7 +98,7 @@ async def _run_graph(*, intent: str, content_types: dict[str, str]) -> None:
         retrieval=retrieval,
         source_format_reader=_Reader(content_types),
     )
-    await graph.ainvoke({"question": "q", "project_id": "p", "org_id": "o", "top_k": 5})
+    await graph.ainvoke({"question": "q", "collection_ids": ("p",), "org_id": "o", "top_k": 5})
 
 
 @pytest.mark.asyncio
@@ -154,7 +154,9 @@ async def test_guard_degraded_attribute_true_only_on_lookup_failure(span_exporte
         retrieval=retrieval,
         source_format_reader=_RaisingReader(),
     )
-    result = await graph.ainvoke({"question": "q", "project_id": "p", "org_id": "o", "top_k": 5})
+    result = await graph.ainvoke(
+        {"question": "q", "collection_ids": ("p",), "org_id": "o", "top_k": 5}
+    )
 
     guard_span = _find_span(span_exporter, "rag.aggregate_guard")
     assert guard_span.attributes["rag.guard_degraded"] is True
@@ -214,7 +216,7 @@ async def test_guard_lookup_failure_is_logged(caplog) -> None:
     )
 
     with caplog.at_level(logging.WARNING, logger="mobeats_kb.rag.nodes.aggregate_guard"):
-        await graph.ainvoke({"question": "q", "project_id": "p", "org_id": "o", "top_k": 5})
+        await graph.ainvoke({"question": "q", "collection_ids": ("p",), "org_id": "o", "top_k": 5})
 
     warning_records = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert warning_records, "aggregate_guard must log a WARNING when the port raises"

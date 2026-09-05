@@ -58,7 +58,6 @@ describe("ShareConversationFlow", () => {
     mockShare();
     render(
       <ShareConversationFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="Preguntas sobre el roadmap"
         onClose={vi.fn()}
@@ -74,7 +73,6 @@ describe("ShareConversationFlow", () => {
     const mutateAsync = mockShare();
     render(
       <ShareConversationFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="Preguntas sobre el roadmap"
         onClose={vi.fn()}
@@ -97,7 +95,6 @@ describe("ShareConversationFlow", () => {
     mockShare();
     render(
       <ShareConversationFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="Preguntas sobre el roadmap"
         onClose={onClose}
@@ -112,14 +109,13 @@ describe("ShareConversationFlow", () => {
     expect(toastStore.getState().message).toMatch(/valentina castro/i);
   });
 
-  it("test_a_403_error_maps_to_r11_copy_the_recipient_lacks_collection_access", async () => {
+  it("test_a_403_error_maps_to_copy_naming_the_area_and_level_rule", async () => {
     const user = userEvent.setup();
     mockShare({
       mutateAsync: vi.fn().mockRejectedValue({ status: 403 }),
     });
     render(
       <ShareConversationFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="Preguntas sobre el roadmap"
         onClose={vi.fn()}
@@ -131,7 +127,11 @@ describe("ShareConversationFlow", () => {
     await user.click(screen.getByTestId("share-conversation-modal-submit-btn"));
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toMatch(/no tiene acceso/i);
+    // The RULE, not a cause: `rbac-authorization §forbidden-error-bien-definido`
+    // makes every 403 body generic, so the client cannot tell "other area" from
+    // "other level" from "no `compartir_conversaciones`". Copy that picked one
+    // would be wrong two thirds of the time.
+    expect(alert.textContent).toMatch(/misma área y nivel/i);
   });
 
   it("test_a_non_403_error_maps_to_a_generic_retry_message", async () => {
@@ -141,7 +141,6 @@ describe("ShareConversationFlow", () => {
     });
     render(
       <ShareConversationFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="Preguntas sobre el roadmap"
         onClose={vi.fn()}
@@ -162,7 +161,6 @@ describe("ShareConversationFlow", () => {
     mockShare();
     render(
       <ShareConversationFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="Preguntas sobre el roadmap"
         onClose={onClose}

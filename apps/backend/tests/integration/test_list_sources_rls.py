@@ -133,7 +133,7 @@ async def _insert_org(conn: AsyncConnection, org_id: str, name: str) -> None:
 
 async def _insert_project(conn: AsyncConnection, project_id: str, org_id: str, name: str) -> None:
     await conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": project_id, "org": org_id, "n": name},
     )
 
@@ -160,7 +160,7 @@ async def _insert_source(
         await conn.execute(
             sa.text(
                 "INSERT INTO sources "
-                "(id, org_id, project_id, name, source_type, deleted_at, status, config) "
+                "(id, org_id, collection_id, name, source_type, deleted_at, status, config) "
                 "VALUES (:id, :org, :proj, :name, :stype, :del, :status, CAST(:config AS jsonb))"
             ),
             {
@@ -177,7 +177,7 @@ async def _insert_source(
     else:
         await conn.execute(
             sa.text(
-                "INSERT INTO sources (id, org_id, project_id, name, source_type, status, config) "
+                "INSERT INTO sources (id, org_id, collection_id, name, source_type, status, config) "
                 "VALUES (:id, :org, :proj, :name, :stype, :status, CAST(:config AS jsonb))"
             ),
             {
@@ -205,7 +205,7 @@ async def _insert_chunk(
         await conn.execute(
             sa.text(
                 "INSERT INTO chunks "
-                "(id, org_id, project_id, source_id, text, source_type, chunk_index, deleted_at) "
+                "(id, org_id, collection_id, source_id, text, source_type, chunk_index, deleted_at) "
                 "VALUES (:id, :org, :proj, :src, :text, :stype, :cidx, :del)"
             ),
             {
@@ -223,7 +223,7 @@ async def _insert_chunk(
         await conn.execute(
             sa.text(
                 "INSERT INTO chunks "
-                "(id, org_id, project_id, source_id, text, source_type, chunk_index) "
+                "(id, org_id, collection_id, source_id, text, source_type, chunk_index) "
                 "VALUES (:id, :org, :proj, :src, :text, :stype, :cidx)"
             ),
             {

@@ -2,7 +2,7 @@
  * useShareConversation.test.ts — Strict TDD (RED first).
  *
  * TanStack Query mutation hook for
- * `POST /projects/{projectId}/conversations/{conversationId}/share`
+ * `POST /conversations/{conversationId}/share`
  * (identity-authz-and-areas, design.md D10, R11, task 5.9). Body is
  * `{recipient_user_id}` — a `users.id` (`/users/directory`'s own `id`), never
  * an email or OIDC subject. A 403 means the recipient does not have access to
@@ -11,7 +11,7 @@
  *
  * No query invalidation on success: the copy belongs to the RECIPIENT's own
  * conversation list, not the sharer's — nothing in the sharer's own
- * `["conversations", projectId]` cache changes.
+ * `["conversations"]` cache changes.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -55,7 +55,7 @@ describe("useShareConversation", () => {
     vi.mocked(apiClient).mockResolvedValueOnce({ id: "conv-copy-1" });
 
     const { useShareConversation } = await import("@/lib/api/useShareConversation");
-    const { result } = renderHook(() => useShareConversation("proj-1"), {
+    const { result } = renderHook(() => useShareConversation(), {
       wrapper: makeWrapper(),
     });
 
@@ -64,7 +64,7 @@ describe("useShareConversation", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
     expect(apiClient).toHaveBeenCalledWith(
-      "/projects/proj-1/conversations/conv-1/share",
+      "/conversations/conv-1/share",
       { method: "POST", body: JSON.stringify({ recipient_user_id: "u-9" }) }
     );
     expect(result.current.data).toEqual({ id: "conv-copy-1" });
@@ -75,7 +75,7 @@ describe("useShareConversation", () => {
     vi.mocked(apiClient).mockRejectedValueOnce(new ApiError(403, "Forbidden"));
 
     const { useShareConversation } = await import("@/lib/api/useShareConversation");
-    const { result } = renderHook(() => useShareConversation("proj-1"), {
+    const { result } = renderHook(() => useShareConversation(), {
       wrapper: makeWrapper(),
     });
 

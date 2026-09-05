@@ -10,6 +10,22 @@ connection it receives. It never commits/rolls back and never sets the GUC.
 The raw ``INSERT INTO sources`` previously lived inline in api/routers/sources.py
 (B3.11/B3.12); moving it here keeps the HTTP adapter free of SQL and the table
 schema, restoring the hexagonal boundary.
+
+THE COLUMN IS ``collection_id``; THE PYTHON NAME IS STILL ``project_id``
+------------------------------------------------------------------------
+PR3 of ``areas-niveles-proyectos-mvp1`` (decision N1) renamed the content axis
+of ``sources`` from ``project_id`` to ``collection_id`` — the FK had pointed at
+``collections`` since PR1, so the old name asserted a table that no longer
+exists. Every statement below names ``collection_id``, because that is what the
+database now calls it.
+
+The PYTHON side keeps the name ``project_id``, exactly as
+``conversation_repository`` decided for the same reason: the value is the
+``/projects/{project_id}`` path segment, and whether that ROUTE is renamed is
+its own decision (tasks.md decision 5, still open). Renaming the Python identifier without the
+route would produce two spellings of ``project_id`` inside one module, which is
+worse than one stale one. The translation happens only in the bind dictionaries:
+``{"collection_id": project_id}``.
 """
 
 from __future__ import annotations
@@ -44,7 +60,7 @@ if TYPE_CHECKING:
 # OpenSearch purge term and the legacy S3 key derivation.
 _SOFT_DELETE_SQL = sa.text(
     "UPDATE sources SET deleted_at = COALESCE(deleted_at, now()) "
-    "WHERE id = :source_id AND project_id = :project_id "
+    "WHERE id = :source_id AND collection_id = :collection_id "
     "RETURNING id::text AS id, storage_key, source_type, "
     "config->>'filename' AS legacy_filename"
 )
@@ -58,7 +74,7 @@ _LOCK_NOT_AVAILABLE_SQLSTATE = "55P03"
 # sides of the comparison, applied identically to the needle and the stored
 # name. Selects ONLY non-sensitive columns; NEVER `config` (can hold `api_key`
 # for an `openproject` source). Deterministic under multiple matches (no unique
-# constraint on (project_id, name) — accepted limitation, rule 7):
+# constraint on (collection_id, name) — accepted limitation, rule 7):
 # ORDER BY created_at ASC, id ASC LIMIT 1.
 #
 # THE EXPLICIT CHARACTER SET IS LOAD-BEARING (SEV-NORMALIZATION-DIVERGENCE).
@@ -117,7 +133,7 @@ _TRIM_CHARS = (
 _FIND_ACTIVE_BY_NAME_SQL = sa.text(
     "SELECT id::text AS id, name, source_type, status "
     "FROM sources "
-    "WHERE project_id = :project_id AND deleted_at IS NULL "
+    "WHERE collection_id = :collection_id AND deleted_at IS NULL "
     "AND lower(btrim(name, :trim_chars)) = lower(btrim(:name, :trim_chars)) "
     "ORDER BY created_at ASC, id ASC "
     "LIMIT 1"
@@ -133,7 +149,7 @@ _FIND_ACTIVE_BY_NAME_SQL = sa.text(
 _REPOINT_MANUAL_PAYLOAD_SQL = sa.text(
     "UPDATE sources SET storage_key = :storage_key, config = CAST(:config AS jsonb), "
     "status = 'queued' "
-    "WHERE id = :id AND project_id = :project_id AND deleted_at IS NULL "
+    "WHERE id = :id AND collection_id = :collection_id AND deleted_at IS NULL "
     "AND source_type = 'manual' "
     "RETURNING id::text"
 )
@@ -167,14 +183,14 @@ class SQLASourceRepository(SourceRepositoryPort):
         await self._conn.execute(
             sa.text(
                 "INSERT INTO sources "
-                "(id, org_id, project_id, name, source_type, config, status, storage_key) "
-                "VALUES (:id, :org_id, :project_id, :name, :source_type, "
+                "(id, org_id, collection_id, name, source_type, config, status, storage_key) "
+                "VALUES (:id, :org_id, :collection_id, :name, :source_type, "
                 "CAST(:config AS jsonb), :status, :storage_key)"
             ),
             {
                 "id": str(source.id.value),
                 "org_id": str(source.org_id.value),
-                "project_id": str(source.project_id.value),
+                "collection_id": str(source.project_id.value),
                 "name": source.name,
                 "source_type": str(source.source_type),
                 "config": json.dumps(source.config),
@@ -201,7 +217,7 @@ class SQLASourceRepository(SourceRepositoryPort):
             )
             result = await self._conn.execute(
                 _SOFT_DELETE_SQL,
-                {"source_id": source_id, "project_id": project_id},
+                {"source_id": source_id, "collection_id": project_id},
             )
         except sa_exc.DBAPIError as exc:
             if _is_lock_timeout(exc):
@@ -250,7 +266,7 @@ class SQLASourceRepository(SourceRepositoryPort):
         """
         result = await self._conn.execute(
             _FIND_ACTIVE_BY_NAME_SQL,
-            {"project_id": project_id, "name": name, "trim_chars": _TRIM_CHARS},
+            {"collection_id": project_id, "name": name, "trim_chars": _TRIM_CHARS},
         )
         row = result.fetchone()
         if row is None:
@@ -275,7 +291,7 @@ class SQLASourceRepository(SourceRepositoryPort):
             _REPOINT_MANUAL_PAYLOAD_SQL,
             {
                 "id": source_id,
-                "project_id": project_id,
+                "collection_id": project_id,
                 "storage_key": storage_key,
                 "config": json.dumps(config),
             },

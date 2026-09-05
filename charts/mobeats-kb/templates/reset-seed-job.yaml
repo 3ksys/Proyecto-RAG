@@ -1,0 +1,174 @@
+{{- if .Values.resetJob.seedEnabled }}
+{{- if ne (.Values.global.env | default "") "dev" }}
+{{- fail (printf "reset-seed-job: global.env es %q y este Job SOLO se renderiza para 'dev'." (.Values.global.env | default "")) }}
+{{- end }}
+{{- if not (.Values.auth).selfServiceOrgId }}
+{{- fail "reset-seed-job: auth.selfServiceOrgId esta vacio. La org SE TIENE QUE recrear con ESE id exacto: `users.org_id` tiene FK a `orgs(id)`, asi que si el id no coincide el auto-aprovisionamiento falla al INSERTAR y NADIE puede entrar. Sembrar con un id inventado es peor que no sembrar." }}
+{{- end }}
+{{/*
+Job de SIEMBRA de dev — recrea la org y siembra la matriz de accesos.
+
+SEPARADO DEL VACIADO A PROPOSITO
+--------------------------------
+El vaciado es irreversible y la siembra no. Juntos, un error de siembra obliga
+a repetir el vaciado. Este Job es IDEMPOTENTE (los dos scripts lo son: uno por
+`ON CONFLICT`, el otro porque deriva sus ids con `uuid5`), asi que se puede
+re-lanzar solo, tantas veces como haga falta.
+
+LA TRAMPA PRINCIPAL, HECHA ESTRUCTURAL
+--------------------------------------
+`auth.selfServiceOrgId` es el id que el backend usa para auto-aprovisionar, y
+`users.org_id` tiene FK a `orgs(id)`. Si el vaciado borra `orgs` y la siembra
+no la recrea con ESE id exacto, el auto-aprovisionamiento **falla al insertar**
+y nadie puede entrar. Por eso el `fail` de arriba: el Job no se renderiza si el
+valor esta vacio, y el id que siembra sale del MISMO valor que consume la api.
+
+POR QUE LOS SCRIPTS LLEGAN POR ConfigMap Y NO EN LA IMAGEN
+-----------------------------------------------------------
+El contexto de build de la imagen es `apps/backend/` (`.gitlab/ci/build.yml`),
+y el `Dockerfile` copia `src/`, `alembic.ini` y UN solo script
+(`bootstrap_admin.py`) archivo por archivo. Dos consecuencias:
+
+* `scripts/seed_tenant.py` y `scripts/seed_access_matrix.py` NO estan en la
+  imagen;
+* la matriz vive en `docs/requirements/`, que esta **fuera del contexto de
+  build**, asi que ni siquiera se podria copiar sin cambiar el contexto.
+
+Reescribir su logica en un heredoc seria embarcar una COPIA de codigo que tiene
+tests, en vez del artefacto testeado — que es exactamente lo que el `Dockerfile`
+argumenta en contra al copiar `bootstrap_admin.py`. El ConfigMap transporta los
+MISMOS bytes del repo, asi que el artefacto que corre es el que la suite prueba.
+Los crea `.gitlab/ci/deploy.yml` con `kubectl create configmap --from-file`
+inmediatamente antes de aplicar este Job.
+
+POR QUE SE COPIA CON `cp -L` EN VEZ DE MONTAR EN EL LUGAR FINAL
+----------------------------------------------------------------
+`seed_access_matrix.py` deriva la raiz del repo con
+`Path(__file__).resolve().parents[3]`. Un volumen de ConfigMap NO es un
+directorio comun: es una granja de symlinks (`key -> ..data/key ->
+..2026_.../key`), y `.resolve()` los SIGUE, asi que `parents[3]` daria un nivel
+de mas y la matriz no aparece. `cp -L` deja archivos reales y el layout
+espejado (`<raiz>/apps/backend/scripts` + `<raiz>/docs/requirements`) hace que
+la derivacion caiga donde tiene que caer, SIN tocar el script.
+
+Se copia bajo `/tmp` porque la imagen corre como `appuser` (no-root) y `/opt`
+no es escribible para el.
+
+Ese acoplamiento es invisible, asi que hay un gate explicito antes de sembrar:
+recalcula `_REPO_ROOT` igual que el script y verifica que la matriz este ahi,
+usando la MISMA constante `MATRIX_JSON_RELATIVE_PATH` para que no puedan
+desincronizarse. Si el layout se rompe, falla nombrando la ruta que derivo, no
+mas adelante y con otro sintoma.
+*/}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "mobeats-kb-reset-seed-%s" (.Values.image.tag | replace ":" "-" | trunc 36 | trimSuffix "-") }}
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-dev" }}
+  labels:
+    {{- include "mobeats-kb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: "reset-seed"
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        {{- include "mobeats-kb.labels" . | nindent 8 }}
+        app.kubernetes.io/component: "reset-seed"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ .Values.serviceAccount.name | default "mobeats-kb-backend" }}
+      volumes:
+        - name: reset-scripts
+          configMap:
+            name: {{ .Values.resetJob.scriptsConfigMap | quote }}
+        - name: reset-matrix
+          configMap:
+            name: {{ .Values.resetJob.matrixConfigMap | quote }}
+      containers:
+        - name: reset-seed
+          image: "{{ .Values.image.repository }}/api:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
+          workingDir: /app
+          volumeMounts:
+            - name: reset-scripts
+              mountPath: /cm/scripts
+              readOnly: true
+            - name: reset-matrix
+              mountPath: /cm/matrix
+              readOnly: true
+          command: ["sh", "-c"]
+          # Sin `set -x`: `DATABASE_URL` lleva la password del master de RDS.
+          args:
+            - |
+              set -eu
+              : "${PG_USER:?falta username en el Secret {{ .Values.externalPostgres.secretRef }}}"
+              : "${PG_PASSWORD:?falta password en el Secret {{ .Values.externalPostgres.secretRef }}}"
+              : "${KB_ORG_ID:?falta auth.selfServiceOrgId}"
+
+              ROOT=/tmp/reset
+              mkdir -p "$ROOT/apps/backend/scripts" "$ROOT/docs/requirements"
+              cp -L /cm/scripts/*.py "$ROOT/apps/backend/scripts/"
+              cp -L /cm/matrix/*.json "$ROOT/docs/requirements/"
+
+              echo "== 0/3 == gate de layout (ver el comentario del template)"
+              python - <<'PY'
+              from pathlib import Path
+
+              from mobeats_kb.application.services.access_matrix import MATRIX_JSON_RELATIVE_PATH
+
+              script = Path("/tmp/reset/apps/backend/scripts/seed_access_matrix.py").resolve()
+              repo_root = script.parents[3]
+              matrix = repo_root / MATRIX_JSON_RELATIVE_PATH
+              if not matrix.is_file():
+                  raise SystemExit(
+                      f"LAYOUT ROTO: seed_access_matrix.py deriva _REPO_ROOT={repo_root} "
+                      f"y ahi no esta {matrix}. Revisar los mountPath y el `cp -L`."
+                  )
+              print(f"   OK — _REPO_ROOT={repo_root}, matriz presente")
+              PY
+
+              export DATABASE_URL="postgresql+asyncpg://${PG_USER}:${PG_PASSWORD}@${PG_HOST}:${PG_PORT}/${PG_DB}"
+              cd "$ROOT/apps/backend"
+
+              echo "== 1/3 == seed_tenant: org ${KB_ORG_ID} (el id que usa el auto-aprovisionamiento)"
+              python scripts/seed_tenant.py \
+                --org-id "$KB_ORG_ID" \
+                --org-name "$KB_ORG_NAME" \
+                --project-id "$KB_COLLECTION_ID" \
+                --project-name "$KB_COLLECTION_NAME"
+
+              echo "== 2/3 == seed_access_matrix: Areas, Niveles y la matriz de accesos"
+              python scripts/seed_access_matrix.py --org-id "$KB_ORG_ID"
+
+              echo "== 3/3 == listo. Falta bootstrap_admin para el primer Admin (ver el runbook)."
+          env:
+            - name: KB_ORG_ID
+              value: {{ (.Values.auth).selfServiceOrgId | quote }}
+            - name: KB_ORG_NAME
+              value: {{ .Values.resetJob.orgName | default "Tekiio" | quote }}
+            - name: KB_COLLECTION_ID
+              value: {{ .Values.resetJob.collectionId | quote }}
+            - name: KB_COLLECTION_NAME
+              value: {{ .Values.resetJob.collectionName | default "Knowledge Base" | quote }}
+            - name: PG_HOST
+              value: {{ .Values.externalPostgres.host | quote }}
+            - name: PG_PORT
+              value: {{ .Values.externalPostgres.port | default 5432 | quote }}
+            - name: PG_DB
+              value: {{ .Values.externalPostgres.database | default "mobeats_kb" | quote }}
+            - name: PG_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalPostgres.secretRef | quote }}
+                  key: {{ .Values.migrationJob.usernameKey | default "username" | quote }}
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalPostgres.secretRef | quote }}
+                  key: {{ .Values.migrationJob.passwordKey | default "password" | quote }}
+          resources:
+            {{- toYaml .Values.resetJob.resources | nindent 12 }}
+{{- end }}

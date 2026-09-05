@@ -103,13 +103,10 @@ class _FakeResolver:
             user_id=USER_ID,
             org_id="org-1",
             status="active",
-            project_ids=("collection-1",),
-            roles={"collection-1": "analyst"},
             # Echoed, not invented: the login path resolves BY email, so the
             # resolved identity's email is the one it was asked about.
             email=email,
             display_name="Auth Session Test",
-            org_role=None,
         )
 
     async def resolve_by_user_id(self, *, user_id: str, iat: int | None) -> ResolvedIdentity:

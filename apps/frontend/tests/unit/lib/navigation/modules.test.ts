@@ -16,8 +16,6 @@ function makeClaims(overrides: Partial<Claims> = {}): Claims {
   return {
     sub: "u-1",
     org_id: "org-1",
-    project_ids: [],
-    roles: {},
     jti: "jti-xyz",
     exp: 9999999999,
     ...overrides,
@@ -25,10 +23,13 @@ function makeClaims(overrides: Partial<Claims> = {}): Claims {
 }
 
 describe("MODULE_REGISTRY", () => {
-  it("declares exactly the two modules, both requiring READ", () => {
+  it("declara exactamente los dos modulos, y ninguno exige una capacidad", () => {
     expect(MODULE_REGISTRY).toHaveLength(2);
     for (const mod of MODULE_REGISTRY) {
-      expect(mod.requires).toBe("READ");
+      // PR2b: era `"READ"`, el peldano mas bajo de la escalera retirada.
+      // `null` dice lo mismo en el vocabulario nuevo y dice algo mas honesto:
+      // leer contenido no es una capacidad, es la AUSENCIA de una.
+      expect(mod.requires).toBeNull();
     }
     expect(MODULE_REGISTRY.map((m) => m.id).sort()).toEqual([
       "project-assistant",
@@ -55,36 +56,48 @@ describe("MODULE_REGISTRY", () => {
 });
 
 describe("visibleModules", () => {
-  it("test_visible_modules_filters_by_can_do_anywhere_for_zero_one_and_many_memberships", () => {
-    // Zero memberships (unauthenticated) -> no modules, fail closed.
+  it("sin sesion NO muestra nada — fail closed", () => {
+    // Es la unica condicion que sigue ocultando los dos modulos, y sigue siendo
+    // importante: la alternativa —"visible por default cuando no se sabe"— es la
+    // que dibuja tarjetas antes de que `GET /me` conteste.
     expect(visibleModules(MODULE_REGISTRY, null)).toEqual([]);
+  });
 
-    // Zero memberships (authenticated but no project_ids) -> no modules.
-    const zeroMemberships = makeClaims({ project_ids: [], roles: {} });
-    expect(visibleModules(MODULE_REGISTRY, zeroMemberships)).toEqual([]);
-
-    // Exactly one membership with a recognized role -> both modules (all 5 PRD roles
-    // grant READ per rbac.py; "viewer" is the least-privileged role and still qualifies).
-    const oneMembership = makeClaims({
-      project_ids: ["p-1"],
-      roles: { "p-1": "viewer" },
+  it("con sesion muestra los dos modulos, sin importar los permisos del sujeto", () => {
+    // PR2b: `visibleModules` recorria `claims.project_ids` preguntando por cada
+    // coleccion (`canDoAnywhere`). Ese barrido existia para el problema que
+    // `inicio` tenia —no hay proyecto activo, asi que `useCan(action, activeProjectId)`
+    // negaba todo y las tarjetas desaparecian— y el problema desaparecio con su
+    // causa: el permiso nombrado NO es por coleccion.
+    //
+    // Los dos modulos declaran `requires: null`, asi que lo que los habilita es
+    // tener sesion. Se prueba con el sujeto MAS pobre que puede existir —cero
+    // permisos de plataforma— porque es el caso que la version vieja habria
+    // ocultado por falta de un rol reconocido.
+    const sinPermisos = makeClaims({
+      is_admin: false,
+      platform_permissions: [],
+      admin_permissions: [],
     });
-    expect(visibleModules(MODULE_REGISTRY, oneMembership)).toEqual(MODULE_REGISTRY);
+    expect(visibleModules(MODULE_REGISTRY, sinPermisos)).toEqual(MODULE_REGISTRY);
+  });
 
-    // Many memberships, only one carrying a recognized role -> canDoAnywhere still finds
-    // it, so both modules stay visible (this is the "inicio has no active project yet"
-    // case design.md Decision 4 rejects useCan(action, activeProjectId) for).
-    const manyMemberships = makeClaims({
-      project_ids: ["p-1", "p-2", "p-3"],
-      roles: { "p-2": "analyst" },
-    });
-    expect(visibleModules(MODULE_REGISTRY, manyMemberships)).toEqual(MODULE_REGISTRY);
+  it("un modulo que SI exige una capacidad se filtra por ella", () => {
+    // El mecanismo tiene que seguir funcionando para los modulos futuros, y sin
+    // este caso el test de arriba se satisface tambien con un `visibleModules`
+    // que devuelve el registry entero sin mirar nada. Se usa un registry LOCAL
+    // en vez de tocar el real: el real declara `null` en los dos, y forzarlo a
+    // declarar una capacidad para hacer testeable el filtro seria cambiar el
+    // producto para acomodar el test.
+    const gated = [{ ...MODULE_REGISTRY[0], requires: "crear_proyectos" as const }];
 
-    // Many memberships, none carrying a recognized role -> fail closed, zero modules.
-    const noRecognizedRole = makeClaims({
-      project_ids: ["p-1", "p-2"],
-      roles: {},
+    const conPermiso = makeClaims({
+      is_admin: false,
+      platform_permissions: ["crear_proyectos"],
     });
-    expect(visibleModules(MODULE_REGISTRY, noRecognizedRole)).toEqual([]);
+    expect(visibleModules(gated, conPermiso)).toEqual(gated);
+
+    const sinPermiso = makeClaims({ is_admin: false, platform_permissions: [] });
+    expect(visibleModules(gated, sinPermiso)).toEqual([]);
   });
 });

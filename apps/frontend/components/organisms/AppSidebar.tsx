@@ -49,8 +49,9 @@ import { TekiioWordmark } from "@/components/atoms/TekiioWordmark";
 import { AppNav, type NavItem } from "@/components/molecules/AppNav";
 import { ConversationListItemClient } from "@/components/molecules/ConversationListItemClient";
 import { ProjectAssistantConversationItem } from "@/components/molecules/ProjectAssistantConversationItem";
+import { SidebarPinnedProjects } from "@/components/molecules/SidebarPinnedProjects";
 import { cn } from "@/lib/utils";
-import type { Conversation } from "@/types/api";
+import type { Conversation, PersonalProject } from "@/types/api";
 
 /**
  * B.6: a row for the `asistente-de-proyecto` variant's list. Distinct from the
@@ -76,9 +77,30 @@ interface AppSidebarProps {
   projectConversations?: ProjectAssistantConversationRow[];
   activeConversationId?: string | null;
   isConversationsLoading?: boolean;
-  /** Whether the active project id is known yet — a THIRD state distinct from a
-   *  resolved-and-empty conversation list. */
-  isProjectResolved?: boolean;
+  /**
+   * Whether the precondition this variant's list depends on has RESOLVED — a
+   * THIRD state, distinct from a resolved-and-empty conversation list.
+   *
+   * The precondition differs per variant, which is why this prop does not name
+   * one: `agente-de-soporte` lists the person's own history, so its
+   * precondition is the SESSION; `asistente-de-proyecto` lists a project's
+   * conversations, so its precondition is the active project id. Naming it
+   * `isProjectResolved` — as it was before PR3c — would tell the next reader to
+   * re-attach the support-agent history to the active project, which is exactly
+   * the defect this change removes.
+   */
+  isPreconditionResolved?: boolean;
+  /**
+   * The caller's PINNED personal projects, already filtered and already
+   * ordered — PR4, `personal-projects` §fijar-proyecto-es-personal-y-observable.
+   *
+   * `undefined` and `[]` are DIFFERENT states and neither is defaulted here:
+   * `undefined` means the projects query has not resolved (render no section
+   * at all — an unresolved list must not read as "nothing pinned"), while `[]`
+   * means it resolved with nothing pinned. Same three-state discipline the
+   * conversation lists above already follow.
+   */
+  pinnedProjects?: PersonalProject[];
 }
 
 /**
@@ -119,17 +141,18 @@ export function AppSidebar({
   projectConversations = [],
   activeConversationId = null,
   isConversationsLoading = false,
-  isProjectResolved = false,
+  isPreconditionResolved = false,
+  pinnedProjects,
 }: AppSidebarProps) {
   if (variant === "agente-de-soporte") {
-    // Resolved-and-empty and unresolved-project are two DISTINCT states (spec: an
-    // unresolved active project must not render as if it were a resolved, empty
-    // list) — neither the empty-state copy nor the list renders until the project
-    // is resolved AND the query is done loading.
+    // Resolved-and-empty and unresolved-session are two DISTINCT states (spec: an
+    // unresolved session must not render as if it were a resolved, empty list) —
+    // neither the empty-state copy nor the list renders until the session is
+    // resolved AND the query is done loading.
     const showEmptyState =
-      isProjectResolved && !isConversationsLoading && conversations.length === 0;
+      isPreconditionResolved && !isConversationsLoading && conversations.length === 0;
     const showConversations =
-      isProjectResolved && !isConversationsLoading && conversations.length > 0;
+      isPreconditionResolved && !isConversationsLoading && conversations.length > 0;
 
     return (
       <aside
@@ -188,6 +211,11 @@ export function AppSidebar({
                   id={conversation.id}
                   title={conversation.title}
                   isSelected={conversation.id === activeConversationId}
+                  // UC-P3: the row's OWN grouper, forwarded verbatim from the
+                  // contract. Passing anything else here — the active project,
+                  // a derived value — is the lying row the spec forbids, and
+                  // `AppSidebar` stays pure by only forwarding it.
+                  projectId={conversation.project_id}
                 />
               ))}
           </div>
@@ -205,9 +233,9 @@ export function AppSidebar({
     // each row carrying a per-row project subtitle via
     // `ProjectAssistantConversationItem` instead of `ConversationListItemClient`.
     const showEmptyState =
-      isProjectResolved && !isConversationsLoading && projectConversations.length === 0;
+      isPreconditionResolved && !isConversationsLoading && projectConversations.length === 0;
     const showConversations =
-      isProjectResolved && !isConversationsLoading && projectConversations.length > 0;
+      isPreconditionResolved && !isConversationsLoading && projectConversations.length > 0;
 
     return (
       <aside
@@ -288,6 +316,15 @@ export function AppSidebar({
         orientation="vertical"
         className="px-3"
       />
+
+      {/* PR4: the "PROYECTOS" section — a SECTION of this sidebar, never a
+          third module (§6.3.5). Rendered only once the projects query has
+          resolved: `undefined` is the unresolved state, distinct from an empty
+          pinned set, and rendering the heading over a not-yet-known list would
+          claim "nothing pinned" before knowing. */}
+      {pinnedProjects !== undefined && (
+        <SidebarPinnedProjects projects={pinnedProjects} />
+      )}
     </aside>
   );
 }

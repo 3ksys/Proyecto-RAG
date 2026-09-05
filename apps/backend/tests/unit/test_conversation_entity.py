@@ -37,6 +37,7 @@ from mobeats_kb.domain.value_objects.ids import (
     OrgId,
     ProjectId,
 )
+from mobeats_kb.domain.value_objects.scope import ConversationScope
 
 _OWNER_SUB = "auth0|abc123"
 
@@ -50,6 +51,10 @@ def _conversation_kwargs() -> dict[str, object]:
         "title": "How do I rotate the ingest credentials?",
         "created_at": datetime.now(UTC),
         "updated_at": datetime.now(UTC),
+        # PR3c unidad 3.5: the scope is a REQUIRED value on the row. The default
+        # fixture keeps the legacy `project_id` populated so the historical
+        # shape stays exercised; the scope-specific tests below override both.
+        "scope": ConversationScope.general(),
     }
 
 
@@ -184,3 +189,74 @@ def test_conversation_message_optional_fields_default_to_the_failed_turn_shape()
     assert message.retrieval_agreement is None
     assert message.sources == ()
     assert message.usage is None
+
+
+# ---------------------------------------------------------------------------
+# PR3c unidad 3.5 — the persisted query scope (general-query-scope
+# §el-scope-de-conversacion-es-un-valor-persistido)
+# ---------------------------------------------------------------------------
+
+
+def test_conversation_carries_its_scope_as_a_value_not_as_an_absence() -> None:
+    """The scope of a conversation is a VALUE on the row, never an absence.
+
+    ``general-query-scope`` §el-scope-de-conversacion-es-un-valor-persistido
+    requires the scope to be persisted explicitly and to distinguish "one
+    concrete area" from "General". Reading it off ``project_id IS NULL`` would
+    be exactly the absence the requirement forbids: a legacy row created before
+    PR3c has a populated ``collection_id`` and still declares no scope.
+    """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+
+    kwargs = _conversation_kwargs() | {"scope": ConversationScope.general()}
+    conversation = Conversation(**kwargs)  # type: ignore[arg-type]
+
+    assert conversation.scope == ConversationScope.general()
+    assert conversation.scope.is_general
+    assert conversation.scope.area_id is None
+
+
+def test_a_conversation_scoped_to_an_area_names_that_area_and_no_collection() -> None:
+    """An AREA-scoped conversation carries ``(scope_kind, area_id)`` and NO collection.
+
+    An area spans N folders — its three sensitivity levels — so picking ONE of
+    them to store in the row is the "lying row" ADR-040 rejected. The honest
+    scope is the pair, and ``project_id`` (the legacy ``collection_id`` column)
+    stays NULL for every row this change creates. See design.md Addendum 2.
+    """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+
+    area = "55555555-5555-5555-5555-555555555555"
+    kwargs = _conversation_kwargs() | {
+        "project_id": None,
+        "scope": ConversationScope.area(area),
+    }
+    conversation = Conversation(**kwargs)  # type: ignore[arg-type]
+
+    assert conversation.project_id is None, (
+        "a conversation created after PR3c MUST NOT claim a collection: collection_id "
+        "is LEGACY (design.md Addendum 2), populated only on historical rows"
+    )
+    assert conversation.scope.kind == "area"
+    assert conversation.scope.area_id == area
+
+
+def test_project_id_stays_writable_so_a_legacy_row_can_still_be_expressed() -> None:
+    """POSITIVE CONTROL for the test above, and the reason the field is not deleted.
+
+    Without this, "``project_id`` is None" would also be satisfied by removing
+    the field altogether — and then no test could construct the historical rows
+    whose populated ``collection_id`` is still the only scope they ever
+    declared, nor the row whose sensitivity the share guard reads
+    (``_FIND_OWN_FOR_SHARE_SQL``). The column is legacy, not gone.
+    """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+
+    legacy = ProjectId("33333333-3333-3333-3333-333333333333")
+    kwargs = _conversation_kwargs() | {
+        "project_id": legacy,
+        "scope": ConversationScope.general(),
+    }
+    conversation = Conversation(**kwargs)  # type: ignore[arg-type]
+
+    assert conversation.project_id == legacy

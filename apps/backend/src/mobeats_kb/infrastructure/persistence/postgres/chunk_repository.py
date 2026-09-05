@@ -17,6 +17,22 @@ Re-ingestion methods added in Fase 11 / B3.10 (ADR-021/G2):
   - has_active_chunks: SELECT EXISTS(... WHERE deleted_at IS NULL)
 
 NEVER DELETE FROM chunks — only soft-delete via deleted_at.
+
+THE COLUMN IS ``collection_id``; THE PYTHON NAME IS STILL ``project_id``
+------------------------------------------------------------------------
+PR3 of ``areas-niveles-proyectos-mvp1`` (decision N1) renamed the content axis
+of ``chunks`` from ``project_id`` to ``collection_id`` — the FK had pointed at
+``collections`` since PR1, so the old name asserted a table that no longer
+exists. Every statement below names ``collection_id``, because that is what the
+database now calls it.
+
+The PYTHON side keeps the name ``project_id``, exactly as
+``conversation_repository`` decided for the same reason: the value is the
+``/projects/{project_id}`` path segment, and whether that ROUTE is renamed is
+its own decision (tasks.md decision 5, still open). Renaming the Python identifier without the
+route would produce two spellings of ``project_id`` inside one module, which is
+worse than one stale one. The translation happens only in the bind dictionaries:
+``{"collection_id": project_id}``.
 """
 
 from __future__ import annotations
@@ -69,7 +85,7 @@ class SQLAChunkRepository(ChunkRepositoryPort):
             {
                 "id": str(chunk.id.value),
                 "org_id": str(chunk.org_id.value),
-                "project_id": str(chunk.project_id.value),
+                "collection_id": str(chunk.project_id.value),
                 "source_id": str(chunk.source_id.value),
                 "text": chunk.text,
                 "source_type": str(chunk.source_type),
@@ -96,9 +112,9 @@ class SQLAChunkRepository(ChunkRepositoryPort):
         await self._conn.execute(
             sa.text(
                 "INSERT INTO chunks "
-                "(id, org_id, project_id, source_id, text, source_type, "
+                "(id, org_id, collection_id, source_id, text, source_type, "
                 "source_url, chunk_index, language, version, embedding) "
-                "VALUES (:id, :org_id, :project_id, :source_id, :text, "
+                "VALUES (:id, :org_id, :collection_id, :source_id, :text, "
                 ":source_type, :source_url, :chunk_index, :language, :version, "
                 "CAST(:embedding AS vector))"
             ),

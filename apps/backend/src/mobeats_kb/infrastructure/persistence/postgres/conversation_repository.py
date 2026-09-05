@@ -17,13 +17,13 @@ split as ``SourceRepositoryPort`` / ``SQLASourceRepository``.
 THE LIFECYCLE CONTRACT, RESTATED BECAUSE THIS IS THE FILE THAT COULD BREAK IT
 ----------------------------------------------------------------------------
 Every method runs inside a transaction the CALLER opened, on a connection whose
-three tenant GUCs (``app.current_org_id``, ``app.current_project_ids``,
-``app.current_user_id``) the CALLER already set. This class never commits,
+two tenant GUCs (``app.current_org_id``, ``app.current_user_id``) the CALLER
+already set. This class never commits,
 never rolls back, and never sets a GUC. Instances are built PER REQUEST from
 ``await session.connection()`` — never cached, because the object holds one live
 transaction's connection.
 
-FIFTEEN MODULE-LEVEL STATEMENTS, AND NO DECLARATIVE MODELS
+SIXTEEN MODULE-LEVEL STATEMENTS, AND NO DECLARATIVE MODELS
 ----------------------------------------------------------
 ``env.py`` keeps ``target_metadata = None``: this change adds zero ORM models,
 so autogenerate stays impossible and every DDL change stays an explicit
@@ -33,37 +33,124 @@ integration suite can import and assert over the SQL that actually ships —
 of a query instead: the copy stops covering the shipped SQL and nobody notices.
 The count grew from eight to eleven with ``delete_own()``
 (conversation-hard-delete): a gate, a child delete, and a parent delete — see
-the section below on why the gate exists at all. It grew again to fifteen with
+the section below on why the gate exists at all. It grew again to SIXTEEN with
 ``share_as_copy()`` (identity-authz-and-areas, design §7 S3b): a header read, an
 all-turns read, the GUC-switch statement, and the two copy INSERTs — see
 ``share_as_copy``'s own docstring and the port's for the two-GUC-phase
 reasoning.
 
-THE DELETE GATE CLOSES THE PROJECT AXIS THAT ``conversation_messages`` CANNOT
+THIS HEADING SAID FIFTEEN WHILE ITS OWN INCREMENTS SAID SIXTEEN: 8 + 3 = 11 and
+11 + 5 = 16, and there are 16 ``sa.text`` constants between
+``_FIND_OWN_CONVERSATION_SQL`` and ``_INSERT_SHARED_TURN_SQL``. Only the number
+was wrong. The ARGUMENT of this section is ``target_metadata = None`` plus
+"module constants, not inline strings, so the integration suite can assert over
+the SQL that ships", and neither half depends on how many there are — so it
+survives the correction intact. The count is here to be RECOUNTED, which is the
+only reason a number in a docstring earns its keep.
+
+THE COLUMN IS ``collection_id``; THE PYTHON PARAMETER IS STILL ``project_id``
 ------------------------------------------------------------------------------
-``conversation_messages`` has NO ``project_id`` column (see the next section),
-so a ``DELETE ... WHERE conversation_id = :conversation_id`` on that table
-cannot be bounded by project on its own. Without a prior gate, "children then
-parent" with a real ``conversation_id`` and a WRONG ``project_id`` (any
-project the caller is a member of) destroys every turn, matches zero parents,
-and answers 404 — turns destroyed, caller told nothing happened. The gate
-(``SELECT ... FOR UPDATE`` on ``conversations``, filtered on BOTH ``id`` and
-``project_id``) MUST run and MUST match before either delete statement; see
-``delete_own()`` below and design D2.
+Deliberate, scoped and temporary. Migration ``a4b5c6d7e8f9`` renamed the content
+grouper ``projects`` to ``collections`` and, with it,
+``conversations.project_id`` to ``conversations.collection_id`` — so wherever a
+statement below names the column at all, it names ``collection_id``, because
+that is what the database calls it. Since A3 only THREE statements do:
+``_INSERT_CONVERSATION_SQL``, ``_INSERT_SHARED_CONVERSATION_SQL`` and
+``_FIND_OWN_FOR_SHARE_SQL``, and none of the three READS it as a filter — two
+write the membership column, and the third projects it so the copy can be
+faithful to the source row.
 
-WHY ``project_id`` IS IN THE WHERE CLAUSE WHEN RLS ALREADY FILTERS
------------------------------------------------------------------
-Defense in depth, and the same choice ``soft_delete`` makes. RLS scopes by
-organization and by person; ``project_id`` is the third scope, and the listing
-index has it INSIDE the key. Two projects mean two disjoint lists for the same
-person, and that is a product requirement, not an optimization.
+The Python parameter kept the name ``project_id`` because it is the value of the
+HTTP path segment ``/projects/{project_id}``, and whether that route is renamed
+to ``/collections/...`` is an open product decision (tasks.md, Decisión 5) that
+this migration deliberately does not pre-empt. The mapping happens in the bind
+dictionaries: ``{"collection_id": project_id}``.
 
-``conversation_messages`` has NO ``project_id`` column — it inherits the project
-through its parent, and the three-column foreign key
-``(conversation_id, org_id, owner_user_id)`` is what closes both isolation axes at
-once (foreign-key validation is NOT subject to RLS). The turn page is therefore
-reached only AFTER the parent header read, which does filter ``project_id``,
-returned a row.
+This IS a name that no longer describes what it holds, and the repo rule is to
+fix that in the revision that changes the meaning. The exception is bounded on
+purpose: PR4 introduces a REAL ``projects`` table (the personal grouper), and
+that is the change that has to rename the parameter, the port and the route
+TOGETHER. Renaming half of it here would leave two live meanings of
+``project_id`` inside one module, which is worse than one stale one.
+
+THE IDENTITY OF A CONVERSATION IS ``id``, AND THE COLLECTION IS NOT AN AXIS
+------------------------------------------------------------------------------
+Every statement below that identifies ONE conversation row does it by ``id``
+alone, bounded by the policy's two axes (``org_id`` and ``owner_user_id``, via
+``tenant_owner_isolation_conversations``). Seven statements changed in PR3c:
+``_FIND_OWN_CONVERSATION_SQL``, ``_TOUCH_CONVERSATION_SQL``,
+``_GET_CONVERSATION_SQL``, ``_RENAME_CONVERSATION_SQL``, ``_DELETE_GATE_SQL``,
+``_DELETE_CONVERSATION_SQL`` and ``_FIND_OWN_FOR_SHARE_SQL``.
+
+WHY IT HAD TO GO, and this is not a simplification: a conversation in GENERAL
+mode has ``collection_id IS NULL``, and in SQL ``collection_id = :cid`` against
+NULL evaluates to NULL — never true. So the pair ``(id, collection_id)`` made a
+General conversation unreadable, uncontinuable, unrenamable, undeletable and
+unshareable BY ITS OWN OWNER, while creation kept working. A structure that lies
+in exactly that direction is the worst kind: the happy path is green.
+
+THE STATEMENTS THAT KEEP ``collection_id`` DO NOT IDENTIFY AND DO NOT FILTER.
+The two INSERTs (``_INSERT_CONVERSATION_SQL``, ``_INSERT_SHARED_CONVERSATION_SQL``)
+WRITE the membership column; ``_FIND_OWN_FOR_SHARE_SQL`` PROJECTS it so the copy
+lands where the source row lives. ``_LIST_CONVERSATIONS_SQL`` used to FILTER by
+it and no longer does — A3.4 retired that filter without replacement, because
+``/query`` writes no ``collection_id`` and the predicate could therefore only
+ever hit legacy rows. ``_LIST_TURNS_SQL`` never had the column at all.
+
+AND NOW THERE IS A SECOND ``project_id``, WHICH IS A REAL COLUMN AGAIN — READ
+THIS BEFORE TOUCHING ANY BIND DICTIONARY
+------------------------------------------------------------------------------
+The section above warned that PR4 would introduce a REAL ``projects`` table.
+It did (``personal_projects``, migration ``e8f9a0b1c2d3``), and
+``conversations.project_id`` is now the PERSONAL grouper — not the old content
+grouper that got renamed to ``collection_id``. So inside this module the name
+``project_id`` has TWO live meanings and they are one keyword argument apart:
+
+* the PYTHON PARAMETER ``project_id`` in the ENTITY-driven INSERT path is still
+  the content grouper, i.e. a COLLECTION, and it binds
+  ``{"collection_id": ...}``;
+* the BIND ``:project_id`` in ``_LIST_CONVERSATIONS_SQL`` and the COLUMN
+  ``c.project_id`` are the PERSONAL project.
+
+A3 narrowed that collision rather than widening it: ``list_own`` used to take
+BOTH as keyword-only arguments one position apart, and now takes only the
+PERSONAL one. The remaining mitigation is still mechanical, not vigilance — the
+single parameter is keyword-only with no default, so a forgotten one cannot
+silently mean "unfiltered". Renaming the path segment and the Python parameter
+to ``collection_*`` remains the real fix and is still Decisión 5.
+
+THE COLLECTION HAS NO SAY OVER A CONVERSATION ROUTE AT ALL (A3). PR3c had taken
+it out of the WHERE clause while the ROUTE still demanded membership, and
+declared the consequence: an owner could reach their own conversation through
+the path of any collection they belonged to. Read the other way, that check
+excluded nobody with ONE collection and excluded ENTIRELY whoever had NONE —
+the legally-provisioned Miembro whose Nivel enables no folder. The five routes
+therefore lost the segment as well; what bounds them is
+``tenant_owner_isolation_conversations``, which is what bounded them all along.
+
+THE PROPERTY THAT REPLACES THE AXIS: THE TWO DELETE HALVES MUST MATCH
+------------------------------------------------------------------------------
+``conversation_messages`` has NO ``collection_id`` column — it inherits the
+collection through its parent, and the three-column foreign key
+``(conversation_id, org_id, owner_user_id)`` is what closes both isolation axes
+at once (foreign-key validation is NOT subject to RLS). That absence is
+deliberate, and it is ALSO the reason the gate must not filter by collection.
+
+The data-loss bug design D2 exists to prevent was never "the gate lacks an axis"
+— it was the MISMATCH between the two halves. A gate filtering ``collection_id``
+above a child delete that CANNOT filter it means: with a wrong collection the
+turns are destroyed, the parent matches nothing, the destruction commits, and the
+caller is told 404. Turns gone, caller informed that nothing happened. Removing
+the axis from BOTH halves ELIMINATES that shape instead of reintroducing it — the
+gate matches, both DELETEs run on the same row, and the 204 is truthful.
+
+So the normative invariant is an EQUALITY, not a count of axes: the gate and the
+parent delete MUST carry exactly the same identity predicate. Returning
+``collection_id`` to the gate without returning it to the parent delete —
+impossible in the child — recreates the bug. Guarded textually by
+``test_delete_gate_and_parent_delete_share_the_same_identity_predicate``, because
+a behavioural test can only observe the two halves TOGETHER and therefore cannot
+see a disagreement its own fixture does not happen to reach.
 
 EVERY PARAMETER IN THE ``INSERT ... SELECT`` CARRIES AN EXPLICIT CAST
 --------------------------------------------------------------------
@@ -85,11 +172,13 @@ import sqlalchemy as sa
 from sqlalchemy import exc as sa_exc
 
 from mobeats_kb.api.settings import get_settings
+from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.ports.conversation_repository_port import (
     ConversationDetail,
     ConversationLockTimeoutError,
     ConversationRef,
     ConversationRepositoryPort,
+    ConversationShareSource,
     ConversationSummary,
     ConversationTurn,
     ConversationTurnConflictError,
@@ -122,7 +211,7 @@ _UNIQUE_VIOLATION_SQLSTATE = "23505"
 _FK_VIOLATION_SQLSTATE = "23503"
 
 # ---------------------------------------------------------------------------
-# The fifteen statements
+# The sixteen statements
 # ---------------------------------------------------------------------------
 
 # The hot path's existence/ownership probe. A plain SELECT with NO ``FOR
@@ -138,9 +227,7 @@ _FK_VIOLATION_SQLSTATE = "23503"
 # that never existed in the database. Same RISK-001 correction as
 # ``DeletedSourceRef.id``.
 _FIND_OWN_CONVERSATION_SQL = sa.text(
-    "SELECT id::text AS id "
-    "FROM conversations "
-    "WHERE id = :conversation_id AND project_id = :project_id"
+    "SELECT id::text AS id FROM conversations WHERE id = :conversation_id"
 )
 
 # ``created_at``/``updated_at`` are deliberately NOT named: both are
@@ -152,9 +239,28 @@ _FIND_OWN_CONVERSATION_SQL = sa.text(
 # The INSERT is subject to the policy's ``WITH CHECK`` on BOTH axes, so a row
 # whose ``org_id`` or ``owner_user_id`` disagrees with the GUCs is refused by
 # PostgreSQL rather than by a convention in this file.
+#
+# ``scope_kind``/``area_id`` ARE NAMED EXPLICITLY EVEN THOUGH THE COLUMN HAS A
+# DEFAULT (PR3c unidad 3.5). The migration gives ``scope_kind`` a
+# ``DEFAULT 'general'``, so an INSERT that omitted it would still produce a
+# legal row -- and that is exactly why omitting it would be wrong: an
+# AREA-scoped conversation would silently land as General, which is a WIDER
+# scope, and nothing would say so. Naming both columns makes the DEFAULT what
+# it is meant to be (a backfill for rows written by something older) instead of
+# a fallback this writer relies on.
+#
+# ``collection_id`` STAYS IN THE STATEMENT AND IS BOUND FROM THE ENTITY, WHICH
+# IS NOT THE SAME AS BEING THE SCOPE. It is LEGACY (design.md Addendum 2):
+# ``/query`` binds ``None`` for every row it creates, and the historical rows
+# keep whatever they had. Hard-binding ``None`` here would make those rows
+# inexpressible -- including the ones whose sensitivity ``find_own_for_share``
+# reads -- so the column is nullable, not gone.
 _INSERT_CONVERSATION_SQL = sa.text(
-    "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
-    "VALUES (:id, :org_id, :project_id, :owner_user_id, :title) "
+    "INSERT INTO conversations "
+    "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
+    "VALUES (CAST(:id AS uuid), CAST(:org_id AS uuid), "
+    "CAST(:collection_id AS uuid), CAST(:owner_user_id AS text), "
+    "CAST(:title AS text), CAST(:scope_kind AS text), CAST(:area_id AS uuid)) "
     "RETURNING id::text"
 )
 
@@ -208,9 +314,7 @@ _INSERT_MESSAGE_SQL = sa.text(
 # existed: a brand-new one was just inserted with ``updated_at = now()``, so this
 # would rewrite an identical value and produce nothing but a dead tuple.
 _TOUCH_CONVERSATION_SQL = sa.text(
-    "UPDATE conversations SET updated_at = now() "
-    "WHERE id = :conversation_id AND project_id = :project_id "
-    "RETURNING id::text"
+    "UPDATE conversations SET updated_at = now() WHERE id = :conversation_id RETURNING id::text"
 )
 
 # ``message_count`` COMES FROM A CORRELATED SCALAR SUBQUERY, NOT FROM
@@ -221,8 +325,8 @@ _TOUCH_CONVERSATION_SQL = sa.text(
 # ship unnoticed. Grouping has to aggregate EVERY conversation this owner has in
 # this project before ``ORDER BY updated_at DESC LIMIT`` can be applied,
 # throwing away the ordering
-# ``ix_conversations_owner_activity (org_id, owner_user_id, project_id, updated_at
-# DESC)`` already provides. With the subquery the planner keeps the option of
+# ``ix_conversations_owner_activity (org_id, owner_user_id, updated_at DESC)``
+# already provides. With the subquery the planner keeps the option of
 # walking that index in order, cutting at LIMIT, and counting only the surviving
 # rows — at most ``limit`` of them, each through
 # ``UNIQUE (conversation_id, turn_index)``.
@@ -234,12 +338,71 @@ _TOUCH_CONVERSATION_SQL = sa.text(
 # assertion that only means anything with >= 200 seeded rows and
 # ``SET LOCAL enable_seqscan = off``. Neither is a performance proof and both
 # say so.
+#
+# THE COLLECTION IS NOT A FILTER AND NOT A PARTITION -- IT IS GONE (A3.4,
+# ``conversation-endpoints``
+# §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad).
+#
+# It used to be ``WHERE c.collection_id = :collection_id``, unconditionally,
+# and that measured out as a hole rather than a restriction: a General
+# conversation has ``collection_id IS NULL``, so ``= NULL`` is never true and
+# the row appeared in NO listing of ANY collection. Unidad 3.5 softened it to
+# ``:collection_id IS NULL OR ...`` so the unfiltered listing worked; A3
+# removes the predicate entirely, because the FILTER half could only ever hit
+# LEGACY rows. ``/query`` is the only caller of ``insert_conversation`` and
+# writes no ``collection_id``, so binding a uuid returns 200 with an empty list
+# for EVERY new row.
+#
+# NO AREA PREDICATE TAKES ITS PLACE, and that is a decision and not an
+# omission: the corpus was swept and no requirement, use case or frame asks for
+# a history filtered by area. The area travels as a per-ROW label. Adding a
+# predicate here now would be inert structure with no consumer and no index --
+# the exact defect just removed.
+#
+# The person axis is NOT in this WHERE and never was: the policy compares
+# ``owner_user_id`` against ``app.current_user_id``, so RLS is the boundary.
+# Filtering by somebody else's collection therefore cannot return anything that
+# is not the caller's own -- which is why the filter is not an authorization
+# axis and MUST NOT be treated as one.
+#
+# THE PERSONAL PROJECT IS PROJECTED *AND* IS A SECOND, INDEPENDENT FILTER
+# (`personal-projects` §el-par-que-uc-p3-necesita-viaja-en-la-respuesta).
+#
+# Projected because UC-P3 -- "quitar del proyecto" -- needs the PAIR (project,
+# conversation) and the client cannot reconstruct the first half from anything
+# else the API returned. The delta of `conversation-endpoints` already contains
+# a `THEN` that reads it ("aparece en GET /conversations con project_id nulo"),
+# so before this column travelled that assertion was unverifiable.
+#
+# Filtered because this same change ADDED
+# `ix_conversations_project_activity (org_id, owner_user_id, project_id,
+# updated_at DESC) WHERE project_id IS NOT NULL`, and no other query in the
+# codebase can walk it. Client-side filtering is NOT equivalent: `limit` has a
+# HARD maximum of 100 and there is no cursor pagination, so a project detail
+# built by filtering the whole history starts OMITTING conversations with
+# nothing to indicate it.
+#
+# `CAST(:project_id AS uuid)` and never the bindparam followed by the cast
+# operator: `sa.text()` cannot parse the latter -- the operator after a
+# bindparam is handed to the driver verbatim. Measured gotcha, pinned by a test.
+#
+# The NULL-tolerant form (one statement, not a second constant for the filtered
+# case) keeps the unfiltered history a STRICT SUPERSET of the filtered one by
+# construction, instead of making that true only by two tests agreeing today.
+#
+# For the partial index to be usable the planner must see the predicate imply
+# `project_id IS NOT NULL`. It does: with a bound non-null parameter the
+# `CAST(:project_id AS uuid) IS NULL` arm folds to false during planning and the
+# OR collapses to the equality. The EXPLAIN test is what proves that rather
+# than assuming it.
 _LIST_CONVERSATIONS_SQL = sa.text(
     "SELECT c.id::text AS id, c.title, c.updated_at, "
     "(SELECT count(*) FROM conversation_messages m WHERE m.conversation_id = c.id) "
-    "AS message_count "
+    "AS message_count, "
+    "c.project_id::text AS project_id "
     "FROM conversations c "
-    "WHERE c.project_id = :project_id "
+    "WHERE (CAST(:project_id AS uuid) IS NULL "
+    "       OR c.project_id = CAST(:project_id AS uuid)) "
     "ORDER BY c.updated_at DESC "
     "LIMIT :limit"
 )
@@ -248,9 +411,7 @@ _LIST_CONVERSATIONS_SQL = sa.text(
 # statement with a join would repeat the header on every turn row and make the
 # meaning of ``limit`` ambiguous (limit of turns, or of joined rows?).
 _GET_CONVERSATION_SQL = sa.text(
-    "SELECT id::text AS id, title, updated_at "
-    "FROM conversations "
-    "WHERE id = :conversation_id AND project_id = :project_id"
+    "SELECT id::text AS id, title, updated_at FROM conversations WHERE id = :conversation_id"
 )
 
 # THE PAGE IS READ ``DESC`` AND REVERSED IN PYTHON, AND THAT IS THE WHOLE POINT.
@@ -285,45 +446,59 @@ _LIST_TURNS_SQL = sa.text(
 # than reporting a stale timestamp. That re-ordering is an ACCEPTED consequence
 # (the trigger cannot tell which column changed) and is pinned by a scenario, so
 # a later change does not read it as a defect.
+#
+# `project_id` comes out of the CTE's own RETURNING, not from a second read and
+# not from anything the handler assumed: the rename body IS the listing
+# projection (`conversation-endpoints`: *"El mismo esquema es el cuerpo del
+# renombrado (PATCH), que devuelve esa misma proyeccion"*). A PATCH answering
+# with four fields while the listing answers with five would put two shapes
+# behind one response model.
 _RENAME_CONVERSATION_SQL = sa.text(
     "WITH renamed AS ( "
     "UPDATE conversations SET title = :title "
-    "WHERE id = :conversation_id AND project_id = :project_id "
-    "RETURNING id, title, updated_at "
+    "WHERE id = :conversation_id "
+    "RETURNING id, title, updated_at, project_id "
     ") "
     "SELECT r.id::text AS id, r.title, r.updated_at, "
     "(SELECT count(*) FROM conversation_messages m WHERE m.conversation_id = r.id) "
-    "AS message_count "
+    "AS message_count, "
+    "r.project_id::text AS project_id "
     "FROM renamed r"
 )
 
 # THE DELETE GATE (design D1/D2, conversation-hard-delete) — MUST run and MUST
-# match BEFORE either delete statement below. Closes all THREE axes at once:
-# ``id`` and ``project_id`` are in this WHERE clause, identity (``org_id`` +
-# ``owner_user_id``) is closed by the existing FOR ALL policy's USING clause,
-# which a plain SELECT is subject to exactly like every other read on this
-# connection. ``FOR UPDATE`` takes the row lock for the rest of THIS
+# match BEFORE either delete statement below. Identifies the row by ``id``;
+# identity (``org_id`` + ``owner_user_id``) is closed by the existing FOR ALL
+# policy's USING clause, which a plain SELECT is subject to exactly like every
+# other read on this connection.
+#
+# ITS PREDICATE MUST STAY IDENTICAL TO ``_DELETE_CONVERSATION_SQL``'s. That
+# equality is the property that replaced the collection axis in PR3c, and it is
+# the one this gate is really for — see the module docstring for why the D2
+# data-loss bug was the MISMATCH between the two halves and not the absence of
+# an axis in the child. ``FOR UPDATE`` takes the row lock for the rest of THIS
 # transaction — microseconds here, unlike ``find_own``'s deliberate omission
 # of it (that probe precedes a 5-30 s generation; this handler has no
 # generation phase). MUST NOT be "simplified" away: without it, the lock that
-# makes the ``/query`` interleave deterministic (design D3) is gone too.
+# makes the ``/query`` interleave deterministic (design D3) is gone too, and
+# ``test_delete_blocks_until_inflight_query_turn_commits_then_returns_204``
+# MUST die if it is dropped.
 #
 # Reads exactly one column (``id::text``) because this statement's only job is
 # existence + a lock, never a value the caller could instead have supplied.
 _DELETE_GATE_SQL = sa.text(
-    "SELECT id::text AS id "
-    "FROM conversations "
-    "WHERE id = :conversation_id AND project_id = :project_id "
-    "FOR UPDATE"
+    "SELECT id::text AS id FROM conversations WHERE id = :conversation_id FOR UPDATE"
 )
 
-# Statement 2 of 3 — the CHILD delete. Filtered ONLY by ``conversation_id``:
-# ``conversation_messages`` has no ``project_id`` column (see the module
-# docstring), so the project axis is closed by the gate above, not by this
-# WHERE clause. RLS still applies (``org_id`` + ``owner_user_id``), but by the
-# time this statement runs the gate has already proven this exact
-# ``(id, project_id)`` pair is the caller's own, so it is scoped in practice
-# to exactly the turns of the one conversation the gate just locked.
+# Statement 2 of 3 — the CHILD delete. Filtered ONLY by ``conversation_id``,
+# because ``conversation_messages`` has no collection column and cannot acquire
+# one (see the module docstring). That constraint is what DICTATES the identity
+# predicate of the other two statements rather than being compensated by them:
+# if the child cannot carry the axis, neither may the gate, or the two halves
+# disagree and the disagreement is the data-loss bug. RLS still applies
+# (``org_id`` + ``owner_user_id``), and by the time this statement runs the gate
+# has already proven this exact row is the caller's own under a FOR UPDATE lock,
+# so it is scoped in practice to exactly the turns of that one conversation.
 #
 # NO ``RETURNING``: the caller reads ``rowcount`` instead (``turns_deleted``),
 # which is one integer rather than N rows nobody needs the content of. NEVER
@@ -334,28 +509,59 @@ _DELETE_CONVERSATION_MESSAGES_SQL = sa.text(
     "DELETE FROM conversation_messages WHERE conversation_id = :conversation_id"
 )
 
-# Statement 3 of 3 — the PARENT delete. Repeats the gate's two-column WHERE
-# (``id`` AND ``project_id``) rather than trusting the gate's lock alone, so
-# this statement carries the same three-axis guarantee on its own terms.
-# ``RETURNING id::text`` is read back for ``DeletedConversationRef.id``, never
-# echoed from the caller's raw string (RISK-001) — same reasoning as every
-# other ``id::text`` in this module.
+# Statement 3 of 3 — the PARENT delete. Repeats the gate's predicate EXACTLY
+# rather than trusting the gate's lock alone, and "exactly" is normative: the
+# two halves of the delete MUST identify the row identically, which is what
+# ``test_delete_gate_and_parent_delete_share_the_same_identity_predicate``
+# compares. ``RETURNING id::text`` is read back for
+# ``DeletedConversationRef.id``, never echoed from the caller's raw string
+# (RISK-001) — same reasoning as every other ``id::text`` in this module.
+#
+# `scope_kind` AND `area_id` JOIN THE `RETURNING`, AND ONLY THE `RETURNING`
+# (A3, §rastro-de-auditoria-del-borrado-en-una-sola-linea-de-log). The audit
+# line used to carry the `project_id` OF THE PATH, and that segment no longer
+# exists. They are read here rather than by a fourth statement because a row
+# being deleted can only be described by the statement that deletes it, and
+# because the alternative -- reading them in the gate -- would put a value in
+# the log that a concurrent writer could have changed in between.
+#
+# The PREDICATE is untouched: adding columns to a projection is not adding an
+# axis, and `test_delete_gate_and_parent_delete_share_the_same_identity_predicate`
+# compares the WHERE clauses, not the select lists.
 _DELETE_CONVERSATION_SQL = sa.text(
-    "DELETE FROM conversations "
-    "WHERE id = :conversation_id AND project_id = :project_id "
-    "RETURNING id::text"
+    "DELETE FROM conversations WHERE id = :conversation_id "
+    "RETURNING id::text, scope_kind, area_id::text"
 )
 
 # ---- share_as_copy (identity-authz-and-areas, design §7 S3b / D10) -------- #
 #
-# STEP 1 of 2 — read the header and every turn under the SHARER's GUC, the
-# one the CALLER already set before calling this method. Unlike
-# `_FIND_OWN_CONVERSATION_SQL`, this also reads `title`: the copy needs it,
-# verbatim, with no prefix (see the port method's docstring).
+# STEP 1 of 2 — the share source header, read under the SHARER's GUC. Unlike
+# `_FIND_OWN_CONVERSATION_SQL` this also reads `title` (the copy needs it
+# verbatim, with no prefix) and THE ROW'S WHOLE DECLARED SCOPE: `collection_id`
+# plus the pair `(scope_kind, area_id)`.
+#
+# `collection_id` STAYS PROJECTED, AND ITS REASON CHANGED WITH PR5. It used to
+# be an AUTHORIZATION input — it governed the recipient's access check — and
+# that is over: the predicate is now Area+Nivel, and two subjects that match
+# exactly resolve to the SAME `area_levels` row and therefore to the same
+# grants, so there is nothing left for the collection to decide. What survives
+# is the OTHER half of the same fix: the copy's destination. With the identity
+# axis on `id` alone the request path no longer coincides with the row's
+# collection, so a copy built from the path would land in a collection whose
+# content it does not carry — the "lying row" ADR-040 rejected. Read once, here,
+# and used only to write the copy.
+#
+# `scope_kind`/`area_id` ARE PROJECTED FOR THE SAME REASON AND WERE MISSING.
+# Without them `share_as_copy` had no source value to copy, so every copy was
+# born with the column DEFAULT `'general'` — a scope WIDER than the source's and
+# with the area dropped. Legacy rows carry `collection_id` and a backfilled
+# `'general'`; every row since PR3c carries `NULL` and a real pair, so the three
+# columns are one statement about the row and are read together.
 _FIND_OWN_FOR_SHARE_SQL = sa.text(
-    "SELECT id::text AS id, title "
+    "SELECT id::text AS id, title, collection_id::text AS collection_id, "
+    "scope_kind, area_id::text AS area_id "
     "FROM conversations "
-    "WHERE id = :conversation_id AND project_id = :project_id"
+    "WHERE id = :conversation_id"
 )
 
 # Deliberately UNBOUNDED — no LIMIT. A share is a snapshot of EVERY turn that
@@ -394,10 +600,26 @@ _SWITCH_GUC_TO_RECIPIENT_SQL = sa.text(
 # `_INSERT_CONVERSATION_SQL`. Runs AFTER the GUC switch above, so `owner_user_id
 # = :owner_user_id` (the recipient) satisfies the policy's WITH CHECK against
 # the now-recipient GUC.
+#
+# `scope_kind`/`area_id` ARE NAMED EXPLICITLY, FOR THE SAME REASON
+# `_INSERT_CONVERSATION_SQL` NAMES THEM, and their absence here was a real
+# defect rather than a stylistic gap. `scope_kind` has DEFAULT `'general'`, so
+# an INSERT that omits the pair does not fail — it SUCCEEDS with a scope the
+# source never declared, and the direction is the wrong one: `'general'` is the
+# WIDER shape ("every area this Nivel reaches" against "this one area"), and the
+# area is dropped on the way. A copy is a snapshot of a conversation, so it
+# reproduces what that conversation SAID about itself; a copy that quietly
+# reclassifies itself is the "lying row" ADR-040 rejected.
+#
+# `_seed_area_conversation`'s counterpart in the tests
+# (`test_shared_copy_preserves_the_source_scope_kind_and_area`) is the killer:
+# drop either column name from this statement and the copy comes back
+# `('general', None)`.
 _INSERT_SHARED_CONVERSATION_SQL = sa.text(
     "INSERT INTO conversations "
-    "(id, org_id, project_id, owner_user_id, shared_by_user_id, title) "
-    "VALUES (:id, :org_id, :project_id, :owner_user_id, :shared_by_user_id, :title) "
+    "(id, org_id, collection_id, owner_user_id, shared_by_user_id, title, scope_kind, area_id) "
+    "VALUES (:id, :org_id, :collection_id, :owner_user_id, :shared_by_user_id, :title, "
+    ":scope_kind, CAST(:area_id AS uuid)) "
     "RETURNING id::text"
 )
 
@@ -454,7 +676,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
     def __init__(self, conn: AsyncConnection) -> None:
         self._conn = conn
 
-    async def find_own(self, conversation_id: str, project_id: str) -> ConversationRef | None:
+    async def find_own(self, conversation_id: str) -> ConversationRef | None:
         """See ``ConversationRepositoryPort.find_own`` for the full contract.
 
         Returns ``None`` both for "no such conversation" and for "somebody
@@ -463,7 +685,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         """
         result = await self._conn.execute(
             _FIND_OWN_CONVERSATION_SQL,
-            {"conversation_id": conversation_id, "project_id": project_id},
+            {"conversation_id": conversation_id},
         )
         row = result.fetchone()
         if row is None:
@@ -481,9 +703,18 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             {
                 "id": str(conversation.id),
                 "org_id": str(conversation.org_id),
-                "project_id": str(conversation.project_id),
+                # `None` and not `str(None)`: the legacy column is NULL for
+                # every row created after PR3c, and `str()` over a `None`
+                # project_id would bind the four characters "None" into a uuid
+                # column -- a DataError at best, and the kind of stringified
+                # absence that reads as populated at worst.
+                "collection_id": (
+                    str(conversation.project_id) if conversation.project_id is not None else None
+                ),
                 "owner_user_id": conversation.owner_user_id,
                 "title": conversation.title,
+                "scope_kind": conversation.scope.kind,
+                "area_id": conversation.scope.area_id,
             },
         )
         row = result.fetchone()
@@ -561,7 +792,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             )
         return InsertedMessageRef(id=str(row[0]), turn_index=int(row[1]))
 
-    async def touch(self, conversation_id: str, project_id: str) -> bool:
+    async def touch(self, conversation_id: str) -> bool:
         """See ``ConversationRepositoryPort.touch``.
 
         ``False`` is unreachable by construction (the three-column foreign key
@@ -571,12 +802,28 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         """
         result = await self._conn.execute(
             _TOUCH_CONVERSATION_SQL,
-            {"conversation_id": conversation_id, "project_id": project_id},
+            {"conversation_id": conversation_id},
         )
         return result.fetchone() is not None
 
-    async def list_own(self, project_id: str, limit: int) -> tuple[ConversationSummary, ...]:
+    async def list_own(
+        self, *, project_id: str | None, limit: int
+    ) -> tuple[ConversationSummary, ...]:
         """See ``ConversationRepositoryPort.list_own``.
+
+        ``project_id=None`` is the whole person-scoped history and MUST NOT
+        restrict; a value filters to that personal project. It is the ONLY
+        filter: A3.4 retired the collection one and put nothing in its place.
+
+        Keyword-only and without a default on purpose: the difference between
+        "every conversation of this person" and "only this project's" would be
+        invisible at the call site otherwise.
+
+        ``project_id`` is also read OFF THE ROW into the projection, never
+        defaulted. A hardcoded ``None`` there would satisfy every
+        field-enumeration and SQL-shape guard while making every conversation
+        look ungrouped, which is exactly the state in which UC-P3 offers no
+        action at all.
 
         ``limit`` is already bounded at the HTTP edge (``gt=0, le=100``); it is
         passed as a bound parameter so an out-of-range value could never reach
@@ -592,12 +839,13 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                 title=row[1],
                 updated_at=row[2],
                 message_count=int(row[3]),
+                project_id=row[4],
             )
             for row in result.fetchall()
         )
 
     async def get_own_detail(
-        self, conversation_id: str, project_id: str, limit: int, before: int | None
+        self, conversation_id: str, limit: int, before: int | None
     ) -> ConversationDetail | None:
         """See ``ConversationRepositoryPort.get_own_detail``.
 
@@ -612,7 +860,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         header = (
             await self._conn.execute(
                 _GET_CONVERSATION_SQL,
-                {"conversation_id": conversation_id, "project_id": project_id},
+                {"conversation_id": conversation_id},
             )
         ).fetchone()
         if header is None:
@@ -646,9 +894,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             turns=turns,
         )
 
-    async def rename(
-        self, conversation_id: str, project_id: str, title: str
-    ) -> ConversationSummary | None:
+    async def rename(self, conversation_id: str, title: str) -> ConversationSummary | None:
         """See ``ConversationRepositoryPort.rename``.
 
         Returns ``None`` when no visible row matched, which the caller maps to
@@ -656,7 +902,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         """
         result = await self._conn.execute(
             _RENAME_CONVERSATION_SQL,
-            {"conversation_id": conversation_id, "project_id": project_id, "title": title},
+            {"conversation_id": conversation_id, "title": title},
         )
         row = result.fetchone()
         if row is None:
@@ -666,18 +912,18 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             title=row[1],
             updated_at=row[2],
             message_count=int(row[3]),
+            project_id=row[4],
         )
 
-    async def delete_own(
-        self, conversation_id: str, project_id: str
-    ) -> DeletedConversationRef | None:
+    async def delete_own(self, conversation_id: str) -> DeletedConversationRef | None:
         """See ``ConversationRepositoryPort.delete_own``.
 
         Three ordered statements, gated (design D1/D2). The gate MUST run and
         MUST match before either delete — see ``_DELETE_GATE_SQL``'s comment
-        for why. When it does not match, this method returns immediately:
+        for why, and for why its predicate and the parent delete's MUST stay
+        identical. When it does not match, this method returns immediately:
         NEITHER delete statement is ever issued, so nothing is destroyed for
-        an unknown, foreign, already-deleted, or wrong-project id.
+        an unknown, foreign or already-deleted id.
 
         Raises:
             ConversationVanishedError: SQLSTATE 23503 on the composite FK
@@ -700,7 +946,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         try:
             gate = await self._conn.execute(
                 _DELETE_GATE_SQL,
-                {"conversation_id": conversation_id, "project_id": project_id},
+                {"conversation_id": conversation_id},
             )
         except sa_exc.DBAPIError as exc:
             if _is_lock_timeout(exc):
@@ -721,7 +967,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         try:
             result = await self._conn.execute(
                 _DELETE_CONVERSATION_SQL,
-                {"conversation_id": conversation_id, "project_id": project_id},
+                {"conversation_id": conversation_id},
             )
         except sa_exc.DBAPIError as exc:
             if _is_fk_violation(exc):
@@ -733,41 +979,70 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         row = result.fetchone()
         if row is None:
             # Unreachable by construction: the gate above just matched this
-            # EXACT (id, project_id) pair under a FOR UPDATE lock held on THIS
-            # SAME connection's transaction, so nothing could have removed or
-            # changed it since. If this ever fires, an invariant is broken and
-            # it must fail loudly rather than return a silently wrong count.
+            # EXACT id under a FOR UPDATE lock held on THIS SAME connection's
+            # transaction, and the two statements carry the same predicate, so
+            # nothing could have removed or changed it since. If this ever
+            # fires, an invariant is broken and it must fail loudly rather than
+            # return a silently wrong count.
             raise RuntimeError(
                 f"The parent-delete statement matched no row for conversation "
-                f"{conversation_id} in project {project_id} after the gate had "
-                f"just matched it under FOR UPDATE; its RETURNING clause "
-                f"produced nothing."
+                f"{conversation_id} after the gate had just matched it under "
+                f"FOR UPDATE; its RETURNING clause produced nothing."
             )
-        return DeletedConversationRef(id=str(row[0]), turns_deleted=turns_deleted)
+        return DeletedConversationRef(
+            id=str(row[0]),
+            turns_deleted=turns_deleted,
+            scope_kind=str(row[1]),
+            area_id=str(row[2]) if row[2] is not None else None,
+        )
+
+    async def find_own_for_share(self, conversation_id: str) -> ConversationShareSource | None:
+        """See ``ConversationRepositoryPort.find_own_for_share`` for the full contract.
+
+        Split out of ``share_as_copy`` because the Area+Nivel check sits BETWEEN
+        this read and the copy: it MUST reject before anything is written, and
+        it is a composition-root decision that cannot live inside the adapter.
+
+        ``ConversationScope.from_wire`` and NOT a hand-built pair: it is the one
+        place that rejects the two shapes ``conversations_scope_shape`` also
+        rejects, so a row that somehow violated the CHECK surfaces here as a
+        ``ValidationError`` instead of being copied verbatim into a second bad
+        row. Reading by NAME (``row.scope_kind``) rather than by position,
+        because this projection now has five columns and positional access turns
+        a future column reorder into a silent field swap.
+        """
+        row = (
+            await self._conn.execute(
+                _FIND_OWN_FOR_SHARE_SQL,
+                {"conversation_id": conversation_id},
+            )
+        ).fetchone()
+        if row is None:
+            return None
+        return ConversationShareSource(
+            id=str(row.id),
+            title=row.title,
+            collection_id=row.collection_id,
+            scope=ConversationScope.from_wire(kind=row.scope_kind, area_id=row.area_id),
+        )
 
     async def share_as_copy(
         self,
-        conversation_id: str,
-        project_id: str,
+        source: ConversationShareSource,
         org_id: str,
         sharer_user_id: str,
         recipient_user_id: str,
-    ) -> ConversationRef | None:
+    ) -> ConversationRef:
         """See ``ConversationRepositoryPort.share_as_copy`` for the full contract.
 
-        The caller MUST have already verified the recipient's effective
-        access to ``project_id`` (R11) — this method only copies.
+        The caller MUST have already resolved ``source`` with
+        ``find_own_for_share`` and verified that the recipient's Area and Nivel
+        match the sharer's exactly (``conversation-sharing-area-level``) — this
+        method only copies.
         """
-        # ---- STEP 1: READ under the SHARER's GUC (already set by the caller) --- #
-        header = (
-            await self._conn.execute(
-                _FIND_OWN_FOR_SHARE_SQL,
-                {"conversation_id": conversation_id, "project_id": project_id},
-            )
-        ).fetchone()
-        if header is None:
-            return None
-        title = header[1]
+        # ---- STEP 1: READ the turns under the SHARER's GUC (set by the caller) - #
+        conversation_id = source.id
+        title = source.title
 
         turns = (
             await self._conn.execute(
@@ -790,7 +1065,13 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                 {
                     "id": new_conversation_id,
                     "org_id": org_id,
-                    "project_id": project_id,
+                    # THE SOURCE ROW's DECLARED SCOPE — all three columns — never
+                    # the request path's and never the column defaults. See
+                    # `ConversationShareSource` on the port for why the copy
+                    # reproduces the row's own statement about itself.
+                    "collection_id": source.collection_id,
+                    "scope_kind": source.scope.kind,
+                    "area_id": source.scope.area_id,
                     "owner_user_id": recipient_user_id,
                     "shared_by_user_id": sharer_user_id,
                     "title": title,
