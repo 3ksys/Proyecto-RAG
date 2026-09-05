@@ -399,6 +399,286 @@ rotate:valkey-dev:
   allow_failure: false
 
 # =============================================================================
+# RESET DE DEV — DOS jobs manuales, y son DOS a propósito.
+#
+# `dev` se va a vaciar y resembrar VARIAS veces, así que el procedimiento tiene
+# que ser repetible y no un ritual a mano. El runbook está en
+# `docs/setup/reset-dev-runbook.md` (fuera de `openspec/changes/`: un runbook
+# guardado adentro de una carpeta de cambio se archiva con el cambio y el
+# próximo que lo necesita no lo encuentra — ya pasó con `runbook-reset-dev.md`).
+#
+# POR QUÉ SEPARADOS: el vaciado es IRREVERSIBLE y la siembra no. Si fueran un
+# solo job, un error en la siembra obligaría a repetir el vaciado. La siembra es
+# idempotente y se puede relanzar sola tantas veces como haga falta.
+#
+# LAS TRES GUARDAS DEL VACIADO
+#   1. `when: manual` + `if: $CI_COMMIT_BRANCH == "dev"` — el job NO EXISTE en
+#      ninguna otra rama, igual que `deploy:dev`.
+#   2. Entorno, en dos capas que no comparten fuente: el template del chart hace
+#      `fail` si `global.env != "dev"` (el manifiesto no puede ni renderizarse), y
+#      el script verifica el host, la base (preguntándosela al SERVIDOR con
+#      current_database()), el dominio de OpenSearch y el bucket contra el bloque
+#      `resetJob.expect` de values-dev.yaml, que está duplicado a mano justamente
+#      para que la comparación no sea circular.
+#   3. `RESET_CONFIRM` con el token exacto "WIPE <base>@<host>", tipeado en
+#      "Run job". SIN esa variable el Job imprime el inventario y NO TOCA NADA:
+#      correr el job sin ella ES el dry-run, y este pipeline lo reporta VERDE.
+#
+# POR QUÉ EL TRABAJO PASA POR UN JOB DE K8s Y NO CORRE ACÁ: el runner NO tiene
+# ruta al RDS ni al dominio de OpenSearch (privados de la VPC — ver la cabecera
+# de este archivo). El Job corre la imagen de la api DENTRO del cluster y hereda
+# el IRSA del ServiceAccount del backend, que es lo que le da SigV4 contra
+# OpenSearch y credenciales de S3 sin ninguna clave estática. Es el MISMO patrón
+# que `migration-job.yaml`.
+#
+# `needs: []` por la misma razón que `rotate:valkey-dev`: sin eso GitLab muestra
+# el job BLOQUEADO hasta que corran manuales de stages anteriores que en un
+# pipeline normal nunca se disparan. La imagen NO se da por sentada: se verifica
+# contra ECR con `describe-images` y se aborta con un mensaje legible si falta.
+# =============================================================================
+reset:dev-wipe:
+  stage: deploy-staging
+  image:
+    name: amazon/aws-cli:latest
+    entrypoint: [""]
+  tags:
+    - arm64
+  needs: []
+  variables:
+    AWS_REGION: us-east-1
+    AWS_DEFAULT_REGION: us-east-1
+    CLUSTER_NAME: mobeats-kb-dev
+    NAMESPACE: mobeats-kb-dev
+    RELEASE: mobeats-kb
+    K8S_MINOR: "1.34"
+    HELM_VERSION: v3.16.4
+    LOCAL_PORT: "6443"
+    KUBECONFIG: "$CI_PROJECT_DIR/.kube/config"
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: sts.amazonaws.com
+  environment:
+    name: dev
+  before_script: &reset_dev_before_script
+    - unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+    - test -n "$AWS_OIDC_ROLE_ARN"
+    - export AWS_ROLE_ARN="$AWS_OIDC_ROLE_ARN"
+    - export AWS_WEB_IDENTITY_TOKEN_FILE="$CI_PROJECT_DIR/.gitlab_oidc_token"
+    - printf "%s" "$GITLAB_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+    - mkdir -p "$CI_PROJECT_DIR/.kube"
+    # amazon/aws-cli es amazonlinux:2023 adelgazado: trae aws+curl+dnf+rpm, no tar/gzip.
+    - dnf install -y -q tar gzip
+    - curl -sLO "https://dl.k8s.io/release/$(curl -sL https://dl.k8s.io/release/stable-${K8S_MINOR}.txt)/bin/linux/arm64/kubectl"
+    - install -m 0755 kubectl /usr/local/bin/kubectl
+    - curl -sL "https://get.helm.sh/helm-${HELM_VERSION}-linux-arm64.tar.gz" | tar -xz
+    - install -m 0755 linux-arm64/helm /usr/local/bin/helm
+    # session-manager-plugin (arm64): rpm --nodeps, es un binario autocontenido.
+    - curl -sL "https://s3.amazonaws.com/session-manager-downloads/plugin/latest/linux_arm64/session-manager-plugin.rpm" -o /tmp/smp.rpm
+    - rpm -Uvh --nodeps /tmp/smp.rpm
+  script:
+    - |
+      set -euo pipefail
+      TAG="${RESET_IMAGE_TAG:-$IMAGE_TAG}"
+      : "${TAG:?IMAGE_TAG vacio y RESET_IMAGE_TAG tampoco vino}"
+
+      echo "== 1/6 == la imagen tiene que existir en ECR (fail-fast, antes del tunel)"
+      # El vaciado vive en `mobeats_kb.infrastructure.ops.reset_dev`, o sea DENTRO
+      # de `src/`, asi que viaja en cualquier imagen construida desde este commit
+      # en adelante. Una imagen anterior a este cambio NO lo tiene y el Job moriria
+      # con `No module named ...` despues de haber abierto el tunel.
+      aws ecr describe-images --region "$AWS_REGION" \
+        --repository-name "${CLUSTER_NAME}/api" --image-ids "imageTag=$TAG" >/dev/null \
+        || { echo "ERROR: no existe ${CLUSTER_NAME}/api:${TAG} en ECR. Pasa RESET_IMAGE_TAG con un tag que si exista, o espera a que build:api termine."; exit 1; }
+
+      echo "== 2/6 == tunel SSM al API server privado"
+      source scripts/eks-ssm-tunnel.sh
+
+      echo "== 3/6 == helm deps (los subcharts estan gitignoreados)"
+      helm repo add cloudnative-pg https://cloudnative-pg.github.io/charts >/dev/null
+      helm repo add opensearch https://opensearch-project.github.io/helm-charts >/dev/null
+      helm repo add valkey https://valkey.io/valkey-helm/ >/dev/null
+      helm repo add minio https://charts.min.io/ >/dev/null
+      helm repo add signoz https://charts.signoz.io >/dev/null
+      helm repo update >/dev/null
+      helm dependency update charts/mobeats-kb
+
+      echo "== 4/6 == renderizar y aplicar el Job de vaciado"
+      if [ -z "${RESET_CONFIRM:-}" ]; then
+        echo "   MODO INVENTARIO: RESET_CONFIRM esta vacio."
+        echo "   El Job va a IMPRIMIR que borraria y salir SIN tocar nada (exit 3)."
+        echo "   Para borrar de verdad: Run job -> variable RESET_CONFIRM = 'WIPE <base>@<host>'"
+      else
+        echo "   MODO DESTRUCTIVO: RESET_CONFIRM presente. Esto NO se puede deshacer."
+      fi
+      helm template "$RELEASE" charts/mobeats-kb \
+        -f charts/mobeats-kb/values-dev.yaml \
+        -n "$NAMESPACE" \
+        --set resetJob.wipeEnabled=true \
+        --set-string resetJob.confirm="${RESET_CONFIRM:-}" \
+        --set image.tag="$TAG" \
+        -s templates/reset-wipe-job.yaml > /tmp/reset-wipe.yaml
+      JOB_NAME="$(awk '/^  name: /{print $2; exit}' /tmp/reset-wipe.yaml)"
+      [ -n "$JOB_NAME" ] || { echo "ERROR: no pude derivar el nombre del Job del manifiesto"; exit 1; }
+      # Borrar el Job anterior con el MISMO tag: los campos de un Job son
+      # inmutables, asi que sin esto una segunda corrida falla en el apply — y la
+      # repetibilidad es el punto entero de estos dos jobs.
+      kubectl -n "$NAMESPACE" delete job "$JOB_NAME" --ignore-not-found --wait=true
+      kubectl -n "$NAMESPACE" apply -f /tmp/reset-wipe.yaml
+
+      echo "== 5/6 == esperar (poll explicito: kubectl wait no detecta el fallo)"
+      STATUS=""
+      for _ in $(seq 1 240); do
+        if [ "$(kubectl -n "$NAMESPACE" get job "$JOB_NAME" -o jsonpath='{.status.succeeded}' 2>/dev/null)" = "1" ]; then
+          STATUS="succeeded"; break
+        fi
+        if [ -n "$(kubectl -n "$NAMESPACE" get job "$JOB_NAME" -o jsonpath='{.status.failed}' 2>/dev/null)" ]; then
+          STATUS="failed"; break
+        fi
+        sleep 5
+      done
+
+      echo "== 6/6 == logs SIEMPRE, antes de decidir"
+      kubectl -n "$NAMESPACE" logs "job/$JOB_NAME" --tail=200 || true
+
+      POD="$(kubectl -n "$NAMESPACE" get pods -l job-name="$JOB_NAME" \
+        -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+      CODE="$(kubectl -n "$NAMESPACE" get pod "$POD" \
+        -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode}' 2>/dev/null || true)"
+      echo "estado del Job: ${STATUS:-timeout} | exit code del contenedor: ${CODE:-desconocido}"
+
+      # El exit code distingue las tres salidas que NO son un bug, y por eso se lee
+      # del pod y no del Job: un Job "failed" no dice POR QUE.
+      #   0 = vaciado hecho | 2 = una guarda se nego | 3 = sin confirmacion (dry-run)
+      case "${CODE:-x}" in
+        0)
+          [ -n "${RESET_CONFIRM:-}" ] || { echo "ERROR: el Job vacio SIN confirmacion. Eso es un bug del guard, no un exito."; exit 1; }
+          echo "VACIADO OK. Siguiente: deploy:dev (las migraciones corren sobre base limpia) y despues reset:dev-seed."
+          ;;
+        3)
+          if [ -n "${RESET_CONFIRM:-}" ]; then
+            echo "ERROR: se paso RESET_CONFIRM pero el token no coincide con el destino. Ver el log de arriba: dice el token exacto."; exit 1
+          fi
+          echo "MODO INVENTARIO COMPLETADO — no se borro nada. El listado de arriba es lo que borraria."
+          ;;
+        2) echo "ERROR: una guarda se nego (entorno, host, base, dominio o bucket). Nada fue tocado."; exit 1 ;;
+        *) echo "ERROR: el vaciado fallo o no termino. Ver los logs."; exit 1 ;;
+      esac
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "dev"'
+      when: manual
+  allow_failure: false
+
+# =============================================================================
+# Siembra de dev (manual). NO destructivo e IDEMPOTENTE: se puede relanzar solo.
+#
+# Recrea la org con el id de `auth.selfServiceOrgId` y siembra Áreas, Niveles y
+# la matriz de accesos. El chart se NIEGA a renderizar el Job si ese valor está
+# vacío: `users.org_id` tiene FK a `orgs(id)`, así que una org con otro id deja
+# el auto-aprovisionamiento fallando en el INSERT y a todo el mundo afuera.
+#
+# LOS DOS ConfigMaps NO SON UN ATAJO. `scripts/seed_tenant.py`,
+# `scripts/seed_access_matrix.py` y la matriz NO están en la imagen: el
+# Dockerfile copia `src/`, `alembic.ini` y un único script, y el contexto de
+# build es `apps/backend/` — así que `docs/requirements/` ni siquiera es
+# alcanzable desde el build. Reescribir esa lógica en un heredoc embarcaría una
+# COPIA de código que tiene tests; el ConfigMap transporta los MISMOS bytes del
+# repo, o sea el artefacto que la suite prueba.
+# =============================================================================
+reset:dev-seed:
+  stage: deploy-staging
+  image:
+    name: amazon/aws-cli:latest
+    entrypoint: [""]
+  tags:
+    - arm64
+  needs: []
+  variables:
+    AWS_REGION: us-east-1
+    AWS_DEFAULT_REGION: us-east-1
+    CLUSTER_NAME: mobeats-kb-dev
+    NAMESPACE: mobeats-kb-dev
+    RELEASE: mobeats-kb
+    K8S_MINOR: "1.34"
+    HELM_VERSION: v3.16.4
+    LOCAL_PORT: "6443"
+    KUBECONFIG: "$CI_PROJECT_DIR/.kube/config"
+    MATRIX_JSON: "docs/requirements/matriz-roles-permisos-por-area-tekiio-v1.0.0.json"
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: sts.amazonaws.com
+  environment:
+    name: dev
+  before_script: *reset_dev_before_script
+  script:
+    - |
+      set -euo pipefail
+      TAG="${RESET_IMAGE_TAG:-$IMAGE_TAG}"
+      : "${TAG:?IMAGE_TAG vacio y RESET_IMAGE_TAG tampoco vino}"
+
+      echo "== 1/6 == los tres archivos que viajan por ConfigMap tienen que existir"
+      for f in apps/backend/scripts/seed_tenant.py apps/backend/scripts/seed_access_matrix.py "$MATRIX_JSON"; do
+        [ -f "$f" ] || { echo "ERROR: falta $f en el checkout"; exit 1; }
+      done
+      aws ecr describe-images --region "$AWS_REGION" \
+        --repository-name "${CLUSTER_NAME}/api" --image-ids "imageTag=$TAG" >/dev/null \
+        || { echo "ERROR: no existe ${CLUSTER_NAME}/api:${TAG} en ECR."; exit 1; }
+
+      echo "== 2/6 == tunel SSM al API server privado"
+      source scripts/eks-ssm-tunnel.sh
+
+      echo "== 3/6 == ConfigMaps con los scripts y la matriz (bytes del repo, sin copiar logica)"
+      kubectl -n "$NAMESPACE" create configmap mobeats-kb-reset-scripts \
+        --from-file=apps/backend/scripts/seed_tenant.py \
+        --from-file=apps/backend/scripts/seed_access_matrix.py \
+        --dry-run=client -o yaml | kubectl -n "$NAMESPACE" apply -f -
+      kubectl -n "$NAMESPACE" create configmap mobeats-kb-reset-matrix \
+        --from-file="$MATRIX_JSON" \
+        --dry-run=client -o yaml | kubectl -n "$NAMESPACE" apply -f -
+
+      echo "== 4/6 == helm deps"
+      helm repo add cloudnative-pg https://cloudnative-pg.github.io/charts >/dev/null
+      helm repo add opensearch https://opensearch-project.github.io/helm-charts >/dev/null
+      helm repo add valkey https://valkey.io/valkey-helm/ >/dev/null
+      helm repo add minio https://charts.min.io/ >/dev/null
+      helm repo add signoz https://charts.signoz.io >/dev/null
+      helm repo update >/dev/null
+      helm dependency update charts/mobeats-kb
+
+      echo "== 5/6 == renderizar y aplicar el Job de siembra"
+      helm template "$RELEASE" charts/mobeats-kb \
+        -f charts/mobeats-kb/values-dev.yaml \
+        -n "$NAMESPACE" \
+        --set resetJob.seedEnabled=true \
+        --set image.tag="$TAG" \
+        -s templates/reset-seed-job.yaml > /tmp/reset-seed.yaml
+      JOB_NAME="$(awk '/^  name: /{print $2; exit}' /tmp/reset-seed.yaml)"
+      [ -n "$JOB_NAME" ] || { echo "ERROR: no pude derivar el nombre del Job"; exit 1; }
+      kubectl -n "$NAMESPACE" delete job "$JOB_NAME" --ignore-not-found --wait=true
+      kubectl -n "$NAMESPACE" apply -f /tmp/reset-seed.yaml
+
+      echo "== 6/6 == esperar, logs, y decidir"
+      STATUS=""
+      for _ in $(seq 1 120); do
+        if [ "$(kubectl -n "$NAMESPACE" get job "$JOB_NAME" -o jsonpath='{.status.succeeded}' 2>/dev/null)" = "1" ]; then
+          STATUS="succeeded"; break
+        fi
+        if [ -n "$(kubectl -n "$NAMESPACE" get job "$JOB_NAME" -o jsonpath='{.status.failed}' 2>/dev/null)" ]; then
+          STATUS="failed"; break
+        fi
+        sleep 5
+      done
+      kubectl -n "$NAMESPACE" logs "job/$JOB_NAME" --tail=200 || true
+      case "$STATUS" in
+        succeeded) echo "SIEMBRA OK. Falta bootstrap_admin para el primer Admin — ver docs/setup/reset-dev-runbook.md." ;;
+        failed) echo "ERROR: la siembra fallo. Es idempotente: corregi y relanza este mismo job."; exit 1 ;;
+        *) echo "ERROR: la siembra no termino en 10 min."; exit 1 ;;
+      esac
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "dev"'
+      when: manual
+  allow_failure: false
+
+# =============================================================================
 # Diagnóstico del worker en dev (manual, SOLO LECTURA).
 #
 # POR QUÉ EXISTE. El API server es privado, así que `kubectl` no llega ni desde una

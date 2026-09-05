@@ -167,6 +167,58 @@ migrationJob:
       memory: "640Mi"
       cpu: "500m"
 
+# Jobs de RESET de dev (vaciado + siembra). Los DOS apagados por default y los
+# DOS se niegan a renderizarse si `global.env` no es exactamente `dev`.
+#
+# Estan separados a proposito: el vaciado es irreversible y la siembra no.
+# Juntos, un error en la siembra obligaria a repetir el vaciado.
+#
+# `expect` es una DUPLICACION DELIBERADA de `externalPostgres` / `appConfig`, y
+# es lo unico que hace la verificacion de entorno no-circular: si las dos puntas
+# de la comparacion salieran del mismo valor, siempre coincidirian. Los defaults
+# son VACIOS para que falle cerrado — un chart que no declare este bloque no
+# puede vaciar nada, porque "" nunca coincide con el destino real.
+resetJob:
+  wipeEnabled: false
+  seedEnabled: false
+  # ServiceAccount PROPIO del Job de vaciado, con su propio rol IRSA. Separado
+  # del backend porque es el unico que puede borrar VERSIONES de S3, y el rol del
+  # backend NO debe poder (ver el comentario de `aws_iam_role.reset` en
+  # infra/terraform/modules/iam/main.tf). Apagado por default: en local no hay IRSA.
+  serviceAccount:
+    create: false
+    name: "mobeats-kb-reset"
+    annotations: {}
+  expect:
+    postgresHost: ""
+    database: ""
+    opensearchHost: ""
+    bucket: ""
+  # El token que el operador tiene que TIPEAR ("WIPE <base>@<host>"). Vacio =
+  # modo inventario: el Job imprime que borraria y sale sin tocar nada.
+  confirm: ""
+  # ConfigMaps que transportan `seed_tenant.py`, `seed_access_matrix.py` y la
+  # matriz de roles. Los crea `.gitlab/ci/deploy.yml` justo antes de aplicar el
+  # Job de siembra: esos tres archivos NO estan en la imagen (el contexto de
+  # build es `apps/backend/`, y la matriz vive en `docs/`, fuera de el).
+  scriptsConfigMap: "mobeats-kb-reset-scripts"
+  matrixConfigMap: "mobeats-kb-reset-matrix"
+  # La coleccion inicial. El id NO es libre como el de la org: es solo un
+  # contenedor vacio, pero fijarlo hace la siembra reproducible entre resets.
+  orgName: "Tekiio"
+  collectionId: "9b1c7a4e-2f3d-4a5b-8c6d-0e1f2a3b4c5d"
+  collectionName: "Knowledge Base"
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "50m"
+    limits:
+      # Mismo techo que el Job de migracion y por la misma razon: importar el
+      # paquete arrastra el tokenizer y langchain; el baseline medido en dev es
+      # 410 MiB.
+      memory: "640Mi"
+      cpu: "500m"
+
 # RAG engine deployment config
 rag:
   replicaCount: 1

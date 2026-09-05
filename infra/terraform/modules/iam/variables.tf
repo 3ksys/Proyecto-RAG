@@ -35,6 +35,12 @@ variable "backend_service_account" {
   default     = "mobeats-kb-backend"
 }
 
+variable "reset_service_account" {
+  description = "ServiceAccount del Job de vaciado de dev. SEPARADO del backend a propósito: es el único que puede borrar VERSIONES de S3 (ver el comentario del rol en main.tf)."
+  type        = string
+  default     = "mobeats-kb-reset"
+}
+
 variable "external_secrets_namespace" {
   description = "Namespace del External Secrets Operator."
   type        = string

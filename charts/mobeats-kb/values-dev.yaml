@@ -188,6 +188,35 @@ externalS3:
   region: "us-east-1"
   secretRef: ""             # sin secret → IRSA
 
+# --- Reset de dev (vaciado + siembra). Los dos Jobs siguen APAGADOS acá: los
+# prende el job manual del CI con `--set`, uno por vez. ---
+#
+# ESTA DUPLICACIÓN ES A PROPÓSITO Y NO SE "ARREGLA" REFERENCIANDO LOS DE ARRIBA.
+# Es la capa 2 del guard de entorno del vaciado: el destino real sale de
+# `externalPostgres`/`appConfig`, y lo ESPERADO sale de acá. Si las dos puntas
+# salieran del mismo valor, la comparación pasaría siempre y no verificaría nada.
+# Con el bloque separado, re-apuntar dev a otro RDS/dominio/bucket obliga a tocar
+# TAMBIÉN el único bloque cuyo propósito es autorizar un borrado irreversible.
+# El tercer hecho —`current_database()`— lo contesta el servidor, y es el único
+# que no sale de ningún archivo de este repo.
+resetJob:
+  # El Job de vaciado corre con SU PROPIO ServiceAccount/rol IRSA, no con el del
+  # backend: es el único que necesita `s3:DeleteObjectVersion` (el bucket raw tiene
+  # versioning) y ese permiso NO debe estar en el rol de la app — hay un requirement
+  # vivo que se apoya en que IAM impida borrar la versión anterior
+  # (`source-duplicate-detection` §raw-s3-anterior-se-conserva-siempre).
+  # El ARN sale de `terraform output iam_reset_role_arn`.
+  serviceAccount:
+    create: true
+    name: "mobeats-kb-reset"
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::828876761290:role/mobeats-kb-dev-reset-irsa
+  expect:
+    postgresHost: "mobeats-kb-dev-postgres.c034iwemktkv.us-east-1.rds.amazonaws.com"
+    database: "mobeats_kb"
+    opensearchHost: "vpc-mobeats-kb-dev-envjcnlzg7kwnw6xzzehuqetci.us-east-1.es.amazonaws.com"
+    bucket: "mobeats-kb-dev-raw"
+
 # --- In-cluster deps: TODAS OFF (managed services AWS) ---
 cloudnative-pg:
   enabled: false

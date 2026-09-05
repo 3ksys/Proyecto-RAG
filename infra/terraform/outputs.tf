@@ -109,6 +109,11 @@ output "iam_backend_role_arn" {
   value       = module.iam.backend_role_arn
 }
 
+output "iam_reset_role_arn" {
+  description = "Anotar el SA `mobeats-kb-reset` del chart (Job de vaciado de dev): eks.amazonaws.com/role-arn"
+  value       = module.iam.reset_role_arn
+}
+
 output "iam_external_secrets_role_arn" {
   description = "Anotar el SA de External Secrets: eks.amazonaws.com/role-arn"
   value       = module.iam.external_secrets_role_arn
