@@ -151,6 +151,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -172,12 +173,6 @@ from mobeats_kb.api.schemas.conversations import (
     ShareConversationResponse,
 )
 from mobeats_kb.api.schemas.problem import ProblemDetail
-from mobeats_kb.application.services.access_resolution import (
-    AreaSensitivityGrant,
-    ClassifiedCollection,
-    resolve_access,
-)
-from mobeats_kb.domain.value_objects.access import Sensitivity
 from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
     PostgresConversationRepository,
 )
@@ -202,40 +197,49 @@ _NOT_FOUND = "Conversation not found."
 _TURN_COMMITTED_MID_DELETE = (
     "A turn committed to this conversation while the delete was in progress."
 )
-_RECIPIENT_LACKS_ACCESS = "The recipient does not have access to this collection."
+# PR5 — LOS CUATRO MOTIVOS DE RECHAZO DE UNA COMPARTICION, SEPARADOS A PROPOSITO.
+#
+# El mensaje que reemplazan era UNO solo: "The recipient does not have access to
+# this collection." Decia dos cosas falsas a la vez —acusaba al destinatario de
+# algo que no es cierto, y nombraba una coleccion que ya no participa de la
+# decision— y el spec exige lo contrario: *"un error explicito que identifica la
+# causa (no coincide el Nivel)"*.
+#
+# LO QUE SE FILTRA AL DECIR LA CAUSA, Y POR QUE ES ACEPTABLE. Distinguir "otra
+# Area" de "otro Nivel" le confirma al emisor algo sobre el sujeto del
+# destinatario. No es un oraculo nuevo: para llegar aca el emisor ya tuvo que
+# nombrar un `user_id` valido de su propia organizacion. Y las dos causas que SI
+# serian un oraculo —el destinatario no existe, o no tiene sujeto— comparten el
+# mensaje generico, que es el mismo que recibe cualquier destinatario inelegible.
+_RECIPIENT_NOT_ELIGIBLE = "Sharing requires a recipient with an area and a level, like yours."
+_RECIPIENT_OTHER_AREA = "Sharing requires the recipient to be in your same area."
+_RECIPIENT_OTHER_LEVEL = "Sharing requires the recipient to be in your same level."
+_SHARER_HAS_NO_SUBJECT = "Sharing requires you to have an area and a level assigned."
 
-# R11 (design §7 S3b) — the SAME two queries `PostgresIdentityAdapter` runs on
-# every request (``_fetch_grants``/``_fetch_org_collections``), duplicated
-# here rather than reached into on that adapter's instance: this router talks
-# directly to the database for its own small queries already (module
-# docstring, same posture as ``api/routers/users.py``), and the private
-# leading-underscore methods on a DIFFERENT adapter are not this router's to
-# call. ``role_grants`` and ``collections`` are isolated by ORG ONLY (not by
-# person), so both read fine under the SHARER's already-set GUC — no GUC
-# switch needed for this check.
-# PR2b: R11 se resuelve contra el modelo nuevo. Tres consultas donde antes
-# habia dos, y la tercera no es un costo nuevo: es el SUJETO del destinatario,
-# que antes venia implicito en sus filas de `role_grants` (cada grant llevaba su
-# `user_id`) y ahora vive en `users`, porque el sujeto de `level_area_access` es
-# un NIVEL, no una persona.
-_RECIPIENT_SUBJECT_SQL = text("SELECT is_admin, level_id FROM users WHERE id = :user_id")
-# Las dos clausulas de sujeto, con el MISMO lenguaje que
-# `identity_adapter._access_profile`. La rama de Admin no es decorativa: un
-# destinatario administrador tiene `level_id NULL` y sus accesos son las filas
-# `subject_kind='admin'`; sin ella, compartirle algo daria 403 siempre.
-_RECIPIENT_GRANTS_SQL = text(
-    "SELECT area_id, sensitivity FROM level_area_access "
-    "WHERE org_id = :org_id AND ("
-    "     (subject_kind = 'level' AND subject_level_id = :level_id)"
-    "  OR (:is_admin AND subject_kind = 'admin'))"
-)
-# `sensitivity IS NOT NULL AND area_id IS NOT NULL`: una coleccion sin clasificar
-# o sin area es INALCANZABLE por construccion —ningun grant puede nombrar una
-# sensibilidad que la coleccion no tiene—, asi que filtrarla en el WHERE dice lo
-# mismo que el resolver y ahorra traerla. Es fail-closed y es deliberado.
-_ORG_COLLECTIONS_FOR_SHARE_SQL = text(
-    "SELECT id, area_id, sensitivity FROM collections "
-    "WHERE org_id = :org_id AND sensitivity IS NOT NULL AND area_id IS NOT NULL"
+# EL SUJETO DE UNA PERSONA — Area y Nivel — EN UNA SOLA LECTURA.
+#
+# `users` NO tiene `area_id`: el Area se DERIVA del Nivel (`api/routers/users.py`
+# dice por que — dos fuentes para el mismo hecho divergen). Aca el `COALESCE`
+# con la Sub-area de ese otro SELECT sobra, y su ausencia es deliberada: esta
+# consulta solo alimenta un predicado que YA exige un Nivel, asi que la rama en
+# la que la Sub-area ganaria —usuario sin Nivel— es justamente la que se
+# rechaza. Traerla haria expresable un "Area sin Nivel" que este predicado no
+# puede aceptar.
+#
+# `is_admin` viaja aunque el LEFT JOIN ya deje `area_id`/`level_number` en NULL
+# para un Admin (`users_subject_shape` prohibe que un Admin tenga Nivel). No es
+# redundancia defensiva: sin el, "Admin" y "Miembro todavia sin sujeto" llegarian
+# indistinguibles, y son dos estados con causas y arreglos opuestos.
+#
+# LEFT JOIN y no JOIN: un usuario sin Nivel tiene que devolver UNA fila que dice
+# "sin sujeto", no CERO filas. Con `JOIN`, esa persona seria indistinguible de un
+# `user_id` inexistente, y las dos ya comparten respuesta HTTP pero no deberian
+# compartir camino de codigo — el `None` de "no existe" es el unico que puede
+# significar tambien "de otra organizacion" (RLS).
+_SHARE_SUBJECT_SQL = text(
+    "SELECT u.is_admin, lv.area_id::text AS area_id, lv.level_number "
+    "FROM users u LEFT JOIN area_levels lv ON lv.id = u.level_id "
+    "WHERE u.id = :user_id"
 )
 
 _AUTH_RESPONSES: dict[int | str, dict[str, object]] = {
@@ -735,99 +739,118 @@ async def delete_conversation(
     return Response(status_code=204)
 
 
-async def _recipient_has_project_access(
-    conn: AsyncConnection, *, org_id: str, project_id: str, recipient_user_id: str
-) -> bool:
-    """R11 (design §7 S3b): does ``recipient_user_id``'s EFFECTIVE grant set include ``project_id``?
+@dataclass(frozen=True)
+class _ShareSubject:
+    """The Area+Nivel identity of one party to a share. NEVER a partial one.
 
-    ``project_id`` here is THE SOURCE ROW's ``collection_id``, resolved by
-    ``find_own_for_share`` — never the request path's. The caller enforces that;
-    this function only answers the question it is asked. See
-    ``share_conversation``'s docstring for the sensitivity downgrade that
-    passing the path would open.
-
-    This is an AUTHORIZATION decision, not a form check — the FK
-    ``(project_id, org_id)`` on ``conversations`` is satisfied by ANY project
-    of the org, so without this the copy would be created without complaint
-    and the recipient would read a collection their grant never included
-    (privilege escalation, silent: a correct-looking 201 that leaks
-    knowledge). It is also the ONE check RLS cannot make on our behalf: the
-    RECIPIENT's own policy validates who OWNS a row after it exists, never
-    whether they DESERVED it.
-
-    Reuses ``resolve_access`` — the exact same pure resolution rule identity
-    resolution runs on every request — rather than re-deriving "does this grant
-    cover this collection" by hand. That reuse is the structural guarantee
-    behind R11: there is no second implementation of "what can this person see"
-    that could drift from the one ``/me`` and the retrieval filter share.
-
-    PR2b: la regla reusada dejo de ser ``resolve_effective_grants``
-    (most-specific-wins sobre ``role_grants``) y pasó a ser ``resolve_access``
-    (union sin jerarquia sobre ``level_area_access``). No es un renombre: la
-    regla vieja presuponia un ORDEN entre alcances para decidir cual gana, y en
-    el modelo nuevo no hay ningun orden que decidir.
-
-    Read under the SHARER's already-set GUC: ``level_area_access``,
-    ``collections`` and ``users`` are isolated by ORG ONLY, not by person, so
-    this is an ordinary read of the sharer's own organization's rows and needs
-    no GUC switch.
-
-    UN DESTINATARIO SIN FILA EN ``users`` DA ``False``, NO UNA EXCEPCION.
-    No puede pasar bajo el flujo normal —el ``user_id`` viene de una busqueda en
-    el directorio, que lee la misma tabla— pero si pasara, "no tiene acceso" es
-    la respuesta segura y produce el mismo 403 que cualquier otro destinatario
-    sin grants. Un ``AttributeError`` seria un 500 sobre una decision de
-    autorizacion, que es peor de dos maneras: no deniega explicitamente y
-    filtra que el usuario no existe.
+    Both fields or no object at all: ``_share_subject`` returns ``None`` for an
+    Admin, for somebody with no Nivel, and for a user id that resolves to no
+    visible row. Making "half a subject" unrepresentable is what keeps the
+    predicate from comparing a present Area against an absent one and calling
+    that a match — the same reason ``ConversationScope`` refuses its two illegal
+    shapes instead of trusting callers.
     """
-    subject = (await conn.execute(_RECIPIENT_SUBJECT_SQL, {"user_id": recipient_user_id})).first()
-    if subject is None:
-        return False
-    is_admin = bool(subject.is_admin)
-    level_id = None if subject.level_id is None else str(subject.level_id)
-    if not is_admin and level_id is None:
-        # Sin sujeto asignado no hay ninguna fila que traer: `subject_level_id =
-        # NULL` no matchea nada y la rama de Admin esta apagada. Se corta acá
-        # para no pagar dos consultas cuyo resultado ya se conoce.
-        return False
 
-    grant_rows = (
-        await conn.execute(
-            _RECIPIENT_GRANTS_SQL,
-            {"org_id": org_id, "level_id": level_id, "is_admin": is_admin},
-        )
-    ).all()
-    grants = tuple(
-        AreaSensitivityGrant(area_id=str(area_id), sensitivity=Sensitivity(sensitivity))
-        for area_id, sensitivity in grant_rows
-    )
+    area_id: str
+    level_number: int
 
-    collection_rows = (await conn.execute(_ORG_COLLECTIONS_FOR_SHARE_SQL, {"org_id": org_id})).all()
-    collections = tuple(
-        ClassifiedCollection(
-            collection_id=str(collection_id),
-            area_id=str(area_id),
-            sensitivity=Sensitivity(sensitivity),
-        )
-        for collection_id, area_id, sensitivity in collection_rows
-    )
 
-    return project_id in resolve_access(grants=grants, collections=collections).collection_ids
+async def _share_subject(conn: AsyncConnection, *, user_id: str) -> _ShareSubject | None:
+    """The Area and Nivel of ``user_id``, or ``None`` when there is no subject to compare.
+
+    ``None`` covers FOUR situations on purpose, and the caller MUST treat them
+    identically: no visible ``users`` row (unknown id, or another organization —
+    RLS makes those indistinguishable and that is deliberate), an Admin (§3: no
+    Area and no Nivel, so nothing can match), a Miembro with no Nivel assigned
+    yet (the normal state of a self-provisioned account since PR2a), and a Nivel
+    id that resolves to no ``area_levels`` row.
+
+    Read under the caller's already-set GUC. ``users`` and ``area_levels`` are
+    isolated by ORG ONLY, not by person, so this is an ordinary read of the
+    caller's own organization and needs no GUC switch.
+    """
+    row = (await conn.execute(_SHARE_SUBJECT_SQL, {"user_id": user_id})).first()
+    if row is None or bool(row.is_admin):
+        return None
+    if row.area_id is None or row.level_number is None:
+        return None
+    return _ShareSubject(area_id=str(row.area_id), level_number=int(row.level_number))
+
+
+async def _share_refusal(
+    conn: AsyncConnection, *, sharer_user_id: str, recipient_user_id: str
+) -> str | None:
+    """The 403 detail for this share, or ``None`` when it is allowed.
+
+    ``conversation-sharing-area-level §compartir-exige-coincidencia-exacta-de-area-y-nivel``:
+    a conversation MAY be shared ONLY with somebody whose Area AND Nivel match
+    the sharer's exactly. Matching on one of the two is not a partial pass, it
+    is a refusal.
+
+    THIS REPLACED THE COLLECTION CHECK RATHER THAN JOINING IT, AND THE REASON IS
+    THAT THE OLD CHECK BECAME UNREACHABLE
+    ------------------------------------------------------------------------
+    R11 used to ask whether the SOURCE ROW's collection was inside the
+    recipient's effective set. Two subjects that match exactly on (Area, Nivel)
+    resolve to the SAME ``area_levels`` row — ``UNIQUE (org_id, area_id,
+    level_number)`` leaves no second row to resolve to — and ``level_area_access``
+    is keyed by ``subject_level_id``, so their grant sets are IDENTICAL BY
+    CONSTRUCTION. The collection question therefore cannot answer "no" for
+    anybody this predicate answers "yes" for, and a branch no legal input can
+    reach is not a guard: it is a comment that compiles, plus two tests that
+    would pass for a reason other than their name.
+
+    The single case the old check refused and this one allows is a sharer
+    sharing a row whose collection THEIR OWN Nivel no longer reaches. That is
+    the accepted, documented snapshot risk of
+    §compartir-es-snapshot-y-el-riesgo-esta-aceptado, not a hole opened quietly.
+
+    It is also the check that made the capability WORK AGAIN. Every conversation
+    created since PR3c carries ``collection_id IS NULL`` (design.md Addendum 2:
+    ``POST /query`` binds ``None`` unconditionally and it is the only writer), so
+    the transitional ``if source.collection_id is None: raise 403`` refused 100%
+    of new conversations — with a message that blamed the recipient.
+
+    THE TWO CONJUNCTS ARE COMPARED SEPARATELY, NOT AS ONE ``level_id`` EQUALITY.
+    Comparing the ids would be logically equivalent (see above) and strictly
+    worse to verify: a single expression has no half to remove, so neither
+    "relax the Nivel, keep the Area" nor its mirror would be an expressible
+    mutation, and the two scenarios the spec writes separately would share one
+    killer. Written apart, each conjunct has its own.
+
+    Returns:
+        ``None`` when the share is authorized; otherwise the exact ``detail``
+        string for the 403.
+    """
+    sharer = await _share_subject(conn, user_id=sharer_user_id)
+    if sharer is None:
+        # The CALLER has no Area/Nivel — an Admin, or a Miembro nobody has
+        # assigned yet. Said plainly rather than folded into the recipient's
+        # message: this one is actionable by the person reading it.
+        return _SHARER_HAS_NO_SUBJECT
+    recipient = await _share_subject(conn, user_id=recipient_user_id)
+    if recipient is None:
+        return _RECIPIENT_NOT_ELIGIBLE
+    if sharer.area_id != recipient.area_id:
+        return _RECIPIENT_OTHER_AREA
+    if sharer.level_number != recipient.level_number:
+        return _RECIPIENT_OTHER_LEVEL
+    return None
 
 
 @router.post(
     "/projects/{project_id}/conversations/{conversation_id}/share",
     status_code=201,
     response_model=ShareConversationResponse,
-    summary="Copy one of the caller's own conversations to a recipient with collection access",
+    summary="Copy one of the caller's own conversations to a recipient in the same area and level",
     tags=["conversations"],
     responses={
         **_AUTH_AND_NOT_FOUND_RESPONSES,
         403: {
             "model": ProblemDetail,
             "description": (
-                "Forbidden — the recipient's effective grant set does not include "
-                "this collection (R11)"
+                "Forbidden — no `compartir_conversaciones`, or the recipient's area and "
+                "level do not match the sharer's exactly"
             ),
         },
     },
@@ -849,46 +872,46 @@ async def share_conversation(
     which is exactly what separates it from the other four routes, where the
     boundary that matters is ``owner_user_id`` under RLS.
 
-    The RECIPIENT's access is a separate check further down (R11) and it is NOT
-    this permission: holding ``compartir_conversaciones`` lets you share, it does
-    not decide who may receive.
+    WHO MAY RECEIVE is a separate check further down and it is NOT this
+    permission: holding ``compartir_conversaciones`` lets you share, it does not
+    decide who may receive.
 
     THREE-STEP COMPOSITION, ALL INSIDE ONE TRANSACTION UNDER THE SHARER'S GUC:
 
-    1. ``find_own`` — is this conversation actually the CALLER's own, visible
-       under their policy? ``None`` means unknown or somebody else's, and
-       BOTH answer 404, never 403, for the standard existence-oracle reason
+    1. ``find_own_for_share`` — is this conversation actually the CALLER's own,
+       visible under their policy? ``None`` means unknown or somebody else's,
+       and BOTH answer 404, never 403, for the standard existence-oracle reason
        (see ``_canonical_conversation_id``'s neighbours above). Checked
        FIRST, so a request for a foreign/unknown conversation always 404s
-       regardless of the recipient's access — the two checks below never run
-       for a conversation the caller could not see anyway.
-    2. ``_recipient_has_project_access`` (R11) — MUST run, and MUST reject
-       with 403 and write NOTHING, before any copy is attempted. This is the
-       check task 5.6's mutation targets.
+       regardless of the recipient's subject — the checks below never run for a
+       conversation the caller could not see anyway.
+    2. ``_share_refusal`` — Area AND Nivel must match EXACTLY
+       (``conversation-sharing-area-level``). MUST run, and MUST reject with 403
+       and write NOTHING, before any copy is attempted. This is what the two
+       named mutations of PR5 target: relax either conjunct and one of the two
+       rejection tests goes red.
     3. ``repo.share_as_copy`` — the two-GUC-phase copy (R12: turn_index
        preserved verbatim). See the port method's docstring for the full
        mechanism.
 
-    THE COLLECTION THAT GOVERNS BOTH STEPS 2 AND 3 IS THE SOURCE ROW'S, NEVER
-    THE PATH'S (PR3c), AND IT IS A SENSITIVITY BOUNDARY. While step 1 matched
-    the pair ``(id, collection_id)`` the path was FORCED to equal the row's
-    collection, so using ``project_id`` here was safe by accident. With identity
-    on ``id`` alone that coupling is gone: a sharer holding ``HIGH`` and ``LOW``
-    could ``POST /projects/LOW/conversations/{id-in-HIGH}/share`` to a recipient
-    who only holds ``LOW``, the check would pass against ``LOW``, and the copy
-    would land in ``LOW`` carrying ``HIGH``'s content — content from a
-    collection the recipient was never granted. Fixing only the DESTINATION
-    leaves the same hole with the opposite shape (recipient validated against
-    ``LOW``, copy created in ``HIGH``), so BOTH halves read
-    ``source.collection_id``, which is read exactly once.
+    PR5 REPLACED THE PREDICATE OF STEP 2; IT DID NOT ADD TO IT. Step 2 used to
+    ask whether the SOURCE ROW's collection was in the recipient's effective
+    set, with a transitional ``if source.collection_id is None: raise 403`` in
+    front of it. That pair had stopped working: since PR3c every conversation
+    ``POST /query`` creates carries ``collection_id IS NULL`` (design.md
+    Addendum 2 — the scope moved to ``(scope_kind, area_id)``), so the guard
+    refused 100% of new conversations and did it with a message that blamed the
+    recipient. ``_share_refusal``'s docstring carries the argument for why the
+    collection check is now unreachable rather than merely redundant.
 
-    A GENERAL CONVERSATION (``collection_id IS NULL``) IS REFUSED HERE, not
-    resolved by falling back to the path — that fallback IS the downgrade
-    above. Sharing a General conversation is governed by
-    ``conversation-sharing-area-level`` (area AND level must match exactly),
-    which is a capability this unit does not implement. Fail closed with the
-    same 403 as any other unverifiable recipient: a share whose authorization
-    cannot be evaluated MUST NOT be performed.
+    THE DECLARED SCOPE THE COPY CARRIES IS STILL THE SOURCE ROW'S, NEVER THE
+    PATH'S (PR3c), and that half of the fix survives untouched — it just stopped
+    being an AUTHORIZATION input and became FIDELITY. With identity on ``id``
+    alone the URL's collection need not equal the row's, so a copy built from the
+    path would land in a collection whose content it does not carry: the "lying
+    row" ADR-040 rejected. ``share_as_copy`` therefore reproduces all three
+    columns of the source's declared scope — ``collection_id`` (legacy rows),
+    ``scope_kind`` and ``area_id`` (every row since PR3c) — from ``source``.
     """
     canonical_id = _canonical_conversation_id(conversation_id)
     async with sm() as session, session.begin():
@@ -900,18 +923,13 @@ async def share_conversation(
         if source is None:
             raise HTTPException(404, detail=_NOT_FOUND)
 
-        if source.collection_id is None:
-            # General: no collection to verify the recipient against, and the
-            # path MUST NOT stand in for one. See the docstring above.
-            raise HTTPException(403, detail=_RECIPIENT_LACKS_ACCESS)
-
-        if not await _recipient_has_project_access(
+        refusal = await _share_refusal(
             conn,
-            org_id=claims.org_id,
-            project_id=source.collection_id,
+            sharer_user_id=claims.sub,
             recipient_user_id=body.recipient_user_id,
-        ):
-            raise HTTPException(403, detail=_RECIPIENT_LACKS_ACCESS)
+        )
+        if refusal is not None:
+            raise HTTPException(403, detail=refusal)
 
         copy_ref = await repo.share_as_copy(
             source=source,

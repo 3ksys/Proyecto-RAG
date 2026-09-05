@@ -19,13 +19,23 @@ PARAMETER (design §7 S3b)
 -----------------------------------------------------------------------------
 ``GET /users`` and ``GET /users/directory`` are separate endpoints with
 separate FastAPI dependencies on purpose. A single endpoint gated by a query
-parameter (e.g. ``?purpose=recipients``) that changes the authorization level
-is exactly the kind of branch a future refactor deletes without noticing —
-the two endpoints below cannot be collapsed into one by a mechanical change,
-they would have to be deliberately merged AND have someone re-derive the
-authorization split by hand. Same "molde" as ``GET /projects``
-(``api/routers/projects.py``) for the directory: authenticated, not nested
-under a project_id, so it does not touch the ``require()`` guardrail either.
+parameter that changes the AUTHORIZATION LEVEL is exactly the kind of branch a
+future refactor deletes without noticing — the two endpoints below cannot be
+collapsed into one by a mechanical change, they would have to be deliberately
+merged AND have someone re-derive the authorization split by hand. Same "molde"
+as ``GET /projects`` (``api/routers/projects.py``) for the directory:
+authenticated, not nested under a project_id, so it does not touch the
+``require()`` guardrail either.
+
+THAT ARGUMENT USED TO NAME ``?purpose=recipients`` AS ITS EXAMPLE, AND PR5 ADDED
+A ``purpose`` PARAMETER — so the distinction has to be stated rather than left
+looking like a contradiction. What the paragraph rejects is a parameter that
+decides WHO MAY CALL. ``/users/directory``'s ``purpose`` decides WHICH ROWS COME
+BACK, under one authorization level that never varies with it, and it only ever
+NARROWS: ``share_recipients`` is a strict subset of the default listing. The
+failure mode the rejection protects against — a refactor collapsing two
+authorization levels into one — is not reachable through a parameter that has no
+authorization branch to collapse.
 
 ``GET /users`` and ``POST /users`` are NOT nested under ``/projects/{project_id}``
 — they are org-scoped resources, so
@@ -47,9 +57,9 @@ this module no longer touches it at all.)
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import Row, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
@@ -192,6 +202,53 @@ _UPDATE_USER_SUBJECT_SQL = text(
 )
 _DIRECTORY_SQL = text(
     "SELECT id, display_name, email FROM users WHERE status = 'active' ORDER BY display_name"
+)
+# PR5 — EL MISMO ENDPOINT EN MODO BUSCADOR DE DESTINATARIOS.
+#
+# `conversation-sharing-area-level §el-buscador-de-destinatarios-filtra-server-side`
+# y el delta de `api-endpoints`: el filtro `Area = X AND Nivel = Y` MUST correr
+# EN EL SERVIDOR, y el listado completo de usuarios de otras areas y niveles
+# MUST NOT viajar al navegador *"ni siquiera marcado como no elegible"*. Un
+# filtro del lado del cliente satisface al picker y le regala el organigrama a
+# cualquiera que abra la pestania de red.
+#
+# EL AREA Y EL NIVEL SALEN DEL LLAMANTE, NO DE PARAMETROS DEL CLIENTE. El spec de
+# la capability describe el escenario del frontend diciendo que la peticion
+# "lleva el area y el nivel como parametros del servidor"; el delta de
+# `api-endpoints` —que es el que norma el MECANISMO— dice "filtrarse server-side
+# por Area y Nivel DEL LLAMANTE". Se implementa lo segundo: un filtro que el
+# cliente elige es un filtro que el cliente puede cambiar, y entonces no filtra
+# nada. La contradiccion queda reportada, no resuelta en silencio.
+#
+# `me` SE RESUELVE EN LA MISMA SENTENCIA, y no en una consulta previa cuyo
+# resultado despues se pasa como parametro: dos consultas dejan una ventana en la
+# que el sujeto leido y el comparado pueden diferir, y sobre todo dejan al
+# llamante la obligacion de no confundirse de valor. Aca el motor compara la
+# fila del llamante contra las candidatas y no hay ningun valor intermedio que
+# alguien pueda pasar mal.
+#
+# `u.id <> me.id`: uno no es destinatario de si mismo. Compartirse una
+# conversacion produce una segunda copia de algo que ya se tiene, con
+# `shared_by_user_id` apuntando al propio dueño.
+#
+# JOIN y no LEFT JOIN en los dos lados: sin Nivel no hay sujeto que comparar, ni
+# del lado del llamante (un Admin no puede compartir) ni del lado de la
+# candidata (un usuario sin asignar todavia no es destinatario de nadie). Cero
+# filas es la respuesta correcta y fail-closed para los dos casos.
+_DIRECTORY_SHARE_RECIPIENTS_SQL = text(
+    """
+    SELECT u.id, u.display_name, u.email
+      FROM users u
+      JOIN area_levels lv    ON lv.id = u.level_id
+      JOIN users me          ON me.id = :caller_id
+      JOIN area_levels me_lv ON me_lv.id = me.level_id
+     WHERE u.status = 'active'
+       AND NOT u.is_admin
+       AND u.id <> me.id
+       AND lv.area_id      = me_lv.area_id
+       AND lv.level_number = me_lv.level_number
+     ORDER BY u.display_name
+    """
 )
 
 
@@ -567,22 +624,48 @@ async def assign_user_subject(
     responses={401: {"model": ProblemDetail, "description": "Not authenticated"}},
 )
 async def list_users_directory(
+    purpose: Literal["directory", "share_recipients"] = Query(
+        "directory",
+        description=(
+            "`share_recipients` filters the payload server-side to the caller's own "
+            "area and level — the share modal's recipient search (UC-R3)."
+        ),
+    ),
     claims: Claims = Depends(get_current_claims),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> ListUsersDirectoryResponse:
     """spec api-endpoints §get-users-directory-solo-autenticado-sin-datos-sensibles (R10).
 
     Authenticated only — deliberately NOT ``require()`` nor ``require_org()``:
-    a viewer must be able to pick a share recipient, so this cannot demand
+    a Miembro must be able to pick a share recipient, so this cannot demand
     ADMIN, and it must never be confused with ``GET /users`` (see module
     docstring). ``UserDirectoryItem`` declares ONLY id/display_name/email —
     role, status and idp_subject are omitted BY CONSTRUCTION, not by
     discipline.
+
+    ``purpose`` IS A MODE, NOT A FLAG, AND IT DEFAULTS TO THE OLD BEHAVIOUR.
+    The delta writes the requirement as conditional — *"el directorio MUST
+    filtrarse server-side por Area y Nivel del llamante CUANDO se lo usa para
+    elegir destinatario"* — and keeps its two pre-existing scenarios ("any
+    authenticated user gets 200", "the payload omits role/status/idp_subject")
+    unchanged. Filtering unconditionally would have quietly rewritten both:
+    the second one uses "un token valido cualquiera", and an Admin caller has
+    no Nivel, so under an unconditional filter that test would assert over an
+    EMPTY list and pass while verifying nothing.
+
+    ``Literal`` and not ``str``: an unknown value is a 422 from FastAPI rather
+    than a silent fall-through to the unfiltered branch. A typo in the query
+    string MUST NOT be the way the full directory leaks.
     """
     async with sm() as session, session.begin():
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
-        rows = (await conn.execute(_DIRECTORY_SQL)).all()
+        if purpose == "share_recipients":
+            rows = (
+                await conn.execute(_DIRECTORY_SHARE_RECIPIENTS_SQL, {"caller_id": claims.sub})
+            ).all()
+        else:
+            rows = (await conn.execute(_DIRECTORY_SQL)).all()
 
     return ListUsersDirectoryResponse(
         users=[

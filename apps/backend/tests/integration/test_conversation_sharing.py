@@ -431,10 +431,20 @@ async def _read_shared_by(
 async def test_share_conversation_with_recipient_having_project_access_creates_copy(
     owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
 ) -> None:
-    """spec §Scenario: compartir a un destinatario con acceso a la collection crea la copia."""
+    """spec §Scenario: compartir a un destinatario con acceso a la collection crea la copia.
+
+    PR5: THE SHARER NOW NEEDS A SUBJECT TOO, and that is the predicate change,
+    not a fixture tweak. Sharing is no longer "does the recipient reach this
+    collection" but "are the two people in the SAME Area and the SAME Nivel"
+    (``conversation-sharing-area-level``), so a sharer with no Nivel at all can
+    no longer share with anybody. ``_insert_collection_grant`` puts both on the
+    collection's own Nivel 1, which is the same ``area_levels`` row for both —
+    exactly the match the predicate asks for.
+    """
     project_id = await _insert_project(owner_conn, name="Share happy path")
     sharer = await _insert_user(owner_conn, email="sharer-happy@example.com")
     recipient = await _insert_user(owner_conn, email="recipient-happy@example.com")
+    await _insert_collection_grant(owner_conn, user_id=sharer, project_id=project_id)
     await _insert_collection_grant(owner_conn, user_id=recipient, project_id=project_id)
 
     conversation_id = await _seed_conversation(
@@ -474,17 +484,28 @@ async def test_share_conversation_to_recipient_without_project_access_rejected_a
 ) -> None:
     """spec §Scenario: compartir sin acceso a la collection es rechazado y no inserta nada (R11).
 
-    NAMED MUTATION (task 5.6): removing the recipient-effective-set check
-    before the INSERT MUST make this test fail — the FK ``(project_id,
-    org_id)`` on ``conversations`` is satisfied by ANY project in the org, so
-    without the check the copy is created without complaint and a 201 that
-    leaks knowledge of a collection the recipient's grant never included.
+    NAMED MUTATION (task 5.6): removing the recipient check before the INSERT
+    MUST make this test fail — the FK ``(project_id, org_id)`` on
+    ``conversations`` is satisfied by ANY project in the org, so without the
+    check the copy is created without complaint and a 201 that leaks knowledge
+    of a collection the recipient was never meant to reach.
+
+    PR5 CHANGED WHAT "SIN ACCESO" MEANS HERE, AND THE NAME IS NOW OLDER THAN THE
+    PREDICATE. The refusal is no longer "the recipient's effective collection set
+    does not contain the source row's collection" — it is "the recipient has no
+    Area and no Nivel at all", i.e. an unassigned user, which is the normal state
+    of a freshly self-provisioned account (PR2a). That is still the fail-closed
+    direction the scenario exists to pin, and it is still the case a missing
+    recipient check would turn into a 201, so the test keeps its teeth; what it
+    no longer describes is the collection. The sharer DOES get a subject now, so
+    the 403 is attributable to the recipient and not to the caller.
     """
     project_id = await _insert_project(owner_conn, name="Share without access")
     sharer = await _insert_user(owner_conn, email="sharer-noaccess@example.com")
     recipient = await _insert_user(owner_conn, email="recipient-noaccess@example.com")
-    # Deliberadamente NINGUN acceso para `recipient`: sin Nivel y sin fila en
-    # `level_area_access`, su conjunto resuelto es vacio. Es el negativo de R11.
+    await _insert_collection_grant(owner_conn, user_id=sharer, project_id=project_id)
+    # Deliberadamente NINGUN sujeto para `recipient`: sin Nivel, no tiene ni Area
+    # ni Nivel que puedan coincidir con los del sharer. Es el negativo fail-closed.
 
     conversation_id = await _seed_conversation(
         owner_conn, owner_user_id=sharer, project_id=project_id, title="Not shareable"
@@ -563,6 +584,7 @@ async def test_shared_conversation_copy_preserves_turn_index_sequence(
     project_id = await _insert_project(owner_conn, name="Turn index sequence")
     sharer = await _insert_user(owner_conn, email="sharer-seq@example.com")
     recipient = await _insert_user(owner_conn, email="recipient-seq@example.com")
+    await _insert_collection_grant(owner_conn, user_id=sharer, project_id=project_id)
     await _insert_collection_grant(owner_conn, user_id=recipient, project_id=project_id)
 
     conversation_id = await _seed_conversation(
@@ -625,6 +647,7 @@ async def test_shared_conversation_copy_preserves_null_answer_turn(
     project_id = await _insert_project(owner_conn, name="Null answer copy")
     sharer = await _insert_user(owner_conn, email="sharer-null@example.com")
     recipient = await _insert_user(owner_conn, email="recipient-null@example.com")
+    await _insert_collection_grant(owner_conn, user_id=sharer, project_id=project_id)
     await _insert_collection_grant(owner_conn, user_id=recipient, project_id=project_id)
 
     conversation_id = await _seed_conversation(
@@ -669,6 +692,7 @@ async def test_shared_conversation_copy_records_shared_by_user_id(
     project_id = await _insert_project(owner_conn, name="Records shared_by")
     sharer = await _insert_user(owner_conn, email="sharer-records@example.com")
     recipient = await _insert_user(owner_conn, email="recipient-records@example.com")
+    await _insert_collection_grant(owner_conn, user_id=sharer, project_id=project_id)
     await _insert_collection_grant(owner_conn, user_id=recipient, project_id=project_id)
 
     conversation_id = await _seed_conversation(
@@ -740,6 +764,7 @@ async def test_recipient_can_continue_shared_copy_without_affecting_original(
     project_id = await _insert_project(owner_conn, name="Continue the copy")
     sharer = await _insert_user(owner_conn, email="sharer-continue@example.com")
     recipient = await _insert_user(owner_conn, email="recipient-continue@example.com")
+    await _insert_collection_grant(owner_conn, user_id=sharer, project_id=project_id)
     await _insert_collection_grant(owner_conn, user_id=recipient, project_id=project_id)
 
     conversation_id = await _seed_conversation(
@@ -907,85 +932,10 @@ async def _read_collection_id(
 
 
 # ---------------------------------------------------------------------------
-# PR3c — the collection that governs a share comes from the SOURCE ROW
-# (spec §compartir-conversacion-copia-verificando-acceso-del-destinatario-a-la-collection)
+# PR3c/PR5 — the DECLARED SCOPE the copy carries comes from the SOURCE ROW
+# (spec §compartir-conversacion-copia-verificando-acceso-del-destinatario-a-la-collection
+#  for the collection half; `conversation-sharing-area-level` for the predicate)
 # ---------------------------------------------------------------------------
-
-
-async def test_share_from_a_lower_collection_path_does_not_downgrade_the_copy(
-    owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
-) -> None:
-    """spec §Scenario: compartir desde el path de una colección más baja no degrada la sensibilidad.
-
-    THE sensitivity boundary the identity-axis move opens, and the reason the
-    fix is TWO-sided. While the conversation was read by the pair
-    ``(id, collection_id)``, the path was FORCED to equal the row's collection,
-    so validating the recipient against the path was safe by accident. With
-    identity on ``id`` alone that coupling is gone: A holds ``HIGH`` and
-    ``LOW``, B holds only ``LOW``, and
-    ``POST /projects/LOW/conversations/{id-in-HIGH}/share`` would match by id,
-    check B against ``LOW``, and land HIGH's content in LOW. Content from a
-    collection B was never granted.
-
-    Writing only the DESTINATION from the source row does not close it: the
-    recipient would still be validated against ``LOW`` and the copy would be
-    created in ``HIGH``, which is the same leak with the opposite shape (B now
-    owning a HIGH row). Both halves MUST read the source row's collection, and
-    this test is red for either half alone.
-
-    Invisible to the whole suite before this test: the two pre-existing share
-    scenarios use a path that equals the row's collection, so they pass with the
-    correct implementation AND with the broken one.
-    """
-    high = await _insert_project(owner_conn, name="High sensitivity")
-    low = await _insert_project(owner_conn, name="Low sensitivity")
-    sharer = await _insert_user(owner_conn, email="sharer-downgrade@example.com")
-    recipient = await _insert_user(owner_conn, email="recipient-downgrade@example.com")
-
-    # A holds LOW (which authorizes the route) and HIGH; B holds LOW only.
-    # A sits on a Nivel of their OWN: widening a SHARED Nivel would widen B too,
-    # and the test would then be measuring its own fixture (it did, once — see
-    # `_grant_on_a_private_level`).
-    await _grant_on_a_private_level(owner_conn, user_id=sharer, project_id=low)
-    await _grant_extra_collection(owner_conn, user_id=sharer, project_id=high)
-    await _insert_collection_grant(owner_conn, user_id=recipient, project_id=low)
-
-    conversation_id = await _seed_conversation(
-        owner_conn, owner_user_id=sharer, project_id=high, title="Lives in HIGH"
-    )
-    await _seed_turn(
-        owner_conn,
-        owner_user_id=sharer,
-        conversation_id=conversation_id,
-        turn_index=0,
-        question="a HIGH question",
-    )
-
-    before_conversations = await _conversation_count_for_owner(app_conn, owner_user_id=recipient)
-    before_messages = await _message_count_for_owner(app_conn, owner_user_id=recipient)
-
-    client = client_factory(_claims(sub=sharer, project_ids=(low, high)))
-    resp = client.post(
-        _share_path(low, conversation_id),
-        json={"recipient_user_id": recipient},
-        headers=_BEARER,
-    )
-
-    assert resp.status_code == 403, (
-        "the recipient's access MUST be evaluated against the SOURCE ROW's collection "
-        f"(HIGH), not against the path (LOW); got {resp.status_code}: {resp.text}"
-    )
-
-    after_conversations = await _conversation_count_for_owner(app_conn, owner_user_id=recipient)
-    after_messages = await _message_count_for_owner(app_conn, owner_user_id=recipient)
-    assert after_conversations == before_conversations == 0, (
-        "a rejected share MUST NOT insert any conversation row for the recipient — "
-        f"before={before_conversations}, after={after_conversations}"
-    )
-    assert after_messages == before_messages == 0, (
-        "a rejected share MUST NOT insert any turn for the recipient — "
-        f"before={before_messages}, after={after_messages}"
-    )
 
 
 async def test_share_copy_takes_collection_id_from_the_source_row_not_the_path(
@@ -993,24 +943,34 @@ async def test_share_copy_takes_collection_id_from_the_source_row_not_the_path(
 ) -> None:
     """spec §Scenario: el collection_id de la copia sale de la fila origen, no del path.
 
-    The POSITIVE CONTROL of the downgrade test above, and it is not optional:
-    without it an implementation that answers 403 to every cross-path share
-    passes the negative case perfectly. Here the recipient DOES hold the source
-    row's collection, so the correct answer is 201 — and the assertion that
-    carries the weight is where the copy landed.
+    THE POSITIVE CONTROL, and it is not optional: without it an implementation
+    that answers 403 to every cross-path share would pass every negative case
+    in this file perfectly. Here the share is legal, so the correct answer is
+    201 — and the assertion that carries the weight is where the copy landed.
+
+    PR5 CHANGED THE FIXTURE, AND THE REASON IS THE PREDICATE, NOT CONVENIENCE.
+    The two people used to sit on DIFFERENT Niveles with deliberately identical
+    grants, so that "B reaches col-1" was B's own fact and not an accident of
+    A's. Under Area+Nivel that arrangement is a 403 before the copy is ever
+    attempted, and — more to the point — it is now UNREPRESENTABLE as a legal
+    share: two subjects that match exactly on Area and Nivel are the SAME
+    ``area_levels`` row, so their grant sets are identical BY CONSTRUCTION, not
+    by coincidence. Both therefore sit on the collection's own Nivel 1, widened
+    once to col-2.
     """
     col_1 = await _insert_project(owner_conn, name="Source collection")
     col_2 = await _insert_project(owner_conn, name="Path collection")
     sharer = await _insert_user(owner_conn, email="sharer-source-row@example.com")
     recipient = await _insert_user(owner_conn, email="recipient-source-row@example.com")
 
-    # Both hold col-1 and col-2, on SEPARATE Niveles. Identical access, granted
-    # independently: sharing one Nivel would make "B has access to col-1" true by
-    # accident of A's grant rather than by B's own.
-    await _grant_on_a_private_level(owner_conn, user_id=sharer, project_id=col_1)
-    await _grant_extra_collection(owner_conn, user_id=sharer, project_id=col_2)
+    # Both on col-1's OWN Nivel 1 — the same `area_levels` row, which is what
+    # "same Area and same Nivel" means — widened once to col-2's area. Widening
+    # the shared Nivel widens both, and here that is the POINT rather than the
+    # hazard `_grant_on_a_private_level` warns about: the predicate demands they
+    # be indistinguishable.
+    await _insert_collection_grant(owner_conn, user_id=sharer, project_id=col_1)
     await _insert_collection_grant(owner_conn, user_id=recipient, project_id=col_1)
-    await _grant_extra_collection(owner_conn, user_id=recipient, project_id=col_2)
+    await _grant_extra_collection(owner_conn, user_id=sharer, project_id=col_2)
 
     conversation_id = await _seed_conversation(
         owner_conn, owner_user_id=sharer, project_id=col_1, title="Lives in col-1"
@@ -1065,52 +1025,310 @@ async def _seed_general_conversation(
     return conversation_id
 
 
-async def test_share_a_general_conversation_is_refused_with_403_not_404(
+# ===========================================================================
+# PR5 — `conversation-sharing-area-level`: the share predicate is Area+Nivel
+# ===========================================================================
+#
+# WHAT REPLACED WHAT, BECAUSE THE DIFFERENCE IS NOT A REFINEMENT
+# ----------------------------------------------------------------
+# Until this batch the question was "is the SOURCE ROW's collection inside the
+# RECIPIENT's effective set". It is now "are the sharer and the recipient the
+# SAME Area and the SAME Nivel". The second is not a stricter spelling of the
+# first: matching exactly on (Area, Nivel) means both people resolve to the SAME
+# `area_levels` row — `UNIQUE (org_id, area_id, level_number)` leaves no second
+# row to resolve to — and `level_area_access` is keyed by `subject_level_id`, so
+# their grant sets are IDENTICAL BY CONSTRUCTION. The collection question can
+# therefore no longer answer "no" for anybody the Area+Nivel question answers
+# "yes" for, which is why the old check is REMOVED rather than kept alongside:
+# a branch no legal input can reach is not a guard, it is a comment that
+# compiles.
+#
+# The one case the old check refused and this one allows is a sharer sharing a
+# row whose collection THEIR OWN Nivel no longer reaches. That is the accepted,
+# documented snapshot risk of
+# `conversation-sharing-area-level §compartir-es-snapshot-y-el-riesgo-esta-aceptado`,
+# not a hole this batch opened quietly.
+
+
+async def _insert_area_with_level(
+    owner_conn: AsyncConnection, *, name: str, level_number: int
+) -> tuple[str, str]:
+    """Create one area and ONE of its Niveles. Returns ``(area_id, level_id)``."""
+    area_id = str(uuid.uuid4())
+    level_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+    )
+    await owner_conn.execute(
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+        {"id": area_id, "org": _ORG_ID, "n": f"{name} {area_id[:8]}"},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO area_levels (id, org_id, area_id, level_number) VALUES (:id, :org, :a, :n)"
+        ),
+        {"id": level_id, "org": _ORG_ID, "a": area_id, "n": level_number},
+    )
+    await owner_conn.commit()
+    return area_id, level_id
+
+
+async def _add_level_to_area(
+    owner_conn: AsyncConnection, *, area_id: str, level_number: int
+) -> str:
+    """Add another Nivel to an EXISTING area — the "same Area, other Nivel" fixture."""
+    level_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO area_levels (id, org_id, area_id, level_number) VALUES (:id, :org, :a, :n)"
+        ),
+        {"id": level_id, "org": _ORG_ID, "a": area_id, "n": level_number},
+    )
+    await owner_conn.commit()
+    return level_id
+
+
+async def _assign_level(owner_conn: AsyncConnection, *, user_id: str, level_id: str) -> None:
+    """Put ``user_id`` on ``level_id``. THE subject assignment, and nothing else.
+
+    Deliberately separate from ``_insert_collection_grant``, which also writes a
+    ``level_area_access`` row: the Area+Nivel predicate reads the SUBJECT, not
+    the grants, so a fixture that could only express "subject + grants together"
+    would make it impossible to tell which of the two a test actually depends on.
+    """
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET level_id = :lvl WHERE id = :uid"),
+        {"lvl": level_id, "uid": user_id},
+    )
+    await owner_conn.commit()
+
+
+async def _make_admin(owner_conn: AsyncConnection, *, user_id: str) -> None:
+    """Turn ``user_id`` into an Admin: ``is_admin`` true and NO Nivel.
+
+    ``users_subject_shape`` forbids the pair, so this clears ``level_id`` in the
+    same statement rather than leaving the two writes able to disagree.
+    """
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET is_admin = true, level_id = NULL WHERE id = :uid"),
+        {"uid": user_id},
+    )
+    await owner_conn.commit()
+
+
+async def _insert_classified_collection(
+    owner_conn: AsyncConnection, *, area_id: str, name: str, sensitivity: str
+) -> str:
+    """One collection classified at ``(area_id, sensitivity)`` — the retrieval unit."""
+    collection_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO collections (id, org_id, name, area_id, sensitivity) "
+            "VALUES (:id, :org, :n, :a, :s)"
+        ),
+        {
+            "id": collection_id,
+            "org": _ORG_ID,
+            "n": f"{name} {collection_id[:8]}",
+            "a": area_id,
+            "s": sensitivity,
+        },
+    )
+    await owner_conn.commit()
+    return collection_id
+
+
+async def _grant_level_access(
+    owner_conn: AsyncConnection, *, level_id: str, area_id: str, sensitivity: str
+) -> None:
+    """One row of the sparse matrix: this Nivel reaches ``(area, sensitivity)``."""
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :org, 'level', :lvl, :area, :s) ON CONFLICT DO NOTHING"
+        ),
+        {
+            "id": str(uuid.uuid4()),
+            "org": _ORG_ID,
+            "lvl": level_id,
+            "area": area_id,
+            "s": sensitivity,
+        },
+    )
+    await owner_conn.commit()
+
+
+async def _seed_area_conversation(
+    owner_conn: AsyncConnection, *, owner_user_id: str, area_id: str, title: str
+) -> str:
+    """Seed an AREA-scoped conversation, i.e. what ``POST /query`` writes TODAY.
+
+    ``collection_id`` is NULL and the scope lives in ``(scope_kind, area_id)``
+    (design.md Addendum 2). Every row created after PR3c has this shape, which
+    is exactly why the collection predicate could not survive: there is no
+    collection on the row to check anybody against.
+    """
+    conversation_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+    )
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO conversations "
+            "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
+            "VALUES (:id, :org, NULL, :sub, :title, 'area', :area)"
+        ),
+        {
+            "id": conversation_id,
+            "org": _ORG_ID,
+            "sub": owner_user_id,
+            "title": title,
+            "area": area_id,
+        },
+    )
+    await owner_conn.commit()
+    return conversation_id
+
+
+async def _read_scope(
+    app_conn: AsyncConnection, *, owner_user_id: str, conversation_id: str
+) -> tuple[str, str | None]:
+    """Read a conversation's DECLARED scope pair ``(scope_kind, area_id)``."""
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
+        )
+        row = (
+            await app_conn.execute(
+                sa.text(
+                    "SELECT scope_kind, area_id::text AS area_id FROM conversations WHERE id = :id"
+                ),
+                {"id": conversation_id},
+            )
+        ).first()
+    assert row is not None, f"expected a conversation row for id={conversation_id!r}"
+    return str(row.scope_kind), row.area_id
+
+
+async def _assert_nothing_written_for(
+    app_conn: AsyncConnection, *, recipient: str, context: str
+) -> None:
+    """A refused share MUST leave the recipient with zero conversations and zero turns."""
+    conversations = await _conversation_count_for_owner(app_conn, owner_user_id=recipient)
+    messages = await _message_count_for_owner(app_conn, owner_user_id=recipient)
+    assert conversations == 0, (
+        f"{context}: a refused share MUST NOT insert any conversation row for the "
+        f"recipient — got {conversations}"
+    )
+    assert messages == 0, (
+        f"{context}: a refused share MUST NOT insert any turn for the recipient — got {messages}"
+    )
+
+
+async def test_share_succeeds_for_same_area_and_level(
     owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
 ) -> None:
-    """A General conversation has no collection to verify against, so the share is REFUSED.
+    """spec conversation-sharing-area-level §Scenario: mismo área y mismo nivel es válido.
 
-    Written because a mutant asked for it and nothing answered. Appending
-    ``AND collection_id IS NOT NULL`` to ``_FIND_OWN_FOR_SHARE_SQL`` SURVIVED the
-    whole behavioural harness (rc=0, 64 passed): with the collection axis back in
-    that read, a General conversation resolves to ``None`` and the endpoint
-    answers 404 instead of 403 — and no test had an opinion about which.
-
-    The distinction is not cosmetic. 404 here asserts "there is no such
-    conversation", to the person who OWNS it, which is false; it is the same
-    class of lying structure the identity-axis move exists to retire, only
-    pointed at the response code. 403 says the true thing: the conversation is
-    yours and visible, and this OPERATION cannot be authorized — sharing a
-    General conversation is governed by ``conversation-sharing-area-level``
-    (area AND level must match exactly), a capability this unit does not
-    implement. Falling back to the path's collection instead would be the
-    sensitivity downgrade that
-    ``test_share_from_a_lower_collection_path_does_not_downgrade_the_copy``
-    forbids.
-
-    The zero-rows assertion is the other half: a refusal that still wrote
-    something would be worse than either status code.
+    THE POSITIVE CONTROL OF THIS WHOLE BLOCK, and without it every negative test
+    below is satisfied by an endpoint that answers 403 unconditionally. It is
+    also the test that proves the AREA-scoped row — the only shape ``POST
+    /query`` has produced since PR3c, ``collection_id IS NULL`` — can be shared
+    at all: before this batch that row hit
+    ``if source.collection_id is None: raise 403`` and every conversation
+    created after PR3c was unshareable, with a message blaming the recipient.
     """
-    project_id = await _insert_project(owner_conn, name="General share path")
-    sharer = await _insert_user(owner_conn, email="sharer-general@example.com")
-    recipient = await _insert_user(owner_conn, email="recipient-general@example.com")
-    # The recipient DOES hold the path's collection: without that, a 403 could be
-    # explained by the ordinary R11 rejection and this test would prove nothing
-    # about the General branch at all.
-    await _insert_collection_grant(owner_conn, user_id=sharer, project_id=project_id)
-    await _grant_on_a_private_level(owner_conn, user_id=recipient, project_id=project_id)
+    area_id, level_id = await _insert_area_with_level(owner_conn, name="Tecnologia", level_number=1)
+    sharer = await _insert_user(owner_conn, email="sharer-same-subject@example.com")
+    recipient = await _insert_user(owner_conn, email="recipient-same-subject@example.com")
+    await _assign_level(owner_conn, user_id=sharer, level_id=level_id)
+    await _assign_level(owner_conn, user_id=recipient, level_id=level_id)
 
-    conversation_id = await _seed_general_conversation(owner_conn, owner_user_id=sharer)
+    project_id = await _insert_project(owner_conn, name="Route collection")
+    conversation_id = await _seed_area_conversation(
+        owner_conn, owner_user_id=sharer, area_id=area_id, title="An area conversation"
+    )
     await _seed_turn(
         owner_conn,
         owner_user_id=sharer,
         conversation_id=conversation_id,
         turn_index=0,
-        question="a general question",
+        question="q0",
     )
 
-    before_conversations = await _conversation_count_for_owner(app_conn, owner_user_id=recipient)
-    before_messages = await _message_count_for_owner(app_conn, owner_user_id=recipient)
+    client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
+    resp = client.post(
+        _share_path(project_id, conversation_id),
+        json={"recipient_user_id": recipient},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 201, (
+        "two people on the SAME Area and the SAME Nivel MUST be able to share — "
+        f"got {resp.status_code}: {resp.text}"
+    )
+    copy_id = resp.json()["id"]
+    shared_by = await _read_shared_by(app_conn, owner_user_id=recipient, conversation_id=copy_id)
+    assert shared_by == sharer, f"expected shared_by_user_id={sharer!r}, got {shared_by!r}"
+
+
+async def test_share_rejected_for_same_area_different_level(
+    owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: mismo área y distinto nivel es rechazado (UC-R4).
+
+    THE NAMED MUTATION OF THIS UNIT: relaxing the predicate to compare only the
+    Area — dropping the ``level_number`` conjunct while keeping ``area_id`` —
+    MUST turn this test red. The two conjuncts are written separately in
+    ``_share_refusal`` precisely so each can be removed independently and have a
+    distinct killer; a single ``level_id`` equality would have collapsed them
+    into one expression with no way to mutate half of it.
+
+    The refusal MUST also NAME the cause. The message this replaces said "the
+    recipient does not have access to this collection", which accused the
+    recipient of something that is not true and pointed at an object that is not
+    involved.
+    """
+    area_id, level_1 = await _insert_area_with_level(owner_conn, name="Tecnologia", level_number=1)
+    level_2 = await _add_level_to_area(owner_conn, area_id=area_id, level_number=2)
+    sharer = await _insert_user(owner_conn, email="sharer-other-level@example.com")
+    recipient = await _insert_user(owner_conn, email="recipient-other-level@example.com")
+    await _assign_level(owner_conn, user_id=sharer, level_id=level_1)
+    await _assign_level(owner_conn, user_id=recipient, level_id=level_2)
+
+    project_id = await _insert_project(owner_conn, name="Other level route")
+    conversation_id = await _seed_area_conversation(
+        owner_conn, owner_user_id=sharer, area_id=area_id, title="Level 1 only"
+    )
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=0,
+        question="q0",
+    )
 
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     resp = client.post(
@@ -1120,17 +1338,547 @@ async def test_share_a_general_conversation_is_refused_with_403_not_404(
     )
 
     assert resp.status_code == 403, (
-        "a General conversation is VISIBLE to its owner, so the refusal MUST be 403 "
-        f"(operation not authorizable), never 404 (no such row); got {resp.status_code}: "
-        f"{resp.text}"
+        f"the same Area at a DIFFERENT Nivel MUST be refused — got {resp.status_code}: {resp.text}"
+    )
+    # THE CAUSE IS ASSERTED IN THE UNIT TEST, NOT HERE, AND THE REASON IS A SPEC
+    # CONFLICT THIS BATCH DID NOT INVENT. `conversation-sharing-area-level` asks
+    # for "un error explicito que identifica la causa (no coincide el Nivel)",
+    # while `rbac-authorization §forbidden-error-bien-definido` — normative in
+    # this same change — says a 403 response "MUST NOT exponer detalles internos
+    # del usuario, del Area, del Nivel ni del permiso denegado en la response
+    # HTTP", and `api/error_handlers.py` enforces exactly that for EVERY 403.
+    # The stricter rule wins on the wire; `_share_refusal` still returns the
+    # precise cause, which is logged and asserted in
+    # `tests/unit/test_conversation_share_predicate.py`.
+    await _assert_nothing_written_for(app_conn, recipient=recipient, context="same area, level 2")
+
+
+async def test_share_rejected_for_same_level_different_area(
+    owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: mismo nivel y distinta área es rechazado.
+
+    The MIRROR mutation of the test above: dropping the ``area_id`` conjunct and
+    keeping ``level_number`` MUST turn THIS one red. Both people are Nivel 1, so
+    a predicate that compares only the number would let Marketing read
+    Tecnologia's conversation.
+    """
+    tec_area, tec_level_1 = await _insert_area_with_level(
+        owner_conn, name="Tecnologia", level_number=1
+    )
+    _, mkt_level_1 = await _insert_area_with_level(owner_conn, name="Marketing", level_number=1)
+    sharer = await _insert_user(owner_conn, email="sharer-other-area@example.com")
+    recipient = await _insert_user(owner_conn, email="recipient-other-area@example.com")
+    await _assign_level(owner_conn, user_id=sharer, level_id=tec_level_1)
+    await _assign_level(owner_conn, user_id=recipient, level_id=mkt_level_1)
+
+    project_id = await _insert_project(owner_conn, name="Other area route")
+    conversation_id = await _seed_area_conversation(
+        owner_conn, owner_user_id=sharer, area_id=tec_area, title="Tecnologia only"
+    )
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=0,
+        question="q0",
     )
 
-    after_conversations = await _conversation_count_for_owner(app_conn, owner_user_id=recipient)
-    after_messages = await _message_count_for_owner(app_conn, owner_user_id=recipient)
-    assert after_conversations == before_conversations == 0, (
-        "the refused General share MUST NOT insert any conversation row — "
-        f"before={before_conversations}, after={after_conversations}"
+    client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
+    resp = client.post(
+        _share_path(project_id, conversation_id),
+        json={"recipient_user_id": recipient},
+        headers=_BEARER,
     )
-    assert after_messages == before_messages == 0, (
-        f"…nor any turn — before={before_messages}, after={after_messages}"
+
+    assert resp.status_code == 403, (
+        "the same Nivel NUMBER in a DIFFERENT Area MUST be refused — "
+        f"got {resp.status_code}: {resp.text}"
     )
+    # The Area cause is asserted on `_share_refusal` itself — see the sibling
+    # test above for why it cannot be asserted on the response body.
+    await _assert_nothing_written_for(app_conn, recipient=recipient, context="other area, level 1")
+
+
+async def test_share_with_admin_is_rejected(
+    owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: compartir con un Admin es rechazado.
+
+    §3: an Admin has NEITHER Area NOR Nivel, so there is nothing for the
+    predicate to match and the answer is a refusal — never an exemption. This is
+    the branch an "if the recipient is an admin, allow" convenience would open,
+    and it would be invisible in every other test here because no other test has
+    an admin recipient at all.
+    """
+    area_id, level_id = await _insert_area_with_level(owner_conn, name="Tecnologia", level_number=1)
+    sharer = await _insert_user(owner_conn, email="sharer-to-admin@example.com")
+    admin = await _insert_user(owner_conn, email="admin-recipient@example.com")
+    await _assign_level(owner_conn, user_id=sharer, level_id=level_id)
+    await _make_admin(owner_conn, user_id=admin)
+
+    project_id = await _insert_project(owner_conn, name="Admin recipient route")
+    conversation_id = await _seed_area_conversation(
+        owner_conn, owner_user_id=sharer, area_id=area_id, title="Not for an admin"
+    )
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=0,
+        question="q0",
+    )
+
+    client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
+    resp = client.post(
+        _share_path(project_id, conversation_id),
+        json={"recipient_user_id": admin},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 403, (
+        "an Admin has no Area and no Nivel, so they MUST NOT be a valid recipient — "
+        f"got {resp.status_code}: {resp.text}"
+    )
+    await _assert_nothing_written_for(app_conn, recipient=admin, context="admin recipient")
+
+
+async def test_share_forbidden_when_permission_is_off(
+    owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el endpoint de compartir responde 403 sin el permiso.
+
+    THE RECIPIENT IS DELIBERATELY PERFECT HERE — same Area, same Nivel — so the
+    403 can only come from the missing ``compartir_conversaciones`` permission.
+    A test that also broke the recipient would pass with the permission gate
+    removed entirely, which is the mutation it exists to kill.
+    """
+    area_id, level_id = await _insert_area_with_level(owner_conn, name="Tecnologia", level_number=1)
+    sharer = await _insert_user(owner_conn, email="sharer-no-permission@example.com")
+    recipient = await _insert_user(owner_conn, email="recipient-no-permission@example.com")
+    await _assign_level(owner_conn, user_id=sharer, level_id=level_id)
+    await _assign_level(owner_conn, user_id=recipient, level_id=level_id)
+
+    project_id = await _insert_project(owner_conn, name="No permission route")
+    conversation_id = await _seed_area_conversation(
+        owner_conn, owner_user_id=sharer, area_id=area_id, title="Cannot be shared"
+    )
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=0,
+        question="q0",
+    )
+
+    # `viewer` translates to a Miembro with the content set and ZERO platform
+    # permissions (`tests/conftest.py::_legacy_access_profile`), which is exactly
+    # "`compartir_conversaciones` destildado" in the vocabulary this harness speaks.
+    client = client_factory(_claims(sub=sharer, project_ids=(project_id,), role="viewer"))
+    resp = client.post(
+        _share_path(project_id, conversation_id),
+        json={"recipient_user_id": recipient},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 403, (
+        "without `compartir_conversaciones` the endpoint MUST refuse even a perfect "
+        f"recipient — got {resp.status_code}: {resp.text}"
+    )
+    await _assert_nothing_written_for(app_conn, recipient=recipient, context="permission off")
+
+
+async def test_shared_copy_preserves_the_source_scope_kind_and_area(
+    owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """The copy MUST carry the SOURCE ROW's declared scope, never the column DEFAULT.
+
+    FOUND BY THE 4R AS A WARNING, AND VERIFIED HERE.
+    ``_INSERT_SHARED_CONVERSATION_SQL`` named neither ``scope_kind`` nor
+    ``area_id``, so every copy was born ``'general'`` — the column DEFAULT —
+    regardless of what the source declared. ``general`` is the WIDER of the two
+    shapes ("every area this Nivel reaches" against "this one area"), so the
+    copy silently claimed a broader scope than the conversation it copies, and
+    it lost the area entirely. The projection was missing too:
+    ``_FIND_OWN_FOR_SHARE_SQL`` did not read the pair, so the value was not even
+    available to copy.
+
+    Nothing authorizes off this pair TODAY — ``POST /query`` scopes retrieval
+    from the REQUEST's own ``AuthorizedScope``, not from the row — so this is a
+    row that misdescribes itself rather than an access leak. That is precisely
+    why it needs a test: a lying row has no symptom until something reads it.
+    """
+    area_id, level_id = await _insert_area_with_level(owner_conn, name="Tecnologia", level_number=1)
+    sharer = await _insert_user(owner_conn, email="sharer-scope@example.com")
+    recipient = await _insert_user(owner_conn, email="recipient-scope@example.com")
+    await _assign_level(owner_conn, user_id=sharer, level_id=level_id)
+    await _assign_level(owner_conn, user_id=recipient, level_id=level_id)
+
+    project_id = await _insert_project(owner_conn, name="Scope fidelity route")
+    conversation_id = await _seed_area_conversation(
+        owner_conn, owner_user_id=sharer, area_id=area_id, title="Scoped to one area"
+    )
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=0,
+        question="q0",
+    )
+
+    client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
+    resp = client.post(
+        _share_path(project_id, conversation_id),
+        json={"recipient_user_id": recipient},
+        headers=_BEARER,
+    )
+    assert resp.status_code == 201, resp.text
+    copy_id = resp.json()["id"]
+
+    copy_scope = await _read_scope(app_conn, owner_user_id=recipient, conversation_id=copy_id)
+    assert copy_scope == ("area", area_id), (
+        "the copy MUST reproduce the source row's declared scope verbatim — expected "
+        f"('area', {area_id!r}), got {copy_scope!r}. ('general', None) is the column "
+        "DEFAULT, i.e. the copy never named the columns at all."
+    )
+
+
+async def test_share_a_general_conversation_succeeds_for_the_same_area_and_level(
+    owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """A GENERAL conversation is shareable, and its General scope survives the copy.
+
+    REPLACES ``test_share_a_general_conversation_is_refused_with_403_not_404``,
+    which pinned the TRANSITIONAL refusal: with no collection on the row there
+    was nothing to check the recipient against, so PR3c failed closed and said
+    so. PR5 is the capability that refusal was waiting for, so the expected
+    answer flips from 403 to 201 and the old test is retired rather than
+    relaxed.
+
+    IT KEEPS THAT TEST'S MUTATION-KILLING JOB. The mutant it was written for
+    (M7: appending ``AND collection_id IS NOT NULL`` to
+    ``_FIND_OWN_FOR_SHARE_SQL``) makes a General row resolve to ``None``, which
+    is a 404 — so this test is red for the same mutant, from the other side.
+    """
+    _, level_id = await _insert_area_with_level(owner_conn, name="Tecnologia", level_number=1)
+    sharer = await _insert_user(owner_conn, email="sharer-general-ok@example.com")
+    recipient = await _insert_user(owner_conn, email="recipient-general-ok@example.com")
+    await _assign_level(owner_conn, user_id=sharer, level_id=level_id)
+    await _assign_level(owner_conn, user_id=recipient, level_id=level_id)
+
+    project_id = await _insert_project(owner_conn, name="General share route")
+    conversation_id = await _seed_general_conversation(owner_conn, owner_user_id=sharer)
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=0,
+        question="a general question",
+    )
+
+    client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
+    resp = client.post(
+        _share_path(project_id, conversation_id),
+        json={"recipient_user_id": recipient},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 201, (
+        "a General conversation is shareable once the predicate is Area+Nivel — "
+        f"got {resp.status_code}: {resp.text}"
+    )
+    copy_id = resp.json()["id"]
+    copy_scope = await _read_scope(app_conn, owner_user_id=recipient, conversation_id=copy_id)
+    assert copy_scope == ("general", None), (
+        f"the copy of a General conversation MUST stay General — got {copy_scope!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# `conversation-sharing-area-level` §compartir-es-snapshot-y-el-riesgo-esta-aceptado
+# ---------------------------------------------------------------------------
+
+
+async def _resolved_collection_ids(
+    owner_engine_url: str, app_engine_url: str, *, user_id: str
+) -> tuple[str, ...]:
+    """What the PRODUCTION resolver says this person may retrieve, right now.
+
+    ``PostgresIdentityAdapter.resolve_by_user_id`` is the SAME call
+    ``get_current_claims`` makes on every request, and the tuple it returns is
+    literally what ``POST /query`` passes to the retrieval filter
+    (``collection_id = ANY(:cids)``). Asserting on it is therefore an assertion
+    about what a NEW query would see — not a re-derivation of the rule in the
+    test, which is the failure mode a hand-written "read the grants and join
+    them myself" helper would have.
+
+    This bypasses the HTTP client on purpose: ``client_factory`` overrides
+    ``get_auth_port`` with a mock, so the profile that reaches a handler in this
+    file comes from ``tests/conftest.py``'s legacy token translation, not from
+    the database. That double is fine for the permission gate and useless for
+    this question.
+
+    ``iat`` is set in the FUTURE because ``tokens_valid_from`` is
+    ``NOT NULL DEFAULT now()`` and the resolver is fail-closed about a token
+    older than that floor.
+    """
+    import time
+
+    from mobeats_kb.infrastructure.persistence.postgres.identity_adapter import (
+        PostgresIdentityAdapter,
+    )
+
+    identity_engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    app_engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        adapter = PostgresIdentityAdapter(
+            async_sessionmaker(identity_engine, expire_on_commit=False),
+            async_sessionmaker(app_engine, expire_on_commit=False),
+        )
+        identity = await adapter.resolve_by_user_id(user_id=user_id, iat=int(time.time()) + 3600)
+    finally:
+        await identity_engine.dispose()
+        await app_engine.dispose()
+    return tuple(identity.access.collection_ids)
+
+
+async def _seed_downgrade_scenario(
+    owner_conn: AsyncConnection,
+) -> tuple[str, str, str, str, str, str]:
+    """One area, two Niveles, two sensitivities — the §5.6 downgrade setup.
+
+    Returns ``(area_id, level_1, level_2, restricted_collection,
+    confidential_collection, project_id)``. Nivel 1 reaches BOTH sensitivities;
+    Nivel 2 reaches only ``restringido``. Moving somebody from 1 to 2 is
+    therefore a real, minimal loss of access — one sensitivity, same area — and
+    not "we deleted all their grants", which any implementation would pass.
+    """
+    area_id, level_1 = await _insert_area_with_level(owner_conn, name="Tecnologia", level_number=1)
+    level_2 = await _add_level_to_area(owner_conn, area_id=area_id, level_number=2)
+    restricted = await _insert_classified_collection(
+        owner_conn, area_id=area_id, name="Tecnologia R", sensitivity="restringido"
+    )
+    confidential = await _insert_classified_collection(
+        owner_conn, area_id=area_id, name="Tecnologia C", sensitivity="confidencial"
+    )
+    await _grant_level_access(
+        owner_conn, level_id=level_1, area_id=area_id, sensitivity="restringido"
+    )
+    await _grant_level_access(
+        owner_conn, level_id=level_1, area_id=area_id, sensitivity="confidencial"
+    )
+    await _grant_level_access(
+        owner_conn, level_id=level_2, area_id=area_id, sensitivity="restringido"
+    )
+    project_id = await _insert_project(owner_conn, name="Downgrade route")
+    return area_id, level_1, level_2, restricted, confidential, project_id
+
+
+async def test_shared_conversation_survives_recipient_level_change(
+    owner_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el receptor conserva la conversación tras cambiar de nivel.
+
+    The permission is a SNAPSHOT taken once, at the moment of sharing (§5.6,
+    product decision). There is NO retroactive revocation in this cycle, so the
+    copy stays readable with its original content after an Admin moves the
+    recipient to a Nivel that no longer reaches the material behind it.
+
+    What makes this test non-trivial is that the copy is an ORDINARY row of the
+    recipient's own history — owner RLS is the only boundary on it — so the
+    property under test is really "nothing in the read path consults the
+    recipient's CURRENT grants". An implementation that added such a check would
+    turn this red, which is exactly the retroactive revocation the requirement
+    forbids.
+    """
+    area_id, level_1, level_2, _, _, project_id = await _seed_downgrade_scenario(owner_conn)
+    sharer = await _insert_user(owner_conn, email="sharer-snapshot@example.com")
+    recipient = await _insert_user(owner_conn, email="recipient-snapshot@example.com")
+    await _assign_level(owner_conn, user_id=sharer, level_id=level_1)
+    await _assign_level(owner_conn, user_id=recipient, level_id=level_1)
+
+    conversation_id = await _seed_area_conversation(
+        owner_conn, owner_user_id=sharer, area_id=area_id, title="Shared before the move"
+    )
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=0,
+        question="a confidential question",
+        answer="a confidential answer",
+    )
+
+    client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
+    share_resp = client.post(
+        _share_path(project_id, conversation_id),
+        json={"recipient_user_id": recipient},
+        headers=_BEARER,
+    )
+    assert share_resp.status_code == 201, share_resp.text
+    copy_id = share_resp.json()["id"]
+
+    # An Admin moves the recipient DOWN a Nivel, after the share.
+    await _assign_level(owner_conn, user_id=recipient, level_id=level_2)
+
+    recipient_client = client_factory(_claims(sub=recipient, project_ids=(project_id,)))
+    detail = recipient_client.get(
+        f"/projects/{project_id}/conversations/{copy_id}", headers=_BEARER
+    )
+    assert detail.status_code == 200, (
+        "the shared copy MUST remain accessible after the recipient changes Nivel — "
+        f"got {detail.status_code}: {detail.text}"
+    )
+    turns = detail.json()["turns"]
+    assert [t["question"] for t in turns] == ["a confidential question"], (
+        f"the copy MUST keep its ORIGINAL content, not a redacted one — got {turns!r}"
+    )
+
+
+async def test_snapshot_does_not_grant_new_retrieval_access(
+    owner_conn: AsyncConnection,
+    owner_engine_url: str,
+    app_engine_url: str,
+    client_factory: Any,
+) -> None:
+    """spec §Scenario: el snapshot no reabre el acceso al material.
+
+    THE OTHER HALF OF THE ACCEPTED RISK, and the half that bounds it. The
+    conversation survives the Nivel change (test above); what MUST NOT survive
+    is the ACCESS. A new query by the recipient resolves their CURRENT grants,
+    so the confidential collection is gone from the retrieval filter even though
+    a conversation built from it is still sitting in their history.
+
+    The assertion runs against ``PostgresIdentityAdapter.resolve_by_user_id`` —
+    the production resolver whose ``collection_ids`` IS the set ``POST /query``
+    hands the retrieval filter (see ``_resolved_collection_ids``). The BEFORE
+    assertion is not decoration: without it, a resolver that returned an empty
+    tuple for everybody would pass the AFTER assertion perfectly.
+    """
+    (
+        area_id,
+        level_1,
+        level_2,
+        restricted,
+        confidential,
+        project_id,
+    ) = await _seed_downgrade_scenario(owner_conn)
+    sharer = await _insert_user(owner_conn, email="sharer-no-reopen@example.com")
+    recipient = await _insert_user(owner_conn, email="recipient-no-reopen@example.com")
+    await _assign_level(owner_conn, user_id=sharer, level_id=level_1)
+    await _assign_level(owner_conn, user_id=recipient, level_id=level_1)
+
+    before = await _resolved_collection_ids(owner_engine_url, app_engine_url, user_id=recipient)
+    assert confidential in before, (
+        "POSITIVE CONTROL: on Nivel 1 the recipient MUST reach the confidential "
+        f"collection, otherwise the AFTER assertion proves nothing — got {before!r}"
+    )
+
+    conversation_id = await _seed_area_conversation(
+        owner_conn, owner_user_id=sharer, area_id=area_id, title="Built from confidential material"
+    )
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=0,
+        question="q0",
+    )
+    client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
+    share_resp = client.post(
+        _share_path(project_id, conversation_id),
+        json={"recipient_user_id": recipient},
+        headers=_BEARER,
+    )
+    assert share_resp.status_code == 201, share_resp.text
+    copy_id = share_resp.json()["id"]
+
+    await _assign_level(owner_conn, user_id=recipient, level_id=level_2)
+
+    after = await _resolved_collection_ids(owner_engine_url, app_engine_url, user_id=recipient)
+    assert confidential not in after, (
+        "a NEW query MUST NOT reach the confidential collection once the recipient's "
+        f"Nivel no longer grants it — the resolved set still contains it: {after!r}"
+    )
+    assert restricted in after, (
+        "the move MUST be a MINIMAL loss (one sensitivity), not a wipe — the restricted "
+        f"collection MUST still be reachable; got {after!r}"
+    )
+
+    recipient_client = client_factory(_claims(sub=recipient, project_ids=(project_id,)))
+    detail = recipient_client.get(
+        f"/projects/{project_id}/conversations/{copy_id}", headers=_BEARER
+    )
+    assert detail.status_code == 200, (
+        "the preserved access MUST be exactly the already-shared conversation, and it "
+        f"MUST still be readable — got {detail.status_code}: {detail.text}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# `conversation-sharing-area-level` §el-buscador-de-destinatarios-filtra-server-side
+# (shared with api-endpoints §get-users-directory-solo-autenticado-sin-datos-sensibles)
+# ---------------------------------------------------------------------------
+
+
+async def test_share_recipient_search_filters_server_side(
+    owner_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: la respuesta del buscador no contiene usuarios fuera de Área+Nivel.
+
+    The filter has to run in the SERVER, and the requirement's own words say why:
+    the list of users from other areas and levels MUST NOT travel to the browser
+    — not even flagged as ineligible. A client-side filter satisfies the picker
+    and leaks the org chart to anybody who opens the network tab.
+
+    THE UNFILTERED CONTROL IS PART OF THE TEST. Without it, an endpoint that
+    returned an empty list — or that had simply broken — would pass the
+    filtered assertion, and the test would report a security property it never
+    observed.
+
+    The caller is EXCLUDED from their own recipient list: sharing with yourself
+    creates a second copy of a conversation you already own.
+    """
+    tec_area, tec_level_1 = await _insert_area_with_level(
+        owner_conn, name="Tecnologia", level_number=1
+    )
+    tec_level_2 = await _add_level_to_area(owner_conn, area_id=tec_area, level_number=2)
+    _, mkt_level_1 = await _insert_area_with_level(owner_conn, name="Marketing", level_number=1)
+
+    caller = await _insert_user(owner_conn, email="directory-caller@example.com")
+    peer = await _insert_user(owner_conn, email="directory-peer@example.com")
+    other_level = await _insert_user(owner_conn, email="directory-other-level@example.com")
+    other_area = await _insert_user(owner_conn, email="directory-other-area@example.com")
+    admin = await _insert_user(owner_conn, email="directory-admin@example.com")
+    await _assign_level(owner_conn, user_id=caller, level_id=tec_level_1)
+    await _assign_level(owner_conn, user_id=peer, level_id=tec_level_1)
+    await _assign_level(owner_conn, user_id=other_level, level_id=tec_level_2)
+    await _assign_level(owner_conn, user_id=other_area, level_id=mkt_level_1)
+    await _make_admin(owner_conn, user_id=admin)
+
+    client = client_factory(_claims(sub=caller, project_ids=()))
+
+    unfiltered = client.get("/users/directory", headers=_BEARER)
+    assert unfiltered.status_code == 200, unfiltered.text
+    unfiltered_ids = {u["id"] for u in unfiltered.json()["users"]}
+    assert {peer, other_level, other_area, admin} <= unfiltered_ids, (
+        "CONTROL: the plain directory MUST still list everybody, otherwise the filtered "
+        f"assertion below is vacuous — got {unfiltered_ids!r}"
+    )
+
+    filtered = client.get("/users/directory?purpose=share_recipients", headers=_BEARER)
+    assert filtered.status_code == 200, filtered.text
+    filtered_ids = {u["id"] for u in filtered.json()["users"]}
+
+    assert peer in filtered_ids, (
+        f"a peer on the SAME Area and Nivel MUST be offered as a recipient — {filtered_ids!r}"
+    )
+    for excluded, why in (
+        (other_level, "another Nivel of the same Area"),
+        (other_area, "the same Nivel NUMBER of another Area"),
+        (admin, "an Admin, who has neither Area nor Nivel"),
+        (caller, "the caller themself"),
+    ):
+        assert excluded not in filtered_ids, (
+            f"the recipient search MUST NOT return {why} — {excluded} is in {filtered_ids!r}"
+        )

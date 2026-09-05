@@ -161,6 +161,7 @@ import sqlalchemy as sa
 from sqlalchemy import exc as sa_exc
 
 from mobeats_kb.api.settings import get_settings
+from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.ports.conversation_repository_port import (
     ConversationDetail,
     ConversationLockTimeoutError,
@@ -512,22 +513,29 @@ _DELETE_CONVERSATION_SQL = sa.text(
 #
 # STEP 1 of 2 — the share source header, read under the SHARER's GUC. Unlike
 # `_FIND_OWN_CONVERSATION_SQL` this also reads `title` (the copy needs it
-# verbatim, with no prefix) and `collection_id`.
+# verbatim, with no prefix) and THE ROW'S WHOLE DECLARED SCOPE: `collection_id`
+# plus the pair `(scope_kind, area_id)`.
 #
-# `collection_id` IS PROJECTED HERE FOR A SECURITY REASON, not for convenience.
-# It governs BOTH the recipient's access check AND the copy's destination, and
-# with the identity axis on `id` alone the request path no longer coincides with
-# the row's collection. Taking it from the path would let a sharer holding a
-# restricted collection and a permissive one address the restricted
-# conversation through the permissive path: the recipient would be validated
-# against the permissive collection and the copy would land there carrying the
-# restricted collection's content — a sensitivity downgrade. Reading it once,
-# here, is what makes the two halves incapable of disagreeing.
+# `collection_id` STAYS PROJECTED, AND ITS REASON CHANGED WITH PR5. It used to
+# be an AUTHORIZATION input — it governed the recipient's access check — and
+# that is over: the predicate is now Area+Nivel, and two subjects that match
+# exactly resolve to the SAME `area_levels` row and therefore to the same
+# grants, so there is nothing left for the collection to decide. What survives
+# is the OTHER half of the same fix: the copy's destination. With the identity
+# axis on `id` alone the request path no longer coincides with the row's
+# collection, so a copy built from the path would land in a collection whose
+# content it does not carry — the "lying row" ADR-040 rejected. Read once, here,
+# and used only to write the copy.
 #
-# NULL for a GENERAL conversation. The caller MUST refuse rather than fall back
-# to the path; see `ConversationShareSource` on the port.
+# `scope_kind`/`area_id` ARE PROJECTED FOR THE SAME REASON AND WERE MISSING.
+# Without them `share_as_copy` had no source value to copy, so every copy was
+# born with the column DEFAULT `'general'` — a scope WIDER than the source's and
+# with the area dropped. Legacy rows carry `collection_id` and a backfilled
+# `'general'`; every row since PR3c carries `NULL` and a real pair, so the three
+# columns are one statement about the row and are read together.
 _FIND_OWN_FOR_SHARE_SQL = sa.text(
-    "SELECT id::text AS id, title, collection_id::text AS collection_id "
+    "SELECT id::text AS id, title, collection_id::text AS collection_id, "
+    "scope_kind, area_id::text AS area_id "
     "FROM conversations "
     "WHERE id = :conversation_id"
 )
@@ -568,10 +576,26 @@ _SWITCH_GUC_TO_RECIPIENT_SQL = sa.text(
 # `_INSERT_CONVERSATION_SQL`. Runs AFTER the GUC switch above, so `owner_user_id
 # = :owner_user_id` (the recipient) satisfies the policy's WITH CHECK against
 # the now-recipient GUC.
+#
+# `scope_kind`/`area_id` ARE NAMED EXPLICITLY, FOR THE SAME REASON
+# `_INSERT_CONVERSATION_SQL` NAMES THEM, and their absence here was a real
+# defect rather than a stylistic gap. `scope_kind` has DEFAULT `'general'`, so
+# an INSERT that omits the pair does not fail — it SUCCEEDS with a scope the
+# source never declared, and the direction is the wrong one: `'general'` is the
+# WIDER shape ("every area this Nivel reaches" against "this one area"), and the
+# area is dropped on the way. A copy is a snapshot of a conversation, so it
+# reproduces what that conversation SAID about itself; a copy that quietly
+# reclassifies itself is the "lying row" ADR-040 rejected.
+#
+# `_seed_area_conversation`'s counterpart in the tests
+# (`test_shared_copy_preserves_the_source_scope_kind_and_area`) is the killer:
+# drop either column name from this statement and the copy comes back
+# `('general', None)`.
 _INSERT_SHARED_CONVERSATION_SQL = sa.text(
     "INSERT INTO conversations "
-    "(id, org_id, collection_id, owner_user_id, shared_by_user_id, title) "
-    "VALUES (:id, :org_id, :collection_id, :owner_user_id, :shared_by_user_id, :title) "
+    "(id, org_id, collection_id, owner_user_id, shared_by_user_id, title, scope_kind, area_id) "
+    "VALUES (:id, :org_id, :collection_id, :owner_user_id, :shared_by_user_id, :title, "
+    ":scope_kind, CAST(:area_id AS uuid)) "
     "RETURNING id::text"
 )
 
@@ -946,11 +970,17 @@ class PostgresConversationRepository(ConversationRepositoryPort):
     async def find_own_for_share(self, conversation_id: str) -> ConversationShareSource | None:
         """See ``ConversationRepositoryPort.find_own_for_share`` for the full contract.
 
-        Split out of ``share_as_copy`` because the recipient's authorization
-        check sits BETWEEN this read and the copy, and it needs this read's
-        ``collection_id`` to decide. Reading the row once and threading the
-        value through is what makes "checked against X, copied into Y"
-        impossible rather than merely unlikely.
+        Split out of ``share_as_copy`` because the Area+Nivel check sits BETWEEN
+        this read and the copy: it MUST reject before anything is written, and
+        it is a composition-root decision that cannot live inside the adapter.
+
+        ``ConversationScope.from_wire`` and NOT a hand-built pair: it is the one
+        place that rejects the two shapes ``conversations_scope_shape`` also
+        rejects, so a row that somehow violated the CHECK surfaces here as a
+        ``ValidationError`` instead of being copied verbatim into a second bad
+        row. Reading by NAME (``row.scope_kind``) rather than by position,
+        because this projection now has five columns and positional access turns
+        a future column reorder into a silent field swap.
         """
         row = (
             await self._conn.execute(
@@ -960,7 +990,12 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         ).fetchone()
         if row is None:
             return None
-        return ConversationShareSource(id=str(row[0]), title=row[1], collection_id=row[2])
+        return ConversationShareSource(
+            id=str(row.id),
+            title=row.title,
+            collection_id=row.collection_id,
+            scope=ConversationScope.from_wire(kind=row.scope_kind, area_id=row.area_id),
+        )
 
     async def share_as_copy(
         self,
@@ -972,8 +1007,9 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         """See ``ConversationRepositoryPort.share_as_copy`` for the full contract.
 
         The caller MUST have already resolved ``source`` with
-        ``find_own_for_share`` and verified the recipient's effective access to
-        ``source.collection_id`` (R11) — this method only copies.
+        ``find_own_for_share`` and verified that the recipient's Area and Nivel
+        match the sharer's exactly (``conversation-sharing-area-level``) — this
+        method only copies.
         """
         # ---- STEP 1: READ the turns under the SHARER's GUC (set by the caller) - #
         conversation_id = source.id
@@ -1000,8 +1036,13 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                 {
                     "id": new_conversation_id,
                     "org_id": org_id,
-                    # THE SOURCE ROW's collection, never the request path's.
+                    # THE SOURCE ROW's DECLARED SCOPE — all three columns — never
+                    # the request path's and never the column defaults. See
+                    # `ConversationShareSource` on the port for why the copy
+                    # reproduces the row's own statement about itself.
                     "collection_id": source.collection_id,
+                    "scope_kind": source.scope.kind,
+                    "area_id": source.scope.area_id,
                     "owner_user_id": recipient_user_id,
                     "shared_by_user_id": sharer_user_id,
                     "title": title,

@@ -82,6 +82,8 @@ import abc
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from mobeats_kb.domain.value_objects.scope import ConversationScope
+
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -110,37 +112,46 @@ class ConversationRef:
 
 @dataclass(frozen=True)
 class ConversationShareSource:
-    """The SOURCE row of a share: its id, its title, and THE COLLECTION IT LIVES IN.
+    """The SOURCE row of a share: its id, its title, and ITS WHOLE DECLARED SCOPE.
 
-    WHY ``collection_id`` IS ON THIS OBJECT AND NOT READ FROM THE PATH
-    ------------------------------------------------------------------
-    It is a SECURITY boundary, and it only became one when the identity axis
-    moved to ``id`` alone (PR3c). While the read matched the pair
-    ``(id, collection_id)``, the URL's collection was FORCED to equal the row's,
-    so using the path was safe by accident. Without that coupling a sharer
-    holding both a restricted collection and a permissive one could address a
-    conversation that lives in the restricted one through the permissive one's
-    path: the read would match by id, the recipient would be checked against the
-    PERMISSIVE collection, and the copy would land there carrying the RESTRICTED
-    collection's content. A sensitivity downgrade, invisible to every existing
-    share test because they all use a path that happens to equal the row's
-    collection.
+    THE DECLARED SCOPE IS THREE COLUMNS, AND THE COPY REPRODUCES ALL THREE
+    ----------------------------------------------------------------------
+    ``collection_id`` is the LEGACY half (populated only on rows created before
+    PR3c) and ``scope`` is the current one — ``(scope_kind, area_id)``, which is
+    what ``POST /query`` has written since unidad 3.5 (design.md Addendum 2).
+    They are not each other's complement: a legacy row has a populated
+    collection AND a backfilled ``'general'`` scope, so deriving either from the
+    other's absence would be wrong for every historical row.
 
-    So the endpoint MUST use THIS value for BOTH halves — the recipient's access
-    check and the copy's destination. Reading it once, here, is what makes a
-    disagreement between the two halves impossible rather than merely unlikely.
+    WHY THEY COME FROM THE ROW AND NEVER FROM THE PATH OR A DEFAULT
+    ---------------------------------------------------------------
+    Since the identity axis moved to ``id`` alone (PR3c) the URL's collection no
+    longer has to equal the row's, so a copy built from the path would land in a
+    collection whose content it does not carry. Under the PR3c predicate that was
+    an AUTHORIZATION defect (a sensitivity downgrade: recipient validated against
+    the permissive collection, copy created carrying the restricted one's
+    content). Under PR5's Area+Nivel predicate it is no longer that — two
+    subjects that match exactly resolve to the same ``area_levels`` row and
+    therefore to the same grants — but it remains a row that MISDESCRIBES
+    ITSELF, the "lying row" ADR-040 rejected, so the value is still read once
+    here and used for the copy.
 
-    ``collection_id`` is ``None`` for a GENERAL conversation, which has no
-    collection at all. That is not a missing value to fall back from: a General
-    share is governed by ``conversation-sharing-area-level`` (area + level must
-    match exactly), and substituting the path for the absent collection is
-    precisely the downgrade described above. Until that capability exists the
-    caller MUST refuse, never guess.
+    ``scope`` has the same requirement from the other direction. The copy INSERT
+    did not name ``scope_kind``/``area_id`` at all, so every copy was born with
+    the column DEFAULT ``'general'`` — the WIDER of the two shapes, and with the
+    area dropped. Nothing authorizes off the pair today (``POST /query`` scopes
+    retrieval from the REQUEST's own ``AuthorizedScope``), which is exactly why
+    it needed pinning: a lying row has no symptom until something reads it.
+
+    ``collection_id`` is ``None`` for any row created after PR3c. That is not a
+    missing value to fall back from — ``scope`` is where those rows declare
+    themselves — and it MUST NOT be substituted with the path's.
     """
 
     id: str
     title: str
     collection_id: str | None
+    scope: ConversationScope
 
 
 @dataclass(frozen=True)
@@ -542,25 +553,24 @@ class ConversationRepositoryPort(abc.ABC):
 
     @abc.abstractmethod
     async def find_own_for_share(self, conversation_id: str) -> ConversationShareSource | None:
-        """Resolve the caller's own conversation for a share, WITH the collection it lives in.
+        """Resolve the caller's own conversation for a share, WITH its whole declared scope.
 
         Runs inside an already-open transaction with the tenant GUCs already
         set; the caller owns the transaction lifecycle.
 
-        SEPARATE FROM ``find_own`` BECAUSE THE SHARE PATH NEEDS TWO MORE FIELDS,
-        AND ONE OF THEM IS A SECURITY DECISION. ``find_own`` deliberately
-        projects only ``id`` — the hot path has no use for anything else, and a
-        projection without a field cannot filter on it wrongly. The share path
-        needs the ``title`` (copied verbatim) and the ``collection_id``, which
-        governs BOTH the recipient's access check and the copy's destination.
-        See ``ConversationShareSource`` for why the path MUST NOT be used for
-        either.
+        SEPARATE FROM ``find_own`` BECAUSE THE SHARE PATH NEEDS THE FIELDS THE
+        COPY REPRODUCES. ``find_own`` deliberately projects only ``id`` — the hot
+        path has no use for anything else, and a projection without a field
+        cannot filter on it wrongly. The share path needs the ``title`` (copied
+        verbatim) plus the three columns that make up the row's declared scope:
+        ``collection_id`` (legacy) and the ``(scope_kind, area_id)`` pair. See
+        ``ConversationShareSource`` for why none of them may come from the path
+        or from a column default.
 
         SEPARATE FROM ``share_as_copy`` BECAUSE THE AUTHORIZATION DECISION SITS
-        BETWEEN THEM. The recipient check is a composition-root concern and it
+        BETWEEN THEM. The Area+Nivel check is a composition-root concern and it
         MUST run — and reject — before anything is written. It cannot run inside
-        the adapter, and it cannot run before this read, because the value it
-        needs comes out of this row.
+        the adapter.
 
         Returns ``None`` for unknown and for somebody else's, indistinguishably;
         the caller answers 404 for both, never 403.
