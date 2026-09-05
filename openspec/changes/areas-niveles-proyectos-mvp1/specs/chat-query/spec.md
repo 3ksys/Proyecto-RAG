@@ -108,7 +108,7 @@ en este cambio.
 | `types-api-espeja-contrato-backend-frozen` | `chat-query:129-162` | **A** | **MODIFIED acá** |
 | `use-query-knowledge-mutation-solo-en-lib-api` | `chat-query:205-238` | **A** | **MODIFIED acá** |
 | `new-chat-url-is-canonicalized-after-first-answer` | `chat-query:867`, `:869-872`, `:909` | **A** | **MODIFIED acá** (ver abajo: `:867`/`:909` NO estaban colgados) |
-| `project-selector-populado-desde-claims` | `chat-query:167-201` | **B** | **PR6a** — declarado abajo, NO se toca |
+| `project-selector-populado-desde-claims` | `chat-query:167-201` | **B** | ~~PR6a~~ **ENTRA — ver Addendum 5**: su cláusula de conjunto vacío es la fuente normativa del CRITICAL de UI |
 | `contrato-completo-post-query-json-schema` | `query-answering:487-502` | A (backend) | Ya cubierto por el delta de `query-answering` de este mismo cambio |
 | `router-composition-root-set-tenant-guc-antes-de-retrieval` | `query-answering:287`, `:308` | A (backend) | Ya cubierto por el delta de `query-answering` |
 | `post-query` | `api-endpoints:35-242` | A (backend) | Ya cubierto por el delta de `api-endpoints` |
@@ -131,12 +131,15 @@ requirement de 13 escenarios— es real y se paga; un delta parcial sobre él se
 
 ## Lo que este delta NO toca (NO normativo)
 
-- **`project-selector-populado-desde-claims` (`chat-query:167-201`) — Clase B, PENDIENTE DE PR6a.**
-  Exige que `chat/page.tsx` lea `claims.project_ids` del `authStore` y los pase al `ProjectSelector`.
-  `claims.project_ids` **ya no existe**: PR2b lo retiró de `MeResponse` y de `Claims`
-  (`types/api.ts:289-292`). El requirement está colgado, pero cerrarlo es rediseñar el selector de
-  scope hacia "Área de consulta" (`general-query-scope`), que es **PR6a**. Se declara con nombre y
-  razón para que no se pierda; **no se arregla acá**.
+- ~~**`project-selector-populado-desde-claims` — Clase B, PENDIENTE DE PR6a**~~ **CORREGIDO por el
+  Addendum 5, y el diferimiento era insostenible.** El párrafo original decía que el requirement
+  estaba colgado por nombrar `claims.project_ids` —retirado de `MeResponse` y de `Claims` por PR2b,
+  `types/api.ts:289-292`— pero que cerrarlo era rediseñar el selector hacia "Área de consulta"
+  (`general-query-scope`), o sea PR6a. **Eso confundió dos cláusulas distintas del mismo
+  requirement.** El rediseño del selector sigue siendo PR6a y sigue afuera; lo que entra es la
+  cláusula *"cuando `claims.project_ids` está vacío … deshabilitar el submit de la pregunta"*, que es
+  la **fuente normativa** de la mitad de UI del CRITICAL del titular de conjunto vacío: mientras esa
+  frase esté viva, arreglar la pantalla contradice un MUST vigente. Ver Addendum 5.
 - **`api-error-rfc7807-dispara-toast` (`chat-query:479-482`)** usa la cadena
   `detail: 'project_id es requerido'` como **fixture** de un `ProblemDetail`. No manda nada sobre el
   contrato de `/query` —cualquier `detail` sirve—, así que no es un MUST colgado. Queda anotado
@@ -536,9 +539,17 @@ alimenta `isHistoryLoading` y reemplazaría la respuesta que el usuario está le
 carga. La página MUST por lo tanto esperar (`await`) un `queryClient.prefetchQuery` de los turnos de
 esa conversación ANTES de `router.replace`. La clave prefetcheada MUST ser la MISMA entrada de caché
 que lee `useConversationTurns`: `lib/api/useConversationTurns.ts` MUST exportar
-`conversationTurnsQueryOptions(projectId, conversationId)` —clave `['conversation', projectId,
-conversationId]` más su fetcher— y el hook MUST construirse a partir de esa misma factory, de forma
-que un literal de clave copiado no pueda derivar hacia una entrada vecina.
+`conversationTurnsQueryOptions(conversationId)` —clave `['conversation', conversationId]` más su
+fetcher— y el hook MUST construirse a partir de esa misma factory, de forma que un literal de clave
+copiado no pueda derivar hacia una entrada vecina. **La clave MUST NOT llevar ningún eje de
+colección**: una conversación se direcciona por su `id` bajo la RLS de propietario
+(`conversation-endpoints §compuerta-de-identidad…`), y un segmento de proyecto en la clave partiría
+la caché de una misma fila en tantas entradas como proyectos tenga el usuario.
+(Corrección A5: este párrafo exigía `conversationTurnsQueryOptions(projectId, conversationId)` con
+clave `['conversation', projectId, conversationId]`. Era falso contra el código que este mismo
+cambio embarcó —`useConversationTurns.ts:16,49-66` exporta la firma de un solo argumento— y por lo
+tanto un MUST colgado escrito dentro del bloque que este delta reescribió justamente para descolgar
+otros.)
 
 La página MUST usar el `QueryClient` raíz vía `useQueryClient()` (`single-query-client-for-app`) y
 MUST NOT instanciar uno propio.
@@ -569,13 +580,24 @@ cambiar de proyecto dentro de ella. La página MUST por lo tanto verificar AL RE
   `router.replace` arrastra al usuario de vuelta desde donde haya navegado. La verificación MUST
   repetirse a AMBOS lados del `await` del prefetch: el `await` es un punto de suspensión y el usuario
   puede irse durante él, así que un solo chequeo previo no alcanza.
-- **Proyecto cambiado.** Si el proyecto que emitió la consulta ya no es el `activeProjectId`
-  vigente, MUST NOT prefetchear ni navegar. `ChatPanel` se RE-RENDERIZA (no se remonta) cuando solo
-  cambia `projectId`, de modo que una consulta emitida antes de un switch del `ProjectSelector`
-  resuelve después. Sin esa verificación la página prefetchearía
-  `['conversation', <proyecto nuevo>, <conversación del proyecto viejo>]` —una consulta cruzada entre
-  proyectos cuyo fallo `prefetchQuery` se traga en silencio— y después navegaría a una conversación
-  bajo el contexto de proyecto equivocado.
+- **Proyecto cambiado.** Si el usuario tiene un proyecto seleccionado y el que emitió la consulta ya
+  no es el `activeProjectId` vigente, MUST NOT prefetchear ni navegar. `ChatPanel` se RE-RENDERIZA
+  (no se remonta) cuando solo cambia `projectId`, de modo que una consulta emitida antes de un switch
+  del `ProjectSelector` resuelve después, y arrastrar el URL a una conversación que el usuario emitió
+  bajo otro contexto es la misma clase de tirón que la guarda de desmontaje impide.
+  (Corrección A5: este bullet justificaba la guarda diciendo que sin ella la página prefetchearía
+  `['conversation', <proyecto nuevo>, <conversación del proyecto viejo>]`. **Esa clave cruzada no
+  existe** — la clave es `['conversation', conversationId]` y no lleva proyecto, así que el prefetch
+  cruzado que el párrafo describía es inconstruible. El MUST se conserva; lo que se retira es una
+  justificación falsa, que es peor que ninguna porque induce a re-agregar el proyecto a la clave.)
+- **NO tener ningún proyecto seleccionado NO es un contexto abandonado, y MUST NOT bloquear la
+  canonicalización.** Sin proyecto no hay contexto emisor que haya cambiado: no hay nada de qué
+  cambiar. Una guarda escrita como *"hay `activeProjectId` vigente **y** coincide"* deja al titular
+  de conjunto vacío —cuyo `GET /projects` devuelve `[]` para siempre
+  (`conversation-endpoints §el-titular-de-conjunto-vacio-alcanza-su-propio-historial`)— con una
+  pestaña `?new=1` que responde y **nunca** canonicaliza, o sea exactamente el URL obsoleto de
+  control primario muerto que este requirement existe para cerrar. La verificación de contexto emisor
+  MUST por lo tanto no aplicarse cuando no hay ningún proyecto seleccionado.
 
 `ChatPanel` MUST anunciar el proyecto con el que la mutación fue EMITIDA, y MUST NOT leerlo de su
 prop `projectId` vigente: mientras la mutación está pendiente TanStack re-lee `onSuccess` del ÚLTIMO
@@ -618,14 +640,28 @@ clave más angosta que el prefijo puede cubrir el caso que la motiva.)
   verificación de montaje corre también después de él
 - _Verificación vitest:_ `test_no_canonicalizing_navigation_when_the_page_unmounts_during_the_prefetch`
 
-#### Scenario: un cambio de proyecto a mitad de la consulta no navega ni prefetchea cruzado
+#### Scenario: un cambio de proyecto a mitad de la consulta no navega
 
-- GIVEN el usuario está en `/chat?new=1`, hace una pregunta y cambia de proyecto antes de que
-  `/query` responda
-- WHEN la mutación resuelve con un `conversation_id` del proyecto ORIGINAL
-- THEN no se prefetchea el par cruzado `[<proyecto nuevo>, <conversación vieja>]` y `router.replace`
-  nunca es llamado
-- _Verificación vitest:_ `test_no_canonicalizing_navigation_when_the_project_changed_mid_query`
+- GIVEN el usuario está en `/chat?new=1` **con un proyecto seleccionado**, hace una pregunta y cambia
+  de proyecto antes de que `/query` responda
+- WHEN la mutación resuelve con un `conversation_id` emitido bajo el proyecto ORIGINAL
+- THEN no se prefetchea nada y `router.replace` nunca es llamado
+- _Verificación vitest:_ `test_no_canonicalizing_navigation_when_the_project_changed_mid_query` —
+  test EXISTENTE, **aserción corregida** (afirmaba que no se prefetcheaba *"el par cruzado
+  `[<proyecto nuevo>, <conversación vieja>]`"*, una clave que no existe: `['conversation', id]` no
+  lleva proyecto)
+
+#### Scenario: sin ningún proyecto seleccionado, la pestaña `?new=1` SÍ canonicaliza (A5)
+
+Es la mitad de canonicalización del CRITICAL del titular de conjunto vacío, y **no la ve ninguno de
+los tres escenarios de arriba**: los tres corren con un proyecto vigente, así que una guarda escrita
+como *"hay proyecto y coincide"* los pasa a los tres y falla sólo acá.
+
+- GIVEN un usuario cuyo catálogo de proyectos es vacío —`GET /projects` devuelve `[]`— en
+  `/chat?new=1`
+- WHEN hace una pregunta y `/query` responde con un `conversation_id` nuevo
+- THEN los turnos se prefetchean y el URL pasa a `/chat/{conversation_id}`
+- _Verificación vitest:_ `test_new_param_url_is_canonicalized_with_no_project_selected` — **a crear**
 
 #### Scenario: el panel anuncia el proyecto con el que se emitió la mutación
 
@@ -1047,3 +1083,252 @@ satisface "ninguna request por fila" trivialmente, incluida una que no renderice
 - THEN las veinte filas muestran una etiqueta no vacía
 - AND cada etiqueta es el `area_name` de su propia fila, o `General` si su `scope_kind` lo es
 - _Verificación vitest:_ `test_sidebar_history_labels_every_row_from_its_own_payload` — **a crear**
+
+---
+
+## Addendum 5 — la pantalla de chat deja de gatearse con una colección (NO normativo)
+
+Fundamento de los bloques con la marca **(A5)**. El Addendum 3 desanidó las cinco rutas de
+conversación propia y cerró el CRITICAL **del lado del servidor**: el titular de conjunto vacío ya
+puede leer, renombrar, borrar y compartir lo suyo, con test de extremo a extremo sobre Postgres real.
+
+**La pantalla, en cambio, sigue cerrada, y se verificó leyendo el código, no infiriéndolo.**
+`app/(app)/chat/page.tsx:237` y `app/(app)/chat/[conversationId]/page.tsx:111` montan `ChatPanel`
+sólo dentro de `{activeProjectId ? … : "Seleccioná un proyecto para comenzar."}`. Para el Miembro
+cuyo Nivel no habilita ninguna carpeta, `GET /projects` devuelve `[]`, así que `activeProjectId` es
+`null` para siempre y las dos rutas muestran ese mensaje. La segunda es la peor: el sidebar **lista**
+la conversación y la página se niega a mostrarla.
+
+### A5.1 — El mensaje pide una acción imposible, y eso es peor que no decir nada
+
+*"Seleccioná un proyecto para comenzar"* nombra un control que para ese sujeto no tiene ninguna
+opción: el `ProjectSelector` sólo se renderiza con `projectIds.length > 1`, y su lista está vacía. Un
+mensaje que instruye una acción irrealizable le atribuye la falla al usuario y lo deja sin salida.
+
+### A5.2 — El valor que gatea la pantalla no decide nada de la consulta
+
+`activeProjectId` es una **colección**, o sea el eje que este cambio declaró legado. Verificado:
+
+| Lo que se suponía que decidía | Lo que decide hoy |
+|---|---|
+| El scope de la consulta | Nada: el body de `/query` es `{scope_kind: "general", question, top_k, conversation_id}` y PR3c retiró `project_id` de `QueryRequest` (`useQueryKnowledge.ts:66,80-87,138-152`) |
+| La carga de turnos | Nada: la clave es `['conversation', conversationId]` (`useConversationTurns.ts:16,49-66`) |
+| La invalidación tras responder | Nada: es el prefijo COMPLETO `["conversations"]`, deliberadamente sin proyecto |
+| Resolver la última conversación | Nada: `useLatestConversation()` no toma proyecto desde PR3c |
+
+**Grep de `projectId` dentro de `ChatPanel`: un solo uso vivo**, `mutate({ project_id: projectId, … })`
+(`ChatPanel.tsx:412`), y de ahí sale únicamente hacia `variables.project_id` →
+`onConversationAdopted(id, projectId)` → la comprobación de contexto emisor de la página. Es un token
+de identidad del contexto que emitió la consulta; no viaja en ninguna request y no es clave de
+ninguna caché.
+
+### A5.3 — La compuerta se retira SIN reemplazo, y el reemplazo tentador reproduce el defecto
+
+No hay ninguna condición que el usuario deba satisfacer antes de preguntar en modo General. Y
+gatear por **área** en vez de por colección no arregla nada para el mismo sujeto:
+`general-query-scope` exige que el selector "Área de consulta" **no ofrezca áreas sin ninguna carpeta
+habilitada**, así que para el Miembro de §5.3 ese selector también sale vacío y la pantalla vuelve a
+cerrarse con otro nombre. Es la misma clase R1 —eje inerte reemplazado por otro eje inerte— que A3.4
+ya rechazó para el filtro del listado.
+
+**La app ya decidió este eje una pantalla más allá.** `AppSidebarClient.tsx:133` pasa
+`isPreconditionResolved={isAuthed}` para el historial por persona, con el comentario *"The person
+history's precondition is the SESSION"*. Las dos rutas de chat quedaron con la precondición vieja.
+
+### A5.4 — Dónde SÍ se conserva la compuerta
+
+`/sources` y `CreateSourceForm` la conservan sin cambios: las fuentes son **contenido**, viven bajo
+`/projects/{project_id}/sources` —ruta que A3 dejó explícitamente anidada y con su 403 por
+membresía— y ahí un proyecto seleccionado sí decide qué se pide. Este addendum MUST NOT leerse como
+un permiso para borrar la cadena `"Seleccioná un proyecto"` de todo el árbol.
+
+### A5.5 — La cobertura existente está un nivel demasiado abajo
+
+`§conversation-turns-load-from-server-on-mount` ya trae el escenario *"el transcript carga sin ningún
+proyecto activo"* (`test_chat_panel_loads_the_transcript_with_no_active_project`, a crear), pero monta
+`ChatPanel` **a mano**. Un test que monta el panel por su cuenta no puede ver una página que nunca lo
+monta, así que ese escenario quedaría verde con el defecto entero en pie. Los escenarios de abajo son
+de PÁGINA a propósito.
+
+---
+
+## RENAMED Requirements (Addendum 5)
+
+### Requirement: project-selector-populado-desde-claims → selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat (A5)
+
+(Reason: el slug afirma que el selector se pobla desde los **claims**, y `claims.project_ids` fue
+retirado por PR2b de `MeResponse` y de `Claims` junto con `role_grants` (`types/api.ts:289-292`). Es
+la misma clase de nombre stale que este ciclo ya corrigió cinco veces en `conversation-endpoints`: un
+slug que contradice el cuerpo del requirement que titula. El nombre nuevo dice además la propiedad
+que A5 fija —que el selector es una afordancia y no una compuerta—, porque es la que un lector va a
+consultar antes de volver a cerrarle la pantalla a alguien.)
+(Migration: bloque completo reescrito en `## MODIFIED Requirements (Addendum 5)` bajo el nombre
+nuevo. Las citas vivas del slug viejo están en `apps/frontend/components/molecules/ProjectSelector.tsx:8`
+—más su docblock `:4` y `:10`, que también nombran `claims.project_ids`—,
+`apps/frontend/tests/unit/ProjectSelector.test.tsx:4`, `apps/frontend/app/(app)/chat/page.tsx:35` y
+`apps/frontend/app/(app)/sources/page.tsx:65`, verificadas por grep, y MUST actualizarse en el mismo
+commit. Las citas en `openspec/changes/archive/**` son registro histórico y MUST NOT tocarse.)
+
+---
+
+## MODIFIED Requirements (Addendum 5)
+
+### Requirement: selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat
+
+El componente `ProjectSelector` MUST ser puro: recibe `projectIds: string[]`,
+`activeProjectId: string | null` y `onSelect: (id: string) => void` por props. MUST NOT leer el store
+ni hacer fetch internamente.
+
+**La lista MUST salir del conjunto RESUELTO en el servidor** —`GET /projects`, vía
+`lib/api/useProjects`— y MUST NOT salir de `claims.project_ids`, que ya no existe. Es la misma fuente
+de la que ya salían los NOMBRES en esa misma página, así que desaparece la posibilidad de que la
+lista de ids y la de nombres discrepen.
+
+El `projectStore` MUST persistir el `activeProjectId` entre renders (Zustand).
+
+Cuando se lo renderiza con una lista vacía, `ProjectSelector` MUST mostrar un mensaje informativo
+("No hay proyectos asignados" o equivalente i18n).
+
+**Y con la lista vacía, ni el selector ni la página que lo monta MUST deshabilitar el submit de la
+pregunta ni ocultar la conversación (A5).** Esta cláusula es la que se invierte, y es la mitad de UI
+del CRITICAL: mientras exigiera deshabilitar el submit, arreglar la pantalla contradecía un MUST
+vigente. El conjunto vacío es una configuración **legal**
+(`general-query-scope §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error`,
+`conversation-endpoints §el-titular-de-conjunto-vacio-alcanza-su-propio-historial`), no un estado de
+error, y la consulta en modo General no necesita ninguna colección. La regla de pantalla completa
+está en `§las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada`.
+
+**El rediseño del selector de scope hacia "Área de consulta" sigue siendo PR6a y NO entra acá.** Lo
+que entra es la fuente de datos —que ya estaba embarcada y sólo faltaba escribirla— y la cláusula de
+conjunto vacío, que bloqueaba el arreglo. Sustituir este selector por el de área es un cambio de
+producto con su propio delta.
+(Previously: el requirement se llamaba `project-selector-populado-desde-claims`; exigía que
+`chat/page.tsx` leyera `claims.project_ids` del `authStore`, prohibía explícitamente *"hacer ningún
+fetch para obtener la lista de proyectos"* —dos cláusulas que el código contradice desde PR2b, que
+retiró el claim— y exigía que con la lista vacía se **deshabilitara el submit de la pregunta**, que
+es la fuente normativa de la pantalla cerrada que A5 abre.)
+
+#### Scenario: ProjectSelector renderiza los proyectos del conjunto resuelto
+
+- **GIVEN** `<ProjectSelector projectIds={['proj-1', 'proj-2']} activeProjectId="proj-1" onSelect={vi.fn()} />`
+- **WHEN** se renderiza el componente
+- **THEN** aparecen exactamente dos opciones: "proj-1" y "proj-2"
+- **AND** "proj-1" está marcado como seleccionado (aria-selected o valor del select)
+- _Verificación vitest:_ `test_project_selector_renders_the_resolved_project_ids` — **a renombrar**
+  desde `test_project_selector_renders_claims_project_ids` (misma propiedad, mismo cuerpo; el nombre
+  viejo nombra una fuente retirada)
+
+#### Scenario: ProjectSelector llama onSelect al cambiar la selección
+
+- **GIVEN** `<ProjectSelector projectIds={['p1', 'p2']} activeProjectId="p1" onSelect={spy} />`
+- **WHEN** el usuario selecciona "p2"
+- **THEN** `spy` es llamado con `"p2"`
+- _Verificación vitest:_ `test_project_selector_calls_on_select_with_new_id` — test EXISTENTE, sin
+  cambios
+
+#### Scenario: ProjectSelector con lista vacía informa, y NO deshabilita nada (A5)
+
+- **GIVEN** `<ProjectSelector projectIds={[]} activeProjectId={null} onSelect={vi.fn()} />`
+- **WHEN** se renderiza
+- **THEN** el componente muestra el mensaje de "sin proyectos"
+- **AND** no deshabilita ni oculta ningún control ajeno a él mismo
+- _Verificación vitest:_ `test_project_selector_empty_informs_without_disabling_submit` — **a
+  reapuntar** desde `test_project_selector_empty_disables_submit`, cuya aserción es exactamente la
+  que se invierte
+
+#### Scenario: la página no lee ningún claim de proyectos (A5)
+
+Control negativo de la fuente. Sin él, leer `claims.project_ids` —que hoy es `undefined`— y caer a
+`[]` produce una pantalla que se ve idéntica a la correcta cuando el catálogo real también está
+vacío, que es justo el caso que este addendum arregla.
+
+- **GIVEN** las dos rutas de chat con un `authStore` cuyos claims no tienen `project_ids` y un
+  `GET /projects` que devuelve dos proyectos
+- **WHEN** la página renderiza
+- **THEN** el selector ofrece los **dos** proyectos del servidor
+- _Verificación vitest:_ `test_chat_pages_populate_the_selector_from_the_projects_endpoint` — **a
+  crear**
+
+---
+
+## ADDED Requirements (Addendum 5)
+
+### Requirement: las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada
+
+**`app/(app)/chat/page.tsx` y `app/(app)/chat/[conversationId]/page.tsx` MUST montar `ChatPanel` —con
+su transcript y su composer— exista o no un `activeProjectId`.** Ninguna de las dos MUST renderizar
+*"Seleccioná un proyecto para comenzar."* ni ningún mensaje equivalente en su lugar.
+
+**La precondición de las rutas de chat es la SESIÓN**, el mismo eje que el sidebar ya aplica al
+historial por persona (`AppSidebarClient.tsx:133`, `isPreconditionResolved={isAuthed}`). Hoy las dos
+mitades de la misma pantalla discrepan: el sidebar lista la conversación y la página se niega a
+abrirla.
+
+**La compuerta se retira SIN reemplazo, y ninguna otra precondición de colección o de área MUST
+ocupar su lugar.** Gatear por área reproduce el defecto para el mismo sujeto —`general-query-scope`
+exige que el selector "Área de consulta" no ofrezca áreas sin ninguna carpeta habilitada, así que
+para el Miembro de §5.3 sale vacío también—, y sería reemplazar un eje inerte por otro con nombre
+nuevo, la clase R1 que A3.4 ya rechazó.
+
+**Lo que `ChatPanel` conserve de `projectId` MUST NOT expresarse como precondición de montaje.** Ese
+valor es identidad **de cliente** del contexto que emitió una consulta
+(`§new-chat-url-is-canonicalized-after-first-answer`) y no decide nada de la request: el body de
+`/query` no lo transporta (`§use-query-knowledge-mutation-solo-en-lib-api`), la carga de turnos se
+direcciona por `['conversation', conversationId]` y la invalidación es el prefijo completo
+`["conversations"]`. Un valor que no decide nada MUST NOT decidir si la pantalla existe.
+
+**Alcance, explícito para que el arreglo no se desborde:** este requirement gobierna **sólo** las dos
+rutas de chat. `/sources` y `CreateSourceForm` MUST conservar su propio prompt de proyecto sin
+cambios — las fuentes son contenido bajo `/projects/{project_id}/sources`, ruta que sigue anidada y
+sigue exigiendo membresía, así que ahí el proyecto seleccionado sí decide qué se pide.
+
+#### Scenario: `/chat` sin ningún proyecto ofrece el composer
+
+- **GIVEN** un usuario autenticado cuyo `GET /projects` devuelve `[]`
+- **WHEN** navega a `/chat`
+- **THEN** el composer de pregunta está en el DOM y habilitado
+- _Verificación vitest:_ `test_chat_page_renders_the_composer_with_an_empty_project_catalogue` —
+  **a crear**
+
+#### Scenario: `/chat/{id}` sin ningún proyecto muestra el transcript (A5)
+
+Es el CRITICAL tal como lo vive el usuario: `POST /query` le persistió la conversación, el sidebar se
+la lista, y hoy al abrirla ve un cartel en vez de sus turnos.
+
+- **GIVEN** el mismo usuario y una conversación propia con dos turnos
+- **WHEN** navega a `/chat/{conversation_id}`
+- **THEN** los dos turnos se muestran
+- **AND** el composer está en el DOM y habilitado
+- _Verificación vitest:_ `test_chat_detail_page_renders_the_transcript_with_an_empty_project_catalogue`
+  — **a crear**
+
+#### Scenario: el mensaje de "seleccioná un proyecto" no queda en ninguna de las dos rutas
+
+Control negativo. Sin él, montar el panel **y además** dejar el cartel en otro lugar de la página
+pasa los dos escenarios de arriba, y el usuario sigue viendo una instrucción que no puede cumplir.
+
+- **GIVEN** las dos rutas de chat con `GET /projects` devolviendo `[]`
+- **WHEN** cada una renderiza
+- **THEN** el texto "Seleccioná un proyecto" no aparece en ninguna de las dos
+- _Verificación vitest:_ `test_neither_chat_route_asks_the_user_to_select_a_project` — **a crear**
+
+#### Scenario: control positivo del alcance — `/sources` sigue pidiendo un proyecto
+
+Sin él, el arreglo más barato es borrar la cadena de todo el árbol, y `/sources` quedaría
+renderizando una tabla vacía sin explicar por qué.
+
+- **GIVEN** un usuario sin proyecto activo
+- **WHEN** navega a `/sources`
+- **THEN** sigue apareciendo el prompt propio de `SourcesPanel`
+- _Verificación vitest:_ `test_sources_page_empty_project_variant_renders_sourcespanels_own_prompt` —
+  test EXISTENTE, sin cambios
+
+#### Scenario: control positivo — con proyecto seleccionado las dos rutas siguen montando el panel
+
+Sin él, invertir la condición —montar sólo cuando NO hay proyecto— pasa los tres primeros escenarios.
+
+- **GIVEN** un usuario con dos proyectos y uno activo
+- **WHEN** navega a `/chat` y a `/chat/{id}`
+- **THEN** las dos rutas montan `ChatPanel` con su transcript y su composer
+- _Verificación vitest:_ `test_chat_page_renders_chat_panel_directly_without_documents_sidebar` —
+  test EXISTENTE, sin cambios (ya corre con un proyecto activo)

@@ -1628,8 +1628,19 @@ Control negativo, y el que impide leer este requirement como una apertura.
 `_resolve_conversation_scope` cae a **General** cuando el request no declara `scope_kind`, y su
 propio docstring declara que la guarda contra el abuso de ese default *"todavía no existe"* y que la
 DEBE escribir la unidad 3.5, *"en el mismo commit que le da a esta factory su primer endpoint"*. A3
-lleva los endpoints de `require_scope()` de uno a **seis**, así que MUST existir el guardrail
-`test_require_scope_routes_declare_a_scope_or_are_allowlisted`.
+suma a `require_scope()` las cuatro rutas de conversación propia que desanida, así que MUST existir
+el guardrail `test_require_scope_routes_declare_a_scope_or_are_allowlisted`.
+
+**Corrección C1 — ni este requirement ni el guardrail MUST nombrar un conteo absoluto de rutas.**
+La primera redacción decía que A3 llevaba los endpoints de `require_scope()` *"de uno a seis"* y
+pedía un escenario con *"exactamente seis entradas"*. **Era falso al escribirse y se verificó contra
+la app:** el conteo omitía las **siete** rutas de `personal-projects` que PR4 registró en esta misma
+factory, así que el conjunto ya era nueve antes de A3 y es trece después. Hardcodear seis habría
+dejado el guardrail **rojo contra una app correcta**, que es peor que uno vacuo. Y el defecto no es
+el número equivocado sino la clase: **cualquier ruta nueva sobre esta factory vuelve falso el
+número el día que se agrega**, así que un conteo absoluto es un requirement que caduca solo. Lo que
+se exige es una **igualdad exacta de conjuntos** contra un inventario declarado, que es
+estrictamente más fuerte que cualquier total y no envejece.
 
 El guardrail MUST enumerar toda ruta protegida por `require_scope()` y exigir que cada una **declare
 un scope en su request** o **esté en una lista razonada**, con una razón escrita por entrada — el
@@ -1641,16 +1652,23 @@ de una conversación vive en su FILA (`scope_kind`/`area_id`), no en la URL ni e
 altura de una dependencia todavía no hay transacción con la que leerlo; su frontera es la RLS de
 propietario, no el scope. `POST /query` MUST NOT estar en la lista: declara su scope en el body.
 
+**El conjunto recorrido MUST derivarse de la app registrada**, nunca del inventario: un guardrail
+que lee la lista como fuente de verdad no puede fallar nunca.
+
 **El guardrail MUST NOT poder pasar por vacuidad.** Un guardrail que recorre un conjunto vacío pasa
 sin poder fallar y además afirma que sí protege — la clase que este repo ya midió tres veces. Por eso
-el guardrail MUST aseverar además que el conjunto recorrido no está vacío y que su tamaño coincide
-con el inventario declarado.
+el guardrail MUST aseverar además que el conjunto recorrido **no está vacío** y que es **exactamente
+igual** al inventario declarado. El inventario MUST tener sus **dos** mitades escritas —las rutas
+allowlisteadas y las que declaran su scope— y las dos MUST ser disjuntas: sin la segunda mitad, una
+ruta nueva que declare su scope entra sin que nadie la registre, y con un total en vez de un
+conjunto una ruta que se va y otra que llega en el mismo commit se cancelan.
 
 #### Scenario: toda ruta de require_scope declara scope o está allowlisteada con razón
 
 - **GIVEN** la app FastAPI de producción
 - **WHEN** se enumeran las rutas protegidas por `require_scope()`
-- **THEN** el conjunto no está vacío y tiene exactamente seis entradas
+- **THEN** el conjunto no está vacío y contiene `POST /query`
+- **AND** es **exactamente igual** al inventario declarado — ninguna aserción nombra un total
 - **AND** cada una declara `scope_kind` en su request o figura en la lista razonada con una razón no
   vacía
 - _Verificación pytest:_ `test_require_scope_routes_declare_a_scope_or_are_allowlisted` — **a crear**
@@ -1672,4 +1690,41 @@ lista como fuente de verdad en vez de la app, nunca falla.
 - **WHEN** se corre el guardrail
 - **THEN** falla
 - _Verificación pytest:_ `test_an_allowlist_entry_without_a_reason_fails_the_guardrail` — **a crear**
+
+#### Scenario: una entrada rancia de la lista falla el guardrail (C1)
+
+Mitad complementaria de la igualdad de conjuntos. Sin ella, la lista sigue excusando una ruta que
+dejó de existir, y una excusa sin sujeto es exactamente lo que preaprueba a la próxima ruta que
+reutilice ese método y path.
+
+- **GIVEN** un inventario que allowlistea una ruta que la app ya no protege con `require_scope()`
+- **WHEN** se corre el guardrail
+- **THEN** falla, nombrando la entrada rancia
+- _Verificación pytest:_ `test_a_stale_allowlist_entry_fails_the_guardrail` — **a crear**
+
+#### Scenario: una ruta que declara su scope pero no está en el inventario falla el guardrail (C1)
+
+**Es el escenario que un conteo no puede tener, y por eso es el matador de C1.** Una ruta que
+declara `scope_kind` pasa el predicado de arriba sin figurar en ninguna lista; con un total, que
+entre una y se vaya otra en el mismo commit deja el número intacto. Sólo la igualdad de conjuntos lo
+ve.
+
+- **GIVEN** una app fixture con una ruta de `require_scope()` que **sí** declara `scope_kind` en su
+  body, y un inventario declarado que no la incluye
+- **WHEN** se corre el guardrail
+- **THEN** falla, nombrando la ruta que sobra en la app
+- _Verificación pytest:_ `test_a_declaring_route_missing_from_the_inventory_fails_the_guardrail` —
+  **a crear**
+
+#### Scenario: control positivo — agregar una ruta a la factory y al inventario deja el guardrail verde (C1)
+
+Sin él, un guardrail que falle siempre satisface los tres negativos de arriba, y —lo que C1 arregla—
+uno que hardcodee un total quedaría rojo contra una app correcta sin que ningún escenario lo diga.
+
+- **GIVEN** una app fixture con una ruta de `require_scope()` nueva, registrada también en el
+  inventario declarado con su razón
+- **WHEN** se corre el guardrail
+- **THEN** pasa
+- _Verificación pytest:_ `test_a_new_route_registered_in_the_inventory_keeps_the_guardrail_green` —
+  **a crear**
 
