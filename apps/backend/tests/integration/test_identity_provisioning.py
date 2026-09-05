@@ -2473,3 +2473,339 @@ def test_the_three_zero_access_causes_have_distinct_labels() -> None:
         "subject_row_invisible",
     }
     assert len(ZERO_ACCESS_CAUSES) == 3
+
+
+# ---------------------------------------------------------------------------
+# C5 — LA CUARTA CAUSA: identidad sana, corpus inalcanzable.
+#
+# Las tres causas de `zero_access_cause` comparten UN estado: `area_access ==
+# []`. Esta no. Aca el sujeto tiene Area+Nivel y grants, `/me` devuelve accesos
+# —el gate del frontend lo deja entrar y la UI se ve sana— y sin embargo el
+# conjunto de colecciones autorizadas es VACIO: `POST /query` responde 200 con 0
+# chunks y `GET /projects` devuelve []. `resolve_access` las hace independientes
+# a proposito (`area_sensitivities` sale de los grants, `collection_ids` de la
+# interseccion con las colecciones CLASIFICADAS), asi que el par "grants no
+# vacios + cero colecciones" es alcanzable.
+#
+# POR QUE UN CAMPO PROPIO Y NO UNA CUARTA ENTRADA DE `ZERO_ACCESS_CAUSES`
+# -------------------------------------------------------------------------
+# Porque son dos triages distintos y porque el requirement
+# `level-access-grants §el-estado-cero-acceso-distingue-sus-tres-causas-en-los-logs`
+# gobierna el OTRO: su dominio literal es "un acceso resuelto VACIO" y su
+# escenario "las tres etiquetas son distintas" exige EXACTAMENTE tres. Meter la
+# cuarta ahi falsifica ese MUST y colapsa "esta persona no tiene identidad" con
+# "esta persona tiene identidad y el corpus no esta".
+# ---------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _records_reaching_the_root_including_debug() -> Iterator[list[logging.LogRecord]]:
+    """Igual que el de arriba, pero baja el root a DEBUG DESPUES de configurar.
+
+    Existe SOLO para el control positivo. Sin el, el control seria vacuo: el
+    mutante "emitir la senal siempre" cae en la rama esperable, que loguea a
+    DEBUG, que no llega al root en su nivel de produccion — o sea que el test
+    pasaria y la mutacion sobreviviria. Con el, la ausencia que el control
+    afirma es la ausencia de CUALQUIER record de corpus vacio, a cualquier
+    nivel.
+    """
+    from mobeats_kb.api.logging_config import (
+        _reset_log_configured_for_tests,
+        configure_logging,
+    )
+
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    saved_level = root.level
+    root.handlers.clear()
+    _reset_log_configured_for_tests()
+    configure_logging()
+    root.setLevel(logging.DEBUG)
+    handler = _RecordingHandler()
+    handler.setLevel(logging.DEBUG)
+    root.addHandler(handler)
+    try:
+        yield handler.records
+    finally:
+        root.removeHandler(handler)
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+
+
+def _empty_corpus_records(records: list[logging.LogRecord], cause: str) -> list[logging.LogRecord]:
+    return [record for record in records if getattr(record, "empty_corpus_cause", None) == cause]
+
+
+def _any_empty_corpus_record(records: list[logging.LogRecord]) -> list[logging.LogRecord]:
+    return [record for record in records if hasattr(record, "empty_corpus_cause")]
+
+
+async def _new_area(owner_conn: AsyncConnection, *, org_id: str, name: str) -> str:
+    area_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+    await owner_conn.execute(
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :o, :n)"),
+        {"id": area_id, "o": org_id, "n": name},
+    )
+    await owner_conn.commit()
+    return area_id
+
+
+async def _new_collection(
+    owner_conn: AsyncConnection,
+    *,
+    org_id: str,
+    name: str,
+    area_id: str | None = None,
+    sensitivity: str | None = None,
+) -> str:
+    """Una fila de `collections`. Sin `area_id`/`sensitivity` es el corpus PREVIO.
+
+    Asi nace toda coleccion que existia antes de la Migracion 2: la columna se
+    agrego `NULL` y sin backfill a proposito (ponerle un DEFAULT la clasificaria
+    en silencio, que es el fail-open que el cambio cierra en el otro extremo).
+    """
+    collection_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO collections (id, org_id, name, area_id, sensitivity) "
+            "VALUES (:id, :o, :n, :a, :s)"
+        ),
+        {"id": collection_id, "o": org_id, "n": name, "a": area_id, "s": sensitivity},
+    )
+    await owner_conn.commit()
+    return collection_id
+
+
+async def _subject_with_a_content_grant(
+    owner_conn: AsyncConnection,
+    *,
+    org_id: str,
+    email: str,
+    area_id: str,
+    sensitivity: str = "publico_interno",
+) -> str:
+    """Usuario ACTIVO con Area+Nivel y un grant de contenido. Devuelve su id.
+
+    Es lo que separa esta causa de las tres de `zero_access_cause`: el sujeto
+    esta BIEN configurado, asi que `area_access` no puede salir vacio.
+    """
+    level_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO area_levels (id, org_id, area_id, level_number) VALUES (:id, :o, :a, 1)"
+        ),
+        {"id": level_id, "o": org_id, "a": area_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :o, 'level', :lvl, :a, :s)"
+        ),
+        {"id": str(uuid.uuid4()), "o": org_id, "lvl": level_id, "a": area_id, "s": sensitivity},
+    )
+    await owner_conn.commit()
+
+    user_id = await _insert_user(
+        owner_conn,
+        org_id=org_id,
+        email=email,
+        status="active",
+        idp_subject=f"sub-{uuid.uuid4()}",
+    )
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET level_id = :lvl WHERE id = :id"),
+        {"lvl": level_id, "id": user_id},
+    )
+    await owner_conn.commit()
+    return user_id
+
+
+async def test_empty_corpus_of_an_org_without_classified_collections_is_an_incident(
+    owner_conn: AsyncConnection,
+    adapter: PostgresIdentityAdapter,
+) -> None:
+    """La cuarta causa, en su forma de incidente: el corpus entero es inalcanzable.
+
+    Es el estado que deja la Migracion 2 sobre un entorno que YA tenia
+    colecciones y fuentes: `collections.sensitivity` nace NULL, el resolver
+    descarta toda coleccion sin clasificar, y nadie —Admins incluidos— recupera
+    un solo chunk. Sin esta senal el sistema responde exactamente igual que si
+    la pregunta no tuviera respuesta: 200, 0 chunks, cero movimiento en la tasa
+    de error.
+    """
+    org_id = await _fresh_org(owner_conn, "Org con corpus sin clasificar")
+    area_id = await _new_area(owner_conn, org_id=org_id, name="Tecnologia")
+    user_id = await _subject_with_a_content_grant(
+        owner_conn, org_id=org_id, email="corpus-huerfano@example.com", area_id=area_id
+    )
+    # TRES, no una: `"1" in mensaje` es subcadena de cualquier uuid, asi que un
+    # conteo de 1 no distingue una asercion que mide de una que se cuelga del
+    # ruido (el mismo defecto que ya se cazo en la guarda del downgrade).
+    for index in range(3):
+        await _new_collection(owner_conn, org_id=org_id, name=f"Corpus historico {index}")
+
+    with _records_reaching_the_configured_root() as records:
+        identity = await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+    # La identidad se ve SANA. Ese es el punto entero de esta causa.
+    assert identity.access.area_access != ()
+    assert identity.access.collection_ids == ()
+
+    emitted = _empty_corpus_records(records, "org_has_no_classified_collections")
+    assert emitted, (
+        "el corpus entero quedo inalcanzable y no llego NADA al root real: "
+        f"{[r.getMessage() for r in records]}"
+    )
+    assert emitted[0].levelno >= logging.ERROR
+    message = emitted[0].getMessage()
+    assert org_id in message
+    assert "3 unclassified" in message, "la senal debe medir el tamano del corpus huerfano"
+    assert "classify_collection" in message, "la senal debe nombrar la accion del operador"
+
+    # Y NO se colapsa con las tres de cero-acceso: son triages distintos.
+    for zero_access_cause in ("no_subject_assigned", "org_not_seeded", "subject_row_invisible"):
+        assert _zero_access_records(records, zero_access_cause) == []
+
+
+async def test_empty_corpus_with_classified_collections_elsewhere_is_not_noisy(
+    owner_conn: AsyncConnection,
+    adapter: PostgresIdentityAdapter,
+) -> None:
+    """La cuarta causa en su forma ESPERABLE: la org esta sana, el sujeto no alcanza nada.
+
+    `general-query-scope §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error`
+    declara de primera clase al Miembro cuyo Nivel no tiene ninguna carpeta
+    habilitada: el conjunto vacio es una configuracion LEGAL. Emitirlo como
+    incidente entrenaria al operador a ignorar la senal — que es exactamente
+    como se pierde la unica que importa.
+    """
+    org_id = await _fresh_org(owner_conn, "Org sana, sujeto sin carpetas")
+    granted_area = await _new_area(owner_conn, org_id=org_id, name="Tecnologia")
+    other_area = await _new_area(owner_conn, org_id=org_id, name="Marketing")
+    # La org SI tiene carpetas clasificadas... en otra area.
+    await _new_collection(
+        owner_conn,
+        org_id=org_id,
+        name="Marketing - Publico interno",
+        area_id=other_area,
+        sensitivity="publico_interno",
+    )
+    user_id = await _subject_with_a_content_grant(
+        owner_conn, org_id=org_id, email="sin-carpetas@example.com", area_id=granted_area
+    )
+
+    with _records_reaching_the_configured_root() as records:
+        identity = await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+    assert identity.access.area_access != ()
+    assert identity.access.collection_ids == ()
+
+    assert _empty_corpus_records(records, "org_has_no_classified_collections") == [], (
+        "una org con carpetas clasificadas NO es el incidente de corpus inalcanzable"
+    )
+    assert _empty_corpus_records(records, "granted_areas_have_no_classified_collections") == [], (
+        "el caso esperable no debe llegar al root en el nivel de produccion"
+    )
+
+
+async def test_no_empty_corpus_signal_when_the_granted_area_has_its_collection(
+    owner_conn: AsyncConnection,
+    adapter: PostgresIdentityAdapter,
+) -> None:
+    """CONTROL POSITIVO: con la coleccion clasificada, NINGUNA senal de corpus vacio.
+
+    Sin este test, una implementacion que emitiera la senal SIEMPRE pasaria los
+    dos anteriores, y un reporte que se dispara siempre no informa nada. Captura
+    a DEBUG a proposito: el mutante "emitir siempre" cae en la rama esperable,
+    que loguea a DEBUG, y un capturador en nivel de produccion no lo veria.
+    """
+    org_id = await _fresh_org(owner_conn, "Org sana con carpeta alcanzable")
+    area_id = await _new_area(owner_conn, org_id=org_id, name="Tecnologia")
+    await _new_collection(
+        owner_conn,
+        org_id=org_id,
+        name="Tecnologia - Publico interno",
+        area_id=area_id,
+        sensitivity="publico_interno",
+    )
+    user_id = await _subject_with_a_content_grant(
+        owner_conn, org_id=org_id, email="con-carpeta@example.com", area_id=area_id
+    )
+
+    with _records_reaching_the_root_including_debug() as records:
+        identity = await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+    # Lo que hace NO VACUO al control: el conjunto autorizado no es vacio.
+    assert identity.access.collection_ids != ()
+    assert _any_empty_corpus_record(records) == [], (
+        "se emitio una senal de corpus vacio para un sujeto que SI alcanza su "
+        f"coleccion: {[r.getMessage() for r in _any_empty_corpus_record(records)]}"
+    )
+
+
+async def test_a_zero_access_subject_does_not_also_emit_the_empty_corpus_signal(
+    owner_conn: AsyncConnection,
+    adapter: PostgresIdentityAdapter,
+) -> None:
+    """Las dos familias son EXCLUYENTES, y esa exclusion es codigo, no coincidencia.
+
+    Sin grants, `collection_ids` tambien sale vacio por construccion. Si la
+    deteccion nueva no fuera una rama `elif` de la vieja, TODO usuario de
+    cero-acceso emitiria ademas un incidente de corpus vacio — dos senales para
+    un solo estado, y la mitad de ellas mintiendo sobre la causa.
+    """
+    org_id = await _fresh_org(owner_conn, "Org sin sembrar, sin corpus")
+    user_id = await _insert_user(
+        owner_conn,
+        org_id=org_id,
+        email="sin-sujeto-ni-corpus@example.com",
+        status="active",
+        idp_subject="sub-sin-sujeto-ni-corpus",
+    )
+
+    with _records_reaching_the_root_including_debug() as records:
+        identity = await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+    assert identity.access.area_access == ()
+    assert _zero_access_records(records, "org_not_seeded"), (
+        "el caso sigue siendo cero-acceso y esa senal no puede desaparecer"
+    )
+    assert _any_empty_corpus_record(records) == [], (
+        "un sujeto SIN identidad no es un caso de corpus inalcanzable"
+    )
+
+
+def test_the_empty_corpus_causes_are_a_separate_catalogue_from_zero_access() -> None:
+    """Cuatro causas, dos campos, cero solapamiento de etiquetas.
+
+    El requirement `el-estado-cero-acceso-distingue-sus-tres-causas-en-los-logs`
+    exige que `ZERO_ACCESS_CAUSES` tenga EXACTAMENTE tres etiquetas. La cuarta
+    causa vive en su propio catalogo y su propio campo (`empty_corpus_cause`)
+    justamente para no falsificarlo — y porque un operador que filtra
+    `zero_access_cause` esta buscando "esta persona no tiene identidad", no
+    "esta persona tiene identidad y el corpus no esta".
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.identity_adapter import (
+        EMPTY_CORPUS_CAUSES,
+        ZERO_ACCESS_CAUSES,
+    )
+
+    assert set(EMPTY_CORPUS_CAUSES) == {
+        "org_has_no_classified_collections",
+        "granted_areas_have_no_classified_collections",
+    }
+    assert set(EMPTY_CORPUS_CAUSES) & set(ZERO_ACCESS_CAUSES) == set()
+    assert len(ZERO_ACCESS_CAUSES) == 3

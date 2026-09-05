@@ -98,6 +98,27 @@ Add-ons (Helm), en este orden:
    > excepción— así que el deploy queda verde, el smoke test de la Fase F contesta, y lo
    > único que pasa es que las respuestas empeoran de forma difusa.
 
+5. **Colecciones sin clasificar — tampoco las cubre `alembic`.** `collections.sensitivity`
+   se agrega `NULL` y **sin backfill** a propósito, y el resolver descarta toda colección que
+   no tenga `area_id` **y** `sensitivity`. En un entorno que ya tenía colecciones y fuentes,
+   ese corpus queda invisible para todo el mundo. Correr, después de la migración y **antes**
+   de la Fase F:
+
+   ```bash
+   cd apps/backend
+   uv run --env-file .env python scripts/classify_collection.py --org-id <uuid> --report
+   ```
+
+   Sale con código **1** si queda alguna colección sin clasificar con contenido. El
+   procedimiento completo —incluido el caso en que el área ya tiene su carpeta y clasificar
+   deja de ser posible— está en
+   [unclassified-collections-runbook.md](unclassified-collections-runbook.md).
+
+   > Por qué es su propio ítem, igual que el de OpenSearch: saltearlo no rompe nada visible.
+   > `GET /me` devuelve un perfil de acceso sano, `POST /query` responde **200 con 0 chunks**
+   > y la tasa de error no se mueve. El deploy queda verde y lo único que pasa es que el
+   > corpus previo dejó de existir.
+
 ## 🅔 Fase E — Deploy de la app (Helm)
 
 Crear **`values-dev.yaml`** con los outputs de la Fase A:

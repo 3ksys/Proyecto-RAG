@@ -197,6 +197,76 @@ _ORG_HAS_ANY_CONTENT_GRANT_SQL = sa.text(
     "SELECT EXISTS (SELECT 1 FROM level_area_access WHERE org_id = :org) AS present"
 )
 
+# ---------------------------------------------------------------------------
+# CORPUS INALCANZABLE: la CUARTA causa, y vive en OTRO campo a proposito.
+#
+# Las tres de arriba comparten un estado: `area_access == []`. Esta no. Aca el
+# sujeto tiene Area+Nivel y grants —`/me` devuelve accesos, el gate del
+# frontend lo deja entrar, la UI se ve sana— y el conjunto de colecciones
+# autorizadas es VACIO igual. `resolve_access` construye los dos conjuntos por
+# caminos INDEPENDIENTES (`area_sensitivities` de los grants;
+# `collection_ids` de la interseccion con las colecciones CLASIFICADAS), asi
+# que "grants no vacios + cero colecciones" es alcanzable, y su docstring lo
+# declara estado legal de primera clase. Observable: `POST /query` responde 200
+# con 0 chunks y `GET /projects` devuelve []. Cero logs, cero movimiento en la
+# tasa de error, y todo el corpus previo desaparecido.
+#
+#   `org_has_no_classified_collections`
+#       — la organizacion no tiene NI UNA coleccion con `(area_id, sensitivity)`.
+#         Es lo que deja la Migracion 2 sobre un entorno que ya tenia
+#         colecciones y fuentes: la columna nace NULL y sin backfill. NADIE
+#         recupera nada, Admins incluidos. INCIDENTE.
+#   `granted_areas_have_no_classified_collections`
+#       — la organizacion SI tiene carpetas clasificadas; las areas de ESTE
+#         sujeto no. Es el Miembro que `general-query-scope
+#         §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error` declara
+#         de primera clase: configuracion LEGAL, no error. DEBUG.
+#
+# POR QUE NO ES UNA CUARTA ENTRADA DE `ZERO_ACCESS_CAUSES`
+# ---------------------------------------------------------
+# Dos razones independientes:
+#
+# 1. Semantica. El requirement `level-access-grants
+#    §el-estado-cero-acceso-distingue-sus-tres-causas-en-los-logs` gobierna "un
+#    acceso resuelto VACIO", o sea `area_sensitivities == {}`. Este estado tiene
+#    `area_sensitivities` NO vacio: esta FUERA de su dominio. Y el triage es
+#    opuesto — alla la accion es sobre la identidad (asignar un Nivel, correr la
+#    semilla), aca es sobre el contenido (clasificar colecciones).
+# 2. Contrato. Ese mismo requirement exige EXACTAMENTE tres etiquetas y su
+#    escenario "las tres etiquetas son distintas" lo verifica. Agregar la cuarta
+#    ahi lo falsifica.
+#
+# Un operador filtra por campo: `zero_access_cause` responde "por que esta
+# persona no tiene identidad" y `empty_corpus_cause` responde "por que esta
+# persona, que SI tiene identidad, no alcanza contenido". Colapsarlos es
+# exactamente el silencio que la clasificacion de arriba existe para romper.
+# ---------------------------------------------------------------------------
+
+EMPTY_CORPUS_CAUSES: tuple[str, ...] = (
+    "org_has_no_classified_collections",
+    "granted_areas_have_no_classified_collections",
+)
+
+# El WHERE es el de `_CLASSIFIED_COLLECTIONS_SQL`, palabra por palabra. Si los
+# dos divergen, esta consulta responde "la org tiene carpetas" sobre filas que
+# el resolver descarta, y el incidente se degrada a la rama silenciosa — el
+# mismo modo de falla que se esta cerrando, reintroducido por una copia.
+_ORG_HAS_ANY_CLASSIFIED_COLLECTION_SQL = sa.text(
+    "SELECT EXISTS ("
+    "SELECT 1 FROM collections "
+    "WHERE org_id = :org AND sensitivity IS NOT NULL AND area_id IS NOT NULL"
+    ") AS present"
+)
+
+# El COMPLEMENTO exacto del anterior: lo que el resolver descarta. El numero no
+# es decorativo — es el tamano del corpus que dejo de existir para todo el
+# mundo, y es lo que convierte "algo esta mal" en "hay 47 colecciones que
+# clasificar".
+_UNCLASSIFIED_COLLECTIONS_COUNT_SQL = sa.text(
+    "SELECT count(*) FROM collections "
+    "WHERE org_id = :org AND (sensitivity IS NULL OR area_id IS NULL)"
+)
+
 # Self-service auto-provisioning (design D1-D3). `status='active'` directly, never
 # `pending`: the subject was already verified by the crypto layer BEFORE this row
 # exists, so `pending` — which encodes "invited, not yet proven" — does not apply.
@@ -683,8 +753,16 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         level_keys = tuple(r.permission_key for r in permission_rows if r.subject_kind == "level")
         admin_keys = tuple(r.permission_key for r in permission_rows if r.subject_kind == "admin")
 
+        # `elif`, y NO dos `if`. Sin grants, `collection_ids` sale vacio POR
+        # CONSTRUCCION, asi que con dos ramas independientes todo usuario de
+        # cero-acceso emitiria ademas un incidente de corpus inalcanzable: dos
+        # senales para un solo estado, y la segunda nombrando una causa que no
+        # es la suya. Las dos familias son excluyentes y esto es lo que lo hace
+        # cierto en el codigo en vez de por coincidencia.
         if not resolved.area_sensitivities:
             await self._report_zero_access(connection, user_id=user_id, org_id=org_id)
+        elif not resolved.collection_ids:
+            await self._report_empty_corpus(connection, user_id=user_id, org_id=org_id)
 
         return AccessProfile(
             is_admin=is_admin,
@@ -759,6 +837,70 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             user_id,
             org_id,
             extra={"zero_access_cause": "no_subject_assigned"},
+        )
+
+    @staticmethod
+    async def _report_empty_corpus(
+        connection: AsyncConnection, *, user_id: str, org_id: str
+    ) -> None:
+        """Clasificar y registrar un sujeto CON accesos y SIN corpus. Nunca lanza.
+
+        Se llama SOLO cuando los grants no son vacios y el conjunto de
+        colecciones SI, asi que el EXISTS no entra en el camino de un usuario
+        que recupera algo.
+
+        Es la unica senal de este estado que existe. `/me` devuelve accesos, el
+        gate del frontend deja entrar, `POST /query` responde 200, el span dice
+        `rag.chunks_retrieved=0` — que es tambien lo que dice una pregunta sin
+        respuesta— y la tasa de error no se mueve. Sin esta linea, "el corpus
+        entero es invisible" y "no encontre nada sobre eso" son el MISMO
+        observable.
+
+        LA RAMA ESPERABLE VA A DEBUG, y no es un detalle de volumen: el conjunto
+        vacio es una configuracion LEGAL (`general-query-scope
+        §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error` declara de
+        primera clase al Miembro cuyo Nivel no tiene ninguna carpeta
+        habilitada). Registrarla como incidente convertiria en alarma un estado
+        que el producto declara valido, y entrenaria al operador a ignorar la
+        etiqueta — que es como se pierde la unica que importa.
+        """
+        org_has_classified_collections = bool(
+            (
+                await connection.execute(_ORG_HAS_ANY_CLASSIFIED_COLLECTION_SQL, {"org": org_id})
+            ).scalar_one()
+        )
+
+        if org_has_classified_collections:
+            logger.debug(
+                "empty-corpus (%s): user_id=%s in org_id=%s has content grants but NO "
+                "classified collection falls inside them. The organisation DOES have "
+                "classified collections elsewhere, so this is the EXPECTED state of a "
+                "Member whose Level has no enabled folder in the areas it was granted.",
+                "granted_areas_have_no_classified_collections",
+                user_id,
+                org_id,
+                extra={"empty_corpus_cause": "granted_areas_have_no_classified_collections"},
+            )
+            return
+
+        unclassified = int(
+            (
+                await connection.execute(_UNCLASSIFIED_COLLECTIONS_COUNT_SQL, {"org": org_id})
+            ).scalar_one()
+        )
+        logger.error(
+            "empty-corpus (%s): org_id=%s has content grants but NOT ONE collection with "
+            "both `area_id` and `sensitivity` set, so EVERY subject of this organisation "
+            "retrieves 0 chunks while `/me` reports a healthy access profile (user_id=%s "
+            "here). %d unclassified collections are invisible to everyone, Admins "
+            "included. `collections.sensitivity` is added NULL and never backfilled, and "
+            "no endpoint writes it: run `scripts/classify_collection.py --report` to list "
+            "them and then classify each one.",
+            "org_has_no_classified_collections",
+            org_id,
+            user_id,
+            unclassified,
+            extra={"empty_corpus_cause": "org_has_no_classified_collections"},
         )
 
     async def _lookup(self, email: str) -> tuple[str, str, str, str | None, datetime | None, str]:

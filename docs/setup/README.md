@@ -15,6 +15,7 @@ Este directorio contiene las guías de setup del entorno de desarrollo y CI.
 | `b8-app-deploy-plan.md` | B8 — plan de ejecución del deploy de la app sobre la infra AWS (fases B–F) |
 | `b8-deploy-runbook.md` | B8 — runbook operativo del deploy en AWS/dev (vivo; incluye rotación de secrets) |
 | `opensearch-index-mapping-drift-runbook.md` | Detectar y reparar un índice BM25 cuyo mapping quedó viejo (la mitad léxica del RAG deja de aportar sin fallar) |
+| `unclassified-collections-runbook.md` | Detectar y clasificar las colecciones que quedaron sin `sensitivity` tras el eje de acceso MVP1 (su corpus es invisible para todos, sin ningún error) |
 
 ## Referencias
 
