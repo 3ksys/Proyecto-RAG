@@ -197,7 +197,24 @@ function resolveErrorMessage(error: Error): string {
 // ---------------------------------------------------------------------------
 
 interface ChatPanelProps {
-  projectId: string;
+  /**
+   * The collection the question is asked FROM, or `null` when the person has none.
+   *
+   * WIDENED TO `| null` BY A5, and that is the whole change: the value is NOT a
+   * precondition of anything here (`las-rutas-de-chat-no-se-gatean-con-una-coleccion-
+   * seleccionada`). It decides nothing about the request — `/query`'s body does not
+   * carry it, the turn load is keyed `['conversation', conversationId]`, and the
+   * post-answer invalidation is the complete `["conversations"]` prefix. Its ONE live
+   * use is `mutate({ project_id: projectId, … })`, from which it reaches
+   * `variables.project_id` and then `onConversationAdopted`'s second argument, as the
+   * identity of the context that ISSUED a late answer.
+   *
+   * `null` rather than `""`: an empty-set titleholder genuinely HAS no collection, and
+   * `""` is the dishonest sentinel A3 removed from the call sites. Passing it here
+   * would make the page's issuing-context comparison read `"" !== null` and bail on
+   * the very user this widening exists for.
+   */
+  projectId: string | null;
   /**
    * The conversation to load. `undefined` (prop omitted) means "resume the most
    * recently updated conversation" (D2, `bare-chat-resumes-latest-conversation`) —
@@ -236,7 +253,10 @@ interface ChatPanelProps {
    * Optional, so existing callers that pass only `projectId` (and
    * `/chat/{id}`, which is already canonical) keep working untouched.
    */
-  onConversationAdopted?: (conversationId: string, projectId: string) => void;
+  onConversationAdopted?: (
+    conversationId: string,
+    projectId: string | null
+  ) => void;
 }
 
 export function ChatPanel({

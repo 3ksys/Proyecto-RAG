@@ -32,7 +32,25 @@
  * shapes. Their seam is the panel's `onConversationAdopted` callback, handled below.
  *
  * Design §4 / Fase 8 (WU-8): single-column answer-first layout.
- * Spec: project-selector-populado-desde-claims, chat-route-single-column-without-two-pane-layout,
+ *
+ * A5 (las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada): this page used
+ * to mount `ChatPanel` only inside `{activeProjectId ? … : "Seleccioná un proyecto
+ * para comenzar."}`. For a Member whose Level enables no folder, `GET /projects`
+ * returns `[]` for ever, so `activeProjectId` is `null` for ever and that message —
+ * which names a control with NO options — was the whole screen. The gate is retired
+ * WITHOUT REPLACEMENT, and no collection- or area-shaped precondition may take its
+ * place: `general-query-scope` forbids the "Área de consulta" selector from offering
+ * areas with no enabled folder, so gating by area closes the same screen on the same
+ * person under a new name. The precondition of the chat routes is the SESSION — the
+ * axis `AppSidebarClient.tsx` already applies to the person history
+ * (`isPreconditionResolved={isAuthed}`); until now the sidebar LISTED a conversation
+ * this page refused to open. Scope is these two chat routes only: `/sources` keeps its
+ * own project prompt, because its content lives under `/projects/{project_id}/sources`
+ * — a route that is still nested and still gated by membership.
+ *
+ * Spec: selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat,
+ *       las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada,
+ *       chat-route-single-column-without-two-pane-layout,
  *       conversation-route-intent-resolves-panel-state,
  *       new-chat-url-is-canonicalized-after-first-answer, single-query-client-for-app
  * MUST NOT import lib/api/client or lib/auth/oidc directly (architectural boundary) —
@@ -157,12 +175,24 @@ function ChatPageContent() {
    * user can leave during:
    *
    *   - still mounted (`isMountedRef`), and
-   *   - the project that issued the query is still the active one. `ChatPanel` is
-   *     re-rendered, not remounted, when only `projectId` changes, so a query issued
-   *     before a `ProjectSelector` switch resolves after it; without this check the
-   *     page would prefetch `['conversation', <new project>, <old project's
-   *     conversation>]` — a cross-project lookup whose failure `prefetchQuery`
-   *     swallows — and then navigate into the wrong project's context.
+   *   - IF a project is selected at all, the one that issued the query is still the
+   *     active one. `ChatPanel` is re-rendered, not remounted, when only `projectId`
+   *     changes, so a query issued before a `ProjectSelector` switch resolves after
+   *     it, and dragging the URL onto a conversation the user issued under another
+   *     context is the same yank the mounted check prevents.
+   *
+   *     (Correction A5: this bullet used to justify itself by claiming the page would
+   *     otherwise prefetch `['conversation', <new project>, <old project's
+   *     conversation>]`. That key DOES NOT EXIST — A3 made it
+   *     `['conversation', conversationId]`, with no collection axis, so the described
+   *     cross-project lookup is unconstructible. The check is kept; the false reason
+   *     is retired, because a false reason argues for putting the project back into
+   *     the cache key.)
+   *
+   *     "No project selected" is NOT a changed context, and MUST NOT block
+   *     canonicalization: the empty-set titleholder's `GET /projects` returns `[]`
+   *     for ever, so a guard reading "there is a project AND it matches" strands
+   *     exactly that user on `?new=1` for ever.
    *
    * BAILING LOSES NOTHING the user needs, so do not "restore" the navigation thinking
    * something was dropped: the new conversation still reaches the sidebar through
@@ -171,12 +201,21 @@ function ChatPageContent() {
    * nobody is looking at any more.
    */
   const handleConversationAdopted = useCallback(
-    (conversationId: string, issuingProjectId: string) => {
-      if (!isDetachedNewChat || !activeProjectId) return;
+    (conversationId: string, issuingProjectId: string | null) => {
+      if (!isDetachedNewChat) return;
       // The panel reports the project the mutation was ISSUED with (its `variables`),
       // not its current prop — comparing here is therefore a real check, not a
       // tautology.
-      if (issuingProjectId !== activeProjectId) return;
+      //
+      // A5: the issuing-context check does NOT apply when NO project is selected, and
+      // "no project" was deliberately removed from the bail condition above (it used
+      // to read `if (!isDetachedNewChat || !activeProjectId) return`). Having no
+      // project is not an abandoned context — there is nothing that could have
+      // changed. Written as "there IS a project and it matches", the empty-set
+      // titleholder ends up on a `?new=1` tab that answers and NEVER canonicalizes:
+      // the exact stale URL with a dead primary control that this requirement exists
+      // to close, inflicted on the only user the mount gate was removed for.
+      if (activeProjectId !== null && issuingProjectId !== activeProjectId) return;
       if (!isMountedRef.current) return;
       void (async () => {
         try {
@@ -233,20 +272,17 @@ function ChatPageContent() {
         )}
       </div>
 
-      {/* Single column: ChatPanel directly, no two-pane wrapper (Fase 8/WU-8) */}
-      {activeProjectId ? (
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          <ChatPanel
-            projectId={activeProjectId}
-            conversationId={isDetachedNewChat ? null : undefined}
-            onConversationAdopted={handleConversationAdopted}
-          />
-        </div>
-      ) : (
-        <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-          Seleccioná un proyecto para comenzar.
-        </div>
-      )}
+      {/* Single column: ChatPanel directly, no two-pane wrapper (Fase 8/WU-8).
+          UNCONDITIONAL (A5, las-rutas-de-chat-no-se-gatean-con-una-coleccion-
+          seleccionada): the precondition of the chat routes is the SESSION, the same
+          axis the sidebar already applies one screen over. See the header docblock. */}
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        <ChatPanel
+          projectId={activeProjectId}
+          conversationId={isDetachedNewChat ? null : undefined}
+          onConversationAdopted={handleConversationAdopted}
+        />
+      </div>
     </div>
   );
 }

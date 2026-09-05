@@ -338,7 +338,10 @@ describe("useQueryKnowledge", () => {
 
     // What each invocation saw: `renderMarker` comes from the closure (props/state),
     // `issuedProjectId` comes from the forwarded variables.
-    const seen: Array<{ renderMarker: string; issuedProjectId: string }> = [];
+    // `issuedProjectId` mirrors `QueryInput['project_id']`, which A5 widened to
+    // `string | null` — the chat routes now mount with no selected collection, and
+    // `null` is the honest value for a person whose `GET /projects` returns `[]`.
+    const seen: Array<{ renderMarker: string; issuedProjectId: string | null }> = [];
 
     const { result, rerender } = renderHook(
       ({ renderMarker }: { renderMarker: string }) =>

@@ -1,13 +1,25 @@
 /**
  * ProjectSelector.tsx — Pure molecule component.
  *
- * Dropdown populated from projectIds (from claims.project_ids via the page).
+ * Dropdown populated from projectIds, which the page reads from `GET /projects` — the
+ * set RESOLVED on the server, the same source the page already used for the NAMES.
  * Pure component: receives all data as props, emits events via onSelect.
  * MUST NOT read the store or make HTTP calls internally.
  *
- * Spec: project-selector-populado-desde-claims
+ * AN AFFORDANCE, NOT A GATE (A5). With an empty list this molecule informs and does
+ * nothing else: it MUST NOT disable the question's submit, and MUST NOT hide the
+ * conversation. An empty set is a LEGAL configuration — a Member whose Level enables
+ * no folder — and a General-mode question needs no collection. The clause that used
+ * to demand the opposite was the normative source of the closed chat screen; the
+ * page-wide rule now lives in
+ * `las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada`.
+ *
+ * Spec: selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat
+ *   (RENAMED by Addendum 5 from `project-selector-populado-desde-claims`: PR2b retired
+ *   `project_ids` from `MeResponse` and from `Claims`, so the old slug named a source
+ *   that no longer exists.)
  * Props:
- *   projectIds: string[]          — from claims.project_ids
+ *   projectIds: string[]          — the resolved set from `GET /projects`
  *   activeProjectId: string|null  — currently selected project
  *   onSelect: (id: string) => void — called when user selects a project
  */

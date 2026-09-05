@@ -62,7 +62,14 @@ import { DEFAULT_SOURCES_VIEW, type SourcesViewState } from "@/lib/sourcesView";
  * through `SourcesPanel.renderList` exactly like the RBAC gate already
  * worked before this batch.
  *
- * Spec requirement: sources-management (B6.4), project-selector-populado-desde-claims
+ * A5 scope boundary: this page KEEPS its own project prompt. Sources are CONTENT under
+ * `/projects/{project_id}/sources` — a route that is still nested and still gated by
+ * membership — so here a selected project really does decide what is requested. The
+ * chat routes lost their gate; this one MUST NOT.
+ *
+ * Spec requirement: sources-management (B6.4),
+ *   selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat
+ *   (RENAMED by Addendum 5 from `project-selector-populado-desde-claims`)
  */
 export default function SourcesPage() {
   const queryClientRef = useRef<QueryClient | null>(null);

@@ -478,15 +478,20 @@ describe("ChatPanel", () => {
     // frontend unnesting has no killer: with A project available, the old route
     // and the new one behave identically.
     //
-    // EXPRESSED AS INDEPENDENCE RATHER THAN AS AN EMPTY SENTINEL, deliberately.
-    // `projectId` is still a REQUIRED `string` on this panel — it keys the
-    // mutation's cache and identifies the issuing context of a late answer — so
-    // the only way to say "no project" through the prop would be `""`, which is
-    // exactly the dishonest value A3 removed from the call sites. Rendering the
-    // SAME conversation under two DIFFERENT projects and demanding an identical
-    // turn-load address is the same property without inventing a sentinel: a
-    // panel that still built the URL from its project would produce two
-    // different calls here.
+    // EXPRESSED AS INDEPENDENCE RATHER THAN AS AN ABSENT VALUE, deliberately, and
+    // A5 does not change that. `projectId` is now `string | null` (the chat PAGES
+    // mount the panel with no selected collection), but "the transcript does not
+    // depend on the project" is a stronger claim than "it survives one particular
+    // value": rendering the SAME conversation under two DIFFERENT projects and
+    // demanding an identical turn-load address catches a panel that still built the
+    // URL from its project, which passing `null` alone would not.
+    //
+    // The `null` case is covered where it is actually reachable — at the PAGE, in
+    // `ChatConversationPage.test.tsx`'s
+    // `test_chat_detail_page_renders_the_transcript_with_an_empty_project_catalogue`.
+    // That split is deliberate: this test mounts the panel BY HAND, so it cannot see
+    // a page that never mounts it, and it stayed green through the entire closed-
+    // screen defect.
     mockHook({});
     mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
 

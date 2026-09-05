@@ -16,26 +16,36 @@
  * param.
  *
  * Spec: conversation-route-intent-resolves-panel-state,
- *       chat-route-single-column-without-two-pane-layout
+ *       chat-route-single-column-without-two-pane-layout,
+ *       las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada
  */
 
 import { readFileSync } from "fs";
 import { resolve } from "path";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import React from "react";
 import { ROOT } from "@/tests/unit/helpers/tsxScan";
+import type { ConversationDetail } from "@/types/api";
 
 vi.mock("@/lib/api/useQueryKnowledge");
 vi.mock("@/lib/auth/useAuth");
 vi.mock("@/lib/api/useConversationTurns");
 vi.mock("@/lib/api/useLatestConversation");
+// A5: mutable, and reset in `beforeEach`. `null` is the empty-set titleholder's
+// PERMANENT state (`GET /projects` returns `[]` for ever), and this route is the worst
+// half of the defect: the sidebar LISTS the conversation and the page refused to show
+// it. A frozen "proj-test" literal cannot see that at all.
+let activeProjectId: string | null = "proj-test";
+let projects: { id: string; name: string }[] = [
+  { id: "proj-test", name: "Test Project" },
+];
 vi.mock("@/stores/projectStore", () => ({
-  useActiveProjectId: () => "proj-test",
+  useActiveProjectId: () => activeProjectId,
   projectStore: { getState: () => ({ setActiveProjectId: vi.fn() }) },
 }));
 vi.mock("@/lib/api/useProjects", () => ({
-  useProjects: () => ({ data: [{ id: "proj-test", name: "Test Project" }] }),
+  useProjects: () => ({ data: projects }),
 }));
 vi.mock("@tanstack/react-query", async () => {
   const actual = await vi.importActual<typeof import("@tanstack/react-query")>(
@@ -88,9 +98,46 @@ function mockAuth() {
   } as ReturnType<typeof useAuth>);
 }
 
+/**
+ * TWO_TURN_CONVERSATION — the transcript the empty-set titleholder must see. Two
+ * turns, so "shows the transcript" cannot be satisfied by a panel that renders only
+ * the first row.
+ */
+const TWO_TURN_CONVERSATION: ConversationDetail = {
+  id: "conv-1",
+  title: "conversación de prueba",
+  updated_at: "2026-08-20T00:00:00Z",
+  turns: [
+    {
+      id: "turn-1",
+      turn_index: 0,
+      question: "primera pregunta del servidor",
+      answer: "primera respuesta del servidor",
+      confidence: 0.9,
+      retrieval_agreement: 0.9,
+      sources: [],
+      usage: null,
+      created_at: "2026-08-20T00:00:00Z",
+    },
+    {
+      id: "turn-2",
+      turn_index: 1,
+      question: "segunda pregunta del servidor",
+      answer: "segunda respuesta del servidor",
+      confidence: 0.9,
+      retrieval_agreement: 0.9,
+      sources: [],
+      usage: null,
+      created_at: "2026-08-20T00:00:01Z",
+    },
+  ],
+};
+
 describe("chat/[conversationId]/page.tsx — conversation detail route (unit 11)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    activeProjectId = "proj-test";
+    projects = [{ id: "proj-test", name: "Test Project" }];
     mockQueryKnowledge();
     mockAuth();
     vi.mocked(useConversationTurns).mockReturnValue({
@@ -139,5 +186,36 @@ describe("chat/[conversationId]/page.tsx — conversation detail route (unit 11)
     expect(importLines).not.toMatch(/DocumentsSidebar/);
     expect(importLines).not.toMatch(/DocSearchInput/);
     expect(importLines).not.toMatch(/SourceFilterChips/);
+  });
+
+  // -------------------------------------------------------------------------
+  // A5 — las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada
+  // -------------------------------------------------------------------------
+
+  it("test_chat_detail_page_renders_the_transcript_with_an_empty_project_catalogue", () => {
+    // THE CRITICAL AS THE USER LIVES IT. `POST /query` persisted the conversation,
+    // the sidebar lists it (`isPreconditionResolved={isAuthed}` — the person history's
+    // precondition is the SESSION), and opening it showed "Seleccioná un proyecto
+    // para comenzar." instead of the turns: the two halves of one screen disagreeing.
+    //
+    // A PAGE test, not a panel test. `ChatPanel.test.tsx`'s
+    // `test_chat_panel_loads_the_transcript_with_no_active_project` mounts the panel
+    // itself, so it cannot see a page that never mounts it — it stayed green with the
+    // whole defect in place.
+    activeProjectId = null;
+    projects = [];
+    vi.mocked(useConversationTurns).mockReturnValue({
+      data: TWO_TURN_CONVERSATION,
+      isLoading: false,
+      refetch: vi.fn(),
+    } as unknown as ReturnType<typeof useConversationTurns>);
+
+    render(<ChatConversationPage params={{ conversationId: "conv-1" }} />);
+
+    expect(screen.getByText("primera respuesta del servidor")).toBeInTheDocument();
+    expect(screen.getByText("segunda respuesta del servidor")).toBeInTheDocument();
+    const question = screen.getByRole("textbox", { name: /pregunta/i });
+    expect(question).toBeInTheDocument();
+    expect(question).toBeEnabled();
   });
 });

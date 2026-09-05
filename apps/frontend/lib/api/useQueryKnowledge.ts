@@ -82,8 +82,15 @@ export interface QueryInput {
    * a scope is 0..N collections and a scalar cannot name that. Sending it would
    * be a field that looks like it decides something and does not — Pydantic
    * drops unknown keys, so it would be discarded in silence.
+   *
+   * `| null` since A5: the chat routes mount without any selected collection
+   * (`las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada`), and a person
+   * whose `GET /projects` returns `[]` has no id to name. `null` and not `""`: the
+   * page compares this value against the current `activeProjectId`, and an empty
+   * string would fail that comparison against `null` and silently suppress the
+   * canonicalizing navigation for exactly that person.
    */
-  project_id: string;
+  project_id: string | null;
   question: string;
   /**
    * Active conversation id, or `null` to create a new conversation

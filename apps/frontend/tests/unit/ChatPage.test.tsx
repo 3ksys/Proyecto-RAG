@@ -21,7 +21,9 @@
  * Spec: chat-route-single-column-without-two-pane-layout,
  *       conversation-route-intent-resolves-panel-state,
  *       new-chat-url-is-canonicalized-after-first-answer,
- *       single-query-client-for-app
+ *       single-query-client-for-app,
+ *       las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada,
+ *       selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat
  */
 
 import { readFileSync, existsSync } from "fs";
@@ -79,13 +81,25 @@ vi.mock("next/navigation", () => ({
 // store hook returns a different id and the page re-renders. It does NOT remount
 // `ChatPanel` (the page puts no `key` on it), which is what makes an in-flight
 // `/query` outlive the switch.
-let activeProjectId = "proj-test";
+//
+// A5 widens it to `string | null`: `null` is the empty-set titleholder's PERMANENT
+// state, not a transient one — `GET /projects` returns `[]` for ever for a Member
+// whose Level enables no folder — and the page must mount the panel anyway.
+let activeProjectId: string | null = "proj-test";
 vi.mock("@/stores/projectStore", () => ({
   useActiveProjectId: () => activeProjectId,
   projectStore: { getState: () => ({ setActiveProjectId: vi.fn() }) },
 }));
+// A5: the selector's list comes from the RESOLVED set (`GET /projects`), and the
+// EMPTY catalogue is a LEGAL configuration, so this mock is mutable and reset per
+// test — same convention as `activeProjectId` above. A frozen one-project literal is
+// exactly what hid the closed screen: with a project available, the gated page and
+// the ungated one behave identically.
+let projects: { id: string; name: string }[] = [
+  { id: "proj-test", name: "Test Project" },
+];
 vi.mock("@/lib/api/useProjects", () => ({
-  useProjects: () => ({ data: [{ id: "proj-test", name: "Test Project" }] }),
+  useProjects: () => ({ data: projects }),
 }));
 // chat-url-canonicalization: the page reads the ROOT client via `useQueryClient` (never
 // a second instance — `single-query-client-for-app`). This file renders `ChatPage`
@@ -115,6 +129,12 @@ import { useAuth } from "@/lib/auth/useAuth";
 import { useConversationTurns } from "@/lib/api/useConversationTurns";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
 import ChatPage from "@/app/(app)/chat/page";
+// A5: two of the scenarios below are about BOTH chat routes at once ("el mensaje no
+// queda en ninguna de las dos", "las dos rutas pueblan el selector desde el
+// endpoint"). Asserting them per-file would let one route drift while the other
+// stayed green, which is exactly the half-fixed state A5 exists to close — the
+// sidebar listing a conversation the page refuses to open.
+import ChatConversationPage from "@/app/(app)/chat/[conversationId]/page";
 
 type UseQueryKnowledgeReturn = ReturnType<typeof useQueryKnowledge>;
 
@@ -130,14 +150,24 @@ function mockQueryKnowledge(overrides: Partial<UseQueryKnowledgeReturn> = {}) {
   } as UseQueryKnowledgeReturn);
 }
 
+/**
+ * AUTH_CLAIMS — the session's claims, WITHOUT `project_ids` (PR2b retired it from
+ * `MeResponse` and from `Claims`). Named so
+ * `test_chat_pages_populate_the_selector_from_the_projects_endpoint` can assert its
+ * own GIVEN instead of assuming it: if the field ever came back into the fixture,
+ * that control would silently stop distinguishing "read from the server" from "read
+ * from the claims".
+ */
+const AUTH_CLAIMS = {
+  sub: "user-1",
+  org_id: "org-1",
+  jti: "jti-1",
+  exp: 9999999999,
+};
+
 function mockAuth() {
   vi.mocked(useAuth).mockReturnValue({
-    claims: {
-      sub: "user-1",
-      org_id: "org-1",
-      jti: "jti-1",
-      exp: 9999999999,
-    },
+    claims: AUTH_CLAIMS,
     isAuthed: true,
     status: "authed",
     login: async () => {},
@@ -277,6 +307,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     vi.clearAllMocks();
     searchParams = new URLSearchParams();
     activeProjectId = "proj-test";
+    projects = [{ id: "proj-test", name: "Test Project" }];
     // Default: a resolved prefetch, so tests that only care about the navigation do
     // not have to drive the promise themselves.
     queryClientSpies.prefetchQuery.mockResolvedValue(undefined);
@@ -599,12 +630,21 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
   });
 
   it("test_no_canonicalizing_navigation_when_the_project_changed_mid_query", async () => {
-    // Cross-project navigation. `ChatPanel` is re-rendered, not remounted, when only
-    // `projectId` changes, so a `/query` issued under `proj-test` resolves after the
-    // switch. Without the comparison the page would prefetch
-    // `["conversation", <new project>, <old project's conversation>]` — a cross-project
-    // lookup whose failure `prefetchQuery` swallows — and then navigate to a
-    // conversation under the wrong project context.
+    // Cross-context navigation, WITH A PROJECT SELECTED on both sides of the switch.
+    // `ChatPanel` is re-rendered, not remounted, when only `projectId` changes, so a
+    // `/query` issued under `proj-test` resolves after the switch, and dragging the
+    // URL to a conversation the user issued under another context is the same class
+    // of yank the unmount guard prevents.
+    //
+    // CORRECTION A5 — the justification this comment used to carry was FALSE and is
+    // retired: it said that without the comparison the page would prefetch
+    // `["conversation", <new project>, <old project's conversation>]`. That key does
+    // not exist. A3 made the key `["conversation", conversationId]` with no project
+    // segment (asserted verbatim in
+    // `test_turns_are_prefetched_before_the_canonicalizing_navigation`), so the
+    // "cross-project lookup" the paragraph described is UNCONSTRUCTIBLE. A false
+    // reason is worse than none here, because it argues for putting the project back
+    // into the cache key. The MUST is kept; only the reason changed.
     searchParams = new URLSearchParams("new=1");
     const submit = mockQueryKnowledgeWithDeferredSubmit(ANSWER);
 
@@ -623,5 +663,149 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     expect(queryClientSpies.prefetchQuery).not.toHaveBeenCalled();
     expect(routerSpies.replace).not.toHaveBeenCalled();
     expect(routerSpies.push).not.toHaveBeenCalled();
+  });
+
+  // -------------------------------------------------------------------------
+  // A5 — las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada
+  //
+  // The empty-set titleholder: a Member whose Level enables no folder gets `[]` from
+  // `GET /projects` FOR EVER, so `activeProjectId` is `null` for ever. Both chat
+  // routes used to render "Seleccioná un proyecto para comenzar." instead of the
+  // panel — an instruction that names a control with no options, on a screen whose
+  // sidebar already lists the very conversation the page refuses to open.
+  //
+  // These are PAGE tests on purpose. `ChatPanel.test.tsx`'s own
+  // `test_chat_panel_loads_the_transcript_with_no_active_project` mounts the panel by
+  // hand, and a test that mounts the panel itself cannot see a page that never mounts
+  // it: that scenario stayed green with the whole defect standing.
+  // -------------------------------------------------------------------------
+
+  it("test_chat_page_renders_the_composer_with_an_empty_project_catalogue", async () => {
+    projects = [];
+    activeProjectId = null;
+
+    render(<ChatPage />);
+
+    // In the DOM...
+    const question = screen.getByRole("textbox", { name: /pregunta/i });
+    expect(question).toBeInTheDocument();
+    // ...and ENABLED, which is the half that a mounted-but-inert composer would fail.
+    // Submit is gated on a non-empty question by
+    // `composer-submit-disabled-while-question-is-empty`, so "enabled" is only
+    // observable after typing — asserting the button while the field is empty would
+    // assert the wrong requirement.
+    expect(question).toBeEnabled();
+    await userEvent.setup().type(question, "¿qué es un acorde?");
+    expect(screen.getByRole("button", { name: /enviar/i })).toBeEnabled();
+  });
+
+  it("test_neither_chat_route_asks_the_user_to_select_a_project", () => {
+    // NEGATIVE CONTROL of the scope. Without it, mounting the panel AND leaving the
+    // banner somewhere else on the page passes every positive scenario while the user
+    // still reads an instruction they cannot carry out.
+    projects = [];
+    activeProjectId = null;
+    const PROMPT = /Seleccioná un proyecto/i;
+
+    const bare = render(<ChatPage />);
+    expect(screen.queryByText(PROMPT)).not.toBeInTheDocument();
+    bare.unmount();
+
+    render(<ChatConversationPage params={{ conversationId: "conv-adopted-1" }} />);
+    expect(screen.queryByText(PROMPT)).not.toBeInTheDocument();
+  });
+
+  it("test_chat_pages_populate_the_selector_from_the_projects_endpoint", () => {
+    // NEGATIVE CONTROL of the SOURCE (A5). `claims.project_ids` was retired by PR2b,
+    // so reading it yields `undefined`; falling back to `[]` renders a screen
+    // INDISTINGUISHABLE from the correct one whenever the real catalogue is also
+    // empty — which is precisely the case A5 fixes. Two server-side projects against
+    // claims that carry none is the only shape that tells the two apart.
+    projects = [
+      { id: "proj-server-1", name: "Proyecto Uno" },
+      { id: "proj-server-2", name: "Proyecto Dos" },
+    ];
+    activeProjectId = "proj-server-1";
+    // The GIVEN, asserted rather than assumed (see `AUTH_CLAIMS`).
+    expect(AUTH_CLAIMS).not.toHaveProperty("project_ids");
+
+    const bare = render(<ChatPage />);
+    expect(screen.getByText("Proyecto Uno")).toBeInTheDocument();
+    expect(screen.getByText("Proyecto Dos")).toBeInTheDocument();
+    bare.unmount();
+
+    render(<ChatConversationPage params={{ conversationId: "conv-adopted-1" }} />);
+    expect(screen.getByText("Proyecto Uno")).toBeInTheDocument();
+    expect(screen.getByText("Proyecto Dos")).toBeInTheDocument();
+  });
+
+  it("test_new_param_url_is_canonicalized_with_no_project_selected", async () => {
+    // THE SECOND ORDER, and the half that keeps the fix from being half a fix.
+    //
+    // Retiring the mount gate alone leaves the empty-set titleholder with a `?new=1`
+    // tab that ANSWERS and NEVER canonicalizes: `handleConversationAdopted` used to
+    // start with `if (!isDetachedNewChat || !activeProjectId) return`, so it bailed on
+    // exactly the user the gate removal was for — stranding them on the stale URL
+    // whose primary control is dead, which is the very defect
+    // `new-chat-url-is-canonicalized-after-first-answer` exists to close.
+    //
+    // NONE of the three abandonment tests above can see this: all three run WITH a
+    // project selected, so a guard written as "there is a project AND it matches"
+    // passes all three and fails only here. Having no project selected is not an
+    // abandoned issuing context — there is nothing to have changed.
+    searchParams = new URLSearchParams("new=1");
+    projects = [];
+    activeProjectId = null;
+    mockQueryKnowledgeWithAsyncSubmit(ANSWER);
+
+    render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+
+    await waitFor(() =>
+      expect(queryClientSpies.prefetchQuery).toHaveBeenCalledWith(
+        expect.objectContaining({
+          queryKey: ["conversation", ANSWER.conversation_id],
+        })
+      )
+    );
+    await waitFor(() =>
+      expect(routerSpies.replace).toHaveBeenCalledWith(
+        `/chat/${ANSWER.conversation_id}`
+      )
+    );
+  });
+
+  it("test_canonicalization_is_not_blocked_when_the_project_selection_clears_mid_query", async () => {
+    // The MIRROR of `test_no_canonicalizing_navigation_when_the_project_changed_mid_
+    // query`, and the only shape that distinguishes the guard the spec asks for from a
+    // bare equality. "Having NO project selected is not an abandoned context — there
+    // is nothing that could have changed", so the issuing-context check MUST NOT
+    // apply at all when the current selection is `null`.
+    //
+    // Bare `issuingProjectId !== activeProjectId` passes both empty-catalogue tests by
+    // accident (`null !== null` is false), so without this case that guard is
+    // untested. It matters ahead of PR6a, which replaces this selector with "Área de
+    // consulta": the moment the selection can be CLEARED, equality alone starts
+    // bailing again and silently re-strands `?new=1` tabs.
+    searchParams = new URLSearchParams("new=1");
+    const submit = mockQueryKnowledgeWithDeferredSubmit(ANSWER);
+
+    const { rerender } = render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+
+    // The selection clears while `/query` is in flight.
+    activeProjectId = null;
+    projects = [];
+    rerender(<ChatPage />);
+
+    await act(async () => {
+      submit.resolve();
+    });
+
+    await waitFor(() =>
+      expect(routerSpies.replace).toHaveBeenCalledWith(
+        `/chat/${ANSWER.conversation_id}`
+      )
+    );
   });
 });
