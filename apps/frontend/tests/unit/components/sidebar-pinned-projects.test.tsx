@@ -119,15 +119,35 @@ describe("sidebar — PROYECTOS section", () => {
    * The negative control of the test above. Without it, an implementation that
    * renders NOTHING passes "the unpinned one is absent" perfectly, and the
    * absence assertion is the one most likely to be silently vacuous.
+   *
+   * WHICH IS EXACTLY WHAT THIS TEST USED TO BE. It asserted only absences —
+   * zero rows, no unpinned name — so "renders the section" was in its name and
+   * nowhere in its body, and TWO mutations survived it, both of which leave the
+   * user with neither a section nor an explanation:
+   *
+   *   1. `SidebarPinnedProjects` returning `null` instead of its empty state.
+   *   2. `AppSidebar`'s `pinnedProjects !== undefined` becoming
+   *      `pinnedProjects?.length`, which collapses `undefined` (query
+   *      unresolved) into `[]` (resolved, nothing pinned) — the three-state
+   *      distinction `AppSidebar`'s own props docstring declares normative, and
+   *      the one `renders no section at all while ... loading` below depends on.
+   *
+   * The positive assertions come FIRST on purpose: an absence proves nothing
+   * until something is known to be present.
    */
   it("renders the section empty-handed rather than listing anything when nothing is pinned", () => {
     mockProjects([UNPINNED]);
     render(<AppSidebarClient />);
 
+    const section = screen.getByRole("region", { name: /proyectos/i });
     expect(
-      screen.queryAllByTestId("sidebar-pinned-project")
+      within(section).getByText(/fijá un proyecto para verlo acá/i)
+    ).toBeInTheDocument();
+
+    expect(
+      within(section).queryAllByTestId("sidebar-pinned-project")
     ).toHaveLength(0);
-    expect(screen.queryByText(UNPINNED.name)).not.toBeInTheDocument();
+    expect(within(section).queryByText(UNPINNED.name)).not.toBeInTheDocument();
   });
 
   /**

@@ -753,9 +753,13 @@ async def test_current_user_id_guc_is_consumed_by_at_least_one_policy(
     Asked from the GUC's side, over the WHOLE policy catalogue rather than over
     the two conversation policies: does ANY policy anywhere read
     ``app.current_user_id``? The precedent this guards against is
-    ``app.current_project_ids``, which is set on every single request and which
-    NO policy consumes — a GUC nobody reads looks like isolation and is
-    decoration.
+    ``app.current_project_ids``, which WAS set on every single request and which
+    NO policy ever consumed — a GUC nobody reads looks like isolation and is
+    decoration. Past tense on purpose: PR2b (2b.4) retired it precisely because
+    of this rule, so the precedent is now a CLOSED case rather than a live one.
+    Two unit guards keep it retired (``tests/unit/test_require_dependency.py``,
+    ``tests/unit/test_conversations_endpoint.py``); this test is the other half,
+    asking the same question of the GUC that replaced it.
     """
     rows = (
         await owner_conn.execute(

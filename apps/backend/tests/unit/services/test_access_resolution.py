@@ -159,6 +159,16 @@ def test_a_grant_without_a_matching_collection_expands_to_nothing() -> None:
 
     assert resolved.area_sensitivities == {"area-sin-carpetas": frozenset({P})}
     assert resolved.collection_ids == ()
+    # PRESENTE con ``()``, jamas AUSENTE. Es el lado PRODUCTOR de la distincion
+    # que ``test_an_area_without_any_granted_sensitivity_is_absent_from_the_map``
+    # verifica del lado consumidor, y hasta esta linea ningun test del modulo lo
+    # cubria: cambiar ``{area: [] for area in granted}`` por un ``setdefault``
+    # sobre ``collection.area_id`` en ``resolve_access`` dejaba el archivo entero
+    # en verde y borraba el area del mapa. Con eso, "no tenes acceso a esta area"
+    # y "tenes acceso y todavia no hay carpetas" pasan a ser indistinguibles
+    # — justo la diferencia que el docstring de ``ResolvedAccess`` declara
+    # normativa, y sobre la que el consumidor autoriza con ``in``.
+    assert resolved.area_collection_ids == {"area-sin-carpetas": ()}
 
 
 def test_scoping_to_one_area_does_not_widen_the_other_areas() -> None:

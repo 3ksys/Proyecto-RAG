@@ -214,6 +214,15 @@ async def test_new_mvp1_foreign_keys_are_composite_with_org_id(app_conn: AsyncCo
     y cada una MUST llevar ``org_id`` en LOS DOS lados. Las FKs hacia ``orgs``
     quedan fuera a proposito: ``orgs`` es la raiz del tenant, su PK ya ES el
     ``org_id``, asi que exigirle una segunda columna no tiene sentido.
+
+    SE RESUELVEN LOS ``attnum`` A NOMBRES, Y ESO ES LO QUE HACE AL TEST DECIR LO
+    QUE SU NOMBRE PROMETE. Antes solo se comparaban ARIDADES (``len(conkey) >= 2``
+    y ``len(confkey) == len(conkey)``), o sea "es compuesta", que NO es "lleva
+    ``org_id``": cambiar ``(subject_level_id, org_id)`` por
+    ``(subject_level_id, area_id)`` en la migracion deja la aridad en 2 de los dos
+    lados y sobrevivia entero. Bajar al catalogo por el nombre de columna es la
+    misma tecnica que ``test_personal_projects_migration.py`` ya usa con
+    ``confdelsetcols``.
     """
     rows = (
         await app_conn.execute(
@@ -223,7 +232,17 @@ async def test_new_mvp1_foreign_keys_are_composite_with_org_id(app_conn: AsyncCo
                        src.relname AS src_table,
                        tgt.relname AS tgt_table,
                        con.conkey,
-                       con.confkey
+                       con.confkey,
+                       (SELECT array_agg(att.attname ORDER BY k.ord)
+                          FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+                          JOIN pg_attribute att
+                            ON att.attrelid = con.conrelid
+                           AND att.attnum = k.attnum) AS src_cols,
+                       (SELECT array_agg(att.attname ORDER BY k.ord)
+                          FROM unnest(con.confkey) WITH ORDINALITY AS k(attnum, ord)
+                          JOIN pg_attribute att
+                            ON att.attrelid = con.confrelid
+                           AND att.attnum = k.attnum) AS tgt_cols
                 FROM pg_constraint con
                 JOIN pg_class src ON src.oid = con.conrelid
                 JOIN pg_class tgt ON tgt.oid = con.confrelid
@@ -254,6 +273,18 @@ async def test_new_mvp1_foreign_keys_are_composite_with_org_id(app_conn: AsyncCo
             "una FK simple permite apuntar a una fila de OTRA organizacion"
         )
         assert len(row.confkey) == len(row.conkey)
+        # La aridad sola es "es compuesta", no "lleva org_id". Sin estas dos
+        # aserciones, una FK compuesta por DOS columnas equivocadas
+        # —p. ej. (subject_level_id, area_id)— pasa igual, y el tenant deja de
+        # estar en el par sin que nada se ponga rojo.
+        assert "org_id" in row.src_cols, (
+            f"{row.conname} ({row.src_table} -> {row.tgt_table}) es compuesta pero "
+            f"NO incluye org_id del lado origen: {list(row.src_cols)}"
+        )
+        assert "org_id" in row.tgt_cols, (
+            f"{row.conname} ({row.src_table} -> {row.tgt_table}) es compuesta pero "
+            f"NO incluye org_id del lado destino: {list(row.tgt_cols)}"
+        )
 
 
 # --------------------------------------------------------------------------- #

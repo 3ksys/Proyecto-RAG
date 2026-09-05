@@ -7,12 +7,29 @@ QUE ESCRIBE
 -----------
 9 Areas, sus 3 Niveles y sus 3 carpetas cada una, las **85** filas de acceso de
 contenido de la matriz (una por celda concedida, ninguna por celda negada), las
-27 filas del sujeto Admin (todas las areas x P/R/C, §6.5.6) y los 6 permisos de
-administracion.
+27 filas del sujeto Admin (todas las areas x P/R/C, §6.5.6), los 6 permisos de
+administracion y las **135** filas de permisos de PLATAFORMA de los Niveles
+(9 areas x 3 Niveles x los 5 de ``PLATFORM_PERMISSION_KEYS``). 316 sentencias.
 
-NO escribe permisos de plataforma para los Niveles: la matriz no trae ese eje y
-tildarlos por nuestra cuenta seria conceder capacidades que nadie pidio. Quedan
-en cero, que es fail-closed y reversible.
+SI ESCRIBE PERMISOS DE PLATAFORMA PARA LOS NIVELES
+--------------------------------------------------
+Este parrafo decia lo contrario — "no los escribe, quedan en cero, que es
+fail-closed" — y el script lo IMPRIMIA por stdout al terminar, o sea que el
+unico artefacto que el operador ve al correr la semilla le mentia sobre la
+postura de privilegios que acababa de instalar. Es falso desde que
+``seed_statements`` recorre el producto completo ``area x Nivel x permiso``:
+TODO Nivel de TODA area recibe los 5, ``crear_proyectos`` y
+``compartir_conversaciones`` incluidos.
+
+POR QUE ESTA BIEN QUE LOS ESCRIBA, dicho aca en vez de dejarlo implicito en el
+codigo: la matriz no trae el eje de plataforma, pero estos 5 no gobiernan la
+LECTURA — eso lo hace ``level_area_access``, celda por celda — sino capacidades
+que un Miembro necesita para existir en el producto. Un Nivel sin ninguna celda
+concedida igual tiene que poder crear proyectos y ver su consumo.
+
+LO QUE SI QUEDA EN CERO son los 6 de ``ADMIN_PERMISSION_KEYS``: ningun Nivel
+los recibe, y ese es el eje que separa Admin de Miembro (§6.4). La postura
+fail-closed vive ahi y en ``level_area_access``, no en el eje de plataforma.
 
 IDEMPOTENTE
 -----------
@@ -51,6 +68,10 @@ import asyncpg
 from mobeats_kb.application.services.access_matrix import (
     MATRIX_JSON_RELATIVE_PATH,
     seed_statements,
+)
+from mobeats_kb.domain.value_objects.access import (
+    ADMIN_PERMISSION_KEYS,
+    PLATFORM_PERMISSION_KEYS,
 )
 
 # Las consolas de Windows arrancan en cp1252 y explotan con acentos.
@@ -114,6 +135,11 @@ async def seed(org_id: str) -> None:
         )
 
     written = 0
+    # CONTADO, no afirmado. La version anterior de este banner tenia el numero
+    # escrito a mano — y decia "cero" mientras el generador concedia 135 filas.
+    # Derivarlo del mismo bucle que las inserta es lo que impide que vuelva a
+    # desincronizarse con lo que realmente se escribio.
+    platform_level_rows = 0
     try:
         async with conn.transaction():
             await conn.execute("SELECT set_config('app.current_org_id', $1, true)", org_id)
@@ -121,13 +147,26 @@ async def seed(org_id: str) -> None:
                 rendered, values = _to_asyncpg(statement, params)
                 await conn.execute(rendered, *values)
                 written += 1
+                if "INTO platform_permission_grants" in statement and "'level'" in statement:
+                    platform_level_rows += 1
     finally:
         await conn.close()
 
     print(f"✓ Configuración inicial sembrada para org={org_id} ({written} sentencias).")
     print("  Idempotente: re-ejecutá sin miedo, los ids son derivados.")
-    print("  Los permisos de PLATAFORMA de cada Nivel quedan en cero a propósito:")
-    print("  la matriz no trae ese eje y tildarlos sería conceder lo que nadie pidió.")
+    print(
+        f"  PERMISOS DE PLATAFORMA concedidos a Niveles: {platform_level_rows} filas. "
+        f"Cada Nivel de cada"
+    )
+    print(
+        f"  Área recibe los {len(PLATFORM_PERMISSION_KEYS)} de PLATFORM_PERMISSION_KEYS, "
+        "entre ellos crear_proyectos y"
+    )
+    print("  compartir_conversaciones. Revisá que sea la postura que querés para esta org.")
+    print(
+        f"  Los {len(ADMIN_PERMISSION_KEYS)} permisos de ADMIN no se conceden a ningún "
+        "Nivel: ese eje sí queda en cero."
+    )
 
 
 def main() -> None:

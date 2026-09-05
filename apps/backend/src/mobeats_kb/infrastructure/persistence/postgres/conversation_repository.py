@@ -23,7 +23,7 @@ never rolls back, and never sets a GUC. Instances are built PER REQUEST from
 ``await session.connection()`` — never cached, because the object holds one live
 transaction's connection.
 
-FIFTEEN MODULE-LEVEL STATEMENTS, AND NO DECLARATIVE MODELS
+SIXTEEN MODULE-LEVEL STATEMENTS, AND NO DECLARATIVE MODELS
 ----------------------------------------------------------
 ``env.py`` keeps ``target_metadata = None``: this change adds zero ORM models,
 so autogenerate stays impossible and every DDL change stays an explicit
@@ -33,11 +33,20 @@ integration suite can import and assert over the SQL that actually ships —
 of a query instead: the copy stops covering the shipped SQL and nobody notices.
 The count grew from eight to eleven with ``delete_own()``
 (conversation-hard-delete): a gate, a child delete, and a parent delete — see
-the section below on why the gate exists at all. It grew again to fifteen with
+the section below on why the gate exists at all. It grew again to SIXTEEN with
 ``share_as_copy()`` (identity-authz-and-areas, design §7 S3b): a header read, an
 all-turns read, the GUC-switch statement, and the two copy INSERTs — see
 ``share_as_copy``'s own docstring and the port's for the two-GUC-phase
 reasoning.
+
+THIS HEADING SAID FIFTEEN WHILE ITS OWN INCREMENTS SAID SIXTEEN: 8 + 3 = 11 and
+11 + 5 = 16, and there are 16 ``sa.text`` constants between
+``_FIND_OWN_CONVERSATION_SQL`` and ``_INSERT_SHARED_TURN_SQL``. Only the number
+was wrong. The ARGUMENT of this section is ``target_metadata = None`` plus
+"module constants, not inline strings, so the integration suite can assert over
+the SQL that ships", and neither half depends on how many there are — so it
+survives the correction intact. The count is here to be RECOUNTED, which is the
+only reason a number in a docstring earns its keep.
 
 THE COLUMN IS ``collection_id``; THE PYTHON PARAMETER IS STILL ``project_id``
 ------------------------------------------------------------------------------
@@ -202,7 +211,7 @@ _UNIQUE_VIOLATION_SQLSTATE = "23505"
 _FK_VIOLATION_SQLSTATE = "23503"
 
 # ---------------------------------------------------------------------------
-# The fifteen statements
+# The sixteen statements
 # ---------------------------------------------------------------------------
 
 # The hot path's existence/ownership probe. A plain SELECT with NO ``FOR

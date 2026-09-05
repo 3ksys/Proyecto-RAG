@@ -345,13 +345,24 @@ class ConversationRepositoryPort(abc.ABC):
     """Abstract persistence interface for conversations and their turns.
 
     THE LIFECYCLE CONTRACT, ONCE HERE AND REPEATED IN EVERY METHOD DOCSTRING:
-    every method runs INSIDE AN ALREADY-OPEN TRANSACTION whose tenant GUCs
-    (``app.current_org_id``, ``app.current_project_ids``,
-    ``app.current_user_id``) were already set by the caller. THE CALLER OWNS
-    THE TRANSACTION LIFECYCLE. An implementation NEVER commits, NEVER rolls
-    back, and NEVER sets a GUC itself — if an adapter assembled the GUC, tenant
-    isolation would stop being a property of the composition root and start
-    depending on every adapter remembering to do it.
+    every method runs INSIDE AN ALREADY-OPEN TRANSACTION whose TWO tenant GUCs
+    (``app.current_org_id`` and ``app.current_user_id``) were already set by
+    the caller. THE CALLER OWNS THE TRANSACTION LIFECYCLE. An implementation
+    NEVER commits, NEVER rolls back, and NEVER sets a GUC itself — if an
+    adapter assembled the GUC, tenant isolation would stop being a property of
+    the composition root and start depending on every adapter remembering to
+    do it.
+
+    THEY WERE THREE UNTIL PR2b, AND THE THIRD IS NOW FORBIDDEN. This paragraph
+    named ``app.current_project_ids`` as well, which is worse than merely
+    stale: 2b.4 retired that GUC (it was set on every request and read by no
+    policy — see ``tenant_guc.py``), and TWO guards now fail if any statement
+    re-introduces it (``tests/unit/test_require_dependency.py`` and
+    ``tests/unit/test_conversations_endpoint.py``). A caller obeying the old
+    wording would have assembled a GUC that its own test suite forbids. The
+    implementer's docstring
+    (``infrastructure/persistence/postgres/conversation_repository.py``) said
+    two all along; this contract is what disagreed.
 
     The repetition is deliberate: a single sentence on the class is what lets
     somebody implement the sixth method without ever reading it.
@@ -603,13 +614,27 @@ class ConversationRepositoryPort(abc.ABC):
         THE CALLER MUST HAVE ALREADY VERIFIED THE RECIPIENT'S ACCESS (design
         §7 S3b, R11) BEFORE CALLING THIS METHOD. This method does not, and
         cannot from inside a pure persistence adapter, decide whether
-        ``recipient_user_id``'s effective grant set includes ``project_id`` —
-        that is an authorization decision belonging to the composition root
-        (``api/routers/conversations.py``), using
-        ``application.services.permission_resolution.resolve_effective_grants``,
-        the exact same rule identity resolution runs on every request. This
-        method's contract is "copy, having already been told it is allowed",
-        never "decide whether to copy".
+        ``recipient_user_id`` may receive this conversation — that is an
+        authorization decision belonging to the composition root
+        (``api/routers/conversations.py``), which asks it through
+        ``_share_refusal``. This method's contract is "copy, having already
+        been told it is allowed", never "decide whether to copy".
+
+        THE PREDICATE IS AREA+NIVEL EQUALITY, NOT GRANT-SET MEMBERSHIP, AND
+        THIS PARAGRAPH USED TO SAY OTHERWISE. It named
+        ``application.services.permission_resolution.resolve_effective_grants``
+        as the authority and described the question as "does the recipient's
+        effective grant set include ``project_id``". Both halves are dead. The
+        module was DELETED in 2b.4 — pointing an implementer at an import that
+        does not resolve is worse than pointing at nothing — and the resolver
+        that replaced it is
+        ``application.services.access_resolution.resolve_access``. The
+        collection question itself was then retired as UNREACHABLE: two
+        subjects matching exactly on (Area, Nivel) resolve to the SAME
+        ``area_levels`` row (``UNIQUE (org_id, area_id, level_number)``), and
+        ``level_area_access`` is keyed by ``subject_level_id``, so their grant
+        sets are identical by construction. ``_share_refusal``'s own docstring
+        carries that argument in full; do not re-derive it here.
 
         TWO-GUC-PHASE TRANSACTION, AND WHY AN ``INSERT ... SELECT`` CANNOT DO
         THIS IN ONE STATEMENT: ``conversations``/``conversation_messages`` are

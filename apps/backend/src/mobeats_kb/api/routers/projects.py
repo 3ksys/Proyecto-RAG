@@ -1,4 +1,18 @@
-"""Router for GET /projects (returns name+id for projects in the token claims)."""
+"""Router for GET /projects: name+id de cada COLECCION del acceso resuelto.
+
+Dos correcciones sobre lo que esta linea decia antes — "returns name+id for
+projects in the token claims" — y las dos importaban:
+
+* LA FUENTE NO ES EL TOKEN. Es ``AccessProfile.collection_ids``, resuelto en
+  Postgres por request (ADR-038). Leia ``claims.project_ids`` hasta PR2b; el
+  docstring de ``list_projects`` ya contaba el cambio y por que no podia
+  esperar a 2b.4, mientras esta linea seguia anunciando la fuente vieja.
+* NO SON "projects". El SQL de abajo consulta ``collections``, y desde PR4
+  ``project`` nombra OTRA cosa en este backend (``personal_projects``, el
+  agrupador personal). La ruta sigue siendo ``/projects`` porque renombrarla es
+  la Decision 5, todavia abierta — el path es lo unico que quedo con el nombre
+  viejo, no el contenido.
+"""
 
 from __future__ import annotations
 

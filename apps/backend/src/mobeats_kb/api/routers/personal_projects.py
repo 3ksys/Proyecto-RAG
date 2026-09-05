@@ -61,9 +61,17 @@ La asociacion cuelga entonces del recurso que SI la nombra.
 HEXAGONAL BOUNDARY: este modulo esta en ``api/`` —la raiz de composicion— asi que
 PUEDE hablar con la base via el sessionmaker compartido + ``set_tenant_guc``,
 igual que ``api/routers/users.py``, ``api/routers/areas.py`` y
-``api/routers/projects.py``. No hay puerto ni adaptador: son cinco sentencias sin
-ninguna logica de resolucion, y un puerto para eso seria estructura sin
-contenido.
+``api/routers/projects.py``. No hay puerto ni adaptador: son SIETE sentencias
+(``_INSERT_SQL``, ``_LIST_SQL``, ``_GET_SQL``, ``_UPDATE_SQL``, ``_DELETE_SQL``,
+``_ATTACH_SQL``, ``_DETACH_SQL``) sin ninguna logica de resolucion, y un puerto
+para eso seria estructura sin contenido.
+
+Este parrafo decia "cinco" y son siete desde que llegaron las dos de asociacion
+(``_ATTACH_SQL``/``_DETACH_SQL``). El argumento NO se apoya en el numero: lo que
+obligaria a introducir un puerto es que alguna de estas sentencias empiece a
+DECIDIR algo — resolver acceso, elegir entre variantes, componer con otra
+tabla — no que sean ocho en vez de siete. Corregido el numero, el argumento
+sigue en pie.
 """
 
 from __future__ import annotations
