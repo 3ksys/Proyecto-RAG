@@ -116,6 +116,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import sqlalchemy as sa
+from sqlalchemy.engine import make_url
 
 from mobeats_kb.infrastructure.adapters.storage.s3_bucket_purge import (
     build_s3_client,
@@ -180,17 +181,50 @@ class TableInventory:
 def split_postgres_dsn(database_url: str) -> PostgresTarget:
     """Extraer host y base de un DSN, sin tocar la password.
 
-    Se usa ``urlparse`` y no un split a mano porque la password del master de
-    RDS viene URL-encodeada (``%40`` y companhia) y un parser casero se rompe
-    justo en el entorno real, que es el unico donde esta guarda importa.
+    EL PARSER DE LA GUARDA MUST SER EL MISMO QUE EL DE LA CONEXION
+    ---------------------------------------------------------------
+    Esta funcion no existe para "parsear una URL bien": existe para decir a QUE
+    destino se va a conectar `main()`, y `main()` disca con
+    ``create_async_engine(args.database_url)``. Si la guarda usa un parser y el
+    driver usa otro, la guarda valida un destino DISTINTO del que se toca —
+    y esta es la capa 2 de la proteccion de un job que borra una base entera.
+    Por eso se usa ``sqlalchemy.engine.make_url``, que es literalmente el
+    parser del driver, y no ``urlparse``, que NO lo es.
+
+    La version anterior usaba ``urlparse`` con este razonamiento: "no un split
+    a mano, porque la password del master de RDS viene URL-encodeada (``%40`` y
+    companhia)". Ese razonamiento era correcto CONTRA un split casero y seguia
+    siendo insuficiente, porque el DSN de este Job **no viene encodeado**:
+    `charts/mobeats-kb/templates/reset-wipe-job.yaml` interpola
+    ``${PG_PASSWORD}`` crudo. Medido con `urlparse` sobre
+    ``postgresql+asyncpg://owner:<pw>@<host>:5432/mobeats_kb``:
+
+    ==========  =====================  ==================================
+    password    ``hostname``           ``path``
+    ==========  =====================  ==================================
+    ``abc123``  host real              ``/mobeats_kb``
+    ``ab#c``    ``owner``              ``''``  (el ``#`` abre un fragmento)
+    ``ab?c``    ``owner``              ``''``  (el ``?`` abre un query)
+    ``ab/c``    ``owner``              ``/c@host:5432/mobeats_kb``
+    ==========  =====================  ==================================
+
+    Las cuatro las parsea bien ``make_url``. Y el caso grave NO es el crash de
+    las dos del medio: es ``ab/c``, que no lanza nada y devuelve ``owner`` como
+    host, o sea que la guarda de entorno habria comparado —y podido aprobar—
+    un host que no es aquel al que se conecta.
+
+    Lo que esta funcion sigue SIN poder arreglar: un ``@`` sin encodear parte
+    la authority en el lugar equivocado, y eso le pasa igual a ``make_url``.
+    Ahi la guarda ve el mismo host roto que vera el driver y `postgres_refusal`
+    se niega, que es el comportamiento correcto: falla cerrado.
     """
-    parsed = urlparse(database_url)
-    database = parsed.path.lstrip("/")
+    url = make_url(database_url)
+    database = url.database or ""
     if not database:
-        raise ValueError(f"el DSN no nombra ninguna database: {parsed.scheme}://.../{database!r}")
-    if not parsed.hostname:
+        raise ValueError(f"el DSN no nombra ninguna database: {url.drivername}://.../{database!r}")
+    if not url.host:
         raise ValueError("el DSN no nombra ningun host")
-    return PostgresTarget(host=parsed.hostname, database=database)
+    return PostgresTarget(host=url.host, database=database)
 
 
 def environment_refusal(environment: str) -> str | None:

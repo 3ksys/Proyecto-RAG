@@ -54,6 +54,65 @@ def test_split_postgres_dsn_rejects_a_url_without_a_database() -> None:
         split_postgres_dsn("postgresql+asyncpg://owner:pw@dev-host:5432/")
 
 
+# --- El parser de la guarda MUST ser el mismo que el de la conexion -------- #
+#
+# `reset_dev.main` disca con `create_async_engine(args.database_url)`, asi que
+# el parser REAL del destino es el de SQLAlchemy. Y el DSN llega con la
+# password SIN encodear: `charts/mobeats-kb/templates/reset-wipe-job.yaml:107`
+# interpola `${PG_PASSWORD}` crudo. (`infra/secrets/30-migration-job.yaml` NO
+# hace lo mismo: percent-encodea con `urllib.parse.quote(safe="")` antes de
+# armar el DSN — por eso ese Job nunca vio este bug.)
+#
+# Con `urlparse`, los tres casos con caracteres especiales daban un destino
+# DISTINTO del que se disca. Y el peor no es el que revienta: con `/` en la
+# password, `urlparse` no lanzaba nada y devolvia `host='owner'`, o sea que la
+# guarda de entorno comparaba un host que no es aquel al que se conecta.
+
+_DEV_HOST = "mobeats-kb-dev-postgres.rds.amazonaws.com"
+
+
+@pytest.mark.parametrize(
+    ("password", "why"),
+    [
+        ("abc123", "control: sin especiales, urlparse tambien acertaba"),
+        ("p%40ss%2Fword", "control POSITIVO: ya URL-encodeada, funcionaba antes del cambio"),
+        ("ab#c", "urlparse leia el `#` como fragmento: path='' -> ValueError"),
+        ("ab?c", "urlparse leia el `?` como query: path='' -> ValueError"),
+        ("ab/c", "el PEOR: urlparse NO lanzaba y devolvia host='owner'"),
+    ],
+)
+def test_split_postgres_dsn_reads_the_same_target_the_driver_dials(password: str, why: str) -> None:
+    target = split_postgres_dsn(
+        f"postgresql+asyncpg://owner:{password}@{_DEV_HOST}:5432/mobeats_kb"
+    )
+    # Se aseveran los DOS campos a proposito. Aseverar solo que no lanza dejaria
+    # pasar el defecto peor, que es el host mal parseado sin excepcion.
+    assert target.host == _DEV_HOST, why
+    assert target.database == "mobeats_kb", why
+
+
+def test_split_postgres_dsn_sees_the_same_broken_host_the_driver_would_dial() -> None:
+    # Un `@` SIN encodear parte la authority en el lugar equivocado, y eso le
+    # pasa igual a SQLAlchemy. El punto no es que la guarda lo arregle —no
+    # puede— sino que vea EXACTAMENTE el destino roto que vera el driver, para
+    # que `postgres_refusal` se niegue en vez de aprobar otra cosa.
+    target = split_postgres_dsn(f"postgresql+asyncpg://owner:ab@c@{_DEV_HOST}:5432/mobeats_kb")
+    assert target.host == f"c@{_DEV_HOST}"
+    assert target.database == "mobeats_kb"
+    refusal = postgres_refusal(
+        dialed=target,
+        expected=PostgresTarget(host=_DEV_HOST, database="mobeats_kb"),
+        server_database="mobeats_kb",
+    )
+    assert refusal is not None
+    assert "HOST INESPERADO" in refusal
+
+
+def test_split_postgres_dsn_rejects_a_url_without_a_host() -> None:
+    with pytest.raises(ValueError, match="host"):
+        split_postgres_dsn("postgresql+asyncpg:///mobeats_kb")
+
+
 # --------------------------------------------------------------------------- #
 # environment_refusal — capa 2 del guard de entorno
 # --------------------------------------------------------------------------- #
