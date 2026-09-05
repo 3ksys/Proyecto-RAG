@@ -426,15 +426,26 @@ rotate:valkey-dev:
 #
 # POR QUÉ EL TRABAJO PASA POR UN JOB DE K8s Y NO CORRE ACÁ: el runner NO tiene
 # ruta al RDS ni al dominio de OpenSearch (privados de la VPC — ver la cabecera
-# de este archivo). El Job corre la imagen de la api DENTRO del cluster y hereda
-# el IRSA del ServiceAccount del backend, que es lo que le da SigV4 contra
-# OpenSearch y credenciales de S3 sin ninguna clave estática. Es el MISMO patrón
-# que `migration-job.yaml`.
+# de este archivo). El Job corre la imagen de la api DENTRO del cluster, que es
+# donde sí hay ruta, con IRSA y sin ninguna clave estática. Es el MISMO patrón
+# que `migration-job.yaml`, con UNA diferencia: el vaciado NO usa el IRSA del
+# backend sino el SUYO (`mobeats-kb-reset`), porque necesita
+# `s3:DeleteObjectVersion` — permiso que el rol de la app no tiene NI DEBE
+# TENER. (La siembra sí usa el del backend: no borra nada.)
 #
 # `needs: []` por la misma razón que `rotate:valkey-dev`: sin eso GitLab muestra
 # el job BLOQUEADO hasta que corran manuales de stages anteriores que en un
 # pipeline normal nunca se disparan. La imagen NO se da por sentada: se verifica
 # contra ECR con `describe-images` y se aborta con un mensaje legible si falta.
+#
+# Y `needs: []` TIENE QUE SER CIERTO, no una declaración. El 2026-09-05 no lo
+# era: este job renderizaba sólo `-s templates/reset-wipe-job.yaml`, así que el
+# ServiceAccount `mobeats-kb-reset` lo tenía que haber creado un `deploy:dev`
+# previo. Con el SA ausente el Job pasó 38 minutos en `FailedCreate` sin crear un
+# solo pod (y sin borrar nada). Por eso el paso 4 aplica el SA ANTES del Job,
+# desde su PROPIO template `reset-serviceaccount.yaml`: `-s` selecciona por
+# ARCHIVO y no por documento, así que renderizar `serviceaccount.yaml` aplicaría
+# también el SA del backend — un recurso del release que este job no debe tocar.
 # =============================================================================
 reset:dev-wipe:
   stage: deploy-staging
@@ -502,7 +513,7 @@ reset:dev-wipe:
       helm repo update >/dev/null
       helm dependency update charts/mobeats-kb
 
-      echo "== 4/6 == renderizar y aplicar el Job de vaciado"
+      echo "== 4/6 == el ServiceAccount PROPIO del vaciado, y despues el Job"
       if [ -z "${RESET_CONFIRM:-}" ]; then
         echo "   MODO INVENTARIO: RESET_CONFIRM esta vacio."
         echo "   El Job va a IMPRIMIR que borraria y salir SIN tocar nada (exit 3)."
@@ -510,6 +521,26 @@ reset:dev-wipe:
       else
         echo "   MODO DESTRUCTIVO: RESET_CONFIRM presente. Esto NO se puede deshacer."
       fi
+
+      # El SA vive en su PROPIO template para que este `-s` no arrastre el del
+      # backend. Se aplica con la metadata de propiedad de Helm horneada en el
+      # template (ver su cabecera): sin ella el `deploy:dev` siguiente muere con
+      # `invalid ownership metadata`. Medido con helm 3.16.4 contra un cluster real.
+      helm template "$RELEASE" charts/mobeats-kb \
+        -f charts/mobeats-kb/values-dev.yaml \
+        -n "$NAMESPACE" \
+        --set resetJob.serviceAccount.create=true \
+        -s templates/reset-serviceaccount.yaml > /tmp/reset-sa.yaml
+      # Guarda de render: EXACTAMENTE un recurso, y que sea el SA de reset. Un `-s`
+      # de mas aca no es un detalle: aplicaria el SA del backend fuera del release.
+      SA_KINDS="$(grep -c '^kind: ' /tmp/reset-sa.yaml || true)"
+      if [ "$SA_KINDS" != "1" ] || ! grep -q '^kind: ServiceAccount$' /tmp/reset-sa.yaml; then
+        echo "ERROR: el render del SA de reset no dio exactamente un ServiceAccount (kinds=$SA_KINDS)."; exit 1
+      fi
+      SA_NAME="$(awk '/^  name: /{print $2; exit}' /tmp/reset-sa.yaml)"
+      [ "$SA_NAME" = "mobeats-kb-reset" ] || { echo "ERROR: el SA renderizado se llama '$SA_NAME', esperaba mobeats-kb-reset"; exit 1; }
+      kubectl -n "$NAMESPACE" apply -f /tmp/reset-sa.yaml
+
       helm template "$RELEASE" charts/mobeats-kb \
         -f charts/mobeats-kb/values-dev.yaml \
         -n "$NAMESPACE" \
@@ -517,6 +548,10 @@ reset:dev-wipe:
         --set-string resetJob.confirm="${RESET_CONFIRM:-}" \
         --set image.tag="$TAG" \
         -s templates/reset-wipe-job.yaml > /tmp/reset-wipe.yaml
+      JOB_KINDS="$(grep -c '^kind: ' /tmp/reset-wipe.yaml || true)"
+      if [ "$JOB_KINDS" != "1" ] || ! grep -q '^kind: Job$' /tmp/reset-wipe.yaml; then
+        echo "ERROR: el render del Job de vaciado no dio exactamente un Job (kinds=$JOB_KINDS)."; exit 1
+      fi
       JOB_NAME="$(awk '/^  name: /{print $2; exit}' /tmp/reset-wipe.yaml)"
       [ -n "$JOB_NAME" ] || { echo "ERROR: no pude derivar el nombre del Job del manifiesto"; exit 1; }
       # Borrar el Job anterior con el MISMO tag: los campos de un Job son
@@ -537,14 +572,26 @@ reset:dev-wipe:
         sleep 5
       done
 
-      echo "== 6/6 == logs SIEMPRE, antes de decidir"
-      kubectl -n "$NAMESPACE" logs "job/$JOB_NAME" --tail=200 || true
+      echo "== 6/6 == evidencia SIEMPRE, antes de decidir"
+      # Antes esto era `kubectl logs ... || true`, y fallo JUSTO cuando hacia falta:
+      # un pod que nunca se admitio no tiene logs, el `|| true` se comio el unico
+      # error que habia, y el operador se quedo con "timeout | exit code:
+      # desconocido". El script cae a describe/eventos cuando no hay logs, que es
+      # donde vive todo lo que pasa ANTES del primer byte de stdout.
+      bash scripts/k8s-job-evidence.sh "$NAMESPACE" "$JOB_NAME"
 
       POD="$(kubectl -n "$NAMESPACE" get pods -l job-name="$JOB_NAME" \
         -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+      if [ -z "$POD" ]; then
+        echo "estado del Job: ${STATUS:-timeout} | el Job NO creo NINGUN pod."
+        echo "ERROR: esto es un fallo de ADMISION, no del vaciado: NADA fue tocado."
+        echo "       La causa esta en los eventos de arriba (ServiceAccount, RBAC,"
+        echo "       quota o scheduling), no en el codigo del reset."
+        exit 1
+      fi
       CODE="$(kubectl -n "$NAMESPACE" get pod "$POD" \
         -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode}' 2>/dev/null || true)"
-      echo "estado del Job: ${STATUS:-timeout} | exit code del contenedor: ${CODE:-desconocido}"
+      echo "estado del Job: ${STATUS:-timeout} | pod: $POD | exit code del contenedor: ${CODE:-desconocido}"
 
       # El exit code distingue las tres salidas que NO son un bug, y por eso se lee
       # del pod y no del Job: un Job "failed" no dice POR QUE.
@@ -561,7 +608,7 @@ reset:dev-wipe:
           echo "MODO INVENTARIO COMPLETADO — no se borro nada. El listado de arriba es lo que borraria."
           ;;
         2) echo "ERROR: una guarda se nego (entorno, host, base, dominio o bucket). Nada fue tocado."; exit 1 ;;
-        *) echo "ERROR: el vaciado fallo o no termino. Ver los logs."; exit 1 ;;
+        *) echo "ERROR: el vaciado fallo o no termino. Ver la evidencia de arriba."; exit 1 ;;
       esac
   rules:
     - if: '$CI_COMMIT_BRANCH == "dev"'
@@ -667,7 +714,10 @@ reset:dev-seed:
         fi
         sleep 5
       done
-      kubectl -n "$NAMESPACE" logs "job/$JOB_NAME" --tail=200 || true
+      # Mismo motivo que en el paso 6 del vaciado: `logs || true` no dice nada
+      # cuando el pod no llego a arrancar. Este job tambien puede morir en
+      # admision (usa el SA del backend, que asume un `deploy:dev` previo).
+      bash scripts/k8s-job-evidence.sh "$NAMESPACE" "$JOB_NAME"
       case "$STATUS" in
         succeeded) echo "SIEMBRA OK. Falta bootstrap_admin para el primer Admin — ver docs/setup/reset-dev-runbook.md." ;;
         failed) echo "ERROR: la siembra fallo. Es idempotente: corregi y relanza este mismo job."; exit 1 ;;

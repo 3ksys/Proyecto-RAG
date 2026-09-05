@@ -47,12 +47,29 @@ Por eso el vaciado corre con **su propio ServiceAccount y su propio rol**
 1. apply:dev (terraform)     ← crea mobeats-kb-dev-reset-irsa
 2. terraform output iam_reset_role_arn
    -> tiene que coincidir con la annotation de `resetJob.serviceAccount` en values-dev.yaml
-3. deploy:dev                ← crea el ServiceAccount `mobeats-kb-reset` anotado
 ```
 
 Si se saltea, el síntoma es un **AccessDenied en el paso 2/3 del vaciado** (S3), con el
 índice de OpenSearch ya dropeado y Postgres todavía intacto. Es recuperable —el orden interno
 es deliberado, ver §6.e— pero es una corrida perdida.
+
+**El ServiceAccount ya NO es precondición: lo trae el propio `reset:dev-wipe`** (su paso 4,
+desde `charts/mobeats-kb/templates/reset-serviceaccount.yaml`). Hasta el 2026-09-05 este
+runbook listaba `deploy:dev` como paso 3 porque era el único que lo creaba — y eso contradecía
+el `needs: []` del job, que promete independencia del deploy. Corrido contra `dev` con el SA
+ausente, el Job pasó **38 minutos en `FailedCreate` sin crear un solo pod** (no borró nada:
+iba en modo inventario):
+
+```
+Error creating: pods "mobeats-kb-reset-wipe-...-" is forbidden: error looking up service
+account mobeats-kb-dev/mobeats-kb-reset: serviceaccount "mobeats-kb-reset" not found
+```
+
+El SA se aplica con la metadata de propiedad de Helm (`meta.helm.sh/release-name` y
+`meta.helm.sh/release-namespace`) escrita en el template, así que el `deploy:dev` siguiente lo
+**adopta** en vez de rechazarlo. Sin esas dos anotaciones un vaciado dejaba el deploy siguiente
+muerto con `invalid ownership metadata` — medido con helm 3.16.4 contra un cluster real, en los
+cuatro órdenes posibles (vaciado→deploy, deploy→vaciado, y repitiendo cada uno).
 
 ---
 
@@ -407,6 +424,10 @@ inventario post-vaciado y falla si alguna tabla queda con filas estimadas.
 - `apps/backend/src/mobeats_kb/infrastructure/ops/reset_dev.py` — el vaciado y su razonamiento completo
 - `apps/backend/tests/integration/test_reset_dev_wipe.py` — las premisas medidas (RLS, versioning)
 - `charts/mobeats-kb/templates/reset-wipe-job.yaml` / `reset-seed-job.yaml` — los dos Jobs
+- `charts/mobeats-kb/templates/reset-serviceaccount.yaml` — el SA del vaciado, y por qué lleva
+  la metadata de propiedad de Helm escrita en el template
+- `scripts/k8s-job-evidence.sh` — lo que imprime el último paso de los dos jobs cuando el pod
+  **no llegó a arrancar** y por lo tanto no hay logs
 - `.gitlab/ci/deploy.yml` — `reset:dev-wipe` y `reset:dev-seed`
 - [opensearch-index-mapping-drift-runbook.md](opensearch-index-mapping-drift-runbook.md) — por qué se dropea el índice
 - `infra/terraform/modules/iam/main.tf` — `aws_iam_role.reset` y por que esta separado del backend
