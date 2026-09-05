@@ -221,6 +221,22 @@ novena instancia de MUST colgado de este ciclo, y la primera declarada a sabiend
 viva del slug viejo está en `api/routers/conversations.py:78`, y MUST actualizarse en el mismo
 commit.)
 
+### Requirement: compartir-conversacion-copia-verificando-acceso-del-destinatario-a-la-collection → compartir-conversacion-copia-con-el-scope-declarado-de-la-fila-origen (A4)
+
+(Reason: el slug afirma el predicado **retirado**. Desde PR5 el endpoint no verifica el acceso del
+destinatario a ninguna colección: verifica coincidencia exacta de Área y Nivel
+(`conversation-sharing-area-level §compartir-exige-coincidencia-exacta-de-area-y-nivel`), y la
+colección dejó de ser entrada de autorización. Un slug que nombra la comprobación que ya no existe
+es la **décima** instancia de MUST colgado de este ciclo, y se detectó por lectura del código, no
+por un gate.)
+(Migration: bloque completo reescrito en `## MODIFIED Requirements` bajo el nombre nuevo. Las citas
+vivas del slug viejo están en `apps/backend/tests/integration/test_conversation_sharing.py:4` y `:936`
+—verificadas por grep— y MUST actualizarse en el mismo commit, junto con el docstring de
+`_FIND_OWN_FOR_SHARE_SQL` y el de
+`test_the_share_source_read_projects_the_collection_of_the_row`, que todavía atribuyen la proyección
+al chequeo del destinatario. Las de `openspec/changes/archive/**` son registro histórico y MUST NOT
+tocarse.)
+
 ---
 
 ## MODIFIED Requirements
@@ -406,7 +422,7 @@ titular de §5.3.
 
 ---
 
-### Requirement: compartir-conversacion-copia-verificando-acceso-del-destinatario-a-la-collection
+### Requirement: compartir-conversacion-copia-con-el-scope-declarado-de-la-fila-origen
 
 `POST /conversations/{conversation_id}/share` MUST autorizar con
 `require_scope("compartir_conversaciones")` —el permiso de plataforma que
@@ -426,105 +442,188 @@ ensancha nada, porque la colección del path la elegía el llamante: un sharer c
 en cualquier colección de su conjunto ya podía nombrar esa colección en el path para satisfacer la
 puerta. La resolución por scope dice en voz alta lo que ya era cierto y elimina el oráculo.
 
-**Alternativa más estricta, evaluada y NO adoptada:** resolver el permiso del sharer contra la
-colección de la **fila origen**, simétrico con el acceso del destinatario. Se descarta porque no es
-expresable para una conversación General —`collection_id IS NULL`, no hay contra qué resolver—, y una
-regla con un agujero en el modo que este cambio hace de primera clase es peor que una regla uniforme.
-Si más adelante se quiere endurecer, es un cambio propio con su propio delta.
+**Alternativa más estricta, evaluada y NO adoptada:** resolver el permiso del emisor contra la
+colección de la **fila origen**. Se descarta porque no es expresable para una conversación General
+—`collection_id IS NULL`, no hay contra qué resolver—, y una regla con un agujero en el modo que este
+cambio hace de primera clase es peor que una regla uniforme. Si más adelante se quiere endurecer, es
+un cambio propio con su propio delta.
+(A4: el argumento original la describía como *"simétrico con el acceso del destinatario"*. Esa
+simetría ya no existe —el destinatario no se resuelve contra ninguna colección—, así que la
+alternativa queda descartada por su propia razón y no por paralelismo.)
 
-**La colección que gobierna el compartir MUST leerse de la FILA ORIGEN, y de ningún otro lado.** La
-lectura que resuelve la conversación propia para compartir MUST proyectar su `collection_id` junto con
-`id` y `title`. Con ese valor —y MUST NOT con ninguna colección tomada del request, del conjunto
-autorizado del sharer ni del destinatario— el endpoint MUST:
+**QUIÉN PUEDE RECIBIR NO LO DECIDE ESTE REQUIREMENT, Y NINGUNA COLECCIÓN PARTICIPA DE ESA DECISIÓN
+(A4).** El predicato del destinatario es —entero y sin complemento—
+`conversation-sharing-area-level §compartir-exige-coincidencia-exacta-de-area-y-nivel`: coincidencia
+**exacta** de Área **y** Nivel entre emisor y destinatario. Este endpoint MUST evaluarlo en el
+servidor, MUST rechazar con 403 y **no insertar ninguna fila** cuando no se cumple, y **MUST NOT**
+agregarle ninguna comprobación sobre colecciones: ni la de la fila origen, ni una del request, ni el
+conjunto efectivo del emisor o del destinatario.
 
-1. verificar que el destinatario tenga acceso efectivo a la colección de la fila origen (resuelto vía
-   `identity-provisioning`); si no lo tiene, MUST rechazar con 403 y **no insertar ninguna fila**;
-2. escribir el `collection_id` de la copia.
+**Por qué la comprobación por colección se RETIRA y no se conserva "por las dudas", y esto es una
+prueba, no una preferencia.** Dos sujetos que coinciden exacto en (Área, Nivel) resuelven a **la
+misma fila de `area_levels`** —`UNIQUE (org_id, area_id, level_number)` no deja una segunda fila a la
+que resolver—, y `level_area_access` se keyea por `subject_level_id`. Sus conjuntos de grants son
+por lo tanto **idénticos por construcción**, no parecidos. Una comprobación por colección no puede
+entonces responder "no" para nadie a quien este predicado responda "sí": es una rama que ninguna
+entrada legal alcanza. Conservarla sería un comentario que compila, más tests que pasarían por una
+razón distinta a su nombre — el defecto que este repo ya pagó tres veces.
 
-Esta comprobación es de autorización, no de forma: la FK `(collection_id, org_id)` se satisface con
-cualquier colección del org, así que sin ella compartir sería una escalada de privilegio silenciosa
-(R11).
+**El único caso que la comprobación vieja rechazaba y ésta admite** es un emisor compartiendo una
+fila cuya colección su **propio** Nivel ya no alcanza. Eso es el riesgo de snapshot ya aceptado y
+documentado (`conversation-sharing-area-level §compartir-es-snapshot-y-el-riesgo-esta-aceptado`), no
+un agujero abierto en silencio.
 
-**Por qué esto es una frontera de sensibilidad, y por qué el desanidado la CIERRA POR DERIVACIÓN
-(A3).** Bajo el eje viejo, la lectura por el par `(id, collection_id)` forzaba que el path fuera igual
-a la colección de la fila, y usar el path era seguro por accidente. Con la identidad en `id` solo, ese
-acople desaparecía: un sharer con acceso a `HIGH` y a `LOW`, y un destinatario con acceso sólo a
-`LOW`, podían hacer `POST /projects/LOW/conversations/{id-que-vive-en-HIGH}/share` — la lectura
-matcheaba por `id`, el chequeo del destinatario se hacía contra `LOW`, y la copia aterrizaba en `LOW`
-**con el contenido de `HIGH`**. Es una **degradación de sensibilidad**: contenido de una colección que
-el destinatario nunca tuvo concedida.
+**LO QUE LA FILA ORIGEN SÍ GOBIERNA ES EL DESTINO DE LA COPIA: ES FIDELIDAD, NO AUTORIZACIÓN (A4).**
+La lectura que resuelve la conversación propia para compartir MUST proyectar el **scope declarado
+completo** de la fila —`collection_id`, `scope_kind` y `area_id`— junto con `id` y `title`, y la copia
+MUST escribir esos tres valores **verbatim**. MUST NOT tomarlos de ningún otro lado, y MUST NOT
+dejarlos a los DEFAULT de columna.
 
-Al retirar el segmento, esa sustitución deja de ser expresable: **no hay ninguna colección en el
-request que se pueda usar en lugar de la de la fila.** La clase se cierra por derivación, igual que
-`require_scope()` cerró la clase de la colección borrada. El MUST se conserva igual —y con su
-escenario— porque el defecto sigue siendo alcanzable por otra vía: usar el conjunto autorizado del
-sharer, o el del destinatario, en lugar de la colección de la fila.
+Esa proyección **cambió de razón, no de valor**. Bajo el eje viejo era entrada de autorización; con la
+identidad en `id` solo, el path ya no coincide con la colección de la fila, así que una copia armada
+desde el request aterrizaría en una colección cuyo contenido no lleva: la **fila mentirosa** que el
+ADR-040 rechaza. Con el desanidado no queda ninguna colección en el request que se pueda sustituir,
+pero el valor equivocado sigue siendo alcanzable por la otra vía, y ya ocurrió: al no nombrar
+`scope_kind` ni `area_id`, toda copia nacía con el DEFAULT `'general'` y sin área — un scope **más
+ancho** que el de la fila que copia, y sin síntoma hasta que algo lo lee.
 
-Una conversación General (`collection_id IS NULL`) no tiene colección que verificar; su compartir lo
-gobierna `conversation-sharing-area-level` y MUST NOT resolverse tomando ninguna otra colección como
-sustituto.
+**Ésa es la frontera de sensibilidad que sobrevive**, y es la razón por la que el escenario de
+degradación se **reencuadra** en vez de borrarse (ADR-040 Enmienda 1 pto. 2: los tests no se borran,
+se reapuntan a la propiedad). La forma vieja del peligro —el destinatario alcanza menos que el
+emisor— quedó **inconstruible**: exige acceso asimétrico, y mismo Nivel lo prohíbe por la prueba de
+arriba. La forma viva es la misma frase con otro sujeto: **la copia declara un scope más ancho que el
+del original**. Se fija abajo, con su control positivo sobre la rama General.
+
+**El orden de los tres pasos es normativo (A4).** El endpoint MUST resolver la fila propia **primero**
+(404 si no existe o es ajena), **después** el predicado de Área+Nivel (403), y sólo entonces escribir
+la copia. Bajo el predicado viejo el orden lo forzaba una dependencia de datos —la comprobación
+necesitaba el `collection_id` de la fila—; el predicado nuevo sólo necesita dos `user_id`, así que
+**nada más que el orden de las líneas lo sostiene**. Invertirlo convierte el endpoint en un oráculo de
+existencia: un 403 le confirmaría al llamante que la conversación de otra persona existe.
+
+Una conversación General (`collection_id IS NULL`, `scope_kind = 'general'`, `area_id IS NULL`) es
+compartible como cualquier otra: el predicado no la consulta, y su scope General MUST sobrevivir la
+copia sin sustituirse por ninguna área.
 
 Al éxito: MUST crear una conversación nueva con `owner_user_id` = destinatario, `shared_by_user_id` =
-dueño original, `title` verbatim, `collection_id` = el de la fila origen, y todos los turnos existentes
+dueño original, `title` verbatim, el scope declarado de la fila origen, y todos los turnos existentes
 copiados preservando `turn_index` (ver
 `compartir-copia-preserva-la-secuencia-de-turn-index-sin-reusar-el-writer-normal` en
 `conversation-persistence`). MUST responder HTTP 201 con el `id` de la copia. El original MUST NOT
 modificarse.
 (Previously: la ruta era `POST /projects/{project_id}/conversations/{conversation_id}/share`; el
-endpoint verificaba el acceso del destinatario contra el `project_id` del **path** y la copia se creaba
-en la colección del path; el requirement no decía de dónde salía el `collection_id` de la copia porque
-el par de identidad lo hacía coincidir por construcción; y la autorización se enunciaba como
-`Action.READ`, un enum retirado por PR2b que no tiene traducción literal — el permiso nombrado que lo
-reemplaza ya estaba exigido por `conversation-sharing-area-level` y ya está en el código. Luego la
-autorización pasó a `require("compartir_conversaciones")` sobre la colección del path; A3 retira el
-path y la mueve a `require_scope("compartir_conversaciones")`.)
+endpoint verificaba el acceso efectivo del **destinatario a la colección de la fila origen** —primero
+contra el `project_id` del path, después contra la fila— y esa verificación era el corazón del
+requirement (R11); el requirement exigía proyectar sólo `collection_id`, no el scope declarado
+completo; no fijaba el orden de los tres pasos, porque una dependencia de datos lo garantizaba; y la
+autorización se enunciaba como `Action.READ`, un enum retirado por PR2b. A3 retiró el path y movió la
+puerta a `require_scope("compartir_conversaciones")`; A4 retira la comprobación por colección —PR5 la
+reemplazó en el código por coincidencia exacta de Área y Nivel— y reencuadra la mitad que sobrevive
+como fidelidad del destino de la copia.)
 
-#### Scenario: compartir a un destinatario con acceso a la collection crea la copia
+#### Scenario: compartir a un destinatario del mismo Área y Nivel crea la copia (A4)
 
-- **GIVEN** una conversación propia de A en `col-1`, y B con grant efectivo sobre `col-1`
+- **GIVEN** una conversación propia de A, y B en la **misma** Área y el **mismo** Nivel que A
 - **WHEN** A comparte con B
 - **THEN** HTTP 201, existe una copia con `owner_user_id = B`, `shared_by_user_id = A`
 - **AND** la conversación original de A no cambió
-- _Verificación pytest (integración):_ `test_share_conversation_with_recipient_having_project_access_creates_copy`
-  — test EXISTENTE, sin cambios
+- _Verificación pytest (integración):_ `test_share_creates_the_copy_when_area_and_level_match` —
+  **a renombrar** desde `test_share_conversation_with_recipient_having_project_access_creates_copy`
+  (misma propiedad, mismo cuerpo; el nombre viejo nombra el predicado retirado y **miente sobre lo
+  que el test verifica**, que es justamente la forma de defecto que este repo ya pagó tres veces)
 
-#### Scenario: compartir a un destinatario sin acceso a la collection es rechazado y no inserta nada
+#### Scenario: un destinatario que el predicado rechaza no deja ninguna fila escrita (A4)
 
-- **GIVEN** una conversación propia de A en `col-1`, y B **sin** `col-1` en su conjunto efectivo
-- **WHEN** A intenta compartir con B
+La mitad **transaccional** del rechazo, que es lo único que este requirement aporta: **qué causa** un
+rechazo lo fija `conversation-sharing-area-level`, con sus cuatro escenarios y sus dos mutaciones
+nombradas. Acá se fija que el rechazo ocurre **antes** de cualquier escritura. Sin este escenario, una
+implementación que copie primero y valide después devuelve 403 y deja la copia en la base.
+
+- **GIVEN** una conversación propia de A y un destinatario que el predicado de Área+Nivel rechaza
+- **WHEN** A intenta compartir con él
 - **THEN** HTTP 403
-- **AND** cero filas nuevas en `conversations` y `conversation_messages`
+- **AND** cero filas nuevas en `conversations` y `conversation_messages` para ese destinatario
 - _Verificación pytest (integración, frontera de seguridad — cubierta también por mutación):_
-  `test_share_conversation_to_recipient_without_project_access_rejected_and_writes_nothing` — test
-  EXISTENTE, sin cambios
+  `test_share_to_a_rejected_recipient_writes_nothing` — **a renombrar** desde
+  `test_share_conversation_to_recipient_without_project_access_rejected_and_writes_nothing` (mismo
+  cuerpo; el nombre viejo describe el predicado retirado, y su propio docstring ya declara que "el
+  nombre es más viejo que el predicado")
 
-#### Scenario: compartir no degrada la sensibilidad cuando el sharer alcanza más que el destinatario (A3)
+#### Scenario: la copia MUST NOT declarar un scope más ancho que el de la fila origen (A4)
 
-Frontera de sensibilidad. Este escenario existe porque el defecto que fija es invisible para toda la
-suite actual: los dos escenarios de arriba usan una fila cuya colección el destinatario **sí** tiene,
-así que pasan igual con la implementación correcta y con una que evalúe contra el conjunto del sharer.
+**Frontera de sensibilidad — es el reencuadre del escenario de degradación, no su reemplazo.** La
+forma vieja del peligro (el destinatario alcanza menos que el emisor) es **inconstruible** bajo
+Área+Nivel: exige acceso asimétrico y mismo Nivel lo prohíbe. La forma viva es la misma frase con otro
+sujeto, y **ya ocurrió en el código**: sin nombrar `scope_kind` ni `area_id`, la copia nacía
+`'general'` sin área, que es el scope **más ancho** de los dos. No tiene síntoma hasta que algo la lee,
+y ningún otro escenario de este requirement lo ve.
 
-- **GIVEN** A con acceso a `HIGH` y a `LOW`, una conversación propia de A **en `HIGH`**, y B con acceso
-  efectivo **sólo a `LOW`**
-- **WHEN** A hace `POST /conversations/{id-en-HIGH}/share` con `recipient_user_id = B`
-- **THEN** HTTP 403 — el acceso del destinatario se evaluó contra `HIGH`, la colección de la fila
-  origen
-- **AND** cero filas nuevas en `conversations` y `conversation_messages`
-- _Verificación pytest (integración, frontera de seguridad — cubierta también por mutación):_
-  `test_share_does_not_downgrade_the_copy_when_the_recipient_reaches_less_than_the_sharer` — **a crear**
+- **GIVEN** una conversación propia de A con `scope_kind = 'area'` y `area_id = A1`, y B en la misma
+  Área y el mismo Nivel que A
+- **WHEN** A hace `POST /conversations/{id}/share` con `recipient_user_id = B`
+- **THEN** HTTP 201
+- **AND** la copia de B tiene `scope_kind = 'area'` y `area_id = A1` — **no** `('general', NULL)`, que
+  es el DEFAULT de columna, o sea "el writer nunca nombró las columnas"
+- _Verificación pytest (integración, frontera de sensibilidad — cubierta también por mutación):_
+  `test_shared_copy_preserves_the_source_scope_kind_and_area` — test EXISTENTE (PR5), sin cambios
 
-#### Scenario: el collection_id de la copia sale de la fila origen (A3)
+#### Scenario: una conversación General se copia como General (A4)
 
-Control positivo del anterior: sin él, una implementación que rechace todo con 403 lo pasaría, y una
-que escriba `NULL` en la copia también.
+Control positivo del anterior, y **no es simetría decorativa**: sin él, un writer que hardcodee
+`('area', <cualquier área>)` pasa el escenario de arriba entero. Es la única rama donde el valor
+correcto es el DEFAULT.
 
-- **GIVEN** A con acceso a `col-1` y `col-2`, una conversación propia de A **en `col-1`**, y B con
-  acceso efectivo a `col-1` y a `col-2`
+- **GIVEN** una conversación propia de A con `scope_kind = 'general'` y `area_id IS NULL`, y B en la
+  misma Área y el mismo Nivel que A
+- **WHEN** A la comparte con B
+- **THEN** HTTP 201
+- **AND** la copia de B tiene `scope_kind = 'general'` y `area_id IS NULL`
+- _Verificación pytest (integración):_ `test_share_a_general_conversation_succeeds_for_the_same_area_and_level`
+  — test EXISTENTE (PR5), sin cambios
+
+#### Scenario: el collection_id de la copia sale de la fila origen (A4)
+
+Control positivo de la fidelidad en la columna legacy: sin él, una implementación que rechace todo con
+403 lo pasaría, y una que bindee `NULL` —que es lo que `POST /query` hace para cada fila que crea—
+también. **El desanidado le quita el contrafáctico viejo**: sin `{project_id}` en el path ya no hay una
+"colección del path" contra la cual contrastar, así que el valor equivocado a excluir pasa a ser `NULL`.
+
+- **GIVEN** una conversación propia de A con `collection_id = col-1` (fila legacy), y B en la misma
+  Área y el mismo Nivel que A
 - **WHEN** A hace `POST /conversations/{id-en-col-1}/share` con `recipient_user_id = B`
 - **THEN** HTTP 201
-- **AND** la copia de B tiene `collection_id = col-1` — el de la fila origen, y **no** `NULL` ni `col-2`
-- _Verificación pytest (integración):_ `test_share_copy_takes_collection_id_from_the_source_row`
-  — **a crear**
+- **AND** la copia de B tiene `collection_id = col-1` — el de la fila origen, y **no** `NULL`
+- _Verificación pytest (integración):_ `test_share_copy_takes_the_collection_id_of_the_source_row` —
+  **a reapuntar** desde `test_share_copy_takes_collection_id_from_the_source_row_not_the_path`, cuyo
+  cuerpo comparte por el path de `col-2` una fila que vive en `col-1`: con la ruta desanidada ese
+  request **no es expresable**
+
+#### Scenario: la lectura de la fila origen proyecta su scope declarado completo (A4)
+
+Guarda textual sobre la sentencia, no sobre el comportamiento. Existe porque los dos escenarios de
+fidelidad de arriba son de integración y **se auto-saltean sin Docker**: sin esta guarda, quitar
+`scope_kind` de la proyección deja la suite verde en cualquier máquina sin daemon.
+
+- **GIVEN** la sentencia que resuelve la conversación propia para compartir
+- **WHEN** se inspecciona su lista de proyección
+- **THEN** proyecta `id`, `title`, `collection_id`, `scope_kind` y `area_id`
+- _Verificación pytest (unit):_ `test_the_share_source_read_projects_the_whole_declared_scope_of_the_row`
+  — **a reapuntar** desde `test_the_share_source_read_projects_the_collection_of_the_row`, que hoy sólo
+  asevera `collection_id` y cuyo docstring todavía atribuye la proyección al chequeo del destinatario,
+  razón que PR5 retiró
+
+#### Scenario: una conversación ajena responde 404 aunque el destinatario también sea inválido (A4)
+
+Control de **orden**, y el orden dejó de estar sostenido por los datos: el predicado de Área+Nivel sólo
+necesita dos `user_id`, así que nada impide evaluarlo antes de resolver la fila. Si se evalúa antes, un
+403 le confirma al llamante que la conversación ajena existe. El escenario de 404 de abajo no lo ve —su
+destinatario es válido, así que pasa con las dos órdenes.
+
+- **GIVEN** una conversación de B, y un destinatario que el predicado de Área+Nivel rechazaría
+- **WHEN** A intenta compartir el `conversation_id` de B con ese destinatario
+- **THEN** HTTP 404 — nunca 403
+- _Verificación pytest (integración, frontera de seguridad):_
+  `test_share_of_a_foreign_conversation_is_404_even_when_the_recipient_is_ineligible` — **a crear**
 
 #### Scenario: el destinatario puede continuar su copia sin afectar el original
 
