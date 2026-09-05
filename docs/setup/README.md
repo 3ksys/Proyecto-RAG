@@ -14,6 +14,7 @@ Este directorio contiene las guías de setup del entorno de desarrollo y CI.
 | `b8-pre-deploy-checklist.md` | B8 — checklist de pre-deploy a AWS vía Terraform (histórico, gates ya cerrados) |
 | `b8-app-deploy-plan.md` | B8 — plan de ejecución del deploy de la app sobre la infra AWS (fases B–F) |
 | `b8-deploy-runbook.md` | B8 — runbook operativo del deploy en AWS/dev (vivo; incluye rotación de secrets) |
+| `opensearch-index-mapping-drift-runbook.md` | Detectar y reparar un índice BM25 cuyo mapping quedó viejo (la mitad léxica del RAG deja de aportar sin fallar) |
 
 ## Referencias
 

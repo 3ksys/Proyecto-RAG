@@ -85,6 +85,19 @@ Add-ons (Helm), en este orden:
    ```
    > Orden obligatorio: RDS listo (Fase A) → migración → app (Fase E).
 
+4. **Migración del índice de OpenSearch — NO la cubre `alembic`.** Un cambio de mapping
+   **nunca** se aplica a un índice que ya existe: `ensure_index` usa
+   `indices.create(..., ignore=400)`, que sobre un índice existente es un no-op silencioso.
+   Si el release cambió el mapping (el rename `project_id` → `collection_id` de
+   `areas-niveles-proyectos-mvp1` PR3 es el primer caso), hay que reindexar **antes** de
+   servir tráfico, siguiendo
+   [opensearch-index-mapping-drift-runbook.md](opensearch-index-mapping-drift-runbook.md).
+
+   > Por qué es su propio ítem y no una nota al pie: saltearlo no rompe nada visible. La
+   > rama léxica del RAG devuelve 0 hits contra un campo no mapeado —HTTP 200, sin
+   > excepción— así que el deploy queda verde, el smoke test de la Fase F contesta, y lo
+   > único que pasa es que las respuestas empeoran de forma difusa.
+
 ## 🅔 Fase E — Deploy de la app (Helm)
 
 Crear **`values-dev.yaml`** con los outputs de la Fase A:

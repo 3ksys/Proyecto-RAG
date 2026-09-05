@@ -178,6 +178,114 @@ async def test_retriever_works_without_tracer_provider() -> None:
 
 
 # ---------------------------------------------------------------------------
+# retriever — "the index cannot answer" vs "BM25 found nothing"
+#
+# Both outcomes leave ``rag.lexical_hits_count == 0``, so that attribute alone
+# CANNOT tell an operator whether the hybrid half is broken or simply quiet.
+# These two tests are a pair: neither one is meaningful without the other,
+# because what is under test is the DIFFERENCE between them.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_retriever_names_the_cause_when_the_lexical_branch_degrades(
+    span_exporter: Any,
+) -> None:
+    """A degraded lexical branch MUST carry a machine-readable REASON on the span.
+
+    ``rag.lexical_degraded`` alone collapses two operationally opposite
+    conditions: a transient infra failure (retry / wait) and a stale index
+    mapping (recreate + re-index; retrying never helps). The reason attribute is
+    what makes them different in the trace.
+    """
+    from mobeats_kb.ports.search_port import StaleSearchIndexError
+    from mobeats_kb.rag.nodes.retriever import make_retriever
+
+    embedding, retrieval, search = _make_retriever_ports()
+    search.lexical_search = AsyncMock(
+        side_effect=StaleSearchIndexError("index 'mobeats-kb-chunks' has no collection_id ...")
+    )
+    node = make_retriever(embedding, retrieval, search)
+
+    state: dict[str, Any] = {
+        "question": "q",
+        "collection_ids": ("proj-1",),
+        "org_id": "org-1",
+        "top_k": 5,
+    }
+    result = await node(state)  # type: ignore[arg-type]
+
+    assert result["lexical_hits"] == []
+    span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.retriever")
+    assert span.attributes["rag.lexical_degraded"] is True
+    assert span.attributes["rag.lexical_degraded_reason"] == "StaleSearchIndexError", (
+        "the reason MUST identify the failure family, not just that one occurred; "
+        f"got {span.attributes.get('rag.lexical_degraded_reason')!r}"
+    )
+    assert span.attributes["rag.lexical_hits_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_retriever_reports_no_degradation_when_bm25_simply_found_nothing(
+    span_exporter: Any,
+) -> None:
+    """A genuine empty lexical result MUST NOT look degraded.
+
+    This is the half that makes the pair informative. If the degradation
+    attributes were set unconditionally — or never cleared — an operator reading
+    the trace could not use them to tell the two zeroes apart, which is the whole
+    point of adding them.
+    """
+    from mobeats_kb.rag.nodes.retriever import make_retriever
+
+    embedding, retrieval, search = _make_retriever_ports(lexical_result=[])
+    node = make_retriever(embedding, retrieval, search)
+
+    state: dict[str, Any] = {
+        "question": "q",
+        "collection_ids": ("proj-1",),
+        "org_id": "org-1",
+        "top_k": 5,
+    }
+    await node(state)  # type: ignore[arg-type]
+
+    span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.retriever")
+    assert span.attributes["rag.lexical_hits_count"] == 0
+    assert "rag.lexical_degraded" not in span.attributes, (
+        "an ordinary empty BM25 result MUST NOT be reported as a degradation"
+    )
+    assert "rag.lexical_degraded_reason" not in span.attributes
+
+
+@pytest.mark.asyncio
+async def test_retriever_publishes_the_collection_scope_size(
+    span_exporter: Any,
+) -> None:
+    """The THIRD cause of zero lexical hits — an empty scope — MUST also be readable.
+
+    A subject with no folder enabled resolves to an empty collection set, which
+    matches nothing by construction. That zero is neither a degradation nor a
+    BM25 miss, and without the scope size in the trace it is indistinguishable
+    from either.
+    """
+    from mobeats_kb.rag.nodes.retriever import make_retriever
+
+    embedding, retrieval, search = _make_retriever_ports(lexical_result=[])
+    node = make_retriever(embedding, retrieval, search)
+
+    state: dict[str, Any] = {
+        "question": "q",
+        "collection_ids": (),
+        "org_id": "org-1",
+        "top_k": 5,
+    }
+    await node(state)  # type: ignore[arg-type]
+
+    span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.retriever")
+    assert span.attributes["rag.collection_scope_size"] == 0
+
+
+# ---------------------------------------------------------------------------
 # reranker
 # ---------------------------------------------------------------------------
 

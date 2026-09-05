@@ -155,12 +155,42 @@ La cláusula de colección MUST estar presente en el body **también** con el co
 El nombre del campo indexado MUST fijarse en **una** constante compartida entre el mapping, el
 documento que escribe la ingesta y la consulta. Dos ortografías no lanzan: un `terms` sobre un campo
 que el mapping no declara matchea **nada**, así que la rama léxica devolvería 0 hits y el
-`retriever` degradaría a semantic-only en silencio — el atributo `rag.lexical_degraded` ni se
-emitiría, porque sólo se emite cuando la llamada **lanza**.
+`retriever` degradaría a semantic-only en silencio — el atributo `rag.lexical_degraded` no se
+emitiría, porque el `retriever` sólo lo pone cuando la llamada **lanza**.
 
 Por la misma razón, si el mapping de un índice existente no declara ese campo, la creación
 idempotente del índice MUST fallar con la remediación explícita en vez de continuar: aplicar el
 mapping es un no-op sobre un índice que ya existe, así que un índice viejo no se corrige solo.
+
+**Y el camino de escritura NO alcanza.** *(ADDED por la corrección del CRITICAL de R4: la redacción
+anterior de este párrafo cerraba sólo la mitad de escritura y daba el problema por resuelto.)* La
+creación idempotente del índice sólo corre en la ingesta, y la ingesta sólo corre cuando alguien
+sube un documento. Un despliegue que actualiza y después únicamente responde consultas **nunca
+ejecuta ese guard**, así que puede servir respuestas degradadas indefinidamente. Por eso
+`lexical_search` MUST desambiguar **su propio resultado vacío**: cuando devuelve 0 hits y el
+conjunto de colecciones pedido **no** era vacío, MUST verificar que el mapping declara el campo y
+MUST lanzar —nombrando la remediación— si no lo declara.
+
+Esa verificación MUST NOT ser la creación idempotente del índice. La creación **crea**, y en un
+camino de lectura eso deja que una consulta de usuario haga nacer el índice compartido y contamine
+la caché que el camino de escritura consulta para decidir si todavía tiene que crear algo. La
+verificación MUST limitarse a **leer** el mapping.
+
+Un conjunto de colecciones **vacío** MUST quedar excluido de esa verificación: su cero ya está
+explicado por construcción, y lanzar ahí convertiría un resultado legítimo de autorización
+fail-closed en un error de infraestructura.
+
+**`rag.lexical_hits_count = 0` MUST NOT seguir colapsando causas distintas.** Hoy vale para tres
+hechos que exigen acciones opuestas —el índice no puede responder, BM25 no encontró nada, y el
+sujeto no tiene ninguna carpeta habilitada—, así que el span `rag.retriever` MUST emitir
+`rag.lexical_degraded_reason` (la familia del fallo, para distinguir "no se arregla reintentando"
+de "esperá y reintentá") y `rag.collection_scope_size`. La degradación por índice viejo MUST además
+loguearse en nivel **ERROR**: OTel viene apagado por default en dev y en el chart, así que los
+atributos del span son un no-op ahí y el log es la única señal que llega a un operador.
+
+El procedimiento de remediación MUST existir como artefacto operativo —
+`docs/setup/opensearch-index-mapping-drift-runbook.md`. Un paso operativo obligatorio sin artefacto
+es un paso que no está.
 
 #### Scenario: una consulta léxica sin filtro de colección se rechaza y no se ejecuta
 
@@ -216,6 +246,79 @@ mapping es un no-op sobre un índice que ya existe, así que un índice viejo no
 - **THEN** el campo de colección existe y es de tipo `keyword`
 - _Verificacion pytest:_ `test_index_creates_mapping_with_bm25_text_and_tenant_metadata` — test
   EXISTENTE, **a modificar**
+
+#### Scenario: un terms sobre un campo no mapeado devuelve cero hits SIN excepción
+
+- **GIVEN** un cluster real con un índice creado con el mapping anterior al rename
+- **AND** un documento indexado en él
+- **WHEN** se ejecuta la consulta con la cláusula de conjunto sobre el campo de colección
+- **THEN** la respuesta es exitosa y trae **cero** hits
+- **AND** un control con la cláusula sobre el campo VIEJO **sí** encuentra el documento
+- _Verificacion pytest:_ `test_a_terms_clause_on_an_unmapped_field_matches_nothing_without_raising`
+  — **a crear** (integration).
+- _Por qué el control no es decorativo:_ sin él el escenario pasa sobre un índice vacío y no prueba
+  nada. Y este escenario asevera el **defecto**, no el arreglo: todo lo demás descansa en que
+  OpenSearch conteste 200-con-cero en vez de un error, así que se mide en vez de suponerse. Si
+  alguna versión futura empezara a fallar ahí, el `except` que ya existía bastaría y este
+  requirement sobraría.
+
+#### Scenario: una consulta léxica contra un índice viejo lanza en vez de contestar vacío
+
+- **GIVEN** el mismo índice, sin haber llamado nunca a la creación idempotente
+- **WHEN** se invoca `lexical_search` con un conjunto de colecciones NO vacío
+- **THEN** lanza, y el mensaje nombra la remediación
+- _Verificacion pytest:_
+  `test_lexical_search_on_a_pre_rename_index_raises_instead_of_answering_empty` — **a crear**
+  (integration), y
+  `test_zero_hits_on_an_unmapped_collection_field_raises_instead_of_looking_empty` — **a crear**
+  (unit).
+- _Por qué la variante unit importa aparte:_ su cliente mockeado **no lanza** — devuelve la
+  respuesta vacía tal cual. Un test que hiciera lanzar al cliente estaría ejercitando el camino que
+  ya funcionaba.
+
+#### Scenario: cero hits con el mapping sano sigue siendo un resultado vacío normal
+
+- **GIVEN** un índice cuyo mapping declara el campo de colección
+- **WHEN** una consulta léxica no matchea ningún documento
+- **THEN** devuelve `[]` sin lanzar
+- _Verificacion pytest:_ `test_zero_hits_with_a_healthy_mapping_returns_empty_without_raising` y
+  `test_lexical_search_on_a_current_index_still_answers_empty_quietly` — **a crear**.
+- _Por qué es su propio escenario:_ es el control que impide que el arreglo se coma el caso común.
+  Sin él, convertir todo resultado vacío en error pasaría los otros escenarios.
+
+#### Scenario: la verificación no corre cuando el resultado trae hits ni cuando el scope es vacío
+
+- **GIVEN** el adapter con el cliente mockeado
+- **WHEN** la consulta devuelve al menos un hit, o el conjunto de colecciones pedido es vacío
+- **THEN** el mapping **NO** se consulta
+- **AND** la creación del índice **NO** se invoca en ningún caso del camino de lectura
+- _Verificacion pytest:_ `test_a_result_with_hits_never_costs_a_mapping_round_trip`,
+  `test_an_empty_collection_scope_is_not_ambiguous_so_it_is_not_checked` y
+  `test_the_read_path_never_creates_the_index` — **a crear**.
+- _Criterio:_ un hit **prueba** el mapping (no puede volver si la cláusula no matcheó), así que el
+  cero es el único resultado ambiguo y el único que amerita un viaje extra.
+
+#### Scenario: la traza distingue "el índice no puede responder" de "BM25 no encontró nada"
+
+- **GIVEN** el nodo `retriever` con el exportador de spans de test
+- **WHEN** la rama léxica falla por índice viejo
+- **THEN** el span lleva `rag.lexical_degraded = true` y `rag.lexical_degraded_reason` con la
+  familia del fallo
+- **AND** cuando la rama léxica simplemente no encuentra nada, el span **no** lleva ninguno de esos
+  dos atributos y `rag.lexical_hits_count` es 0 igual
+- _Verificacion pytest:_ `test_retriever_names_the_cause_when_the_lexical_branch_degrades` y
+  `test_retriever_reports_no_degradation_when_bm25_simply_found_nothing` — **a crear**.
+- _Por qué son un par:_ lo que se verifica es la DIFERENCIA. Cualquiera de los dos por separado
+  pasa con un atributo puesto siempre o nunca.
+
+#### Scenario: la traza publica el tamaño del scope de colecciones
+
+- **GIVEN** el mismo nodo y un sujeto sin ninguna carpeta habilitada
+- **WHEN** corre el retriever
+- **THEN** el span lleva `rag.collection_scope_size = 0`
+- _Verificacion pytest:_ `test_retriever_publishes_the_collection_scope_size` — **a crear**.
+- _Criterio:_ es la tercera causa de un conteo léxico en 0, y es la única que no es ni un fallo ni
+  una ausencia de match — es un resultado de autorización.
 
 #### Scenario: org A no ve chunks de org B en la busqueda semantica (integration RLS)
 

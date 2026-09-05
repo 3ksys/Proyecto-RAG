@@ -45,12 +45,24 @@ from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import (
 
 
 def _adapter_with_captured_search() -> tuple[Any, MagicMock]:
-    """Return (adapter, client_mock) with ``search`` capturing its body."""
+    """Return (adapter, client_mock) with ``search`` capturing its body.
+
+    ``get_mapping`` answers a HEALTHY mapping. These tests are about the shape of
+    the query BODY, and every one of them makes ``search`` answer zero hits — the
+    outcome the adapter now disambiguates by reading the live mapping. A healthy
+    answer keeps that disambiguation out of the way; the stale case has its own
+    file (``test_opensearch_stale_index_detection.py``).
+    """
     client = MagicMock()
     client.search = AsyncMock(return_value={"hits": {"hits": []}})
+    client.indices = MagicMock()
+    client.indices.get_mapping = AsyncMock(
+        return_value={"idx": {"mappings": {"properties": {COLLECTION_FILTER_FIELD: {}}}}}
+    )
     adapter = OpenSearchSearchAdapter.__new__(OpenSearchSearchAdapter)
     adapter._client = client  # noqa: SLF001 - deliberate: no network in a unit test
     adapter._ensured_indices = {"idx"}  # noqa: SLF001
+    adapter._read_path_verified_indices = set()  # noqa: SLF001
     return adapter, client
 
 

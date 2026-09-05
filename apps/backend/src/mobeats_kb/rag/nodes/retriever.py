@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 from opentelemetry import trace
 
-from mobeats_kb.ports.search_port import COLLECTION_FILTER_FIELD
+from mobeats_kb.ports.search_port import COLLECTION_FILTER_FIELD, StaleSearchIndexError
 from mobeats_kb.rag.state import RAGState
 
 _TRACER_NAME = __name__
@@ -112,7 +112,29 @@ def make_retriever(
                     return hits
                 except Exception as exc:  # noqa: BLE001 — degradación intencional best-effort (B8)
                     span.set_attribute("rag.lexical_degraded", True)
-                    _logger.warning("lexical_search failed — degrading to semantic-only: %s", exc)
+                    # WHY THE REASON IS ITS OWN ATTRIBUTE. `rag.lexical_degraded`
+                    # answers "did the lexical half work?" but not "will this clear
+                    # on its own?", and the two failure families answer that
+                    # oppositely: a 403/timeout is transient, a stale index mapping
+                    # is a data migration that no retry ever performs.
+                    span.set_attribute("rag.lexical_degraded_reason", type(exc).__name__)
+                    if isinstance(exc, StaleSearchIndexError):
+                        # ERROR, not WARNING: this one does not recover by itself and
+                        # blocks half the retrieval until somebody acts. The level is
+                        # load-bearing rather than cosmetic — OTel is OFF by default
+                        # in dev and in the chart, so the span attributes above are a
+                        # no-op there and this log line is the ONLY signal that
+                        # reaches an operator. `exc` carries the remediation and the
+                        # runbook path.
+                        _logger.error(
+                            "lexical_search cannot use the index — semantic-only until it is "
+                            "re-indexed. This does NOT recover on retry: %s",
+                            exc,
+                        )
+                    else:
+                        _logger.warning(
+                            "lexical_search failed — degrading to semantic-only: %s", exc
+                        )
                     return []
 
             semantic_hits, lexical_hits = await asyncio.gather(
@@ -122,6 +144,13 @@ def make_retriever(
 
             span.set_attribute("rag.semantic_hits_count", len(semantic_hits))
             span.set_attribute("rag.lexical_hits_count", len(lexical_hits))
+            # The THIRD reason a lexical count can be 0, and the only one that is
+            # neither a failure nor a miss: the subject resolved to no collection at
+            # all, so `terms: []` matched nothing by construction. Without this, a
+            # trace reader cannot separate "no access anywhere" from "BM25 found
+            # nothing" — and the first is an authorization outcome, not a retrieval
+            # one.
+            span.set_attribute("rag.collection_scope_size", len(scope))
             span.set_attribute("rag.embed_model", getattr(embedding, "_model", "bge-m3"))
 
             # 3. Partial state update — caller (LangGraph) merges into the full state.

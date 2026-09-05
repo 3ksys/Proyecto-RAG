@@ -42,7 +42,20 @@ exception is raised).
 So ``ensure_index`` VERIFIES the mapping instead of assuming it, and raises with
 the remediation. An existing deployment needs its index recreated and its
 content re-indexed; that is an operational step, declared here rather than
-discovered as "BM25 stopped contributing".
+discovered as "BM25 stopped contributing". The procedure is
+``docs/setup/opensearch-index-mapping-drift-runbook.md``.
+
+AND THE WRITE PATH ALONE WAS NOT ENOUGH — THE READ PATH NEVER GOT THERE
+-----------------------------------------------------------------------
+``ensure_index`` runs on INGESTION. A deployment that upgrades and then simply
+serves questions never calls it, so the guard above could sit unexecuted for as
+long as nobody uploads a document, while every ``/query`` quietly returned zero
+lexical hits.
+
+``lexical_search`` therefore disambiguates its own EMPTY result (see
+``_assert_the_index_can_answer``) — without calling ``ensure_index``, which
+CREATES and has no business on a user request. Hits prove the mapping, so the
+check costs nothing on the hot path; only the ambiguous zero pays for the answer.
 """
 
 from __future__ import annotations
@@ -62,6 +75,9 @@ from mobeats_kb.ports.search_port import (  # explicit re-exports
 )
 from mobeats_kb.ports.search_port import DEFAULT_INDEX as DEFAULT_INDEX
 from mobeats_kb.ports.search_port import SearchPort
+from mobeats_kb.ports.search_port import (  # explicit re-export
+    StaleSearchIndexError as StaleSearchIndexError,
+)
 
 # web-source-upload-and-delete (READ-003 + RELIABILITY-002 correction): this
 # name is now IMPORTED from ports/search_port.py — the single shared authority
@@ -126,6 +142,17 @@ _HOP_BY_HOP_HEADERS = frozenset(
         "upgrade",
     }
 )
+
+
+def _is_an_empty_scope(value: Any) -> bool:
+    """True only for an EMPTY COLLECTION SET — never for a scalar.
+
+    Keyed on the value's type for the same reason the ``terms``/``term`` split
+    is: by name, every set-valued field added later would have to remember the
+    rule. A scalar collection id is a scope of one, not an empty scope, so a
+    query that returns nothing for it IS ambiguous and must be disambiguated.
+    """
+    return isinstance(value, (list, tuple, set, frozenset)) and len(value) == 0
 
 
 class _SigV4AuthWithoutHopByHopHeaders:
@@ -233,6 +260,14 @@ class OpenSearchSearchAdapter(SearchPort):
         # Cache of already-ensured index names for this adapter instance.
         # Avoids a round-trip on every index() call for known-good indices.
         self._ensured_indices: set[str] = set()
+        # SEPARATE cache for the READ path, deliberately not shared with the one
+        # above. `_ensured_indices` means "created AND verified", and it is what
+        # `ensure_index` consults to decide it can skip `indices.create`. If a
+        # read populated it, a later `index()` in the same process would trust a
+        # creation that never happened. This one means only "the mapping of this
+        # index was observed to carry the collection field", which is the sole
+        # fact the read path establishes.
+        self._read_path_verified_indices: set[str] = set()
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -273,22 +308,67 @@ class OpenSearchSearchAdapter(SearchPort):
         call RAISES.
 
         One round trip per index per process (``_ensured_indices`` caches the
-        result), and never on the read path: ``lexical_search`` does not call
-        ``ensure_index``. So the cost lands on ingestion/backfill, which is
-        where an operator can act on it.
+        result). ``lexical_search`` does NOT call ``ensure_index`` — see
+        ``_assert_the_index_can_answer`` for how the read path establishes the
+        same fact without ever creating anything.
+        """
+        await self._raise_if_collection_field_is_unmapped(index_name)
+
+    async def _raise_if_collection_field_is_unmapped(self, index_name: str) -> None:
+        """Read the live mapping and raise ``StaleSearchIndexError`` if the field is absent.
+
+        Read-only by construction: ``indices.get_mapping`` is a GET. It is the
+        shared half of the write-path guard above and the read-path guard below,
+        so the two can never disagree about what "stale" means or about what the
+        operator is told to do.
         """
         resp = await self._client.indices.get_mapping(index=index_name)
         props = resp[index_name]["mappings"].get("properties", {})
         if COLLECTION_FILTER_FIELD not in props:
-            raise RuntimeError(
+            raise StaleSearchIndexError(
                 f"index {index_name!r} has no {COLLECTION_FILTER_FIELD!r} field in its "
                 "mapping. It was created before the field was renamed from "
                 "'project_id', and `indices.create(ignore=400)` does not update an "
                 "existing mapping. A `terms` filter on an unmapped field matches "
                 "NOTHING, so leaving this would make every lexical search return 0 "
                 "hits silently. Recreate the index and re-index its content "
-                "(backfill_search_index) before serving retrieval."
+                "(backfill_search_index) before serving retrieval. Runbook: "
+                "docs/setup/opensearch-index-mapping-drift-runbook.md."
             )
+
+    async def _assert_the_index_can_answer(self, index_name: str) -> None:
+        """Disambiguate an EMPTY lexical result: stale index, or nothing matched?
+
+        WHY THIS IS NOT ``ensure_index``, AND WHY THE DISTINCTION IS NOT PEDANTRY
+        ------------------------------------------------------------------------
+        ``ensure_index`` CREATES. Putting it on the read path would let an
+        ordinary user query bring the shared multi-tenant index into existence,
+        and would populate ``_ensured_indices`` — the cache the write path
+        consults before deciding it no longer has to create anything. This
+        method only GETs a mapping and only writes to its own cache. The reason
+        ``ensure_index`` was kept off the read path is untouched.
+
+        WHY IT HANGS OFF THE EMPTY RESULT
+        ---------------------------------
+        A non-empty result already PROVES the mapping: a hit can only come back
+        if the collection clause matched, and it cannot match on an unmapped
+        field. Zero hits is the only ambiguous outcome, so it is the only one
+        worth a round trip — and disambiguating it is precisely the requirement
+        ("index cannot answer" and "BM25 found nothing" MUST NOT collapse).
+
+        Cost: zero on any query that returns hits; ONE round trip per index per
+        process on a healthy index that happens to answer nothing; one per query
+        while the index really is stale, which is a state that needs to be loud
+        rather than cheap.
+
+        Only the HEALTHY verdict is cached. Caching the failure would silence the
+        second query — the defect again — and would also force a pod restart
+        after an operator fixed the index.
+        """
+        if index_name in self._read_path_verified_indices:
+            return
+        await self._raise_if_collection_field_is_unmapped(index_name)
+        self._read_path_verified_indices.add(index_name)
 
     # ------------------------------------------------------------------
     # SearchPort implementation
@@ -495,6 +575,19 @@ class OpenSearchSearchAdapter(SearchPort):
         }
 
         resp = await self._client.search(index=index_name, body=body)
+        hits = resp["hits"]["hits"]
+
+        # An empty answer has more than one cause, and until here they were
+        # indistinguishable — including the one that means the hybrid half of
+        # the RAG is dead. Resolve it now, while the reason is still knowable.
+        #
+        # An empty REQUESTED SCOPE is excluded because its zero is already
+        # explained: `terms: []` matches nothing by construction (the member with
+        # no folder enabled). Raising there would turn a legitimate fail-closed
+        # authorization outcome into an infrastructure error.
+        if not hits and not _is_an_empty_scope(filters[COLLECTION_FILTER_FIELD]):
+            await self._assert_the_index_can_answer(index_name)
+
         # B5 F3: include "_id" as "id" key so the reranker can map lexical hits back to
         # chunk_id. This is additive — existing callers that ignore extra keys are unaffected.
-        return [{**hit["_source"], "id": hit["_id"]} for hit in resp["hits"]["hits"]]
+        return [{**hit["_source"], "id": hit["_id"]} for hit in hits]
