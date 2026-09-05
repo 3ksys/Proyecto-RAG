@@ -1157,3 +1157,51 @@ señal**, y confundirlo con un mutante habría atribuido mal las tres rondas.
 - La etiqueta de área por fila — el contrato del listado no la transporta
   (`sidebar-area-label-requires-a-contract-that-today-does-not-exist`).
 - `project-selector-populado-desde-claims` — Clase B, PR6a.
+---
+
+## Fase 4f — lo que quedo ESPECIFICADO y SIN IMPLEMENTAR
+
+Esta seccion existe porque el orden del SDD es spec-antes-que-codigo, y cuando un ciclo se corta al
+medio **el spec queda afirmando cosas que el codigo todavia no hace**. No es deuda oculta: es deuda
+declarada, y este es su lugar.
+
+### El contrato de la etiqueta de area — delta `ac6ee61`, sin codigo
+
+El delta reescribio `sidebar-area-label-requires-a-contract-that-today-does-not-exist` como el
+contrato que **si** existe: la proyeccion lleva `scope_kind`, `area_id` y `area_name` resuelto
+server-side con `LEFT JOIN areas`.
+
+**Verificado por el orquestador: `area_name` NO esta en `api/schemas/conversations.py` ni en
+`conversation_repository.py`.** O sea que hoy el spec afirma un contrato que el codigo no transporta.
+
+Consecuencias que hay que tener presentes al retomarlo:
+
+- **El `JOIN` MUST ser `LEFT`**, y el spec dice por que: con `INNER`, toda conversacion General
+  (`area_id IS NULL`) **desapareceria del historial**. El escenario que lo cierra **cuenta filas**,
+  que es la unica forma de atraparlo.
+- **`area_name` es `string | null` y NUNCA opcional**, por la misma razon que `project_id`: opcional
+  vuelve indistinguible "no tiene area" de "el servidor no lo mando".
+- **`Todas` queda prohibido explicitamente.** El frame de Figma la usa como etiqueta y §6.2 ya
+  resolvio que el modo se llama **General**; sin la prohibicion escrita, el proximo que abra el
+  Figma copia el frame.
+- **Riesgo que el delta declara**: `GET /projects/{id}/conversations` MUST comportarse "exactamente
+  como el listado por persona filtrado". Si apply implementa dos consultas separadas, el `LEFT JOIN`
+  puede quedar en una sola y la otra devolver `area_name: null` siempre — **y el escenario de
+  enumeracion de claves no lo atraparia**, porque no corre sobre esa ruta.
+
+**Nota de correccion.** Un agente marco como cita colgada la de `4e.7`
+(`test_conversation_list_item_renders_no_area_label_without_contract_support`) argumentando que la
+etiqueta "ahora si existe". **La marca era prematura**: el test sigue siendo correcto y la fila de
+`4e.7` sigue siendo cierta **hasta que el contrato se implemente**. No se toco ninguno de los dos.
+
+### Deuda de spec que quedo declarada y sin resolver
+
+- **El `MODIFIED` de `tipos-ts-espejan-contrato-backend-frozen` es PARCIAL.** Al archivar reemplaza
+  el requirement entero y se lleva puestos los espejos de `QueryRequest`, `QueryResponse`,
+  `CreateSourceRequest` y `ProblemDetail`, mas el MUST del test de drift. No se reescribio porque la
+  forma nueva de `QueryRequest` la fija la unidad 3.5 y adivinarla seria inventar.
+- **`empty_corpus_cause` y `classify_collection.py` no tienen requirement.** Necesitan un delta en
+  `level-access-grants`.
+- **La contradiccion de `silentRenew`** en `openspec/specs/frontend-auth/spec.md` sigue viva, con
+  tres referencias que contradicen a `un-401-termina-la-sesion-en-vez-de-intentar-recuperarla`.
+  Ningun delta la autoriza; es anterior a este ciclo.
