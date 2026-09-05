@@ -504,7 +504,7 @@ async def _exercise_every_method(conn: _RecordingConnection) -> None:
     await repo.insert_conversation(_a_conversation())  # type: ignore[arg-type]
     await repo.insert_message(_a_message())  # type: ignore[arg-type]
     await repo.touch(_CONVERSATION)
-    await repo.list_own(collection_id=_PROJECT, project_id=None, limit=20)
+    await repo.list_own(project_id=None, limit=20)
     await repo.get_own_detail(_CONVERSATION, 50, None)
     await repo.rename(_CONVERSATION, "New title")
     await repo.delete_own(_CONVERSATION)
@@ -524,7 +524,10 @@ def _canned_results() -> list[list[tuple[object, ...]]]:
         [("5000",)],  # delete_own: the lock_timeout bound (RESI-001)
         [(_CONVERSATION,)],  # delete_own: the FOR UPDATE gate matches
         [(1,), (1,), (1,)],  # delete_own: child DELETE, rowcount 3
-        [(_CONVERSATION,)],  # delete_own: parent DELETE RETURNING id::text
+        # delete_own: parent DELETE RETURNING id::text, scope_kind, area_id::text.
+        # THREE columns since A3 moved the audit line off the path's project_id and
+        # onto the row's own declared scope.
+        [(_CONVERSATION, "general", None)],
     ]
 
 
@@ -1108,13 +1111,20 @@ async def test_a_legacy_row_can_still_be_inserted_with_its_collection() -> None:
     assert params["collection_id"] == _PROJECT
 
 
-async def test_list_own_without_a_collection_filter_binds_none_and_does_not_restrict() -> None:
-    """The person-scoped listing passes ``None`` and the statement MUST accept it.
+async def test_list_own_binds_no_collection_filter_at_all() -> None:
+    """A3.4: the collection filter is RETIRED, not merely defaulted to ``None``.
 
-    ``conversation-endpoints`` makes the collection an OPTIONAL FILTER rather
-    than the partition: a General row has ``collection_id IS NULL`` and appeared
-    in NO listing of any collection, so 3.5 would create rows the user loses on
-    reload.
+    Re-pointed from the pair
+    ``test_list_own_without_a_collection_filter_binds_none_and_does_not_restrict``
+    / ``test_list_own_with_a_collection_filter_binds_it``. The second is not
+    expressible any more -- there is no argument to pass -- and the first would
+    keep passing over a statement that still carried the predicate with ``None``
+    bound into it, which is exactly the inert axis the requirement retires.
+
+    So the property flips: the bind dictionary MUST NOT mention a collection at
+    all. That is what a leftover ``:collection_id`` in the statement could not
+    survive, because ``sa.text()`` raises for an unbound parameter the moment the
+    statement executes for real.
     """
     from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
         PostgresConversationRepository,
@@ -1123,34 +1133,20 @@ async def test_list_own_without_a_collection_filter_binds_none_and_does_not_rest
     conn = _RecordingConnection([[]])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    await repo.list_own(collection_id=None, project_id=None, limit=20)
+    await repo.list_own(project_id=None, limit=20)
 
     params = conn.params[0]
     assert isinstance(params, dict)
-    assert params["collection_id"] is None
+    assert "collection_id" not in params, (
+        f"the listing MUST NOT bind a collection filter -- A3.4 retires the axis instead of "
+        f"passing None through it, because a bound None keeps the predicate alive in the "
+        f"statement. Got: {params!r}"
+    )
+    assert set(params) == {"project_id", "limit"}, (
+        f"the listing binds EXACTLY the personal-project filter and the limit; anything else "
+        f"is an axis nobody decided on. Got: {params!r}"
+    )
     assert params["limit"] == 20
-
-
-async def test_list_own_with_a_collection_filter_binds_it() -> None:
-    """POSITIVE CONTROL: the filter still filters.
-
-    Without this, an implementation that IGNORED the argument would satisfy the
-    test above. The behavioural pair is
-    ``test_list_conversations_collection_filter_returns_only_that_collection``
-    plus its strict-superset control.
-    """
-    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
-        PostgresConversationRepository,
-    )
-
-    conn = _RecordingConnection([[]])
-    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
-
-    await repo.list_own(collection_id=_PROJECT, project_id=None, limit=5)
-
-    params = conn.params[0]
-    assert isinstance(params, dict)
-    assert params["collection_id"] == _PROJECT
 
 
 # ---------------------------------------------------------------------------
@@ -1174,12 +1170,16 @@ def test_list_conversations_sql_projects_the_personal_project_and_filters_by_it(
        ``:project_id`` followed by a double colon. ``sa.text()`` cannot parse the
        latter: the cast operator following a bindparam reaches the driver
        verbatim. A MEASURED gotcha in this repo, so it gets an assertion.
-    4. The collection filter survives. The two are independent axes that
-       compose; one replacing the other is a silent capability loss.
+    4. The COLLECTION is not named at all (A3.4). Property 4 used to be the
+       OPPOSITE -- *"the collection filter survives"* -- and the requirement
+       reverses it: ``/query`` writes no ``collection_id``, so the predicate
+       could only ever hit legacy rows. Asserting its ABSENCE is what stops the
+       axis from being restored by a copy-paste, and it is textual precisely
+       because a behavioural test cannot see a predicate that is always true.
 
     The behavioural halves live in the integration file (null-when-ungrouped,
-    the project filter, the strict-superset control, composition with the
-    collection filter, and the EXPLAIN plan over the partial index).
+    the project filter, the strict-superset control, and the EXPLAIN plan over
+    the partial index).
     """
     from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
         _LIST_CONVERSATIONS_SQL,
@@ -1204,9 +1204,15 @@ def test_list_conversations_sql_projects_the_personal_project_and_filters_by_it(
         f"MUST NOT write the bindparam followed by a cast operator — sa.text() cannot parse it "
         f"and hands it to the driver verbatim. Use CAST(... AS uuid). Got: {sql!r}"
     )
-    assert "c.collection_id" in normalized, (
-        f"the collection filter MUST survive: the two filters are independent axes that compose, "
-        f"not one replacing the other. Got: {sql!r}"
+    assert "collection_id" not in normalized, (
+        f"the listing MUST NOT name collection_id at all (A3.4). /query is the only writer of "
+        f"conversations and binds no collection, so the predicate could only ever match LEGACY "
+        f"rows -- an axis ageing towards zero. Got: {sql!r}"
+    )
+    assert "area_id" not in normalized, (
+        f"and NO area filter replaces it (A3.4): no requirement, use case or frame asks for a "
+        f"history filtered by area, so adding one would swap an inert axis for another one with "
+        f"a new name. The area travels as a per-ROW label, which is a different thing. Got: {sql!r}"
     )
 
 
@@ -1247,12 +1253,11 @@ async def test_list_own_without_a_project_filter_binds_none_and_does_not_restric
     conn = _RecordingConnection([[]])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    await repo.list_own(collection_id=None, project_id=None, limit=20)
+    await repo.list_own(project_id=None, limit=20)
 
     params = conn.params[0]
     assert isinstance(params, dict)
     assert params["project_id"] is None
-    assert params["collection_id"] is None
 
 
 async def test_list_own_with_a_project_filter_binds_it() -> None:
@@ -1265,39 +1270,53 @@ async def test_list_own_with_a_project_filter_binds_it() -> None:
     conn = _RecordingConnection([[]])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    await repo.list_own(collection_id=None, project_id=_PERSONAL_PROJECT, limit=20)
+    await repo.list_own(project_id=_PERSONAL_PROJECT, limit=20)
 
     params = conn.params[0]
     assert isinstance(params, dict)
     assert params["project_id"] == _PERSONAL_PROJECT
-    assert params["collection_id"] is None, (
-        "the project filter MUST NOT be bound into the collection slot — they are different axes "
-        "and one silently occupying the other's parameter is the exact bug this pins"
+    assert "collection_id" not in params, (
+        "the personal project MUST NOT be bound into a collection slot -- A3.4 removed that "
+        "slot, and the transposition bug it used to enable is now unrepresentable instead of "
+        "merely unlikely"
     )
 
 
-async def test_list_own_binds_the_two_filters_as_independent_axes() -> None:
-    """Both filters at once MUST reach the statement as two distinct binds.
+async def test_list_own_takes_exactly_one_filter_and_it_is_the_personal_project() -> None:
+    """Re-pointed from ``test_list_own_binds_the_two_filters_as_independent_axes``.
 
-    ``conversation-endpoints``: *"Los dos filtros son ejes distintos y MUST poder
-    combinarse sin que uno anule al otro."* An implementation letting the later
-    argument overwrite the earlier one would still pass both single-filter tests
-    above.
+    That test fixed *"los dos filtros son ejes distintos y MUST poder combinarse
+    sin que uno anule al otro"*, and after A3.4 there is no second filter left to
+    combine with -- the scenario is not expressible. What replaces it is the
+    property the retirement actually needs: the signature admits ONE filter, so
+    the transposition the old test guarded against cannot be written at all.
+
+    Read off the SIGNATURE and not off a comment, because a comment cannot fail,
+    and off BOTH the port and the adapter, because a port that narrowed while its
+    adapter kept the old keyword would type-check and diverge in silence.
     """
+    import inspect
+
     from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
         PostgresConversationRepository,
     )
+    from mobeats_kb.ports.conversation_repository_port import ConversationRepositoryPort
 
-    conn = _RecordingConnection([[]])
-    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
-
-    await repo.list_own(collection_id=_PROJECT, project_id=_PERSONAL_PROJECT, limit=7)
-
-    params = conn.params[0]
-    assert isinstance(params, dict)
-    assert (params["collection_id"], params["project_id"]) == (_PROJECT, _PERSONAL_PROJECT), (
-        f"both axes MUST arrive intact and distinct; got {params!r}"
-    )
+    for owner in (ConversationRepositoryPort, PostgresConversationRepository):
+        params = inspect.signature(owner.list_own).parameters
+        assert set(params) == {"self", "project_id", "limit"}, (
+            f"{owner.__name__}.list_own MUST take exactly the personal-project filter and the "
+            f"limit; a collection parameter is the retired axis coming back. Got {set(params)!r}"
+        )
+        assert params["project_id"].kind is inspect.Parameter.KEYWORD_ONLY, (
+            f"{owner.__name__}.list_own's filter MUST stay keyword-only: positionally, 'every "
+            f"conversation of this person' and 'only this project's' are indistinguishable at "
+            f"the call site"
+        )
+        assert params["project_id"].default is inspect.Parameter.empty, (
+            f"{owner.__name__}.list_own's filter MUST have NO default, or a call site can forget "
+            f"the axis and still compile while silently meaning 'unfiltered'"
+        )
 
 
 async def test_list_own_reads_the_project_id_off_the_row_not_a_default() -> None:
@@ -1322,7 +1341,7 @@ async def test_list_own_reads_the_project_id_off_the_row_not_a_default() -> None
     )
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    rows = await repo.list_own(collection_id=None, project_id=None, limit=20)
+    rows = await repo.list_own(project_id=None, limit=20)
 
     assert [r.project_id for r in rows] == [_PERSONAL_PROJECT, None], (
         f"the grouped row MUST carry its project and the loose one MUST carry None; got "

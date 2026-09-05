@@ -19,25 +19,29 @@
  * call site is a `tsc` error, which is the point.
  *
  * The key is `["conversations", "me"]`, with a literal discriminator so a
- * collection id can never occupy the person-scoped slot, and so
+ * project id can never occupy the person-scoped slot, and so
  * `["conversations"]` stays ONE invalidation prefix covering the person
- * history, `latest`, and any cached collection-filtered list.
+ * history, `latest`, and the personal-project-filtered lists.
  *
  * `enabled` is tied to the presence of the token in `authStore` — the same axis
  * as the `Bearer` header `client.ts` attaches. An unresolved session is a THIRD
  * state, distinct from a resolved-and-empty list.
  *
- * The collection-filtered listing lives in `useCollectionConversations.ts`.
+ * THERE IS NO COLLECTION-FILTERED LISTING ANY MORE, AND THAT IS A3.4, NOT AN
+ * OMISSION. `useCollectionConversations.ts` is DELETED with this change:
+ * `GET /conversations` no longer accepts a collection parameter, so a hook that
+ * still sent one would produce a listing IDENTICAL to the unfiltered one — the
+ * most expensive failure mode there is, because it looks like it works. No
+ * area-filtered hook replaces it either: no requirement, use case or frame asks
+ * for a history filtered by area, and the area travels as a per-ROW label.
  *
- * `GET /conversations` also accepts a `project_id` filter — the PERSONAL
- * grouper, a different axis that composes with the collection one. This hook
- * does NOT expose it, and that is a scope decision, not an omission: the
- * sidebar shows the WHOLE history, and the only screen that would want the
- * filtered list (a personal project's detail) does not exist yet. Adding an
- * optional parameter here in advance would repeat the mistake this hook's own
- * header documents — an optional filter lets a call site keep narrowing the
- * sidebar and the bug survives the fix. When that screen lands it gets its own
- * hook with its own key, exactly like `useCollectionConversations`.
+ * `GET /conversations` DOES accept a `project_id` filter — the PERSONAL
+ * grouper, and the only filter left. This hook does NOT expose it, and that is
+ * a scope decision: the sidebar shows the WHOLE history. An optional parameter
+ * here would repeat the mistake this hook's own header documents — an optional
+ * filter lets a call site keep narrowing the sidebar and the bug survives the
+ * fix. That screen has its own hook with its own key,
+ * `useProjectConversations`.
  *
  * Spec: use-conversations-list-hook-for-sidebar.
  */

@@ -256,10 +256,23 @@ class DeletedConversationRef:
     inside the SAME transaction as the parent delete — never a second,
     separate query. It exists so the audit line the delete emits can carry a
     turn count without an extra round trip.
+
+    ``scope_kind``/``area_id`` ARE THE DELETED ROW'S DECLARED SCOPE, AND THEY
+    REPLACED THE PATH'S ``project_id`` IN THE AUDIT LINE (A3,
+    §rastro-de-auditoria-del-borrado-en-una-sola-linea-de-log). The route no
+    longer has a collection segment to log. Substituting the row's
+    ``collection_id`` would be worse than dropping it: ``POST /query`` is the
+    only writer and binds ``None``, so the field would be ``None`` for 100% of
+    future deletions and a constant audit column is noise that looks like data.
+    Both come out of the parent delete's ``RETURNING``, in the same statement
+    that destroyed the row, so they describe what was actually deleted.
+    ``area_id`` is ``None`` exactly when ``scope_kind == "general"``.
     """
 
     id: str
     turns_deleted: int
+    scope_kind: str
+    area_id: str | None
 
 
 class ConversationTurnConflictError(Exception):
@@ -457,48 +470,44 @@ class ConversationRepositoryPort(abc.ABC):
 
     @abc.abstractmethod
     async def list_own(
-        self, *, collection_id: str | None, project_id: str | None, limit: int
+        self, *, project_id: str | None, limit: int
     ) -> tuple[ConversationSummary, ...]:
         """Return the caller's own conversations, most recent activity first.
 
         Runs inside an already-open transaction with the tenant GUCs already
         set; the caller owns the transaction lifecycle.
 
-        THE AXIS IS THE PERSON; THE COLLECTION IS AN OPTIONAL FILTER (PR3c
-        unidad 3.5, ``conversation-endpoints``
+        THE AXIS IS THE PERSON, WITH NO PARTITION AT ALL
+        (``conversation-endpoints``
         §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad).
-        ``collection_id=None`` MUST NOT restrict by collection and MUST include
-        the General rows, whose ``collection_id`` is NULL and which therefore
-        appeared in no listing of any collection at all. A value MUST return
-        only that collection's, and the nested route MUST be exactly this method
-        with its path collection -- not a second implementation.
+        The listing MUST contain every conversation whose ``owner_user_id`` is
+        the caller, WHATEVER its scope: a concrete area, General
+        (``collection_id IS NULL``) or grouped into a personal project.
 
-        The parameter is KEYWORD-ONLY because the two behaviours differ in how
-        MUCH they return, and a positional argument makes that difference
+        THE COLLECTION FILTER WAS RETIRED, AND NOTHING REPLACED IT (A3.4). It
+        used to be a second keyword parameter here and the whole body of
+        ``GET /projects/{project_id}/conversations``, the route A3 retired.
+        Two reasons, and the
+        first is enough: ``/query`` is the only caller of
+        ``insert_conversation`` and writes no ``collection_id``, so the filter
+        could only ever hit LEGACY rows -- an axis ageing towards zero. And no
+        screen in the corpus is organized by sensitivity folder, nor by area,
+        so replacing it with an area filter would swap an inert axis for
+        another one with a new name.
+
+        THE PERSONAL PROJECT IS THE ONLY FILTER
+        ----------------------------------------
+        ``project_id=None`` MUST NOT restrict by project; a value MUST return
+        only the conversations grouped in it.
+
+        It is KEYWORD-ONLY and has no default: a default would let a call site
+        forget the axis while still compiling, and the difference between
+        "every conversation of this person" and "only this project's" would be
         invisible at the call site.
 
-        The filter is NOT an authorization axis: the boundary is the policy
-        comparing ``owner_user_id`` against ``app.current_user_id``, so
-        filtering by a collection the caller cannot reach can only ever return
-        the caller's own rows or none.
-
-        THE PERSONAL PROJECT IS A SECOND, INDEPENDENT, OPTIONAL FILTER
-        --------------------------------------------------------------
-        ``project_id=None`` MUST NOT restrict by project; a value MUST return
-        only the conversations grouped in it. The two filters are DIFFERENT
-        AXES and MUST compose without one cancelling the other -- a collection
-        is where the content lives, a personal project is how the owner grouped
-        the conversation, and a project crosses collections by design.
-
-        Both parameters are KEYWORD-ONLY and neither has a default. They are
-        two ``str | None`` values one position apart, so a positional call is
-        one transposition away from silently filtering the wrong axis, and a
-        default would let a call site forget an axis while still compiling.
-
-        This one is not an authorization axis either: every reachable row is
-        already bounded by ``owner_user_id``, so a foreign project can only
-        ever return nothing -- an empty list, never a 403 and never a foreign
-        row.
+        It is not an authorization axis: every reachable row is already bounded
+        by ``owner_user_id``, so a foreign project can only ever return nothing
+        -- an empty list, never a 403 and never a foreign row.
 
         A present ``project_id`` is what makes
         ``ix_conversations_project_activity`` -- partial on

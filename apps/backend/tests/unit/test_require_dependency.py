@@ -1637,7 +1637,9 @@ def test_the_guardrail_accepts_require_scope_as_a_valid_authorization_decision()
 #
 # Spec: `query-answering`
 #   §Scenario: el guardrail de scope declarado deja de ser verde por vacuidad
-# Spec: `conversation-endpoints` §rutas-de-conversacion-anidadas-bajo-projects
+# Spec: `conversation-endpoints` §rutas-de-conversacion-propia-sin-coleccion-en-el-path
+# Spec: `conversation-endpoints`
+#   §toda-ruta-de-require-scope-declara-su-scope-o-esta-en-una-lista-razonada
 # ---------------------------------------------------------------------------
 
 #: Routes protected by ``require_scope()`` that do NOT declare a scope in the
@@ -1696,6 +1698,53 @@ _REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE.update(
     )
 )
 
+#: areas-niveles-proyectos-mvp1 Addendum 3 — the four routes that STOPPED being
+#: nested under ``/projects/{project_id}/`` and moved from ``require()`` to
+#: ``require_scope()``. Same reason on all four, written once and applied by the
+#: loop below for the same reason as the personal-project block above.
+#:
+#: The requirement spells the reason out and this is it verbatim in English: the
+#: scope of a conversation lives in its ROW (``scope_kind``/``area_id``), not in
+#: the URL and not in a body, and at the height of a dependency there is no
+#: transaction with which to read it; its boundary is the OWNER RLS policy, not
+#: the scope. ``POST /query`` deliberately does NOT belong here — it declares its
+#: scope in the body, which is what the positive control further down pins.
+_UNNESTED_CONVERSATION_REASON = (
+    "A conversation's scope lives in its ROW (scope_kind/area_id), never in the URL and "
+    "never in a body, and a dependency has no transaction with which to read the row. Its "
+    "boundary is the owner RLS policy (tenant_owner_isolation_conversations), not the query "
+    "scope, so the undeclared scope resolving to General grants nothing: General's set is "
+    "exactly profile.collection_ids -- what the caller already had -- and none of these "
+    "handlers uses it as a filter. The other three factories are mechanically wrong here, "
+    "and A3 is why the route can no longer use the first: require() fail-closes without a "
+    "project_id and these routes no longer carry one, because demanding a collection left "
+    "the owner whose authorized set is legitimately EMPTY (§5.3) unable to open, rename or "
+    "delete what POST /query had just persisted for them. require_org() and "
+    "require_admin_subject() are admin-only and would lock a Member's own history behind an "
+    "administration permission."
+)
+_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE.update(
+    dict.fromkeys(
+        (
+            ("GET", "/conversations/{conversation_id}"),
+            ("PATCH", "/conversations/{conversation_id}"),
+            ("DELETE", "/conversations/{conversation_id}"),
+            ("POST", "/conversations/{conversation_id}/share"),
+        ),
+        _UNNESTED_CONVERSATION_REASON,
+    )
+)
+
+#: The routes that DECLARE their scope, listed explicitly so the inventory below
+#: is CLOSED in both directions. Without this half, "the traversed set matches
+#: the declared inventory" could not be asserted at all: a new declaring route
+#: would slip in unremarked, and the requirement asks for the opposite.
+_REQUIRE_SCOPE_DECLARING_ITS_SCOPE: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/query"),
+    }
+)
+
 
 class _NoScopeBody(BaseModel):
     """Fixture body for the positive control below. MODULE level, not local.
@@ -1732,6 +1781,45 @@ def _declares_a_scope(route: Any) -> bool:
     return "scope_kind" in getattr(model, "model_fields", {})
 
 
+def _require_scope_routes(app: Any) -> list[tuple[str, str, Any]]:
+    """``(method, path, route)`` for every ``require_scope()`` route of ``app``.
+
+    Extracted from the guardrail body so the two fixture controls below can run
+    the SAME reader over a deliberately broken app. Inlined, the empty-reason
+    branch would have no killer at all.
+    """
+    from fastapi.routing import APIRoute
+
+    return [
+        (method, r.path, r)
+        for r in app.routes
+        if isinstance(r, APIRoute) and _uses_require_scope(r)
+        for method in sorted(r.methods)
+        if method not in {"HEAD", "OPTIONS"}
+    ]
+
+
+def _scope_declaration_offenders(
+    app: Any, allowlist: dict[tuple[str, str], str] | None = None
+) -> list[tuple[str, str]]:
+    """Every ``require_scope()`` route that neither declares a scope nor carries
+    an allowlist entry WITH A NON-EMPTY REASON.
+
+    An entry whose reason is blank is not a decision, it is a silencer, and
+    whitespace counts as blank on purpose: ``" "`` would otherwise be the
+    cheapest way to turn this guardrail off for one route.
+    """
+    entries = _REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE if allowlist is None else allowlist
+    offenders: list[tuple[str, str]] = []
+    for method, path, route in _require_scope_routes(app):
+        if _declares_a_scope(route):
+            continue
+        reason = entries.get((method, path))
+        if reason is None or not reason.strip():
+            offenders.append((method, path))
+    return offenders
+
+
 def test_require_scope_routes_declare_a_scope_or_are_allowlisted() -> None:
     """GUARDRAIL: a ``require_scope()`` route declares its scope, or says why not.
 
@@ -1751,18 +1839,29 @@ def test_require_scope_routes_declare_a_scope_or_are_allowlisted() -> None:
     non-vacuity assertion is the first one below and it is not ceremony: it is
     the only thing standing between this guardrail and the defect it exists to
     catch.
-    """
-    from fastapi.routing import APIRoute
 
+    ADDENDUM 3 TOOK THE SET FROM NINE ROUTES TO THIRTEEN, AND THE REQUIREMENT
+    SAYS SIX. THE CODE WINS, AND SAYING SO IS THE POINT
+    ---------------------------------------------------------------------------
+    ``conversation-endpoints
+    §toda-ruta-de-require-scope-declara-su-scope-o-esta-en-una-lista-razonada``
+    reads *"A3 lleva los endpoints de require_scope() de uno a SEIS"* and its
+    scenario asks for exactly six entries. Measured against the app that number
+    is wrong twice over: it counts ``GET /conversations`` + the four routes A3
+    unnests + ``POST /query``, and MISSES the SEVEN ``personal-projects`` routes
+    PR4 registered on this same factory — so the set was already NINE before A3,
+    not one, and it is THIRTEEN after. Hard-coding six would make this guardrail
+    RED against a correct app, which is worse than one that is vacuous.
+
+    What the requirement actually asks for — *"que el conjunto recorrido no
+    esta vacio y que su tamano coincide con el inventario declarado"* — is
+    enforced below by EXACT SET EQUALITY against the declared inventory, which
+    is strictly stronger than any single number and does not rot the way a
+    number does.
+    """
     from mobeats_kb.api.main import app
 
-    scoped = [
-        (method, r.path, r)
-        for r in app.routes
-        if isinstance(r, APIRoute) and _uses_require_scope(r)
-        for method in sorted(r.methods)
-        if method not in {"HEAD", "OPTIONS"}
-    ]
+    scoped = _require_scope_routes(app)
 
     assert scoped, (
         "NON-VACUITY: require_scope() has no call sites, so this guardrail just walked "
@@ -1775,12 +1874,7 @@ def test_require_scope_routes_declare_a_scope_or_are_allowlisted() -> None:
         f"(query-answering, unidad 3.5); the set found was {[(m, p) for m, p, _ in scoped]!r}"
     )
 
-    offenders = [
-        (method, path)
-        for method, path, route in scoped
-        if not _declares_a_scope(route)
-        and (method, path) not in _REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE
-    ]
+    offenders = _scope_declaration_offenders(app)
     assert not offenders, (
         "these endpoints authorize with require_scope() but declare no scope in the "
         f"request: {offenders}. An undeclared scope silently resolves to General, which "
@@ -1798,6 +1892,28 @@ def test_require_scope_routes_declare_a_scope_or_are_allowlisted() -> None:
         f"_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE lists routes that are no longer "
         f"protected by require_scope(): {stale}. Remove them, or the allowlist keeps "
         "excusing something that stopped existing."
+    )
+
+    # THE SIZE OF THE TRAVERSED SET MATCHES THE DECLARED INVENTORY, asserted as
+    # exact SET equality and not as a count. A count would let one route leave
+    # and another arrive on the same commit without anybody noticing; a set
+    # cannot. The two halves of the inventory are the allowlisted routes and the
+    # declaring ones, and A3 is the reason the second half needed writing down:
+    # until it existed, "the inventory" was only the allowlist, so a NEW route
+    # that declared its scope was invisible to this assertion.
+    declared = set(_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE) | set(
+        _REQUIRE_SCOPE_DECLARING_ITS_SCOPE
+    )
+    assert live == declared, (
+        f"the traversed set and the DECLARED inventory of require_scope() routes MUST be "
+        f"identical, so neither an undeclared newcomer nor a stale entry can hide behind a "
+        f"matching total. registered={sorted(live)!r} declared={sorted(declared)!r}"
+    )
+    assert not (
+        set(_REQUIRE_SCOPE_DECLARING_ITS_SCOPE) & set(_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE)
+    ), (
+        "a route cannot both declare its scope and be excused for not declaring it; an "
+        "overlap means one of the two halves carries a reason nobody re-reads"
     )
 
 
@@ -1841,3 +1957,68 @@ def test_the_scope_guardrail_would_catch_an_undeclared_content_endpoint() -> Non
         "and it MUST accept one that can, or it would be green by always failing, "
         "which is the same uselessness with the opposite sign"
     )
+
+
+def test_an_undeclared_require_scope_route_fails_the_guardrail() -> None:
+    """spec Scenario: una ruta de require_scope sin scope y sin entrada en la lista falla.
+
+    The control WITHOUT WHICH THE LIST CAN GROW BY ITSELF: if the guardrail were
+    implemented by reading the allowlist as the source of truth instead of
+    reading the APP, it could never fail. The test above pins the PREDICATE; this
+    one pins the OFFENDER FUNCTION built on top of it, which is the part the
+    guardrail actually calls.
+    """
+    from fastapi import Depends, FastAPI
+
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require_scope
+
+    app = FastAPI()
+
+    @app.post("/fixture/undeclared-scope")
+    async def _undeclared(
+        body: _NoScopeBody,
+        authorized: AuthorizedScope = Depends(require_scope()),
+    ) -> dict[str, str]:
+        return {}
+
+    assert _scope_declaration_offenders(app, {}) == [("POST", "/fixture/undeclared-scope")], (
+        "a require_scope() route that declares no scope and has no allowlist entry MUST be "
+        "reported by method and path -- if it is not, the guardrail is walking the allowlist "
+        "instead of the app"
+    )
+
+
+def test_an_allowlist_entry_without_a_reason_fails_the_guardrail() -> None:
+    """spec Scenario: una entrada de la lista con razon vacia falla el guardrail.
+
+    The allowlist exists so that putting a content endpoint on this factory is a
+    VISIBLE, REVIEWABLE act. An entry with no reason is not a decision, it is a
+    silencer, and it would be the cheapest possible way to turn the guardrail off
+    for exactly the route somebody did not want reviewed.
+
+    Whitespace counts as empty deliberately: without ``.strip()`` a single space
+    silences the route and reads as a reason in a diff.
+    """
+    from fastapi import Depends, FastAPI
+
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require_scope
+
+    app = FastAPI()
+
+    @app.post("/fixture/reasonless")
+    async def _reasonless(
+        body: _NoScopeBody,
+        authorized: AuthorizedScope = Depends(require_scope()),
+    ) -> dict[str, str]:
+        return {}
+
+    key = ("POST", "/fixture/reasonless")
+
+    assert _scope_declaration_offenders(app, {key: "a real, written reason"}) == [], (
+        "with a real reason the route IS allowlisted and MUST NOT be reported -- otherwise "
+        "the assertions below would pass for the wrong reason"
+    )
+    for blank in ("", "   ", "\t\n"):
+        assert _scope_declaration_offenders(app, {key: blank}) == [key], (
+            f"an allowlist entry whose reason is {blank!r} MUST NOT silence the guardrail"
+        )

@@ -85,16 +85,19 @@ describe("useConversationTurns", () => {
       "@/lib/api/useConversationTurns"
     );
     const { result } = renderHook(
-      () => useConversationTurns("proj-1", "conv-1"),
+      () => useConversationTurns("conv-1"),
       { wrapper: makeWrapper() }
     );
 
     await waitFor(() => expect(result.current.isLoading).toBe(false));
 
     expect(result.current.data).toEqual(MOCK_DETAIL);
-    expect(apiClient).toHaveBeenCalledWith(
-      "/projects/proj-1/conversations/conv-1"
-    );
+    expect(apiClient).toHaveBeenCalledWith("/conversations/conv-1");
+    // A3: the URL MUST NOT carry a collection segment. Asserting the exact
+    // string already covers it, and this second assertion says WHY out loud so
+    // a future edit that reintroduces `/projects/` reads as a regression rather
+    // than as a fixture detail.
+    expect(vi.mocked(apiClient).mock.calls[0][0]).not.toContain("/projects/");
   });
 
   it("test_use_conversation_turns_disabled_when_conversation_id_is_null", async () => {
@@ -104,7 +107,7 @@ describe("useConversationTurns", () => {
       "@/lib/api/useConversationTurns"
     );
     const { result } = renderHook(
-      () => useConversationTurns("proj-1", null),
+      () => useConversationTurns(null),
       { wrapper: makeWrapper() }
     );
 
@@ -127,11 +130,11 @@ describe("useConversationTurns", () => {
       "@/lib/api/useConversationTurns"
     );
 
-    const options = conversationTurnsQueryOptions("proj-1", "conv-1");
-    expect(options.queryKey).toEqual(["conversation", "proj-1", "conv-1"]);
+    const options = conversationTurnsQueryOptions("conv-1");
+    expect(options.queryKey).toEqual(["conversation", "conv-1"]);
 
     await expect(options.queryFn()).resolves.toEqual(MOCK_DETAIL);
-    expect(apiClient).toHaveBeenCalledWith("/projects/proj-1/conversations/conv-1");
+    expect(apiClient).toHaveBeenCalledWith("/conversations/conv-1");
   });
 
   it("test_prefetching_with_the_query_options_warms_the_exact_entry_the_hook_reads", async () => {
@@ -152,13 +155,13 @@ describe("useConversationTurns", () => {
     // An imperative prefetch, exactly as `chat/page.tsx` performs it before the
     // canonicalizing `router.replace`.
     await queryClient.prefetchQuery(
-      conversationTurnsQueryOptions("proj-1", "conv-1")
+      conversationTurnsQueryOptions("conv-1")
     );
 
     // The remounted panel's hook must find that entry ALREADY populated. `isLoading`
     // false on the very first render is the whole anti-flash guarantee: a cold cache
     // here is the loading state that would replace the answer the user is reading.
-    const { result } = renderHook(() => useConversationTurns("proj-1", "conv-1"), {
+    const { result } = renderHook(() => useConversationTurns("conv-1"), {
       wrapper: Wrapper,
     });
 

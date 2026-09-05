@@ -188,6 +188,44 @@ describe("ConversationTitleClient", () => {
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   });
 
+  it("test_navbar_rename_commits_with_no_active_project", () => {
+    // spec (frontend-app-shell) §Scenario: el rename funciona sin ningún proyecto
+    // activo (A3).
+    //
+    // WITHOUT THIS THE UNNESTING OF THE NAVBAR HAS NO KILLER: with an active
+    // project available, an implementation that keeps reading one passes the six
+    // scenarios above unchanged. `useRenameConversation()` no longer takes a
+    // project, and the navbar MUST NOT reintroduce it on its own — for the
+    // titleholder whose authorized set is empty (`conversation-endpoints` A3.2)
+    // there is no value to pass, and demanding one would put renaming what is
+    // theirs behind a project they do not have.
+    projectStore.setState({ activeProjectId: null });
+    mockConversationsList([
+      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null },
+    ]);
+    const mutate = mockRename();
+
+    render(<ConversationTitleClient />);
+    fireEvent.click(screen.getByRole("button", { name: RENAME_TRIGGER_NAME }));
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "Renamed with no project" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(mutate).toHaveBeenCalledTimes(1);
+    expect(mutate).toHaveBeenCalledWith({
+      conversationId: "c-1",
+      title: "Renamed with no project",
+    });
+    expect(screen.getByText("Renamed with no project")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    // And the hook was constructed WITHOUT arguments: the `?? ""` this replaces
+    // would have kept the rename compiling while sending a project id that is
+    // not one.
+    expect(vi.mocked(useRenameConversation).mock.calls.every((c) => c.length === 0)).toBe(
+      true
+    );
+  });
+
   it("test_navbar_rename_blur_commits_edited_title", () => {
     mockConversationsList([
       { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null },

@@ -119,13 +119,16 @@ DESTRUCTIVE_ROUTE_INVENTORY: dict[tuple[str, str], Containment] = {
             "api-endpoints/delete-source-action-delete-tier"
         ),
     ),
-    ("DELETE", "/projects/{project_id}/conversations/{conversation_id}"): Containment(
+    ("DELETE", "/conversations/{conversation_id}"): Containment(
         mechanism=RLS_OWNERSHIP,
         destroys_rows=True,
         why=(
             "hard, irreversible delete of the row and all its turns. No capability BY DESIGN: "
             "demanding one would leave the owner with a permanently undeletable conversation "
-            "(design D4). Bounded by tenant_owner_isolation_conversations (org_id + owner_user_id)"
+            "(design D4). No collection in the path BY DESIGN (A3): demanding one left the "
+            "owner whose authorized set is empty with a permanently undeletable conversation "
+            "through the OTHER axis. Bounded by tenant_owner_isolation_conversations "
+            "(org_id + owner_user_id)"
         ),
     ),
     ("DELETE", "/personal-projects/{project_id}"): Containment(

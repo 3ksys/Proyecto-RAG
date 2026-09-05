@@ -181,7 +181,7 @@ function ChatPageContent() {
       void (async () => {
         try {
           await queryClient.prefetchQuery(
-            conversationTurnsQueryOptions(issuingProjectId, conversationId)
+            conversationTurnsQueryOptions(conversationId)
           );
         } catch {
           // Fall through to the navigation — see the note above.

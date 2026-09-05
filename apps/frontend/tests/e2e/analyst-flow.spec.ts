@@ -204,10 +204,11 @@ test.describe("analyst flow", () => {
   // Req: e2e-mock-backend-stubs-conversation-routes. On mount, /chat calls
   // GET /conversations?limit=1 (useLatestConversation, resume-latest),
   // GET /conversations (useConversations, the sidebar's person-scoped history) and
-  // GET /projects/{id}/conversations/{cid} (useConversationTurns). PR3c moved the
-  // two listings OFF the nested route; the fixture stubs the non-nested one, so
-  // this still asserts a list GET and a detail GET are both intercepted rather
-  // than reaching a backend that does not exist.
+  // GET /conversations/{cid} (useConversationTurns). A3 moved the LAST of the
+  // three off the nested route, so all three now share the "/conversations"
+  // prefix and the fixture's two globs have to stay distinguishable — the
+  // assertion below is that a list GET and a detail GET are BOTH intercepted,
+  // which is exactly what a too-wide detail glob would break.
   test("mock_backend_intercepts_conversation_get_routes", async ({ page }) => {
     await mockQueryEndpoint(page);
     await mockConversationEndpoints(page);

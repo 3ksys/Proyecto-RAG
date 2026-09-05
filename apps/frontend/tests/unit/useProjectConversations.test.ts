@@ -2,15 +2,15 @@
  * useProjectConversations.test.ts — Strict TDD (RED first). PR6.
  *
  * The PERSONAL-PROJECT-filtered conversation listing: the data half of the
- * project detail screen. A hook of its own, exactly like
- * `useCollectionConversations`, and for the reason `useConversations`'s own
- * header spells out — an optional filter parameter on the person-scoped hook
- * would let a call site keep narrowing the sidebar, so the bug would survive
- * the fix.
+ * project detail screen. A hook of its own, for the reason `useConversations`'s
+ * own header spells out — an optional filter parameter on the person-scoped
+ * hook would let a call site keep narrowing the sidebar, so the bug would
+ * survive the fix.
  *
  * The query param name is the backend's own: `GET /conversations` declares
  * `project_id` (`api/routers/conversations.py`, `list_person_conversations`),
- * a SECOND axis that composes with `collection_id` rather than replacing it.
+ * and since A3.4 it is the ONLY filter that route accepts — the collection one
+ * is retired without replacement.
  *
  * THE STUB HONORS THE FILTER, ON PURPOSE. A stub that returned everything
  * regardless would make the filtered hook and a hook that ignores the filter
@@ -258,5 +258,56 @@ describe("useProjectConversations", () => {
     expect(apiClient).toHaveBeenCalledWith(
       "/conversations?project_id=pp%26limit%3D1"
     );
+  });
+
+  it("test_no_conversation_hook_sends_a_collection_or_area_filter", async () => {
+    // spec (chat-query) §Scenario: ningún hook de conversaciones manda un filtro
+    // de colección o de área (A3.4).
+    //
+    // THE NEGATIVE CONTROL, and without it leaving the old hook in the tree
+    // passes every other scenario in this file. `useCollectionConversations` is
+    // DELETED by this change, not deprecated: `GET /conversations` no longer
+    // accepts a collection parameter, so a hook that kept sending one would
+    // return a listing IDENTICAL to the unfiltered one — the most expensive
+    // failure mode, because it looks like it works.
+    //
+    // Read off the URLs the hooks BUILD rather than off a directory listing: a
+    // file can be re-added under any name, and what the requirement forbids is
+    // the REQUEST, not the filename.
+    //
+    // The module's ABSENCE is carried by the compiler, not by an assertion
+    // here, and that is deliberate: `await import("@/lib/api/useCollectionConversations")`
+    // is a `tsc` ERROR (TS2307) rather than a runtime rejection, so writing it
+    // would break `task typecheck:frontend` instead of asserting anything. The
+    // same reasoning the spec applies to the retired `projectId` parameter —
+    // a type-level property is imposed by the compiler, and a vitest assertion
+    // cannot express it because the type is erased at compile time.
+    const { apiClient } = await import("@/lib/api/client");
+    stubBackend(vi.mocked(apiClient));
+
+    const { useConversations } = await import("@/lib/api/useConversations");
+    const { useLatestConversation } = await import(
+      "@/lib/api/useLatestConversation"
+    );
+    const { useProjectConversations } = await import(
+      "@/lib/api/useProjectConversations"
+    );
+
+    const client = makeQueryClient();
+    const wrapper = wrapperFor(client);
+    renderHook(() => useConversations(), { wrapper });
+    renderHook(() => useLatestConversation(), { wrapper });
+    const { result } = renderHook(() => useProjectConversations("pp-1"), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    const urls = vi.mocked(apiClient).mock.calls.map((c) => String(c[0]));
+    expect(urls.length).toBeGreaterThan(0);
+    for (const url of urls) {
+      expect(url).not.toContain("collection_id");
+      expect(url).not.toContain("area_id");
+      expect(url).not.toContain("/projects/");
+    }
   });
 });

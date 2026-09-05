@@ -3,7 +3,7 @@
  *
  * Mirrors useDeleteSource.ts (`lib/api/useDeleteSource.ts:69-89`), which
  * invalidates on success. Commits a title PATCH against
- * PATCH /projects/{projectId}/conversations/{conversationId}
+ * PATCH /conversations/{conversationId}
  * (figma-conversation-chrome, slice a, unit 3).
  *
  * Spec: use-rename-conversation-hook-commits-title-patch,
@@ -62,7 +62,7 @@ describe("useRenameConversation", () => {
     const { useRenameConversation } = await import(
       "@/lib/api/useRenameConversation"
     );
-    const { result } = renderHook(() => useRenameConversation("proj-1"), {
+    const { result } = renderHook(() => useRenameConversation(), {
       wrapper: makeWrapper(),
     });
 
@@ -71,7 +71,7 @@ describe("useRenameConversation", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
     expect(apiClient).toHaveBeenCalledWith(
-      "/projects/proj-1/conversations/c-1",
+      "/conversations/c-1",
       expect.objectContaining({
         method: "PATCH",
         body: JSON.stringify({ title: "New title" }),
@@ -85,7 +85,7 @@ describe("useRenameConversation", () => {
     const { useRenameConversation } = await import(
       "@/lib/api/useRenameConversation"
     );
-    const { result } = renderHook(() => useRenameConversation("proj-1"), {
+    const { result } = renderHook(() => useRenameConversation(), {
       wrapper: makeWrapper(),
     });
 
@@ -108,7 +108,7 @@ describe("useRenameConversation", () => {
     const { useRenameConversation } = await import(
       "@/lib/api/useRenameConversation"
     );
-    const { result } = renderHook(() => useRenameConversation("p1"), {
+    const { result } = renderHook(() => useRenameConversation(), {
       wrapper: makeWrapper(queryClient),
     });
 

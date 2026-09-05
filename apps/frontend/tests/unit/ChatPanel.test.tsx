@@ -449,6 +449,68 @@ describe("ChatPanel", () => {
     expect(screen.getByText("segunda respuesta del servidor")).toBeInTheDocument();
   });
 
+  it("test_chat_panel_loads_turns_from_the_unnested_conversation_route", () => {
+    // spec (chat-query) §Scenario: recargar la página mantiene el mismo transcript.
+    //
+    // `test_chat_panel_loads_turns_from_server_on_mount` right above does NOT
+    // assert the address, so it passes with the OLD route and with the new one.
+    // This one reads what the panel actually handed the hook: ONE argument, the
+    // conversation id. A panel that kept passing its `projectId` — which it still
+    // holds, for the mutation's cache key and for the identity of the issuing
+    // context — would build `/projects/{id}/conversations/{cid}` again, and
+    // `useConversationTurns.test.ts` pins that the single argument becomes that
+    // URL.
+    mockHook({});
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+
+    const calls = vi.mocked(useConversationTurns).mock.calls;
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) {
+      expect(call).toEqual(["conv-1"]);
+    }
+  });
+
+  it("test_chat_panel_loads_the_transcript_with_no_active_project", () => {
+    // spec (chat-query) §Scenario: el transcript carga sin ningún proyecto activo.
+    //
+    // The empty-set titleholder's case on the client side, and without it the
+    // frontend unnesting has no killer: with A project available, the old route
+    // and the new one behave identically.
+    //
+    // EXPRESSED AS INDEPENDENCE RATHER THAN AS AN EMPTY SENTINEL, deliberately.
+    // `projectId` is still a REQUIRED `string` on this panel — it keys the
+    // mutation's cache and identifies the issuing context of a late answer — so
+    // the only way to say "no project" through the prop would be `""`, which is
+    // exactly the dishonest value A3 removed from the call sites. Rendering the
+    // SAME conversation under two DIFFERENT projects and demanding an identical
+    // turn-load address is the same property without inventing a sentinel: a
+    // panel that still built the URL from its project would produce two
+    // different calls here.
+    mockHook({});
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
+
+    const first = render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    expect(screen.getByText("primera pregunta del servidor")).toBeInTheDocument();
+    const callsUnderP1 = vi.mocked(useConversationTurns).mock.calls.slice();
+    first.unmount();
+
+    vi.mocked(useConversationTurns).mockClear();
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
+    render(<ChatPanel projectId="a-completely-different-project" conversationId="conv-1" />);
+
+    expect(screen.getByText("primera pregunta del servidor")).toBeInTheDocument();
+    expect(screen.getByText("segunda respuesta del servidor")).toBeInTheDocument();
+    const callsUnderOther = vi.mocked(useConversationTurns).mock.calls;
+
+    expect(callsUnderP1.length).toBeGreaterThan(0);
+    expect(callsUnderOther.length).toBeGreaterThan(0);
+    expect(new Set(callsUnderOther.map((c) => JSON.stringify(c)))).toEqual(
+      new Set(callsUnderP1.map((c) => JSON.stringify(c)))
+    );
+    expect(callsUnderOther).toContainEqual(["conv-1"]);
+  });
+
   it("test_open_sources_uses_string_turn_id", async () => {
     const user = userEvent.setup();
     mockHook({});

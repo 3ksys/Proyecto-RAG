@@ -1,17 +1,17 @@
 /**
  * useProjectConversations — the PERSONAL-PROJECT-filtered conversation listing.
  *
- * The data half of the project detail screen. `GET /conversations?project_id=`
- * is a SECOND, independent axis that composes with `collection_id`: one is the
- * caller's own grouper, the other is where the content lives
- * (`api/routers/conversations.py`, `list_person_conversations`).
+ * The data half of the project detail screen, and since A3.4 the ONLY filtered
+ * listing there is: `GET /conversations?project_id=` is the caller's own
+ * grouper (`api/routers/conversations.py`, `list_person_conversations`). The
+ * collection filter that used to sit beside it is RETIRED — `/query` writes no
+ * `collection_id`, so it could only ever match legacy rows.
  *
- * WHY A THIRD HOOK AND NOT A PARAMETER OF `useConversations`
- * -----------------------------------------------------------
- * The same reason `useCollectionConversations` exists, stated in
- * `useConversations`'s own header and now cashed in: the person's history does
- * not vary by grouper, so a filter parameter there would produce N cache
- * entries for ONE resource, and an OPTIONAL one would let a call site keep
+ * WHY A SECOND HOOK AND NOT A PARAMETER OF `useConversations`
+ * ------------------------------------------------------------
+ * Stated in `useConversations`'s own header and cashed in here: the person's
+ * history does not vary by grouper, so a filter parameter there would produce N
+ * cache entries for ONE resource, and an OPTIONAL one would let a call site keep
  * narrowing the sidebar — the fix would survive the bug. Every filtered axis
  * gets its own hook and its own key.
  *
@@ -30,19 +30,17 @@
  *
  * KEY: `["conversations", "project", projectId]`
  * -----------------------------------------------
- * Chosen to sit beside the two that already exist — `["conversations", "me"]`,
- * `["conversations", "me", "latest"]` and
- * `["conversations", "collection", collectionId]`. Three properties come out of
- * that shape and all three are load-bearing:
+ * Chosen to sit beside the two that already exist — `["conversations", "me"]`
+ * and `["conversations", "me", "latest"]`. Three properties come out of that
+ * shape and all three are load-bearing:
  *
  *   1. The literal `"project"` discriminator means a personal-project id can
- *      never occupy the slot a COLLECTION id uses. The two axes are different
- *      things with the same `string` shape, so a shared slot would let one
- *      overwrite the other's cached list with no type error anywhere — the same
- *      class of silent aliasing `usePersonalProjects` avoids by refusing the
- *      `["projects"]` root.
+ *      never occupy the slot the person-scoped history uses. A bare id in that
+ *      position would let one overwrite the other's cached list with no type
+ *      error anywhere — the same class of silent aliasing `usePersonalProjects`
+ *      avoids by refusing the `["projects"]` root.
  *   2. `["conversations"]` stays ONE invalidation prefix over the person
- *      history, `latest`, the collection lists and this one. That is what makes
+ *      history, `latest` and this one. That is what makes
  *      `useRemoveConversationFromProject`'s existing
  *      `invalidateQueries({ queryKey: ["conversations"] })` refresh THIS screen
  *      without knowing it exists — ungrouping a row must remove it from here.

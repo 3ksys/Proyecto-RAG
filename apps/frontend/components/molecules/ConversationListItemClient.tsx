@@ -40,7 +40,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import { MoreVertical } from "lucide-react";
-import { useActiveProjectId } from "@/stores/projectStore";
 import { ConversationListItem } from "@/components/molecules/ConversationListItem";
 import { ConversationRowMenu } from "@/components/molecules/ConversationRowMenu";
 import { ConversationInlineRenameField } from "@/components/molecules/ConversationInlineRenameField";
@@ -60,14 +59,18 @@ export interface ConversationListItemClientProps {
    * The personal project grouping this conversation, straight from the row's
    * own `Conversation.project_id`. `null` means NOT GROUPED.
    *
-   * REQUIRED, not optional, and deliberately NOT read from `projectStore` here.
-   * `useActiveProjectId()` is already read in this component for the three
-   * COLLECTION-scoped flows (rename/delete/share are nested under
-   * `/projects/{collection}`), and reaching for it here instead would be the
-   * lying row: *"La UI MUST NOT derivar el proyecto de una conversacion del
-   * 'proyecto activo' del cliente"* — the same defect already rejected for the
-   * area label. The two are not even the same kind of thing; one is a
-   * collection, the other a personal grouper.
+   * REQUIRED, not optional, and deliberately NOT read from `projectStore`.
+   * Reaching for the ACTIVE project here would be the lying row: *"La UI MUST
+   * NOT derivar el proyecto de una conversacion del 'proyecto activo' del
+   * cliente"* — the same defect already rejected for the area label. The two are
+   * not even the same kind of thing; one is a collection, the other a personal
+   * grouper.
+   *
+   * A3 removed the OTHER reader of the active project in this file. The three
+   * flows (rename/delete/share) used to be nested under `/projects/{collection}`
+   * and were handed `activeProjectId ?? ""`; that `?? ""` was the tell — there
+   * was no honest value for a caller with no active project, and an empty string
+   * is not one. The routes lost the segment, so the fallback went with it.
    */
   projectId: string | null;
 }
@@ -78,7 +81,6 @@ export function ConversationListItemClient({
   isSelected,
   projectId,
 }: ConversationListItemClientProps) {
-  const activeProjectId = useActiveProjectId();
   const [menuOpen, setMenuOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
@@ -134,7 +136,6 @@ export function ConversationListItemClient({
     <div ref={containerRef} className="relative">
       {isEditing ? (
         <ConversationInlineRenameField
-          projectId={activeProjectId ?? ""}
           conversationId={id}
           initialTitle={displayTitle}
           onDone={handleRenameDone}
@@ -186,7 +187,6 @@ export function ConversationListItemClient({
       )}
       {isDeleteDialogOpen && (
         <ConversationDeleteFlow
-          projectId={activeProjectId ?? ""}
           conversationId={id}
           conversationTitle={displayTitle}
           isActiveConversation={isSelected}
@@ -218,7 +218,6 @@ export function ConversationListItemClient({
       )}
       {isShareDialogOpen && (
         <ShareConversationFlow
-          projectId={activeProjectId ?? ""}
           conversationId={id}
           conversationTitle={displayTitle}
           onClose={() => setIsShareDialogOpen(false)}

@@ -320,7 +320,11 @@ export function ChatPanel({
     }
   }, [shouldResumeLatest, latestConversationQuery.data]);
 
-  const turnsQuery = useConversationTurns(projectId, activeConversationId);
+  // A3: the turn load is addressed by the conversation id ALONE. `projectId` is
+  // still a prop of this panel for other reasons — the mutation's cache key and
+  // the identity of the issuing context for a late answer — and it MUST NOT be
+  // used to build this URL.
+  const turnsQuery = useConversationTurns(activeConversationId);
 
   // Seed/replace the visible history from the server (conversation-turns-load-from-
   // server-on-mount). No active conversation -> empty transcript (covers both the

@@ -42,7 +42,6 @@ import { TextField } from "@/components/ui/text-field";
 const CONVERSATION_TITLE_MAX_LEN = 80;
 
 export interface ConversationInlineRenameFieldProps {
-  projectId: string;
   conversationId: string;
   /** Seeds the draft — the row's current (possibly already-optimistic) title. */
   initialTitle: string;
@@ -52,13 +51,16 @@ export interface ConversationInlineRenameFieldProps {
 }
 
 export function ConversationInlineRenameField({
-  projectId,
   conversationId,
   initialTitle,
   onDone,
 }: ConversationInlineRenameFieldProps) {
   const [draft, setDraft] = useState(initialTitle);
-  const renameMutation = useRenameConversation(projectId);
+  // A3: the hook lost its `projectId` and this component MUST NOT reintroduce
+  // one. For the titleholder whose authorized set is empty (§5.3) there is no
+  // value to pass, and demanding one would put reaching their OWN conversation
+  // behind a project they do not have.
+  const renameMutation = useRenameConversation();
 
   function commitOrCancel(rawTitle: string) {
     const trimmed = rawTitle.trim();

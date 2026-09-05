@@ -872,24 +872,26 @@ async def test_list_orders_by_activity_after_new_turn_on_older_conversation(
     fails if a writer ever drops the touch: without it the order never changes
     and the assertion reads ``[B, A]``.
 
-    ``PROJECT_A2`` is used so no other test's rows can reorder this one.
+    A FRESH OWNER PER RUN, and A3 is why. Isolation used to come from
+    ``PROJECT_A2`` — the listing was filtered by collection, so no other test's
+    rows could reorder this one. A3.4 retires that filter, so the listing is the
+    whole PERSON history and the OWNER is the only axis that still isolates.
     """
     project = PROJECT_A2
-    claims = _claims(ORG_A, OWNER_A, project)
+    owner = f"{OWNER_A}-activity-order-{uuid.uuid4()}"
+    claims = _claims(ORG_A, owner, project)
 
     async with app_conn.begin():
         await set_tenant_guc(app_conn, claims)
-        conv_a = await _seed_conversation(app_conn, ORG_A, project, OWNER_A, "A (older)")
+        conv_a = await _seed_conversation(app_conn, ORG_A, project, owner, "A (older)")
 
     async with app_conn.begin():
         await set_tenant_guc(app_conn, claims)
-        conv_b = await _seed_conversation(app_conn, ORG_A, project, OWNER_A, "B (newer)")
+        conv_b = await _seed_conversation(app_conn, ORG_A, project, owner, "B (newer)")
 
     async with app_conn.begin():
         await set_tenant_guc(app_conn, claims)
-        initial = await PostgresConversationRepository(app_conn).list_own(
-            collection_id=project, project_id=None, limit=20
-        )
+        initial = await PostgresConversationRepository(app_conn).list_own(project_id=None, limit=20)
     assert [s.id for s in initial] == [conv_b, conv_a], (
         f"before any activity the newest conversation is on top; got {[s.id for s in initial]!r}"
     )
@@ -897,14 +899,14 @@ async def test_list_orders_by_activity_after_new_turn_on_older_conversation(
     async with app_conn.begin():
         await set_tenant_guc(app_conn, claims)
         repo = PostgresConversationRepository(app_conn)
-        await repo.insert_message(_a_message(ORG_A, OWNER_A, conv_a))
+        await repo.insert_message(_a_message(ORG_A, owner, conv_a))
         touched = await repo.touch(conv_a)
     assert touched is True, "touch() must have matched the parent row"
 
     async with app_conn.begin():
         await set_tenant_guc(app_conn, claims)
         reordered = await PostgresConversationRepository(app_conn).list_own(
-            collection_id=project, project_id=None, limit=20
+            project_id=None, limit=20
         )
 
     assert [s.id for s in reordered] == [conv_a, conv_b], (
@@ -1512,9 +1514,7 @@ async def test_list_projection_project_id_is_null_when_ungrouped_and_set_when_gr
 
     async with app_conn.begin():
         await set_tenant_guc(app_conn, _claims(ORG_A, owner, collection))
-        rows = await PostgresConversationRepository(app_conn).list_own(
-            collection_id=None, project_id=None, limit=20
-        )
+        rows = await PostgresConversationRepository(app_conn).list_own(project_id=None, limit=20)
 
     by_id = {row.id: row for row in rows}
     assert set(by_id) == {grouped, loose}, (

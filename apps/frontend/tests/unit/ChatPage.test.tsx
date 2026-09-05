@@ -434,9 +434,15 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     // The SAME cache entry `useConversationTurns` reads (queryKey mirrored via
     // `conversationTurnsQueryOptions`, proven by cache identity in
     // useConversationTurns.test.ts).
+    //
+    // A3: the key lost its project segment along with the URL. A conversation is
+    // identified by its own id, so keying by a second axis produced N cache
+    // entries for one resource — and the prefetch would warm a NEIGHBOURING
+    // entry the moment the panel and this page disagreed about which project was
+    // current, which is precisely the loading flash this test exists to prevent.
     expect(queryClientSpies.prefetchQuery).toHaveBeenCalledWith(
       expect.objectContaining({
-        queryKey: ["conversation", "proj-test", ANSWER.conversation_id],
+        queryKey: ["conversation", ANSWER.conversation_id],
       })
     );
     // Still in flight -> no navigation yet. This is the assertion a "navigate first,

@@ -212,7 +212,7 @@ class QueryResponse(BaseModel):
         message_id: The persisted turn's id, as a UUID string. Same contract as
             ``conversation_id``: nullable in the schema, always populated on a
             200. It is the handle a client uses to find this exact turn in
-            ``GET /projects/{project_id}/conversations/{conversation_id}``.
+            ``GET /conversations/{conversation_id}``.
 
     THE TRAP THIS DOCSTRING EXISTS TO NAME: ``status`` defaults to
     ``"not_implemented_until_b5"`` (a MODEL default pinned by

@@ -340,22 +340,23 @@ async def _resolve_conversation_scope(request: Request) -> ConversationScope:
     SIEMPRE corre —incluida la puerta del permiso nombrado—; lo unico que el
     default elige es cual de los dos scopes legales se autoriza.
 
-    LA GUARDA CONTRA EL ABUSO DE ESE DEFAULT TODAVIA NO EXISTE, Y ESTE PARRAFO
-    LO DICE EN VEZ DE CITAR UN TEST QUE NO ESTA ESCRITO
+    LA GUARDA CONTRA EL ABUSO DE ESE DEFAULT YA EXISTE (A3)
     ---------------------------------------------------------------------------
-    Lo que corresponde es un guardrail
-    ``test_require_scope_routes_declare_a_scope_or_are_allowlisted``: una ruta
-    protegida por ``require_scope()`` que no declara scope tendria que estar en
-    una lista razonada, igual que ``_NO_AUTHORIZATION_DECISION``, de modo que
-    poner un endpoint de contenido en esta factory sin declarar su scope sea un
-    acto visible y revisable en vez de una omision silenciosa.
+    Es ``test_require_scope_routes_declare_a_scope_or_are_allowlisted``
+    (``tests/unit/test_require_scope_scope_declaration.py``): toda ruta
+    protegida por ``require_scope()`` declara ``scope_kind`` en su request o
+    figura en una lista razonada —con una razon escrita por entrada, igual que
+    ``_NO_AUTHORIZATION_DECISION``—, de modo que poner un endpoint de contenido
+    en esta factory sin declarar su scope es un acto visible y revisable en vez
+    de una omision silenciosa.
 
-    NO se puede escribir hoy, y escribirlo igual seria peor que no tenerlo:
-    ``require_scope()`` tiene CERO call sites hasta la unidad 3.5, asi que el
-    test recorreria un conjunto vacio y pasaria sin poder fallar. Un guardrail
-    verde por vacuidad no protege nada y ademas afirma que si — la misma clase
-    de test que este repo ya midio tres veces. Lo DEBE escribir la unidad 3.5,
-    en el mismo commit que le da a esta factory su primer endpoint.
+    ESTE PARRAFO DECIA QUE EL GUARDRAIL NO SE PODIA ESCRIBIR, y tenia razon
+    cuando se escribio: ``require_scope()`` tenia CERO call sites, asi que el
+    test habria recorrido un conjunto vacio y habria pasado sin poder fallar —
+    verde por vacuidad, la clase de test que este repo ya midio tres veces. A3
+    le da a la factory sus rutas de conversacion, y el guardrail entra con
+    ellas; su asercion de conjunto no vacio, y de igualdad exacta contra un
+    inventario declarado, es lo que impide que la vacuidad vuelva.
     """
     try:
         body = await request.json()

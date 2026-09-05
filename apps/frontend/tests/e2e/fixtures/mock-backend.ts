@@ -1,7 +1,7 @@
 // mock-backend.ts — Playwright route interceptors for the backend API.
 //
 // Used by E2E tests to avoid running the real backend.
-// Intercepts POST /query, POST /projects/{id}/sources, the two conversation GET
+// Intercepts POST /query, POST /projects/{id}/sources, the conversation GET
 // routes, and the conversation PATCH (rename) route with fixed responses matching
 // the frozen backend contract (QueryResponse, CreateSourceResponse,
 // ListConversationsResponse, ConversationDetail).
@@ -116,22 +116,28 @@ export interface ConversationMockOptions {
 // mockConversationEndpoints — intercepts the conversation routes
 // ChatPanel/ConversationTitleClient/AppSidebarClient depend on
 // (figma-conversation-domain slice b; figma-conversation-chrome slice a, unit 12):
-//   GET /conversations                      (useConversations, person history)
-//   GET /conversations?limit=1              (useLatestConversation, resume-latest)
-//   GET /projects/{id}/conversations/{cid}  (useConversationTurns, history load)
-//   PATCH /projects/{id}/conversations/{cid} (useRenameConversation, inline rename)
+//   GET   /conversations         (useConversations, person history)
+//   GET   /conversations?limit=1 (useLatestConversation, resume-latest)
+//   GET   /conversations/{cid}   (useConversationTurns, history load)
+//   PATCH /conversations/{cid}   (useRenameConversation, inline rename)
 //
-// PR3c: the NON-NESTED listing is the one the product now calls, and stubbing it
-// is not optional bookkeeping. If the mock stops intercepting it, the /chat E2E
-// specs hit a backend that does not exist and the sidebar renders empty for a
-// reason that has nothing to do with the product (e2e-mock-backend-stubs-
-// conversation-routes). The nested LIST route stays stubbed too — the same
-// handler serves it, so an old URL cannot silently reach the network either.
+// A3: ALL FOUR ARE UNNESTED NOW, and stubbing them is not optional bookkeeping.
+// If the mock stops intercepting one, the /chat E2E specs hit a backend that does
+// not exist and the sidebar — or the rename — fails for a reason that has nothing
+// to do with the product (e2e-mock-backend-stubs-conversation-routes).
+//
+// THE TWO PATTERNS NOW SHARE A PREFIX, WHICH THEY DID NOT WHILE THE DETAIL LIVED
+// UNDER "/projects/*/". "**/conversations*" and "**/conversations/*" overlap, and
+// a glob that is too wide makes the DETAIL stub answer the LIST request with the
+// wrong shape — the E2E then fails with a render error instead of a routing one.
+// Playwright matches the LAST-registered handler first, so the more specific
+// detail pattern is registered LAST; and the handler itself decides list-vs-detail
+// by reading the path rather than by trusting which pattern matched.
+//
 // Fixture shapes match ListConversationsResponse / ConversationDetail (types/api.ts).
-// Registered as ONE handler per route since Playwright matches the LAST-registered
-// handler for a given URL pattern first; a route without a query string (the detail
-// GET/PATCH) still matches "**/projects/*/conversations/*", so the list route (with a
-// `?`) must be distinguishable by pattern, not registration order alone.
+// The nested routes A3 retires are deliberately NOT stubbed: a spec still calling
+// one MUST fail loudly rather than be served a fixture for a URL that no longer
+// exists in production.
 export async function mockConversationEndpoints(
   page: Page,
   options: ConversationMockOptions = {}
@@ -213,18 +219,15 @@ export async function mockConversationEndpoints(
     }
   };
 
-  // Person-scoped list route (PR3c, the one the product calls): the NON-NESTED
-  // "/conversations", with and without a query string. Registered FIRST so the
-  // more specific patterns below win where they overlap — Playwright matches the
-  // last-registered handler first.
+  // Person-scoped LIST route: "*" excludes "/", so this pattern covers
+  // "/conversations" and "/conversations?limit=1" and stops at the slash before a
+  // conversation id. Registered FIRST so the more specific detail pattern below
+  // wins where they overlap — Playwright matches the last-registered handler
+  // first.
   await page.route("**/conversations*", handleConversationsRequest);
-  // Legacy nested list route: "*" excludes "/", which is exactly right here since
-  // the list URL's only suffix is a query string (no more slashes).
-  await page.route("**/projects/*/conversations*", handleConversationsRequest);
-  // Detail route: one more required path segment (the conversation id) — "*" alone
-  // would NOT match past the "/" before it, so this needs its own pattern.
-  await page.route(
-    "**/projects/*/conversations/*",
-    handleConversationsRequest
-  );
+  // DETAIL and PATCH: one more required path segment (the conversation id).
+  // Registered LAST on purpose (see the header): with the routes unnested the two
+  // patterns share a prefix, and the order is what keeps the list request from
+  // being answered with a detail payload.
+  await page.route("**/conversations/*", handleConversationsRequest);
 }

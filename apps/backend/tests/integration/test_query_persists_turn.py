@@ -590,11 +590,11 @@ def _list_own(client: TestClient) -> Any:
 
     ``/query`` creates rows with ``collection_id IS NULL`` (an area spans N
     folders, so there is no honest single collection to name), and
-    ``GET /projects/{id}/conversations`` filters by that column. Asking the
-    nested route for a conversation ``/query`` just created returns an empty
-    list -- which is exactly the defect
-    ``conversation-endpoints §listado-...-por-persona-...`` exists to close, and
-    is why every listing assertion in this file goes through this helper.
+    ``GET /projects/{id}/conversations`` filtered by that column, so asking the
+    nested route for a conversation ``/query`` had just created returned an
+    empty list. A3.4 finished the job: that route is RETIRED and the collection
+    filter with it, because a predicate that can only ever match legacy rows is
+    structure ageing towards zero. This helper is the only listing left.
     """
     resp = client.get("/conversations", headers=_BEARER)
     assert resp.status_code == 200, resp.text
@@ -678,7 +678,7 @@ async def test_post_query_with_conversation_id_appends_turn_to_same_conversation
     assert second.json()["conversation_id"] == conversation_id
     assert second.json()["message_id"] != first_message_id
 
-    detail = client.get(f"/projects/{_PROJECT_ID}/conversations/{conversation_id}", headers=_BEARER)
+    detail = client.get(f"/conversations/{conversation_id}", headers=_BEARER)
     assert detail.status_code == 200, detail.text
     turns = detail.json()["turns"]
     assert [t["turn_index"] for t in turns] == [0, 1], (
@@ -747,7 +747,7 @@ async def test_post_query_persists_turn_readable_through_detail_endpoint(
     posted = _post_query(client).json()
 
     detail = client.get(
-        f"/projects/{_PROJECT_ID}/conversations/{posted['conversation_id']}",
+        f"/conversations/{posted['conversation_id']}",
         headers=_BEARER,
     )
     assert detail.status_code == 200, detail.text
@@ -787,7 +787,7 @@ async def test_derived_title_is_accepted_verbatim_by_the_rename_endpoint(
     assert posted.status_code == 200, posted.text
     conversation_id = posted.json()["conversation_id"]
 
-    detail = client.get(f"/projects/{_PROJECT_ID}/conversations/{conversation_id}", headers=_BEARER)
+    detail = client.get(f"/conversations/{conversation_id}", headers=_BEARER)
     assert detail.status_code == 200, detail.text
     derived_title = detail.json()["title"]
     assert derived_title.endswith("…"), (
@@ -796,7 +796,7 @@ async def test_derived_title_is_accepted_verbatim_by_the_rename_endpoint(
     )
 
     renamed = client.patch(
-        f"/projects/{_PROJECT_ID}/conversations/{conversation_id}",
+        f"/conversations/{conversation_id}",
         json={"title": derived_title},
         headers=_BEARER,
     )
@@ -1418,9 +1418,7 @@ async def test_failed_pipeline_persists_turn_with_null_answer_and_returns_proble
     )
     assert conversations[0]["message_count"] == 1
 
-    detail = reader.get(
-        f"/projects/{_PROJECT_ID}/conversations/{conversations[0]['id']}", headers=_BEARER
-    )
+    detail = reader.get(f"/conversations/{conversations[0]['id']}", headers=_BEARER)
     turns = detail.json()["turns"]
     assert len(turns) == 1
     assert turns[0]["answer"] is None, (
@@ -1761,7 +1759,7 @@ async def test_delete_blocks_until_inflight_query_turn_commits_then_returns_204(
     two_conns: tuple[AsyncConnection, AsyncConnection],
     app_conn: AsyncConnection,
 ) -> None:
-    """spec (conversation-endpoints) §compuerta-de-tres-ejes-con-for-update...:
+    """spec (conversation-endpoints) §compuerta-de-identidad-con-for-update...:
     the REVERSE interleave from the test above, and the ONE reliable
     executioner for mutation M2 (dropping ``FOR UPDATE`` from the gate).
 
@@ -1906,3 +1904,100 @@ async def test_post_query_appends_a_turn_to_a_general_conversation_with_null_col
         "the activity touch MUST have matched the General row too — an INSERT into the "
         f"child does not fire the parent trigger; before={before} after={after}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Addendum 3 — el-titular-de-conjunto-vacio-alcanza-su-propio-historial
+#
+# THE END-TO-END SEQUENCE, AND IT LIVES HERE BECAUSE `POST /query` DOES.
+# Every step of the cycle is covered on its own in
+# `tests/integration/test_conversation_endpoints.py`. What was broken was the
+# SEQUENCE: the subject could CREATE and LIST, and could not OPEN, RENAME or
+# DELETE, so no single-step test could see it.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_owner_with_an_empty_authorized_set_completes_the_full_conversation_lifecycle(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el ciclo completo de una conversación con conjunto autorizado vacío (A3).
+
+    THE SUBJECT IS FIRST-CLASS, NOT AN EDGE CASE.
+    ``general-query-scope §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error``
+    names a *"Miembro de área cuyo Nivel no tenga ninguna carpeta habilitada en
+    ninguna área (§5.3)"*: correctly provisioned, with an Area and a Level, and
+    an EMPTY authorized set anyway. So the defect could not be closed by
+    provisioning — the configuration that produces it is legal and specified.
+
+    ``area_collection_ids={}`` is that profile exactly: the map is empty, so
+    ``collection_ids`` derives to ``()``. General always passes the membership
+    gate (UC-A5 declares it always available) and ``authorize_scope`` returns the
+    empty set, which is a LEGITIMATE scope and MUST NOT be collapsed with an
+    unresolvable one.
+
+    WHAT USED TO HAPPEN, and it is the CRITICAL this closes: step 1 succeeded and
+    PERSISTED the conversation; step 2 listed it; and steps 3 to 5 went through
+    ``/projects/{project_id}/conversations/...``, whose ``require()`` refuses
+    every collection outside the resolved set. With an EMPTY set no value passes,
+    and ``GET /projects`` returns none to put in the URL — a permanently
+    undeletable row, which ``api/routers/conversations.py`` itself calls
+    *"actively WRONG"*.
+
+    The DELETE is asserted against the database and not only against its 204:
+    a handler that answered 204 and destroyed nothing would satisfy the status
+    code and leave the defect exactly where it was.
+    """
+    owner = f"auth0|empty-set-lifecycle-{uuid.uuid4()}"
+    client = client_factory(_claims(sub=owner, area_collection_ids={}))
+
+    # 1. CREATE. General with an empty set: 200, zero chunks, row persisted.
+    created = _post_query(
+        client, scope_kind="general", area_id=None, question="Can I even ask this?"
+    )
+    assert created.status_code == 200, (
+        "an empty authorized set is a LEGAL configuration and MUST degrade to zero chunks, "
+        f"never to a 403: {created.status_code} {created.text}"
+    )
+    conversation_id = created.json()["conversation_id"]
+    assert created.json()["sources"] == [], (
+        f"zero chunks is the point of the degradation; got {created.json()['sources']!r}"
+    )
+
+    # 2. LIST — this half already worked, and it is what made the row visible
+    #    and unreachable at the same time.
+    listed = _list_own(client)
+    assert [c["id"] for c in listed] == [conversation_id], (
+        f"the conversation MUST appear in its owner's history; got {listed!r}"
+    )
+
+    # 3. OPEN.
+    detail = client.get(f"/conversations/{conversation_id}", headers=_BEARER)
+    assert detail.status_code == 200, (
+        f"opening it MUST NOT require belonging to a collection — never 403: {detail.text}"
+    )
+    assert len(detail.json()["turns"]) == 1, (
+        f"and the turn just written MUST be in it; got {detail.json()!r}"
+    )
+
+    # 4. RENAME.
+    renamed = client.patch(
+        f"/conversations/{conversation_id}", json={"title": "Mine"}, headers=_BEARER
+    )
+    assert renamed.status_code == 200, f"renaming MUST NOT 403 either: {renamed.text}"
+    assert renamed.json()["title"] == "Mine"
+
+    # 5. DELETE — the step the CRITICAL was really about.
+    deleted = client.delete(f"/conversations/{conversation_id}", headers=_BEARER)
+    assert deleted.status_code == 204, (
+        "every state the system lets a subject CREATE, it MUST let them DESTROY. Got "
+        f"{deleted.status_code}: {deleted.text}"
+    )
+
+    remaining_conversations = await _count_rows(app_conn, "conversations", owner)
+    remaining_turns = await _count_rows(app_conn, "conversation_messages", owner)
+    assert remaining_conversations == 0, (
+        f"the row MUST be gone, not merely reported gone; found {remaining_conversations}"
+    )
+    assert remaining_turns == 0, f"and its turn with it; found {remaining_turns}"
+    assert _list_own(client) == [], "and the history MUST be empty again"

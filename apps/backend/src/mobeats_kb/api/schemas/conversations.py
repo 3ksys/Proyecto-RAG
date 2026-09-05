@@ -4,7 +4,7 @@ Spec: conversation-endpoints
   §esquemas-de-conversacion-no-exponen-owner-user-id-ni-org-id
   §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad
   §detalle-de-conversacion-con-turnos-acotados-por-limit
-  §renombrado-autoriza-con-action-read-desvio-declarado
+  §renombrado-de-conversacion-propia-no-exige-permiso-nombrado
 
 WHAT THESE MODELS MUST NEVER DECLARE, AND WHY
 --------------------------------------------
@@ -102,7 +102,7 @@ class ConversationSummaryOut(BaseModel):
 
 
 class ListConversationsResponse(BaseModel):
-    """``GET /projects/{project_id}/conversations``.
+    """``GET /conversations``.
 
     Wrapped in an object rather than returned as a bare array, matching
     ``ListSourcesResponse``: a top-level array cannot grow a sibling field (a
@@ -146,7 +146,7 @@ class ConversationTurnOut(BaseModel):
 
 
 class ConversationDetailResponse(BaseModel):
-    """``GET /projects/{project_id}/conversations/{conversation_id}``.
+    """``GET /conversations/{conversation_id}``.
 
     ``turns`` is ALWAYS ``turn_index`` ascending, and the page is the MOST RECENT
     window: the adapter reads it descending and reverses. Opening a long
@@ -161,7 +161,7 @@ class ConversationDetailResponse(BaseModel):
 
 
 class RenameConversationRequest(BaseModel):
-    """``PATCH /projects/{project_id}/conversations/{conversation_id}`` body.
+    """``PATCH /conversations/{conversation_id}`` body.
 
     ``title`` is stripped BEFORE the length constraints are applied, which is
     what makes ``"   "`` a 422: a bare ``min_length=1`` would accept three
@@ -193,7 +193,7 @@ class RenameConversationRequest(BaseModel):
 
 
 class ShareConversationRequest(BaseModel):
-    """``POST /projects/{project_id}/conversations/{conversation_id}/share`` body.
+    """``POST /conversations/{conversation_id}/share`` body.
 
     ``recipient_user_id`` is the KB's own ``users.id`` — the same id
     ``GET /users/directory`` (design §7 S3b) lists as ``UserDirectoryItem.id`` —

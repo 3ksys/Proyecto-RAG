@@ -58,7 +58,6 @@ describe("ShareConversationFlow", () => {
     mockShare();
     render(
       <ShareConversationFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="Preguntas sobre el roadmap"
         onClose={vi.fn()}
@@ -74,7 +73,6 @@ describe("ShareConversationFlow", () => {
     const mutateAsync = mockShare();
     render(
       <ShareConversationFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="Preguntas sobre el roadmap"
         onClose={vi.fn()}
@@ -97,7 +95,6 @@ describe("ShareConversationFlow", () => {
     mockShare();
     render(
       <ShareConversationFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="Preguntas sobre el roadmap"
         onClose={onClose}
@@ -119,7 +116,6 @@ describe("ShareConversationFlow", () => {
     });
     render(
       <ShareConversationFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="Preguntas sobre el roadmap"
         onClose={vi.fn()}
@@ -145,7 +141,6 @@ describe("ShareConversationFlow", () => {
     });
     render(
       <ShareConversationFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="Preguntas sobre el roadmap"
         onClose={vi.fn()}
@@ -166,7 +161,6 @@ describe("ShareConversationFlow", () => {
     mockShare();
     render(
       <ShareConversationFlow
-        projectId="p-1"
         conversationId="c-1"
         conversationTitle="Preguntas sobre el roadmap"
         onClose={onClose}

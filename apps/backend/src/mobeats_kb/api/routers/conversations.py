@@ -1,62 +1,84 @@
 """Router for the conversation routes (spec ``conversation-endpoints``).
 
-    GET    /conversations                                            <- per PERSON
-    GET    /projects/{project_id}/conversations
-    GET    /projects/{project_id}/conversations/{conversation_id}
-    PATCH  /projects/{project_id}/conversations/{conversation_id}
-    DELETE /projects/{project_id}/conversations/{conversation_id}
+    GET    /conversations                                <- per PERSON
+    GET    /conversations/{conversation_id}
+    PATCH  /conversations/{conversation_id}
+    DELETE /conversations/{conversation_id}
+    POST   /conversations/{conversation_id}/share
 
-WHY THE OWNER-SCOPED ROUTES ARE NESTED UNDER ``/projects/{project_id}`` —
-MECHANICAL, NOT AESTHETIC
+NOT ONE OF THE FIVE CARRIES A COLLECTION IN ITS PATH (Addendum 3,
+§rutas-de-conversacion-propia-sin-coleccion-en-el-path)
 --------------------------------------------------------------------------
-``api/dependencies/rbac.py``'s ``_resolve_project_id`` reads the ``project_id``
-from the path params or from the JSON body, and the existing guardrail
-``test_no_protected_endpoint_allows_optional_project_id`` fails the build for any
-route protected by ``require()`` that has neither. Nesting reuses the
-already-proven ``GET /projects/{project_id}/sources`` shape and touches no
-RBAC code at all.
+Four of them used to be nested under ``/projects/{project_id}/``, and the
+argument for nesting was mechanical: ``_resolve_project_id`` reads the
+``project_id`` from the path or from the JSON body, and a route protected by
+``require()`` with neither is refused by the existing guardrail
+``test_no_protected_endpoint_allows_optional_project_id``. That argument does
+NOT survive, for two independent reasons, and the second one is a defect and
+not a preference:
 
-THE LISTING IS PER PERSON, AND IT HAS TWO OPTIONAL, INDEPENDENT FILTERS (PR3c
-unidad 3.5; the personal one added with UC-P3's contract)
+1. The machinery the prose said did not exist DOES: ``require_scope()``
+   resolves the ``AccessProfile`` against the database BEFORE authorizing and
+   demands no ``project_id`` anywhere in the request.
+2. A titleholder whose authorized set is EMPTY had no legal value for the
+   segment. ``POST /query`` persists conversations for that subject —
+   ``general-query-scope §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error``
+   makes the empty set a LEGAL configuration, not a provisioning error — and
+   the row then showed up in ``GET /conversations``. Opening, renaming or
+   deleting it went through ``require()``, whose
+   ``rbac.authorize(profile, collection_id=…)`` refuses every collection
+   outside the resolved set: with an EMPTY set no value passes, and
+   ``GET /projects`` returns none to put in the URL. That is exactly the state
+   the section further down calls *"actively WRONG"* — a permanently
+   undeletable row — reached through the axis of MEMBERSHIP instead of the
+   axis of named permission.
+
+RETIRING THE SEGMENT WIDENS NOTHING, AND THE ARGUMENT IS ABOUT SETS
+--------------------------------------------------------------------
+* The set of REACHABLE ROWS does not change. Before and after it is *the
+  caller's own*, and ``tenant_owner_isolation_conversations`` (``org_id`` +
+  ``owner_user_id``, ``FORCE``) enforces that in the DATABASE, not here.
+* The check being retired excluded NO attacker. Anybody holding a valid token
+  and ONE collection passed it by naming that collection in the path — this
+  module declared that as an accepted cost. A check that every attacker passes
+  and that only excludes legitimate titleholders is not a defence: it is a
+  filter with its sign inverted.
+* The only set that GROWS is the set of CALLERS who reach what is already
+  theirs.
+
+Keeping the path and ignoring it is NOT an alternative: a segment that neither
+authorizes nor identifies still forces the client to put *something* there, and
+the subject above has nothing to put.
+
+THE LISTING IS PER PERSON, AND ITS ONLY FILTER IS THE PERSONAL PROJECT
 --------------------------------------------------------------------------
-``collection_id`` is where the content lives; ``project_id`` is how the OWNER
-grouped the conversation, and a personal project spans collections by design.
-Neither is an authorization axis — the boundary is RLS on ``owner_user_id`` —
-and they COMPOSE, so filtering by both narrows to the intersection rather than
-one silently winning. Both are query parameters on THIS route; the nested route
-below binds only the collection one, from its path.
-``GET /conversations`` exists WITHOUT a collection segment, and the prose above
-used to argue it could not: *"a GET /conversations/{id} has no body, so it would
-need brand-new RBAC machinery that queries the database BEFORE authorizing"*.
-That machinery EXISTS — ``require_scope()`` resolves the ``AccessProfile``
-against the database before authorizing and demands no ``project_id`` anywhere
-in the request. The premise went false, so the route is now mechanical too.
+``project_id`` here is the OWNER's personal grouper, and a personal project
+spans collections by design. It is not an authorization axis — the boundary is
+RLS on ``owner_user_id`` — so a foreign project can only ever return an empty
+page, never a 403 and never a foreign row.
 
-It is not a convenience. A conversation in General mode has
-``collection_id IS NULL``, and ``_LIST_CONVERSATIONS_SQL`` used to filter
-``c.collection_id = :collection_id`` unconditionally: ``= NULL`` is never true,
-so such a row appeared in NO listing of ANY collection. Without this route,
-unidad 3.5 creates conversations the owner loses the moment the page reloads.
-The product decision was already written down three times in
-``docs/requirements/casos-de-uso-…`` (a project groups conversations from
-DIFFERENT areas; deleting a project returns them to the *historial general del
-usuario*); what was missing was the spec saying so.
+THE COLLECTION FILTER IS RETIRED, AND NO AREA FILTER REPLACES IT (A3.4).
+``/query`` is the only caller of ``insert_conversation`` and writes NO
+``collection_id`` (design.md Addendum 2), so ``collection_id = <uuid>`` against
+NULL is never true and the filter could only ever hit LEGACY rows — an axis
+ageing towards zero. Replacing it with an area filter was considered and
+refused: the whole corpus was swept and no requirement, use case or frame asks
+for a history filtered by area. The area travels as a per-ROW label, which is a
+different thing from a filter. Adding one now would swap an inert axis for
+another one with a new name, no consumer and no index.
 
-``require_org()`` MUST NOT be used there and the reason is a silent failure in
-the wrong direction: it is admin-only, so the route would be green for whoever
-writes it — they test with an admin token — and 403 for every Member, locking a
-person's OWN history behind an administration permission.
+``require_org()`` MUST NOT be used for any of these and the reason is a silent
+failure in the wrong direction: it is admin-only, so the route would be green
+for whoever writes it — they test with an admin token — and 403 for every
+Member, locking a person's OWN history behind an administration permission.
 
-The nested list is THE SAME CALL with its path collection bound as the filter
-(``_list_conversations`` below). Two code paths with the same promise are two
-places to diverge.
-
-COMPOSITION ROOT, SEVEN STEPS, SAME ORDER IN ALL FOUR HANDLERS
+COMPOSITION ROOT, SEVEN STEPS, SAME ORDER IN ALL FIVE HANDLERS
 ---------------------------------------------------------------
-1. ``require()`` — authenticate, authorize, and refuse an empty
-   ``claims.sub`` BEFORE anything else (``require_scope()`` for the
-   person-scoped list; the empty-``sub`` guard lives in every factory, so all
-   of these routes and ``POST /query`` are covered from one place).
+1. ``require_scope()`` — authenticate, authorize, and refuse an empty
+   ``claims.sub`` BEFORE anything else (the empty-``sub`` guard lives in every
+   factory, so all five of these routes and ``POST /query`` are covered from
+   one place, and moving from ``require()`` to ``require_scope()`` therefore
+   preserves that coverage without copying it).
 2. Open the session and the transaction.
 3. Take the connection.
 4. ``set_tenant_guc(conn, claims)`` — BEFORE any business SQL.
@@ -67,25 +89,29 @@ COMPOSITION ROOT, SEVEN STEPS, SAME ORDER IN ALL FOUR HANDLERS
    2's block rather than after it (see the DELETE handler's own docstring).
 
 ``org_id`` and ``sub`` ALWAYS come from the verified claims, never from a body or
-a query string; ``project_id`` comes from the path. The adapter is never a
-singleton: it holds the live transaction's connection.
+a query string. The adapter is never a singleton: it holds the live
+transaction's connection.
 
-ALL FOUR AUTHORIZE WITH NO NAMED PERMISSION -- A RULE, NOT A DEVIATION
------------------------------------------------------------------------
+FOUR OF THE FIVE AUTHORIZE WITH NO NAMED PERMISSION -- A RULE, NOT A DEVIATION
+-------------------------------------------------------------------------------
 This used to be documented as three scattered "declared deviation" notes
 (Q1/D5), one per route. After conversation-hard-delete added a fourth
 owner-scoped handler, the spec states it ONCE, as a rule with no exceptions:
-``autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones`` (design
-D4), covering these four routes plus ``POST /query``.
+``autorizacion-owner-scoped-sin-permiso-nombrado-una-regla-sin-excepciones``
+(design D4), covering these five routes plus ``POST /query``.
 
 PR2b RE-EXPRESSED THE RULE WITHOUT WEAKENING IT. It used to read "these four
 authorize with ``Action.READ``", the bottom tier of a monotone ladder. That
-ladder is gone (see ``RbacService``): the four now pass ``require()`` with NO
-named permission, which says the same thing in the new vocabulary -- the
-authorization decision for these routes is *membership of the collection in the
-caller's resolved set*, and nothing else. It is the ABSENCE of a capability
-axis, not the lowest rung of one, and that distinction is the whole point of the
-new model.
+ladder is gone (see ``RbacService``): the four now pass ``require_scope()``
+with NO named permission, which says the same thing in the new vocabulary --
+the authorization decision for these routes carries NO capability axis at all.
+It is the ABSENCE of a capability axis, not the lowest rung of one, and that
+distinction is the whole point of the new model.
+
+AND THE RULE MUST NOT COME BACK THROUGH THE COLLECTION AXIS (A3). Demanding
+that the caller belong to a collection in order to reach WHAT IS THEIRS
+produces the very same state -- a permanently unreachable row -- through a
+different axis, and for the Miembro of §5.3 it produces it always.
 
 Why demanding a capability here would be actively WRONG, in the terms of the new
 model: the real boundary is ``owner_user_id`` and the DATABASE enforces it
@@ -113,28 +139,21 @@ conversations. "Does not exist" and "belongs to somebody else" MUST be
 indistinguishable from outside, which is why both go through the same generic
 problem+json body.
 
-That does NOT contradict the 403 rule for ``project_id``: a ``project_id``
-outside ``claims.project_ids`` is resolved before touching the database, and
-answering 404 there would leak whether projects of other organizations exist.
-Two different resources, two different answers, both deliberate.
+That does NOT contradict the 403 rule for ``project_id`` on the CONTENT routes:
+a ``project_id`` outside ``claims.project_ids`` is resolved before touching the
+database, and answering 404 there would leak whether projects of other
+organizations exist. Two different resources, two different answers, both
+deliberate — and ``GET|POST /projects/{project_id}/sources`` keep theirs
+unchanged.
 
-THE PATH'S COLLECTION AUTHORIZES THE ROUTE; IT DOES NOT IDENTIFY THE ROW (PR3c)
--------------------------------------------------------------------------------
-Read the two paragraphs above together and the boundary is exact. The
-``project_id`` segment is still a real gate — membership in the caller's
-resolved set, 403 before any SQL — but it is NOT part of the WHERE clause that
-finds the conversation. Since PR3c the adapter identifies a conversation by
-``id`` alone, under the policy's ``org_id`` + ``owner_user_id``.
-
-Consequence, declared rather than discovered later: the owner may read, rename,
-continue and delete THEIR OWN conversation through the path of ANY collection
-they belong to. Accepted, because the resource is the caller's own and because a
-conversation in General mode has ``collection_id IS NULL`` — under the old pair
-it was unreachable by its own owner in every one of those five operations while
-creation kept working. The one place where the row's collection still decides
-something is ``POST .../share``, and there it is read from the SOURCE ROW and
-never from the path: see ``share_conversation`` for the sensitivity downgrade
-that substitution would open.
+NO COLLECTION IDENTIFIES, AUTHORIZES OR PARTITIONS ANYTHING HERE (A3)
+-----------------------------------------------------------------------
+The segment had three jobs and lost all three: identifying the row (the adapter
+identifies by ``id`` under the owner policy since PR3c), being the sensitivity
+boundary (the copy reads the SOURCE ROW's scope, never the path — see
+``share_conversation``), and partitioning the listing (the listing is per
+person). What was left was a membership check against a collection ALIEN to the
+resource, gating a person's access to what is THEIRS. It is gone.
 
 A MALFORMED ``conversation_id`` IS 404 TOO — NEVER 500 AND NEVER 422
 -------------------------------------------------------------------
@@ -158,7 +177,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require, require_scope
+from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require_scope
 from mobeats_kb.api.schemas.conversations import (
     DETAIL_TURNS_DEFAULT_LIMIT,
     DETAIL_TURNS_MAX_LIMIT,
@@ -340,38 +359,28 @@ async def _list_conversations(
     *,
     claims: Claims,
     sm: async_sessionmaker[AsyncSession],
-    collection_id: str | None,
     project_id: str | None,
     limit: int,
 ) -> ListConversationsResponse:
-    """THE listing. Both routes are this function; only the filter differs.
+    """THE listing. ONE route calls it, and there is only one on purpose.
 
-    ``conversation-endpoints``
-    §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad states
-    it as a MUST: *"GET /projects/{project_id}/conversations MUST comportarse
-    exactamente como el listado por persona filtrado por {project_id}, y MUST
-    NOT ser una implementacion distinta: dos caminos con la misma promesa son
-    dos lugares donde divergir."* Sharing the function is what makes that true
-    by construction instead of by two tests agreeing today.
+    ``GET /projects/{project_id}/conversations`` used to be a second caller of
+    this same function with its path collection bound as the filter. A3 does
+    not rename that route, it RETIRES it: a nested listing would be the same
+    promise as the person-scoped listing with a filter, and two paths with the
+    same promise are two places to diverge.
 
-    ``collection_id=None`` does NOT restrict. It is not an authorization axis
-    either way: the boundary is RLS comparing ``owner_user_id`` against
-    ``app.current_user_id``, so filtering by a collection the caller cannot
-    reach can only ever return the caller's own rows or none at all.
-
-    ``project_id`` is the SECOND filter — the caller's own personal grouper —
-    with the same two rules: ``None`` does not restrict, and it is not an
-    authorization axis (a foreign project can only ever return an empty page,
-    never a 403 and never a foreign row). The two axes COMPOSE: a personal
-    project crosses collections by design, so neither may cancel the other.
+    ``project_id`` is the ONLY filter — the caller's own personal grouper.
+    ``None`` does not restrict, and it is NOT an authorization axis: the
+    boundary is RLS comparing ``owner_user_id`` against ``app.current_user_id``,
+    so a foreign project can only ever return an empty page, never a 403 and
+    never a foreign row.
     """
     async with sm() as session, session.begin():
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
         repo = PostgresConversationRepository(conn)  # per-request: holds the txn conn
-        summaries = await repo.list_own(
-            collection_id=collection_id, project_id=project_id, limit=limit
-        )
+        summaries = await repo.list_own(project_id=project_id, limit=limit)
 
     return ListConversationsResponse(conversations=[_to_summary(s) for s in summaries])
 
@@ -388,21 +397,15 @@ async def list_person_conversations(
     limit: int = Query(
         default=LIST_CONVERSATIONS_DEFAULT_LIMIT, gt=0, le=LIST_CONVERSATIONS_MAX_LIMIT
     ),
-    collection_id: str | None = Query(
-        default=None,
-        description=(
-            "Optional collection filter. Absent returns the caller's whole history, "
-            "including General conversations, which belong to no collection."
-        ),
-    ),
     project_id: str | None = Query(
         default=None,
         description=(
-            "Optional personal-project filter — the caller's own grouper, a DIFFERENT axis "
-            "from collection_id, which the two compose over. Present returns only the "
-            "conversations grouped in that project; absent does not restrict. There is "
-            "deliberately no 'ungrouped' mode: conversations leaving a project return to the "
-            "unfiltered history, which is what UC-P3 and UC-P4 ask for."
+            "Optional personal-project filter — the caller's own grouper, and the ONLY "
+            "filter this listing accepts. Present returns only the conversations grouped "
+            "in that project; absent does not restrict. There is deliberately no "
+            "'ungrouped' mode: conversations leaving a project return to the unfiltered "
+            "history, which is what UC-P3 and UC-P4 ask for. There is deliberately no "
+            "collection filter and no area filter either — see A3.4."
         ),
     ),
     authorized: AuthorizedScope = Depends(require_scope()),
@@ -427,66 +430,20 @@ async def list_person_conversations(
     the caller's own conversations are not content: a conversation asked
     against an area whose grant was later revoked is still the caller's own
     history, and hiding it would be a different (and undeclared) product
-    decision. The filter below is the client's, not an authorization axis.
+    decision. That set may also be EMPTY and still legal (§5.3), which is
+    precisely the subject A3 exists for. The filter below is the client's, not
+    an authorization axis.
     """
     return await _list_conversations(
         claims=authorized.claims,
         sm=sm,
-        collection_id=collection_id,
         project_id=project_id,
         limit=limit,
     )
 
 
 @router.get(
-    "/projects/{project_id}/conversations",
-    status_code=200,
-    response_model=ListConversationsResponse,
-    summary="List the caller's own conversations in a collection, most recent activity first",
-    tags=["conversations"],
-    responses=_AUTH_RESPONSES,
-)
-async def list_conversations(
-    project_id: str,
-    limit: int = Query(
-        default=LIST_CONVERSATIONS_DEFAULT_LIMIT, gt=0, le=LIST_CONVERSATIONS_MAX_LIMIT
-    ),
-    claims: Claims = Depends(require()),
-    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
-) -> ListConversationsResponse:
-    """The person-scoped listing FILTERED by the path collection. Nothing else.
-
-    It used to be documented as a PARTITION — *"two projects mean two disjoint
-    lists for the same person"* — and PR3c unidad 3.5 retires that claim, not
-    the filter. The filter is real and the screen of an area needs it; what
-    stops being true is that it is the only way to see a conversation. A
-    project groups conversations from DIFFERENT areas, so a history partitioned
-    by collection cannot return them anywhere.
-
-    The person axis is enforced by the database (the policy compares
-    ``owner_user_id`` against ``app.current_user_id``); the collection is a
-    WHERE clause and MUST NOT be treated as an authorization axis.
-
-    The ordering is maintained by the database, not by the client — a new turn
-    plus the explicit parent touch is what moves a conversation up.
-
-    No named permission (a read-only subject can query, so it has conversations).
-    """
-    # READ THE TWO ARGUMENTS BELOW TOGETHER. This handler's own `project_id`
-    # parameter is the PATH SEGMENT of `/projects/{project_id}`, which names a
-    # COLLECTION -- the column was renamed to `collection_id` and the path was
-    # not. So it binds `collection_id=`, and the PERSONAL grouper is
-    # `project_id=None`: this nested route filters by its path collection and
-    # nothing else. Writing `project_id=project_id` would compile, typecheck,
-    # and silently filter the wrong axis, which is exactly why the port makes
-    # both parameters keyword-only.
-    return await _list_conversations(
-        claims=claims, sm=sm, collection_id=project_id, project_id=None, limit=limit
-    )
-
-
-@router.get(
-    "/projects/{project_id}/conversations/{conversation_id}",
+    "/conversations/{conversation_id}",
     status_code=200,
     response_model=ConversationDetailResponse,
     summary="Read one of the caller's own conversations with a bounded page of its turns",
@@ -494,7 +451,6 @@ async def list_conversations(
     responses=_AUTH_AND_NOT_FOUND_RESPONSES,
 )
 async def get_conversation(
-    project_id: str,
     conversation_id: str,
     limit: int = Query(default=DETAIL_TURNS_DEFAULT_LIMIT, gt=0, le=DETAIL_TURNS_MAX_LIMIT),
     before: int | None = Query(
@@ -504,7 +460,7 @@ async def get_conversation(
             "Exclusive turn_index cursor: return turns strictly below it. turn_index is base 0."
         ),
     ),
-    claims: Claims = Depends(require()),
+    authorized: AuthorizedScope = Depends(require_scope()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> ConversationDetailResponse:
     """Return the conversation and its MOST RECENT page of turns, in ASC order.
@@ -520,12 +476,15 @@ async def get_conversation(
     not parse as a UUID joins that same 404 (see
     ``_canonical_conversation_id``), so the path never becomes a shape oracle.
 
-    Action: READ.
+    ``require_scope()`` with NO named permission, and no collection in the path
+    (A3): reading YOUR OWN conversation cannot be gated on belonging to a
+    collection, or the Miembro of §5.3 — whose authorized set is legitimately
+    empty — could never open what ``POST /query`` just persisted for them.
     """
     canonical_id = _canonical_conversation_id(conversation_id)
     async with sm() as session, session.begin():
         conn = await session.connection()
-        await set_tenant_guc(conn, claims)
+        await set_tenant_guc(conn, authorized.claims)
         repo = PostgresConversationRepository(conn)
         detail = await repo.get_own_detail(canonical_id, limit, before)
 
@@ -535,7 +494,7 @@ async def get_conversation(
 
 
 @router.patch(
-    "/projects/{project_id}/conversations/{conversation_id}",
+    "/conversations/{conversation_id}",
     status_code=200,
     response_model=ConversationSummaryOut,
     summary="Rename one of the caller's own conversations",
@@ -543,10 +502,9 @@ async def get_conversation(
     responses=_AUTH_AND_NOT_FOUND_RESPONSES,
 )
 async def rename_conversation(
-    project_id: str,
     conversation_id: str,
     body: RenameConversationRequest,
-    claims: Claims = Depends(require()),
+    authorized: AuthorizedScope = Depends(require_scope()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> ConversationSummaryOut:
     """Rename the caller's own conversation and return its refreshed summary.
@@ -577,11 +535,15 @@ async def rename_conversation(
     ``None`` from the port ⇒ 404, never 403, for the same existence-oracle reason
     as the read above, and so does an id that does not parse as a UUID (see
     ``_canonical_conversation_id``).
+
+    NO COLLECTION IN THE PATH (A3), same reason as the read: naming one gated
+    the rename of what is YOURS on membership of something else, and the
+    Miembro of §5.3 has no membership to name.
     """
     canonical_id = _canonical_conversation_id(conversation_id)
     async with sm() as session, session.begin():
         conn = await session.connection()
-        await set_tenant_guc(conn, claims)
+        await set_tenant_guc(conn, authorized.claims)
         repo = PostgresConversationRepository(conn)
         summary = await repo.rename(canonical_id, body.title)
 
@@ -602,16 +564,15 @@ _DELETE_RESPONSES: dict[int | str, dict[str, object]] = {
 
 
 @router.delete(
-    "/projects/{project_id}/conversations/{conversation_id}",
+    "/conversations/{conversation_id}",
     status_code=204,
     summary="Permanently delete one of the caller's own conversations and every one of its turns",
     tags=["conversations"],
     responses=_DELETE_RESPONSES,
 )
 async def delete_conversation(
-    project_id: str,
     conversation_id: str,
-    claims: Claims = Depends(require()),
+    authorized: AuthorizedScope = Depends(require_scope()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> Response:
     """Hard-delete the caller's own conversation and ALL of its turns (spec design D1-D5).
@@ -641,15 +602,16 @@ async def delete_conversation(
        predicate, ``RETURNING id::text`` — read back for the reported id, never
        echoed from the caller's raw string (RISK-001).
 
-    THE ``project_id`` OF THE PATH IS NOT AN AXIS OF THIS DELETE (PR3c), and
-    that is declared, not overlooked. It still authorizes the ROUTE — a
-    collection outside ``claims.project_ids`` is a 403 resolved before any SQL
-    runs — but it does not participate in identifying the row, so the owner may
-    delete their own conversation through the path of any collection they belong
-    to. Accepted because the resource is the caller's own, and because it is the
-    only way a General conversation (``collection_id IS NULL``) is deletable at
-    all. What the gate really guarantees is that the two destructive statements
-    identify the SAME row: see
+    THERE IS NO COLLECTION IN THE PATH AT ALL (A3), and the two halves of the
+    old note are what retired it. PR3c had already taken the ``project_id``
+    segment out of the WHERE clause while leaving it authorizing the ROUTE, and
+    declared the consequence: the owner could delete through the path of ANY
+    collection they belonged to. Read together, that says the segment excluded
+    nobody who had ONE collection and excluded ENTIRELY whoever had NONE — the
+    Miembro of §5.3, for whom the only reachable outcome was a permanently
+    undeletable row. What gates this delete is the owner policy, which is what
+    was really gating it all along. What the gate really guarantees is that the
+    two destructive statements identify the SAME row: see
     ``compuerta-de-identidad-con-for-update-antes-de-cualquier-statement-destructivo``
     and the adapter's module docstring for why that symmetry — not a third axis
     — is what prevents the D2 data loss.
@@ -693,11 +655,21 @@ async def delete_conversation(
     satisfy (out of scope here). ``turns_deleted`` comes from
     ``DeletedConversationRef`` — the child delete's own rowcount, already
     read inside the SAME transaction — so no extra query is needed for it.
+
+    THE LINE CARRIES THE ROW'S SCOPE, NOT A COLLECTION (A3). It used to carry
+    the ``project_id`` OF THE PATH, and that segment is gone. Substituting the
+    row's ``collection_id`` would be WORSE than dropping it: ``/query`` binds
+    ``None`` for every conversation it creates, so the field would read
+    ``None`` for 100% of future deletions — a constant audit column is noise
+    that looks like data. ``(scope_kind, area_id)`` is the honest axis
+    (design.md Addendum 2) and it is always populated. Both come back from the
+    parent delete's ``RETURNING``, so they describe the row that was actually
+    destroyed rather than anything the caller supplied.
     """
     canonical_id = _canonical_conversation_id(conversation_id)
     async with sm() as session, session.begin():
         conn = await session.connection()
-        await set_tenant_guc(conn, claims)
+        await set_tenant_guc(conn, authorized.claims)
         repo = PostgresConversationRepository(conn)
         try:
             ref = await repo.delete_own(canonical_id)
@@ -720,9 +692,8 @@ async def delete_conversation(
             # line is the ONLY server-side record that it happened.
             logger.warning(
                 "delete_conversation: turn committed mid-delete (gate invariant broken) "
-                "org_id=%s project_id=%s conversation_id=%s",
-                claims.org_id,
-                project_id,
+                "org_id=%s conversation_id=%s",
+                authorized.claims.org_id,
                 canonical_id,
             )
             raise HTTPException(409, detail=_TURN_COMMITTED_MID_DELETE) from exc
@@ -730,10 +701,12 @@ async def delete_conversation(
             raise HTTPException(404, detail=_NOT_FOUND)
 
     logger.info(
-        "delete_conversation: OK org_id=%s project_id=%s conversation_id=%s turns_deleted=%d",
-        claims.org_id,
-        project_id,
+        "delete_conversation: OK org_id=%s conversation_id=%s scope_kind=%s area_id=%s "
+        "turns_deleted=%d",
+        authorized.claims.org_id,
         ref.id,
+        ref.scope_kind,
+        ref.area_id,
         ref.turns_deleted,
     )
     return Response(status_code=204)
@@ -839,7 +812,7 @@ async def _share_refusal(
 
 
 @router.post(
-    "/projects/{project_id}/conversations/{conversation_id}/share",
+    "/conversations/{conversation_id}/share",
     status_code=201,
     response_model=ShareConversationResponse,
     summary="Copy one of the caller's own conversations to a recipient in the same area and level",
@@ -856,10 +829,9 @@ async def _share_refusal(
     },
 )
 async def share_conversation(
-    project_id: str,
     conversation_id: str,
     body: ShareConversationRequest,
-    claims: Claims = Depends(require("compartir_conversaciones")),
+    authorized: AuthorizedScope = Depends(require_scope("compartir_conversaciones")),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> ShareConversationResponse:
     """Copy the caller's own conversation into a NEW one owned by the recipient (D10, §7 S3b).
@@ -871,6 +843,19 @@ async def share_conversation(
     (``level-access-grants`` §cinco-permisos-de-plataforma-por-area-mas-nivel),
     which is exactly what separates it from the other four routes, where the
     boundary that matters is ``owner_user_id`` under RLS.
+
+    ``require_scope("compartir_conversaciones")`` AND NOT ``require(...)``, AND
+    THE PERMISSION GATE IS NOT WEAKENED (A3). ``require()`` fail-closes without
+    a ``project_id`` and relaxing it is forbidden
+    (``general-query-scope §la-autorizacion-de-scope-es-explicita-y-fail-closed``),
+    so a route with no collection in the path can only use the explicit sister.
+    ``authorize_scope`` evaluates BOTH gates in order — scope membership, then
+    the ``permission_key`` when the operation demands one — and this operation
+    demands one. What changes is WHAT the permission resolves AGAINST: the
+    scope instead of the path's collection. That widens nothing, because the
+    path's collection was the CALLER's choice: a sharer holding the permission
+    in any collection of their set could already name that collection to
+    satisfy the gate. Resolving by scope says out loud what was already true.
 
     WHO MAY RECEIVE is a separate check further down and it is NOT this
     permission: holding ``compartir_conversaciones`` lets you share, it does not
@@ -885,6 +870,19 @@ async def share_conversation(
        FIRST, so a request for a foreign/unknown conversation always 404s
        regardless of the recipient's subject — the checks below never run for a
        conversation the caller could not see anyway.
+
+       THE ORDER IS NORMATIVE AND NOTHING BUT THESE LINES HOLDS IT UP ANY MORE
+       (A4). Under the OLD predicate a data dependency forced it: the check
+       needed ``source.collection_id``, so it COULD NOT run before this read.
+       ``_share_refusal`` takes two ``user_id`` and nothing else, so swapping
+       the two blocks below compiles, typechecks, and turns this endpoint into
+       an EXISTENCE ORACLE — a 403 would confirm to a stranger that somebody
+       else's conversation exists.
+       ``test_share_foreign_conversation_returns_404`` does NOT see that: its
+       recipient is valid, so it passes under both orders.
+       ``test_share_of_a_foreign_conversation_is_404_even_when_the_recipient_is_ineligible``
+       is the one that does, and inverting these two blocks is its named
+       mutation.
     2. ``_share_refusal`` — Area AND Nivel must match EXACTLY
        (``conversation-sharing-area-level``). MUST run, and MUST reject with 403
        and write NOTHING, before any copy is attempted. This is what the two
@@ -904,21 +902,27 @@ async def share_conversation(
     recipient. ``_share_refusal``'s docstring carries the argument for why the
     collection check is now unreachable rather than merely redundant.
 
-    THE DECLARED SCOPE THE COPY CARRIES IS STILL THE SOURCE ROW'S, NEVER THE
-    PATH'S (PR3c), and that half of the fix survives untouched — it just stopped
-    being an AUTHORIZATION input and became FIDELITY. With identity on ``id``
-    alone the URL's collection need not equal the row's, so a copy built from the
-    path would land in a collection whose content it does not carry: the "lying
-    row" ADR-040 rejected. ``share_as_copy`` therefore reproduces all three
-    columns of the source's declared scope — ``collection_id`` (legacy rows),
-    ``scope_kind`` and ``area_id`` (every row since PR3c) — from ``source``.
+    THE DECLARED SCOPE THE COPY CARRIES IS THE SOURCE ROW'S (PR3c), and that
+    half of the fix survives untouched — it just stopped being an AUTHORIZATION
+    input and became FIDELITY. The unnesting takes away the OLD counterfactual:
+    with no ``{project_id}`` in the path there is no "collection of the path" to
+    substitute any more. The wrong value is still reachable by the other route,
+    and it is the one ``POST /query`` binds for every row it creates: ``NULL``.
+    ``share_as_copy`` therefore reproduces all three columns of the source's
+    declared scope — ``collection_id`` (legacy rows), ``scope_kind`` and
+    ``area_id`` (every row since PR3c) — from ``source``.
     """
+    claims = authorized.claims
     canonical_id = _canonical_conversation_id(conversation_id)
     async with sm() as session, session.begin():
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # the SHARER's GUC — phase 1 of the copy
         repo = PostgresConversationRepository(conn)
 
+        # STEP 1 BEFORE STEP 2, AND THE ORDER IS THE WHOLE GUARD. See point 1
+        # of the docstring: nothing but this sequence keeps the endpoint from
+        # answering 403 — and therefore "it exists" — for somebody else's
+        # conversation.
         source = await repo.find_own_for_share(canonical_id)
         if source is None:
             raise HTTPException(404, detail=_NOT_FOUND)

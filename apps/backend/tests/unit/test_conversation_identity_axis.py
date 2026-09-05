@@ -28,10 +28,22 @@ THE POSITIVE CONTROL IS THE POINT OF THE SECOND TEST
 ----------------------------------------------------
 "No statement names ``collection_id``" would also pass if somebody deleted the
 column from the module entirely — including from the two INSERTs that populate
-it and from the listing filter, which is the whole purpose of the listing query.
-So the collection-axis test asserts BOTH directions: absent from the seven
-IDENTITY predicates, and still present in the three statements where the column
-means membership or filtering.
+it and from the share source read that reproduces it into the copy. So the
+collection-axis test asserts BOTH directions: absent from the seven IDENTITY
+predicates, and still present in the three statements where the column means
+membership or fidelity.
+
+A3.4 MOVED ``_LIST_CONVERSATIONS_SQL`` OUT OF THE POSITIVE HALF, AND THAT IS NOT
+A WEAKENING
+--------------------------------------------------------------------------------
+It used to be listed as a statement that legitimately FILTERS by the column.
+The requirement retires that filter without replacement — ``/query`` is the only
+caller of ``insert_conversation`` and writes no ``collection_id``, so the
+predicate could only ever match legacy rows. The statement therefore moves to
+the third list below, which asserts the column is ABSENT: it is not enough for
+the filter to be defaulted to NULL, because a predicate that is always true is
+invisible to every behavioural test and is exactly how the inert axis would come
+back.
 """
 
 from __future__ import annotations
@@ -54,14 +66,25 @@ _IDENTITY_STATEMENTS = (
 )
 
 #: Where ``collection_id`` legitimately survives. The two INSERTs WRITE the
-#: membership column; the listing FILTERS by it, which is what the listing is
-#: for. Removing it from any of these would not be "finishing the axis move", it
-#: would be a different (and wrong) change.
+#: membership column; ``_FIND_OWN_FOR_SHARE_SQL`` PROJECTS it so the copy lands
+#: where the source row lives (fidelity, not authorization — see PR5). Removing
+#: it from any of these would not be "finishing the axis move", it would be a
+#: different (and wrong) change.
+#:
+#: ``_FIND_OWN_FOR_SHARE_SQL`` is in BOTH this list and the identity one, and
+#: that is the point: its WHERE clause must not name the column while its
+#: SELECT list must.
 _MEMBERSHIP_STATEMENTS = (
     "_INSERT_CONVERSATION_SQL",
     "_INSERT_SHARED_CONVERSATION_SQL",
-    "_LIST_CONVERSATIONS_SQL",
+    "_FIND_OWN_FOR_SHARE_SQL",
 )
+
+#: Statements from which the column is RETIRED, asserted by absence (A3.4).
+#: ``_LIST_CONVERSATIONS_SQL`` moved here from ``_MEMBERSHIP_STATEMENTS``: its
+#: collection filter is gone and no area filter replaces it, so the honest
+#: assertion is that neither name appears at all.
+_RETIRED_COLLECTION_STATEMENTS = ("_LIST_CONVERSATIONS_SQL",)
 
 #: Everything that can END a WHERE clause in this module's statements.
 _WHERE_TERMINATORS = ("FOR UPDATE", "RETURNING", "ORDER BY", "LIMIT", ")")
@@ -160,24 +183,51 @@ def test_no_identity_predicate_names_the_collection_axis() -> None:
 
     for name in _MEMBERSHIP_STATEMENTS:
         assert "collection_id" in _sql(name), (
-            f"{name} MUST keep collection_id: it WRITES the membership column or FILTERS "
-            f"the listing by it. Removing it there is not part of the identity-axis move."
+            f"{name} MUST keep collection_id: it WRITES the membership column, or PROJECTS "
+            f"it so a shared copy lands where its source row lives. Removing it there is not "
+            f"part of the identity-axis move."
+        )
+
+    for name in _RETIRED_COLLECTION_STATEMENTS:
+        statement = _sql(name)
+        assert "collection_id" not in statement, (
+            f"{name} MUST NOT name collection_id at all (A3.4): the filter is RETIRED, not "
+            f"defaulted to NULL. A predicate left in place with NULL bound is always true, so "
+            f"no behavioural test can see it and the inert axis comes back by copy-paste. "
+            f"Got: {statement!r}"
+        )
+        assert "area_id" not in statement, (
+            f"{name} MUST NOT gain an area filter either (A3.4): no requirement, use case or "
+            f"frame asks for a history filtered by area, and adding one would swap an inert "
+            f"axis for another with a new name. Got: {statement!r}"
         )
 
 
-def test_the_share_source_read_projects_the_collection_of_the_row() -> None:
-    """spec §compartir…: the collection that governs a share comes from the SOURCE ROW.
+def test_the_share_source_read_projects_the_whole_declared_scope_of_the_row() -> None:
+    """spec §Scenario: la lectura de la fila origen proyecta su scope declarado completo (A4).
 
-    Without the ``(id, collection_id)`` pair, reading the conversation by ``id``
-    no longer forces the path to equal the row's collection — so a sharer with
-    access to a restricted collection and to a permissive one could
-    ``POST /projects/LOW/conversations/{id-in-HIGH}/share`` and land HIGH's
-    content in LOW. Projecting ``collection_id`` here is what lets BOTH the
-    recipient check and the copy's destination read the same, correct value; the
-    behavioural pair lives in ``test_conversation_sharing.py``.
+    Re-pointed from ``test_the_share_source_read_projects_the_collection_of_the_row``,
+    which asserted ``collection_id`` ALONE and whose docstring attributed the
+    projection to the RECIPIENT CHECK — a reason PR5 retired. The recipient is
+    now decided by exact (Area, Nivel) and no collection participates in that
+    decision at all.
+
+    What survives is FIDELITY OF THE COPY'S DESTINATION, and it covers three
+    columns rather than one. Without ``scope_kind``/``area_id`` in the
+    projection, ``share_as_copy`` cannot name them and every copy is born
+    ``('general', NULL)`` — the WIDEST scope, with no symptom until something
+    reads it.
+
+    This guard is TEXTUAL because the two behavioural halves
+    (``test_shared_copy_preserves_the_source_scope_kind_and_area`` and
+    ``test_share_a_general_conversation_succeeds_for_the_same_area_and_level``)
+    are integration tests that SELF-SKIP without Docker: without this assertion,
+    dropping ``scope_kind`` from the projection leaves the suite green on any
+    machine with no daemon.
     """
-    statement = _sql("_FIND_OWN_FOR_SHARE_SQL")
-    assert "collection_id" in statement.split(" FROM ")[0], (
-        "the share source read MUST project collection_id alongside id and title; "
-        f"got {statement!r}"
-    )
+    projection = _sql("_FIND_OWN_FOR_SHARE_SQL").split(" FROM ")[0]
+    for column in ("id", "title", "collection_id", "scope_kind", "area_id"):
+        assert column in projection, (
+            f"the share source read MUST project the row's whole declared scope so the copy "
+            f"can reproduce it verbatim; {column!r} is missing from {projection!r}"
+        )

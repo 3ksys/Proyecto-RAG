@@ -6,7 +6,8 @@
  * ROUTES
  * ---------------------------------------------------------------------------
  * A General conversation has no collection, so there is no legal value for the
- * `{project_id}` segment of `/projects/{project_id}/conversations/...` and the
+ * `{project_id}` segment of the RETIRED `/projects/{project_id}/conversations/...`
+ * (A3) and the
  * grouping would be unreachable through it. The spec requires exactly that
  * case: *"un proyecto agrupa conversaciones de distintas áreas, incluidas
  * conversaciones en modo General"*.

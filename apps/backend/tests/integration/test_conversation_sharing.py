@@ -1,7 +1,7 @@
 """Integration tests: ``POST .../conversations/{id}/share`` (design.md §7 S3b, D10).
 
 Spec: conversation-endpoints
-  §compartir-conversacion-copia-verificando-acceso-del-destinatario-a-la-collection
+  §compartir-conversacion-copia-con-el-scope-declarado-de-la-fila-origen
 Spec: conversation-persistence
   §compartir-copia-preserva-la-secuencia-de-turn-index-sin-reusar-el-writer-normal
   §shared-by-user-id-columna-de-procedencia-en-la-copia
@@ -375,8 +375,14 @@ def _claims(*, sub: str, project_ids: tuple[str, ...], role: str = "analyst") ->
     return make_claims(_ORG_ID, project_ids, roles=dict.fromkeys(project_ids, role), sub=sub)
 
 
-def _share_path(project_id: str, conversation_id: str) -> str:
-    return f"/projects/{project_id}/conversations/{conversation_id}/share"
+def _share_path(conversation_id: str) -> str:
+    """``POST /conversations/{id}/share`` — no collection in the path (A3).
+
+    The ``project_id`` argument is gone with the segment. It was how the
+    "shared through another collection's path" scenarios expressed themselves,
+    and those requests are simply not constructible any more.
+    """
+    return f"/conversations/{conversation_id}/share"
 
 
 async def _conversation_count_for_owner(app_conn: AsyncConnection, *, owner_user_id: str) -> int:
@@ -428,10 +434,15 @@ async def _read_shared_by(
 # ---------------------------------------------------------------------------
 
 
-async def test_share_conversation_with_recipient_having_project_access_creates_copy(
+async def test_share_creates_the_copy_when_area_and_level_match(
     owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
 ) -> None:
-    """spec §Scenario: compartir a un destinatario con acceso a la collection crea la copia.
+    """spec §Scenario: compartir a un destinatario del mismo Área y Nivel crea la copia (A4).
+
+    RENAMED from ``test_share_conversation_with_recipient_having_project_access_creates_copy``.
+    Same property, same body: the old name names the predicate PR5 RETIRED and
+    therefore LIES about what the test verifies, which is the exact shape of
+    defect this repo has already paid for three times.
 
     PR5: THE SHARER NOW NEEDS A SUBJECT TOO, and that is the predicate change,
     not a fixture tweak. Sharing is no longer "does the recipient reach this
@@ -460,7 +471,7 @@ async def test_share_conversation_with_recipient_having_project_access_creates_c
 
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     resp = client.post(
-        _share_path(project_id, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
@@ -479,10 +490,18 @@ async def test_share_conversation_with_recipient_having_project_access_creates_c
     assert original_shared_by is None
 
 
-async def test_share_conversation_to_recipient_without_project_access_rejected_and_writes_nothing(
+async def test_share_to_a_rejected_recipient_writes_nothing(
     owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
 ) -> None:
-    """spec §Scenario: compartir sin acceso a la collection es rechazado y no inserta nada (R11).
+    """spec §Scenario: un destinatario que el predicado rechaza no deja ninguna fila escrita (A4).
+
+    RENAMED from
+    ``test_share_conversation_to_recipient_without_project_access_rejected_and_writes_nothing``.
+    Same body; the old name describes the retired predicate, and its own
+    docstring already said so — *"the name is now older than the predicate"*.
+    What this scenario contributes is the TRANSACTIONAL half: WHAT causes a
+    refusal is fixed by ``conversation-sharing-area-level``; here it is fixed
+    that the refusal happens BEFORE any write.
 
     NAMED MUTATION (task 5.6): removing the recipient check before the INSERT
     MUST make this test fail — the FK ``(project_id, org_id)`` on
@@ -523,7 +542,7 @@ async def test_share_conversation_to_recipient_without_project_access_rejected_a
 
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     resp = client.post(
-        _share_path(project_id, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
@@ -557,12 +576,62 @@ async def test_share_foreign_conversation_returns_404(
 
     client = client_factory(_claims(sub=caller, project_ids=(project_id,)))
     resp = client.post(
-        _share_path(project_id, strangers_conversation),
+        _share_path(strangers_conversation),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
 
     assert resp.status_code == 404, resp.text
+
+
+async def test_share_of_a_foreign_conversation_is_404_even_when_the_recipient_is_ineligible(
+    owner_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: una conversación ajena responde 404 aunque el destinatario sea inválido (A4).
+
+    THE ORDER OF THE TWO CHECKS STOPPED BEING HELD UP BY THE DATA, AND THIS IS
+    THE ONLY TEST THAT CAN SEE IT.
+
+    Under the OLD predicate the order was forced by a data dependency: the
+    recipient check needed ``source.collection_id``, so it COULD NOT run before
+    ``find_own_for_share``. ``_share_refusal`` takes two ``user_id`` and nothing
+    else, so today only the ORDER OF THE LINES in ``share_conversation`` keeps
+    it. Swap the two blocks and the endpoint compiles, typechecks, and becomes
+    an EXISTENCE ORACLE: a 403 confirms to a stranger that somebody else's
+    conversation exists.
+
+    ``test_share_foreign_conversation_returns_404`` right above does NOT see
+    that — its recipient is VALID, so it passes under both orders. This one
+    makes BOTH checks fail at once and demands the 404, which only the correct
+    order can produce. It is the named mutation for that inversion.
+
+    The recipient here has no subject at all, which is the cheapest ineligible
+    shape and is also the normal state of a freshly self-provisioned account.
+    """
+    project_id = await _insert_project(owner_conn, name="Foreign share, bad recipient")
+    caller = await _insert_user(owner_conn, email="caller-oracle@example.com")
+    stranger = await _insert_user(owner_conn, email="stranger-oracle@example.com")
+    # NO subject for the recipient: `_share_refusal` refuses this one on its own,
+    # so if it ran FIRST the answer would be 403 and the 404 below would fail.
+    ineligible = await _insert_user(owner_conn, email="ineligible-oracle@example.com")
+    await _insert_collection_grant(owner_conn, user_id=caller, project_id=project_id)
+
+    strangers_conversation = await _seed_conversation(
+        owner_conn, owner_user_id=stranger, project_id=project_id, title="Not the caller's"
+    )
+
+    client = client_factory(_claims(sub=caller, project_ids=(project_id,)))
+    resp = client.post(
+        _share_path(strangers_conversation),
+        json={"recipient_user_id": ineligible},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 404, (
+        "a conversation the caller cannot see MUST answer 404 REGARDLESS of the recipient: "
+        "answering 403 would confirm that somebody else's conversation exists, which is the "
+        f"existence oracle the ordering exists to prevent. Got {resp.status_code}: {resp.text}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -614,7 +683,7 @@ async def test_shared_conversation_copy_preserves_turn_index_sequence(
 
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     share_resp = client.post(
-        _share_path(project_id, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
@@ -622,9 +691,7 @@ async def test_shared_conversation_copy_preserves_turn_index_sequence(
     copy_id = share_resp.json()["id"]
 
     recipient_client = client_factory(_claims(sub=recipient, project_ids=(project_id,)))
-    detail_resp = recipient_client.get(
-        f"/projects/{project_id}/conversations/{copy_id}", headers=_BEARER
-    )
+    detail_resp = recipient_client.get(f"/conversations/{copy_id}", headers=_BEARER)
     assert detail_resp.status_code == 200, detail_resp.text
     turns = detail_resp.json()["turns"]
 
@@ -664,7 +731,7 @@ async def test_shared_conversation_copy_preserves_null_answer_turn(
 
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     share_resp = client.post(
-        _share_path(project_id, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
@@ -672,9 +739,7 @@ async def test_shared_conversation_copy_preserves_null_answer_turn(
     copy_id = share_resp.json()["id"]
 
     recipient_client = client_factory(_claims(sub=recipient, project_ids=(project_id,)))
-    detail_resp = recipient_client.get(
-        f"/projects/{project_id}/conversations/{copy_id}", headers=_BEARER
-    )
+    detail_resp = recipient_client.get(f"/conversations/{copy_id}", headers=_BEARER)
     turns = detail_resp.json()["turns"]
     assert len(turns) == 1
     assert turns[0]["answer"] is None, "a NULL answer MUST be copied as NULL, not dropped or faked"
@@ -708,7 +773,7 @@ async def test_shared_conversation_copy_records_shared_by_user_id(
 
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     resp = client.post(
-        _share_path(project_id, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
@@ -780,7 +845,7 @@ async def test_recipient_can_continue_shared_copy_without_affecting_original(
 
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     resp = client.post(
-        _share_path(project_id, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
@@ -933,44 +998,45 @@ async def _read_collection_id(
 
 # ---------------------------------------------------------------------------
 # PR3c/PR5 — the DECLARED SCOPE the copy carries comes from the SOURCE ROW
-# (spec §compartir-conversacion-copia-verificando-acceso-del-destinatario-a-la-collection
+# (spec §compartir-conversacion-copia-con-el-scope-declarado-de-la-fila-origen
 #  for the collection half; `conversation-sharing-area-level` for the predicate)
 # ---------------------------------------------------------------------------
 
 
-async def test_share_copy_takes_collection_id_from_the_source_row_not_the_path(
+async def test_share_copy_takes_the_collection_id_of_the_source_row(
     owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
 ) -> None:
-    """spec §Scenario: el collection_id de la copia sale de la fila origen, no del path.
+    """spec §Scenario: el collection_id de la copia sale de la fila origen (A4).
 
-    THE POSITIVE CONTROL, and it is not optional: without it an implementation
-    that answers 403 to every cross-path share would pass every negative case
-    in this file perfectly. Here the share is legal, so the correct answer is
-    201 — and the assertion that carries the weight is where the copy landed.
+    RE-POINTED from ``test_share_copy_takes_collection_id_from_the_source_row_not_the_path``,
+    whose body shared a row living in ``col-1`` THROUGH the path of ``col-2``.
+    With the route unnested that request is NOT EXPRESSIBLE: there is no
+    collection in the path to contrast the row's against.
 
-    PR5 CHANGED THE FIXTURE, AND THE REASON IS THE PREDICATE, NOT CONVENIENCE.
-    The two people used to sit on DIFFERENT Niveles with deliberately identical
-    grants, so that "B reaches col-1" was B's own fact and not an accident of
-    A's. Under Area+Nivel that arrangement is a 403 before the copy is ever
-    attempted, and — more to the point — it is now UNREPRESENTABLE as a legal
-    share: two subjects that match exactly on Area and Nivel are the SAME
-    ``area_levels`` row, so their grant sets are identical BY CONSTRUCTION, not
-    by coincidence. Both therefore sit on the collection's own Nivel 1, widened
-    once to col-2.
+    SO THE WRONG VALUE TO EXCLUDE CHANGES, AND THE NEW ONE IS THE REACHABLE ONE.
+    It is ``NULL`` — precisely what ``POST /query`` binds for every conversation
+    it creates (design.md Addendum 2), and therefore what a writer that stopped
+    naming the column would produce. The source row is a LEGACY one, the only
+    kind that carries a collection at all any more, which is why it is seeded
+    directly rather than through the API.
+
+    THE POSITIVE CONTROL SURVIVES INTACT, and it is not optional: without it an
+    implementation that answers 403 to every share would pass every negative
+    case in this file perfectly. Here the share is legal, so the correct answer
+    is 201 — and the assertion that carries the weight is where the copy landed.
+
+    Both people sit on col-1's OWN Nivel 1 — the same ``area_levels`` row, which
+    is what "same Area and same Nivel" means. Under Area+Nivel any other
+    arrangement is a 403 before the copy is attempted, and is in fact
+    UNREPRESENTABLE as a legal share: two subjects that match exactly resolve to
+    the same row, so their grant sets are identical BY CONSTRUCTION.
     """
     col_1 = await _insert_project(owner_conn, name="Source collection")
-    col_2 = await _insert_project(owner_conn, name="Path collection")
     sharer = await _insert_user(owner_conn, email="sharer-source-row@example.com")
     recipient = await _insert_user(owner_conn, email="recipient-source-row@example.com")
 
-    # Both on col-1's OWN Nivel 1 — the same `area_levels` row, which is what
-    # "same Area and same Nivel" means — widened once to col-2's area. Widening
-    # the shared Nivel widens both, and here that is the POINT rather than the
-    # hazard `_grant_on_a_private_level` warns about: the predicate demands they
-    # be indistinguishable.
     await _insert_collection_grant(owner_conn, user_id=sharer, project_id=col_1)
     await _insert_collection_grant(owner_conn, user_id=recipient, project_id=col_1)
-    await _grant_extra_collection(owner_conn, user_id=sharer, project_id=col_2)
 
     conversation_id = await _seed_conversation(
         owner_conn, owner_user_id=sharer, project_id=col_1, title="Lives in col-1"
@@ -983,9 +1049,9 @@ async def test_share_copy_takes_collection_id_from_the_source_row_not_the_path(
         question="q0",
     )
 
-    client = client_factory(_claims(sub=sharer, project_ids=(col_1, col_2)))
+    client = client_factory(_claims(sub=sharer, project_ids=(col_1,)))
     resp = client.post(
-        _share_path(col_2, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
@@ -997,8 +1063,13 @@ async def test_share_copy_takes_collection_id_from_the_source_row_not_the_path(
         app_conn, owner_user_id=recipient, conversation_id=copy_id
     )
     assert copy_collection == col_1, (
-        "the copy MUST be created in the SOURCE ROW's collection, never in the path's — "
-        f"expected {col_1}, got {copy_collection}"
+        "the copy MUST carry the SOURCE ROW's collection, read from the row and not left to "
+        f"the column default — expected {col_1}, got {copy_collection}"
+    )
+    assert copy_collection is not None, (
+        "and specifically MUST NOT be NULL: NULL is what POST /query binds for every "
+        "conversation it creates, so a writer that stopped naming the column would produce "
+        "exactly that and no other assertion in this file would see it"
     )
 
 
@@ -1280,7 +1351,7 @@ async def test_share_succeeds_for_same_area_and_level(
 
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     resp = client.post(
-        _share_path(project_id, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
@@ -1332,7 +1403,7 @@ async def test_share_rejected_for_same_area_different_level(
 
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     resp = client.post(
-        _share_path(project_id, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
@@ -1386,7 +1457,7 @@ async def test_share_rejected_for_same_level_different_area(
 
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     resp = client.post(
-        _share_path(project_id, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
@@ -1431,7 +1502,7 @@ async def test_share_with_admin_is_rejected(
 
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     resp = client.post(
-        _share_path(project_id, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": admin},
         headers=_BEARER,
     )
@@ -1476,7 +1547,7 @@ async def test_share_forbidden_when_permission_is_off(
     # "`compartir_conversaciones` destildado" in the vocabulary this harness speaks.
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,), role="viewer"))
     resp = client.post(
-        _share_path(project_id, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
@@ -1528,7 +1599,7 @@ async def test_shared_copy_preserves_the_source_scope_kind_and_area(
 
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     resp = client.post(
-        _share_path(project_id, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
@@ -1578,7 +1649,7 @@ async def test_share_a_general_conversation_succeeds_for_the_same_area_and_level
 
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     resp = client.post(
-        _share_path(project_id, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
@@ -1711,7 +1782,7 @@ async def test_shared_conversation_survives_recipient_level_change(
 
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     share_resp = client.post(
-        _share_path(project_id, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
@@ -1722,9 +1793,7 @@ async def test_shared_conversation_survives_recipient_level_change(
     await _assign_level(owner_conn, user_id=recipient, level_id=level_2)
 
     recipient_client = client_factory(_claims(sub=recipient, project_ids=(project_id,)))
-    detail = recipient_client.get(
-        f"/projects/{project_id}/conversations/{copy_id}", headers=_BEARER
-    )
+    detail = recipient_client.get(f"/conversations/{copy_id}", headers=_BEARER)
     assert detail.status_code == 200, (
         "the shared copy MUST remain accessible after the recipient changes Nivel — "
         f"got {detail.status_code}: {detail.text}"
@@ -1786,7 +1855,7 @@ async def test_snapshot_does_not_grant_new_retrieval_access(
     )
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     share_resp = client.post(
-        _share_path(project_id, conversation_id),
+        _share_path(conversation_id),
         json={"recipient_user_id": recipient},
         headers=_BEARER,
     )
@@ -1806,9 +1875,7 @@ async def test_snapshot_does_not_grant_new_retrieval_access(
     )
 
     recipient_client = client_factory(_claims(sub=recipient, project_ids=(project_id,)))
-    detail = recipient_client.get(
-        f"/projects/{project_id}/conversations/{copy_id}", headers=_BEARER
-    )
+    detail = recipient_client.get(f"/conversations/{copy_id}", headers=_BEARER)
     assert detail.status_code == 200, (
         "the preserved access MUST be exactly the already-shared conversation, and it "
         f"MUST still be readable — got {detail.status_code}: {detail.text}"

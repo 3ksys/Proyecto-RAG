@@ -115,14 +115,13 @@ describe("chat/[conversationId]/page.tsx — conversation detail route (unit 11)
     render(<ChatConversationPage params={{ conversationId: "c-1" }} />);
 
     // conversationId="c-1" (a real route id) must never resume the latest
-    // conversation. PR3c removed the hook's parameter, so the property is
-    // asserted where it is observable: the route id is what the panel loads, and
-    // the resolved latest conversation is never loaded.
-    expect(useConversationTurns).toHaveBeenCalledWith("proj-test", "c-1");
-    expect(useConversationTurns).not.toHaveBeenCalledWith(
-      expect.anything(),
-      "c-latest"
-    );
+    // conversation. PR3c removed the hook's `projectId` parameter and A3 removed
+    // the collection segment it addressed, so the hook now takes the
+    // conversation id ALONE — and the property is still asserted where it is
+    // observable: the route id is what the panel loads, and the resolved latest
+    // conversation is never loaded.
+    expect(useConversationTurns).toHaveBeenCalledWith("c-1");
+    expect(useConversationTurns).not.toHaveBeenCalledWith("c-latest");
   });
 
   it("test_chat_detail_page_does_not_import_two_pane_layout_or_documents_sidebar", () => {
