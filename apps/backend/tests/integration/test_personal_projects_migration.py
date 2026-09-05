@@ -88,6 +88,12 @@ ORG_A = str(uuid.uuid4())
 ORG_B = str(uuid.uuid4())
 OWNER_A = "auth0|pp-owner-a"
 OWNER_B = "auth0|pp-owner-b"
+#: ONE person, TWO organizations, SAME identifier. ``owner_user_id`` is the IdP
+#: subject, and that string does not change when the same person acts inside
+#: another tenant - so it cannot tell the two apart and ``org_id`` is the only
+#: axis left. Used by
+#: ``test_the_same_person_in_two_organizations_cannot_see_their_other_orgs_project``.
+OWNER_IN_BOTH_ORGS = "auth0|pp-owner-in-both-orgs"
 
 
 # ---------------------------------------------------------------------------
@@ -623,6 +629,62 @@ async def test_another_user_in_the_same_org_cannot_read_or_write_a_foreign_proje
     assert "row-level security" in str(excinfo.value).lower(), (
         "WITH CHECK must reject a row owned by somebody else — that is what makes "
         f"sharing impossible rather than merely unlikely. Got: {excinfo.value}"
+    )
+
+
+async def test_the_same_person_in_two_organizations_cannot_see_their_other_orgs_project(
+    app_conn: AsyncConnection, seeded_orgs: None
+) -> None:
+    """The ORG axis of the policy, varied ALONE - the half this file was missing.
+
+    ``test_another_user_in_the_same_org_cannot_read_or_write_a_foreign_project``
+    already varies the PERSON axis alone (same ``ORG_A``, two owners), so that
+    term is covered behaviourally. The organization term was not: the only other
+    place ``ORG_B`` appears is
+    ``test_a_conversation_cannot_be_attached_to_another_orgs_project``, and what
+    refuses the row there is the COMPOSITE FOREIGN KEY, which is not subject to
+    RLS at all. Drop the ``org_id`` term from
+    ``tenant_owner_isolation_personal_projects`` and nothing in this file
+    observed it - only the CATALOGUE assertion in
+    ``test_personal_projects_policy_closes_both_axes_with_an_identical_with_check``
+    reads the policy TEXT, and reading a policy is a different claim from
+    watching it refuse a row.
+
+    The reader here is the SAME ``owner_user_id`` on both passes, so the person
+    term cannot explain the zero, and the positive control first proves the row
+    is reachable at all - otherwise any accidental zero would read as isolation.
+    """
+    del seeded_orgs
+    async with app_conn.begin():
+        await _set_gucs(app_conn, ORG_A, OWNER_IN_BOTH_ORGS)
+        project_id = await _insert_project(
+            app_conn, org_id=ORG_A, owner_user_id=OWNER_IN_BOTH_ORGS, name="same person, org A"
+        )
+
+    # POSITIVE control: the same person, the SAME organization, sees the row.
+    async with app_conn.begin():
+        await _set_gucs(app_conn, ORG_A, OWNER_IN_BOTH_ORGS)
+        own = (
+            await app_conn.execute(
+                sa.text("SELECT 1 FROM personal_projects WHERE id = :id"), {"id": project_id}
+            )
+        ).fetchall()
+    assert own, (
+        "positive control: the owner MUST see their own project inside their own organization. "
+        "Without it the zero below would prove nothing."
+    )
+
+    # NEGATIVE: one axis different - the SAME person, scoped to organization B.
+    async with app_conn.begin():
+        await _set_gucs(app_conn, ORG_B, OWNER_IN_BOTH_ORGS)
+        foreign = (
+            await app_conn.execute(
+                sa.text("SELECT 1 FROM personal_projects WHERE id = :id"), {"id": project_id}
+            )
+        ).fetchall()
+    assert not foreign, (
+        "the same person, scoped to organization B, read their organization A project. "
+        "The personal_projects policy lost its org_id term."
     )
 
 

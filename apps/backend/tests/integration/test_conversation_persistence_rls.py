@@ -114,6 +114,13 @@ PROJECT_B1 = str(uuid.uuid4())
 OWNER_A = "auth0|owner-a"
 OWNER_B = "auth0|owner-b"
 OWNER_ORG_B = "auth0|owner-in-org-b"
+#: ONE person, TWO organizations, and the SAME identifier in both. When
+#: ``owner_user_id`` is the IdP subject that is what actually happens: the
+#: person's subject string does not change when they act inside another tenant,
+#: so ``owner_user_id`` cannot tell the two apart and ``org_id`` is the only
+#: axis left. Used by
+#: ``test_the_same_person_in_two_organizations_is_isolated_by_org_id_alone``.
+OWNER_IN_BOTH_ORGS = "auth0|owner-in-both-orgs"
 
 #: A fixed stamp for the entities. Neither column is ever persisted from Python
 #: (both are DB-generated), so the value is irrelevant and saying so here stops
@@ -409,6 +416,103 @@ async def test_owner_a_cannot_read_owner_b_conversation_or_messages_same_org(
     assert via_adapter is None, (
         "the adapter must report the foreign conversation as absent, so the router answers 404 "
         "instead of confirming it exists"
+    )
+
+
+async def test_the_same_person_in_two_organizations_is_isolated_by_org_id_alone(
+    app_conn: AsyncConnection,
+) -> None:
+    """spec §Scenario: aislamiento por organizacion - the ORG axis, varied ALONE.
+
+    ``test_conversations_rls_isolates_orgs`` above cannot prove this, and that is
+    a MEASUREMENT and not a suspicion: delete the ``org_id`` term from
+    ``tenant_owner_isolation_conversations`` and that test still passes. It seeds
+    as ``(ORG_A, OWNER_A)`` and reads as ``(ORG_B, OWNER_ORG_B)``, so BOTH axes
+    move at once and the surviving ``owner_user_id`` term explains the zero by
+    itself. The organization axis is never exercised there.
+
+    Here exactly ONE axis moves. The reader is the SAME ``owner_user_id`` string
+    on both passes, which is not a contrivance: a person who belongs to two
+    organizations carries the same IdP subject into both, and in that case
+    ``org_id`` is the ONLY thing between the two tenants.
+
+    The POSITIVE control is the half that stops the mirror defect. A test that
+    returns zero for any reason - a mis-seeded row, a rolled-back transaction, a
+    typo in the id - reads exactly like isolation. Asserting first that the same
+    person in the SAME organization DOES see the row is what makes the zero below
+    attributable to the policy.
+
+    Parent and child are asserted separately for the same reason
+    ``test_owner_a_cannot_read_owner_b_conversation_or_messages_same_org`` does
+    it: ``conversation_messages`` carries its own ``org_id`` and its own copy of
+    the policy, so the parent can stay hidden while the child leaks the whole
+    transcript.
+    """
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_IN_BOTH_ORGS, PROJECT_A1))
+        repo = PostgresConversationRepository(app_conn)
+        conversation_id = await repo.insert_conversation(
+            _a_conversation(ORG_A, PROJECT_A1, OWNER_IN_BOTH_ORGS, "same person, org A")
+        )
+        inserted = await repo.insert_message(_a_message(ORG_A, OWNER_IN_BOTH_ORGS, conversation_id))
+        message_id = inserted.id
+
+    # POSITIVE CONTROL - same person, SAME organization. Both rows are reachable.
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_IN_BOTH_ORGS, PROJECT_A1))
+        own_parent = (
+            await app_conn.execute(
+                sa.text("SELECT id::text FROM conversations WHERE id = :cid"),
+                {"cid": conversation_id},
+            )
+        ).fetchall()
+        own_child = (
+            await app_conn.execute(
+                sa.text("SELECT id::text FROM conversation_messages WHERE id = :mid"),
+                {"mid": message_id},
+            )
+        ).fetchall()
+        own_detail = await PostgresConversationRepository(app_conn).get_own_detail(
+            conversation_id, 50, None
+        )
+
+    assert own_parent, (
+        "positive control: the owner MUST see their own conversation inside their own "
+        "organization. Without this the zero asserted below would prove nothing."
+    )
+    assert own_child, "positive control: the owner MUST see their own turn"
+    assert own_detail is not None, "positive control: the adapter MUST find the owner's own row"
+
+    # NEGATIVE - the SAME owner_user_id, a DIFFERENT organization. One axis moved.
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_B, OWNER_IN_BOTH_ORGS, PROJECT_B1))
+        foreign_parent = (
+            await app_conn.execute(
+                sa.text("SELECT id::text FROM conversations WHERE id = :cid"),
+                {"cid": conversation_id},
+            )
+        ).fetchall()
+        foreign_child = (
+            await app_conn.execute(
+                sa.text("SELECT id::text FROM conversation_messages WHERE id = :mid"),
+                {"mid": message_id},
+            )
+        ).fetchall()
+        foreign_detail = await PostgresConversationRepository(app_conn).get_own_detail(
+            conversation_id, 50, None
+        )
+
+    assert foreign_parent == [], (
+        "the same person, scoped to organization B, read their organization A conversation: "
+        f"{foreign_parent!r}. The conversations policy lost its org_id term."
+    )
+    assert foreign_child == [], (
+        "the same person, scoped to organization B, read their organization A TURN: "
+        f"{foreign_child!r}. The conversation_messages policy lost its org_id term."
+    )
+    assert foreign_detail is None, (
+        "the adapter must report the other organization's conversation as absent, so the "
+        "router answers 404 instead of confirming it exists"
     )
 
 

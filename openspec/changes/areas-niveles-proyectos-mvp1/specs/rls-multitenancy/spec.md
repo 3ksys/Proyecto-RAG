@@ -209,23 +209,40 @@ ponga rojo al relajarla a una FK simple.
 
 MUST existir `areas (id, org_id, name, created_at)` con RLS habilitada y forzada, política por
 `org_id`, y `UNIQUE (org_id, name)`. `collections` MUST tener `area_id uuid NULL` con FK compuesta
-`(area_id, org_id)`. `role_grants` MUST tener `area_id uuid NULL` con FK compuesta y su constraint
-de forma MUST cubrir las tres formas válidas (`org`/`area`/`collection`).
-(Previously: la columna `area_id` se exigía sobre `projects`.)
+`(area_id, org_id)`.
+
+(Previously: la columna `area_id` se exigía sobre `projects`, y el requirement exigía ADEMÁS que
+`role_grants` tuviera `area_id uuid NULL` con FK compuesta y una constraint de forma que cubriera
+las tres formas válidas `org`/`area`/`collection`. **Esa segunda mitad se retira**: este mismo
+cambio **dropea `role_grants`** (`20260903_0003_c6d7e8f9a0b1_drop_role_grants.py`, guardado por
+`test_role_grants_table_is_gone`), así que exigir la forma de sus columnas es un MUST colgado sobre
+una tabla que ya no existe — exactamente la contradicción interna que el bloque `REMOVED` de más
+abajo existe para evitar, y que aquí había sobrevivido por estar escrita en OTRO requirement.)
+
+(**Escenario retirado, y por qué se retira en vez de reencuadrarse**: "un grant de área no puede
+tener también `collection_id`" — verificado por
+`test_area_grant_with_collection_id_also_set_is_rejected`, uno de los ocho tests que la unidad 2b.4
+retiró junto con `_insert_role_grant` (`tests/integration/test_areas_provisioning.py`). La regla del
+repo es que un escenario que fija un PELIGRO se reencuadra y no se borra; acá no aplica porque lo
+que desapareció es el **mecanismo** del peligro, no su tabla. `level_area_access` **no tiene columna
+`collection_id`**: una colección se identifica por la pareja `(area_id, sensitivity)`, así que la
+forma que ese escenario prohibía no es rechazada en runtime — es **inescribible**, no hay columna
+donde ponerla. Reencuadrarlo daría una de dos cosas malas: un escenario que **no puede fallar**,
+que es el defecto que este ciclo ya midió tres veces y el mismo motivo por el que
+`test_role_grants_has_no_role_column` se retiró; o un duplicado, porque el ÚNICO peligro de FORMA
+que el esquema nuevo sí admite es el del SUJETO, y ese ya está fijado por
+`test_level_area_access_rejects_a_row_whose_subject_shape_is_wrong`, citado en el bloque `REMOVED`
+de este mismo delta. La prohibición normativa no se pierde: sobrevive como la forma de sujeto y
+como la ausencia estructural de la columna.)
 
 #### Scenario: un área no puede referenciarse desde otra organización
 
 - **GIVEN** un área de `org-1`
 - **WHEN** se intenta `UPDATE collections SET area_id = <área de org-1> WHERE org_id = 'org-2'`
 - **THEN** PostgreSQL rechaza por violación de la FK compuesta `(area_id, org_id)`
-- _Verificación pytest:_ `test_collection_area_id_cannot_cross_org` — **a crear**, reapuntado desde `test_project_area_id_cannot_cross_org`
-
-#### Scenario: un grant de área no puede tener también collection_id
-
-- **GIVEN** un intento de insertar `role_grants(scope_type='area', area_id=<x>, collection_id=<y>)`
-- **WHEN** se ejecuta el INSERT
-- **THEN** PostgreSQL rechaza por `role_grants_scope_shape`
-- _Verificación pytest:_ `test_area_grant_with_collection_id_also_set_is_rejected` — test EXISTENTE, sin cambios
+- _Verificación pytest:_ `test_collection_area_id_cannot_cross_org` — ya CREADO (unidad 2b,
+  `tests/integration/test_areas_provisioning.py`), reapuntado desde
+  `test_project_area_id_cannot_cross_org`
 
 #### Scenario: RLS aísla areas por organización
 
