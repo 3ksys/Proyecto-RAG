@@ -170,10 +170,16 @@ def _cleanup() -> None:
     app.dependency_overrides.clear()
 
 
-def _install_rows(*, areas: list[Any], levels: list[Any], subareas: list[Any]) -> _SpyConnection:
+def _install_rows(
+    *,
+    areas: list[Any],
+    levels: list[Any],
+    subareas: list[Any],
+    folder_counts: list[Any] | None = None,
+) -> _SpyConnection:
     from mobeats_kb.api.dependencies import get_sessionmaker
 
-    spy = _SpyConnection([areas, levels, subareas])
+    spy = _SpyConnection([areas, levels, subareas, folder_counts or []])
     app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
     return spy
 
@@ -295,13 +301,15 @@ def test_get_areas_returns_each_area_with_its_levels_and_subareas() -> None:
         assert mkt["levels"] == [{"id": _LEVEL_2, "level_number": 1, "alias": "Base"}]
         assert mkt["subareas"] == [{"id": _SUBAREA_A, "name": "Contenidos"}]
 
-        # Non-vacuity: tres consultas de negocio, una por relacion. Con UNA sola
+        # Non-vacuity: cuatro consultas de negocio (areas, niveles, sub-areas,
+        # conteo de carpetas vinculadas), una por relacion. Con UNA sola
         # consulta con dos JOIN el payload de arriba se puede reconstruir igual
         # contra un doble, y en Postgres devolveria el producto cartesiano.
         business = [sql for sql in spy.statements if "set_config" not in sql.lower()]
-        assert len(business) == 3, (
-            "el catalogo MUST resolverse con tres consultas (areas, niveles, "
-            f"sub-areas) y no con un JOIN cartesiano; se ejecutaron {len(business)}"
+        assert len(business) == 4, (
+            "el catalogo MUST resolverse con cuatro consultas (areas, niveles, "
+            "sub-areas, conteo de carpetas) y no con un JOIN cartesiano; se "
+            f"ejecutaron {len(business)}"
         )
     finally:
         _cleanup()

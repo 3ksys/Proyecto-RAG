@@ -832,13 +832,13 @@ pasa; con `KB_REQUIRE_INTEGRATION=1` un salteo es un fallo.
 
 **PR6-A-BE** — API de Areas (7 unidades)
 
-- [ ] A-BE.1
-- [ ] A-BE.2
-- [ ] A-BE.3
-- [ ] A-BE.4
-- [ ] A-BE.5
-- [ ] A-BE.6
-- [ ] A-BE.7
+- [x] A-BE.1
+- [x] A-BE.2
+- [x] A-BE.3
+- [x] A-BE.4
+- [x] A-BE.5
+- [x] A-BE.6
+- [x] A-BE.7
 
 **PR6-B-BE** — API de Roles y Permisos (6 unidades)
 
