@@ -123,7 +123,21 @@ spec:
               : "${PG_USER:?falta username en el Secret {{ .Values.externalPostgres.secretRef }}}"
               : "${PG_PASSWORD:?falta password en el Secret {{ .Values.externalPostgres.secretRef }}}"
               : "${IDENTITY_DATABASE_URL:?falta IDENTITY_DATABASE_URL en el Secret mobeats-kb-app-secret}"
-              export DATABASE_URL="postgresql+asyncpg://${PG_USER}:${PG_PASSWORD}@${PG_HOST}:${PG_PORT}/${PG_DB}"
+              # PERCENT-ENCODING de usuario y password, igual que los otros dos Jobs
+              # que arman este DSN. Este Job NO estaba fallando — el consumidor es
+              # SQLAlchemy, y `make_url` tolera `?`, `#` y `/` crudos (medido). Lo
+              # que NO tolera es un `@`: no lanza nada y parsea `host='ss@rds...'`,
+              # o sea que **disca otro host** y el sintoma es un `getaddrinfo failed`
+              # que apunta a la red en vez de a la password. Como el RDS de dev rota
+              # su master password solo (`manage_master_user_password = true`), la
+              # diferencia entre "anda" y "no anda" es que caracter le toque a la
+              # proxima rotacion. Se encodea para que deje de ser una loteria.
+              #
+              # La credencial viaja por `os.environ`, NUNCA por argv: argv es visible
+              # en `ps` / `/proc/*/cmdline`. Y sigue sin haber `set -x` por lo mismo.
+              ENC_USER=$(python -c 'import os,urllib.parse;print(urllib.parse.quote(os.environ["PG_USER"], safe=""))')
+              ENC_PASS=$(python -c 'import os,urllib.parse;print(urllib.parse.quote(os.environ["PG_PASSWORD"], safe=""))')
+              export DATABASE_URL="postgresql+asyncpg://${ENC_USER}:${ENC_PASS}@${PG_HOST}:${PG_PORT}/${PG_DB}"
               PREFLIGHT="mobeats_kb.infrastructure.persistence.postgres.identity_preflight"
               echo "preflight de identidad ANTES de migrar (RESI-002)"
               python -m "$PREFLIGHT" preflight

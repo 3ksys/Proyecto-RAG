@@ -57,16 +57,19 @@ def test_split_postgres_dsn_rejects_a_url_without_a_database() -> None:
 # --- El parser de la guarda MUST ser el mismo que el de la conexion -------- #
 #
 # `reset_dev.main` disca con `create_async_engine(args.database_url)`, asi que
-# el parser REAL del destino es el de SQLAlchemy. Y el DSN llega con la
-# password SIN encodear: `charts/mobeats-kb/templates/reset-wipe-job.yaml:107`
-# interpola `${PG_PASSWORD}` crudo. (`infra/secrets/30-migration-job.yaml` NO
-# hace lo mismo: percent-encodea con `urllib.parse.quote(safe="")` antes de
-# armar el DSN — por eso ese Job nunca vio este bug.)
+# el parser REAL del destino es el de SQLAlchemy.
 #
 # Con `urlparse`, los tres casos con caracteres especiales daban un destino
 # DISTINTO del que se disca. Y el peor no es el que revienta: con `/` en la
 # password, `urlparse` no lanzaba nada y devolvia `host='owner'`, o sea que la
 # guarda de entorno comparaba un host que no es aquel al que se conecta.
+#
+# ACTUALIZADO 2026-09-06: `reset-wipe-job.yaml` ya NO interpola `${PG_PASSWORD}`
+# crudo — percent-encodea usuario y password igual que `migration-job.yaml`,
+# `reset-seed-job.yaml` e `infra/secrets/30-migration-job.yaml`. Estos casos NO
+# se retiran por eso: el DSN tambien se arma a mano (port-forward + `export`), y
+# el trabajo de esta guarda es ver EXACTAMENTE el destino que el driver va a
+# discar, venga bien o mal armado.
 
 _DEV_HOST = "mobeats-kb-dev-postgres.rds.amazonaws.com"
 

@@ -77,6 +77,7 @@ import contextlib
 import os
 import subprocess
 import sys
+import urllib.parse
 import uuid
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -125,6 +126,25 @@ _HEAD_CHECK_TIMEOUT_SECONDS = 1.5
 _ALEMBIC_INI = _BACKEND_DIR / "alembic.ini"
 
 
+def _async_url(user: str, password: str, host: str, port: int, db: str) -> str:
+    """Build a DSN with the credentials PERCENT-ENCODED.
+
+    Naive f-string interpolation was the bug that took ``reset:dev-seed`` down on
+    2026-09-05 (a raw ``?`` in the RDS master password). This helper is the same
+    site inside the test suite: ``KB_TEST_POSTGRES_ADMIN_PASSWORD`` is an
+    operator-supplied secret in external (CI) mode, so it can carry the same
+    characters. Measured — with a raw ``@`` neither ``make_url`` nor ``asyncpg``
+    raises: they parse a DIFFERENT host and the suite reports a DNS error.
+
+    ``quote(safe="")`` is a no-op on every credential this repo actually uses
+    (all alphanumeric/underscore), so no existing caller changes behaviour.
+    """
+    return (
+        f"postgresql+asyncpg://{urllib.parse.quote(user, safe='')}"
+        f":{urllib.parse.quote(password, safe='')}@{host}:{port}/{db}"
+    )
+
+
 class PostgresEndpoint(NamedTuple):
     """A reachable Postgres database plus the credentials that own it.
 
@@ -141,7 +161,7 @@ class PostgresEndpoint(NamedTuple):
 
     def async_url(self, user: str, password: str) -> str:
         """Build an ``asyncpg`` URL for an arbitrary role (e.g. the ``mobeats_app`` role)."""
-        return f"postgresql+asyncpg://{user}:{password}@{self.host}:{self.port}/{self.db}"
+        return _async_url(user, password, self.host, self.port, self.db)
 
     def owner_url(self) -> str:
         """URL for the owner role — what ``alembic upgrade head`` and seeding must use."""
@@ -158,9 +178,8 @@ class ExternalPostgres(NamedTuple):
 
     def maintenance_url(self) -> str:
         """URL to the maintenance database, used to CREATE/DROP the throwaway ones."""
-        return (
-            f"postgresql+asyncpg://{self.admin_user}:{self.admin_password}"
-            f"@{self.host}:{self.port}/{_MAINTENANCE_DB}"
+        return _async_url(
+            self.admin_user, self.admin_password, self.host, self.port, _MAINTENANCE_DB
         )
 
 
@@ -463,7 +482,7 @@ _session_cleanup_registered = False
 def _container_maintenance_url(
     shared: _SharedContainer, owner_user: str, owner_password: str
 ) -> str:
-    return f"postgresql+asyncpg://{owner_user}:{owner_password}@{shared.host}:{shared.port}/{_MAINTENANCE_DB}"
+    return _async_url(owner_user, owner_password, shared.host, shared.port, _MAINTENANCE_DB)
 
 
 def _cleanup_session_state() -> None:

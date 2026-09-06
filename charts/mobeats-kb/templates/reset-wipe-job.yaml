@@ -102,9 +102,24 @@ spec:
               else
                 set --
               fi
+              # PERCENT-ENCODING de usuario y password, igual que los otros dos Jobs.
+              # Este Job HOY anda: `split_postgres_dsn` parsea con `make_url`, que
+              # tolera `?`, `#` y `/` crudos (medido, y `test_reset_dev_guards.py` lo
+              # fija). Lo que no tolera es un `@` crudo, y ahi el efecto no es un
+              # error sino un DESTINO DISTINTO: `host='ss@rds...'`. La guarda de
+              # entorno lo atrapa —compara contra `resetJob.expect`— asi que el
+              # vaciado se niega en vez de borrar otra cosa; pero depender de que la
+              # ultima guarda salve un DSN mal armado es exactamente lo contrario de
+              # como esta escrito el resto de este Job. El RDS de dev rota su master
+              # password solo (`manage_master_user_password = true`).
+              #
+              # La credencial viaja por `os.environ`, NUNCA por argv, aunque el DSN
+              # armado sí vaya en argv de `reset_dev` (eso ya era asi y no cambia).
+              ENC_USER=$(python -c 'import os,urllib.parse;print(urllib.parse.quote(os.environ["PG_USER"], safe=""))')
+              ENC_PASS=$(python -c 'import os,urllib.parse;print(urllib.parse.quote(os.environ["PG_PASSWORD"], safe=""))')
               exec python -m mobeats_kb.infrastructure.ops.reset_dev \
                 --environment "$KB_ENVIRONMENT" \
-                --database-url "postgresql+asyncpg://${PG_USER}:${PG_PASSWORD}@${PG_HOST}:${PG_PORT}/${PG_DB}" \
+                --database-url "postgresql+asyncpg://${ENC_USER}:${ENC_PASS}@${PG_HOST}:${PG_PORT}/${PG_DB}" \
                 --expect-postgres-host "$KB_EXPECT_PG_HOST" \
                 --expect-database "$KB_EXPECT_PG_DB" \
                 --opensearch-url "$KB_OPENSEARCH_URL" \

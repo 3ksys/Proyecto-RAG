@@ -228,6 +228,62 @@ no concede nada, así que `bootstrap_admin` es el único arranque en frío.
 Se corre con `infra/secrets/60-bootstrap-admin.yaml` (ver su cabecera: el `org_id` **no**
 tiene default útil y equivocarlo es un fallo silencioso). El `org_id` es el mismo de §4.
 
+### 5.b Si lo corrés a mano, la password del master **se percent-encodea**
+
+El Job de arriba ya lo hace. Este bloque es para el otro camino —port-forward y
+`export DATABASE_URL=...` tipeado en una terminal—, que es el único que ningún manifiesto
+cubre.
+
+```sh
+kubectl -n mobeats-kb-dev port-forward svc/<rds-proxy-o-tunel> 5432:5432 &
+
+# La password del master de RDS NO se pega cruda en el DSN.
+export PG_USER="$(kubectl -n mobeats-kb-dev get secret mobeats-kb-postgres-secret \
+  -o jsonpath='{.data.username}' | base64 -d)"
+export PG_PASSWORD="$(kubectl -n mobeats-kb-dev get secret mobeats-kb-postgres-secret \
+  -o jsonpath='{.data.password}' | base64 -d)"
+
+ENC_USER=$(python -c 'import os,urllib.parse;print(urllib.parse.quote(os.environ["PG_USER"], safe=""))')
+ENC_PASS=$(python -c 'import os,urllib.parse;print(urllib.parse.quote(os.environ["PG_PASSWORD"], safe=""))')
+export DATABASE_URL="postgresql+asyncpg://${ENC_USER}:${ENC_PASS}@127.0.0.1:5432/mobeats_kb"
+
+cd apps/backend
+uv run python scripts/bootstrap_admin.py --email <el-del-IdP> --org-id <uuid de §4>
+```
+
+**Por qué, y no es hipotético.** El 2026-09-05 `reset:dev-seed` murió contra `dev` con:
+
+```
+ValueError: bad query field: 'Ij2S@mobeats-kb-dev-postgres...:5432/mobeats_kb'
+```
+
+La password del master trae un `?` sin encodear, y `asyncpg` parsea el DSN con
+`urllib.parse`: **todo lo que sigue al `?` se lee como query string**. Los tres scripts
+(`seed_tenant.py`, `seed_access_matrix.py`, `bootstrap_admin.py`) le pasan `DATABASE_URL`
+directo a `asyncpg.connect` — no hay ningún parser propio que pueda absorberlo.
+
+Y no es un caracter puntual que se arregle una vez: el RDS de dev usa
+`manage_master_user_password = true`, o sea que **AWS rota esa password sola**. Medido
+contra `pgvector/pgvector:pg16` (2026-09-06), cada carácter rompe distinto:
+
+| carácter crudo | `asyncpg.connect` (los 3 scripts) | `make_url` (SQLAlchemy: migración, vaciado) |
+|---|---|---|
+| `?` | `ValueError: bad query field` | parsea bien |
+| `#` | `ValueError: invalid literal for int()` | parsea bien |
+| `/` | `ValueError: invalid literal for int()` | parsea bien |
+| `@` | `gaierror: getaddrinfo failed` | **`host='ss@…'` — disca otro host, sin error** |
+| `%` | ninguno: `%41` se decodifica a `A` y falla la **auth** | igual |
+
+Las dos últimas filas son las peligrosas porque no dicen "DSN": el `@` parece un problema
+de red y el `%` parece una password equivocada.
+
+**Si te olvidás, los scripts te lo dicen.** Desde 2026-09-06 los tres validan el DSN
+**antes** de conectar y salen con un mensaje que nombra los caracteres ofensores y el
+comando para arreglarlo (nunca la password). No lo encodean solos a propósito: un DSN ya
+encodeado y uno sin encodear son indistinguibles, así que "arreglarlo" convertiría un
+`%3F` legítimo en `%253F`. El detalle completo está en el docstring de
+`apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/dsn.py`.
+
 ---
 
 ## 6. Las decisiones, y por qué
@@ -424,6 +480,12 @@ inventario post-vaciado y falla si alguna tabla queda con filas estimadas.
 - `apps/backend/src/mobeats_kb/infrastructure/ops/reset_dev.py` — el vaciado y su razonamiento completo
 - `apps/backend/tests/integration/test_reset_dev_wipe.py` — las premisas medidas (RLS, versioning)
 - `charts/mobeats-kb/templates/reset-wipe-job.yaml` / `reset-seed-job.yaml` — los dos Jobs
+- `apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/dsn.py` — por qué se
+  percent-encodea el DSN, qué hace cada carácter y qué NO puede detectar (§5.b)
+- `apps/backend/tests/unit/test_dsn_credentials_encoding.py` — fija que los seis
+  manifiestos que arman un DSN lo encodeen; sin ese test el fix es una línea borrable
+- `apps/backend/tests/integration/test_dsn_special_characters.py` — los tres scripts
+  contra un Postgres real con una password que trae `?`, `#`, `@` y `/`
 - `charts/mobeats-kb/templates/reset-serviceaccount.yaml` — el SA del vaciado, y por qué lleva
   la metadata de propiedad de Helm escrita en el template
 - `scripts/k8s-job-evidence.sh` — lo que imprime el último paso de los dos jobs cuando el pod
