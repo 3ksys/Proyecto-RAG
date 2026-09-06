@@ -692,7 +692,214 @@ de arranque, con la firma de funcionar.
 
 
 ### Fase 5 — PR4 ∥ PR5 (unidades 4.1–4.4, 5.1–5.4)
-### Fase 6 — PR6a–6d (una pantalla por slice)
+### Fase 6 — PR6: los seis bloques (Áreas, Roles y permisos, regresiones, piezas sueltas, auditoría de Proyectos, hueco de diseño)
+
+> **Reemplaza este encabezado, que estaba vacío.** No es "no implementado" por default —
+> Fase 5 también estaba vacía y PR4/PR5 sí se embarcaron, registrados en las Fases 4d–4f— pero acá
+> sí falta todo: `apps/backend/src/mobeats_kb/api/routers/areas.py` tiene **una** ruta (`GET /areas`,
+> verificado por grep de `@router.`), no existe `roles_permissions.py`, y no hay rutas
+> `app/(app)/areas/` ni `app/(app)/roles-permissions/` en el frontend (verificado por `Glob`).
+> `apps/frontend/app/(app)/projects/` y `personal_projects.py` (7 rutas) sí existen, confirmando
+> que el Bloque E es auditoría y no construcción.
+
+**Piso de lote ≥4, techo ~250k tokens — igual que el resto del cambio.** La secuencia backend→
+frontend es forzada porque las pantallas de A y B cablean contra 13 endpoints que hoy no existen.
+
+```
+PR6-A-BE (Áreas, 7u) ──┬──> PR6-A-FE (Áreas, 6u) ──┐
+                       │                            ├──> PR6-C (regresiones, 4u)
+PR6-B-BE (Roles, 6u) ──┴──> PR6-B-FE (Roles, 4u) ──┘
+
+PR6-D (auditoría, 6u) ─── paralelo, sin dependencia de A/B
+PR6-E (auditoría, 4u) ─── paralelo, sin dependencia de A/B
+PR6-F ─── BLOQUEADO, sin frame de Figma
+```
+
+**Un solo escritor para A-BE y B-BE.** Las dos añaden rutas al mismo router (`areas.py`) o a un
+router hermano que importa el mismo `access_resolution.py` y las mismas 11 constantes de
+`domain/value_objects/access.py:59-77`; dos escritores concurrentes sobre esas líneas colisionan,
+igual que el motivo por el que PR1–PR3 fueron de escritor único. Corren **secuenciales dentro del
+mismo PR**, dos lotes de ≥4.
+
+**A y B son carril Grande por riesgo** (escritura de permisos y autorización): **4R** en las cuatro
+sub-fases BE y FE. C, D y E son UI de lectura/regresión sobre permisos ya resueltos por el backend:
+**1 lente** cada una.
+
+#### Cluster PR6-A-BE — API de Áreas (7 unidades, 4R)
+
+Gate: `crear_editar_eliminar_areas` (CRUD de área), `vincular_carpetas_drive` (link),
+`crear_editar_subareas` (subáreas). Fail-closed de borrado: **no negociable**, confirmado.
+
+| Unit | Objetivo | Test dirigido (RED primero) | Harness runtime | Rollback |
+|---|---|---|---|---|
+| A-BE.1 | `POST /areas`: crea área + 3 carpetas (`collections`) + 3 niveles (`area_levels`) en una transacción | `test_post_areas_creates_area_with_three_folders_and_three_levels`, `test_post_areas_duplicate_name_returns_409_without_orphan_row` (integración) | `POST /areas` contra testcontainer | Router + migración de constraint única si aplica |
+| A-BE.2 | `PATCH /areas/{id}`: renombrar | `test_patch_areas_renames_and_returns_200`, `test_patch_areas_unknown_id_returns_404`, `test_patch_areas_name_collision_returns_409` (integración) | `PATCH /areas/{id}` | Router |
+| A-BE.3 | `DELETE /areas/{id}`: **fail-closed**, sin cascada — rechaza si hay usuario asignado a un Nivel del área, un grant propio, o un grant cruzado de OTRA área apuntándole | `test_delete_areas_without_use_returns_204`, `test_delete_areas_blocked_by_assigned_user`, `test_delete_areas_blocked_by_own_grant`, `test_delete_areas_blocked_by_cross_area_grant`, `test_delete_areas_unknown_id_returns_404_not_409` (integración) — los 5, citados por nombre en `api-endpoints:896-960` | `DELETE /areas/{id}` × 5 escenarios | Router; ninguna migración destructiva que revertir |
+| A-BE.4 | `POST /subareas`: crear, sin impacto de acceso | `test_subareas_crud_create_returns_201` (integración) | `POST /subareas` | Router |
+| A-BE.5 | `PATCH /subareas/{id}`: editar nombre | `test_subareas_crud_patch_returns_200` | `PATCH /subareas/{id}` | Router |
+| A-BE.6 | `DELETE /subareas/{id}`: limpia la referencia en `users.subarea_id` (SET NULL) sin tocar el acceso del usuario | `test_subareas_crud_delete_clears_user_reference_without_touching_access` | `DELETE /subareas/{id}` | Router; verificar el `ON DELETE SET NULL` de la FK |
+| A-BE.7 | `PUT /collections/{id}/folder-link`: vincula o cambia el link de Drive de una carpeta; no valida accesibilidad (declarado); `sensitivity` fuera de P/R/C es 422 | `test_put_folder_link_creates_link_without_previous_value`, `test_put_folder_link_changes_an_already_linked_folder`, `test_put_folder_link_invalid_sensitivity_returns_422` | `PUT /collections/{id}/folder-link` | Router |
+
+**MODIFIED `GET /areas`** (ya existe): agrega `folders_linked_count` — es la unidad A-FE.1 la que
+consume el campo, pero el campo se agrega acá porque toca el mismo endpoint que A-BE trabaja.
+
+#### Cluster PR6-B-BE — API de Roles y Permisos (6 unidades, 4R)
+
+Gate único para las 6: `configurar_roles_y_permisos` — el mismo permiso mínimo no destildable
+(D5, `MINIMUM_ADMIN_PERMISSION_KEY`), así que quien entra a esta pantalla siempre puede operarla.
+
+| Unit | Objetivo | Test dirigido (RED primero) | Harness runtime | Rollback |
+|---|---|---|---|---|
+| B-BE.1 | `PUT` content-access de un Nivel: otorga/revoca una celda `(area_id, level_id, sensitivity)`. Otorgar inserta la fila; revocar la BORRA (nunca `false`); idempotente | `test_put_content_access_grant_creates_row`, `test_put_content_access_revoke_deletes_row_not_sets_false`, `test_put_content_access_grant_twice_is_idempotent` (integración) | `PUT` content-access | Router |
+| B-BE.2 | `PUT` content-access del Admin: misma forma, pero afecta a TODOS los administradores | `test_put_admin_content_access_toggle_changes_what_every_admin_retrieves` | `PUT` content-access admin | Router |
+| B-BE.3 | `PUT` platform-permissions de un Nivel: los 5 exactos, ninguno de más ni de menos | `test_put_platform_permissions_updates_all_five`, `test_put_platform_permissions_admin_key_in_body_returns_422`, `test_put_platform_permissions_missing_one_of_five_returns_422` (integración, `extra=forbid`) | `PUT` platform-permissions | Router |
+| B-BE.4 | `PUT` admin-permissions globales: destildar afecta a todos los admins; el mínimo en el payload es 422 estructural, no un runtime check (D5) | `test_put_admin_permissions_disables_for_every_admin`, `test_put_admin_permissions_naming_the_minimum_returns_422_not_silent_downgrade` | `PUT` admin-permissions | Router |
+| B-BE.5 | `GET` configuración de un Nivel: la tabla de "otras áreas" pagina y busca contra este endpoint; un Nivel recién creado devuelve los 5 en default y cero content-access | `test_get_level_config_paginates_and_searches`, `test_get_level_config_new_level_has_five_defaults_and_zero_grants` | `GET` level-config | N/A — solo lectura |
+| B-BE.6 | `GET` permisos de administración: un Admin con todo lo demás destildado sigue leyendo esta pantalla (mínimo); un sujeto Nivel no-Admin no puede | `test_get_admin_permissions_admin_with_everything_else_off_still_reads`, `test_get_admin_permissions_level_subject_is_403` | `GET` admin-permissions | N/A — solo lectura |
+
+#### Cluster PR6-A-FE — pantallas de Áreas (6 unidades, 4R, depende de PR6-A-BE)
+
+| Unit | Objetivo | Test dirigido (RED primero) | Harness runtime | Rollback |
+|---|---|---|---|---|
+| A-FE.1 | `app/(app)/areas/page.tsx` + `useAreasList` (consume el `GET /areas` ampliado): buscador, filtro, columna "estado de conexión de carpetas" (`folders_linked_count`) | `test_areas_list_renders_connection_status_column`, `test_areas_list_filters_by_search_term` (vitest) | `npm run test -- AreasList` | `app/(app)/areas/page.tsx` + `useAreasList.ts` |
+| A-FE.2 | `app/(app)/areas/[areaId]/page.tsx`: 3 tarjetas de carpeta (P/R/C) + lista de subáreas | `test_area_detail_renders_three_folder_cards_and_subareas` | `npm run test -- AreaDetail` | Un árbol de componentes |
+| A-FE.3 | `NewAreaModal.tsx` — **cuidado con Figma**: el frame `2413:35220` está **mal nombrado** como "nuevo proyecto - modal"; el contenido (nombre de área) es lo normativo, no el nombre del frame | `test_new_area_modal_submits_name_and_closes_on_success` | `npm run test -- NewAreaModal` | Un componente |
+| A-FE.4 | `NewSubareaModal.tsx` — mismo cuidado: `2413:36013` también dice "nuevo proyecto - modal" en Figma | `test_new_subarea_modal_submits_name_and_area_id` | `npm run test -- NewSubareaModal` | Un componente |
+| A-FE.5 | `LinkFolderModal.tsx`: 3 estados de Figma (`2419:36271` sin vínculo, `2422:45866` vinculada, `2419:36321` error) como un solo componente parametrizado por estado, no tres componentes | `test_link_folder_modal_renders_unlinked_state`, `test_link_folder_modal_renders_linked_state`, `test_link_folder_modal_renders_error_state` | `npm run test -- LinkFolderModal` | Un componente |
+| A-FE.6 | `EditFolderModal.tsx` (`2422:46211`) | `test_edit_folder_modal_submits_new_link` | `npm run test -- EditFolderModal` | Un componente |
+
+#### Cluster PR6-B-FE — pantallas de Roles y permisos (4 unidades, 4R, depende de PR6-B-BE)
+
+| Unit | Objetivo | Test dirigido (RED primero) | Harness runtime | Rollback |
+|---|---|---|---|---|
+| B-FE.1 | `app/(app)/roles-permissions/page.tsx`: lista por área (`943:23078`) | `test_roles_list_renders_one_row_per_area` | `npm run test -- RolesList` | `page.tsx` |
+| B-FE.2 | `app/(app)/roles-permissions/area/[areaId]/page.tsx`: shell de tabs Nivel 1/2/3 + edición de P/R/C **propias** (`943:23176`) | `test_role_area_detail_tabs_switch_level_and_edit_own_prc` | `npm run test -- RoleAreaDetail` | Un árbol de componentes |
+| B-FE.3 | `ContentAccessMatrix.tsx`: tabla Área × P/R/C para **otras** áreas, paginada/buscable contra B-BE.5, + `PlatformPermissionsPanel.tsx` (los 5) | `test_content_access_matrix_renders_other_areas_paginated`, `test_platform_permissions_panel_toggles_all_five` | `npm run test -- ContentAccessMatrix PlatformPermissionsPanel` | Dos componentes |
+| B-FE.4 | `app/(app)/roles-permissions/admin/page.tsx` (UC-R2b, `2436:47719`): los 6 permisos de administración, el mínimo no destildable visualmente deshabilitado | `test_admin_role_detail_renders_six_permissions_minimum_disabled` | `npm run test -- RoleAdminDetail` | `page.tsx` |
+
+#### Cluster PR6-C — regresiones de Home/Sidebar/menú (4 unidades, 1 lente, depende de A-FE y B-FE)
+
+| Unit | Objetivo | Test dirigido (RED primero) | Harness runtime | Rollback |
+|---|---|---|---|---|
+| C.1 | `HomeClient.tsx` → General + una tarjeta por área concedida, badge "Tu área" en la propia, Admin ve todas sin badge (`home-cards-son-general-y-una-por-area`) | `test_home_cards_exact_one_per_granted_area_plus_general`, `test_home_area_without_access_has_no_card`, `test_home_own_area_card_has_tu_area_badge_and_only_that_one`, `test_home_admin_sees_org_wide_with_no_badge` | `npm run test -- HomeClient` | `HomeClient.tsx` |
+| C.2 | `AppSidebar.tsx` — variante `tipo=inicio`: `+ Nueva consulta`, `Proyectos`, sección PROYECTOS, sección CONSULTAS con subtítulo de área (`sidebar-consultas-shell`, `1080:21062`). Retira "TUS MÓDULOS" | `test_sidebar_home_variant_renders_new_query_projects_and_two_sections`, `test_sidebar_conversations_section_shows_area_subtitle` | `npm run test -- AppSidebar` | `AppSidebar.tsx` |
+| C.3 | `UserMenuClient.tsx`: entradas **Áreas** y **Roles y permisos**, **gateadas por permiso** — cierra la deuda que el propio comentario (`:196-201`) declaraba pendiente. Áreas gatea con `asignar_area_subarea_nivel` (ya usado para el catálogo), Roles y permisos con `configurar_roles_y_permisos` | `test_user_menu_shows_areas_and_roles_entries_when_permitted`, `test_user_menu_hides_both_entries_for_a_member_without_either_permission` (`user-menu-navigation-surface`) | `npm run test -- UserMenuClient` | `UserMenuClient.tsx` |
+| C.4 | Retirar el código huérfano que apuntaba al frame BORRADO `1868:17219` (B.6 del ledger) | `grep -r "1868:17219" apps/frontend/` sin resultados | N/A — verificación estática | Solo el código huérfano |
+
+#### Cluster PR6-D — auditoría de piezas faltantes en pantallas que el ledger da al 100% (6 unidades, 1 lente, paralelo a A/B/C)
+
+Cada unidad empieza por **verificar contra el código si la pieza existe**, no por asumir que falta
+— el mismo criterio que este brief pide para Fase 5/6.
+
+| Unit | Objetivo | Test dirigido (RED primero) | Harness runtime | Rollback |
+|---|---|---|---|---|
+| D.1 | `2448:20195` "nueva fuente - modal" (600×448) contra el modal de alta de fuente ya migrado en `sources/page.tsx`: auditar tamaño/campos, corregir divergencia | Test existente de la pantalla de fuentes + uno nuevo si hay divergencia real | `npm run test -- sources` | Un componente |
+| D.2 | `2448:7210` "nivel carpeta": pieza de UI que etiqueta el Nivel de una carpeta — **auditar primero si es una vista de solo lectura ya cubierta por A-FE.2/B-FE.2 o una pieza aparte**; si depende de B-BE.5 (`GET level-config`), documentarlo como bloqueo de orden, no asumir paralelismo | A definir tras la auditoría | A definir | A definir |
+| D.3 | `2436:48427` "nuevo usuario - modal" (600×508) contra `NewUserModal.tsx`: auditar dimensiones y campos exactos | Test existente de `NewUserModal` + ajuste si diverge | `npm run test -- NewUserModal` | Un componente |
+| D.4 | `2437:48742` "usuario - backoffice - row" contra `UserTableRow.tsx`: auditar variante de fila | Test existente + ajuste si diverge | `npm run test -- UserTableRow` | Un componente |
+| D.5 | `1873:17397` y `1875:20292`, variantes de navbar, contra el navbar ya migrado por `figma-conversation-chrome` | Test existente de navbar + ajuste si diverge | `npm run test -- navbar` | Un componente |
+| D.6 | `2408:32656` "Opciones agregar proyectos" contra el flujo de alta de proyecto personal | Test existente + ajuste si diverge | `npm run test -- projects` | Un componente |
+
+#### Cluster PR6-E — auditoría de Proyectos (4 unidades, 1 lente, paralelo a A/B/C/D)
+
+Backend completo (`personal_projects.py`, 7 rutas) y rutas `/projects`, `/projects/[projectId]`
+existentes — verificado por `Glob`. Es cotejo contra las 17 piezas de Figma, no construcción.
+
+| Unit | Objetivo | Test dirigido (RED primero) | Harness runtime | Rollback |
+|---|---|---|---|---|
+| E.1 | Auditoría completa: cotejar las 17 piezas de `2392:16823` contra el código y producir la lista de gaps reales (no asumidos) | N/A — auditoría, produce la tabla de gaps | N/A | N/A |
+| E.2 | `2408:32918` "eliminar conversación del proyecto": implementar si el gap de E.1 lo confirma | Test a nombrar tras E.1 | `npm run test -- projects` | Un componente |
+| E.3 | `2408:32713` "kebab de consulta en proyecto": implementar si el gap de E.1 lo confirma | Test a nombrar tras E.1 | `npm run test -- projects` | Un componente |
+| E.4 | `2400:26376` banner "Nueva consulta para este proyecto": implementar si el gap de E.1 lo confirma | Test a nombrar tras E.1 | `npm run test -- projects` | Un componente |
+
+#### PR6-F — hueco de diseño, BLOQUEADO
+
+Sin frame de Figma para el retorno del SSO de Google ni para "dominio no autorizado". El spec ya
+fija la propiedad funcional exigible (`el-retorno-de-google-distingue-dominio-no-autorizado-de-otras-fallas`,
+`el-callback-oidc-muestra-un-mensaje-distinto-para-dominio-no-autorizado`), declarando el layout
+bloqueado explícitamente — mismo precedente que "Acceso a otras áreas" en PR6c del corte anterior.
+**No se abre ninguna unidad hasta que exista diseño.**
+
+#### Control de avance
+
+Las tablas de arriba llevan el detalle de cada unidad; esto es el espejo **contable**, y existe
+porque el resto del archivo se cuenta con `- [ ]`. Sin estas cajas las 37 unidades son invisibles
+para el contador que dice que falta, que es exactamente el defecto del encabezado vacio que esta
+fase vino a reparar.
+
+**Ninguna caja se tilda sin evidencia ejecutada.** Un test salteado es indistinguible de uno que
+pasa; con `KB_REQUIRE_INTEGRATION=1` un salteo es un fallo.
+
+**PR6-A-BE** — API de Areas (7 unidades)
+
+- [ ] A-BE.1
+- [ ] A-BE.2
+- [ ] A-BE.3
+- [ ] A-BE.4
+- [ ] A-BE.5
+- [ ] A-BE.6
+- [ ] A-BE.7
+
+**PR6-B-BE** — API de Roles y Permisos (6 unidades)
+
+- [ ] B-BE.1
+- [ ] B-BE.2
+- [ ] B-BE.3
+- [ ] B-BE.4
+- [ ] B-BE.5
+- [ ] B-BE.6
+
+**PR6-A-FE** — pantallas de Areas (6 unidades)
+
+- [ ] A-FE.1
+- [ ] A-FE.2
+- [ ] A-FE.3
+- [ ] A-FE.4
+- [ ] A-FE.5
+- [ ] A-FE.6
+
+**PR6-B-FE** — pantallas de Roles y permisos (4 unidades)
+
+- [ ] B-FE.1
+- [ ] B-FE.2
+- [ ] B-FE.3
+- [ ] B-FE.4
+
+**PR6-C** — regresiones de Home/Sidebar/menu (4 unidades)
+
+- [ ] C.1
+- [ ] C.2
+- [ ] C.3
+- [ ] C.4
+
+**PR6-D** — piezas faltantes en pantallas al 100% (6 unidades)
+
+- [ ] D.1
+- [ ] D.2
+- [ ] D.3
+- [ ] D.4
+- [ ] D.5
+- [ ] D.6
+
+**PR6-E** — auditoria de Proyectos (4 unidades)
+
+- [ ] E.1
+- [ ] E.2
+- [ ] E.3
+- [ ] E.4
+
+**PR6-F** — hueco de diseno: **sin unidades a proposito**. No existe frame para el retorno del SSO
+de Google ni para el rechazo por dominio. El spec ya fija la propiedad funcional exigible y declara
+el layout bloqueado; abrir una caja aca invitaria a inventar una pantalla.
+### Orden de ejecución recomendado
+
+1. **PR6-A-BE y PR6-B-BE**, un solo escritor, secuenciales (7u luego 6u) — 4R.
+2. **PR6-A-FE ∥ PR6-B-FE**, dos escritores en paralelo si se aprueban worktrees aislados
+   (`9_parallel_writers`, con `--note`); si no, secuenciales — 4R cada una.
+3. **PR6-C**, tras 2 — 1 lente.
+4. **PR6-D ∥ PR6-E**, en cualquier momento desde el arranque de PR6, salvo D.2 si la auditoría
+   confirma dependencia de B-BE.5 — 1 lente cada una.
+5. **PR6-F**, bloqueado indefinidamente.
 
 ### Fase 7 — Gates, por PR
 
