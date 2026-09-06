@@ -849,19 +849,20 @@ pasa; con `KB_REQUIRE_INTEGRATION=1` un salteo es un fallo.
 - [x] A-BE.5
 - [x] A-BE.6
 - [x] A-BE.7
-- [ ] A-BE.8 — test del caso 2 del borrado bloqueado: un Nivel DE ESTA AREA con grant a OTRA area.
-      La rama esta implementada (`areas.py`, guarda de `DELETE /areas/{area_id}`) y el spec la manda,
-      pero solo esta testeado el auto-grant. Una mutacion que restrinja el caso 2 a auto-grants SOBREVIVIRIA.
-      Se pliega al brief de `PR6-B-BE` para no pagar el costo fijo de un agente por un solo test.
+- [x] A-BE.8 — test del caso 2 del borrado bloqueado: un Nivel DE ESTA AREA con grant a OTRA area.
+      Agregado `test_delete_areas_blocked_by_own_level_granted_to_another_area`
+      (`test_areas_write_surface.py`). Mutacion verificada: restringir el eje 2
+      a auto-grants (`AND laa.area_id = :area_id`) hace que el test falle
+      (500 por FK violation en vez de 409) — confirmado y revertido.
 
 **PR6-B-BE** — API de Roles y Permisos (6 unidades)
 
-- [ ] B-BE.1
-- [ ] B-BE.2
-- [ ] B-BE.3
-- [ ] B-BE.4
-- [ ] B-BE.5
-- [ ] B-BE.6
+- [x] B-BE.1
+- [x] B-BE.2
+- [x] B-BE.3
+- [x] B-BE.4
+- [x] B-BE.5
+- [x] B-BE.6
 
 **PR6-A-FE** — pantallas de Areas (6 unidades)
 

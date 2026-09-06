@@ -762,6 +762,16 @@ _NO_AUTHORIZATION_DECISION: dict[tuple[str, str], str] = {
         "Liveness/readiness probe. Reached by the kubelet with no token at all, so it "
         "sits before authentication, let alone authorization."
     ),
+    ("GET", "/admin/permissions"): (
+        "PR6-B-BE (spec api-endpoints §get-permisos-de-administracion). Deliberately NOT "
+        "require_org(configurar_roles_y_permisos): the minimum admin permission (design "
+        "D5) exists precisely so an Admin who unchecked every OTHER admin permission can "
+        "still reach this screen to re-enable them. Gating the READ behind that same "
+        "named permission would recreate the total lockout the minimum exists to "
+        "prevent. Its real guard is inline in the handler: an authenticated, non-fail-"
+        "open `profile.is_admin` check (ForbiddenError -> 403 for any non-Admin "
+        "subject), verified by test_get_admin_permissions_rejects_a_non_admin_subject."
+    ),
 }
 
 

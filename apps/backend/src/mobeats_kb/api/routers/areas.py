@@ -101,7 +101,11 @@ from mobeats_kb.api.schemas.areas import (
     SubareaWriteOut,
 )
 from mobeats_kb.api.schemas.problem import ProblemDetail
-from mobeats_kb.domain.value_objects.access import SENSITIVITY_BY_MATRIX_CODE, Sensitivity
+from mobeats_kb.domain.value_objects.access import (
+    PLATFORM_PERMISSION_KEYS,
+    SENSITIVITY_BY_MATRIX_CODE,
+    Sensitivity,
+)
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
@@ -234,6 +238,19 @@ _INSERT_FOLDER_SQL = text(
     "INSERT INTO collections (id, org_id, name, area_id, sensitivity) "
     "VALUES (:id, :org_id, :name, :area_id, :sensitivity)"
 )
+# PR6-B-BE (get-configuracion-de-un-nivel): un Nivel recien creado MUST leer
+# sus 5 permisos de plataforma en `true` por default
+# (`test_get_level_config_returns_defaults_for_a_fresh_level`). El modelo de
+# `platform_permission_grants` es "fila presente = habilitado" (fail-closed
+# por AUSENCIA), asi que sin esta siembra un Nivel nuevo leeria los 5 en
+# `false` -- contradiciendo el escenario normativo. Espeja exactamente lo que
+# `access_matrix.py` hace para la semilla inicial de organizacion, ahora
+# tambien para cada Area creada DESPUES de esa siembra via `POST /areas`.
+_INSERT_LEVEL_PLATFORM_PERMISSION_SQL = text(
+    "INSERT INTO platform_permission_grants "
+    "(id, org_id, subject_kind, subject_level_id, permission_key) "
+    "VALUES (:id, :org_id, 'level', :level_id, :key)"
+)
 _SELECT_AREA_SQL = text("SELECT id, name FROM areas WHERE id = :id")
 _UPDATE_AREA_NAME_SQL = text("UPDATE areas SET name = :name WHERE id = :id")
 # Las tres consultas de "en uso" del requirement delete-areas-rechaza-si-el-area-esta-en-uso.
@@ -337,6 +354,16 @@ async def create_area(
                     },
                 )
                 levels.append(AreaLevelOut(id=level_id, level_number=level_number, alias=None))
+                for permission_key in PLATFORM_PERMISSION_KEYS:
+                    await conn.execute(
+                        _INSERT_LEVEL_PLATFORM_PERMISSION_SQL,
+                        {
+                            "id": str(uuid.uuid4()),
+                            "org_id": claims.org_id,
+                            "level_id": level_id,
+                            "key": permission_key,
+                        },
+                    )
 
             folders: list[AreaFolderOut] = []
             for sensitivity in Sensitivity:

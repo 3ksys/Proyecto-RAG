@@ -470,6 +470,49 @@ def test_delete_areas_blocked_by_cross_area_grant(
     assert remaining == 1
 
 
+def test_delete_areas_blocked_by_own_level_granted_to_another_area(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+) -> None:
+    """A-BE.8 — el sub-caso del eje 2 que faltaba testear.
+
+    ``_AREA_LEVEL_HAS_ANY_GRANT_AS_SUBJECT_SQL`` bloquea el borrado cuando el
+    SUJETO del grant es un Nivel DE ESTA Area, sin importar el area DESTINO del
+    grant. ``test_delete_areas_blocked_by_own_grant`` solo cubre el caso donde
+    el destino es la MISMA Area (auto-grant); este test cubre el caso donde el
+    destino es OTRA Area — la unica rama del eje 2 que quedaba sin test, y la
+    que una mutacion que restringiera el eje 2 a auto-grants sobreviviria sin
+    este test (verificado: ver la nota de mutacion en el reporte de apply).
+    """
+    client = make_client((_MANAGE_AREAS, _ASSIGN_SUBJECT))
+    tech = client.post("/areas", json={"name": "Tecnologia Nivel Cruzado"}, headers=_BEARER).json()
+    marketing = client.post(
+        "/areas", json={"name": "Marketing Nivel Cruzado"}, headers=_BEARER
+    ).json()
+    tech_level_id = tech["levels"][0]["id"]
+
+    # El SUJETO es un Nivel de Tecnologia; el DESTINO es Marketing (OTRA Area).
+    asyncio.run(
+        _insert_level_access(
+            owner_engine,
+            org_id=seeded_org,
+            subject_level_id=tech_level_id,
+            area_id=marketing["id"],
+        )
+    )
+
+    resp = client.delete(f"/areas/{tech['id']}", headers=_BEARER)
+    assert resp.status_code == 409, f"Expected 409, got {resp.status_code}: {resp.text}"
+
+    remaining = asyncio.run(
+        _count(
+            owner_engine,
+            "SELECT COUNT(*) FROM level_area_access WHERE subject_level_id = :lvl",
+            {"lvl": tech_level_id},
+        )
+    )
+    assert remaining == 1, "the grant MUST NOT be touched by the rejected delete"
+
+
 def test_delete_areas_unknown_id_returns_404_not_409(make_client: Any) -> None:
     client = make_client((_MANAGE_AREAS, _ASSIGN_SUBJECT))
     resp = client.delete(f"/areas/{uuid.uuid4()}", headers=_BEARER)
