@@ -1232,9 +1232,26 @@ arriba cambian.
 
 `GET /admin/permissions` MUST autorizar **solo** con la condición de ser el sujeto Admin (el
 permiso mínimo no destildable, § `design.md` D5) — MUST NOT exigir además ninguno de los 11
-permisos nombrados, porque exigir `configurar_roles_y_permisos` para **leer** esta pantalla
-reabriría exactamente el bloqueo total que el permiso mínimo existe para evitar: un Admin que se
-destildó todo lo demás debe poder seguir entrando a re-activarlo.
+permisos nombrados.
+
+> **La razón anterior era FALSA y se corrige acá (2026-09-06).** Decía que exigir
+> `configurar_roles_y_permisos` para leer esta pantalla *"reabriría exactamente el bloqueo total que
+> el permiso mínimo existe para evitar"*. **Eso hoy no puede pasar**: D5 hace ese permiso
+> incondicional, y `resolve_admin_permissions` lo agrega a todo Admin exista o no su fila
+> (`granted = set(granted_keys) | {MINIMUM_ADMIN_PERMISSION_KEY}`). O sea que
+> `require_org(configurar_roles_y_permisos)` se reduce **exactamente** a `is_admin`, y las dos
+> guardas son hoy indistinguibles para cualquier sujeto. El orquestador verificó esto leyendo el
+> resolver, dedujo que la exención no compraba nada, cambió el endpoint a `require_org(...)` — y
+> este MUST NOT lo refutó. Se revirtió.
+>
+> **La razón VERDADERA es un desacople, no un bloqueo.** El MUST NOT existe para que esta lectura
+> NO quede atada a una clave nombrada, de modo que la pantalla siga siendo alcanzable **si D5
+> cambia** y el mínimo se vuelve destildable. Con la guarda por factory, ese cambio dejaría afuera
+> justo al Admin que el mínimo protege, y el defecto aparecería lejos de acá. Con `is_admin`
+> inline, no.
+>
+> Se deja escrito porque una razón falsa en un requirement es peor que ninguna: invita a
+> "arreglar" el código que la contradice, que es exactamente lo que estuvo por pasar.
 
 #### Scenario: un Admin con todo lo demás destildado sigue pudiendo leer esta pantalla
 
