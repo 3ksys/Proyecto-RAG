@@ -1,13 +1,22 @@
 # Delta: frontend-app-shell
 
-> **Cambio:** `areas-niveles-proyectos-mvp1`, **PR3c**, mitad frontend.
+> **Cambio:** `areas-niveles-proyectos-mvp1`, **PR3c**, mitad frontend. **Ampliado en la pasada de
+> PR6 (Bloque C).**
 >
 > Acompaña al delta de `chat-query`. El sidebar es el **único** consumidor de `useConversations`, y
 > su requirement lo llama normativamente como `useConversations(activeProjectId)`. Sin este delta,
 > cambiar la firma del hook dejaría el MUST colgado — sería la duodécima instancia de esa clase en
 > este repo.
 >
-> **Sección NO normativa:** `Alcance`.
+> **Bloque C agrega una segunda cosa, independiente de lo anterior.** El Home (`1868:2726`) y el
+> sidebar (`1080:21062`) fueron **rediseñados** en el Figma V2, y lo que este mismo cambio migró en
+> `openspec/specs/frontend-app-shell/spec.md` (la variante `tipo=inicio` del sidebar) y en
+> `openspec/specs/frontend-home/spec.md` (las cards de módulo) quedó **obsoleto por diseño**, y
+> además **una de esas dos specs cita el vocabulario del enum `Role`** que este mismo cambio retira
+> (`module-visibility-role-scoped` en `frontend-home`, ver ese delta) — una octava instancia de
+> MUST colgado, encontrada al re-grepear mientras se escribía este bloque.
+>
+> **Secciones NO normativas:** `Alcance`.
 
 ## Alcance (NO normativo)
 
@@ -24,6 +33,12 @@ contraste quedan **exactamente** como están: este delta no introduce ningún to
 caso de contraste nuevo. La etiqueta de área por fila que Figma pide está gobernada por
 `sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve` (`chat-query`), que fija su regla de
 render ahora que la proyección del listado transporta el eje de scope.
+
+**Bloque C agrega dos requirements más, tocados por el rediseño de Home/sidebar del Figma V2:**
+`sidebar-consultas-shell` (la variante `tipo=inicio` deja de ser una lista de módulos) y
+`user-menu-navigation-surface` (agrega las dos entradas que la nota de `Bloque` #5 dejó pendientes
+desde `figma-conversation-chrome`, y que este cambio es el que finalmente las habilita: los
+endpoints de `Áreas` y `Roles y permisos` ya existen en `api-endpoints` de este mismo cambio).
 
 ---
 
@@ -218,3 +233,102 @@ implementación que lo siga leyendo pasa los seis escenarios de arriba.
 - WHEN el usuario presiona `Enter` con un título válido
 - THEN `useRenameConversation` es llamado y el navbar retorna a `tipo=solo nombre` con el nuevo título
 - _Verificacion vitest:_ `test_navbar_rename_commits_with_no_active_project` — **a crear**
+
+---
+
+### Requirement: sidebar-consultas-shell (modificado por Bloque C de `areas-niveles-proyectos-mvp1`)
+
+> **Reemplaza la variante `tipo=inicio` de `openspec/specs/frontend-app-shell/spec.md`.** La base
+> renderiza EXCLUSIVAMENTE la lista de módulos acotada por rol (`visibleModules`) en rutas fuera de
+> `/chat`. El Figma V2 (`1080:21062`) rediseñó esa variante por completo: ya no es una lista de
+> módulos, es `+ Nueva consulta`, un link `Proyectos`, una sección `PROYECTOS` y una sección
+> `CONSULTAS` con subtítulo de área por ítem.
+
+En rutas fuera de `/chat`, `AppSidebarClient` MUST renderizar: un control `+ Nueva consulta` en
+color accent enlazando a `/chat?new=1` (mismo tratamiento que la variante `tipo=Agente de Soporte`,
+`sidebar-agente-de-soporte-variant-renders-conversation-list`); un link `Proyectos` hacia el módulo
+de Proyectos; una sección `PROYECTOS` que MUST ser el listado de proyectos **fijados** del usuario
+— es el mismo listado que `fijar-proyecto-es-personal-y-observable` (`personal-projects`) ya fija,
+consumido acá; y una sección `CONSULTAS` que MUST ser el historial por persona (idéntico origen y
+alcance a `sidebar-agente-de-soporte-variant-renders-conversation-list`: sin filtrar por proyecto
+activo), donde **cada fila MUST mostrar el subtítulo de área** de esa conversación —`General` o el
+`area_name` de la fila, gobernado por
+`sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve` (`chat-query`)—.
+
+**Sin filtro de rol.** El invariante que sobrevive de la base no es "lista de módulos por rol": es
+que ningún destino de backoffice (gestión de fuentes, usuarios, roles y permisos) vive en el
+sidebar — siguen siendo responsabilidad del menú de usuario.
+(Previously: la variante `tipo=inicio` renderizaba EXCLUSIVAMENTE la lista de módulos acotada por
+rol, reutilizando `DocumentsSidebar` como plantilla estructural; los escenarios verificaban que un
+rol reconocido ve sus módulos y que un rol no reconocido no ve ninguno.)
+
+#### Scenario: fuera de /chat, el sidebar muestra Nueva consulta, Proyectos, y las dos secciones
+
+- GIVEN una ruta activa fuera de `/chat`
+- WHEN `AppSidebarClient` renderiza
+- THEN muestra `+ Nueva consulta` enlazando a `/chat?new=1`, un link `Proyectos`, una sección
+  `PROYECTOS` y una sección `CONSULTAS`
+- _Verificacion vitest:_ `test_sidebar_consultas_renders_the_redesigned_inicio_variant` —
+  **a crear**, reemplaza a `test_sidebar_consultas_renders_inicio_variant`
+
+#### Scenario: la sección PROYECTOS lista exactamente los proyectos fijados
+
+- GIVEN dos proyectos fijados y un tercero sin fijar
+- WHEN el sidebar renderiza fuera de `/chat`
+- THEN la sección `PROYECTOS` lista exactamente los dos fijados, y el tercero no aparece
+- _Verificacion vitest:_ comparte propiedad con `sidebar lists only pinned projects`
+  (`personal-projects`)
+
+#### Scenario: cada fila de CONSULTAS lleva el subtítulo de área
+
+- GIVEN un historial con una conversación de `Tecnología` y una de modo General
+- WHEN el sidebar renderiza fuera de `/chat`
+- THEN la fila de `Tecnología` lleva el subtítulo `Tecnología` y la de General lleva `General`
+- _Verificacion vitest:_ `test_sidebar_inicio_conversation_rows_show_area_subtitle` — **a crear**
+
+#### Scenario: sigue sin haber ningún destino de backoffice en esta variante
+
+- GIVEN la variante `tipo=inicio` renderizada
+- WHEN se inspeccionan sus links
+- THEN cero enlazan a gestión de fuentes, usuarios o roles y permisos
+- _Verificacion vitest:_ `test_sidebar_inicio_shows_no_backoffice_destinations` — **a crear**,
+  reemplaza a `test_sidebar_module_links_render_for_recognized_role` y
+  `test_sidebar_module_links_fail_closed_for_unrecognized_role` (esos dos verificaban un eje —el
+  rol— que esta variante ya no tiene)
+
+---
+
+### Requirement: user-menu-navigation-surface (ampliado por Bloque C de `areas-niveles-proyectos-mvp1`)
+
+> **Cumple la deuda que `figma-conversation-chrome` dejó pendiente a propósito** (base:
+> *"'Usuarios' y 'Roles y permisos' aparecen en el frame de Figma del menú, pero sus rutas llegan
+> con el lote #5"*). Este cambio agrega los endpoints y las pantallas de Áreas y de Roles y
+> permisos, así que las rutas ya existen.
+
+El menú de usuario MUST agregar dos entradas más, con los mismos iconos ya verificados
+(`lucide-react`): "Áreas" → `/areas`, y "Roles y permisos" → `/roles-y-permisos`. Las dos MUST
+gatearse por el permiso de administración que sus pantallas exigen —"Áreas" requiere alguno de
+`crear_editar_eliminar_areas`/`crear_editar_subareas`/`vincular_carpetas_drive`; "Roles y permisos"
+requiere `configurar_roles_y_permisos`—, consistente con que el menú YA deja de mostrar
+"Gestión de fuentes" sin importar el rol (base, decisión de producto temporal) — esa laxitud
+NUNCA se extendió a estas dos, que son destinos de administración de organización, no de módulo.
+Un usuario sin ninguno de los permisos relevantes MUST NOT ver la entrada correspondiente.
+(Previously: "Usuarios" y "Roles y permisos" aparecían en el Figma pero MUST NOT existir todavía en
+el menú — diferido explícitamente al lote #5.)
+
+#### Scenario: un administrador con el permiso ve las dos entradas nuevas
+
+- GIVEN un administrador con `crear_editar_eliminar_areas` y `configurar_roles_y_permisos`
+- WHEN abre el menú de usuario
+- THEN existen los `menuitem` "Áreas" (`href="/areas"`) y "Roles y permisos"
+  (`href="/roles-y-permisos"`)
+- _Verificacion vitest:_ `test_user_menu_renders_areas_and_roles_links_for_a_permitted_admin` —
+  **a crear**
+
+#### Scenario: un Miembro de área sin ninguno de los dos permisos no ve ninguna de las dos entradas
+
+- GIVEN un sujeto Área+Nivel sin permisos de administración
+- WHEN abre el menú de usuario
+- THEN ninguno de los dos `menuitem` existe
+- _Verificacion vitest:_ `test_user_menu_hides_areas_and_roles_links_without_the_permission` —
+  **a crear**

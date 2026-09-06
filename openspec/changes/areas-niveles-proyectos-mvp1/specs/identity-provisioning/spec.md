@@ -228,6 +228,95 @@ autorización se resuelve en Postgres por request.
 
 ---
 
+## ADDED Requirements
+
+### Requirement: el-retorno-de-google-distingue-dominio-no-autorizado-de-otras-fallas
+
+> **Agregado en la pasada de PR6 (Bloque F).** Ni el documento de casos de uso ni el Figma V2
+> tienen un frame para el retorno del login de Google cuando falla — ni para el caso genérico ni
+> para "dominio no autorizado" en particular (verificado: la página `902:11743` no lo lista). Este
+> requirement fija la **propiedad exigible** —que las dos causas se distingan— y usa la misma forma
+> que `la-pantalla-de-acceso-a-otras-areas-escala-a-cien-areas` (`areas-folders-levels`): la
+> disposición visual del mensaje queda **bloqueada hasta que exista diseño**; lo que MUST cumplirse
+> es el comportamiento de los escenarios de abajo, no un layout.
+
+El rechazo criptográfico de `resolve()` (`hd` distinto del configurado, o `email_verified=false`)
+MUST distinguirse, en el `code` del `Problem Detail` que responde `POST /auth/session`, entre
+**dominio no autorizado** (`unauthorized_domain`, cuando `hd` no coincide con
+`google_workspace_hd`) y **falla genérica de verificación** (`callback_failed`, cualquier otro
+motivo: `email_verified=false`, token malformado, `state` no coincide). Sin esta distinción, un
+usuario de un dominio ajeno y un usuario cuyo login falló por cualquier otro motivo reciben
+exactamente el mismo mensaje, y el primero — el único caso que un usuario legítimo puede resolver
+por sí mismo, usando la cuenta correcta— no tiene forma de saber qué corregir.
+
+Esta clasificación es la misma disciplina que `zero_access_cause` (`level-access-grants`): una
+etiqueta estable en un campo, no una subcadena de la prosa del mensaje.
+
+#### Scenario: un dominio no configurado responde con el código distinguible
+
+- **GIVEN** un token verificado cuyo `hd` no coincide con `google_workspace_hd`
+- **WHEN** `POST /auth/session`
+- **THEN** HTTP 401 con `Problem Detail.code == "unauthorized_domain"`
+- **AND** CERO filas nuevas en `users` (mismo invariante que la falla genérica)
+- _Verificación pytest:_ `test_post_auth_session_unauthorized_domain_returns_distinguishable_code`
+  — **a crear**, comparte la mitad "cero filas" con
+  `test_login_with_failed_crypto_checks_never_creates_a_user_row`
+
+#### Scenario: las otras causas de rechazo siguen respondiendo el código genérico
+
+- **GIVEN** un token con `email_verified=false` (dominio correcto)
+- **WHEN** `POST /auth/session`
+- **THEN** HTTP 401 con `Problem Detail.code == "callback_failed"`, no `unauthorized_domain`
+- _Verificación pytest:_ `test_post_auth_session_generic_crypto_failure_keeps_callback_failed_code`
+  — **a crear**
+
+---
+
+## ADDED Requirements (frontend-auth)
+
+> **Nota de ubicación (NO normativa):** el requirement de abajo modifica el comportamiento del
+> callback OIDC del **frontend**, que vive en `openspec/specs/frontend-auth/spec.md`
+> (`auth-callback-cambia-el-code-por-la-sesion-del-backend`). Se documenta acá, junto al código que
+> lo origina, porque el `code` de Problem Detail que consume es el que el requirement de arriba
+> agrega; `sdd-tasks` MUST colocarlo físicamente en el delta de `frontend-auth`, no en éste.
+
+### Requirement: el-callback-oidc-muestra-un-mensaje-distinto-para-dominio-no-autorizado
+
+Cuando `POST /auth/session` responde 401 con `Problem Detail.code == "unauthorized_domain"`, el
+callback (`auth-callback-cambia-el-code-por-la-sesion-del-backend`, `frontend-auth`) MUST redirigir
+a `/login?error=unauthorized_domain` — un valor de `error` **distinto** del genérico
+`callback_failed` que ese requirement ya fija para el resto de las fallas. La pantalla de login
+MUST leer ese parámetro y mostrar un mensaje que nombre la causa (dominio no autorizado), distinto
+del mensaje genérico de `callback_failed`. **El layout de ese mensaje NO existe en el Figma V2** y
+queda bloqueado hasta que exista diseño — lo exigible es que el texto distinga la causa, no dónde
+ni cómo se pinta.
+
+#### Scenario: dominio no autorizado redirige con un error distinguible
+
+- **GIVEN** un callback cuyo intercambio el backend rechaza con `code == "unauthorized_domain"`
+- **WHEN** `handleCallback()` procesa la respuesta
+- **THEN** redirige a `/login?error=unauthorized_domain`, no a `/login?error=callback_failed`
+- _Verificación vitest:_ `test_handle_callback_redirects_with_unauthorized_domain_error_code` —
+  **a crear**
+
+#### Scenario: la pantalla de login distingue los dos mensajes
+
+- **GIVEN** `/login?error=unauthorized_domain` y, en otro render, `/login?error=callback_failed`
+- **WHEN** la pantalla de login renderiza cada uno
+- **THEN** los dos textos son distintos entre sí, y el de `unauthorized_domain` nombra el dominio
+  como la causa
+- _Verificación vitest:_ `test_login_screen_renders_a_distinct_message_for_unauthorized_domain` —
+  **a crear**
+
+#### Scenario: cualquier otra falla sigue mostrando el mensaje genérico ya existente
+
+- **GIVEN** `/login?error=callback_failed`
+- **WHEN** la pantalla de login renderiza
+- **THEN** el mensaje es el genérico ya especificado por `auth-callback-cambia-el-code-por-la-sesion-del-backend`, sin cambios
+- _Verificación vitest:_ escenario EXISTENTE de esa capability, sin cambios
+
+---
+
 ## Destino de cada test citado (NO normativo)
 
 | Test citado | Línea | Destino |
