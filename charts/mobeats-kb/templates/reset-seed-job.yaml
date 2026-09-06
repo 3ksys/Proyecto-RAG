@@ -130,7 +130,22 @@ spec:
               print(f"   OK — _REPO_ROOT={repo_root}, matriz presente")
               PY
 
-              export DATABASE_URL="postgresql+asyncpg://${PG_USER}:${PG_PASSWORD}@${PG_HOST}:${PG_PORT}/${PG_DB}"
+              # La password del master de RDS se PERCENT-ENCODEA antes de armar el
+              # DSN. No es defensivo: el 2026-09-05 este Job murio contra dev con
+              # `ValueError: bad query field` porque la password trae un `?` y
+              # `asyncpg` parsea el DSN con `urllib.parse` — todo lo que sigue al
+              # `?` se lee como query string. Los tres scripts de abajo le pasan
+              # `DATABASE_URL` DIRECTO a `asyncpg.connect`: no hay ningun parser
+              # nuestro que pueda absorberlo, el DSN tiene que llegar bien formado.
+              # Y la password ROTA sola (`manage_master_user_password = true`), asi
+              # que el proximo caracter raro es cuestion de tiempo.
+              #
+              # La credencial viaja por `os.environ`, NUNCA por argv: argv es
+              # visible en `ps` / `/proc/*/cmdline` para cualquier proceso del
+              # contenedor. Mismo patron que `infra/secrets/30-migration-job.yaml`.
+              ENC_USER=$(python -c 'import os,urllib.parse;print(urllib.parse.quote(os.environ["PG_USER"], safe=""))')
+              ENC_PASS=$(python -c 'import os,urllib.parse;print(urllib.parse.quote(os.environ["PG_PASSWORD"], safe=""))')
+              export DATABASE_URL="postgresql+asyncpg://${ENC_USER}:${ENC_PASS}@${PG_HOST}:${PG_PORT}/${PG_DB}"
               cd "$ROOT/apps/backend"
 
               echo "== 1/3 == seed_tenant: org ${KB_ORG_ID} (el id que usa el auto-aprovisionamiento)"

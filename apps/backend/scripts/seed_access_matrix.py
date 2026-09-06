@@ -73,6 +73,11 @@ from mobeats_kb.domain.value_objects.access import (
     ADMIN_PERMISSION_KEYS,
     PLATFORM_PERMISSION_KEYS,
 )
+from mobeats_kb.infrastructure.persistence.postgres.dsn import (
+    HOW_TO_ENCODE,
+    credentials_encoding_refusal,
+    dsn_for_asyncpg,
+)
 
 # Las consolas de Windows arrancan en cp1252 y explotan con acentos.
 try:
@@ -87,11 +92,6 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 # Mismo id que `seed_tenant.py`: DEBE matchear el token del realm de Keycloak o
 # el GUC de RLS no coincide y el usuario queda afuera de sus propios datos.
 DEFAULT_ORG_ID = "00000000-0000-0000-0000-0000000000a1"
-
-
-def _dsn_for_asyncpg(url: str) -> str:
-    """asyncpg quiere ``postgresql://`` — sin el tag de dialecto de SQLAlchemy."""
-    return url.replace("postgresql+asyncpg://", "postgresql://", 1)
 
 
 def _to_asyncpg(statement: str, params: dict[str, object]) -> tuple[str, list[object]]:
@@ -121,13 +121,26 @@ async def seed(org_id: str) -> None:
             "Corré con:  uv run --env-file .env python scripts/seed_access_matrix.py ..."
         )
 
+    # ANTES de conectar, no en un `except`: con un `@` crudo en la password el
+    # fallo es `socket.gaierror`, que ES un `OSError`, asi que el bloque de abajo
+    # ya lo atrapaba y contestaba "¿Levantaste el port-forward?" — mandando a
+    # mirar la red cuando el problema es el DSN. Ver el docstring de `dsn.py`.
+    refusal = credentials_encoding_refusal(database_url)
+    if refusal:
+        sys.exit(refusal)
+
     matrix_path = _REPO_ROOT / MATRIX_JSON_RELATIVE_PATH
     if not matrix_path.is_file():
         sys.exit(f"ERROR: no encuentro la matriz en {matrix_path}")
     payload = json.loads(matrix_path.read_text(encoding="utf-8"))
 
     try:
-        conn = await asyncpg.connect(_dsn_for_asyncpg(database_url))
+        conn = await asyncpg.connect(dsn_for_asyncpg(database_url))
+    except ValueError as exc:
+        # `ValueError` NO es `OSError` ni `PostgresError`: sin esta rama, un `?`
+        # en la password sale como traceback crudo de `parse_qs`. Es el fallo
+        # real de `reset:dev-seed` contra dev el 2026-09-05.
+        sys.exit(f"ERROR: DATABASE_URL no se pudo parsear como DSN ({exc}).\n\n{HOW_TO_ENCODE}\n")
     except (OSError, asyncpg.PostgresError) as exc:
         sys.exit(
             f"ERROR: no me pude conectar a Postgres ({exc}).\n"
