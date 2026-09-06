@@ -735,13 +735,23 @@ Gate: `crear_editar_eliminar_areas` (CRUD de área), `vincular_carpetas_drive` (
 | A-BE.1 | `POST /areas`: crea área + 3 carpetas (`collections`) + 3 niveles (`area_levels`) en una transacción | `test_post_areas_creates_area_with_three_folders_and_three_levels`, `test_post_areas_duplicate_name_returns_409_without_orphan_row` (integración) | `POST /areas` contra testcontainer | Router + migración de constraint única si aplica |
 | A-BE.2 | `PATCH /areas/{id}`: renombrar | `test_patch_areas_renames_and_returns_200`, `test_patch_areas_unknown_id_returns_404`, `test_patch_areas_name_collision_returns_409` (integración) | `PATCH /areas/{id}` | Router |
 | A-BE.3 | `DELETE /areas/{id}`: **fail-closed**, sin cascada — rechaza si hay usuario asignado a un Nivel del área, un grant propio, o un grant cruzado de OTRA área apuntándole | `test_delete_areas_without_use_returns_204`, `test_delete_areas_blocked_by_assigned_user`, `test_delete_areas_blocked_by_own_grant`, `test_delete_areas_blocked_by_cross_area_grant`, `test_delete_areas_unknown_id_returns_404_not_409` (integración) — los 5, citados por nombre en `api-endpoints:896-960` | `DELETE /areas/{id}` × 5 escenarios | Router; ninguna migración destructiva que revertir |
-| A-BE.4 | `POST /subareas`: crear, sin impacto de acceso | `test_subareas_crud_create_returns_201` (integración) | `POST /subareas` | Router |
+| A-BE.4 | `POST /areas/{area_id}/subareas`: crear, sin impacto de acceso | `test_subareas_crud_create_returns_201` (integración) | `POST /areas/{area_id}/subareas` | Router |
 | A-BE.5 | `PATCH /subareas/{id}`: editar nombre | `test_subareas_crud_patch_returns_200` | `PATCH /subareas/{id}` | Router |
 | A-BE.6 | `DELETE /subareas/{id}`: limpia la referencia en `users.subarea_id` (SET NULL) sin tocar el acceso del usuario | `test_subareas_crud_delete_clears_user_reference_without_touching_access` | `DELETE /subareas/{id}` | Router; verificar el `ON DELETE SET NULL` de la FK |
-| A-BE.7 | `PUT /collections/{id}/folder-link`: vincula o cambia el link de Drive de una carpeta; no valida accesibilidad (declarado); `sensitivity` fuera de P/R/C es 422 | `test_put_folder_link_creates_link_without_previous_value`, `test_put_folder_link_changes_an_already_linked_folder`, `test_put_folder_link_invalid_sensitivity_returns_422` | `PUT /collections/{id}/folder-link` | Router |
+| A-BE.7 | `PUT /areas/{area_id}/folders/{sensitivity}/link`: vincula o cambia el link de Drive de una carpeta; no valida accesibilidad (declarado); `sensitivity` fuera de P/R/C es 422 | `test_put_folder_link_creates_link_without_previous_value`, `test_put_folder_link_changes_an_already_linked_folder`, `test_put_folder_link_invalid_sensitivity_returns_422` | `PUT /areas/{area_id}/folders/{sensitivity}/link` | Router |
 
 **MODIFIED `GET /areas`** (ya existe): agrega `folders_linked_count` — es la unidad A-FE.1 la que
 consume el campo, pero el campo se agrega acá porque toca el mismo endpoint que A-BE trabaja.
+
+
+> **Corregido el 2026-09-06 contra el codigo embarcado (`422364f`).** Estas dos filas nombraban
+> rutas que el spec normativo no dice y que la implementacion no expone: `POST /subareas` y
+> `PUT /collections/{id}/folder-link`. La clave de direccionamiento del modelo es
+> `(area_id, sensitivity)` -- lo fija `collections_area_sensitivity_uq` en `design.md:159` --,
+> asi que no hay ruta natural por id de coleccion sin exponerlo antes en otro endpoint. El
+> agente de apply reporto la contradiccion y siguio al spec, que es la fuente normativa.
+> Los nombres de test de A-BE.3 tambien diferian y valen los del spec, que son los citados
+> por nombre y los que existen en `test_areas_write_surface.py`.
 
 #### Cluster PR6-B-BE — API de Roles y Permisos (6 unidades, 4R)
 
@@ -839,6 +849,10 @@ pasa; con `KB_REQUIRE_INTEGRATION=1` un salteo es un fallo.
 - [x] A-BE.5
 - [x] A-BE.6
 - [x] A-BE.7
+- [ ] A-BE.8 — test del caso 2 del borrado bloqueado: un Nivel DE ESTA AREA con grant a OTRA area.
+      La rama esta implementada (`areas.py`, guarda de `DELETE /areas/{area_id}`) y el spec la manda,
+      pero solo esta testeado el auto-grant. Una mutacion que restrinja el caso 2 a auto-grants SOBREVIVIRIA.
+      Se pliega al brief de `PR6-B-BE` para no pagar el costo fijo de un agente por un solo test.
 
 **PR6-B-BE** — API de Roles y Permisos (6 unidades)
 
