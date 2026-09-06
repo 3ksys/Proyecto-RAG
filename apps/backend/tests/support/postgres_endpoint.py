@@ -17,6 +17,22 @@ TWO MODES, ONE CONTRACT
 - **External mode** (``KB_TEST_POSTGRES_HOST`` set, e.g. CI): connect to the
   provided server.
 
+THE OWNER THE CALLER ASKED FOR
+------------------------------
+External mode used to IGNORE ``owner_user``/``owner_password`` and hand back the
+admin credentials. That was invisible for the 37 modules that pass the module
+defaults (they want any owner), and wrong for the one that does not:
+``test_dsn_special_characters`` asks for a password carrying ``?#@/`` precisely
+so that only the percent-encoded DSN can connect. In CI it silently got
+``postgres``/``postgres`` and its own non-vacuity assertion (``"%3F" in url``)
+fired — the assertion worked; the fixture was the one lying.
+
+External mode now provisions the requested role when it is NOT the admin's own
+(see ``_external_owner``), with ``SUPERUSER`` so the contract matches container
+mode, where ``POSTGRES_USER`` is the cluster superuser. The role is left behind
+on purpose: it is cluster-wide, like the ``mobeats_app`` role the RLS migration
+creates, and the servers this runs against are throwaway.
+
 ISOLATION
 ---------
 The container fixtures are ``scope="module"`` and each gets a pristine database.
@@ -429,11 +445,100 @@ def _create_database_from_template_if_ready(maintenance_url: str, db_name: str) 
     asyncio.run(_execute_autocommit(maintenance_url, statement))
 
 
+def _external_owner(
+    config: ExternalPostgres, owner_user: str, owner_password: str
+) -> tuple[str, str]:
+    """Decide which role external mode hands to the caller.
+
+    Three cases, and only the third provisions anything:
+
+    1. The caller passed the MODULE DEFAULTS (37 of the 38 integration modules
+       do). That means "any owner will do", so it gets the admin — with the
+       admin's real password, whatever it is. Pre-existing behaviour, unchanged.
+    2. The caller named the ADMIN's own role with a DIFFERENT password. That is
+       unsatisfiable: honouring it would rewrite the credentials of the server
+       every module in the session shares. Silently falling back to the admin
+       password is exactly the vacuity this function exists to close, so it
+       raises instead.
+    3. The caller named a DIFFERENT role. It means it — ``owner_password`` is
+       returned verbatim and ``_provision_owner_role`` creates it.
+    """
+    if (owner_user, owner_password) == (_DEFAULT_ADMIN_USER, _DEFAULT_ADMIN_PASSWORD):
+        return config.admin_user, config.admin_password
+    if owner_user == config.admin_user:
+        if owner_password != config.admin_password:
+            raise ValueError(
+                f"cannot honour owner_password for {owner_user!r}: it is the admin role of the "
+                f"external server ({HOST_ENV_VAR}), and rewriting its password would break every "
+                f"other module in the session. Ask for a different owner_user instead."
+            )
+        return config.admin_user, config.admin_password
+    return owner_user, owner_password
+
+
+#: Postgres builds the DDL itself: ``quote_ident``/``quote_literal`` are the
+#: server's own quoting, so a password carrying a quote or a backslash cannot
+#: break out. Hand-concatenating a credential into SQL is the same defect family
+#: as the unencoded DSN that took ``reset:dev-seed`` down on 2026-09-05.
+_ROLE_EXISTS_SQL = "SELECT 1 FROM pg_roles WHERE rolname = :role"
+_CREATE_ROLE_BUILDER_SQL = (
+    "SELECT 'CREATE ROLE ' || quote_ident(:role) "
+    "|| ' WITH LOGIN SUPERUSER PASSWORD ' || quote_literal(:password)"
+)
+#: ALTER, not "create if missing": a role left over from another module (or from
+#: an earlier session on a reused server) must be RE-passworded. Skipping that
+#: would hand the second caller the FIRST caller's password — the same
+#: silent-wrong-credential hole wearing a different hat.
+_ALTER_ROLE_BUILDER_SQL = (
+    "SELECT 'ALTER ROLE ' || quote_ident(:role) "
+    "|| ' WITH LOGIN SUPERUSER PASSWORD ' || quote_literal(:password)"
+)
+
+
+async def _provision_owner_role(maintenance_url: str, user: str, password: str) -> None:
+    """Create (or re-password) ``user`` on the external server with ``password``.
+
+    ``SUPERUSER`` mirrors container mode, where ``POSTGRES_USER`` IS the cluster
+    superuser: the migrations create a cluster-wide role and a ``vector``
+    extension, and the seeding scripts write through RLS. Anything weaker would
+    make external mode a different contract, not the same one.
+
+    Errors are NOT suppressed. A password the fixture could not provision is the
+    one that produces a green run proving nothing.
+    """
+    engine = create_async_engine(
+        maintenance_url, poolclass=sa.pool.NullPool, isolation_level="AUTOCOMMIT"
+    )
+    try:
+        async with engine.connect() as conn:
+            exists = (
+                await conn.execute(sa.text(_ROLE_EXISTS_SQL), {"role": user})
+            ).first() is not None
+            builder = _ALTER_ROLE_BUILDER_SQL if exists else _CREATE_ROLE_BUILDER_SQL
+            statement = str(
+                (
+                    await conn.execute(sa.text(builder), {"role": user, "password": password})
+                ).scalar_one()
+            )
+            # `exec_driver_sql`, NOT `sa.text`: the server-built statement carries
+            # the password as a literal, and `sa.text` would read a `:` inside it
+            # as a bind parameter.
+            await conn.exec_driver_sql(statement)
+    finally:
+        await engine.dispose()
+
+
 @contextlib.contextmanager
-def _external_database(config: ExternalPostgres) -> Iterator[PostgresEndpoint]:
+def _external_database(
+    config: ExternalPostgres, *, owner_user: str, owner_password: str
+) -> Iterator[PostgresEndpoint]:
     """Provision a throwaway database on an existing server, and drop it afterwards."""
     maintenance_url = config.maintenance_url()
     asyncio.run(_wait_for_server(maintenance_url))
+
+    resolved_user, resolved_password = _external_owner(config, owner_user, owner_password)
+    if (resolved_user, resolved_password) != (config.admin_user, config.admin_password):
+        asyncio.run(_provision_owner_role(maintenance_url, resolved_user, resolved_password))
 
     db_name = unique_test_db_name()
     _create_database_from_template_if_ready(maintenance_url, db_name)
@@ -442,8 +547,8 @@ def _external_database(config: ExternalPostgres) -> Iterator[PostgresEndpoint]:
             host=config.host,
             port=config.port,
             db=db_name,
-            owner_user=config.admin_user,
-            owner_password=config.admin_password,
+            owner_user=resolved_user,
+            owner_password=resolved_password,
         )
     finally:
         # WITH (FORCE) terminates leftover sessions (PG13+); pgvector:pg16 supports it.
@@ -624,7 +729,10 @@ def postgres_endpoint(
 
     Args:
         image: testcontainers image (container mode only).
-        owner_user / owner_password: superuser credentials for the container.
+        owner_user / owner_password: superuser credentials the caller wants to
+            own the database. Container mode starts a container with them;
+            external mode provisions that role on the existing server unless it
+            is the admin's own (see ``_external_owner``).
         db_name: accepted for backward compatibility with every existing caller,
             but IGNORED in both modes — a fresh, uniquely-named throwaway
             database is always provisioned for isolation (see module docstring,
@@ -636,7 +744,9 @@ def postgres_endpoint(
     """
     config = external_postgres_config(env if env is not None else os.environ)
     if config is not None:
-        with _external_database(config) as endpoint:
+        with _external_database(
+            config, owner_user=owner_user, owner_password=owner_password
+        ) as endpoint:
             yield endpoint
         return
 

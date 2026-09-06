@@ -17,10 +17,13 @@ migration creates the cluster-wide `mobeats_app` role idempotently
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from tests.support import postgres_endpoint as postgres_endpoint_module
 from tests.support.postgres_endpoint import (
+    ExternalPostgres,
     PostgresEndpoint,
     external_postgres_config,
     run_alembic_upgrade,
@@ -340,3 +343,264 @@ def test_create_database_from_template_falls_back_to_plain_create_when_not_ready
     )
 
     assert captured["statement"] == 'CREATE DATABASE "kb_test_plain"'
+
+
+# =============================================================================
+# External mode - the OWNER the caller asked for
+#
+# THE FAILURE THIS FIXES
+# ----------------------
+# External mode used to drop `owner_user`/`owner_password` on the floor and hand
+# back the admin credentials. `test_dsn_special_characters` asks for a password
+# carrying `?#@/` precisely so that only the ENCODED DSN can connect; in CI it
+# silently received `postgres`/`postgres` and the module's own non-vacuity
+# assertion (`"%3F" in url`) fired. The assertion did its job - the fixture was
+# the one lying.
+# =============================================================================
+
+_ADMIN = ExternalPostgres(
+    host="localhost", port=5432, admin_user="postgres", admin_password="postgres"
+)
+_ADMIN_WITH_SECRET = ExternalPostgres(
+    host="localhost", port=5432, admin_user="postgres", admin_password="s3cr3t"
+)
+_SPECIAL_PASSWORD = "pA?s#s@x/y"  # noqa: S105 - the four DSN-breaking characters
+
+
+def test_external_mode_honours_a_distinct_owner_role_verbatim() -> None:
+    """A caller naming its OWN role means it - password included, byte for byte."""
+    assert postgres_endpoint_module._external_owner(_ADMIN, "mobeats_kb", _SPECIAL_PASSWORD) == (
+        "mobeats_kb",
+        _SPECIAL_PASSWORD,
+    )
+
+
+def test_external_mode_keeps_the_admin_when_the_caller_passes_the_module_defaults() -> None:
+    """The 37 modules passing `postgres`/`postgres` must keep the pre-existing path.
+
+    They are saying "any owner will do", so they get the admin - with the
+    admin's REAL password, even when it is not the default one.
+    """
+    assert postgres_endpoint_module._external_owner(_ADMIN_WITH_SECRET, "postgres", "postgres") == (
+        "postgres",
+        "s3cr3t",
+    )
+
+
+def test_external_mode_refuses_to_rewrite_the_admin_password() -> None:
+    """Naming the admin's own role with a different password is unsatisfiable.
+
+    Honouring it would rewrite the credentials of the server every module in the
+    session shares. Silently downgrading to the admin password is the vacuity
+    this change exists to close, so it fails LOUDLY instead.
+    """
+    with pytest.raises(ValueError, match="postgres"):
+        postgres_endpoint_module._external_owner(_ADMIN_WITH_SECRET, "postgres", "otra?pass")
+
+
+class _FakeResult:
+    def __init__(self, first: object | None = None, scalar: str | None = None) -> None:
+        self._first = first
+        self._scalar = scalar
+
+    def first(self) -> object | None:
+        return self._first
+
+    def scalar_one(self) -> str:
+        assert self._scalar is not None
+        return self._scalar
+
+
+#: What `quote_ident`/`quote_literal` would have returned. The point of the test
+#: is that the SERVER built it and we only executed it back.
+_SERVER_BUILT_STATEMENT = "CREATE ROLE \"mobeats_kb\" WITH LOGIN SUPERUSER PASSWORD 'x'"
+
+
+class _FakeConnection:
+    """Records every statement issued, and WHERE the password travelled."""
+
+    def __init__(self, recorder: dict[str, object], role_exists: bool) -> None:
+        self.recorder = recorder
+        self.role_exists = role_exists
+
+    async def execute(self, clause: object, params: dict[str, str] | None = None) -> _FakeResult:
+        sql = str(clause)
+        calls = self.recorder.setdefault("text_calls", [])
+        assert isinstance(calls, list)
+        calls.append((sql, dict(params or {})))
+        if "pg_roles" in sql:
+            return _FakeResult(first=(1,) if self.role_exists else None)
+        return _FakeResult(scalar=_SERVER_BUILT_STATEMENT)
+
+    async def exec_driver_sql(self, statement: str) -> None:
+        self.recorder["driver_sql"] = statement
+
+
+class _FakeEngine:
+    def __init__(self, recorder: dict[str, object], role_exists: bool) -> None:
+        self.recorder = recorder
+        self.role_exists = role_exists
+
+    def connect(self) -> _FakeEngine:
+        return self
+
+    async def __aenter__(self) -> _FakeConnection:
+        return _FakeConnection(self.recorder, self.role_exists)
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def dispose(self) -> None:
+        self.recorder["disposed"] = True
+
+
+def _run_provisioning(monkeypatch: pytest.MonkeyPatch, *, role_exists: bool) -> dict[str, object]:
+    recorder: dict[str, object] = {}
+    monkeypatch.setattr(
+        postgres_endpoint_module,
+        "create_async_engine",
+        lambda *a, **k: _FakeEngine(recorder, role_exists),
+    )
+    asyncio.run(
+        postgres_endpoint_module._provision_owner_role(
+            "postgresql+asyncpg://postgres:postgres@localhost:5432/postgres",
+            "mobeats_kb",
+            _SPECIAL_PASSWORD,
+        )
+    )
+    return recorder
+
+
+def test_provisioning_never_puts_the_password_inside_a_sql_string(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The password travels as a BIND PARAMETER; Postgres does the quoting.
+
+    Hand-concatenating a credential into DDL is the same defect family as the
+    unencoded DSN that took `reset:dev-seed` down. A password carrying a quote
+    or a backslash would break out of a hand-built literal; `quote_literal`
+    cannot be fooled by either.
+    """
+    recorder = _run_provisioning(monkeypatch, role_exists=False)
+    calls = recorder["text_calls"]
+    assert isinstance(calls, list)
+    assert calls, "no statement was issued"
+    for sql, _params in calls:
+        assert _SPECIAL_PASSWORD not in sql, f"password concatenated into SQL: {sql}"
+    builder_sql, builder_params = calls[-1]
+    assert "quote_ident" in builder_sql and "quote_literal" in builder_sql
+    assert builder_params["password"] == _SPECIAL_PASSWORD
+    # And what runs is the string the SERVER returned, sent through the driver -
+    # `sa.text` would read a `:foo` inside a password as a bind parameter.
+    assert recorder["driver_sql"] == _SERVER_BUILT_STATEMENT
+
+
+def test_provisioning_alters_the_password_when_the_role_already_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pre-existing role must be RE-passworded, not left with a stale secret.
+
+    `CREATE ROLE IF NOT EXISTS`-style idempotency would hand the second caller
+    the FIRST caller's password - the same silent-wrong-credential hole wearing
+    a different hat.
+    """
+    recorder = _run_provisioning(monkeypatch, role_exists=True)
+    calls = recorder["text_calls"]
+    assert isinstance(calls, list)
+    builder_sql, _params = calls[-1]
+    assert "ALTER ROLE" in builder_sql
+    assert "CREATE ROLE" not in builder_sql
+
+
+def _patch_external_database(monkeypatch: pytest.MonkeyPatch, recorder: dict[str, object]) -> None:
+    async def _no_wait(url: str, **kwargs: object) -> None:
+        return None
+
+    async def _no_execute(url: str, statement: str) -> None:
+        return None
+
+    async def _record_provision(url: str, user: str, password: str) -> None:
+        recorder["provisioned"] = (user, password)
+
+    monkeypatch.setattr(postgres_endpoint_module, "_wait_for_server", _no_wait)
+    monkeypatch.setattr(postgres_endpoint_module, "_execute_autocommit", _no_execute)
+    monkeypatch.setattr(postgres_endpoint_module, "_provision_owner_role", _record_provision)
+    monkeypatch.setattr(
+        postgres_endpoint_module, "_create_database_from_template_if_ready", lambda url, db: None
+    )
+
+
+def test_external_database_yields_the_encoded_dsn_of_the_requested_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The end-to-end contract: ask for `?#@/`, get a DSN that carries it ENCODED.
+
+    This is the exact assertion `test_dsn_special_characters` makes against a
+    real server, so a regression is caught here too - without Docker.
+    """
+    recorder: dict[str, object] = {}
+    _patch_external_database(monkeypatch, recorder)
+
+    with postgres_endpoint_module._external_database(
+        _ADMIN, owner_user="mobeats_kb", owner_password=_SPECIAL_PASSWORD
+    ) as endpoint:
+        assert endpoint.owner_user == "mobeats_kb"
+        assert endpoint.owner_password == _SPECIAL_PASSWORD
+        url = endpoint.owner_url()
+        assert "%3F" in url and "%40" in url and "%23" in url and "%2F" in url
+
+    assert recorder["provisioned"] == ("mobeats_kb", _SPECIAL_PASSWORD)
+
+
+def test_external_database_touches_no_role_for_the_default_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The 37 pre-existing modules must not provision anything - unchanged path."""
+    recorder: dict[str, object] = {}
+    _patch_external_database(monkeypatch, recorder)
+
+    with postgres_endpoint_module._external_database(
+        _ADMIN_WITH_SECRET, owner_user="postgres", owner_password="postgres"
+    ) as endpoint:
+        assert endpoint.owner_user == "postgres"
+        assert endpoint.owner_password == "s3cr3t"
+
+    assert "provisioned" not in recorder
+
+
+def test_the_shared_container_cache_is_keyed_by_the_password_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two owners with different passwords must NOT share one cached container.
+
+    Container mode is the other half of the same hole external mode had: if the
+    session cache dropped `owner_password` from its key, a module asking for
+    `?#@/` would be handed the container started for `postgres`/`postgres` and
+    would once again test nothing. Both entries are pre-seeded, so this asserts
+    the LOOKUP, without starting anything.
+    """
+    first = postgres_endpoint_module._SharedContainer(container=object(), host="h", port=1)
+    second = postgres_endpoint_module._SharedContainer(container=object(), host="h", port=2)
+    monkeypatch.setitem(
+        postgres_endpoint_module._shared_containers, ("img", "owner", "plain"), first
+    )
+    monkeypatch.setitem(
+        postgres_endpoint_module._shared_containers, ("img", "owner", _SPECIAL_PASSWORD), second
+    )
+
+    assert _lookup_cached_container("img", "owner", "plain") is first
+    assert _lookup_cached_container("img", "owner", _SPECIAL_PASSWORD) is second
+
+
+def _lookup_cached_container(image: str, user: str, password: str) -> object:
+    """Look the container up, turning a cache MISS into a failure, not a skip.
+
+    A key that dropped the password would miss both pre-seeded entries and fall
+    through to starting a real container, which `pytest.skip`s when Docker is
+    absent. A skipped test is indistinguishable from a passing one, so the miss
+    is converted into a loud failure here.
+    """
+    try:
+        return postgres_endpoint_module._get_or_start_shared_container(image, user, password)
+    except BaseException as exc:  # noqa: BLE001 - `pytest.skip` raises BaseException
+        pytest.fail(f"cache miss for {(image, user, password)!r}: {exc!r}")
