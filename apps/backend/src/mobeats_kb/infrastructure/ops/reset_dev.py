@@ -95,6 +95,32 @@ los documentos conserva el mapping viejo y arrastra el CRITICAL que documenta
 `docs/setup/opensearch-index-mapping-drift-runbook.md`. Dropear el indice lo
 elimina de raiz y la proxima ingesta lo recrea con el mapping vigente.
 
+LA SUPERFICIE IAM: CADA LLAMADA, SU VERBO Y SU ACCION
+------------------------------------------------------
+Este modulo corre con `aws_iam_role.reset` (`infra/terraform/modules/iam`), un
+rol de minimo privilegio. Tres corridas seguidas contra el cluster real murieron
+de a un permiso por vez, cada una costando un pipeline completo, porque el verbo
+que emite la libreria NO se deduce del nombre del metodo. Por eso la superficie
+esta enumerada aca y FIJADA por un test que la observa ejecutando, no leyendola:
+`tests/integration/test_reset_dev_wipe.py::test_a_full_run_only_issues_calls_the_reset_iam_policy_allows`.
+
+==========================  ==================================  =========================
+llamada                     verbo y ruta observados             accion IAM que se evalua
+==========================  ==================================  =========================
+`indices.exists`            ``HEAD /{index}``                   `es:ESHttpHead`
+`cat.count`                 ``GET /_cat/count/{index}``         `es:ESHttpGet`
+`indices.delete`            ``DELETE /{index}``                 `es:ESHttpDelete`
+`list_object_versions`      ``GET /{bucket}?versions``          `s3:ListBucketVersions`
+`delete_objects`            ``POST /{bucket}?delete``           `s3:DeleteObjectVersion`
+==========================  ==================================  =========================
+
+Las cinco filas salen de una corrida instrumentada contra contenedores
+descartables (OpenSearch 2.13.0 y MinIO), no de la documentacion. Los dos
+`s3:...` se evaluan asi porque cada entrada del `delete_objects` lleva
+`VersionId` y porque `list_object_versions` NO es `ListBucket`.
+
+Postgres no aparece: se autentica con usuario y password del Secret, no con IAM.
+
 ORDEN DE EJECUCION: LOS DERIVADOS PRIMERO, LA FUENTE DE VERDAD AL FINAL
 -----------------------------------------------------------------------
 OpenSearch -> S3 -> Postgres. No hay transaccion que cruce los tres, asi que
@@ -430,11 +456,46 @@ async def truncate_all(conn: AsyncConnection, tables: Sequence[str]) -> None:
 
 
 async def opensearch_index_inventory(client: Any, index: str) -> int | None:
-    """Documentos del indice, o ``None`` si el indice no existe."""
+    """Documentos del indice, o ``None`` si el indice no existe.
+
+    SE CUENTA CON `_cat/count` (GET) Y NO CON `client.count()` (POST)
+    -----------------------------------------------------------------
+    No es una preferencia de estilo: es la accion IAM que el rol necesita.
+    `es:ESHttp*` NO se concede por endpoint sino por VERBO HTTP, asi que el
+    verbo que emite la libreria ES el permiso que hay que pedir. `client.count`
+    parece una lectura inocente y opensearch-py la manda por
+    ``POST /{index}/_count`` (verificado contra opensearchproject/opensearch
+    2.13.0, no leido de la documentacion), asi que exige `es:ESHttpPost`. Eso
+    ya rompio una corrida real contra el dominio de dev con un 403
+    ``no identity-based policy allows the es:ESHttpPost action``.
+
+    Se descarto agregar `es:ESHttpPost` a la politica por dos razones:
+
+    1. El rol NO gana solamente "contar". Sobre `${domain_arn}/*`, POST
+       autoriza tambien `_bulk`, `_update_by_query`, `_delete_by_query`,
+       `_reindex` y `{index}/_doc`, o sea ESCRIBIR. El argumento de que "quien
+       ya tiene ESHttpDelete puede destruir igual" no cierra: borrar el indice
+       es ruidoso y se repara reingestando, mientras que un write espurio deja
+       el indice VIVO con contenido equivocado, que es la degradacion muda que
+       este mismo modulo existe para evitar.
+    2. La politica ya concede `es:ESHttpGet`, y antes de este cambio NINGUNA
+       llamada lo usaba. Contar por GET deja la superficie del script
+       (HEAD + GET + DELETE) exactamente igual a las tres acciones ya
+       concedidas: ni una de mas, ni una de menos.
+
+    Es el mismo criterio con el que este trabajo decidio NO darle
+    `s3:DeleteObjectVersion` al rol del backend: la capacidad destructiva no se
+    ensancha para acomodar una llamada de lectura.
+
+    Lo que cuesta la eleccion, dicho: `_cat` es la familia pensada para consumo
+    HUMANO, devuelve el conteo como CADENA (``[{"count": "3", ...}]``) y su
+    forma no esta versionada como la de un endpoint de datos. Por eso el test
+    de integracion la fija contra un OpenSearch real en vez de confiar en ella.
+    """
     if not await client.indices.exists(index=index):
         return None
-    result = await client.count(index=index)
-    return int(result.get("count", 0))
+    rows = await client.cat.count(index=index, format="json")
+    return int(rows[0]["count"]) if rows else 0
 
 
 async def drop_opensearch_index(client: Any, index: str) -> bool:

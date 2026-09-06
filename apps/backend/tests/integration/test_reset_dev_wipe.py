@@ -24,6 +24,8 @@ delete marker, `list_objects_v2` deja de ver el objeto y los bytes quedan.
 
 from __future__ import annotations
 
+import pathlib
+import re
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -469,3 +471,291 @@ def test_purge_s3_bucket_is_idempotent(versioned_bucket: tuple[Any, str]) -> Non
 
     assert purge_s3_bucket(client, bucket) == 1
     assert purge_s3_bucket(client, bucket) == 0
+
+
+# --------------------------------------------------------------------------- #
+# La superficie IAM: cada llamada, su verbo, y la accion que IAM evalua
+# --------------------------------------------------------------------------- #
+#
+# POR QUE ESTE TEST EXISTE
+# ------------------------
+# El vaciado murio TRES veces seguidas contra el cluster real, una por permiso
+# faltante, y cada muerte costo un pipeline completo contra infra de verdad. La
+# causa comun no fue la politica: fue que **el verbo HTTP que emite la libreria
+# no se deduce del nombre del metodo**. `client.count()` parece una lectura y
+# opensearch-py la manda por POST, asi que exige `es:ESHttpPost` — un permiso
+# que ademas habilita `_bulk` y `_update_by_query`.
+#
+# Un test que AFIRME la lista de llamadas repetiria la suposicion que fallo. Por
+# eso este test **observa**: corre `run()` entero contra los tres contenedores,
+# graba lo que efectivamente sale por el transporte de opensearch-py y por el de
+# botocore, y contrasta ESA grabacion contra la politica de
+# `infra/terraform/modules/iam/main.tf`. Si alguien agrega una llamada nueva, el
+# test falla aca y no en el cluster.
+#
+# LO QUE ESTE TEST NO PRUEBA, dicho en voz alta: los contenedores NO evaluan
+# IAM. Que la corrida pase contra MinIO y contra un OpenSearch sin plugin de
+# seguridad no dice nada sobre si la politica alcanza. Lo unico que este test
+# establece es la mitad izquierda del mapeo —que llamadas y que verbos salen—;
+# la derecha (verbo -> accion) es la tabla de abajo, y el contraste contra la
+# politica es lo que convierte las dos mitades en un guard.
+
+#: `apps/backend/tests/integration/` -> raiz del repositorio.
+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
+_IAM_MODULE = _REPO_ROOT / "infra" / "terraform" / "modules" / "iam" / "main.tf"
+
+#: Verbo HTTP -> accion `es:...`. OpenSearch gestionado autoriza POR VERBO, no
+#: por endpoint: es la razon por la que contar por GET y contar por POST son dos
+#: permisos distintos aunque devuelvan el mismo numero.
+_ES_VERB_TO_IAM = {
+    "HEAD": "es:ESHttpHead",
+    "GET": "es:ESHttpGet",
+    "POST": "es:ESHttpPost",
+    "PUT": "es:ESHttpPut",
+    "DELETE": "es:ESHttpDelete",
+}
+
+#: Operacion de S3 -> accion `s3:...`. Aca NO sirve el verbo: S3 autoriza por
+#: OPERACION. Las dos filas son las unicas que este job emite, y las dos son
+#: contraintuitivas:
+#:   * `ListObjectVersions` exige `s3:ListBucketVersions`; `s3:ListBucket` NO
+#:     alcanza (ListBucket cubre `ListObjectsV2`, que este job no usa);
+#:   * `DeleteObjects` con `VersionId` en cada entrada exige
+#:     `s3:DeleteObjectVersion`; `s3:DeleteObject` solo cubriria el borrado sin
+#:     version, que en un bucket versionado deja los bytes.
+_S3_OPERATION_TO_IAM = {
+    "ListObjectVersions": "s3:ListBucketVersions",
+    "DeleteObjects": "s3:DeleteObjectVersion",
+}
+
+
+def _reset_policy_actions() -> set[str]:
+    """Extraer las acciones del `aws_iam_policy_document` "reset" del modulo de IAM.
+
+    Se lee el terraform y no una copia en el test a proposito: una copia
+    envejece en silencio, y envejecer en silencio es exactamente el modo de
+    falla que este test existe para cerrar.
+    """
+    source = _IAM_MODULE.read_text(encoding="utf-8")
+    anchor = 'data "aws_iam_policy_document" "reset" {'
+    start = source.find(anchor)
+    assert start != -1, f"no se encontro {anchor!r} en {_IAM_MODULE}"
+
+    depth = 0
+    end = -1
+    for offset in range(start, len(source)):
+        if source[offset] == "{":
+            depth += 1
+        elif source[offset] == "}":
+            depth -= 1
+            if depth == 0:
+                end = offset
+                break
+    assert end != -1, "el bloque del policy document no cierra"
+
+    # Los comentarios de terraform nombran acciones en prosa: se cortan para no
+    # confundir una MENCION con una CONCESION.
+    body = "\n".join(line.split("#")[0] for line in source[start:end].splitlines())
+    actions = set(re.findall(r'"((?:s3|es):[A-Za-z0-9*]+)"', body))
+    assert actions, "el parser no extrajo ninguna accion: revisar el formato del .tf"
+    return actions
+
+
+def _record_opensearch_verbs(client: Any, sink: list[str]) -> None:
+    """Envolver el transporte para grabar `<VERBO> <ruta>` de cada request."""
+    original = client.transport.perform_request
+
+    async def recording(method: str, url: str, *args: Any, **kwargs: Any) -> Any:
+        sink.append(f"{method} {url}")
+        return await original(method, url, *args, **kwargs)
+
+    client.transport.perform_request = recording
+
+
+def _record_s3_operations(client: Any, sink: list[str]) -> None:
+    """Grabar el NOMBRE DE OPERACION de cada llamada de botocore."""
+
+    def before_call(model: Any, params: Any, **kwargs: Any) -> None:
+        sink.append(model.name)
+
+    client.meta.events.register("before-call.s3.*", before_call)
+
+
+async def test_a_full_run_only_issues_calls_the_reset_iam_policy_allows(
+    monkeypatch: pytest.MonkeyPatch,
+    rls_owner_url: str,
+    opensearch_container: dict[str, Any],
+    versioned_bucket: tuple[Any, str],
+) -> None:
+    """Correr `run()` en los DOS modos y contrastar lo emitido contra la politica.
+
+    Va al final del archivo a proposito: el modo confirmado TRUNCA todo el
+    Postgres del contenedor, que es de modulo.
+    """
+    from urllib.parse import urlparse
+
+    from mobeats_kb.infrastructure.ops import reset_dev
+
+    seed_client, bucket = versioned_bucket
+    minio_endpoint = seed_client.meta.endpoint_url
+    index = f"reset-e2e-{uuid.uuid4().hex[:8]}"
+    os_url = opensearch_container["url"]
+
+    # --- semilla: algo que borrar en los tres sistemas -----------------------
+    await _seed_one_org_with_content(rls_owner_url)
+    seed_client.put_object(Bucket=bucket, Key="org/src/doc.md", Body=b"v1")
+    seed_client.put_object(Bucket=bucket, Key="org/src/doc.md", Body=b"v2")
+    seed_client.delete_object(Bucket=bucket, Key="org/src/doc.md")
+
+    seeder = await _opensearch_client(os_url)
+    try:
+        await seeder.indices.create(index=index, body={"mappings": {"properties": {}}})
+        await seeder.index(index=index, body={"texto": "hola"}, refresh=True)
+    finally:
+        await seeder.close()
+
+    # --- credenciales de MinIO por la cadena default de boto -----------------
+    # `build_s3_client` NO acepta claves: las toma de la cadena default (IRSA en
+    # el cluster). Se le da el mismo camino aca en vez de construir otro cliente,
+    # para que el test ejercite la funcion que corre en produccion.
+    credentials = seed_client._request_signer._credentials  # noqa: SLF001
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", credentials.access_key)
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", credentials.secret_key)
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
+
+    es_calls: list[str] = []
+    s3_operations: list[str] = []
+
+    build_opensearch = reset_dev._build_opensearch_client  # noqa: SLF001
+    build_s3 = reset_dev.build_s3_client
+
+    def spied_opensearch(args: Any) -> Any:
+        client = build_opensearch(args)
+        _record_opensearch_verbs(client, es_calls)
+        return client
+
+    def spied_s3(**kwargs: Any) -> Any:
+        client = build_s3(**kwargs)
+        _record_s3_operations(client, s3_operations)
+        return client
+
+    monkeypatch.setattr(reset_dev, "_build_opensearch_client", spied_opensearch)
+    monkeypatch.setattr(reset_dev, "build_s3_client", spied_s3)
+
+    dialed = reset_dev.split_postgres_dsn(rls_owner_url)
+    base_argv = [
+        "--environment",
+        "dev",
+        "--database-url",
+        rls_owner_url,
+        "--expect-postgres-host",
+        dialed.host,
+        "--expect-database",
+        dialed.database,
+        "--opensearch-url",
+        os_url,
+        "--expect-opensearch-host",
+        urlparse(os_url).hostname or "",
+        "--opensearch-auth-mode",
+        "none",
+        "--index",
+        index,
+        "--bucket",
+        bucket,
+        "--expect-bucket",
+        bucket,
+        "--s3-endpoint-url",
+        minio_endpoint,
+    ]
+    parser = reset_dev.build_parser()
+
+    # --- MODO 1: inventario (sin --confirm) ----------------------------------
+    assert await reset_dev.run(parser.parse_args(base_argv)) == reset_dev.EXIT_UNCONFIRMED
+
+    probe = await _opensearch_client(os_url)
+    try:
+        assert await opensearch_index_inventory(probe, index) == 1, (
+            "el modo inventario NO puede haber tocado el indice"
+        )
+    finally:
+        await probe.close()
+    assert s3_inventory(seed_client, bucket).total_entries == 3, (
+        "el modo inventario NO puede haber tocado el bucket"
+    )
+    assert (await _inventory(rls_owner_url))["orgs"].estimated_rows > 0
+
+    inventory_only_es = list(es_calls)
+    inventory_only_s3 = list(s3_operations)
+
+    # --- MODO 2: confirmado --------------------------------------------------
+    token = reset_dev.confirmation_token(database=dialed.database, host=dialed.host)
+    confirmed = await reset_dev.run(parser.parse_args([*base_argv, "--confirm", token]))
+    assert confirmed == reset_dev.EXIT_OK
+
+    probe = await _opensearch_client(os_url)
+    try:
+        assert await opensearch_index_inventory(probe, index) is None, "el indice quedo vivo"
+    finally:
+        await probe.close()
+    assert s3_inventory(seed_client, bucket) == S3Inventory(
+        versions=0, delete_markers=0, bytes_stored=0
+    )
+    assert all(row.estimated_rows == 0 for row in (await _inventory(rls_owner_url)).values())
+
+    # --- el mapeo, contrastado contra la politica ----------------------------
+    granted = _reset_policy_actions()
+
+    verbs = {call.split(" ", 1)[0] for call in es_calls}
+    unknown_verbs = verbs - _ES_VERB_TO_IAM.keys()
+    assert not unknown_verbs, f"verbo HTTP sin mapear a una accion IAM: {unknown_verbs}"
+    required_es = {_ES_VERB_TO_IAM[verb] for verb in verbs}
+
+    unknown_operations = set(s3_operations) - _S3_OPERATION_TO_IAM.keys()
+    assert not unknown_operations, (
+        "operacion de S3 sin mapear a una accion IAM: "
+        f"{sorted(unknown_operations)}. Agregarla a _S3_OPERATION_TO_IAM Y a la "
+        "politica de infra/terraform/modules/iam/main.tf ANTES de correr el Job."
+    )
+    required_s3 = {_S3_OPERATION_TO_IAM[operation] for operation in s3_operations}
+
+    # Anclas de NO-VACUIDAD primero: un espia que no grabo nada pasaria el subset
+    # de abajo trivialmente, que es el defecto de "test que no puede fallar" que
+    # este repo ya cazo tres veces.
+    assert inventory_only_es and inventory_only_s3, "el modo inventario no grabo ninguna llamada"
+    assert required_es and required_s3, "no se grabo ninguna llamada en el modo confirmado"
+
+    # EL ASSERT QUE IMPORTA: lo que sale, contra lo que la politica concede.
+    missing = (required_es | required_s3) - granted
+    assert not missing, (
+        f"la politica de {_IAM_MODULE} NO concede {sorted(missing)}, y el Job las "
+        f"necesita. Llamadas grabadas: {sorted(set(es_calls))} / {sorted(set(s3_operations))}"
+    )
+
+    # Y el mapeo exacto, para que un cambio de superficie tenga que actualizar la
+    # tabla del docstring de `reset_dev` en vez de pasar inadvertido.
+    assert required_es == {"es:ESHttpHead", "es:ESHttpGet", "es:ESHttpDelete"}, (
+        f"cambio la superficie de OpenSearch; lo grabado fue {sorted(set(es_calls))}"
+    )
+    assert required_s3 == {"s3:ListBucketVersions", "s3:DeleteObjectVersion"}
+
+
+def test_the_reset_policy_grants_no_opensearch_verb_the_job_never_issues() -> None:
+    """`es:ESHttpPost` NO debe estar en la politica — y esto dice por que.
+
+    El fallo de la tercera corrida fue un 403 pidiendo `es:ESHttpPost`, y la
+    salida barata era concederlo. No se concedio: sobre `${domain_arn}/*`, POST
+    autoriza tambien `_bulk`, `_update_by_query`, `_delete_by_query` y
+    `{index}/_doc`, o sea ESCRIBIR en el indice. El conteo se movio a
+    `_cat/count` (GET), que la politica ya permitia.
+
+    Este test es el que impide que alguien reabra el atajo: agregar
+    `es:ESHttpPost` a la politica falla aca, con el argumento a la vista.
+    """
+    granted = _reset_policy_actions()
+    es_actions = {action for action in granted if action.startswith("es:")}
+    assert es_actions == {"es:ESHttpGet", "es:ESHttpHead", "es:ESHttpDelete"}, (
+        "la superficie de OpenSearch del rol de vaciado cambio. Si es a proposito, "
+        "actualizar la tabla del docstring de "
+        "`mobeats_kb.infrastructure.ops.reset_dev` y este test JUNTOS."
+    )
