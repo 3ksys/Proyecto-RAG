@@ -1694,7 +1694,7 @@ reutilice ese método y path.
 - **GIVEN** un inventario que allowlistea una ruta que la app ya no protege con `require_scope()`
 - **WHEN** se corre el guardrail
 - **THEN** falla, nombrando la entrada rancia
-- _Verificación pytest:_ `test_a_stale_allowlist_entry_fails_the_guardrail` — **a crear**
+- _Verificación pytest:_ `test_a_stale_allowlist_entry_fails_the_guardrail`
 
 #### Scenario: una ruta que declara su scope pero no está en el inventario falla el guardrail (C1)
 
@@ -1707,8 +1707,7 @@ ve.
   body, y un inventario declarado que no la incluye
 - **WHEN** se corre el guardrail
 - **THEN** falla, nombrando la ruta que sobra en la app
-- _Verificación pytest:_ `test_a_declaring_route_missing_from_the_inventory_fails_the_guardrail` —
-  **a crear**
+- _Verificación pytest:_ `test_a_declaring_route_missing_from_the_inventory_fails_the_guardrail`
 
 #### Scenario: control positivo — agregar una ruta a la factory y al inventario deja el guardrail verde (C1)
 
@@ -1719,6 +1718,5 @@ uno que hardcodee un total quedaría rojo contra una app correcta sin que ningú
   inventario declarado con su razón
 - **WHEN** se corre el guardrail
 - **THEN** pasa
-- _Verificación pytest:_ `test_a_new_route_registered_in_the_inventory_keeps_the_guardrail_green` —
-  **a crear**
+- _Verificación pytest:_ `test_a_new_route_registered_in_the_inventory_keeps_the_guardrail_green`
 
