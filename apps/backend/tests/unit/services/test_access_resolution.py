@@ -215,6 +215,47 @@ def test_a_non_admin_gets_no_admin_permission_not_even_the_minimum() -> None:
     assert resolve_admin_permissions(granted_keys=(), is_admin=False) == ()
 
 
+def test_admin_without_grants_retrieves_nothing() -> None:
+    """spec level-access-grants Scenario: no existe un atajo que ignore los
+    grants del Admin.
+
+    "GIVEN un Admin al que se le borraron todas las filas de grant de
+    contenido; WHEN consulta sobre cualquier area; THEN obtiene 0 chunks; AND
+    NO obtiene acceso total por su condicion de administrador."
+
+    ``resolve_access`` -- the single function that decides what content ANY
+    subject retrieves -- takes NO ``is_admin`` parameter at all. That absence
+    is asserted below by signature inspection, which is a STRONGER guarantee
+    than calling it once with empty grants and checking the result: a future
+    "if is_admin: return every collection" branch would have to ADD a
+    parameter this test would catch changing, not merely produce a result
+    this one instance happens to still pass.
+
+    The behavioural half still matters on its own: an Admin whose content
+    grant rows were all deleted resolves like ANY OTHER subject with an empty
+    grant set -- zero collections -- over collections that DO exist and DO
+    carry content an Admin with grants could otherwise reach.
+    """
+    import inspect
+
+    signature = inspect.signature(resolve_access)
+    assert "is_admin" not in signature.parameters, (
+        "resolve_access must not accept is_admin -- adding one would be exactly "
+        "the shortcut this scenario forbids ('no obtiene acceso total por su "
+        "condicion de administrador')"
+    )
+
+    resolved = resolve_access(grants=(), collections=_collections())
+
+    assert resolved.collection_ids == (), (
+        f"an Admin subject with no grant rows MUST retrieve zero chunks, got "
+        f"{resolved.collection_ids!r} over a fixture that has {len(_collections())} "
+        f"classified collections"
+    )
+    assert resolved.area_sensitivities == {}
+    assert resolved.area_collection_ids == {}
+
+
 def test_permission_resolution_is_pure_without_io() -> None:
     """El resolver no importa NADA de infraestructura — verificado sobre el AST.
 
