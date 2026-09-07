@@ -232,7 +232,7 @@ implementación que lo siga leyendo pasa los seis escenarios de arriba.
   una conversación propia
 - WHEN el usuario presiona `Enter` con un título válido
 - THEN `useRenameConversation` es llamado y el navbar retorna a `tipo=solo nombre` con el nuevo título
-- _Verificacion vitest:_ `test_navbar_rename_commits_with_no_active_project` — **a crear**
+- _Verificacion vitest:_ `test_navbar_rename_commits_with_no_active_project`
 
 ---
 
@@ -269,7 +269,7 @@ rol reconocido ve sus módulos y que un rol no reconocido no ve ninguno.)
 - THEN muestra `+ Nueva consulta` enlazando a `/chat?new=1`, un link `Proyectos`, una sección
   `PROYECTOS` y una sección `CONSULTAS`
 - _Verificacion vitest:_ `test_sidebar_consultas_renders_the_redesigned_inicio_variant` —
-  **a crear**, reemplaza a `test_sidebar_consultas_renders_inicio_variant`
+  reemplaza a `test_sidebar_consultas_renders_inicio_variant`
 
 #### Scenario: la sección PROYECTOS lista exactamente los proyectos fijados
 
@@ -291,8 +291,7 @@ rol reconocido ve sus módulos y que un rol no reconocido no ve ninguno.)
 - GIVEN la variante `tipo=inicio` renderizada
 - WHEN se inspeccionan sus links
 - THEN cero enlazan a gestión de fuentes, usuarios o roles y permisos
-- _Verificacion vitest:_ `test_sidebar_inicio_shows_no_backoffice_destinations` — **a crear**,
-  reemplaza a `test_sidebar_module_links_render_for_recognized_role` y
+- _Verificacion vitest:_ `test_sidebar_inicio_shows_no_backoffice_destinations` — reemplaza a `test_sidebar_module_links_render_for_recognized_role` y
   `test_sidebar_module_links_fail_closed_for_unrecognized_role` (esos dos verificaban un eje —el
   rol— que esta variante ya no tiene)
 
@@ -329,13 +328,11 @@ el menú — diferido explícitamente al lote #5.)
 - WHEN abre el menú de usuario
 - THEN existen los `menuitem` "Áreas" (`href="/areas"`) y "Roles y permisos"
   (`href="/roles-permissions"`)
-- _Verificacion vitest:_ `test_user_menu_renders_areas_and_roles_links_for_a_permitted_admin` —
-  **a crear**
+- _Verificacion vitest:_ `test_user_menu_renders_areas_and_roles_links_for_a_permitted_admin`
 
 #### Scenario: un Miembro de área sin ninguno de los dos permisos no ve ninguna de las dos entradas
 
 - GIVEN un sujeto Área+Nivel sin permisos de administración
 - WHEN abre el menú de usuario
 - THEN ninguno de los dos `menuitem` existe
-- _Verificacion vitest:_ `test_user_menu_hides_areas_and_roles_links_without_the_permission` —
-  **a crear**
+- _Verificacion vitest:_ `test_user_menu_hides_areas_and_roles_links_without_the_permission`

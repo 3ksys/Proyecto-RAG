@@ -153,7 +153,7 @@ forma exacta que tenía el bug de pérdida de datos— puede volver sin que nada
 - **THEN** la compuerta y el `DELETE` del padre identifican la fila por `id`, y ninguno nombra
   `collection_id` ni `project_id`
 - **AND** el `DELETE` de turnos identifica por `conversation_id` solo
-- _Verificación pytest:_ `test_delete_gate_and_parent_delete_share_the_same_identity_predicate` — **a crear**
+- _Verificación pytest:_ `test_delete_gate_and_parent_delete_share_the_same_identity_predicate`
 
 ---
 
@@ -255,7 +255,6 @@ enumeración de campos exactamente igual que la implementación correcta.
 - **WHEN** se leen las dos proyecciones de listado
 - **THEN** la agrupada trae el `project_id` de su proyecto y la otra lo trae en `None`
 - _Verificación pytest:_ `test_list_projection_project_id_is_null_when_ungrouped_and_set_when_grouped`
-  — **a crear**
 
 #### Scenario: ninguna proyección expone owner_user_id ni org_id
 
@@ -310,7 +309,7 @@ vez" existe para evitar.
 - **WHEN** se inspecciona la definición de `ix_conversations_project_activity`
 - **THEN** cubre `(org_id, owner_user_id, project_id, updated_at DESC)` en ese orden
 - **AND** su definición incluye `WHERE (project_id IS NOT NULL)`
-- _Verificación pytest:_ `test_conversations_project_activity_index_is_partial_on_project_id` — **a crear**
+- _Verificación pytest:_ `test_conversations_project_activity_index_is_partial_on_project_id`
 
 #### Scenario: el listado sigue leyéndose caminando el índice, sin nodo de agregación
 

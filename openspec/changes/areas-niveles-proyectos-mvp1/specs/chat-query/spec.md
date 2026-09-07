@@ -661,7 +661,7 @@ como *"hay proyecto y coincide"* los pasa a los tres y falla sólo acá.
   `/chat?new=1`
 - WHEN hace una pregunta y `/query` responde con un `conversation_id` nuevo
 - THEN los turnos se prefetchean y el URL pasa a `/chat/{conversation_id}`
-- _Verificación vitest:_ `test_new_param_url_is_canonicalized_with_no_project_selected` — **a crear**
+- _Verificación vitest:_ `test_new_param_url_is_canonicalized_with_no_project_selected`
 
 #### Scenario: el panel anuncia el proyecto con el que se emitió la mutación
 
@@ -909,8 +909,7 @@ contexto emisor de una respuesta tardía (`§new-chat-url-is-canonicalized-after
   servidor
 - **AND** la request de carga fue a `/conversations/{id}`, sin segmento `projects`
 - _Verificación vitest:_ `ChatPanel.test.tsx` —
-  `test_chat_panel_loads_turns_from_the_unnested_conversation_route`, **a crear** (el escenario
-  existente no aserta la URL, así que hoy pasa con la ruta vieja y con la nueva)
+  `test_chat_panel_loads_turns_from_the_unnested_conversation_route`
 
 #### Scenario: abrir el drawer de una fuente usa el id string del turno
 
@@ -927,7 +926,7 @@ frontend no tiene matador: con un `projectId` disponible, la ruta vieja y la nue
 - GIVEN un usuario cuyo catálogo de proyectos está vacío y una conversación propia con dos turnos
 - WHEN `ChatPanel` se monta con ese `conversationId`
 - THEN el transcript muestra los dos turnos — no queda vacío ni muestra un error
-- _Verificación vitest:_ `test_chat_panel_loads_the_transcript_with_no_active_project` — **a crear**
+- _Verificación vitest:_ `test_chat_panel_loads_the_transcript_with_no_active_project`
 
 ---
 
@@ -1145,7 +1144,7 @@ un permiso para borrar la cadena `"Seleccioná un proyecto"` de todo el árbol.
 ### A5.5 — La cobertura existente está un nivel demasiado abajo
 
 `§conversation-turns-load-from-server-on-mount` ya trae el escenario *"el transcript carga sin ningún
-proyecto activo"* (`test_chat_panel_loads_the_transcript_with_no_active_project`, a crear), pero monta
+proyecto activo"* (`test_chat_panel_loads_the_transcript_with_no_active_project`), pero monta
 `ChatPanel` **a mano**. Un test que monta el panel por su cuenta no puede ver una página que nunca lo
 monta, así que ese escenario quedaría verde con el defecto entero en pie. Los escenarios de abajo son
 de PÁGINA a propósito.
@@ -1287,8 +1286,7 @@ sigue exigiendo membresía, así que ahí el proyecto seleccionado sí decide qu
 - **GIVEN** un usuario autenticado cuyo `GET /projects` devuelve `[]`
 - **WHEN** navega a `/chat`
 - **THEN** el composer de pregunta está en el DOM y habilitado
-- _Verificación vitest:_ `test_chat_page_renders_the_composer_with_an_empty_project_catalogue` —
-  **a crear**
+- _Verificación vitest:_ `test_chat_page_renders_the_composer_with_an_empty_project_catalogue`
 
 #### Scenario: `/chat/{id}` sin ningún proyecto muestra el transcript (A5)
 
@@ -1300,7 +1298,6 @@ la lista, y hoy al abrirla ve un cartel en vez de sus turnos.
 - **THEN** los dos turnos se muestran
 - **AND** el composer está en el DOM y habilitado
 - _Verificación vitest:_ `test_chat_detail_page_renders_the_transcript_with_an_empty_project_catalogue`
-  — **a crear**
 
 #### Scenario: el mensaje de "seleccioná un proyecto" no queda en ninguna de las dos rutas
 
@@ -1310,7 +1307,7 @@ pasa los dos escenarios de arriba, y el usuario sigue viendo una instrucción qu
 - **GIVEN** las dos rutas de chat con `GET /projects` devolviendo `[]`
 - **WHEN** cada una renderiza
 - **THEN** el texto "Seleccioná un proyecto" no aparece en ninguna de las dos
-- _Verificación vitest:_ `test_neither_chat_route_asks_the_user_to_select_a_project` — **a crear**
+- _Verificación vitest:_ `test_neither_chat_route_asks_the_user_to_select_a_project`
 
 #### Scenario: control positivo del alcance — `/sources` sigue pidiendo un proyecto
 
