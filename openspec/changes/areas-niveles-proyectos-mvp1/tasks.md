@@ -1580,3 +1580,21 @@ rows`.
 - **La contradiccion de `silentRenew`** en `openspec/specs/frontend-auth/spec.md` sigue viva, con
   tres referencias que contradicen a `un-401-termina-la-sesion-en-vez-de-intentar-recuperarla`.
   Ningun delta la autoriza; es anterior a este ciclo.
+- **FALTA EL GATE DE UI DEL ALTA DE FUENTES, y es un MUST que hoy cumple solo codigo muerto.**
+  Encontrado en el lote 7 auditando por que el E2E `viewer_accede_sources_page_pero_no_ve_form`
+  era un no-op. Cuando PR6 cambio el punto de entrada de `CreateSourceModal` a
+  `NewAreaSourceModal`, el gate quedo DEBAJO del componente que se dejo de montar:
+  `CreateSourceForm.tsx:272` sigue llamando `useCan("gestionar_fuentes_propias")` --por eso sus
+  unit tests estan verdes-- pero no lo monta nadie. El control vivo, el boton "+ Nueva fuente" de
+  `SourcesFilterBar.tsx:124`, se renderiza incondicionalmente. El requirement
+  `alta-de-fuente-gateada-por-permiso-nombrado` (`specs/sources-management/spec.md:25`) exige el
+  gate y dice explicito que MUST NOT bastar con deshabilitarlo.
+  **No es un agujero de seguridad**: el backend exige el permiso en `POST /sources`
+  (`api/routers/sources.py:142`, `:634`). El sintoma es de UX y de contrato: el usuario sin
+  permiso ve el boton, llena el formulario y recien ahi recibe 403.
+  **Diferido a proposito (decision del usuario, 2026-09-07)**: es un cambio de permisos, o sea
+  carril Grande con 4R completo sin importar el tamano del diff, y el modulo de ingesta de Google
+  Drive va a tocar este mismo flujo. Va con un segundo bloqueo independiente:
+  `tests/e2e/helpers/auth.ts` mockea el JWT por ROL y no mockea el `GET /me` que resuelve
+  permisos nombrados, asi que el E2E verificaria un eje retirado aunque el gate existiera. Los
+  dos se levantan juntos o ninguno.

@@ -62,7 +62,24 @@ WRITE — `org_admin`, `project_manager`, `analyst`, `qa` — y cuál no — `vi
 - **WHEN** navega a `/sources`
 - **THEN** la página carga
 - **AND** NO existe un botón o formulario para crear una nueva fuente
-- _Verificación playwright:_ **paro-y-reporto, no renombrado**. El nombre citado no existe; el test real es `viewer_accede_sources_page_pero_no_ve_form` (`tests/e2e/viewer-flow.spec.ts`). No lo renombré: `tests/e2e/helpers/auth.ts` (comentario en `buildMockJwt`) ya deja documentado que este helper sigue mockeando el JWT por **rol** (`role: "viewer"`) y que el `GET /me` que resuelve permisos nombrados NO está mockeado para el E2E — es deuda pre-existente, no de este lote. Renombrarlo a `test_user_without_permission_cannot_see_create_source_button` prometería por nombre una verificación por permiso que el mecanismo debajo no hace. Además, el E2E no corrió en este ciclo (sin Playwright/servidor levantado), así que cualquier cambio acá quedaría **verificado por nombre y no por ejecución** — no se lo declara como evidencia ejecutada
+- _Verificación playwright:_ **SUSPENDIDA (lote 7). El requirement NO se cumple en el camino
+  vivo, y esto es un hallazgo de producción, no una cita rota.** Auditando por qué el E2E era
+  vacuo apareció lo de fondo: cuando PR6 cambió el punto de entrada de `CreateSourceModal` a
+  `NewAreaSourceModal`, **el gate quedó debajo del componente que se dejó de montar**.
+  `CreateSourceForm.tsx:272` sigue llamando `useCan("gestionar_fuentes_propias")` —por eso sus
+  tests unitarios están verdes— pero ese componente **no tiene punto de entrada de producción**.
+  El control vivo es el botón "+ Nueva fuente" de `SourcesFilterBar.tsx:124`, y se renderiza
+  **incondicionalmente**: ni la página, ni la barra de filtros, ni `NewAreaSourceModal` consultan
+  `useCan`. O sea que este requirement hoy lo satisface **únicamente código muerto**.
+  **No es un agujero de seguridad**: el backend exige el mismo permiso nombrado en `POST /sources`
+  (`api/routers/sources.py:142` y `:634`), así que un usuario sin él recibe 403. Pero el cuerpo
+  normativo de arriba llama a ese 403 *"defensa adicional"* — el gate de UI es el contrato
+  primario. El síntoma vivido es que el usuario ve el botón, llena el formulario y recién ahí se
+  come el 403. **Diferido por decisión del usuario (2026-09-07)**: implementar el gate es un
+  cambio de permisos, que este repo clasifica como carril Grande con 4R completo sin importar el
+  tamaño del diff, y el módulo de ingesta de Google Drive va a tocar este mismo flujo de alta.
+  Registrado en `tasks.md`. El E2E queda en `test.fixme` con la cadena completa escrita.
+- _Nota del lote 6 (por qué no se renombró):_ **paro-y-reporto, no renombrado**. El nombre citado no existe; el test real es `viewer_accede_sources_page_pero_no_ve_form` (`tests/e2e/viewer-flow.spec.ts`). No lo renombré: `tests/e2e/helpers/auth.ts` (comentario en `buildMockJwt`) ya deja documentado que este helper sigue mockeando el JWT por **rol** (`role: "viewer"`) y que el `GET /me` que resuelve permisos nombrados NO está mockeado para el E2E — es deuda pre-existente, no de este lote. Renombrarlo a `test_user_without_permission_cannot_see_create_source_button` prometería por nombre una verificación por permiso que el mecanismo debajo no hace. Además, el E2E no corrió en este ciclo (sin Playwright/servidor levantado), así que cualquier cambio acá quedaría **verificado por nombre y no por ejecución** — no se lo declara como evidencia ejecutada
 
 ---
 
