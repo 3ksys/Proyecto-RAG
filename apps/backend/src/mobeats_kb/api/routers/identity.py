@@ -55,11 +55,17 @@ class AreaAccessResponse(BaseModel):
     Los ``collection_id`` NO viajan (D7). El cliente elige un AREA o el modo
     General, nunca una coleccion; el conjunto de colecciones existe y es lo que
     filtra el retrieval, pero del lado del servidor.
+
+    ``is_own_area`` (PR6-C): marca la UNICA area que es la del Nivel del
+    sujeto, para el badge "Tu area" de la Home nueva. Spec: level-access-grants
+    §la-resolucion-de-accesos-viaja-en-la-respuesta-de-identidad. Siempre
+    ``False`` para el Admin.
     """
 
     area_id: str
     area_name: str
     sensitivities: list[str]
+    is_own_area: bool
 
 
 class MeResponse(BaseModel):
@@ -133,6 +139,7 @@ async def get_me(
                 area_id=entry.area_id,
                 area_name=entry.area_name,
                 sensitivities=list(entry.sensitivities),
+                is_own_area=entry.is_own_area,
             )
             for entry in access.area_access
         ],

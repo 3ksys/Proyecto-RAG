@@ -1,25 +1,24 @@
 /**
- * HomeClient.test.tsx — sdd-verify corrective batch (Task E, apply-progress.md).
+ * HomeClient.test.tsx — PR6-C (Home V2), full rewrite.
  *
- * `HomeClient` is the only place `authStore.claims -> visibleModules ->
- * ModuleCardList` are wired together (see `HomeClient.tsx`'s own header). The unit
- * pieces were already covered in isolation:
- *   - `tests/unit/lib/navigation/modules.test.ts` covers the pure `visibleModules`
- *     selector against real `Claims` objects.
- *   - `tests/unit/components/ModuleCardList.test.tsx` covers pure rendering of a
- *     `modules` array the caller supplies.
- * Nothing exercised the two wired together through a REAL `authStore` session — this
- * file closes that integration gap.
+ * `HomeClient` is the only place `authStore.claims -> ScopeCardList` are wired
+ * together. Home V2 (Figma `1868:2726`) retires the role-scoped módulo grid
+ * entirely: the row is now exactly one `General` card plus one card per
+ * `claims.area_access` entry, badge "Tu área" on the subject's own área.
  *
- * identity-authz-and-areas (frontend-auth delta): sessions are now seeded directly via
- * `authStore.setState({ ..., claims })` — `setSession` is async now (it resolves
- * `org_id`/`project_ids`/`roles` from `GET /me`, not the JWT payload), and this file
- * tests `HomeClient`'s wiring given a resolved session, not the resolution flow
- * itself (see `authStore.test.ts` / `oidc.test.ts` for that). `claims.roles` is a
- * plain object here — it always was the store's internal shape; only the removed
- * JWT claim `roles_json` was ever a JSON string.
+ * PREVIOUS FILE (retired): tested `visibleModules(MODULE_REGISTRY, claims)` —
+ * `module-visibility-role-scoped`, itself REMOVED by this same delta because it
+ * derived visibility from the retired `Role` enum, and because the concept it
+ * gated ("which módulo does each role see") does not exist on this screen
+ * anymore. Its three tests (`renders both module cards...`, `renders BOTH
+ * module cards for a session with no named permissions`, the C3 roleless
+ * empty-state test) have NO destination here — see
+ * `specs/frontend-home/spec.md`'s "Destino de cada test citado" table: all
+ * three are RETIRADO, none REPLACED, because the axis they exercised (role) is
+ * gone, not renamed.
  *
- * Spec requirement: module-visibility-role-scoped (frontend-home)
+ * Spec requirement: home-cards-son-general-y-una-por-area,
+ * area-card-navigates-to-chat-with-scope-preselected
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
@@ -33,100 +32,148 @@ beforeEach(() => {
   authStore.setState({ accessToken: null, claims: null, status: "anon" });
 });
 
-/** Seeds an 'authed' session directly — see file header for why not `setSession`. */
 function authenticate(claims: Claims): void {
   authStore.setState({ accessToken: `test-token-${claims.sub}`, status: "authed", claims });
 }
 
-describe("HomeClient — claims -> visibleModules -> ModuleCardList integration", () => {
-  // Scenario: viewer y org_admin ven las mismas dos cards de módulo
-  // (specs/frontend-home/spec.md, module-visibility-role-scoped) — exercised here with
-  // a recognized role (`analyst`) via a REAL authStore session, not a hand-built Claims
-  // object. `viewer` is the least-privileged PRD role and every PRD role grants READ
-  // (rbac.py), so any single recognized role is the binding case for "both cards show".
-  it("renders both module cards for an authenticated session with a recognized role", () => {
+const BASE_CLAIMS = {
+  sub: "u-1",
+  org_id: "org-1",
+  jti: "jti-1",
+  exp: 9999999999,
+  name: "Ana",
+};
+
+describe("HomeClient — claims.area_access -> ScopeCardList integration", () => {
+  // Scenario: la fila trae exactamente una tarjeta por área concedida, más General
+  it("test_home_cards_exact_one_per_granted_area_plus_general", () => {
     authenticate({
-      sub: "u-1",
-      org_id: "org-1",
-      name: "Ana",
-      jti: "jti-1",
-      exp: 9999999999,
+      ...BASE_CLAIMS,
+      area_access: [
+        { area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"], is_own_area: true },
+        { area_id: "a-2", area_name: "Marketing", sensitivities: ["publico_interno"], is_own_area: false },
+      ],
     });
 
     render(<HomeClient />);
 
-    expect(
-      screen.getByRole("link", { name: /Agente de Soporte/i })
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: /Asistente de Proyecto/i })
-    ).toBeInTheDocument();
-    expect(screen.getAllByRole("link")).toHaveLength(2);
+    expect(screen.getByRole("link", { name: /General/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Tecnología/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Marketing/i })).toBeInTheDocument();
+    expect(screen.getAllByRole("link")).toHaveLength(3);
   });
 
-  // Scenario: un rol ausente no ve ninguna card de módulo
-  // (specs/frontend-home/spec.md, module-visibility-role-scoped) — exercised here with
-  // memberships present (`project_ids` non-empty) but no recognized role in any of
-  // them, via a REAL authStore session. Fail-closed: zero cards, never visible by
-  // default.
-  it("renders BOTH module cards for a session with no named permissions", () => {
-    // INVERTIDO en PR2b (2b.5), y la inversion es la unidad.
-    //
-    // Se llamaba "renders zero module cards when the session has memberships
-    // but no recognized role" y afirmaba lo contrario. Su sujeto era la
-    // escalera `rol x accion`: sin un rol RECONOCIDO no habia READ, y sin
-    // READ los modulos desaparecian. Los dos modulos declaran ahora
-    // `requires: null` —leer contenido no es una capacidad, es la ausencia de
-    // una— asi que lo que los habilita es tener sesion, y eso lo garantiza el
-    // gate de `authStore`.
-    //
-    // NO es un aflojamiento del gate: quien llega aca ya paso el gate de
-    // sesion, o sea que tiene acceso por Admin o por `area_access`. Lo que se
-    // retiro es una segunda decision de autorizacion en el frontend que
-    // dependia de un eje inexistente.
+  // Scenario: un área sin acceso NO tiene tarjeta, aunque exista en la organización
+  it("test_home_area_without_access_has_no_card", () => {
     authenticate({
-      sub: "u-2",
-      org_id: "org-1",
-      name: "Beto",
-      jti: "jti-2",
-      exp: 9999999999,
-      is_admin: false,
-      platform_permissions: [],
-      admin_permissions: [],
+      ...BASE_CLAIMS,
+      area_access: [
+        { area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"], is_own_area: true },
+        { area_id: "a-2", area_name: "Marketing", sensitivities: ["publico_interno"], is_own_area: false },
+      ],
     });
 
     render(<HomeClient />);
 
-    // Los dos modulos, con el sujeto MAS pobre que puede existir: cero
-    // permisos nombrados. Es exactamente el caso que la version vieja
-    // ocultaba.
-    expect(screen.queryAllByRole("link")).toHaveLength(2);
+    // Otras 3 áreas de la organización, sin acceso concedido: no tienen tarjeta.
+    expect(screen.queryByRole("link", { name: /Recursos Humanos/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Legales/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Finanzas/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("link")).toHaveLength(3);
   });
 
-  // 4R correction transaction, finding C3: before this fix, the roleless case above
-  // rendered a greeting telling the user to "pick a module" next to zero cards and no
-  // explanation — a silent dead end with logout as the only visible action. This wires
-  // the empty-state message through the real claims -> visibleModules integration.
-  it("test_roleless_session_shows_empty_state_not_silent_dead_end (C3): el vacio sigue explicandose, y su unico camino ahora es la sesion sin resolver", () => {
-    // REAPUNTADO en PR2b. La propiedad del hallazgo C3 NO se toca: si no hay
-    // ninguna tarjeta, la pantalla MUST decir por que en vez de dejar un saludo
-    // que invita a elegir un modulo al lado de la nada.
-    //
-    // Lo que cambio es COMO se llega a cero tarjetas. Antes se llegaba con un
-    // rol no reconocido; ese camino desaparecio (`requires: null`). El que
-    // queda es `claims === null`, que es real y reachable: es la ventana entre
-    // que hay token y que `GET /me` contesta (`status: resolving`).
-    //
-    // Se construye SIN sesion en vez de con un sujeto pobre porque con un
-    // sujeto pobre ahora se renderizan las dos tarjetas — un test escrito asi
-    // pasaria por la razon equivocada y dejaria de poder fallar.
+  // Scenario: la tarjeta del área propia lleva el badge "Tu área", y ninguna otra lo lleva
+  it("test_home_own_area_card_has_tu_area_badge_and_only_that_one", () => {
+    authenticate({
+      ...BASE_CLAIMS,
+      area_access: [
+        { area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"], is_own_area: true },
+        { area_id: "a-2", area_name: "Marketing", sensitivities: ["publico_interno"], is_own_area: false },
+      ],
+    });
+
     render(<HomeClient />);
 
-    expect(screen.queryAllByRole("link")).toHaveLength(0);
-    expect(
-      screen.getByText(
-        /todavía no tiene módulos asignados/i
-      )
-    ).toBeInTheDocument();
+    expect(screen.getAllByText("Tu área")).toHaveLength(1);
+    const tecnologiaLink = screen.getByRole("link", { name: /Tecnología/i });
+    expect(tecnologiaLink).toHaveTextContent("Tu área");
+    const marketingLink = screen.getByRole("link", { name: /Marketing/i });
+    expect(marketingLink).not.toHaveTextContent("Tu área");
+    const generalLink = screen.getByRole("link", { name: /^General/i });
+    expect(generalLink).not.toHaveTextContent("Tu área");
+  });
+
+  // Scenario: un sujeto sin ningún acceso todavía ve solo la tarjeta General
+  it("test_home_with_empty_access_renders_only_the_general_card", () => {
+    authenticate({ ...BASE_CLAIMS, area_access: [] });
+
+    render(<HomeClient />);
+
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(screen.getByRole("link", { name: /General/i })).toBeInTheDocument();
+  });
+
+  // Scenario: un Admin ve una tarjeta por cada área de la organización, sin ninguna badgeada
+  it("test_home_admin_sees_org_wide_with_no_badge", () => {
+    authenticate({
+      ...BASE_CLAIMS,
+      is_admin: true,
+      area_access: [
+        { area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"], is_own_area: false },
+        { area_id: "a-2", area_name: "Marketing", sensitivities: ["publico_interno"], is_own_area: false },
+        { area_id: "a-3", area_name: "Legales", sensitivities: ["confidencial"], is_own_area: false },
+        { area_id: "a-4", area_name: "Finanzas", sensitivities: ["restringido"], is_own_area: false },
+        { area_id: "a-5", area_name: "Recursos Humanos", sensitivities: ["publico_interno"], is_own_area: false },
+      ],
+    });
+
+    render(<HomeClient />);
+
+    expect(screen.getAllByRole("link")).toHaveLength(6);
+    expect(screen.queryByText("Tu área")).not.toBeInTheDocument();
+  });
+
+  // Scenario: activar la tarjeta General navega con el scope general preseleccionado
+  it("test_general_card_navigates_to_chat_with_scope_general", () => {
+    authenticate({ ...BASE_CLAIMS, area_access: [] });
+
+    render(<HomeClient />);
+
+    expect(screen.getByRole("link", { name: /General/i })).toHaveAttribute(
+      "href",
+      "/chat?new=1&scope=general"
+    );
+  });
+
+  // Scenario: activar una tarjeta de Área navega con esa área preseleccionada
+  it("test_area_card_navigates_to_chat_with_its_area_preselected", () => {
+    authenticate({
+      ...BASE_CLAIMS,
+      area_access: [
+        { area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"], is_own_area: true },
+      ],
+    });
+
+    render(<HomeClient />);
+
+    expect(screen.getByRole("link", { name: /Tecnología/i })).toHaveAttribute(
+      "href",
+      "/chat?new=1&scope=area&area_id=a-1"
+    );
+  });
+
+  // Cada card conserva la afordancia de flecha y el chip cuadrado — hereda de ModuleCard,
+  // sin token nuevo.
+  it("test_home_cards_carry_the_arrow_affordance", () => {
+    authenticate({
+      ...BASE_CLAIMS,
+      area_access: [
+        { area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"], is_own_area: true },
+      ],
+    });
+
+    render(<HomeClient />);
+
+    expect(screen.getAllByTestId("module-card-arrow")).toHaveLength(2);
   });
 });

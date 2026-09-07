@@ -353,6 +353,16 @@ export interface Claims {
    */
   level?: LevelRef | null;
   /**
+   * PR6-C (Home V2): el conjunto de accesos por área, tal como `/me` lo resolvió.
+   * Hasta esta unidad `/me`'s `area_access` se leía LOCALMENTE en
+   * `authStore.setSession` (para el gate de sesión) y se descartaba — nunca
+   * viajaba a `Claims`. `HomeClient`'s "General + una tarjeta por área"
+   * (`frontend-home §home-cards-son-general-y-una-por-area`) lo necesita para
+   * poder renderizar; opcional por la misma asimetría que `platform_permissions`
+   * — un frontend nuevo contra una api vieja no debe romper la sesión.
+   */
+  area_access?: AreaAccessEntry[];
+  /**
    * OIDC ID token claims — present when the IdP includes 'email profile' scope.
    * Optional: must NOT fail validation when absent (required fields: sub, jti, exp).
    */
@@ -473,6 +483,13 @@ export interface AreaAccessEntry {
   area_id: string;
   area_name: string;
   sensitivities: string[];
+  /**
+   * PR6-C (Home V2, `frontend-home §home-cards-son-general-y-una-por-area`):
+   * `true` en la ÚNICA área que es la del Nivel del sujeto — nunca en un
+   * acceso cruzado. Siempre `false` para el Admin (no tiene Nivel). Backend:
+   * `AreaAccessResponse.is_own_area` (`api/routers/identity.py`).
+   */
+  is_own_area: boolean;
 }
 
 // ---------------------------------------------------------------------------

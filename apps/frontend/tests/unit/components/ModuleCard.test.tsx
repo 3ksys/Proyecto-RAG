@@ -86,4 +86,33 @@ describe("ModuleCard", () => {
 
     expect(screen.getByTestId("module-card-arrow")).toBeInTheDocument();
   });
+
+  // PR6-C (Home V2): the "Tu área" badge, opt-in via `badge`. Absent by default —
+  // every pre-existing caller/test above keeps rendering with no badge at all.
+  it("test_module_card_renders_badge_when_provided", () => {
+    render(
+      <ModuleCard
+        label="Tecnología"
+        description="Consultá el contenido de Tecnología"
+        href="/chat?new=1&scope=area&area_id=a-1"
+        icon={<Headset aria-hidden="true" />}
+        badge="Tu área"
+      />
+    );
+
+    expect(screen.getByText("Tu área")).toBeInTheDocument();
+  });
+
+  it("test_module_card_renders_no_badge_when_omitted", () => {
+    render(
+      <ModuleCard
+        label="General"
+        description="Consultá el corpus general"
+        href="/chat?new=1&scope=general"
+        icon={<Headset aria-hidden="true" />}
+      />
+    );
+
+    expect(screen.queryByText("Tu área")).not.toBeInTheDocument();
+  });
 });

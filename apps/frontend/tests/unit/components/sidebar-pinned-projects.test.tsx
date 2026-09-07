@@ -190,15 +190,17 @@ describe("sidebar — PROYECTOS section", () => {
     expect(link).toHaveAttribute("href", `/projects/${PINNED_A.id}`);
   });
 
-  it("keeps the module registry at two modules — the section is not a third one", () => {
+  // PR6-C: the redesigned `inicio` variant no longer renders a module nav at
+  // all (that moved to the `/chat` icon rail only) — the "PROYECTOS section
+  // renders alongside the two module links" half of this test no longer
+  // applies, since there IS no module link on this route anymore. What
+  // survives is the structural invariant §6.3.5 actually protects: the
+  // registry itself never grew a third entry for this section.
+  it("keeps the module registry at two modules — the PROYECTOS section is not a third one", () => {
     render(<AppSidebarClient />);
 
     expect(MODULE_REGISTRY).toHaveLength(2);
-    for (const mod of MODULE_REGISTRY) {
-      expect(
-        screen.getByRole("link", { name: new RegExp(mod.label, "i") })
-      ).toBeInTheDocument();
-    }
+    expect(screen.getByText("PROYECTOS")).toBeInTheDocument();
   });
 
   it("renders no section at all while the projects query is still loading", () => {

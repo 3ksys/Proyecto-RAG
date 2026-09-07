@@ -29,7 +29,7 @@ async function seedSubject(me: Partial<MeResponse>): Promise<void> {
     // `authStore` exige que el usuario tenga acceso por alguno de los dos
     // sujetos, y sin esto `setSession` limpiaría la sesión y el hook devolvería
     // `false` por una razón que no es la que el test dice medir.
-    area_access: [{ area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"] }],
+    area_access: [{ area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"] , is_own_area: false }],
     ...me,
   };
   vi.stubGlobal(

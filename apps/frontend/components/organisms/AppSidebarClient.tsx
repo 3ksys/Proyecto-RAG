@@ -46,18 +46,17 @@
  * every route under it, so the module icon stays highlighted while a specific
  * conversation is open, not just on the bare `/chat` route.
  *
- * B.6/B.7 (figma-migration-ledger.json, batch B "Asistente de Proyecto"): under
- * `/project-assistant` (and any `/project-assistant/*` sub-route — mirroring the
- * `/chat` normalization above), this renders `AppSidebar`'s
- * `asistente-de-proyecto` variant. `projectConversations` stays a MOCK empty array
- * here — no project-assistant-conversations hook exists yet, by explicit user
- * decision for this sub-batch ("containers are mocks... styles and navigation
- * only"); wiring real data is sub-batch B-ii's job. B.7 also gave
- * `project-assistant` its own href in `MODULE_REGISTRY`
- * (`lib/navigation/modules.ts`), distinct from `/chat` — this is what closes
- * `chat-module-rail-double-highlight-declared-deviation` (CHANGELOG.md:39): the
- * rail's `AppNav` active-match logic (untouched) now resolves unambiguously on
- * both routes instead of matching both module items on `/chat`.
+ * PR6-C (Bloque C, C.4): the `tipo=asistente-de-proyecto` branch that used to
+ * render under `/project-assistant` is RETIRED — that Figma frame (`1868:17219`)
+ * is DELETED in the V2 file. `/project-assistant` now falls through to the SAME
+ * redesigned `inicio` shell every other non-`/chat` route gets (`+ Nueva
+ * consulta` / `Proyectos` / PROYECTOS / CONSULTAS), including the person-scoped
+ * conversation history — the same `useConversations()` call the
+ * `agente-de-soporte` branch already used, now shared by the default branch too.
+ * B.7's per-module href for `project-assistant` (`lib/navigation/modules.ts`)
+ * still matters for the ICON RAIL under `/chat`
+ * (`chat-module-rail-double-highlight-declared-deviation`) — that part is
+ * untouched.
  *
  * Spec requirement: sidebar-consultas-shell,
  * sidebar-agente-de-soporte-variant-renders-conversation-list
@@ -69,7 +68,6 @@ import { usePathname } from "next/navigation";
 import { AppSidebar } from "@/components/organisms/AppSidebar";
 import type { NavItem } from "@/components/molecules/AppNav";
 import { useAuth } from "@/lib/auth/useAuth";
-import { useActiveProjectId } from "@/stores/projectStore";
 import { useConversations } from "@/lib/api/useConversations";
 import { usePersonalProjects } from "@/lib/api/usePersonalProjects";
 import { pinnedOnly } from "@/lib/personalProjects";
@@ -88,13 +86,8 @@ function conversationIdFromPathname(pathname: string): string | null {
 export function AppSidebarClient() {
   const pathname = usePathname();
   const { claims, isAuthed } = useAuth();
-  const activeProjectId = useActiveProjectId();
 
   const isChatRoute = pathname.startsWith("/chat");
-  // B.7: project-assistant now has its own route (`lib/navigation/modules.ts`),
-  // distinct from /chat — this is what closes chat-module-rail-double-highlight-
-  // declared-deviation (CHANGELOG.md:39). Mirrors `isChatRoute`'s own shape.
-  const isProjectAssistantRoute = pathname.startsWith("/project-assistant");
   const conversationsQuery = useConversations();
   // PR4 — the "PROYECTOS" section. The pinned set is a FILTER over the SAME
   // list the projects screen renders, never a second endpoint: two sources for
@@ -135,32 +128,18 @@ export function AppSidebarClient() {
     );
   }
 
-  if (isProjectAssistantRoute) {
-    // B.6: the row list stays MOCK (empty) here by explicit user decision for this
-    // sub-batch ("containers are mocks... styles and navigation only") — no
-    // project-assistant-conversations hook exists yet. That real wiring, and the
-    // per-row subtitle's real data source, is sub-batch B-ii's job; the row
-    // component and its subtitle rendering capability are already built and
-    // tested (`ProjectAssistantConversationItem.test.tsx`,
-    // `AppSidebar.test.tsx`).
-    return (
-      <AppSidebar
-        variant="asistente-de-proyecto"
-        items={items}
-        // Normalized for every /project-assistant/* sub-route, mirroring the
-        // /chat branch above.
-        activePath="/project-assistant"
-        projectConversations={[]}
-        isPreconditionResolved={activeProjectId != null}
-      />
-    );
-  }
-
   return (
     <AppSidebar
       items={items}
       activePath={pathname}
       pinnedProjects={pinnedProjects}
+      // PR6-C: the redesigned `inicio` variant's CONSULTAS section is the SAME
+      // person-scoped history the `agente-de-soporte` branch above already
+      // fetches — same origin, same three-state gating (session, not project).
+      conversations={conversationsQuery.data ?? []}
+      activeConversationId={conversationIdFromPathname(pathname)}
+      isConversationsLoading={conversationsQuery.isLoading}
+      isPreconditionResolved={isAuthed}
     />
   );
 }

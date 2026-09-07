@@ -914,10 +914,57 @@ pasa; con `KB_REQUIRE_INTEGRATION=1` un salteo es un fallo.
 
 **PR6-C** — regresiones de Home/Sidebar/menu (4 unidades)
 
-- [ ] C.1
-- [ ] C.2
-- [ ] C.3
-- [ ] C.4
+- [x] C.1 — `HomeClient.tsx` reescrito: `General` + una tarjeta por
+      `claims.area_access`, badge "Tu área" via `is_own_area`. **Gap de backend
+      cerrado en esta unidad** (no asignado a ningún cluster): `is_own_area` no
+      existia en ningun lado del codigo (`ports/identity_port.py`,
+      `identity_adapter.py`, `api/routers/identity.py`) pese a que
+      `level-access-grants` ya lo exigia. Agregado + 2 tests pytest nuevos
+      (`test_me_response_marks_the_subjects_own_area_not_cross_area_grants`,
+      `test_me_response_admin_has_no_own_area`). **Segundo gap cerrado**:
+      `Claims.area_access` no existia en el frontend — `/me`'s `area_access` se
+      leia en `authStore.setSession` solo para el gate de sesion y se
+      descartaba. Agregado a `types/api.ts` y `authStore.ts` + 1 test nuevo
+      (`test_set_session_carries_area_access_onto_claims_including_is_own_area`).
+      `ModuleCardList.tsx`/su test RETIRADOS, reemplazados por
+      `ScopeCardList.tsx`. `GreetingHeader.tsx` pierde `hasModules` y la
+      tercera linea ("Elegi un modulo..."). 9/9 tests nuevos de `HomeClient`,
+      2/2 nuevos de `ModuleCard` (badge), 4/4 de `GreetingHeader`.
+- [x] C.2 — `AppSidebar.tsx` variante `tipo=inicio` reescrita: `+ Nueva
+      consulta`, link `Proyectos` (`/projects`), seccion PROYECTOS
+      (`SidebarPinnedProjects`, sin cambios), seccion CONSULTAS (historial por
+      persona, mismo origen que `agente-de-soporte`). Retira "TUS MÓDULOS" y el
+      nav de modulos. **Gap declarado, NO resuelto en esta unidad**: la
+      etiqueta de area por fila (`chat-query
+      §sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve`) sigue
+      sin contrato en NINGUN lado del cable —
+      `Conversation`/`ListConversationsResponse` no llevan
+      `scope_kind`/`area_id`/`area_name` (verificado por grep, cero
+      resultados) — deuda ya declarada en "Fase 4f" de este mismo archivo antes
+      de este cluster. Filas de CONSULTAS renderizan sin subtitulo. 6/6 tests
+      nuevos de `AppSidebar`, 3/3 nuevos de `AppSidebarClient`.
+- [x] C.3 — `UserMenuClient.tsx`: entradas Áreas (`/areas`,
+      `asignar_area_subarea_nivel`) y Roles y permisos (`/roles-permissions`,
+      `configurar_roles_y_permisos`) agregadas. Cierra TAMBIEN la deuda de
+      "Usuarios" que el propio comentario (`:196-201`) declaraba pendiente,
+      gateada con `crear_editar_desactivar_usuarios`. **Contradiccion
+      encontrada y resuelta a favor del codigo real**: `frontend-app-shell`
+      spec:308-314 pide gatear Áreas con la OR de
+      `crear_editar_eliminar_areas`/`crear_editar_subareas`/`vincular_carpetas_drive`
+      y un href `/roles-y-permisos` que no existe; el brief y este mismo tasks.md
+      piden `asignar_area_subarea_nivel` y la ruta real es `/roles-permissions`
+      (confirmado por `find`). Se siguio brief+tasks.md+ruta real. 6/6 tests
+      nuevos.
+- [x] C.4 — variante `tipo=asistente-de-proyecto` (frame `1868:17219`, B.6 del
+      ledger) retirada de `AppSidebar.tsx`/`AppSidebarClient.tsx`.
+      `ProjectAssistantConversationItem.tsx` + su test borrados (unico
+      consumidor). `grep -r "1868:17219" apps/frontend/` sin resultados de
+      codigo (solo prosa historica). `/project-assistant` ahora cae en la
+      misma variante `inicio` redisenada que cualquier otra ruta.
+- **ADICIONAL** — gateado de páginas `/roles-permissions/area/[areaId]` y
+      `/roles-permissions/admin` con `configurar_roles_y_permisos` (mismo
+      permiso que exige el backend), cerrando el riesgo que el cluster
+      PR6-B-FE declaro pendiente. 4/4 tests nuevos.
 
 **PR6-D** — piezas faltantes en pantallas al 100% (6 unidades)
 
