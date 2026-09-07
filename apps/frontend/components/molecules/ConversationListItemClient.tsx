@@ -73,6 +73,15 @@ export interface ConversationListItemClientProps {
    * is not one. The routes lost the segment, so the fallback went with it.
    */
   projectId: string | null;
+  /**
+   * The row's own scope kind and resolved area name, forwarded verbatim to
+   * `ConversationListItem` (B2,
+   * `chat-query §sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve`).
+   * Same non-derivation rule as `projectId` above: this wrapper stays pure and
+   * only passes the row's own fields through.
+   */
+  scopeKind: "general" | "area";
+  areaName: string | null;
 }
 
 export function ConversationListItemClient({
@@ -80,6 +89,8 @@ export function ConversationListItemClient({
   title,
   isSelected,
   projectId,
+  scopeKind,
+  areaName,
 }: ConversationListItemClientProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -142,7 +153,13 @@ export function ConversationListItemClient({
         />
       ) : (
         <>
-          <ConversationListItem id={id} title={displayTitle} isSelected={isSelected} />
+          <ConversationListItem
+            id={id}
+            title={displayTitle}
+            isSelected={isSelected}
+            scopeKind={scopeKind}
+            areaName={areaName}
+          />
           <button
             type="button"
             onClick={() => setMenuOpen((prev) => !prev)}

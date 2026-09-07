@@ -318,10 +318,10 @@ def _to_summary(summary: ConversationSummary) -> ConversationSummaryOut:
 
     A ``model_validate`` over the dataclass would silently start emitting any
     field a future projection gained — including one that should never leave the
-    process. Naming the five fields makes that impossible by construction, and
-    the fact that this function had to be EDITED to let ``project_id`` through is
-    the property being bought: a widened projection is a decision, not a
-    side effect.
+    process. Naming the eight fields makes that impossible by construction, and
+    the fact that this function had to be EDITED to let ``project_id`` (and now
+    ``scope_kind``/``area_id``/``area_name``, B2) through is the property being
+    bought: a widened projection is a decision, not a side effect.
     """
     return ConversationSummaryOut(
         id=summary.id,
@@ -329,6 +329,9 @@ def _to_summary(summary: ConversationSummary) -> ConversationSummaryOut:
         updated_at=summary.updated_at,
         message_count=summary.message_count,
         project_id=summary.project_id,
+        scope_kind=summary.scope_kind,
+        area_id=summary.area_id,
+        area_name=summary.area_name,
     )
 
 

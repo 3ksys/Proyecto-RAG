@@ -20,6 +20,8 @@ describe("ConversationListItem", () => {
         id="c-1"
         title="Una consulta con un titulo mucho mas largo de lo que el panel puede mostrar en una sola linea sin recortar"
         isSelected={false}
+        scopeKind="general"
+        areaName={null}
       />
     );
 
@@ -31,7 +33,15 @@ describe("ConversationListItem", () => {
   });
 
   it("test_conversation_list_item_selected_state_matches_active_conversation_id", () => {
-    render(<ConversationListItem id="c-1" title="Conversacion activa" isSelected />);
+    render(
+      <ConversationListItem
+        id="c-1"
+        title="Conversacion activa"
+        isSelected
+        scopeKind="general"
+        areaName={null}
+      />
+    );
 
     const selectedLink = screen.getByRole("link", { name: "Conversacion activa" });
     expect(selectedLink.className).toMatch(/bg-accent\/20/);
@@ -40,7 +50,15 @@ describe("ConversationListItem", () => {
   });
 
   it("does not mark a non-selected row as the active one", () => {
-    render(<ConversationListItem id="c-2" title="Otra conversacion" isSelected={false} />);
+    render(
+      <ConversationListItem
+        id="c-2"
+        title="Otra conversacion"
+        isSelected={false}
+        scopeKind="general"
+        areaName={null}
+      />
+    );
 
     const link = screen.getByRole("link", { name: "Otra conversacion" });
     expect(link.className).not.toMatch(/bg-accent\/20/);
@@ -49,11 +67,50 @@ describe("ConversationListItem", () => {
 
   it("test_conversation_list_item_renders_fallback_title_verbatim_in_english", () => {
     render(
-      <ConversationListItem id="c-3" title="Untitled conversation" isSelected={false} />
+      <ConversationListItem
+        id="c-3"
+        title="Untitled conversation"
+        isSelected={false}
+        scopeKind="general"
+        areaName={null}
+      />
     );
 
     expect(
       screen.getByRole("link", { name: "Untitled conversation" })
     ).toBeInTheDocument();
+  });
+
+  // -------------------------------------------------------------------------
+  // B2 — chat-query §sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve
+  // -------------------------------------------------------------------------
+
+  it("test_conversation_list_item_renders_the_area_name_from_the_row", () => {
+    render(
+      <ConversationListItem
+        id="c-area"
+        title="Consulta de area"
+        isSelected={false}
+        scopeKind="area"
+        areaName="Service Delivery Management"
+      />
+    );
+
+    expect(screen.getByText("Service Delivery Management")).toBeInTheDocument();
+  });
+
+  it("test_conversation_list_item_labels_general_scope_as_general_not_todas", () => {
+    render(
+      <ConversationListItem
+        id="c-general"
+        title="Consulta general"
+        isSelected={false}
+        scopeKind="general"
+        areaName={null}
+      />
+    );
+
+    expect(screen.getByText("General")).toBeInTheDocument();
+    expect(screen.queryByText("Todas")).not.toBeInTheDocument();
   });
 });

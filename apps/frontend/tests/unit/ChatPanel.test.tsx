@@ -1154,6 +1154,9 @@ describe("ChatPanel", () => {
     updated_at: "2026-08-21T00:00:00Z",
     message_count: 1,
     project_id: null,
+    scope_kind: "general",
+    area_id: null,
+    area_name: null,
   };
 
   it("test_prop_change_from_resume_latest_to_null_clears_history", () => {

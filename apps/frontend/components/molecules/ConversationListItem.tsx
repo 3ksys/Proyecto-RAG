@@ -38,6 +38,13 @@
  * (still asserted by `ConversationListItem.test.tsx` exactly as before). The
  * ONLY change for that consumer is `pr-8` below, reserving room so a long,
  * truncated title's ellipsis never sits under the overlaid button.
+ *
+ * B2 (`chat-query §sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve`):
+ * an area-label subtitle, rendered as a SIBLING of the `Link` rather than
+ * nested inside it. Nesting it in the anchor would widen the link's accessible
+ * name/`textContent` to include the subtitle, breaking every existing
+ * `getByRole("link", { name: title })` assertion across this codebase — a
+ * sibling keeps the Link's own name exactly `title`, unchanged.
  */
 
 import Link from "next/link";
@@ -50,21 +57,47 @@ interface ConversationListItemProps {
   title: string;
   /** Whether this row's id matches the active route's conversation id. */
   isSelected: boolean;
+  /**
+   * The row's own scope kind, straight from `Conversation.scope_kind`. Drives
+   * the area-label render rule TOTALLY: `"general"` always renders the literal
+   * `General` (never `Todas` — the Figma frame is outdated, §6.2 fixed the
+   * name), `"area"` renders `areaName` verbatim. REQUIRED, not optional: the
+   * rule has no "unknown" branch.
+   */
+  scopeKind: "general" | "area";
+  /**
+   * The row's resolved area name, straight from `Conversation.area_name`.
+   * `string | null`, NEVER derived from `project_id` or from the client's
+   * active project — that would be the lying row this requirement rejects.
+   * Read ONLY when `scopeKind === "area"`; ignored for `"general"` (where the
+   * label is always the literal `General`, even if this happened to be set).
+   */
+  areaName: string | null;
 }
 
-export function ConversationListItem({ id, title, isSelected }: ConversationListItemProps) {
+export function ConversationListItem({
+  id,
+  title,
+  isSelected,
+  scopeKind,
+  areaName,
+}: ConversationListItemProps) {
+  const areaLabel = scopeKind === "general" ? "General" : areaName;
   return (
-    <Link
-      href={`/chat/${id}`}
-      aria-current={isSelected ? "page" : undefined}
-      className={cn(
-        "block w-full truncate rounded-md px-3 py-2 pr-8 text-left text-sm",
-        isSelected
-          ? "bg-accent/20 text-foreground font-semibold"
-          : "text-nav-foreground/70 hover:text-foreground hover:bg-accent/10"
-      )}
-    >
-      {title}
-    </Link>
+    <div className="w-full">
+      <Link
+        href={`/chat/${id}`}
+        aria-current={isSelected ? "page" : undefined}
+        className={cn(
+          "block w-full truncate rounded-md px-3 py-2 pr-8 text-left text-sm",
+          isSelected
+            ? "bg-accent/20 text-foreground font-semibold"
+            : "text-nav-foreground/70 hover:text-foreground hover:bg-accent/10"
+        )}
+      >
+        {title}
+      </Link>
+      <p className="truncate px-3 text-xs text-nav-foreground/50">{areaLabel}</p>
+    </div>
   );
 }

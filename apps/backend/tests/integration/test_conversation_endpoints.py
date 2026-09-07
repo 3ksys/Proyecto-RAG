@@ -392,12 +392,14 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
 
     Three conversations with EXPLICIT, distinct ``updated_at`` values, so the
     expected order is unambiguous rather than a function of insert timing. Each
-    element must carry exactly the FIVE projection keys — no more, which is where
-    an identity leak would show up, and no fewer, which is what #2b-2 depends on.
+    element must carry exactly the EIGHT projection keys — no more, which is
+    where an identity leak would show up, and no fewer, which is what #2b-2
+    depends on.
 
-    Body modified (same property, fifth key): the projection grew ``project_id``,
-    the personal grouper UC-P3 needs. The equality is what makes this a contract
-    assertion instead of a smoke test, so it had to move with the contract.
+    Body modified (same property, eight keys, B2): the projection grew
+    ``scope_kind``/``area_id``/``area_name``, the per-row access axis the area
+    label needs. The equality is what makes this a contract assertion instead
+    of a smoke test, so it had to move with the contract.
     """
     project = str(uuid.uuid4())
     async with app_conn.begin():
@@ -449,9 +451,16 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
         f"newest={newest!r} middle={middle!r} oldest={oldest!r}"
     )
     for item in body["conversations"]:
-        assert set(item) == {"id", "title", "updated_at", "message_count", "project_id"}, (
-            f"each element MUST carry exactly the five projection keys; got {sorted(item)!r}"
-        )
+        assert set(item) == {
+            "id",
+            "title",
+            "updated_at",
+            "message_count",
+            "project_id",
+            "scope_kind",
+            "area_id",
+            "area_name",
+        }, f"each element MUST carry exactly the eight projection keys; got {sorted(item)!r}"
         assert "collection_id" not in item, (
             "collection_id is declared OUT OF SCOPE for this projection; adding it for symmetry "
             "with project_id would be inert structure"
@@ -460,6 +469,88 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
     assert counts[middle] == 1, f"the middle conversation has one turn; got {counts[middle]}"
     assert counts[newest] == 0, (
         f"a conversation with no turns MUST still appear with message_count 0; got {counts[newest]}"
+    )
+
+
+async def test_list_conversations_resolves_area_name_and_keeps_general_rows_with_null(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: area_name viaja resuelto y la fila General lo trae null sin desaparecer.
+
+    Without this pair, the key-enumeration test above passes just as well with
+    ``area_name`` wired to a constant ``null`` — and it also passes a response
+    MISSING the General row, since that scenario does not count rows.
+    """
+    area = str(uuid.uuid4())
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, 'Tecnología')"),
+            {"id": area, "org": _ORG_ID},
+        )
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": _OWNER_A}
+        )
+        area_scoped = str(uuid.uuid4())
+        await app_conn.execute(
+            sa.text(
+                "INSERT INTO conversations "
+                "(id, org_id, owner_user_id, title, scope_kind, area_id) "
+                "VALUES (:id, :org, :sub, 'area row', 'area', CAST(:area AS uuid))"
+            ),
+            {"id": area_scoped, "org": _ORG_ID, "sub": _OWNER_A, "area": area},
+        )
+        general = await _seed_general_conversation(
+            app_conn, owner_user_id=_OWNER_A, title="general row"
+        )
+
+    client = client_factory(_claims())
+    resp = client.get(_person_list_path(), headers=_BEARER)
+
+    assert resp.status_code == 200, resp.text
+    by_id = {item["id"]: item for item in resp.json()["conversations"]}
+    assert {area_scoped, general} <= set(by_id), (
+        f"both rows MUST be present — an INNER join would have dropped the General one; "
+        f"got {sorted(by_id)!r}"
+    )
+    assert by_id[area_scoped]["scope_kind"] == "area"
+    assert by_id[area_scoped]["area_id"] == area
+    assert by_id[area_scoped]["area_name"] == "Tecnología", (
+        f"expected the resolved area name; got {by_id[area_scoped]['area_name']!r}"
+    )
+    assert by_id[general]["scope_kind"] == "general"
+    assert by_id[general]["area_id"] is None
+    assert by_id[general]["area_name"] is None, (
+        f"the General row MUST carry area_name null, not omit or fabricate it; got "
+        f"{by_id[general]['area_name']!r}"
+    )
+
+
+async def test_list_conversations_emits_area_keys_as_explicit_null_not_omitted(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el JSON declara area_name incluso cuando es null.
+
+    Asserts over the RAW JSON keys, not a parsed model that would coerce a
+    missing key and a present-``null`` key into the same Python value.
+    """
+    async with app_conn.begin():
+        general = await _seed_general_conversation(
+            app_conn, owner_user_id=_OWNER_A, title="general row raw keys"
+        )
+
+    client = client_factory(_claims())
+    resp = client.get(_person_list_path(), headers=_BEARER)
+
+    assert resp.status_code == 200, resp.text
+    item = next(row for row in resp.json()["conversations"] if row["id"] == general)
+    assert "area_name" in item and item["area_name"] is None, (
+        f"area_name MUST be present with an explicit null, never omitted; got {item!r}"
+    )
+    assert "area_id" in item and item["area_id"] is None, (
+        f"area_id MUST be present with an explicit null, never omitted; got {item!r}"
     )
 
 
@@ -941,9 +1032,19 @@ async def test_patch_conversation_title_returns_200_with_new_title(
     body = resp.json()
     assert body["title"] == "Onboarding RRHH"
     # The rename body is THE SAME projection as a listing row, so it carries the
-    # fifth key too. Asserted as an EQUALITY, not a superset: a rename that
-    # started emitting a field the listing does not is the drift this pins.
-    assert set(body) == {"id", "title", "updated_at", "message_count", "project_id"}
+    # eight keys too (B2 widened it from five). Asserted as an EQUALITY, not a
+    # superset: a rename that started emitting a field the listing does not is
+    # the drift this pins.
+    assert set(body) == {
+        "id",
+        "title",
+        "updated_at",
+        "message_count",
+        "project_id",
+        "scope_kind",
+        "area_id",
+        "area_name",
+    }
     assert body["updated_at"] > "2026-08-01T09:00:00", (
         f"the trigger must have advanced updated_at; got {body['updated_at']!r}"
     )

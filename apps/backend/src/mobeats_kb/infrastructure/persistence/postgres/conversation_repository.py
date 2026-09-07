@@ -395,12 +395,30 @@ _TOUCH_CONVERSATION_SQL = sa.text(
 # `CAST(:project_id AS uuid) IS NULL` arm folds to false during planning and the
 # OR collapses to the equality. The EXPLAIN test is what proves that rather
 # than assuming it.
+# ``LEFT JOIN areas``, NEVER ``INNER`` (B2, ``conversation-persistence
+# §la-proyeccion-de-listado-expone-exactamente-ocho-campos`` /
+# §una-conversacion-general-aparece-en-el-listado-con-area_name-nulo). A
+# General conversation has ``area_id IS NULL`` by construction (the
+# ``conversations_scope_shape`` CHECK), so an INNER JOIN would drop the row
+# from the result set entirely instead of merely leaving ``area_name`` unset —
+# the exact failure mode the row-count scenario exists to catch, because a
+# key-enumeration assertion alone cannot see a row that never arrived.
+#
+# ``a.name`` is resolved HERE, on every read, never copied onto
+# ``conversations`` at write time: renaming an area is reflected on the very
+# next listing read with zero backfill, which is what
+# ``test_list_projection_area_name_follows_the_area_rename_without_backfill``
+# pins. Joined on ``(a.id = c.area_id AND a.org_id = c.org_id)`` rather than
+# just ``id`` — belt-and-braces alongside the FK, since RLS already scopes
+# ``c`` to this org.
 _LIST_CONVERSATIONS_SQL = sa.text(
     "SELECT c.id::text AS id, c.title, c.updated_at, "
     "(SELECT count(*) FROM conversation_messages m WHERE m.conversation_id = c.id) "
     "AS message_count, "
-    "c.project_id::text AS project_id "
+    "c.project_id::text AS project_id, "
+    "c.scope_kind, c.area_id::text AS area_id, a.name AS area_name "
     "FROM conversations c "
+    "LEFT JOIN areas a ON a.id = c.area_id AND a.org_id = c.org_id "
     "WHERE (CAST(:project_id AS uuid) IS NULL "
     "       OR c.project_id = CAST(:project_id AS uuid)) "
     "ORDER BY c.updated_at DESC "
@@ -453,17 +471,21 @@ _LIST_TURNS_SQL = sa.text(
 # renombrado (PATCH), que devuelve esa misma proyeccion"*). A PATCH answering
 # with four fields while the listing answers with five would put two shapes
 # behind one response model.
+# Same LEFT JOIN reasoning as ``_LIST_CONVERSATIONS_SQL``: a rename of a
+# General conversation (``area_id IS NULL``) must still return a row.
 _RENAME_CONVERSATION_SQL = sa.text(
     "WITH renamed AS ( "
     "UPDATE conversations SET title = :title "
     "WHERE id = :conversation_id "
-    "RETURNING id, title, updated_at, project_id "
+    "RETURNING id, title, updated_at, project_id, scope_kind, area_id, org_id "
     ") "
     "SELECT r.id::text AS id, r.title, r.updated_at, "
     "(SELECT count(*) FROM conversation_messages m WHERE m.conversation_id = r.id) "
     "AS message_count, "
-    "r.project_id::text AS project_id "
-    "FROM renamed r"
+    "r.project_id::text AS project_id, "
+    "r.scope_kind, r.area_id::text AS area_id, a.name AS area_name "
+    "FROM renamed r "
+    "LEFT JOIN areas a ON a.id = r.area_id AND a.org_id = r.org_id"
 )
 
 # THE DELETE GATE (design D1/D2, conversation-hard-delete) — MUST run and MUST
@@ -840,6 +862,9 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                 updated_at=row[2],
                 message_count=int(row[3]),
                 project_id=row[4],
+                scope_kind=row[5],
+                area_id=row[6],
+                area_name=row[7],
             )
             for row in result.fetchall()
         )
@@ -913,6 +938,9 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             updated_at=row[2],
             message_count=int(row[3]),
             project_id=row[4],
+            scope_kind=row[5],
+            area_id=row[6],
+            area_name=row[7],
         )
 
     async def delete_own(self, conversation_id: str) -> DeletedConversationRef | None:

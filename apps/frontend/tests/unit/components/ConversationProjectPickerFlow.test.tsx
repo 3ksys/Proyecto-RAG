@@ -88,6 +88,9 @@ const HISTORY = {
       updated_at: "2026-09-01T00:00:00Z",
       message_count: 2,
       project_id: null,
+      scope_kind: "general",
+      area_id: null,
+      area_name: null,
     },
     {
       id: "conv-2",
@@ -95,6 +98,9 @@ const HISTORY = {
       updated_at: "2026-08-30T00:00:00Z",
       message_count: 1,
       project_id: null,
+      scope_kind: "general",
+      area_id: null,
+      area_name: null,
     },
   ],
 };

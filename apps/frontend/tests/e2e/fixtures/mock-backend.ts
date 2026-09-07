@@ -99,6 +99,10 @@ export interface ConversationMockOptions {
     title: string;
     updated_at: string;
     message_count: number;
+    project_id?: string | null;
+    scope_kind?: "general" | "area";
+    area_id?: string | null;
+    area_name?: string | null;
   }>;
   turns?: Array<{
     id: string;
@@ -151,6 +155,10 @@ export async function mockConversationEndpoints(
         title,
         updated_at: new Date().toISOString(),
         message_count: 0,
+        project_id: null,
+        scope_kind: "general",
+        area_id: null,
+        area_name: null,
       },
     ],
     turns = [],

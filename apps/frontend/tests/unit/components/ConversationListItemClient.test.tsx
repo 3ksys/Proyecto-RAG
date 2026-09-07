@@ -131,6 +131,8 @@ describe("ConversationListItemClient", () => {
         title="Una conversacion"
         isSelected={false}
         projectId={null}
+        scopeKind="general"
+        areaName={null}
       />);
 
     expect(screen.getByRole("link", { name: "Una conversacion" })).toBeInTheDocument();
@@ -148,6 +150,8 @@ describe("ConversationListItemClient", () => {
         title="Una conversacion"
         isSelected={false}
         projectId={null}
+        scopeKind="general"
+        areaName={null}
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -165,6 +169,8 @@ describe("ConversationListItemClient", () => {
         title="Una conversacion"
         isSelected={false}
         projectId={null}
+        scopeKind="general"
+        areaName={null}
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -183,6 +189,8 @@ describe("ConversationListItemClient", () => {
         title="Una conversacion"
         isSelected={false}
         projectId={null}
+        scopeKind="general"
+        areaName={null}
       />
         <button type="button">outside</button>
       </div>
@@ -202,6 +210,8 @@ describe("ConversationListItemClient", () => {
         title="Una conversacion"
         isSelected={false}
         projectId={null}
+        scopeKind="general"
+        areaName={null}
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -222,6 +232,8 @@ describe("ConversationListItemClient", () => {
         title="Una conversacion"
         isSelected={false}
         projectId={null}
+        scopeKind="general"
+        areaName={null}
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -239,6 +251,8 @@ describe("ConversationListItemClient", () => {
         title="Una conversacion"
         isSelected={false}
         projectId={null}
+        scopeKind="general"
+        areaName={null}
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -256,6 +270,8 @@ describe("ConversationListItemClient", () => {
         title="Una conversacion"
         isSelected
         projectId={null}
+        scopeKind="general"
+        areaName={null}
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -274,6 +290,8 @@ describe("ConversationListItemClient", () => {
         title="Una conversacion"
         isSelected={false}
         projectId={null}
+        scopeKind="general"
+        areaName={null}
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -291,6 +309,8 @@ describe("ConversationListItemClient", () => {
         title="Una conversacion"
         isSelected={false}
         projectId={null}
+        scopeKind="general"
+        areaName={null}
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -308,6 +328,8 @@ describe("ConversationListItemClient", () => {
         title="Una conversacion"
         isSelected={false}
         projectId={null}
+        scopeKind="general"
+        areaName={null}
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -325,6 +347,8 @@ describe("ConversationListItemClient", () => {
         title="Una conversacion"
         isSelected={false}
         projectId={null}
+        scopeKind="general"
+        areaName={null}
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -342,6 +366,8 @@ describe("ConversationListItemClient", () => {
         title="Una conversacion"
         isSelected={false}
         projectId={null}
+        scopeKind="general"
+        areaName={null}
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -366,6 +392,8 @@ describe("ConversationListItemClient — UC-P3, remove from project", () => {
         title="Agrupada"
         isSelected={false}
         projectId="pp-9"
+        scopeKind="general"
+        areaName={null}
       />
     );
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -380,6 +408,8 @@ describe("ConversationListItemClient — UC-P3, remove from project", () => {
         title="Sin agrupar"
         isSelected={false}
         projectId={null}
+        scopeKind="general"
+        areaName={null}
       />
     );
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -401,6 +431,8 @@ describe("ConversationListItemClient — UC-P3, remove from project", () => {
         title="Agrupada"
         isSelected={false}
         projectId="pp-9"
+        scopeKind="general"
+        areaName={null}
       />
     );
 
@@ -424,6 +456,8 @@ describe("ConversationListItemClient — UC-P3, remove from project", () => {
         title="Agrupada"
         isSelected={false}
         projectId="pp-9"
+        scopeKind="general"
+        areaName={null}
       />
     );
 
@@ -441,6 +475,8 @@ describe("ConversationListItemClient — UC-P3, remove from project", () => {
         title="Agrupada"
         isSelected={false}
         projectId="pp-9"
+        scopeKind="general"
+        areaName={null}
       />
     );
 

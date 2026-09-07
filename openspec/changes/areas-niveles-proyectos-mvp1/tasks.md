@@ -1529,34 +1529,45 @@ Esta seccion existe porque el orden del SDD es spec-antes-que-codigo, y cuando u
 medio **el spec queda afirmando cosas que el codigo todavia no hace**. No es deuda oculta: es deuda
 declarada, y este es su lugar.
 
-### El contrato de la etiqueta de area — delta `ac6ee61`, sin codigo
+### El contrato de la etiqueta de area — delta `ac6ee61` — CERRADO (B2)
 
-El delta reescribio `sidebar-area-label-requires-a-contract-that-today-does-not-exist` como el
-contrato que **si** existe: la proyeccion lleva `scope_kind`, `area_id` y `area_name` resuelto
-server-side con `LEFT JOIN areas`.
+El delta reescribio `sidebar-area-label-requires-a-contract-that-today-does-not-exist` como
+`sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve`, el contrato que **si** existe: la
+proyeccion lleva `scope_kind`, `area_id` y `area_name` resuelto server-side con `LEFT JOIN areas`.
 
-**Verificado por el orquestador: `area_name` NO esta en `api/schemas/conversations.py` ni en
-`conversation_repository.py`.** O sea que hoy el spec afirma un contrato que el codigo no transporta.
+**B2 implemento el contrato de punta a punta.** Backend: `ConversationSummary` (puerto) y
+`ConversationSummaryOut` (schema HTTP) crecieron de cinco a ocho campos;
+`_LIST_CONVERSATIONS_SQL`/`_RENAME_CONVERSATION_SQL` ganaron `LEFT JOIN areas`. Frontend:
+`Conversation` (types/api.ts) lleva los tres campos como REQUERIDOS (nunca opcionales);
+`ConversationListItem` renderiza la etiqueta (`General` literal o `area_name`) como HERMANA del
+`Link`, nunca anidada — así el nombre accesible/`textContent` del link no cambia y las decenas de
+asserts `getByRole("link", { name: title })` existentes en el repo siguen intactos.
 
-Consecuencias que hay que tener presentes al retomarlo:
+Lo que quedaba declarado como riesgo, verificado al cerrar:
 
-- **El `JOIN` MUST ser `LEFT`**, y el spec dice por que: con `INNER`, toda conversacion General
-  (`area_id IS NULL`) **desapareceria del historial**. El escenario que lo cierra **cuenta filas**,
-  que es la unica forma de atraparlo.
-- **`area_name` es `string | null` y NUNCA opcional**, por la misma razon que `project_id`: opcional
-  vuelve indistinguible "no tiene area" de "el servidor no lo mando".
-- **`Todas` queda prohibido explicitamente.** El frame de Figma la usa como etiqueta y §6.2 ya
-  resolvio que el modo se llama **General**; sin la prohibicion escrita, el proximo que abra el
-  Figma copia el frame.
-- **Riesgo que el delta declara**: `GET /projects/{id}/conversations` MUST comportarse "exactamente
-  como el listado por persona filtrado". Si apply implementa dos consultas separadas, el `LEFT JOIN`
-  puede quedar en una sola y la otra devolver `area_name: null` siempre — **y el escenario de
-  enumeracion de claves no lo atraparia**, porque no corre sobre esa ruta.
+- **El `JOIN` es `LEFT`, pinneado por texto** (`test_list_conversations_sql_counts_with_correlated_subquery_not_group_by`
+  ahora también afirma `"left join areas" in normalized` y `"inner join" not in normalized`) y por
+  comportamiento (`test_list_projection_keeps_general_conversations_with_a_null_area_name` cuenta
+  filas: con `INNER` la fila General desaparecería en vez de solo perder la etiqueta).
+- **`area_name` es `string | null` y NUNCA opcional**, en las tres capas (puerto, schema Pydantic,
+  tipo TS) — mismo criterio que `project_id`.
+- **`Todas` queda prohibido explicitamente y verificado**
+  (`test_conversation_list_item_labels_general_scope_as_general_not_todas`).
+- **El riesgo de dos consultas NO se materializó.** `GET /projects/{project_id}/conversations` ya
+  había sido RETIRADO por A3 antes de este cluster (`_list_conversations` en
+  `api/routers/conversations.py` es explícitamente "ONE route calls it, and there is only one on
+  purpose") — no hay una segunda ruta que pudiera divergir del `LEFT JOIN`.
 
-**Nota de correccion.** Un agente marco como cita colgada la de `4e.7`
-(`test_conversation_list_item_renders_no_area_label_without_contract_support`) argumentando que la
-etiqueta "ahora si existe". **La marca era prematura**: el test sigue siendo correcto y la fila de
-`4e.7` sigue siendo cierta **hasta que el contrato se implemente**. No se toco ninguno de los dos.
+**Nota de correccion, resuelta.** La marca previa de `4e.7`
+(`test_conversation_list_item_renders_no_area_label_without_contract_support`) como cita colgada era
+prematura porque el contrato aún no existía. Ahora sí existe: B2 RETIRÓ ese test (afirmaba la
+ausencia de una etiqueta que el código ahora produce) y lo reemplazó por
+`test_conversation_list_item_renders_its_own_area_label_now_that_the_contract_exists`, que pinnea el
+comportamiento correcto — la fila muestra su propia `area_name`, nunca derivada del proyecto activo.
+Un segundo test con el mismo defecto de clase, no citado en el delta original, apareció durante el
+apply: `project detail renders no area label on any row` (`project-detail-page.test.tsx`), también
+retirado y repuntado a `project detail shows each row's own area label, General for both fixture
+rows`.
 
 ### Deuda de spec que quedo declarada y sin resolver
 
