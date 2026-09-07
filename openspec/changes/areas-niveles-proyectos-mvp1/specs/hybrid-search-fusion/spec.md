@@ -81,7 +81,7 @@ un conjunto de sensibilidades; ese eje no existe como parámetro — ver D1.)
 - **AND** el conjunto que recibió la rama semántica es **igual** al que recibió la léxica, comparados
   entre sí y no cada uno contra un literal del test
 - **AND** `filters` NO contiene claves adicionales no documentadas
-- _Verificacion pytest:_ `test_retriever_passes_the_same_scope_to_both_searches` — **a crear**.
+- _Verificacion pytest:_ `test_retriever_passes_the_same_scope_to_both_searches` (`tests/unit/rag/test_retriever_node.py:193`) — test EXISTENTE.
 - _Por qué el scope tiene MÁS DE UN elemento y por qué las ramas se comparan entre sí:_ con un
   conjunto de un elemento, un código que leyera el scope de dos lugares distintos pasaría igual,
   porque los dos lugares coinciden. La comparación cruzada con varios elementos es lo único que ve
@@ -198,7 +198,7 @@ es un paso que no está.
 - **WHEN** se invoca `lexical_search` sin `filters`
 - **THEN** lanza, nombrando el campo de colección que falta
 - **AND** el cliente **NO** fue consultado
-- _Verificacion pytest:_ `test_opensearch_rejects_missing_collection_filter` — **a crear** (unit, RED primero).
+- _Verificacion pytest:_ `test_opensearch_rejects_missing_collection_filter` (`tests/unit/adapters/test_opensearch_collection_filter.py:80`) — test EXISTENTE (unit).
 - _Por qué la segunda aserción no es decorativa:_ un `raise` que ocurre **después** de la llamada ya
   leyó el índice compartido completo hacia el proceso. Lo que se exige es que la consulta no salga.
 
@@ -207,7 +207,7 @@ es un paso que no está.
 - **GIVEN** el mismo adapter
 - **WHEN** se invoca `lexical_search` con `filters={"org_id": ...}` únicamente
 - **THEN** lanza y no consulta
-- _Verificacion pytest:_ `test_opensearch_rejects_filters_without_the_collection_key` — **a crear**.
+- _Verificacion pytest:_ `test_opensearch_rejects_filters_without_the_collection_key` (`tests/unit/adapters/test_opensearch_collection_filter.py:96`) — test EXISTENTE.
 - _Por qué es su propio escenario:_ es el caso realmente peligroso. Filtrar sólo por `org_id` **se
   ve** como una consulta filtrada; contiene la fuga en el eje de organización y deja abierto el de
   carpeta, que es el eje que este cambio existe para cerrar.
@@ -217,7 +217,7 @@ es un paso que no está.
 - **GIVEN** el mismo adapter
 - **WHEN** se invoca `lexical_search` con la clave de colección en `None`
 - **THEN** lanza y no consulta
-- _Verificacion pytest:_ `test_opensearch_rejects_none_collection_filter` — **a crear**.
+- _Verificacion pytest:_ `test_opensearch_rejects_none_collection_filter` (`tests/unit/adapters/test_opensearch_collection_filter.py:113`) — test EXISTENTE.
 - _Criterio:_ el mismo que `_resolve_project_id` aplica a `project_id=""` — un valor falsy no es
   "ausente", es **inválido**, y lo que hay que evitar es arrastrarlo a la consulta.
 
@@ -228,7 +228,7 @@ es un paso que no está.
 - **THEN** la consulta **sí** se ejecuta
 - **AND** el body contiene la cláusula de conjunto sobre el campo de colección, con la lista vacía
 - **AND** el resultado es `[]`
-- _Verificacion pytest:_ `test_opensearch_empty_collection_set_queries_and_matches_nothing` — **a crear**
+- _Verificacion pytest:_ `test_opensearch_empty_collection_set_queries_and_matches_nothing` (`tests/unit/adapters/test_opensearch_collection_filter.py:138`) — test EXISTENTE
 
 #### Scenario: un valor de conjunto emite terms y un escalar emite term
 
@@ -236,8 +236,8 @@ es un paso que no está.
 - **WHEN** se invoca `lexical_search` con `org_id` escalar y el campo de colección como lista de ids
 - **THEN** el body lleva `terms` para la colección y `term` para `org_id`
 - **AND** **no** lleva un `term` sobre el campo de colección
-- _Verificacion pytest:_ `test_opensearch_emits_terms_for_a_list_valued_filter` y
-  `test_opensearch_keeps_term_for_scalar_filters` — **a crear**
+- _Verificacion pytest:_ `test_opensearch_emits_terms_for_a_list_valued_filter` (`tests/unit/adapters/test_opensearch_collection_filter.py:170`) y
+  `test_opensearch_keeps_term_for_scalar_filters` (`tests/unit/adapters/test_opensearch_collection_filter.py:194`) — tests EXISTENTES
 
 #### Scenario: el mapping del índice declara el campo de colección
 
@@ -255,7 +255,7 @@ es un paso que no está.
 - **THEN** la respuesta es exitosa y trae **cero** hits
 - **AND** un control con la cláusula sobre el campo VIEJO **sí** encuentra el documento
 - _Verificacion pytest:_ `test_a_terms_clause_on_an_unmapped_field_matches_nothing_without_raising`
-  — **a crear** (integration).
+  (`tests/integration/test_opensearch_adapter.py:407`) — test EXISTENTE (integration).
 - _Por qué el control no es decorativo:_ sin él el escenario pasa sobre un índice vacío y no prueba
   nada. Y este escenario asevera el **defecto**, no el arreglo: todo lo demás descansa en que
   OpenSearch conteste 200-con-cero en vez de un error, así que se mide en vez de suponerse. Si
@@ -268,10 +268,10 @@ es un paso que no está.
 - **WHEN** se invoca `lexical_search` con un conjunto de colecciones NO vacío
 - **THEN** lanza, y el mensaje nombra la remediación
 - _Verificacion pytest:_
-  `test_lexical_search_on_a_pre_rename_index_raises_instead_of_answering_empty` — **a crear**
-  (integration), y
-  `test_zero_hits_on_an_unmapped_collection_field_raises_instead_of_looking_empty` — **a crear**
-  (unit).
+  `test_lexical_search_on_a_pre_rename_index_raises_instead_of_answering_empty`
+  (`tests/integration/test_opensearch_adapter.py:484`) — test EXISTENTE (integration), y
+  `test_zero_hits_on_an_unmapped_collection_field_raises_instead_of_looking_empty`
+  (`tests/unit/adapters/test_opensearch_stale_index_detection.py:122`) — test EXISTENTE (unit).
 - _Por qué la variante unit importa aparte:_ su cliente mockeado **no lanza** — devuelve la
   respuesta vacía tal cual. Un test que hiciera lanzar al cliente estaría ejercitando el camino que
   ya funcionaba.
@@ -281,8 +281,8 @@ es un paso que no está.
 - **GIVEN** un índice cuyo mapping declara el campo de colección
 - **WHEN** una consulta léxica no matchea ningún documento
 - **THEN** devuelve `[]` sin lanzar
-- _Verificacion pytest:_ `test_zero_hits_with_a_healthy_mapping_returns_empty_without_raising` y
-  `test_lexical_search_on_a_current_index_still_answers_empty_quietly` — **a crear**.
+- _Verificacion pytest:_ `test_zero_hits_with_a_healthy_mapping_returns_empty_without_raising` (`tests/unit/adapters/test_opensearch_stale_index_detection.py:147`) y
+  `test_lexical_search_on_a_current_index_still_answers_empty_quietly` (`tests/integration/test_opensearch_adapter.py:530`) — tests EXISTENTES.
 - _Por qué es su propio escenario:_ es el control que impide que el arreglo se coma el caso común.
   Sin él, convertir todo resultado vacío en error pasaría los otros escenarios.
 
@@ -292,9 +292,9 @@ es un paso que no está.
 - **WHEN** la consulta devuelve al menos un hit, o el conjunto de colecciones pedido es vacío
 - **THEN** el mapping **NO** se consulta
 - **AND** la creación del índice **NO** se invoca en ningún caso del camino de lectura
-- _Verificacion pytest:_ `test_a_result_with_hits_never_costs_a_mapping_round_trip`,
-  `test_an_empty_collection_scope_is_not_ambiguous_so_it_is_not_checked` y
-  `test_the_read_path_never_creates_the_index` — **a crear**.
+- _Verificacion pytest:_ `test_a_result_with_hits_never_costs_a_mapping_round_trip` (`tests/unit/adapters/test_opensearch_stale_index_detection.py:166`),
+  `test_an_empty_collection_scope_is_not_ambiguous_so_it_is_not_checked` (`tests/unit/adapters/test_opensearch_stale_index_detection.py:182`) y
+  `test_the_read_path_never_creates_the_index` (`tests/unit/adapters/test_opensearch_stale_index_detection.py:201`) — tests EXISTENTES.
 - _Criterio:_ un hit **prueba** el mapping (no puede volver si la cláusula no matcheó), así que el
   cero es el único resultado ambiguo y el único que amerita un viaje extra.
 
@@ -306,8 +306,8 @@ es un paso que no está.
   familia del fallo
 - **AND** cuando la rama léxica simplemente no encuentra nada, el span **no** lleva ninguno de esos
   dos atributos y `rag.lexical_hits_count` es 0 igual
-- _Verificacion pytest:_ `test_retriever_names_the_cause_when_the_lexical_branch_degrades` y
-  `test_retriever_reports_no_degradation_when_bm25_simply_found_nothing` — **a crear**.
+- _Verificacion pytest:_ `test_retriever_names_the_cause_when_the_lexical_branch_degrades` (`tests/unit/observability/test_rag_node_spans.py:191`) y
+  `test_retriever_reports_no_degradation_when_bm25_simply_found_nothing` (`tests/unit/observability/test_rag_node_spans.py:229`) — tests EXISTENTES.
 - _Por qué son un par:_ lo que se verifica es la DIFERENCIA. Cualquiera de los dos por separado
   pasa con un atributo puesto siempre o nunca.
 
@@ -316,7 +316,7 @@ es un paso que no está.
 - **GIVEN** el mismo nodo y un sujeto sin ninguna carpeta habilitada
 - **WHEN** corre el retriever
 - **THEN** el span lleva `rag.collection_scope_size = 0`
-- _Verificacion pytest:_ `test_retriever_publishes_the_collection_scope_size` — **a crear**.
+- _Verificacion pytest:_ `test_retriever_publishes_the_collection_scope_size` (`tests/unit/observability/test_rag_node_spans.py:261`) — test EXISTENTE.
 - _Criterio:_ es la tercera causa de un conteo léxico en 0, y es la única que no es ni un fallo ni
   una ausencia de match — es un resultado de autorización.
 
@@ -342,7 +342,7 @@ es un paso que no está.
 - **WHEN** se invoca `semantic_search` con el scope `[col-1]`
 - **THEN** solo se retornan chunks de `col-1`
 - **AND** los chunks de `col-2` no aparecen
-- _Verificacion pytest:_ `test_semantic_search_filters_by_collection_set` — **a crear**, reapuntado desde `test_semantic_search_filters_by_project_id`
+- _Verificacion pytest:_ `test_semantic_search_filters_by_collection_set` (`tests/integration/test_pgvector_retrieval.py:589`) — test EXISTENTE, reapuntado desde `test_semantic_search_filters_by_project_id`
 
 #### Scenario: la rama léxica aplica el mismo eje de carpeta que la semántica
 

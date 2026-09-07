@@ -815,12 +815,47 @@ async def test_cross_tenant_join_isolation(
     el modelo nuevo si tiene: `users.level_id -> area_levels.id`. Dos tablas de
     tenant, dos politicas independientes, y ninguna fila de la otra org.
 
-    NO-VACUIDAD: el seed de este modulo crea usuarios SIN Nivel, asi que sin
-    asignarle uno el JOIN devolveria cero filas y `all(...)` seria `True` sobre
-    la lista vacia. Este test asigna el Nivel de org A a un usuario de org A y
-    revierte.
+    NO-VACUIDAD, y no basta con la trivial. El seed de este modulo crea TODOS los
+    usuarios de las DOS orgs con `level_id IS NULL`, asi que hay dos agujeros
+    distintos:
+
+    1. Vacuidad trivial: sin asignar ningun Nivel el JOIN devuelve cero filas y
+       `all(...)` sobre la lista vacia es `True`.
+    2. **No-discriminacion**, que es el defecto grave: si el UNICO usuario con
+       Nivel es de org A, el `INNER JOIN` excluye a los de org B porque tienen
+       `level_id NULL`, NO porque RLS los filtre. Con RLS apagada del todo la
+       asercion seguiria verde. Los ejes "organizacion" y "tener Nivel" estarian
+       perfectamente correlacionados en el fixture y la asercion no podria
+       separarlos.
+
+    Por eso este test siembra tambien la FILA NEGATIVA: un usuario de org B con
+    el Nivel de org B. Esa fila satisface el JOIN, y lo unico que la deja fuera
+    del resultado es la politica RLS por `org_id`. Verificado: el MISMO SELECT
+    sobre la conexion `owner` (que bypassea RLS) contra este mismo estado
+    sembrado devuelve 2 filas de 2 orgs distintas.
+
+    El UPDATE de la fila negativa corre bajo `GUC = org B` a proposito: bajo
+    `GUC = org A` la propia RLS lo filtraria y afectaria CERO filas EN SILENCIO,
+    recreando la no-discriminacion sin que nada lo dijera. De ahi el `assert`
+    sobre su `rowcount`: es lo unico que distingue "sembre la fila negativa" de
+    "RLS me la filtro y no me entere". `_set_org` usa `set_config(..., true)`
+    (LOCAL a la transaccion) y se puede llamar mas de una vez: cada llamada
+    cambia el valor para el resto de la transaccion.
     """
     async with app_conn.begin() as trans:
+        # Fila NEGATIVA: usuario de org B con Nivel de org B. Debe existir para
+        # que RLS tenga algo real que filtrar.
+        await _set_org(app_conn, ORG_B)
+        negative = await app_conn.execute(
+            sa.text("UPDATE users SET level_id = :lvl WHERE id = :uid"),
+            {"lvl": seeded["level_b"][0], "uid": seeded["users_b"][0]},
+        )
+        assert negative.rowcount == 1, (
+            "la fila negativa de org B no se sembro (rowcount != 1): sin ella el JOIN "
+            "excluiria a org B por `level_id NULL` y no por RLS, y el test volveria a "
+            "no poder fallar"
+        )
+
         await _set_org(app_conn, ORG_A)
         await app_conn.execute(
             sa.text("UPDATE users SET level_id = :lvl WHERE id = :uid"),
@@ -834,6 +869,12 @@ async def test_cross_tenant_join_isolation(
         await trans.rollback()
     assert rows, "se esperaba al menos un usuario de org A con Nivel para que el JOIN no sea vacuo"
     assert all(str(r[0]) == ORG_A for r in rows)
+    # Discriminacion: hay DOS filas que satisfacen el JOIN (una por org) y RLS
+    # deja pasar exactamente una. Con la politica relajada aparecerian las 2.
+    assert len(rows) == 1, (
+        "RLS debe dejar pasar SOLO la fila de org A; 2 filas significan que la fila "
+        "negativa de org B se filtro por el JOIN y no por la politica"
+    )
 
 
 async def test_insert_other_org_rejected_by_with_check(

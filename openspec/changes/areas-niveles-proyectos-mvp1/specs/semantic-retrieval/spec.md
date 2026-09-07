@@ -99,7 +99,7 @@ D-retrieval). `SearchPort` MUST NOT ganar un metodo cosine (ISP — Decision D-r
 - **THEN** no existe un parámetro llamado `project_id`
 - **AND** el parámetro de scope (`collection_ids`) está anotado como una **secuencia**
 - **AND** su anotación **NO** es `str`
-- _Verificacion pytest:_ `test_retrieval_port_scope_is_not_a_scalar_collection_id` — **a crear**.
+- _Verificacion pytest:_ `test_retrieval_port_scope_is_not_a_scalar_collection_id` (`tests/unit/test_retrieval_port.py:75`) — test EXISTENTE.
   Las dos últimas aserciones no son redundantes: renombrar el parámetro y seguir pasando un `str`
   satisface la primera y deja el defecto mudo descrito arriba.
 
@@ -302,7 +302,7 @@ delta exigía **dos** filtros independientes; colapsan en uno — ver D1/D2.)
 - **WHEN** se invoca `semantic_search` con el scope `[col-X]`
 - **THEN** retorna SOLO chunks de `col-X`
 - **AND** ningun chunk de `col-Y` aparece en el resultado
-- _Verificacion pytest:_ `test_semantic_search_filters_by_collection_set` — **a crear**, reapuntado desde `test_semantic_search_filters_by_project_id`
+- _Verificacion pytest:_ `test_semantic_search_filters_by_collection_set` (`tests/integration/test_pgvector_retrieval.py:589`) — test EXISTENTE, reapuntado desde `test_semantic_search_filters_by_project_id`
 
 #### Scenario: destildar una sensibilidad cambia el conjunto de chunks devuelto
 
@@ -321,7 +321,7 @@ delta exigía **dos** filtros independientes; colapsan en uno — ver D1/D2.)
 - **THEN** el resultado es exactamente el chunk de la colección `P`
 - **WHEN** un Admin le concede además `C` y se vuelve a resolver el conjunto
 - **THEN** el resultado son los chunks de `P` y `C`, y **ninguno** de `R`
-- _Verificacion pytest:_ `test_semantic_search_sensitivity_set_changes_returned_chunks` — **a crear**.
+- _Verificacion pytest:_ `test_semantic_search_sensitivity_set_changes_returned_chunks` (`tests/integration/test_pgvector_retrieval.py:670`) — test EXISTENTE.
   MUST arrancar en los **grants** y pasar por el resolver, no recibir el conjunto ya armado: lo que
   el riesgo R1 nombra es que el checkbox llegue al payload de `/me` y **no** al filtro SQL, y un
   test que empieza en el conjunto ya resuelto no puede ver ese eslabón.
@@ -351,7 +351,7 @@ delta exigía **dos** filtros independientes; colapsan en uno — ver D1/D2.)
 - **WHEN** se invoca `semantic_search` con el conjunto vacío `[]`
 - **THEN** retorna `[]` sin lanzar excepcion ni producir un 500
 - **AND** los chunks del control **NO** aparecen
-- _Verificacion pytest:_ `test_semantic_search_returns_empty_for_empty_scope` — **a crear**.
+- _Verificacion pytest:_ `test_semantic_search_returns_empty_for_empty_scope` (`tests/integration/test_pgvector_retrieval.py:841`) — test EXISTENTE.
 - _Por qué el control es normativo y no una comodidad:_ el modo de falla que este escenario existe
   para atrapar **no** es "lanza una excepción", es que el conjunto vacío se interprete como
   **ausencia de filtro** y la consulta devuelva el índice entero de la organización. Sobre una base

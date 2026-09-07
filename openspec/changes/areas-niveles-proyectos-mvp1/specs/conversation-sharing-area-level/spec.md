@@ -138,9 +138,11 @@ desarrollo).
 
 - **GIVEN** el modal de compartir
 - **WHEN** se inspecciona la petición que dispara la búsqueda
-- **THEN** lleva el área y el nivel como parámetros del servidor
-- **AND** el componente renderiza la respuesta sin aplicar un filtro adicional de elegibilidad
-- _Verificación vitest:_ `share modal delegates recipient filtering to the server` — **a crear**
+- **THEN** lleva `purpose=share_recipients` y **nada más**: el Área y el Nivel del sujeto NO viajan como parámetros, los deriva el servidor de la identidad del caller (`claims.sub`)
+- **AND** el componente renderiza la respuesta verbatim, sin aplicar un filtro adicional de elegibilidad
+- _Verificación vitest:_ `share modal delegates recipient filtering to the server` (`apps/frontend/tests/unit/lib/api/useUsersDirectory.test.ts:68`) — test EXISTENTE
+
+> El THEN decía antes que la petición "lleva el área y el nivel como parámetros del servidor", y eso describía un diseño **peor** que el implementado: poner el Área y el Nivel en la query string expone el sujeto y lo vuelve manipulable desde el cliente. La implementación los deriva server-side de la identidad del caller, así que el escenario se corrigió contra el código, no al revés.
 
 ---
 
@@ -170,7 +172,7 @@ retroactiva en este ciclo (§5.6, decisión de producto tomada).
 - **WHEN** B hace una consulta **nueva** sobre `Tecnología`
 - **THEN** el resultado no contiene chunks `C`
 - **AND** el acceso preservado se limita a la conversación ya compartida
-- _Verificación pytest:_ `test_snapshot_does_not_grant_new_retrieval_access` — **a crear**
+- _Verificación pytest:_ `test_snapshot_does_not_grant_new_retrieval_access` (`test_conversation_sharing.py:1807`) — test EXISTENTE
 
 ---
 

@@ -152,18 +152,27 @@ propagación de contexto).
 
 #### Scenario: en modo General el span no emite scope.area_id, y tampoco lo emite en None
 
-Control del anterior, y la parte que un `set_attribute('scope.area_id', None)` rompe. Sin él, una
-implementación que setee el atributo en `None` para General pasaría el escenario de área y reventaría
-en runtime, porque OTel rechaza un valor `None` — la misma clase de fallo que la cláusula de
-`rag.faithfulness_score` ya documenta.
+Control del anterior. La justificación original decía que una implementación que seteara el atributo
+en `None` "reventaría en runtime, porque OTel rechaza un valor `None`". **Es falso, y está medido**:
+el SDK NO lanza — loguea `Invalid type NoneType for attribute 'scope.area_id' value` y **descarta**
+el atributo.
+
+La consecuencia cambia lo que este escenario tiene que exigir. Si el `None` se descarta solo,
+entonces `'scope.area_id' NOT IN span.attributes` es verdadero **con la guarda y sin ella**, así que
+una verificación escrita contra los atributos NO PUEDE FALLAR — la clase de test vacuo que este
+ciclo ya midió tres veces. Por eso lo normativo acá es la **llamada**: `set_attribute` MUST NOT
+invocarse con la clave `scope.area_id` en modo General. El defecto que eso atrapa es real aunque no
+lance: un `None` seteado convierte cada consulta General en una línea de log de error y deja la
+distinción entre las dos formas legales del scope a merced de que OTel la limpie por su cuenta.
 
 - **GIVEN** el fixture `span_exporter` activo y `uc.execute` mockeado con resultado válido
 - **AND** un `AuthorizedScope` con `scope.kind = 'general'`
 - **WHEN** `await query_knowledge_base(...)`
 - **THEN** `span.attributes['scope.kind'] == 'general'`
-- **AND** `'scope.area_id'` NO está en `span.attributes`
+- **AND** `set_attribute` NO fue invocado con la clave `'scope.area_id'` (ésta es la aserción que discrimina; la de abajo no)
+- **AND** `'scope.area_id'` NO está en `span.attributes` — se conserva como documentación de la forma observable, NO como guarda: es verdadera con la implementación correcta y con la incorrecta
 - **AND** el handler retornó sin lanzar excepción
-- _Verificación pytest:_ `test_query_router_omits_scope_area_id_in_general_mode` — **a crear**
+- _Verificación pytest:_ `test_query_router_omits_scope_area_id_in_general_mode` (`tests/unit/observability/test_pipeline_span.py:253`) — test EXISTENTE
 
 #### Scenario: rag.faithfulness_score NO se setea en el span (diferido, RAGAS offline)
 

@@ -94,6 +94,23 @@ pero no de `Action.DELETE`.)
 > permiso de administración nombrado, y que un sujeto Área+Nivel NO puede recibirlo. La elección es
 > deliberadamente restrictiva: abrirla después es barato, cerrarla después es una fuga.
 
+#### Scenario: el gate de borrado pregunta por el SUJETO Admin, no por un permiso nombrado
+
+Este escenario existe porque el "Supuesto explícito" de arriba —el borrado queda restringido al
+sujeto Admin y un sujeto Área+Nivel NO puede recibirlo— no tenía ningún escenario que lo aseverara,
+y su test sí existía y no lo citaba ningún requirement.
+
+- **GIVEN** `SourcesPanel` renderizando su lista de fuentes
+- **WHEN** se resuelve la afordancia de borrado
+- **THEN** se consulta el sujeto Admin (`useIsAdminSubject`) y se lo invoca **sin argumentos**
+- **AND** NO se consulta ningún `permission_key`: ninguno de los 11 del requerimiento autoriza
+  borrar una fuente ajena, así que pedir uno devolvería `false` para siempre y escondería el control
+  sin que ningún test se pusiera rojo
+- _Verificación vitest:_ `test_the_delete_gate_asks_for_the_admin_subject_not_a_permission`
+  (`apps/frontend/tests/unit/SourcesPanel.test.tsx:359`) — test EXISTENTE. Asevera `toHaveBeenCalledWith()` sin argumentos, que es la forma que
+  discrimina: un `mockReturnValue` ignora los argumentos y seguiría verde si el gate cambiara de
+  sujeto
+
 #### Scenario: sin el permiso de borrado no hay afordancia de borrado
 
 - **GIVEN** la consulta del permiso de borrado mockeada a `false`
@@ -108,19 +125,21 @@ pero no de `Action.DELETE`.)
 - **THEN** `useDeleteSource` se llama con el id de esa fila
 - _Verificación vitest:_ **contradicción con el brief** — mismo caso que el escenario anterior: el nombre citado no existe. Comparte propiedad con `test_delete_controls_visible_and_confirm_calls_useDeleteSource_with_row_id` (`SourcesPanel.test.tsx`), ya migrado a permiso nombrado por `d5a4af5`
 
-#### Scenario: un error de borrado mantiene el diálogo abierto y no invalida la lista
+#### Scenario: un error de borrado mantiene el diálogo abierto con copy específico
 
 - **GIVEN** `useDeleteSource` mockeado para fallar
 - **WHEN** el usuario confirma un borrado
-- **THEN** el diálogo sigue abierto y la query de la lista de fuentes no se invalida
-- _Verificación vitest:_ escenario EXISTENTE, sin cambios
+- **THEN** el diálogo sigue abierto y muestra el mensaje de error, aseverado como **cadena** y no sólo por presencia (la presencia sola pasaría también con el copy genérico)
+- _Verificación vitest:_ `test_delete_error_keeps_dialog_open_with_distinct_409_copy` (`apps/frontend/tests/unit/SourcesPanel.test.tsx:257`) y `test_delete_error_without_http_status_still_shows_generic_message` (`apps/frontend/tests/unit/SourcesPanel.test.tsx:294`) — tests EXISTENTES
+- _Alcance, acotado a propósito:_ el THEN decía antes "...y la query de la lista de fuentes **no se invalida**". Ninguno de los dos tests asevera eso: `useDeleteSource` está mockeado, así que la invalidación —y su ausencia— viven dentro del hook. **La NO-invalidación tampoco está cubierta a este nivel.** Prometerla era la misma clase de defecto que el escenario de éxito de abajo
 
-#### Scenario: un borrado exitoso invalida la lista y la fila desaparece
+#### Scenario: un borrado exitoso cierra el diálogo
 
 - **GIVEN** `useDeleteSource` mockeado para tener éxito
 - **WHEN** el usuario confirma un borrado
-- **THEN** la query de la lista se invalida y la fila desaparece
-- _Verificación vitest:_ escenario EXISTENTE, sin cambios
+- **THEN** `DeleteConfirmDialog` deja de estar en el DOM
+- _Verificación vitest:_ `test_delete_success_closes_dialog` (`apps/frontend/tests/unit/SourcesPanel.test.tsx:445`) — test EXISTENTE
+- _Alcance, acotado a propósito:_ el THEN decía antes "la query de la lista **se invalida** y la fila desaparece", y el test no verifica ninguna de las dos cosas: `useDeleteSource` está **mockeado**, así que la invalidación de query vive dentro del hook y no se ejercita a este nivel, y la fila no se re-renderiza porque los datos de la lista también son un mock. **La invalidación de query NO está cubierta en este nivel** y se declara acá en vez de inventarle cobertura. Su escenario negativo tiene el mismo agujero, y por eso se acotó igual
 
 ---
 
@@ -193,9 +212,9 @@ no un barrido de código muerto oportunista.
 | Test citado | Línea | Destino |
 |---|---|---|
 | `test_viewer_cannot_see_create_source_form` | `:588` | **Reescrito y renombrado** a `test_source_form_absent_without_permission` |
-| `test_viewer_cannot_see_create_source_button` (playwright) | `:603` | **Reescrito y renombrado** a `test_user_without_permission_cannot_see_create_source_button` |
-| Escenario `analyst, qa, and viewer see no delete affordance` | `:681` | **Renombrado**; la aserción no cambia (el gate ya se mockea, no se deriva del rol) |
-| Escenario `project_manager or org_admin sees the delete affordance…` | `:687` | **Renombrado**; la aserción no cambia |
+| `test_viewer_cannot_see_create_source_button` (playwright) | `:603` | **NO se renombró.** El cuerpo de este delta lo dice y esta fila lo contradecía: `test_user_without_permission_cannot_see_create_source_button` **no existe en el código**. El test real sigue siendo `viewer_accede_sources_page_pero_no_ve_form` (`tests/e2e/viewer-flow.spec.ts:31`), que gatea por **rol** mockeado y no por permiso nombrado; renombrarlo prometería por nombre una verificación que el mecanismo debajo no hace |
+| Escenario `analyst, qa, and viewer see no delete affordance` | `:681` | **Puente, NO renombrado** — el cuerpo argumenta contra el renombre. El nombre citado no existe; la propiedad la cubre `test_no_delete_controls_in_success_state` (`apps/frontend/tests/unit/SourcesPanel.test.tsx:202`), ya migrado a permiso nombrado por `d5a4af5`. Este archivo usa `test_snake_case`, no oraciones en inglés natural |
+| Escenario `project_manager or org_admin sees the delete affordance…` | `:687` | **Puente, NO renombrado** — mismo caso que la fila anterior. La propiedad la cubre `test_delete_controls_visible_and_confirm_calls_useDeleteSource_with_row_id` (`apps/frontend/tests/unit/SourcesPanel.test.tsx:220`) |
 | Entrada `7 | rbac-viewer-no-ve-el-form` de la tabla de trazabilidad | `:71` | **Actualizar** al nombre nuevo del requirement |
 | Mención de `viewer` en la fila `Trazabilidad proposal` | `:97` | **Actualizar**: AD-B6-4 sigue vigente como decisión ("RBAC doble defensa"), cambia el ejemplo |
 | Menciones en la `Nota de testing` | `:143-144` | **Actualizar**: el mock deja de ser `useCan('WRITE')` a `false` y pasa a ser el permiso nombrado en `false` |

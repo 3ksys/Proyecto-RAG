@@ -717,6 +717,16 @@ async def test_semantic_search_sensitivity_set_changes_returned_chunks(
 
     async with owner_conn.begin():
         await _set_org(owner_conn, ORG_A)
+        # Siembra su PROPIA org. Sin esto el test es order-dependent: dependia de
+        # que un test anterior del mismo archivo hubiera corrido
+        # `_insert_base_data(ORG_A, ...)`, y corrido aislado por node id explotaba
+        # con `areas_org_id_fkey`. Un test que no corre aislado no sirve en un
+        # `bisect`, ni con `-k`, ni en un shard paralelo — y este es el unico
+        # instrumento de dos MUST (sensibilidad y no-jerarquia).
+        await owner_conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
+            {"id": ORG_A, "n": "Org A"},
+        )
         await owner_conn.execute(
             sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": area_id, "org": ORG_A, "n": "Area de las 3 carpetas"},

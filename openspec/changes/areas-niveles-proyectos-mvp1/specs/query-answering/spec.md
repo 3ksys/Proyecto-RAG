@@ -87,9 +87,9 @@ case, invocar el grafo o ejecutar cualquier SQL de negocio. El orden MUST ser:
    armar ningún GUC derivado del eje de colecciones del token: ese tercer GUC se retiró en PR2b
    (unidad 2b.4) por decorativo —ninguna política lo leía— y dos guards vigentes fallan si vuelve
    (`test_set_tenant_guc_sets_current_user_id_as_set_local`,
-   `tests/unit/test_require_dependency.py:1120`;
+   `tests/unit/test_require_dependency.py:1130`;
    `test_conversation_handlers_set_guc_before_any_conversation_sql`,
-   `tests/unit/test_conversations_endpoint.py:884`).
+   `tests/unit/test_conversations_endpoint.py:1023`).
 5. Instanciar los adaptadores por-request sobre esa conexión: `PgVectorRetrievalAdapter(conn)`, el
    lector de formato de fuente (`PostgresSourceFormatReader(conn)`, ya vigente por
    `tabular-aggregation-guard` D2) y el repositorio de conversación.
@@ -228,9 +228,9 @@ lo impide.
   como parámetro ligado
 - **AND** (negativo) ninguna de las dos nombra el GUC de colecciones retirado en PR2b
 - _Verificación pytest:_ `test_set_tenant_guc_sets_current_user_id_as_set_local`
-  (`tests/unit/test_require_dependency.py:1120`) y
+  (`tests/unit/test_require_dependency.py:1130`) y
   `test_conversation_handlers_set_guc_before_any_conversation_sql`
-  (`tests/unit/test_conversations_endpoint.py:884`) — los dos EXISTENTES y verdes; MUST NOT
+  (`tests/unit/test_conversations_endpoint.py:1023`) — los dos EXISTENTES y verdes; MUST NOT
   relajarse ni borrarse
 
 #### Scenario: el GUC se setea antes de cualquier SQL de conversación
@@ -322,7 +322,7 @@ Control negativo del anterior, y la parte que un `if not` rompe. Sin él, una im
 - **THEN** HTTP 200, con 0 chunks recuperados y el generador declarando falta de contexto
 - **AND** el status NO es 403 ni 500
 - _Verificación pytest:_ `test_query_on_a_granted_area_with_an_empty_set_returns_200_with_zero_chunks`
-  — **a crear**
+  (`tests/integration/test_query_persists_turn.py:972`) — test EXISTENTE
 
 #### Scenario: un scope irresoluble es 403, no 422 ni 500
 
@@ -331,7 +331,7 @@ Control negativo del anterior, y la parte que un `if not` rompe. Sin él, una im
   `area_id`, y luego con `scope_kind = 'general'` declarando un `area_id`
 - **THEN** las tres respuestas son HTTP 403 en `application/problem+json`
 - **AND** en ninguna se invocó el retrieval ni el LLM
-- _Verificación pytest:_ `test_query_with_an_unresolvable_scope_is_403_not_422_or_500` — **a crear**
+- _Verificación pytest:_ `test_query_with_an_unresolvable_scope_is_403_not_422_or_500` (`tests/integration/test_query_persists_turn.py:1070`) — test EXISTENTE
 
 #### Scenario: la conversación creada persiste el scope que autorizó el request
 
@@ -345,7 +345,7 @@ las dos mitades son observables por separado y ningún test las compara.
 - **AND** repetido con `scope_kind = 'general'`, la fila queda con `scope_kind = 'general'` y
   `area_id IS NULL`
 - **AND** en los dos casos `collection_id IS NULL` — el endpoint no inventa una carpeta
-- _Verificación pytest:_ `test_query_persists_the_scope_that_authorized_the_request` — **a crear**
+- _Verificación pytest:_ `test_query_persists_the_scope_that_authorized_the_request` (`tests/integration/test_query_persists_turn.py:1148`) — test EXISTENTE
 
 #### Scenario: el guardrail de scope declarado deja de ser verde por vacuidad
 
@@ -358,7 +358,7 @@ así que MUST escribirse en el mismo commit.
 - **WHEN** corre el guardrail
 - **THEN** recorre un conjunto **no vacío** (al menos `POST /query`)
 - **AND** cada una declara su scope en el request o está en una lista razonada de excepciones
-- _Verificación pytest:_ `test_require_scope_routes_declare_a_scope_or_are_allowlisted` — **a crear**
+- _Verificación pytest:_ `test_require_scope_routes_declare_a_scope_or_are_allowlisted` (`tests/unit/test_require_dependency.py:1908`) — test EXISTENTE
 
 #### Scenario: el guardrail de require() sigue verde sin modificarse
 
@@ -430,7 +430,7 @@ bloque.)
 - **AND** el modelo NO tiene atributo `query_text`
 - **AND** el modelo NO tiene atributo `project_id`
 - _Verificación pytest:_ `test_query_request_field_is_question_not_query_text` — test EXISTENTE
-  (`tests/unit/test_endpoint_schemas.py:93`), **cuerpo modificado**: hoy asevera
+  (`tests/unit/test_endpoint_schemas.py:114`), **cuerpo modificado**: hoy asevera
   `req.project_id == "proj-1"`. El `AND` de `project_id` ausente es el control que impide que el eje
   viejo sobreviva como campo residual aceptado y silenciosamente ignorado
 
@@ -442,16 +442,18 @@ bloque.)
 - **AND** `top_k = 0` y `top_k = 101` lanzan `ValidationError` — la cota existe para que un valor
   inválido se rechace en el borde (422) y no llegue al `LIMIT :k` de Postgres como un 500
 - _Verificación pytest:_ `test_query_request_default_top_k` — test EXISTENTE
-  (`tests/unit/test_endpoint_schemas.py:104`), **cuerpo modificado** (el constructor declara scope)
+  (`tests/unit/test_endpoint_schemas.py:136`), **cuerpo modificado** (el constructor declara scope)
 
 #### Scenario: sources en QueryResponse contiene source_url y chunk_index
 
 - **GIVEN** `QueryResponse` con `sources=[{"source_url": "s3://b/f.pdf", "chunk_index": 3, ...}]`
 - **WHEN** `r.model_dump()`
 - **THEN** cada elemento de `sources` contiene `source_url` y `chunk_index`
-- _Verificación pytest:_ `test_query_response_sources_contain_source_url_and_chunk_index` — **cita
-  colgada preexistente, a crear**. El nombre se conserva porque describe exactamente la propiedad; lo
-  que falta es el test, no el nombre
+- _Verificación pytest:_ `test_query_response_sources_contain_source_url_and_chunk_index`
+  (`tests/unit/test_endpoint_schemas.py:153`) — test EXISTENTE. La redacción anterior lo declaraba
+  "cita colgada preexistente, **a crear**", y era falso: el test existe y pasa (verificado por
+  ejecución). No falta nada; lo que faltaba era resincronizar el spec con la implementación que
+  aterrizó después de escribirlo
 
 #### Scenario: la respuesta no filtra org_id ni ningún identificador de colección
 
@@ -463,4 +465,4 @@ test que la sostenga y es un MUST que sólo existe en prosa.
 - **THEN** ninguna contiene `org_id`
 - **AND** ninguna contiene `project_id` ni ningún otro identificador de colección escalar en el nivel
   superior de la respuesta
-- _Verificación pytest:_ `test_query_response_omits_org_id_and_collection_identifiers` — **a crear**
+- _Verificación pytest:_ `test_query_response_omits_org_id_and_collection_identifiers` (`tests/integration/test_query_persists_turn.py:1204`, y su gemelo de esquema en `tests/unit/test_endpoint_schemas.py:181`) — test EXISTENTE
