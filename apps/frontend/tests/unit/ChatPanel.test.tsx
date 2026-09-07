@@ -609,6 +609,7 @@ describe("ChatPanel", () => {
       project_id: "p1",
       question: "¿qué es un acorde?",
       conversation_id: "conv-1",
+      scope_kind: "general",
     });
   });
 
@@ -1006,6 +1007,7 @@ describe("ChatPanel", () => {
       project_id: "p1",
       question: prompt,
       conversation_id: null,
+      scope_kind: "general",
     });
   });
 

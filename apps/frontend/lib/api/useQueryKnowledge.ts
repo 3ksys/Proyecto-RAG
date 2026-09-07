@@ -8,7 +8,7 @@
  * Bound by QUERY_TIMEOUT_MS (design.md D1, sources-debt-paydown) — 15x the
  * documented /query P95 SLA of 2000ms.
  *
- * THE SCOPE IS DECLARED, AND IT IS DELIBERATELY `general`
+ * THE SCOPE IS DECLARED, AND IT IS A VALUE THE CALLER CHOOSES
  * ---------------------------------------------------------------------------
  * PR3c moved POST /query's axis from a scalar collection id to the authorized
  * SCOPE: the body is `scope_kind` ("area" | "general") plus `area_id` iff
@@ -20,14 +20,18 @@
  * leak (General is still bounded by the caller's own grants), but a silent
  * regression: an accidental General was indistinguishable from a correct one.
  *
- * Declaring `general` does NOT restore the user's intent. Restoring it needs
- * the "Área de consulta" selector (`general-query-scope`, scenario "el selector
- * de área no ofrece áreas sin ninguna carpeta habilitada", marked *a crear*),
- * which is PR6a. Until that screen exists, the honest request is the one that
- * says out loud what the server was already doing.
- *
- * PENDING FOR PR6a: `scope_kind` becomes a value chosen by the user, and
- * `area_id` starts travelling beside it.
+ * UPDATED (areas-niveles-proyectos-mvp1, PR6-C): `scope_kind`/`area_id` are now
+ * mutation INPUTS (`QueryInput`), not a hardcoded literal. The note that used
+ * to live here said restoring the user's choice needed a not-yet-built "Área de
+ * consulta" SELECTOR screen (PR6a) — that mechanism never shipped. PR6-C's home
+ * cards (`HomeClient.tsx`) preselect the scope instead: each card's `href`
+ * already carries `scope=general` or `scope=area&area_id=...`, and `chat/page.tsx`
+ * reads those params and forwards them through `ChatPanel` into this hook. The
+ * condition the old note was waiting on is satisfied by a different mechanism
+ * than the one it named, so the note is updated rather than left claiming a
+ * pending selector that no code path still needs. `scope_kind` still defaults
+ * to `"general"` here when the caller omits it (e.g. bare `/chat`, which has no
+ * scope in its URL) — same conservative default the backend itself documents.
  *
  * On success, invalidates ["conversations"] — the COMPLETE prefix, with no
  * second segment (conversation-mutations-invalidate-sidebar-list-query). Under
@@ -99,6 +103,23 @@ export interface QueryInput {
    * `conversation_id` from the previous response for every follow-up.
    */
   conversation_id: string | null;
+  /**
+   * The declared query scope — "area" (with `area_id`) or "general".
+   * Optional and defaults to `"general"` when omitted, mirroring the
+   * backend's own documented default (`QueryRequest.scope_kind`, absent
+   * resolves to General) — a caller with no scope to declare (bare `/chat`,
+   * which carries no `scope` URL param) gets the same conservative behavior
+   * it already had before this field existed.
+   */
+  scope_kind?: "area" | "general";
+  /**
+   * The area to scope this query to. Only sent when `scope_kind === "area"` —
+   * see the mutationFn below. Passing it alongside `scope_kind: "general"` (or
+   * omitted `scope_kind`) is a caller bug: the body would carry `area_id`
+   * without the `scope_kind` that makes it meaningful, a shape the backend
+   * contract does not describe (`QueryRequest`'s own docstring).
+   */
+  area_id?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -142,14 +163,24 @@ export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
   const queryClient = useQueryClient();
 
   return useMutation<QueryResponse, Error, QueryInput>({
-    mutationFn: async ({ question, conversation_id }) => {
+    mutationFn: async ({ question, conversation_id, scope_kind, area_id }) => {
+      // Defaults to General when the caller declares no scope — same
+      // conservative default the backend documents for an absent
+      // `scope_kind`, made explicit here instead of left to Pydantic.
+      const resolvedScopeKind = scope_kind ?? "general";
       return apiClient<QueryResponse>(
         "/query",
         {
           method: "POST",
           body: JSON.stringify({
-            // GENERAL, DECLARED ON PURPOSE. See the module docstring.
-            scope_kind: "general",
+            scope_kind: resolvedScopeKind,
+            // `area_id` travels IFF the scope is "area" — never a bare
+            // `area_id` beside `scope_kind: "general"`, which is a shape the
+            // backend contract does not describe (`QueryRequest`'s own
+            // docstring). This is also why the exact-key assertions in
+            // useQueryKnowledge.test.ts (general scope) see no `area_id` key
+            // at all, not even `null`.
+            ...(resolvedScopeKind === "area" ? { area_id } : {}),
             question,
             top_k: 10,
             conversation_id,

@@ -415,6 +415,47 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
   });
 
   // -------------------------------------------------------------------------
+  // PR6-C (areas-niveles-proyectos-mvp1) — the scope a home card preselected
+  // (frontend-home §"la primera pregunta de la pestaña usa el scope
+  // preseleccionado sin reelegirlo") MUST reach the `/query` mutation, not just
+  // the URL. `test_area_card_navigates_to_chat_with_its_area_preselected`
+  // (HomeClient.test.tsx) already covers the NAVIGATION half; these two cover
+  // the half it cannot — what the mutation is actually called with — and are a
+  // deliberate PAIR (area, then the symmetric general case) so a fix that
+  // hardcodes either scope cannot pass both.
+  // -------------------------------------------------------------------------
+
+  it("test_first_query_from_a_scoped_card_carries_the_preselected_scope", async () => {
+    searchParams = new URLSearchParams("new=1&scope=area&area_id=a-1");
+    const mutate = vi.fn();
+    mockQueryKnowledge({ mutate });
+
+    render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ scope_kind: "area", area_id: "a-1" })
+    );
+  });
+
+  it("test_first_query_from_the_general_card_carries_scope_general", async () => {
+    searchParams = new URLSearchParams("new=1&scope=general");
+    const mutate = vi.fn();
+    mockQueryKnowledge({ mutate });
+
+    render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ scope_kind: "general" })
+    );
+    // Negative half: a fix that always attaches an area_id (e.g. a stale one
+    // left over from a previous card) would still pass the assertion above.
+    const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
+    expect(callArgs).not.toHaveProperty("area_id");
+  });
+
+  // -------------------------------------------------------------------------
   // chat-url-canonicalization (RETIRES decision D4 of figma-conversation-chrome)
   //
   // `test_new_param_url_is_not_canonicalized_after_first_answer` is RETIRED here and

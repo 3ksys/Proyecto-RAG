@@ -18,6 +18,19 @@
  * to `ChatPanel` — its existing detached-blank-composer state — instead of resolving
  * the latest conversation; bare `/chat` is unchanged (`undefined`, resume-latest, D2).
  *
+ * PR6-C (areas-niveles-proyectos-mvp1): also reads `scope`/`area_id`. `HomeClient`'s
+ * scope cards build `href="/chat?new=1&scope=general"` or
+ * `href="/chat?new=1&scope=area&area_id=..."`, and until this change this page never
+ * read either param — every query left this route as General regardless of which card
+ * was clicked (the reported defect: an Area card was decorative). `resolveScopeFromUrl`
+ * below validates the raw string against the only two scopes that exist
+ * (`ConversationScope`, backend) rather than trusting it: an unrecognized or absent
+ * `scope`, or `scope=area` with no `area_id`, both fall back to General — the same
+ * conservative default `useQueryKnowledge` already documents for an undeclared scope.
+ * A phantom `area_id` (one the caller cannot access) is NOT screened out here; it
+ * reaches `/query` and comes back a 403, surfaced by `ChatPanel`'s existing generic
+ * error toast (`error && !isPending && !is401(error)`) — this page does not swallow it.
+ *
  * chat-url-canonicalization RETIRES that slice's decision D4 (the frozen URL). Once a
  * `?new=1` tab adopts its first server-assigned conversation, this page rewrites the
  * URL to `/chat/{id}`. D4's cost accounting was incomplete: it priced only "reloading
@@ -69,6 +82,33 @@ import { useProjects } from "@/lib/api/useProjects";
 import { conversationTurnsQueryOptions } from "@/lib/api/useConversationTurns";
 import { useCallback, useEffect, useRef } from "react";
 
+// ---------------------------------------------------------------------------
+// Scope resolution (PR6-C) — see the header docblock.
+// ---------------------------------------------------------------------------
+
+interface ResolvedScope {
+  scopeKind: "area" | "general";
+  areaId: string | null;
+}
+
+/**
+ * resolveScopeFromUrl — validates the raw `scope`/`area_id` URL params against
+ * the only two `ConversationScope` classes the backend knows (`area`,
+ * `general`), rather than trusting a URL string. Any other shape — an absent
+ * `scope`, an unrecognized value, or `scope=area` with no `area_id` — falls
+ * back to General, matching `useQueryKnowledge`'s own documented default for
+ * an undeclared scope.
+ */
+function resolveScopeFromUrl(searchParams: URLSearchParams): ResolvedScope {
+  if (searchParams.get("scope") === "area") {
+    const areaId = searchParams.get("area_id");
+    if (areaId) {
+      return { scopeKind: "area", areaId };
+    }
+  }
+  return { scopeKind: "general", areaId: null };
+}
+
 // Single-query-client-for-app: the app uses one TanStack Query cache, mounted in
 // app/providers.tsx at the (app) root. This page used to mount its own second,
 // nested cache instance (its `mutations: { retry: false }` default now lives on the
@@ -88,6 +128,10 @@ function ChatPageContent() {
   // ["conversations"] invalidation from ever reaching the sidebar.
   const queryClient = useQueryClient();
   const isDetachedNewChat = searchParams.get("new") === "1";
+  // PR6-C: the scope a home card preselected, or General when none was declared
+  // (bare `/chat`, or an unrecognized/incomplete `scope` param). See the header
+  // docblock and `resolveScopeFromUrl` above.
+  const { scopeKind, areaId } = resolveScopeFromUrl(searchParams);
 
   // PR2b: los ids salen de `GET /projects` —el conjunto RESUELTO en
   // Postgres— y no de `claims.project_ids`, que se retiro con
@@ -281,6 +325,8 @@ function ChatPageContent() {
           projectId={activeProjectId}
           conversationId={isDetachedNewChat ? null : undefined}
           onConversationAdopted={handleConversationAdopted}
+          scopeKind={scopeKind}
+          areaId={areaId}
         />
       </div>
     </div>

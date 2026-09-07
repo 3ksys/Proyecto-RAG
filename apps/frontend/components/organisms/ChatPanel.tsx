@@ -257,12 +257,34 @@ interface ChatPanelProps {
     conversationId: string,
     projectId: string | null
   ) => void;
+  /**
+   * The query scope this panel session is bound to (PR6-C, closes the defect
+   * where clicking an Area card on the home screen queried General instead).
+   * Defaults to `"general"` — the mounting page owns resolving it from the
+   * route (`chat/page.tsx` reads `scope`/`area_id` from the URL; the `/chat/
+   * {conversationId}` route and bare `/chat` carry no such param today and
+   * fall back to this default, same as before this prop existed).
+   *
+   * Fixed for the whole panel session, not just the first question: every
+   * `mutate()` call this panel issues carries it, so a follow-up question in
+   * the same tab does not silently drift back to General.
+   */
+  scopeKind?: "area" | "general";
+  /**
+   * The area this panel is scoped to. Read ONLY when `scopeKind === "area"` —
+   * see `handleSubmit` below, which mirrors `useQueryKnowledge`'s own
+   * "area_id travels iff the scope is area" contract instead of duplicating
+   * the check and risking the two drifting apart.
+   */
+  areaId?: string | null;
 }
 
 export function ChatPanel({
   projectId,
   conversationId,
   onConversationAdopted,
+  scopeKind = "general",
+  areaId = null,
 }: ChatPanelProps) {
   const [history, setHistory] = useState<ChatMessage[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
@@ -429,7 +451,17 @@ export function ChatPanel({
 
   function handleSubmit(question: string) {
     setPendingQuestion(question);
-    mutate({ project_id: projectId, question, conversation_id: activeConversationId });
+    mutate({
+      project_id: projectId,
+      question,
+      conversation_id: activeConversationId,
+      scope_kind: scopeKind,
+      // Mirrors useQueryKnowledge's own "area_id travels iff scope is area"
+      // contract at the call site too — not load-bearing (the hook already
+      // enforces it), but it keeps this panel from ever declaring an area_id
+      // the scope_kind it sends does not name.
+      ...(scopeKind === "area" ? { area_id: areaId } : {}),
+    });
   }
 
   function handleVote(messageId: string, vote: "up" | "down") {
