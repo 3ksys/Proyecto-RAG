@@ -21,7 +21,7 @@
 
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { useLevelConfig } from "@/lib/api/useLevelConfig";
@@ -54,17 +54,32 @@ export function RoleAreaDetail({ areaId }: RoleAreaDetailProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const [page, setPage] = useState(1);
 
-  const { data: config, isLoading } = useLevelConfig(areaId, levelNumber, {
+  const { data: config, isLoading, isError } = useLevelConfig(areaId, levelNumber, {
     search: searchTerm,
     page,
   });
   const contentAccessMutation = usePutLevelContentAccess();
   const platformPermissionsMutation = usePutLevelPlatformPermissions();
 
+  // RESI-003 (review correction) — same fix as RoleAdminDetail.tsx's
+  // `pendingBodyRef`/`inFlightCountRef`, applied to the platform-permissions
+  // 5-key body: a toggle in flight must never have its successor composed
+  // from `config.platform_permissions` (the query cache), which only
+  // reflects the LAST *settled* PUT. Deliberately NOT applied to
+  // `contentAccessMutation` — each cell there is a single independent key
+  // (`granted`), not a composed multi-key body, so this class of staleness
+  // does not apply to it.
+  const pendingPlatformPermissionsRef = useRef<PlatformPermissionsState | null>(null);
+  const platformPermissionsInFlightRef = useRef(0);
+
   function handleSelectLevel(next: 1 | 2 | 3) {
     setLevelNumber(next);
     setSearchTerm("");
     setPage(1);
+    // A pending body belongs to the level being left — a DIFFERENT level's
+    // config must never be composed from it.
+    pendingPlatformPermissionsRef.current = null;
+    platformPermissionsInFlightRef.current = 0;
   }
 
   function handleToggleOwnAccess(sensitivity: keyof SensitivityAccessState, granted: boolean) {
@@ -89,13 +104,32 @@ export function RoleAreaDetail({ areaId }: RoleAreaDetailProps) {
     key: keyof PlatformPermissionsState,
     checked: boolean
   ) {
-    if (!config) return;
-    platformPermissionsMutation.mutate({
-      areaId,
-      levelNumber,
-      state: { ...config.platform_permissions, [key]: checked },
-    });
+    const base =
+      pendingPlatformPermissionsRef.current ?? (config ? config.platform_permissions : null);
+    if (!base) return;
+    const state: PlatformPermissionsState = { ...base, [key]: checked };
+    pendingPlatformPermissionsRef.current = state;
+    platformPermissionsInFlightRef.current += 1;
+    platformPermissionsMutation.mutate(
+      { areaId, levelNumber, state },
+      {
+        onSettled: () => {
+          platformPermissionsInFlightRef.current -= 1;
+          if (platformPermissionsInFlightRef.current <= 0) {
+            platformPermissionsInFlightRef.current = 0;
+            pendingPlatformPermissionsRef.current = null;
+          }
+        },
+      }
+    );
   }
+
+  // Reflects the pending (uncommitted) desired state while a platform-permission
+  // toggle is in flight — same source `handleTogglePlatformPermission` composes
+  // from, mirroring RoleAdminDetail.tsx's `displayPermissions`.
+  const displayPlatformPermissions = config
+    ? (pendingPlatformPermissionsRef.current ?? config.platform_permissions)
+    : null;
 
   return (
     <main className="flex min-h-full flex-col gap-6 p-8">
@@ -133,7 +167,25 @@ export function RoleAreaDetail({ areaId }: RoleAreaDetailProps) {
         </div>
       )}
 
-      {!isLoading && config && (
+      {/* RESI-002 (review correction) — the initial load's `isError` was
+          never read: same isLoading/isError banner idiom as
+          `AreasList.tsx`/`RolesList.tsx`. */}
+      {!isLoading && isError && (
+        <p role="alert" className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive">
+          No pudimos cargar la configuración del nivel. Intentá de nuevo más tarde.
+        </p>
+      )}
+
+      {/* RESI-002 — neither mutation's `isError` was read either: a failed
+          toggle produced no signal at all, indistinguishable from a click
+          that never registered. */}
+      {(contentAccessMutation.isError || platformPermissionsMutation.isError) && (
+        <p role="alert" className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive">
+          No pudimos guardar el cambio. Intentá de nuevo.
+        </p>
+      )}
+
+      {!isLoading && !isError && config && displayPlatformPermissions && (
         <div className="flex flex-col gap-4">
           <div
             data-testid="own-access-panel"
@@ -157,7 +209,7 @@ export function RoleAreaDetail({ areaId }: RoleAreaDetailProps) {
           </div>
 
           <PlatformPermissionsPanel
-            state={config.platform_permissions}
+            state={displayPlatformPermissions}
             onToggle={handleTogglePlatformPermission}
           />
 

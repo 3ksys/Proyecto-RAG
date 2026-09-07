@@ -42,16 +42,19 @@ function buildPermissions(
 function setupMocks(overrides?: {
   permissions?: AdminPermissionsResponse;
   isLoading?: boolean;
+  isError?: boolean;
   mutate?: ReturnType<typeof vi.fn>;
+  mutationIsError?: boolean;
 }) {
   mockUseAdminPermissions.mockReturnValue({
     data: overrides?.permissions ?? buildPermissions(),
     isLoading: overrides?.isLoading ?? false,
-    isError: false,
+    isError: overrides?.isError ?? false,
   } as unknown as ReturnType<typeof useAdminPermissions>);
 
   mockUsePutAdminPermissions.mockReturnValue({
     mutate: overrides?.mutate ?? vi.fn(),
+    isError: overrides?.mutationIsError ?? false,
   } as unknown as ReturnType<typeof usePutAdminPermissions>);
 }
 
@@ -95,5 +98,49 @@ describe("RoleAdminDetail", () => {
     const body = mutate.mock.calls[0][0];
     expect(body).not.toHaveProperty("configurar_roles_y_permisos");
     expect(body.vincular_carpetas_drive).toBe(true);
+  });
+
+  // RESI-002 (review correction) — neither the initial load's `isError` nor
+  // the mutation's `isError` was read anywhere: a failed toggle produced
+  // literally no signal, indistinguishable from a click that never
+  // registered.
+  it("test_admin_role_detail_shows_an_error_banner_when_the_initial_load_fails", () => {
+    setupMocks({ isError: true });
+    render(<RoleAdminDetail />);
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/no pudimos cargar/i);
+    expect(screen.queryAllByRole("switch")).toHaveLength(0);
+  });
+
+  it("test_admin_role_detail_shows_an_error_signal_when_a_toggle_mutation_fails", () => {
+    setupMocks({ mutationIsError: true });
+    render(<RoleAdminDetail />);
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/no pudimos guardar/i);
+  });
+
+  // RESI-003 (review correction) — reproduction verified by the refuter:
+  // A:false→true (pending), then B:false→true BEFORE the first PUT settles.
+  // Composing the second body from the (still-stale) query cache reads
+  // `crear_editar_eliminar_areas: true` (its ORIGINAL value) instead of the
+  // just-toggled `false`, silently reverting the first click when the
+  // second PUT lands. The fix must compose every body from the latest
+  // LOCALLY known desired state, never straight from the possibly-stale
+  // query cache, while a toggle is in flight.
+  it("test_admin_role_detail_second_rapid_toggle_composes_from_pending_body_not_stale_cache", async () => {
+    const user = userEvent.setup();
+    const mutate = vi.fn(); // never settles within this test — same window the refuter reproduced
+    setupMocks({ mutate });
+    render(<RoleAdminDetail />);
+
+    await user.click(screen.getByRole("switch", { name: /crear, editar y eliminar áreas/i }));
+    await user.click(screen.getByRole("switch", { name: /vincular carpetas de drive/i }));
+
+    expect(mutate).toHaveBeenCalledTimes(2);
+    const secondBody = mutate.mock.calls[1][0];
+    // Must carry the FIRST click's change (false) — reading the stale
+    // cache here would silently revert it back to true.
+    expect(secondBody.crear_editar_eliminar_areas).toBe(false);
+    expect(secondBody.vincular_carpetas_drive).toBe(true);
   });
 });
