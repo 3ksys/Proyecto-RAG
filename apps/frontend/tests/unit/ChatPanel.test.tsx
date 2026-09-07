@@ -66,11 +66,18 @@ vi.mock("@/lib/api/useQueryKnowledge");
 // mocks below.
 vi.mock("@/lib/api/useConversationTurns");
 vi.mock("@/lib/api/useLatestConversation");
+// general-query-scope §el-scope-de-conversacion-es-un-valor-persistido: ChatPanel
+// now looks an EXISTING conversation's own scope up here (the same cache the
+// sidebar already populates), rather than deriving it from anything else. Mocked
+// for the same reason as the two hooks above — no real QueryClientProvider in
+// this file.
+vi.mock("@/lib/api/useConversations");
 
 import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
 import type { QueryInput } from "@/lib/api/useQueryKnowledge";
 import { useConversationTurns } from "@/lib/api/useConversationTurns";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
+import { useConversations } from "@/lib/api/useConversations";
 import { ChatPanel } from "@/components/organisms/ChatPanel";
 import type { Conversation, ConversationDetail, QueryResponse } from "@/types/api";
 
@@ -137,6 +144,21 @@ function mockLatestConversation(
     isLoading: false,
     ...overrides,
   } as unknown as ReturnType<typeof useLatestConversation>);
+}
+
+/**
+ * mockConversations — default: empty person history. Individual tests override
+ * to place a row with a specific `id`/`scope_kind`/`area_id` in the list, for the
+ * "explicit existing conversation" (`/chat/{id}`) scope-lookup tests below.
+ */
+function mockConversations(
+  overrides: Partial<ReturnType<typeof useConversations>> = {}
+) {
+  vi.mocked(useConversations).mockReturnValue({
+    data: [],
+    isLoading: false,
+    ...overrides,
+  } as unknown as ReturnType<typeof useConversations>);
 }
 
 /**
@@ -352,6 +374,7 @@ describe("ChatPanel", () => {
     vi.clearAllMocks();
     mockConversationTurns();
     mockLatestConversation();
+    mockConversations();
   });
 
   it("test_spinner_visible_when_is_pending_true", () => {
@@ -1438,5 +1461,132 @@ describe("ChatPanel", () => {
     rerender(<ChatPanel projectId="p1" conversationId={null} />);
 
     expect(screen.getByRole("textbox", { name: /pregunta/i })).toHaveValue("");
+  });
+
+  // -------------------------------------------------------------------------
+  // general-query-scope §el-scope-de-conversacion-es-un-valor-persistido
+  //
+  // A conversation's scope is PERSISTED at creation and MUST NOT be re-derived
+  // for a follow-up — the defect this closes: the FIRST question of an area
+  // conversation was scoped correctly (previous fix) but every question AFTER
+  // it silently fell back to General, because nothing read the conversation's
+  // own row. These four tests are two deliberate PAIRS (area/general) across
+  // the two panel shapes that own an EXISTING conversation:
+  //   - an explicit route (`/chat/{id}`, `conversationId` is a string) — its
+  //     row is looked up in `useConversations()`, never in the URL.
+  //   - resume-latest (bare `/chat`, `conversationId` is `undefined`) — its row
+  //     IS `useLatestConversation()`'s own data, already fetched for D2.
+  // A fix that hardcodes either scope, or that reads it from `scopeKind`/
+  // `areaId` (the props reserved for a brand-new detached conversation) rather
+  // than from the row, fails at least one side of each pair.
+  // -------------------------------------------------------------------------
+
+  it("test_follow_up_in_an_area_scoped_conversation_reuses_that_conversations_own_scope", async () => {
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    mockConversations({
+      data: [
+        {
+          id: "conv-1",
+          title: "Consulta de área",
+          updated_at: "2026-08-20T00:00:00Z",
+          message_count: 1,
+          project_id: null,
+          scope_kind: "area",
+          area_id: "a-1",
+          area_name: "Tecnología",
+        },
+      ],
+      isLoading: false,
+    });
+
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    await submitQuestion("¿y en el siguiente turno?");
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ scope_kind: "area", area_id: "a-1" })
+    );
+  });
+
+  it("test_follow_up_in_a_general_conversation_stays_general_and_carries_no_area_id", async () => {
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    mockConversations({
+      data: [
+        {
+          id: "conv-2",
+          title: "Consulta general",
+          updated_at: "2026-08-20T00:00:00Z",
+          message_count: 1,
+          project_id: null,
+          scope_kind: "general",
+          area_id: null,
+          area_name: null,
+        },
+      ],
+      isLoading: false,
+    });
+
+    render(<ChatPanel projectId="p1" conversationId="conv-2" />);
+    await submitQuestion("¿y en el siguiente turno?");
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ scope_kind: "general" })
+    );
+    const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
+    expect(callArgs).not.toHaveProperty("area_id");
+  });
+
+  it("test_resuming_the_latest_area_scoped_conversation_reuses_its_own_scope", async () => {
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    mockLatestConversation({
+      data: {
+        id: "conv-3",
+        title: "La más reciente",
+        updated_at: "2026-08-21T00:00:00Z",
+        message_count: 1,
+        project_id: null,
+        scope_kind: "area",
+        area_id: "a-2",
+        area_name: "Marketing",
+      },
+      isLoading: false,
+    });
+
+    // Bare `/chat`: `conversationId` is `undefined` (resume-latest, D2).
+    render(<ChatPanel projectId="p1" />);
+    await submitQuestion("¿seguimos con esto?");
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ scope_kind: "area", area_id: "a-2" })
+    );
+  });
+
+  it("test_resuming_the_latest_general_conversation_stays_general_and_carries_no_area_id", async () => {
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    mockLatestConversation({
+      data: {
+        id: "conv-4",
+        title: "La más reciente",
+        updated_at: "2026-08-21T00:00:00Z",
+        message_count: 1,
+        project_id: null,
+        scope_kind: "general",
+        area_id: null,
+        area_name: null,
+      },
+      isLoading: false,
+    });
+
+    render(<ChatPanel projectId="p1" />);
+    await submitQuestion("¿seguimos con esto?");
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ scope_kind: "general" })
+    );
+    const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
+    expect(callArgs).not.toHaveProperty("area_id");
   });
 });

@@ -76,6 +76,7 @@ import { useState, useRef, useEffect } from "react";
 import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
 import { useConversationTurns } from "@/lib/api/useConversationTurns";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
+import { useConversations } from "@/lib/api/useConversations";
 import { ChatComposer } from "@/components/organisms/ChatComposer";
 import { MessageBubble } from "@/components/molecules/MessageBubble";
 import { FollowUpChips } from "@/components/molecules/FollowUpChips";
@@ -84,7 +85,7 @@ import { EmptyQueryState } from "@/components/molecules/EmptyQueryState";
 import { SourcesDrawer } from "@/components/organisms/SourcesDrawer";
 import { AnswerFeedbackControls } from "@/components/molecules/AnswerFeedbackControls";
 import { deriveQueryPhase } from "@/lib/chat/queryPhase";
-import type { ConversationTurn, QueryResponse, QuerySource, QueryUsage } from "@/types/api";
+import type { Conversation, ConversationTurn, QueryResponse, QuerySource, QueryUsage } from "@/types/api";
 
 // ---------------------------------------------------------------------------
 // Follow-up prompts — captured design copy (reference/figma-context.md,
@@ -258,21 +259,28 @@ interface ChatPanelProps {
     projectId: string | null
   ) => void;
   /**
-   * The query scope this panel session is bound to (PR6-C, closes the defect
-   * where clicking an Area card on the home screen queried General instead).
-   * Defaults to `"general"` — the mounting page owns resolving it from the
-   * route (`chat/page.tsx` reads `scope`/`area_id` from the URL; the `/chat/
-   * {conversationId}` route and bare `/chat` carry no such param today and
-   * fall back to this default, same as before this prop existed).
+   * The PRESELECTED query scope for a BRAND-NEW, DETACHED conversation only
+   * (PR6-C, closes the defect where clicking an Area card on the home screen
+   * queried General instead). Read ONLY when this panel has no conversation to
+   * resume or continue — i.e. the `conversationId` prop is explicitly `null`
+   * (the `?new=1` route intent). `chat/page.tsx` resolves it from the URL's
+   * `scope`/`area_id` params, which is the only place the scope legitimately
+   * comes from a URL: there is no persisted row yet to read it from.
    *
-   * Fixed for the whole panel session, not just the first question: every
-   * `mutate()` call this panel issues carries it, so a follow-up question in
-   * the same tab does not silently drift back to General.
+   * general-query-scope §el-scope-de-conversacion-es-un-valor-persistido MUST
+   * NOT be derived once a conversation exists. That is why this prop does
+   * NOT govern a resumed-latest or an explicitly-routed existing conversation
+   * (`/chat/{id}`) — see `resolveEffectiveScope` below, which reads THEIR scope
+   * from the conversation's own row instead of from this prop.
+   *
+   * Defaults to `"general"`, same conservative default `useQueryKnowledge`
+   * documents for an undeclared scope.
    */
   scopeKind?: "area" | "general";
   /**
-   * The area this panel is scoped to. Read ONLY when `scopeKind === "area"` —
-   * see `handleSubmit` below, which mirrors `useQueryKnowledge`'s own
+   * The area for a brand-new, detached conversation's preselected scope. Same
+   * "only when `conversationId === null`" scope as `scopeKind` above — read
+   * ONLY when `scopeKind === "area"`, mirroring `useQueryKnowledge`'s own
    * "area_id travels iff the scope is area" contract instead of duplicating
    * the check and risking the two drifting apart.
    */
@@ -368,6 +376,45 @@ export function ChatPanel({
   // used to build this URL.
   const turnsQuery = useConversationTurns(activeConversationId);
 
+  // ---------------------------------------------------------------------------
+  // general-query-scope §el-scope-de-conversacion-es-un-valor-persistido — the
+  // scope of an EXISTING conversation MUST be read from its own persisted row,
+  // never derived from the URL, from a label, or from anything else. The
+  // `scopeKind`/`areaId` PROPS above are ONLY the preselection for a brand-new,
+  // detached conversation (`conversationId === null`, the `?new=1` intent) —
+  // there is no row to read yet in that case, so the props are the honest
+  // source. For the other two panel shapes there IS a row, and it is read
+  // WITHOUT any new backend endpoint:
+  //   - resume-latest (`conversationId === undefined`): `useLatestConversation`
+  //     is already called above for D2's own purpose (resolving which id to
+  //     adopt) and its `data` IS that exact conversation's row — reading
+  //     `scope_kind`/`area_id` off it is not an extra fetch.
+  //   - an explicit existing conversation (`/chat/{id}`, a string prop): looked
+  //     up by id in `useConversations()`, the SAME person-history listing the
+  //     sidebar already mounts and caches under `["conversations", "me"]`
+  //     (single-query-client-for-app) — the shell renders the sidebar
+  //     alongside every chat route, so in the ordinary "click a sidebar row"
+  //     path this cache is already warm and no network round-trip is added.
+  //     A cold cache (e.g. a direct URL visit) still resolves correctly once
+  //     the fetch settles; until then this falls back to General, same as an
+  //     undeclared scope resolves everywhere else in this codebase.
+  const conversationsQuery = useConversations();
+  const resolvedConversationRow: Conversation | undefined =
+    shouldResumeLatest
+      ? latestConversationQuery.data ?? undefined
+      : conversationsQuery.data?.find((c) => c.id === activeConversationId);
+  const isDetachedNewConversation = conversationId === null;
+  const effectiveScopeKind: "area" | "general" = isDetachedNewConversation
+    ? scopeKind
+    : resolvedConversationRow?.scope_kind === "area"
+      ? "area"
+      : "general";
+  const effectiveAreaId: string | null = isDetachedNewConversation
+    ? areaId
+    : effectiveScopeKind === "area"
+      ? (resolvedConversationRow?.area_id ?? null)
+      : null;
+
   // Seed/replace the visible history from the server (conversation-turns-load-from-
   // server-on-mount). No active conversation -> empty transcript (covers both the
   // brand-new-panel case and the `?new=1` detach intent, conversation-route-intent-
@@ -455,12 +502,17 @@ export function ChatPanel({
       project_id: projectId,
       question,
       conversation_id: activeConversationId,
-      scope_kind: scopeKind,
+      // EFFECTIVE, not the raw prop — see `effectiveScopeKind`/`effectiveAreaId`
+      // above. A brand-new detached conversation uses the preselected props; an
+      // existing one (resumed or explicitly routed) uses ITS OWN persisted
+      // scope, so a follow-up question never silently drifts to a different
+      // scope than the conversation it is appended to.
+      scope_kind: effectiveScopeKind,
       // Mirrors useQueryKnowledge's own "area_id travels iff scope is area"
       // contract at the call site too — not load-bearing (the hook already
       // enforces it), but it keeps this panel from ever declaring an area_id
       // the scope_kind it sends does not name.
-      ...(scopeKind === "area" ? { area_id: areaId } : {}),
+      ...(effectiveScopeKind === "area" ? { area_id: effectiveAreaId } : {}),
     });
   }
 

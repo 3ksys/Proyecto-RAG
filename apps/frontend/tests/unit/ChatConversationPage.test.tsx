@@ -32,6 +32,9 @@ vi.mock("@/lib/api/useQueryKnowledge");
 vi.mock("@/lib/auth/useAuth");
 vi.mock("@/lib/api/useConversationTurns");
 vi.mock("@/lib/api/useLatestConversation");
+// general-query-scope §el-scope-de-conversacion-es-un-valor-persistido: ChatPanel
+// looks the route's conversation up here to read its own persisted scope.
+vi.mock("@/lib/api/useConversations");
 // A5: mutable, and reset in `beforeEach`. `null` is the empty-set titleholder's
 // PERMANENT state (`GET /projects` returns `[]` for ever), and this route is the worst
 // half of the defect: the sidebar LISTS the conversation and the page refused to show
@@ -67,6 +70,7 @@ import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
 import { useAuth } from "@/lib/auth/useAuth";
 import { useConversationTurns } from "@/lib/api/useConversationTurns";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
+import { useConversations } from "@/lib/api/useConversations";
 import ChatConversationPage from "@/app/(app)/chat/[conversationId]/page";
 
 type UseQueryKnowledgeReturn = ReturnType<typeof useQueryKnowledge>;
@@ -156,6 +160,10 @@ describe("chat/[conversationId]/page.tsx — conversation detail route (unit 11)
       },
       isLoading: false,
     } as unknown as ReturnType<typeof useLatestConversation>);
+    vi.mocked(useConversations).mockReturnValue({
+      data: [],
+      isLoading: false,
+    } as unknown as ReturnType<typeof useConversations>);
   });
 
   it("test_conversation_detail_page_passes_route_param_as_conversation_id", () => {

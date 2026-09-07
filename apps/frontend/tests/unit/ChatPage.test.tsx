@@ -62,6 +62,10 @@ vi.mock("@/lib/api/useConversationTurns", async () => {
   return { ...actual, useConversationTurns: vi.fn() };
 });
 vi.mock("@/lib/api/useLatestConversation");
+// general-query-scope §el-scope-de-conversacion-es-un-valor-persistido: ChatPanel
+// (rendered by ChatPage) now also calls this to look an existing conversation's
+// own scope up. Mocked for the same reason as the two hooks above.
+vi.mock("@/lib/api/useConversations");
 // figma-conversation-chrome, slice a, unit 11: chat/page.tsx now reads the `new`
 // search param (conversation-route-intent-resolves-panel-state). Mutable module-level
 // variable, mirroring login-page.test.tsx's own next/navigation mock convention.
@@ -128,6 +132,7 @@ import type { QueryInput } from "@/lib/api/useQueryKnowledge";
 import { useAuth } from "@/lib/auth/useAuth";
 import { useConversationTurns } from "@/lib/api/useConversationTurns";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
+import { useConversations } from "@/lib/api/useConversations";
 import ChatPage from "@/app/(app)/chat/page";
 // A5: two of the scenarios below are about BOTH chat routes at once ("el mensaje no
 // queda en ninguna de las dos", "las dos rutas pueblan el selector desde el
@@ -300,6 +305,10 @@ function mockConversationHistoryHooks() {
     data: null,
     isLoading: false,
   } as unknown as ReturnType<typeof useLatestConversation>);
+  vi.mocked(useConversations).mockReturnValue({
+    data: [],
+    isLoading: false,
+  } as unknown as ReturnType<typeof useConversations>);
 }
 
 describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
