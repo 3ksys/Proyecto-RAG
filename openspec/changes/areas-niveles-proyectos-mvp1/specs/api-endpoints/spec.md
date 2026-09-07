@@ -875,21 +875,24 @@ misma organización MUST responder 409.
 - **GIVEN** un administrador con el permiso y el Área `Tecnología`
 - **WHEN** `PATCH /areas/{id}` con `{"name": "Tecnología y Datos"}`
 - **THEN** HTTP 200 y el Área queda persistida con el nuevo nombre
-- _Verificación pytest:_ `test_patch_areas_renames_the_area` — **a crear**
+- _Verificación pytest:_ `test_patch_areas_renames_the_area` — comparte propiedad con
+  `test_patch_areas_renames_and_returns_200` (`test_areas_write_surface.py`)
 
 #### Scenario: un area_id inexistente es 404
 
 - **GIVEN** un administrador con el permiso
 - **WHEN** `PATCH /areas/{id}` con un id que no existe
 - **THEN** HTTP 404
-- _Verificación pytest:_ `test_patch_areas_unknown_area_returns_404` — **a crear**
+- _Verificación pytest:_ `test_patch_areas_unknown_area_returns_404` — comparte propiedad con
+  `test_patch_areas_unknown_id_returns_404` (`test_areas_write_surface.py`)
 
 #### Scenario: un nombre que colisiona con otra Área es 409
 
 - **GIVEN** las Áreas `Tecnología` y `Marketing`
 - **WHEN** `PATCH /areas/{id de Marketing}` con `{"name": "Tecnología"}`
 - **THEN** HTTP 409 y `Marketing` conserva su nombre
-- _Verificación pytest:_ `test_patch_areas_rejects_a_name_colliding_with_another_area` — **a crear**
+- _Verificación pytest:_ `test_patch_areas_rejects_a_name_colliding_with_another_area` — comparte
+  propiedad con `test_patch_areas_name_collision_returns_409` (`test_areas_write_surface.py`)
 
 ---
 
@@ -932,14 +935,16 @@ Niveles y cualquier fila de `platform_permission_grants` de esos Niveles, y resp
 - **GIVEN** un Área con un usuario cuyo `level_id` pertenece a ella
 - **WHEN** `DELETE /areas/{id}`
 - **THEN** HTTP 409, y el Área, sus carpetas y sus Niveles siguen existiendo
-- _Verificación pytest:_ `test_delete_areas_blocked_by_an_assigned_user` — **a crear**
+- _Verificación pytest:_ `test_delete_areas_blocked_by_an_assigned_user` — comparte propiedad con
+  `test_delete_areas_blocked_by_assigned_user` (`test_areas_write_surface.py`)
 
 #### Scenario: un acceso propio configurado bloquea el borrado
 
 - **GIVEN** un Área cuyo Nivel 1 tiene una fila de `level_area_access` con acceso a su propia carpeta `P`
 - **WHEN** `DELETE /areas/{id}`
 - **THEN** HTTP 409
-- _Verificación pytest:_ `test_delete_areas_blocked_by_an_own_area_grant` — **a crear**
+- _Verificación pytest:_ `test_delete_areas_blocked_by_an_own_area_grant` — comparte propiedad con
+  `test_delete_areas_blocked_by_own_grant` (`test_areas_write_surface.py`)
 
 #### Scenario: un acceso cruzado de OTRA área hacia ésta bloquea el borrado
 
@@ -947,14 +952,17 @@ Niveles y cualquier fila de `platform_permission_grants` de esos Niveles, y resp
   a `Tecnología`
 - **WHEN** `DELETE /areas/{id de Tecnología}`
 - **THEN** HTTP 409, y el grant de `Marketing` sigue existiendo intacto
-- _Verificación pytest:_ `test_delete_areas_blocked_by_a_cross_area_grant_pointing_at_it` — **a crear**
+- _Verificación pytest:_ `test_delete_areas_blocked_by_a_cross_area_grant_pointing_at_it` —
+  comparte propiedad con `test_delete_areas_blocked_by_cross_area_grant`
+  (`test_areas_write_surface.py`)
 
 #### Scenario: un area_id inexistente es 404, no 409
 
 - **GIVEN** un administrador con el permiso
 - **WHEN** `DELETE /areas/{id}` con un id que no existe
 - **THEN** HTTP 404
-- _Verificación pytest:_ `test_delete_areas_unknown_area_returns_404` — **a crear**
+- _Verificación pytest:_ `test_delete_areas_unknown_area_returns_404` — comparte propiedad con
+  `test_delete_areas_unknown_id_returns_404_not_409` (`test_areas_write_surface.py`)
 
 ---
 
@@ -977,14 +985,16 @@ por ese motivo (a diferencia de `DELETE /areas`, acá no hay grant que perder).
 - **GIVEN** un administrador con `crear_editar_subareas` y el Área `Tecnología`
 - **WHEN** `POST /areas/{id}/subareas` con `{"name": "Infraestructura"}`
 - **THEN** HTTP 201 y la Sub-área queda creada bajo esa Área
-- _Verificación pytest:_ `test_post_subareas_creates_subarea_under_area` — **a crear**
+- _Verificación pytest:_ `test_post_subareas_creates_subarea_under_area` — comparte propiedad con
+  `test_subareas_crud_create_returns_201` (`test_areas_write_surface.py`)
 
 #### Scenario: editar el nombre de una Sub-área devuelve 200
 
 - **GIVEN** una Sub-área existente
 - **WHEN** `PATCH /subareas/{id}` con `{"name": "Plataforma"}`
 - **THEN** HTTP 200 y el nombre queda persistido
-- _Verificación pytest:_ `test_patch_subareas_renames_the_subarea` — **a crear**
+- _Verificación pytest:_ `test_patch_subareas_renames_the_subarea` — comparte propiedad con
+  `test_subareas_crud_patch_returns_200` (`test_areas_write_surface.py`)
 
 #### Scenario: borrar una Sub-área limpia la referencia de sus usuarios sin tocar su acceso
 
@@ -993,8 +1003,11 @@ por ese motivo (a diferencia de `DELETE /areas`, acá no hay grant que perder).
 - **THEN** HTTP 204, `GET /users` muestra a ese usuario con `subarea_id: null`
 - **AND** su conjunto de accesos resuelto es idéntico antes y después del borrado
 - _Verificación pytest:_ `test_delete_subareas_clears_user_reference_without_changing_access` —
-  **a crear**, comparte propiedad con `test_subarea_crud_does_not_change_resolved_access`
-  (`areas-folders-levels`)
+  comparte propiedad con `test_subareas_crud_delete_clears_user_reference_without_touching_access`
+  (`test_areas_write_surface.py`). **Corrección:** la cita previa apuntaba a
+  `test_subarea_crud_does_not_change_resolved_access` (`areas-folders-levels`), que describe el
+  escenario de CREAR/EDITAR una Sub-área, no el de BORRARLA — ese test no existe en el código y el
+  escenario que sí cubre la propiedad de borrado es este
 
 #### Scenario: sin el permiso, los tres verbos responden 403
 
@@ -1024,7 +1037,8 @@ carpeta vinculada en cualquier momento sin restricción"*) — el mismo endpoint
 - **GIVEN** el Área `Tecnología` con la carpeta `C` sin vincular
 - **WHEN** `PUT /areas/{id}/folders/C/link` con `{"drive_link": "https://drive.google.com/..."}`
 - **THEN** HTTP 200, y `GET /areas` refleja `folders_linked_count` incrementado en 1 para esa Área
-- _Verificación pytest:_ `test_put_folder_link_links_an_unlinked_folder` — **a crear**
+- _Verificación pytest:_ `test_put_folder_link_links_an_unlinked_folder` — comparte propiedad con
+  `test_put_folder_link_creates_link_without_previous_value` (`test_areas_write_surface.py`)
 
 #### Scenario: cambiar el link de una carpeta ya vinculada no está restringido
 
@@ -1047,7 +1061,9 @@ carpeta vinculada en cualquier momento sin restricción"*) — el mismo endpoint
 - **GIVEN** un administrador con el permiso
 - **WHEN** `PUT /areas/{id}/folders/X/link`
 - **THEN** HTTP 422
-- _Verificación pytest:_ `test_put_folder_link_rejects_an_unknown_sensitivity` — **a crear**
+- _Verificación pytest:_ `test_put_folder_link_rejects_an_unknown_sensitivity` — comparte
+  propiedad con `test_put_folder_link_invalid_sensitivity_returns_422`
+  (`test_areas_write_surface.py`)
 
 ---
 

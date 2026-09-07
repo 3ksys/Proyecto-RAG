@@ -31,7 +31,10 @@ del Área MUST ser único dentro de la organización.
 - **AND** existen exactamente 3 carpetas asociadas, una por cada sensibilidad `P`, `R` y `C`
 - **AND** existen exactamente 3 niveles asociados, numerados 1, 2 y 3
 - **AND** ninguna carpeta tiene vínculo de Drive y ningún nivel tiene grants de acceso
-- _Verificación pytest:_ `test_create_area_creates_three_folders_and_three_levels` — **a crear**
+- _Verificación pytest:_ `test_create_area_creates_three_folders_and_three_levels` — comparte
+  propiedad con `test_post_areas_creates_area_with_three_folders_and_three_levels`
+  (`test_areas_write_surface.py`): mismo escenario (3 carpetas P/R/C sin vincular, 3 niveles 1-2-3
+  sin grants), verificado ahí contra el contrato HTTP
 
 #### Scenario: las carpetas de un área no se agregan, quitan ni renombran
 
@@ -47,7 +50,10 @@ del Área MUST ser único dentro de la organización.
 - **WHEN** un Admin intenta crear otra área con el mismo nombre
 - **THEN** la operación es rechazada
 - **AND** no queda ninguna carpeta ni nivel huérfano de ese intento
-- _Verificación pytest:_ `test_duplicate_area_name_rejected_without_partial_rows` — **a crear**
+- _Verificación pytest:_ `test_duplicate_area_name_rejected_without_partial_rows` — comparte
+  propiedad con `test_post_areas_duplicate_name_returns_409_without_orphan_rows`
+  (`test_areas_write_surface.py`): verifica el 409 y que el conteo de áreas, niveles y carpetas
+  no cambió
 
 ---
 
@@ -169,7 +175,10 @@ y el estado por defecto de un Nivel recién creado MUST ser **explícito**: sin 
 - **WHEN** un Admin abre la configuración de un Nivel
 - **THEN** la tabla de "Acceso a otras áreas" muestra una página acotada, no las 100 filas
 - **AND** existe un control de paginación
-- _Verificación vitest:_ `renders a paginated page instead of all 100 areas` — **a crear**
+- _Verificación vitest:_ `renders a paginated page instead of all 100 areas` — comparte propiedad
+  con `test_content_access_matrix_renders_other_areas_paginated`
+  (`ContentAccessMatrix.test.tsx`): con 45 áreas y `pageSize=20` renderiza "página 1 de 3", no las
+  45 filas
 
 #### Scenario: la búsqueda filtra por nombre de área
 

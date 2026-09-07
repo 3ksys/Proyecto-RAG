@@ -63,7 +63,11 @@ final (403), el frontend oculta los controles por UX.
 - **WHEN** se consulta cada uno de los dos permisos
 - **THEN** `compartir_conversaciones` retorna `true`
 - **AND** `crear_proyectos` retorna `false`
-- _Verificación vitest:_ `test_use_can_returns_true_only_for_granted_named_permissions` — **a crear**, hereda la intención de `test_use_can_viewer_can_only_read`
+- _Verificación vitest:_ `test_use_can_returns_true_only_for_granted_named_permissions` —
+  comparte propiedad con el par `"devuelve true con el permiso concedido"` /
+  `"devuelve false para OTRO permiso del mismo sujeto"` (`useCan.hook.test.tsx`): juntos verifican
+  que el permiso concedido resuelve `true` y uno ausente resuelve `false` para el mismo sujeto.
+  Hereda la intención de `test_use_can_viewer_can_only_read`
 
 #### Scenario: ningún permiso implica otro en el frontend
 
