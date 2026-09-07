@@ -1202,8 +1202,14 @@ MUST responder 422, no ignorarla en silencio (mismo criterio que `PATCH /users/{
 - **GIVEN** un Nivel cualquiera
 - **WHEN** `PUT .../platform-permissions` con `configurar_roles_y_permisos: true` entre las claves
 - **THEN** HTTP 422, y ningún permiso del Nivel cambió
-- _Verificación pytest:_ comparte propiedad con
-  `test_admin_permission_cannot_be_granted_to_a_level` (`level-access-grants`)
+- _Verificación pytest:_ `test_put_platform_permissions_admin_key_in_body_returns_422`
+  (`test_roles_permissions_write_surface.py`)
+
+**Errata (corregida en la revisión post-apply, hallazgo `READ-002` del 4R):** la cita anterior
+apuntaba a `test_admin_permission_cannot_be_granted_to_a_level` (`level-access-grants`), que es un
+test de UNIDAD del resolver `is_permission_granted` — nunca invoca HTTP ni asevera un 422. El test
+correcto para este escenario HTTP ya existía en el mismo archivo que otros tests que este spec cita
+correctamente; solo faltaba usarlo.
 
 #### Scenario: falta una de las 5 claves es 422
 
@@ -1234,8 +1240,18 @@ disciplina de runtime.
 - **WHEN** `PUT /admin/permissions` con `crear_editar_eliminar_areas: false` y el resto sin cambios
 - **AND** otro administrador intenta crear un Área
 - **THEN** la operación es rechazada con 403
-- _Verificación pytest:_ comparte propiedad con
-  `test_disabled_admin_permission_blocks_the_action_for_all_admins` (`level-access-grants`)
+- _Verificación pytest:_ comparte propiedad con `test_put_admin_permissions_disables_for_every_admin`
+  (`test_roles_permissions_write_surface.py`): la fila que escribe es `subject_kind = 'admin'` sin
+  columna por-usuario, así que "todos los admins" es un hecho estructural de la fila — no un 403
+  de enforcement verificado end-to-end sobre `POST /areas` con un segundo admin real (mismo
+  alcance que cita `level-access-grants` §seis-permisos-de-administracion-con-minimo-no-destildable
+  para el escenario idéntico).
+
+**Errata (corregida en la revisión post-apply, hallazgo `READ-001` del 4R):** la cita anterior
+nombraba `test_disabled_admin_permission_blocks_the_action_for_all_admins`, que no existe en
+ningún archivo del repo. La copia de este escenario en `level-access-grants` cita el test real
+correcto y acota honestamente su alcance a "hecho estructural de la fila"; esta copia perdió esa
+honestidad y afirmaba más de lo que el test citado verifica.
 
 #### Scenario: un payload que intenta nombrar el permiso mínimo es 422, no un downgrade silencioso
 
