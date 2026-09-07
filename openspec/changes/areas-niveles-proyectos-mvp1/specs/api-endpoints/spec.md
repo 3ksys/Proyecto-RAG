@@ -1228,6 +1228,60 @@ arriba cambian.
 
 ---
 
+### Requirement: get-detalle-de-area
+
+`GET /areas/{area_id}` MUST devolver el detalle que la pantalla de detalle de Área necesita y que el
+catálogo NO lleva: por cada una de las **3 carpetas fijas**, su `sensitivity`, su `drive_link`
+(`string | null`) y el booleano `linked` derivado; más `id`, `name` y las sub-áreas del Área.
+
+> **Este requirement cierra una referencia colgada que dejó la propia fase de spec de PR6.** El
+> requirement `get-areas` (arriba) excluye el detalle por carpeta y lo difiere a *"el endpoint de
+> detalle de Área"* — un endpoint que nunca se especificó ni se construyó. El agente de `PR6-A-FE`
+> lo reportó al implementar `AreaDetail`: sin este endpoint la pantalla no tiene de dónde sacar el
+> estado por carpeta, y **derivarlo de `folders_linked_count` seria inventar el dato** (el conteo
+> dice cuántas, no cuáles). Es la clase MUST-colgado, esta vez introducida por el propio ciclo.
+
+**Gate**: `require_org("crear_editar_eliminar_areas")`. Es el permiso de la superficie que esta
+lectura sirve —la pantalla de administración de Áreas—, siguiendo el precedente de `get-areas`, que
+se gatea con el permiso de la operación a la que alimenta y no con uno de lectura genérico.
+
+`drive_link` MUST ser `string | null` y **NUNCA opcional**: opcional vuelve indistinguible "no está
+vinculada" de "el servidor no mandó el campo", que es la misma razón por la que `project_id` no es
+opcional en la proyección de conversaciones.
+
+Las 3 carpetas MUST venir **siempre las 3**, incluso sin vincular. `areas-folders-levels` fija que
+una carpeta sin vincular no es estado de error, así que omitirla haría desaparecer de la pantalla
+justo el caso que hay que poder resolver.
+
+#### Scenario: el detalle trae las tres carpetas con su estado real
+
+- **GIVEN** un Área con `Restringido` vinculada y `Público interno` / `Confidencial` sin vincular
+- **WHEN** `GET /areas/{area_id}` con `crear_editar_eliminar_areas`
+- **THEN** HTTP 200 con **exactamente 3** entradas de carpeta
+- **AND** la de `Restringido` trae `drive_link` no nulo y `linked: true`
+- **AND** las otras dos traen `drive_link: null` y `linked: false`
+- _Verificación pytest:_ `test_get_area_detail_returns_three_folders_with_real_link_state` — **a crear**
+
+#### Scenario: un Área recién creada trae las tres carpetas sin vincular
+
+- **GIVEN** un Área creada por `POST /areas`, sin ningún link
+- **WHEN** `GET /areas/{area_id}`
+- **THEN** las 3 entradas vienen con `linked: false`, y **ninguna se omite**
+- _Verificación pytest:_ `test_get_area_detail_of_a_fresh_area_lists_three_unlinked_folders` — **a crear**
+
+#### Scenario: sin el permiso, 403
+
+- **GIVEN** un sujeto sin `crear_editar_eliminar_areas`
+- **WHEN** `GET /areas/{area_id}`
+- **THEN** HTTP 403
+- _Verificación pytest:_ `test_get_area_detail_without_permission_returns_403` — **a crear**
+
+#### Scenario: un Área inexistente es 404
+
+- **WHEN** `GET /areas/{area_id}` con un uuid que no existe
+- **THEN** HTTP 404
+- _Verificación pytest:_ `test_get_area_detail_unknown_area_returns_404` — **a crear**
+
 ### Requirement: get-permisos-de-administracion
 
 `GET /admin/permissions` MUST autorizar **solo** con la condición de ser el sujeto Admin (el

@@ -882,7 +882,15 @@ pasa; con `KB_REQUIRE_INTEGRATION=1` un salteo es un fallo.
 - [x] A-FE.4 — `NewSubareaModal.tsx`. 5/5 tests (`NewSubareaModal.test.tsx`).
 - [x] A-FE.5 — `LinkFolderModal.tsx`, 3 estados por prop `state`. 6/6 tests
       (`LinkFolderModal.test.tsx`).
-- [x] A-FE.6 — `EditFolderModal.tsx`, mismo `PUT` que A-FE.5 via `useLinkFolder.ts`
+- [x] A-FE.6
+- [ ] A-FE.7 — backend `GET /areas/{area_id}`: el detalle por carpeta (sensitivity, drive_link, linked).
+      Spec: `api-endpoints` §`get-detalle-de-area`, agregado el 2026-09-06 para cerrar una referencia
+      colgada que dejo la propia fase de spec de PR6 -- `get-areas` difiere el detalle a "el endpoint de
+      detalle de Area" y ese endpoint nunca se especifico ni se construyo.
+- [ ] A-FE.8 — cablear `AreaDetail`/`AreaFolderCard` al detalle real.
+      Hoy renderizan un placeholder honesto con `linked=false` en las 3 carpetas, porque no habia de
+      donde sacar el dato. Derivarlo de `folders_linked_count` habria sido inventarlo: el conteo dice
+      CUANTAS estan vinculadas, no CUALES. — `EditFolderModal.tsx`, mismo `PUT` que A-FE.5 via `useLinkFolder.ts`
       compartido. 6/6 tests (`EditFolderModal.test.tsx`).
 
 **PR6-B-FE** — pantallas de Roles y permisos (4 unidades)
