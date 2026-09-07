@@ -47,14 +47,14 @@ WRITE — `org_admin`, `project_manager`, `analyst`, `qa` — y cuál no — `vi
 - **WHEN** se renderiza la página de sources
 - **THEN** el form y el botón de submit NO están presentes en el DOM
 - **AND** no están meramente deshabilitados ni ocultos por CSS
-- _Verificación vitest:_ `test_viewer_cannot_see_create_source_form` — test EXISTENTE, **a reescribir y renombrar** a `test_source_form_absent_without_permission` (el nombre viejo nombra un rol retirado y mentiría)
+- _Verificación vitest:_ `test_source_form_absent_without_permission` — test EXISTENTE, renombrado (antes `test_viewer_cannot_see_create_source_form`). No hizo falta reescribir el cuerpo: el componente productivo ya gatea con `useCan("gestionar_fuentes_propias")` (`components/organisms/CreateSourceForm.tsx:272`), y el mock de `useCan` es genérico — solo el nombre y los comentarios nombraban roles retirados
 
 #### Scenario: con el permiso, el formulario se renderiza
 
 - **GIVEN** un usuario con ese permiso en `true`
 - **WHEN** se renderiza la página de sources
 - **THEN** el form de alta está presente y su submit es accesible
-- _Verificación vitest:_ `test_source_form_present_with_permission` — **a crear**
+- _Verificación vitest:_ `test_source_form_present_with_permission` — **contradicción con el brief**: no era "a crear". Ya existía como `test_analyst_can_see_create_source_form`, verificando exactamente esta propiedad (permiso=true ⇒ botón presente); se renombró en vez de duplicarlo
 
 #### Scenario: E2E — sin el permiso no hay botón de alta
 
@@ -62,7 +62,7 @@ WRITE — `org_admin`, `project_manager`, `analyst`, `qa` — y cuál no — `vi
 - **WHEN** navega a `/sources`
 - **THEN** la página carga
 - **AND** NO existe un botón o formulario para crear una nueva fuente
-- _Verificación playwright:_ `test_viewer_cannot_see_create_source_button` — test EXISTENTE, **a reescribir y renombrar** a `test_user_without_permission_cannot_see_create_source_button`
+- _Verificación playwright:_ **paro-y-reporto, no renombrado**. El nombre citado no existe; el test real es `viewer_accede_sources_page_pero_no_ve_form` (`tests/e2e/viewer-flow.spec.ts`). No lo renombré: `tests/e2e/helpers/auth.ts` (comentario en `buildMockJwt`) ya deja documentado que este helper sigue mockeando el JWT por **rol** (`role: "viewer"`) y que el `GET /me` que resuelve permisos nombrados NO está mockeado para el E2E — es deuda pre-existente, no de este lote. Renombrarlo a `test_user_without_permission_cannot_see_create_source_button` prometería por nombre una verificación por permiso que el mecanismo debajo no hace. Además, el E2E no corrió en este ciclo (sin Playwright/servidor levantado), así que cualquier cambio acá quedaría **verificado por nombre y no por ejecución** — no se lo declara como evidencia ejecutada
 
 ---
 
@@ -99,14 +99,14 @@ pero no de `Action.DELETE`.)
 - **GIVEN** la consulta del permiso de borrado mockeada a `false`
 - **WHEN** `SourcesPanel` renderiza su lista de fuentes
 - **THEN** no hay botón de borrado ni disparador de diálogo en el DOM
-- _Verificación vitest:_ `analyst, qa, and viewer see no delete affordance` — escenario EXISTENTE, **a renombrar** a `a user without the delete permission sees no delete affordance` (el nombre viejo enumera tres roles retirados)
+- _Verificación vitest:_ **contradicción con el brief** — el nombre citado (`analyst, qa, and viewer see no delete affordance`) no existe en el código, ni como string ni con esa forma. El commit `d5a4af5` ya había migrado `SourcesPanel.test.tsx` a permiso nombrado ANTES de este delta, dejando `test_no_delete_controls_in_success_state`, que comparte exactamente esta propiedad (permiso de borrado mockeado a `false` ⇒ sin botón de borrado). Puente en vez de renombre: este archivo usa la convención `test_snake_case`, no oraciones en inglés natural, así que forzar el nombre pedido rompería la convención local sin motivo
 
 #### Scenario: con el permiso, la afordancia aparece y el borrado se confirma
 
 - **GIVEN** la consulta del permiso de borrado mockeada a `true`
 - **WHEN** el usuario hace click en borrar en una fila y confirma en `DeleteConfirmDialog`
 - **THEN** `useDeleteSource` se llama con el id de esa fila
-- _Verificación vitest:_ `project_manager or org_admin sees the delete affordance and can confirm it` — escenario EXISTENTE, **a renombrar** a `a user with the delete permission sees the affordance and can confirm it`
+- _Verificación vitest:_ **contradicción con el brief** — mismo caso que el escenario anterior: el nombre citado no existe. Comparte propiedad con `test_delete_controls_visible_and_confirm_calls_useDeleteSource_with_row_id` (`SourcesPanel.test.tsx`), ya migrado a permiso nombrado por `d5a4af5`
 
 #### Scenario: un error de borrado mantiene el diálogo abierto y no invalida la lista
 

@@ -2928,3 +2928,50 @@ def test_the_empty_corpus_causes_are_a_separate_catalogue_from_zero_access() -> 
     }
     assert set(EMPTY_CORPUS_CAUSES) & set(ZERO_ACCESS_CAUSES) == set()
     assert len(ZERO_ACCESS_CAUSES) == 3
+
+
+# ---------------------------------------------------------------------------
+# Bootstrap CLI -> first login: the cold-start path end to end
+# ---------------------------------------------------------------------------
+
+
+async def test_bootstrap_admin_can_reach_admin_config_screen(
+    owner_engine_url: str,
+    org: str,
+    adapter: PostgresIdentityAdapter,
+) -> None:
+    """identity-provisioning §bootstrap-del-primer-admin-por-comando-cli-idempotente.
+
+    Cierra el arranque en frío end-to-end, no solo a nivel de fila: el CLI
+    (`scripts/bootstrap_admin.py`, cubierto por `test_bootstrap_admin_cli.py`)
+    crea el sujeto Admin en `status='pending'`, sin `idp_subject`. Lo que
+    NINGÚN test anterior probaba es que ese sujeto pueda efectivamente LLEGAR
+    a algún lado: su primer login (la misma resolución por email que activa
+    cualquier fila pending, `test_login_pending_user_activates_and_stores_
+    idp_subject`) tiene que resolverle el permiso mínimo no destildable
+    (`seis-permisos-de-administracion-con-minimo-no-destildable`,
+    `level-access-grants`) — que es exactamente lo que
+    `test_admin_config_screen_reachable_with_all_other_permissions_off`
+    (`test_roles_permissions_write_surface.py`) exige para que el endpoint de
+    la pantalla de configuración responda 200. Sin este puente, un bootstrap
+    que por algún motivo no marcara `is_admin` produciría un sistema
+    arrancado pero inalcanzable, y ningún test existente lo detectaría: los
+    de la CLI no miran el resolver, y los del resolver no pasan por la CLI.
+    """
+    from mobeats_kb.domain.value_objects.access import MINIMUM_ADMIN_PERMISSION_KEY
+    from tests.integration.test_bootstrap_admin_cli import _run_bootstrap
+
+    email = "bootstrap-reaches-config@example.com"
+    result = _run_bootstrap(owner_engine_url, email, org)
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+
+    identity = await adapter.resolve(email=email, sub="sub-bootstrap-first-login", iat=_FRESH_IAT)
+
+    assert identity.status == "active", (
+        "el primer login MUST activar la fila pending que dejó el bootstrap"
+    )
+    assert identity.access.is_admin is True
+    assert MINIMUM_ADMIN_PERMISSION_KEY in identity.access.admin_permissions, (
+        "sin el mínimo no destildable, el primer administrador creado por el bootstrap "
+        "queda sin ningún camino de vuelta a la pantalla que concede todo lo demás"
+    )

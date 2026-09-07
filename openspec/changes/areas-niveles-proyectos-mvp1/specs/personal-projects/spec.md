@@ -30,14 +30,14 @@ modo General.
 - **AND** un usuario B de la misma área y el mismo Nivel
 - **WHEN** B pide ese proyecto por su identificador vía API directa
 - **THEN** la respuesta es 403 o 404, nunca el contenido del proyecto
-- _Verificación pytest:_ `test_project_is_not_readable_by_another_user_same_area_and_level` — **a crear**
+- _Verificación pytest:_ `test_project_is_not_readable_by_another_user_same_area_and_level` — **contradicción con el brief**: no era "a crear". Test EXISTENTE (`tests/integration/test_personal_projects_endpoints.py`), verificado por su docstring propio ("Spec §Scenario: ...") y ejecución
 
 #### Scenario: no existe endpoint ni campo de compartición de proyectos
 
 - **GIVEN** el esquema OpenAPI generado
 - **WHEN** se buscan operaciones o campos de compartición sobre el recurso de proyectos
 - **THEN** no existe ninguna
-- _Verificación pytest:_ `test_openapi_has_no_project_sharing_surface` — **a crear**
+- _Verificación pytest:_ `test_openapi_has_no_project_sharing_surface` — **contradicción con el brief**: test EXISTENTE (`tests/unit/test_personal_projects_endpoint.py`), verificado por su docstring propio y ejecución
 
 #### Scenario: un proyecto agrupa conversaciones de áreas distintas y de General
 
@@ -45,7 +45,7 @@ modo General.
 - **AND** una conversación de `Tecnología`, una de `Marketing` y una en General, todas de A
 - **WHEN** A las asocia al proyecto
 - **THEN** las tres quedan agrupadas
-- _Verificación pytest:_ `test_project_groups_conversations_across_areas_and_general` — **a crear**
+- _Verificación pytest:_ `test_project_groups_conversations_across_areas_and_general` — **contradicción con el brief**: test EXISTENTE (`tests/integration/test_personal_projects_endpoints.py`), verificado por su docstring propio y ejecución
 
 ---
 
@@ -62,7 +62,7 @@ intactas. Las dos acciones MUST pedir confirmación explícita en la UI.
 - **WHEN** la dueña quita una
 - **THEN** el proyecto queda con 2
 - **AND** la quitada sigue existiendo y aparece en el historial general
-- _Verificación pytest:_ `test_removing_conversation_from_project_keeps_it_in_history` — **a crear**
+- _Verificación pytest:_ `test_removing_conversation_from_project_keeps_it_in_history` — **contradicción con el brief**: test EXISTENTE (`tests/integration/test_personal_projects_endpoints.py`), verificado por su docstring propio y ejecución
 
 #### Scenario: eliminar el proyecto no borra ninguna conversación
 
@@ -70,7 +70,7 @@ intactas. Las dos acciones MUST pedir confirmación explícita en la UI.
 - **WHEN** la dueña elimina el proyecto
 - **THEN** el proyecto no existe
 - **AND** las 3 conversaciones siguen existiendo, sin proyecto asociado
-- _Verificación pytest:_ `test_deleting_project_preserves_its_conversations` — **a crear**
+- _Verificación pytest:_ `test_deleting_project_preserves_its_conversations` — **contradicción con el brief**: test EXISTENTE (`tests/integration/test_personal_projects_migration.py`), verificado por su docstring propio y ejecución
 
 #### Scenario: la eliminación pide confirmación explicando el alcance
 
@@ -78,7 +78,7 @@ intactas. Las dos acciones MUST pedir confirmación explícita en la UI.
 - **WHEN** se dispara la acción de eliminar
 - **THEN** aparece un modal que aclara que solo se elimina el agrupamiento
 - **AND** sin confirmar, no se emite ninguna petición de borrado
-- _Verificación vitest:_ `delete project asks for confirmation before issuing the request` — **a crear**
+- _Verificación vitest:_ `delete project asks for confirmation before issuing the request` — **contradicción con el brief**: test EXISTENTE (`tests/unit/app/projects-page.test.tsx`), ya citado por su propio comentario de puente
 
 ---
 
@@ -122,7 +122,7 @@ listado tenía exactamente cuatro campos y el único filtro era por colección �
 - **THEN** la agrupada ofrece "quitar del proyecto" y la no agrupada no la ofrece
 - **AND** la acción de la agrupada se emite con el par (proyecto, conversación) leído de la fila, sin
   usar el proyecto activo del cliente
-- _Verificación vitest:_ `remove from project is offered only for a grouped conversation` — **a crear**
+- _Verificación vitest:_ `remove from project is offered only for a grouped conversation` — **contradicción con el brief**: test EXISTENTE (`tests/unit/components/ConversationRowMenu.test.tsx`)
 
 #### Scenario: el detalle del proyecto pide sus conversaciones acotadas, no el historial entero
 
@@ -134,7 +134,7 @@ pantalla mientras el usuario tenga pocas conversaciones, y empieza a omitir reci
 - **THEN** la petición del listado va acotada a ese proyecto
 - **AND** ninguna petición del listado se emite sin ese acotamiento
 - _Verificación vitest:_ `project detail requests the project-scoped list, not the whole history` —
-  **a crear**
+  **contradicción con el brief**: test EXISTENTE (`tests/unit/app/project-detail-page.test.tsx`)
 
 #### Scenario: quitar desde el historial deja la fila sin proyecto en la misma pantalla
 
@@ -142,7 +142,7 @@ pantalla mientras el usuario tenga pocas conversaciones, y empieza a omitir reci
 - **WHEN** la dueña confirma "quitar del proyecto"
 - **THEN** tras refrescarse el historial, esa fila sigue presente y ya no está agrupada
 - **AND** deja de ofrecer la acción de quitar
-- _Verificación vitest:_ `removing from a project leaves the row ungrouped in the history` — **a crear**
+- _Verificación vitest:_ `removing from a project leaves the row ungrouped in the history` — **contradicción con el brief**: test EXISTENTE (`tests/unit/components/sidebar-person-scoped-history.test.tsx`)
 
 ---
 
@@ -158,7 +158,7 @@ usuario, en UI **y** en API (ver `level-access-grants`).
 - **WHEN** abre el formulario de nuevo proyecto
 - **THEN** el único campo requerido es el nombre
 - **AND** no hay ningún control de compartición
-- _Verificación vitest:_ `new project form has no sharing configuration` — **a crear**
+- _Verificación vitest:_ `new project form has no sharing configuration` — **contradicción con el brief**: test EXISTENTE (`tests/unit/app/projects-page.test.tsx`), ya citado por su propio comentario de puente
 
 #### Scenario: sin el permiso, la acción no está disponible ni por API
 
@@ -166,7 +166,7 @@ usuario, en UI **y** en API (ver `level-access-grants`).
 - **WHEN** se renderiza la pantalla de Proyectos y luego se llama al endpoint por API directa
 - **THEN** el control "Nuevo proyecto" no está en el árbol renderizado
 - **AND** el endpoint responde 403 sin crear nada
-- _Verificación pytest:_ `test_create_project_forbidden_when_permission_is_off` — **a crear** (compartido con `level-access-grants`)
+- _Verificación pytest:_ `test_create_project_forbidden_when_permission_is_off` — **contradicción con el brief**: test EXISTENTE (`tests/integration/test_personal_projects_endpoints.py`), verificado por su docstring propio y ejecución (compartido con `level-access-grants`)
 
 ---
 
@@ -187,7 +187,7 @@ no fijado MUST NOT. El estado de fijado MUST ser personal y persistido.
 - **WHEN** fija dos de ellos
 - **THEN** el sidebar lista exactamente esos dos
 - **AND** el tercero no aparece en el sidebar
-- _Verificación vitest:_ `sidebar lists only pinned projects` — **a crear**
+- _Verificación vitest:_ `sidebar lists only pinned projects` — **contradicción con el brief**: test EXISTENTE (`tests/unit/components/sidebar-pinned-projects.test.tsx`), ya citado por su propio comentario de puente
 
 #### Scenario: el estado de fijado es personal y sobrevive a la recarga
 
@@ -195,7 +195,7 @@ no fijado MUST NOT. El estado de fijado MUST ser personal y persistido.
 - **WHEN** vuelve a cargar la aplicación
 - **THEN** el proyecto sigue fijado
 - **AND** ningún otro usuario ve ese estado (los proyectos no son visibles para terceros)
-- _Verificación pytest:_ `test_pin_state_is_persisted_and_personal` — **a crear**
+- _Verificación pytest:_ `test_pin_state_is_persisted_and_personal` — **contradicción con el brief**: test EXISTENTE (`tests/integration/test_personal_projects_endpoints.py`)
 
 ---
 
@@ -211,4 +211,4 @@ datos recibidos MUST NOT considerarse implementado.
 - **WHEN** se inspecciona cada elemento de la respuesta
 - **THEN** todos llevan el campo de última actualización
 - **AND** el orden devuelto es reproducible ordenando por ese campo
-- _Verificación pytest:_ `test_project_list_exposes_the_ordering_field` — **a crear**
+- _Verificación pytest:_ `test_project_list_exposes_the_ordering_field` — **contradicción con el brief**: test EXISTENTE (`tests/integration/test_personal_projects_endpoints.py`)

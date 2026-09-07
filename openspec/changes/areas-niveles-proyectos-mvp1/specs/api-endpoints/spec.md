@@ -347,7 +347,7 @@ campo `role` con un valor del enum retirado.
 - **GIVEN** un token de un usuario cuyo sujeto no tiene concedida la gestión de usuarios
 - **WHEN** `GET /users`
 - **THEN** HTTP 403
-- _Verificación pytest:_ `test_get_users_management_viewer_returns_403` — test EXISTENTE, **a renombrar** a `test_get_users_management_without_permission_returns_403` (el nombre viejo nombra un rol retirado)
+- _Verificación pytest:_ `test_get_users_management_without_permission_returns_403` — test EXISTENTE, renombrado (el nombre viejo, `test_get_users_management_viewer_returns_403`, nombraba un rol retirado)
 
 #### Scenario: con el permiso, lista usuarios con su sujeto y estado
 
@@ -376,7 +376,7 @@ rol `viewer`.)
 - **GIVEN** un token de un Miembro de área sin permisos de plataforma concedidos
 - **WHEN** `GET /users/directory`
 - **THEN** HTTP 200
-- _Verificación pytest:_ `test_get_users_directory_viewer_returns_200` — test EXISTENTE, **a renombrar** a `test_get_users_directory_any_authenticated_user_returns_200`
+- _Verificación pytest:_ `test_get_users_directory_any_authenticated_user_returns_200` — test EXISTENTE, renombrado (el nombre viejo, `test_get_users_directory_viewer_returns_200`, nombraba un rol retirado)
 
 #### Scenario: el directorio no expone role, status ni idp_subject
 

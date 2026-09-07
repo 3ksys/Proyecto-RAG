@@ -162,7 +162,7 @@ garantía, el bootstrap puede producir un sistema sin ningún camino de vuelta d
 - **WHEN** se corre el comando con un email dado
 - **THEN** existe una fila `status='pending'` marcada como administrador
 - **AND** NO tiene Área, Sub-área ni Nivel asignados
-- _Verificación pytest:_ `test_bootstrap_cli_creates_first_admin_pending_with_org_grant` — test EXISTENTE, **a reescribir y renombrar** a `test_bootstrap_cli_creates_first_admin_pending_without_area_or_level`
+- _Verificación pytest:_ `test_bootstrap_cli_creates_first_admin_pending_without_area_or_level` — test EXISTENTE, renombrado (el cuerpo ya aseveraba `is_admin is True` / `level_id is None` / `subarea_id is None` desde PR2b; solo el nombre de la función seguía diciendo `_with_org_grant`, así que fue rename puro, no reescritura)
 
 #### Scenario: correr el bootstrap dos veces sobre el mismo email es idempotente
 
@@ -176,7 +176,7 @@ garantía, el bootstrap puede producir un sistema sin ningún camino de vuelta d
 - **GIVEN** el primer administrador creado por el bootstrap, ya activado
 - **WHEN** navega a la configuración de permisos de Admin
 - **THEN** la pantalla carga (permiso mínimo no destildable)
-- _Verificación pytest:_ `test_bootstrap_admin_can_reach_admin_config_screen` — **a crear**. Cierra el arranque en frío: sin este escenario, un bootstrap que no concede el mínimo produce un sistema inarrancable
+- _Verificación pytest:_ `test_bootstrap_admin_can_reach_admin_config_screen` — creado en `test_identity_provisioning.py` (CLI real + primer login vía `adapter.resolve`, no una fila insertada a mano). Cierra el arranque en frío: sin este escenario, un bootstrap que no concede el mínimo produce un sistema inarrancable
 
 ---
 
@@ -327,7 +327,7 @@ ni cómo se pinta.
 | `test_login_with_failed_crypto_checks_never_creates_a_user_row` | `:563` | **Sin cambios** |
 | `test_concurrent_first_logins_for_the_same_new_email_create_exactly_one_user` | `:572` | **Modificado**: se retira la aserción sobre `role_grants` |
 | `test_provisioning_race_against_a_concurrently_admin_created_pending_row_activates_it` | `:585` | **Modificado**: se agrega la aserción de que el sujeto asignado por el admin sobrevive |
-| `test_bootstrap_cli_creates_first_admin_pending_with_org_grant` | `:344` | **Reescrito y renombrado** a `..._without_area_or_level` |
+| `test_bootstrap_cli_creates_first_admin_pending_without_area_or_level` (antes `..._with_org_grant`) | `:344` | **Renombrado**, no reescrito: el cuerpo ya cumplía la propiedad nueva antes de este lote |
 | `test_bootstrap_cli_rerun_on_existing_email_is_idempotent` | `:351` | **Sin cambios** |
 | `test_collection_scope_wins_over_org_scope_even_if_less_permissive` | `:176` | **Reescrito e invertido**, renombrado a `test_overlapping_grants_are_unioned_not_ranked`. MUST NOT borrarse: es el único test que fija la semántica de solapamiento |
 | `test_area_grant_expands_to_its_collections` | `:183` | **Modificado**: el payload pasa de rol a sensibilidad; el mecanismo de expansión sobrevive intacto |
