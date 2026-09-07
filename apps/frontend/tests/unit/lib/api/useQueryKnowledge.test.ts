@@ -446,6 +446,75 @@ describe("useQueryKnowledge", () => {
     );
   });
 
+  // -------------------------------------------------------------------------
+  // RELI-001 — line 183's `resolvedScopeKind === "area" ? { area_id } : {}`
+  // is the ONLY place in the frontend that builds `/query`'s body, and until
+  // now nothing exercised it with `scope_kind: "area"` against the REAL
+  // `mutationFn` (every component test mocks this hook entirely). These two
+  // are a deliberate PAIR, same shape as the "general" pair above (`test_
+  // query_body_declares_general_scope_explicitly` / `test_query_body_does_
+  // not_carry_a_scalar_collection_id`): one asserts what an Area query DOES
+  // send, the other asserts what a General query does NOT send even when the
+  // caller (incorrectly) also passes an `area_id`. Together they kill both
+  // directions of the line-183 mutation this unit's correction brief names:
+  // inverting the condition to `!== "area"` fails the first (an Area body
+  // would lose `area_id`) and fails the second (a General body would gain
+  // one); deleting the ternary and always sending `area_id` fails the second
+  // alone.
+  // -------------------------------------------------------------------------
+
+  it("test_query_body_sends_area_id_when_scope_kind_is_area", async () => {
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      result.current.mutate({
+        project_id: "p1",
+        question: "¿qué cubre esta área?",
+        conversation_id: null,
+        scope_kind: "area",
+        area_id: "area-1",
+      });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    const [, init] = vi.mocked(apiClient).mock.calls[0] as [string, RequestInit, number];
+    const body = JSON.parse(init.body as string);
+    expect(body.scope_kind).toBe("area");
+    expect(body.area_id).toBe("area-1");
+  });
+
+  it("test_query_body_omits_area_id_for_general_scope_even_if_the_caller_passed_one", async () => {
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      result.current.mutate({
+        project_id: "p1",
+        question: "q",
+        conversation_id: null,
+        scope_kind: "general",
+        // A caller bug per QueryInput.area_id's own docstring — the hook must
+        // not let it leak into the request body regardless.
+        area_id: "area-should-not-travel",
+      });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    const [, init] = vi.mocked(apiClient).mock.calls[0] as [string, RequestInit, number];
+    const body = JSON.parse(init.body as string);
+    expect(body.scope_kind).toBe("general");
+    expect(body).not.toHaveProperty("area_id");
+  });
+
   it("test_no_component_imports_api_client_directly", async () => {
     // Static analysis: no file under components/ or app/ should import lib/api/client
     const { readFileSync, readdirSync, statSync } = await import("fs");

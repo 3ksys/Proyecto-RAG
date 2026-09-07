@@ -439,6 +439,20 @@ export function ChatPanel({
       ? latestConversationQuery.isLoading
       : turnsQuery.isLoading;
 
+  // RESI-001 — a failed history/scope fetch is a THIRD state, not a degenerate
+  // "empty". `isHistoryLoading` flipping to `false` on a FAILED request (403,
+  // 500, timeout) looks identical, from this component's point of view, to it
+  // flipping `false` on a genuinely EMPTY one: `resolvedConversationRow` below
+  // reads `undefined` either way, and `effectiveScopeKind` silently defaults
+  // to "general" with nothing telling the user their (possibly Area-scoped)
+  // conversation failed to load. Mirrors `isHistoryLoading`'s own ternary —
+  // the SAME query resolves both the loading and the error state, so the two
+  // can never silently diverge into a branch this reads from the wrong query.
+  const isHistoryError =
+    shouldResumeLatest && activeConversationId === null
+      ? latestConversationQuery.isError
+      : turnsQuery.isError;
+
   const { mutate, isPending, error } = useQueryKnowledge({
     onSuccess(data, variables) {
       if (pendingQuestion) {
@@ -495,6 +509,7 @@ export function ChatPanel({
     historyLength: history.length,
     isPending,
     isHistoryLoading,
+    isHistoryError,
   });
 
   function handleSubmit(question: string) {
@@ -540,6 +555,32 @@ export function ChatPanel({
 
       {/* Empty phase — EmptyQueryState (Fase 5/WU-6), mounted here (Fase 7/WU-7b) */}
       {queryPhase === "empty" && <EmptyQueryState onSubmit={handleSubmit} />}
+
+      {/* RESI-001 — the history/scope fetch failed and no history is known yet.
+          Deliberately NOT EmptyQueryState: its suggestion chips call `onSubmit`
+          directly, which would submit with `effectiveScopeKind` silently
+          defaulted to "general" while the conversation's real scope is still
+          unknown. This is the ONLY affordance in this phase, and it does not
+          submit anything on its own. */}
+      {queryPhase === "error" && (
+        <div
+          role="alert"
+          className="flex flex-col gap-2 rounded-lg bg-destructive/10 border border-destructive/30 p-4 text-sm text-destructive"
+        >
+          <p>No se pudo cargar esta conversación.</p>
+          <button
+            type="button"
+            onClick={() =>
+              shouldResumeLatest && activeConversationId === null
+                ? latestConversationQuery.refetch()
+                : turnsQuery.refetch()
+            }
+            className="self-start rounded-md border border-destructive/40 px-3 py-1.5 text-sm font-medium hover:bg-destructive/10 focus:outline-none focus:ring-2 focus:ring-ring"
+          >
+            Reintentar
+          </button>
+        </div>
+      )}
 
       {/* Message history */}
       {history.map((msg, idx) => {
@@ -658,7 +699,18 @@ export function ChatPanel({
         // the composer for the same window `isHistoryLoading` already gates
         // (the "Procesando"/empty-state phase) closes the gap instead of
         // narrowing it.
-        disabled={isHistoryLoading}
+        //
+        // RESI-001: `queryPhase === "error"` closes the SAME gap for a fetch
+        // that FAILED instead of merely being slow, with NO history resolved
+        // yet — a failed fetch with nothing loaded never resolves
+        // `resolvedConversationRow` either, so the scope stays exactly as
+        // unknown as it was while loading. Reusing `queryPhase` here (rather
+        // than a second `isHistoryError` check) means a REFETCH failing
+        // AFTER an earlier successful load — which `deriveQueryPhase` already
+        // keeps in "answered", not "error" — does not needlessly re-disable
+        // an already-usable composer; see
+        // `test_answered_conversation_survives_a_later_refetch_error_without_hiding_history`.
+        disabled={isHistoryLoading || queryPhase === "error"}
         onSubmit={handleSubmit}
       />
 

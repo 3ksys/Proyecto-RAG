@@ -1686,4 +1686,76 @@ describe("ChatPanel", () => {
     const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
     expect(callArgs).not.toHaveProperty("area_id");
   });
+
+  // -------------------------------------------------------------------------
+  // RESI-001 — a failed history/scope fetch is a THIRD state, distinct from
+  // both "still resolving" (loading, composer disabled) and "resolved to
+  // nothing" (empty, composer enabled, EmptyQueryState's suggestion chips
+  // call `onSubmit` directly). Before this fix, `isHistoryLoading` flipping
+  // to `false` on a FAILED fetch (403/500/timeout) fell through to "empty":
+  // the composer became typable AND EmptyQueryState mounted, so a submit
+  // (typed OR a suggestion-chip click) went out with `effectiveScopeKind`
+  // silently defaulted to "general" — a blank screen indistinguishable from
+  // a brand-new conversation, with nothing telling the user their real
+  // (possibly Area-scoped) conversation failed to load.
+  //
+  // These two mirror the isHistoryLoading-disables-composer pair above
+  // (resume-latest / explicit conversation) because the same "which query
+  // resolves the scope" branch (`shouldResumeLatest`) selects which one's
+  // `isError` this reads — a fix that only wires ONE side leaves the other
+  // exposed to the exact defect this closes.
+  // -------------------------------------------------------------------------
+
+  it("test_resume_latest_fetch_error_disables_composer_and_does_not_render_empty_state", () => {
+    mockHook({});
+    mockLatestConversation({ data: undefined, isLoading: false, isError: true });
+    render(<ChatPanel projectId="p1" />);
+
+    expect(screen.getByLabelText("Pregunta")).toBeDisabled();
+    expect(
+      screen.queryByText("Escribí tu consulta para empezar")
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+  });
+
+  it("test_explicit_conversation_fetch_error_disables_composer_and_does_not_render_empty_state", () => {
+    mockHook({});
+    mockConversationTurns({ data: undefined, isLoading: false, isError: true });
+    render(<ChatPanel projectId="p1" conversationId="conv-err" />);
+
+    expect(screen.getByLabelText("Pregunta")).toBeDisabled();
+    expect(
+      screen.queryByText("Escribí tu consulta para empezar")
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+  });
+
+  it("test_error_phase_exposes_no_suggestion_chip_that_could_submit_with_an_unresolved_scope", () => {
+    mockHook({});
+    // The suggestion chips `EmptyQueryState` renders call `onSubmit` DIRECTLY,
+    // bypassing the composer's own `disabled` attribute entirely — this is
+    // what let a click send `scope_kind: "general"` while the real scope of
+    // an existing (possibly Area-scoped) conversation was still unknown.
+    mockConversationTurns({ data: undefined, isLoading: false, isError: true });
+    render(<ChatPanel projectId="p1" conversationId="conv-err" />);
+
+    expect(
+      screen.queryByRole("button", {
+        name: /¿tenemos algo armado sobre conciliación bancaria\?/i,
+      })
+    ).not.toBeInTheDocument();
+  });
+
+  it("test_answered_conversation_survives_a_later_refetch_error_without_hiding_history", () => {
+    // A REFETCH failing after an earlier successful load (e.g. the 409
+    // conflict refetch, or a background revalidation) must not retroactively
+    // hide history TanStack already delivered, nor re-disable the composer —
+    // only the "nothing resolved yet" case becomes the error phase.
+    mockHook({});
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false, isError: true });
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+
+    expect(screen.getByLabelText("Pregunta")).not.toBeDisabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
 });
