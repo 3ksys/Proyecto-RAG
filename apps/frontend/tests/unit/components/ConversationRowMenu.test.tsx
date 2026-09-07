@@ -45,6 +45,9 @@ function renderMenu(overrides: Partial<Parameters<typeof ConversationRowMenu>[0]
     onRemoveFromProject: vi.fn(),
     onShare: vi.fn(),
     onDelete: vi.fn(),
+    // Default ON: most existing tests in this file exercise "Compartir" as
+    // present. The dedicated gate test below sets it to `false`.
+    canShare: true,
     ...overrides,
   };
   return { ...render(<ConversationRowMenu {...props} />), props };
@@ -84,6 +87,23 @@ describe("ConversationRowMenu", () => {
     expect(props.onRename).not.toHaveBeenCalled();
     expect(props.onShare).not.toHaveBeenCalled();
     expect(props.onDelete).not.toHaveBeenCalled();
+  });
+
+  // level-access-grants §gating-de-controles-por-permiso-en-dos-capas (UC-R5):
+  // `canShare={false}` MUST NOT render "Compartir" at all -- not disabled,
+  // not present-but-hidden. Asserted by absence from the role query, and the
+  // other three items MUST still be there so this is not "the whole menu
+  // vanished".
+  it("test_canShare_false_omits_the_compartir_item_entirely", () => {
+    renderMenu({ canShare: false });
+
+    expect(screen.queryByRole("menuitem", { name: /compartir/i })).not.toBeInTheDocument();
+    const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
+    expect(items).toEqual([
+      expect.stringMatching(/renombrar/i),
+      expect.stringMatching(/agregar a proyecto/i),
+      expect.stringMatching(/eliminar/i),
+    ]);
   });
 
   it("test_eliminar_item_is_styled_as_a_destructive_action", () => {

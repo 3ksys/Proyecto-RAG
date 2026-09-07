@@ -47,6 +47,7 @@ import { ConversationDeleteFlow } from "@/components/molecules/ConversationDelet
 import { ShareConversationFlow } from "@/components/molecules/ShareConversationFlow";
 import { ConversationProjectPickerFlow } from "@/components/molecules/ConversationProjectPickerFlow";
 import { ConversationRemoveFromProjectFlow } from "@/components/molecules/ConversationRemoveFromProjectFlow";
+import { useCan } from "@/lib/auth/useCan";
 
 export interface ConversationListItemClientProps {
   /** Conversation id — used both as the route target and the selection key. */
@@ -105,6 +106,11 @@ export function ConversationListItemClient({
   const [isRemoveFromProjectOpen, setIsRemoveFromProjectOpen] = useState(false);
   const [optimisticTitle, setOptimisticTitle] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  // level-access-grants §gating-de-controles-por-permiso-en-dos-capas
+  // (UC-R5): "Compartir" is gated by the named permission
+  // `compartir_conversaciones`. Resolved HERE, not inside ConversationRowMenu,
+  // which keeps its documented "no hooks" contract.
+  const canShare = useCan("compartir_conversaciones");
 
   // Click-outside handler — verbatim shape from UserMenuClient.tsx.
   useEffect(() => {
@@ -198,6 +204,7 @@ export function ConversationListItemClient({
                 setMenuOpen(false);
                 setIsDeleteDialogOpen(true);
               }}
+              canShare={canShare}
             />
           )}
         </>

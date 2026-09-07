@@ -108,7 +108,9 @@ resolución 1).
 - **WHEN** consulta sobre cualquier área
 - **THEN** obtiene 0 chunks
 - **AND** NO obtiene acceso total por su condición de administrador
-- _Verificación pytest:_ `test_admin_without_grants_retrieves_nothing` — **a crear**
+- _Verificación pytest:_ `test_admin_without_grants_retrieves_nothing`
+  (`tests/unit/services/test_access_resolution.py`) — verificado a nivel del resolver, cuyo
+  `resolve_access` no toma `is_admin`: es la prueba de que el atajo no puede existir
 
 #### Scenario: el cambio afecta a todos los administradores
 
@@ -287,7 +289,7 @@ regla transversal; glosario "Gating por permiso"). El gating MUST aplicarse en *
 - **AND** tres conversaciones propias
 - **WHEN** se renderiza cada una
 - **THEN** ninguna expone la acción de compartir (UC-R5)
-- _Verificación vitest:_ `hides the share action in every conversation when the permission is off` — **a crear**
+- _Verificación vitest:_ `hides the share action in every conversation when the permission is off` (`test_hides_the_share_action_in_every_conversation_when_the_permission_is_off`, `ConversationListItemClient.test.tsx`)
 
 #### Scenario: permiso de ver consumo apagado → el dato no viaja en la respuesta
 

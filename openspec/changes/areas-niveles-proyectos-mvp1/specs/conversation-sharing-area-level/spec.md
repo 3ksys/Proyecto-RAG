@@ -185,7 +185,7 @@ NOT estar disponible en la UI en **ninguna** conversación (UC-R5), y el endpoin
 - **GIVEN** un usuario con `compartir_conversaciones` en `false` y varias conversaciones
 - **WHEN** se renderizan todas
 - **THEN** ninguna expone el control de compartir
-- _Verificación vitest:_ `hides the share action in every conversation when the permission is off` — **a crear** (compartido con `level-access-grants`)
+- _Verificación vitest:_ `hides the share action in every conversation when the permission is off` (`test_hides_the_share_action_in_every_conversation_when_the_permission_is_off`, `ConversationListItemClient.test.tsx`) (compartido con `level-access-grants`)
 
 #### Scenario: el endpoint de compartir responde 403 sin el permiso
 

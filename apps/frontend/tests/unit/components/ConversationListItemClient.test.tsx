@@ -23,6 +23,19 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { projectStore } from "@/stores/projectStore";
 import { ConversationListItemClient } from "@/components/molecules/ConversationListItemClient";
+import { useCan } from "@/lib/auth/useCan";
+
+// level-access-grants §gating-de-controles-por-permiso-en-dos-capas
+// (UC-R5): "Compartir" is gated by the named permission
+// `compartir_conversaciones`, resolved via useCan -- mocked here at the
+// module boundary exactly like CreateSourceForm.test.tsx's own
+// `useCan`/`gestionar_fuentes_propias` gate, so this file never needs a real
+// authStore claims shape.
+vi.mock("@/lib/auth/useCan", () => ({
+  useCan: vi.fn(),
+}));
+
+const mockUseCan = vi.mocked(useCan);
 
 vi.mock("@/components/molecules/ConversationInlineRenameField", () => ({
   ConversationInlineRenameField: (props: {
@@ -122,6 +135,9 @@ beforeEach(() => {
   // own `projectId` below. It is the value a wrong implementation would reach
   // for, so the tests can tell "read from the row" from "read from the store".
   projectStore.setState({ activeProjectId: "p-1" });
+  // Default ON: every existing test in this file opens the menu and expects
+  // "Compartir" to be there. Only the dedicated gate test below flips it off.
+  mockUseCan.mockReturnValue(true);
 });
 
 describe("ConversationListItemClient", () => {
@@ -319,6 +335,57 @@ describe("ConversationListItemClient", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(screen.getByTestId("share-flow")).toBeInTheDocument();
     expect(screen.getByTestId("share-flow-conversation-id").textContent).toBe("c-1");
+  });
+
+  // level-access-grants §gating-de-controles-por-permiso-en-dos-capas (UC-R5):
+  // "hides the share action in every conversation when the permission is off".
+  // Three of the caller's own rows, three menus opened, none exposes
+  // "Compartir" -- MUST NOT render, not merely render disabled or CSS-hidden
+  // (the requirement rules both of those out explicitly), so the assertion is
+  // `queryByRole` returning null, never a `disabled` check.
+  it("test_hides_the_share_action_in_every_conversation_when_the_permission_is_off", async () => {
+    mockUseCan.mockReturnValue(false);
+    const user = userEvent.setup();
+    render(
+      <>
+        <ConversationListItemClient
+          id="c-1"
+          title="Primera conversacion"
+          isSelected={false}
+          projectId={null}
+          scopeKind="general"
+          areaName={null}
+        />
+        <ConversationListItemClient
+          id="c-2"
+          title="Segunda conversacion"
+          isSelected={false}
+          projectId={null}
+          scopeKind="general"
+          areaName={null}
+        />
+        <ConversationListItemClient
+          id="c-3"
+          title="Tercera conversacion"
+          isSelected={false}
+          projectId={null}
+          scopeKind="general"
+          areaName={null}
+        />
+      </>,
+    );
+
+    for (const title of ["Primera conversacion", "Segunda conversacion", "Tercera conversacion"]) {
+      await user.click(screen.getByRole("button", { name: new RegExp(`más opciones.*${title}`, "i") }));
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: /compartir/i })).not.toBeInTheDocument();
+      // Close this row's menu before opening the next one -- each row owns its
+      // own open/closed state (containerRef-scoped), so nothing forces this,
+      // but it keeps the DOM at "one open menu" between iterations.
+      await user.click(screen.getByRole("button", { name: new RegExp(`más opciones.*${title}`, "i") }));
+    }
+
+    expect(mockUseCan).toHaveBeenCalledWith("compartir_conversaciones");
   });
 
   it("test_clicking_agregar_a_proyecto_closes_the_menu_and_mounts_the_picker", async () => {
