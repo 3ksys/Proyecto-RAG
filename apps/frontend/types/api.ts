@@ -898,6 +898,123 @@ export interface PutFolderLinkResponse {
 }
 
 // ---------------------------------------------------------------------------
+// A-FE.7 — GET /areas/{area_id} (api-endpoints §get-detalle-de-area)
+// ---------------------------------------------------------------------------
+
+/**
+ * Una de las 3 carpetas fijas, con su estado REAL de vinculación. Mirrors
+ * `AreaDetailFolderOut`.
+ *
+ * `drive_link` es `string | null` y NUNCA opcional — opcional volvería
+ * indistinguible "no está vinculada" de "el servidor no mandó el campo".
+ */
+export interface AreaDetailFolder {
+  id: string;
+  sensitivity: string;
+  drive_link: string | null;
+  linked: boolean;
+}
+
+/**
+ * Response de `GET /areas/{area_id}` — el detalle que `Area`/`ListAreasResponse`
+ * NO llevan a propósito. Mirrors `AreaDetailResponse`.
+ */
+export interface AreaDetailResponse {
+  id: string;
+  name: string;
+  folders: AreaDetailFolder[];
+  subareas: AreaSubarea[];
+}
+
+// ---------------------------------------------------------------------------
+// PR6-B-BE — Roles y Permisos write surface (PR6-B-FE la consume)
+// ---------------------------------------------------------------------------
+
+/** Body de los dos `PUT .../content-access/...` (nivel y admin). Mirrors `ContentAccessRequest`. */
+export interface ContentAccessRequest {
+  granted: boolean;
+}
+
+/** Response de los dos `PUT .../content-access/...`. Mirrors `ContentAccessResponse`. */
+export interface ContentAccessResponse {
+  area_id: string;
+  sensitivity: string;
+  granted: boolean;
+}
+
+/**
+ * Las 3 sensibilidades fijas de un Área, como booleanos independientes — SIN
+ * jerarquía (§3): `restringido: true` NO implica `publico_interno: true`.
+ * Mirrors `SensitivityAccessState`.
+ */
+export interface SensitivityAccessState {
+  publico_interno: boolean;
+  restringido: boolean;
+  confidencial: boolean;
+}
+
+/** Los 5 permisos de plataforma, en orden de catálogo. Mirrors `PlatformPermissionsState`. */
+export interface PlatformPermissionsState {
+  crear_proyectos: boolean;
+  compartir_conversaciones: boolean;
+  gestionar_fuentes_propias: boolean;
+  marcar_no_relevante: boolean;
+  ver_consumo: boolean;
+}
+
+/** Body de `PUT .../platform-permissions` — exactamente las 5 claves. Mirrors `PlatformPermissionsRequest`. */
+export type PlatformPermissionsRequest = PlatformPermissionsState;
+
+/** Response de `PUT`/`GET` de la configuración de un Nivel. Mirrors `PlatformPermissionsResponse`. */
+export type PlatformPermissionsResponse = PlatformPermissionsState;
+
+/** Una fila de la tabla paginada "acceso a otras áreas". Mirrors `OtherAreaAccessOut`. */
+export interface OtherAreaAccessOut {
+  area_id: string;
+  area_name: string;
+  access: SensitivityAccessState;
+}
+
+/**
+ * Response de `GET /areas/{area_id}/levels/{level_number}` — la pantalla de
+ * configuración completa de un Nivel en un request. Mirrors `GetLevelConfigResponse`.
+ */
+export interface GetLevelConfigResponse {
+  level_id: string;
+  area_id: string;
+  level_number: number;
+  platform_permissions: PlatformPermissionsState;
+  own_access: SensitivityAccessState;
+  other_areas: OtherAreaAccessOut[];
+  page: number;
+  page_size: number;
+  total: number;
+}
+
+/**
+ * Body de `PUT /admin/permissions` — los 5 destildables. `configurar_roles_y_permisos`
+ * (el mínimo, D5) está DELIBERADAMENTE ausente: es una constante del resolver,
+ * nunca un campo que el cliente pueda nombrar. Mirrors `AdminPermissionsRequest`.
+ */
+export interface AdminPermissionsRequest {
+  crear_editar_eliminar_areas: boolean;
+  vincular_carpetas_drive: boolean;
+  crear_editar_subareas: boolean;
+  crear_editar_desactivar_usuarios: boolean;
+  asignar_area_subarea_nivel: boolean;
+}
+
+/**
+ * Response de `PUT`/`GET /admin/permissions` — el catálogo COMPLETO de 6
+ * claves. `configurar_roles_y_permisos` SÍ está presente acá (a diferencia
+ * del request): la pantalla lo renderiza visualmente deshabilitado, siempre
+ * tildado, nunca ausente. Mirrors `AdminPermissionsResponse`.
+ */
+export interface AdminPermissionsResponse extends AdminPermissionsRequest {
+  configurar_roles_y_permisos: boolean;
+}
+
+// ---------------------------------------------------------------------------
 // Conversation sharing — POST /projects/{project_id}/conversations/{id}/share
 // (identity-authz-and-areas, design.md D10 — copy/snapshot, not shared access)
 // ---------------------------------------------------------------------------

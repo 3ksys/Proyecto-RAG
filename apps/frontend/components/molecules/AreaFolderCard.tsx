@@ -5,13 +5,11 @@
  * `2413:35248`/`2422:45947` — el MISMO componente en dos estados: uno mixto
  * con una carpeta "Pendiente", otro con las 3 "Vinculada").
  *
- * GAP DE BACKEND — leer `AreaDetail.tsx` antes de "corregir" este componente
- * -----------------------------------------------------------------------------
- * `linked` llega SIEMPRE como prop, nunca derivado acá: no existe ningún
- * endpoint que devuelva el estado real de una carpeta individual (ver el
- * docstring de `AreaDetail.tsx` para el gap completo, con evidencia
- * archivo:línea). Mientras ese endpoint no exista, el llamante pasa
- * `linked={false}` para las 3 — un placeholder honesto, no una lectura real.
+ * `linked` llega SIEMPRE como prop, nunca derivado acá: es el llamante
+ * (`AreaDetail.tsx`, vía `useAreaDetail()` / `GET /areas/{area_id}`,
+ * api-endpoints §get-detalle-de-area) quien resuelve el estado real de cada
+ * carpeta. Este componente sigue siendo puro presentación — no re-deriva ni
+ * refetchea nada por su cuenta.
  *
  * PURE: no hooks, no store reads, no HTTP calls.
  */
@@ -19,11 +17,7 @@
 export interface AreaFolderCardProps {
   /** Nombre legible de la sensibilidad (p. ej. "Confidencial"). */
   label: string;
-  /**
-   * Estado de vinculación — ver el docstring del módulo: hoy es SIEMPRE un
-   * placeholder (`false`), no una lectura real, porque el dato no existe en
-   * ningún endpoint de lectura todavía.
-   */
+  /** Estado de vinculación real de esta carpeta — resuelto por el llamante. */
   linked: boolean;
   onLinkClick: () => void;
 }

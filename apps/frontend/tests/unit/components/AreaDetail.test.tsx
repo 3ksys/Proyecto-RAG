@@ -1,74 +1,76 @@
 /**
- * AreaDetail.test.tsx — Strict TDD (RED first). PR6-A-FE, unidad A-FE.2.
+ * AreaDetail.test.tsx — Strict TDD (RED first). PR6-A-FE, unidad A-FE.2, y
+ * A-FE.8 (cablear al detalle real, agregado el 2026-09-06).
  *
  * Figma frames `2413:35248` (estado mixto: una carpeta "Pendiente") y
  * `2422:45947` (las 3 "Vinculada") — EL MISMO COMPONENTE en dos estados, no
- * dos pantallas (tasks.md, cluster PR6-A-FE). 3 tarjetas de carpeta (P/R/C) +
- * lista de subáreas.
+ * dos pantallas (tasks.md, cluster PR6-A-FE).
  *
- * GAP DE BACKEND DOCUMENTADO — leer antes de tocar este archivo
- * -----------------------------------------------------------------
- * No existe ningún endpoint `GET` que devuelva el `drive_link` o el estado
- * VINCULADA/PENDIENTE de una carpeta individual: `GET /areas`
- * (api-endpoints:814-816) declara explícitamente que MUST NOT llevar ese
- * detalle ("ese detalle es del endpoint de detalle de Área"), y
- * `apps/backend/src/mobeats_kb/api/routers/areas.py` no tiene ninguna ruta
- * `GET /areas/{area_id}` ni `GET .../folders` (verificado por grep de
- * `@router.` — sólo existen `GET/POST/PATCH/DELETE /areas`,
- * `POST/PATCH/DELETE /subareas` y `PUT .../folders/{sensitivity}/link`).
- * `AreaDetail.tsx` NO PUEDE reflejar el estado real de cada carpeta con los
- * datos de hoy: las 3 tarjetas se renderizan con un estado "Pendiente" fijo
- * hasta que exista una unidad de backend que lo exponga (reportado en el
- * apply-progress de este cluster). Este test verifica lo que SÍ es correcto
- * hoy — que las 3 tarjetas y la lista de subáreas renderizan — no el estado
- * de vinculación real de cada una.
+ * A-FE.8 — YA NO HAY GAP DE BACKEND
+ * -----------------------------------
+ * `GET /areas/{area_id}` (A-FE.7, api-endpoints §get-detalle-de-area) ahora
+ * expone el detalle por carpeta (sensitivity, drive_link, linked). Este
+ * componente consume `useAreaDetail(areaId)` en vez de derivar el nombre y
+ * las sub-áreas de `useAreas()` — y las 3 tarjetas reflejan el estado REAL de
+ * cada carpeta, no un placeholder fijo.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-vi.mock("@/lib/api/useAreas", () => ({ useAreas: vi.fn() }));
+vi.mock("@/lib/api/useAreaDetail", () => ({ useAreaDetail: vi.fn() }));
 vi.mock("@/lib/api/useCreateSubarea", () => ({ useCreateSubarea: vi.fn() }));
 vi.mock("@/lib/api/useLinkFolder", () => ({ useLinkFolder: vi.fn() }));
 
 import { AreaDetail } from "@/components/organisms/AreaDetail";
-import { useAreas } from "@/lib/api/useAreas";
+import { useAreaDetail } from "@/lib/api/useAreaDetail";
 import { useCreateSubarea } from "@/lib/api/useCreateSubarea";
 import { useLinkFolder } from "@/lib/api/useLinkFolder";
-import type { Area } from "@/types/api";
+import type { AreaDetailResponse } from "@/types/api";
 
-const mockUseAreas = vi.mocked(useAreas);
+const mockUseAreaDetail = vi.mocked(useAreaDetail);
 const mockUseCreateSubarea = vi.mocked(useCreateSubarea);
 const mockUseLinkFolder = vi.mocked(useLinkFolder);
 
-function buildAreas(): Area[] {
-  return [
-    {
-      id: "a-tech",
-      name: "Tecnología",
-      levels: [{ id: "l-tech-1", level_number: 1, alias: null }],
-      subareas: [
-        { id: "s-plataforma", name: "Plataforma" },
-        { id: "s-datos", name: "Datos" },
-      ],
-      folders_linked_count: 1,
-    },
-  ];
+function buildDetail(overrides?: Partial<AreaDetailResponse>): AreaDetailResponse {
+  return {
+    id: "a-tech",
+    name: "Tecnología",
+    folders: [
+      { id: "f-p", sensitivity: "publico_interno", drive_link: null, linked: false },
+      { id: "f-r", sensitivity: "restringido", drive_link: null, linked: false },
+      {
+        id: "f-c",
+        sensitivity: "confidencial",
+        drive_link: "https://drive.google.com/drive/folders/tech-confidencial",
+        linked: true,
+      },
+    ],
+    subareas: [
+      { id: "s-plataforma", name: "Plataforma" },
+      { id: "s-datos", name: "Datos" },
+    ],
+    ...overrides,
+  };
 }
 
 function setupMocks(overrides?: {
-  areas?: Area[];
+  detail?: AreaDetailResponse;
   isLoading?: boolean;
   isError?: boolean;
+  errorStatus?: number;
   createSubareaMutate?: ReturnType<typeof vi.fn>;
   linkFolderMutate?: ReturnType<typeof vi.fn>;
 }) {
-  mockUseAreas.mockReturnValue({
-    data: overrides?.isError ? undefined : (overrides?.areas ?? buildAreas()),
+  mockUseAreaDetail.mockReturnValue({
+    data: overrides?.isError ? undefined : (overrides?.detail ?? buildDetail()),
     isLoading: overrides?.isLoading ?? false,
     isError: overrides?.isError ?? false,
-  } as unknown as ReturnType<typeof useAreas>);
+    error: overrides?.isError
+      ? { status: overrides?.errorStatus ?? 404, name: "ApiError" }
+      : null,
+  } as unknown as ReturnType<typeof useAreaDetail>);
 
   mockUseCreateSubarea.mockReturnValue({
     mutateAsync: overrides?.createSubareaMutate ?? vi.fn().mockResolvedValue(undefined),
@@ -110,6 +112,41 @@ describe("AreaDetail — composition", () => {
   });
 });
 
+describe("AreaDetail — real per-folder link state (A-FE.8)", () => {
+  it("test_area_detail_renders_the_real_linked_state_of_each_folder", () => {
+    render(<AreaDetail areaId="a-tech" />);
+
+    const statuses = screen.getAllByTestId("area-folder-card-status");
+    // Público interno, Restringido: Pendiente. Confidencial: Vinculada.
+    expect(statuses[0]).toHaveTextContent("Pendiente");
+    expect(statuses[1]).toHaveTextContent("Pendiente");
+    expect(statuses[2]).toHaveTextContent("Vinculada");
+  });
+
+  it("test_area_detail_clicking_an_unlinked_folder_opens_link_folder_modal_in_unlinked_state", async () => {
+    const user = userEvent.setup();
+    render(<AreaDetail areaId="a-tech" />);
+
+    const cards = screen.getAllByTestId("area-folder-card");
+    await user.click(within(cards[0]).getByRole("button"));
+
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "Vincular carpeta" })).toBeInTheDocument();
+    expect(within(dialog).queryByText("Vinculada")).not.toBeInTheDocument();
+  });
+
+  it("test_area_detail_clicking_a_linked_folder_opens_edit_folder_modal_prefilled_with_the_real_link", async () => {
+    const user = userEvent.setup();
+    render(<AreaDetail areaId="a-tech" />);
+
+    const cards = screen.getAllByTestId("area-folder-card");
+    await user.click(within(cards[2]).getByRole("button"));
+
+    expect(screen.getByRole("heading", { name: "Editar carpeta" })).toBeInTheDocument();
+    expect(screen.getByDisplayValue("https://drive.google.com/drive/folders/tech-confidencial")).toBeInTheDocument();
+  });
+});
+
 describe("AreaDetail — loading and not-found states", () => {
   it("test_area_detail_renders_a_loading_indicator_while_fetching", () => {
     setupMocks({ isLoading: true });
@@ -118,6 +155,7 @@ describe("AreaDetail — loading and not-found states", () => {
   });
 
   it("test_area_detail_renders_a_not_found_message_for_an_unknown_area_id", () => {
+    setupMocks({ isError: true, errorStatus: 404 });
     render(<AreaDetail areaId="not-a-real-id" />);
     expect(screen.getByText(/no encontramos esta área/i)).toBeInTheDocument();
   });

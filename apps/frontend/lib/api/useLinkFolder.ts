@@ -21,6 +21,11 @@
  * Invalidates `["areas"]` on success: aunque `GET /areas` MUST NOT llevar el
  * link en sí (ver `Area.folders_linked_count` en `types/api.ts`), SÍ lleva el
  * conteo agregado que esta mutación cambia.
+ *
+ * También invalida `["areaDetail", areaId]` (A-FE.7/A-FE.8): ese SÍ lleva el
+ * link y el `linked` por carpeta, así que sin esta invalidación
+ * `AreaDetail.tsx` seguiría mostrando el estado anterior después de vincular
+ * o cambiar un link.
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -44,8 +49,9 @@ export function useLinkFolder() {
         { method: "PUT", body: JSON.stringify(body) }
       );
     },
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ["areas"] });
+      queryClient.invalidateQueries({ queryKey: ["areaDetail", variables.areaId] });
     },
   });
 }

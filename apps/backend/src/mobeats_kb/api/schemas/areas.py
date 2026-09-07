@@ -192,3 +192,41 @@ class PutFolderLinkResponse(BaseModel):
     area_id: str
     sensitivity: str
     drive_link: str
+
+
+# ---------------------------------------------------------------------------
+# A-FE.7 — GET /areas/{area_id} (api-endpoints §get-detalle-de-area)
+# ---------------------------------------------------------------------------
+
+
+class AreaDetailFolderOut(BaseModel):
+    """Una de las 3 carpetas fijas, con su estado REAL de vinculacion.
+
+    A diferencia de `AreaFolderOut` (la forma de `POST /areas`, donde
+    ``drive_link`` es lo unico que hace falta), este endpoint agrega
+    ``linked`` -- el booleano que `get-areas-catalogo-asignable-...` excluye
+    a proposito del catalogo y difiere a "el endpoint de detalle de Area".
+
+    ``drive_link`` MUST ser ``string | null`` y NUNCA opcional: opcional
+    volveria indistinguible "no esta vinculada" de "el servidor no mando el
+    campo" (mismo argumento que `project_id` en la proyeccion de
+    conversaciones).
+    """
+
+    id: str
+    sensitivity: str
+    drive_link: str | None = None
+    linked: bool
+
+
+class AreaDetailResponse(BaseModel):
+    """``GET /areas/{area_id}`` -- el detalle que el catalogo NO lleva.
+
+    Las 3 carpetas MUST venir siempre las 3, incluso sin vincular
+    (`areas-folders-levels`: una carpeta sin vincular no es estado de error).
+    """
+
+    id: str
+    name: str
+    folders: list[AreaDetailFolderOut]
+    subareas: list[AreaSubareaOut]

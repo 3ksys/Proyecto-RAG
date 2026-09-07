@@ -1,4 +1,5 @@
-"""Integration: la superficie de escritura de Areas (PR6-A-BE, 7 unidades).
+"""Integration: la superficie de escritura de Areas (PR6-A-BE, 7 unidades) y el
+detalle de Area (A-FE.7, backend, agregado el 2026-09-06 sobre este mismo archivo).
 
 Spec: api-endpoints
   §post-areas-crea-area-con-tres-carpetas-y-tres-niveles (A-BE.1)
@@ -8,6 +9,10 @@ Spec: api-endpoints
   §put-carpetas-vincula-o-cambia-el-link-de-drive (A-BE.7)
   §get-areas-catalogo-asignable-con-niveles-y-subareas (folders_linked_count,
   agregado al mismo endpoint por A-BE)
+  §get-detalle-de-area (A-FE.7) — `GET /areas/{area_id}`: el detalle por
+  carpeta (sensitivity, drive_link, linked) que `get-areas` excluye a
+  propósito. Cierra la referencia colgada que la propia fase de spec de PR6
+  dejó (ver el requirement, agregado el 2026-09-06).
 
 STRICT TDD: escrito PRIMERO (RED) — ninguna de estas rutas existia en
 ``api/routers/areas.py`` antes de este cambio (una unica ruta, ``GET
@@ -679,3 +684,67 @@ def test_get_areas_returns_folders_linked_count_per_area(make_client: Any) -> No
     after = client.get("/areas", headers=_BEARER).json()
     tech2 = next(a for a in after["areas"] if a["id"] == area["id"])
     assert tech2["folders_linked_count"] == 2
+
+
+# ---------------------------------------------------------------------------
+# A-FE.7 — GET /areas/{area_id} — el detalle por carpeta (api-endpoints
+# §get-detalle-de-area). Cierra la referencia colgada que `get-areas` deja
+# ("ese detalle es del endpoint de detalle de Area", que hasta acá no existia).
+# ---------------------------------------------------------------------------
+
+
+def test_get_area_detail_returns_three_folders_with_real_link_state(make_client: Any) -> None:
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _MANAGE_SUBAREAS, _ASSIGN_SUBJECT))
+    area = client.post("/areas", json={"name": "Detalle Con Vinculo"}, headers=_BEARER).json()
+    client.put(
+        f"/areas/{area['id']}/folders/C/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/confidencial"},
+        headers=_BEARER,
+    )
+
+    resp = client.get(f"/areas/{area['id']}", headers=_BEARER)
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    body = resp.json()
+    assert len(body["folders"]) == 3, (
+        "las 3 carpetas fijas MUST venir siempre, incluso sin vincular"
+    )
+
+    by_sensitivity = {f["sensitivity"]: f for f in body["folders"]}
+    assert by_sensitivity["confidencial"]["linked"] is True
+    assert (
+        by_sensitivity["confidencial"]["drive_link"]
+        == "https://drive.google.com/drive/folders/confidencial"
+    )
+    assert by_sensitivity["publico_interno"]["linked"] is False
+    assert by_sensitivity["publico_interno"]["drive_link"] is None
+    assert by_sensitivity["restringido"]["linked"] is False
+    assert by_sensitivity["restringido"]["drive_link"] is None
+
+
+def test_get_area_detail_of_a_fresh_area_lists_three_unlinked_folders(make_client: Any) -> None:
+    client = make_client((_MANAGE_AREAS, _ASSIGN_SUBJECT))
+    area = client.post("/areas", json={"name": "Detalle Sin Vinculo"}, headers=_BEARER).json()
+
+    resp = client.get(f"/areas/{area['id']}", headers=_BEARER)
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    body = resp.json()
+    assert len(body["folders"]) == 3
+    assert all(f["linked"] is False for f in body["folders"])
+    assert all(f["drive_link"] is None for f in body["folders"])
+    assert body["id"] == area["id"]
+    assert body["name"] == "Detalle Sin Vinculo"
+    assert body["subareas"] == []
+
+
+def test_get_area_detail_without_permission_returns_403(make_client: Any) -> None:
+    # El sujeto tiene _ASSIGN_SUBJECT (gate de GET /areas) pero NO
+    # `crear_editar_eliminar_areas` (gate de este endpoint, igual que `get-areas`).
+    client = make_client((_ASSIGN_SUBJECT,))
+    resp = client.get(f"/areas/{uuid.uuid4()}", headers=_BEARER)
+    assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
+
+
+def test_get_area_detail_unknown_area_returns_404(make_client: Any) -> None:
+    client = make_client((_MANAGE_AREAS,))
+    resp = client.get(f"/areas/{uuid.uuid4()}", headers=_BEARER)
+    assert resp.status_code == 404, f"Expected 404, got {resp.status_code}: {resp.text}"

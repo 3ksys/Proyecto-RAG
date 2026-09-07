@@ -883,22 +883,34 @@ pasa; con `KB_REQUIRE_INTEGRATION=1` un salteo es un fallo.
 - [x] A-FE.5 — `LinkFolderModal.tsx`, 3 estados por prop `state`. 6/6 tests
       (`LinkFolderModal.test.tsx`).
 - [x] A-FE.6
-- [ ] A-FE.7 — backend `GET /areas/{area_id}`: el detalle por carpeta (sensitivity, drive_link, linked).
-      Spec: `api-endpoints` §`get-detalle-de-area`, agregado el 2026-09-06 para cerrar una referencia
-      colgada que dejo la propia fase de spec de PR6 -- `get-areas` difiere el detalle a "el endpoint de
-      detalle de Area" y ese endpoint nunca se especifico ni se construyo.
-- [ ] A-FE.8 — cablear `AreaDetail`/`AreaFolderCard` al detalle real.
-      Hoy renderizan un placeholder honesto con `linked=false` en las 3 carpetas, porque no habia de
-      donde sacar el dato. Derivarlo de `folders_linked_count` habria sido inventarlo: el conteo dice
-      CUANTAS estan vinculadas, no CUALES. — `EditFolderModal.tsx`, mismo `PUT` que A-FE.5 via `useLinkFolder.ts`
-      compartido. 6/6 tests (`EditFolderModal.test.tsx`).
+- [x] A-FE.7 — backend `GET /areas/{area_id}`: el detalle por carpeta (sensitivity, drive_link, linked).
+      Spec: `api-endpoints` §`get-detalle-de-area`. 4/4 tests nuevos en `test_areas_write_surface.py`
+      (`test_get_area_detail_returns_three_folders_with_real_link_state`,
+      `test_get_area_detail_of_a_fresh_area_lists_three_unlinked_folders`,
+      `test_get_area_detail_without_permission_returns_403`,
+      `test_get_area_detail_unknown_area_returns_404`), 23/23 del archivo completo verdes.
+      Gateado con `crear_editar_eliminar_areas`, mismo precedente que `get-areas`.
+- [x] A-FE.8 — cablear `AreaDetail`/`AreaFolderCard` al detalle real via `useAreaDetail()`
+      (`GET /areas/{area_id}`). Las 3 tarjetas reflejan el `linked` real; una carpeta vinculada
+      abre `EditFolderModal` precargado con su `drive_link`, una sin vincular abre `LinkFolderModal`
+      en `state="unlinked"`. `useLinkFolder` invalida tambien `["areaDetail", areaId]`.
+      9/9 tests (`AreaDetail.test.tsx`, reescrito).
 
 **PR6-B-FE** — pantallas de Roles y permisos (4 unidades)
 
-- [ ] B-FE.1
-- [ ] B-FE.2
-- [ ] B-FE.3
-- [ ] B-FE.4
+- [x] B-FE.1 — `RolesList.tsx` + `app/(app)/roles-permissions/page.tsx`: lista por area (`943:23078`),
+      banner a `/areas`, boton "Configuracion Admin" a `/roles-permissions/admin`. 4/4 tests
+      (`RolesList.test.tsx`).
+- [x] B-FE.2 — `RoleAreaDetail.tsx` + `app/(app)/roles-permissions/area/[areaId]/page.tsx`: tabs
+      Nivel 1/2/3 contra `useLevelConfig` (`GET /areas/{area_id}/levels/{level_number}`), edicion de
+      P/R/C propias via `usePutLevelContentAccess`. 3/3 tests (`RoleAreaDetail.test.tsx`).
+- [x] B-FE.3 — `ContentAccessMatrix.tsx` (tabla Area x P/R/C para otras areas, paginada/buscable) +
+      `PlatformPermissionsPanel.tsx` (los 5 permisos). 4/4 + 3/3 tests
+      (`ContentAccessMatrix.test.tsx`, `PlatformPermissionsPanel.test.tsx`).
+- [x] B-FE.4 — `RoleAdminDetail.tsx` + `app/(app)/roles-permissions/admin/page.tsx` (UC-R2b): los 6
+      permisos de administracion, el minimo (`configurar_roles_y_permisos`) siempre tildado y
+      `disabled`, NUNCA incluido en el body del `PUT` (`AdminPermissionsRequest` no declara el campo).
+      3/3 tests (`RoleAdminDetail.test.tsx`).
 
 **PR6-C** — regresiones de Home/Sidebar/menu (4 unidades)
 

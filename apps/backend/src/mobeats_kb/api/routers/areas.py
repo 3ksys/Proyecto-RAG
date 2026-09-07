@@ -85,6 +85,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from mobeats_kb.api.dependencies.rbac import require_org
 from mobeats_kb.api.schemas.areas import (
+    AreaDetailFolderOut,
+    AreaDetailResponse,
     AreaFolderOut,
     AreaLevelOut,
     AreaOut,
@@ -301,6 +303,15 @@ _SELECT_FOLDER_SQL = text(
     "WHERE area_id = :area_id AND sensitivity = :sensitivity"
 )
 _UPDATE_FOLDER_LINK_SQL = text("UPDATE collections SET drive_link = :drive_link WHERE id = :id")
+
+# A-FE.7 — GET /areas/{area_id} (api-endpoints §get-detalle-de-area).
+_SELECT_AREA_FOLDERS_SQL = text(
+    "SELECT id, sensitivity, drive_link FROM collections "
+    "WHERE area_id = :area_id AND sensitivity IS NOT NULL"
+)
+_SELECT_SUBAREAS_FOR_AREA_SQL = text(
+    "SELECT id, name FROM subareas WHERE area_id = :area_id ORDER BY name"
+)
 
 
 @router.post(
@@ -657,4 +668,72 @@ async def put_folder_link(
         area_id=area_id,
         sensitivity=sensitivity_enum.value,
         drive_link=body.drive_link,
+    )
+
+
+@router.get(
+    "/areas/{area_id}",
+    response_model=AreaDetailResponse,
+    summary="Detail of one Area — its 3 folders with real link state, and its subareas",
+    tags=["areas"],
+    responses={
+        **_AUTH_RESPONSES,
+        404: {"model": ProblemDetail, "description": "No such area for this organization"},
+    },
+)
+async def get_area_detail(
+    area_id: str,
+    claims: Claims = Depends(require_org(_MANAGE_AREAS)),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> AreaDetailResponse:
+    """spec api-endpoints §get-detalle-de-area.
+
+    Cierra la referencia colgada que la propia fase de spec de PR6 dejo:
+    `get-areas-catalogo-asignable-con-niveles-y-subareas` excluye a proposito
+    el link y la sensibilidad de cada carpeta y las difiere a "el endpoint de
+    detalle de Area" -- este es ese endpoint.
+
+    Gateado con `crear_editar_eliminar_areas` (NO `asignar_area_subarea_nivel`,
+    la clave de `GET /areas`): es el permiso de la superficie que esta lectura
+    alimenta -- la pantalla de administracion de Areas -- siguiendo el mismo
+    precedente que `get-areas` (gatear con el permiso de la operacion a la que
+    alimenta, no con uno de lectura generico).
+
+    Las 3 carpetas se recorren en el orden de `Sensitivity` (P, R, C) -- el
+    MISMO orden en que `POST /areas` las crea y en que el frontend las dibuja
+    (`AreaDetail.tsx`'s `FIXED_FOLDERS`) -- para que un cliente no tenga que
+    reordenar por su cuenta.
+    """
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+
+        area = (await conn.execute(_SELECT_AREA_SQL, {"id": area_id})).first()
+        if area is None:
+            raise HTTPException(404, detail="No such area.")
+
+        folder_rows = (await conn.execute(_SELECT_AREA_FOLDERS_SQL, {"area_id": area_id})).all()
+        subarea_rows = (
+            await conn.execute(_SELECT_SUBAREAS_FOR_AREA_SQL, {"area_id": area_id})
+        ).all()
+
+    folders_by_sensitivity = {str(row.sensitivity): row for row in folder_rows}
+    folders = [
+        AreaDetailFolderOut(
+            id=str(folders_by_sensitivity[sensitivity.value].id),
+            sensitivity=sensitivity.value,
+            drive_link=(
+                None
+                if folders_by_sensitivity[sensitivity.value].drive_link is None
+                else str(folders_by_sensitivity[sensitivity.value].drive_link)
+            ),
+            linked=folders_by_sensitivity[sensitivity.value].drive_link is not None,
+        )
+        for sensitivity in Sensitivity
+        if sensitivity.value in folders_by_sensitivity
+    ]
+    subareas = [AreaSubareaOut(id=str(row.id), name=str(row.name)) for row in subarea_rows]
+
+    return AreaDetailResponse(
+        id=str(area.id), name=str(area.name), folders=folders, subareas=subareas
     )
