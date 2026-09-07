@@ -236,7 +236,6 @@ que responda 403 a **todo** scope de área satisface el escenario del fantasma y
 - **THEN** HTTP 200 con `conversation_id` y `message_id`
 - **AND** quedó exactamente una fila nueva en `conversations` y una en `conversation_messages`
 - _Verificación pytest:_ `test_post_query_with_a_granted_existing_area_returns_200_and_writes_the_turn`
-  — **a crear**
 
 #### Scenario: el payload MUST NOT aceptar project_id como eje de autorización
 
@@ -250,7 +249,7 @@ vería, que es exactamente la forma del defecto que este cambio existe para cerr
 - **THEN** el `project_id` no tiene ningún efecto sobre la autorización ni sobre el conjunto
   recuperado — la respuesta es la misma que sin ese campo
 - **AND** en ninguna respuesta el `project_id` enviado aparece reflejado
-- _Verificación pytest:_ `test_post_query_ignores_a_project_id_in_the_body` — **a crear**
+- _Verificación pytest:_ `test_post_query_ignores_a_project_id_in_the_body`
 
 ---
 
@@ -392,7 +391,7 @@ rol `viewer`.)
 - **AND** un llamante de `Tecnología` Nivel 1
 - **WHEN** se consulta el directorio en modo buscador de destinatarios
 - **THEN** el payload contiene solo usuarios de `Tecnología` Nivel 1
-- _Verificación pytest:_ `test_share_recipient_search_filters_server_side` — **a crear** (compartido con `conversation-sharing-area-level`)
+- _Verificación pytest:_ `test_share_recipient_search_filters_server_side` (compartido con `conversation-sharing-area-level`)
 
 ---
 
@@ -459,21 +458,21 @@ ejemplo del escenario feliz.)
 - **WHEN** `POST /users` con nombre, apellido y email, sin la marca de administrador y sin Área, Sub-área ni Nivel
 - **THEN** HTTP 201, la fila queda `status='pending'` sin sujeto, y el payload devuelve el sujeto vacío (`is_admin: false` y los cinco campos restantes en `null`)
 - **AND** la verificación de coherencia contra la base MUST NOT ejecutarse: correrla con los tres en `NULL` devuelve cero filas, o sea un 422 permanente
-- _Verificación pytest:_ `test_post_users_creates_a_member_without_any_subject` — **a crear**
+- _Verificación pytest:_ `test_post_users_creates_a_member_without_any_subject`
 
 #### Scenario: crear un Miembro con el par y sin Sub-área devuelve 201
 
 - **GIVEN** un administrador con el permiso concedido
 - **WHEN** `POST /users` sin la marca de administrador, con Área y Nivel, y sin Sub-área
 - **THEN** HTTP 201 y el sujeto devuelto lleva Área y Nivel resueltos con `subarea_id`/`subarea_name` en `null`
-- _Verificación pytest:_ `test_post_users_creates_a_member_with_the_pair_and_no_subarea` — **a crear**
+- _Verificación pytest:_ `test_post_users_creates_a_member_with_the_pair_and_no_subarea`
 
 #### Scenario: crear un administrador no acepta Área ni Nivel
 
 - **GIVEN** un administrador con el permiso concedido
 - **WHEN** `POST /users` con la marca de administrador **y** un Área o un Nivel en el cuerpo
 - **THEN** la respuesta es 422 en `application/problem+json`
-- _Verificación pytest:_ `test_post_users_admin_rejects_area_and_level` — **a crear**
+- _Verificación pytest:_ `test_post_users_admin_rejects_area_and_level`
 
 #### Scenario: un par (Área, Nivel) incompleto es 422 nombrando el campo que falta
 
@@ -485,21 +484,21 @@ ejemplo del escenario feliz.)
 - **GIVEN** un administrador con el permiso concedido
 - **WHEN** `POST /users` sin la marca de administrador, con Área, sin Nivel y sin Sub-área
 - **THEN** 422 en `application/problem+json` y el detalle nombra `level_id`
-- _Verificación pytest:_ `test_post_users_rejects_an_area_without_its_level` — **a crear**
+- _Verificación pytest:_ `test_post_users_rejects_an_area_without_its_level`
 
 #### Scenario: un Nivel sin su Área es 422 nombrando el campo que falta
 
 - **GIVEN** un administrador con el permiso concedido
 - **WHEN** `POST /users` sin la marca de administrador, con Nivel, sin Área y sin Sub-área
 - **THEN** 422 en `application/problem+json` y el detalle nombra `area_id`
-- _Verificación pytest:_ `test_post_users_rejects_a_level_without_its_area` — **a crear**
+- _Verificación pytest:_ `test_post_users_rejects_a_level_without_its_area`
 
 #### Scenario: una Sub-área sin el par (Área, Nivel) es 422
 
 - **GIVEN** un administrador con el permiso concedido
 - **WHEN** `POST /users` sin la marca de administrador, con Sub-área y sin Área ni Nivel
 - **THEN** 422 en `application/problem+json` y el detalle nombra `area_id` y `level_id`
-- _Verificación pytest:_ `test_post_users_rejects_a_subarea_without_the_area_and_level_pair` — **a crear**
+- _Verificación pytest:_ `test_post_users_rejects_a_subarea_without_the_area_and_level_pair`
 
 #### Scenario: una Sub-área declarada que no existe es 422, no 500
 
@@ -512,7 +511,7 @@ ejemplo del escenario feliz.)
 - **GIVEN** un administrador con el permiso concedido
 - **WHEN** `POST /users` con Área, Nivel y un `subarea_id` que no existe
 - **THEN** 422, nunca 500, y no se escribe ninguna fila
-- _Verificación pytest:_ `test_post_users_rejects_a_subarea_that_does_not_exist_with_422_not_500` — **a crear**
+- _Verificación pytest:_ `test_post_users_rejects_a_subarea_that_does_not_exist_with_422_not_500`
 
 #### Scenario: un Área o un Nivel desconocidos son 422, no 500
 
@@ -592,7 +591,7 @@ la pantalla que asigna y la que lista no lean dos formas del mismo hecho.
   `asignar_area_subarea_nivel`
 - **WHEN** `PATCH /users/{user_id}`
 - **THEN** HTTP 403 en `application/problem+json`
-- _Verificación pytest:_ `test_patch_users_without_the_assignment_permission_returns_403` — **a crear**
+- _Verificación pytest:_ `test_patch_users_without_the_assignment_permission_returns_403`
 
 > El llamante **es** Admin y **sí** tiene la gestión de usuarios: el único eje que falla es la clave
 > de asignación. Con un llamante que no fuera Admin, el 403 llegaría por la disyunción de sujetos y
@@ -605,8 +604,8 @@ la pantalla que asigna y la que lista no lean dos formas del mismo hecho.
 - **THEN** HTTP 200, el payload lleva el sujeto resuelto (nombres de Área y Sub-área, número y alias
   del Nivel) y la fila queda persistida con ese Nivel y esa Sub-área
 - **AND** la escritura MUST NOT nombrar `is_admin` ni `status`
-- _Verificación pytest:_ `test_patch_users_assigns_the_area_and_level_pair_to_an_existing_user` — **a crear**
-- _Verificación pytest:_ `test_patch_users_assigns_the_subject_and_the_row_is_persisted` — **a crear** (integración, Postgres real: que el `UPDATE` persista y que `users_subject_shape` no lo rechace son propiedades del motor, y contra un doble un CHECK que rechazara la escritura sería invisible)
+- _Verificación pytest:_ `test_patch_users_assigns_the_area_and_level_pair_to_an_existing_user`
+- _Verificación pytest:_ `test_patch_users_assigns_the_subject_and_the_row_is_persisted` (integración, Postgres real: que el `UPDATE` persista y que `users_subject_shape` no lo rechace son propiedades del motor, y contra un doble un CHECK que rechazara la escritura sería invisible)
 
 #### Scenario: el cuerpo vacío retira el sujeto
 
@@ -614,15 +613,15 @@ la pantalla que asigna y la que lista no lean dos formas del mismo hecho.
 - **WHEN** `PATCH /users/{user_id}` con `{}`
 - **THEN** HTTP 200, el sujeto devuelto está vacío, y las dos columnas quedan en `NULL`
 - **AND** la verificación de coherencia MUST NOT ejecutarse
-- _Verificación pytest:_ `test_patch_users_clears_the_subject_when_the_body_carries_no_ids` — **a crear**
-- _Verificación pytest:_ `test_patch_users_clearing_the_subject_persists_the_nulls` — **a crear** (integración)
+- _Verificación pytest:_ `test_patch_users_clears_the_subject_when_the_body_carries_no_ids`
+- _Verificación pytest:_ `test_patch_users_clearing_the_subject_persists_the_nulls` (integración)
 
 #### Scenario: un usuario inexistente es 404 y no escribe nada
 
 - **GIVEN** un administrador con el permiso
 - **WHEN** `PATCH /users/{user_id}` con un id que no existe
 - **THEN** HTTP 404 en `application/problem+json` y ningún `UPDATE`
-- _Verificación pytest:_ `test_patch_users_unknown_user_returns_404_without_writing` — **a crear**
+- _Verificación pytest:_ `test_patch_users_unknown_user_returns_404_without_writing`
 
 > **Este escenario necesita una aserción de no-vacuidad, y se descubrió midiéndolo.** El test pasaba
 > con la ruta todavía inexistente: Starlette responde 404 cuando **ninguna** ruta matchea, así que
@@ -635,14 +634,14 @@ la pantalla que asigna y la que lista no lean dos formas del mismo hecho.
 - **GIVEN** un administrador con el permiso
 - **WHEN** `PATCH /users/{user_id}` con Área, sin Nivel y sin Sub-área
 - **THEN** 422 y el detalle nombra `level_id`
-- _Verificación pytest:_ `test_patch_users_rejects_an_area_without_its_level` — **a crear**
+- _Verificación pytest:_ `test_patch_users_rejects_an_area_without_its_level`
 
 #### Scenario: un Nivel sin su Área es 422 nombrando el campo que falta
 
 - **GIVEN** un administrador con el permiso
 - **WHEN** `PATCH /users/{user_id}` con Nivel, sin Área y sin Sub-área
 - **THEN** 422 y el detalle nombra `area_id`
-- _Verificación pytest:_ `test_patch_users_rejects_a_level_without_its_area` — **a crear**
+- _Verificación pytest:_ `test_patch_users_rejects_a_level_without_its_area`
 
 #### Scenario: una Sub-área de otra Área es 422 y no escribe nada
 
@@ -650,22 +649,22 @@ la pantalla que asigna y la que lista no lean dos formas del mismo hecho.
   de Áreas distintas
 - **WHEN** `PATCH /users/{user_id}`
 - **THEN** 422, nunca 500, y la fila queda con el sujeto que tenía
-- _Verificación pytest:_ `test_patch_users_rejects_a_subarea_from_another_area` — **a crear**
-- _Verificación pytest:_ `test_patch_users_rejects_a_foreign_subarea_with_both_composite_fks_satisfied` — **a crear** (integración: la Sub-área foránea es de la MISMA organización, así que `(subarea_id, org_id)` la acepta; lo único que la rechaza es la comparación del handler. Contra un doble esa propiedad no se puede afirmar, habría que creerle al fixture)
+- _Verificación pytest:_ `test_patch_users_rejects_a_subarea_from_another_area`
+- _Verificación pytest:_ `test_patch_users_rejects_a_foreign_subarea_with_both_composite_fks_satisfied` (integración: la Sub-área foránea es de la MISMA organización, así que `(subarea_id, org_id)` la acepta; lo único que la rechaza es la comparación del handler. Contra un doble esa propiedad no se puede afirmar, habría que creerle al fixture)
 
 #### Scenario: el objetivo es un administrador -> 422 y ningún UPDATE
 
 - **GIVEN** un administrador con el permiso
 - **WHEN** `PATCH /users/{user_id}` donde ese usuario es administrador
 - **THEN** 422 con la causa nombrada, y ningún `UPDATE`
-- _Verificación pytest:_ `test_patch_users_refuses_to_assign_a_subject_to_an_administrator` — **a crear**
+- _Verificación pytest:_ `test_patch_users_refuses_to_assign_a_subject_to_an_administrator`
 
 #### Scenario: un cuerpo que intenta cambiar el tipo de sujeto es 422
 
 - **GIVEN** un administrador con el permiso
 - **WHEN** `PATCH /users/{user_id}` con un campo `is_admin` en el cuerpo
 - **THEN** 422 y ningún `UPDATE`
-- _Verificación pytest:_ `test_patch_users_rejects_a_body_that_tries_to_change_the_subject_type` — **a crear**
+- _Verificación pytest:_ `test_patch_users_rejects_a_body_that_tries_to_change_the_subject_type`
 
 > El default de Pydantic **descarta** el campo desconocido. Descartarlo devolvería 200 sin haber
 > convertido a nadie, o sea la peor de las dos respuestas. `extra="forbid"` lo vuelve 422, que es la
@@ -681,7 +680,7 @@ la pantalla que asigna y la que lista no lean dos formas del mismo hecho.
 - **GIVEN** un usuario creado sin Área, Sub-área ni Nivel
 - **WHEN** `GET /users`
 - **THEN** el usuario aparece, con el sujeto vacío
-- _Verificación pytest:_ `test_post_users_without_a_subject_persists_and_stays_visible_in_the_listing` — **a crear** (integración)
+- _Verificación pytest:_ `test_post_users_without_a_subject_persists_and_stays_visible_in_the_listing` (integración)
 - _Verificación pytest:_ `test_get_users_management_shows_a_user_without_a_subject_instead_of_hiding_it` — test EXISTENTE, sin cambios
 
 ### Requirement: get-areas-catalogo-asignable-con-niveles-y-subareas
@@ -734,7 +733,7 @@ una sola pregunta —qué se puede **asignar** como sujeto—, y el acceso a con
   `asignar_area_subarea_nivel`
 - **WHEN** `GET /areas`
 - **THEN** HTTP 403 en `application/problem+json`
-- _Verificación pytest:_ `test_get_areas_without_the_assignment_permission_returns_403` — **a crear**
+- _Verificación pytest:_ `test_get_areas_without_the_assignment_permission_returns_403`
 
 > El llamante **es** Admin y **sí** tiene la gestión de usuarios: el único eje que falla es la clave
 > de asignación. Con un llamante que no fuera Admin, el 403 llegaría por la disyunción de sujetos y
@@ -745,7 +744,7 @@ una sola pregunta —qué se puede **asignar** como sujeto—, y el acceso a con
 - **GIVEN** un administrador que tiene **sólo** `asignar_area_subarea_nivel`
 - **WHEN** `GET /areas`
 - **THEN** HTTP 200
-- _Verificación pytest:_ `test_get_areas_is_not_gated_by_the_user_management_permission` — **a crear**
+- _Verificación pytest:_ `test_get_areas_is_not_gated_by_the_user_management_permission`
 
 > Este escenario es lo que **fija** la elección del permiso. Sin él, gatear con
 > `crear_editar_desactivar_usuarios` pasaría el resto de la suite.
@@ -756,8 +755,8 @@ una sola pregunta —qué se puede **asignar** como sujeto—, y el acceso a con
 - **WHEN** `GET /areas`
 - **THEN** HTTP 200, cada Área lleva `id`/`name`, sus Niveles con `id`/`level_number`/`alias` y sus
   Sub-áreas con `id`/`name`, y ninguna fila hija cuelga del Área equivocada
-- _Verificación pytest:_ `test_get_areas_returns_each_area_with_its_levels_and_subareas` — **a crear**
-- _Verificación pytest:_ `test_get_areas_groups_the_two_one_to_many_relations_without_duplicating` — **a crear** (integración, Postgres real)
+- _Verificación pytest:_ `test_get_areas_returns_each_area_with_its_levels_and_subareas`
+- _Verificación pytest:_ `test_get_areas_groups_the_two_one_to_many_relations_without_duplicating` (integración, Postgres real)
 
 > **El caso de integración es el que no puede ser un doble.** `area_levels` y `subareas` son **dos**
 > relaciones 1-a-N sobre la misma Área, así que una única consulta con los dos JOIN devuelve su
@@ -771,21 +770,21 @@ una sola pregunta —qué se puede **asignar** como sujeto—, y el acceso a con
 - **GIVEN** un administrador con el permiso y un Área sin ninguna Sub-área
 - **WHEN** `GET /areas`
 - **THEN** `subareas` es `[]` —presente y vacío, nunca ausente ni `null`—
-- _Verificación pytest:_ `test_get_areas_returns_an_area_without_subareas_as_an_empty_list` — **a crear**
+- _Verificación pytest:_ `test_get_areas_returns_an_area_without_subareas_as_an_empty_list`
 
 #### Scenario: los Niveles son los que hay, no tres sintetizados
 
 - **GIVEN** un Área con dos Niveles en la base
 - **WHEN** `GET /areas`
 - **THEN** el payload devuelve **dos**, con sus `level_number` reales
-- _Verificación pytest:_ `test_get_areas_does_not_fabricate_the_three_fixed_levels` — **a crear**
+- _Verificación pytest:_ `test_get_areas_does_not_fabricate_the_three_fixed_levels`
 
 #### Scenario: una fila hija sin su Área no inventa un Área
 
 - **GIVEN** un Nivel o una Sub-área cuyo `area_id` no está entre las Áreas devueltas
 - **WHEN** `GET /areas`
 - **THEN** no aparece ninguna Área extra, y ese hijo simplemente no viaja
-- _Verificación pytest:_ `test_get_areas_drops_orphan_children_instead_of_inventing_an_area` — **a crear**
+- _Verificación pytest:_ `test_get_areas_drops_orphan_children_instead_of_inventing_an_area`
 
 > Es el modo de falla de agrupar con un `defaultdict` y recorrer **las claves del grupo** en vez de
 > las Áreas: una fila hija de un `area_id` ausente fabricaría un Área con `name: null`. Mejor un
@@ -796,7 +795,7 @@ una sola pregunta —qué se puede **asignar** como sujeto—, y el acceso a con
 - **GIVEN** dos organizaciones, cada una con sus Áreas y Niveles
 - **WHEN** `GET /areas` con el token de una
 - **THEN** el catálogo trae sólo las Áreas de esa organización, y ningún Nivel ajeno
-- _Verificación pytest:_ `test_get_areas_rls_hides_another_organizations_area_and_levels` — **a crear** (integración)
+- _Verificación pytest:_ `test_get_areas_rls_hides_another_organizations_area_and_levels` (integración)
 
 > Las **tres** tablas tienen su propia política de aislamiento. Si a una le faltara, el catálogo
 > ofrecería como asignable un `level_id` de otra organización —que la FK compuesta rechazaría, pero
@@ -821,7 +820,7 @@ columna del Figma pinta `0 de 3`, `1 de 3`, etc. — no un simple sí/no.
 - **WHEN** `GET /areas`
 - **THEN** esa Área trae `folders_linked_count: 1`
 - **AND** un Área sin ninguna carpeta vinculada trae `folders_linked_count: 0`, y una con las 3 trae `3`
-- _Verificación pytest:_ `test_get_areas_returns_folders_linked_count_per_area` — **a crear**
+- _Verificación pytest:_ `test_get_areas_returns_folders_linked_count_per_area`
 
 ---
 
@@ -850,7 +849,7 @@ huérfana del intento.
 - **GIVEN** un administrador sin `crear_editar_eliminar_areas`
 - **WHEN** `POST /areas`
 - **THEN** HTTP 403
-- _Verificación pytest:_ `test_post_areas_without_permission_returns_403` — **a crear**
+- _Verificación pytest:_ `test_post_areas_without_permission_returns_403`
 
 #### Scenario: nombre repetido responde 409 y no deja fila huérfana
 
@@ -1045,8 +1044,8 @@ carpeta vinculada en cualquier momento sin restricción"*) — el mismo endpoint
 - **GIVEN** la carpeta `C` ya vinculada a un link
 - **WHEN** `PUT /areas/{id}/folders/C/link` con un link distinto
 - **THEN** HTTP 200, y el link queda actualizado — `folders_linked_count` no cambia (ya contaba)
-- _Verificación pytest:_ `test_put_folder_link_replaces_an_existing_link_without_restriction` —
-  **a crear**
+- _Verificación pytest:_ comparte propiedad con
+  `test_put_folder_link_changes_an_already_linked_folder` (`test_areas_write_surface.py`): cambia el link de una carpeta ya vinculada, verifica 200 y que `folders_linked_count` no cambia
 
 #### Scenario: no valida accesibilidad de Drive — declarado, no un bug
 
@@ -1105,14 +1104,14 @@ responder 422.
 - **GIVEN** el Nivel 1 de `Tecnología` con acceso `P` ya otorgado a `Marketing`
 - **WHEN** se repite `PUT .../levels/1/content-access/{id de Marketing}/P` con `{"granted": true}`
 - **THEN** HTTP 200 en las dos llamadas, y sigue existiendo exactamente 1 fila para ese par
-- _Verificación pytest:_ `test_put_content_access_granting_twice_is_idempotent` — **a crear**
+- _Verificación pytest:_ `test_put_content_access_granting_twice_is_idempotent`
 
 #### Scenario: sin el permiso, 403
 
 - **GIVEN** un administrador sin `configurar_roles_y_permisos`
 - **WHEN** `PUT .../content-access/...`
 - **THEN** HTTP 403
-- _Verificación pytest:_ `test_put_content_access_without_permission_returns_403` — **a crear**
+- _Verificación pytest:_ `test_put_content_access_without_permission_returns_403`
 
 ---
 
@@ -1175,7 +1174,7 @@ MUST responder 422, no ignorarla en silencio (mismo criterio que `PATCH /users/{
 - **GIVEN** un Nivel cualquiera
 - **WHEN** `PUT .../platform-permissions` con solo 4 de las 5 claves
 - **THEN** HTTP 422 — el cuerpo declara el estado completo, no un patch parcial por clave
-- _Verificación pytest:_ `test_put_platform_permissions_rejects_an_incomplete_body` — **a crear**
+- _Verificación pytest:_ `test_put_platform_permissions_rejects_an_incomplete_body`
 
 ---
 
@@ -1210,8 +1209,6 @@ disciplina de runtime.
 - **THEN** HTTP 422, y ninguno de los 6 permisos cambió
 - **AND** la pantalla de configuración de Admin sigue siendo alcanzable
 - _Verificación pytest:_ `test_put_admin_permissions_rejects_an_unknown_key_impersonating_the_minimum`
-  — **a crear**; comparte propiedad con
-  `test_minimum_admin_permission_cannot_be_disabled_via_api` (`level-access-grants`)
 
 ---
 
@@ -1240,7 +1237,7 @@ arriba cambian.
 - **WHEN** `GET /areas/{id}/levels/1`
 - **THEN** HTTP 200, los 5 permisos de plataforma en `true`, acceso propio en `{}` (ninguna
   sensibilidad) y la tabla de otras áreas vacía
-- _Verificación pytest:_ `test_get_level_config_returns_defaults_for_a_fresh_level` — **a crear**
+- _Verificación pytest:_ `test_get_level_config_returns_defaults_for_a_fresh_level`
 
 ---
 
@@ -1276,27 +1273,27 @@ justo el caso que hay que poder resolver.
 - **THEN** HTTP 200 con **exactamente 3** entradas de carpeta
 - **AND** la de `Restringido` trae `drive_link` no nulo y `linked: true`
 - **AND** las otras dos traen `drive_link: null` y `linked: false`
-- _Verificación pytest:_ `test_get_area_detail_returns_three_folders_with_real_link_state` — **a crear**
+- _Verificación pytest:_ `test_get_area_detail_returns_three_folders_with_real_link_state`
 
 #### Scenario: un Área recién creada trae las tres carpetas sin vincular
 
 - **GIVEN** un Área creada por `POST /areas`, sin ningún link
 - **WHEN** `GET /areas/{area_id}`
 - **THEN** las 3 entradas vienen con `linked: false`, y **ninguna se omite**
-- _Verificación pytest:_ `test_get_area_detail_of_a_fresh_area_lists_three_unlinked_folders` — **a crear**
+- _Verificación pytest:_ `test_get_area_detail_of_a_fresh_area_lists_three_unlinked_folders`
 
 #### Scenario: sin el permiso, 403
 
 - **GIVEN** un sujeto sin `crear_editar_eliminar_areas`
 - **WHEN** `GET /areas/{area_id}`
 - **THEN** HTTP 403
-- _Verificación pytest:_ `test_get_area_detail_without_permission_returns_403` — **a crear**
+- _Verificación pytest:_ `test_get_area_detail_without_permission_returns_403`
 
 #### Scenario: un Área inexistente es 404
 
 - **WHEN** `GET /areas/{area_id}` con un uuid que no existe
 - **THEN** HTTP 404
-- _Verificación pytest:_ `test_get_area_detail_unknown_area_returns_404` — **a crear**
+- _Verificación pytest:_ `test_get_area_detail_unknown_area_returns_404`
 
 ### Requirement: get-permisos-de-administracion
 
@@ -1336,7 +1333,7 @@ permisos nombrados.
 - **GIVEN** un usuario cuyo sujeto es Área+Nivel, no Admin
 - **WHEN** `GET /admin/permissions`
 - **THEN** HTTP 403
-- _Verificación pytest:_ `test_get_admin_permissions_rejects_a_non_admin_subject` — **a crear**
+- _Verificación pytest:_ `test_get_admin_permissions_rejects_a_non_admin_subject`
 
 ---
 
