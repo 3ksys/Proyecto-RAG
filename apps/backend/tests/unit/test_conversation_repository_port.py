@@ -313,7 +313,14 @@ def test_conversation_projections_are_frozen() -> None:
             area_name=None,
         ),
         _a_turn(),
-        ConversationDetail(id="c1", title="t", updated_at=_A_DATETIME, turns=(_a_turn(),)),
+        ConversationDetail(
+            id="c1",
+            title="t",
+            updated_at=_A_DATETIME,
+            scope_kind="general",
+            area_id=None,
+            turns=(_a_turn(),),
+        ),
     )
     for instance in instances:
         with pytest.raises(dataclasses.FrozenInstanceError):
@@ -535,7 +542,8 @@ def _canned_results() -> list[list[tuple[object, ...]]]:
         # list_own — id, title, updated_at, message_count, project_id, scope_kind,
         # area_id, area_name (B2: LEFT JOIN areas widened the projection to 8).
         [(_CONVERSATION, "Onboarding", _A_DATETIME, 3, None, "general", None, None)],
-        [(_CONVERSATION, "Onboarding", _A_DATETIME)],  # get_own_detail header
+        # get_own_detail header — id, title, updated_at, scope_kind, area_id.
+        [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", None)],
         [(_MESSAGE, 0, "q", "a", 0.5, 0.5, [], None, _A_DATETIME)],  # get_own_detail page
         # rename — same 8-column shape as list_own.
         [(_CONVERSATION, "New title", _A_DATETIME, 3, None, "general", None, None)],
@@ -783,7 +791,7 @@ async def test_get_own_detail_binds_before_as_a_parameter_on_both_shapes() -> No
         PostgresConversationRepository,
     )
 
-    header = [(_CONVERSATION, "Onboarding", _A_DATETIME)]
+    header = [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", None)]
     turns = [("m1", 0, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME)]
 
     for cursor in (7, None):
@@ -818,7 +826,7 @@ async def test_get_own_detail_returns_turns_in_ascending_order() -> None:
         PostgresConversationRepository,
     )
 
-    header = [(_CONVERSATION, "Onboarding", _A_DATETIME)]
+    header = [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", None)]
     turns_desc = [
         ("m3", 2, "q3", "a3", 0.5, 0.5, [], None, _A_DATETIME),
         ("m2", 1, "q2", "a2", 0.5, 0.5, [], None, _A_DATETIME),
@@ -857,6 +865,39 @@ async def test_get_own_detail_returns_none_when_no_visible_conversation() -> Non
     assert detail is None
     assert len(conn.statements) == 1, (
         f"MUST NOT read the turn page once the header is invisible; issued {conn.statements!r}"
+    )
+
+
+async def test_get_own_detail_projects_the_conversations_own_scope_kind_and_area_id() -> None:
+    """general-query-scope §el-scope-de-conversacion-es-un-valor-persistido.
+
+    ``get_own_detail`` MUST read ``scope_kind``/``area_id`` off the header row
+    it already queries, not default or hardcode them — the whole point of the
+    widened projection is that a caller has a source for the conversation's
+    OWN declared scope on this response. Two rows (area, general) rather than
+    one: a hardcoded ``"general"`` default would pass a single-row test.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    area_id = "a1111111-1111-1111-1111-111111111111"
+    area_header = [(_CONVERSATION, "Consulta de área", _A_DATETIME, "area", area_id)]
+    conn = _RecordingConnection([area_header, []])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+    detail = await repo.get_own_detail(_CONVERSATION, 50, None)
+    assert detail is not None
+    assert detail.scope_kind == "area", f"expected 'area', got {detail.scope_kind!r}"
+    assert detail.area_id == area_id, f"expected {area_id!r}, got {detail.area_id!r}"
+
+    general_header = [(_CONVERSATION, "Consulta general", _A_DATETIME, "general", None)]
+    conn = _RecordingConnection([general_header, []])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+    detail = await repo.get_own_detail(_CONVERSATION, 50, None)
+    assert detail is not None
+    assert detail.scope_kind == "general", f"expected 'general', got {detail.scope_kind!r}"
+    assert detail.area_id is None, (
+        f"a General conversation MUST project area_id as None, not omitted; got {detail.area_id!r}"
     )
 
 

@@ -341,6 +341,8 @@ def _to_detail(detail: ConversationDetail) -> ConversationDetailResponse:
         id=detail.id,
         title=detail.title,
         updated_at=detail.updated_at,
+        scope_kind=detail.scope_kind,
+        area_id=detail.area_id,
         turns=[
             ConversationTurnOut(
                 id=turn.id,

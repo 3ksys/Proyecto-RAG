@@ -111,6 +111,8 @@ const TWO_TURN_CONVERSATION: ConversationDetail = {
   id: "conv-1",
   title: "conversación de prueba",
   updated_at: "2026-08-20T00:00:00Z",
+  scope_kind: "general",
+  area_id: null,
   turns: [
     {
       id: "turn-1",

@@ -1001,6 +1001,76 @@ async def test_detail_includes_failed_turn_with_null_answer(
     assert failed["question"] == "generation failed"
 
 
+async def test_detail_returns_the_conversations_own_scope_kind_and_area_id(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """general-query-scope §el-scope-de-conversacion-es-un-valor-persistido.
+
+    ``GET /conversations/{id}`` MUST carry the conversation's OWN persisted
+    scope — a client visiting this route directly (bookmark, pasted link,
+    refresh) has no other source for it on this response, and the frontend
+    fix that closes the "silently answers General" defect reads the scope off
+    exactly this payload. Seeded as an AREA-scoped conversation so a hardcoded
+    ``"general"`` default fails this test (its General sibling is the next
+    test, a deliberate pair).
+    """
+    area = str(uuid.uuid4())
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, 'Detalle área')"),
+            {"id": area, "org": _ORG_ID},
+        )
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": _OWNER_A}
+        )
+        conversation_id = str(uuid.uuid4())
+        await app_conn.execute(
+            sa.text(
+                "INSERT INTO conversations "
+                "(id, org_id, owner_user_id, title, scope_kind, area_id) "
+                "VALUES (:id, :org, :sub, 'area conversation', 'area', CAST(:area AS uuid))"
+            ),
+            {"id": conversation_id, "org": _ORG_ID, "sub": _OWNER_A, "area": area},
+        )
+
+    client = client_factory(_claims())
+    resp = client.get(_detail_path(conversation_id), headers=_BEARER)
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["scope_kind"] == "area", f"expected 'area', got {body['scope_kind']!r}"
+    assert body["area_id"] == area, f"expected {area!r}, got {body['area_id']!r}"
+
+
+async def test_detail_general_conversation_returns_area_id_null_explicit(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """general-query-scope §el-scope-de-conversacion-es-un-valor-persistido.
+
+    The symmetric half of the pair above: a General conversation's detail
+    MUST bring ``area_id`` back as an EXPLICIT ``null``, never omitted — an
+    absent key is indistinguishable from "the server forgot to send it" on
+    the client, which is exactly the ambiguity ``ConversationSummaryOut``'s
+    ``area_name`` guards against too.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(
+            app_conn, owner_user_id=_OWNER_A, title="general conversation"
+        )
+
+    client = client_factory(_claims())
+    resp = client.get(_detail_path(conversation_id), headers=_BEARER)
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert "area_id" in body, f"area_id MUST be present even when null; got {sorted(body)!r}"
+    assert body["area_id"] is None, f"expected None, got {body['area_id']!r}"
+    assert body["scope_kind"] == "general", f"expected 'general', got {body['scope_kind']!r}"
+
+
 # ---------------------------------------------------------------------------
 # 5.7 — rename
 # ---------------------------------------------------------------------------

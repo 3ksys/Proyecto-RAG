@@ -76,7 +76,6 @@ import { useState, useRef, useEffect } from "react";
 import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
 import { useConversationTurns } from "@/lib/api/useConversationTurns";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
-import { useConversations } from "@/lib/api/useConversations";
 import { ChatComposer } from "@/components/organisms/ChatComposer";
 import { MessageBubble } from "@/components/molecules/MessageBubble";
 import { FollowUpChips } from "@/components/molecules/FollowUpChips";
@@ -85,7 +84,7 @@ import { EmptyQueryState } from "@/components/molecules/EmptyQueryState";
 import { SourcesDrawer } from "@/components/organisms/SourcesDrawer";
 import { AnswerFeedbackControls } from "@/components/molecules/AnswerFeedbackControls";
 import { deriveQueryPhase } from "@/lib/chat/queryPhase";
-import type { Conversation, ConversationTurn, QueryResponse, QuerySource, QueryUsage } from "@/types/api";
+import type { ConversationTurn, QueryResponse, QuerySource, QueryUsage } from "@/types/api";
 
 // ---------------------------------------------------------------------------
 // Follow-up prompts — captured design copy (reference/figma-context.md,
@@ -389,20 +388,22 @@ export function ChatPanel({
   //     is already called above for D2's own purpose (resolving which id to
   //     adopt) and its `data` IS that exact conversation's row — reading
   //     `scope_kind`/`area_id` off it is not an extra fetch.
-  //   - an explicit existing conversation (`/chat/{id}`, a string prop): looked
-  //     up by id in `useConversations()`, the SAME person-history listing the
-  //     sidebar already mounts and caches under `["conversations", "me"]`
-  //     (single-query-client-for-app) — the shell renders the sidebar
-  //     alongside every chat route, so in the ordinary "click a sidebar row"
-  //     path this cache is already warm and no network round-trip is added.
-  //     A cold cache (e.g. a direct URL visit) still resolves correctly once
-  //     the fetch settles; until then this falls back to General, same as an
-  //     undeclared scope resolves everywhere else in this codebase.
-  const conversationsQuery = useConversations();
-  const resolvedConversationRow: Conversation | undefined =
+  //   - an explicit existing conversation (`/chat/{id}`, a string prop): read
+  //     off `turnsQuery.data` (`GET /conversations/{id}`, widened to carry
+  //     `scope_kind`/`area_id` alongside the turns) instead of the person-
+  //     history LISTING cache (`useConversations()`). The listing cache is
+  //     populated by the always-mounted sidebar so it is USUALLY warm, but
+  //     "usually" is exactly the defect: a direct `/chat/{id}` visit (bookmark,
+  //     pasted link, refresh) can submit before that unrelated fetch settles,
+  //     and an unresolved lookup silently reads as General. `turnsQuery` is
+  //     the SAME fetch this very panel already awaits to seed the transcript
+  //     (`isHistoryLoading` below), so sourcing the scope from it means the
+  //     composer is disabled for exactly as long as the scope is unknown —
+  //     the window does not narrow, it closes.
+  const resolvedConversationRow: { scope_kind: "general" | "area"; area_id: string | null } | undefined =
     shouldResumeLatest
       ? latestConversationQuery.data ?? undefined
-      : conversationsQuery.data?.find((c) => c.id === activeConversationId);
+      : turnsQuery.data ?? undefined;
   const isDetachedNewConversation = conversationId === null;
   const effectiveScopeKind: "area" | "general" = isDetachedNewConversation
     ? scopeKind
@@ -650,6 +651,14 @@ export function ChatPanel({
       <ChatComposer
         key={String(conversationId)}
         isPending={isPending}
+        // general-query-scope §el-scope-de-conversacion-es-un-valor-persistido:
+        // while `isHistoryLoading` is true the conversation's own scope is not
+        // known yet (see `resolvedConversationRow` above), and a submit issued
+        // in that window would fall back to General with no signal. Disabling
+        // the composer for the same window `isHistoryLoading` already gates
+        // (the "Procesando"/empty-state phase) closes the gap instead of
+        // narrowing it.
+        disabled={isHistoryLoading}
         onSubmit={handleSubmit}
       />
 

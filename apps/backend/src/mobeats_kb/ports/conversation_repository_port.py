@@ -263,11 +263,25 @@ class ConversationDetail:
     ordering is part of the contract, so the sequence handed to a caller cannot
     be re-sorted in place. The adapter reads the page DESC (so ``before`` can
     page backwards through recent turns) and reverses it before building this.
+
+    ``scope_kind``/``area_id`` ARE THE CONVERSATION'S OWN PERSISTED ACCESS
+    AXIS, ADDED to close a scope-resolution gap: a client reading
+    ``GET /conversations/{id}`` directly (bookmark, pasted link, refresh) had
+    no source for the conversation's scope on THIS response and could fall
+    back to a stale or unresolved listing-cache lookup. This is the SAME
+    response the frontend already awaits to seed the transcript, so widening
+    it — rather than inventing a second fetch — closes the window instead of
+    narrowing it.
+
+    ``area_id`` is ``None`` exactly when ``scope_kind == "general"``, same
+    invariant as ``ConversationSummary``/``DeletedConversationRef`` above.
     """
 
     id: str
     title: str
     updated_at: datetime
+    scope_kind: str
+    area_id: str | None
     turns: tuple[ConversationTurn, ...]
 
 

@@ -428,8 +428,15 @@ _LIST_CONVERSATIONS_SQL = sa.text(
 # The detail read is TWO statements — header, then page — on purpose. One
 # statement with a join would repeat the header on every turn row and make the
 # meaning of ``limit`` ambiguous (limit of turns, or of joined rows?).
+# `scope_kind`/`area_id` ARE PROJECTED HERE for the same reason `list_own` and
+# `rename` project them (B2/scope-persistence-follow-up): a caller reading this
+# header — the ONLY source a direct `/chat/{id}` visit has before the person-
+# history listing cache is warm — needs the conversation's OWN declared scope,
+# not a derived or defaulted one. No `LEFT JOIN areas` here: unlike the listing
+# row, this response does not carry a resolved `area_name`.
 _GET_CONVERSATION_SQL = sa.text(
-    "SELECT id::text AS id, title, updated_at FROM conversations WHERE id = :conversation_id"
+    "SELECT id::text AS id, title, updated_at, scope_kind, area_id::text AS area_id "
+    "FROM conversations WHERE id = :conversation_id"
 )
 
 # THE PAGE IS READ ``DESC`` AND REVERSED IN PYTHON, AND THAT IS THE WHOLE POINT.
@@ -916,6 +923,8 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             id=str(header[0]),
             title=header[1],
             updated_at=header[2],
+            scope_kind=header[3],
+            area_id=header[4],
             turns=turns,
         )
 

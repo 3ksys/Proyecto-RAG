@@ -208,11 +208,26 @@ export interface ConversationTurn {
   created_at: string;
 }
 
-/** Response body for GET /projects/{project_id}/conversations/{conversation_id}. */
+/**
+ * Response body for GET /conversations/{conversation_id}.
+ *
+ * `scope_kind`/`area_id` — THE CONVERSATION'S OWN PERSISTED ACCESS AXIS, added
+ * to close the "unknown scope resolves to General" window a client hitting
+ * `/chat/{id}` directly (bookmark, pasted link, refresh) could otherwise hit:
+ * without a field on THIS response, a caller has no source to read the scope
+ * from except the person-history LISTING cache, which may not be warm yet.
+ *
+ * Both fields are REQUIRED, never optional, same reasoning as `Conversation`
+ * above: `area_id: string | null` with an explicit `null` for a General
+ * conversation is what lets a client distinguish "no area" from "the server
+ * did not send it" — an absent key would collapse both into `undefined`.
+ */
 export interface ConversationDetail {
   id: string;
   title: string;
   updated_at: string;
+  scope_kind: "general" | "area";
+  area_id: string | null;
   turns: ConversationTurn[];
 }
 

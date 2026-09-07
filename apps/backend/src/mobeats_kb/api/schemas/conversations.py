@@ -164,11 +164,27 @@ class ConversationDetailResponse(BaseModel):
     window: the adapter reads it descending and reverses. Opening a long
     conversation at its oldest turns would force the reader to page forward to
     where they left off.
+
+    ``scope_kind``/``area_id`` — THE CONVERSATION'S OWN PERSISTED ACCESS AXIS.
+    Added to close a scope-resolution gap: a client hitting this route directly
+    (bookmark, pasted link, refresh) had no source for the conversation's scope
+    on THIS response, and a follow-up question submitted before the person-
+    history LISTING cache resolved silently fell back to General. This is the
+    SAME response the frontend already awaits to seed the transcript, so
+    widening it closes the window instead of narrowing it.
+
+    ``area_id: str | None`` and NEVER OPTIONAL, same reasoning as
+    ``ConversationSummaryOut.area_name`` above: an absent key would be
+    indistinguishable from "the server forgot to send it", and ``null`` is the
+    CORRECT value for a General conversation, not a fallback the client
+    invents. The key is ALWAYS present in the JSON.
     """
 
     id: str
     title: str
     updated_at: datetime
+    scope_kind: str
+    area_id: str | None
     turns: list[ConversationTurnOut]
 
 

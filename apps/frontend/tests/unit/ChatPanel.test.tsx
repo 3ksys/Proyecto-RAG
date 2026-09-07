@@ -435,6 +435,8 @@ describe("ChatPanel", () => {
     id: "conv-1",
     title: "conversación de prueba",
     updated_at: "2026-08-20T00:00:00Z",
+    scope_kind: "general",
+    area_id: null,
     turns: [
       {
         id: "turn-1",
@@ -600,6 +602,8 @@ describe("ChatPanel", () => {
         id: "conv-1",
         title: "conversación con fallo",
         updated_at: "2026-08-20T00:00:00Z",
+        scope_kind: "general",
+        area_id: null,
         turns: [
           {
             id: "turn-failed",
@@ -687,6 +691,8 @@ describe("ChatPanel", () => {
       id: "conv-1",
       title: "conversación votada",
       updated_at: "2026-08-20T00:00:00Z",
+      scope_kind: "general",
+      area_id: null,
       turns: [
         {
           id: "turn-voted",
@@ -1158,6 +1164,8 @@ describe("ChatPanel", () => {
     id: "conv-resumed",
     title: "conversación retomada",
     updated_at: "2026-08-21T00:00:00Z",
+    scope_kind: "general",
+    area_id: null,
     turns: [
       {
         id: "turn-resumed",
@@ -1473,7 +1481,14 @@ describe("ChatPanel", () => {
   // own row. These four tests are two deliberate PAIRS (area/general) across
   // the two panel shapes that own an EXISTING conversation:
   //   - an explicit route (`/chat/{id}`, `conversationId` is a string) — its
-  //     row is looked up in `useConversations()`, never in the URL.
+  //     row is read off `turnsQuery.data` (`GET /conversations/{id}`, widened
+  //     to carry `scope_kind`/`area_id`), NOT off `useConversations()`'s
+  //     person-history LISTING cache. Reading the listing cache instead was
+  //     itself a defect: a direct `/chat/{id}` visit (bookmark, pasted link,
+  //     refresh) can submit before that UNRELATED fetch settles, and an
+  //     unresolved lookup silently read as General — see the
+  //     `test_follow_up_...` pair's sibling test below, which pins the listing
+  //     cache staying EMPTY while the fix still resolves the scope correctly.
   //   - resume-latest (bare `/chat`, `conversationId` is `undefined`) — its row
   //     IS `useLatestConversation()`'s own data, already fetched for D2.
   // A fix that hardcodes either scope, or that reads it from `scopeKind`/
@@ -1484,19 +1499,18 @@ describe("ChatPanel", () => {
   it("test_follow_up_in_an_area_scoped_conversation_reuses_that_conversations_own_scope", async () => {
     const mutate = vi.fn();
     mockHook({ mutate });
-    mockConversations({
-      data: [
-        {
-          id: "conv-1",
-          title: "Consulta de área",
-          updated_at: "2026-08-20T00:00:00Z",
-          message_count: 1,
-          project_id: null,
-          scope_kind: "area",
-          area_id: "a-1",
-          area_name: "Tecnología",
-        },
-      ],
+    // The person-history listing cache is DELIBERATELY left at its empty
+    // default (no `mockConversations` override) — the fix must not depend on
+    // it being warm, which is exactly the defect the sibling test below pins.
+    mockConversationTurns({
+      data: {
+        id: "conv-1",
+        title: "Consulta de área",
+        updated_at: "2026-08-20T00:00:00Z",
+        scope_kind: "area",
+        area_id: "a-1",
+        turns: [],
+      },
       isLoading: false,
     });
 
@@ -1511,19 +1525,15 @@ describe("ChatPanel", () => {
   it("test_follow_up_in_a_general_conversation_stays_general_and_carries_no_area_id", async () => {
     const mutate = vi.fn();
     mockHook({ mutate });
-    mockConversations({
-      data: [
-        {
-          id: "conv-2",
-          title: "Consulta general",
-          updated_at: "2026-08-20T00:00:00Z",
-          message_count: 1,
-          project_id: null,
-          scope_kind: "general",
-          area_id: null,
-          area_name: null,
-        },
-      ],
+    mockConversationTurns({
+      data: {
+        id: "conv-2",
+        title: "Consulta general",
+        updated_at: "2026-08-20T00:00:00Z",
+        scope_kind: "general",
+        area_id: null,
+        turns: [],
+      },
       isLoading: false,
     });
 
@@ -1535,6 +1545,93 @@ describe("ChatPanel", () => {
     );
     const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
     expect(callArgs).not.toHaveProperty("area_id");
+  });
+
+  // -------------------------------------------------------------------------
+  // The defect this cycle closes, pinned directly: a direct `/chat/{id}` visit
+  // (bookmark, pasted link, refresh) has a COLD person-history listing cache.
+  // Before this fix, `resolvedConversationRow` read `conversationsQuery.data`
+  // (`useConversations()`), which is `undefined` while that unrelated fetch is
+  // in flight — the lookup then falls through to General regardless of the
+  // conversation's real scope. Both mocks below are set to their LOADING
+  // defaults for `useConversations` while `turnsQuery` (the fetch this panel
+  // already awaits) has resolved, so a regression back to reading the listing
+  // cache fails this exact pair.
+  // -------------------------------------------------------------------------
+
+  it("test_follow_up_resolves_the_areas_own_scope_even_while_the_listing_cache_is_still_loading", async () => {
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    mockConversations({ data: undefined, isLoading: true });
+    mockConversationTurns({
+      data: {
+        id: "conv-cold-cache",
+        title: "Consulta de área",
+        updated_at: "2026-08-20T00:00:00Z",
+        scope_kind: "area",
+        area_id: "a-9",
+        turns: [],
+      },
+      isLoading: false,
+    });
+
+    render(<ChatPanel projectId="p1" conversationId="conv-cold-cache" />);
+    await submitQuestion("¿y ahora?");
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ scope_kind: "area", area_id: "a-9" })
+    );
+  });
+
+  it("test_follow_up_stays_general_with_no_area_id_even_while_the_listing_cache_is_still_loading", async () => {
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    mockConversations({ data: undefined, isLoading: true });
+    mockConversationTurns({
+      data: {
+        id: "conv-cold-cache-general",
+        title: "Consulta general",
+        updated_at: "2026-08-20T00:00:00Z",
+        scope_kind: "general",
+        area_id: null,
+        turns: [],
+      },
+      isLoading: false,
+    });
+
+    render(<ChatPanel projectId="p1" conversationId="conv-cold-cache-general" />);
+    await submitQuestion("¿y ahora?");
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ scope_kind: "general" })
+    );
+    const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
+    expect(callArgs).not.toHaveProperty("area_id");
+  });
+
+  // -------------------------------------------------------------------------
+  // isHistoryLoading-disables-composer — the invariant that makes the fix
+  // above SAFE: while the conversation's own scope is unknown (turnsQuery in
+  // flight), the composer MUST be disabled, or a submit issued in that window
+  // still has nothing to read and the defect survives under a different
+  // trigger (see ChatComposer's own `disabled` prop, already wired for
+  // `isPending`).
+  // -------------------------------------------------------------------------
+
+  it("test_composer_is_disabled_while_turns_query_is_loading_for_an_explicit_conversation", () => {
+    mockHook({});
+    mockConversationTurns({ data: undefined, isLoading: true });
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+
+    expect(screen.getByLabelText("Pregunta")).toBeDisabled();
+  });
+
+  it("test_composer_is_enabled_once_turns_query_resolves_for_an_explicit_conversation", () => {
+    mockHook({});
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+
+    expect(screen.getByLabelText("Pregunta")).not.toBeDisabled();
   });
 
   it("test_resuming_the_latest_area_scoped_conversation_reuses_its_own_scope", async () => {
