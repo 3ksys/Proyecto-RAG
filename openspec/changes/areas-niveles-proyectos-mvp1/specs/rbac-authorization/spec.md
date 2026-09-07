@@ -99,7 +99,7 @@ expresarse como ausencia de la colección en el conjunto, nunca como una entrada
 - **AND** cuyo sujeto tiene el permiso nombrado que la operación exige
 - **WHEN** se ejecuta la autorización sobre `col-A`
 - **THEN** NO lanza ninguna excepción
-- _Verificación pytest:_ `test_subject_with_grant_is_authorized` — **a crear**, reescribe `test_member_with_sufficient_role_no_exception`
+- _Verificación pytest:_ `test_subject_with_grant_is_authorized` — reescribe `test_member_with_sufficient_role_no_exception`
 
 #### Scenario: la colección está en el conjunto pero falta el permiso nombrado
 
@@ -107,7 +107,7 @@ expresarse como ausencia de la colección en el conjunto, nunca como una entrada
 - **AND** cuyo sujeto NO tiene el permiso que la operación exige
 - **WHEN** se ejecuta la autorización sobre `col-A`
 - **THEN** lanza `ForbiddenError`
-- _Verificación pytest:_ `test_collection_in_set_without_permission_is_forbidden` — **a crear**, reescribe `test_member_without_role_entry_raises_forbidden`
+- _Verificación pytest:_ `test_collection_in_set_without_permission_is_forbidden` — reescribe `test_member_without_role_entry_raises_forbidden`
 
 ---
 
@@ -166,7 +166,7 @@ de plataforma o uno de los 6 de administración. La función MUST cumplir:
 - **WHEN** se evalúa ese permiso
 - **THEN** el resultado es `false`
 - **AND** la operación correspondiente lanza `ForbiddenError`
-- _Verificación pytest:_ `test_subject_without_grant_row_is_forbidden` — **a crear**, reescribe `test_role_none_all_actions_forbidden` (preserva la propiedad fail-closed que ese test verificaba)
+- _Verificación pytest:_ `test_subject_without_grant_row_is_forbidden` — reescribe `test_role_none_all_actions_forbidden` (preserva la propiedad fail-closed que ese test verificaba)
 
 #### Scenario: un permiso no implica ningún otro
 
@@ -174,28 +174,28 @@ de plataforma o uno de los 6 de administración. La función MUST cumplir:
 - **WHEN** se evalúan los 5 permisos
 - **THEN** solo `compartir_conversaciones` retorna `true`
 - **AND** los otros 4 retornan `false`
-- _Verificación pytest:_ `test_named_permissions_do_not_imply_each_other` — **a crear**
+- _Verificación pytest:_ `test_named_permissions_do_not_imply_each_other`
 
 #### Scenario: el sujeto Admin no obtiene permisos de plataforma por serlo
 
 - **GIVEN** el sujeto Admin con los 6 permisos de administración en `true`
 - **WHEN** se evalúa un permiso de plataforma de Miembro sobre ese sujeto
 - **THEN** el resultado es `false` (los ejes son disjuntos, §6.5.6 resolución 2)
-- _Verificación pytest:_ `test_admin_subject_does_not_hold_member_platform_permissions` — **a crear**
+- _Verificación pytest:_ `test_admin_subject_does_not_hold_member_platform_permissions`
 
 #### Scenario: el Admin tiene los 6 permisos de administración por default
 
 - **GIVEN** una instalación recién sembrada
 - **WHEN** se evalúan los 6 permisos de administración sobre el sujeto Admin
 - **THEN** los 6 retornan `true`
-- _Verificación pytest:_ `test_admin_subject_holds_every_admin_permission_by_default` — **a crear**, hereda la intención de `test_org_admin_all_actions_allowed`
+- _Verificación pytest:_ `test_admin_subject_holds_every_admin_permission_by_default` — hereda la intención de `test_org_admin_all_actions_allowed`
 
 #### Scenario: la resolución no hace I/O
 
 - **GIVEN** la función de resolución de permisos
 - **WHEN** se la invoca con los grants pasados como argumento y sin conexión a base
 - **THEN** decide sin abrir conexión ni ejecutar ninguna query
-- _Verificación pytest:_ `test_permission_resolution_is_pure_without_io` — **a crear**
+- _Verificación pytest:_ `test_permission_resolution_is_pure_without_io`
 
 ---
 
@@ -217,7 +217,7 @@ mutación obligatoria donde el código es un guard o una frontera de seguridad).
 - **WHEN** se corre la suite unitaria de resolución de permisos
 - **THEN** existen casos para cada permiso con concesión presente y con concesión ausente, para el tipo de sujeto que corresponde
 - **AND** existen casos de cruce rechazado (permiso de administración sobre sujeto Área+Nivel y viceversa)
-- _Verificación pytest:_ `test_permission_matrix_is_fully_parametrized` — **a crear**, reemplaza `test_parametrized_covers_all_matrix_combinations`
+- _Verificación pytest:_ `test_permission_matrix_is_fully_parametrized` — reemplaza `test_parametrized_covers_all_matrix_combinations`
 
 #### Scenario: la cobertura de ramas del módulo de resolución es del 100%
 

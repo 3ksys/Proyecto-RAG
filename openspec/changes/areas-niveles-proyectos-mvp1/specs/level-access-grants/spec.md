@@ -33,7 +33,7 @@ jerarquía ni "rellenar hacia abajo": `R` MUST NOT implicar `P`, y `C` MUST NOT 
 - **WHEN** se resuelven sus accesos
 - **THEN** el conjunto resuelto no contiene ninguna sensibilidad de `Marketing`
 - **AND** una consulta scopeada a `Marketing` devuelve 0 chunks
-- _Verificación pytest:_ `test_missing_grant_row_means_no_access` — **a crear**
+- _Verificación pytest:_ `test_missing_grant_row_means_no_access`
 
 #### Scenario: otorgar C sin P no otorga P
 
@@ -41,7 +41,7 @@ jerarquía ni "rellenar hacia abajo": `R` MUST NOT implicar `P`, y `C` MUST NOT 
 - **WHEN** se resuelven sus accesos
 - **THEN** el conjunto de sensibilidades para esa área es exactamente `{C}`
 - **AND** una consulta sobre esa área NO devuelve chunks `P`
-- _Verificación pytest:_ `test_sensitivity_grants_are_independent_not_hierarchical` — **a crear**
+- _Verificación pytest:_ `test_sensitivity_grants_are_independent_not_hierarchical`
 
 #### Scenario: revocar el último acceso borra la fila, no la deja en false
 
@@ -49,7 +49,11 @@ jerarquía ni "rellenar hacia abajo": `R` MUST NOT implicar `P`, y `C` MUST NOT 
 - **WHEN** un Admin destilda `R` para `Marketing`
 - **THEN** no queda ninguna fila de grant para ese par
 - **AND** la resolución devuelve "sin acceso" para `Marketing`
-- _Verificación pytest:_ `test_revoking_grant_deletes_the_row` — **a crear**
+- _Verificación pytest:_ comparte propiedad con `test_put_content_access_revoking_deletes_the_row`
+  (`test_roles_permissions_write_surface.py`, el endpoint borra la fila al revocar) y
+  `test_missing_grant_row_means_no_access` (`test_access_resolution.py`, ausencia de fila resuelve
+  sin acceso). Ningún test junta las dos puntas en una sola llamada, pero la propiedad —revocar
+  borra la fila, y una fila ausente resuelve "sin acceso"— queda cubierta por composición.
 
 #### Scenario: la semilla se toma del JSON de la matriz y solo carga los accesos otorgados
 
@@ -57,7 +61,7 @@ jerarquía ni "rellenar hacia abajo": `R` MUST NOT implicar `P`, y `C` MUST NOT 
 - **WHEN** se ejecuta la semilla de configuración inicial
 - **THEN** se insertan exactamente 85 filas de grant de contenido
 - **AND** ninguna fila corresponde a una celda `false` del JSON
-- _Verificación pytest:_ `test_seed_loads_only_granted_cells_from_matrix_json` — **a crear**
+- _Verificación pytest:_ `test_seed_loads_only_granted_cells_from_matrix_json`
 
 #### Scenario: cada fila sembrada es la celda concreta que el documento declara
 
@@ -111,7 +115,7 @@ resolución 1).
 - **GIVEN** dos usuarios administradores
 - **WHEN** uno destilda un acceso de contenido del rol Admin
 - **THEN** la resolución de accesos del otro administrador refleja el mismo cambio
-- _Verificación pytest:_ `test_admin_grants_are_global_to_the_role` — **a crear**
+- _Verificación pytest:_ `test_admin_grants_are_global_to_the_role`
 
 #### Scenario: las filas de sujeto Admin llegan a la respuesta de identidad
 
@@ -170,7 +174,7 @@ pantalla de Área+Nivel (§6.4, resuelto): otorgarlos a un Nivel sería una esca
 - **GIVEN** una organización recién sembrada
 - **WHEN** se consulta la configuración de permisos de plataforma de CUALQUIER Nivel
 - **THEN** los 5 están concedidos
-- _Verificación pytest:_ `test_a_freshly_seeded_level_is_granted_all_five_platform_permissions` — **a crear**
+- _Verificación pytest:_ `test_a_freshly_seeded_level_is_granted_all_five_platform_permissions`
 
 #### Scenario: quitar un permiso deja los otros cuatro concedidos
 
@@ -182,7 +186,7 @@ ignora las concesiones y contesta los 5 siempre. Sin este, el primero no puede f
 - **WHEN** el Admin le quita `crear_proyectos`
 - **THEN** ese permiso queda denegado
 - **AND** los otros 4 siguen concedidos
-- _Verificación pytest:_ `test_revoking_one_platform_permission_leaves_the_other_four` — **a crear**
+- _Verificación pytest:_ `test_revoking_one_platform_permission_leaves_the_other_four`
 
 #### Scenario: la configuración de un Nivel expone exactamente 5 permisos de plataforma
 
@@ -190,14 +194,14 @@ ignora las concesiones y contesta los 5 siempre. Sin este, el primero no puede f
 - **WHEN** se consulta su configuración de permisos de plataforma
 - **THEN** el conjunto de claves es exactamente los 5 de la tabla
 - **AND** no aparece ningún permiso de administración
-- _Verificación pytest:_ `test_level_exposes_exactly_five_platform_permissions` — **a crear**
+- _Verificación pytest:_ `test_level_exposes_exactly_five_platform_permissions`
 
 #### Scenario: otorgar un permiso de administración a un Nivel es rechazado
 
 - **GIVEN** un Nivel de Miembro de área
 - **WHEN** se intenta otorgarle el permiso `configurar_roles_y_permisos` vía API
 - **THEN** la operación es rechazada con un error explícito
-- _Verificación pytest:_ `test_admin_permission_cannot_be_granted_to_a_level` — **a crear**
+- _Verificación pytest:_ `test_admin_permission_cannot_be_granted_to_a_level`
 
 ---
 
@@ -219,7 +223,9 @@ camino de bloqueo total).
 - **WHEN** un Admin destilda `crear_editar_eliminar_areas`
 - **AND** otro administrador intenta crear un área
 - **THEN** la operación es rechazada con 403
-- _Verificación pytest:_ `test_disabled_admin_permission_blocks_the_action_for_all_admins` — **a crear**
+- _Verificación pytest:_ comparte propiedad con `test_put_admin_permissions_disables_for_every_admin`
+  (`test_roles_permissions_write_surface.py`): la fila que escribe es `subject_kind = 'admin'` sin
+  columna por-usuario, así que "todos los admins" es un hecho estructural de la fila.
 
 #### Scenario: el permiso mínimo no se puede destildar por API
 
@@ -227,7 +233,10 @@ camino de bloqueo total).
 - **WHEN** se envía por API directa una actualización que lo pone en `false`
 - **THEN** la respuesta es un error explícito
 - **AND** el permiso sigue activado
-- _Verificación pytest:_ `test_minimum_admin_permission_cannot_be_disabled_via_api` — **a crear**
+- _Verificación pytest:_ comparte propiedad con
+  `test_put_admin_permissions_rejects_an_unknown_key_impersonating_the_minimum`
+  (`test_roles_permissions_write_surface.py`): envía `configurar_roles_y_permisos: false` por API
+  directa y verifica 422.
 
 #### Scenario: el permiso mínimo no se dibuja como checkbox editable
 
@@ -241,7 +250,7 @@ camino de bloqueo total).
 - **GIVEN** un Admin con los otros 5 permisos de administración destildados
 - **WHEN** navega a la configuración de permisos de Admin
 - **THEN** la pantalla carga y permite volver a activar permisos
-- _Verificación pytest:_ `test_admin_config_screen_reachable_with_all_other_permissions_off` — **a crear**
+- _Verificación pytest:_ `test_admin_config_screen_reachable_with_all_other_permissions_off`
 
 ---
 
@@ -261,7 +270,8 @@ regla transversal; glosario "Gating por permiso"). El gating MUST aplicarse en *
 - **GIVEN** un usuario cuyo Nivel tiene `crear_proyectos` en `false`
 - **WHEN** se renderiza la pantalla de Proyectos
 - **THEN** el botón "Nuevo proyecto" NO está en el árbol renderizado
-- _Verificación vitest:_ `hides the new-project control when the permission is off` — **a crear**
+- _Verificación vitest:_ comparte propiedad con
+  `does not render 'Nuevo proyecto' when crear_proyectos is off` (`projects-page.test.tsx`)
 
 #### Scenario: permiso de crear proyectos apagado → el endpoint responde 403
 
@@ -269,7 +279,7 @@ regla transversal; glosario "Gating por permiso"). El gating MUST aplicarse en *
 - **WHEN** hace `POST` al endpoint de creación de proyectos vía API directa
 - **THEN** la respuesta es 403
 - **AND** no queda ningún proyecto creado
-- _Verificación pytest:_ `test_create_project_forbidden_when_permission_is_off` — **a crear**
+- _Verificación pytest:_ `test_create_project_forbidden_when_permission_is_off`
 
 #### Scenario: permiso de compartir apagado → la acción no está en ninguna conversación
 
@@ -318,14 +328,14 @@ otorgado a la propia área, que son ejes independientes.
 - **WHEN** consulta su identidad
 - **THEN** el elemento de `Tecnología` lleva `is_own_area: true`
 - **AND** el elemento de `Marketing` lleva `is_own_area: false`
-- _Verificación pytest:_ `test_me_response_marks_the_subjects_own_area_not_cross_area_grants` — **a crear**
+- _Verificación pytest:_ `test_me_response_marks_the_subjects_own_area_not_cross_area_grants`
 
 #### Scenario: el Admin no tiene ningún área marcada como propia
 
 - **GIVEN** un sujeto Admin con acceso a todas las áreas
 - **WHEN** consulta su identidad
 - **THEN** ningún elemento del conjunto de accesos lleva `is_own_area: true`
-- _Verificación pytest:_ `test_me_response_admin_has_no_own_area` — **a crear**
+- _Verificación pytest:_ `test_me_response_admin_has_no_own_area`
 
 El frontend MUST NOT inferir permisos de ningún otro origen (por ejemplo, de la forma de la UI o
 de un rol embebido en el token).
@@ -336,14 +346,14 @@ de un rol embebido en el token).
 - **WHEN** un Admin le otorga `R` en `Marketing` y el usuario recarga su identidad
 - **THEN** la respuesta contiene `(Marketing, R)` en su conjunto de accesos
 - **AND** NO contiene `(Marketing, P)` ni `(Marketing, C)`
-- _Verificación pytest:_ `test_me_response_reflects_area_sensitivity_grants` — **a crear**
+- _Verificación pytest:_ `test_me_response_reflects_area_sensitivity_grants`
 
 #### Scenario: un usuario sin ningún acceso recibe conjuntos vacíos, no un error
 
 - **GIVEN** un Miembro de área cuyo Nivel no tiene ninguna carpeta habilitada en ninguna área (§5.3)
 - **WHEN** consulta su identidad
 - **THEN** la respuesta es exitosa con los conjuntos de accesos y de colecciones vacíos
-- _Verificación pytest:_ `test_me_response_empty_sets_for_user_without_grants` — **a crear**
+- _Verificación pytest:_ `test_me_response_empty_sets_for_user_without_grants`
 
 ### Requirement: el-estado-cero-acceso-distingue-sus-tres-causas-en-los-logs
 
