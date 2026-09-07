@@ -973,19 +973,44 @@ pasa; con `KB_REQUIRE_INTEGRATION=1` un salteo es un fallo.
 
 **PR6-D** — piezas faltantes en pantallas al 100% (6 unidades)
 
-- [ ] D.1
-- [ ] D.2
-- [ ] D.3
-- [ ] D.4
-- [ ] D.5
-- [ ] D.6
+- [ ] D.1 — **BLOQUEADO**: sin acceso a MCP de Figma en esta ejecucion (no figura en las
+      herramientas disponibles del agente pese a que el brief lo asumia vivo). `2448:20195`
+      "nueva fuente - modal" (600x448) no aparece citado en ningun spec/ledger existente
+      (grepeado); el modal migrado (`CreateSourceModal.tsx`) cita OTRO frame,
+      `939:22972` — evidencia de que puede ser una revision V2, exactamente el patron de
+      "los nombres/ids de Figma mienten" que el brief advierte. No se puede auditar
+      tamano/campos sin ver el frame; no se fabrica veredicto.
+- [ ] D.2 — **BLOQUEADO**, mismo motivo que D.1. `2448:7210` "nivel carpeta" ademas trae su
+      propia ambiguedad declarada en el brief (¿vista de solo lectura de A-FE.2/B-FE.2, o
+      pieza aparte / depende de B-BE.5?); sin ver el frame no se puede ni siquiera clasificar
+      cual de las dos es.
+- [ ] D.3 — **BLOQUEADO**, mismo motivo. `2436:48427` "nuevo usuario - modal" (600x508) no
+      es el frame que cita `NewUserModal.tsx` en su propio docstring (`943:23543`, ledger V1)
+      — mismo patron de posible reescritura V2 que D.1.
+- [ ] D.4 — **BLOQUEADO**, mismo motivo. `2437:48742` "usuario - backoffice - row" tampoco es
+      el frame que cita `UserTableRow.tsx` (`943:23527`) — mismo patron.
+- [x] D.5 — auditado, **sin divergencia**. `1873:17397` ("tipo=solo nombre", 1572x54) y
+      `1875:20292` ("tipo=editar nombre", 1572x54) estan documentados byte a byte en el spec
+      vivo `frontend-app-shell` (`navbar-conversation-title-renders-in-left-slot`,
+      `navbar-inline-rename-commits-on-enter-or-blur-cancels-on-escape`) con las MISMAS
+      dimensiones, y ya fueron migrados por `figma-conversation-chrome`
+      (`ConversationTitleClient.tsx`). A diferencia de D.1/D.3/D.4, estos son los MISMOS ids
+      que el codigo cita — sin senal de reescritura V2 — asi que no hace falta re-mirar el
+      frame para concluir paridad. Evidencia ejecutada: `ConversationTitleClient` 11/11 tests
+      verdes, sin tocar codigo.
+- [ ] D.6 — **BLOQUEADO**, mismo motivo que D.1/D.3/D.4. `2408:32656` "Opciones agregar
+      proyectos" no aparece citado en ningun spec/ledger existente; no se puede cotejar
+      contra el flujo de alta de proyecto personal sin verlo.
 
 **PR6-E** — auditoria de Proyectos (4 unidades)
 
-- [ ] E.1
-- [ ] E.2
-- [ ] E.3
-- [ ] E.4
+- [ ] E.1 — **BLOQUEADO**: sin acceso a MCP de Figma en esta ejecucion, no se pueden cotejar
+      las 17 piezas de `2392:16823` contra el codigo (el frame en si no esta cacheado en
+      ningun artefacto del repo — grepeado, cero resultados). E.1 es prerequisito de E.2/E.3/E.4:
+      los tres quedan bloqueados en cascada.
+- [ ] E.2 — bloqueado por E.1 (implementacion condicional a un gap que E.1 debia confirmar).
+- [ ] E.3 — bloqueado por E.1, mismo motivo.
+- [ ] E.4 — bloqueado por E.1, mismo motivo.
 
 **PR6-F** — hueco de diseno: **sin unidades a proposito**. No existe frame para el retorno del SSO
 de Google ni para el rechazo por dominio. El spec ya fija la propiedad funcional exigible y declara
