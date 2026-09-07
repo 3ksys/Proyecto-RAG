@@ -91,14 +91,14 @@ donde el destino todavía no distinguía módulos.)
 - **GIVEN** la pantalla de inicio con la tarjeta `General` renderizada
 - **WHEN** se hace clic o se la activa por teclado
 - **THEN** la aplicación navega a `/chat?new=1&scope=general`
-- _Verificación vitest:_ `test_general_card_navigates_to_chat_with_scope_general` — **a crear**
+- _Verificación vitest:_ `test_general_card_navigates_to_chat_with_scope_general`
 
 #### Scenario: activar una tarjeta de Área navega con esa área preseleccionada
 
 - **GIVEN** una tarjeta de Área `Tecnología` (id `a-1`)
 - **WHEN** se la activa
 - **THEN** la aplicación navega a `/chat?new=1&scope=area&area_id=a-1`
-- _Verificación vitest:_ `test_area_card_navigates_to_chat_with_its_area_preselected` — **a crear**
+- _Verificación vitest:_ `test_area_card_navigates_to_chat_with_its_area_preselected`
 
 #### Scenario: la primera pregunta de la pestaña usa el scope preseleccionado sin reelegirlo
 
@@ -170,7 +170,7 @@ de prueba que coinciden por casualidad.
 - **WHEN** la pantalla de inicio renderiza
 - **THEN** existe exactamente 1 tarjeta, `General`, sin badge
 - **AND** NO se renderiza ningún estado de error
-- _Verificación vitest:_ `test_home_with_empty_access_renders_only_the_general_card` — **a crear**
+- _Verificación vitest:_ `test_home_with_empty_access_renders_only_the_general_card`
 
 #### Scenario: un Admin ve una tarjeta por cada área de la organización, sin ninguna badgeada
 
