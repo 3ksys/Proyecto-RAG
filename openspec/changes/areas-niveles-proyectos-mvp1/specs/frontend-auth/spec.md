@@ -74,7 +74,7 @@ final (403), el frontend oculta los controles por UX.
 - **GIVEN** una identidad con un único permiso concedido
 - **WHEN** se consultan los otros 10
 - **THEN** los 10 retornan `false`
-- _Verificación vitest:_ `test_use_can_does_not_infer_permissions` — **a crear**. Es la contraparte de `test_named_permissions_do_not_imply_each_other` del backend
+- _Verificación vitest:_ `test_use_can_does_not_infer_permissions`. Es la contraparte de `test_named_permissions_do_not_imply_each_other` del backend
 
 #### Scenario: sin identidad, todo retorna false
 
@@ -95,7 +95,7 @@ final (403), el frontend oculta los controles por UX.
 - **GIVEN** el árbol de `apps/frontend`
 - **WHEN** se busca un mapa literal de sujeto a permisos, o los literales del enum retirado
 - **THEN** no aparece ninguno
-- _Verificación vitest:_ `test_frontend_has_no_local_permission_table` — **a crear**. Sin este escenario, el espejo puede reaparecer sin que nada lo señale, que es cómo llegó a existir la primera vez
+- _Verificación vitest:_ `test_frontend_has_no_local_permission_table`. Sin este escenario, el espejo puede reaparecer sin que nada lo señale, que es cómo llegó a existir la primera vez
 
 ---
 
