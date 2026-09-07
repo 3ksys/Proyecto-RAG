@@ -999,6 +999,74 @@ async def test_query_on_a_granted_area_with_an_empty_set_returns_200_with_zero_c
 
 
 @pytest.mark.asyncio
+async def test_general_with_empty_scope_returns_zero_chunks_not_500(
+    client_factory: Any,
+) -> None:
+    """Spec: §Scenario usuario sin ningun acceso consulta en General.
+
+    A Member with NO grant row at all — not one area, not one sensitivity —
+    queries in General. The response MUST be successful with zero chunks, and
+    MUST be neither 403 nor 500. UC-A5 declares General always available, so an
+    empty derived set is a legal configuration, not a provisioning error.
+
+    THE SIBLING ABOVE COVERS THE OTHER HALF OF THE SAME PROHIBITION.
+    ``test_query_on_a_granted_area_with_an_empty_set_returns_200_with_zero_chunks``
+    names an AREA whose resolved set is ``()``: present-with-empty. This one has
+    NO key at all in the map: General over an empty map. The two failure modes
+    are different code paths — that one is the ``in`` check of
+    ``authorize_scope``, this one is the ``scope.is_general`` branch, which reads
+    ``profile.collection_ids`` and never consults the map.
+
+    THE STATUS IS THE WHOLE ASSERTION, exactly as the sibling says of itself.
+    ``sources == []`` does not discriminate in this file — no chunks are seeded
+    anywhere, so every request retrieves zero — and saying so is the point.
+    What separates a correct implementation from a broken one here is 200 versus
+    403 or 500; the ``sources`` line documents the shape rather than proving the
+    branch. The chunk-level proof of a per-area derived set lives in
+    ``tests/integration/test_pgvector_retrieval.py``.
+
+    ``area_collection_ids={}`` IS the subject, and the empty dict is
+    load-bearing. ``_access_profile`` selects it with ``is not None``, so ``{}``
+    overrides the default map instead of falling back to it. Simplifying that
+    check to ``or`` — the obvious tidy-up — would silently hand this test the
+    fully-granted default profile and it would pass for the wrong reason,
+    testing nothing.
+
+    ``scope_kind="general"`` AND ``area_id=None`` are both passed explicitly:
+    ``_post_query`` defaults to the AREA scope and ``payload.update(body)`` does
+    not remove the default ``area_id``, so a General request that inherited it
+    would be an illegal scope and answer 403.
+
+    OVERLAP DECLARED: step 1 of
+    ``test_owner_with_an_empty_authorized_set_completes_the_full_conversation_lifecycle``
+    exercises this same request and asserts the same 200. This test is not new
+    coverage of the production path; it is the spec-named, single-property
+    regression guard for the scenario, and it adds the explicit "not 500"
+    assertion that the lifecycle test does not make.
+    """
+    client = client_factory(
+        _claims(sub=f"auth0|no-grant-general-{uuid.uuid4()}", area_collection_ids={})
+    )
+
+    resp = _post_query(
+        client, scope_kind="general", area_id=None, question="Do I get an answer at all?"
+    )
+
+    assert resp.status_code != 403, (
+        "a subject with no grants MUST still be able to invoke General — UC-A5 declares it "
+        "always available, and an empty scope is not an unresolvable one. A 403 here "
+        f"collapses EMPTY into ABSENT, which the requirement forbids: {resp.text}"
+    )
+    assert resp.status_code != 500, (
+        "an empty authorized set MUST degrade to zero chunks, never to a crash. A 500 means "
+        f"something downstream treated `()` as an impossible input: {resp.text}"
+    )
+    assert resp.status_code == 200, f"expected 200, got {resp.status_code}: {resp.text}"
+    assert resp.json()["status"] == "ok"
+    assert resp.json()["sources"] == []
+
+
+@pytest.mark.asyncio
 async def test_query_with_an_unresolvable_scope_is_403_not_422_or_500(
     client_factory: Any,
 ) -> None:
