@@ -37,10 +37,12 @@
 "use client";
 
 import { useState } from "react";
+import { ChevronDown, Plus } from "lucide-react";
 import { Spinner } from "@/components/atoms/Spinner";
 import { PersonalProjectRow } from "@/components/molecules/PersonalProjectRow";
 import { DeletePersonalProjectDialog } from "@/components/molecules/DeletePersonalProjectDialog";
 import { NewPersonalProjectModal } from "@/components/organisms/NewPersonalProjectModal";
+import { RenamePersonalProjectModal } from "@/components/organisms/RenamePersonalProjectModal";
 import { usePersonalProjects } from "@/lib/api/usePersonalProjects";
 import { useCreatePersonalProject } from "@/lib/api/useCreatePersonalProject";
 import { useUpdatePersonalProject } from "@/lib/api/useUpdatePersonalProject";
@@ -60,8 +62,22 @@ export function PersonalProjectsPanel() {
   // is no valid "open without a project" state to represent.
   const [projectPendingDelete, setProjectPendingDelete] =
     useState<PersonalProject | null>(null);
+  // Same reasoning for rename (E.14): the modal needs the CURRENT name to
+  // pre-fill the field, not just an open/closed flag.
+  const [projectPendingRename, setProjectPendingRename] =
+    useState<PersonalProject | null>(null);
 
-  const projects = projectsQuery.data ?? [];
+  // E.1 (`2392:16824`): the "Ordenar por" select is CLIENT-side. `GET
+  // /personal-projects` returns a fixed `updated_at DESC` and accepts no
+  // ordering parameter (`personal_projects.py:264`) — but `updated_at` DOES
+  // travel on every element, precisely the field this repo already learned
+  // (the hard way) it must not omit for a client-reproducible order. Only one
+  // criterion is designed today (Figma shows a single option), so this is a
+  // 1-item select rather than an invented second one.
+  const sortedProjects = [...(projectsQuery.data ?? [])].sort(
+    (a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+  );
+  const projects = sortedProjects;
 
   /**
    * Maps the endpoint's status codes to copy the modal renders verbatim, so
@@ -85,6 +101,23 @@ export function PersonalProjectsPanel() {
     updateMutation.mutate({ projectId: project.id, pinned });
   }
 
+  async function handleRename(name: string) {
+    if (!projectPendingRename) return;
+    try {
+      await updateMutation.mutateAsync({
+        projectId: projectPendingRename.id,
+        name,
+      });
+      setProjectPendingRename(null);
+    } catch (err) {
+      const status = (err as { status?: number } | null)?.status;
+      if (status === 403) {
+        throw new Error("No tenés permiso para renombrar este proyecto.");
+      }
+      throw new Error("No se pudo renombrar el proyecto. Intentá de nuevo.");
+    }
+  }
+
   function handleConfirmDelete() {
     if (!projectPendingDelete) return;
     deleteMutation.mutate(
@@ -103,15 +136,36 @@ export function PersonalProjectsPanel() {
   return (
     <section className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-4">
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-          Tus proyectos
-        </h2>
+        <div className="flex items-center gap-2">
+          <label
+            htmlFor="personal-projects-sort"
+            className="text-sm text-muted-foreground"
+          >
+            Ordenar por:
+          </label>
+          <div className="relative flex items-center">
+            <select
+              id="personal-projects-sort"
+              value="updated_at_desc"
+              onChange={() => {
+                /* single criterion today — see the comment above `sortedProjects` */
+              }}
+              className="block appearance-none rounded-m3-xl border border-input bg-background py-2 pl-3 pr-8 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
+            >
+              <option value="updated_at_desc">Última actualización</option>
+            </select>
+            <span className="pointer-events-none absolute right-2 flex items-center text-muted-foreground">
+              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+            </span>
+          </div>
+        </div>
         {canCreate && (
           <button
             type="button"
             onClick={() => setIsNewProjectOpen(true)}
-            className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-accent-foreground shadow-sm hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex items-center gap-2 rounded-md border border-input px-4 py-2 text-sm font-medium text-foreground shadow-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
+            <Plus className="h-4 w-4" aria-hidden="true" />
             Nuevo proyecto
           </button>
         )}
@@ -140,18 +194,20 @@ export function PersonalProjectsPanel() {
       )}
 
       {projects.length > 0 && (
-        <ul className="flex flex-col gap-2">
+        <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {projects.map((project) => (
-            <PersonalProjectRow
-              key={project.id}
-              project={project}
-              onTogglePin={(pinned) => handleTogglePin(project, pinned)}
-              onRequestDelete={() => setProjectPendingDelete(project)}
-              isBusy={
-                updateMutation.isPending &&
-                updateMutation.variables?.projectId === project.id
-              }
-            />
+            <li key={project.id}>
+              <PersonalProjectRow
+                project={project}
+                onTogglePin={(pinned) => handleTogglePin(project, pinned)}
+                onRequestDelete={() => setProjectPendingDelete(project)}
+                onRequestRename={() => setProjectPendingRename(project)}
+                isBusy={
+                  updateMutation.isPending &&
+                  updateMutation.variables?.projectId === project.id
+                }
+              />
+            </li>
           ))}
         </ul>
       )}
@@ -161,6 +217,17 @@ export function PersonalProjectsPanel() {
         onOpenChange={setIsNewProjectOpen}
         onCreate={handleCreate}
       />
+
+      {projectPendingRename && (
+        <RenamePersonalProjectModal
+          open
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setProjectPendingRename(null);
+          }}
+          currentName={projectPendingRename.name}
+          onRename={handleRename}
+        />
+      )}
 
       {projectPendingDelete && (
         <DeletePersonalProjectDialog

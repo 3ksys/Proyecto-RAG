@@ -124,6 +124,70 @@ pero no de `Action.DELETE`.)
 
 ---
 
+## ADDED Requirements
+
+### Requirement: alta-por-conector-retenida-sin-punto-de-entrada
+
+**Decisión de producto (2026-09-07)**: el botón "+ Nueva fuente" de `/sources` MUST abrir
+`NewAreaSourceModal` (alta por Área + Tipo de carpeta, el flujo V2). El flujo de alta por
+conector (`CreateSourceModal`/`CreateSourceForm`, con `SourceConfigFields` y
+`SourceTypeSelector` seleccionando entre los 5 valores de `SourceType`) MUST permanecer en el
+código — no se borra ningún archivo, tipo ni componente — pero durante este ciclo MUST NOT tener
+ningún punto de entrada montado en ninguna pantalla de producción. La razón es que la integración
+con Google Drive y la vinculación de carpetas para automatizar la ingesta de fuentes se resuelven
+en un módulo aparte, todavía no diseñado; el flujo por conector vuelve a ser alcanzable cuando ese
+módulo aterrice y decida cómo se dispara.
+
+Los siguientes nueve requirements de esta misma capability siguen siendo **verdaderos sobre el
+componente que describen** — nada de su contrato cambió — pero ninguno de ellos hoy tiene un
+call site de producción que los ejercite fuera de sus propios tests:
+
+- `source-type-selector-renderiza-cinco-tipos`
+- `source-config-fields-condicionales-por-tipo`
+- `create-source-form-validacion-cliente-espeja-discriminador`
+- `duplicate-name-dialog-molecule-pura-controlada`
+- `precheck-cliente-no-autoritativo-via-cache-de-usesources`
+- `use-create-source-mutation-http`
+- `alta-de-fuente-gateada-por-permiso-nombrado` (RENAMED de `rbac-viewer-no-ve-el-form` en este
+  mismo delta — ver nota debajo)
+- `create-source-form-populates-derived-fields-from-file`
+- `create-source-form-clean-state-across-submits`
+
+MUST NOT borrarse ninguno de los nueve, ni sus tests, mientras este requirement esté vigente:
+retirarlos exigiría su propio delta que declare la capability (o la parte de ella) como REMOVED,
+no un barrido de código muerto oportunista.
+
+> **`alta-de-fuente-gateada-por-permiso-nombrado` se cumple por accidente mientras este
+> requirement esté vigente.** Ese requirement exige que el formulario de alta por conector esté
+> ausente del DOM para quien no tenga el permiso nombrado — y hoy está ausente del DOM para
+> **cualquier** usuario, tenga o no el permiso, porque ninguna pantalla lo monta. El gate por
+> permiso sigue implementado y sus tests unitarios (que renderizan el componente directamente,
+> no la página) lo siguen verificando de forma aislada, pero la propiedad end-to-end que ese
+> requirement describe ("sin el permiso, el usuario no ve el botón/form en la pantalla real") no
+> tiene hoy ningún escenario de página que la ejercite, porque no hay botón en ninguna pantalla
+> real que abra ese formulario. Esto deja de ser cierto en cuanto el módulo futuro monte un punto
+> de entrada.
+
+#### Scenario: el botón "+ Nueva fuente" abre el modal V2, no el flujo por conector
+
+- **GIVEN** la página `/sources` renderizada con permiso de alta concedido
+- **WHEN** el usuario hace click en "Nueva fuente"
+- **THEN** se abre `NewAreaSourceModal` (selects de Área y Tipo de carpeta, dropzone de `.csv`)
+- **AND** NO se abre `CreateSourceModal` ni se renderiza `SourceTypeSelector`
+- _Verificación vitest:_ `test_sources_page_nueva_fuente_button_opens_the_new_area_source_modal`
+
+#### Scenario: el flujo por conector sigue existiendo y sigue siendo importable
+
+- **GIVEN** el código fuente de `apps/frontend/components/organisms/`
+- **WHEN** se listan los archivos
+- **THEN** `CreateSourceModal.tsx`, `CreateSourceForm.tsx`, `SourceConfigFields.tsx` y
+  `SourceTypeSelector.tsx` siguen presentes, y ninguno fue borrado
+- **AND** ninguna página de `app/(app)/**` los importa
+- _Verificación:_ grep manual de `import.*CreateSourceModal` sobre `app/(app)/`, cero resultados
+  de producción (solo el propio archivo del componente y sus tests)
+
+---
+
 ## Destino de cada test citado (NO normativo)
 
 | Test citado | Línea | Destino |

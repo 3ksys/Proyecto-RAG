@@ -25,16 +25,15 @@ import { PersonalProjectsPanel } from "@/components/organisms/PersonalProjectsPa
  * `min-h-full` y NUNCA `min-h-screen`: no hay contenedor de scroll propio acá,
  * así que la página crece y el `<main>` del shell sigue siendo el único
  * scroller. Lo guarda `tests/unit/no-viewport-height-in-app-shell-pages.test.ts`.
+ *
+ * E.1 (Figma `2392:16824`): el título va SOLO, sin subtítulo. La copy
+ * "Agrupá tus conversaciones..." que este encabezado tenía no está en el
+ * frame — retirada.
  */
 export default function ProjectsPage() {
   return (
     <main className="flex min-h-full flex-col gap-6 p-8">
-      <div>
-        <h1 className="text-2xl font-medium text-foreground">Proyectos</h1>
-        <p className="text-base text-foreground">
-          Agrupá tus conversaciones. Solo vos ves tus proyectos.
-        </p>
-      </div>
+      <h1 className="text-2xl font-medium text-foreground">Proyectos</h1>
 
       <PersonalProjectsPanel />
     </main>

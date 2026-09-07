@@ -382,6 +382,29 @@ describe("project detail screen", () => {
     ).not.toBeInTheDocument();
   });
 
+  // E.2: the section heading is "Consultas", not "Conversaciones del proyecto".
+  it("project detail renders the 'Consultas' heading, not the old copy", async () => {
+    stubBackend();
+    renderDetail();
+
+    expect(
+      await screen.findByRole("heading", { name: "Consultas" }, ASYNC_TIMEOUT)
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Conversaciones del proyecto" })
+    ).not.toBeInTheDocument();
+  });
+
+  // E.2: each conversation row trails a last-updated date (`LastUpdatedLabel`).
+  it("project detail renders a last-updated date trailing each conversation row", async () => {
+    stubBackend();
+    renderDetail();
+
+    await screen.findByText(IN_PROJECT_A.title, {}, ASYNC_TIMEOUT);
+    expect(screen.getByText("02/09/2026")).toBeInTheDocument();
+    expect(screen.getByText("01/09/2026")).toBeInTheDocument();
+  });
+
   it("project detail does not offer a rename control no requirement authorizes", async () => {
     stubBackend();
     renderDetail();

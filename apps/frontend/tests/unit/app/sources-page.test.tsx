@@ -41,6 +41,10 @@ vi.mock("@/lib/auth/useCan", () => ({
 vi.mock("@/lib/api/useCreateSource", () => ({ useCreateSource: vi.fn() }));
 vi.mock("@/lib/api/useUploadSource", () => ({ useUploadSource: vi.fn() }));
 vi.mock("@/lib/api/useSupportedFormats", () => ({ useSupportedFormats: vi.fn() }));
+// PR6 opcion A: el boton "+ Nueva fuente" ahora abre `NewAreaSourceModal`
+// (V2), que compone `useAreas`/`useAreaDetail` ademas de `useUploadSource`.
+vi.mock("@/lib/api/useAreas", () => ({ useAreas: vi.fn() }));
+vi.mock("@/lib/api/useAreaDetail", () => ({ useAreaDetail: vi.fn() }));
 
 const mockSetActiveProjectId = vi.fn();
 vi.mock("@/stores/projectStore", () => ({
@@ -58,6 +62,8 @@ import { useCan, useIsAdminSubject } from "@/lib/auth/useCan";
 import { useCreateSource } from "@/lib/api/useCreateSource";
 import { useUploadSource } from "@/lib/api/useUploadSource";
 import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
+import { useAreas } from "@/lib/api/useAreas";
+import { useAreaDetail } from "@/lib/api/useAreaDetail";
 import type { SourceSummary } from "@/types/api";
 
 const mockUseAuth = vi.mocked(useAuth);
@@ -70,6 +76,8 @@ const mockUseIsAdminSubject = vi.mocked(useIsAdminSubject);
 const mockUseCreateSource = vi.mocked(useCreateSource);
 const mockUseUploadSource = vi.mocked(useUploadSource);
 const mockUseSupportedFormats = vi.mocked(useSupportedFormats);
+const mockUseAreas = vi.mocked(useAreas);
+const mockUseAreaDetail = vi.mocked(useAreaDetail);
 
 function buildSource(overrides: Partial<SourceSummary> = {}): SourceSummary {
   return {
@@ -154,6 +162,18 @@ function setupMocks(overrides?: {
     isSuccess: true,
     isError: false,
   } as unknown as ReturnType<typeof useSupportedFormats>);
+  mockUseAreas.mockReturnValue({
+    data: [],
+    isLoading: false,
+    isSuccess: true,
+    isError: false,
+  } as unknown as ReturnType<typeof useAreas>);
+  mockUseAreaDetail.mockReturnValue({
+    data: undefined,
+    isLoading: false,
+    isSuccess: false,
+    isError: false,
+  } as unknown as ReturnType<typeof useAreaDetail>);
 }
 
 beforeEach(() => {
@@ -330,8 +350,12 @@ describe("SourcesPage — page resets to 1 on every view change", () => {
   });
 });
 
-describe("SourcesPage — Nueva fuente opens the modal (reuses the real CreateSourceForm)", () => {
-  it("test_sources_page_nueva_fuente_button_opens_the_create_source_modal", async () => {
+describe("SourcesPage — Nueva fuente opens the V2 area-source modal (opcion A wiring)", () => {
+  // PR6 opcion A: el punto de entrada de alta de fuente pasa a
+  // `NewAreaSourceModal` (por Area + Tipo de carpeta). `CreateSourceModal`
+  // (el flujo por conector) queda retenido en el codigo pero sin punto de
+  // entrada en esta pantalla — ver delta de `sources-management`.
+  it("test_sources_page_nueva_fuente_button_opens_the_new_area_source_modal", async () => {
     const user = userEvent.setup();
     render(<SourcesPage />);
 
@@ -339,7 +363,9 @@ describe("SourcesPage — Nueva fuente opens the modal (reuses the real CreateSo
     await user.click(screen.getByRole("button", { name: "Nueva fuente" }));
 
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText("Cargar nueva fuente")).toBeInTheDocument();
+    expect(within(dialog).getByText("Nueva fuente")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Área *")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Cargar nueva fuente")).not.toBeInTheDocument();
   });
 });
 

@@ -7,7 +7,7 @@ import { useProjects } from "@/lib/api/useProjects";
 import { SourcesFilterBar } from "@/components/molecules/SourcesFilterBar";
 import { SourcesTableSection } from "@/components/molecules/SourcesTableSection";
 import { SourcesPanel } from "@/components/organisms/SourcesPanel";
-import { CreateSourceModal } from "@/components/organisms/CreateSourceModal";
+import { NewAreaSourceModal } from "@/components/organisms/NewAreaSourceModal";
 import { DEFAULT_PAGE_SIZE } from "@/lib/pagination";
 import { DEFAULT_SOURCES_VIEW, type SourcesViewState } from "@/lib/sourcesView";
 
@@ -70,6 +70,16 @@ import { DEFAULT_SOURCES_VIEW, type SourcesViewState } from "@/lib/sourcesView";
  * Spec requirement: sources-management (B6.4),
  *   selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat
  *   (RENAMED by Addendum 5 from `project-selector-populado-desde-claims`)
+ *
+ * PR6 opcion A (decision de producto, 2026-09-07): "+ Nueva fuente" abre
+ * `NewAreaSourceModal` (V2, alta por Area + Tipo de carpeta), NO
+ * `CreateSourceModal` (el flujo por conector). La integracion con Google
+ * Drive y la vinculacion de carpetas para automatizar la ingesta se
+ * resuelven en otro modulo futuro aparte. `CreateSourceModal` /
+ * `CreateSourceForm` / `SourceConfigFields` / `SourceTypeSelector` /
+ * `SourceType` quedan RETENIDOS en el codigo (los nombran ocho
+ * capabilities vivas) pero SIN PUNTO DE ENTRADA en ninguna pantalla
+ * durante este ciclo — ver el delta de `sources-management`.
  */
 export default function SourcesPage() {
   const queryClientRef = useRef<QueryClient | null>(null);
@@ -176,7 +186,7 @@ function SourcesPageContent() {
         )}
       />
 
-      <CreateSourceModal open={createModalOpen} onOpenChange={setCreateModalOpen} />
+      <NewAreaSourceModal open={createModalOpen} onOpenChange={setCreateModalOpen} />
     </main>
   );
 }

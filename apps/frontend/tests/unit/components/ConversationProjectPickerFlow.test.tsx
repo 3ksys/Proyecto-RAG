@@ -175,24 +175,25 @@ beforeEach(() => {
 });
 
 describe("ConversationProjectPickerFlow", () => {
+  // D.6 (`2408:32656`): the picker is a MENU hanging off the kebab, not a
+  // Dialog+radiogroup — clicking a project name commits immediately, there is
+  // no separate "Agregar" confirm step. `role="menu"`/`role="menuitem"`, not
+  // `role="dialog"`/`role="radio"`.
   it("test_the_picker_lists_every_project_even_when_nothing_is_grouped_yet", async () => {
     renderFlow();
 
-    const dialog = await screen.findByRole("dialog", {}, ASYNC_TIMEOUT);
-    const options = await within(dialog).findAllByRole(
-      "radio",
+    const menu = await screen.findByRole("menu", {}, ASYNC_TIMEOUT);
+    const items = await within(menu).findAllByRole(
+      "menuitem",
       {},
       ASYNC_TIMEOUT
     );
 
-    expect(options.map((o) => o.getAttribute("value"))).toEqual([
-      "pp-1",
-      "pp-2",
-      "pp-3",
+    expect(items.map((item) => item.textContent)).toEqual([
+      "Migración de datos",
+      "Reclamos",
+      "Onboarding",
     ]);
-    for (const project of PROJECTS) {
-      expect(within(dialog).getByLabelText(project.name)).toBeInTheDocument();
-    }
   });
 
   /**
@@ -204,26 +205,21 @@ describe("ConversationProjectPickerFlow", () => {
     stubBackend([]);
     renderFlow();
 
-    const dialog = await screen.findByRole("dialog", {}, ASYNC_TIMEOUT);
+    const menu = await screen.findByRole("menu", {}, ASYNC_TIMEOUT);
     await waitFor(
-      () => expect(within(dialog).queryAllByRole("radio")).toHaveLength(0),
+      () => expect(within(menu).queryAllByRole("menuitem")).toHaveLength(0),
       ASYNC_TIMEOUT
     );
-    expect(dialog.textContent ?? "").toMatch(/todav[íi]a no ten[ée]s proyectos/i);
+    expect(menu.textContent ?? "").toMatch(/todav[íi]a no ten[ée]s proyectos/i);
   });
 
-  it("issues the PUT on the personal-projects membership route once a project is chosen", async () => {
+  it("issues the PUT on the personal-projects membership route on a single click, with no separate confirm step", async () => {
     const user = userEvent.setup();
     renderFlow();
 
-    const dialog = await screen.findByRole("dialog", {}, ASYNC_TIMEOUT);
-    await within(dialog).findAllByRole("radio", {}, ASYNC_TIMEOUT);
-    await user.click(within(dialog).getByLabelText("Reclamos"));
-
-    // Nothing goes out on selection alone — the write happens on confirm.
-    expect(putRequests()).toEqual([]);
-
-    await user.click(within(dialog).getByRole("button", { name: /agregar/i }));
+    const menu = await screen.findByRole("menu", {}, ASYNC_TIMEOUT);
+    await within(menu).findAllByRole("menuitem", {}, ASYNC_TIMEOUT);
+    await user.click(within(menu).getByRole("menuitem", { name: "Reclamos" }));
 
     await waitFor(
       () =>
@@ -238,15 +234,50 @@ describe("ConversationProjectPickerFlow", () => {
     const user = userEvent.setup();
     renderFlow();
 
-    const dialog = await screen.findByRole("dialog", {}, ASYNC_TIMEOUT);
-    await within(dialog).findAllByRole("radio", {}, ASYNC_TIMEOUT);
-    await user.click(within(dialog).getByLabelText("Reclamos"));
-    await user.click(within(dialog).getByRole("button", { name: /agregar/i }));
+    const menu = await screen.findByRole("menu", {}, ASYNC_TIMEOUT);
+    await within(menu).findAllByRole("menuitem", {}, ASYNC_TIMEOUT);
+    await user.click(within(menu).getByRole("menuitem", { name: "Reclamos" }));
 
     await waitFor(
       () => expect(toastStore.getState().message).toMatch(/Reclamos/),
       ASYNC_TIMEOUT
     );
+  });
+
+  it("test_a_failed_assign_keeps_the_menu_open_with_an_inline_error", async () => {
+    const user = userEvent.setup();
+    vi.mocked(apiClient).mockImplementation((async (
+      path: string,
+      init?: { method?: string }
+    ) => {
+      if (path === "/personal-projects" && !init?.method) {
+        return { projects: PROJECTS } as unknown;
+      }
+      if (path.startsWith("/conversations")) return HISTORY as unknown;
+      if (init?.method === "PUT") {
+        const err = new Error("HTTP 404: gone") as Error & { status: number };
+        err.status = 404;
+        throw err;
+      }
+      throw new Error(`unstubbed request: ${init?.method ?? "GET"} ${path}`);
+    }) as unknown as typeof apiClient);
+    const onClose = vi.fn();
+    renderFlow(makeQueryClient(), onClose);
+
+    const menu = await screen.findByRole("menu", {}, ASYNC_TIMEOUT);
+    await within(menu).findAllByRole("menuitem", {}, ASYNC_TIMEOUT);
+    await user.click(within(menu).getByRole("menuitem", { name: "Reclamos" }));
+
+    await waitFor(
+      () =>
+        expect(within(menu).getByRole("alert").textContent ?? "").toMatch(
+          /ya no existe/i
+        ),
+      ASYNC_TIMEOUT
+    );
+    // The menu stays open on error — onClose is the "success or cancel" path,
+    // never the error path.
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   /**
@@ -270,10 +301,9 @@ describe("ConversationProjectPickerFlow", () => {
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
     const { unmount } = renderFlow(queryClient);
 
-    const dialog = await screen.findByRole("dialog", {}, ASYNC_TIMEOUT);
-    await within(dialog).findAllByRole("radio", {}, ASYNC_TIMEOUT);
-    await user.click(within(dialog).getByLabelText("Reclamos"));
-    await user.click(within(dialog).getByRole("button", { name: /agregar/i }));
+    const menu = await screen.findByRole("menu", {}, ASYNC_TIMEOUT);
+    await within(menu).findAllByRole("menuitem", {}, ASYNC_TIMEOUT);
+    await user.click(within(menu).getByRole("menuitem", { name: "Reclamos" }));
 
     await waitFor(() => expect(deferredAssign).not.toBeNull(), ASYNC_TIMEOUT);
 
