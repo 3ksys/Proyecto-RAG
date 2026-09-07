@@ -23,7 +23,8 @@
     "errorNoProjectAccess": "Your account is active, but it does not have any Area assigned yet. Ask an administrator to assign you an Area and a Level.",
     "errorAccessCheckFailed": "We could not confirm your access to the platform. This may be a temporary connection issue, or your account may not be set up yet. If the problem persists, contact an administrator.",
     "errorInvalidToken": "The token received is invalid or has expired. Please sign in again.",
-    "errorCallbackFailed": "We could not complete the sign-in. Please try again."
+    "errorCallbackFailed": "We could not complete the sign-in. Please try again.",
+    "errorUnauthorizedDomain": "Your Google account belongs to a domain that is not authorized to access this platform. Sign in with the correct account or contact an administrator."
   },
   "chat": {
     "placeholder": "Type your question...",

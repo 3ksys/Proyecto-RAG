@@ -1509,6 +1509,209 @@ async def test_login_with_failed_crypto_checks_never_creates_a_user_row(
     assert users_after == users_before
 
 
+async def test_post_auth_session_unauthorized_domain_returns_distinguishable_code(
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+    identity_engine_url: str,
+    self_service_enabled: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Spec: un dominio no configurado responde con el código distinguible
+    (identity-provisioning, ADDED `el-retorno-de-google-distingue-dominio-no-
+    autorizado-de-otras-fallas`).
+
+    Same wiring as `test_login_with_failed_crypto_checks_never_creates_a_user_row`
+    (fake verifier over the REAL `POST /auth/session` router + REAL
+    `PostgresIdentityAdapter`) — `resolve()` MUST still never be called, and zero
+    rows MUST still be created, because a domain rejection is a crypto-layer
+    failure, same as any other. What this test ADDS is the discriminant: the
+    Problem Detail body MUST carry `code == "unauthorized_domain"`, which is
+    what `test_post_auth_session_generic_crypto_failure_keeps_callback_failed_code`
+    (immediately below) proves does NOT happen for every other cause — the two
+    tests are a discriminating PAIR by design (a change that made every
+    AuthError return this code would pass this test alone and fail the other).
+    """
+    from fastapi.testclient import TestClient
+
+    from mobeats_kb.api.dependencies import (
+        get_code_exchange_port,
+        get_identity_resolver,
+        get_idp_token_verifier,
+    )
+    from mobeats_kb.api.main import app
+    from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthenticationError
+    from mobeats_kb.infrastructure.persistence.postgres.identity_session import (
+        get_identity_engine,
+        get_identity_sessionmaker,
+    )
+    from mobeats_kb.infrastructure.persistence.postgres.session import (
+        get_engine,
+        get_sessionmaker,
+    )
+
+    resolve_calls: list[str] = []
+    real_resolve = PostgresIdentityAdapter.resolve
+
+    async def _counting_resolve(
+        self: PostgresIdentityAdapter,
+        *,
+        email: str,
+        sub: str,
+        iat: int | None,
+        raw: dict[str, object] | None = None,
+    ) -> Any:
+        resolve_calls.append(email)
+        return await real_resolve(self, email=email, sub=sub, iat=iat, raw=raw)
+
+    monkeypatch.setattr(PostgresIdentityAdapter, "resolve", _counting_resolve)
+
+    users_before = (
+        await owner_conn.execute(sa.text("SELECT count(*) AS n FROM users"))
+    ).scalar_one()
+
+    class _RejectingVerifier:
+        async def verify_token(self, token: str) -> Any:
+            raise AuthenticationError(
+                "hd does not match the configured Workspace domain",
+                code="unauthorized_domain",
+            )
+
+    class _FixedExchange:
+        async def exchange(self, *, code: str, code_verifier: str, redirect_uri: str) -> str:
+            return "irrelevant-id-token"
+
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+    get_identity_engine.cache_clear()
+    get_identity_sessionmaker.cache_clear()
+    get_identity_resolver.cache_clear()
+
+    import os
+
+    os.environ["APP_DATABASE_URL"] = app_engine_url
+    os.environ["IDENTITY_DATABASE_URL"] = identity_engine_url
+
+    app.dependency_overrides[get_code_exchange_port] = lambda: _FixedExchange()
+    app.dependency_overrides[get_idp_token_verifier] = lambda: _RejectingVerifier()
+    app.dependency_overrides.pop(get_identity_resolver, None)  # REAL adapter, real DB
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/auth/session",
+            json={
+                "code": "irrelevant-code",
+                "code_verifier": "irrelevant-verifier",
+                "redirect_uri": "https://rag-kb-dev.tekiio.mobeats.io/auth/callback",
+            },
+        )
+    finally:
+        app.dependency_overrides.pop(get_code_exchange_port, None)
+        app.dependency_overrides.pop(get_idp_token_verifier, None)
+        get_engine.cache_clear()
+        get_sessionmaker.cache_clear()
+        get_identity_engine.cache_clear()
+        get_identity_sessionmaker.cache_clear()
+        get_identity_resolver.cache_clear()
+
+    assert resp.status_code == 401, resp.text
+    assert resp.json().get("code") == "unauthorized_domain", resp.text
+
+    assert resolve_calls == [], (
+        "resolve() ran on a token whose verification FAILED — provisioning is "
+        f"reachable before the crypto layer. Calls: {resolve_calls!r}"
+    )
+
+    users_after = (
+        await owner_conn.execute(sa.text("SELECT count(*) AS n FROM users"))
+    ).scalar_one()
+    assert users_after == users_before
+
+
+async def test_post_auth_session_generic_crypto_failure_keeps_callback_failed_code(
+    app_engine_url: str,
+    identity_engine_url: str,
+    self_service_enabled: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Spec: las otras causas de rechazo siguen respondiendo el código genérico
+    (identity-provisioning, mismo requirement ADDED que el test anterior).
+
+    THE TRAP this pair exists to catch: an implementation that made every
+    AuthError carry `code="unauthorized_domain"` would pass the sibling test
+    and pass THIS one too unless it specifically asserts the code is ABSENT
+    (not just "not unauthorized_domain" — `code` must be missing from the body
+    entirely, same "absent, never null" contract `_problem_response` already
+    enforces for every OTHER generic 401).
+    """
+    from fastapi.testclient import TestClient
+
+    from mobeats_kb.api.dependencies import (
+        get_code_exchange_port,
+        get_identity_resolver,
+        get_idp_token_verifier,
+    )
+    from mobeats_kb.api.main import app
+    from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthenticationError
+    from mobeats_kb.infrastructure.persistence.postgres.identity_session import (
+        get_identity_engine,
+        get_identity_sessionmaker,
+    )
+    from mobeats_kb.infrastructure.persistence.postgres.session import (
+        get_engine,
+        get_sessionmaker,
+    )
+
+    class _RejectingVerifier:
+        async def verify_token(self, token: str) -> Any:
+            # Correct domain, but email_verified is false — a generic crypto
+            # failure, NOT the domain-mismatch branch.
+            raise AuthenticationError("email_verified is false")
+
+    class _FixedExchange:
+        async def exchange(self, *, code: str, code_verifier: str, redirect_uri: str) -> str:
+            return "irrelevant-id-token"
+
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+    get_identity_engine.cache_clear()
+    get_identity_sessionmaker.cache_clear()
+    get_identity_resolver.cache_clear()
+
+    import os
+
+    os.environ["APP_DATABASE_URL"] = app_engine_url
+    os.environ["IDENTITY_DATABASE_URL"] = identity_engine_url
+
+    app.dependency_overrides[get_code_exchange_port] = lambda: _FixedExchange()
+    app.dependency_overrides[get_idp_token_verifier] = lambda: _RejectingVerifier()
+    app.dependency_overrides.pop(get_identity_resolver, None)  # REAL adapter, real DB
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/auth/session",
+            json={
+                "code": "irrelevant-code",
+                "code_verifier": "irrelevant-verifier",
+                "redirect_uri": "https://rag-kb-dev.tekiio.mobeats.io/auth/callback",
+            },
+        )
+    finally:
+        app.dependency_overrides.pop(get_code_exchange_port, None)
+        app.dependency_overrides.pop(get_idp_token_verifier, None)
+        get_engine.cache_clear()
+        get_sessionmaker.cache_clear()
+        get_identity_engine.cache_clear()
+        get_identity_sessionmaker.cache_clear()
+        get_identity_resolver.cache_clear()
+
+    assert resp.status_code == 401, resp.text
+    body = resp.json()
+    assert "code" not in body, (
+        f"a generic crypto failure MUST NOT carry a `code` extension member: {body!r}"
+    )
+
+
 async def test_concurrent_first_logins_for_the_same_new_email_create_exactly_one_user(
     adapter: PostgresIdentityAdapter,
     owner_conn: AsyncConnection,

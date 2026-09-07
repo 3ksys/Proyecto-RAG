@@ -37,6 +37,7 @@ from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
@@ -597,6 +598,38 @@ def test_subareas_crud_delete_clears_user_reference_without_touching_access(
     )
 
 
+@pytest.mark.parametrize(
+    "verb",
+    ["post", "patch", "delete"],
+)
+def test_subareas_crud_without_permission_returns_403(make_client: Any, verb: str) -> None:
+    """spec api-endpoints §subareas-crud-sin-impacto-de-acceso — sin
+    ``crear_editar_subareas``, los tres verbos (POST/PATCH/DELETE) responden 403.
+
+    La Sub-area que PATCH/DELETE necesitan se crea con un client CON el permiso
+    (setup); la request bajo prueba se hace con un SEGUNDO client sin el
+    permiso, sobre un recurso que SI existe — así el 403 se prueba de verdad y
+    no se confunde con un 404 por id inexistente.
+    """
+    setup_client = make_client((_MANAGE_AREAS, _MANAGE_SUBAREAS, _ASSIGN_SUBJECT))
+    area = setup_client.post(
+        "/areas", json={"name": f"Sin Permiso Subareas {verb}"}, headers=_BEARER
+    ).json()
+    subarea = setup_client.post(
+        f"/areas/{area['id']}/subareas", json={"name": "Base"}, headers=_BEARER
+    ).json()
+
+    client = make_client(())
+    if verb == "post":
+        resp = client.post(f"/areas/{area['id']}/subareas", json={"name": "Nueva"}, headers=_BEARER)
+    elif verb == "patch":
+        resp = client.patch(f"/subareas/{subarea['id']}", json={"name": "Otra"}, headers=_BEARER)
+    else:
+        resp = client.delete(f"/subareas/{subarea['id']}", headers=_BEARER)
+
+    assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
+
+
 # ---------------------------------------------------------------------------
 # A-BE.7 — PUT /areas/{area_id}/folders/{sensitivity}/link
 # ---------------------------------------------------------------------------
@@ -654,6 +687,51 @@ def test_put_folder_link_invalid_sensitivity_returns_422(make_client: Any) -> No
         headers=_BEARER,
     )
     assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+
+
+def test_put_folder_link_does_not_call_drive_to_validate_the_link(
+    make_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """spec api-endpoints §put-carpetas-vincula-o-cambia-el-link-de-drive — "no valida
+    accesibilidad de Drive: declarado, no un bug".
+
+    ASERCION DE AUSENCIA, instrumentada. No hay ningun cliente Drive inyectado en
+    este endpoint que se pueda espiar directamente (verificado por grep: ``PUT
+    .../folders/{sensitivity}/link`` en ``api/routers/areas.py`` no importa
+    ``httpx`` ni ninguna otra libreria HTTP — es un UPDATE de Postgres y nada
+    mas). El instrumento que SI puede fallar si alguien agrega esa llamada es la
+    capa de transporte HTTP saliente REAL: se parchea
+    ``httpx.HTTPTransport.handle_request``/``httpx.AsyncHTTPTransport.handle_async_request``
+    (las clases que abren un socket de verdad) para levantar sobre CUALQUIER
+    request saliente durante la llamada al endpoint. Deliberadamente NO se
+    parchea ``httpx.Client.send``: ``fastapi.testclient.TestClient`` HEREDA de
+    ``httpx.Client`` y lo usa para hablarle a la app vía su propio
+    ``_TestClientTransport`` (no ``HTTPTransport``) — parchear ``.send`` habria
+    roto el propio ``client.put(...)`` de este test, no solo una llamada a
+    Drive. httpx es la unica libreria HTTP que este backend usa para salir a la
+    red (ver ``infrastructure/adapters/auth/oidc_adapter.py``), asi que este
+    espia cubre cualquier forma futura de integracion real con Drive.
+    """
+
+    def _forbidden_request(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError(
+            "PUT /areas/{id}/folders/{sensitivity}/link MUST NOT make any outbound "
+            "network call to validate the Drive link (declared out of scope) — an "
+            "outbound HTTP request was attempted"
+        )
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _forbidden_request)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _forbidden_request)
+
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT))
+    area = client.post("/areas", json={"name": "Sin Llamada A Drive"}, headers=_BEARER).json()
+
+    resp = client.put(
+        f"/areas/{area['id']}/folders/P/link",
+        json={"drive_link": "https://any-non-empty-string-works-because-its-not-validated"},
+        headers=_BEARER,
+    )
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
 
 
 # ---------------------------------------------------------------------------

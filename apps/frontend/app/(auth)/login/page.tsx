@@ -34,6 +34,7 @@ const ERROR_MESSAGE_KEY: Record<LoginErrorCode, string> = {
   access_check_failed: "errorAccessCheckFailed",
   invalid_token: "errorInvalidToken",
   callback_failed: "errorCallbackFailed",
+  unauthorized_domain: "errorUnauthorizedDomain",
 };
 
 /**

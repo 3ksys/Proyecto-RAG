@@ -23,7 +23,8 @@
     "errorNoProjectAccess": "Tu cuenta está activa, pero todavía no tiene ningún Área asignada. Pedile a un administrador que te asigne un Área y un Nivel.",
     "errorAccessCheckFailed": "No pudimos confirmar tu acceso a la plataforma. Puede ser un problema de conexión momentáneo o que tu cuenta todavía no esté dada de alta. Si el problema persiste, contactá a un administrador.",
     "errorInvalidToken": "El token recibido no es válido o ya venció. Volvé a iniciar sesión.",
-    "errorCallbackFailed": "No pudimos completar el inicio de sesión. Intentá de nuevo."
+    "errorCallbackFailed": "No pudimos completar el inicio de sesión. Intentá de nuevo.",
+    "errorUnauthorizedDomain": "Tu cuenta de Google pertenece a un dominio que no está autorizado para acceder a esta plataforma. Iniciá sesión con la cuenta correcta o contactá a un administrador."
   },
   "chat": {
     "placeholder": "Escribí tu pregunta...",
