@@ -220,11 +220,26 @@ export function UserMenuClient() {
             {/* Áreas / Roles y permisos — PR6-C (Bloque C). Their routes existed
                 since `ff92cbd`/`9f899ae`; this closes the LAST navigation-surface
                 debt `figma-conversation-chrome` deferred. Gated per
-                `frontend-app-shell §user-menu-navigation-surface`: Áreas with
-                `asignar_area_subarea_nivel` (the same permission the Areas
-                catalog inside `NewUserModal`/`EditUserModal` already reuses),
-                Roles y permisos with `configurar_roles_y_permisos`. */}
-            {canDo("asignar_area_subarea_nivel", claims) && (
+                `frontend-app-shell §user-menu-navigation-surface`: Áreas with ANY
+                of the three permissions its screen actually needs, Roles y
+                permisos with `configurar_roles_y_permisos`.
+
+                The Áreas gate was `asignar_area_subarea_nivel` for one commit,
+                because the orchestrator's brief named it while also saying the
+                spec wins — a contradiction the executing agent reported rather
+                than resolved. The spec's OR is the correct rule and this now
+                matches it: `asignar_area_subarea_nivel` only authorizes READING
+                the assignable catalog (`GET /areas`), so a subject holding just
+                that would see this entry and then take a 403 on the area detail,
+                which `get-detalle-de-area` gates with
+                `crear_editar_eliminar_areas`. Today every Admin holds all six
+                admin keys because the seed writes them all, so the two gates are
+                indistinguishable in practice — the difference only appears once
+                admins hold subsets, which is exactly when a wrong gate is
+                hardest to trace back to here. */}
+            {(canDo("crear_editar_eliminar_areas", claims) ||
+              canDo("crear_editar_subareas", claims) ||
+              canDo("vincular_carpetas_drive", claims)) && (
               <Link
                 href="/areas"
                 role="menuitem"

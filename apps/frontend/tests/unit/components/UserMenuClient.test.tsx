@@ -320,7 +320,7 @@ describe("UserMenuClient — Gestión de fuentes (D1, relocated C2)", () => {
         name: "Ana García",
         email: "ana@tekiio.com",
         isAdmin: true,
-        adminPermissions: ["asignar_area_subarea_nivel", "configurar_roles_y_permisos"],
+        adminPermissions: ["crear_editar_eliminar_areas", "configurar_roles_y_permisos"],
       })
     );
 
@@ -335,6 +335,34 @@ describe("UserMenuClient — Gestión de fuentes (D1, relocated C2)", () => {
     expect(
       within(menu).getByRole("menuitem", { name: /Roles y permisos/i })
     ).toHaveAttribute("href", "/roles-permissions");
+  });
+
+  it("test_user_menu_hides_areas_for_a_subject_holding_only_the_catalog_permission", async () => {
+    // Este test EXISTE PARA FALSEAR el gate: si alguien vuelve a poner
+    // `asignar_area_subarea_nivel` como gate de Áreas, este test se pone rojo y
+    // el de arriba sigue verde. Sin él, revertir el gate no rompe nada.
+    //
+    // `asignar_area_subarea_nivel` solo autoriza LEER el catálogo asignable
+    // (`GET /areas`, que consumen NewUserModal/EditUserModal). Un sujeto que
+    // tenga solo eso vería la entrada y después tomaría un 403 en el detalle,
+    // que `get-detalle-de-area` gatea con `crear_editar_eliminar_areas`.
+    mockUseAuth.mockReturnValue(
+      makeAuthState({
+        name: "Ana García",
+        email: "ana@tekiio.com",
+        isAdmin: true,
+        adminPermissions: ["asignar_area_subarea_nivel"],
+      })
+    );
+
+    render(<UserMenuClient />);
+    await userEvent.click(
+      screen.getByRole("button", { name: /abrir menú de usuario/i })
+    );
+    const menu = screen.getByRole("menu");
+    expect(
+      within(menu).queryByRole("menuitem", { name: /^Áreas$/i })
+    ).not.toBeInTheDocument();
   });
 
   it("test_user_menu_hides_areas_and_roles_links_without_the_permission", async () => {

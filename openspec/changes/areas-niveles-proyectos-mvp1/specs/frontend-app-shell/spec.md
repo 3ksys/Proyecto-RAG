@@ -306,13 +306,20 @@ rol reconocido ve sus módulos y que un rol no reconocido no ve ninguno.)
 > permisos, así que las rutas ya existen.
 
 El menú de usuario MUST agregar dos entradas más, con los mismos iconos ya verificados
-(`lucide-react`): "Áreas" → `/areas`, y "Roles y permisos" → `/roles-y-permisos`. Las dos MUST
+(`lucide-react`): "Áreas" → `/areas`, y "Roles y permisos" → `/roles-permissions`. Las dos MUST
 gatearse por el permiso de administración que sus pantallas exigen —"Áreas" requiere alguno de
 `crear_editar_eliminar_areas`/`crear_editar_subareas`/`vincular_carpetas_drive`; "Roles y permisos"
 requiere `configurar_roles_y_permisos`—, consistente con que el menú YA deja de mostrar
 "Gestión de fuentes" sin importar el rol (base, decisión de producto temporal) — esa laxitud
 NUNCA se extendió a estas dos, que son destinos de administración de organización, no de módulo.
 Un usuario sin ninguno de los permisos relevantes MUST NOT ver la entrada correspondiente.
+
+> **Ruta corregida el 2026-09-06.** Este requirement decia `/roles-y-permisos`, que **no existe**:
+> la ruta real es `/roles-permissions` (`apps/frontend/app/(app)/roles-permissions/`, commit
+> `9f899ae`). Lo detecto el agente de `PR6-C` al implementar el menu, y lo reporto en vez de
+> ajustar el codigo al spec — que habria dejado una entrada de menu apuntando al vacio. Una ruta
+> colgada en un requirement es la misma clase de defecto que un test colgado, y este spec la
+> introdujo en la misma fase que existe para prevenirla.
 (Previously: "Usuarios" y "Roles y permisos" aparecían en el Figma pero MUST NOT existir todavía en
 el menú — diferido explícitamente al lote #5.)
 
@@ -321,7 +328,7 @@ el menú — diferido explícitamente al lote #5.)
 - GIVEN un administrador con `crear_editar_eliminar_areas` y `configurar_roles_y_permisos`
 - WHEN abre el menú de usuario
 - THEN existen los `menuitem` "Áreas" (`href="/areas"`) y "Roles y permisos"
-  (`href="/roles-y-permisos"`)
+  (`href="/roles-permissions"`)
 - _Verificacion vitest:_ `test_user_menu_renders_areas_and_roles_links_for_a_permitted_admin` —
   **a crear**
 

@@ -952,6 +952,11 @@ pasa; con `KB_REQUIRE_INTEGRATION=1` un salteo es un fallo.
       spec:308-314 pide gatear Áreas con la OR de
       `crear_editar_eliminar_areas`/`crear_editar_subareas`/`vincular_carpetas_drive`
       y un href `/roles-y-permisos` que no existe; el brief y este mismo tasks.md
+      **RESUELTO el 2026-09-06**: la ruta del spec se corrigio a `/roles-permissions`, y el gate
+      de Areas se cambio al OR de los tres permisos que el spec pide. El brief del orquestador
+      se contradecia: nombraba `asignar_area_subarea_nivel` y a la vez decia que gana el spec.
+      El spec tenia razon: con solo ese permiso se ve la entrada y despues se recibe 403 en el
+      detalle, que `get-detalle-de-area` gatea con `crear_editar_eliminar_areas`.
       piden `asignar_area_subarea_nivel` y la ruta real es `/roles-permissions`
       (confirmado por `find`). Se siguio brief+tasks.md+ruta real. 6/6 tests
       nuevos.
