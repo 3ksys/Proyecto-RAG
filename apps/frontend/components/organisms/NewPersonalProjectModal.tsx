@@ -31,6 +31,7 @@
 "use client";
 
 import { useState } from "react";
+import { Check } from "lucide-react";
 import { FormModalShell } from "@/components/organisms/FormModalShell";
 import { TextField } from "@/components/ui/text-field";
 
@@ -127,7 +128,7 @@ export function NewPersonalProjectModal({
             type="button"
             onClick={close}
             disabled={isSubmitting}
-            className="rounded-md border border-input px-4 py-2 text-sm font-medium text-foreground shadow-sm hover:bg-muted focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+            className="rounded-md px-4 py-2 text-sm font-medium text-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
           >
             Cancelar
           </button>
@@ -135,8 +136,9 @@ export function NewPersonalProjectModal({
             type="submit"
             disabled={!canSubmit}
             aria-busy={isSubmitting}
-            className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-accent-foreground shadow-sm hover:bg-accent/90 focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+            className="flex items-center gap-2 rounded-md bg-success px-4 py-2 text-sm font-medium text-success-foreground shadow-sm hover:bg-success/90 focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
           >
+            <Check className="h-4 w-4" aria-hidden="true" />
             {isSubmitting ? "Creando..." : "Crear proyecto"}
           </button>
         </div>

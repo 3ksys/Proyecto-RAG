@@ -123,6 +123,14 @@ describe("NewUserModal — pristine state", () => {
     renderModal();
     expect(screen.getByTestId("new-user-modal-submit-btn")).toBeDisabled();
   });
+
+  // Figma frame V2, D.3: sub-línea del checkbox de administrador.
+  it("test_new_user_modal_renders_the_admin_checkbox_sub_line", () => {
+    renderModal();
+    expect(
+      screen.getByText("Acceso completo a la plataforma, sin restricción de área")
+    ).toBeInTheDocument();
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -36,6 +36,7 @@ import { useAreaDetail } from "@/lib/api/useAreaDetail";
 import { useCreateSubarea } from "@/lib/api/useCreateSubarea";
 import { useLinkFolder } from "@/lib/api/useLinkFolder";
 import { Spinner } from "@/components/atoms/Spinner";
+import type { Sensitivity } from "@/components/atoms/LevelLabel";
 import { AreaFolderCard } from "@/components/molecules/AreaFolderCard";
 import { NewSubareaModal } from "@/components/organisms/NewSubareaModal";
 import { LinkFolderModal } from "@/components/organisms/LinkFolderModal";
@@ -50,7 +51,7 @@ import type { CreateSubareaInput } from "@/lib/api/useCreateSubarea";
 const FIXED_FOLDERS: Array<{
   sensitivity: "P" | "R" | "C";
   label: string;
-  backendSensitivity: string;
+  backendSensitivity: Sensitivity;
 }> = [
   { sensitivity: "P", label: "Público interno", backendSensitivity: "publico_interno" },
   { sensitivity: "R", label: "Restringido", backendSensitivity: "restringido" },
@@ -154,7 +155,7 @@ export function AreaDetail({ areaId }: AreaDetailProps) {
           return (
             <AreaFolderCard
               key={folder.sensitivity}
-              label={folder.label}
+              sensitivity={folder.backendSensitivity}
               linked={detailFolder?.linked ?? false}
               onLinkClick={() => setLinkingSensitivity(folder.sensitivity)}
             />

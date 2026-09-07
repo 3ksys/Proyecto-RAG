@@ -14,15 +14,20 @@
  *
  * PURE: no hooks, no HTTP calls. El llamante (`RoleAreaDetail.tsx`) posee
  * `searchTerm`/`page` y re-consulta `useLevelConfig` cuando cambian.
+ *
+ * D.2: los headers de columna ya no son texto plano hardcodeado — se
+ * delegan en `LevelLabel` (ícono candado + texto muted), que también es la
+ * única fuente de las 3 etiquetas legibles.
  */
 
 import { Switch } from "@/components/ui/switch";
+import { LevelLabel, LEVEL_LABELS, type Sensitivity } from "@/components/atoms/LevelLabel";
 import type { OtherAreaAccessOut, SensitivityAccessState } from "@/types/api";
 
-const SENSITIVITY_COLUMNS: Array<{ key: keyof SensitivityAccessState; label: string }> = [
-  { key: "publico_interno", label: "Público interno" },
-  { key: "restringido", label: "Restringido" },
-  { key: "confidencial", label: "Confidencial" },
+const SENSITIVITY_COLUMNS: Array<{ key: keyof SensitivityAccessState & Sensitivity }> = [
+  { key: "publico_interno" },
+  { key: "restringido" },
+  { key: "confidencial" },
 ];
 
 export interface ContentAccessMatrixProps {
@@ -67,8 +72,8 @@ export function ContentAccessMatrix({
           <tr>
             <th className="p-2 text-left text-xs font-medium text-muted-foreground">Área</th>
             {SENSITIVITY_COLUMNS.map((col) => (
-              <th key={col.key} className="p-2 text-left text-xs font-medium text-muted-foreground">
-                {col.label}
+              <th key={col.key} className="p-2 text-left text-xs font-medium">
+                <LevelLabel level={col.key} />
               </th>
             ))}
           </tr>
@@ -80,7 +85,7 @@ export function ContentAccessMatrix({
               {SENSITIVITY_COLUMNS.map((col) => (
                 <td key={col.key} className="p-2">
                   <Switch
-                    aria-label={`${col.label} — ${area.area_name}`}
+                    aria-label={`${LEVEL_LABELS[col.key]} — ${area.area_name}`}
                     checked={area.access[col.key]}
                     onCheckedChange={(checked) => onToggle(area.area_id, col.key, checked)}
                   />

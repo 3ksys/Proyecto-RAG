@@ -12,23 +12,29 @@
  * refetchea nada por su cuenta.
  *
  * PURE: no hooks, no store reads, no HTTP calls.
+ *
+ * D.2: el label ya no es texto plano — se delega en `LevelLabel` (ícono
+ * candado + texto muted, ícono distinto para Confidencial), que también es
+ * la única fuente de las 3 etiquetas legibles.
  */
 
+import { LevelLabel, type Sensitivity } from "@/components/atoms/LevelLabel";
+
 export interface AreaFolderCardProps {
-  /** Nombre legible de la sensibilidad (p. ej. "Confidencial"). */
-  label: string;
+  /** Sensibilidad de esta carpeta — resuelve la etiqueta legible vía `LevelLabel`. */
+  sensitivity: Sensitivity;
   /** Estado de vinculación real de esta carpeta — resuelto por el llamante. */
   linked: boolean;
   onLinkClick: () => void;
 }
 
-export function AreaFolderCard({ label, linked, onLinkClick }: AreaFolderCardProps) {
+export function AreaFolderCard({ sensitivity, linked, onLinkClick }: AreaFolderCardProps) {
   return (
     <div
       data-testid="area-folder-card"
       className="flex flex-col gap-2 rounded-lg border border-border bg-card p-4 shadow-sm"
     >
-      <p className="text-sm font-medium text-card-foreground">{label}</p>
+      <LevelLabel level={sensitivity} />
       <p
         data-testid="area-folder-card-status"
         className={

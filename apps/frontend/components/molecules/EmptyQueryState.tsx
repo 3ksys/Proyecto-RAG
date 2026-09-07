@@ -1,10 +1,13 @@
 /**
  * EmptyQueryState.tsx — Pure molecule component.
  *
- * Fase 5 (WU-6). Renders when `ChatPanel` has no history and no pending question (Figma
- * `1873:18619`): an icon chip, two lines of copy, and 3 suggestion chips laid out 2-over-1
+ * Fase 5 (WU-6). Renders when `ChatPanel` has no history and no pending question. Copy and
+ * chips migrated to the V2 Figma frame `2402:26727` (PR6-D, unidad E.3 — `1873:18619` was
+ * the OLD frame this component originally cited; `2402:26727` is a duplicated frame, not a
+ * second unit): an icon chip, two lines of copy, and 3 suggestion chips laid out 2-over-1
  * via `FollowUpChips`'s `layout="two-plus-one"` (design.md Decision 3 reuse table — this
- * molecule composes it rather than building a parallel chip).
+ * molecule composes it rather than building a parallel chip). The icon, `two-plus-one`
+ * layout and composer are unchanged from V1 — only the copy moved.
  *
  * CORRECTED. The previous version of this comment claimed `manage_search` is "a
  * magnifying glass with a checkmark" with "no lucide-react match", and used
@@ -28,9 +31,9 @@ import { TextSearch } from "lucide-react";
 import { FollowUpChips } from "@/components/molecules/FollowUpChips";
 
 const SUGGESTION_PROMPTS = [
-  "¿Cómo configuro una nota de crédito en NetSuite?",
-  "¿Qué pasos sigo para dar de alta un nuevo usuario?",
-  "¿NetSuite tiene una función de conciliación bancaria?",
+  "¿Tenemos algo armado sobre conciliación bancaria?",
+  "¿Qué documentación tenemos del proyecto Ripio?",
+  "¿Cuál es el proceso de onboarding de un nuevo cliente?",
 ];
 
 interface EmptyQueryStateProps {
@@ -50,10 +53,10 @@ export function EmptyQueryState({ onSubmit }: EmptyQueryStateProps) {
 
       <div className="flex flex-col gap-1">
         <p className="text-sm font-medium text-foreground">
-          Escribí tu consulta para empezar.
+          Escribí tu consulta para empezar
         </p>
         <p className="text-sm text-muted-foreground">
-          Preguntá lo que quieras sobre la documentación oficial de NetSuite.
+          Preguntá lo que quieras sobre la información a la que tenés acceso.
         </p>
       </div>
 

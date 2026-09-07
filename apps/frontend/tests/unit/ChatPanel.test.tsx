@@ -548,7 +548,7 @@ describe("ChatPanel", () => {
 
     expect(screen.getAllByRole("status")).toHaveLength(1);
     expect(
-      screen.queryByText("Escribí tu consulta para empezar.")
+      screen.queryByText("Escribí tu consulta para empezar")
     ).not.toBeInTheDocument();
   });
 
@@ -558,7 +558,7 @@ describe("ChatPanel", () => {
     render(<ChatPanel projectId="p1" />);
 
     expect(
-      screen.getByText("Escribí tu consulta para empezar.")
+      screen.getByText("Escribí tu consulta para empezar")
     ).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -978,11 +978,11 @@ describe("ChatPanel", () => {
     // EmptyQueryState's own verbatim copy (Fase 5/WU-6) — proves it is actually
     // mounted by ChatPanel, not just unit-tested in isolation.
     expect(
-      screen.getByText("Escribí tu consulta para empezar.")
+      screen.getByText("Escribí tu consulta para empezar")
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "¿Cómo configuro una nota de crédito en NetSuite?"
+        "¿Tenemos algo armado sobre conciliación bancaria?"
       )
     ).toBeInTheDocument();
   });
@@ -998,7 +998,7 @@ describe("ChatPanel", () => {
     mockHook({ isPending: false, mutate });
     render(<ChatPanel projectId="p1" />);
 
-    const prompt = "¿NetSuite tiene una función de conciliación bancaria?";
+    const prompt = "¿Cuál es el proceso de onboarding de un nuevo cliente?";
     await user.click(screen.getByRole("button", { name: prompt }));
 
     expect(mutate).toHaveBeenCalledTimes(1);

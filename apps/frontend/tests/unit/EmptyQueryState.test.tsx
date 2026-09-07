@@ -27,14 +27,14 @@ import React from "react";
 
 import { EmptyQueryState } from "@/components/molecules/EmptyQueryState";
 
-const COPY_LINE_1 = "Escribí tu consulta para empezar.";
+const COPY_LINE_1 = "Escribí tu consulta para empezar";
 const COPY_LINE_2 =
-  "Preguntá lo que quieras sobre la documentación oficial de NetSuite.";
+  "Preguntá lo que quieras sobre la información a la que tenés acceso.";
 
 const SUGGESTION_PROMPTS = [
-  "¿Cómo configuro una nota de crédito en NetSuite?",
-  "¿Qué pasos sigo para dar de alta un nuevo usuario?",
-  "¿NetSuite tiene una función de conciliación bancaria?",
+  "¿Tenemos algo armado sobre conciliación bancaria?",
+  "¿Qué documentación tenemos del proyecto Ripio?",
+  "¿Cuál es el proceso de onboarding de un nuevo cliente?",
 ];
 
 describe("EmptyQueryState", () => {

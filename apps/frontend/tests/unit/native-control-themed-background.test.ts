@@ -158,6 +158,17 @@ const ALLOWLIST: Record<string, AllowlistEntry[]> = {
         "just not from its immediate parent (a plain, unstyled div).",
     },
   ],
+  "components/organisms/NewAreaSourceModal.tsx": [
+    {
+      line: 245,
+      reason:
+        'Same class as SourceConfigFields.tsx:227 — native <input type="file"> ' +
+        "paints no user-agent background, and this one is additionally " +
+        '`className="hidden"` (triggered by clicking the dropzone `div`, which ' +
+        "itself carries its own `bg-background`), so there is nothing for a " +
+        "themed `bg-*` to paint over.",
+    },
+  ],
 };
 
 function findAllowlistEntry(rel: string, line: number): AllowlistEntry | undefined {
