@@ -68,15 +68,34 @@ export function RoleAdminDetail() {
     const body: AdminPermissionsRequest = { ...base, [key]: checked };
     pendingBodyRef.current = body;
     inFlightCountRef.current += 1;
-    mutation.mutate(body, {
-      onSettled: () => {
+    // RESI-003-FIX (scoped correction unit) — `mutate(body, { onSettled })`'s
+    // per-call `onSettled` is delivered through the SAME MutationObserver
+    // instance's single `_mutateOptions` slot (@tanstack/query-core
+    // `mutationObserver.js`). A second `mutate()` call BEFORE the first
+    // settles overwrites that slot and detaches the observer from the FIRST
+    // Mutation before it settles, so the first click's `onSettled` NEVER
+    // fires: two concurrent clicks decrement the counter only once, so it
+    // gets stuck above zero and `pendingBodyRef` never clears again.
+    // `mutateAsync()` sidesteps this: it returns THIS call's own
+    // `Mutation.execute()` promise, which awaits its OWN `this.options`
+    // callbacks and resolves/rejects independently of which mutation the
+    // observer is currently attached to (`mutation.js` `execute()`) — so
+    // `.finally()` chained here fires exactly once per call, regardless of
+    // concurrency.
+    mutation
+      .mutateAsync(body)
+      .finally(() => {
         inFlightCountRef.current -= 1;
         if (inFlightCountRef.current <= 0) {
           inFlightCountRef.current = 0;
           pendingBodyRef.current = null;
         }
-      },
-    });
+      })
+      .catch(() => {
+        // Swallow — `mutateAsync` (unlike `mutate`) rejects on failure, and
+        // the failure is already surfaced reactively via `mutation.isError`
+        // (RESI-002's banner). Nothing here needs the rejected value.
+      });
   }
 
   // Reflects the pending (uncommitted) desired state while a toggle is in

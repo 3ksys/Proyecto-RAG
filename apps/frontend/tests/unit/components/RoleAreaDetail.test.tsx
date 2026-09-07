@@ -16,6 +16,23 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+/**
+ * Deferred promise helper — used to hold a `mutateAsync()` call "in flight"
+ * under direct test control, mirroring the REAL promise that
+ * `MutationObserver.mutate()`/`mutateAsync()` returns (a promise tied to
+ * that specific `Mutation.execute()` call, settling independently of
+ * whichever mutation the observer is currently attached to).
+ */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 vi.mock("@/lib/api/useLevelConfig", () => ({ useLevelConfig: vi.fn() }));
 vi.mock("@/lib/api/usePutContentAccess", () => ({
   usePutLevelContentAccess: vi.fn(),
@@ -68,7 +85,13 @@ function setupMocks(overrides?: {
   isError?: boolean;
   contentAccessMutate?: ReturnType<typeof vi.fn>;
   contentAccessMutationIsError?: boolean;
-  platformPermissionsMutate?: ReturnType<typeof vi.fn>;
+  // `mutateAsync` — NOT `mutate` — because
+  // `RoleAreaDetail.handleTogglePlatformPermission` calls
+  // `platformPermissionsMutation.mutateAsync(...)` (RESI-003-FIX). Deliberately
+  // NOT applied to `usePutLevelContentAccess` above: that mutation is out of
+  // this correction unit's scope (single-key body, not the composed 5-key
+  // one this defect lives in).
+  platformPermissionsMutateAsync?: ReturnType<typeof vi.fn>;
   platformPermissionsMutationIsError?: boolean;
 }) {
   mockUseLevelConfig.mockReturnValue({
@@ -83,7 +106,7 @@ function setupMocks(overrides?: {
   } as unknown as ReturnType<typeof usePutLevelContentAccess>);
 
   mockUsePutLevelPlatformPermissions.mockReturnValue({
-    mutate: overrides?.platformPermissionsMutate ?? vi.fn(),
+    mutateAsync: overrides?.platformPermissionsMutateAsync ?? vi.fn().mockResolvedValue(undefined),
     isError: overrides?.platformPermissionsMutationIsError ?? false,
   } as unknown as ReturnType<typeof usePutLevelPlatformPermissions>);
 }
@@ -168,18 +191,71 @@ describe("RoleAreaDetail — tabs", () => {
   // composed 5-key body.
   it("test_role_area_detail_second_rapid_platform_toggle_composes_from_pending_body_not_stale_cache", async () => {
     const user = userEvent.setup();
-    const mutate = vi.fn(); // never settles within this test
-    setupMocks({ platformPermissionsMutate: mutate });
+    const mutateAsync = vi.fn().mockImplementation(() => new Promise(() => {})); // never settles within this test
+    setupMocks({ platformPermissionsMutateAsync: mutateAsync });
     render(<RoleAreaDetail areaId="a-tech" />);
 
     await user.click(screen.getByRole("switch", { name: /crear proyectos/i }));
     await user.click(screen.getByRole("switch", { name: /compartir conversaciones/i }));
 
-    expect(mutate).toHaveBeenCalledTimes(2);
-    const secondCallBody = mutate.mock.calls[1][0].state;
+    expect(mutateAsync).toHaveBeenCalledTimes(2);
+    const secondCallBody = mutateAsync.mock.calls[1][0].state;
     // Must carry the FIRST click's change (false) — reading the stale cache
     // here would silently revert it back to true.
     expect(secondCallBody.crear_proyectos).toBe(false);
     expect(secondCallBody.compartir_conversaciones).toBe(true);
+  });
+
+  // RESI-003's OWN escaped defect (this correction unit) — see
+  // RoleAdminDetail.test.tsx's equivalent test for the full mechanism
+  // (MutationObserver's shared `_mutateOptions` slot drops the FIRST
+  // concurrent call's `onSettled`). Uses controllable per-call promises
+  // (`mutateAsync`, which the fix switches to) so both toggles' cleanup
+  // actually runs, then asserts on state only observable AFTER both settle.
+  it("test_role_area_detail_pending_platform_permissions_clear_once_both_concurrent_puts_settle", async () => {
+    const user = userEvent.setup();
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const mutateAsync = vi
+      .fn()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    setupMocks({ platformPermissionsMutateAsync: mutateAsync });
+    const { rerender } = render(<RoleAreaDetail areaId="a-tech" />);
+
+    await user.click(screen.getByRole("switch", { name: /crear proyectos/i }));
+    await user.click(screen.getByRole("switch", { name: /compartir conversaciones/i }));
+
+    expect(mutateAsync).toHaveBeenCalledTimes(2);
+
+    first.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    second.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // External truth AFTER both PUTs landed and the query cache refetched —
+    // deliberately CONTRADICTS the last locally-pending state
+    // (`crear_proyectos: false`) so a stuck ref and a correctly-cleared one
+    // produce DIFFERENT, distinguishable DOM states.
+    setupMocks({
+      platformPermissionsMutateAsync: mutateAsync,
+      config: buildConfig({
+        platform_permissions: {
+          crear_proyectos: true,
+          compartir_conversaciones: true,
+          gestionar_fuentes_propias: true,
+          marcar_no_relevante: false,
+          ver_consumo: true,
+        },
+      }),
+    });
+    rerender(<RoleAreaDetail areaId="a-tech" />);
+
+    expect(screen.getByRole("switch", { name: /crear proyectos/i })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
   });
 });

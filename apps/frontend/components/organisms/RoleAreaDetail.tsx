@@ -71,6 +71,11 @@ export function RoleAreaDetail({ areaId }: RoleAreaDetailProps) {
   // does not apply to it.
   const pendingPlatformPermissionsRef = useRef<PlatformPermissionsState | null>(null);
   const platformPermissionsInFlightRef = useRef(0);
+  // Bumped on every level switch so a settle callback from a PUT started on
+  // the level being LEFT can recognize it is stale (see the `generation`
+  // guard in `handleTogglePlatformPermission`'s `.finally()`) and skip
+  // touching the NEW level's already-reset in-flight state.
+  const platformPermissionsGenerationRef = useRef(0);
 
   function handleSelectLevel(next: 1 | 2 | 3) {
     setLevelNumber(next);
@@ -78,6 +83,7 @@ export function RoleAreaDetail({ areaId }: RoleAreaDetailProps) {
     setPage(1);
     // A pending body belongs to the level being left — a DIFFERENT level's
     // config must never be composed from it.
+    platformPermissionsGenerationRef.current += 1;
     pendingPlatformPermissionsRef.current = null;
     platformPermissionsInFlightRef.current = 0;
   }
@@ -110,18 +116,36 @@ export function RoleAreaDetail({ areaId }: RoleAreaDetailProps) {
     const state: PlatformPermissionsState = { ...base, [key]: checked };
     pendingPlatformPermissionsRef.current = state;
     platformPermissionsInFlightRef.current += 1;
-    platformPermissionsMutation.mutate(
-      { areaId, levelNumber, state },
-      {
-        onSettled: () => {
-          platformPermissionsInFlightRef.current -= 1;
-          if (platformPermissionsInFlightRef.current <= 0) {
-            platformPermissionsInFlightRef.current = 0;
-            pendingPlatformPermissionsRef.current = null;
-          }
-        },
-      }
-    );
+    const generation = platformPermissionsGenerationRef.current;
+    // RESI-003-FIX (scoped correction unit) — same defect and same fix as
+    // RoleAdminDetail.tsx's `handleToggle`: `mutate(vars, { onSettled })`'s
+    // per-call `onSettled` lives in the MutationObserver's single shared
+    // `_mutateOptions` slot, so a second `mutate()` call before the first
+    // settles overwrites it and detaches the observer from the FIRST
+    // Mutation — that first click's `onSettled` never fires, the counter
+    // gets stuck above zero, and `pendingPlatformPermissionsRef` never
+    // clears again. `mutateAsync()` returns THIS call's own promise,
+    // settling independently of the observer's current attachment, so
+    // `.finally()` fires exactly once per call.
+    platformPermissionsMutation
+      .mutateAsync({ areaId, levelNumber, state })
+      .finally(() => {
+        // A stale settle from a PUT started on a level the user already
+        // left must never touch the (different) level's already-reset
+        // in-flight state — `handleSelectLevel` bumps the generation
+        // synchronously when the tab changes.
+        if (generation !== platformPermissionsGenerationRef.current) return;
+        platformPermissionsInFlightRef.current -= 1;
+        if (platformPermissionsInFlightRef.current <= 0) {
+          platformPermissionsInFlightRef.current = 0;
+          pendingPlatformPermissionsRef.current = null;
+        }
+      })
+      .catch(() => {
+        // Swallow — `mutateAsync` (unlike `mutate`) rejects on failure, and
+        // the failure is already surfaced reactively via
+        // `platformPermissionsMutation.isError` (RESI-002's banner).
+      });
   }
 
   // Reflects the pending (uncommitted) desired state while a platform-permission
