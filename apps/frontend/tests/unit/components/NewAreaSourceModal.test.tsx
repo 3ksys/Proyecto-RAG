@@ -203,4 +203,34 @@ describe("NewAreaSourceModal", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/no se pudo/i);
   });
+
+  // RESI-001 (review correction) — SEV-UPLOAD-TIMEOUT-COMMITTAL reintroduced:
+  // this modal is a NEW caller of useUploadSource and had regressed to a
+  // generic catch that invites a retry over an UNKNOWN outcome. On a timeout
+  // the file/source row/ingestion job MAY already exist server-side
+  // (useUploadSource.ts:15-24), so the copy must be non-committal and
+  // textContent-distinct from the confirmed-rejection copy above — never
+  // "Intentá de nuevo" over an unknown result.
+  it("test_new_area_source_modal_shows_non_committal_copy_on_upload_timeout", async () => {
+    const user = userEvent.setup();
+    mutateAsync.mockRejectedValueOnce({ timeout: true, timeoutMs: 180_000 });
+    vi.mocked(useAreaDetail).mockReturnValue({
+      data: AREA_DETAIL,
+      isLoading: false,
+      isError: false,
+    } as unknown as ReturnType<typeof useAreaDetail>);
+    renderModal();
+
+    await user.selectOptions(screen.getByLabelText(/área/i), "a-tech");
+    await user.selectOptions(screen.getByLabelText(/tipo de carpeta/i), "confidencial");
+
+    const fileInput = screen.getByTestId("new-area-source-modal-file-input");
+    await user.upload(fileInput, buildCsvFile());
+
+    await user.click(screen.getByRole("button", { name: /crear fuente/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/puede que el archivo se haya subido igual/i);
+    expect(alert).not.toHaveTextContent(/intentá de nuevo\./i);
+  });
 });

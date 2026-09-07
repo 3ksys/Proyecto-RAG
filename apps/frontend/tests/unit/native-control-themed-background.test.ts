@@ -160,7 +160,7 @@ const ALLOWLIST: Record<string, AllowlistEntry[]> = {
   ],
   "components/organisms/NewAreaSourceModal.tsx": [
     {
-      line: 245,
+      line: 268,
       reason:
         'Same class as SourceConfigFields.tsx:227 — native <input type="file"> ' +
         "paints no user-agent background, and this one is additionally " +

@@ -68,6 +68,19 @@ const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
 
 const CONTENT_TYPE = "text/csv";
 
+// ---------------------------------------------------------------------------
+// RESI-001 (review correction, SEV-UPLOAD-TIMEOUT-COMMITTAL) — same
+// non-committal string CreateSourceForm.tsx already uses for the exact same
+// hook. On a timeout the outcome is UNKNOWN (useUploadSource.ts:15-24): the
+// file, the source row and the ingestion job may already exist server-side.
+// This copy MUST NEVER invite a retry over an unknown result, and MUST stay
+// textContent-distinct from the confirmed-rejection copy below.
+// ---------------------------------------------------------------------------
+const UPLOAD_TIMEOUT_COPY =
+  "La subida tardó demasiado y se canceló. Puede que el archivo se haya subido igual: revisá la lista de fuentes antes de volver a intentarlo.";
+
+const GENERIC_UPLOAD_FAILURE_COPY = "No se pudo cargar la fuente. Intentá de nuevo.";
+
 export interface NewAreaSourceModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -154,11 +167,21 @@ export function NewAreaSourceModal({ open, onOpenChange }: NewAreaSourceModalPro
       });
       resetForm();
       onOpenChange(false);
-    } catch {
-      // Same generic-message idiom as `NewUserModal`/`AreaDetail`'s own
-      // mutation handlers — the caller does not yet map specific HTTP
-      // statuses (413/415/422) to distinct copy for this flow.
-      setSubmitError("No se pudo cargar la fuente. Intentá de nuevo.");
+    } catch (uploadError) {
+      // RESI-001 (review correction) — a timeout is NEVER a confirmed
+      // rejection (design.md D5/SEV-UPLOAD-TIMEOUT-COMMITTAL): the file may
+      // already exist server-side, so inviting a retry here can produce a
+      // double upload. Same structural cast CreateSourceForm.tsx uses for
+      // the same hook — components MUST NOT import lib/api/client.ts
+      // directly, INCLUDING type-only imports, so `ApiTimeoutError` is never
+      // imported here; its `.timeout` marker is read structurally instead.
+      const isTimeout =
+        (uploadError as { timeout?: boolean } | null)?.timeout === true;
+      // Every other rejection (413/415/422/network/generic) IS a confirmed
+      // outcome — same generic-message idiom as `NewUserModal`/`AreaDetail`'s
+      // own mutation handlers for statuses this flow does not yet map to
+      // distinct copy.
+      setSubmitError(isTimeout ? UPLOAD_TIMEOUT_COPY : GENERIC_UPLOAD_FAILURE_COPY);
     }
   }
 
