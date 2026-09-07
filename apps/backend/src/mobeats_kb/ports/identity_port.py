@@ -41,11 +41,20 @@ class AreaAccess:
     sensibilidad. Con ~100 areas, mandar las 300 celdas serian 300 booleanos de
     los cuales ~88% dirian "no" — la misma redundancia que el modelo de datos
     rechaza al no materializar filas ``false``.
+
+    ``is_own_area`` (PR6-C, Home V2): marca la UNICA area (si la hay) que es la
+    del Nivel del sujeto, no una a la que llego por acceso cruzado. Spec:
+    level-access-grants §la-resolucion-de-accesos-viaja-en-la-respuesta-de-identidad.
+    Siempre ``False`` para el Admin (no tiene Nivel), y ``True`` en exactamente
+    el elemento cuya area es la del Nivel del sujeto Area+Nivel — incluso si ese
+    elemento tiene el conjunto de sensibilidades vacio, porque la marca de
+    propiedad es un eje independiente del acceso otorgado.
     """
 
     area_id: str
     area_name: str
     sensitivities: tuple[str, ...]
+    is_own_area: bool = False
 
 
 @dataclass(frozen=True)

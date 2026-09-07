@@ -353,6 +353,16 @@ export interface Claims {
    */
   level?: LevelRef | null;
   /**
+   * PR6-C (Home V2): el conjunto de accesos por área, tal como `/me` lo resolvió.
+   * Hasta esta unidad `/me`'s `area_access` se leía LOCALMENTE en
+   * `authStore.setSession` (para el gate de sesión) y se descartaba — nunca
+   * viajaba a `Claims`. `HomeClient`'s "General + una tarjeta por área"
+   * (`frontend-home §home-cards-son-general-y-una-por-area`) lo necesita para
+   * poder renderizar; opcional por la misma asimetría que `platform_permissions`
+   * — un frontend nuevo contra una api vieja no debe romper la sesión.
+   */
+  area_access?: AreaAccessEntry[];
+  /**
    * OIDC ID token claims — present when the IdP includes 'email profile' scope.
    * Optional: must NOT fail validation when absent (required fields: sub, jti, exp).
    */
@@ -473,6 +483,13 @@ export interface AreaAccessEntry {
   area_id: string;
   area_name: string;
   sensitivities: string[];
+  /**
+   * PR6-C (Home V2, `frontend-home §home-cards-son-general-y-una-por-area`):
+   * `true` en la ÚNICA área que es la del Nivel del sujeto — nunca en un
+   * acceso cruzado. Siempre `false` para el Admin (no tiene Nivel). Backend:
+   * `AreaAccessResponse.is_own_area` (`api/routers/identity.py`).
+   */
+  is_own_area: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -830,10 +847,188 @@ export interface Area {
   name: string;
   levels: AreaLevel[];
   subareas: AreaSubarea[];
+  /**
+   * PR6-A-BE addendum (api-endpoints §get-areas-catalogo-asignable-con-niveles-y-subareas,
+   * "cada Área lleva su estado de conexión de carpetas"). 0-3, cuántas de las 3
+   * carpetas fijas tienen `drive_link` no nulo. NUNCA el link ni la sensibilidad
+   * de cada carpeta — ese detalle es del endpoint de detalle de Área, que no
+   * existe todavía (ver `AreasList.tsx`/`AreaDetail.tsx` para el gap documentado).
+   */
+  folders_linked_count: number;
 }
 
 export interface ListAreasResponse {
   areas: Area[];
+}
+
+// ---------------------------------------------------------------------------
+// PR6-A-BE — superficie de escritura de Areas/Subareas/carpetas (PR6-A-FE la consume)
+// ---------------------------------------------------------------------------
+
+/** Body de `POST /areas` (UC-A1). Mirrors `CreateAreaRequest`. */
+export interface CreateAreaRequest {
+  name: string;
+}
+
+/** Una de las 3 carpetas fijas devueltas por `POST /areas`. Mirrors `AreaFolderOut`. */
+export interface AreaFolderOut {
+  id: string;
+  sensitivity: string;
+  drive_link: string | null;
+}
+
+/** Response de `POST /areas` — el Area con sus 3 carpetas y 3 Niveles. Mirrors `CreateAreaResponse`. */
+export interface CreateAreaResponse {
+  id: string;
+  name: string;
+  folders: AreaFolderOut[];
+  levels: AreaLevel[];
+}
+
+/** Body de `POST /areas/{area_id}/subareas` (UC-A3). Mirrors `CreateSubareaRequest`. */
+export interface CreateSubareaRequest {
+  name: string;
+}
+
+/** Response de alta/edición de Sub-área. Mirrors `SubareaWriteOut`. */
+export interface SubareaWriteResponse {
+  id: string;
+  area_id: string;
+  name: string;
+}
+
+/**
+ * Body de `PUT /areas/{area_id}/folders/{sensitivity}/link` (UC-A2). Mirrors
+ * `PutFolderLinkRequest`. MUST NOT validar accesibilidad de Drive — declarado
+ * fuera de alcance (`areas-folders-levels`).
+ */
+export interface PutFolderLinkRequest {
+  drive_link: string;
+}
+
+/** Response de `PUT /areas/{area_id}/folders/{sensitivity}/link`. Mirrors `PutFolderLinkResponse`. */
+export interface PutFolderLinkResponse {
+  id: string;
+  area_id: string;
+  sensitivity: string;
+  drive_link: string;
+}
+
+// ---------------------------------------------------------------------------
+// A-FE.7 — GET /areas/{area_id} (api-endpoints §get-detalle-de-area)
+// ---------------------------------------------------------------------------
+
+/**
+ * Una de las 3 carpetas fijas, con su estado REAL de vinculación. Mirrors
+ * `AreaDetailFolderOut`.
+ *
+ * `drive_link` es `string | null` y NUNCA opcional — opcional volvería
+ * indistinguible "no está vinculada" de "el servidor no mandó el campo".
+ */
+export interface AreaDetailFolder {
+  id: string;
+  sensitivity: string;
+  drive_link: string | null;
+  linked: boolean;
+}
+
+/**
+ * Response de `GET /areas/{area_id}` — el detalle que `Area`/`ListAreasResponse`
+ * NO llevan a propósito. Mirrors `AreaDetailResponse`.
+ */
+export interface AreaDetailResponse {
+  id: string;
+  name: string;
+  folders: AreaDetailFolder[];
+  subareas: AreaSubarea[];
+}
+
+// ---------------------------------------------------------------------------
+// PR6-B-BE — Roles y Permisos write surface (PR6-B-FE la consume)
+// ---------------------------------------------------------------------------
+
+/** Body de los dos `PUT .../content-access/...` (nivel y admin). Mirrors `ContentAccessRequest`. */
+export interface ContentAccessRequest {
+  granted: boolean;
+}
+
+/** Response de los dos `PUT .../content-access/...`. Mirrors `ContentAccessResponse`. */
+export interface ContentAccessResponse {
+  area_id: string;
+  sensitivity: string;
+  granted: boolean;
+}
+
+/**
+ * Las 3 sensibilidades fijas de un Área, como booleanos independientes — SIN
+ * jerarquía (§3): `restringido: true` NO implica `publico_interno: true`.
+ * Mirrors `SensitivityAccessState`.
+ */
+export interface SensitivityAccessState {
+  publico_interno: boolean;
+  restringido: boolean;
+  confidencial: boolean;
+}
+
+/** Los 5 permisos de plataforma, en orden de catálogo. Mirrors `PlatformPermissionsState`. */
+export interface PlatformPermissionsState {
+  crear_proyectos: boolean;
+  compartir_conversaciones: boolean;
+  gestionar_fuentes_propias: boolean;
+  marcar_no_relevante: boolean;
+  ver_consumo: boolean;
+}
+
+/** Body de `PUT .../platform-permissions` — exactamente las 5 claves. Mirrors `PlatformPermissionsRequest`. */
+export type PlatformPermissionsRequest = PlatformPermissionsState;
+
+/** Response de `PUT`/`GET` de la configuración de un Nivel. Mirrors `PlatformPermissionsResponse`. */
+export type PlatformPermissionsResponse = PlatformPermissionsState;
+
+/** Una fila de la tabla paginada "acceso a otras áreas". Mirrors `OtherAreaAccessOut`. */
+export interface OtherAreaAccessOut {
+  area_id: string;
+  area_name: string;
+  access: SensitivityAccessState;
+}
+
+/**
+ * Response de `GET /areas/{area_id}/levels/{level_number}` — la pantalla de
+ * configuración completa de un Nivel en un request. Mirrors `GetLevelConfigResponse`.
+ */
+export interface GetLevelConfigResponse {
+  level_id: string;
+  area_id: string;
+  level_number: number;
+  platform_permissions: PlatformPermissionsState;
+  own_access: SensitivityAccessState;
+  other_areas: OtherAreaAccessOut[];
+  page: number;
+  page_size: number;
+  total: number;
+}
+
+/**
+ * Body de `PUT /admin/permissions` — los 5 destildables. `configurar_roles_y_permisos`
+ * (el mínimo, D5) está DELIBERADAMENTE ausente: es una constante del resolver,
+ * nunca un campo que el cliente pueda nombrar. Mirrors `AdminPermissionsRequest`.
+ */
+export interface AdminPermissionsRequest {
+  crear_editar_eliminar_areas: boolean;
+  vincular_carpetas_drive: boolean;
+  crear_editar_subareas: boolean;
+  crear_editar_desactivar_usuarios: boolean;
+  asignar_area_subarea_nivel: boolean;
+}
+
+/**
+ * Response de `PUT`/`GET /admin/permissions` — el catálogo COMPLETO de 6
+ * claves. `configurar_roles_y_permisos` SÍ está presente acá (a diferencia
+ * del request): la pantalla lo renderiza visualmente deshabilitado, siempre
+ * tildado, nunca ausente. Mirrors `AdminPermissionsResponse`.
+ */
+export interface AdminPermissionsResponse extends AdminPermissionsRequest {
+  configurar_roles_y_permisos: boolean;
 }
 
 // ---------------------------------------------------------------------------

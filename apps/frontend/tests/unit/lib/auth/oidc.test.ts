@@ -34,7 +34,7 @@ const ME_ACTIVE: MeResponse = {
   // `/me` sin `area_access` y sin `is_admin` ahora es NO-ACCESO. Estas
   // fixtures miden otra cosa (el flujo OIDC, el guard de ruta), asi que
   // declaran acceso para no fallar por una razon que no es la suya.
-  area_access: [{ area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"] }],
+  area_access: [{ area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"] , is_own_area: false }],
 };
 
 let fetchMock: ReturnType<typeof vi.fn>;

@@ -57,8 +57,17 @@ function makeAuthState(overrides: {
   sub?: string;
   email?: string;
   name?: string;
+  isAdmin?: boolean;
+  adminPermissions?: string[];
 }) {
-  const { isAuthed = true, sub = "u-1", email, name } = overrides;
+  const {
+    isAuthed = true,
+    sub = "u-1",
+    email,
+    name,
+    isAdmin,
+    adminPermissions,
+  } = overrides;
   return {
     isAuthed,
     claims: isAuthed
@@ -69,6 +78,8 @@ function makeAuthState(overrides: {
           exp: 9999999999,
           ...(email !== undefined ? { email } : {}),
           ...(name !== undefined ? { name } : {}),
+          ...(isAdmin !== undefined ? { is_admin: isAdmin } : {}),
+          ...(adminPermissions !== undefined ? { admin_permissions: adminPermissions } : {}),
         }
       : null,
     logout: mockLogout,
@@ -266,32 +277,106 @@ describe("UserMenuClient — Gestión de fuentes (D1, relocated C2)", () => {
     ).toBeInTheDocument();
   });
 
-  it("test_user_menu_renders_usuarios_but_still_omits_roles_y_permisos", () => {
-    // REPLACES test_user_menu_does_not_render_usuarios_or_roles_entries_yet, whose own
-    // name and docstring justified the omission as "routes do not exist yet". That
-    // premise stopped being true for /users when the users page landed, so the old test
-    // was pinning a stale reason rather than a wrong behaviour -- leaving it would have
-    // kept a built screen unreachable from the UI and called that correct.
-    //
-    // "Roles y permisos" is still absent, and that half of the original reason still
-    // holds: its route genuinely does not exist. The two halves are now asserted
-    // separately so the next person can retire them independently.
+  // PR6-C: closes the debt `UserMenuClient.tsx:196-201`'s own comment declared
+  // pending ("This MUST be gated before a real users endpoint lands") — the
+  // endpoint landed in PR2b. Gated with `crear_editar_desactivar_usuarios`,
+  // the admin permission the users write surface (`PATCH/POST /users`) uses.
+  it("test_user_menu_renders_usuarios_when_permitted", async () => {
+    mockUseAuth.mockReturnValue(
+      makeAuthState({
+        name: "Ana García",
+        email: "ana@tekiio.com",
+        isAdmin: true,
+        adminPermissions: ["crear_editar_desactivar_usuarios"],
+      })
+    );
+
+    render(<UserMenuClient />);
+    await userEvent.click(
+      screen.getByRole("button", { name: /abrir menú de usuario/i })
+    );
+    const menu = screen.getByRole("menu");
+    const usuarios = within(menu).getByRole("menuitem", { name: /^Usuarios$/i });
+    expect(usuarios).toHaveAttribute("href", "/users");
+  });
+
+  it("test_user_menu_hides_usuarios_entry_without_the_permission", async () => {
     mockUseAuth.mockReturnValue(
       makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
     );
 
     render(<UserMenuClient />);
+    await userEvent.click(
+      screen.getByRole("button", { name: /abrir menú de usuario/i })
+    );
+    const menu = screen.getByRole("menu");
+    expect(within(menu).queryByText(/^Usuarios$/i)).not.toBeInTheDocument();
+  });
 
-    return userEvent
-      .click(screen.getByRole("button", { name: /abrir menú de usuario/i }))
-      .then(() => {
-        const menu = screen.getByRole("menu");
-        const usuarios = within(menu).getByRole("menuitem", { name: /^Usuarios$/i });
-        expect(usuarios).toHaveAttribute("href", "/users");
-        expect(
-          within(menu).queryByText(/Roles y permisos/i)
-        ).not.toBeInTheDocument();
-      });
+  // Spec: frontend-app-shell §user-menu-navigation-surface (ampliado por Bloque C).
+  it("test_user_menu_renders_areas_and_roles_links_for_a_permitted_admin", async () => {
+    mockUseAuth.mockReturnValue(
+      makeAuthState({
+        name: "Ana García",
+        email: "ana@tekiio.com",
+        isAdmin: true,
+        adminPermissions: ["crear_editar_eliminar_areas", "configurar_roles_y_permisos"],
+      })
+    );
+
+    render(<UserMenuClient />);
+    await userEvent.click(
+      screen.getByRole("button", { name: /abrir menú de usuario/i })
+    );
+    const menu = screen.getByRole("menu");
+    expect(
+      within(menu).getByRole("menuitem", { name: /^Áreas$/i })
+    ).toHaveAttribute("href", "/areas");
+    expect(
+      within(menu).getByRole("menuitem", { name: /Roles y permisos/i })
+    ).toHaveAttribute("href", "/roles-permissions");
+  });
+
+  it("test_user_menu_hides_areas_for_a_subject_holding_only_the_catalog_permission", async () => {
+    // Este test EXISTE PARA FALSEAR el gate: si alguien vuelve a poner
+    // `asignar_area_subarea_nivel` como gate de Áreas, este test se pone rojo y
+    // el de arriba sigue verde. Sin él, revertir el gate no rompe nada.
+    //
+    // `asignar_area_subarea_nivel` solo autoriza LEER el catálogo asignable
+    // (`GET /areas`, que consumen NewUserModal/EditUserModal). Un sujeto que
+    // tenga solo eso vería la entrada y después tomaría un 403 en el detalle,
+    // que `get-detalle-de-area` gatea con `crear_editar_eliminar_areas`.
+    mockUseAuth.mockReturnValue(
+      makeAuthState({
+        name: "Ana García",
+        email: "ana@tekiio.com",
+        isAdmin: true,
+        adminPermissions: ["asignar_area_subarea_nivel"],
+      })
+    );
+
+    render(<UserMenuClient />);
+    await userEvent.click(
+      screen.getByRole("button", { name: /abrir menú de usuario/i })
+    );
+    const menu = screen.getByRole("menu");
+    expect(
+      within(menu).queryByRole("menuitem", { name: /^Áreas$/i })
+    ).not.toBeInTheDocument();
+  });
+
+  it("test_user_menu_hides_areas_and_roles_links_without_the_permission", async () => {
+    mockUseAuth.mockReturnValue(
+      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+    );
+
+    render(<UserMenuClient />);
+    await userEvent.click(
+      screen.getByRole("button", { name: /abrir menú de usuario/i })
+    );
+    const menu = screen.getByRole("menu");
+    expect(within(menu).queryByText(/^Áreas$/i)).not.toBeInTheDocument();
+    expect(within(menu).queryByText(/Roles y permisos/i)).not.toBeInTheDocument();
   });
 
   it("test_user_menu_closes_after_clicking_gestion_de_fuentes (F1, review lote 12): the panel must not survive the client-side navigation to /sources — (app) is a shared route group, so app/(app)/layout.tsx -> AppTopBarClient -> UserMenuClient is NOT remounted by the transition, and a stale open===true would overlay the destination page", async () => {

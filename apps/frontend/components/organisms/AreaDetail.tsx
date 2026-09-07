@@ -1,0 +1,231 @@
+/**
+ * AreaDetail.tsx — Organism: el detalle de un Área (PR6-A-FE, unidad A-FE.2;
+ * cableado al detalle real en A-FE.8).
+ *
+ * Figma frames `2413:35248` (estado mixto, una carpeta "Pendiente") y
+ * `2422:45947` (las 3 "Vinculada") — EL MISMO COMPONENTE en dos estados, no
+ * dos pantallas (tasks.md, cluster PR6-A-FE). 3 tarjetas de carpeta (P/R/C)
+ * + lista de subáreas.
+ *
+ * EL GAP DE BACKEND DE A-FE.2 SE CERRÓ EN A-FE.7
+ * -------------------------------------------------
+ * Hasta A-FE.7, `GET /areas` era el ÚNICO endpoint de lectura para Áreas y
+ * MUST NOT llevar el link ni la sensibilidad de cada carpeta
+ * (api-endpoints:814-816), así que este componente renderizaba las 3
+ * tarjetas con `linked={false}` fijo — un placeholder honesto, no una
+ * lectura real. `GET /areas/{area_id}` (api-endpoints §get-detalle-de-area)
+ * ahora expone exactamente ese detalle, y este componente lo consume via
+ * `useAreaDetail(areaId)` en vez de derivar nombre/sub-áreas del catálogo de
+ * `useAreas()`.
+ *
+ * QUÉ MODAL ABRE CADA TARJETA
+ * -----------------------------
+ * Una carpeta YA vinculada (`linked: true`) abre `EditFolderModal`,
+ * precargado con su `drive_link` real. Una carpeta sin vincular abre
+ * `LinkFolderModal` en `state="unlinked"`. Los dos comparten el mismo
+ * `useLinkFolder()` — el backend no distingue "vincular por primera vez" de
+ * "cambiar un link ya vinculado" (UC-A2).
+ */
+
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import { ArrowLeft } from "lucide-react";
+import { useAreaDetail } from "@/lib/api/useAreaDetail";
+import { useCreateSubarea } from "@/lib/api/useCreateSubarea";
+import { useLinkFolder } from "@/lib/api/useLinkFolder";
+import { Spinner } from "@/components/atoms/Spinner";
+import type { Sensitivity } from "@/components/atoms/LevelLabel";
+import { AreaFolderCard } from "@/components/molecules/AreaFolderCard";
+import { NewSubareaModal } from "@/components/organisms/NewSubareaModal";
+import { LinkFolderModal } from "@/components/organisms/LinkFolderModal";
+import { EditFolderModal } from "@/components/organisms/EditFolderModal";
+import type { CreateSubareaInput } from "@/lib/api/useCreateSubarea";
+
+/**
+ * Las 3 carpetas fijas, en el orden que Figma dibuja (P, R, C), con la
+ * sensibilidad del backend que cada una espeja (`domain/value_objects/access.py`
+ * `Sensitivity`) para poder buscarla en `AreaDetailResponse.folders`.
+ */
+const FIXED_FOLDERS: Array<{
+  sensitivity: "P" | "R" | "C";
+  label: string;
+  backendSensitivity: Sensitivity;
+}> = [
+  { sensitivity: "P", label: "Público interno", backendSensitivity: "publico_interno" },
+  { sensitivity: "R", label: "Restringido", backendSensitivity: "restringido" },
+  { sensitivity: "C", label: "Confidencial", backendSensitivity: "confidencial" },
+];
+
+export interface AreaDetailProps {
+  areaId: string;
+}
+
+export function AreaDetail({ areaId }: AreaDetailProps) {
+  const { data: detail, isLoading, isError, error } = useAreaDetail(areaId);
+  const createSubareaMutation = useCreateSubarea();
+  const linkFolderMutation = useLinkFolder();
+
+  const [newSubareaOpen, setNewSubareaOpen] = useState(false);
+  const [linkingSensitivity, setLinkingSensitivity] = useState<"P" | "R" | "C" | null>(null);
+
+  async function handleCreateSubarea(input: CreateSubareaInput) {
+    try {
+      await createSubareaMutation.mutateAsync(input);
+    } catch (err) {
+      const status = (err as { status?: number } | null)?.status;
+      if (status === 409) {
+        throw new Error("Ya existe una sub-área con ese nombre.");
+      }
+      throw new Error("No se pudo crear la sub-área. Intentá de nuevo.");
+    }
+  }
+
+  async function handleLinkFolder(input: { areaId: string; sensitivity: string; driveLink: string }) {
+    try {
+      await linkFolderMutation.mutateAsync(input);
+    } catch {
+      throw new Error("No se pudo vincular la carpeta. Intentá de nuevo.");
+    }
+  }
+
+  if (isLoading) {
+    return (
+      <main className="flex min-h-full flex-col gap-6 p-8">
+        <div className="flex items-center gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
+          <Spinner label="Cargando área..." />
+          <span className="text-xs text-muted-foreground">Cargando…</span>
+        </div>
+      </main>
+    );
+  }
+
+  // Read `.status` structurally, without importing `lib/api/client.ts`'s
+  // `ApiError` — same idiom as `AreasList.tsx`/`SourcesPanel.tsx`.
+  const errorStatus = (error as { status?: number } | null)?.status;
+
+  if (isError || !detail) {
+    if (errorStatus === 404) {
+      return (
+        <main className="flex min-h-full flex-col gap-6 p-8">
+          <Link href="/areas" className="text-sm text-foreground hover:underline">
+            ← Volver a áreas
+          </Link>
+          <p role="alert" className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive">
+            No encontramos esta área. Puede que haya sido eliminada.
+          </p>
+        </main>
+      );
+    }
+    return (
+      <main className="flex min-h-full flex-col gap-6 p-8">
+        <Link href="/areas" className="text-sm text-foreground hover:underline">
+          ← Volver a áreas
+        </Link>
+        <p role="alert" className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive">
+          No pudimos cargar esta área. Intentá de nuevo más tarde.
+        </p>
+      </main>
+    );
+  }
+
+  const linkingFolder = FIXED_FOLDERS.find((f) => f.sensitivity === linkingSensitivity) ?? null;
+  const linkingDetailFolder = linkingFolder
+    ? (detail.folders.find((f) => f.sensitivity === linkingFolder.backendSensitivity) ?? null)
+    : null;
+
+  return (
+    <main className="flex min-h-full flex-col gap-6 p-8">
+      <Link
+        href="/areas"
+        className="flex w-fit items-center gap-1 text-sm text-foreground hover:underline"
+      >
+        <ArrowLeft className="size-4" aria-hidden="true" />
+        Volver a áreas
+      </Link>
+
+      <h1 className="text-2xl font-medium text-foreground">{detail.name}</h1>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        {FIXED_FOLDERS.map((folder) => {
+          const detailFolder = detail.folders.find(
+            (f) => f.sensitivity === folder.backendSensitivity
+          );
+          return (
+            <AreaFolderCard
+              key={folder.sensitivity}
+              sensitivity={folder.backendSensitivity}
+              linked={detailFolder?.linked ?? false}
+              onLinkClick={() => setLinkingSensitivity(folder.sensitivity)}
+            />
+          );
+        })}
+      </div>
+
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-medium text-foreground">Subáreas</h2>
+          <button
+            type="button"
+            onClick={() => setNewSubareaOpen(true)}
+            className="rounded-xl bg-accent px-4 py-2 text-sm font-medium text-accent-foreground"
+          >
+            Nueva subárea
+          </button>
+        </div>
+
+        {detail.subareas.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Esta área todavía no tiene sub-áreas.</p>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {detail.subareas.map((subarea) => (
+              <li
+                key={subarea.id}
+                data-testid="area-subarea-row"
+                className="rounded-lg border border-border bg-card p-3 text-sm text-card-foreground"
+              >
+                {subarea.name}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <NewSubareaModal
+        open={newSubareaOpen}
+        onOpenChange={setNewSubareaOpen}
+        areaId={areaId}
+        onCreateSubarea={handleCreateSubarea}
+      />
+
+      {linkingFolder && linkingDetailFolder?.linked && (
+        <EditFolderModal
+          open
+          onOpenChange={(open) => {
+            if (!open) setLinkingSensitivity(null);
+          }}
+          areaId={areaId}
+          sensitivity={linkingFolder.sensitivity}
+          folderLabel={linkingFolder.label}
+          driveLink={linkingDetailFolder.drive_link ?? ""}
+          onEditFolder={handleLinkFolder}
+        />
+      )}
+
+      {linkingFolder && !linkingDetailFolder?.linked && (
+        <LinkFolderModal
+          open
+          onOpenChange={(open) => {
+            if (!open) setLinkingSensitivity(null);
+          }}
+          areaId={areaId}
+          sensitivity={linkingFolder.sensitivity}
+          folderLabel={linkingFolder.label}
+          state="unlinked"
+          onLinkFolder={handleLinkFolder}
+        />
+      )}
+    </main>
+  );
+}

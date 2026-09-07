@@ -1,17 +1,21 @@
 /**
  * lib/navigation/modules.ts — single module registry for the app shell.
  *
- * One registry, one selector (`visibleModules`), consumed by BOTH the sidebar
- * (`AppSidebarClient`, Fase 6) and the home cards (`HomeClient`/`ModuleCardList`, Fase 7).
- * They share this exact selector so the two surfaces can never disagree about which
- * modules a given user sees (design.md Decision 4).
+ * One registry, one selector (`visibleModules`). PR6-C (Home V2) retired its
+ * SECOND consumer: `HomeClient` no longer renders a role-scoped módulo grid —
+ * the row is now `General` + one card per área
+ * (`frontend-home §home-cards-son-general-y-una-por-area`), an axis this
+ * registry has no concept of. The remaining consumer is `AppSidebarClient`'s
+ * `tipo=Agente de Soporte` icon rail (untouched by Bloque C).
  *
- * Deliberately reuses `canDoAnywhere` (which reuses the single `ROLE_PERMISSIONS` table
- * in `useCan.ts`) instead of forking a parallel permission map here — AD-B6-4 exists
- * precisely to prevent that duplication. The backend remains the authority; this only
- * hides/shows chrome.
+ * Deliberately reuses `canDo` (`useCan.ts`) instead of forking a parallel
+ * permission map here — AD-B6-4 exists precisely to prevent that duplication.
+ * The backend remains the authority; this only hides/shows chrome.
  *
- * Spec requirement: module-visibility-role-scoped
+ * Spec requirement: (none — the requirement that used to govern this,
+ * `module-visibility-role-scoped`, was REMOVED by `frontend-home`'s PR6-C
+ * delta; this registry's remaining use on the icon rail has no spec of its
+ * own beyond `sidebar-agente-de-soporte-variant-renders-conversation-list`)
  */
 
 import type { LucideIcon } from "lucide-react";

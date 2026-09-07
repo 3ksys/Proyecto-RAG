@@ -36,7 +36,7 @@ const ME_ACTIVE: MeResponse = {
   // `resolvePending`, sin tocar `mockMe`). Sin esto, ese test observa
   // correctamente el `resolving` intermedio y despues falla en el `authed`
   // final, con un sintoma que apunta al estado equivocado.
-  area_access: [{ area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"] }],
+  area_access: [{ area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"] , is_own_area: false }],
 };
 
 /** Stubs global fetch to answer GET /me with the given response body/status. */
@@ -56,7 +56,7 @@ const ME_ACTIVE: MeResponse = {
  */
 function mockMe(body: MeResponse, ok = true, status = 200): ReturnType<typeof vi.fn> {
   const withAccess: MeResponse = {
-    area_access: [{ area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"] }],
+    area_access: [{ area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"] , is_own_area: false }],
     ...body,
   };
   const fetchMock = vi.fn().mockResolvedValue({
@@ -200,7 +200,7 @@ describe("setSession — 'resolving' state while GET /me is in flight", () => {
 
 describe("setSession — GET /me resolves no_access", () => {
   it("test_set_session_no_access_when_status_is_inactive", async () => {
-    mockMe({ org_id: "org-1", status: "inactive", area_access: [{ area_id: "a-1", area_name: "T", sensitivities: ["restringido"] }] });
+    mockMe({ org_id: "org-1", status: "inactive", area_access: [{ area_id: "a-1", area_name: "T", sensitivities: ["restringido"] , is_own_area: false }] });
 
     const result = await store.getState().setSession(VALID_JWT);
 
@@ -261,13 +261,38 @@ describe("setSession — que significa 'tiene acceso' para cada tipo de sujeto",
       status: "active",
       is_admin: false,
       level: { area_id: "a-1", area_name: "Marketing", level_number: 2, alias: null },
-      area_access: [{ area_id: "a-1", area_name: "Marketing", sensitivities: ["restringido"] }],
+      area_access: [{ area_id: "a-1", area_name: "Marketing", sensitivities: ["restringido"] , is_own_area: false }],
     });
 
     const result = await store.getState().setSession(VALID_JWT);
 
     expect(result).toEqual({ ok: true });
     expect(store.getState().status).toBe("authed");
+  });
+
+  // PR6-C (Home V2): `claims.area_access` did not exist until this unit — `/me`'s
+  // `area_access` was read LOCALLY by the session gate above and then discarded,
+  // never copied onto `Claims`. `HomeClient`'s "General + one card per área" needs
+  // exactly this set (`frontend-home §home-cards-son-general-y-una-por-area`), and
+  // `is_own_area` MUST survive the copy — it is what the "Tu área" badge reads.
+  it("test_set_session_carries_area_access_onto_claims_including_is_own_area", async () => {
+    mockMe({
+      org_id: "org-1",
+      status: "active",
+      is_admin: false,
+      level: { area_id: "a-1", area_name: "Marketing", level_number: 2, alias: null },
+      area_access: [
+        { area_id: "a-1", area_name: "Marketing", sensitivities: ["restringido"], is_own_area: true },
+        { area_id: "a-2", area_name: "Tecnología", sensitivities: ["publico_interno"], is_own_area: false },
+      ],
+    });
+
+    await store.getState().setSession(VALID_JWT);
+
+    expect(store.getState().claims?.area_access).toEqual([
+      { area_id: "a-1", area_name: "Marketing", sensitivities: ["restringido"], is_own_area: true },
+      { area_id: "a-2", area_name: "Tecnología", sensitivities: ["publico_interno"], is_own_area: false },
+    ]);
   });
 
   it("test_set_session_denies_a_member_without_area_access", async () => {

@@ -1,44 +1,48 @@
 /**
- * PersonalProjectRow.tsx — one project on the "Proyectos" screen.
+ * PersonalProjectRow.tsx — one project on the "Proyectos" screen, as a CARD.
  *
- * PURE. No hooks, no store reads, no HTTP: the panel owns the mutations and
- * hands down two callbacks.
+ * Figma `2392:16824`'s card (373×118) — REPLACES the previous `<li>` full-
+ * width row with two always-visible icon buttons (Pin/PinOff, Trash2) with a
+ * card: name + pin glyph beside it (ONLY when pinned) + a single kebab
+ * (top-right) opening `PersonalProjectCardMenu` (Desfijar|Fijar · Renombrar ·
+ * Eliminar) + `LastUpdatedLabel` below. E.9/E.11/E.12 — depends on E.14
+ * (`RenamePersonalProjectModal`, wired by the caller via `onRequestRename`):
+ * without "Renombrar" in the kebab, the design does not close.
  *
- * THE NAME IS A LINK TO `/projects/{id}` — AND THIS FILE'S HEADER USED TO
- * ARGUE THE OPPOSITE
- * ---------------------------------------------------------------------------
- * Two premises died in order, and both are worth keeping written down because
- * each was a good reason at the time. FIRST it was that no API could populate a
- * project detail: the listing projection had four fields and carried no
- * `project_id`, and `GET /conversations` filtered only by `collection_id`. That
- * fell with `el-par-que-uc-p3-necesita-viaja-en-la-respuesta` — the projection
- * carries the grouper and the listing accepts `?project_id=` as a second,
- * independent filter. THEN it was that the SCREEN did not exist, so linking
- * would produce a dead route. That falls here: `app/(app)/projects/[projectId]`
- * is that screen, and it fetches the project-scoped list rather than filtering
- * the whole history client-side, exactly as this header demanded of it.
+ * THE NAME IS A LINK TO `/projects/{id}` — see the git history of this file
+ * for why (`el-par-que-uc-p3-necesita-viaja-en-la-respuesta`,
+ * `app/(app)/projects/[projectId]`).
  *
- * `/projects/{id}` in the FRONT is a personal project. In the API the same path
- * means a COLLECTION (`_resolve_project_id` hands that segment to
- * `rbac.authorize(collection_id=...)`). The two route spaces are disjoint, a
- * decision `app/(app)/projects/page.tsx` already took and documented.
+ * `/projects/{id}` in the FRONT is a personal project. In the API the same
+ * path means a COLLECTION — the two route spaces are disjoint, a decision
+ * `app/(app)/projects/page.tsx` already took and documented.
  *
- * THE TWO ICON BUTTONS STAY OUTSIDE THE LINK. Nesting them would make "Fijar"
- * and "Eliminar" navigate as well as act, so pinning would leave the screen on
- * every click. They are siblings of the link inside the row, not children of it.
+ * THE KEBAB AND ITS MENU STAY OUTSIDE THE LINK, same reasoning as the two old
+ * icon buttons: nesting them would make every menu action navigate as well as
+ * act.
  *
- * ACCESSIBLE NAMES CARRY THE PROJECT NAME. Three rows on one screen each have
- * a "pin" and a "delete" control, and controls named only "Fijar"/"Eliminar"
- * are indistinguishable to a screen-reader user AND to a test — which is how a
- * test ends up asserting against whichever row happens to be first.
+ * MENU OPEN/CLOSE IS LOCAL, EPHEMERAL UI STATE — same split
+ * `ConversationListItemClient.tsx` already uses for its own kebab: click-
+ * outside and Escape-to-close, scoped to this card's own `containerRef` so N
+ * independent cards can each open/close their own menu without interfering.
+ *
+ * ACCESSIBLE NAMES CARRY THE PROJECT NAME on the kebab trigger, for the same
+ * reason the old row's icon buttons did: N cards on one screen each have a
+ * "más opciones" control, and a name-less label is indistinguishable to a
+ * screen-reader user AND to a test.
  *
  * Spec: personal-projects
  *   §fijar-proyecto-es-personal-y-observable
  *   §quitar-o-eliminar-no-destruye-conversaciones
  */
 
+"use client";
+
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Pin, PinOff, Trash2 } from "lucide-react";
+import { MoreVertical, Pin } from "lucide-react";
+import { LastUpdatedLabel } from "@/components/atoms/LastUpdatedLabel";
+import { PersonalProjectCardMenu } from "@/components/molecules/PersonalProjectCardMenu";
 import type { PersonalProject } from "@/types/api";
 
 export interface PersonalProjectRowProps {
@@ -46,57 +50,107 @@ export interface PersonalProjectRowProps {
   /** Called with the pin state the user asked for — `false` is a real value. */
   onTogglePin: (pinned: boolean) => void;
   onRequestDelete: () => void;
-  /** Disables both controls while a write for THIS row is in flight. */
+  onRequestRename: () => void;
+  /** Disables the kebab while a write for THIS card is in flight. */
   isBusy?: boolean;
 }
-
-const ICON_BUTTON_CLASSES =
-  "rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground " +
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring " +
-  "disabled:opacity-60";
 
 export function PersonalProjectRow({
   project,
   onTogglePin,
   onRequestDelete,
+  onRequestRename,
   isBusy = false,
 }: PersonalProjectRowProps) {
-  const PinIcon = project.pinned ? PinOff : Pin;
-  const pinLabel = project.pinned
-    ? `Dejar de fijar "${project.name}"`
-    : `Fijar "${project.name}"`;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  // Click-outside handler — verbatim shape from UserMenuClient.tsx /
+  // ConversationListItemClient.tsx's own kebab menu.
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    function handleMouseDown(e: MouseEvent) {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+
+    document.addEventListener("mousedown", handleMouseDown);
+    return () => document.removeEventListener("mousedown", handleMouseDown);
+  }, [menuOpen]);
+
+  // Escape-to-close — verbatim shape from the same precedent.
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setMenuOpen(false);
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [menuOpen]);
 
   return (
-    <li className="flex items-center justify-between gap-4 rounded-lg border border-border bg-card px-4 py-3">
-      <Link
-        href={`/projects/${project.id}`}
-        data-testid="personal-project-name"
-        className="min-w-0 truncate rounded-sm text-sm font-medium text-card-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        {project.name}
-      </Link>
+    <div
+      ref={containerRef}
+      className="relative flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Link
+            href={`/projects/${project.id}`}
+            data-testid="personal-project-name"
+            className="min-w-0 truncate rounded-sm text-sm font-medium text-card-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {project.name}
+          </Link>
+          {project.pinned && (
+            <Pin
+              data-testid="personal-project-pin-glyph"
+              className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+          )}
+        </div>
 
-      <div className="flex shrink-0 items-center gap-1">
         <button
           type="button"
-          onClick={() => onTogglePin(!project.pinned)}
+          onClick={() => setMenuOpen((prev) => !prev)}
           disabled={isBusy}
-          aria-label={pinLabel}
-          aria-pressed={project.pinned}
-          className={ICON_BUTTON_CLASSES}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          aria-label={`Más opciones para "${project.name}"`}
+          className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
         >
-          <PinIcon className="h-4 w-4" aria-hidden="true" />
+          <MoreVertical className="h-4 w-4" aria-hidden="true" />
         </button>
-        <button
-          type="button"
-          onClick={onRequestDelete}
-          disabled={isBusy}
-          aria-label={`Eliminar "${project.name}"`}
-          className={`${ICON_BUTTON_CLASSES} hover:text-destructive`}
-        >
-          <Trash2 className="h-4 w-4" aria-hidden="true" />
-        </button>
+
+        {menuOpen && (
+          <PersonalProjectCardMenu
+            projectName={project.name}
+            pinned={project.pinned}
+            onTogglePin={(pinned) => {
+              setMenuOpen(false);
+              onTogglePin(pinned);
+            }}
+            onRename={() => {
+              setMenuOpen(false);
+              onRequestRename();
+            }}
+            onDelete={() => {
+              setMenuOpen(false);
+              onRequestDelete();
+            }}
+          />
+        )}
       </div>
-    </li>
+
+      <LastUpdatedLabel
+        updatedAt={project.updated_at}
+        className="text-xs text-muted-foreground"
+      />
+    </div>
   );
 }

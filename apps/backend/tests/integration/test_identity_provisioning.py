@@ -721,6 +721,9 @@ async def test_get_me_reflects_database_access_not_token_claims(
             "area_id": area_id,
             "area_name": "Me Test Area",
             "sensitivities": ["restringido"],
+            # PR6-C: esta area ES la del Nivel del sujeto (`level.area_id ==
+            # area_id`, verificado arriba), asi que `is_own_area` MUST ser True.
+            "is_own_area": True,
         }
     ], f"el acceso resuelto no refleja la fila de `level_area_access`: {body!r}"
     # google-idp-and-backend-session: the DISPLAY source for the greeting and the
@@ -2242,6 +2245,122 @@ async def test_me_response_reflects_the_admin_subject_grants(
     ]
     # Una fila de sujeto 'admin' NO aporta permisos de PLATAFORMA (§6.4).
     assert body["platform_permissions"] == []
+
+
+async def test_me_response_marks_the_subjects_own_area_not_cross_area_grants(
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+    identity_engine_url: str,
+) -> None:
+    """Spec: level-access-grants §la-resolucion-de-accesos-viaja-en-la-respuesta-de-identidad.
+
+    PR6-C (Home V2) necesita distinguir "esta es tu area" de "tenes acceso
+    cruzado a esta area" para el badge "Tu area" — sin este bit, ninguna
+    pantalla puede tomar esa decision sin inventar una regla propia (el Admin
+    tiene acceso a TODAS las areas, asi que "la primera del conjunto" da mal
+    para el).
+
+    Un sujeto de Nivel 1 de `Tecnologia` con acceso propio a `P`, mas acceso
+    CRUZADO a `Marketing` (otorgado por un Admin, sujeto NIVEL de otra area):
+    el elemento de `Tecnologia` MUST llevar `is_own_area: true` y el de
+    `Marketing` MUST llevar `is_own_area: false`.
+    """
+    suffix = uuid.uuid4().hex[:6]
+    own_area_id, own_level_id, _own_folders = await _seed_area_level_and_folders(
+        owner_conn, org, f"Tecnologia {suffix}"
+    )
+    cross_area_id, _cross_level_id, _cross_folders = await _seed_area_level_and_folders(
+        owner_conn, org, f"Marketing {suffix}"
+    )
+    email = f"me-own-area-{suffix}@example.com"
+    user_id = await _insert_user(
+        owner_conn, org_id=org, email=email, status="active", idp_subject=f"sub-{suffix}"
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET level_id = :lvl WHERE id = :id"),
+        {"lvl": own_level_id, "id": user_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :o, 'level', :lvl, :a, 'publico_interno')"
+        ),
+        {"id": str(uuid.uuid4()), "o": org, "lvl": own_level_id, "a": own_area_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :o, 'level', :lvl, :a, 'restringido')"
+        ),
+        {"id": str(uuid.uuid4()), "o": org, "lvl": own_level_id, "a": cross_area_id},
+    )
+    await owner_conn.commit()
+
+    body = await _get_me(
+        email=email,
+        sub=f"sub-{suffix}",
+        app_engine_url=app_engine_url,
+        identity_engine_url=identity_engine_url,
+    )
+
+    access = {entry["area_id"]: entry for entry in body["area_access"]}
+    assert access[own_area_id]["is_own_area"] is True, (
+        f"el area del Nivel del sujeto no lleva is_own_area: {body['area_access']}"
+    )
+    assert access[cross_area_id]["is_own_area"] is False, (
+        f"un acceso cruzado quedo marcado como propio: {body['area_access']}"
+    )
+
+
+async def test_me_response_admin_has_no_own_area(
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+    identity_engine_url: str,
+) -> None:
+    """Spec: el Admin no tiene Nivel, asi que ninguna area es "propia" para el.
+
+    Sin este control negativo, una implementacion que marcara `is_own_area:
+    true` en TODAS las areas de un sujeto sin `level` (en vez de en NINGUNA)
+    pasaria por casualidad cualquier asercion que solo mirara una fila.
+    """
+    suffix = uuid.uuid4().hex[:6]
+    area_id, _level_id, _folders = await _seed_area_level_and_folders(
+        owner_conn, org, f"Direccion {suffix}"
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :o, 'admin', NULL, :a, 'publico_interno')"
+        ),
+        {"id": str(uuid.uuid4()), "o": org, "a": area_id},
+    )
+    email = f"me-admin-no-own-area-{suffix}@example.com"
+    await _insert_user(
+        owner_conn, org_id=org, email=email, status="active", idp_subject=f"sub-admin-{suffix}"
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET is_admin = true WHERE email = :e"), {"e": email}
+    )
+    await owner_conn.commit()
+
+    body = await _get_me(
+        email=email,
+        sub=f"sub-admin-{suffix}",
+        app_engine_url=app_engine_url,
+        identity_engine_url=identity_engine_url,
+    )
+
+    assert body["is_admin"] is True
+    assert body["level"] is None
+    assert len(body["area_access"]) >= 1, "el Admin no llego a ver ninguna area"
+    assert all(entry["is_own_area"] is False for entry in body["area_access"]), (
+        f"un Admin sin Nivel no puede tener ninguna area propia: {body['area_access']}"
+    )
 
 
 # ---------------------------------------------------------------------------

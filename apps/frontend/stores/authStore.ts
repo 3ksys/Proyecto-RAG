@@ -356,6 +356,11 @@ export function createAuthStore() {
         // MISMO `/me` que el resto del sujeto, asi que no puede quedar
         // desactualizada respecto de `is_admin`.
         level: me.level ?? null,
+        // PR6-C (Home V2): hasta esta unidad `me.area_access` se leia arriba
+        // SOLO para el gate de sesion (`hasAreaAccess`) y se descartaba —
+        // nunca llegaba a `Claims`. `HomeClient` lo necesita para renderizar
+        // "General + una tarjeta por area" con el badge "Tu area".
+        area_access: Array.isArray(me.area_access) ? me.area_access : [],
         ...(displayEmail ? { email: displayEmail } : {}),
         ...(displayName ? { name: displayName } : {}),
       };

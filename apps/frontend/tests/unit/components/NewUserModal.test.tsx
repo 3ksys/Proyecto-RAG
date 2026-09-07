@@ -43,6 +43,7 @@ const AREAS: Area[] = [
       { id: "l-tech-2", level_number: 2, alias: "Jefatura" },
     ],
     subareas: [{ id: "s-plataforma", name: "Plataforma" }],
+    folders_linked_count: 0,
   },
 ];
 
@@ -121,6 +122,14 @@ describe("NewUserModal — pristine state", () => {
   it("test_new_user_modal_submit_is_disabled_with_no_fields_filled", () => {
     renderModal();
     expect(screen.getByTestId("new-user-modal-submit-btn")).toBeDisabled();
+  });
+
+  // Figma frame V2, D.3: sub-línea del checkbox de administrador.
+  it("test_new_user_modal_renders_the_admin_checkbox_sub_line", () => {
+    renderModal();
+    expect(
+      screen.getByText("Acceso completo a la plataforma, sin restricción de área")
+    ).toBeInTheDocument();
   });
 });
 

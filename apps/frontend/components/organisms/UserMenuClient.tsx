@@ -54,9 +54,10 @@
 
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { Users, FileSearch, LogOut } from "lucide-react";
+import { Users, FileSearch, LogOut, Building2, ShieldCheck } from "lucide-react";
 import { useAuth } from "@/lib/auth/useAuth";
 import { getDisplayName } from "@/lib/auth/displayName";
+import { canDo } from "@/lib/auth/useCan";
 
 /**
  * Derive the two-character avatar initials from a display string.
@@ -189,36 +190,96 @@ export function UserMenuClient() {
               Gestión de fuentes
             </Link>
 
-            {/* Usuarios — added when /users landed. Figma shows this entry and the app
-                had deliberately omitted it while the route did not exist; that condition
-                is now false, so leaving it out would keep a built screen unreachable.
+            {/* Usuarios — PR6-C closes the debt this same comment used to declare
+                pending: "MUST be gated before a real users endpoint lands". The
+                endpoint landed in PR2b (`PATCH/POST /users`), gated with
+                `crear_editar_desactivar_usuarios` — the same permission gates the
+                menu entry now, closing the fail-open window the screen's mock-data
+                era made harmless but that a real endpoint does not. */}
+            {canDo("crear_editar_desactivar_usuarios", claims) && (
+              <Link
+                href="/users"
+                role="menuitem"
+                onClick={() => setOpen(false)}
+                className={[
+                  "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
+                  "text-popover-foreground hover:bg-accent/10",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "cursor-pointer",
+                ].join(" ")}
+              >
+                <Users
+                  className="h-4 w-4"
+                  aria-hidden="true"
+                  data-testid="user-menu-users-icon"
+                />
+                Usuarios
+              </Link>
+            )}
 
-                NOT role-gated yet, deliberately. `useCan` is project-scoped and users
-                management is not, so there is no existing permission to reuse and
-                inventing one would be a guess the authorization layer never agreed to.
-                The screen currently renders mock data only, so nothing is exposed. This
-                MUST be gated before a real users endpoint lands — that decision belongs
-                with the backend, not with a styles migration.
+            {/* Áreas / Roles y permisos — PR6-C (Bloque C). Their routes existed
+                since `ff92cbd`/`9f899ae`; this closes the LAST navigation-surface
+                debt `figma-conversation-chrome` deferred. Gated per
+                `frontend-app-shell §user-menu-navigation-surface`: Áreas with ANY
+                of the three permissions its screen actually needs, Roles y
+                permisos with `configurar_roles_y_permisos`.
 
-                "Roles y permisos" stays omitted: its route genuinely does not exist yet. */}
-            <Link
-              href="/users"
-              role="menuitem"
-              onClick={() => setOpen(false)}
-              className={[
-                "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
-                "text-popover-foreground hover:bg-accent/10",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                "cursor-pointer",
-              ].join(" ")}
-            >
-              <Users
-                className="h-4 w-4"
-                aria-hidden="true"
-                data-testid="user-menu-users-icon"
-              />
-              Usuarios
-            </Link>
+                The Áreas gate was `asignar_area_subarea_nivel` for one commit,
+                because the orchestrator's brief named it while also saying the
+                spec wins — a contradiction the executing agent reported rather
+                than resolved. The spec's OR is the correct rule and this now
+                matches it: `asignar_area_subarea_nivel` only authorizes READING
+                the assignable catalog (`GET /areas`), so a subject holding just
+                that would see this entry and then take a 403 on the area detail,
+                which `get-detalle-de-area` gates with
+                `crear_editar_eliminar_areas`. Today every Admin holds all six
+                admin keys because the seed writes them all, so the two gates are
+                indistinguishable in practice — the difference only appears once
+                admins hold subsets, which is exactly when a wrong gate is
+                hardest to trace back to here. */}
+            {(canDo("crear_editar_eliminar_areas", claims) ||
+              canDo("crear_editar_subareas", claims) ||
+              canDo("vincular_carpetas_drive", claims)) && (
+              <Link
+                href="/areas"
+                role="menuitem"
+                onClick={() => setOpen(false)}
+                className={[
+                  "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
+                  "text-popover-foreground hover:bg-accent/10",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "cursor-pointer",
+                ].join(" ")}
+              >
+                <Building2
+                  className="h-4 w-4"
+                  aria-hidden="true"
+                  data-testid="user-menu-areas-icon"
+                />
+                Áreas
+              </Link>
+            )}
+
+            {canDo("configurar_roles_y_permisos", claims) && (
+              <Link
+                href="/roles-permissions"
+                role="menuitem"
+                onClick={() => setOpen(false)}
+                className={[
+                  "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
+                  "text-popover-foreground hover:bg-accent/10",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "cursor-pointer",
+                ].join(" ")}
+              >
+                <ShieldCheck
+                  className="h-4 w-4"
+                  aria-hidden="true"
+                  data-testid="user-menu-roles-icon"
+                />
+                Roles y permisos
+              </Link>
+            )}
           </div>
 
           {/* Separator — D1: matches the Figma menu's divider above "Cerrar sesión" */}

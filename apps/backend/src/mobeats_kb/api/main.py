@@ -175,6 +175,7 @@ from mobeats_kb.api.routers import (  # noqa: E402
     personal_projects,
     projects,
     query,
+    roles_permissions,
     sources,
     users,
     validate,
@@ -251,6 +252,14 @@ app.include_router(
 app.include_router(
     personal_projects.router,
     tags=["personal-projects"],
+)
+# areas-niveles-proyectos-mvp1, PR6-B-BE: la API de Roles y Permisos — escribe
+# level_area_access / platform_permission_grants. Gateada con
+# require_org("configurar_roles_y_permisos") en 5 de sus 6 rutas; GET
+# /admin/permissions es la excepcion deliberada (ver el docstring del router).
+app.include_router(
+    roles_permissions.router,
+    tags=["roles-permissions"],
 )
 
 

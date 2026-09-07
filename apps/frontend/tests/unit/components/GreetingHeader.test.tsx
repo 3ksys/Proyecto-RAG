@@ -1,13 +1,15 @@
 /**
  * GreetingHeader.test.tsx — Strict TDD (RED first). Fase 7 (WU-7), task 7.3.
+ * PR6-C (Home V2): the third "Elegí un módulo para empezar" / empty-state line
+ * is RETIRED, along with `hasModules` — see `GreetingHeader.tsx`'s header for
+ * why. The saludo + subtítulo (the two MUST lines) stay exactly as they were.
  *
  * Pure molecule: two-line greeting headline (`¡Hola, {name}!` / `¿Qué necesitás hacer
- * hoy?`) + subtitle ("Elegí un módulo para empezar"), per Figma `1868:2726` and
- * design.md Decision 4. `name` is interpolated by the caller (`HomeClient`, which
- * resolves it via `lib/auth/displayName.ts` — this component takes the resolved
- * string as a prop and stays pure, no store reads).
+ * hoy?`), per Figma `1868:2726` and design.md Decision 4. `name` is interpolated by
+ * the caller (`HomeClient`, which resolves it via `lib/auth/displayName.ts` — this
+ * component takes the resolved string as a prop and stays pure, no store reads.
  *
- * Spec requirement: home-greeting-and-module-grid
+ * Spec requirement: frontend-home §home-greeting-and-module-grid → home-greeting-and-scope-cards
  */
 
 import { describe, it, expect } from "vitest";
@@ -22,7 +24,6 @@ describe("GreetingHeader", () => {
 
     expect(screen.getByText("¡Hola, Mara!")).toBeInTheDocument();
     expect(screen.getByText("¿Qué necesitás hacer hoy?")).toBeInTheDocument();
-    expect(screen.getByText("Elegí un módulo para empezar")).toBeInTheDocument();
   });
 
   it("interpolates a different name without a fallback placeholder", () => {
@@ -36,20 +37,13 @@ describe("GreetingHeader", () => {
     expect(() => render(<GreetingHeader name="Ana" />)).not.toThrow();
   });
 
-  // 4R correction transaction, finding C3: "Elegí un módulo para empezar" next to an
-  // empty module grid is an active dead end — it tells the user to do something there
-  // is nothing to do. `hasModules` defaults to `true` so every test above (and every
-  // existing caller) keeps the exact prior copy untouched.
-  it("test_greeting_subtitle_reflects_empty_module_set (C3): swaps the call-to-action for an explicit empty-state message when hasModules is false", () => {
-    render(<GreetingHeader name="Mara" hasModules={false} />);
-
-    expect(screen.queryByText("Elegí un módulo para empezar")).not.toBeInTheDocument();
-    expect(screen.getByText(/no tiene módulos asignados/i)).toBeInTheDocument();
-  });
-
-  it("keeps the original call-to-action copy when hasModules is omitted (default true)", () => {
+  // PR6-C: the redesign removes the "módulo" vocabulary entirely from Home —
+  // the scope is now General + Área, never a module. A leftover "Elegí un
+  // módulo para empezar" (or its C3 empty-state sibling) would be a MUST-
+  // colgado, the exact class of defect CLAUDE.md tracks.
+  it("test_greeting_no_longer_renders_any_module_copy", () => {
     render(<GreetingHeader name="Mara" />);
 
-    expect(screen.getByText("Elegí un módulo para empezar")).toBeInTheDocument();
+    expect(screen.queryByText(/módulo/i)).not.toBeInTheDocument();
   });
 });

@@ -35,12 +35,19 @@
  * `min-h-[207px]` (Figma's own card height), reproducing the bottom-of-card arrow
  * affordance the prior build was missing entirely.
  *
- * Spec requirement: module-card-navigates-to-chat
+ * PR6-C (Home V2, `frontend-home §home-cards-son-general-y-una-por-area`):
+ * optional `badge` — the "Tu área" pill rendered on exactly the subject's own
+ * área card, none other (never on `General`, never on a cross-area card).
+ * Reuses the generic `Badge` atom (`components/ui/badge.tsx`, `variant="secondary"`)
+ * — same token pair already verified for contrast elsewhere, no new token.
+ *
+ * Spec requirement: module-card-navigates-to-chat, home-cards-son-general-y-una-por-area
  */
 
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Badge } from "@/components/ui/badge";
 
 interface ModuleCardProps {
   label: string;
@@ -48,9 +55,11 @@ interface ModuleCardProps {
   href: string;
   icon: React.ReactNode;
   className?: string;
+  /** Rendered next to `label` when present — e.g. "Tu área". */
+  badge?: string;
 }
 
-export function ModuleCard({ label, description, href, icon, className }: ModuleCardProps) {
+export function ModuleCard({ label, description, href, icon, className, badge }: ModuleCardProps) {
   return (
     <Link
       href={href}
@@ -69,7 +78,10 @@ export function ModuleCard({ label, description, href, icon, className }: Module
       >
         {icon}
       </span>
-      <span className="text-headline-sm font-semibold text-foreground">{label}</span>
+      <span className="flex items-center gap-2">
+        <span className="text-headline-sm font-semibold text-foreground">{label}</span>
+        {badge && <Badge variant="secondary">{badge}</Badge>}
+      </span>
       <span className="text-body-md text-muted-foreground">{description}</span>
       <ArrowRight
         aria-hidden="true"

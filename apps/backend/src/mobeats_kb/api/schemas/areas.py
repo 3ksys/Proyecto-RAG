@@ -92,6 +92,7 @@ class AreaOut(BaseModel):
     name: str
     levels: list[AreaLevelOut]
     subareas: list[AreaSubareaOut]
+    folders_linked_count: int = 0
 
 
 class ListAreasResponse(BaseModel):
@@ -101,3 +102,131 @@ class ListAreasResponse(BaseModel):
     """
 
     areas: list[AreaOut]
+
+
+# ---------------------------------------------------------------------------
+# PR6-A-BE — superficie de escritura (api-endpoints §post-areas-...,
+# §patch-areas-..., §delete-areas-..., §subareas-crud-...,
+# §put-carpetas-vincula-o-cambia-el-link-de-drive)
+# ---------------------------------------------------------------------------
+
+
+class CreateAreaRequest(BaseModel):
+    """``POST /areas`` acepta UNICAMENTE el nombre (UC-A1)."""
+
+    name: str
+
+
+class AreaFolderOut(BaseModel):
+    """Una de las 3 carpetas fijas (``collections`` con ``sensitivity`` no nula).
+
+    ``drive_link`` viaja ``None`` cuando la carpeta nace sin vincular —estado
+    valido, nunca de error (`areas-folders-levels`
+    §carpeta-sin-vincular-no-es-estado-de-error).
+    """
+
+    id: str
+    sensitivity: str
+    drive_link: str | None = None
+
+
+class CreateAreaResponse(BaseModel):
+    """``POST /areas`` responde el Area con sus 3 carpetas y sus 3 Niveles,
+    tal como el escenario del requirement lo pide — sin un segundo request.
+    """
+
+    id: str
+    name: str
+    folders: list[AreaFolderOut]
+    levels: list[AreaLevelOut]
+
+
+class PatchAreaRequest(BaseModel):
+    """``PATCH /areas/{id}`` acepta UNICAMENTE el nombre — el unico campo mutable
+    del Area (UC-A1, §6.5.2: sin control de edicion mas amplio en el Figma).
+    """
+
+    name: str
+
+
+class PatchAreaResponse(BaseModel):
+    id: str
+    name: str
+
+
+class CreateSubareaRequest(BaseModel):
+    """``POST /areas/{area_id}/subareas`` — alta bajo un Area (UC-A3)."""
+
+    name: str
+
+
+class SubareaWriteOut(BaseModel):
+    """Forma comun de respuesta de alta/edicion de Sub-area."""
+
+    id: str
+    area_id: str
+    name: str
+
+
+class PatchSubareaRequest(BaseModel):
+    """``PATCH /subareas/{id}`` acepta UNICAMENTE el nombre (UC-A3: alta y
+    edicion de nombre, ninguna otra cosa).
+    """
+
+    name: str
+
+
+class PutFolderLinkRequest(BaseModel):
+    """``PUT /areas/{area_id}/folders/{sensitivity}/link``.
+
+    MUST NOT validar accesibilidad de Drive — declarado fuera de alcance
+    (`areas-folders-levels`, encabezado: "la integracion real con Google
+    Drive... esta fuera de alcance").
+    """
+
+    drive_link: str
+
+
+class PutFolderLinkResponse(BaseModel):
+    id: str
+    area_id: str
+    sensitivity: str
+    drive_link: str
+
+
+# ---------------------------------------------------------------------------
+# A-FE.7 — GET /areas/{area_id} (api-endpoints §get-detalle-de-area)
+# ---------------------------------------------------------------------------
+
+
+class AreaDetailFolderOut(BaseModel):
+    """Una de las 3 carpetas fijas, con su estado REAL de vinculacion.
+
+    A diferencia de `AreaFolderOut` (la forma de `POST /areas`, donde
+    ``drive_link`` es lo unico que hace falta), este endpoint agrega
+    ``linked`` -- el booleano que `get-areas-catalogo-asignable-...` excluye
+    a proposito del catalogo y difiere a "el endpoint de detalle de Area".
+
+    ``drive_link`` MUST ser ``string | null`` y NUNCA opcional: opcional
+    volveria indistinguible "no esta vinculada" de "el servidor no mando el
+    campo" (mismo argumento que `project_id` en la proyeccion de
+    conversaciones).
+    """
+
+    id: str
+    sensitivity: str
+    drive_link: str | None = None
+    linked: bool
+
+
+class AreaDetailResponse(BaseModel):
+    """``GET /areas/{area_id}`` -- el detalle que el catalogo NO lleva.
+
+    Las 3 carpetas MUST venir siempre las 3, incluso sin vincular
+    (`areas-folders-levels`: una carpeta sin vincular no es estado de error).
+    """
+
+    id: str
+    name: str
+    folders: list[AreaDetailFolderOut]
+    subareas: list[AreaSubareaOut]

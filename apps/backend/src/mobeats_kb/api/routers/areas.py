@@ -73,27 +73,52 @@ ni adaptador para ``areas``: son tres SELECT sin ninguna logica de resolucion.
 
 from __future__ import annotations
 
+import uuid
 from collections import defaultdict
 from collections.abc import Sequence
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import Row, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from mobeats_kb.api.dependencies.rbac import require_org
 from mobeats_kb.api.schemas.areas import (
+    AreaDetailFolderOut,
+    AreaDetailResponse,
+    AreaFolderOut,
     AreaLevelOut,
     AreaOut,
     AreaSubareaOut,
+    CreateAreaRequest,
+    CreateAreaResponse,
+    CreateSubareaRequest,
     ListAreasResponse,
+    PatchAreaRequest,
+    PatchAreaResponse,
+    PatchSubareaRequest,
+    PutFolderLinkRequest,
+    PutFolderLinkResponse,
+    SubareaWriteOut,
 )
 from mobeats_kb.api.schemas.problem import ProblemDetail
+from mobeats_kb.domain.value_objects.access import (
+    PLATFORM_PERMISSION_KEYS,
+    SENSITIVITY_BY_MATRIX_CODE,
+    Sensitivity,
+)
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
 
 router = APIRouter()
+
+_DUPLICATE_AREA_NAME_DETAIL = "An area with this name already exists in this organization."
+_DUPLICATE_SUBAREA_NAME_DETAIL = "A subarea with this name already exists under this area."
+_MANAGE_AREAS = "crear_editar_eliminar_areas"
+_MANAGE_SUBAREAS = "crear_editar_subareas"
+_LINK_DRIVE_FOLDERS = "vincular_carpetas_drive"
 
 _AUTH_RESPONSES: dict[int | str, dict[str, object]] = {
     401: {"model": ProblemDetail, "description": "Not authenticated"},
@@ -115,6 +140,16 @@ _LIST_LEVELS_SQL = text(
     "SELECT id, area_id, level_number, alias FROM area_levels ORDER BY area_id, level_number"
 )
 _LIST_SUBAREAS_SQL = text("SELECT id, area_id, name FROM subareas ORDER BY area_id, name")
+# PR6-A-BE: el "estado de conexion de carpetas" que
+# `get-areas-catalogo-asignable-con-niveles-y-subareas` agrega. Una carpeta
+# esta vinculada cuando `drive_link IS NOT NULL` -- el mismo predicado que
+# `areas-folders-levels` usa para "vinculada" -- asi que no hace falta una
+# columna booleana que pueda divergir de el.
+_LIST_FOLDERS_LINKED_COUNT_SQL = text(
+    "SELECT area_id, COUNT(*) AS linked_count FROM collections "
+    "WHERE sensitivity IS NOT NULL AND drive_link IS NOT NULL "
+    "GROUP BY area_id"
+)
 
 
 def _group_by_area(rows: Sequence[Row[Any]]) -> dict[str, list[Row[Any]]]:
@@ -161,9 +196,11 @@ async def list_areas(
         area_rows = (await conn.execute(_LIST_AREAS_SQL)).all()
         level_rows = (await conn.execute(_LIST_LEVELS_SQL)).all()
         subarea_rows = (await conn.execute(_LIST_SUBAREAS_SQL)).all()
+        folder_count_rows = (await conn.execute(_LIST_FOLDERS_LINKED_COUNT_SQL)).all()
 
     levels_by_area = _group_by_area(level_rows)
     subareas_by_area = _group_by_area(subarea_rows)
+    linked_count_by_area = {str(row.area_id): int(row.linked_count) for row in folder_count_rows}
 
     areas = [
         AreaOut(
@@ -181,7 +218,522 @@ async def list_areas(
                 AreaSubareaOut(id=str(subarea.id), name=str(subarea.name))
                 for subarea in subareas_by_area.get(str(area.id), [])
             ],
+            folders_linked_count=linked_count_by_area.get(str(area.id), 0),
         )
         for area in area_rows
     ]
     return ListAreasResponse(areas=areas)
+
+
+# ---------------------------------------------------------------------------
+# PR6-A-BE — superficie de escritura: POST/PATCH/DELETE /areas,
+# POST/PATCH/DELETE /areas/{area_id}/subareas y /subareas/{id},
+# PUT /areas/{area_id}/folders/{sensitivity}/link
+# ---------------------------------------------------------------------------
+
+_INSERT_AREA_SQL = text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org_id, :name)")
+_INSERT_LEVEL_SQL = text(
+    "INSERT INTO area_levels (id, org_id, area_id, level_number) "
+    "VALUES (:id, :org_id, :area_id, :level_number)"
+)
+_INSERT_FOLDER_SQL = text(
+    "INSERT INTO collections (id, org_id, name, area_id, sensitivity) "
+    "VALUES (:id, :org_id, :name, :area_id, :sensitivity)"
+)
+# PR6-B-BE (get-configuracion-de-un-nivel): un Nivel recien creado MUST leer
+# sus 5 permisos de plataforma en `true` por default
+# (`test_get_level_config_returns_defaults_for_a_fresh_level`). El modelo de
+# `platform_permission_grants` es "fila presente = habilitado" (fail-closed
+# por AUSENCIA), asi que sin esta siembra un Nivel nuevo leeria los 5 en
+# `false` -- contradiciendo el escenario normativo. Espeja exactamente lo que
+# `access_matrix.py` hace para la semilla inicial de organizacion, ahora
+# tambien para cada Area creada DESPUES de esa siembra via `POST /areas`.
+_INSERT_LEVEL_PLATFORM_PERMISSION_SQL = text(
+    "INSERT INTO platform_permission_grants "
+    "(id, org_id, subject_kind, subject_level_id, permission_key) "
+    "VALUES (:id, :org_id, 'level', :level_id, :key)"
+)
+_SELECT_AREA_SQL = text("SELECT id, name FROM areas WHERE id = :id")
+_UPDATE_AREA_NAME_SQL = text("UPDATE areas SET name = :name WHERE id = :id")
+# Las tres consultas de "en uso" del requirement delete-areas-rechaza-si-el-area-esta-en-uso.
+# Eje 1: un usuario tiene asignado, como su Nivel, uno de los Niveles de esta Area.
+_AREA_HAS_ASSIGNED_USER_SQL = text(
+    "SELECT 1 FROM users u JOIN area_levels lv ON lv.id = u.level_id "
+    "WHERE lv.area_id = :area_id LIMIT 1"
+)
+# Eje 2: existe una fila de level_area_access cuyo SUJETO es un Nivel de esta Area
+# (acceso propio configurado, sea a si misma o a otra Area).
+_AREA_LEVEL_HAS_ANY_GRANT_AS_SUBJECT_SQL = text(
+    "SELECT 1 FROM level_area_access laa JOIN area_levels lv ON lv.id = laa.subject_level_id "
+    "WHERE lv.area_id = :area_id LIMIT 1"
+)
+# Eje 3: existe una fila de level_area_access cuyo AREA DESTINO es esta Area, con
+# sujeto un Nivel de OTRA Area (acceso cruzado apuntando hacia aca).
+_AREA_HAS_CROSS_GRANT_TARGETING_IT_SQL = text(
+    "SELECT 1 FROM level_area_access laa "
+    "WHERE laa.area_id = :area_id AND laa.subject_kind = 'level' "
+    "AND laa.subject_level_id NOT IN (SELECT id FROM area_levels WHERE area_id = :area_id) "
+    "LIMIT 1"
+)
+_DELETE_PLATFORM_GRANTS_FOR_AREA_LEVELS_SQL = text(
+    "DELETE FROM platform_permission_grants "
+    "WHERE subject_level_id IN (SELECT id FROM area_levels WHERE area_id = :area_id)"
+)
+_DELETE_LEVEL_ACCESS_TARGETING_AREA_SQL = text(
+    "DELETE FROM level_area_access WHERE area_id = :area_id"
+)
+_DELETE_AREA_LEVELS_SQL = text("DELETE FROM area_levels WHERE area_id = :area_id")
+_DELETE_AREA_FOLDERS_SQL = text(
+    "DELETE FROM collections WHERE area_id = :area_id AND sensitivity IS NOT NULL"
+)
+_DELETE_AREA_SQL = text("DELETE FROM areas WHERE id = :area_id")
+
+_INSERT_SUBAREA_SQL = text(
+    "INSERT INTO subareas (id, org_id, area_id, name) VALUES (:id, :org_id, :area_id, :name)"
+)
+_SELECT_SUBAREA_SQL = text("SELECT id, area_id, name FROM subareas WHERE id = :id")
+_UPDATE_SUBAREA_NAME_SQL = text("UPDATE subareas SET name = :name WHERE id = :id")
+_CLEAR_USER_SUBAREA_REFERENCE_SQL = text(
+    "UPDATE users SET subarea_id = NULL WHERE subarea_id = :id"
+)
+_DELETE_SUBAREA_SQL = text("DELETE FROM subareas WHERE id = :id")
+
+_SELECT_FOLDER_SQL = text(
+    "SELECT id, area_id, sensitivity, drive_link FROM collections "
+    "WHERE area_id = :area_id AND sensitivity = :sensitivity"
+)
+_UPDATE_FOLDER_LINK_SQL = text("UPDATE collections SET drive_link = :drive_link WHERE id = :id")
+
+# A-FE.7 — GET /areas/{area_id} (api-endpoints §get-detalle-de-area).
+_SELECT_AREA_FOLDERS_SQL = text(
+    "SELECT id, sensitivity, drive_link FROM collections "
+    "WHERE area_id = :area_id AND sensitivity IS NOT NULL"
+)
+_SELECT_SUBAREAS_FOR_AREA_SQL = text(
+    "SELECT id, name FROM subareas WHERE area_id = :area_id ORDER BY name"
+)
+
+
+@router.post(
+    "/areas",
+    status_code=201,
+    response_model=CreateAreaResponse,
+    summary="Create an Area with its 3 fixed folders and 3 fixed Levels",
+    tags=["areas"],
+    responses={
+        **_AUTH_RESPONSES,
+        409: {"model": ProblemDetail, "description": _DUPLICATE_AREA_NAME_DETAIL},
+    },
+)
+async def create_area(
+    body: CreateAreaRequest,
+    claims: Claims = Depends(require_org(_MANAGE_AREAS)),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> CreateAreaResponse:
+    """spec api-endpoints §post-areas-crea-area-con-tres-carpetas-y-tres-niveles.
+
+    Las 3 carpetas y los 3 Niveles nacen en la MISMA transaccion que el Area:
+    un fallo a mitad de camino (p. ej. el nombre repetido) MUST NOT dejar
+    ninguna fila huerfana, por eso todo el alta vive en un solo
+    ``session.begin()``.
+
+    El nombre de cada carpeta sigue la MISMA convencion que
+    ``application/services/access_matrix.py`` (la semilla): ``f"{name} —
+    {sensitivity.value}"``. Dos generadores de carpetas con nombres distintos
+    para la misma sensibilidad serian una segunda fuente del mismo hecho.
+    """
+    area_id = str(uuid.uuid4())
+    try:
+        async with sm() as session, session.begin():
+            conn = await session.connection()
+            await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+
+            await conn.execute(
+                _INSERT_AREA_SQL, {"id": area_id, "org_id": claims.org_id, "name": body.name}
+            )
+
+            levels: list[AreaLevelOut] = []
+            for level_number in (1, 2, 3):
+                level_id = str(uuid.uuid4())
+                await conn.execute(
+                    _INSERT_LEVEL_SQL,
+                    {
+                        "id": level_id,
+                        "org_id": claims.org_id,
+                        "area_id": area_id,
+                        "level_number": level_number,
+                    },
+                )
+                levels.append(AreaLevelOut(id=level_id, level_number=level_number, alias=None))
+                for permission_key in PLATFORM_PERMISSION_KEYS:
+                    await conn.execute(
+                        _INSERT_LEVEL_PLATFORM_PERMISSION_SQL,
+                        {
+                            "id": str(uuid.uuid4()),
+                            "org_id": claims.org_id,
+                            "level_id": level_id,
+                            "key": permission_key,
+                        },
+                    )
+
+            folders: list[AreaFolderOut] = []
+            for sensitivity in Sensitivity:
+                folder_id = str(uuid.uuid4())
+                await conn.execute(
+                    _INSERT_FOLDER_SQL,
+                    {
+                        "id": folder_id,
+                        "org_id": claims.org_id,
+                        "name": f"{body.name} — {sensitivity.value}",
+                        "area_id": area_id,
+                        "sensitivity": sensitivity.value,
+                    },
+                )
+                folders.append(
+                    AreaFolderOut(id=folder_id, sensitivity=sensitivity.value, drive_link=None)
+                )
+    except IntegrityError as exc:
+        # `areas_org_id_name_key` — nombre repetido dentro de la organizacion.
+        # El rollback de la transaccion ya deshizo el INSERT del Area (y
+        # cualquier Nivel/carpeta que hubiera alcanzado a escribir antes del
+        # conflicto): no queda fila huerfana.
+        raise HTTPException(409, detail=_DUPLICATE_AREA_NAME_DETAIL) from exc
+
+    return CreateAreaResponse(id=area_id, name=body.name, folders=folders, levels=levels)
+
+
+@router.patch(
+    "/areas/{area_id}",
+    response_model=PatchAreaResponse,
+    summary="Rename an Area — the only mutable field",
+    tags=["areas"],
+    responses={
+        **_AUTH_RESPONSES,
+        404: {"model": ProblemDetail, "description": "No such area for this organization"},
+        409: {"model": ProblemDetail, "description": _DUPLICATE_AREA_NAME_DETAIL},
+    },
+)
+async def rename_area(
+    area_id: str,
+    body: PatchAreaRequest,
+    claims: Claims = Depends(require_org(_MANAGE_AREAS)),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> PatchAreaResponse:
+    """spec api-endpoints §patch-areas-edita-el-nombre."""
+    try:
+        async with sm() as session, session.begin():
+            conn = await session.connection()
+            await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+
+            existing = (await conn.execute(_SELECT_AREA_SQL, {"id": area_id})).first()
+            if existing is None:
+                raise HTTPException(404, detail="No such area.")
+
+            await conn.execute(_UPDATE_AREA_NAME_SQL, {"id": area_id, "name": body.name})
+    except IntegrityError as exc:
+        raise HTTPException(409, detail=_DUPLICATE_AREA_NAME_DETAIL) from exc
+
+    return PatchAreaResponse(id=area_id, name=body.name)
+
+
+@router.delete(
+    "/areas/{area_id}",
+    status_code=204,
+    summary="Delete an Area — fail-closed if it is in use, never a silent cascade",
+    tags=["areas"],
+    responses={
+        **_AUTH_RESPONSES,
+        404: {"model": ProblemDetail, "description": "No such area for this organization"},
+        409: {
+            "model": ProblemDetail,
+            "description": (
+                "The area is in use: an assigned user, an own grant, or a "
+                "cross-area grant pointing at it"
+            ),
+        },
+    },
+)
+async def delete_area(
+    area_id: str,
+    claims: Claims = Depends(require_org(_MANAGE_AREAS)),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> None:
+    """spec api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso.
+
+    FAIL-CLOSED, NUNCA CASCADA SILENCIOSA (decision confirmada, no
+    renegociable): si el Area esta en uso por CUALQUIERA de los tres ejes
+    -usuario asignado a uno de sus Niveles, acceso propio configurado, o
+    acceso cruzado de OTRA Area apuntando hacia esta- la respuesta es 409 y
+    NO se borra nada. Solo si ninguno de los tres aplica se borra, en la
+    MISMA transaccion, el Area, sus 3 carpetas, sus 3 Niveles y cualquier
+    ``platform_permission_grants`` de esos Niveles.
+    """
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+
+        existing = (await conn.execute(_SELECT_AREA_SQL, {"id": area_id})).first()
+        if existing is None:
+            raise HTTPException(404, detail="No such area.")
+
+        in_use = (
+            (await conn.execute(_AREA_HAS_ASSIGNED_USER_SQL, {"area_id": area_id})).first()
+            is not None
+            or (
+                await conn.execute(_AREA_LEVEL_HAS_ANY_GRANT_AS_SUBJECT_SQL, {"area_id": area_id})
+            ).first()
+            is not None
+            or (
+                await conn.execute(_AREA_HAS_CROSS_GRANT_TARGETING_IT_SQL, {"area_id": area_id})
+            ).first()
+            is not None
+        )
+        if in_use:
+            raise HTTPException(
+                409,
+                detail=(
+                    "This area is in use — an assigned user, an own grant, or a "
+                    "cross-area grant pointing at it. Delete rejected."
+                ),
+            )
+
+        await conn.execute(_DELETE_PLATFORM_GRANTS_FOR_AREA_LEVELS_SQL, {"area_id": area_id})
+        await conn.execute(_DELETE_LEVEL_ACCESS_TARGETING_AREA_SQL, {"area_id": area_id})
+        await conn.execute(_DELETE_AREA_LEVELS_SQL, {"area_id": area_id})
+        await conn.execute(_DELETE_AREA_FOLDERS_SQL, {"area_id": area_id})
+        await conn.execute(_DELETE_AREA_SQL, {"area_id": area_id})
+
+
+@router.post(
+    "/areas/{area_id}/subareas",
+    status_code=201,
+    response_model=SubareaWriteOut,
+    summary="Create a Subarea under an Area — informative, no access impact",
+    tags=["areas"],
+    responses={
+        **_AUTH_RESPONSES,
+        404: {"model": ProblemDetail, "description": "No such area for this organization"},
+        409: {"model": ProblemDetail, "description": _DUPLICATE_SUBAREA_NAME_DETAIL},
+    },
+)
+async def create_subarea(
+    area_id: str,
+    body: CreateSubareaRequest,
+    claims: Claims = Depends(require_org(_MANAGE_SUBAREAS)),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> SubareaWriteOut:
+    """spec api-endpoints §subareas-crud-sin-impacto-de-acceso."""
+    subarea_id = str(uuid.uuid4())
+    try:
+        async with sm() as session, session.begin():
+            conn = await session.connection()
+            await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+
+            area = (await conn.execute(_SELECT_AREA_SQL, {"id": area_id})).first()
+            if area is None:
+                raise HTTPException(404, detail="No such area.")
+
+            await conn.execute(
+                _INSERT_SUBAREA_SQL,
+                {
+                    "id": subarea_id,
+                    "org_id": claims.org_id,
+                    "area_id": area_id,
+                    "name": body.name,
+                },
+            )
+    except IntegrityError as exc:
+        raise HTTPException(409, detail=_DUPLICATE_SUBAREA_NAME_DETAIL) from exc
+
+    return SubareaWriteOut(id=subarea_id, area_id=area_id, name=body.name)
+
+
+@router.patch(
+    "/subareas/{subarea_id}",
+    response_model=SubareaWriteOut,
+    summary="Rename a Subarea — the only mutable field (UC-A3)",
+    tags=["areas"],
+    responses={
+        **_AUTH_RESPONSES,
+        404: {"model": ProblemDetail, "description": "No such subarea for this organization"},
+        409: {"model": ProblemDetail, "description": _DUPLICATE_SUBAREA_NAME_DETAIL},
+    },
+)
+async def rename_subarea(
+    subarea_id: str,
+    body: PatchSubareaRequest,
+    claims: Claims = Depends(require_org(_MANAGE_SUBAREAS)),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> SubareaWriteOut:
+    """spec api-endpoints §subareas-crud-sin-impacto-de-acceso."""
+    try:
+        async with sm() as session, session.begin():
+            conn = await session.connection()
+            await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+
+            existing = (await conn.execute(_SELECT_SUBAREA_SQL, {"id": subarea_id})).first()
+            if existing is None:
+                raise HTTPException(404, detail="No such subarea.")
+
+            await conn.execute(_UPDATE_SUBAREA_NAME_SQL, {"id": subarea_id, "name": body.name})
+    except IntegrityError as exc:
+        raise HTTPException(409, detail=_DUPLICATE_SUBAREA_NAME_DETAIL) from exc
+
+    return SubareaWriteOut(id=subarea_id, area_id=str(existing.area_id), name=body.name)
+
+
+@router.delete(
+    "/subareas/{subarea_id}",
+    status_code=204,
+    summary="Delete a Subarea — clears the user reference, never touches access",
+    tags=["areas"],
+    responses={
+        **_AUTH_RESPONSES,
+        404: {"model": ProblemDetail, "description": "No such subarea for this organization"},
+    },
+)
+async def delete_subarea(
+    subarea_id: str,
+    claims: Claims = Depends(require_org(_MANAGE_SUBAREAS)),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> None:
+    """spec api-endpoints §subareas-crud-sin-impacto-de-acceso.
+
+    Borrar una Sub-area MUST NOT cambiar ningun acceso resuelto: el acceso
+    vive en ``users.level_id`` / ``level_area_access``, ninguno de los cuales
+    esta indexado por Sub-area. La referencia colgante se evita con un
+    UPDATE explicito ANTES del DELETE, en la misma transaccion -- no depende
+    de que la FK ``users.subarea_id`` tenga ``ON DELETE SET NULL``.
+    """
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+
+        existing = (await conn.execute(_SELECT_SUBAREA_SQL, {"id": subarea_id})).first()
+        if existing is None:
+            raise HTTPException(404, detail="No such subarea.")
+
+        await conn.execute(_CLEAR_USER_SUBAREA_REFERENCE_SQL, {"id": subarea_id})
+        await conn.execute(_DELETE_SUBAREA_SQL, {"id": subarea_id})
+
+
+@router.put(
+    "/areas/{area_id}/folders/{sensitivity}/link",
+    response_model=PutFolderLinkResponse,
+    summary="Link or change the Drive link of one of an Area's 3 fixed folders",
+    tags=["areas"],
+    responses={
+        **_AUTH_RESPONSES,
+        404: {"model": ProblemDetail, "description": "No such area/folder for this organization"},
+        422: {"model": ProblemDetail, "description": "sensitivity must be one of P, R, C"},
+    },
+)
+async def put_folder_link(
+    area_id: str,
+    sensitivity: str,
+    body: PutFolderLinkRequest,
+    claims: Claims = Depends(require_org(_LINK_DRIVE_FOLDERS)),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> PutFolderLinkResponse:
+    """spec api-endpoints §put-carpetas-vincula-o-cambia-el-link-de-drive.
+
+    MUST NOT validar que el link sea accesible en Drive -- declarado fuera de
+    alcance (`areas-folders-levels`). MUST poder invocarse sin restriccion
+    sobre una carpeta ya vinculada, para CAMBIAR el link (UC-A2): no hay
+    ninguna verificacion de estado previo antes del UPDATE.
+    """
+    sensitivity_enum = SENSITIVITY_BY_MATRIX_CODE.get(sensitivity)
+    if sensitivity_enum is None:
+        raise HTTPException(422, detail="sensitivity must be one of P, R, C")
+
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+
+        folder = (
+            await conn.execute(
+                _SELECT_FOLDER_SQL,
+                {"area_id": area_id, "sensitivity": sensitivity_enum.value},
+            )
+        ).first()
+        if folder is None:
+            raise HTTPException(404, detail="No such area/folder.")
+
+        await conn.execute(
+            _UPDATE_FOLDER_LINK_SQL, {"id": folder.id, "drive_link": body.drive_link}
+        )
+
+    return PutFolderLinkResponse(
+        id=str(folder.id),
+        area_id=area_id,
+        sensitivity=sensitivity_enum.value,
+        drive_link=body.drive_link,
+    )
+
+
+@router.get(
+    "/areas/{area_id}",
+    response_model=AreaDetailResponse,
+    summary="Detail of one Area — its 3 folders with real link state, and its subareas",
+    tags=["areas"],
+    responses={
+        **_AUTH_RESPONSES,
+        404: {"model": ProblemDetail, "description": "No such area for this organization"},
+    },
+)
+async def get_area_detail(
+    area_id: str,
+    claims: Claims = Depends(require_org(_MANAGE_AREAS)),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> AreaDetailResponse:
+    """spec api-endpoints §get-detalle-de-area.
+
+    Cierra la referencia colgada que la propia fase de spec de PR6 dejo:
+    `get-areas-catalogo-asignable-con-niveles-y-subareas` excluye a proposito
+    el link y la sensibilidad de cada carpeta y las difiere a "el endpoint de
+    detalle de Area" -- este es ese endpoint.
+
+    Gateado con `crear_editar_eliminar_areas` (NO `asignar_area_subarea_nivel`,
+    la clave de `GET /areas`): es el permiso de la superficie que esta lectura
+    alimenta -- la pantalla de administracion de Areas -- siguiendo el mismo
+    precedente que `get-areas` (gatear con el permiso de la operacion a la que
+    alimenta, no con uno de lectura generico).
+
+    Las 3 carpetas se recorren en el orden de `Sensitivity` (P, R, C) -- el
+    MISMO orden en que `POST /areas` las crea y en que el frontend las dibuja
+    (`AreaDetail.tsx`'s `FIXED_FOLDERS`) -- para que un cliente no tenga que
+    reordenar por su cuenta.
+    """
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+
+        area = (await conn.execute(_SELECT_AREA_SQL, {"id": area_id})).first()
+        if area is None:
+            raise HTTPException(404, detail="No such area.")
+
+        folder_rows = (await conn.execute(_SELECT_AREA_FOLDERS_SQL, {"area_id": area_id})).all()
+        subarea_rows = (
+            await conn.execute(_SELECT_SUBAREAS_FOR_AREA_SQL, {"area_id": area_id})
+        ).all()
+
+    folders_by_sensitivity = {str(row.sensitivity): row for row in folder_rows}
+    folders = [
+        AreaDetailFolderOut(
+            id=str(folders_by_sensitivity[sensitivity.value].id),
+            sensitivity=sensitivity.value,
+            drive_link=(
+                None
+                if folders_by_sensitivity[sensitivity.value].drive_link is None
+                else str(folders_by_sensitivity[sensitivity.value].drive_link)
+            ),
+            linked=folders_by_sensitivity[sensitivity.value].drive_link is not None,
+        )
+        for sensitivity in Sensitivity
+        if sensitivity.value in folders_by_sensitivity
+    ]
+    subareas = [AreaSubareaOut(id=str(row.id), name=str(row.name)) for row in subarea_rows]
+
+    return AreaDetailResponse(
+        id=str(area.id), name=str(area.name), folders=folders, subareas=subareas
+    )

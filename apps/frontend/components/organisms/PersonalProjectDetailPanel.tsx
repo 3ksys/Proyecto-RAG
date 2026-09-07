@@ -79,6 +79,7 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { Spinner } from "@/components/atoms/Spinner";
+import { LastUpdatedLabel } from "@/components/atoms/LastUpdatedLabel";
 import { ConversationListItemClient } from "@/components/molecules/ConversationListItemClient";
 import { usePersonalProject } from "@/lib/api/usePersonalProject";
 import { useProjectConversations } from "@/lib/api/useProjectConversations";
@@ -137,8 +138,9 @@ export function PersonalProjectDetailPanel({
           </h1>
 
           <section className="flex flex-col gap-3">
+            {/* E.2: renamed from "Conversaciones del proyecto" to "Consultas". */}
             <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-              Conversaciones del proyecto
+              Consultas
             </h2>
 
             {conversationsQuery.isLoading && (
@@ -173,12 +175,24 @@ export function PersonalProjectDetailPanel({
                 className="flex flex-col gap-1 rounded-lg border border-border bg-card p-2"
               >
                 {conversations.map((conversation) => (
-                  <li key={conversation.id}>
-                    <ConversationListItemClient
-                      id={conversation.id}
-                      title={conversation.title}
-                      isSelected={false}
-                      projectId={conversation.project_id}
+                  <li key={conversation.id} className="flex items-center gap-3">
+                    {/*
+                      `ConversationListItemClient` is left UNTOUCHED (it is
+                      shared with the sidebar, which has no per-row date in
+                      its own frame) — the date is a sibling this screen adds
+                      around it, not a prop threaded through the shared row.
+                    */}
+                    <div className="min-w-0 flex-1">
+                      <ConversationListItemClient
+                        id={conversation.id}
+                        title={conversation.title}
+                        isSelected={false}
+                        projectId={conversation.project_id}
+                      />
+                    </div>
+                    <LastUpdatedLabel
+                      updatedAt={conversation.updated_at}
+                      className="shrink-0 text-xs text-muted-foreground"
                     />
                   </li>
                 ))}

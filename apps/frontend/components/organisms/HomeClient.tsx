@@ -1,32 +1,32 @@
 /**
  * HomeClient.tsx — Thin client adapter for `inicio` (`/`).
  *
- * INFERRED FILE — not listed literally in design.md's "Cambios de archivos" table,
- * even though it IS required by the table's own composition diagram (Decision 4):
+ * PR6-C (Home V2, Figma `1868:2726`): FULL REWRITE. The row below the greeting
+ * used to be a role-scoped módulo grid (`visibleModules(MODULE_REGISTRY,
+ * claims)` -> `ModuleCardList`); it is now exactly one `General` card plus one
+ * card per `claims.area_access` entry, badge "Tu área" on the subject's own
+ * área (`is_own_area`), never on `General` or a cross-area card. The empty set
+ * (a Miembro recién asignado, sin ningún acceso todavía) renders the `General`
+ * card alone — never zero cards, never an error: General is always available
+ * (UC-A5) and degrades to 0 chunks without error.
  *
- *   authStore.claims -> canDoAnywhere -> visibleModules -> HomeClient -> ModuleCardList -> ModuleCard
+ * `claims.area_access` is what makes this possible: until PR6-C it was read
+ * ONLY inside `authStore.setSession`'s session gate and discarded — see that
+ * store's history. The badge itself needs `is_own_area`, added to the
+ * identity contract in this same change (`level-access-grants
+ * §la-resolucion-de-accesos-viaja-en-la-respuesta-de-identidad`) — it is NOT
+ * derivable from anything else: an Admin has access to every área, so "the
+ * first of the set" or "the only one" both give silently wrong answers for
+ * them.
  *
- * `app/(app)/page.tsx` is a Server Component (design.md "Movimiento de ruta"), but
- * `claims`/`activeProjectId` live in client Zustand stores (`authStore`/`projectStore`)
- * — a server component cannot read them directly. This mirrors exactly the role
- * `AppSidebarClient`/`AppTopBarClient` already play for the shell: a pure organism
- * (`GreetingHeader` + `ModuleCardList`, both pure) needs its `name` and its module
- * list injected by a client adapter that reads the real stores. Recorded here (and in
- * apply-progress.md) so design.md's file table can be reconciled in a later pass.
+ * `app/(app)/page.tsx` is a Server Component (design.md "Movimiento de ruta"),
+ * but `claims` lives in the client Zustand store (`authStore`) — a server
+ * component cannot read it directly, so this adapter exists (same role
+ * `AppSidebarClient`/`AppTopBarClient` play for the shell).
  *
- * Lote 9 (visual-fidelity correction against Figma `1868:2726`, no behaviour change):
- * the greeting+cards block is centred both horizontally AND vertically inside the
- * region below the topbar — Figma's own geometry proves both axes are centred
- * (greeting block centre-x `782` == cards row centre-x `782` == half the inner
- * region's width `1564/2 = 782`; content spans y=175.5..542.5, centre `359` ==
- * `718/2`, half the inner region's height). `min-h-full` (not `h-full`) is
- * deliberate: it lets the block grow taller than the viewport when content overflows
- * instead of clipping the top under `justify-center` — `<main>` (the scrolling
- * ancestor, `app/(app)/layout.tsx`) stays reachable via scroll in that case. The
- * `gap-10` (40px) between greeting and cards matches Figma's own gap
- * (`335.5 - (175.5 + 120) = 40`).
- *
- * Spec requirement: home-greeting-and-module-grid, module-visibility-role-scoped
+ * Spec requirement: home-greeting-and-scope-cards,
+ * home-cards-son-general-y-una-por-area,
+ * area-card-navigates-to-chat-with-scope-preselected
  * Design: design.md Decision 4
  */
 
@@ -34,20 +34,38 @@
 
 import { useAuth } from "@/lib/auth/useAuth";
 import { getDisplayName } from "@/lib/auth/displayName";
-import { MODULE_REGISTRY, visibleModules } from "@/lib/navigation/modules";
 import { GreetingHeader } from "@/components/molecules/GreetingHeader";
-import { ModuleCardList } from "@/components/molecules/ModuleCardList";
+import { ScopeCardList, type ScopeCard } from "@/components/molecules/ScopeCardList";
 
 export function HomeClient() {
   const { claims } = useAuth();
 
   const name = getDisplayName(claims?.name, claims?.email, claims?.sub);
-  const modules = visibleModules(MODULE_REGISTRY, claims);
+
+  const cards: ScopeCard[] = [
+    {
+      id: "general",
+      kind: "general",
+      label: "General",
+      description: "Consultá el corpus general de la organización",
+      href: "/chat?new=1&scope=general",
+    },
+    ...(claims?.area_access ?? []).map(
+      (area): ScopeCard => ({
+        id: area.area_id,
+        kind: "area",
+        label: area.area_name,
+        description: `Consultá el contenido de ${area.area_name}`,
+        href: `/chat?new=1&scope=area&area_id=${area.area_id}`,
+        badge: area.is_own_area ? "Tu área" : undefined,
+      })
+    ),
+  ];
 
   return (
     <div className="flex min-h-full flex-col items-center justify-center gap-10 p-8">
-      <GreetingHeader name={name} hasModules={modules.length > 0} />
-      <ModuleCardList modules={modules} />
+      <GreetingHeader name={name} />
+      <ScopeCardList cards={cards} />
     </div>
   );
 }

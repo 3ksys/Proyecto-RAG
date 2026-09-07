@@ -187,16 +187,22 @@ export function NewUserModal({
             disabled={isPending}
           />
 
-          <label className="flex items-center gap-3 text-sm text-foreground">
-            <input
-              type="checkbox"
-              checked={form.is_admin}
-              onChange={(e) => setAdmin(e.target.checked)}
-              disabled={isPending}
-              className="size-4 rounded border-input bg-background text-accent focus:ring-2 focus:ring-ring"
-            />
-            Es administrador de la organización
-          </label>
+          <div className="flex flex-col gap-1">
+            <label className="flex items-center gap-3 text-sm text-foreground">
+              <input
+                type="checkbox"
+                checked={form.is_admin}
+                onChange={(e) => setAdmin(e.target.checked)}
+                disabled={isPending}
+                className="size-4 rounded border-input bg-background text-accent focus:ring-2 focus:ring-ring"
+              />
+              Es administrador de la organización
+            </label>
+            {/* Figma V2, D.3 — sub-línea del checkbox de administrador. */}
+            <p className="pl-7 text-xs text-muted-foreground">
+              Acceso completo a la plataforma, sin restricción de área
+            </p>
+          </div>
 
           {/* UC-R1: con la marca tildada, los tres campos NO se muestran. */}
           {!form.is_admin &&

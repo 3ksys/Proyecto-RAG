@@ -123,7 +123,19 @@ beforeEach(() => {
 });
 
 describe("AppSidebarClient", () => {
-  it("test_sidebar_no_longer_renders_sources_link (D1): Gestion de fuentes moved out of the sidebar into the user menu — see UserMenuClient.test.tsx for the relocated C2 guard", () => {
+  // -------------------------------------------------------------------------
+  // PR6-C (Home V2): the `tipo=inicio` variant (default, non-/chat routes) was
+  // REWRITTEN — RETIRES `test_sidebar_no_longer_renders_sources_link`,
+  // `test_sidebar_module_links_fail_closed_for_unrecognized_role`,
+  // `test_sidebar_module_links_render_for_recognized_role`: all three asserted
+  // the OLD "TUS MÓDULOS" + one `AppNav` entry per module shape, which no
+  // longer exists on this route. `Gestión de fuentes` was never in this
+  // variant either way (D1, relocated to `UserMenuClient`) — that invariant is
+  // now covered by `test_sidebar_inicio_shows_no_backoffice_destinations`
+  // below instead of a module-specific fixture.
+  // -------------------------------------------------------------------------
+
+  it("test_sidebar_inicio_shows_no_backoffice_destinations", () => {
     authenticate({
       sub: "u-1",
       org_id: "org-1",
@@ -134,31 +146,21 @@ describe("AppSidebarClient", () => {
     render(<AppSidebarClient />);
 
     expect(
-      screen.queryByRole("link", { name: /Fuentes/i })
+      screen.queryByRole("link", { name: /Fuentes|Usuarios|Roles y permisos/i })
     ).not.toBeInTheDocument();
-
-    // Positive anchor (review lote 12, finding F4): this is a pure absence check, so a
-    // silently no-op fixture (a malformed session that never actually authenticates,
-    // or a role field the store doesn't read) would look identical to a correct one —
-    // both render nothing named "Fuentes". Asserting BOTH module links ARE present
-    // makes the fixture load-bearing: it fails loudly if `authenticate(...)` above
-    // stops applying.
+    // Positive anchor (review lote 12, finding F4): a pure absence check alone
+    // looks identical to a no-op fixture. `+ Nueva consulta` proves the
+    // redesigned shell actually rendered.
     expect(
-      screen.getByRole("link", { name: /Agente de Soporte/i })
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: /Asistente de Proyecto/i })
+      screen.getByRole("link", { name: /Nueva consulta/i })
     ).toBeInTheDocument();
   });
 
-  it("test_sidebar_module_links_fail_closed_for_unrecognized_role (T2): el sidebar y las tarjetas coinciden, y ninguno depende de un rol", () => {
-    // INVERTIDO en PR2b (2b.5), igual que su gemelo de `HomeClient`.
-    //
-    // La propiedad que T2 protegia —el sidebar y las tarjetas de `inicio` NO
-    // pueden discrepar, porque salen del MISMO selector— sigue intacta y sigue
-    // siendo la razon de este test. Lo que se invierte es su caso: un sujeto
-    // sin permisos nombrados ya no oculta nada, porque los dos modulos
-    // declaran `requires: null`.
+  it("test_sidebar_inicio_renders_the_redesigned_shell_regardless_of_permissions", () => {
+    // Mirrors what `test_sidebar_module_links_fail_closed_for_unrecognized_role`
+    // used to prove for the module axis: the redesigned shell has no role/
+    // permission gate of its own — `+ Nueva consulta`/`Proyectos`/CONSULTAS
+    // render the same for the poorest subject as for any other.
     authenticate({
       sub: "u-2",
       org_id: "org-1",
@@ -171,34 +173,36 @@ describe("AppSidebarClient", () => {
 
     render(<AppSidebarClient />);
 
-    // Los dos links presentes con el sujeto mas pobre: es el caso que la
-    // version vieja ocultaba, y el que prueba que el selector ya no consulta
-    // un eje inexistente.
-    expect(screen.getByRole("link", { name: /Agente de Soporte/i })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Asistente de Proyecto/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Nueva consulta/i })).toHaveAttribute(
+      "href",
+      "/chat?new=1"
+    );
+    expect(screen.getByRole("link", { name: /^Proyectos$/i })).toHaveAttribute(
+      "href",
+      "/projects"
+    );
+    expect(screen.getByText("CONSULTAS")).toBeInTheDocument();
   });
 
-  it("test_sidebar_module_links_render_for_recognized_role: both module links render, and ONLY the two modules (D1: no /sources entry)", () => {
-    authenticate({
-      sub: "u-4",
-      org_id: "org-1",
-      jti: "jti-4",
-      exp: 9999999999,
-    });
+  it("test_sidebar_inicio_renders_the_persons_conversation_history_outside_of_chat", () => {
+    // PR6-C: CONSULTAS on `inicio` is the SAME `useConversations()` history the
+    // `agente-de-soporte` branch already used — no project filter, same
+    // session-gated three-state sequencing.
+    const conversations: Conversation[] = [
+      {
+        id: "c-1",
+        title: "Consulta general",
+        updated_at: "2026-08-20T00:00:00Z",
+        message_count: 1,
+        project_id: null,
+      },
+    ];
+    mockConversations({ data: conversations, isLoading: false });
+    authenticateWithRecognizedRole("u-15");
 
     render(<AppSidebarClient />);
 
-    expect(
-      screen.getByRole("link", { name: /Agente de Soporte/i })
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: /Asistente de Proyecto/i })
-    ).toBeInTheDocument();
-    // Acotado al landmark de navegacion: "ONLY the two modules" es una afirmacion
-    // sobre los MODULOS, no sobre cuantos links hay en pantalla. El logo tambien es
-    // un link (va al inicio) y contarlo aca cambiaria lo que el test dice.
-    const nav = screen.getByRole("navigation", { name: "Main navigation" });
-    expect(within(nav).getAllByRole("link")).toHaveLength(2);
+    expect(screen.getByRole("link", { name: "Consulta general" })).toBeInTheDocument();
   });
 
   // -------------------------------------------------------------------------
@@ -389,56 +393,20 @@ describe("AppSidebarClient", () => {
   });
 
   // -------------------------------------------------------------------------
-  // B.6/B.7 (figma-migration-ledger.json, batch B "Asistente de Proyecto"): new
-  // tests only — every test above stays exactly as written.
+  // RETIRED (PR6-C, C.4): every test below asserted the `tipo=asistente-de-
+  // proyecto` sidebar variant (Figma `1868:17219`), which is DELETED in Figma
+  // V2 and removed from `AppSidebar.tsx`/`AppSidebarClient.tsx` by this same
+  // cluster. `/project-assistant` now renders the redesigned `inicio` shell,
+  // covered by `test_sidebar_inicio_renders_the_redesigned_shell_regardless_of_permissions`
+  // above (pathname-agnostic — it does not special-case `/project-assistant`
+  // anymore, which IS the point: there is no third branch left to test).
+  //
+  // `test_module_rail_no_longer_double_highlights_now_that_hrefs_differ` is
+  // NOT retired: it asserts the `/chat` rail's exclusivity, independent of the
+  // asistente-de-proyecto variant. Its assertions are already covered by
+  // `test_chat_module_rail_highlights_exactly_one_module_now_that_hrefs_differ`
+  // above (same route, same two links, same exclusivity), so it is not
+  // duplicated here — only the two tests that exercised
+  // `/project-assistant`'s special-cased rendering are gone.
   // -------------------------------------------------------------------------
-
-  it("test_app_sidebar_client_renders_asistente_de_proyecto_variant_under_its_own_route", () => {
-    mockUsePathname.mockReturnValue("/project-assistant");
-    projectStore.getState().setActiveProjectId("p-1");
-    authenticateWithRecognizedRole("u-12");
-
-    render(<AppSidebarClient />);
-
-    expect(screen.getByText("ASISTENTE DE PROYECTO")).toBeInTheDocument();
-    expect(screen.queryByText("AGENTE DE SOPORTE")).not.toBeInTheDocument();
-  });
-
-  it("test_module_rail_no_longer_double_highlights_now_that_hrefs_differ (B.7 resolves chat-module-rail-double-highlight-declared-deviation)", () => {
-    // Direct evidence the deviation is closed: on /chat, ONLY "Agente de Soporte"
-    // (href /chat) is active; "Asistente de Proyecto" (now href /project-assistant)
-    // is not — and the exclusivity guard can now unambiguously mark the one real
-    // match as aria-current="page", exactly as AppNav.tsx's own header comment
-    // predicted ("this resolves cleanly once ... hrefs diverge").
-    mockUsePathname.mockReturnValue("/chat");
-    projectStore.getState().setActiveProjectId("p-1");
-    mockConversations({ data: [], isLoading: false });
-    authenticateWithRecognizedRole("u-13");
-
-    render(<AppSidebarClient />);
-
-    const supportLink = screen.getByRole("link", { name: /Agente de Soporte/i });
-    const projectLink = screen.getByRole("link", { name: /Asistente de Proyecto/i });
-    expect(supportLink.className).toMatch(/bg-accent\/20/);
-    expect(projectLink.className).not.toMatch(/bg-accent\/20/);
-    expect(supportLink).toHaveAttribute("aria-current", "page");
-    expect(projectLink).not.toHaveAttribute("aria-current");
-  });
-
-  it("test_module_rail_highlights_project_assistant_exclusively_on_its_own_route", () => {
-    // Mirror of the previous test on the OTHER route: proves the fix is symmetric,
-    // not a one-sided patch that only happens to look right on /chat.
-    mockUsePathname.mockReturnValue("/project-assistant");
-    projectStore.getState().setActiveProjectId("p-1");
-    authenticateWithRecognizedRole("u-14");
-
-    render(<AppSidebarClient />);
-
-    const supportLink = screen.getByRole("link", { name: /Agente de Soporte/i });
-    const projectLink = screen.getByRole("link", { name: /Asistente de Proyecto/i });
-    expect(projectLink.className).toMatch(/bg-accent\/20/);
-    expect(supportLink.className).not.toMatch(/bg-accent\/20/);
-    expect(projectLink).toHaveAttribute("aria-current", "page");
-    expect(supportLink).not.toHaveAttribute("aria-current");
-  });
 });

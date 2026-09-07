@@ -112,18 +112,25 @@ describe("app/(app)/page — inicio at /", () => {
       </AppLayout>
     );
 
-    // Greeting + module cards render — this IS inicio, not a bounce to /chat.
-    // Scoped to <main>: the sidebar ALSO renders links with the same module labels
-    // (design.md Decision 4 — sidebar + home cards share the same registry), so an
-    // unscoped query would match both.
+    // Greeting + the scope cards render — this IS inicio, not a bounce to /chat.
+    //
+    // RE-POINTED after PR6-C (`3777188`) redesigned this screen. These assertions
+    // looked for `Agente de Soporte` and `Asistente de Proyecto` links, and the V2
+    // home has neither: the row is exactly one `General` card plus one per granted
+    // area (`frontend-home §home-cards-son-general-y-una-por-area`). The PROPERTY
+    // this test owns — the root route renders inicio instead of redirecting — never
+    // changed; only the instrument proving it did. This seed carries no
+    // `area_access`, so `General` is the only card, which is what makes it the right
+    // anchor: it renders for every subject, including one with no areas at all.
+    //
+    // Still scoped to <main>, but for a NEW reason: the V2 sidebar no longer mirrors
+    // the home cards (PR6-C retired `ModuleCardList`), so the old "shared registry"
+    // rationale is gone. Scoping stays because the sidebar renders its own
+    // `Nueva consulta`/`Proyectos` links and an unscoped query has no business
+    // reaching them.
     expect(screen.getByText("¡Hola, Mara!")).toBeInTheDocument();
     const main = within(screen.getByRole("main"));
-    expect(
-      main.getByRole("link", { name: /Agente de Soporte/i })
-    ).toBeInTheDocument();
-    expect(
-      main.getByRole("link", { name: /Asistente de Proyecto/i })
-    ).toBeInTheDocument();
+    expect(main.getByRole("link", { name: /General/i })).toBeInTheDocument();
 
     // Static half of the scenario: no redirect("/chat") survives in the new file.
     const source = readFileSync(
@@ -159,10 +166,19 @@ describe("app/(app)/page — inicio at /", () => {
     expect(mockReplace).toHaveBeenCalledWith("/login");
 
     // AuthGuard wraps the whole shell (design.md "Frontera de ruta/guard") — no
-    // greeting, no module cards, no chrome leak while status !== 'authed'.
+    // greeting, no scope cards, no chrome leak while status !== 'authed'.
+    //
+    // RE-POINTED, and this one had gone VACUOUS. It looked for `Agente de Soporte`,
+    // a link PR6-C removed from the design entirely, so it asserted the absence of
+    // something absent for every subject: it would have passed with AuthGuard fully
+    // broken. Anchored on `General` it discriminates again — a leaking guard WOULD
+    // render that card. Note the test's real discriminator is the `mockReplace`
+    // assertion above, added by the 4R correction described in this test's header;
+    // these three are the secondary "no chrome leak" checks, and this is the second
+    // time one of them decayed.
     expect(screen.queryByText(/¡Hola,/)).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("link", { name: /Agente de Soporte/i })
+      screen.queryByRole("link", { name: /General/i })
     ).not.toBeInTheDocument();
     expect(screen.queryByRole("img", { name: "Tekiio" })).not.toBeInTheDocument();
   });

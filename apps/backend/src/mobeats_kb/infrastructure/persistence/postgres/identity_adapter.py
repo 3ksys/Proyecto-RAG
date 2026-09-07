@@ -777,6 +777,11 @@ class PostgresIdentityAdapter(IdentityResolverPort):
                     sensitivities=tuple(
                         member.value for member in Sensitivity if member in sensitivities
                     ),
+                    # PR6-C: `True` solo para el area del Nivel del sujeto, nunca
+                    # para un acceso cruzado. El Admin no tiene `level`, asi que
+                    # esta comparacion es `False` para el en todos los elementos
+                    # por construccion, sin una rama `if is_admin` separada.
+                    is_own_area=level is not None and area_id == level.area_id,
                 )
                 for area_id, sensitivities in sorted(resolved.area_sensitivities.items())
             ),

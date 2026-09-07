@@ -16,6 +16,17 @@
 > `viewer`" como forma abreviada de "un usuario que solo puede leer"). Este delta cubre las
 > normativas; las de fixture están inventariadas al final con su destino.
 > **Secciones NO normativas:** `Menciones de fixture` y `Destino de cada test citado`.
+>
+> **Motivo 3 (agregado en la pasada de PR6, bloque de escritura de Áreas/Roles y permisos):**
+> `areas-folders-levels` y `level-access-grants` especifican el **modelo** y el **resolver** de
+> Áreas, Sub-áreas, carpetas, `level_area_access` y `platform_permission_grants`, pero
+> **verificado por grep, ninguno de los dos nombra un solo endpoint HTTP**, y
+> `api/routers/areas.py` tiene hoy un único `@router.get`. No existe ninguna vía por API para crear,
+> editar o eliminar un Área o una Sub-área, para vincular o cambiar la carpeta de Drive de un Área ×
+> sensibilidad, ni para **escribir** una fila de `level_area_access` o de
+> `platform_permission_grants`. Esta sección agrega esos endpoints como `ADDED Requirements`, y
+> extiende `get-areas-catalogo-asignable-con-niveles-y-subareas` con el dato de "estado de conexión"
+> que la pantalla de lista de Áreas necesita y que el endpoint hoy no devuelve.
 
 ## RENAMED Requirements
 
@@ -792,6 +803,524 @@ una sola pregunta —qué se puede **asignar** como sujeto—, y el acceso a con
 > recién después de haberlo mostrado como opción válida—. Un unit test no puede verlo: el doble no
 > aplica RLS.
 
+#### Scenario: cada Área lleva su estado de conexión de carpetas
+
+> **Agregado en la pasada de PR6.** La pantalla de lista de Áreas (Figma `2411:33336`) pinta una
+> columna "Estado de conexión" — cuántas de las 3 carpetas fijas están vinculadas a Drive — y este
+> endpoint es el único que puede darle ese dato: `areas-folders-levels` fija que las carpetas nacen
+> **sin vincular** y que ese estado es válido, pero no dice qué endpoint lo expone. Sin este campo,
+> la pantalla tendría que hacer un request por Área para armar la columna, o inventarse el dato.
+
+Cada Área MUST llevar además `folders_linked_count: number` (0 a 3, cuántas de sus 3 carpetas
+fijas tienen `drive_link` no nulo). MUST NOT llevar el link en sí ni la sensibilidad de cada
+carpeta — ese detalle es del endpoint de detalle de Área, no del catálogo/lista. El conteo MUST
+reflejar el estado real, no un booleano "está completo": `1` y `2` MUST distinguirse, porque la
+columna del Figma pinta `0 de 3`, `1 de 3`, etc. — no un simple sí/no.
+
+- **GIVEN** un Área con la carpeta `Restringido` vinculada y `Público interno`/`Confidencial` sin vincular
+- **WHEN** `GET /areas`
+- **THEN** esa Área trae `folders_linked_count: 1`
+- **AND** un Área sin ninguna carpeta vinculada trae `folders_linked_count: 0`, y una con las 3 trae `3`
+- _Verificación pytest:_ `test_get_areas_returns_folders_linked_count_per_area` — **a crear**
+
+---
+
+### Requirement: post-areas-crea-area-con-tres-carpetas-y-tres-niveles
+
+> **Agregado en la pasada de PR6.** Es el endpoint que `area-con-tres-carpetas-y-tres-niveles-creados-automaticamente`
+> (`areas-folders-levels`) da por existente sin nombrarlo.
+
+`POST /areas` MUST autorizar con `require_org(crear_editar_eliminar_areas)`, aceptar únicamente
+`{name: string}`, y en éxito crear el Área más sus 3 carpetas sin vincular y sus 3 Niveles sin
+permisos configurados, en una sola transacción, tal como `areas-folders-levels` lo define. Un
+nombre repetido dentro de la organización MUST responder 409, no 500, y no dejar ninguna fila
+huérfana del intento.
+
+#### Scenario: crear un Área devuelve 201 con sus 3 carpetas y 3 niveles
+
+- **GIVEN** un administrador con `crear_editar_eliminar_areas` y una organización sin el Área `Tecnología`
+- **WHEN** `POST /areas` con `{"name": "Tecnología"}`
+- **THEN** HTTP 201, y el cuerpo trae el Área con exactamente 3 carpetas (sin `drive_link`) y 3 Niveles
+- _Verificación pytest:_ `test_post_areas_creates_area_with_three_folders_and_three_levels` —
+  comparte propiedad con `test_create_area_creates_three_folders_and_three_levels` de
+  `areas-folders-levels`, que verifica el modelo; éste verifica el contrato HTTP
+
+#### Scenario: sin el permiso, 403
+
+- **GIVEN** un administrador sin `crear_editar_eliminar_areas`
+- **WHEN** `POST /areas`
+- **THEN** HTTP 403
+- _Verificación pytest:_ `test_post_areas_without_permission_returns_403` — **a crear**
+
+#### Scenario: nombre repetido responde 409 y no deja fila huérfana
+
+- **GIVEN** una organización con el Área `Tecnología` ya creada
+- **WHEN** `POST /areas` con `{"name": "Tecnología"}`
+- **THEN** HTTP 409, y el conteo de Áreas, carpetas y Niveles de la organización no cambió
+- _Verificación pytest:_ `test_post_areas_duplicate_name_returns_409_without_orphan_rows` —
+  comparte propiedad con `test_duplicate_area_name_rejected_without_partial_rows`
+
+---
+
+### Requirement: patch-areas-edita-el-nombre
+
+`PATCH /areas/{area_id}` MUST autorizar con `require_org(crear_editar_eliminar_areas)` y aceptar
+únicamente `{name: string}` — es el único campo mutable del Área (UC-A1 no define un "editar" más
+amplio, y el Figma no tiene ningún control de edición fuera del nombre, §6.5.2). Un `area_id` que
+no exista o no sea visible bajo RLS MUST responder 404. Un nombre que colisione con otra Área de la
+misma organización MUST responder 409.
+
+#### Scenario: renombrar un Área devuelve 200 con el nombre actualizado
+
+- **GIVEN** un administrador con el permiso y el Área `Tecnología`
+- **WHEN** `PATCH /areas/{id}` con `{"name": "Tecnología y Datos"}`
+- **THEN** HTTP 200 y el Área queda persistida con el nuevo nombre
+- _Verificación pytest:_ `test_patch_areas_renames_the_area` — **a crear**
+
+#### Scenario: un area_id inexistente es 404
+
+- **GIVEN** un administrador con el permiso
+- **WHEN** `PATCH /areas/{id}` con un id que no existe
+- **THEN** HTTP 404
+- _Verificación pytest:_ `test_patch_areas_unknown_area_returns_404` — **a crear**
+
+#### Scenario: un nombre que colisiona con otra Área es 409
+
+- **GIVEN** las Áreas `Tecnología` y `Marketing`
+- **WHEN** `PATCH /areas/{id de Marketing}` con `{"name": "Tecnología"}`
+- **THEN** HTTP 409 y `Marketing` conserva su nombre
+- _Verificación pytest:_ `test_patch_areas_rejects_a_name_colliding_with_another_area` — **a crear**
+
+---
+
+### Requirement: delete-areas-rechaza-si-el-area-esta-en-uso
+
+> **Supuesto explícito, fail-closed y reversible — no resuelto por ningún caso de uso del
+> documento.** UC-A1 cubre el alta; ninguna sección del documento ni ningún frame del Figma V2
+> describe qué pasa al borrar un Área (§6.5.2 lo señala: "no existe control para renombrar un área
+> en ninguna pantalla", y borrar tampoco tiene control). Como borrar un Área en uso le quitaría en
+> silencio el acceso a cualquier usuario asignado a uno de sus Niveles, y a cualquier Nivel de OTRA
+> área que tenga un acceso cruzado apuntando a ella (`level-access-grants`), este requirement elige
+> la opción restrictiva: **bloquear, no cascadear**. Abrir el cascade después es barato; and cerrarlo
+> después de que alguien lo haya usado es una pérdida de acceso retroactiva. **Bloquea a
+> `sdd-tasks`**: si el negocio quiere un cascade con confirmación explícita, hay que preguntarle a
+> Tekiio antes de implementar el endpoint.
+
+`DELETE /areas/{area_id}` MUST autorizar con `require_org(crear_editar_eliminar_areas)` y MUST
+responder **409**, sin borrar nada, si el Área está en uso por cualquiera de estos ejes:
+
+1. algún usuario tiene asignado, como su Nivel, uno de los 3 Niveles de esta Área;
+2. existe alguna fila de `level_area_access` cuyo sujeto es un Nivel de esta Área (acceso propio
+   configurado);
+3. existe alguna fila de `level_area_access` cuyo **área destino** es esta Área, con sujeto un
+   Nivel de **otra** Área (acceso cruzado que apunta hacia acá).
+
+Si ninguno de los tres aplica, MUST borrar en la misma transacción el Área, sus 3 carpetas, sus 3
+Niveles y cualquier fila de `platform_permission_grants` de esos Niveles, y responder 204. Un
+`area_id` inexistente o no visible bajo RLS MUST responder 404.
+
+#### Scenario: borrar un Área sin ningún uso responde 204 y no deja rastro
+
+- **GIVEN** un Área recién creada, sin usuarios asignados y sin ninguna fila de `level_area_access`
+  que la mencione
+- **WHEN** `DELETE /areas/{id}`
+- **THEN** HTTP 204, y el Área, sus carpetas y sus Niveles ya no existen
+- _Verificación pytest:_ `test_delete_areas_with_no_usage_deletes_everything` — **a crear**
+
+#### Scenario: un usuario asignado a uno de sus Niveles bloquea el borrado
+
+- **GIVEN** un Área con un usuario cuyo `level_id` pertenece a ella
+- **WHEN** `DELETE /areas/{id}`
+- **THEN** HTTP 409, y el Área, sus carpetas y sus Niveles siguen existiendo
+- _Verificación pytest:_ `test_delete_areas_blocked_by_an_assigned_user` — **a crear**
+
+#### Scenario: un acceso propio configurado bloquea el borrado
+
+- **GIVEN** un Área cuyo Nivel 1 tiene una fila de `level_area_access` con acceso a su propia carpeta `P`
+- **WHEN** `DELETE /areas/{id}`
+- **THEN** HTTP 409
+- _Verificación pytest:_ `test_delete_areas_blocked_by_an_own_area_grant` — **a crear**
+
+#### Scenario: un acceso cruzado de OTRA área hacia ésta bloquea el borrado
+
+- **GIVEN** las Áreas `Tecnología` y `Marketing`, con el Nivel 2 de `Marketing` teniendo acceso `R`
+  a `Tecnología`
+- **WHEN** `DELETE /areas/{id de Tecnología}`
+- **THEN** HTTP 409, y el grant de `Marketing` sigue existiendo intacto
+- _Verificación pytest:_ `test_delete_areas_blocked_by_a_cross_area_grant_pointing_at_it` — **a crear**
+
+#### Scenario: un area_id inexistente es 404, no 409
+
+- **GIVEN** un administrador con el permiso
+- **WHEN** `DELETE /areas/{id}` con un id que no existe
+- **THEN** HTTP 404
+- _Verificación pytest:_ `test_delete_areas_unknown_area_returns_404` — **a crear**
+
+---
+
+### Requirement: subareas-crud-sin-impacto-de-acceso
+
+`POST /areas/{area_id}/subareas` MUST autorizar con `require_org(crear_editar_subareas)`, aceptar
+`{name: string}` y crear la Sub-área bajo esa Área. `PATCH /subareas/{subarea_id}` MUST autorizar
+con el mismo permiso y aceptar únicamente `{name: string}` (UC-A3: alta y edición de nombre,
+ninguna otra cosa). Un `area_id` o `subarea_id` inexistente o no visible bajo RLS MUST responder
+404 en ambos.
+
+`DELETE /subareas/{subarea_id}` MUST autorizar con el mismo permiso y MUST responder 204,
+consistente con `subareas-son-informativas` (`areas-folders-levels`): borrar una Sub-área MUST NOT
+cambiar ningún acceso resuelto. Cualquier usuario cuyo `subarea_id` apunte a la fila borrada MUST
+quedar con `subarea_id = NULL` — nunca con una referencia colgante, y nunca bloqueando el borrado
+por ese motivo (a diferencia de `DELETE /areas`, acá no hay grant que perder).
+
+#### Scenario: crear una Sub-área devuelve 201
+
+- **GIVEN** un administrador con `crear_editar_subareas` y el Área `Tecnología`
+- **WHEN** `POST /areas/{id}/subareas` con `{"name": "Infraestructura"}`
+- **THEN** HTTP 201 y la Sub-área queda creada bajo esa Área
+- _Verificación pytest:_ `test_post_subareas_creates_subarea_under_area` — **a crear**
+
+#### Scenario: editar el nombre de una Sub-área devuelve 200
+
+- **GIVEN** una Sub-área existente
+- **WHEN** `PATCH /subareas/{id}` con `{"name": "Plataforma"}`
+- **THEN** HTTP 200 y el nombre queda persistido
+- _Verificación pytest:_ `test_patch_subareas_renames_the_subarea` — **a crear**
+
+#### Scenario: borrar una Sub-área limpia la referencia de sus usuarios sin tocar su acceso
+
+- **GIVEN** un usuario con `subarea_id` apuntando a una Sub-área, y su conjunto de accesos resuelto
+- **WHEN** `DELETE /subareas/{id}`
+- **THEN** HTTP 204, `GET /users` muestra a ese usuario con `subarea_id: null`
+- **AND** su conjunto de accesos resuelto es idéntico antes y después del borrado
+- _Verificación pytest:_ `test_delete_subareas_clears_user_reference_without_changing_access` —
+  **a crear**, comparte propiedad con `test_subarea_crud_does_not_change_resolved_access`
+  (`areas-folders-levels`)
+
+#### Scenario: sin el permiso, los tres verbos responden 403
+
+- **GIVEN** un administrador sin `crear_editar_subareas`
+- **WHEN** `POST`/`PATCH`/`DELETE` sobre Sub-áreas
+- **THEN** HTTP 403 en los tres casos
+- _Verificación pytest:_ `test_subareas_crud_without_permission_returns_403` — **a crear**
+  (parametrizado sobre los 3 verbos)
+
+---
+
+### Requirement: put-carpetas-vincula-o-cambia-el-link-de-drive
+
+`PUT /areas/{area_id}/folders/{sensitivity}/link` MUST autorizar con
+`require_org(vincular_carpetas_drive)`, aceptar `{drive_link: string}` con `sensitivity` en
+`{P, R, C}`, y MUST NOT validar que el link sea accesible en Drive — la validación real está fuera
+de alcance de `areas-folders-levels` (encabezado del spec: *"Fuera de alcance declarado: la
+integración real con Google Drive... detección de cambios, ruta relativa"*), así que este endpoint
+persiste el link y marca la carpeta como vinculada sin verificarlo. MUST poder invocarse sin
+restricción sobre una carpeta ya vinculada, para cambiar el link (UC-A2: *"se puede cambiar la
+carpeta vinculada en cualquier momento sin restricción"*) — el mismo endpoint sirve al modal
+"Vincular carpeta" y al modal "Editar carpeta" del Figma, porque la operación es idéntica
+(upsert del link). Un `area_id` o una `sensitivity` fuera de `{P, R, C}` MUST responder 404/422.
+
+#### Scenario: vincular una carpeta sin vínculo previo devuelve 200
+
+- **GIVEN** el Área `Tecnología` con la carpeta `C` sin vincular
+- **WHEN** `PUT /areas/{id}/folders/C/link` con `{"drive_link": "https://drive.google.com/..."}`
+- **THEN** HTTP 200, y `GET /areas` refleja `folders_linked_count` incrementado en 1 para esa Área
+- _Verificación pytest:_ `test_put_folder_link_links_an_unlinked_folder` — **a crear**
+
+#### Scenario: cambiar el link de una carpeta ya vinculada no está restringido
+
+- **GIVEN** la carpeta `C` ya vinculada a un link
+- **WHEN** `PUT /areas/{id}/folders/C/link` con un link distinto
+- **THEN** HTTP 200, y el link queda actualizado — `folders_linked_count` no cambia (ya contaba)
+- _Verificación pytest:_ `test_put_folder_link_replaces_an_existing_link_without_restriction` —
+  **a crear**
+
+#### Scenario: no valida accesibilidad de Drive — declarado, no un bug
+
+- **GIVEN** cualquier string no vacío como `drive_link`
+- **WHEN** `PUT /areas/{id}/folders/P/link`
+- **THEN** HTTP 200, sin ninguna llamada de red a Drive
+- _Verificación pytest:_ `test_put_folder_link_does_not_call_drive_to_validate_the_link` —
+  **a crear**
+
+#### Scenario: una sensitivity fuera de P/R/C es 422
+
+- **GIVEN** un administrador con el permiso
+- **WHEN** `PUT /areas/{id}/folders/X/link`
+- **THEN** HTTP 422
+- _Verificación pytest:_ `test_put_folder_link_rejects_an_unknown_sensitivity` — **a crear**
+
+---
+
+### Requirement: put-content-access-otorga-o-revoca-una-celda-de-un-nivel
+
+`PUT /areas/{area_id}/levels/{level_number}/content-access/{target_area_id}/{sensitivity}` MUST
+autorizar con `require_org(configurar_roles_y_permisos)` y aceptar `{granted: boolean}`. Es el
+único endpoint que **escribe** `level_area_access` para un sujeto Nivel — hoy no existe ninguno, y
+sin él la pantalla de "Roles y permisos" (`943:23176`) sólo puede leer la matriz que
+`level-access-grants` sembró, nunca cambiarla. El mismo endpoint cubre las **dos** tablas de la
+pantalla: `target_area_id == area_id` es "acceso a carpetas propias del área"; `target_area_id`
+distinto es "acceso a otras áreas" — es la misma fila de `level_area_access`, con la misma clave
+`(sujeto, área destino, sensibilidad)` que `level-access-grants` ya fija.
+
+`granted: true` MUST crear la fila si no existe (no-op si ya existe); `granted: false` MUST borrar
+la fila si existe (no-op si no existe) — nunca escribir una fila en `false` (§ MUST NOT
+materializarse filas en `false`, `level-access-grants`). Un `area_id`/`level_number`/
+`target_area_id` inexistente MUST responder 404; una `sensitivity` fuera de `{P, R, C}` MUST
+responder 422.
+
+#### Scenario: otorgar una celda crea la fila
+
+- **GIVEN** el Nivel 1 de `Tecnología` sin ninguna fila de acceso a `Marketing`
+- **WHEN** `PUT .../levels/1/content-access/{id de Marketing}/R` con `{"granted": true}`
+- **THEN** HTTP 200, y existe exactamente 1 fila de `level_area_access` para ese sujeto y ese destino
+- _Verificación pytest:_ `test_put_content_access_grants_a_cell_creates_the_row` —
+  comparte propiedad con `test_missing_grant_row_means_no_access` (`level-access-grants`)
+
+#### Scenario: revocar una celda borra la fila, no la deja en false
+
+- **GIVEN** el Nivel 1 de `Tecnología` con una fila de acceso `R` a `Marketing`
+- **WHEN** `PUT .../levels/1/content-access/{id de Marketing}/R` con `{"granted": false}`
+- **THEN** HTTP 200, y no queda ninguna fila de `level_area_access` para ese sujeto y ese destino
+- _Verificación pytest:_ `test_put_content_access_revoking_deletes_the_row` — comparte propiedad
+  con `test_revoking_grant_deletes_the_row` (`level-access-grants`)
+
+#### Scenario: otorgar la misma celda dos veces es idempotente
+
+- **GIVEN** el Nivel 1 de `Tecnología` con acceso `P` ya otorgado a `Marketing`
+- **WHEN** se repite `PUT .../levels/1/content-access/{id de Marketing}/P` con `{"granted": true}`
+- **THEN** HTTP 200 en las dos llamadas, y sigue existiendo exactamente 1 fila para ese par
+- _Verificación pytest:_ `test_put_content_access_granting_twice_is_idempotent` — **a crear**
+
+#### Scenario: sin el permiso, 403
+
+- **GIVEN** un administrador sin `configurar_roles_y_permisos`
+- **WHEN** `PUT .../content-access/...`
+- **THEN** HTTP 403
+- _Verificación pytest:_ `test_put_content_access_without_permission_returns_403` — **a crear**
+
+---
+
+### Requirement: put-content-access-del-admin-otorga-o-revoca-una-celda
+
+`PUT /admin/content-access/{target_area_id}/{sensitivity}` MUST autorizar con
+`require_org(configurar_roles_y_permisos)` y aceptar `{granted: boolean}`, escribiendo filas de
+`level_area_access` con `subject_kind = 'admin'` — el mismo mecanismo que
+`put-content-access-otorga-o-revoca-una-celda-de-un-nivel`, pero para el sujeto Admin, que es único
+y global (`el-admin-es-un-sujeto-de-la-misma-tabla-de-grants`, `level-access-grants`): destildar acá
+afecta a todos los administradores a la vez, nunca a uno solo.
+
+#### Scenario: destildar una sensibilidad al Admin cambia lo que el Admin recupera
+
+- **GIVEN** un Admin con acceso por default a todas las áreas × P/R/C, y chunks `C` en `Tecnología`
+- **WHEN** `PUT /admin/content-access/{id de Tecnología}/C` con `{"granted": false}`
+- **AND** un administrador consulta sobre `Tecnología`
+- **THEN** el conjunto de chunks devuelto NO contiene ningún chunk `C`
+- _Verificación pytest:_ el mismo test citado en `level-access-grants` —
+  `test_unchecking_admin_sensitivity_changes_retrieved_chunks`, ahora con este endpoint como el
+  punto de entrada HTTP que lo ejercita
+
+#### Scenario: el cambio afecta a todos los administradores
+
+- **GIVEN** dos usuarios administradores
+- **WHEN** uno de los dos hace `PUT /admin/content-access/{id}/R` con `{"granted": false}`
+- **THEN** la resolución de accesos del otro administrador refleja el mismo cambio
+- _Verificación pytest:_ mismo test citado en `level-access-grants` —
+  `test_admin_grants_are_global_to_the_role`
+
+---
+
+### Requirement: put-platform-permissions-de-un-nivel
+
+`PUT /areas/{area_id}/levels/{level_number}/platform-permissions` MUST autorizar con
+`require_org(configurar_roles_y_permisos)` y aceptar el cuerpo con **exactamente** las 5 claves de
+`cinco-permisos-de-plataforma-por-area-mas-nivel` (`level-access-grants`), cada una `boolean`.
+`extra="forbid"` — un cuerpo con una clave desconocida o con una de las 6 claves de administración
+MUST responder 422, no ignorarla en silencio (mismo criterio que `PATCH /users/{user_id}` con
+`is_admin`). Escribe las 5 filas de `platform_permission_grants` de ese Nivel en una sola operación.
+
+#### Scenario: actualizar los 5 permisos de un Nivel devuelve 200 con el estado resultante
+
+- **GIVEN** el Nivel 2 de `Tecnología` con los 5 permisos en default (todos `true`)
+- **WHEN** `PUT .../levels/2/platform-permissions` con `{"crear_proyectos": false, "compartir_conversaciones": true, "gestionar_fuentes_propias": true, "marcar_no_relevante": true, "ver_consumo": true}`
+- **THEN** HTTP 200, y `crear_proyectos` queda `false` mientras los otros 4 quedan `true`
+- _Verificación pytest:_ comparte propiedad con
+  `test_revoking_one_platform_permission_leaves_the_other_four` (`level-access-grants`)
+
+#### Scenario: un permiso de administración en el cuerpo es 422
+
+- **GIVEN** un Nivel cualquiera
+- **WHEN** `PUT .../platform-permissions` con `configurar_roles_y_permisos: true` entre las claves
+- **THEN** HTTP 422, y ningún permiso del Nivel cambió
+- _Verificación pytest:_ comparte propiedad con
+  `test_admin_permission_cannot_be_granted_to_a_level` (`level-access-grants`)
+
+#### Scenario: falta una de las 5 claves es 422
+
+- **GIVEN** un Nivel cualquiera
+- **WHEN** `PUT .../platform-permissions` con solo 4 de las 5 claves
+- **THEN** HTTP 422 — el cuerpo declara el estado completo, no un patch parcial por clave
+- _Verificación pytest:_ `test_put_platform_permissions_rejects_an_incomplete_body` — **a crear**
+
+---
+
+### Requirement: put-admin-permissions-globales-al-rol
+
+`PUT /admin/permissions` MUST autorizar con `require_org(configurar_roles_y_permisos)` y aceptar
+el cuerpo con **exactamente** las 6 claves de `seis-permisos-de-administracion-con-minimo-no-destildable`
+(`level-access-grants`), cada una `boolean`. Es **un único conjunto global** para el rol Admin, no
+uno por usuario administrador (mismo invariante que el contenido: destildar afecta a todos los
+administradores). `extra="forbid"`: un cuerpo con una clave desconocida MUST responder 422.
+
+**El permiso mínimo no destildable MUST NO ser una clave aceptada por este endpoint.** Por diseño
+(`design.md` D5: *"el acceso a la pantalla de configuración de Admin es una constante del
+resolver, no un grant"*) no existe ningún campo que lo represente: no hay forma de nombrarlo en el
+payload para destildarlo, y el schema Pydantic lo garantiza estructuralmente en vez de por
+disciplina de runtime.
+
+#### Scenario: destildar un permiso de administración lo desactiva para todos los admins
+
+- **GIVEN** los 6 permisos activados
+- **WHEN** `PUT /admin/permissions` con `crear_editar_eliminar_areas: false` y el resto sin cambios
+- **AND** otro administrador intenta crear un Área
+- **THEN** la operación es rechazada con 403
+- _Verificación pytest:_ comparte propiedad con
+  `test_disabled_admin_permission_blocks_the_action_for_all_admins` (`level-access-grants`)
+
+#### Scenario: un payload que intenta nombrar el permiso mínimo es 422, no un downgrade silencioso
+
+- **GIVEN** los 6 permisos activados
+- **WHEN** `PUT /admin/permissions` con una clave extra, p. ej. `acceso_configuracion_admin: false`,
+  junto a las 6 válidas
+- **THEN** HTTP 422, y ninguno de los 6 permisos cambió
+- **AND** la pantalla de configuración de Admin sigue siendo alcanzable
+- _Verificación pytest:_ `test_put_admin_permissions_rejects_an_unknown_key_impersonating_the_minimum`
+  — **a crear**; comparte propiedad con
+  `test_minimum_admin_permission_cannot_be_disabled_via_api` (`level-access-grants`)
+
+---
+
+### Requirement: get-configuracion-de-un-nivel
+
+`GET /areas/{area_id}/levels/{level_number}` MUST autorizar con
+`require_org(configurar_roles_y_permisos)` y devolver, para ese Nivel: sus 5 permisos de
+plataforma, su acceso de contenido a su propia Área (P/R/C), y su acceso de contenido a otras
+Áreas — esta última tabla **paginada y con búsqueda** por nombre de Área, tal como
+`la-pantalla-de-acceso-a-otras-areas-escala-a-cien-areas` (`areas-folders-levels`) exige para la
+lectura. Sin este endpoint, la pantalla `943:23176` no tiene de dónde leer lo que las escrituras de
+arriba cambian.
+
+#### Scenario: la tabla de otras áreas pagina y busca contra este endpoint
+
+- **GIVEN** una organización con 100 Áreas y el Nivel 2 de `Tecnología` con accesos dispersos
+- **WHEN** `GET /areas/{id}/levels/2?search=Comercial&page=1`
+- **THEN** HTTP 200 con una página acotada, filtrada por nombre, no las 100 filas
+- _Verificación pytest:_ comparte propiedad con `renders a paginated page instead of all 100 areas`
+  y `search filters the other-areas table by name` (`areas-folders-levels`, tests de frontend que
+  consumen este endpoint)
+
+#### Scenario: un Nivel recién creado devuelve los 5 permisos en default y cero accesos
+
+- **GIVEN** un Área recién creada
+- **WHEN** `GET /areas/{id}/levels/1`
+- **THEN** HTTP 200, los 5 permisos de plataforma en `true`, acceso propio en `{}` (ninguna
+  sensibilidad) y la tabla de otras áreas vacía
+- _Verificación pytest:_ `test_get_level_config_returns_defaults_for_a_fresh_level` — **a crear**
+
+---
+
+### Requirement: get-detalle-de-area
+
+`GET /areas/{area_id}` MUST devolver el detalle que la pantalla de detalle de Área necesita y que el
+catálogo NO lleva: por cada una de las **3 carpetas fijas**, su `sensitivity`, su `drive_link`
+(`string | null`) y el booleano `linked` derivado; más `id`, `name` y las sub-áreas del Área.
+
+> **Este requirement cierra una referencia colgada que dejó la propia fase de spec de PR6.** El
+> requirement `get-areas` (arriba) excluye el detalle por carpeta y lo difiere a *"el endpoint de
+> detalle de Área"* — un endpoint que nunca se especificó ni se construyó. El agente de `PR6-A-FE`
+> lo reportó al implementar `AreaDetail`: sin este endpoint la pantalla no tiene de dónde sacar el
+> estado por carpeta, y **derivarlo de `folders_linked_count` seria inventar el dato** (el conteo
+> dice cuántas, no cuáles). Es la clase MUST-colgado, esta vez introducida por el propio ciclo.
+
+**Gate**: `require_org("crear_editar_eliminar_areas")`. Es el permiso de la superficie que esta
+lectura sirve —la pantalla de administración de Áreas—, siguiendo el precedente de `get-areas`, que
+se gatea con el permiso de la operación a la que alimenta y no con uno de lectura genérico.
+
+`drive_link` MUST ser `string | null` y **NUNCA opcional**: opcional vuelve indistinguible "no está
+vinculada" de "el servidor no mandó el campo", que es la misma razón por la que `project_id` no es
+opcional en la proyección de conversaciones.
+
+Las 3 carpetas MUST venir **siempre las 3**, incluso sin vincular. `areas-folders-levels` fija que
+una carpeta sin vincular no es estado de error, así que omitirla haría desaparecer de la pantalla
+justo el caso que hay que poder resolver.
+
+#### Scenario: el detalle trae las tres carpetas con su estado real
+
+- **GIVEN** un Área con `Restringido` vinculada y `Público interno` / `Confidencial` sin vincular
+- **WHEN** `GET /areas/{area_id}` con `crear_editar_eliminar_areas`
+- **THEN** HTTP 200 con **exactamente 3** entradas de carpeta
+- **AND** la de `Restringido` trae `drive_link` no nulo y `linked: true`
+- **AND** las otras dos traen `drive_link: null` y `linked: false`
+- _Verificación pytest:_ `test_get_area_detail_returns_three_folders_with_real_link_state` — **a crear**
+
+#### Scenario: un Área recién creada trae las tres carpetas sin vincular
+
+- **GIVEN** un Área creada por `POST /areas`, sin ningún link
+- **WHEN** `GET /areas/{area_id}`
+- **THEN** las 3 entradas vienen con `linked: false`, y **ninguna se omite**
+- _Verificación pytest:_ `test_get_area_detail_of_a_fresh_area_lists_three_unlinked_folders` — **a crear**
+
+#### Scenario: sin el permiso, 403
+
+- **GIVEN** un sujeto sin `crear_editar_eliminar_areas`
+- **WHEN** `GET /areas/{area_id}`
+- **THEN** HTTP 403
+- _Verificación pytest:_ `test_get_area_detail_without_permission_returns_403` — **a crear**
+
+#### Scenario: un Área inexistente es 404
+
+- **WHEN** `GET /areas/{area_id}` con un uuid que no existe
+- **THEN** HTTP 404
+- _Verificación pytest:_ `test_get_area_detail_unknown_area_returns_404` — **a crear**
+
+### Requirement: get-permisos-de-administracion
+
+`GET /admin/permissions` MUST autorizar **solo** con la condición de ser el sujeto Admin (el
+permiso mínimo no destildable, § `design.md` D5) — MUST NOT exigir además ninguno de los 11
+permisos nombrados.
+
+> **La razón anterior era FALSA y se corrige acá (2026-09-06).** Decía que exigir
+> `configurar_roles_y_permisos` para leer esta pantalla *"reabriría exactamente el bloqueo total que
+> el permiso mínimo existe para evitar"*. **Eso hoy no puede pasar**: D5 hace ese permiso
+> incondicional, y `resolve_admin_permissions` lo agrega a todo Admin exista o no su fila
+> (`granted = set(granted_keys) | {MINIMUM_ADMIN_PERMISSION_KEY}`). O sea que
+> `require_org(configurar_roles_y_permisos)` se reduce **exactamente** a `is_admin`, y las dos
+> guardas son hoy indistinguibles para cualquier sujeto. El orquestador verificó esto leyendo el
+> resolver, dedujo que la exención no compraba nada, cambió el endpoint a `require_org(...)` — y
+> este MUST NOT lo refutó. Se revirtió.
+>
+> **La razón VERDADERA es un desacople, no un bloqueo.** El MUST NOT existe para que esta lectura
+> NO quede atada a una clave nombrada, de modo que la pantalla siga siendo alcanzable **si D5
+> cambia** y el mínimo se vuelve destildable. Con la guarda por factory, ese cambio dejaría afuera
+> justo al Admin que el mínimo protege, y el defecto aparecería lejos de acá. Con `is_admin`
+> inline, no.
+>
+> Se deja escrito porque una razón falsa en un requirement es peor que ninguna: invita a
+> "arreglar" el código que la contradice, que es exactamente lo que estuvo por pasar.
+
+#### Scenario: un Admin con todo lo demás destildado sigue pudiendo leer esta pantalla
+
+- **GIVEN** un Admin con los otros 5 permisos de administración destildados
+- **WHEN** `GET /admin/permissions`
+- **THEN** HTTP 200, con los 6 permisos y su estado actual
+- _Verificación pytest:_ comparte propiedad con
+  `test_admin_config_screen_reachable_with_all_other_permissions_off` (`level-access-grants`)
+
+#### Scenario: un sujeto Nivel, no Admin, no puede leer esta pantalla
+
+- **GIVEN** un usuario cuyo sujeto es Área+Nivel, no Admin
+- **WHEN** `GET /admin/permissions`
+- **THEN** HTTP 403
+- _Verificación pytest:_ `test_get_admin_permissions_rejects_a_non_admin_subject` — **a crear**
 
 ---
 

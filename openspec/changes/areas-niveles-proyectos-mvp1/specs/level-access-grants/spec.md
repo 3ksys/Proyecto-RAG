@@ -302,6 +302,31 @@ llevar: el conjunto de colecciones accesibles, el conjunto de accesos por `(áre
 y los permisos de plataforma o de administración vigentes del usuario. El payload MUST tolerar del
 orden de 100 áreas × 3 sensibilidades (§6.3.1: 300 booleanos, que no es un problema de escala).
 
+**Cada elemento del conjunto de accesos por área MUST llevar `is_own_area: boolean`**, marcando la
+única área (si la hay) que es el área asignada del sujeto — la de su Nivel, no una a la que llegó
+por acceso cruzado. Sin este bit, ninguna pantalla puede distinguir "esta es tu área" de "tenés
+acceso cruzado a esta área" (la Home nueva del Figma V2 lo necesita: una tarjeta por área con badge
+"Tu área", `frontend-home`). Para el sujeto Admin, que no tiene Nivel, `is_own_area` MUST ser
+`false` en todos los elementos — no existe una área "propia" del Admin. Para un sujeto Área+Nivel,
+MUST ser `true` en exactamente el elemento cuya área es la de su Nivel, **incluso si ese elemento
+tiene el conjunto de sensibilidades vacío** — la marca de propiedad no depende de tener acceso
+otorgado a la propia área, que son ejes independientes.
+
+#### Scenario: el área propia del sujeto lleva is_own_area, las cruzadas no
+
+- **GIVEN** un sujeto del Nivel 1 de `Tecnología` con acceso propio a `P` y acceso cruzado otorgado a `Marketing`
+- **WHEN** consulta su identidad
+- **THEN** el elemento de `Tecnología` lleva `is_own_area: true`
+- **AND** el elemento de `Marketing` lleva `is_own_area: false`
+- _Verificación pytest:_ `test_me_response_marks_the_subjects_own_area_not_cross_area_grants` — **a crear**
+
+#### Scenario: el Admin no tiene ningún área marcada como propia
+
+- **GIVEN** un sujeto Admin con acceso a todas las áreas
+- **WHEN** consulta su identidad
+- **THEN** ningún elemento del conjunto de accesos lleva `is_own_area: true`
+- _Verificación pytest:_ `test_me_response_admin_has_no_own_area` — **a crear**
+
 El frontend MUST NOT inferir permisos de ningún otro origen (por ejemplo, de la forma de la UI o
 de un rol embebido en el token).
 

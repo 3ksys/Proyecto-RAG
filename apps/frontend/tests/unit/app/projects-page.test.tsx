@@ -189,11 +189,10 @@ describe("Proyectos — the list", () => {
   });
 
   /**
-   * Negative control for the row's two icon buttons. Nesting them INSIDE the
-   * link would make "Fijar" and "Eliminar" navigate as well as act, and the
-   * pin would then leave the screen on every click.
+   * Negative control for the card's kebab menu. Nesting the trigger INSIDE
+   * the link would make it navigate as well as open the menu.
    */
-  it("keeps the pin and delete controls outside the row link", async () => {
+  it("keeps the kebab trigger outside the row link", async () => {
     renderPage();
 
     const link = await screen.findByRole("link", { name: PINNED.name }, ASYNC_TIMEOUT);
@@ -201,8 +200,52 @@ describe("Proyectos — the list", () => {
       within(link).queryByRole("button", { name: new RegExp(PINNED.name) })
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: `Eliminar "${PINNED.name}"` })
+      screen.getByRole("button", { name: `Más opciones para "${PINNED.name}"` })
     ).toBeInTheDocument();
+  });
+
+  // E.1 (Figma `2392:16824`): the screen has no subtitle and no "TUS
+  // PROYECTOS" section heading — only the page `<h1>Proyectos</h1>`.
+  it("renders no subtitle and no 'TUS PROYECTOS' section heading", async () => {
+    renderPage();
+
+    await screen.findByText(PINNED.name, {}, ASYNC_TIMEOUT);
+    expect(screen.queryByText(/agrupá tus conversaciones/i)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: /tus proyectos/i })
+    ).not.toBeInTheDocument();
+  });
+
+  // E.1: the projects render as a GRID of cards, not a full-width list.
+  it("renders the projects inside a grid list", async () => {
+    renderPage();
+
+    await screen.findByText(PINNED.name, {}, ASYNC_TIMEOUT);
+    const list = screen.getByRole("list");
+    expect(list.className).toMatch(/grid/);
+  });
+
+  // E.1: "Ordenar por: Última actualización" select.
+  it("renders the 'Ordenar por' select with the current criterion", async () => {
+    renderPage();
+
+    await screen.findByText(PINNED.name, {}, ASYNC_TIMEOUT);
+    expect(screen.getByLabelText(/ordenar por/i)).toHaveValue("updated_at_desc");
+    expect(screen.getByText("Última actualización")).toBeInTheDocument();
+  });
+
+  // E.1: "+ Nuevo proyecto" is a secondary (bordered) button, not the primary
+  // `bg-accent` fill the screen used to render.
+  it("renders 'Nuevo proyecto' as a secondary button, not the primary accent fill", async () => {
+    renderPage();
+
+    const button = await screen.findByRole(
+      "button",
+      { name: /nuevo proyecto/i },
+      ASYNC_TIMEOUT
+    );
+    expect(button.className).toMatch(/\bborder\b/);
+    expect(button.className).not.toMatch(/bg-accent\b/);
   });
 
   it("orders the list by updated_at even when the payload arrives in another order", async () => {
@@ -340,8 +383,9 @@ describe("Proyectos — eliminar", () => {
 
     await screen.findByText(PINNED.name, {}, ASYNC_TIMEOUT);
     await user.click(
-      screen.getByRole("button", { name: `Eliminar "${PINNED.name}"` })
+      screen.getByRole("button", { name: `Más opciones para "${PINNED.name}"` })
     );
+    await user.click(screen.getByRole("menuitem", { name: "Eliminar" }));
 
     // A modal appeared, and it says what is and is not destroyed.
     const dialog = await screen.findByRole("dialog", {}, ASYNC_TIMEOUT);
@@ -371,8 +415,9 @@ describe("Proyectos — eliminar", () => {
 
     await screen.findByText(PINNED.name, {}, ASYNC_TIMEOUT);
     await user.click(
-      screen.getByRole("button", { name: `Eliminar "${PINNED.name}"` })
+      screen.getByRole("button", { name: `Más opciones para "${PINNED.name}"` })
     );
+    await user.click(screen.getByRole("menuitem", { name: "Eliminar" }));
     const dialog = await screen.findByRole("dialog", {}, ASYNC_TIMEOUT);
     await user.click(within(dialog).getByRole("button", { name: /cancelar/i }));
 
@@ -393,7 +438,10 @@ describe("Proyectos — fijar", () => {
     renderPage();
 
     await screen.findByText(UNPINNED.name, {}, ASYNC_TIMEOUT);
-    await user.click(screen.getByRole("button", { name: `Fijar "${UNPINNED.name}"` }));
+    await user.click(
+      screen.getByRole("button", { name: `Más opciones para "${UNPINNED.name}"` })
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Fijar" }));
 
     await waitFor(() => {
       const patch = vi
@@ -417,7 +465,10 @@ describe("Proyectos — fijar", () => {
     renderPage();
 
     await screen.findByText(PINNED.name, {}, ASYNC_TIMEOUT);
-    await user.click(screen.getByRole("button", { name: `Dejar de fijar "${PINNED.name}"` }));
+    await user.click(
+      screen.getByRole("button", { name: `Más opciones para "${PINNED.name}"` })
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Desfijar" }));
 
     await waitFor(() => {
       const patch = vi
@@ -427,6 +478,44 @@ describe("Proyectos — fijar", () => {
         );
       expect(JSON.parse(String((patch?.[1] as { body: string }).body))).toEqual({
         pinned: false,
+      });
+    }, ASYNC_TIMEOUT);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// E.14 — "Renombrar proyecto"
+// ---------------------------------------------------------------------------
+
+describe("Proyectos — renombrar (E.14)", () => {
+  it("renombrar project sends a PATCH carrying the new name", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByText(PINNED.name, {}, ASYNC_TIMEOUT);
+    await user.click(
+      screen.getByRole("button", { name: `Más opciones para "${PINNED.name}"` })
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Renombrar" }));
+
+    const dialog = await screen.findByRole("dialog", {}, ASYNC_TIMEOUT);
+    expect(
+      within(dialog).getByRole("heading", { name: "Renombrar proyecto" })
+    ).toBeInTheDocument();
+    const input = within(dialog).getByLabelText(/nombre/i);
+    await user.clear(input);
+    await user.type(input, "Nuevo nombre");
+    await user.click(within(dialog).getByRole("button", { name: /guardar/i }));
+
+    await waitFor(() => {
+      const patch = vi
+        .mocked(apiClient)
+        .mock.calls.find(
+          (call) => (call[1] as { method?: string } | undefined)?.method === "PATCH"
+        );
+      expect(String(patch?.[0])).toBe(`/personal-projects/${PINNED.id}`);
+      expect(JSON.parse(String((patch?.[1] as { body: string }).body))).toEqual({
+        name: "Nuevo nombre",
       });
     }, ASYNC_TIMEOUT);
   });

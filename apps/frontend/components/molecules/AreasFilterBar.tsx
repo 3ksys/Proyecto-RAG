@@ -1,0 +1,87 @@
+/**
+ * AreasFilterBar.tsx — Pure presentation molecule.
+ *
+ * PR6-A-FE, unidad A-FE.1, Figma frame `2411:33336`: buscador + filtro por
+ * estado de conexión + botón "+ Nueva área".
+ *
+ * PURE — mismo patrón que `UsersFilterBar.tsx`: sin hooks, sin store, sin
+ * HTTP. El llamante (`AreasList.tsx`) posee el estado del buscador y del
+ * filtro.
+ */
+
+import { Plus } from "lucide-react";
+import type { ConnectionStatusFilter } from "@/lib/areas/areasFilter";
+
+const CONNECTION_STATUS_OPTIONS: Array<{ value: ConnectionStatusFilter; label: string }> = [
+  { value: "all", label: "Todas" },
+  { value: "complete", label: "Completa" },
+  { value: "partial", label: "Parcial" },
+  { value: "none", label: "Sin vincular" },
+];
+
+export interface AreasFilterBarProps {
+  searchTerm: string;
+  onSearchTermChange: (value: string) => void;
+  connectionStatusFilter: ConnectionStatusFilter;
+  onConnectionStatusFilterChange: (value: ConnectionStatusFilter) => void;
+  onNewArea: () => void;
+}
+
+export function AreasFilterBar({
+  searchTerm,
+  onSearchTermChange,
+  connectionStatusFilter,
+  onConnectionStatusFilterChange,
+  onNewArea,
+}: AreasFilterBarProps) {
+  return (
+    <div className="flex items-center justify-between gap-6">
+      <div className="flex flex-wrap items-end gap-6">
+        <div className="flex flex-col gap-1">
+          <label htmlFor="areas-filter-search" className="text-xs text-muted-foreground">
+            Buscar
+          </label>
+          <input
+            id="areas-filter-search"
+            type="text"
+            aria-label="Buscar"
+            placeholder="Buscar área"
+            value={searchTerm}
+            onChange={(e) => onSearchTermChange(e.target.value)}
+            className="rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+          />
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <label htmlFor="areas-filter-connection" className="text-xs text-muted-foreground">
+            Estado de conexión
+          </label>
+          <select
+            id="areas-filter-connection"
+            aria-label="Estado de conexión"
+            value={connectionStatusFilter}
+            onChange={(e) =>
+              onConnectionStatusFilterChange(e.target.value as ConnectionStatusFilter)
+            }
+            className="rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+          >
+            {CONNECTION_STATUS_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        onClick={onNewArea}
+        className="flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-medium text-accent-foreground"
+      >
+        <Plus className="size-5" aria-hidden="true" />
+        Nueva área
+      </button>
+    </div>
+  );
+}
