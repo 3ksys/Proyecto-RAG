@@ -322,7 +322,7 @@ retirado. Un futuro que devuelva `collection_id` a la compuerta sin devolverlo a
 - **THEN** los dos identifican la fila por `id` y **ninguno** de los dos nombra `collection_id` ni
   `project_id`
 - **AND** el `DELETE` de turnos identifica por `conversation_id` solo
-- _Verificación pytest:_ `test_delete_gate_and_parent_delete_share_the_same_identity_predicate` — **a crear**
+- _Verificación pytest:_ `test_delete_gate_and_parent_delete_share_the_same_identity_predicate`
 
 #### Scenario: el borrado destruye la fila nombrada y sólo esa, sin importar la colección de ninguna otra (A3)
 
@@ -350,7 +350,7 @@ propia conversación.
 - **WHEN** `DELETE /conversations/{id}`
 - **THEN** HTTP 204 sin cuerpo
 - **AND** la conversación y sus dos turnos no existen
-- _Verificación pytest:_ `test_delete_a_general_conversation_with_null_collection_returns_204` — **a crear**
+- _Verificación pytest:_ `test_delete_a_general_conversation_with_null_collection_returns_204`
 
 #### Scenario: el dueño sin ninguna colección autorizada puede borrar lo suyo (A3)
 
@@ -364,7 +364,7 @@ distingue.
 - **THEN** HTTP 204 sin cuerpo — nunca 403
 - **AND** la conversación y sus dos turnos no existen
 - _Verificación pytest (integración, Postgres real):_
-  `test_owner_with_an_empty_authorized_set_can_delete_their_own_conversation` — **a crear**
+  `test_owner_with_an_empty_authorized_set_can_delete_their_own_conversation`
 
 ---
 
@@ -418,7 +418,7 @@ titular de §5.3.
 - **THEN** ninguna ruta de conversación propia lleva el prefijo `/projects/{project_id}/`
 - **AND** `DELETE /projects/{project_id}/conversations/{conversation_id}` responde 404 de ruta no
   registrada
-- _Verificación pytest:_ `test_the_nested_conversation_routes_are_gone` — **a crear**
+- _Verificación pytest:_ `test_the_nested_conversation_routes_are_gone`
 
 ---
 
@@ -623,7 +623,7 @@ destinatario es válido, así que pasa con las dos órdenes.
 - **WHEN** A intenta compartir el `conversation_id` de B con ese destinatario
 - **THEN** HTTP 404 — nunca 403
 - _Verificación pytest (integración, frontera de seguridad):_
-  `test_share_of_a_foreign_conversation_is_404_even_when_the_recipient_is_ineligible` — **a crear**
+  `test_share_of_a_foreign_conversation_is_404_even_when_the_recipient_is_ineligible`
 
 #### Scenario: el destinatario puede continuar su copia sin afectar el original
 
@@ -766,7 +766,7 @@ escenario de arriba entero, y el 403 que A3.2 cierra sigue vivo por la ruta viej
 - **GIVEN** la app FastAPI después de este cambio
 - **WHEN** se enumeran las rutas cuyo path empieza con `/projects/{project_id}/`
 - **THEN** ninguna de ellas es de conversación — sólo quedan las de `sources`
-- _Verificación pytest:_ `test_no_conversation_route_remains_under_the_projects_prefix` — **a crear**
+- _Verificación pytest:_ `test_no_conversation_route_remains_under_the_projects_prefix`
 
 #### Scenario: las cinco autorizan con require_scope y ninguna con require (A3)
 
@@ -776,7 +776,7 @@ escenario de arriba entero, y el 403 que A3.2 cierra sigue vivo por la ruta viej
 - **AND** cuatro de ellas no declaran ningún `permission_key`, y `POST …/share` declara
   `compartir_conversaciones`
 - **AND** ninguna usa `require`, `require_org` ni `require_admin_subject`
-- _Verificación pytest:_ `test_conversation_routes_all_authorize_with_require_scope` — **a crear**
+- _Verificación pytest:_ `test_conversation_routes_all_authorize_with_require_scope`
 
 #### Scenario: el listado por persona no exige ser administrador
 
@@ -788,7 +788,7 @@ admin— y 403 para todos los demás.
   conversación propia
 - **WHEN** `GET /conversations`
 - **THEN** HTTP 200 y la conversación aparece
-- _Verificación pytest:_ `test_person_scoped_list_does_not_require_an_admin_subject` — **a crear**
+- _Verificación pytest:_ `test_person_scoped_list_does_not_require_an_admin_subject`
 
 #### Scenario: el guardrail de project_id opcional sigue en verde
 
@@ -930,8 +930,7 @@ la implementación correcta, y UC-P3 sigue sin poder ofrecer "quitar" desde el h
 - **WHEN** `GET /conversations`
 - **THEN** la fila de la agrupada trae `project_id == "p-1"` y la de la otra trae `project_id: null`
 - **AND** el renombrado de la agrupada (`PATCH`) devuelve un cuerpo con el mismo `project_id`
-- _Verificación pytest:_ `test_list_rows_carry_project_id_null_when_ungrouped_and_set_when_grouped` —
-  **a crear**
+- _Verificación pytest:_ `test_list_rows_carry_project_id_null_when_ungrouped_and_set_when_grouped`
 
 #### Scenario: el filtro por proyecto personal devuelve sólo las de ese proyecto
 
@@ -939,7 +938,7 @@ la implementación correcta, y UC-P3 sigue sin poder ofrecer "quitar" desde el h
 - **WHEN** se pide el listado filtrado por `p-1` y luego por `p-2`
 - **THEN** cada respuesta contiene exactamente las de su propio proyecto
 - **AND** la conversación sin agrupar no aparece en ninguna de las dos
-- _Verificación pytest:_ `test_list_conversations_project_filter_returns_only_that_project` — **a crear**
+- _Verificación pytest:_ `test_list_conversations_project_filter_returns_only_that_project`
 
 #### Scenario: el listado sin filtro de proyecto es superconjunto estricto del filtrado
 
@@ -950,8 +949,7 @@ siempre pasan el escenario de arriba por caminos distintos, y ninguna se disting
 - **WHEN** se pide `GET /conversations` sin filtro de proyecto y luego filtrado por `p-1`
 - **THEN** la respuesta sin filtro contiene **todas**, incluidas las de `p-2` y la sin agrupar
 - **AND** la filtrada contiene sólo las de `p-1`
-- _Verificación pytest:_ `test_unfiltered_list_is_a_strict_superset_of_the_project_filtered_one` —
-  **a crear**
+- _Verificación pytest:_ `test_unfiltered_list_is_a_strict_superset_of_the_project_filtered_one`
 
 #### Scenario: el listado no acepta ningún parámetro de colección ni de área (A3)
 
@@ -962,7 +960,7 @@ todos los escenarios de arriba, y el eje inerte sobrevive.
 - **WHEN** se enumeran sus parámetros de query
 - **THEN** están `limit` y el filtro por proyecto personal, y **ninguno más**
 - **AND** una request que envíe un parámetro de colección o de área MUST NOT alterar el resultado
-- _Verificación pytest:_ `test_list_conversations_accepts_no_collection_or_area_parameter` — **a crear**
+- _Verificación pytest:_ `test_list_conversations_accepts_no_collection_or_area_parameter`
 
 #### Scenario: filtrar por un proyecto ajeno devuelve vacío, no contenido ajeno
 
@@ -970,7 +968,7 @@ todos los escenarios de arriba, y el eje inerte sobrevive.
   agrupadas en él
 - **WHEN** el solicitante pide el listado filtrado por el id de ese proyecto
 - **THEN** HTTP 200 con cero elementos — nunca 403, y nunca una fila ajena
-- _Verificación pytest:_ `test_filtering_by_a_foreign_project_returns_an_empty_list` — **a crear**
+- _Verificación pytest:_ `test_filtering_by_a_foreign_project_returns_an_empty_list`
 
 #### Scenario: el listado filtrado por proyecto camina el índice parcial
 
@@ -983,8 +981,7 @@ definición se verifica, y ninguna consulta lo usa.
 - **WHEN** se pide el `EXPLAIN (FORMAT JSON)` de la consulta de listado filtrada por `p-1`
 - **THEN** la cadena externa del plan es `Limit → … → Index Scan` sobre
   `ix_conversations_project_activity`, sin ningún nodo `Aggregate`/`HashAggregate` en el medio
-- _Verificación pytest:_ `test_project_filtered_list_plan_scans_the_partial_project_activity_index` —
-  **a crear**
+- _Verificación pytest:_ `test_project_filtered_list_plan_scans_the_partial_project_activity_index`
 
 #### Scenario: limit fuera de rango responde 422
 
@@ -1004,7 +1001,7 @@ usuario la pierde en cuanto recarga.
 - **WHEN** `GET /conversations`
 - **THEN** HTTP 200 y esa conversación está en la lista
 - **AND** el mismo `id` resuelve en el detalle, el `PATCH` de título y el `DELETE`
-- _Verificación pytest:_ `test_a_general_conversation_appears_in_its_owners_list` — **a crear**
+- _Verificación pytest:_ `test_a_general_conversation_appears_in_its_owners_list`
 
 #### Scenario: el listado devuelve filas de toda colección y de ninguna, sin partición (A3)
 
@@ -1167,7 +1164,7 @@ clasificador stale marca a las tres rutas de `require_scope` como "sin ninguna d
 - **WHEN** se lee la demanda de cada una
 - **THEN** las dos con permiso nombrado devuelven **ese** `permission_key`, la de Admin devuelve el sentinel
   de sujeto Admin, y **ninguna** devuelve `None`
-- _Verificación pytest:_ `test_the_guard_recognizes_all_four_authorization_factories` — **a crear**
+- _Verificación pytest:_ `test_the_guard_recognizes_all_four_authorization_factories`
 
 #### Scenario: control positivo — una ruta destructiva sin ninguna decisión de autorización sigue siendo detectada
 
@@ -1179,7 +1176,7 @@ free variable equivocada.
 - **WHEN** se corre el guard contra ella
 - **THEN** falla
 - **AND** el mensaje enumera el método y el path de la ruta ofensora, no sólo su cantidad
-- _Verificación pytest:_ `test_a_destructive_route_with_no_authorization_decision_is_an_offender` — **a crear**
+- _Verificación pytest:_ `test_a_destructive_route_with_no_authorization_decision_is_an_offender`
 
 #### Scenario: una ruta destructiva no declarada hace fallar el guard
 
@@ -1187,7 +1184,7 @@ free variable equivocada.
   **ausente** del inventario normativo
 - **WHEN** se corre el guard
 - **THEN** falla, nombrando la ruta no declarada
-- _Verificación pytest:_ `test_an_undeclared_destructive_route_fails_the_guard` — **a crear**
+- _Verificación pytest:_ `test_an_undeclared_destructive_route_fails_the_guard`
 
 #### Scenario: exigir una capacidad no es ofensa
 
@@ -1210,8 +1207,7 @@ prosa que ninguna aserción sostiene.
 - **THEN** HTTP 204
 - **AND** después de que la transacción cerró, la conversación y sus tres turnos **siguen existiendo**
 - **AND** aparece en `GET /conversations`, el historial general de su dueño, con `project_id` nulo
-- _Verificación pytest (integración):_ `test_detaching_a_conversation_from_a_project_destroys_nothing` —
-  **a crear**
+- _Verificación pytest (integración):_ `test_detaching_a_conversation_from_a_project_destroys_nothing`
 
 #### Scenario: eliminar un proyecto personal no destruye sus conversaciones
 
@@ -1219,8 +1215,7 @@ prosa que ninguna aserción sostiene.
 - **WHEN** `DELETE /personal-projects/{project_id}`
 - **THEN** HTTP 204 y la fila del proyecto no existe
 - **AND** las dos conversaciones siguen existiendo intactas y aparecen en `GET /conversations`
-- _Verificación pytest (integración):_ `test_deleting_a_personal_project_leaves_its_conversations_intact` —
-  **a crear**
+- _Verificación pytest (integración):_ `test_deleting_a_personal_project_leaves_its_conversations_intact`
 
 ---
 
@@ -1365,7 +1360,7 @@ cantidades, no un conteo absoluto.
 - **WHEN** `GET /conversations/{id}`
 - **THEN** HTTP 200 con los dos turnos — nunca 403
 - _Verificación pytest (integración, Postgres real):_
-  `test_owner_with_an_empty_authorized_set_can_open_their_own_conversation` — **a crear**
+  `test_owner_with_an_empty_authorized_set_can_open_their_own_conversation`
 
 ---
 
@@ -1450,7 +1445,7 @@ saber si es intencional.
 - **WHEN** `PATCH /conversations/{id}` con un título válido
 - **THEN** HTTP 200 — nunca 403
 - _Verificación pytest (integración, Postgres real):_
-  `test_owner_with_an_empty_authorized_set_can_rename_their_own_conversation` — **a crear**
+  `test_owner_with_an_empty_authorized_set_can_rename_their_own_conversation`
 
 ---
 
@@ -1500,7 +1495,6 @@ cinco: leer la firma de una dependencia no prueba que el request llegue.
 - **WHEN** invoca el listado, el detalle, el renombrado y el borrado de esa conversación
 - **THEN** las cuatro responden 2xx, nunca 403
 - _Verificación pytest (integración):_ `test_a_subject_with_no_content_capability_can_use_all_own_conversation_routes`
-  — **a crear**
 
 ---
 
@@ -1546,8 +1540,7 @@ escenario de arriba igual que la correcta.
 - **GIVEN** un espía de logs en nivel INFO y una conversación propia con `scope_kind = 'general'`
 - **WHEN** `DELETE /conversations/{id}`
 - **THEN** la línea trae `scope_kind = "general"` y `area_id` nulo
-- _Verificación pytest:_ `test_delete_of_a_general_conversation_audits_general_scope_with_no_area` —
-  **a crear**
+- _Verificación pytest:_ `test_delete_of_a_general_conversation_audits_general_scope_with_no_area`
 
 #### Scenario: fallo en gate emite cero líneas de auditoría
 
@@ -1598,7 +1591,7 @@ abrir ni borrar—.
 - **AND** las cuatro operaciones siguientes responden 2xx — **ninguna** responde 403
 - **AND** después del `DELETE`, la fila y sus turnos no existen
 - _Verificación pytest (integración, Postgres real):_
-  `test_owner_with_an_empty_authorized_set_completes_the_full_conversation_lifecycle` — **a crear**
+  `test_owner_with_an_empty_authorized_set_completes_the_full_conversation_lifecycle`
 
 #### Scenario: control positivo — un titular con colecciones sigue teniendo el mismo ciclo
 
@@ -1608,8 +1601,7 @@ escenario de arriba entero.
 - **GIVEN** un Miembro con dos colecciones habilitadas
 - **WHEN** ejecuta la misma secuencia sobre una conversación de área
 - **THEN** las cinco operaciones responden 2xx y el borrado destruye la fila
-- _Verificación pytest (integración):_ `test_owner_with_collections_completes_the_same_lifecycle` —
-  **a crear**
+- _Verificación pytest (integración):_ `test_owner_with_collections_completes_the_same_lifecycle`
 
 #### Scenario: la frontera de propietario NO se relaja
 
@@ -1621,7 +1613,7 @@ Control negativo, y el que impide leer este requirement como una apertura.
   `conversacion-invisible-por-rls-responde-404-no-403`— y nunca 200
 - **AND** la conversación de la primera sigue existiendo intacta
 - _Verificación pytest (integración, frontera de seguridad — cubierta también por mutación):_
-  `test_an_empty_set_subject_still_cannot_reach_another_owners_conversation` — **a crear**
+  `test_an_empty_set_subject_still_cannot_reach_another_owners_conversation`
 
 ---
 
@@ -1673,7 +1665,7 @@ conjunto una ruta que se va y otra que llega en el mismo commit se cancelan.
 - **AND** es **exactamente igual** al inventario declarado — ninguna aserción nombra un total
 - **AND** cada una declara `scope_kind` en su request o figura en la lista razonada con una razón no
   vacía
-- _Verificación pytest:_ `test_require_scope_routes_declare_a_scope_or_are_allowlisted` — **a crear**
+- _Verificación pytest:_ `test_require_scope_routes_declare_a_scope_or_are_allowlisted`
 
 #### Scenario: una ruta de require_scope sin scope y sin entrada en la lista falla el guardrail
 
@@ -1684,14 +1676,14 @@ lista como fuente de verdad en vez de la app, nunca falla.
   y **no** está en la lista razonada
 - **WHEN** se corre el guardrail
 - **THEN** falla, nombrando el método y el path de la ruta
-- _Verificación pytest:_ `test_an_undeclared_require_scope_route_fails_the_guardrail` — **a crear**
+- _Verificación pytest:_ `test_an_undeclared_require_scope_route_fails_the_guardrail`
 
 #### Scenario: una entrada de la lista con razón vacía falla el guardrail
 
 - **GIVEN** una app fixture cuya ruta de `require_scope()` figura en la lista con razón vacía
 - **WHEN** se corre el guardrail
 - **THEN** falla
-- _Verificación pytest:_ `test_an_allowlist_entry_without_a_reason_fails_the_guardrail` — **a crear**
+- _Verificación pytest:_ `test_an_allowlist_entry_without_a_reason_fails_the_guardrail`
 
 #### Scenario: una entrada rancia de la lista falla el guardrail (C1)
 

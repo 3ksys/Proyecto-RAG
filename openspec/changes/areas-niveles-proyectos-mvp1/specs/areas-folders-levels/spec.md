@@ -193,4 +193,4 @@ y el estado por defecto de un Nivel recién creado MUST ser **explícito**: sin 
 - **WHEN** se consultan los accesos de su Nivel 2
 - **THEN** el conjunto de accesos a otras áreas es vacío
 - **AND** no existe ninguna fila de grant para ese Nivel
-- _Verificación pytest:_ `test_new_level_defaults_to_no_cross_area_access` — **a crear**
+- _Verificación pytest:_ comparte propiedad con `test_get_level_config_returns_defaults_for_a_fresh_level` (`test_roles_permissions_write_surface.py`): `other_areas == []` para un Nivel recién creado es exactamente "sin acceso a ninguna otra área, ausencia de fila".
