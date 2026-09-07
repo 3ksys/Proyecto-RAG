@@ -196,10 +196,25 @@ def test_no_identity_predicate_names_the_collection_axis() -> None:
             f"no behavioural test can see it and the inert axis comes back by copy-paste. "
             f"Got: {statement!r}"
         )
-        assert "area_id" not in statement, (
+        # ACOTADO al WHERE. Esta asercion buscaba en la sentencia ENTERA, y B2
+        # (`48d6edc`) volvio falso ese proxy sin tocar la propiedad que representaba:
+        # el listado ahora PROYECTA `scope_kind`/`area_id`/`area_name` para que el
+        # sidebar pueda etiquetar cada fila. El propio mensaje lo dice -- prohibe un
+        # historial FILTRADO por area, no uno que la NOMBRE.
+        #
+        # `rindex` y no `index`: `_LIST_CONVERSATIONS_SQL` lleva una subconsulta
+        # correlacionada para `message_count` cuyo WHERE viene PRIMERO, y cortar ahi
+        # devuelve la proyeccion en vez del filtro. Insensible a mayusculas y
+        # tolerante a sentencias sin WHERE, porque este bucle recorre varias.
+        upper = statement.upper()
+        where_clause = (
+            statement[upper.rindex(" WHERE ") + len(" WHERE ") :] if " WHERE " in upper else ""
+        )
+        assert "area_id" not in where_clause.lower(), (
             f"{name} MUST NOT gain an area filter either (A3.4): no requirement, use case or "
             f"frame asks for a history filtered by area, and adding one would swap an inert "
-            f"axis for another with a new name. Got: {statement!r}"
+            f"axis for another with a new name. La proyeccion PUEDE nombrar el eje; el WHERE "
+            f"no. Got WHERE: {where_clause!r}"
         )
 
 

@@ -82,11 +82,17 @@ def _make_authorized(
     """
     from mobeats_kb.api.dependencies.rbac import AuthorizedScope
     from mobeats_kb.domain.value_objects.scope import ConversationScope
+    from mobeats_kb.ports.identity_port import AccessProfile
 
     return AuthorizedScope(
         claims=_make_claims(org_id=org_id),
         scope=scope if scope is not None else ConversationScope.general(),
         collection_ids=collection_ids,
+        # `profile` is REQUIRED since `ef7f623`, which exposed the resolved
+        # AccessProfile so a router can gate by named permission (`ver_consumo`).
+        # Mirrors the same `collection_ids` the real `require_scope()` would hand
+        # over: the two come from one resolution and must not diverge.
+        profile=AccessProfile(collection_ids=collection_ids),
     )
 
 
@@ -514,6 +520,7 @@ async def _invoke_query_router(claims: Claims, body: MagicMock) -> Any:
     ):
         from mobeats_kb.api.dependencies.rbac import AuthorizedScope
         from mobeats_kb.domain.value_objects.scope import ConversationScope
+        from mobeats_kb.ports.identity_port import AccessProfile
 
         return await query_knowledge_base(
             body=body,
@@ -521,6 +528,9 @@ async def _invoke_query_router(claims: Claims, body: MagicMock) -> Any:
                 claims=claims,
                 scope=ConversationScope.general(),
                 collection_ids=("proj-abc",),
+                # REQUIRED desde `ef7f623`. Mismos collection_ids: el
+                # `require_scope()` real deriva los dos de una resolucion.
+                profile=AccessProfile(collection_ids=("proj-abc",)),
             ),
             sm=sm_mock,
             llm=MagicMock(),
