@@ -341,10 +341,42 @@ export function ChatPanel({
   // SAME prop value leaves `activeConversationId` untouched, which is exactly the
   // "adopt once" guarantee the prop doc above describes — this only adds a reaction
   // to the prop CHANGING, it does not weaken that guarantee.
+  // RESI-001, fifth path. Which conversations did THIS panel create during
+  // THIS session? For those the scope is not a pending read: it is the value
+  // this panel computed and the server accepted when it answered. For every
+  // other conversation -- one reached by URL, or resolved by resume-latest --
+  // the scope is only knowable by reading the row, and an unresolved row must
+  // stop a submit rather than silently default to General.
+  //
+  // A ref and not state: it is read during render right after `onSuccess`
+  // already scheduled a re-render via `setActiveConversationId`, and on its own
+  // it must never cause one.
+  const conversationCreatedHereRef = useRef<string | null>(null);
+
   const [prevConversationIdProp, setPrevConversationIdProp] = useState(conversationId);
   if (conversationId !== prevConversationIdProp) {
     setPrevConversationIdProp(conversationId);
     setActiveConversationId(shouldResumeLatest ? null : conversationId ?? null);
+    // RESI-001, fifth path: the transcript belongs to the conversation the prop
+    // NAMED, so a prop change invalidates it. Clearing it here, at the prop
+    // change, is the only place that sees the transition:
+    //   - the seeding effect below cannot. It clears only when
+    //     `activeConversationId === null`, and A -> B leaves it non-null; with a
+    //     fresh cache key `turnsQuery.data` is `undefined` (`useConversationTurns`
+    //     declares no `placeholderData`), so it enters NO branch and `history`
+    //     silently keeps A's turns.
+    //   - an effect keyed on `activeConversationId` would be WRONG: that id also
+    //     changes when the mutation adopts the server-assigned id, and clearing
+    //     there would erase the answer `onSuccess` just appended.
+    // Left stale, A's turns kept `historyLength > 0`, which wins over
+    // `isHistoryError` in `deriveQueryPhase` -- so a FAILED fetch for B read as
+    // "answered": composer enabled, no alert, `resolvedConversationRow`
+    // undefined, and the submit went out as `conversation_id: B` with
+    // `scope_kind: "general"` while the screen still showed A's transcript.
+    setHistory([]);
+    // Same reason as `history`: the panel is no longer on the conversation it
+    // created, so that provenance says nothing about the one it just adopted.
+    conversationCreatedHereRef.current = null;
     // The prop change re-opens the resume-latest question too: `resumeAttemptedRef`
     // must not stay permanently spent from the FIRST time this panel ever resumed,
     // or leaving `?new=1` back to bare `/chat` would never resume-latest again
@@ -416,6 +448,41 @@ export function ChatPanel({
       ? (resolvedConversationRow?.area_id ?? null)
       : null;
 
+  // RESI-001, fifth path -- the STRUCTURAL half of the fix above. Clearing
+  // `history` removes the one state that made a failed fetch read as
+  // "answered"; this makes "the conversation's own scope is unresolved"
+  // unrepresentable at submit time, for EVERY caller, instead of relying on
+  // each phase having gated correctly.
+  //
+  // The earlier round discarded this guard as overloaded, and the discard was
+  // wrong: `resolvedConversationRow === undefined` is ambiguous only in the
+  // ABSTRACT. Conditioned on the two clauses below it is not.
+  //   - `activeConversationId !== null` excludes resume-latest against an empty
+  //     project, where `latestConversationQuery.data` is legitimately `null`
+  //     and there is no conversation to have a scope in the first place.
+  //   - the provenance check is load-bearing, not defensive. A conversation
+  //     this panel created has no row to wait for: the scope it carries is the
+  //     one this panel computed and the server accepted.
+  //
+  // The provenance is checked against the REF and not against
+  // `isDetachedNewConversation` (`conversationId === null`), which is what the
+  // first attempt used and which was WRONG. Bare `/chat` is resume-latest, so
+  // the prop is `undefined`, not `null`, and against a project with no
+  // conversations `latestConversationQuery.data` stays `undefined` forever:
+  // the panel would answer its first question, adopt the server id, and then
+  // wedge its own composer shut for the rest of the session. Two tests caught
+  // it (`test_feedback_confirmation_and_processing_spinner_together_never_
+  // exceed_one_role_status`, `test_clicking_a_messages_pill_opens_drawer_with_
+  // only_that_messages_sources`), and they were right: it was a regression,
+  // not a stale fixture.
+  //
+  // What remains is exactly: there IS a conversation, this panel did not
+  // create it, and its row is unresolved.
+  const isConversationScopeUnresolved =
+    activeConversationId !== null &&
+    activeConversationId !== conversationCreatedHereRef.current &&
+    resolvedConversationRow === undefined;
+
   // Seed/replace the visible history from the server (conversation-turns-load-from-
   // server-on-mount). No active conversation -> empty transcript (covers both the
   // brand-new-panel case and the `?new=1` detach intent, conversation-route-intent-
@@ -473,6 +540,13 @@ export function ChatPanel({
       // the ids are equal. Announcing on every turn instead would have the page
       // prefetch and re-navigate after every answer.
       const isNewAttachment = data.conversation_id !== activeConversationId;
+      // Unconditional, and NOT gated on `isNewAttachment`: a successful
+      // response is the proof that this panel wrote to this conversation with
+      // a scope the server accepted, which is exactly what
+      // `isConversationScopeUnresolved` needs to know. Gating it on the
+      // attachment would leave the flag unset for the second and later turns
+      // of a conversation reached by URL, which is the opposite of the truth.
+      conversationCreatedHereRef.current = data.conversation_id;
       setActiveConversationId(data.conversation_id);
       if (isNewAttachment) {
         // `variables.project_id`, NOT the `projectId` prop: this closure is the
@@ -513,6 +587,13 @@ export function ChatPanel({
   });
 
   function handleSubmit(question: string) {
+    // RESI-001, fifth path. Five call sites reach this function -- the composer
+    // (`onSubmit`), `EmptyQueryState`'s suggestion chips, the retry button on a
+    // failed turn, and `FollowUpChips` -- and only ONE of them sits behind the
+    // composer's `disabled`. Gating HERE is what makes the property hold for
+    // all five instead of for the one, which is precisely where the previous
+    // round's phase-by-phase reasoning had its hole.
+    if (isConversationScopeUnresolved) return;
     setPendingQuestion(question);
     mutate({
       project_id: projectId,
@@ -710,7 +791,13 @@ export function ChatPanel({
         // keeps in "answered", not "error" — does not needlessly re-disable
         // an already-usable composer; see
         // `test_answered_conversation_survives_a_later_refetch_error_without_hiding_history`.
-        disabled={isHistoryLoading || queryPhase === "error"}
+        // `isConversationScopeUnresolved` is the same condition `handleSubmit`
+        // enforces, surfaced in the UI: the guard there makes a submit
+        // impossible, and this makes it VISIBLY impossible rather than a click
+        // that silently does nothing.
+        disabled={
+          isHistoryLoading || queryPhase === "error" || isConversationScopeUnresolved
+        }
         onSubmit={handleSubmit}
       />
 

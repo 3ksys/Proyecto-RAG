@@ -1385,6 +1385,24 @@ describe("ChatPanel", () => {
     // the mutation response cannot be a NEW adoption — the URL is already canonical
     // and must not be rewritten.
     mockHookWithAsyncSubmit(FULL_RESPONSE);
+    // The panel is mounted ON this conversation, so its row is what
+    // `GET /conversations/{id}` returns -- leaving `turnsQuery` at the
+    // never-resolves default (`data: undefined`, not loading, not an error)
+    // is a state production never reaches, and RESI-001's guard now
+    // (correctly) refuses to submit an unresolved scope from it. `turns: []`
+    // because this test asserts on the MUTATION's answer, not on
+    // server-loaded history.
+    mockConversationTurns({
+      data: {
+        id: FULL_RESPONSE.conversation_id as string,
+        title: "conversación ya fijada",
+        updated_at: "2026-08-20T00:00:00Z",
+        scope_kind: "general",
+        area_id: null,
+        turns: [],
+      },
+      isLoading: false,
+    });
     const onConversationAdopted = vi.fn();
 
     render(
@@ -1758,4 +1776,80 @@ describe("ChatPanel", () => {
     expect(screen.getByLabelText("Pregunta")).not.toBeDisabled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
+
+  // -------------------------------------------------------------------------
+  // RESI-001, QUINTO CAMINO — the premise the previous round's fix rested on
+  // ("history.length > 0 implies the scope already resolved") is false.
+  // `history` is local state, and NOTHING cleared it when the panel moved from
+  // conversation A to conversation B:
+  //   - the prop-adjustment block adopted the new id and left `history` alone;
+  //   - the seeding effect clears only when `activeConversationId === null`, so
+  //     with a non-null id and a fresh cache key (`turnsQuery.data === undefined`,
+  //     since `useConversationTurns` declares no `placeholderData`) it entered
+  //     no branch at all;
+  //   - `ConversationListItem` navigates to `/chat/${id}`, the SAME page file,
+  //     so React re-renders this component instead of remounting it.
+  // A's turns therefore kept `historyLength > 0`, which beats `isHistoryError`
+  // in `deriveQueryPhase`, and a FAILED fetch for B read as "answered".
+  // -------------------------------------------------------------------------
+
+  it("test_switching_conversation_when_the_new_fetch_fails_drops_the_previous_transcript_and_shuts_the_composer", () => {
+    const mutate = vi.fn();
+    mockHook({ mutate });
+
+    // 1. Land on conv-1. Its history loads fine.
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
+    const { rerender } = render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    expect(screen.getByText("primera respuesta del servidor")).toBeInTheDocument();
+
+    // 2. Click conv-2 in the sidebar. Same page file => re-render, NOT remount,
+    //    so every piece of local state survives unless this component clears it.
+    //    The new cache key holds nothing and the fetch fails.
+    mockConversationTurns({ data: undefined, isLoading: false, isError: true });
+    rerender(<ChatPanel projectId="p1" conversationId="conv-2" />);
+
+    // The lethal symptom: conv-1's transcript rendered as though it were
+    // conv-2's. Asserting on the TURN TEXT and not on a phase label is what
+    // makes this test fail for the real reason -- a phase assertion would go
+    // green the moment the phase changed, even with the wrong turns on screen.
+    expect(
+      screen.queryByText("primera respuesta del servidor")
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("segunda respuesta del servidor")
+    ).not.toBeInTheDocument();
+
+    // And with the stale history gone, the failure is finally visible instead
+    // of being masked by an "answered" phase it never earned.
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(screen.getByLabelText("Pregunta")).toBeDisabled();
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it("test_a_suggestion_chip_cannot_submit_while_the_conversations_own_scope_is_unresolved", async () => {
+    // The structural half, and the reason the guard lives in `handleSubmit`
+    // rather than in a phase: this state is neither loading NOR an error.
+    // TanStack pauses a query when the browser is offline -- `isLoading` false,
+    // `isError` false, `data` undefined -- which reads as the EMPTY phase, and
+    // the empty phase mounts `EmptyQueryState`, whose chips call `handleSubmit`
+    // DIRECTLY, past the composer's `disabled` entirely.
+    //
+    // Mutation check: drop the `isConversationScopeUnresolved` early return and
+    // this goes red with `mutate` called carrying `scope_kind: "general"` for a
+    // conversation whose real scope was never read.
+    const user = userEvent.setup();
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    mockConversationTurns({ data: undefined, isLoading: false, isError: false });
+    render(<ChatPanel projectId="p1" conversationId="conv-paused" />);
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "\u00bfTenemos algo armado sobre conciliaci\u00f3n bancaria?",
+      })
+    );
+
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
 });
