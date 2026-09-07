@@ -395,6 +395,159 @@ def test_patch_areas_name_collision_returns_409(make_client: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
+# B1 — PATCH /areas/{area_id}/levels/{level_number}
+# Spec: areas-folders-levels §nivel-con-nombre-fijo-y-alias-editable
+# ---------------------------------------------------------------------------
+
+
+def test_patch_level_alias_unknown_level_number_returns_404(make_client: Any) -> None:
+    """spec api-endpoints Scenario: un (area_id, level_number) inexistente es 404.
+
+    Level 4 never exists for any Area (only 1/2/3 are created WITH the Area),
+    so this exercises the same not-found path a bad area_id would.
+    """
+    client = make_client((_MANAGE_AREAS, _ASSIGN_SUBJECT))
+    area = client.post("/areas", json={"name": "Tecnologia B1.0"}, headers=_BEARER).json()
+
+    resp = client.patch(f"/areas/{area['id']}/levels/4", json={"alias": "X"}, headers=_BEARER)
+    assert resp.status_code == 404, f"Expected 404, got {resp.status_code}: {resp.text}"
+
+    resp2 = client.patch(f"/areas/{uuid.uuid4()}/levels/1", json={"alias": "X"}, headers=_BEARER)
+    assert resp2.status_code == 404, f"Expected 404, got {resp2.status_code}: {resp2.text}"
+
+
+def test_level_name_is_read_only(make_client: Any) -> None:
+    """spec Scenario: el nombre del nivel no es editable.
+
+    `PatchLevelAliasRequest` declares ONLY `alias` with `extra="forbid"`, so
+    naming `name` in the body is a structural 422 the handler never runs
+    against -- not a decision the handler makes and could get wrong.
+    """
+    client = make_client((_MANAGE_AREAS, _ASSIGN_SUBJECT))
+    area = client.post("/areas", json={"name": "Tecnologia B1.1"}, headers=_BEARER).json()
+
+    resp = client.patch(
+        f"/areas/{area['id']}/levels/1", json={"name": "Nivel Custom"}, headers=_BEARER
+    )
+    assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+
+
+def test_level_alias_has_no_functional_effect(make_client: Any, owner_engine: AsyncEngine) -> None:
+    """spec Scenario: editar el alias no cambia ningun acceso ni ninguna referencia.
+
+    A content-access grant is keyed by `subject_level_id` (a UUID), never by
+    the alias text. Setting an alias MUST NOT touch `level_area_access` at
+    all -- verified by re-reading the grant row by its ORIGINAL key after the
+    PATCH and finding it unchanged, not merely by re-reading the same count.
+    """
+    client = make_client((_MANAGE_AREAS, _ASSIGN_SUBJECT, "configurar_roles_y_permisos"))
+    tech = client.post("/areas", json={"name": "Tecnologia B1.2"}, headers=_BEARER).json()
+    marketing = client.post("/areas", json={"name": "Marketing B1.2"}, headers=_BEARER).json()
+    level_id = tech["levels"][0]["id"]
+
+    grant = client.put(
+        f"/areas/{tech['id']}/levels/1/content-access/{marketing['id']}/R",
+        json={"granted": True},
+        headers=_BEARER,
+    )
+    assert grant.status_code == 200, grant.text
+
+    alias_resp = client.patch(
+        f"/areas/{tech['id']}/levels/1", json={"alias": "Gerente"}, headers=_BEARER
+    )
+    assert alias_resp.status_code == 200, (
+        f"Expected 200, got {alias_resp.status_code}: {alias_resp.text}"
+    )
+    assert alias_resp.json() == {"id": level_id, "level_number": 1, "alias": "Gerente"}
+
+    rows = asyncio.run(
+        _count(
+            owner_engine,
+            "SELECT COUNT(*) FROM level_area_access WHERE subject_level_id = :lvl "
+            "AND area_id = :area AND sensitivity = 'restringido'",
+            {"lvl": level_id, "area": marketing["id"]},
+        )
+    )
+    assert rows == 1, "the grant row keyed by the level's UUID MUST survive an alias edit unchanged"
+
+    reread = client.get("/areas", headers=_BEARER).json()
+    tech_reread = next(a for a in reread["areas"] if a["id"] == tech["id"])
+    level_reread = next(lv for lv in tech_reread["levels"] if lv["level_number"] == 1)
+    assert level_reread["alias"] == "Gerente"
+
+
+def test_level_config_is_independent_per_area(make_client: Any) -> None:
+    """spec Scenario: la configuracion del Nivel 1 es independiente entre areas.
+
+    Granting Tecnologia's Level 1 access to ITS OWN `C` folder (own_access)
+    MUST NOT appear anywhere in Marketing's Level 1 config -- neither as its
+    own `own_access.confidencial` (a different area, so trivially unrelated)
+    NOR, more discriminating, as a `granted: true` cell for Tecnologia's area
+    in Marketing's OWN "other areas" table, which is the one place a leak
+    between the two Levels' configuration could actually surface.
+    """
+    client = make_client((_MANAGE_AREAS, _ASSIGN_SUBJECT, "configurar_roles_y_permisos"))
+    tech = client.post("/areas", json={"name": "Tecnologia B1.3"}, headers=_BEARER).json()
+    marketing = client.post("/areas", json={"name": "Marketing B1.3"}, headers=_BEARER).json()
+
+    grant = client.put(
+        f"/areas/{tech['id']}/levels/1/content-access/{tech['id']}/C",
+        json={"granted": True},
+        headers=_BEARER,
+    )
+    assert grant.status_code == 200, grant.text
+
+    marketing_config = client.get(f"/areas/{marketing['id']}/levels/1", headers=_BEARER)
+    assert marketing_config.status_code == 200, marketing_config.text
+    body = marketing_config.json()
+
+    assert body["own_access"]["confidencial"] is False, (
+        "Marketing's own Level 1 MUST NOT be granted `C` just because Tecnologia's was"
+    )
+    tech_row = next(
+        (row for row in body["other_areas"] if row["area_id"] == tech["id"]),
+        None,
+    )
+    if tech_row is not None:
+        assert tech_row["access"]["confidencial"] is False, (
+            "Marketing's Level 1 'other areas' table MUST NOT show Tecnologia's grant -- "
+            "that grant was made on TECNOLOGIA's Level 1, a different subject entirely"
+        )
+
+
+def test_levels_cannot_be_created_or_deleted() -> None:
+    """spec Scenario: los niveles no se pueden crear ni eliminar.
+
+    Verified by ABSENCE of routes, same technique as the destructive-route and
+    require_scope inventories elsewhere in this suite: the app registers no
+    POST and no DELETE under any `.../levels/...` path. Only PATCH (the alias
+    edit) and the nested `.../content-access/...` PUT exist.
+    """
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.main import app
+
+    level_routes = [
+        (sorted(route.methods), route.path)
+        for route in app.routes
+        if isinstance(route, APIRoute) and "/levels/" in route.path
+    ]
+    assert level_routes, (
+        "setup: expected at least one .../levels/... route (PATCH alias); found none — "
+        "the introspection is broken, not the property"
+    )
+    offenders = [
+        (methods, path)
+        for methods, path in level_routes
+        if "POST" in methods or "DELETE" in methods
+    ]
+    assert not offenders, (
+        f"Levels are fixed (1/2/3 per Area, created WITH the Area) and MUST NOT have their "
+        f"own create/delete route; found {offenders!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
 # A-BE.3 — DELETE /areas/{id}, fail-closed
 # ---------------------------------------------------------------------------
 

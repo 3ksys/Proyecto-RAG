@@ -895,6 +895,42 @@ misma organización MUST responder 409.
 
 ---
 
+### Requirement: patch-level-alias-edita-unicamente-el-alias
+
+`PATCH /areas/{area_id}/levels/{level_number}` MUST autorizar con
+`require_org(crear_editar_eliminar_areas)` y aceptar únicamente `{alias: string | null}`, con
+`extra="forbid"` — mismo criterio que `AdminPermissionsRequest` para el mínimo de Admin. El
+**número** (1/2/3) es la identidad estable del Nivel y su **nombre** se deriva de ese número; ninguno
+de los dos es editable por esta ni por ninguna otra ruta, y no existe columna `name` en
+`area_levels`. Un `(area_id, level_number)` que no exista MUST responder 404. Editar el alias MUST
+NOT tener ningún efecto sobre `level_area_access` ni `platform_permission_grants`: el alias no
+participa de ninguna resolución de acceso (`areas-folders-levels`
+§nivel-con-nombre-fijo-y-alias-editable).
+
+#### Scenario: editar el alias de un Nivel devuelve 200 con el estado actualizado
+
+- **GIVEN** un administrador con el permiso y el Nivel 1 del Área `Tecnología`
+- **WHEN** `PATCH /areas/{area_id}/levels/1` con `{"alias": "Gerente"}`
+- **THEN** HTTP 200 y el Nivel queda persistido con ese alias
+- _Verificación pytest:_ `test_level_alias_has_no_functional_effect` (`test_areas_write_surface.py`)
+
+#### Scenario: un body que nombra `name` es 422 antes de que el handler corra
+
+- **GIVEN** un administrador con el permiso
+- **WHEN** `PATCH /areas/{area_id}/levels/1` con `{"name": "Nivel Custom"}`
+- **THEN** HTTP 422 — `extra="forbid"` rechaza la clave desconocida
+- _Verificación pytest:_ `test_level_name_is_read_only` (`test_areas_write_surface.py`)
+
+#### Scenario: un (area_id, level_number) inexistente es 404
+
+- **GIVEN** un administrador con el permiso
+- **WHEN** `PATCH /areas/{id}/levels/4` (el número 4 no existe para ningún Área)
+- **THEN** HTTP 404
+- _Verificación pytest:_ `test_patch_level_alias_unknown_level_number_returns_404`
+  (`test_areas_write_surface.py`)
+
+---
+
 ### Requirement: delete-areas-rechaza-si-el-area-esta-en-uso
 
 > **Supuesto explícito, fail-closed y reversible — no resuelto por ningún caso de uso del

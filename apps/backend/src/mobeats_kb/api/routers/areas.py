@@ -97,6 +97,8 @@ from mobeats_kb.api.schemas.areas import (
     ListAreasResponse,
     PatchAreaRequest,
     PatchAreaResponse,
+    PatchLevelAliasRequest,
+    PatchLevelAliasResponse,
     PatchSubareaRequest,
     PutFolderLinkRequest,
     PutFolderLinkResponse,
@@ -255,6 +257,18 @@ _INSERT_LEVEL_PLATFORM_PERMISSION_SQL = text(
 )
 _SELECT_AREA_SQL = text("SELECT id, name FROM areas WHERE id = :id")
 _UPDATE_AREA_NAME_SQL = text("UPDATE areas SET name = :name WHERE id = :id")
+# areas-folders-levels §nivel-con-nombre-fijo-y-alias-editable: SOLO el alias
+# es mutable. `level_number` es la identidad estable del Nivel y no hay
+# columna `name` en `area_levels` en absoluto — el nombre se DERIVA del
+# numero en el cliente, asi que no hay nada que este UPDATE pudiera tocar
+# aunque quisiera.
+_SELECT_LEVEL_SQL = text(
+    "SELECT id FROM area_levels WHERE area_id = :area_id AND level_number = :level_number"
+)
+_UPDATE_LEVEL_ALIAS_SQL = text(
+    "UPDATE area_levels SET alias = :alias "
+    "WHERE area_id = :area_id AND level_number = :level_number"
+)
 # Las tres consultas de "en uso" del requirement delete-areas-rechaza-si-el-area-esta-en-uso.
 # Eje 1: un usuario tiene asignado, como su Nivel, uno de los Niveles de esta Area.
 _AREA_HAS_ASSIGNED_USER_SQL = text(
@@ -434,6 +448,65 @@ async def rename_area(
         raise HTTPException(409, detail=_DUPLICATE_AREA_NAME_DETAIL) from exc
 
     return PatchAreaResponse(id=area_id, name=body.name)
+
+
+@router.patch(
+    "/areas/{area_id}/levels/{level_number}",
+    response_model=PatchLevelAliasResponse,
+    summary="Edit a Level's alias — the ONLY mutable field",
+    tags=["areas"],
+    responses={
+        **_AUTH_RESPONSES,
+        404: {"model": ProblemDetail, "description": "No such Level for this Area"},
+        422: {
+            "model": ProblemDetail,
+            "description": (
+                "Body names a field other than alias (e.g. name) — rejected by extra=forbid"
+            ),
+        },
+    },
+)
+async def patch_level_alias(
+    area_id: str,
+    level_number: int,
+    body: PatchLevelAliasRequest,
+    claims: Claims = Depends(require_org(_MANAGE_AREAS)),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> PatchLevelAliasResponse:
+    """spec areas-folders-levels §nivel-con-nombre-fijo-y-alias-editable.
+
+    Los Niveles 1/2/3 de toda Area MUST existir automaticamente y MUST NOT
+    poder crearse ni eliminarse -- no hay ninguna ruta POST ni DELETE para
+    ellos, y esta es la UNICA ruta de escritura sobre `area_levels`. El
+    NUMERO es la identidad estable del Nivel y el NOMBRE se deriva de ese
+    numero (solo lectura); el ALIAS es el UNICO campo que este endpoint
+    acepta, reforzado por `extra="forbid"` en `PatchLevelAliasRequest`: un
+    body que nombre `name` (o cualquier otra clave) es 422 ANTES de que este
+    handler corra, no un intento silenciosamente ignorado.
+
+    Editar el alias NO toca ningun grant ni ninguna asignacion de usuario:
+    `area_levels.alias` no participa de `level_area_access` ni de
+    `platform_permission_grants`, asi que la resolucion de accesos de
+    cualquier usuario asignado a este Nivel es identica antes y despues.
+    """
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+
+        existing = (
+            await conn.execute(
+                _SELECT_LEVEL_SQL, {"area_id": area_id, "level_number": level_number}
+            )
+        ).first()
+        if existing is None:
+            raise HTTPException(404, detail="No such Level for this Area.")
+
+        await conn.execute(
+            _UPDATE_LEVEL_ALIAS_SQL,
+            {"area_id": area_id, "level_number": level_number, "alias": body.alias},
+        )
+
+    return PatchLevelAliasResponse(id=str(existing.id), level_number=level_number, alias=body.alias)
 
 
 @router.delete(

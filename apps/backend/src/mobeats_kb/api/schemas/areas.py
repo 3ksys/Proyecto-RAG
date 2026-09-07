@@ -37,7 +37,7 @@ LO QUE ESTE PAYLOAD **NO** LLEVA, Y POR QUE
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 class AreaLevelOut(BaseModel):
@@ -152,6 +152,31 @@ class PatchAreaRequest(BaseModel):
 class PatchAreaResponse(BaseModel):
     id: str
     name: str
+
+
+class PatchLevelAliasRequest(BaseModel):
+    """``PATCH /areas/{area_id}/levels/{level_number}`` acepta UNICAMENTE el
+    alias (areas-folders-levels §nivel-con-nombre-fijo-y-alias-editable).
+
+    ``model_config = ConfigDict(extra="forbid")``: el NUMERO es la identidad
+    estable del Nivel y el NOMBRE se deriva de ese numero — ninguno de los dos
+    es editable, y `extra="forbid"` convierte mandar `name` (o cualquier otra
+    clave) en un 422 ANTES de que el handler corra, mismo criterio que
+    `AdminPermissionsRequest` usa para el minimo de Admin. Sin `extra="forbid"`
+    (el default de Pydantic v2 es `ignore`), un cliente podria mandar `name` y
+    la API lo ignoraria en silencio en vez de rechazarlo — que es exactamente
+    lo que el escenario "el nombre del nivel no es editable" pide que NO pase.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    alias: str | None = None
+
+
+class PatchLevelAliasResponse(BaseModel):
+    id: str
+    level_number: int
+    alias: str | None = None
 
 
 class CreateSubareaRequest(BaseModel):

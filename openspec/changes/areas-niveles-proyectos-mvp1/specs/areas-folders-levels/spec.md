@@ -131,7 +131,7 @@ MUST NOT heredar ni compartir configuración con el Nivel 1 de otra.
 - **WHEN** se intenta cambiar su nombre vía API
 - **THEN** la operación es rechazada con un error explícito
 - **AND** el nombre sigue derivándose del número
-- _Verificación pytest:_ `test_level_name_is_read_only` — **a crear**
+- _Verificación pytest:_ `test_level_name_is_read_only` (`test_areas_write_surface.py`)
 
 #### Scenario: editar el alias no cambia ningún acceso ni ninguna referencia
 
@@ -139,21 +139,21 @@ MUST NOT heredar ni compartir configuración con el Nivel 1 de otra.
 - **WHEN** un Admin le pone el alias `Gerente`
 - **THEN** los usuarios asignados y los grants siguen resolviendo igual
 - **AND** la clave del Nivel sigue siendo el número 1
-- _Verificación pytest:_ `test_level_alias_has_no_functional_effect` — **a crear**
+- _Verificación pytest:_ `test_level_alias_has_no_functional_effect` (`test_areas_write_surface.py`)
 
 #### Scenario: la configuración del Nivel 1 es independiente entre áreas
 
 - **GIVEN** las áreas `Tecnología` y `Marketing`, ambas con su Nivel 1
 - **WHEN** un Admin otorga acceso `C` al Nivel 1 de `Tecnología`
 - **THEN** el Nivel 1 de `Marketing` sigue sin acceso `C`
-- _Verificación pytest:_ `test_level_config_is_independent_per_area` — **a crear**
+- _Verificación pytest:_ `test_level_config_is_independent_per_area` (`test_areas_write_surface.py`)
 
 #### Scenario: los niveles no se pueden crear ni eliminar
 
 - **GIVEN** un área con sus 3 niveles
 - **WHEN** se intenta crear un Nivel 4 o eliminar el Nivel 2 vía API
 - **THEN** la operación es rechazada
-- _Verificación pytest:_ `test_levels_cannot_be_created_or_deleted` — **a crear**
+- _Verificación pytest:_ `test_levels_cannot_be_created_or_deleted` (`test_areas_write_surface.py`)
 
 ---
 
