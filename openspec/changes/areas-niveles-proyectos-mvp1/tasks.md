@@ -973,22 +973,29 @@ pasa; con `KB_REQUIRE_INTEGRATION=1` un salteo es un fallo.
 
 **PR6-D** — piezas faltantes en pantallas al 100% (6 unidades)
 
-- [ ] D.1 — **BLOQUEADO**: sin acceso a MCP de Figma en esta ejecucion (no figura en las
-      herramientas disponibles del agente pese a que el brief lo asumia vivo). `2448:20195`
-      "nueva fuente - modal" (600x448) no aparece citado en ningun spec/ledger existente
-      (grepeado); el modal migrado (`CreateSourceModal.tsx`) cita OTRO frame,
-      `939:22972` — evidencia de que puede ser una revision V2, exactamente el patron de
-      "los nombres/ids de Figma mienten" que el brief advierte. No se puede auditar
-      tamano/campos sin ver el frame; no se fabrica veredicto.
-- [ ] D.2 — **BLOQUEADO**, mismo motivo que D.1. `2448:7210` "nivel carpeta" ademas trae su
-      propia ambiguedad declarada en el brief (¿vista de solo lectura de A-FE.2/B-FE.2, o
-      pieza aparte / depende de B-BE.5?); sin ver el frame no se puede ni siquiera clasificar
-      cual de las dos es.
-- [ ] D.3 — **BLOQUEADO**, mismo motivo. `2436:48427` "nuevo usuario - modal" (600x508) no
-      es el frame que cita `NewUserModal.tsx` en su propio docstring (`943:23543`, ledger V1)
-      — mismo patron de posible reescritura V2 que D.1.
-- [ ] D.4 — **BLOQUEADO**, mismo motivo. `2437:48742` "usuario - backoffice - row" tampoco es
-      el frame que cita `UserTableRow.tsx` (`943:23527`) — mismo patron.
+- [x] D.1 — **HECHO**. `2448:20195` auditado por screenshot: V2 pivotea el alta a **Área +
+      Tipo de carpeta + CSV**, con cero solapamiento de campos contra el flujo por conector.
+      `NewAreaSourceModal.tsx` (`e2804da`) y cableado al boton de `/sources` (`dba00c9`,
+      decision del usuario: opcion A). **El backend no cambio**: una coleccion ES la tupla
+      (Area, sensibilidad) desde PR1, asi que el selector resuelve a una coleccion y
+      `POST /projects/{project_id}/sources/upload` ya existia.
+- [x] D.2 — **HECHO**. `2448:7210` NO era una vista: es un component set de 3 variantes con
+      icono + texto en gris muted. Atomo `LevelLabel.tsx` (`e2804da`), consumido por
+      `AreaFolderCard` y `ContentAccessMatrix`, donde el array de sensibilidad estaba
+      hardcodeado. **No dependia de `B-BE.5`**, que era la otra mitad de la ambiguedad.
+- [x] D.3 — **HECHO, y parcial a proposito**. Se agrego la sub-linea del checkbox de
+      administrador. Las otras tres divergencias son **ERRORES DE FIGMA**, no deuda de codigo:
+      (a) el bloque "Atencion" promete un email de invitacion que **no existe** —verificado,
+      `api/routers/users.py` no manda ningun mail—; (b) el switch "Activo" es imposible por
+      `users_active_requires_idp_subject`; (c) el campo unico `Nombre` contradice
+      `first_name`/`last_name` del backend. Ninguna se implementa.
+- [ ] D.4 — **BLOQUEADO, y por un motivo DISTINTO al que decia esta entrada.** La auditoria
+      confirmo la divergencia: la fila V2 abre el sujeto en **tres** columnas donde el codigo
+      lo colapsa en **una** (`subjectLabel`). Pero `943:23527` —el frame que
+      `UserTableRow.tsx` cita en su docstring como "verified"— **FUE BORRADO del archivo**, y
+      los rotulos de las dos columnas nuevas no se leen del frame de fila (muestran `-` para
+      un Admin). **Falta el id del frame V2 de la pagina de usuarios.** Y hay que corregir ese
+      docstring: cita como verificado un nodo que ya no existe.
 - [x] D.5 — auditado, **sin divergencia**. `1873:17397` ("tipo=solo nombre", 1572x54) y
       `1875:20292` ("tipo=editar nombre", 1572x54) estan documentados byte a byte en el spec
       vivo `frontend-app-shell` (`navbar-conversation-title-renders-in-left-slot`,
@@ -998,19 +1005,45 @@ pasa; con `KB_REQUIRE_INTEGRATION=1` un salteo es un fallo.
       que el codigo cita — sin senal de reescritura V2 — asi que no hace falta re-mirar el
       frame para concluir paridad. Evidencia ejecutada: `ConversationTitleClient` 11/11 tests
       verdes, sin tocar codigo.
-- [ ] D.6 — **BLOQUEADO**, mismo motivo que D.1/D.3/D.4. `2408:32656` "Opciones agregar
-      proyectos" no aparece citado en ningun spec/ledger existente; no se puede cotejar
-      contra el flujo de alta de proyecto personal sin verlo.
+- [x] D.6 — **HECHO, y el brief apuntaba al componente equivocado.** `2408:32656` no es el
+      alta de proyecto: es el **picker** de "a que proyecto agrego esta conversacion" (UC-P2),
+      con los proyectos existentes listados. Su contraparte real era
+      `AssignConversationToProjectModal.tsx` (modal + `role="radiogroup"`), reemplazada por
+      `ConversationProjectPickerMenu.tsx` (submenu) en `dba00c9`. Cambio de patron de
+      interaccion, no de capacidad.
 
 **PR6-E** — auditoria de Proyectos (4 unidades)
 
-- [ ] E.1 — **BLOQUEADO**: sin acceso a MCP de Figma en esta ejecucion, no se pueden cotejar
-      las 17 piezas de `2392:16823` contra el codigo (el frame en si no esta cacheado en
-      ningun artefacto del repo — grepeado, cero resultados). E.1 es prerequisito de E.2/E.3/E.4:
-      los tres quedan bloqueados en cascada.
-- [ ] E.2 — bloqueado por E.1 (implementacion condicional a un gap que E.1 debia confirmar).
-- [ ] E.3 — bloqueado por E.1, mismo motivo.
-- [ ] E.4 — bloqueado por E.1, mismo motivo.
+- [x] E.1 — **HECHO**. Auditoria de las 23 piezas con el MCP de Figma, **relanzada en un
+      agente `Explore`** porque `sdd-apply` tiene la lista de herramientas acotada y no lo
+      incluye — error de direccion del orquestador, no del agente. Resultado: **4 sin
+      divergencia, 2 duplicados** (`2402:26928` y `2408:32938`, que no son unidades de
+      trabajo) y **13 divergencias reales**, ordenadas por costo.
+- [x] E.2 — **HECHO como SIN DIVERGENCIA**. `2408:32918` contra
+      `RemoveConversationFromProjectDialog.tsx`: estructura, alcance y acciones coinciden, y
+      el titulo del codigo es mas especifico que el generico del frame, a favor del usuario.
+      El cuerpo del frame es **lorem**, asi que la copy del cuerpo es incomparable por diseno,
+      no por falta de acceso.
+- [ ] E.3 — **ABIERTO por DECISION DE DISENO, no por bloqueo tecnico.** `2408:32713` tiene 3
+      items; `ConversationRowMenu.tsx` tiene 5 y es un **superset**: estan todas las
+      capacidades del frame. Lo unico que difiere es el **orden** de "Compartir" vs "Quitar
+      del proyecto", y el docstring del componente ya justifica su orden por ejes (personal →
+      grupal → sale del caller → destructivo). No se cambia sin que alguien decida.
+- [ ] E.4 — **BLOQUEADO por BACKEND, no por Figma.** `2400:26376` es la barra "Nueva consulta
+      para este proyecto". Necesita que `POST /query` acepte el proyecto personal, y
+      `api/schemas/query.py` no tiene ese campo. Ya estaba declarado con esta misma razon en
+      el docstring de `PersonalProjectDetailPanel.tsx`: la auditoria lo **confirmo desde
+      Figma**, no lo descubrio.
+
+> **Trabajo hecho que esta numeracion no cubre.** Los briefs de los ultimos dos batches usaron
+> la numeracion de la AUDITORIA (E.1-E.17), que no mapea 1:1 con esta (E.1-E.4). Ademas de las
+> cajas de arriba se embarcaron, en `e2804da` y `dba00c9`: el atomo `LastUpdatedLabel`, la copy
+> V2 del empty state de consulta, el estilo del modal de nuevo proyecto, la auditoria del
+> dialogo de borrado (ya usaba `bg-destructive`: **Figma pinta verde una accion destructiva** y
+> es el diseno el que esta mal), el modal de renombrar proyecto, la fila de proyecto como card
+> con kebab, la pantalla `/projects` con grilla y orden en cliente, el heading "Consultas" del
+> detalle, y el delta de `sources-management` que declara el alta por conector **retenida sin
+> punto de entrada**.
 
 **PR6-F** — hueco de diseno: **sin unidades a proposito**. No existe frame para el retorno del SSO
 de Google ni para el rechazo por dominio. El spec ya fija la propiedad funcional exigible y declara
