@@ -148,6 +148,29 @@ DESTRUCTIVE_ROUTE_INVENTORY: dict[tuple[str, str], Containment] = {
             "NOT demand a deletion capability. Bounded by RLS over both tables"
         ),
     ),
+    ("DELETE", "/areas/{area_id}"): Containment(
+        mechanism=CAPABILITY,
+        destroys_rows=True,
+        why=(
+            "destroys one Area with its 3 fixed folders and 3 Levels, but ONLY when nothing uses "
+            "it: the handler is fail-closed and answers 409 if a user is assigned to a Level of "
+            "the Area, if a Level of the Area holds any grant as subject, or if a grant from "
+            "ANOTHER Area targets it. It NEVER cascades into content or into resolved access -- "
+            "which is why the radius is one unused Area and not an Area's worth of grants. "
+            "Demands the named permission crear_editar_eliminar_areas"
+        ),
+    ),
+    ("DELETE", "/subareas/{subarea_id}"): Containment(
+        mechanism=CAPABILITY,
+        destroys_rows=True,
+        why=(
+            "destroys one subarea row and nothing else. users.subarea_id goes NULL through ON "
+            "DELETE SET NULL, and access is NOT indexed by subarea, so no subject's resolved "
+            "access changes -- verified by the R1 risk lens over this diff, which read the SQL "
+            "set and confirmed the handler touches neither level_area_access nor users.level_id. "
+            "Demands the named permission crear_editar_subareas"
+        ),
+    ),
 }
 
 
