@@ -32,7 +32,7 @@ descartar `subareas`).
 - **WHEN** se la vuelve a leer en otra sesión
 - **THEN** su scope sigue siendo General
 - **AND** la respuesta lo expone como un valor, no como una ausencia de área
-- _Verificación pytest:_ `test_conversation_scope_general_is_persisted` — **a crear**
+- _Verificación pytest:_ comparte propiedad con `test_query_persists_the_scope_that_authorized_the_request` (`test_query_persists_turn.py`): lee `scope_kind` directo de la fila por SQL — una lectura ajena al request que escribio, que es exactamente 'no derivarse'
 
 #### Scenario: no existe un área ficticia llamada General
 
@@ -121,7 +121,7 @@ casos distintos y MUST NOT colapsarse.
 - **WHEN** envía una consulta scopeada explícitamente a `Marketing`
 - **THEN** la respuesta es 403
 - **AND** no se ejecuta ninguna búsqueda
-- _Verificación pytest:_ `test_query_on_unauthorized_area_is_forbidden` — **a crear**
+- _Verificación pytest:_ `test_query_on_unauthorized_area_is_forbidden`
 
 #### Scenario: el selector de área no ofrece áreas sin ninguna carpeta habilitada
 
