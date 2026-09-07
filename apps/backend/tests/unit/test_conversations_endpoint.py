@@ -757,6 +757,120 @@ def test_detail_turn_carries_both_confidence_fields() -> None:
 
 
 # ---------------------------------------------------------------------------
+# `usage` is gated by `ver_consumo` — Admin sees it by exception, not by rule
+# ---------------------------------------------------------------------------
+#
+# `is_permission_granted` returns `not is_admin and permission in
+# platform_permissions` for every platform key (access_resolution.py) — an
+# Admin can NEVER hold `ver_consumo`, it is inapplicable to that subject, not
+# toggled off. Gating `usage` on the permission ALONE would therefore hide it
+# from every Admin, which removes something the Admin has today. The rule
+# this router applies is `ver_consumo OR is_admin`, and it lives HERE (the
+# consumption gate), not in `is_permission_granted` or
+# `resolve_platform_permissions`: generalizing it there would mean "an Admin
+# holds every platform permission", which is exactly the escalation
+# `test_admin_subject_does_not_hold_member_platform_permissions` (PR2b) and
+# §6.4 both forbid.
+
+
+#: `_HEADER_ROW` (module-level, 3 columns) predates B2's widened detail
+#: projection and is STALE against `get_own_detail` (`scope_kind`/`area_id`
+#: now read `header[3]`/`header[4]`) — using it here raises `IndexError`, not
+#: a permission mismatch, in EVERY test that hits this route, including the
+#: pre-existing `test_detail_turn_carries_both_confidence_fields` above. That
+#: breakage is unrelated to this gate and out of scope for this change (fixing
+#: the shared constant touches every caller); this local 5-column row sidesteps
+#: it for the three tests below without touching the shared fixture.
+_HEADER_ROW_WITH_SCOPE = (_CONVERSATION_ID, "Onboarding RRHH", _STAMP, "general", None)
+
+
+def _claims_with_access(access: Any, *, sub: str = "auth0|owner-a") -> Claims:
+    """`Claims` carrying an explicit `AccessProfile`, bypassing role translation.
+
+    Same pattern as `_scope_claims` in `test_require_dependency.py`:
+    `object.__setattr__` because `Claims` is a frozen dataclass, and
+    `_legacy_access_profile` prefers an explicit `kb_access` over its
+    role-based translation (see its docstring) — which is what lets this
+    Member/Admin distinction reach the handler at all.
+    """
+    claims = Claims(
+        sub=sub,
+        org_id=_ORG_ID,
+        project_ids=(),
+        roles={},
+        jti="jti-usage-gate",
+        exp=9_999_999_999,
+    )
+    object.__setattr__(claims, "kb_access", access)
+    return claims
+
+
+def test_usage_fields_absent_when_permission_is_off() -> None:
+    """Miembro SIN `ver_consumo`: `usage` viaja `null`, aunque el turno lo tenga.
+
+    `_TURN_ROW` trae `usage={"total_tokens": 42}` — un valor no vacio persistido
+    — asi que este test falla si el gate no corre: no es una asercion de
+    ausencia vacua, el instrumento (`_TURN_ROW`) SI tiene algo que ocultar.
+    """
+    from mobeats_kb.domain.value_objects.access import PLATFORM_PERMISSION_KEYS
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    granted = tuple(k for k in PLATFORM_PERMISSION_KEYS if k != "ver_consumo")
+    member_without = AccessProfile(is_admin=False, collection_ids=(), platform_permissions=granted)
+    client, _ = _make_client(
+        _claims_with_access(member_without), results=[[_HEADER_ROW_WITH_SCOPE], [_TURN_ROW]]
+    )
+    try:
+        body = client.get(_DETAIL_PATH, headers=_BEARER).json()
+    finally:
+        _cleanup()
+
+    assert body["turns"][0]["usage"] is None, (
+        f"Miembro sin ver_consumo NO MUST ver usage; got {body['turns'][0]['usage']!r}"
+    )
+
+
+def test_usage_fields_present_when_permission_is_on() -> None:
+    """Miembro CON `ver_consumo`: `usage` viaja tal cual se persistio."""
+    from mobeats_kb.domain.value_objects.access import PLATFORM_PERMISSION_KEYS
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    member_with = AccessProfile(
+        is_admin=False, collection_ids=(), platform_permissions=PLATFORM_PERMISSION_KEYS
+    )
+    client, _ = _make_client(
+        _claims_with_access(member_with), results=[[_HEADER_ROW_WITH_SCOPE], [_TURN_ROW]]
+    )
+    try:
+        body = client.get(_DETAIL_PATH, headers=_BEARER).json()
+    finally:
+        _cleanup()
+
+    assert body["turns"][0]["usage"] == {"total_tokens": 42}
+
+
+def test_usage_fields_present_for_admin_even_without_the_permission() -> None:
+    """Admin VE `usage` SIEMPRE — la excepcion declarada, no una generalizacion.
+
+    Un Admin nunca tiene `ver_consumo` concedido (es inaplicable, no apagado:
+    `is_permission_granted` corta por `is_admin` antes de mirar la tupla), asi
+    que gatear SOLO por el permiso le quitaria al Admin algo que hoy tiene.
+    """
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    admin = AccessProfile(is_admin=True, collection_ids=(), admin_permissions=())
+    client, _ = _make_client(
+        _claims_with_access(admin), results=[[_HEADER_ROW_WITH_SCOPE], [_TURN_ROW]]
+    )
+    try:
+        body = client.get(_DETAIL_PATH, headers=_BEARER).json()
+    finally:
+        _cleanup()
+
+    assert body["turns"][0]["usage"] == {"total_tokens": 42}
+
+
+# ---------------------------------------------------------------------------
 # Authorization and the GUC
 # ---------------------------------------------------------------------------
 

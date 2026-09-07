@@ -376,6 +376,36 @@ def test_named_permissions_do_not_imply_each_other() -> None:
         ), f"{key} no tiene fila y se concedio de todas formas"
 
 
+@pytest.mark.parametrize("permission", PLATFORM_PERMISSION_KEYS)
+def test_every_platform_permission_has_a_negative_case(permission: str) -> None:
+    """Cada clave de ``PLATFORM_PERMISSION_KEYS`` tiene su propio caso negativo.
+
+    Parametrizado sobre la TUPLA del catalogo, no sobre 5 claves escritas a
+    mano: si manana aparece una sexta, este test la exige automaticamente en
+    vez de quedarse callado por no conocerla. Cierra el item pendiente de
+    ``areas-niveles-proyectos-mvp1`` — la variante de
+    ``test_named_permissions_do_not_imply_each_other`` que faltaba
+    generalizar.
+
+    Para CADA clave: concedida SOLA da ``True`` para ella misma, y las otras
+    N-1 (concedidas TAMBIEN, para que la ausencia de jerarquia se pruebe con
+    las demas presentes, no ausentes) dan ``False`` para la clave bajo prueba.
+    """
+    others = tuple(k for k in PLATFORM_PERMISSION_KEYS if k != permission)
+    assert is_permission_granted(
+        permission=permission,
+        platform_permissions=(permission,),
+        admin_permissions=(),
+        is_admin=False,
+    ), f"{permission} concedido en solitario MUST dar True"
+    assert not is_permission_granted(
+        permission=permission,
+        platform_permissions=others,
+        admin_permissions=(),
+        is_admin=False,
+    ), f"{permission} SIN su propia fila (con las otras {len(others)} concedidas) MUST dar False"
+
+
 def test_admin_subject_does_not_hold_member_platform_permissions() -> None:
     """Ejes DISJUNTOS: el sujeto Admin no obtiene un permiso de plataforma por serlo.
 

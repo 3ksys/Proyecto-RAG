@@ -1424,6 +1424,8 @@ def _make_scope_app(
             "scope_kind": authorized.scope.kind,
             "area_id": authorized.scope.area_id,
             "collection_ids": list(authorized.collection_ids),
+            "is_admin": authorized.profile.is_admin,
+            "platform_permissions": list(authorized.profile.platform_permissions),
         }
 
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
@@ -1465,6 +1467,35 @@ def test_require_scope_hands_the_authorized_set_to_the_handler() -> None:
 
     assert response.status_code == 200, response.text
     assert response.json()["collection_ids"] == ["col-A", "col-B"]
+
+
+def test_authorized_scope_exposes_the_resolved_profile() -> None:
+    """`AuthorizedScope.profile` MUST be the SAME `AccessProfile` `_dep` already
+
+    resolved to authorize — not a second lookup, not omitted.
+
+    `require_scope()`'s `_dep` receives `profile: AccessProfile =
+    Depends(get_current_access_profile)` and uses it to call
+    `rbac.authorize_scope(profile=profile, ...)`, but used to DISCARD it when
+    building `AuthorizedScope(claims=..., scope=..., collection_ids=...)`. A
+    caller that needs the profile (e.g. to gate a platform permission like
+    `ver_consumo`) had no way to reach it without re-resolving `AccessProfile`
+    a second time in the handler — a second source of the same truth this
+    dependency exists to avoid. This proves the field is populated with the
+    Admin subject, whose `platform_permissions` is always empty by the
+    subjects-are-disjoint invariant (`is_permission_granted`).
+    """
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    admin_access = AccessProfile(is_admin=True, collection_ids=(), admin_permissions=())
+    app, _ = _make_scope_app(claims_to_return=_scope_claims(access=admin_access))
+    with TestClient(app) as client:
+        response = client.post("/scoped", json={"scope_kind": "general"}, headers=_BEARER)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["is_admin"] is True
+    assert body["platform_permissions"] == []
 
 
 def test_require_scope_rejects_an_unknown_discriminator_with_403_not_500() -> None:
