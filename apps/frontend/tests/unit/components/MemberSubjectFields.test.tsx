@@ -33,6 +33,7 @@ const AREAS: Area[] = [
     name: "Marketing",
     levels: [{ id: "l-mkt-1", level_number: 1, alias: null }],
     subareas: [],
+    folders_linked_count: 0,
   },
   {
     id: "a-tech",
@@ -45,6 +46,7 @@ const AREAS: Area[] = [
       { id: "s-datos", name: "Datos" },
       { id: "s-plataforma", name: "Plataforma" },
     ],
+    folders_linked_count: 0,
   },
 ];
 

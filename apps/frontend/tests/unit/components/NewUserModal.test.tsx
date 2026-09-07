@@ -43,6 +43,7 @@ const AREAS: Area[] = [
       { id: "l-tech-2", level_number: 2, alias: "Jefatura" },
     ],
     subareas: [{ id: "s-plataforma", name: "Plataforma" }],
+    folders_linked_count: 0,
   },
 ];
 

@@ -63,6 +63,7 @@ const CATALOG: ListAreasResponse = {
       // Vacío A PROPÓSITO: `subareas` no tiene ningún escritor todavía, así que
       // hoy este es el caso NORMAL en todo despliegue.
       subareas: [],
+      folders_linked_count: 2,
     },
     {
       id: "a-tech",
@@ -72,6 +73,7 @@ const CATALOG: ListAreasResponse = {
         { id: "l-tech-2", level_number: 2, alias: "Jefatura" },
       ],
       subareas: [{ id: "s-plataforma", name: "Plataforma" }],
+      folders_linked_count: 3,
     },
   ],
 };
@@ -100,7 +102,15 @@ describe("useAreas", () => {
   it("test_use_areas_keeps_an_area_without_subareas_and_without_levels", async () => {
     const { apiClient } = await import("@/lib/api/client");
     const sparse: ListAreasResponse = {
-      areas: [{ id: "a-nueva", name: "Área nueva", levels: [], subareas: [] }],
+      areas: [
+        {
+          id: "a-nueva",
+          name: "Área nueva",
+          levels: [],
+          subareas: [],
+          folders_linked_count: 0,
+        },
+      ],
     };
     vi.mocked(apiClient).mockResolvedValueOnce(sparse);
 

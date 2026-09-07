@@ -830,10 +830,71 @@ export interface Area {
   name: string;
   levels: AreaLevel[];
   subareas: AreaSubarea[];
+  /**
+   * PR6-A-BE addendum (api-endpoints §get-areas-catalogo-asignable-con-niveles-y-subareas,
+   * "cada Área lleva su estado de conexión de carpetas"). 0-3, cuántas de las 3
+   * carpetas fijas tienen `drive_link` no nulo. NUNCA el link ni la sensibilidad
+   * de cada carpeta — ese detalle es del endpoint de detalle de Área, que no
+   * existe todavía (ver `AreasList.tsx`/`AreaDetail.tsx` para el gap documentado).
+   */
+  folders_linked_count: number;
 }
 
 export interface ListAreasResponse {
   areas: Area[];
+}
+
+// ---------------------------------------------------------------------------
+// PR6-A-BE — superficie de escritura de Areas/Subareas/carpetas (PR6-A-FE la consume)
+// ---------------------------------------------------------------------------
+
+/** Body de `POST /areas` (UC-A1). Mirrors `CreateAreaRequest`. */
+export interface CreateAreaRequest {
+  name: string;
+}
+
+/** Una de las 3 carpetas fijas devueltas por `POST /areas`. Mirrors `AreaFolderOut`. */
+export interface AreaFolderOut {
+  id: string;
+  sensitivity: string;
+  drive_link: string | null;
+}
+
+/** Response de `POST /areas` — el Area con sus 3 carpetas y 3 Niveles. Mirrors `CreateAreaResponse`. */
+export interface CreateAreaResponse {
+  id: string;
+  name: string;
+  folders: AreaFolderOut[];
+  levels: AreaLevel[];
+}
+
+/** Body de `POST /areas/{area_id}/subareas` (UC-A3). Mirrors `CreateSubareaRequest`. */
+export interface CreateSubareaRequest {
+  name: string;
+}
+
+/** Response de alta/edición de Sub-área. Mirrors `SubareaWriteOut`. */
+export interface SubareaWriteResponse {
+  id: string;
+  area_id: string;
+  name: string;
+}
+
+/**
+ * Body de `PUT /areas/{area_id}/folders/{sensitivity}/link` (UC-A2). Mirrors
+ * `PutFolderLinkRequest`. MUST NOT validar accesibilidad de Drive — declarado
+ * fuera de alcance (`areas-folders-levels`).
+ */
+export interface PutFolderLinkRequest {
+  drive_link: string;
+}
+
+/** Response de `PUT /areas/{area_id}/folders/{sensitivity}/link`. Mirrors `PutFolderLinkResponse`. */
+export interface PutFolderLinkResponse {
+  id: string;
+  area_id: string;
+  sensitivity: string;
+  drive_link: string;
 }
 
 // ---------------------------------------------------------------------------

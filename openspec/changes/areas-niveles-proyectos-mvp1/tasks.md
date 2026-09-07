@@ -866,12 +866,24 @@ pasa; con `KB_REQUIRE_INTEGRATION=1` un salteo es un fallo.
 
 **PR6-A-FE** — pantallas de Areas (6 unidades)
 
-- [ ] A-FE.1
-- [ ] A-FE.2
-- [ ] A-FE.3
-- [ ] A-FE.4
-- [ ] A-FE.5
-- [ ] A-FE.6
+- [x] A-FE.1 — `AreasList.tsx` + `app/(app)/areas/page.tsx`, `useAreas` extendido
+      (tipo `Area.folders_linked_count`), `lib/areas/areasFilter.ts`. 9/9 tests
+      (`AreasList.test.tsx`), buscador + filtro por estado de conexion + columna
+      "Estado de conexion" verificados.
+- [x] A-FE.2 — `AreaDetail.tsx` + `app/(app)/areas/[areaId]/page.tsx`. 6/6 tests
+      (`AreaDetail.test.tsx`). **Gap de backend reportado**: no existe ningun
+      endpoint que exponga el estado VINCULADA/PENDIENTE de una carpeta
+      individual (`GET /areas` lo excluye a proposito — api-endpoints:814-816 —
+      y no hay `GET /areas/{area_id}` ni `.../folders` en `areas.py`); las 3
+      tarjetas se renderizan con `linked=false` fijo (placeholder honesto, ver
+      docstring de `AreaDetail.tsx`/`AreaFolderCard.tsx`) hasta que se agregue
+      esa unidad de backend.
+- [x] A-FE.3 — `NewAreaModal.tsx`. 10/10 tests (`NewAreaModal.test.tsx`).
+- [x] A-FE.4 — `NewSubareaModal.tsx`. 5/5 tests (`NewSubareaModal.test.tsx`).
+- [x] A-FE.5 — `LinkFolderModal.tsx`, 3 estados por prop `state`. 6/6 tests
+      (`LinkFolderModal.test.tsx`).
+- [x] A-FE.6 — `EditFolderModal.tsx`, mismo `PUT` que A-FE.5 via `useLinkFolder.ts`
+      compartido. 6/6 tests (`EditFolderModal.test.tsx`).
 
 **PR6-B-FE** — pantallas de Roles y permisos (4 unidades)
 
