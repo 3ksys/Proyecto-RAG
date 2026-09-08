@@ -89,6 +89,9 @@ Chain strategy: stacked-to-main
 - [ ] 3.6 NEW guard: `test_personal_projects_do_not_live_under_the_collection_namespace`.
 - [ ] 3.7 Re-point 75 backend tests (19 files, ordered list) to `/collections/`; rewrite (not rename) `test_no_conversation_route_remains_under_the_projects_prefix`→`..._collections_prefix` and `test_the_nested_conversation_routes_are_gone`→`test_no_conversation_route_is_nested_under_collections` (new body, not just name).
 - [ ] 3.8 ARQ/IdP exemptions: confirm zero `collection_id`/`collection_ids` introduced in queue payload or `Claims`.
+- [ ] 3.9 The deferred COLLECTION-sense identifiers, together with their ripple (deferred from PR1 and PR2 because their call sites live outside those batches): the `ProjectId` value object (`domain/value_objects/ids.py:32`, ~26 uses across 10 files) and the `Conversation.project_id` dataclass field (`domain/entities/conversation.py:94`, which maps to the column `conversations.collection_id`). Both are the COLLECTION.
+- [ ] 3.10 The `Conversation.project_id` ripple, enumerated so it is not rediscovered mid-batch: `api/routers/query.py:328` constructs `Conversation(project_id=None)` by KEYWORD, so the rename breaks it at runtime, not at import. Plus 4 test files outside batch B's scope: `test_conversation_entity.py`, `test_conversation_repository_port.py`, `test_conversation_persistence_rls.py`, `test_collections_rename_downgrade_guard.py`.
+- [ ] 3.11 Guard the sibling that must NOT move: `ConversationSummary.project_id` (port `:230`) and `ConversationSummaryOut.project_id` (`api/schemas/conversations.py:110`) are the PERSONAL project and are ON THE WIRE. After 3.9/3.10, re-grep to confirm both still read `project_id`.
 
 ## Phase 4 (PR3b, frontend wire — same atomic PR as Phase 3)
 
