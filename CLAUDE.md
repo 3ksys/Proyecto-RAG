@@ -12,9 +12,21 @@ Los hechos viven en otro lado y no se duplican acá:
 
 ## Velocidad — premisa nº 1 (decidido 2026-08-21, con medición)
 
-Medido sobre **4 días y 21 cambios**: 28 h de wall clock de agentes, 15,5 M de tokens
-(`openspec/metrics/sdd-cycle-times.jsonl`). Reparto post-ajuste: **apply 62,7%**, verify/gates 16%,
-corrección 7,6%, review 7,2%, planificación 6,5%.
+Hay **dos mediciones**, de poblaciones distintas, y por eso no se promedian:
+
+| Medición | Población | apply | corrección | review | planificación |
+|---|---|---|---|---|---|
+| 2026-08-21 | 4 días, 21 cambios, 28 h | 62,7% | 7,6% | 7,2% | 6,5% |
+| 2026-09-08 | 1 ciclo Grande, 124 filas, 62,7 h | **68,1%** | **15,7%** | 2,2% | 7,0% |
+
+**El porcentaje vigente NO se escribe acá, se consulta en el ledger** — misma regla que
+para las palancas, y por el mismo motivo: van cuatro cifras de este archivo que se
+pudrieron entre que se escribieron y que alguien las usó. Lo que sí es robusto y no
+depende de la población está abajo.
+
+Que la corrección subiera de 7,6% a 15,7% **no es una regresión**: es lo que cuesta que el
+review encuentre cosas. En la línea base no había corrección porque el review no encontraba
+nada.
 
 Lo que el ajuste consiguió: **planificación cayó de 26,1% a 6,5%** — son los tres carriles
 salteando `propose` y `design`. Esa ganancia ya está cobrada.
@@ -204,6 +216,22 @@ alguien se acuerde:
   fecha de corte no tiene un effort atribuible. Verificado que corta de verdad, no que esté de
   adorno.
 
+**El wall clock de una fila puede mentir, y hay un chequeo que lo delata.** Un mismo `task-id`
+puede notificar **dos veces**, y la segunda cronometra un bucle de espera muerto: el reloj se
+infla y el conteo de tokens no. Por eso `task metrics:health` reporta las filas cuyo
+**tokens/minuto** cae por debajo de **un tercio de la mediana de su fase**.
+
+El cociente sirve porque es una **tasa de generación**: los tokens de razonamiento se producen
+en serie igual que los visibles, así que no debería moverse mucho entre filas de la misma fase.
+Cuando se mueve 3×, lo que cambió es el denominador. Medido el 2026-09-08: `apply` en `high`
+parecía costar **4× más** que en `medium` —y habría sido el hallazgo del informe— hasta que el
+cociente mostró 2.129 contra 6.299 tok/min. No era trabajo más duro, era reloj inflado; en
+`spec`, donde el par está sano, los dos efforts difieren 10%.
+
+**No es un gate**: una fila genuinamente lenta existe. Se reporta y se decide. Y el umbral sale
+del dato, no de la intuición: nueve de once fases tienen su piso entre 0,40 y 0,83 de su propia
+mediana, y solo las filas ya identificadas como infladas bajan a 0,17.
+
 **El estado actual no se escribe acá: se consulta con `task metrics:health`.** Los dos números que
 estaban en este párrafo se pusieron rancios, que es lo que le pasa a toda medición escrita como
 prosa. Al re-medirlos el 2026-09-02: el de `effort` se reproducía exacto (7 sobre las primeras 107
@@ -255,7 +283,7 @@ los tokens de razonamiento se generan en serie.
 |---|---|---|
 | `explore` | `medium` | Domina el I/O: leer archivos y grepear. Pensar mas no acelera leer |
 | `propose` | `high` | Decide alcance y encuadre, y un encuadre malo se paga en todas las fases siguientes |
-| `spec` | `medium` | Redacta requirements de un alcance ya decidido |
+| `spec` | `medium` | **MEDIDO, no hipótesis** (2026-09-08): `high` cuesta **46% más** de wall clock (14,2 contra 9,7 min/fila) con tasas de generación compatibles, n=6 y n=14. Es la única celda del ciclo con n≥3 de los dos lados |
 | `design` | `high` | Es la fase de decidir. Es donde el effort rinde |
 | `tasks` | `medium` | Parte en unidades un diseno ya resuelto |
 | `apply` | `medium` | "Escribi el codigo que las tareas describen" |
