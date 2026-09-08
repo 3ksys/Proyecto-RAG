@@ -677,7 +677,7 @@ El *por qué* de cada decisión está en su
 | `rotate:valkey-dev` | `deploy.yml` | manual | rota el `auth_token` de ElastiCache: túnel SSM + [`scripts/rotate-valkey-token.sh`](../../scripts/rotate-valkey-token.sh). `needs: []` para no heredar los gates manuales de stages previos; el `when: manual` **es** la confirmación (el script corre con `--yes`) |
 | `qa-gate` · `deploy-prod` | `deploy.yml` | — | ⏳ **placeholders** |
 
-`kubectl` está pineado al minor del cluster (`stable-1.34.txt`, respeta la skew policy ±1).
+`kubectl` está pineado al minor del cluster (`stable-1.35.txt`, respeta la skew policy ±1).
 El deploy no usa bastion: descubre un jump host del cluster por tag `eks:cluster-name` + `SSM Online`
 y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 

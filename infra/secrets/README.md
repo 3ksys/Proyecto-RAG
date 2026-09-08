@@ -5,7 +5,7 @@ de la base (`alembic upgrade head` → schema + `CREATE EXTENSION vector`) contr
 
 | Campo | Valor |
 |-------|-------|
-| Cluster | `mobeats-kb-dev` (K8s 1.34, us-east-1, cuenta `828876761290`) |
+| Cluster | `mobeats-kb-dev` (K8s 1.35, us-east-1, cuenta `828876761290`) |
 | Namespace de la app | `mobeats-kb-dev` |
 | Ejecución | **manual desde CloudShell** vía túnel SSM (el runner de CI no llega al endpoint privado) |
 | Orden | RDS ✅ → **ExternalSecrets → migración** → (Fase E: app) |

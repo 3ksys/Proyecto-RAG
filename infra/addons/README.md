@@ -1,6 +1,6 @@
 # Add-ons del cluster EKS — Fase C (B8)
 
-Instala los 3 add-ons del cluster `mobeats-kb-dev` (K8s 1.34, us-east-1, cuenta 828876761290):
+Instala los 3 add-ons del cluster `mobeats-kb-dev` (K8s 1.35, us-east-1, cuenta 828876761290):
 
 | Orden | Add-on | Chart | Versión | Para qué |
 |------|--------|-------|---------|----------|

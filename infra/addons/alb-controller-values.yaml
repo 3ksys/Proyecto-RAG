@@ -1,5 +1,5 @@
 # values - AWS Load Balancer Controller (chart eks/aws-load-balancer-controller 3.4.0)
-# Cluster: mobeats-kb-dev | K8s 1.34 | region us-east-1 | cuenta 828876761290
+# Cluster: mobeats-kb-dev | K8s 1.35 | region us-east-1 | cuenta 828876761290
 # IRSA: el rol YA existe (terraform: infra/terraform/addons-irsa.tf -> alb_controller_irsa).
 #
 # OJO CRDs: el chart NO instala los CRDs (TargetGroupBinding, IngressClassParams) con

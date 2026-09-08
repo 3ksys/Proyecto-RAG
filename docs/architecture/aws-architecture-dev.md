@@ -7,7 +7,7 @@
 | Entorno | **dev** (single-AZ) |
 | Cuenta AWS | `828876761290` |
 | Región | `us-east-1` |
-| Cluster | `mobeats-kb-dev` (EKS 1.34, endpoint privado) |
+| Cluster | `mobeats-kb-dev` (EKS 1.35, endpoint privado) |
 | Bloque | B8 — Deploy AWS |
 
 > 🖱️ **Diagrama interactivo** (servicios clickeables con detalle funcional + desglose de costos):
@@ -99,7 +99,7 @@ flowchart TB
 
 | Servicio | Sizing / tipo | Función | Notas |
 |----------|---------------|---------|-------|
-| **Amazon EKS** | Control plane, K8s 1.34, endpoint **privado** | Orquestación. Acceso por túnel SSM | `endpoint_public_access=false` |
+| **Amazon EKS** | Control plane, K8s 1.35, endpoint **privado** | Orquestación. Acceso por túnel SSM | `endpoint_public_access=false` |
 | **Managed Node Group** | 1× `m7g.large` (Graviton arm64, 2 vCPU/8 GiB), desired 1 / min 1 / max 3 | Corre todos los pods + add-ons. SSM habilitado (jump host al endpoint privado) | arm64 debe matchear la imagen arm64 del runner |
 | **api** (FastAPI) | pod · 1 réplica | Sirve `/query`, `/validate`, `/sources`. RAG in-process (query_analyzer → retriever → reranker → generator/validator). Valida el **token de sesión propio** (RS256, por `kid`) y resuelve la identidad contra RDS en cada request | IRSA → Bedrock/S3/OpenSearch |
 | **worker** (Arq) | pod · 1 réplica | Ingesta async: S3 → parse (PDF/DOCX/TXT/MD/JSON/XLSX/CSV — 7 tipos, el registry de `parser_factory.py` es la fuente) → chunk → embed (Cohere) → persist (pgvector) → index (OpenSearch). Cola vía Valkey | Retry + dead-letter |

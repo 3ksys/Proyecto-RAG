@@ -41,8 +41,9 @@ deploy:dev:
     CLUSTER_NAME: mobeats-kb-dev
     NAMESPACE: mobeats-kb-dev
     RELEASE: mobeats-kb
-    # kubectl pineado al MINOR del cluster (skew ±1). Bumpear al subir el cluster.
-    K8S_MINOR: "1.34"
+    # kubectl pineado al MINOR del cluster (skew ±1). DEBE igualar `kubernetes_version`
+    # de `infra/terraform/envs/dev.tfvars`; ver el comentario largo en `addons.yml`.
+    K8S_MINOR: "1.35"
     HELM_VERSION: v3.16.4
     LOCAL_PORT: "6443"
     # kubeconfig AISLADO por job (evita contaminación de estado entre corridas del runner).
@@ -345,7 +346,7 @@ rotate:valkey-dev:
     AWS_DEFAULT_REGION: us-east-1
     CLUSTER_NAME: mobeats-kb-dev
     ENVIRONMENT: dev
-    K8S_MINOR: "1.34"
+    K8S_MINOR: "1.35"
     TF_VERSION: "1.15.0"
     LOCAL_PORT: "6443"
     KUBECONFIG: "$CI_PROJECT_DIR/.kube/config"
@@ -461,7 +462,7 @@ reset:dev-wipe:
     CLUSTER_NAME: mobeats-kb-dev
     NAMESPACE: mobeats-kb-dev
     RELEASE: mobeats-kb
-    K8S_MINOR: "1.34"
+    K8S_MINOR: "1.35"
     HELM_VERSION: v3.16.4
     LOCAL_PORT: "6443"
     KUBECONFIG: "$CI_PROJECT_DIR/.kube/config"
@@ -645,7 +646,7 @@ reset:dev-seed:
     CLUSTER_NAME: mobeats-kb-dev
     NAMESPACE: mobeats-kb-dev
     RELEASE: mobeats-kb
-    K8S_MINOR: "1.34"
+    K8S_MINOR: "1.35"
     HELM_VERSION: v3.16.4
     LOCAL_PORT: "6443"
     KUBECONFIG: "$CI_PROJECT_DIR/.kube/config"
@@ -778,7 +779,7 @@ logs:worker-dev:
     AWS_DEFAULT_REGION: us-east-1
     CLUSTER_NAME: mobeats-kb-dev
     NAMESPACE: mobeats-kb-dev
-    K8S_MINOR: "1.34"
+    K8S_MINOR: "1.35"
     LOCAL_PORT: "6443"
     KUBECONFIG: "$CI_PROJECT_DIR/.kube/config"
     TAIL: "300"

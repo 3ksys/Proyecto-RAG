@@ -1,5 +1,5 @@
 # values - aws-ebs-csi-driver chart 2.62.0 (appVersion 1.62.0)
-# Cluster: mobeats-kb-dev | K8s v1.34 | us-east-1 | cuenta 828876761290
+# Cluster: mobeats-kb-dev | K8s v1.35 | us-east-1 | cuenta 828876761290
 # IRSA: el rol YA existe (terraform: infra/terraform/addons-irsa.tf -> ebs_csi_irsa).
 #       Solo anotamos el SA con el role-arn. Rol = mobeats-kb-dev-ebs-csi-irsa.
 #

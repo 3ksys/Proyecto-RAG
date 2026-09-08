@@ -30,9 +30,14 @@ addons:preflight:
     AWS_DEFAULT_REGION: us-east-1
     # = terraform output eks_cluster_name
     CLUSTER_NAME: mobeats-kb-dev
-    # kubectl pineado al MINOR del cluster (skew policy de K8s: ±1 minor). Al subir el
-    # cluster de versión, bumpear acá. stable-1.34.txt = último patch de 1.34.
-    K8S_MINOR: "1.34"
+    # kubectl pineado al MINOR del cluster (skew policy de K8s: ±1 minor).
+    #
+    # ESTE VALOR DEBE IGUALAR `kubernetes_version` de `infra/terraform/envs/dev.tfvars`.
+    # Al subir el cluster hay que bumpearlo acá Y en los otros jobs que lo declaran
+    # (`deploy.yml`, 5 veces). Con el upgrade a 1.35 quedó desalineado y no rompió,
+    # porque la skew tolera un minor de diferencia: lo que rompe es el upgrade
+    # SIGUIENTE, que deja dos de diferencia. `stable-<minor>.txt` = último patch.
+    K8S_MINOR: "1.35"
   id_tokens:
     GITLAB_OIDC_TOKEN:
       aud: sts.amazonaws.com

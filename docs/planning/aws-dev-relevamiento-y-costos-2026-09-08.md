@@ -155,7 +155,7 @@ derivada de junio no representa nada**.
 
 | Línea | dev | Nota |
 |---|---:|---|
-| EKS control plane | 68,45 | $0,10/h fijo. **Trampa con fecha:** el cluster corre **1.34**, cuyo soporte estándar termina el **1-dic-2026** (verificado en consola, 2026-09-08). Después de esa fecha pasa a *extended support*: **$0,60/h, 6× el precio** — el control plane salta de ~$73 a ~$438/mes. Los comentarios del IaC (`infra/terraform/variables.tf:24-25`, `envs/dev.tfvars:15`, `modules/eks/variables.tf:11`) todavía razonan sobre 1.33 y su fecha ya pasó. **Mantener la versión al día es una línea del presupuesto, no higiene** |
+| EKS control plane | 68,45 | $0,10/h fijo. **Trampa con fecha, detectada y resuelta el 2026-09-08.** El cluster corría **1.34**, cuyo soporte estándar terminaba el **1-dic-2026**: a partir de ahí pasaba a *extended support* a **$0,60/h — 6× el precio**, o sea de ~$73 a ~$438/mes. Se subió a **1.35** el mismo día, así que la línea sigue a $0,10/h. **Lo reutilizable no es la fecha, es la regla**: mantener la versión dentro del standard support es una línea del presupuesto, no higiene, y la fecha de corte de cada versión se consulta en EKS en vez de escribirse en un comentario — los del IaC razonaban sobre 1.33 con una fecha ya vencida, y por eso se reescribieron con la regla |
 | NAT Gateway (horas) | ~33 | Decisión binaria: 1 o 2 gateways. No depende de usuarios |
 | Route 53, KMS, ECR | ~1,5 | Ruido |
 
