@@ -3,16 +3,19 @@
 | Campo | Valor |
 |---|---|
 | Fecha | **2026-09-08** |
-| Versión | **1.0.0 — estimación inicial** |
+| Versión | **1.1.0 — estimación de INFRAESTRUCTURA** |
 | Región | `us-east-1` |
 | VPC destino | **`tekiio-prod-vpc`** (`vpc-0d505bbc164657166`, `10.2.0.0/16`) — ya existe |
 | Base de precios | **La factura real de agosto 2026** donde el servicio es el mismo que en dev; precio de lista donde el tamaño cambia. Cada línea dice cuál usa |
 | Relevamiento de origen | [`aws-dev-relevamiento-y-costos-2026-09-08.md`](aws-dev-relevamiento-y-costos-2026-09-08.md) |
 
-> **Estado: estimación inicial.** La línea de LLM es **provisoria por decisión explícita** — se
-> refina midiendo contra fuentes ya ingestadas y probando modelos. Las líneas de infraestructura
-> son firmes en su método, pero **tres de ellas dependen de decisiones que todavía no se tomaron**
-> y están marcadas como tales.
+> **Alcance: solo infraestructura.** El costo de **modelos NO se cotiza en esta versión**
+> (decisión del usuario, 2026-09-08): está en revisión y se están evaluando alternativas antes
+> de comprometer ese gasto. **El total de abajo NO es el costo del ambiente** — le falta una
+> línea que muy probablemente sea la mayor de todas. Ver §3.2.
+>
+> Las líneas de infraestructura son firmes en su método, pero **tres dependen de decisiones que
+> todavía no se tomaron** y están marcadas como tales.
 
 ---
 
@@ -82,30 +85,34 @@ barata de toda la tabla.
 | S3, ECR, KMS, Secrets, Route 53 | | ~12,00 | Medido en dev, con margen |
 | **Subtotal infraestructura** | | **~484** | |
 
-### 3.2 Modelos (Bedrock) — **provisorio**
+### 3.2 Modelos (Bedrock) — **NO cotizado**
+
+**Deliberadamente sin cifra.** Se está evaluando el enfoque de modelos antes de comprometer ese
+gasto, así que poner un número acá lo volvería una referencia que alguien citaría como si
+estuviera decidido.
+
+Lo que sí está establecido y **no depende de qué modelo se elija** vive en **§4.bis del
+[relevamiento](aws-dev-relevamiento-y-costos-2026-09-08.md)**: la forma de la cadena —el
+`validator` **no** está en el camino de consulta, contarlo triplica cualquier estimación—, el
+dial que la gobierna (`top_k` × `chunk_size` = ~5.120 tokens de contexto), y el piso medido con
+corpus vacío.
+
+**Advertencia que no se puede omitir**: con el corpus cargado, esta línea es **muy probablemente
+la mayor del ambiente**, por encima de toda la infraestructura junta. Leer el subtotal de abajo
+como el costo de producción sería un error de orden de magnitud.
+
+**Cómo se cierra**: la aplicación ya registra `input_tokens` y `output_tokens` por consulta
+(`api/schemas/query.py:38-40`) y `pricing.py` ya calcula el costo con la tabla real de tarifas.
+Con fuentes ingestadas, **quince consultas representativas alcanzan** para reemplazar esta
+sección por una medición. No hay que instrumentar nada.
+
+### 3.3 Subtotal
 
 | | US$/mes |
 |---|---:|
-| 110.000 consultas × ~US$ 0,009 | **~990** |
-
-Derivado en §4.bis del relevamiento: `top_k = 10` × `chunk_size = 512` = ~5.120 tokens de contexto,
-con Haiku 4.5 en `query_analyzer` y `generator`. **El validator (Sonnet) no está en el camino de
-consulta.**
-
-**Por qué es provisorio**: el tamaño real del contexto recuperado depende del corpus, que hoy está
-vacío. Con fuentes ingestadas, quince consultas alcanzan para reemplazar esta línea por una
-medición — la aplicación ya registra `input_tokens` y `output_tokens` por consulta.
-
-### 3.3 Total
-
-| | US$/mes |
-|---|---:|
-| Infraestructura | ~484 |
-| Modelos (provisorio) | ~990 |
-| **Total estimado** | **~1.474** |
-
-**El LLM es el 67% del costo.** Toda la discusión de instancias, Multi-AZ y NAT mueve menos que el
-único parámetro que nadie miró todavía.
+| Infraestructura | **~484** |
+| Modelos | **no cotizado** (§3.2) |
+| **Subtotal** | **~484 — NO es el costo del ambiente** |
 
 ---
 
@@ -125,14 +132,16 @@ medición — la aplicación ya registra `input_tokens` y `output_tokens` por co
 
 | Palanca | Ahorro | Qué se resigna |
 |---|---:|---|
-| **`top_k` de 10 a 5** | **~495/mes** | Menos evidencia por respuesta. **Es la palanca más grande y no está en la infraestructura** |
+| **`top_k` de 10 a 5** | **sin cuantificar** — corta el contexto ~a la mitad | Menos evidencia por respuesta |
 | Savings Plans / Reserved a 1 año | ~100/mes | Compromiso de permanencia |
 | RDS single-AZ | ~59/mes | **Rompe el SLA.** No es una palanca real con 99,9% comprometido |
 | Node group con Spot para el worker | ~30/mes | Interrupciones en la ingesta, que es asíncrona y tolera reintentos |
 | Borrar el módulo Cognito | **0** | Nada. Es deuda de infra, **no de costo** |
 
-La primera línea es el hallazgo: **una sola constante de configuración mueve más que todas las
-decisiones de infraestructura juntas.**
+**La primera es casi con seguridad la mayor de todas, y no está en la infraestructura**: es una
+constante de configuración. No se cuantifica acá porque depende de la línea que §3.2 deja
+abierta, pero **su magnitud relativa no depende del modelo que se elija** — recorta el contexto
+recuperado a la mitad, sea cual sea el proveedor.
 
 ---
 
@@ -141,16 +150,16 @@ decisiones de infraestructura juntas.**
 | | dev | prod | Factor |
 |---|---:|---:|---:|
 | Infraestructura | ~268 | ~484 | **1,8×** |
-| Modelos | ~0 (sin corpus) | ~990 | — |
-| **Total** | **~268** | **~1.474** | **5,5×** |
+| Modelos | ~0 (sin corpus) | no cotizado | — |
 
-El factor de infraestructura es **1,8×**, no el 5× que sugeriría el salto a Multi-AZ, y la razón es
-que **el control plane y el NAT no se mueven**: son US$ 106 que cuestan igual en los dos ambientes.
-Solo los servicios de datos y el cómputo se duplican.
+El factor de infraestructura es **1,8×**, no el 5× que sugeriría el salto a Multi-AZ, y la razón
+es que **el control plane y el NAT no se mueven**: son US$ 106 que cuestan igual en los dos
+ambientes. Solo los servicios de datos y el cómputo se duplican.
 
-**Y el factor total, 5,5×, no significa nada como número**: es el promedio de tres regímenes que no
-se parecen —plano, escalonado y proporcional al uso—. Multiplicar la factura de dev por 5,5 para
-estimar cualquier otra cosa reproduce el error que esta estimación existe para evitar.
+**No se calcula un factor total a propósito.** Un factor entre dos ambientes es el promedio de
+tres regímenes que no se parecen —plano, escalonado y proporcional al uso— y usarlo para estimar
+cualquier otra cosa reproduce el error que esta estimación existe para evitar. Con la línea de
+modelos abierta, además, sería un promedio de algo incompleto.
 
 ---
 
@@ -158,8 +167,8 @@ estimar cualquier otra cosa reproduce el error que esta estimación existe para 
 
 En orden de cuánto reduce la incertidumbre:
 
-1. **Medir el costo real por consulta** contra corpus cargado. Es el 67% del total y hoy es la línea
-   menos apoyada en evidencia.
+1. **Medir el costo real por consulta** contra corpus cargado. Es la línea que falta y muy
+   probablemente la mayor; hoy es la menos apoyada en evidencia de todo el documento.
 2. **Resolver §2.1** — parametrizar Multi-AZ en OpenSearch y ElastiCache. Sin eso, el prod que se
    construye no es el que se cotiza.
 3. **Decidir §2.2** — tercera AZ para OpenSearch, o aceptar y documentar que queda fuera del SLA de
