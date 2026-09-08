@@ -46,6 +46,11 @@
 > de los deltas se colapsan por lo tanto en un único **`## Requirements`**; qué requirement llegó por
 > un bloque `MODIFIED` queda registrado en el mapa de procedencia y en
 > [RESTAURADO AL ARCHIVAR](#restaurado-al-archivar), no en el encabezado.
+>
+> **Modificado por `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07). **Renombro 1**: `rbac-viewer-no-ve-el-form` -> `alta-de-fuente-gateada-por-permiso-nombrado`. **Modifico 2**: `alta-de-fuente-gateada-por-permiso-nombrado`, `delete-affordance-gated-by-delete-tier`. **Agrego 1**: `alta-por-conector-retenida-sin-punto-de-entrada`.
+> **Caida declarada, no silenciosa**: `alta-de-fuente-gateada-por-permiso-nombrado` pasa de 4 a 3 escenarios. El que cae es el E2E feliz *"analyst autenticado puede completar el formulario y ver el estado queued"*, cuyo verificador citado (`test_analyst_creates_source_and_sees_queued_status`) **no existe en el repositorio** — era una cita colgada, no un contrato vivo. La propiedad de creacion sigue cubierta por unit (`useCreateSource.test.ts`, `CreateSourceForm.test.tsx`). Se deja registrado para que la proxima lectura no lo cuente como perdida silenciosa.
+> Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/sources-management/spec.md`. Evidencia completa,
+> alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
 
 ---
 
@@ -68,7 +73,7 @@
 | 4 | `use-create-source-mutation-http` | `.../bloque-6-frontend/specs/sources-management/spec.md:194` | intacto |
 | 5 | `tipos-api-ts-espejan-contrato-backend-congelado` | `.../bloque-6-frontend/specs/sources-management/spec.md:236` | intacto |
 | 6 | `queued-status-renderizado-sin-polling` | `.../bloque-6-frontend/specs/sources-management/spec.md:278` | intacto |
-| 7 | `rbac-viewer-no-ve-el-form` | `.../bloque-6-frontend/specs/sources-management/spec.md:307` | intacto |
+| 7 | `alta-de-fuente-gateada-por-permiso-nombrado` | `.../bloque-6-frontend/specs/sources-management/spec.md:307` | intacto |
 | 8 | `frontera-arquitectonica-componentes-puros` | `.../bloque-6-frontend/specs/sources-management/spec.md:355` | intacto |
 | 9 | `use-upload-source-mutation-multipart` | `.../web-source-upload-and-delete/specs/sources-management/spec.md:78` | `ADDED` |
 | 10 | `use-supported-formats-query` | `.../web-source-upload-and-delete/specs/sources-management/spec.md:96` | `ADDED` |
@@ -565,53 +570,64 @@ retornado por el backend.
 
 ---
 
-### Requirement: rbac-viewer-no-ve-el-form
+### Requirement: alta-de-fuente-gateada-por-permiso-nombrado
 
-El formulario de alta de fuente MUST estar completamente oculto o deshabilitado cuando el rol
-del usuario en el proyecto activo es `viewer`. MUST usar `useCan('WRITE')` para determinar la
-visibilidad. Cuando `useCan('WRITE')` retorna `false`, el form (o la página completa de sources)
-MUST NOT renderizarse — se puede mostrar un mensaje informativo en su lugar. El botón de submit
-MUST NOT ser accesible para un viewer incluso si altera el DOM manualmente (defensa adicional: el
-backend retorna 403 si se intenta el POST sin permisos WRITE).
+El formulario de alta de fuente MUST estar **ausente del DOM** cuando el usuario no tiene el
+permiso nombrado que habilita gestionar fuentes propias. MUST NOT bastar con deshabilitarlo ni
+ocultarlo por CSS: el requerimiento exige que la acción *"no esté disponible en la UI"* (§3, gating
+transversal). El botón de submit MUST NOT ser accesible aunque se altere el DOM manualmente —
+defensa adicional: el backend retorna 403 si se intenta el POST sin el permiso.
 
-MUST NOT hardcodear la lógica de rol en el componente — MUST delegar a `useCan` para que el
-mapeo rol→permisos esté en un único lugar (`lib/auth/useCan.ts`) y sea consistente con el backend.
+La visibilidad MUST determinarse consultando el permiso nombrado ya resuelto por el backend
+(`use-can-consulta-permisos-nombrados-resueltos-por-el-backend`, `frontend-auth`). MUST NOT
+derivarse de un rol, de un Nivel ni de ninguna tabla local de permisos.
+(Previously: se gateaba con `useCan('WRITE')` y el texto enumeraba qué valores del enum tenían
+WRITE — `org_admin`, `project_manager`, `analyst`, `qa` — y cuál no — `viewer`.)
 
-Los roles con permiso WRITE son: `org_admin`, `project_manager`, `analyst`, `qa`.
-El rol `viewer` MUST NOT tener permiso WRITE.
+> **Supuesto explícito**: el permiso que gatea el alta es `gestionar_fuentes_propias`, el 5º de los
+> permisos de plataforma (§3, agregado por §6.2 contradicción 2). Es el único de los 5 que habla de
+> fuentes. `sdd-design` puede corregirlo; lo normativo es que **haya** un permiso nombrado y que su
+> ausencia deje el form fuera del DOM.
 
-#### Scenario: usuario viewer no ve el formulario de alta de fuente
+#### Scenario: sin el permiso, el formulario no está en el DOM
 
-- **GIVEN** `useCan` mockeado para retornar `false` cuando se llama con `'WRITE'`
-- **WHEN** se renderiza `CreateSourceForm` (o `sources/page.tsx`)
+- **GIVEN** un usuario cuyo permiso de gestionar fuentes propias está en `false`
+- **WHEN** se renderiza la página de sources
 - **THEN** el form y el botón de submit NO están presentes en el DOM
-- _Verificación vitest:_ `test_viewer_cannot_see_create_source_form`
+- **AND** no están meramente deshabilitados ni ocultos por CSS
+- _Verificación vitest:_ `test_source_form_absent_without_permission` — test EXISTENTE, renombrado (antes `test_viewer_cannot_see_create_source_form`). No hizo falta reescribir el cuerpo: el componente productivo ya gatea con `useCan("gestionar_fuentes_propias")` (`components/organisms/CreateSourceForm.tsx:272`), y el mock de `useCan` es genérico — solo el nombre y los comentarios nombraban roles retirados
 
-#### Scenario: usuario analyst ve el formulario de alta de fuente
+#### Scenario: con el permiso, el formulario se renderiza
 
-- **GIVEN** `useCan` mockeado para retornar `true` cuando se llama con `'WRITE'`
-- **WHEN** se renderiza `CreateSourceForm`
-- **THEN** el form y el botón de submit SÍ están presentes en el DOM
-- _Verificación vitest:_ `test_analyst_can_see_create_source_form`
+- **GIVEN** un usuario con ese permiso en `true`
+- **WHEN** se renderiza la página de sources
+- **THEN** el form de alta está presente y su submit es accesible
+- _Verificación vitest:_ `test_source_form_present_with_permission` — **contradicción con el brief**: no era "a crear". Ya existía como `test_analyst_can_see_create_source_form`, verificando exactamente esta propiedad (permiso=true ⇒ botón presente); se renombró en vez de duplicarlo
 
-#### Scenario: E2E — viewer autenticado no ve el botón de alta de fuente
+#### Scenario: E2E — sin el permiso no hay botón de alta
 
-- **GIVEN** un usuario con rol `viewer` en el proyecto activo, autenticado contra el mock OIDC
+- **GIVEN** un usuario autenticado contra el mock OIDC cuyo Nivel no tiene el permiso
 - **WHEN** navega a `/sources`
-- **THEN** la página carga sin errores
+- **THEN** la página carga
 - **AND** NO existe un botón o formulario para crear una nueva fuente
-- _Verificación playwright:_ `test_viewer_cannot_see_create_source_button`
-
-#### Scenario: E2E — analyst autenticado puede completar el formulario y ver el estado queued
-
-- **GIVEN** un usuario con rol `analyst` en el proyecto activo, autenticado contra el mock OIDC
-- **AND** el backend de test configurado para retornar 201 con `{ source_id: "s-1", job_id: "j-1", status: "queued" }`
-- **WHEN** navega a `/sources`, selecciona tipo "Google Drive", completa `name` y `folder_id`, y hace submit
-- **THEN** la página muestra el `source_id` "s-1" y el estado "queued" (o "En cola")
-- **AND** NO aparece ningún indicador de polling activo
-- _Verificación playwright:_ `test_analyst_creates_source_and_sees_queued_status`
-
----
+- _Verificación playwright:_ **SUSPENDIDA (lote 7). El requirement NO se cumple en el camino
+  vivo, y esto es un hallazgo de producción, no una cita rota.** Auditando por qué el E2E era
+  vacuo apareció lo de fondo: cuando PR6 cambió el punto de entrada de `CreateSourceModal` a
+  `NewAreaSourceModal`, **el gate quedó debajo del componente que se dejó de montar**.
+  `CreateSourceForm.tsx:272` sigue llamando `useCan("gestionar_fuentes_propias")` —por eso sus
+  tests unitarios están verdes— pero ese componente **no tiene punto de entrada de producción**.
+  El control vivo es el botón "+ Nueva fuente" de `SourcesFilterBar.tsx:124`, y se renderiza
+  **incondicionalmente**: ni la página, ni la barra de filtros, ni `NewAreaSourceModal` consultan
+  `useCan`. O sea que este requirement hoy lo satisface **únicamente código muerto**.
+  **No es un agujero de seguridad**: el backend exige el mismo permiso nombrado en `POST /sources`
+  (`api/routers/sources.py:142` y `:634`), así que un usuario sin él recibe 403. Pero el cuerpo
+  normativo de arriba llama a ese 403 *"defensa adicional"* — el gate de UI es el contrato
+  primario. El síntoma vivido es que el usuario ve el botón, llena el formulario y recién ahí se
+  come el 403. **Diferido por decisión del usuario (2026-09-07)**: implementar el gate es un
+  cambio de permisos, que este repo clasifica como carril Grande con 4R completo sin importar el
+  tamaño del diff, y el módulo de ingesta de Google Drive va a tocar este mismo flujo de alta.
+  Registrado en `tasks.md`. El E2E queda en `test.fixme` con la cadena completa escrita.
+- _Nota del lote 6 (por qué no se renombró):_ **paro-y-reporto, no renombrado**. El nombre citado no existe; el test real es `viewer_accede_sources_page_pero_no_ve_form` (`tests/e2e/viewer-flow.spec.ts`). No lo renombré: `tests/e2e/helpers/auth.ts` (comentario en `buildMockJwt`) ya deja documentado que este helper sigue mockeando el JWT por **rol** (`role: "viewer"`) y que el `GET /me` que resuelve permisos nombrados NO está mockeado para el E2E — es deuda pre-existente, no de este lote. Renombrarlo a `test_user_without_permission_cannot_see_create_source_button` prometería por nombre una verificación por permiso que el mecanismo debajo no hace. Además, el E2E no corrió en este ciclo (sin Playwright/servidor levantado), así que cualquier cambio acá quedaría **verificado por nombre y no por ejecución** — no se lo declara como evidencia ejecutada
 
 ### Requirement: frontera-arquitectonica-componentes-puros
 
@@ -674,35 +690,78 @@ Esta frontera es verificable en CI via import linting (análogo al `lint-imports
 
 ### Requirement: delete-affordance-gated-by-delete-tier
 
-El componente que RENDERIZA las filas de fuentes MUST aceptar un prop opcional `onRequestDelete?: (sourceId) => void`; el control de borrado MUST renderizarse solo cuando ese prop se provee, y en su ausencia el componente queda exactamente como antes (sin control de borrado).
+El componente que RENDERIZA las filas de fuentes MUST aceptar un prop opcional
+`onRequestDelete?: (sourceId) => void`; el control de borrado MUST renderizarse solo cuando ese
+prop se provee, y en su ausencia el componente queda exactamente como antes (sin control de
+borrado).
 
-> **Referencia actualizada al migrar `/sources` a la tabla de Figma.** Este requirement nombraba `SourceList`, que era el componente de fila cuando se escribio. Hoy la pagina renderiza `SourceTableRow` dentro de `SourcesTable`, y `SourceTableRow` lleva el MISMO contrato de prop. `SourceList` sigue existiendo y sigue cumpliendo el contrato, pero ya no tiene call site de produccion: su unico consumidor era la rama default de `SourcesPanel`, que la tabla ahora sustituye via `renderList`. Se conserva en el arbol y NO se borro porque este requirement y `source-list-keyed-by-source-id` lo nombran normativamente — borrarlo dejaria dos MUST colgados, que es el defecto que este proyecto ya pago cinco veces. Retirarlo de verdad es una decision de producto que exige su propio delta de spec, no un barrido de codigo muerto. `SourcesPanel` MUST own the delete flow: a `useCan("DELETE", projectId)` check, `DeleteConfirmDialog` open/close state, and the `useDeleteSource` mutation. The delete control MUST be visible only when `useCan("DELETE", …)` is true (`org_admin`/`project_manager`) and MUST stay absent — not merely disabled — for every other role, including `analyst`/`qa` who hold `Action.WRITE` but not `Action.DELETE`.
+`SourcesPanel` MUST poseer el flujo de borrado: la consulta del permiso, el estado open/close de
+`DeleteConfirmDialog` y la mutación `useDeleteSource`. El control de borrado MUST ser visible solo
+cuando el permiso de borrado está concedido y MUST permanecer **ausente** —no meramente
+deshabilitado— para todo usuario que no lo tenga.
+(Previously: el gate era `useCan("DELETE", projectId)` y el texto nombraba `org_admin`/
+`project_manager` como los únicos con DELETE, y `analyst`/`qa` como poseedores de `Action.WRITE`
+pero no de `Action.DELETE`.)
 
-#### Scenario: analyst, qa, and viewer see no delete affordance
+> **Nota conservada del archivo original, sigue vigente:** este requirement nombraba `SourceList`,
+> que era el componente de fila cuando se escribió. Hoy la página renderiza `SourceTableRow` dentro
+> de `SourcesTable`, con el MISMO contrato de prop. `SourceList` sigue existiendo y cumpliendo el
+> contrato, pero ya no tiene call site de producción. Se conserva porque este requirement y
+> `source-list-keyed-by-source-id` lo nombran normativamente; retirarlo de verdad exige su propio
+> delta de spec, no un barrido de código muerto.
 
-- GIVEN `useCan("DELETE", …)` mocked to `false`
-- WHEN `SourcesPanel` renders its source list
-- THEN no delete button or dialog trigger is present in the DOM
+> **Supuesto explícito, y el más frágil de este delta**: **ningún** permiso del requerimiento
+> autoriza borrar una fuente ajena — ver `Hueco abierto` en el delta de `rbac-authorization`. Hasta
+> que exista requirement, este spec asume que el borrado queda restringido al sujeto Admin bajo un
+> permiso de administración nombrado, y que un sujeto Área+Nivel NO puede recibirlo. La elección es
+> deliberadamente restrictiva: abrirla después es barato, cerrarla después es una fuga.
 
-#### Scenario: project_manager or org_admin sees the delete affordance and can confirm it
+#### Scenario: el gate de borrado pregunta por el SUJETO Admin, no por un permiso nombrado
 
-- GIVEN `useCan("DELETE", …)` mocked to `true`
-- WHEN the user clicks delete on a row and confirms in `DeleteConfirmDialog`
-- THEN `useDeleteSource` is called with that row's source id
+Este escenario existe porque el "Supuesto explícito" de arriba —el borrado queda restringido al
+sujeto Admin y un sujeto Área+Nivel NO puede recibirlo— no tenía ningún escenario que lo aseverara,
+y su test sí existía y no lo citaba ningún requirement.
 
-#### Scenario: a delete error keeps the dialog open and does not invalidate the list
+- **GIVEN** `SourcesPanel` renderizando su lista de fuentes
+- **WHEN** se resuelve la afordancia de borrado
+- **THEN** se consulta el sujeto Admin (`useIsAdminSubject`) y se lo invoca **sin argumentos**
+- **AND** NO se consulta ningún `permission_key`: ninguno de los 11 del requerimiento autoriza
+  borrar una fuente ajena, así que pedir uno devolvería `false` para siempre y escondería el control
+  sin que ningún test se pusiera rojo
+- _Verificación vitest:_ `test_the_delete_gate_asks_for_the_admin_subject_not_a_permission`
+  (`apps/frontend/tests/unit/SourcesPanel.test.tsx:359`) — test EXISTENTE. Asevera `toHaveBeenCalledWith()` sin argumentos, que es la forma que
+  discrimina: un `mockReturnValue` ignora los argumentos y seguiría verde si el gate cambiara de
+  sujeto
 
-- GIVEN `useDeleteSource` mocked to fail
-- WHEN the user confirms a delete
-- THEN the dialog stays open and the sources list query is not invalidated
+#### Scenario: sin el permiso de borrado no hay afordancia de borrado
 
-#### Scenario: a delete success invalidates the list and the row disappears
+- **GIVEN** la consulta del permiso de borrado mockeada a `false`
+- **WHEN** `SourcesPanel` renderiza su lista de fuentes
+- **THEN** no hay botón de borrado ni disparador de diálogo en el DOM
+- _Verificación vitest:_ **contradicción con el brief** — el nombre citado (`analyst, qa, and viewer see no delete affordance`) no existe en el código, ni como string ni con esa forma. El commit `d5a4af5` ya había migrado `SourcesPanel.test.tsx` a permiso nombrado ANTES de este delta, dejando `test_no_delete_controls_in_success_state`, que comparte exactamente esta propiedad (permiso de borrado mockeado a `false` ⇒ sin botón de borrado). Puente en vez de renombre: este archivo usa la convención `test_snake_case`, no oraciones en inglés natural, así que forzar el nombre pedido rompería la convención local sin motivo
 
-- GIVEN `useDeleteSource` mocked to succeed
-- WHEN the user confirms a delete
-- THEN the sources list query is invalidated and the deleted row is gone from a subsequent render
+#### Scenario: con el permiso, la afordancia aparece y el borrado se confirma
 
----
+- **GIVEN** la consulta del permiso de borrado mockeada a `true`
+- **WHEN** el usuario hace click en borrar en una fila y confirma en `DeleteConfirmDialog`
+- **THEN** `useDeleteSource` se llama con el id de esa fila
+- _Verificación vitest:_ **contradicción con el brief** — mismo caso que el escenario anterior: el nombre citado no existe. Comparte propiedad con `test_delete_controls_visible_and_confirm_calls_useDeleteSource_with_row_id` (`SourcesPanel.test.tsx`), ya migrado a permiso nombrado por `d5a4af5`
+
+#### Scenario: un error de borrado mantiene el diálogo abierto con copy específico
+
+- **GIVEN** `useDeleteSource` mockeado para fallar
+- **WHEN** el usuario confirma un borrado
+- **THEN** el diálogo sigue abierto y muestra el mensaje de error, aseverado como **cadena** y no sólo por presencia (la presencia sola pasaría también con el copy genérico)
+- _Verificación vitest:_ `test_delete_error_keeps_dialog_open_with_distinct_409_copy` (`apps/frontend/tests/unit/SourcesPanel.test.tsx:257`) y `test_delete_error_without_http_status_still_shows_generic_message` (`apps/frontend/tests/unit/SourcesPanel.test.tsx:294`) — tests EXISTENTES
+- _Alcance, acotado a propósito:_ el THEN decía antes "...y la query de la lista de fuentes **no se invalida**". Ninguno de los dos tests asevera eso: `useDeleteSource` está mockeado, así que la invalidación —y su ausencia— viven dentro del hook. **La NO-invalidación tampoco está cubierta a este nivel.** Prometerla era la misma clase de defecto que el escenario de éxito de abajo
+
+#### Scenario: un borrado exitoso cierra el diálogo
+
+- **GIVEN** `useDeleteSource` mockeado para tener éxito
+- **WHEN** el usuario confirma un borrado
+- **THEN** `DeleteConfirmDialog` deja de estar en el DOM
+- _Verificación vitest:_ `test_delete_success_closes_dialog` (`apps/frontend/tests/unit/SourcesPanel.test.tsx:445`) — test EXISTENTE
+- _Alcance, acotado a propósito:_ el THEN decía antes "la query de la lista **se invalida** y la fila desaparece", y el test no verifica ninguna de las dos cosas: `useDeleteSource` está **mockeado**, así que la invalidación de query vive dentro del hook y no se ejercita a este nivel, y la fila no se re-renderiza porque los datos de la lista también son un mock. **La invalidación de query NO está cubierta en este nivel** y se declara acá en vez de inventarle cobertura. Su escenario negativo tiene el mismo agujero, y por eso se acotó igual
 
 ### Requirement: source-list-keyed-by-source-id
 
@@ -1163,6 +1222,66 @@ Esa frontera queda **registrada, no construida**.
   `test_filter_sources_is_total_on_an_empty_list_and_a_null_format_label`
 
 ---
+
+### Requirement: alta-por-conector-retenida-sin-punto-de-entrada
+
+**Decisión de producto (2026-09-07)**: el botón "+ Nueva fuente" de `/sources` MUST abrir
+`NewAreaSourceModal` (alta por Área + Tipo de carpeta, el flujo V2). El flujo de alta por
+conector (`CreateSourceModal`/`CreateSourceForm`, con `SourceConfigFields` y
+`SourceTypeSelector` seleccionando entre los 5 valores de `SourceType`) MUST permanecer en el
+código — no se borra ningún archivo, tipo ni componente — pero durante este ciclo MUST NOT tener
+ningún punto de entrada montado en ninguna pantalla de producción. La razón es que la integración
+con Google Drive y la vinculación de carpetas para automatizar la ingesta de fuentes se resuelven
+en un módulo aparte, todavía no diseñado; el flujo por conector vuelve a ser alcanzable cuando ese
+módulo aterrice y decida cómo se dispara.
+
+Los siguientes nueve requirements de esta misma capability siguen siendo **verdaderos sobre el
+componente que describen** — nada de su contrato cambió — pero ninguno de ellos hoy tiene un
+call site de producción que los ejercite fuera de sus propios tests:
+
+- `source-type-selector-renderiza-cinco-tipos`
+- `source-config-fields-condicionales-por-tipo`
+- `create-source-form-validacion-cliente-espeja-discriminador`
+- `duplicate-name-dialog-molecule-pura-controlada`
+- `precheck-cliente-no-autoritativo-via-cache-de-usesources`
+- `use-create-source-mutation-http`
+- `alta-de-fuente-gateada-por-permiso-nombrado` (RENAMED de `rbac-viewer-no-ve-el-form` en este
+  mismo delta — ver nota debajo)
+- `create-source-form-populates-derived-fields-from-file`
+- `create-source-form-clean-state-across-submits`
+
+MUST NOT borrarse ninguno de los nueve, ni sus tests, mientras este requirement esté vigente:
+retirarlos exigiría su propio delta que declare la capability (o la parte de ella) como REMOVED,
+no un barrido de código muerto oportunista.
+
+> **`alta-de-fuente-gateada-por-permiso-nombrado` se cumple por accidente mientras este
+> requirement esté vigente.** Ese requirement exige que el formulario de alta por conector esté
+> ausente del DOM para quien no tenga el permiso nombrado — y hoy está ausente del DOM para
+> **cualquier** usuario, tenga o no el permiso, porque ninguna pantalla lo monta. El gate por
+> permiso sigue implementado y sus tests unitarios (que renderizan el componente directamente,
+> no la página) lo siguen verificando de forma aislada, pero la propiedad end-to-end que ese
+> requirement describe ("sin el permiso, el usuario no ve el botón/form en la pantalla real") no
+> tiene hoy ningún escenario de página que la ejercite, porque no hay botón en ninguna pantalla
+> real que abra ese formulario. Esto deja de ser cierto en cuanto el módulo futuro monte un punto
+> de entrada.
+
+#### Scenario: el botón "+ Nueva fuente" abre el modal V2, no el flujo por conector
+
+- **GIVEN** la página `/sources` renderizada con permiso de alta concedido
+- **WHEN** el usuario hace click en "Nueva fuente"
+- **THEN** se abre `NewAreaSourceModal` (selects de Área y Tipo de carpeta, dropzone de `.csv`)
+- **AND** NO se abre `CreateSourceModal` ni se renderiza `SourceTypeSelector`
+- _Verificación vitest:_ `test_sources_page_nueva_fuente_button_opens_the_new_area_source_modal`
+
+#### Scenario: el flujo por conector sigue existiendo y sigue siendo importable
+
+- **GIVEN** el código fuente de `apps/frontend/components/organisms/`
+- **WHEN** se listan los archivos
+- **THEN** `CreateSourceModal.tsx`, `CreateSourceForm.tsx`, `SourceConfigFields.tsx` y
+  `SourceTypeSelector.tsx` siguen presentes, y ninguno fue borrado
+- **AND** ninguna página de `app/(app)/**` los importa
+- _Verificación:_ grep manual de `import.*CreateSourceModal` sobre `app/(app)/`, cero resultados
+  de producción (solo el propio archivo del componente y sus tests)
 
 ## RESTAURADO AL ARCHIVAR
 

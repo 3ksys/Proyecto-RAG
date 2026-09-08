@@ -6,6 +6,10 @@
 > `ADDED` / `MODIFIED` deja de tener sentido una vez integrada — todo requirement que sobrevive es
 > simplemente un requirement. El encabezado `## ADDED Requirements` del delta se colapsa
 > en un único **`## Requirements`**.
+>
+> **Modificado por `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07). **Modifico 4**: `sidebar-agente-de-soporte-variant-renders-conversation-list`, `navbar-inline-rename-commits-on-enter-or-blur-cancels-on-escape`, `sidebar-consultas-shell`, `user-menu-navigation-surface`.
+> Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/frontend-app-shell/spec.md`. Evidencia completa,
+> alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
 
 ---
 
@@ -84,57 +88,64 @@ autenticado y una línea `Rol: <role>`, usando el vocabulario de roles ya expues
 - THEN muestra `Rol: analyst` (o su etiqueta de display), nunca un rol inventado
 - _Verificacion vitest:_ `test_navbar_renders_existing_role_literal`
 
-### Requirement: sidebar-consultas-shell (modificado por `figma-conversation-chrome`)
+### Requirement: sidebar-consultas-shell (modificado por Bloque C de `areas-niveles-proyectos-mvp1`)
 
-El componente estructural `sidebar-consultas` (`AppSidebar.tsx` / `AppSidebarClient.tsx`) MUST
-renderizar una de dos variantes, seleccionada por pathname dentro de `AppSidebarClient` (que ya
-lee `usePathname()`): `tipo=inicio` (Figma `1868:17121`, 309x916), la default, o
-`tipo=Agente de Soporte` (Figma `1873:18636`/`1080:21062`) cuando la ruta activa está bajo `/chat`
-— especificada por `sidebar-agente-de-soporte-variant-renders-conversation-list` en el delta de
-esta slice. En la variante `tipo=inicio`, el sidebar MUST renderizar EXCLUSIVAMENTE la lista de
-módulos acotada por rol (`visibleModules`), reutilizando `DocumentsSidebar` solo como plantilla
-estructural — no extendido en su lugar. Independientemente de variante, ningún destino de
-backoffice (gestión de fuentes, usuarios, roles y permisos) MUST vivir en el sidebar — ese
-invariant, no la exclusividad de lista de módulos por sí misma, es lo que este requirement
-protege; esos destinos siguen siendo responsabilidad del menú de usuario
-(`user-menu-navigation-surface`).
+> **Reemplaza la variante `tipo=inicio` de `openspec/specs/frontend-app-shell/spec.md`.** La base
+> renderiza EXCLUSIVAMENTE la lista de módulos acotada por rol (`visibleModules`) en rutas fuera de
+> `/chat`. El Figma V2 (`1080:21062`) rediseñó esa variante por completo: ya no es una lista de
+> módulos, es `+ Nueva consulta`, un link `Proyectos`, una sección `PROYECTOS` y una sección
+> `CONSULTAS` con subtítulo de área por ítem.
 
-(Previously: exclusivity applied unconditionally, before a second sidebar variant existed. The
-invariant that actually matters — no backoffice destinations in the sidebar — is restated so it
-survives independently of which variant renders.)
+En rutas fuera de `/chat`, `AppSidebarClient` MUST renderizar: un control `+ Nueva consulta` en
+color accent enlazando a `/chat?new=1` (mismo tratamiento que la variante `tipo=Agente de Soporte`,
+`sidebar-agente-de-soporte-variant-renders-conversation-list`); un link `Proyectos` hacia el módulo
+de Proyectos; una sección `PROYECTOS` que MUST ser el listado de proyectos **fijados** del usuario
+— es el mismo listado que `fijar-proyecto-es-personal-y-observable` (`personal-projects`) ya fija,
+consumido acá; y una sección `CONSULTAS` que MUST ser el historial por persona (idéntico origen y
+alcance a `sidebar-agente-de-soporte-variant-renders-conversation-list`: sin filtrar por proyecto
+activo), donde **cada fila MUST mostrar el subtítulo de área** de esa conversación —`General` o el
+`area_name` de la fila, gobernado por
+`sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve` (`chat-query`)—.
 
-#### Scenario: el sidebar renderiza la variante "inicio" de navegación de módulos
+**Sin filtro de rol.** El invariante que sobrevive de la base no es "lista de módulos por rol": es
+que ningún destino de backoffice (gestión de fuentes, usuarios, roles y permisos) vive en el
+sidebar — siguen siendo responsabilidad del menú de usuario.
+(Previously: la variante `tipo=inicio` renderizaba EXCLUSIVAMENTE la lista de módulos acotada por
+rol, reutilizando `DocumentsSidebar` como plantilla estructural; los escenarios verificaban que un
+rol reconocido ve sus módulos y que un rol no reconocido no ve ninguno.)
 
-- GIVEN el home layout, en una ruta no bajo `/chat`
-- WHEN renderiza
-- THEN `sidebar-consultas` muestra el wordmark, el header "TUS MÓDULOS" y un link por
-  módulo visible
-- _Verificacion vitest:_ `test_sidebar_consultas_renders_inicio_variant`
+#### Scenario: fuera de /chat, el sidebar muestra Nueva consulta, Proyectos, y las dos secciones
 
-#### Scenario: la variante "inicio" renderiza solo módulos visibles por rol, sin destinos de backoffice
+- GIVEN una ruta activa fuera de `/chat`
+- WHEN `AppSidebarClient` renderiza
+- THEN muestra `+ Nueva consulta` enlazando a `/chat?new=1`, un link `Proyectos`, una sección
+  `PROYECTOS` y una sección `CONSULTAS`
+- _Verificacion vitest:_ `test_sidebar_consultas_renders_the_redesigned_inicio_variant` —
+  reemplaza a `test_sidebar_consultas_renders_inicio_variant`
 
-- GIVEN un usuario autenticado con un rol reconocido, en una ruta no bajo `/chat`
-- WHEN el sidebar renderiza
-- THEN muestra únicamente los dos links de módulo — cero links de gestión de fuentes,
-  usuarios o roles y permisos
-- _Verificacion vitest:_ `test_sidebar_module_links_render_for_recognized_role`
-  (`AppSidebarClient.test.tsx`)
+#### Scenario: la sección PROYECTOS lista exactamente los proyectos fijados
 
-#### Scenario: un rol no reconocido no ve ningún módulo (fail-closed)
+- GIVEN dos proyectos fijados y un tercero sin fijar
+- WHEN el sidebar renderiza fuera de `/chat`
+- THEN la sección `PROYECTOS` lista exactamente los dos fijados, y el tercero no aparece
+- _Verificacion vitest:_ comparte propiedad con `sidebar lists only pinned projects`
+  (`personal-projects`)
 
-- GIVEN una sesión con memberships pero sin rol reconocido
-- WHEN el sidebar renderiza
-- THEN no muestra ningún link de módulo
-- _Verificacion vitest:_ `test_sidebar_module_links_fail_closed_for_unrecognized_role`
-  (`AppSidebarClient.test.tsx`)
+#### Scenario: cada fila de CONSULTAS lleva el subtítulo de área
 
-#### Scenario: la variante Agente de Soporte también muestra cero destinos de backoffice
+- GIVEN un historial con una conversación de `Tecnología` y una de modo General
+- WHEN el sidebar renderiza fuera de `/chat`
+- THEN la fila de `Tecnología` lleva el subtítulo `Tecnología` y la de General lleva `General`
+- _Verificacion vitest:_ `test_sidebar_inicio_conversation_rows_show_area_subtitle` — **a crear**
 
-- GIVEN un usuario autenticado en una ruta bajo `/chat`
-- WHEN el sidebar renderiza su variante `tipo=Agente de Soporte`
-- THEN muestra la lista de conversaciones, y cero links de gestión de fuentes, usuarios o roles
-  y permisos
-- _Verificacion vitest:_ `test_sidebar_agente_de_soporte_variant_shows_no_backoffice_destinations`
+#### Scenario: sigue sin haber ningún destino de backoffice en esta variante
+
+- GIVEN la variante `tipo=inicio` renderizada
+- WHEN se inspeccionan sus links
+- THEN cero enlazan a gestión de fuentes, usuarios o roles y permisos
+- _Verificacion vitest:_ `test_sidebar_inicio_shows_no_backoffice_destinations` — reemplaza a `test_sidebar_module_links_render_for_recognized_role` y
+  `test_sidebar_module_links_fail_closed_for_unrecognized_role` (esos dos verificaban un eje —el
+  rol— que esta variante ya no tiene)
 
 ### Requirement: navbar-topbar-presentation (modificado por `figma-conversation-chrome`)
 
@@ -186,55 +197,78 @@ that keeps the invariant true is now named explicitly.)
   container del navbar lleva `justify-end`, nunca `justify-between`
 - _Verificacion vitest:_ `test_app_top_bar_left_slot_does_not_regress_justify_end_grouping`
 
-### Requirement: user-menu-navigation-surface
+### Requirement: user-menu-navigation-surface (ampliado por Bloque C de `areas-niveles-proyectos-mvp1`)
 
-El menú de usuario (dropdown del avatar, `UserMenuClient`) MUST comportarse como una
-superficie de NAVEGACIÓN, no solo una tarjeta de identidad. MUST incluir una entrada
-"Gestión de fuentes" → `/sources` con icono líder, y "Cerrar sesión" con un icono de
-salida al final en color neutro (`text-popover-foreground`, nunca `text-destructive` —
-cerrar sesión no es una acción destructiva).
+> **Cumple la deuda que `figma-conversation-chrome` dejó pendiente a propósito** (base:
+> *"'Usuarios' y 'Roles y permisos' aparecen en el frame de Figma del menú, pero sus rutas llegan
+> con el lote #5"*). Este cambio agrega los endpoints y las pantallas de Áreas y de Roles y
+> permisos, así que las rutas ya existen.
 
-**Invariante (relocalización del hallazgo 4R C2 — "el shell siempre debe tener una
-ruta viva a `/sources`"):** el shell MUST mantener siempre al menos una ruta viva y
-alcanzable hacia la gestión de fuentes, sin importar qué componente la aloje. Vivía en
-el sidebar (`AppSidebarClient`); la Figma del menú de usuario mostró que ese no es su
-lugar, así que se RELOCALIZÓ al menú, no se eliminó. Quien sea el próximo dueño hereda
-la misma obligación — borrar el ítem de menú sin proveer una ruta viva equivalente
-viola este requirement tanto como borrar el link del sidebar lo violaba antes.
+El menú de usuario MUST agregar dos entradas más, con los mismos iconos ya verificados
+(`lucide-react`): "Áreas" → `/areas`, y "Roles y permisos" → `/roles-permissions`. Las dos MUST
+gatearse por el permiso de administración que sus pantallas exigen —"Áreas" requiere alguno de
+`crear_editar_eliminar_areas`/`crear_editar_subareas`/`vincular_carpetas_drive`; "Roles y permisos"
+requiere `configurar_roles_y_permisos`—, consistente con que el menú YA deja de mostrar
+"Gestión de fuentes" sin importar el rol (base, decisión de producto temporal) — esa laxitud
+NUNCA se extendió a estas dos, que son destinos de administración de organización, no de módulo.
+Un usuario sin ninguno de los permisos relevantes MUST NOT ver la entrada correspondiente.
 
-Un ítem de menú MUST NOT enlazar a una ruta que no existe todavía: "Usuarios" y
-"Roles y permisos" aparecen en el frame de Figma del menú, pero sus rutas llegan con
-el lote #5 — no se agregan aquí. Registrado para que el lote #5 no redescubra que el
-Figma ya los muestra; agregar esas dos entradas (iconos `Users`/`Lock` de lucide-react,
-ya verificados como exports reales) es la continuación mecánica pendiente.
+> **Ruta corregida el 2026-09-06.** Este requirement decia `/roles-y-permisos`, que **no existe**:
+> la ruta real es `/roles-permissions` (`apps/frontend/app/(app)/roles-permissions/`, commit
+> `9f899ae`). Lo detecto el agente de `PR6-C` al implementar el menu, y lo reporto en vez de
+> ajustar el codigo al spec — que habria dejado una entrada de menu apuntando al vacio. Una ruta
+> colgada en un requirement es la misma clase de defecto que un test colgado, y este spec la
+> introdujo en la misma fase que existe para prevenirla.
+(Previously: "Usuarios" y "Roles y permisos" aparecían en el Figma pero MUST NOT existir todavía en
+el menú — diferido explícitamente al lote #5.)
 
-El menú MUST NOT filtrar por rol en este lote (decisión de producto temporal): todo
-usuario autenticado ve "Gestión de fuentes" sin importar su rol PRD. Se revisará
-explícitamente cuando los lotes #4/#5 introduzcan roles de backoffice de menor
-privilegio — no asumir que sigue siendo correcto mostrarlo a todo rol una vez existan.
+#### Scenario: un administrador con el permiso ve las dos entradas nuevas
+
+- GIVEN un administrador con `crear_editar_eliminar_areas` y `configurar_roles_y_permisos`
+- WHEN abre el menú de usuario
+- THEN existen los `menuitem` "Áreas" (`href="/areas"`) y "Roles y permisos"
+  (`href="/roles-permissions"`)
+- _Verificacion vitest:_ `test_user_menu_renders_areas_and_roles_links_for_a_permitted_admin`
+
+#### Scenario: un Miembro de área sin ninguno de los dos permisos no ve ninguna de las dos entradas
+
+- GIVEN un sujeto Área+Nivel sin permisos de administración
+- WHEN abre el menú de usuario
+- THEN ninguno de los dos `menuitem` existe
+- _Verificacion vitest:_ `test_user_menu_hides_areas_and_roles_links_without_the_permission`
 
 #### Scenario: el menú mantiene una ruta viva a gestión de fuentes (invariante relocalizada)
+
+> **Restaurado del requirement base** (`openspec/specs/frontend-app-shell/spec.md:216`). Este bloque
+> `MODIFIED` reemplaza el requirement entero, asi que omitirlo borraba la invariante 4R C2 sin que
+> nada lo dijera. Su verificador esta vivo en
+> `apps/frontend/tests/unit/components/UserMenuClient.test.tsx:262`.
 
 - GIVEN un usuario autenticado, cualquier rol
 - WHEN abre el menú de usuario
 - THEN existe un `menuitem` "Gestión de fuentes" con `href="/sources"`
 - _Verificacion vitest:_ `test_user_menu_renders_gestion_de_fuentes_link: the shell always keeps a live route to /sources — relocated from AppSidebarClient` (`UserMenuClient.test.tsx`)
 
-#### Scenario: el menú no enlaza todavía a rutas que no existen
-
-- GIVEN el frame de Figma que muestra "Usuarios" y "Roles y permisos" en el menú
-- WHEN el menú renderiza en este lote
-- THEN ninguna de esas dos entradas existe todavía
-- _Verificacion vitest:_ `test_user_menu_does_not_render_usuarios_or_roles_entries_yet: Usuarios/Roles y permisos are deferred to batch #5 (routes do not exist yet)` (`UserMenuClient.test.tsx`)
-
 #### Scenario: cerrar sesión es neutral, no destructivo
+
+> **Restaurado del requirement base** (`openspec/specs/frontend-app-shell/spec.md:230`), por la misma
+> razon. Verificador vivo en `apps/frontend/tests/unit/components/UserMenuClient.test.tsx:240`.
 
 - GIVEN el menú de usuario abierto
 - WHEN se inspecciona el botón "Cerrar sesión"
 - THEN su clase no contiene `text-destructive` y lleva un icono de salida al final
 - _Verificacion vitest:_ `test_cerrar_sesion_is_neutral_not_destructive (D4): logging out is not a destructive action — neutral colour, trailing exit icon` (`UserMenuClient.test.tsx`)
 
----
+> **Scenario RETIRADO a proposito, no perdido:** `el menu no enlaza todavia a rutas que no existen`
+> (base `openspec/specs/frontend-app-shell/spec.md:223`) queda **superado** por los dos scenarios
+> nuevos de este bloque. Afirmaba que "Usuarios" y "Roles y permisos" MUST NOT existir todavia porque
+> sus rutas llegaban con el lote #5; este cambio crea esas rutas y exige las entradas gateadas por
+> permiso, asi que el scenario viejo es directamente falso ahora. Su verificador
+> `test_user_menu_does_not_render_usuarios_or_roles_entries_yet` ya no existe en
+> `UserMenuClient.test.tsx`, y lo reemplazan
+> `test_user_menu_renders_areas_and_roles_links_for_a_permitted_admin` (`:317`) y
+> `test_user_menu_hides_areas_and_roles_links_without_the_permission` (`:368`). Se deja escrito para
+> que la proxima lectura no lo cuente como una perdida silenciosa.
 
 ### Requirement: sidebar-agente-de-soporte-variant-renders-conversation-list (agregado por `figma-conversation-chrome`)
 
@@ -244,8 +278,15 @@ Cuando la ruta activa está bajo `/chat`, `AppSidebarClient` MUST renderizar la 
 panel MUST mostrar una etiqueta de sección "AGENTE DE SOPORTE" (uppercase, letter-tracking,
 muted — mismo tratamiento que el header existente "TUS MÓDULOS", `AppSidebar.tsx:43-45`), seguido
 por un control `+ Nueva consulta` en color accent con icono leading plus, enlazando a
-`/chat?new=1`, seguido por la lista de conversaciones originada de `useConversations(activeProjectId)`
-(`chat-query`).
+`/chat?new=1`, seguido por **el historial por persona** originado de `useConversations()`
+(`chat-query`), llamado **sin argumentos**.
+
+La lista MUST ser el historial general del usuario: MUST contener sus conversaciones de cualquier
+área y las del modo General, y MUST NOT estar filtrada por el proyecto activo. Es el lugar al que
+UC-P3 y UC-P4 dicen que una conversación **vuelve** cuando sale de un proyecto
+(`docs/requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md:106-107`, `:131-132`).
+(Previously: la lista se originaba de `useConversations(activeProjectId)` y estaba particionada por
+el proyecto activo, y el tercer estado previo era `activeProjectId` sin resolver.)
 
 Cada fila de conversación (`ConversationListItem.tsx`, nueva molecule) MUST renderizar el título
 de la conversación truncado a exactamente una línea con ellipsis. La fila cuyo id matching el
@@ -256,9 +297,9 @@ nuevo y ningún nuevo caso de contraste.
 
 El panel MUST renderizar su empty state (reutilizando el muted section-label treatment y
 `EmptyQueryState`'s copy register) solo una vez que la lista ha resuelto AND está vacía. MUST NOT
-renderizar el empty state mientras la lista esté loading, y MUST NOT renderizarla antes de que
-`activeProjectId` esté resuelto — un proyecto unresolved es un tercer, distinto state de una
-lista resolved-and-empty.
+renderizar el empty state mientras la lista esté loading, y MUST NOT renderizarla antes de que **la
+sesión** esté resuelta — una sesión sin resolver es un tercer, distinto state de una lista
+resolved-and-empty.
 
 #### Scenario: la variante Agente de Soporte renderiza en una ruta /chat
 
@@ -267,6 +308,23 @@ lista resolved-and-empty.
 - THEN muestra el icon rail, el separator, la etiqueta "AGENTE DE SOPORTE", y el control
   `+ Nueva consulta` enlazando a `/chat?new=1`
 - _Verificacion vitest:_ `test_app_sidebar_client_renders_agente_de_soporte_variant_under_chat_route`
+
+#### Scenario: la lista es el historial por persona, no la del proyecto activo
+
+- GIVEN un historial que contiene conversaciones de dos áreas distintas y una de modo General
+- WHEN el sidebar renderiza con un proyecto activo cualquiera
+- THEN las tres filas están presentes, y ninguna request del sidebar lleva un segmento `/projects/`
+- _Verificacion vitest:_ `test_sidebar_renders_the_person_scoped_history_not_the_active_project_list`
+
+#### Scenario: cambiar de proyecto activo no cambia el historial
+
+Control negativo del anterior: sin él, una implementación que siga pasando el proyecto pasa el
+escenario de arriba si el mock devuelve todo igual.
+
+- GIVEN el sidebar montado y el historial resuelto
+- WHEN el proyecto activo cambia
+- THEN la lista mostrada es la misma y no se dispara un refetch keyeado por el proyecto nuevo
+- _Verificacion vitest:_ `test_sidebar_history_is_unaffected_by_an_active_project_change`
 
 #### Scenario: filas de conversación se truncan a una línea
 
@@ -286,27 +344,32 @@ lista resolved-and-empty.
 
 #### Scenario: una lista vacía, resuelta renderiza el empty state
 
-- GIVEN `useConversations` ha resuelto con cero conversaciones para el proyecto activo
+- GIVEN `useConversations()` ha resuelto con cero conversaciones
 - WHEN el sidebar renderiza
 - THEN el empty state muestra, sin error toast
 - _Verificacion vitest:_ `test_sidebar_renders_empty_state_when_list_resolved_and_empty`
 
 #### Scenario: una lista loading nunca renderiza el empty state
 
-- GIVEN `useConversations` aún está loading (`isLoading: true`)
+- GIVEN `useConversations()` aún está loading (`isLoading: true`)
 - WHEN el sidebar renderiza
 - THEN el empty state no renderiza
 - _Verificacion vitest:_ `test_sidebar_does_not_render_empty_state_while_loading`
 
-#### Scenario: un proyecto activo unresolved es distinto de una lista vacía
+#### Scenario: una sesión unresolved es distinta de una lista vacía
 
-- GIVEN `activeProjectId` aún no está resuelto
+Reencuadre de `test_sidebar_distinguishes_unresolved_project_from_empty_conversation_list`. La
+propiedad —**que existe un tercer estado previo que no se debe pintar como resolved-and-empty**— se
+conserva; lo que cambia es cuál es ese estado, porque el proyecto activo dejó de gobernar la lista.
+Reencuadrado, no borrado.
+
+- GIVEN la sesión aún no está resuelta (sin token en `authStore`)
 - WHEN el sidebar renderiza
-- THEN ni la lista de conversaciones ni el empty state de "cero conversaciones" renderiza como
-  si el proyecto estuviera resolved-and-empty
-- _Verificacion vitest:_ `test_sidebar_distinguishes_unresolved_project_from_empty_conversation_list`
-
----
+- THEN ni la lista de conversaciones ni el empty state de "cero conversaciones" renderiza como si la
+  lista estuviera resolved-and-empty
+- _Verificacion vitest:_ `test_sidebar_distinguishes_an_unresolved_session_from_an_empty_conversation_list`
+  (`apps/frontend/tests/unit/components/AppSidebarClient.test.tsx:271`) - cita reapuntada:
+  el test existe con ese nombre, no con el que este delta escribio
 
 ### Requirement: app-nav-supports-icon-only-rendering (agregado por `figma-conversation-chrome`)
 
@@ -411,13 +474,21 @@ fue nunca mandada — un caso el usuario puede immediately corregir con un renam
 La variante `tipo=editar nombre` del navbar (Figma `1875:20292`, 1572×54: un bordered input con
 text cursor, sin confirm/cancel buttons) MUST ser built en la shared `components/ui/text-field.tsx`
 primitive. Presionando `Enter` o blur del input MUST commit la edit vía `useRenameConversation`
-(`PATCH /projects/{pid}/conversations/{cid}`, `chat-query`). Presionando `Escape` MUST cancelar
+(`PATCH /conversations/{cid}`, `chat-query`). Presionando `Escape` MUST cancelar
 la edit y revert a `tipo=solo nombre` con el pre-edit title, sin mandar una request. Submitting
 un empty o whitespace-only title MUST cancelar la edit el same way Escape lo hace — MUST NOT ser
 mandado al servidor (el endpoint responde 422 para ello, `schemas/conversations.py:153-158`, y un
 422 el usuario no puede interpretar es peor que un silent no-op). El input MUST cap a 80
 caracteres, mirroring `CONVERSATION_TITLE_MAX_LEN` (`conversation_title.py:41`), así un pasted
 long title nunca puede producir una request el endpoint itself rechazaría.
+
+**El navbar MUST NOT necesitar ningún proyecto activo para renombrar.** `useRenameConversation()` ya
+no recibe un `projectId` (`chat-query §use-rename-conversation-hook-commits-title-patch`), y el
+navbar MUST NOT reintroducirlo por su cuenta: para el titular cuyo conjunto autorizado es vacío
+(`conversation-endpoints` A3.2) no existe ningún valor que pasar, y exigirlo dejaría el renombrado de
+lo propio detrás de un proyecto que ese usuario no tiene.
+(Previously: la cita normativa de la ruta era `PATCH /projects/{pid}/conversations/{cid}`, que A3
+retira.)
 
 **Declared consequence, not a bug to fix.** Un committed rename executa `UPDATE conversations SET
 title = :title` (`conversation_repository.py:255`); la tabla `conversations` lleva un `updated_at`
@@ -432,14 +503,14 @@ mover al top del sidebar list una vez `conversation-mutations-invalidate-sidebar
 - WHEN el usuario presiona `Enter`
 - THEN `useRenameConversation` es llamado con `title: "New title"`, y el navbar retorna a
   `tipo=solo nombre` mostrando el nuevo título
-- _Verificacion vitest:_ `test_navbar_rename_enter_commits_new_title`
+- _Verificacion vitest:_ `test_navbar_rename_enter_commits_new_title` — test EXISTENTE, sin cambios
 
 #### Scenario: blur commitea el rename
 
 - GIVEN el navbar en `tipo=editar nombre` con texto editado
 - WHEN el input pierde focus sin presionar `Enter` o `Escape`
 - THEN `useRenameConversation` es llamado con el edited title
-- _Verificacion vitest:_ `test_navbar_rename_blur_commits_edited_title`
+- _Verificacion vitest:_ `test_navbar_rename_blur_commits_edited_title` — test EXISTENTE, sin cambios
 
 #### Scenario: Escape cancelea sin mandar una request
 
@@ -447,7 +518,8 @@ mover al top del sidebar list una vez `conversation-mutations-invalidate-sidebar
 - WHEN el usuario presiona `Escape`
 - THEN `useRenameConversation` nunca es llamado, y el navbar reverts a `tipo=solo nombre` con el
   título original
-- _Verificacion vitest:_ `test_navbar_rename_escape_cancels_without_request`
+- _Verificacion vitest:_ `test_navbar_rename_escape_cancels_without_request` — test EXISTENTE, sin
+  cambios
 
 #### Scenario: un empty title cancelea en vez de ser mandado
 
@@ -455,14 +527,16 @@ mover al top del sidebar list una vez `conversation-mutations-invalidate-sidebar
 - WHEN el usuario presiona `Enter` o blur del input
 - THEN `useRenameConversation` nunca es llamado, y el navbar reverts a `tipo=solo nombre` con el
   título original
-- _Verificacion vitest:_ `test_navbar_rename_empty_title_cancels_instead_of_erroring`
+- _Verificacion vitest:_ `test_navbar_rename_empty_title_cancels_instead_of_erroring` — test
+  EXISTENTE, sin cambios
 
 #### Scenario: el input capea a 80 caracteres
 
 - GIVEN el navbar en `tipo=editar nombre`
 - WHEN el usuario pasta una string más larga que 80 caracteres
 - THEN el input's value capea a 80 caracteres
-- _Verificacion vitest:_ `test_navbar_rename_input_caps_at_eighty_characters`
+- _Verificacion vitest:_ `test_navbar_rename_input_caps_at_eighty_characters` — test EXISTENTE, sin
+  cambios
 
 #### Scenario: un committed rename mueve la conversación's row al top del sidebar list
 
@@ -470,9 +544,19 @@ mover al top del sidebar list una vez `conversation-mutations-invalidate-sidebar
 - WHEN el usuario lo renombra y el rename commitea successfully
 - THEN, una vez la invalidated list query refetch, esa conversación's row es ahora primero, y el
   UI no intenta preservar su prior position
-- _Verificacion vitest:_ `test_committed_rename_reorders_conversation_to_top_of_sidebar_list`
+- _Verificacion vitest:_ `test_committed_rename_reorders_conversation_to_top_of_sidebar_list` — test
+  EXISTENTE, sin cambios
 
----
+#### Scenario: el rename funciona sin ningún proyecto activo (A3)
+
+Sin este escenario el desanidado del navbar no tiene matador: con un proyecto activo disponible, una
+implementación que lo siga leyendo pasa los seis escenarios de arriba.
+
+- GIVEN un usuario cuyo catálogo de proyectos está vacío, con el navbar en `tipo=editar nombre` sobre
+  una conversación propia
+- WHEN el usuario presiona `Enter` con un título válido
+- THEN `useRenameConversation` es llamado y el navbar retorna a `tipo=solo nombre` con el nuevo título
+- _Verificacion vitest:_ `test_navbar_rename_commits_with_no_active_project`
 
 ### Requirement: chat-module-rail-double-highlight-declared-deviation (agregado por `figma-conversation-chrome`, RESUELTO por el chrome del asistente de proyecto)
 

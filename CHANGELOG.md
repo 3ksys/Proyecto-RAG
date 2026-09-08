@@ -12,6 +12,62 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+**Áreas, Niveles y Proyectos personales (MVP1) archivado: el eje organizacional entra a la línea base**
+
+Se fusionaron los **21 deltas** de `areas-niveles-proyectos-mvp1` en `openspec/specs/`: **117
+operaciones** —17 renombres, 62 modificaciones, 32 altas y 6 retiros con `Reason` y `Migration`—
+sobre **16 capabilities existentes**, más **5 capabilities nuevas** copiadas literalmente del delta
+(`areas-folders-levels`, `conversation-sharing-area-level`, `general-query-scope`,
+`level-access-grants`, `personal-projects`). `openspec/specs/` pasa de 71 a **76 capabilities**, de
+508 a **560 requirements** y de 1326 a **1611 escenarios**, contra una línea base medida sobre
+`HEAD` antes de empezar. El conteo de requirements por capability reconcilia exacto en las 16
+(`antes + agregados − removidos`), y cero `MISS`/`DUP` en las 117 operaciones.
+
+El modelo que entra: el acceso deja de resolverse por un enum de rol y pasa a resolverse por
+**sujeto** (Área+Nivel, o el rol Admin, único y global) contra una matriz **dispersa** de
+`(sujeto, área destino, sensibilidad)` donde la ausencia de fila significa "sin acceso". Con eso
+se retiran del spec la matriz rol→acción de `rbac-authorization`, los cinco roles del realm de
+Keycloak, el `useCan` que espejaba roles en el frontend y la visibilidad de módulos por rol del
+Home. Aparecen el modo **General** —un scope de conversación persistido, cuyo conjunto de
+colecciones se **deriva** de los grants en vez de venir en el token—, el **Proyecto personal**
+—agrupador no compartible, cuya eliminación no borra conversaciones— y el compartir acotado a
+coincidencia **exacta** de Área y Nivel. El historial de conversaciones pasa a ser **por persona**
+y deja de estar particionado por colección, que era la contradicción que impedía que una
+conversación "vuelva al historial general" como piden UC-P3 y UC-P4.
+
+**Este fue el segundo intento de archivado; el primero se bloqueó, y bloquearse fue lo correcto.**
+Bajo la semántica OpenSpec un bloque `MODIFIED` **reemplaza el requirement entero**, así que un
+bloque con menos escenarios de los que había los borra en silencio. El barrido encontró tres que
+borraban escenarios normativos con **verificador vivo** —y dos de los tres se contradecían con la
+prosa de su propio delta, que decía conservarlos—: la copy de login que nombra a Google, la ruta
+viva a gestión de fuentes en el menú de usuario, y la forma de `Claims`. Los tres se restauraron
+antes de fusionar. En esta pasada quedaron cinco caídas de escenarios más, y las cinco están
+adjudicadas por ejecución: tres son relocalizaciones dentro del mismo delta y dos citaban
+verificadores que **no existen en el repositorio** (`test_rls_projects_filtered_by_org_id`,
+`test_analyst_creates_source_and_sees_queued_status`), o sea que eran citas colgadas y no
+contratos vivos. Quedan anotadas en el preámbulo de cada spec para que la próxima lectura no las
+cuente como pérdida silenciosa.
+
+El barrido de citas post-merge sobre las 21 capabilities toca **678 citas normativas únicas**
+(las que aparecen primeras en una línea `_Verificación …:_`, que es la única forma que afirma
+"este test verifica este escenario"): **634 resuelven (93,5%)** y 44 no. De las 44, 18 llevan
+puente explícito, 9 declaran su propia ausencia, 5 nombran el destino al que se reescriben, 3
+tienen como instrumento real el typecheck y no un runner, y 9 quedan sin puente — **las 9 ya
+estaban en `openspec/specs/` antes de este merge**, y una de ellas (`test_otel_purity`) es el
+falso positivo conocido de nombre de archivo, no de función. Este archivado no agrega deuda de
+citas.
+
+Se archiva con dos declaraciones escritas, no con un receipt: el 4R completo cubrió el árbol hasta
+su propia transacción de corrección, y los seis commits posteriores —cinco de ellos con **cero
+cambio de producción**— quedan declarados uno por uno en `sdd/areas-niveles-proyectos-mvp1/archive-report`
+(Engram). Queda abierto y también declarado: tres tareas de auditoría de Figma (`D.4`, `E.3`,
+`E.4`), el gate de UI del alta de fuentes que hoy cumple **solo código muerto** —no es agujero de
+seguridad, el backend exige el permiso en `POST /sources`, es la afordancia—, el E2E
+`viewer_accede_sources_page_pero_no_ve_form` en `test.fixme`, el aviso al cliente por tres
+endpoints que pasaron de cuatro roles a solo sujeto Admin, la verificación de datos productivos
+fuera de dev, y la contradicción entre `types/api.ts` y el bloque de tipos del spec sobre cinco
+campos opcionales de `Claims`.
+
 **Multi-dominio de Google Workspace en el check de `hd`, y el self-service ejecutado por primera vez**
 
 `GOOGLE_WORKSPACE_HD` pasa de un dominio único comparado por igualdad exacta a una **lista separada
