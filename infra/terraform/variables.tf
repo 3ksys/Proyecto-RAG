@@ -21,12 +21,19 @@ variable "region" {
 
 variable "kubernetes_version" {
   description = <<-EOT
-    Versión de Kubernetes del cluster EKS. Default 1.34 (1.33 sale de standard support
-    de EKS el 29-jul-2026 → caería a extended support, 6x el costo del control plane).
+    Versión de Kubernetes del cluster EKS.
+
+    REGLA: mantenerla dentro del standard support de EKS. Caer a extended support
+    cuesta $0,60/h contra $0,10/h — 6x el control plane, de ~$73 a ~$438/mes.
+
+    La fecha de corte de cada versión NO se escribe acá porque se mueve con cada
+    upgrade y queda falsa en silencio: se consulta en la consola de EKS o con
+    `aws eks describe-cluster`. Al 2026-09-08 el default es 1.35, y el soporte
+    estándar de la 1.34 que reemplaza termina el 1-dic-2026.
     Confirmar minors en standard support de EKS el día del apply. Ver ADR-037.
   EOT
   type        = string
-  default     = "1.34"
+  default     = "1.35"
 }
 
 #############################################################

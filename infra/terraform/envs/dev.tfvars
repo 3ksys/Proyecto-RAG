@@ -12,8 +12,14 @@ region      = "us-east-1"
 # La red de vpcs se consume en el MISMO workspace (terraform.workspace = "dev"):
 # el entorno del RAG coincide 1:1 con el workspace de vpcs creado por DevOps.
 
-# EKS — 1.34 (NO 1.33: sale de standard support el 29-jul-2026). Confirmar en EKS el día del apply.
-kubernetes_version = "1.34"
+# EKS — LA REGLA: nunca dejar que el cluster caiga a extended support, que cuesta
+# $0,60/h contra $0,10/h (6x el control plane). La fecha de corte cambia con cada
+# version, asi que NO se escribe acá: se consulta en la consola de EKS o con
+# `aws eks describe-cluster`, y se confirma el día del apply.
+#
+# Estado al 2026-09-08: se sube 1.34 -> 1.35 porque el soporte estándar de 1.34
+# termina el 1-dic-2026. Un salto de minor por vez; EKS no admite saltar dos.
+kubernetes_version = "1.35"
 
 # Data — bucket S3 de documentos raw (nombre global, único por entorno).
 s3_bucket_name = "mobeats-kb-dev-raw"
