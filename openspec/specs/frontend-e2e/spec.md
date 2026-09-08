@@ -9,6 +9,8 @@
 >
 > **Secciones NO normativas de este archivo (son notas, NO requirements):** `Nota de reconciliación (B6 F4 — MVP)` (antes de los requirements); `Nota de testing` (antes de los requirements)
 
+> Esta tabla registra el estado al cierre de su ciclo (`bloque-6-frontend`). El contrato vigente vive en los requirements de abajo; donde difieran, manda el requirement — y antes que cualquiera de ellos, la **Declaración de estado de la suite E2E**.
+
 | Campo | Valor |
 |-------|-------|
 | Capability | `frontend-e2e` |
@@ -94,6 +96,31 @@ npx playwright test --reporter=html       # reporte HTML para CI
 
 ---
 
+## Declaración de estado de la suite E2E (2026-09-08) — leer antes que cualquier requirement
+
+Esta declaración es **a nivel de suite a propósito**. Tratar estos casos de a uno es exactamente cómo
+se revisó una mitad de un par de tests y no la otra; los requirements de abajo la referencian en vez
+de repetirla.
+
+1. **Ningún job de CI invoca Playwright.** El script `test:e2e` existe (`apps/frontend/package.json`)
+   y nada lo llama. Verificado el 2026-09-08 con un barrido sin truncar sobre `.gitlab-ci.yml` y
+   `.github/`: cero coincidencias. O sea que **ningún requirement de esta capability tiene hoy
+   evidencia ejecutada**, y un escenario verde acá no significa nada hasta que alguien lo corra.
+2. **El helper de login no mockea `GET /me`.** `tests/e2e/helpers/auth.ts:36-45` lo documenta él
+   mismo: `authStore.setSession` ya no lee `org_id`/`project_ids`/`roles_json` del token —sólo valida
+   `sub`/`jti`/`exp`— y resuelve los permisos desde `GET /me`, respuesta que este helper **no
+   siembra**. Su propio comentario lo declara *"tracked as a risk, not silently assumed to still
+   work"*.
+3. **Consecuencia para leer los escenarios de abajo.** Los fixtures que muestran
+   `roles: { "proj-1": "analyst" | "viewer" }` describen con exactitud **lo que el helper sigue
+   inyectando en el payload**, y por eso NO se reescriben uno por uno. Lo que está muerto no es el
+   literal sino la **inferencia**: ese mapa ya no determina qué ve el usuario. Donde un escenario
+   derivaba visibilidad de un rol, la fuente vigente es el permiso nombrado resuelto por `GET /me`.
+4. **Rehacer la superficie E2E es su propio lote.** Esta declaración registra el estado; no lo
+   arregla.
+
+---
+
 ## Requirements
 
 ### Requirement: mock-oidc-strategy
@@ -104,14 +131,20 @@ en CI. El mock OIDC MUST exponer al menos: `/.well-known/openid-configuration` (
 `issuer`, `jwks_uri`, `authorization_endpoint`, `token_endpoint`), un endpoint JWKS con la
 clave publica RS256, y un endpoint `/token` que intercambie un code PKCE por un
 `access_token` con las claims configuradas por el test. Las claims del token MUST
-incluir exactamente los campos del contrato frozen `Claims`: `sub` (str), `org_id` (str),
-`project_ids` (lista de str), `roles` (dict project_id → rol como str), `jti` (str), `exp`
-(unix timestamp). El rol MUST ser uno de los valores del enum frozen `Role`:
-`org_admin | project_manager | analyst | qa | viewer | none`. El mock OIDC MUST iniciarse
+incluir los campos que `authStore.setSession` valida: `sub` (str), `jti` (str) y `exp` (unix
+timestamp). `org_id`, `project_ids` y `roles` PUEDEN seguir viajando en el payload —el contrato
+`Claims` los conserva (`ports/auth_port.py:23`)— pero MUST NOT tratarse como fuente de
+autorización: los permisos se resuelven contra `GET /me`, y leer `claims.roles` para autorizar está
+prohibido por un guard AST (`tests/unit/test_claims_are_not_an_authorization_input.py:95`).
+MUST NOT existir en esta spec una enumeración de valores de rol ni una tabla rol→permiso: el enum
+`Role` no existe en producción y `test_frontend_has_no_local_permission_table`
+(`tests/unit/lib/auth/useCan.test.ts:147`) prohíbe la tabla local.
+El mock OIDC MUST iniciarse
 en `globalSetup` de Playwright y detenerse en `globalTeardown`. Su URL MUST inyectarse
 como variable de entorno `NEXT_PUBLIC_OIDC_ISSUER` al servidor Next.js del `webServer`.
 MUST NOT almacenarse ningun secret real (client_secret, clave privada de produccion) en el
 repositorio — la clave RS256 del mock OIDC es efimera y generada en runtime por el test.
+(Previously: *"Las claims … MUST incluir exactamente los campos del contrato frozen `Claims`: `sub`, `org_id`, `project_ids`, `roles`, `jti`, `exp`. El rol MUST ser uno de los valores del enum frozen `Role`: `org_admin | project_manager | analyst | qa | viewer | none`."*)
 
 #### Scenario: el mock OIDC emite un JWT RS256 valido consumible por el AuthStore
 
@@ -199,18 +232,19 @@ MUST NOT requerir intervencion manual del usuario (el test es completamente auto
 - **AND** muestra el valor `0.82` legible
 - _Verificacion playwright:_ `confidence_badge_verde_para_confidence_alto`
 
-#### Scenario: analyst ve el boton o link de alta de source (WRITE permitido)
+#### Scenario: un sujeto con el permiso de alta ve el control de alta de source
 
-- **GIVEN** el analyst autenticado en `proj-1` con rol `analyst` (WRITE permitido segun `useCan`)
+- **GIVEN** el usuario autenticado en `proj-1` **con el permiso nombrado de alta de fuentes** concedido (`useCan("gestionar_fuentes_propias")` → `true`)
 - **WHEN** navega a `/chat` o a la ruta de sources
 - **THEN** el control de alta de source (boton o link con `data-testid="add-source-btn"` o texto equivalente) esta VISIBLE y HABILITADO
-- _Verificacion playwright:_ `analyst_ve_control_alta_source`
+- _Verificacion playwright:_ `analyst_ve_control_alta_source` (`tests/e2e/analyst-flow.spec.ts:141`) — **SUSPENDIDO**. La cita se conserva a propósito: es el verificador nombrado. El test **no puede pasar** hoy porque afirma `toBeVisible` sobre un `data-testid` que vive únicamente en un componente que ningún call site de producción monta; en el lote que rehace los tests queda en `test.fixme`. Un `test.fixme` sigue siendo el verificador nombrado aunque no corra — por eso no se borra la cita.
 
 ---
 
 ### Requirement: rbac-viewer-no-ve-control-alta-source
 
-Un usuario con rol `viewer` MUST NOT ver el control de alta de source (`data-testid="add-source-btn"` o equivalente) ni ningun otro control con accion `WRITE`. El ocultamiento MUST ser implementado por `useCan('WRITE', projectId)` retornando `false` para el rol `viewer` (AD-B6-4: doble defensa — el backend sigue siendo la autoridad via 403, la UI no muestra el control). Si el viewer intenta acceder directamente a la URL `/sources` (donde vive el form), MUST ver la pagina pero con el formulario de alta oculto o deshabilitado. MUST NOT ser redirigido (la ruta `/sources` es una ruta protegida de autenticacion, no de rol — el AuthGuard solo verifica que el usuario este autenticado). El backend sigue siendo la autoridad: si el viewer llama directamente a `POST /projects/{id}/sources`, el backend retorna 403.
+Un usuario **sin el permiso nombrado de alta de fuentes** MUST NOT ver el control de alta de source (`data-testid="add-source-btn"` o equivalente) ni ningún otro control cuya acción exija ese permiso. El ocultamiento MUST implementarse con la firma vigente de un solo argumento, `useCan(permission: PermissionKey)` (`lib/auth/useCan.ts:133`), que lee los permisos ya resueltos de `authStore.claims` (AD-B6-4: doble defensa — el backend sigue siendo la autoridad vía 403, la UI no muestra el control). Si el usuario entra directamente a `/sources`, MUST ver la página con el formulario de alta oculto o deshabilitado, y MUST NOT ser redirigido (la ruta es protegida por autenticación, no por permiso). El backend sigue siendo la autoridad: `POST /projects/{id}/sources` responde 403.
+(Previously: *"Un usuario con rol `viewer`… El ocultamiento MUST ser implementado por `useCan('WRITE', projectId)` retornando `false` para el rol `viewer`"*. **Doble muerto**: la firma de dos argumentos —el `projectId` se retiró porque la pertenencia de una colección al conjunto del sujeto NO es decidible en el frontend, `useCan.ts:127-131`— y la clave `'WRITE'`, que no es un `PermissionKey`.)
 
 #### Scenario: viewer no ve el boton de alta de source en la UI
 
@@ -229,12 +263,12 @@ Un usuario con rol `viewer` MUST NOT ver el control de alta de source (`data-tes
 - **AND** el usuario ve un mensaje de "sin permisos suficientes" o simplemente no ve el form (segun decision de UX del apply)
 - _Verificacion playwright:_ `viewer_accede_sources_page_pero_no_ve_form`
 
-#### Scenario: viewer puede enviar una pregunta y ver la respuesta (READ permitido)
+#### Scenario: un sujeto sin el permiso de alta puede igualmente preguntar y ver la respuesta
 
 - **GIVEN** `auth.loginAs('viewer', 'proj-1')` ejecutado
 - **AND** el backend de test responde a `POST /query` con `{ answer: "Respuesta de prueba", sources: [], confidence: 0.0, status: "ok" }`
 - **WHEN** el viewer escribe `"pregunta de prueba"` y hace submit en el `ChatComposer`
-- **THEN** el `ChatPanel` muestra `"Respuesta de prueba"` (READ permitido para viewer)
+- **THEN** el `ChatPanel` muestra `"Respuesta de prueba"` — preguntar no exige permiso nombrado; lo concede la pertenencia de la colección (`require_scope()`, `api/routers/query.py:245`). (Previously: *"READ permitido para viewer"*.)
 - **AND** el `ConfidenceBadge` esta visible (aunque sea en gris para confidence 0.0)
 - _Verificacion playwright:_ `viewer_puede_preguntar_y_ver_respuesta`
 
@@ -381,11 +415,18 @@ igual que el comportamiento vigente de rutas protegidas ahora que `/` renderiza
 >    Esta spec usa `confidence: 0.0` en el fixture del viewer (sin contexto) y `confidence: 0.82`
 >    en el fixture del analyst (con contexto). El color verde para ≥ 0.7 viene del design §4.
 >
-> 3. **`Claims.roles`**: el schema frozen (`auth_port.py`) define `roles: dict[str, str]` donde la
->    clave es el `project_id` y el valor es el rol como string. Los fixtures de los tests usan
->    `{ "proj-1": "analyst" }` y `{ "proj-1": "viewer" }` — exactamente esta forma.
->    El enum `Role` tiene los valores: `org_admin | project_manager | analyst | qa | viewer | none`.
->    El `useCan('WRITE')` mapea `analyst`, `qa`, `project_manager`, `org_admin` → WRITE; `viewer` → solo READ.
+> 3. **`Claims.roles`**: el schema frozen (`auth_port.py:23`) sigue definiendo `roles: dict[str, str]`,
+>    y los fixtures de estos tests siguen inyectando `{ "proj-1": "analyst" }` / `{ "proj-1": "viewer" }`
+>    en el payload del JWT mockeado — eso es cierto y NO cambió. Lo que cambió es que **ese mapa ya no
+>    decide nada**: `authStore.setSession` no lo lee (`tests/e2e/helpers/auth.ts:36-45`) y los permisos
+>    salen de `GET /me`. **Se retiran de este punto la enumeración del enum `Role` y la tabla
+>    `useCan('WRITE')` → rol** que estaban escritas a mano acá: el enum no existe en producción, y
+>    **`test_frontend_has_no_local_permission_table`** (`tests/unit/lib/auth/useCan.test.ts:147`) es un
+>    guard de FUENTE que prohíbe exactamente esa tabla — escribirla en un spec la resucita como
+>    contrato. Ver la **Declaración de estado de la suite E2E** de arriba.
+>    (Previously: *"El enum `Role` tiene los valores: `org_admin | project_manager | analyst | qa |
+>    viewer | none`. El `useCan('WRITE')` mapea `analyst`, `qa`, `project_manager`, `org_admin` →
+>    WRITE; `viewer` → solo READ."*)
 >
 > 4. **`CreateSourceResponse`**: el schema frozen define `source_id: str`, `job_id: str`, `status: str = "queued"`.
 >    Los E2E de sources-management solo verifican que el viewer NO ve el form (RBAC UI). El submit

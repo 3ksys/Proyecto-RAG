@@ -213,9 +213,13 @@ autorización se resuelve en Postgres por request.
 ### Requirement: get-me-resuelve-identidad-permisos-y-colecciones-desde-la-base
 
 `GET /me` MUST autorizar solo con `Depends(get_current_claims)` (sin `require()`) y devolver la
-identidad del llamante — `org_id`, `status`, `project_ids`, `roles` — resuelta desde la BD, no del
-token. MUST adelantarse a S1 para que el frontend pueda migrar antes de que Google deje de emitir
-claims custom.
+identidad del llamante — `org_id`, `status`, `email`, `display_name`, `is_admin`, `level`,
+`area_access`, `platform_permissions`, `admin_permissions` (`MeResponse`,
+`api/routers/identity.py:71-101`) — resuelta desde la BD, no del token. MUST adelantarse a S1 para
+que el frontend pueda migrar antes de que Google deje de emitir claims custom.
+(Previously: la lista decía `org_id`, `status`, `project_ids`, `roles`; `project_ids` y `roles` se
+retiraron en PR2b unidad 2b.4 — dejarlos habría devuelto `project_ids: []` con 200, que un cliente
+lee como "esta persona no tiene acceso a nada" en vez de "este campo ya no significa nada".)
 
 #### Scenario: GET /me devuelve la resolución de la base, no del token
 
@@ -392,8 +396,12 @@ garantía, el bootstrap puede producir un sistema sin ningún camino de vuelta d
 
 `IdentityResolverPort` MUST exponer una resolución por **id de usuario de la aplicación**, además
 de la existente por email. MUST devolver la misma `ResolvedIdentity` que la resolución por email —
-`user_id`, `org_id`, `status`, `project_ids`, `roles`, `email`, `display_name`, `org_role`— de modo
-que el middleware y todo lo que consume `Claims` no cambien.
+`user_id`, `org_id`, `status`, `email`, `display_name` y `access` (el `AccessProfile`,
+`ports/identity_port.py:175-185`)— de modo que el middleware y todo lo que consume `Claims` no
+cambien.
+(Previously: la lista incluía `project_ids`, `roles` y `org_role`. Los tres salían de
+`role_grants`, tabla dropeada en PR2b unidad 2b.4, y su retiro está declarado en
+`ports/identity_port.py:126-138`.)
 
 MUST rechazar con `IdentityResolutionError` cuando: no existe usuario con ese id, `users.status`
 no es `active`, o el `iat` recibido es anterior a `users.tokens_valid_from`. Un `iat` ausente MUST
@@ -415,7 +423,9 @@ MUST resolver los grants efectivos con la MISMA lógica que la resolución por e
 - **WHEN** se lo resuelve por su `user_id` con un `iat` válido
 - **AND** se lo resuelve por su `email` con el mismo `iat`
 - **THEN** las dos `ResolvedIdentity` son equivalentes en `user_id`, `org_id`, `status`,
-  `project_ids`, `roles`, `email`, `display_name` y `org_role`
+  `email`, `display_name` y `access` (el `AccessProfile`)
+  (Previously: la lista incluía `project_ids`, `roles` y `org_role`, los tres retirados en PR2b
+  unidad 2b.4.)
 - _Verificación pytest:_ `test_resolve_by_user_id_matches_resolve_by_email`
 
 #### Scenario: un usuario inactivo es rechazado
@@ -462,7 +472,10 @@ MUST resolver los grants efectivos con la MISMA lógica que la resolución por e
 ### Requirement: el-email-del-llamante-es-la-fuente-de-display
 
 `GET /me` MUST devolver el `email` del llamante, leído de su fila en `users`, además de
-`org_id`, `status`, `project_ids` y `roles`.
+`org_id`, `status`, `display_name`, `is_admin`, `level`, `area_access`, `platform_permissions` y
+`admin_permissions` (`api/routers/identity.py:71-101`).
+(Previously: la lista decía `org_id`, `status`, `project_ids` y `roles`; los dos últimos se
+retiraron en PR2b unidad 2b.4 junto con `role_grants` — ver `ports/identity_port.py:126-138`.)
 
 El motivo no es completitud: es que sin ese campo **no queda ninguna fuente de nombre**. El
 token de sesión lleva `iss`, `aud`, `sub`, `jti`, `iat` y `exp` y nada más

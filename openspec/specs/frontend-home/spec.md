@@ -51,8 +51,13 @@
 Esta capability define la pantalla de aterrizaje autenticada. Los tests DEBEN:
 
 - Verificar que `/` sin autenticación redirige a `/login` (frontera AuthGuard).
-- Renderizar con un rol reconocido de los 5 del PRD y verificar que ambos módulos se muestran (el PRD §3.1 otorga READ a los cinco).
-- Fallar cerrado: un rol ausente o no reconocido muestra cero cards de módulo, no "renderizar todo de todas formas".
+- Renderizar con un sujeto que tenga los permisos nombrados de ambos módulos y verificar que los
+  dos se muestran. **El eje ya no es el rol**: `visibleModules(registry, claims)`
+  (`lib/navigation/modules.ts:106`) delega en `canDo` por `permission_key`, y el enum de 5 roles
+  del PRD §3.1 se retiró con `role_grants` (PR2b).
+- Fallar cerrado: un sujeto **sin ninguno de esos permisos** muestra cero cards de módulo, no
+  "renderizar todo de todas formas". **La propiedad de fail-closed sobrevive intacta al cambio de
+  eje** — lo único que cambió es qué se mira para decidir.
 - Mostrar un estado vacío explícito cuando no hay módulos visibles (con `role="status"`), no solo una pantalla en blanco.
 - Verificar que el saludo interpola el nombre y el footer invita a elegir un módulo (o trata el caso vacío si no hay módulos).
 - No verificar centrado/geometría mediante assertion — esos detalles son de diff, no comportamiento testeable en jsdom.

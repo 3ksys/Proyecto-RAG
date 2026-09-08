@@ -62,16 +62,19 @@ MUST existir un fixture de pytest en `apps/backend/tests/conftest.py` que genere
 
 ### Requirement: escenario-happy-path-200
 
-Una request con token válido, no revocado, con el rol adecuado para la acción solicitada MUST
+Una request con token válido, no revocado, cuya colección de destino pertenece al conjunto
+resuelto del sujeto —y que tiene el permiso nombrado cuando el endpoint exige uno— MUST
 llegar al handler y retornar HTTP 200.
+(Previously: decía *"con el rol adecuado para la acción solicitada"*. La lectura de contenido
+no exige permiso nombrado: el 200 lo concede la pertenencia de la colección.)
 
 **(Previamente: el GIVEN citaba `jti` no en blacklist como parte de la condición de validez — ya no
 aplica, `jti` es opcional y no hay blacklist que consultar.)**
 
-#### Scenario: request con token válido y rol suficiente retorna 200
+#### Scenario: request con token válido y colección alcanzable retorna 200
 
 - **GIVEN** un token JWT válido: firma OK, `exp` futuro, `iat` presente, `iss`/`aud` correctos
-- **AND** `claims.roles = {"proj-test": "analyst"}` y se accede a `proj-test` con `Action.READ`
+- **AND** `proj-test` pertenece al conjunto de colecciones resuelto del sujeto, y el endpoint autoriza con `require()` **sin permiso nombrado**
 - **WHEN** se hace `GET /protected/proj-test/resource` con `Authorization: Bearer <valid_token>`
 - **THEN** la response es HTTP 200
 - **AND** el handler recibe los `Claims` correctamente inyectados
@@ -81,7 +84,7 @@ aplica, `jti` es opcional y no hay blacklist que consultar.)**
 
 - **GIVEN** el mismo token válido del escenario anterior
 - **WHEN** el handler devuelve `request.state.claims` como JSON
-- **THEN** el body de la response contiene `{"sub": "user-1", "org_id": "org-1", "roles": {"proj-test": "analyst"}, ...}`
+- **THEN** el body de la response contiene `{"sub": "user-1", "org_id": "org-1", "roles": {"proj-test": "analyst"}, ...}` Este aserto es de **transporte**, no de autorización: `claims.roles` sigue viajando en el token y en el contrato (`ports/auth_port.py:23`), y el test vivo lo afirma igual (`test_auth_e2e.py:341`). Lo retirado es su **lectura para autorizar**.
 - _Verificación pytest:_ `test_claims_accessible_in_handler` — endpoint de test que retorna claims; assert campos
 
 ---
@@ -103,15 +106,16 @@ Un token con `exp` en el pasado MUST resultar en HTTP 401 antes de llegar al han
 
 ### Requirement: escenario-sin-permiso-403
 
-Un token válido y no revocado, pero con rol insuficiente para la acción solicitada, MUST resultar en HTTP 403.
+Un token válido y no revocado, pero de un sujeto que **no tiene el permiso nombrado** que el endpoint exige, MUST resultar en HTTP 403.
+(Previously: decía *"con rol insuficiente para la acción solicitada"*; el eje de roles se retiró de la autorización — lo garantiza el guard AST `tests/unit/test_claims_are_not_an_authorization_input.py:95`.)
 
-#### Scenario: viewer intentando WRITE retorna 403
+#### Scenario: sujeto sin el permiso nombrado retorna 403
 
-- **GIVEN** un token JWT válido con `claims.roles = {"proj-test": "viewer"}`
-- **WHEN** se hace `POST /protected/proj-test/resource` (acción WRITE) con ese token
+- **GIVEN** un token JWT válido de un sujeto cuyo conjunto de permisos resueltos está **vacío** (`permissions=()`), con `proj-test` alcanzable
+- **WHEN** se hace `POST /protected/proj-test/resource` —endpoint que exige un permiso nombrado— con ese token
 - **THEN** la response es HTTP 403 con body `{"detail": "Forbidden"}`
-- **AND** el body NO contiene el nombre del rol ni de la acción
-- _Verificación pytest:_ `test_viewer_write_returns_403` — assert `response.status_code == 403`
+- **AND** el body NO contiene el nombre del permiso exigido ni ningún otro dato que sirva de oráculo de autorización
+- _Verificación pytest:_ `test_subject_without_the_permission_write_returns_403` (`tests/integration/test_auth_e2e.py:422`) — assert `response.status_code == 403`. El test usa el `RbacService` real con `permissions=()`, así que **discrimina**: el 403 lo produce la ausencia del permiso nombrado, no un tier. (Previously: citaba `test_viewer_write_returns_403`, nombre ya retirado.)
 
 #### Scenario: usuario sin membresía al proyecto retorna 403
 

@@ -63,6 +63,8 @@
 
 ### Metadatos heredados de `bloque-3-api-ingesta`
 
+> Esta tabla registra el estado al cierre de su ciclo (`bloque-3-api-ingesta`). El contrato vigente vive en los requirements de abajo.
+
 | Campo | Valor |
 |-------|-------|
 | Capability | `api-endpoints` |
@@ -100,7 +102,7 @@
 ## Nota de testing (Strict TDD) — heredada de `bloque-3-api-ingesta`
 
 Tests en dos capas:
-- **Unit tests** (`test_rbac_endpoints.py`): verifican la lógica de `require(Action)` con mocks de `RbacService` y `Claims` — sin HTTP, solo la dependency.
+- **Unit tests** (`test_rbac_endpoints.py`): verifican la lógica de `require(permission)` con mocks de `RbacService` y `Claims` — sin HTTP, solo la dependency.
 - **Integration tests** (`test_api_endpoints.py`): TestClient con JWT real (fixture de B2) + app completa; verifican que los 4 endpoints responden el contrato correcto y que RBAC opera en el path HTTP real.
 
 El test MUST escribirse ANTES de crear el router. El test de `POST /projects/{id}/sources` sin auth MUST fallar (RED) porque el endpoint no existe aún; luego el router lo hace pasar (GREEN).
@@ -113,10 +115,10 @@ Runner: `uv run pytest apps/backend/tests/ -k "endpoint" -v --tb=short`
 
 ### Requirement: dependency-require-action
 
-MUST existir una dependency de autorización parametrizada `require(action: Action)` que:
+MUST existir una dependency de autorización parametrizada `require(permission: str | None = None)` (`api/dependencies/rbac.py:167`) que:
 1. Extrae los `Claims` via `Depends(get_current_claims)`.
 2. Extrae `project_id` del path o body de la request.
-3. Llama `RbacService.authorize(claims, action, project_id)` (puro).
+3. Resuelve la autorización contra el `AccessProfile` del sujeto: pertenencia de la colección al conjunto resuelto y, cuando se pasó un permiso nombrado, tenencia de ese permiso. **Nunca** lee `claims.roles` — lo prohíbe un guard AST (`tests/unit/test_claims_are_not_an_authorization_input.py:95`).
 4. Si autorizado: retorna los `Claims` al handler.
 5. Si no autenticado: propaga `AuthError` → 401.
 6. Si no autorizado: propaga `ForbiddenError` → 403.
@@ -129,17 +131,17 @@ antes de este cambio, así que cerrarla no altera el comportamiento de ningún e
 La dependency MUST ser fail-closed: cualquier excepción interna también resulta en 401 (nunca 200
 por defecto).
 
-#### Scenario: dependency require(WRITE) con rol suficiente retorna claims
+#### Scenario: dependency `require("permiso")` con el permiso concedido retorna claims
 
-- **GIVEN** `Claims` con `roles = {"proj-1": "analyst"}` y `project_id = "proj-1"`
-- **WHEN** se invoca `require(Action.WRITE)` con esos claims
+- **GIVEN** un sujeto con `gestionar_fuentes_propias` concedido y `proj-1` en su conjunto resuelto
+- **WHEN** se invoca `require("gestionar_fuentes_propias")` con esos claims
 - **THEN** la dependency retorna los `Claims` sin lanzar excepción
 - _Verificación pytest:_ `test_require_write_with_sufficient_role_returns_claims`
 
-#### Scenario: dependency require(WRITE) con rol insuficiente lanza ForbiddenError
+#### Scenario: dependency `require("permiso")` sin ese permiso lanza ForbiddenError
 
-- **GIVEN** `Claims` con `roles = {"proj-1": "viewer"}`
-- **WHEN** se invoca `require(Action.WRITE)` para `proj-1`
+- **GIVEN** un sujeto cuyo conjunto resuelto contiene `proj-1` pero **sin** el permiso nombrado que la operación exige
+- **WHEN** se invoca `require("gestionar_fuentes_propias")` para `proj-1`
 - **THEN** se lanza `ForbiddenError`
 - _Verificación pytest:_ `test_require_write_viewer_role_raises_403`
 
@@ -153,7 +155,7 @@ por defecto).
 #### Scenario: require con project_id ausente rechaza incondicionalmente
 
 - **GIVEN** un `project_id` que resuelve a `None` (path ausente y sin campo requerido en el body)
-- **WHEN** se invoca `require(Action.READ)`
+- **WHEN** se invoca `require()` **sin permiso nombrado**
 - **THEN** se lanza `ForbiddenError`, nunca los claims sin autorizar
 - _Verificación pytest:_ `test_require_with_project_id_none_raises_forbidden_unconditionally`
 
@@ -161,18 +163,18 @@ por defecto).
 
 ### Requirement: post-projects-sources
 
-`POST /projects/{project_id}/sources` MUST validar el payload (nombre, `config`), autorizar con `Action.WRITE`, persistir la `Source`, encolar el job de ingesta, y retornar HTTP 201 con `{"source_id": "...", "job_id": "...", "status": "queued"}`. El endpoint es el **entregable central de B3**.
+`POST /projects/{project_id}/sources` MUST validar el payload (nombre, `config`), autorizar con `require("gestionar_fuentes_propias")` (`api/routers/sources.py:142`; previamente `Action.WRITE`), persistir la `Source`, encolar el job de ingesta, y retornar HTTP 201 con `{"source_id": "...", "job_id": "...", "status": "queued"}`. El endpoint es el **entregable central de B3**.
 
 > **Reconciliado con design §2.1 (B3.2):** el código devuelve **201** (no 202) con `{source_id, job_id, status}` (no `status_url`). El planning original decía 202/status_url; la decisión-gate G materializada en el design fija 201/status. La persistencia real de la `Source` y el encolado real se cablean en Fase 6 (cola) y Fase 9/10 (tabla); en B3.2 el endpoint fija el contrato con `QueuePort` (stub) inyectado.
 
 #### Scenario: POST /projects/{id}/sources con payload válido retorna 201
 
-- **GIVEN** un JWT válido con rol `analyst` en `proj-1`
+- **GIVEN** un JWT válido de un sujeto que tiene `gestionar_fuentes_propias` y `proj-1` en su conjunto resuelto
 - **AND** body `{"name": "Test Doc", "config": {...}}`
 - **WHEN** se hace `POST /projects/proj-1/sources`
 - **THEN** la response es HTTP 201
 - **AND** el body contiene `source_id` (UUID), `job_id` (str), `status` (str)
-- _Verificación pytest:_ `test_post_sources_valid_returns_201` — assert `status_code == 201`; assert `"source_id" in body`
+- _Verificación pytest:_ `test_post_sources_analyst_returns_201` (`tests/integration/test_api_endpoints.py:492`) — assert `status_code == 201`; assert `"source_id" in body`. (Previously: citaba `test_post_sources_valid_returns_201`, que no existe.)
 
 #### Scenario: POST /projects/{id}/sources sin auth retorna 401
 
@@ -506,11 +508,11 @@ Un `project_id` que no corresponde a ningún proyecto del que el usuario sea mie
 
 ### Requirement: multipart-upload-manual-source
 
-`POST /projects/{project_id}/sources/upload` MUST accept a `multipart/form-data` body (`name`, `content_type`, `file`) for the `manual` source type, requiring `Action.WRITE`. Body size MUST be capped at `upload_max_bytes` (env-configurable, default 26,214,400 bytes), enforced by bounded reading of the request body — a declared `Content-Length` MUST NOT be trusted as authority over the bytes actually consumed. On success it MUST store the file, create the source (`status: "queued"`), enqueue ingestion, and return HTTP 201 `{source_id, job_id, status}`. `content_type` MUST be validated against the parser registry, never a hardcoded list.
+`POST /projects/{project_id}/sources/upload` MUST accept a `multipart/form-data` body (`name`, `content_type`, `file`) for the `manual` source type, authorizing with `require("gestionar_fuentes_propias")` (`api/routers/sources.py:634`; previously `Action.WRITE`). Body size MUST be capped at `upload_max_bytes` (env-configurable, default 26,214,400 bytes), enforced by bounded reading of the request body — a declared `Content-Length` MUST NOT be trusted as authority over the bytes actually consumed. On success it MUST store the file, create the source (`status: "queued"`), enqueue ingestion, and return HTTP 201 `{source_id, job_id, status}`. `content_type` MUST be validated against the parser registry, never a hardcoded list.
 
 #### Scenario: supported file type uploads and enqueues successfully
 
-- GIVEN an analyst-authorized request with a PDF/DOCX/TXT part and a matching `content_type`
+- GIVEN a request from a caller holding `gestionar_fuentes_propias` on the collection, with a PDF/DOCX/TXT part and a matching `content_type`
 - WHEN `POST .../sources/upload` is called
 - THEN the response is 201 with `source_id`, `job_id`, `status: "queued"`
 
@@ -593,15 +595,28 @@ An uploaded file's name MUST be sanitized (Unicode NFD-normalized, diacritics st
 
 ### Requirement: delete-source-action-delete-tier
 
-`DELETE /projects/{project_id}/sources/{source_id}` MUST exigir un **permiso nombrado de borrado
-de fuentes**, y MUST rechazar con 403 a todo llamante que no lo tenga. En éxito hace soft-delete de
-la fila de la fuente y de sus chunks, purga los documentos de OpenSearch y el objeto raw de S3 de
-esa fuente, y devuelve 204. Repetir la llamada sobre una fuente ya borrada MUST devolver 204
-también y MUST re-ejecutar ambas purgas (camino idempotente de recuperación). Un id de fuente no
-visible para el llamante MUST devolver 404. Una falla de purga posterior al commit de base MUST
-aflorar como error no-2xx, nunca como un 204 silencioso.
+`DELETE /projects/{project_id}/sources/{source_id}` MUST exigir el **sujeto Admin**
+(`require_admin_subject()`), y MUST rechazar con 403 a todo llamante que no lo sea — incluido
+un sujeto Área+Nivel que tenga concedidos **todos** los permisos nombrados de plataforma. En
+éxito hace soft-delete de la fila de la fuente y de sus chunks, purga los documentos de
+OpenSearch y el objeto raw de S3 de esa fuente, y devuelve 204. Repetir la llamada sobre una
+fuente ya borrada MUST devolver 204 también y MUST re-ejecutar ambas purgas (camino idempotente
+de recuperación). Un id de fuente no visible para el llamante MUST devolver 404. Una falla de
+purga posterior al commit de base MUST aflorar como error no-2xx, nunca como un 204 silencioso.
+(Previously: el cuerpo de este requirement exigía *"un permiso nombrado de borrado de fuentes"*,
+contradiciendo a su propia nota de abajo y al código — `api/routers/sources.py:1132` usa
+`require_admin_subject()`. Se resolvió 2026-09-08 a favor de la nota y del código.)
 (Previously: exigía `Action.DELETE`, *"held only by `org_admin` and `project_manager`"*, y
 rechazaba explícitamente a los roles con solo `Action.WRITE` — `analyst`, `qa`.)
+
+> **Nombre del requirement desactualizado — deuda declarada (2026-09-08).** La clave
+> `delete-source-action-delete-tier` nombra un eje (`Action.DELETE`) que ya no existe. NO se
+> renombra en este lote —que es sólo markdown— porque la clave está citada desde ocho lugares
+> vivos fuera de él: `api/routers/sources.py:1144`, `application/services/rbac.py:137`,
+> `tests/integration/test_delete_source_endpoint.py:13,376`,
+> `tests/unit/test_destructive_route_authorization.py:119`, `lib/api/useDeleteSource.ts:36`,
+> `tests/unit/lib/api/useDeleteSource.test.ts:11`, `conversation-endpoints/spec.md:982` y
+> `sources-management/spec.md:724`. Renombrar aquí fabricaría ocho referencias colgadas.
 
 > **Decisión registrada (2026-09-08)**: **ninguno** de los 11 permisos del requerimiento autoriza
 > borrar una fuente ajena, y el producto CONFIRMÓ que el borrado lo hace el Admin. El borrado MUST
@@ -620,7 +635,7 @@ rechazaba explícitamente a los roles con solo `Action.WRITE` — `analyst`, `qa
 #### Scenario: delete succeeds and purges every trace of the raw object
 
 - GIVEN an existing source owned by the caller's collection
-- WHEN a caller **holding the delete permission** calls DELETE on it
+- WHEN the **Admin subject** (`require_admin_subject()`) calls DELETE on it
 - THEN the response is 204, the source's chunks are soft-deleted, its OpenSearch documents are gone, and zero raw S3 objects remain for that source
 
 #### Scenario: repeat delete is idempotent and re-runs both purges
@@ -635,12 +650,12 @@ rechazaba explícitamente a los roles con solo `Action.WRITE` — `analyst`, `qa
 - WHEN DELETE is called
 - THEN the response is 404
 
-#### Scenario: a caller without the delete permission is refused
+#### Scenario: a caller who is not the Admin subject is refused
 
-- GIVEN a caller who holds every other named permission but **not** the delete permission
+- GIVEN an Área+Nivel caller who holds every named platform permission but is **not** the Admin subject
 - WHEN DELETE is called
 - THEN the response is 403
-- _Nota:_ reemplaza al escenario `a WRITE-only role is refused`, que probaba que un tier intermedio no alcanzaba. La propiedad —tener otras capacidades no concede esta— se preserva y ahora es más fuerte, porque ya no hay orden entre permisos
+- _Nota:_ reemplaza al escenario `a WRITE-only role is refused`, que probaba que un tier intermedio no alcanzaba. La propiedad —tener otras capacidades no concede ésta— se preserva y ahora es más fuerte, porque el gate ya no vive en el eje de permisos nombrados sino en la forma del sujeto. (Previously: este escenario pedía *"un llamante que tenga todos los demás permisos nombrados pero no el de borrado"*, que era irrealizable — no existe tal permiso, y crearlo pondría rojo a `test_level_exposes_exactly_five_platform_permissions`.)
 
 #### Scenario: a purge failure after commit surfaces as an error, not a silent success
 
@@ -660,7 +675,7 @@ Once `text/markdown` is registered in the parser registry, `POST /projects/{proj
 
 #### Scenario: /formats lists the new entry
 
-- GIVEN a caller with at least `Action.READ` on the project
+- GIVEN a caller whose resolved set contains the collection (plain `require()`, no named permission)
 - WHEN `GET .../sources/formats` is called
 - THEN the response includes an entry for `text/markdown`, with a label and extensions
 
@@ -668,11 +683,12 @@ Once `text/markdown` is registered in the parser registry, `POST /projects/{proj
 
 ### Requirement: supported-formats-endpoint
 
-`GET /projects/{project_id}/sources/formats` MUST require `Action.READ` and return `200 {formats: [{content_type, label, extensions}], max_bytes}`. The `formats` list MUST be derived from the parser registry — it MUST NOT be hardcoded in this endpoint or duplicated from any other list, so adding a supported format elsewhere requires no change here.
+`GET /projects/{project_id}/sources/formats` MUST authorize with plain `require()` — authentication plus membership of the collection in the caller's resolved set, and NO named permission — and return `200 {formats: [{content_type, label, extensions}], max_bytes}`. The `formats` list MUST be derived from the parser registry — it MUST NOT be hardcoded in this endpoint or duplicated from any other list, so adding a supported format elsewhere requires no change here.
+(Previously: exigía `Action.READ`; el gate real nunca fue un tier de acción sino la pertenencia de la colección — `api/routers/sources.py:506`.)
 
 #### Scenario: authenticated read returns the current registry-backed list
 
-- GIVEN a caller with at least `Action.READ` on the project
+- GIVEN a caller whose resolved set contains the collection (plain `require()`, no named permission)
 - WHEN `GET .../sources/formats` is called
 - THEN the response is 200 with one entry per currently supported registry format, plus `max_bytes`
 
@@ -728,7 +744,7 @@ The response items of `GET /projects/{project_id}/sources` MUST include a failur
 
 ### Requirement: require-org-para-endpoints-de-alcance-organizacion
 
-MUST existir `require_org(action: Action)`, que autoriza contra el grant de alcance `org` del
+MUST existir `require_org(permission: str)`, que autoriza contra el grant de alcance `org` del
 llamante y MUST NOT resolver ni exigir un identificador de colección. Todo endpoint protegido de
 este cambio MUST usar `require()` **o** `require_org()`; el guardián existente se generaliza a ese
 invariante y su piso de sanidad (`>= 4`) sube.
