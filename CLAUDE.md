@@ -149,7 +149,16 @@ obliga a tocar `LEVERS_VIGENTES` y este archivo juntos.
 
 ### Las dos palancas de paralelización van SEPARADAS
 
-Agregadas el 2026-09-02, las dos en **0-on**: todavía no se probó ninguna.
+Agregadas el 2026-09-02. **Este párrafo decía "las dos en 0-on: todavía no se probó
+ninguna" y era FALSO**: al medirlo el 2026-09-07 sobre 271 filas daban **28 y 16**
+activaciones. Es el mismo defecto que este archivo ya documenta para otras dos cifras, y por
+eso la regla es: **el estado de una palanca NO se escribe acá, se consulta en el ledger**
+(`openspec/metrics/sdd-cycle-times.jsonl`, o `task metrics:compare`).
+
+Y una advertencia para leer ese conteo: **una activación no es un beneficio**. 28 filas dicen
+que la palanca estuvo prendida, no que sirvió. La única ganancia medida hasta hoy es del
+2026-09-07: tres auditorías de solo lectura lanzadas en un mismo mensaje, **18,7 min en serie
+contra 7,8 de wall clock** —manda la más lenta— sin un solo archivo compartido entre ellas.
 
 | Palanca | Qué significa | Riesgo |
 |---|---|---|
@@ -175,8 +184,10 @@ clústeres que ya superan el piso de ~4 unidades cada uno.
 renombrando el mismo símbolo colisionan en casi todos, y el merge cuesta más que la ejecución.
 Ese cambio es de escritor único.
 
-**Si una de las dos sigue en 0-on después de varios ciclos, se retira**, igual que
-`7_short_briefs`: una palanca que nunca se activó no probó su premisa y solo ocupa lugar.
+**La regla de retiro por 0-on ya no le aplica a ninguna de las dos**: al 2026-09-07 las dos
+tienen activaciones. Sigue vigente como criterio general —una palanca que nunca se activa no
+prueba su premisa y solo ocupa lugar, que es por lo que se retiró `7_short_briefs`— pero
+**antes de aplicarla hay que contar en el ledger, no leerlo de este archivo**.
 
 **`7_short_briefs` queda RETIRADA.** Figuraba 0-on / 35-off: nunca se activó, así que su premisa
 nunca se probó, y la evidencia la contradice — las dos mayores ganancias de apply vinieron de
@@ -377,6 +388,28 @@ lo respalda. Mientras diga un razonamiento y no un numero, sigue siendo hipotesi
   pasar porque instala su propio handler. El test tiene que verificar el logger raíz real.
   Medido el 2026-09-02: así escrito, ese mutante muere (1 failed / 76 passed); con `caplog` habría
   sobrevivido.
+- **`sed -i` sobre un archivo CRLF desde Git Bash convierte el archivo ENTERO a LF.** Medido el
+  2026-09-07: reescribió `rls-multitenancy/spec.md` completo por un reemplazo de dos líneas, y el
+  diff quedó irrevisable —el cambio real tapado bajo el archivo entero—. Lo cazó `git diff --stat`
+  al ver un conteo desproporcionado. Este repo mezcla finales **por archivo**, así que no alcanza
+  con saber "el repo es CRLF": hay que mirar el archivo. La forma segura es una herramienta que
+  preserve el EOL (`io.open(..., newline="")` en Python), y **verificar siempre con
+  `git diff --stat` que el conteo sea proporcional al cambio**. Es la contracara del gotcha de
+  `cat >>`: aquél escribe LF en un CRLF, éste convierte el CRLF entero.
+- **Un grep truncado con `head` se ve EXACTAMENTE igual que uno completo**, y es la misma familia
+  que el `.replace()` que no matchea. Pasó **dos veces el 2026-09-07**: un `head -12` dejó afuera 2
+  de 6 referencias al borrar una capability —o sea que el borrado iba a fabricar dos referencias
+  colgadas—, y un `head -5` me hizo declarar inexistentes dos endpoints que sí existen. La defensa
+  no es acordarse de no truncar: es **correr el barrido de verificación DESPUÉS de la acción, sin
+  `head`**. Un conteo (`| wc -l`) antes de mirar la lista también sirve.
+- **No paralelizar suites pesadas entre sí.** Medido el 2026-09-07: correr la del frontend
+  concurrente con la del backend mató un worker de vitest por contención
+  (`Timeout waiting for worker to respond`), **un archivo entero nunca arrancó** y la corrida quedó
+  en 161 de 162 con todo lo demás verde y el coverage por encima del gate. Lo delató **el conteo de
+  archivos, no el exit code**. El ahorro de wall clock se paga con una corrida que hay que repetir
+  entera. Ojo también con el tiempo: la suite del frontend **con** coverage tarda ~15 min, no los
+  ~4,5 de la tabla —ese número es SIN coverage— y por lo tanto **no entra en una llamada de
+  10 min**: va en background.
 
 ## Proceso
 
@@ -411,10 +444,17 @@ lo respalda. Mientras diga un razonamiento y no un numero, sigue siendo hipotesi
   se mantuvo, así que el archivado no empeoró la proporción. La concentración sigue sugiriendo
   capabilities retiradas cuyo spec quedó, no citas mal escritas.
 
-  El control tiene **dos** modos de falla propios, y los dos producen falsos positivos:
+  El control tiene **tres** modos de falla propios, y los tres producen falsos positivos:
   1. Una cita puede nombrar un instrumento que **no puede** hacer el trabajo (un test de vitest
      para afirmar la forma de una interfaz de TypeScript, que se borra en compilación); ahí el
      requirement puede estar perfectamente verificado por otro medio — el typecheck.
   2. Un regex de `test_\w+` levanta también **nombres de archivo y de fixture** como si fueran
      funciones. Medido: de 17 sospechosos, 1 era un archivo. Hay que clasificar antes de reportar
      un número, o se declara deuda que no existe.
+  3. **Un índice construido con `it("…")` pierde los `it.each(...)("…")`**, y ésos son tests
+     reales. Medido el 2026-09-07: con el índice ingenuo figuraba colgado
+     `test_login_copy_names_google_as_the_real_idp`, que **existe y está vivo**
+     (`login-copy.test.ts:50`) y que era justamente el verificador sobre el que se apoyó un
+     bloqueo de archivado. Corregir el índice bajó los no resueltos de 53 a 44 en una sola pasada.
+     El patrón tiene que contemplar `it`, `it.each`, `test` y `test.each` — y lo mismo vale para
+     `test.skip`/`test.fixme`, que siguen siendo el verificador nombrado aunque no corran.
