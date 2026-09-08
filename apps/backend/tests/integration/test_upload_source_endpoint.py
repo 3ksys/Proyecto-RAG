@@ -727,20 +727,66 @@ async def test_cross_source_type_conflict_offers_suffix_only(
     assert queue.calls == []
 
 
-async def test_analyst_write_tier_can_confirm_overwrite(
+async def test_a_member_with_gestionar_fuentes_propias_overwrites_but_cannot_delete(
     upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An analyst (Action.WRITE, not Action.DELETE) CAN complete an overwrite —
-    design.md D10/decision 8: overwrite is WRITE-tier, same as create/upload,
-    NOT escalated to the DELETE tier despite retiring old chunk content.
+    """A non-Admin Member holding ONLY ``gestionar_fuentes_propias`` gets 201 on
+    the overwrite and 403 on ``DELETE /sources/{id}``.
+
+    REWRITTEN (was ``test_analyst_write_tier_can_confirm_overwrite``). THE OLD
+    TEST PROVED THE TEST SHIM, NOT THE PRODUCT, on two independent counts:
+
+    1. It rode the bare ``upload_client`` fixture, whose claims carry
+       ``roles={_PROJECT_ID: "analyst"}``. ``tests/conftest.py``'s
+       ``_legacy_access_profile`` translates ``analyst|qa|project_manager`` into
+       a Member holding **all five** platform permissions, so the subject under
+       test could not distinguish ``gestionar_fuentes_propias`` from any of the
+       other four - nor a named-permission gate from the Admin-subject gate.
+    2. The property its name promised - *"WRITE tier, not DELETE tier"* - stopped
+       being expressible when PR2b retired the ``Action`` ladder. There are no
+       tiers left to order, so "not escalated to the DELETE tier" asserts a
+       relation between two things that no longer exist.
+
+    WHAT REPLACES IT, and why it is a contrast rather than a single call: the
+    axis that survived the ladder is **named permission vs. Admin subject**.
+    Overwrite runs inside ``upload_source`` behind
+    ``require("gestionar_fuentes_propias")`` (``api/routers/sources.py:634``,
+    ``is_overwrite`` branch), while deleting a source demands
+    ``require_admin_subject()`` (``:1132``, the declared reversible hole). One
+    subject exercising BOTH is what makes the two gates distinguishable: a
+    201-only assertion stays green if deletion is silently opened to the same
+    permission, and a 403-only assertion stays green if the overwrite gate is
+    tightened to Admin.
+
+    The subject is DECLARED via ``kb_access`` rather than inherited from the
+    role translation - ``_legacy_access_profile`` gives an explicit profile
+    priority over the translation on purpose ("the translation exists so older
+    tests keep working, not to beat a test that says what it means to prove").
     """
+    from mobeats_kb.api.main import app
+    from mobeats_kb.ports.identity_port import AccessProfile
+
     _raise_upload_cap(monkeypatch)
-    client, storage, queue = upload_client  # upload_client's claims are analyst-tier
-    existing_id = await _seed_manual_source(app_conn, name="Analyst Overwrite")
+    client, storage, queue = upload_client
+    existing_id = await _seed_manual_source(app_conn, name="Member Overwrite")
+
+    claims = _make_claims()
+    object.__setattr__(
+        claims,
+        "kb_access",
+        AccessProfile(
+            is_admin=False,
+            collection_ids=(_PROJECT_ID,),
+            # EXACTLY the one permission the overwrite path names. Not the five:
+            # with the full set this test would be back to proving the shim.
+            platform_permissions=("gestionar_fuentes_propias",),
+        ),
+    )
+    app.dependency_overrides[get_auth_port] = lambda: _make_auth_mock(claims)
 
     resp = _upload(
         client,
-        name="Analyst Overwrite",
+        name="Member Overwrite",
         overwrite_source_id=existing_id,
         content=b"brand new bytes",
     )
@@ -748,6 +794,18 @@ async def test_analyst_write_tier_can_confirm_overwrite(
     body = resp.json()
     assert body["source_id"] == existing_id
     assert len(queue.calls) == 1
+
+    # THE OTHER HALF OF THE CONTRAST: the SAME subject, the SAME collection, the
+    # SAME source row - refused, because deletion asks for the Admin subject and
+    # no platform permission can supply it.
+    delete_resp = client.delete(
+        f"/projects/{_PROJECT_ID}/sources/{existing_id}",
+        headers={"Authorization": "Bearer test-token"},
+    )
+    assert delete_resp.status_code == 403, (
+        "a Member holding gestionar_fuentes_propias must NOT be able to delete a "
+        f"source; got {delete_resp.status_code}: {delete_resp.text}"
+    )
 
 
 async def test_overwrite_does_not_insert_new_source_row(

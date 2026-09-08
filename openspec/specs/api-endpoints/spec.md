@@ -143,7 +143,16 @@ por defecto).
 - **GIVEN** un sujeto cuyo conjunto resuelto contiene `proj-1` pero **sin** el permiso nombrado que la operación exige
 - **WHEN** se invoca `require("gestionar_fuentes_propias")` para `proj-1`
 - **THEN** se lanza `ForbiddenError`
-- _Verificación pytest:_ `test_require_write_viewer_role_raises_403`
+- _Verificación pytest:_ `test_require_passes_the_named_permission_through`
+  (`tests/unit/test_require_dependency.py`) para la mitad de la dependency — que `require(P)`
+  entrega `P` a `RbacService.authorize` y no lo descarta — y
+  `test_collection_in_set_without_permission_is_forbidden`
+  (`tests/unit/test_rbac_service.py`) para la decisión en sí, contra el servicio real.
+  (Previously: citaba `test_require_write_viewer_role_raises_403`, renombrado a
+  `test_require_renders_a_service_refusal_as_problem_json_403` porque **no verificaba este
+  escenario**: el 403 lo producía un `MagicMock(spec=RbacService)` con `side_effect` puesto por
+  el propio test, así que quedaba verde con el gate, sin el gate y con cualquier otro. Lo que
+  ese test sí prueba — el renderizado RFC 7807 de una negativa — conserva su nombre nuevo.)
 
 #### Scenario: dependency require sin Claims lanza AuthError
 

@@ -237,7 +237,7 @@ MUST NOT requerir intervencion manual del usuario (el test es completamente auto
 - **GIVEN** el usuario autenticado en `proj-1` **con el permiso nombrado de alta de fuentes** concedido (`useCan("gestionar_fuentes_propias")` → `true`)
 - **WHEN** navega a `/chat` o a la ruta de sources
 - **THEN** el control de alta de source (boton o link con `data-testid="add-source-btn"` o texto equivalente) esta VISIBLE y HABILITADO
-- _Verificacion playwright:_ `analyst_ve_control_alta_source` (`tests/e2e/analyst-flow.spec.ts:141`) — **SUSPENDIDO**. La cita se conserva a propósito: es el verificador nombrado. El test **no puede pasar** hoy porque afirma `toBeVisible` sobre un `data-testid` que vive únicamente en un componente que ningún call site de producción monta; en el lote que rehace los tests queda en `test.fixme`. Un `test.fixme` sigue siendo el verificador nombrado aunque no corra — por eso no se borra la cita.
+- _Verificacion playwright:_ `analyst_ve_control_alta_source` (`tests/e2e/analyst-flow.spec.ts:141`) — **SUSPENDIDO**. La cita se conserva a propósito: es el verificador nombrado. El test **no puede pasar** hoy porque afirma `toBeVisible` sobre un `data-testid` que vive únicamente en un componente que ningún call site de producción monta; quedo en `test.fixme` el 2026-09-08, con el motivo escrito en el propio archivo. Un `test.fixme` sigue siendo el verificador nombrado aunque no corra — por eso no se borra la cita.
 
 ---
 

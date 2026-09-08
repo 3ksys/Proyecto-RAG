@@ -139,7 +139,16 @@ y renombrar acá fabricaría una referencia colgada.)
 - GIVEN un sujeto Área+Nivel que tiene `gestionar_fuentes_propias` y **no** es el sujeto Admin
 - WHEN confirma sobrescritura sobre una fuente `manual` propia
 - THEN la solicitud se acepta (no 403)
-- _Verificación pytest:_ `test_analyst_write_tier_can_confirm_overwrite` (`tests/integration/test_upload_source_endpoint.py:730`) — **el test citado NO discrimina**: su fixture `upload_client` recibe los 5 permisos de plataforma por traducción de rol, así que no puede distinguir `gestionar_fuentes_propias` de ningún otro permiso, ni el gate de permiso nombrado del gate de sujeto Admin. Rehacerlo va en un lote aparte; este spec **no** promete hoy una verificación que no existe.
+- _Verificación pytest:_ `test_a_member_with_gestionar_fuentes_propias_overwrites_but_cannot_delete`
+  (`tests/integration/test_upload_source_endpoint.py`). Declara el sujeto vía `kb_access` con
+  **un solo** permiso de plataforma y afirma el CONTRASTE: 201 en el overwrite y 403 en
+  `DELETE /projects/{id}/sources/{id}`. El contraste es lo que hace distinguibles los dos gates —
+  una asercion de 201 sola queda verde si el borrado se abre a ese mismo permiso, y una de 403
+  sola queda verde si el overwrite se endurece al sujeto Admin.
+  (Previously: citaba `test_analyst_write_tier_can_confirm_overwrite`, que **no discriminaba**:
+  su fixture `upload_client` recibía los 5 permisos de plataforma por traducción de rol, así que
+  no podía distinguir `gestionar_fuentes_propias` de ningún otro permiso ni el gate de permiso
+  nombrado del gate de sujeto Admin. Ese rehecho es este lote.)
   (Previously: el escenario decía *"un caller con rol `analyst` (`Action.WRITE`, sin `Action.DELETE`)"*.)
 
 ### Requirement: sufijo-incremental-recolisionado

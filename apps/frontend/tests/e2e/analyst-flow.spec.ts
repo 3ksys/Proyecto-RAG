@@ -138,7 +138,34 @@ test.describe("analyst flow", () => {
     await expect(badge).toContainText("0.82", { timeout: 10000 });
   });
 
-  test("analyst_ve_control_alta_source", async ({ page }) => {
+  // SUSPENDED (`test.fixme`) — PERMANENTLY RED, NOT FLAKY.
+  //
+  // It asserts `toBeVisible()`/`toBeEnabled()` on `add-source-btn`. That testid
+  // exists in exactly ONE place, `components/organisms/CreateSourceForm.tsx:769`,
+  // and that component is rendered only by `CreateSourceModal`, which NO production
+  // call site mounts: `app/(app)/sources/page.tsx:189` mounts `NewAreaSourceModal`
+  // instead (a product decision taken in PR6). The element is absent for every user,
+  // so this test cannot pass — it is not a timing problem and no timeout fixes it.
+  //
+  // IT IS THE TWIN OF `viewer_accede_sources_page_pero_no_ve_form`
+  // (`viewer-flow.spec.ts:79`), and that is the reusable part. Both assert on the
+  // same dead testid; the viewer half asserted its ABSENCE and therefore passed
+  // unconditionally, this half asserts its PRESENCE and therefore fails
+  // unconditionally. The viewer half was reviewed and suspended and this one was
+  // not — the second occurrence in the same pair of files of reviewing one side of
+  // a symmetric pair. When a no-op turns up, look for its mirror image.
+  //
+  // Nobody was watching this red: ZERO CI jobs invoke Playwright (`test:e2e` exists
+  // in `apps/frontend/package.json:13` and nothing calls it).
+  //
+  // Suite-level context — the login helper, the retired role axis, and why redoing
+  // the E2E surface is its own batch — is NOT repeated here: see
+  // `openspec/specs/frontend-e2e/spec.md` § "Declaración de estado de la suite E2E".
+  //
+  // The body below is kept VERBATIM on purpose (same treatment as the twin): those
+  // two assertions are the evidence of the defect, and a rewritten body would hide
+  // what the next reader needs to see.
+  test.fixme("analyst_ve_control_alta_source", async ({ page }) => {
     await page.goto("/chat");
     await expect(page).toHaveURL("/chat");
 
