@@ -11,7 +11,7 @@
 | Reemplaza a | `aws-cost-estimate-prod.md` v2.0.0 (2026-07-01), retirado en el mismo commit |
 
 > **Qué es este documento y qué no.** Es un **relevamiento del ambiente que existe hoy**, con la
-> factura real al lado. **No es una cotización de producción.** La estimación de prod se construye
+> factura real al lado. **No es una cotización de producción** — esa vive en [`aws-estimacion-prod-2026-09-08.md`](aws-estimacion-prod-2026-09-08.md) y se construye
 > a partir de acá, pero requiere decisiones que todavía no están tomadas —cantidad de usuarios,
 > SLA, si prod tiene su propio cluster— y sobre todo requiere resolver el hallazgo nº 1.
 
