@@ -235,10 +235,60 @@ PR1 ─> PR2a ─> PR2b ─> PR3 ─┬─> PR4 ──┐
 
 - [x] 0.1 ~~Confirmar la Decisión 4 (D8: destino de `role_grants` y de los 2 CRITICAL)~~ — **CERRADA
       el 2026-09-03**: doble reapuntado. PR1 ya no está bloqueado.
-- [ ] 0.2 Confirmar la Decisión 5 (renombre de la ruta `/projects/{id}/sources`) — bloquea PR4
-- [ ] 0.3 Elevar al cliente la Decisión 2 (`/documents/generate`, `/validate/test-case`)
+- [x] 0.2 ~~Confirmar la Decisión 5 (renombre de la ruta `/projects/{id}/sources`)~~ —
+      **CERRADA el 2026-09-07: NO se renombra en este ciclo, y la deuda pasa a ADR-040.**
+      El encuadre "bloquea PR4" venció: PR4 ya salió. El segmento HTTP
+      `/projects/{project_id}` significa **colección**, no proyecto, y así queda: el renombre
+      de base ya se hizo (`conversations.collection_id`), pero el identificador Python y la
+      ruta sobreviven con el nombre viejo, documentado con fecha de vencimiento en el
+      docstring de `conversation_repository.py`.
+      **Por qué no ahora, con el número medido**: un rename completo toca **~350 sitios** y
+      arrastra `claims.project_ids`, el GUC `app.current_project_ids`, `chunks`, `sources` y
+      `MeResponse.project_ids`. Es además un **breaking change de API** y un cambio de
+      **escritor único** —dos worktrees renombrando el mismo símbolo colisionan en casi
+      todos los archivos y el merge cuesta más que la ejecución—. Hacerlo en la última hora
+      de un archivado es cuándo menos conviene. **ADR-040 ya cubre `projects → collections`
+      como su propio ciclo**; la deuda vive ahí, con nombre y apellido, no acá.
+- [x] 0.3 ~~Elevar al cliente la Decisión 2 (`/documents/generate`, `/validate/test-case`)~~ —
+      **CERRADA el 2026-09-07: la decisión técnica YA SE TOMÓ e implementó fail-closed; lo
+      que queda es un aviso al cliente, no un bloqueo de ingeniería.**
+      Los tres endpoints que ninguno de los 11 `permission_key` nombra usan hoy
+      `require_admin_subject()`, la tercera forma de decisión de autorización creada
+      exactamente para este hueco (`api/dependencies/rbac.py:460-478`):
+
+      | Endpoint | Antes | Hoy |
+      |---|---|---|
+      | `DELETE /projects/{id}/sources/{id}` | `require(Action.DELETE)` — 2 roles | sujeto Admin |
+      | `POST /documents/generate` (`routers/generate.py:39`) | `require(Action.WRITE)` — 4 roles | sujeto Admin |
+      | `POST /validate/test-case` (`routers/validate.py:71`) | `require(Action.WRITE)` — 4 roles | sujeto Admin |
+
+      Para el `DELETE` es lo que el spec prescribe. **Para los otros dos es una pérdida de
+      capacidad medible y hay que decirlo así**: cuatro roles generaban documentos y
+      validaban casos de prueba, hoy solo un administrador. Es la primera de las tres
+      preguntas de `CLAUDE.md` —«¿qué pierde el usuario que hoy tiene?»— y ningún gate la
+      haría fallar: la suite queda verde con la capacidad apagada.
+      **Es reversible por diseño** y la alternativa está dimensionada: un 12º
+      `permission_key` pondría rojo a `test_level_exposes_exactly_five_platform_permissions`
+      y exigiría su propio delta en `level-access-grants`.
+      **PENDIENTE NO TÉCNICO**: avisarle al cliente. Lo reversible no es el problema; que
+      nadie se entere, sí.
 - [x] 0.4 ~~Elegir chain strategy~~ — **CERRADA el 2026-09-03**: stacked a `dev`, una rama por PR.
-- [ ] 0.5 Verificar por ejecución que no hay datos productivos (`openspec/config.yaml:14`, no verificado)
+- [x] 0.5 ~~Verificar por ejecución que no hay datos productivos (`openspec/config.yaml:14`)~~ —
+      **CERRADA el 2026-09-07 REESCRIBIENDO la tarea, no marcándola: la cita era FALSA y el
+      alcance verificado es dev.**
+      **La cita estaba mal, verificado**: `openspec/config.yaml:14` es la línea de **Auth**
+      (OIDC, Google Workspace, revocación por `users.status`), y en todo el archivo no hay
+      ninguna afirmación sobre datos productivos. La tarea apuntaba a un lugar que no dice
+      lo que ella decía que decía.
+      **Lo que SÍ se verificó**: el ambiente es **dev**, y ahí se ejecutó el arranque en
+      frío completo —`bootstrap_admin` para el primer Admin, el auto-aprovisionamiento de un
+      usuario de Workspace, y la asignación de Área+Nivel— con el diseño validado contra
+      Figma sobre el despliegue. Las migraciones destructivas de este ciclo
+      (`projects → collections`, drop de `role_grants`) corrieron ahí.
+      **Lo que NO se verificó, y queda declarado**: no se ejecutó ninguna comprobación sobre
+      un ambiente con datos reales, porque no existe uno todavía. Para cuando exista, esta
+      verificación **sigue pendiente** y hay que rehacerla antes de replicar estas
+      migraciones. **No se marca como hecha lo que no se ejecutó**; se declara el alcance.
 
 ### Fase 1 — PR1: rename (unidades 1.1–1.5) — COMPLETA (2026-09-03)
 

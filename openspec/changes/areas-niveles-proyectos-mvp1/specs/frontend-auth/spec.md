@@ -299,6 +299,24 @@ El identificador del codigo de error (`no_project_access`) se CONSERVA: renombra
 claves de mensaje y los dos locales sin ningun cambio de conducta. Lo que estaba mal era la accion
 que nombraba, no la etiqueta.
 
+> **Los dos scenarios restaurados** (`la copy nombra Google...` y `el generico honesto...`) se
+> copian **verbatim** del requirement base (`openspec/specs/frontend-auth/spec.md:846` y `:864`).
+> No cambian con este delta: la prosa de arriba dice que la clausula de los tres mensajes se
+> conserva entera, y un bloque `MODIFIED` reemplaza el requirement completo, asi que omitirlos los
+> borraria. Sus verificadores estan vivos: `test_login_copy_names_google_as_the_real_idp`
+> (`apps/frontend/tests/unit/messages/login-copy.test.ts:50`),
+> `test_login_copy_no_longer_mentions_keycloak` (idem `:45`) y
+> `the honest-generic message does not promise a specific fix` (idem `:86`).
+
+#### Scenario: la copy nombra Google y no nombra un IdP retirado
+
+- **GIVEN** los dos locales
+- **WHEN** se lee `auth.loginWith`
+- **THEN** contiene "google"
+- **AND** no contiene "keycloak" ni "cognito"
+- _Verificación vitest:_ `test_login_copy_names_google_as_the_real_idp`,
+  `test_login_copy_no_longer_mentions_keycloak`
+
 #### Scenario: cada causa distinguible nombra la accion del operador
 
 - **GIVEN** los dos locales
@@ -307,6 +325,13 @@ que nombraba, no la etiqueta.
 - **AND** ninguno de los dos afirma que se asigna "una organizacion"
 - _Verificacion vitest:_ `names the operator action for each distinguishable cause`,
   `test_error_no_access_copy_reflects_post_s1_access_model`
+
+#### Scenario: el genérico honesto no promete un arreglo específico
+
+- **GIVEN** los dos locales
+- **WHEN** se lee `errorAccessCheckFailed`
+- **THEN** el texto no afirma que reintentar/volver a iniciar sesión resolverá el problema
+- _Verificación vitest:_ `the honest-generic message does not promise a specific fix`
 
 ---
 
@@ -424,6 +449,28 @@ MUST fallar si alguien cambia los campos del contrato sin actualizar `types/api.
 - _Verificación (typecheck, NO vitest):_ `npm run typecheck` en `apps/frontend`
   (`apps/frontend/package.json:10`, gate de CI en `.gitlab/ci/lint.yml:53`) más
   `test_frontend_has_no_local_permission_table` — test EXISTENTE, sin cambios
+
+#### Scenario: Claims acepta todos los campos del backend y rechaza campos extra sin indice
+
+> **Restaurado del requirement base** (`openspec/specs/frontend-auth/spec.md:752`). El encabezado de
+> este bloque declara conservar "los tres scenarios de tipo" y este faltaba, asi que el `MODIFIED` lo
+> habria borrado. El literal del **WHEN** se actualiza al `Claims` de arriba -sin `roles` ni
+> `project_ids`, con `is_admin`, `level`, `platform_permissions` y `admin_permissions`- porque
+> copiarlo verbatim contradiria al primer scenario de este mismo requirement, que exige que esos dos
+> campos NO existan. La propiedad verificada es la misma: la forma de `Claims` es exacta.
+
+- **GIVEN** `types/api.ts` con la interfaz `Claims`
+- **WHEN** `const c: Claims = { sub: 'u', org_id: 'o', jti: 'j', exp: 1, is_admin: false, level: { number: 1, alias: null }, platform_permissions: [], admin_permissions: [] }`
+- **THEN** TypeScript compila sin error (`tsc --noEmit` exit 0)
+- **AND** agregarle a ese literal un campo que `Claims` no declara MUST NOT compilar - `Claims` no
+  tiene firma de indice
+- _Verificacion (typecheck, NO vitest):_ **el verificador de este scenario ES `npm run typecheck`**
+  (`tsc --noEmit`, `apps/frontend/package.json:10`), con gate de CI en `.gitlab/ci/lint.yml:53`. No
+  existe ni debe citarse un test de vitest: la forma de una interfaz TypeScript se borra en
+  compilacion, asi que un test de runtime no puede verificarla. La forma se ejercita de verdad
+  porque `apps/frontend/stores/authStore.ts:343` construye un literal `const claims: Claims = { ... }`:
+  si a `Claims` le falta o le sobra un campo requerido, ese literal deja de compilar. (El base cita
+  `:301` para ese literal; hoy esta en `:343`.)
 
 #### Scenario: QueryResponse acepta los dos campos de confianza junto a los ids de conversación
 

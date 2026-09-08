@@ -959,7 +959,10 @@ igual que el correcto. A diferencia del filtro por colección que reemplaza, és
 - WHEN `renderHook(() => useProjectConversations('p-1'))` resuelve
 - THEN la request lleva el filtro por `p-1`, y el resultado contiene sólo las de `p-1`, sin la sin
   agrupar
-- _Verificación vitest:_ `test_use_project_conversations_returns_only_that_project`
+- _Verificación vitest:_ `test_use_project_conversations_requests_the_project_scoped_list`
+  (`apps/frontend/tests/unit/useProjectConversations.test.ts:116`) — cita reapuntada: ese test
+  afirma exactamente este escenario (la request lleva `project_id=pp-1` y `data` es sólo
+  `[IN_PROJECT]`), bajo otro nombre
 
 #### Scenario: el historial por persona es superconjunto estricto del filtrado
 
@@ -974,7 +977,9 @@ igual que el correcto. A diferencia del filtro por colección que reemplaza, és
 - WHEN se inspeccionan las claves cacheadas
 - THEN existen `["conversations", "me"]` y `["conversations", "project", "p-1"]` como entradas
   distintas, y ninguna sobrescribe a la otra
-- _Verificación vitest:_ `test_person_and_project_conversation_keys_do_not_collide`
+- _Verificación vitest:_ `test_project_collection_and_person_conversation_keys_do_not_collide`
+  (`apps/frontend/tests/unit/useProjectConversations.test.ts:193`) — cita reapuntada: el test existe
+  con ese nombre, no con el que este delta escribió
 
 #### Scenario: ningún hook de conversaciones manda un filtro de colección o de área
 

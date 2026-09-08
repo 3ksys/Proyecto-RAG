@@ -141,7 +141,9 @@ Reencuadrado, no borrado.
 - WHEN el sidebar renderiza
 - THEN ni la lista de conversaciones ni el empty state de "cero conversaciones" renderiza como si la
   lista estuviera resolved-and-empty
-- _Verificacion vitest:_ `test_sidebar_distinguishes_unresolved_session_from_empty_conversation_list`
+- _Verificacion vitest:_ `test_sidebar_distinguishes_an_unresolved_session_from_an_empty_conversation_list`
+  (`apps/frontend/tests/unit/components/AppSidebarClient.test.tsx:271`) - cita reapuntada:
+  el test existe con ese nombre, no con el que este delta escribio
 
 ---
 
@@ -336,3 +338,37 @@ el menú — diferido explícitamente al lote #5.)
 - WHEN abre el menú de usuario
 - THEN ninguno de los dos `menuitem` existe
 - _Verificacion vitest:_ `test_user_menu_hides_areas_and_roles_links_without_the_permission`
+
+#### Scenario: el menú mantiene una ruta viva a gestión de fuentes (invariante relocalizada)
+
+> **Restaurado del requirement base** (`openspec/specs/frontend-app-shell/spec.md:216`). Este bloque
+> `MODIFIED` reemplaza el requirement entero, asi que omitirlo borraba la invariante 4R C2 sin que
+> nada lo dijera. Su verificador esta vivo en
+> `apps/frontend/tests/unit/components/UserMenuClient.test.tsx:262`.
+
+- GIVEN un usuario autenticado, cualquier rol
+- WHEN abre el menú de usuario
+- THEN existe un `menuitem` "Gestión de fuentes" con `href="/sources"`
+- _Verificacion vitest:_ `test_user_menu_renders_gestion_de_fuentes_link: the shell always keeps a live route to /sources — relocated from AppSidebarClient` (`UserMenuClient.test.tsx`)
+
+#### Scenario: cerrar sesión es neutral, no destructivo
+
+> **Restaurado del requirement base** (`openspec/specs/frontend-app-shell/spec.md:230`), por la misma
+> razon. Verificador vivo en `apps/frontend/tests/unit/components/UserMenuClient.test.tsx:240`.
+
+- GIVEN el menú de usuario abierto
+- WHEN se inspecciona el botón "Cerrar sesión"
+- THEN su clase no contiene `text-destructive` y lleva un icono de salida al final
+- _Verificacion vitest:_ `test_cerrar_sesion_is_neutral_not_destructive (D4): logging out is not a destructive action — neutral colour, trailing exit icon` (`UserMenuClient.test.tsx`)
+
+> **Scenario RETIRADO a proposito, no perdido:** `el menu no enlaza todavia a rutas que no existen`
+> (base `openspec/specs/frontend-app-shell/spec.md:223`) queda **superado** por los dos scenarios
+> nuevos de este bloque. Afirmaba que "Usuarios" y "Roles y permisos" MUST NOT existir todavia porque
+> sus rutas llegaban con el lote #5; este cambio crea esas rutas y exige las entradas gateadas por
+> permiso, asi que el scenario viejo es directamente falso ahora. Su verificador
+> `test_user_menu_does_not_render_usuarios_or_roles_entries_yet` ya no existe en
+> `UserMenuClient.test.tsx`, y lo reemplazan
+> `test_user_menu_renders_areas_and_roles_links_for_a_permitted_admin` (`:317`) y
+> `test_user_menu_hides_areas_and_roles_links_without_the_permission` (`:368`). Se deja escrito para
+> que la proxima lectura no lo cuente como una perdida silenciosa.
+
