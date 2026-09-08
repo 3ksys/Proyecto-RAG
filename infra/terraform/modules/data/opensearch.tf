@@ -21,10 +21,29 @@ resource "aws_opensearch_domain" "this" {
   domain_name    = local.name_prefix
   engine_version = var.opensearch_engine_version
 
+  # Multi-AZ derivado del entorno, igual que RDS (`rds.tf:35`). Antes estaba
+  # HARDCODEADO en 1 nodo / zone awareness off, asi que un apply con
+  # environment=prod habria levantado un buscador single-node sin failover, en
+  # silencio, mientras la base SI iba Multi-AZ.
+  #
+  # El conteo va a 2 y no a 3 porque `tekiio-prod-vpc` tiene DOS AZs. Con 2 AZs
+  # OpenSearch exige un numero PAR de instancias: 2 es el minimo valido.
+  #
+  # AVISO de cobertura: el SLA de 99,9% de AWS para OpenSearch exige 3 AZs y
+  # masters dedicados. Con 2 AZs el dominio tiene failover real pero queda por
+  # debajo de esa cobertura contractual. Es una decision de arquitectura
+  # declarada, no un descuido.
   cluster_config {
     instance_type          = var.opensearch_instance_type
-    instance_count         = 1
-    zone_awareness_enabled = false
+    instance_count         = local.multi_az ? 2 : 1
+    zone_awareness_enabled = local.multi_az
+
+    dynamic "zone_awareness_config" {
+      for_each = local.multi_az ? [1] : []
+      content {
+        availability_zone_count = 2
+      }
+    }
   }
 
   ebs_options {
@@ -33,9 +52,11 @@ resource "aws_opensearch_domain" "this" {
     volume_size = var.opensearch_ebs_volume_size
   }
 
-  # Single-node → una sola subnet (zone awareness off).
+  # Las subnets DEBEN acompañar al zone awareness: con una sola subnet y
+  # `zone_awareness_enabled = true` el apply falla. Single-node → una subnet;
+  # Multi-AZ → una por zona.
   vpc_options {
-    subnet_ids         = [var.private_subnets[0]]
+    subnet_ids         = local.multi_az ? slice(var.private_subnets, 0, 2) : [var.private_subnets[0]]
     security_group_ids = [var.opensearch_security_group_id]
   }
 

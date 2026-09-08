@@ -8,9 +8,9 @@ variable "name" {
 }
 
 variable "kubernetes_version" {
-  description = "Versión de Kubernetes. Default 1.34 (1.33 sale de standard support el 29-jul-2026)."
+  description = "Versión de Kubernetes del cluster. Mantenerla dentro del standard support de EKS: caer a extended cuesta 6x el control plane. La fecha de corte de cada versión se consulta en EKS, no se hardcodea en un comentario."
   type        = string
-  default     = "1.34"
+  default     = "1.35"
 }
 
 variable "vpc_id" {
