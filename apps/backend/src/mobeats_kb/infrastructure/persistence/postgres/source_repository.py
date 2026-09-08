@@ -11,21 +11,23 @@ The raw ``INSERT INTO sources`` previously lived inline in api/routers/sources.p
 (B3.11/B3.12); moving it here keeps the HTTP adapter free of SQL and the table
 schema, restoring the hexagonal boundary.
 
-THE COLUMN IS ``collection_id``; THE PYTHON NAME IS STILL ``project_id``
-------------------------------------------------------------------------
+THE COLUMN IS ``collection_id``; THE METHOD PARAMETERS NOW SAY SO TOO
+----------------------------------------------------------------------
 PR3 of ``areas-niveles-proyectos-mvp1`` (decision N1) renamed the content axis
 of ``sources`` from ``project_id`` to ``collection_id`` — the FK had pointed at
 ``collections`` since PR1, so the old name asserted a table that no longer
 exists. Every statement below names ``collection_id``, because that is what the
 database now calls it.
 
-The PYTHON side keeps the name ``project_id``, exactly as
-``conversation_repository`` decided for the same reason: the value is the
-``/projects/{project_id}`` path segment, and whether that ROUTE is renamed is
-its own decision (tasks.md decision 5, still open). Renaming the Python identifier without the
-route would produce two spellings of ``project_id`` inside one module, which is
-worse than one stale one. The translation happens only in the bind dictionaries:
-``{"collection_id": project_id}``.
+ADR-040 (rename restante, PR1) renamed this module's own ``project_id``
+parameters to ``collection_id`` — every caller in ``api/routers/sources.py``
+passes them POSITIONALLY, so this is a pure internal rename with zero wire
+change. What is STILL ``project_id``, deliberately, and out of PR1's scope:
+the ``Source``/``Chunk`` domain entities' ``project_id`` attribute (renaming
+the ``ProjectId`` value object is a cross-cutting change deferred to a later
+PR, tasks.md decision) and the ``/projects/{project_id}`` ROUTE path segment
+(its own decision, PR3). The translation between the two now happens at the
+call boundary: ``{"collection_id": str(source.project_id.value)}``.
 """
 
 from __future__ import annotations
@@ -199,7 +201,7 @@ class SQLASourceRepository(SourceRepositoryPort):
             },
         )
 
-    async def soft_delete(self, source_id: str, project_id: str) -> DeletedSourceRef | None:
+    async def soft_delete(self, source_id: str, collection_id: str) -> DeletedSourceRef | None:
         """UPDATE ... RETURNING (design.md D6) with a bounded row-lock wait (CF-2).
 
         ``SET LOCAL lock_timeout`` is scoped to the CALLER's transaction only
@@ -217,7 +219,7 @@ class SQLASourceRepository(SourceRepositoryPort):
             )
             result = await self._conn.execute(
                 _SOFT_DELETE_SQL,
-                {"source_id": source_id, "collection_id": project_id},
+                {"source_id": source_id, "collection_id": collection_id},
             )
         except sa_exc.DBAPIError as exc:
             if _is_lock_timeout(exc):
@@ -234,7 +236,7 @@ class SQLASourceRepository(SourceRepositoryPort):
             id=row[0], storage_key=row[1], source_type=row[2], legacy_filename=row[3]
         )
 
-    async def find_active_by_name(self, project_id: str, name: str) -> ActiveSourceRef | None:
+    async def find_active_by_name(self, collection_id: str, name: str) -> ActiveSourceRef | None:
         """SELECT the deterministically-chosen active source matching ``name``.
 
         source-duplicate-detection design.md D1/D2.
@@ -266,7 +268,7 @@ class SQLASourceRepository(SourceRepositoryPort):
         """
         result = await self._conn.execute(
             _FIND_ACTIVE_BY_NAME_SQL,
-            {"collection_id": project_id, "name": name, "trim_chars": _TRIM_CHARS},
+            {"collection_id": collection_id, "name": name, "trim_chars": _TRIM_CHARS},
         )
         row = result.fetchone()
         if row is None:
@@ -276,7 +278,7 @@ class SQLASourceRepository(SourceRepositoryPort):
     async def repoint_manual_payload(
         self,
         source_id: str,
-        project_id: str,
+        collection_id: str,
         storage_key: str,
         config: dict[str, object],
     ) -> str | None:
@@ -291,7 +293,7 @@ class SQLASourceRepository(SourceRepositoryPort):
             _REPOINT_MANUAL_PAYLOAD_SQL,
             {
                 "id": source_id,
-                "collection_id": project_id,
+                "collection_id": collection_id,
                 "storage_key": storage_key,
                 "config": json.dumps(config),
             },

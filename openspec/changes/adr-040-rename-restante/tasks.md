@@ -35,12 +35,12 @@ Chain strategy: stacked-to-main
 | C2 (4u) | Frontend wire: CollectionSelector/store/sessionStorage key, 6 API hooks+query keys, e2e mock-backend.ts, test re-points (218 titles, 11 URL asserts, 5 vacuous guards restated) | PR3b | `vitest run` (not concurrent w/ backend) | Playwright e2e once | atomic with C1 — same PR |
 | D (4u) | Cleanup: 12 docstrings, non-normative prose, optional test renames, ARQ payload-key regression guard | PR4 | `pytest tests/ -k arq_payload` | N/A | trivially revertible |
 
-## Phase 1 (PR1) — Internal identifiers, no wire (deployable: YES, zero behavior change)
+## Phase 1 (PR1) — Internal identifiers, no wire (deployable: YES, zero behavior change) — DONE 2026-09-08
 
-- [ ] 1.1 `source_repository.py`, `source_naming.py`: rename `Project*`→`Collection*` Python symbols only (already emit `collection_id` in SQL).
-- [ ] 1.2 `chunk_repository.py`: same, verify SQL already uses `collection_id`.
-- [ ] 1.3 `ports/source_repository_port.py`: rename `ProjectId`→`CollectionId`, `ProjectInfo`→`CollectionInfo` types.
-- [ ] 1.4 Targeted tests for 1.1–1.3; confirm mypy clean (watch `# type: ignore` drift after reformat).
+- [x] 1.1 `source_repository.py`, `source_naming.py`: renamed `project_id` parameters/prose to `collection_id` (positional callers in `api/routers/sources.py` unaffected). No `Project*` classes existed here — plain `str` params only.
+- [x] 1.2 `chunk_repository.py`: verified — SQL already uses `collection_id`; the file has **zero** `project_id`-named method parameters (only `chunk.project_id.value`, a Chunk entity attribute out of PR1's scope). No edit needed; header docstring remains accurate as-is.
+- [x] 1.3 `ports/source_repository_port.py`: renamed the `project_id` parameters of `soft_delete`, `find_active_by_name`, `repoint_manual_payload` to `collection_id`, plus docstring prose. **Correction vs brief**: no `ProjectId`/`ProjectInfo` classes exist in this file — it only ever used bare `str`. The `ProjectId` value object (`domain/value_objects/ids.py:32`) is untouched, per the brief's option (a): deferred to PR3, where its other ~26 call sites already change.
+- [x] 1.4 Targeted tests green (30 passed, incl. integration via Docker/testcontainers). `ruff check`, `ruff format --check`, `mypy src` (180 files), `lint-imports` (3/3 contracts kept) all clean.
 
 ## Phase 2 (PR2) — MIXED files (deployable: YES)
 
