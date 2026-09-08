@@ -20,6 +20,22 @@ module "eks" {
   name               = var.name
   kubernetes_version = var.kubernetes_version
 
+  # NO caer nunca a extended support, que cuesta $0,60/h contra $0,10/h — 6x el
+  # control plane, de ~$73 a ~$438/mes.
+  #
+  # Sin este bloque el modulo no lo emite (su variable tiene `default = null`) y
+  # manda el default de la CUENTA, que es EXTENDED. Ese es el estado que tenia el
+  # cluster de dev hasta hoy: la palanca que decide si el control plane cuesta 6x
+  # no estaba gobernada por el IaC y no aparecia en ningun `terraform plan`.
+  #
+  # Con STANDARD, AWS se NIEGA a dejar el cluster caer a extended y fuerza el
+  # upgrade en la fecha de corte. La contrapartida es deliberada: preferimos un
+  # upgrade que AWS puede iniciar a una factura que se triplica en silencio. La
+  # fecha de corte de cada version se consulta en EKS, no se escribe aca.
+  upgrade_policy = {
+    support_type = "STANDARD"
+  }
+
   # Acceso al API server: PRIVADO. La operación (incl. el bootstrap manual) va por
   # SSM Session Manager / port-forward — el API server NO se expone a internet.
   endpoint_private_access      = true
