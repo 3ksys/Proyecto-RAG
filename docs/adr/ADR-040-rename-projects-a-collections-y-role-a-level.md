@@ -200,3 +200,51 @@ de producción**, y se aceptó sin grepear `openspec/specs/` ni los tests. Es ex
 que el `CLAUDE.md` de este repo ya nombra como el más barato que hay: **grepear cada nombre citado
 en un spec contra el código**, y su recíproco — grepear el código que se va a borrar contra los
 specs. El typecheck atrapa el import colgado; nada atrapa el MUST colgado.
+
+## Enmienda 2 (2026-09-08) — la mitad de base de datos YA SE HIZO, y lo que queda no es carril Grande
+
+**Este ADR describe un trabajo que en su mayor parte ya está ejecutado**, y leerlo entero hoy
+lleva a clasificar mal lo que falta. La decisión nº 4 dice que los dos renames van en el mismo
+ciclo *porque cada uno cuesta un carril Grande (migración + auth + RLS + permisos)*. Eso era
+cierto cuando se escribió y ya no lo es.
+
+Ejecutado dentro de `areas-niveles-proyectos-mvp1`, verificado contra el árbol el 2026-09-08:
+
+| Punto del ADR | Estado | Evidencia |
+|---|---|---|
+| 1 — `projects` → `collections` en la base | **HECHO** | migración `20260903_0001_a4b5c6d7e8f9`. Las únicas 5 menciones de `projects` como tabla que quedan en `src/` están en **archivos de migración**, que por definición nombran la tabla como se llamaba entonces |
+| 2 — el nombre `projects` queda libre | **HECHO** | lo ocupa el agrupador personal (`personal-projects`) |
+| 3 — retiro del enum `Role` | **HECHO** | `grep -r "class Role"` sobre `src/` y sobre los tipos del frontend: **cero** |
+| 4 — los dos renames en el mismo ciclo | **CUMPLIDO** | ambos entraron en `areas-niveles-proyectos-mvp1` |
+
+### Lo que queda, y por qué NO es Grande
+
+Sobreviven el **identificador Python** `project_id` significando *colección* (111 apariciones
+solo en `api/routers/`) y el **segmento HTTP** `/projects/{project_id}`. El docstring de
+`conversation_repository.py` ya lo declara con su fecha de vencimiento.
+
+Eso **no toca migración, ni auth, ni RLS, ni permisos** — los cuatro criterios del carril
+Grande. Es un rename mecánico grande con un **breaking change de API**, que es otra cosa y se
+dimensiona distinto.
+
+**Y no conviene agruparlo con el próximo Grande**, aunque la decisión nº 4 sugiera el reflejo
+contrario. Tres razones, y ninguna es el tamaño:
+
+1. Es de **escritor único**: dos worktrees renombrando el mismo símbolo colisionan en casi
+   todos los archivos, y el merge cuesta más que la ejecución.
+2. Su riesgo es **conflicto de merge**; el de un ciclo de auth es **corrección**. Son defensas
+   distintas, así que juntarlos no comparte nada.
+3. El 4R corre sobre un cambio de auth **por riesgo y sin importar el tamaño**. Sumarle cientos
+   de archivos de rename no lo abarata: le hace el trabajo más difícil a los cuatro lentes.
+
+### La lección, que es lo reutilizable
+
+La regla de *agrupar en un ciclo lo que exige Grande* sigue siendo correcta. Lo que falló al
+aplicarla fue clasificar un candidato **por lo que decía su ADR cuando se escribió** en vez de
+por lo que le queda de verdad. Un ADR registra una decisión en un momento; no se actualiza solo
+cuando el trabajo avanza. **Antes de abrir un Grande, verificar en el árbol qué le falta a cada
+candidato** — es el mismo control que este repo ya usa para las citas de test, aplicado a los
+ADR.
+
+Esta enmienda se escribió sin ejecutar nada del trabajo pendiente: el objetivo es que el
+pendiente quede **bien clasificado** para cuando se retome, no adelantarlo.

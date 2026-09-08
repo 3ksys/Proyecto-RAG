@@ -86,7 +86,7 @@ duplicados.
 | [037](ADR-037-iac-terraform-stack-strategy.md) | Organización del Terraform (B8): stacks aislados en monorepo, entornos por workspace, red por remote_state | Decidido |
 | [038](ADR-038-google-idp-and-revocation-by-user-status.md) | Google como IdP y revocación por estado de usuario (supersede ADR-002) | Decidido |
 | [039](ADR-039-bedrock-como-proveedor-de-llm-y-embeddings-en-dev.md) | Amazon Bedrock como proveedor de LLM y embeddings en dev/cloud (enmienda 022/023/026 en su cláusula de despliegue) | Decidido |
-| [040](ADR-040-rename-projects-a-collections-y-role-a-level.md) | `projects` pasa a `collections` y `role` pasa a `level`, para liberar los dos nombres que el requerimiento MVP1 necesita | Decidido — con Enmienda 1 |
+| [040](ADR-040-rename-projects-a-collections-y-role-a-level.md) | `projects` pasa a `collections` y `role` pasa a `level`, para liberar los dos nombres que el requerimiento MVP1 necesita | Decidido — con Enmiendas 1 y 2. **La mitad de base de datos ya se ejecuto**: lo que queda (identificador Python y ruta HTTP) NO es carril Grande |
 
 Total: **35 ADRs**.
 
