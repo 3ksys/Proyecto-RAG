@@ -208,11 +208,13 @@ app.include_router(
     query.router,
     tags=["query"],
 )
-# conversation-domain-backend + conversation-hard-delete: the four per-person
-# conversation routes. All
-# nested under /projects/{project_id} for the mechanical reason documented in
-# routers/conversations.py — an unnested route would have no project_id for
-# _resolve_project_id and the existing fail-open guardrail would refuse it.
+# conversation-domain-backend + conversation-hard-delete + A3: the five
+# per-person conversation routes. FLAT, not nested under any collection
+# segment (``/projects/...`` or ``/collections/...``) — see
+# routers/conversations.py's own docblock for why the route USED TO be
+# nested and stopped: ``require_scope()`` resolves the AccessProfile without
+# needing any collection_id in the request, and a caller with an empty
+# authorized set had no legal value for the segment anyway.
 app.include_router(
     conversations.router,
     tags=["conversations"],

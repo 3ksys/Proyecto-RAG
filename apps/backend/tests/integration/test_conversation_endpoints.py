@@ -669,6 +669,56 @@ async def test_a_general_conversation_appears_in_its_owners_list(
     assert general not in _ids(client.get(_person_list_path(), headers=_BEARER))
 
 
+async def test_list_by_personal_project_id_filters_the_personal_axis_not_the_collection_one(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """Characterization test — adr-040-rename-restante PR2, hazard #2.
+
+    ``GET /conversations?project_id=<personal project id>`` MUST filter on the
+    PERSONAL grouper column (``conversations.project_id``), never on the
+    LEGACY collection column (``conversations.collection_id``). The two are one
+    keyword apart in ``conversation_repository.py`` (see that module's own
+    docstring), and a blind rename that pointed the bind at the wrong column
+    would make this query return an EMPTY list with HTTP 200 for every caller,
+    because ``collection_id`` is a real column with real values that are never
+    equal to a ``personal_projects.id`` — silent, no error, looks healthy.
+
+    ``in_personal`` is seeded into a COLLECTION too (``_PROJECT_ID``) and THEN
+    grouped into the personal project, so its ``collection_id`` is a value that
+    is guaranteed to never equal the personal project's id — a wrong-column
+    filter therefore cannot accidentally still match it.
+    ``in_collection_only`` is grouped into a DIFFERENT collection and never
+    into the personal project, so it must be excluded either way; it exists so
+    the test cannot pass merely because the personal project has one row.
+    """
+    owner = f"auth0|personal-axis-{uuid.uuid4()}"
+    async with app_conn.begin():
+        personal = await _seed_personal_project(app_conn, owner_user_id=owner, name="mine")
+        in_personal = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="in personal"
+        )
+        await _group_into(app_conn, conversation_id=in_personal, project_id=personal)
+        in_collection_only = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_OTHER_PROJECT_ID, title="in collection only"
+        )
+
+    client = client_factory(_claims(sub=owner))
+
+    filtered = _ids(client.get(_person_list_path(project_id=personal), headers=_BEARER))
+
+    assert in_personal in filtered, (
+        f"the conversation grouped into the PERSONAL project MUST appear when filtering by "
+        f"its id; got {filtered!r}. An empty result here is the exact silent failure mode of "
+        f"a blind project_id -> collection_id rename: collection_id is never equal to a "
+        f"personal_projects.id, so the filter would match nothing."
+    )
+    assert in_collection_only not in filtered, (
+        f"a conversation grouped only into a DIFFERENT collection MUST NOT leak into the "
+        f"personal project's filtered list; got {filtered!r}"
+    )
+    assert filtered == [in_personal], f"expected exactly [{in_personal!r}], got {filtered!r}"
+
+
 async def test_the_nested_conversation_routes_are_gone(client_factory: Any) -> None:
     """spec §Scenario: la ruta anidada de borrado ya no existe (A3).
 

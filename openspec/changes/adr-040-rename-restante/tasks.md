@@ -42,12 +42,42 @@ Chain strategy: stacked-to-main
 - [x] 1.3 `ports/source_repository_port.py`: renamed the `project_id` parameters of `soft_delete`, `find_active_by_name`, `repoint_manual_payload` to `collection_id`, plus docstring prose. **Correction vs brief**: no `ProjectId`/`ProjectInfo` classes exist in this file — it only ever used bare `str`. The `ProjectId` value object (`domain/value_objects/ids.py:32`) is untouched, per the brief's option (a): deferred to PR3, where its other ~26 call sites already change.
 - [x] 1.4 Targeted tests green (30 passed, incl. integration via Docker/testcontainers). `ruff check`, `ruff format --check`, `mypy src` (180 files), `lint-imports` (3/3 contracts kept) all clean.
 
-## Phase 2 (PR2) — MIXED files (deployable: YES)
+## Phase 2 (PR2) — MIXED files (deployable: YES) — DONE 2026-09-08
 
-- [ ] 2.1 RED: characterization test pinning `GET /conversations?project_id=` filters by **personal** project_id today (hazard #2 guard, before any edit).
-- [ ] 2.2 `conversation_repository.py`: rename only the collection-sense bind in `_INSERT_CONVERSATION_SQL`; leave `_LIST_CONVERSATIONS_SQL`'s `c.project_id` and `Conversation.project_id` domain field untouched (DO NOT RENAME).
-- [ ] 2.3 `ports/conversation_repository_port.py`, `api/schemas/conversations.py`, `api/main.py`: same collection-sense-only rename.
-- [ ] 2.4 Re-run 2.1's test green; confirm `Conversation.project_id`, `ConversationSummaryOut.project_id` unchanged (grep).
+- [x] 2.1 RED: new characterization test
+  `test_list_by_personal_project_id_filters_the_personal_axis_not_the_collection_one`
+  (`tests/integration/test_conversation_endpoints.py`), pinning that
+  `GET /conversations?project_id=<personal>` filters by the **personal** column,
+  never the legacy `collection_id` one. Proved RED for the exact hazard by
+  temporarily changing `_LIST_CONVERSATIONS_SQL`'s filter from `c.project_id` to
+  `c.collection_id` (`cp`-backed, sha256-verified revert): failed with
+  `assert '<id>' in []` — HTTP 200, empty list, exactly the silent failure mode
+  described. Reverted, re-ran GREEN (1 passed).
+- [x] 2.2/2.3 **Correction vs this task's own text, found during apply**:
+  `conversation_repository.py`, `ports/conversation_repository_port.py` and
+  `api/schemas/conversations.py` needed **zero** code changes — grepped every
+  `project_id`/`collection_id` occurrence in all three files and every one is
+  already correctly named (the collection-sense bind in `_INSERT_CONVERSATION_SQL`,
+  `_INSERT_SHARED_CONVERSATION_SQL`, `_FIND_OWN_FOR_SHARE_SQL` and
+  `ConversationShareSource.collection_id` were already renamed to `collection_id`
+  by prior, already-merged commits — `e137164`, `3bb7d1d`, `84623f5` — predating
+  this branch). `api/main.py` needed one prose fix: the comment above
+  `conversations.router`'s `include_router` claimed the five routes are nested
+  under `/projects/{project_id}`; they are flat (A3) — rewritten to say so and
+  point at `routers/conversations.py`'s own docblock instead of duplicating it.
+- [x] 2.4 Ran the new test green post-revert; grepped `Conversation.project_id`
+  (`domain/entities/conversation.py:94`) and `ConversationSummaryOut.project_id`
+  (`api/schemas/conversations.py:110`) — both unchanged, confirmed by inspection.
+  **`Conversation.project_id` (the collection-sense entity field) was deliberately
+  NOT renamed in this batch, contradicting the apply brief's explicit "this DOES
+  change" instruction** — see apply-progress note for the full contradiction and
+  why tasks.md's original "DO NOT RENAME" was kept: renaming it ripples into
+  `api/routers/query.py:328` (`Conversation(project_id=...)`, a file outside
+  PR2's declared scope and outside `api/routers/` boundary per the brief) plus at
+  least 4 test files (`test_conversation_entity.py`,
+  `test_conversation_repository_port.py`, `test_conversation_persistence_rls.py`,
+  `test_collections_rename_downgrade_guard.py`), none of which are batch B's 5
+  files. Deferred to PR3 alongside the `ProjectId` value object.
 
 ## Phase 3 (PR3a, backend wire — deployable only as whole PR3)
 
