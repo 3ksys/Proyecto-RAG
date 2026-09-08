@@ -710,17 +710,24 @@ pero no de `Action.DELETE`.)
 > `source-list-keyed-by-source-id` lo nombran normativamente; retirarlo de verdad exige su propio
 > delta de spec, no un barrido de código muerto.
 
-> **Supuesto explícito, y el más frágil de este delta**: **ningún** permiso del requerimiento
-> autoriza borrar una fuente ajena — ver `Hueco abierto` en el delta de `rbac-authorization`. Hasta
-> que exista requirement, este spec asume que el borrado queda restringido al sujeto Admin bajo un
-> permiso de administración nombrado, y que un sujeto Área+Nivel NO puede recibirlo. La elección es
-> deliberadamente restrictiva: abrirla después es barato, cerrarla después es una fuga.
+> **Decision registrada (2026-09-08)**: **ningun** permiso del requerimiento autoriza borrar una
+> fuente ajena, y el producto CONFIRMO que el borrado lo hace el Admin. El borrado MUST quedar
+> restringido al **sujeto Admin** (`require_admin_subject()`) y un sujeto Area+Nivel NO puede
+> recibirlo. La eleccion sigue siendo deliberadamente restrictiva: abrirla despues es barato,
+> cerrarla despues es una fuga.
+>
+> Esto reemplaza al *"supuesto explicito, y el mas fragil de este delta"* anterior, cuyo *"hasta
+> que exista requirement"* esta vencido. Su puntero a `Hueco abierto` **en el delta de
+> `rbac-authorization`** apuntaba a una seccion que no existe en
+> `openspec/specs/rbac-authorization/spec.md`: ese texto vive en el delta archivado,
+> `openspec/changes/archive/areas-niveles-proyectos-mvp1/specs/rbac-authorization/spec.md`.
+> Ver tambien `api-endpoints SSdelete-source-action-delete-tier`.
 
 #### Scenario: el gate de borrado pregunta por el SUJETO Admin, no por un permiso nombrado
 
-Este escenario existe porque el "Supuesto explícito" de arriba —el borrado queda restringido al
-sujeto Admin y un sujeto Área+Nivel NO puede recibirlo— no tenía ningún escenario que lo aseverara,
-y su test sí existía y no lo citaba ningún requirement.
+Este escenario existe porque la "Decision registrada" de arriba --el borrado queda restringido al
+sujeto Admin y un sujeto Area+Nivel NO puede recibirlo-- no tenia ningun escenario que lo aseverara,
+y su test si existia y no lo citaba ningun requirement.
 
 - **GIVEN** `SourcesPanel` renderizando su lista de fuentes
 - **WHEN** se resuelve la afordancia de borrado

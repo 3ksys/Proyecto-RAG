@@ -392,6 +392,39 @@ def admin_subject_client(mock_queue: _MockQueuePort) -> TestClient:
 
 
 @pytest.fixture
+def member_with_write_capability_client(mock_queue: _MockQueuePort) -> TestClient:
+    """TestClient cuyo sujeto resuelto es un MIEMBRO con los 5 permisos de plataforma.
+
+    EL NEGATIVO DISCRIMINANTE, Y POR QUE NO ALCANZA UN ``viewer``
+    -------------------------------------------------------------
+    Los dos endpoints del hueco declarado (``/documents/generate`` y
+    ``/validate/test-case``) exigen el sujeto Admin. Un test que los ejercita
+    con un ``viewer`` recibe 403, pero ese 403 **no prueba nada sobre el gate**:
+    un ``viewer`` no tenia ``Action.WRITE`` en el modelo viejo tampoco, asi que
+    lo rechazan LOS DOS y el test se queda verde bajo cualquiera de ellos.
+
+    ``project_manager`` es el sujeto que SI discrimina. La traduccion legacy de
+    ``tests/conftest.py::_legacy_access_profile`` lo mapea a un Miembro con los
+    5 ``permission_key`` de plataforma y ``is_admin=False``: o sea capacidad de
+    escritura sin ser Admin. Ese sujeto **pasaba** el gate viejo y **no pasa**
+    el nuevo, que es exactamente la diferencia que el test tiene que poder ver.
+    """
+    from mobeats_kb.api.main import app
+
+    member_claims = _make_claims(roles={_PROJECT_ID: "project_manager"})
+    mock_auth = _make_auth_mock(member_claims)
+    mock_sm = _make_mock_sessionmaker()
+
+    app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    app.dependency_overrides[get_queue_port] = lambda: mock_queue
+    app.dependency_overrides[get_sessionmaker] = lambda: mock_sm
+    _apply_rag_overrides(app)
+    tc = TestClient(app, raise_server_exceptions=False)
+    yield tc
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
 def viewer_client(mock_queue: _MockQueuePort) -> TestClient:
     """TestClient with viewer claims (READ only) + fake RAG adapters."""
     from mobeats_kb.api.main import app
@@ -730,25 +763,38 @@ def test_post_documents_generate_admin_subject_returns_202(
     )
 
 
-def test_post_documents_generate_viewer_returns_403(viewer_client: TestClient) -> None:
-    """Un sujeto sin capacidad → POST /documents/generate → 403 problem+json.
+def test_post_documents_generate_member_with_write_capability_returns_403(
+    member_with_write_capability_client: TestClient,
+) -> None:
+    """Un Miembro CON capacidad de escritura → POST /documents/generate → 403.
 
-    Sigue siendo el negativo del test de arriba: un Miembro no alcanza el sujeto
-    Admin por muchos permisos de plataforma que tenga (ejes disjuntos).
+    Es el negativo DISCRIMINANTE del test de arriba, y la eleccion del sujeto es
+    la sustancia del test, no un detalle: un Miembro con los 5 permisos de
+    plataforma **pasaba** el gate viejo (``Action.WRITE``) y **no pasa** el
+    nuevo (sujeto Admin). Los ejes son disjuntos, asi que ningun permiso de
+    plataforma acumula hasta Admin.
+
+    Escrito con un ``viewer`` —como estaba antes— el test no probaba el gate:
+    un ``viewer`` es rechazado por los DOS modelos, asi que su 403 seguia verde
+    con cualquiera de ellos y el nombre del test afirmaba un eje de roles que ya
+    no existe. La mutacion que lo demuestra: cambiar el gate de este endpoint
+    por ``require("gestionar_fuentes_propias")`` deja este test en ROJO (403 →
+    202) y habria dejado el de ``viewer`` en verde.
     """
-    resp = viewer_client.post(
+    resp = member_with_write_capability_client.post(
         "/documents/generate",
         json={"project_id": _PROJECT_ID, "template": "report"},
         headers=_BEARER,
     )
     body = _assert_problem_json(resp, 403)
-    # CLOSED FORM: detail and title must NOT leak role/action names.
+    # CLOSED FORM: ni `detail` ni `title` nombran el sujeto ni el permiso — la
+    # diferencia entre "no ves esa coleccion" y "no sos Admin" es un oraculo
+    # sobre la configuracion de accesos de la organizacion.
     detail = str(body.get("detail", "")).lower()
     title = str(body.get("title", "")).lower()
-    assert "viewer" not in detail, f"403 detail must not leak role: {detail}"
-    assert "write" not in detail, f"403 detail must not leak action: {detail}"
-    assert "viewer" not in title
-    assert "write" not in title
+    for leak in ("admin", "project_manager", "gestionar_fuentes_propias", "write"):
+        assert leak not in detail, f"403 detail must not leak `{leak}`: {detail}"
+        assert leak not in title, f"403 title must not leak `{leak}`: {title}"
 
 
 # ---------------------------------------------------------------------------

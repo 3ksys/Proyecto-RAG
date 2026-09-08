@@ -195,29 +195,50 @@ MUST retornar HTTP 200 con `ValidateResponse` conteniendo `is_valid: bool`, `iss
 `status: "ok"`, y opcionalmente `suggestions: list[str] | None`, `confidence: float | None`.
 La respuesta MUST tener `status: "ok"` (NOT `"not_implemented_until_b5"`).
 
+El endpoint MUST autorizar exigiendo el **sujeto Admin** sobre la coleccion del `project_id`
+(`require_admin_subject()`), NO un permiso nombrado y NO el eje de roles.
+(Previously: los escenarios de abajo decian `role=EDITOR (tiene Action.WRITE)` y
+`role=VIEWER (solo Action.READ)`. Ese eje se retiro **entero** del contrato de identidad --- ya no
+existen ni el enum `Role` ni `Action`--- y ademas `EDITOR` nunca fue uno de sus cinco valores
+(`org_admin`, `project_manager`, `analyst`, `qa`, `viewer`), asi que ese escenario nombraba un rol
+que no existio nunca.)
+
+> **Decision registrada (2026-09-08)**: ninguno de los 11 `permission_key` del requerimiento nombra
+> la validacion de casos de prueba, y el producto CONFIRMO que es tarea del Admin. Deja de ser un
+> hueco pendiente de decision y pasa a ser **el contrato**. Ser Admin NO saltea la puerta de
+> pertenencia: la coleccion debe estar igual en el conjunto resuelto. Ver
+> `RbacService.authorize_admin_subject` y `api-endpoints SSpost-validate-test-case`.
+
 `ValidateResponse` MUST extenderse aditivamente (no romper schema B3):
 - Agregar `suggestions: list[str] | None = None`
 - Agregar `confidence: float | None = None`
 - Cambiar el default de `status` a `"ok"` en el camino feliz
 
-#### Scenario: POST /validate/test-case con JWT WRITE retorna 200 con is_valid y status ok
+#### Scenario: POST /validate/test-case con el sujeto Admin retorna 200 con is_valid y status ok
 
-- **GIVEN** un JWT firmado RS256 con `role=EDITOR` (tiene Action.WRITE)
+- **GIVEN** un JWT firmado RS256 cuyo sujeto resuelto es **Admin**
+- **AND** la coleccion del `project_id` esta en su conjunto resuelto
 - **AND** un `test_case` dict valido: `{"title": "test login", "steps": ["open app", "enter credentials"]}`
-- **AND** `project_id` de un proyecto existente en el tenant del JWT
 - **AND** el grafo retorna `{"is_valid": True, "issues": [], "suggestions": None, "confidence": 0.88}`
 - **WHEN** `POST /validate/test-case` con ese body y Authorization header
 - **THEN** HTTP 200
-- **AND** body JSON contiene `{"is_valid": true, "issues": [], "status": "ok", "confidence": 0.88}`
-- _Verificacion pytest:_ `test_validate_endpoint_returns_200_with_valid_result`
+- **AND** body JSON contiene `is_valid`, `issues` como lista y `status: "ok"`
+- _Verificacion pytest:_ `test_validate_endpoint_returns_200_for_admin_subject`
 
-#### Scenario: POST /validate/test-case con JWT viewer (solo READ) retorna 403
+#### Scenario: POST /validate/test-case con un Miembro con capacidad de escritura retorna 403
 
-- **GIVEN** un JWT firmado RS256 con `role=VIEWER` (solo Action.READ — no tiene WRITE)
+El sujeto de este escenario es **normativo**, no un detalle de redaccion: MUST ser uno que
+**pasaba el gate viejo y no pasa el nuevo**. Un `viewer` NO sirve como negativo, porque lo rechazan
+los dos modelos --- su 403 no distingue uno del otro y el test queda verde bajo cualquiera de ellos.
+Un Miembro con los 5 permisos de plataforma si discrimina: tiene capacidad de escritura y no es
+Admin, y los dos ejes son disjuntos (ningun permiso de plataforma acumula hasta Admin).
+
+- **GIVEN** un JWT firmado RS256 cuyo sujeto resuelto es un **Miembro (no Admin) con los 5 permisos de plataforma**
+- **AND** la coleccion del `project_id` esta en su conjunto resuelto
 - **WHEN** `POST /validate/test-case` con body valido
 - **THEN** HTTP 403
-- **AND** body JSON sigue el schema `ProblemDetail`
-- _Verificacion pytest:_ `test_validate_endpoint_returns_403_for_viewer_role`
+- **AND** body JSON sigue el schema `ProblemDetail`, y no nombra el sujeto, el rol ni el permiso
+- _Verificacion pytest:_ `test_validate_endpoint_returns_403_for_member_with_write_capability`
 
 #### Scenario: POST /validate/test-case sin JWT retorna 401
 
@@ -229,7 +250,7 @@ La respuesta MUST tener `status: "ok"` (NOT `"not_implemented_until_b5"`).
 
 #### Scenario: POST /validate/test-case con body invalido (test_case no es dict) retorna 422
 
-- **GIVEN** un JWT valido con WRITE
+- **GIVEN** un JWT valido cuyo sujeto resuelto es **Admin**
 - **AND** body JSON con `"test_case": "texto plano"` (string, no dict)
 - **WHEN** `POST /validate/test-case`
 - **THEN** HTTP 422
