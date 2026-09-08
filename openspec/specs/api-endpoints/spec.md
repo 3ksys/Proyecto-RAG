@@ -407,40 +407,79 @@ vería, que es exactamente la forma del defecto que este cambio existe para cerr
 
 ### Requirement: post-documents-generate
 
-`POST /documents/generate` MUST validar el payload, autorizar con `Action.WRITE`, encolar el job de generación, y retornar HTTP 202 con `{"job_id": "...", "status_url": "/jobs/{job_id}"}`. La generación real de DOCX/PDF es B5.
+`POST /documents/generate` MUST validar el payload, autorizar exigiendo el **sujeto Admin** sobre la coleccion del `project_id` (`require_admin_subject()`), encolar el job de generacion, y retornar HTTP 202 con `{"job_id": "...", "status_url": "/jobs/{job_id}"}`. La generacion real de DOCX/PDF es B5.
+(Previously: exigia `Action.WRITE` por el eje de roles — pasaban `org_admin`/`project_manager`/`analyst`/`qa` y rechazaba a `viewer`. Ese eje se retiró **entero** del contrato de identidad: ya no existen ni el enum `Role` ni `Action`.)
 
-#### Scenario: POST /documents/generate con WRITE retorna 202 con job_id
+> **Decisión registrada (2026-09-08)**: ninguno de los 11 `permission_key` del requerimiento nombra
+> la generación de documentos. El producto CONFIRMÓ que el Admin es quien hace esta tarea, así que
+> el gate por sujeto Admin deja de ser un hueco pendiente de decisión y pasa a ser **el contrato**.
+> Ser Admin NO saltea la puerta de pertenencia: la colección debe estar igual en el conjunto
+> resuelto. Costo de revertirlo: un 12.º `permission_key` pondría rojo a
+> `test_level_exposes_exactly_five_platform_permissions` y exigiría un delta en
+> `level-access-grants`. Ver `RbacService.authorize_admin_subject`.
 
-- **GIVEN** un JWT con rol `project_manager` en `proj-1`
+#### Scenario: POST /documents/generate con el sujeto Admin retorna 202 con job_id
+
+- **GIVEN** un JWT cuyo sujeto resuelto es **Admin**
+- **AND** la colección `proj-1` está en su conjunto resuelto
 - **AND** body `{"project_id": "proj-1", "template": "report", "parameters": {}}`
 - **WHEN** se hace `POST /documents/generate`
 - **THEN** la response es HTTP 202
 - **AND** el body contiene `job_id` y `status_url`
-- _Verificación pytest:_ `test_post_documents_generate_returns_202`
+- _Verificación pytest:_ `test_post_documents_generate_admin_subject_returns_202`
 
-#### Scenario: POST /documents/generate sin permiso WRITE retorna 403
+#### Scenario: POST /documents/generate con un Miembro con capacidad de escritura retorna 403
 
-- **GIVEN** un JWT con rol `viewer`
+Este es el negativo **discriminante**, y la elección del sujeto es normativa, no un detalle de
+redacción: MUST ser un sujeto que **pasaba el gate viejo y no pasa el nuevo**. Un `viewer` NO sirve
+—lo rechazan los dos modelos, así que su 403 no distingue uno del otro— y un test escrito así
+queda verde bajo cualquiera de ellos.
+
+- **GIVEN** un JWT cuyo sujeto resuelto es un **Miembro (no Admin) con los 5 permisos de plataforma**
+- **AND** la colección `proj-1` está en su conjunto resuelto
 - **WHEN** se hace `POST /documents/generate`
 - **THEN** la response es HTTP 403 problem+json
-- _Verificación pytest:_ `test_post_documents_generate_viewer_returns_403`
+- **AND** ni `detail` ni `title` nombran el sujeto, el rol ni el permiso
+- _Verificación pytest:_ `test_post_documents_generate_member_with_write_capability_returns_403`
 
 ---
 
 ### Requirement: post-validate-test-case
 
-`POST /validate/test-case` MUST validar el payload, autorizar con `Action.WRITE`, y retornar HTTP 200 con el contrato (`{"is_valid": null, "issues": [], "status": "not_implemented_until_b5"}`). El validador real es B5.
+`POST /validate/test-case` MUST validar el payload, autorizar exigiendo el **sujeto Admin** sobre la colección del `project_id` (`require_admin_subject()`), y retornar HTTP 200 con el contrato del pipeline real (`{"is_valid": bool, "issues": [...], "status": "ok"}`, más `suggestions` y `confidence` opcionales).
+(Previously: exigía `Action.WRITE` por el eje de roles, retirado entero del contrato de identidad.)
 
-> **Reconciliado con design §2.1 (B3.2):** campo `is_valid` (no `valid`) y valor `null` con `status: "not_implemented_until_b5"` — el validador real es B5; en B3 el endpoint solo fija el contrato.
+> **Decisión registrada (2026-09-08)**: misma que `post-documents-generate` — ningún
+> `permission_key` nombra la validación de casos de prueba, y el producto CONFIRMÓ que es tarea
+> del Admin. Ver `RbacService.authorize_admin_subject`.
 
-#### Scenario: POST /validate/test-case con WRITE retorna 200 con contrato
+> **Reconciliado con design §2.1 (B3.2):** el campo es `is_valid` (no `valid`).
+> **Deriva corregida (2026-09-08):** este requirement seguía exigiendo `is_valid: null` con
+> `status: "not_implemented_until_b5"`, que era el contrato de B3 y quedó vencido cuando F6
+> conectó el pipeline real. `test-case-validation §validate-endpoint-reemplaza-stub` ya exigía
+> `status: "ok"` (*"NOT `not_implemented_until_b5`"*), así que los dos specs se contradecían y el
+> verificador citado acá aserta `status == "ok"`. Manda el pipeline real.
 
-- **GIVEN** un JWT con rol `qa` en `proj-1`
+#### Scenario: POST /validate/test-case con el sujeto Admin retorna 200 con contrato
+
+- **GIVEN** un JWT cuyo sujeto resuelto es **Admin**
+- **AND** la colección `proj-1` está en su conjunto resuelto
 - **AND** body `{"project_id": "proj-1", "test_case": {"steps": []}}`
 - **WHEN** se hace `POST /validate/test-case`
 - **THEN** la response es HTTP 200
-- **AND** el body tiene la forma `{"is_valid": null, "issues": [], "status": "not_implemented_until_b5"}`
-- _Verificación pytest:_ `test_post_validate_test_case_returns_200_contract`
+- **AND** el body tiene `is_valid`, `issues` como lista, y `status: "ok"`
+- _Verificación pytest:_ `test_post_validate_test_case_admin_subject_returns_200_contract`
+
+#### Scenario: POST /validate/test-case con un Miembro con capacidad de escritura retorna 403
+
+Mismo negativo discriminante que `post-documents-generate`, y por la misma razón: un `viewer` es
+rechazado por los dos modelos y por lo tanto no prueba el gate.
+
+- **GIVEN** un JWT cuyo sujeto resuelto es un **Miembro (no Admin) con los 5 permisos de plataforma**
+- **AND** la colección está en su conjunto resuelto
+- **WHEN** se hace `POST /validate/test-case`
+- **THEN** la response es HTTP 403 problem+json
+- _Verificación pytest:_ `test_validate_endpoint_returns_403_for_member_with_write_capability`
 
 #### Scenario: POST /validate/test-case sin auth retorna 401
 
@@ -564,11 +603,19 @@ aflorar como error no-2xx, nunca como un 204 silencioso.
 (Previously: exigía `Action.DELETE`, *"held only by `org_admin` and `project_manager`"*, y
 rechazaba explícitamente a los roles con solo `Action.WRITE` — `analyst`, `qa`.)
 
-> **Supuesto explícito y hueco declarado**: **ninguno** de los 11 permisos del requerimiento
-> autoriza borrar una fuente ajena. Ver `Hueco abierto` en el delta de `rbac-authorization`. Hasta
-> que exista requirement, este spec asume que el permiso de borrado es un permiso de
-> **administración** concedible solo al sujeto Admin, y MUST NOT ser concedible a un sujeto
-> Área+Nivel. **Bloquea a `sdd-tasks`.**
+> **Decisión registrada (2026-09-08)**: **ninguno** de los 11 permisos del requerimiento autoriza
+> borrar una fuente ajena, y el producto CONFIRMÓ que el borrado lo hace el Admin. El borrado MUST
+> exigir el **sujeto Admin** (`require_admin_subject()`) y MUST NOT ser concedible a un sujeto
+> Área+Nivel. Costo de revertirlo: un 12.º `permission_key` pondría rojo a
+> `test_level_exposes_exactly_five_platform_permissions` y exigiría un delta en
+> `level-access-grants`.
+>
+> Esto reemplaza al *"supuesto explícito y hueco declarado"* anterior, cuyas dos condiciones están
+> vencidas: decía *"hasta que exista requirement"* (el producto ya decidió) y *"Bloquea a
+> `sdd-tasks`"* (el ciclo `areas-niveles-proyectos-mvp1` está archivado). Su puntero a
+> `Hueco abierto` **en el delta de `rbac-authorization`** apuntaba a una sección que no existe en
+> `openspec/specs/rbac-authorization/spec.md`: ese texto vive en el delta archivado,
+> `openspec/changes/archive/areas-niveles-proyectos-mvp1/specs/rbac-authorization/spec.md`.
 
 #### Scenario: delete succeeds and purges every trace of the raw object
 

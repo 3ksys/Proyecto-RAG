@@ -427,19 +427,43 @@ def test_validate_endpoint_returns_401_without_jwt(
     assert "application/problem+json" in resp.headers.get("content-type", "")
 
 
-def test_validate_endpoint_returns_403_for_viewer_role(
+def test_validate_endpoint_returns_403_for_member_with_write_capability(
     fake_jwks: dict[str, Any],
     make_jwt_token: Callable[..., str],
     seeded_validate: dict[str, Any],
     app_engine_url_validate: str,
 ) -> None:
-    """Viewer role has READ only — POST /validate/test-case (WRITE) → 403."""
+    """Un Miembro CON capacidad de escritura → POST /validate/test-case → 403.
+
+    EL NEGATIVO DISCRIMINANTE, Y POR QUE NO ALCANZA UN ``viewer``
+    -------------------------------------------------------------
+    El endpoint exige el sujeto Admin (``require_admin_subject()``), no un
+    permiso nombrado: ninguno de los 11 ``permission_key`` del requerimiento
+    nombra la validacion de casos de prueba. Ver
+    ``RbacService.authorize_admin_subject``.
+
+    Este test estaba escrito con ``role="viewer"`` y su nombre afirmaba el eje
+    de roles (*"Viewer role has READ only ... (WRITE) → 403"*), que se retiro
+    entero del contrato de identidad. Peor que estar desactualizado: **no podia
+    fallar**. Un ``viewer`` es rechazado por el gate viejo (no tenia
+    ``Action.WRITE``) Y por el nuevo (no es Admin), asi que su 403 seguia verde
+    bajo los dos modelos y no distinguia uno del otro.
+
+    ``project_manager`` es el sujeto que SI discrimina: la traduccion legacy de
+    ``tests/conftest.py::_legacy_access_profile`` lo mapea a un Miembro con los
+    5 permisos de plataforma y ``is_admin=False``. Ese sujeto **pasaba** el gate
+    viejo y **no pasa** el nuevo. Evidencia de mutacion: con el gate cambiado a
+    ``require("gestionar_fuentes_propias")`` este test se pone ROJO (403 → 200).
+    """
     from mobeats_kb.api.dependencies import get_auth_port
     from mobeats_kb.api.main import app
 
     auth_adapter = _build_real_auth_adapter()
     proj_a = seeded_validate["proj_a"]
-    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="viewer")
+    # `project_manager`, NO `viewer`: ver el docstring. El rol viaja en el token
+    # pero NO autoriza — lo que autoriza es el `AccessProfile` al que
+    # `_legacy_access_profile` lo traduce (Miembro + 5 permisos de plataforma).
+    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="project_manager")
     app_sm = async_sessionmaker(
         create_async_engine(app_engine_url_validate, poolclass=sa.pool.NullPool),
         expire_on_commit=False,
@@ -457,7 +481,9 @@ def test_validate_endpoint_returns_403_for_viewer_role(
         get_auth_port.cache_clear()
 
     assert resp.status_code == 403, (
-        f"Expected 403 for viewer (WRITE required for validate), got {resp.status_code}: {resp.text}"
+        f"Expected 403: un Miembro con capacidad de escritura no alcanza el "
+        f"sujeto Admin que exige /validate/test-case. "
+        f"Got {resp.status_code}: {resp.text}"
     )
     assert "application/problem+json" in resp.headers.get("content-type", "")
 
@@ -501,13 +527,19 @@ def test_validate_endpoint_returns_422_for_non_dict_test_case(
     )
 
 
-def test_validate_endpoint_returns_200_with_valid_result(
+def test_validate_endpoint_returns_200_for_admin_subject(
     fake_jwks: dict[str, Any],
     make_jwt_token: Callable[..., str],
     seeded_validate: dict[str, Any],
     app_engine_url_validate: str,
 ) -> None:
-    """POST /validate/test-case with analyst (WRITE) JWT → 200 with is_valid, issues, status=ok."""
+    """Sujeto ADMIN → POST /validate/test-case → 200 con is_valid, issues, status=ok.
+
+    El docstring anterior decia *"with analyst (WRITE) JWT"* y era falso en las
+    dos mitades: el token que este test mintea es ``role="org_admin"`` (no
+    ``analyst``), y lo que lo deja pasar es el sujeto Admin al que ese rol se
+    traduce, no un ``Action.WRITE`` que ya no existe.
+    """
     from mobeats_kb.api.dependencies import get_auth_port
     from mobeats_kb.api.main import app
 
