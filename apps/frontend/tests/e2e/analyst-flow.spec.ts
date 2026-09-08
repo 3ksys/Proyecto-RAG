@@ -7,7 +7,7 @@
  * Tests:
  *   - analyst_login_oidc_pregunta_ve_respuesta_con_fuentes_y_confidence
  *   - confidence_badge_verde_para_confidence_alto
- *   - analyst_ve_control_alta_source
+ *   - analyst_ve_control_alta_source  (test.fixme — see the comment above it)
  *   - post_query_envia_authorization_bearer
  *
  * Strategy: programmatic login via page.addInitScript (sessionStorage injection)
