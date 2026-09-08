@@ -386,20 +386,23 @@ lo respalda. Mientras diga un razonamiento y no un numero, sigue siendo hipotesi
 - `task ci:validate` antes de push: un yml roto corre 0 jobs.
 - **Borrar o reemplazar código exige revisar si algún requirement lo nombra normativamente.** El
   typecheck atrapa el import colgado; nada atrapa el MUST colgado. Van cinco casos.
-- **Dos contratos VIVOS que dejó el archivado del 2026-09-02, y ninguno se arregla archivando.**
-  1. `openspec/specs/frontend-auth/spec.md` tiene **tres referencias a `silentRenew`** que ahora
-     **contradicen directamente** al requirement nuevo `un-401-termina-la-sesion-en-vez-de-intentar-recuperarla`:
-     `api-client-adjunta-bearer-y-maneja-errores-http` sigue exigiendo "llamar `authStore.clear()` y
-     luego intentar `silentRenew()`", y `token-en-memoria-nunca-localStorage` dice "llamar
-     `silentRenew()` o limpiar". Ningún delta autorizaba editarlas, así que quedaron. Es la **sexta**
-     instancia de la clase MUST-colgado, y necesita su propio cambio: un spec que se contradice a sí
-     mismo no se puede usar como línea base.
-  2. `openspec/specs/jwt-revocation/spec.md` quedó como **capability VACÍA** — sus cuatro
-     requirements se retiraron con `REMOVED` + `Reason` + `Migration` (Google no emite `jti`, así
-     que no hay clave estable para blacklistear; la revocación se mudó a
-     `users.status`/`tokens_valid_from`). El archivo se conservó con un registro no normativo en vez
-     de borrarlo, porque `openspec/config.yaml:73` exige avisar antes de un merge destructivo.
-     **Borrarlo o dejarlo es una decisión pendiente del usuario**, no del agente que archiva.
+- **Los dos contratos que dejó el archivado del 2026-09-02 están CERRADOS.** Se dejan anotados
+  porque su forma se repite, no porque sigan abiertos — y porque este párrafo, mientras los
+  sostuvo como vivos siendo falsos, hizo que yo mismo citara uno como abierto en una sesión
+  posterior. **Una medición escrita como prosa se pone rancia; si dudás, verificá en el árbol.**
+  1. La contradicción de `silentRenew` en `openspec/specs/frontend-auth/spec.md` se **resolvió el
+     2026-09-02**: ese spec dice hoy "cuerpo reconciliado" en las filas de
+     `api-client-adjunta-bearer-y-maneja-errores-http` y `token-en-memoria-nunca-localStorage`. Lo
+     único que queda es una **nota de deriva declarada** —la fila "Archivos afectados" todavía
+     nombra `silentRenew` entre los métodos de `oidc.ts`— y está anotada como tal en el propio
+     spec. Es deriva documentada, no un MUST colgado.
+  2. `openspec/specs/jwt-revocation/spec.md` se **borró el 2026-09-07** por decisión del usuario:
+     era una capability con cero requirements. El razonamiento de los cuatro retiros vive en
+     `docs/adr/ADR-038-google-idp-and-revocation-by-user-status.md` y en los bloques `REMOVED` de
+     los deltas archivados. **La lección del borrado, que es lo reutilizable**: borrarlo a secas
+     fabricaba SEIS referencias colgadas —cuatro con un `Ver openspec/specs/jwt-revocation/spec.md`
+     explícito— o sea la misma clase de defecto que se estaba limpiando. Un borrado se hace con el
+     grep de referencias en el mismo commit, o no se hace.
 - **Grepear cada nombre de test citado en un spec contra el código** es uno de los controles más
   baratos que hay, y se usó tres veces en un día para cazar MUSTs colgados. **Re-medido el
   2026-09-02, después de archivar los seis cambios pendientes: 106 de 1062 citas únicas (10%) no

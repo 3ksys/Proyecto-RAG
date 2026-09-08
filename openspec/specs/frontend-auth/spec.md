@@ -130,7 +130,9 @@ verbatim y la deriva se anota acá. Cuatro puntos donde ya no describen el códi
    blacklist de `jti` en Valkey está **retirada**: Google no emite un `jti` estable, así que no hay
    clave que blacklistear (`apps/backend/src/mobeats_kb/api/middleware/auth.py:15-17`). La
    revocación vive ahora en `users.status` / `users.tokens_valid_from`, leídos en cada request.
-   Registro completo en `openspec/specs/jwt-revocation/spec.md`. **Ojo:** Valkey/Redis SIGUE vivo,
+   Registro completo en `docs/adr/ADR-038-google-idp-and-revocation-by-user-status.md` (la
+   capability `jwt-revocation` se borro el 2026-09-07 al quedarse sin requirements).
+   **Ojo:** Valkey/Redis SIGUE vivo,
    pero para la cola `arq`, no para auth
    (`apps/backend/src/mobeats_kb/api/settings.py:270-275`) — "la blacklist se retiró" no es
    "Valkey se retiró".
@@ -943,7 +945,8 @@ próximo request reciba el 401.
 `## REMOVED Requirements` (`openspec/changes/archive/google-idp-and-backend-session/specs/frontend-auth/spec.md:144`),
 pero **el retiro nunca se registró en esta spec principal**: el requirement desapareció del cuerpo y
 el mapa de procedencia siguió diciendo "intacto". El registro se agrega acá el 2026-09-02, con el
-mismo formato no normativo que usa `openspec/specs/jwt-revocation/spec.md`.
+mismo formato no normativo que usaba `openspec/specs/jwt-revocation/spec.md`, spec que se
+borro el 2026-09-07 por quedarse sin un solo requirement.
 
 **Es registro histórico NO normativo**: nada de lo que sigue es un requirement vigente.
 

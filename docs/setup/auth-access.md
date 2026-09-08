@@ -46,8 +46,10 @@ Usuario → Google (OIDC + PKCE, Google Sign-In)
 - **Revocación en tiempo real**: NO hay blacklist. El middleware ([`api/middleware/auth.py`](../../apps/backend/src/mobeats_kb/api/middleware/auth.py))
   resuelve `users.status`/`users.tokens_valid_from` contra Postgres **en cada request** — un
   admin desactiva a alguien o le vence los tokens y el efecto es inmediato, sin esperar que
-  el session token expire. Ver `openspec/specs/jwt-revocation/spec.md` (capability retirada,
-  con el detalle completo de qué reemplazó a qué) y `openspec/specs/jwt-middleware/spec.md`.
+  el session token expire. Ver [ADR-038](../adr/ADR-038-google-idp-and-revocation-by-user-status.md)
+  (el detalle completo de qué reemplazó a qué) y `openspec/specs/jwt-middleware/spec.md`. La
+  capability `jwt-revocation` se borró al archivar `areas-niveles-proyectos-mvp1` (2026-09-07),
+  porque no le quedaba ningún requirement.
 
 ---
 
@@ -197,5 +199,5 @@ de RLS que cualquier operación admin (setear el GUC de tenant antes de escribir
 - Resolución de identidad (2 pasos): [`infrastructure/persistence/postgres/identity_adapter.py`](../../apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/identity_adapter.py)
 - Alta de usuarios: [`apps/backend/src/mobeats_kb/api/routers/users.py`](../../apps/backend/src/mobeats_kb/api/routers/users.py)
 - RBAC: [`application/services/rbac.py`](../../apps/backend/src/mobeats_kb/application/services/rbac.py)
-- Capabilities normativas: `openspec/specs/identity-provisioning/spec.md`, `openspec/specs/jwt-middleware/spec.md`, `openspec/specs/jwt-revocation/spec.md` (retirada — registro histórico), `openspec/specs/rbac-authorization/spec.md`
+- Capabilities normativas: `openspec/specs/identity-provisioning/spec.md`, `openspec/specs/jwt-middleware/spec.md`, `openspec/specs/rbac-authorization/spec.md` (`jwt-revocation` ya no existe: se borró el 2026-09-07 al quedarse sin requirements; el porqué está en ADR-038)
 - Rollback a Cognito (NO usar salvo revert): [`scripts/provision_cognito_users.sh`](../../scripts/provision_cognito_users.sh), bloque comentado en [`charts/mobeats-kb/values-dev.yaml`](../../charts/mobeats-kb/values-dev.yaml)
