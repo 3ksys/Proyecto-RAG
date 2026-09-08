@@ -226,7 +226,7 @@ sequenceDiagram
 
 ### 4.3 Comparación con prod (post-B8, Multi-AZ)
 
-> Alineado con [`aws-cost-estimate-prod.md`](../planning/aws-cost-estimate-prod.md) **v2.0.0 (post-B8)**: B8 eliminó el node group de Ollama/embeddings (~$497/mes) — los embeddings ahora van por Bedrock a demanda.
+> Alineado con [`aws-dev-relevamiento-y-costos-2026-09-08.md`](../planning/aws-dev-relevamiento-y-costos-2026-09-08.md): B8 eliminó el node group de Ollama/embeddings (~$497/mes) — los embeddings ahora van por Bedrock a demanda.
 
 | Ítem | dev ~$/mes | prod ~$/mes (Multi-AZ, ~50 usuarios) |
 |------|-----------:|-------------------------------------:|
@@ -290,7 +290,7 @@ aws budgets create-budget \
 
 ## 6. Referencias
 
-- Estimación de costos de **prod**: [`docs/planning/aws-cost-estimate-prod.md`](../planning/aws-cost-estimate-prod.md)
+- Relevamiento y costos **reales** de dev: [`docs/planning/aws-dev-relevamiento-y-costos-2026-09-08.md`](../planning/aws-dev-relevamiento-y-costos-2026-09-08.md). **No hay cotización de prod vigente**: la anterior se retiró el 2026-09-08 por cotizar servicios que el IaC no declara y por basarse en un mes de facturación parcial
 - Diseño de red B8: [`docs/architecture/b8-network-design.md`](./b8-network-design.md)
 - Runbook de deploy: [`docs/setup/b8-deploy-runbook.md`](../setup/b8-deploy-runbook.md)
 - Arquitectura general (cloud-agnostic): [`docs/architecture/mobeats-knowledgebase-architecture.md`](./mobeats-knowledgebase-architecture.md)
