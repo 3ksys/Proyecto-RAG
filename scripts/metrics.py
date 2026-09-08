@@ -239,6 +239,37 @@ def cmd_health(args: argparse.Namespace) -> int:
             print(f"  - {r.get('change')} / {str(r.get('phase'))[:48]!r} "
                   f"-> effort={r.get('effort')!r}")
 
+    # Integridad de la MEDICION, no de los campos: una fila puede tener effort y levers
+    # y aun asi mentir en el wall clock. El cociente tokens/minuto lo delata porque los
+    # tokens NO se inflan cuando el reloj si --el caso real es un `task-id` que notifica
+    # dos veces y la segunda cronometra un bucle de espera muerto--.
+    sospechosas = []
+    porfase: dict[str, list[tuple[float, dict]]] = {}
+    for r in filas:
+        wc, tk = r.get("wall_clock_min"), r.get("subagent_tokens")
+        if es_inline(r) or not wc or not tk:
+            continue
+        porfase.setdefault(norm_phase(r.get("phase")), []).append((tk / wc, r))
+    for fase, pares in sorted(porfase.items()):
+        if len(pares) < N_MINIMO:
+            continue  # sin mediana confiable no hay contra que comparar
+        med = mediana([t for t, _ in pares])
+        for tasa, r in pares:
+            if tasa < med * PISO_TOK_MIN:
+                sospechosas.append((fase, tasa, med, r))
+
+    if sospechosas:
+        print(f"\n{len(sospechosas)} fila(s) con WALL CLOCK SOSPECHOSO "
+              f"(tok/min por debajo de 1/3 de la mediana de su fase):")
+        for fase, tasa, med, r in sorted(sospechosas, key=lambda x: x[1]):
+            print(f"  - {r.get('change')} / {fase}: {tasa:.0f} tok/min "
+                  f"vs mediana {med:.0f} -> {r.get('wall_clock_min')} min, "
+                  f"{r.get('subagent_tokens')} tokens")
+        print("    No es un fallo: puede ser una fila genuinamente lenta (una suite pesada,")
+        print("    una espera de I/O real). Pero si se escribio desde una SEGUNDA notificacion")
+        print("    del mismo task-id, el reloj cuenta tiempo en el que no se genero nada y la")
+        print("    fila no sirve para comparar. Verificar antes de usarla.")
+
     if args.strict and malas:
         sys.stdout.flush()  # o el mensaje de stderr sale antes del reporte
         print(
@@ -257,6 +288,12 @@ def cmd_health(args: argparse.Namespace) -> int:
 # es el piso por debajo del cual este repo ya demostro que el ruido domina. Dos mediciones del
 # mismo par de tests, ambas creyendose aisladas, difirieron 1,7x; el span entre extremos fue 2,5x.
 N_MINIMO = 3
+
+# Fraccion de la mediana de tok/min de una fase por debajo de la cual una fila se marca
+# como wall clock sospechoso. Sale del dato, no de la intuicion: medido sobre el ledger,
+# el piso de cada fase esta entre 0,40 y 0,83 de su propia mediana en nueve de once fases,
+# y solo las filas ya identificadas como infladas bajan a 0,17-0,18. Un tercio las separa.
+PISO_TOK_MIN = 1 / 3
 
 PHASES = (
     "explore", "propose", "spec", "design", "tasks", "apply",
