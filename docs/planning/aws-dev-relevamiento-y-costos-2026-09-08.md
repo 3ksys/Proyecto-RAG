@@ -182,6 +182,60 @@ Acá está el grueso del delta dev→prod, y **el driver es el SLA, no la cantid
 
 ---
 
+## 4.bis El costo de LLM: forma del modelo (PROVISORIO)
+
+> **Estado: provisorio a proposito.** El numero final se mide contra fuentes ya ingestadas y
+> probando distintos modelos (decision del usuario, 2026-09-08). Lo que sigue **no es la
+> estimacion**: es la forma del modelo y los parametros que la gobiernan, que no dependen de que
+> modelo se elija y por eso se anotan ahora.
+
+### La cadena que corre en cada consulta
+
+El grafo **ramifica**, no encadena: `query_analyzer -> retriever -> reranker -> generator -> END`
+(`rag/graph.py:208-240`). El **`validator` es una rama hermana** que termina tambien en `END`, y
+sirve al endpoint de validacion de casos de prueba — **NO es una etapa del camino de consulta**.
+
+Anotarlo importa porque la lectura natural es la contraria: el modulo se documenta como
+*"query_analyzer, retriever, reranker, generator, validator"* (`rag/nodes/__init__.py:1`), en
+orden, como si fueran cinco pasos de una tuberia. Contar el validator en cada consulta **triplica**
+la estimacion, porque corre en Sonnet ($3/$15 por millon) contra el Haiku ($1/$5) del resto.
+
+### El dial que gobierna el costo
+
+El contexto recuperado es ~90% de los tokens de entrada, y sale de dos parametros:
+
+| Parametro | Valor | Fuente |
+|---|---:|---|
+| `top_k` | **10** | `api/schemas/query.py:109` |
+| `chunk_size` | **512** tokens | `application/services/chunking.py:90` |
+| contexto por consulta | **~5.120 tokens** | producto de los dos |
+| `llm_max_tokens` | 2048 (tope de salida) | `api/settings.py:368` |
+
+Bajar `top_k` de 10 a 5 **corta el costo por consulta casi a la mitad**, a cambio de menos
+evidencia por respuesta. **Es la palanca de costo mas grande del sistema, y no esta en la
+infraestructura: son dos parametros de configuracion.** El tradeoff calidad-contra-costo es una
+decision de producto, pendiente.
+
+### El piso medido, y por que valida el modelo
+
+Con **corpus vacio** —el estado de hoy— el costo observado fue **~US$ 0,0035 por consulta**
+(recuerdo del usuario, no medicion instrumentada). La aritmetica lo reproduce desde la tabla de
+tarifas de `application/services/pricing.py`: sin contexto, el generator recibe ~350 tokens y
+emite ~300 (US$ 0,0019), mas el analyzer (US$ 0,001) da **~US$ 0,0029**.
+
+Que el numero recordado y el derivado coincidan es la mejor validacion disponible de que el modelo
+esta bien armado. **Y define claramente que es ese numero: el PISO del pipeline**, valido solo
+mientras no haya corpus. No es el costo de una consulta en produccion.
+
+### Como se refina
+
+La aplicacion **ya registra** `input_tokens`, `output_tokens` y `total_tokens` por consulta
+(`api/schemas/query.py:38-40`), y `pricing.py` ya calcula el costo con la tabla real. Con el corpus
+cargado, **diez o quince consultas representativas alcanzan** para una media y una dispersion. No
+hay que instrumentar nada.
+
+---
+
 ## 5. Lo que este relevamiento NO puede determinar
 
 Honestidad sobre los límites, porque un número inventado es peor que un hueco declarado.
@@ -215,20 +269,34 @@ contra `tekiio-onboarding-dev-*` separa las dos apps sin configurar nada.
 
 ---
 
-## 7. Qué falta decidir para cotizar producción
+## 7. Parametros de produccion — DEFINIDOS (2026-09-08)
 
-Tres definiciones, y ninguna es técnica:
+| Parametro | Valor | Origen |
+|---|---|---|
+| Usuarios registrados | **100** | Decision del usuario |
+| Consultas por usuario/dia | **50** | Decision del usuario |
+| Volumen | **5.000 consultas/dia** = ~110.000/mes (22 habiles) | Derivado |
+| **Concurrencia real** | **~0,6 sostenida, ~3 en rafaga** | Ley de Little: 0,28 req/s x 2 s de P95 |
+| SLA | **99,9%** | **Ya comprometido**: `docs/requirements/prd-knowledge-platform-v1.0.0.md:445` |
+| Aislamiento | **Cluster EKS propio**, toda la infra en `tekiio-prod-vpc` | Decision del usuario |
+| Costo de LLM | **pendiente de medicion** | Ver §4.bis |
 
-1. **Cantidad de usuarios activos.** Es lo único que mueve Bedrock, que es la línea de mayor
-   elasticidad de todo el sistema.
-2. **SLA objetivo.** Define si RDS, OpenSearch y ElastiCache van Multi-AZ, que es el grueso del
-   salto — y obliga a resolver antes el hallazgo §1.1.
-3. **Aislamiento de prod.** ¿Cluster EKS propio en `tekiio-prod-vpc`, o namespace separado sobre el
-   de dev? Son ~$70/mes de control plane, pero la pregunta real es si el aislamiento tiene que ser
-   de infraestructura o alcanza con lógico.
+### Dos consecuencias que hay que resolver antes de aplicar
+
+**1. El gate de k6 esta configurado a 200 VUs** (`prd-knowledge-platform-v1.0.0.md:292`) y corre en
+staging antes de cada deploy a prod. La carga real es de **~3 concurrentes en rafaga**: los 200 VUs
+son un umbral de *stress* y los 100 usuarios una entrada de *capacidad* — miden cosas distintas y
+los dos pueden ser correctos. Pero si prod se dimensiona para la carga real, **el gate bloquea el
+deploy**. O se ajusta el umbral, o se dimensiona para el umbral. Es una decision, no un rediseno.
+
+**2. El SLA de 99,9% esta bloqueado por §1.1.** OpenSearch y ElastiCache no pueden ir Multi-AZ hoy
+aunque se pague. Y la disponibilidad de una cadena es el **producto** de sus eslabones, no el
+minimo: con Multi-AZ en todo, EKS x RDS x OpenSearch x ALB da ~99,79% compuesto, **por debajo del
+objetivo**. Cumplir 99,9% end-to-end exige que cada componente supere ese numero, o degradar con
+gracia cuando uno cae. Las cifras individuales son las publicadas por AWS y **conviene verificarlas
+contra sus paginas de SLA antes de comprometerlas**, porque cambian.
 
 ---
-
 ## Procedencia
 
 - **Costos**: AWS Cost Explorer, agrupado por servicio, marzo–agosto 2026. Se usa **agosto** por ser
