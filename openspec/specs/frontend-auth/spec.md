@@ -1216,13 +1216,17 @@ simplemente omitió.
 > reconcilia al archivar** (haría falta un cambio que decida si `hooks.ts` es un barrel o si la
 > cláusula debe hablar de `lib/api/`).
 
-> **2. `Action.DELETE` en el frontend ya estaba previsto por la base.**
+> **2. RETIRADA el 2026-09-08 — *"`Action.DELETE` en el frontend ya estaba previsto por la
+> base"*.**
 >
-> `use-can-mapea-rol-a-permisos-espejando-el-backend` ya incluye `DELETE` en la firma de `useCan` y
-> en la tabla de permisos (`org_admin`, `project_manager`), decisión documentada en el punto 3 de la
-> nota de reconciliación de abajo. Por eso el requirement `delete-affordance-gated-by-delete-tier`
-> de `openspec/specs/sources-management/spec.md` puede apoyarse en `useCan("DELETE", projectId)`
-> sin necesidad de modificar esta capability.
+> Autorizaba a `sources-management` a apoyarse en `useCan("DELETE", projectId)`. Era la **única**
+> mención de este barrido que apuntaba hacia AFUERA del archivo, y sus tres piezas están muertas:
+> la firma de dos argumentos (hoy `useCan(permission: PermissionKey)` — `lib/auth/useCan.ts:133`),
+> la clave `"DELETE"` (no es un `PermissionKey`), y el requirement destino, que ya se corrigió en
+> el sentido contrario — `sources-management/spec.md:702-704` lo registra como `(Previously: …)` y
+> `components/organisms/SourcesPanel.tsx:40` usa `useIsAdminSubject`. También citaba
+> `use-can-mapea-rol-a-permisos-espejando-el-backend`, requirement retirado con la tabla de tiers.
+> Se deja esta lápida en vez de borrar a secas para no perder el porqué.
 
 ---
 
@@ -1232,22 +1236,14 @@ simplemente omitió.
 >    En el JWT serializado esto llega como un array JSON. El tipo TS DEBE ser `string[]`.
 >    No hay conflicto funcional — solo el mapeo de tipo Python a TS.
 >
-> 2. **Claims.roles**: el backend define `roles: dict[str, str]` mapeado como
->    `{ project_id: role_string }`. El tipo TS es `Record<string, string>`. Los valores
->    posibles son los literales de `Role` (`org_admin`, `project_manager`, `analyst`,
->    `qa`, `viewer`, `none`) pero el tipo es `string` para no acoplar el frontend al enum
->    del backend — `useCan` hace la normalizacion a los literales conocidos.
->
-> 3. **Permiso DELETE en useCan**: el backend `rbac.py` define `Action.DELETE` para
->    `org_admin` y `project_manager`. El design de B6 (§6) solo menciona READ/WRITE/ADMIN
->    en el frontend, pero para alineacion correcta con el contrato del backend, `useCan`
->    DEBE soportar `DELETE` tambien. Ante conflicto design-vs-contrato, se toma el contrato
->    frozen del backend como fuente de verdad para la tabla de permisos.
->
-> 4. **qa tiene WRITE**: el backend `rbac.py` otorga `READ + WRITE` al rol `qa`.
->    El design §6 de B6 solo menciona `analyst/qa = WRITE` de forma resumida. Esta spec
->    confirma que `qa` tiene los mismos permisos que `analyst` (READ + WRITE, sin DELETE
->    ni ADMIN) segun la tabla exhaustiva de `rbac.py`.
+> *(Puntos **2, 3 y 4** —`Claims.roles` como espejo del enum `Role`, el permiso `DELETE` en
+> `useCan`, y "qa tiene WRITE"— **retirados el 2026-09-08**. No es una decisión nueva: es la
+> ejecución del retiro que este mismo archivo ya declaraba y no había ejecutado (ver más arriba,
+> *"Las notas de reconciliación 2, 3 y 4 del archivo original quedan **obsoletas** con este delta:
+> las tres razonan sobre la tabla de tiers. Se retiran junto con el requirement que las sostenía"*).
+> Su contenido queda registrado en el `(Previously: …)` de
+> `§tipos-ts-espejan-contrato-backend-frozen` (`:772-777`), así que el porqué no se pierde. La numeración de los puntos
+> restantes se conserva para no re-apuntar el punto 5.)*
 >
 > 5. **ValidateRequest/Response**: el contrato de `/validate/test-case` existe en el backend
 >    frozen (`validate.py`). Esta spec no incluye un requirement especifico para ese endpoint

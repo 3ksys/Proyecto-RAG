@@ -50,9 +50,9 @@
 Esta capability define el chrome compartido por toda ruta autenticada. Los tests DEBEN:
 
 - Renderizar el shell de forma aislada bajo `AuthGuard`, verificando que sin autenticación no renderiza nada (border de amenaza).
-- Mockeary `authStore.claims` con roles reconocidos (los 5 del PRD) para verificar que el shell renderiza según rol.
+- Mockear `authStore.claims` con un **sujeto** —`is_admin`, o `level` con `area_name` y `level_number`/`alias`— y con el conjunto de permisos nombrados resueltos, para verificar que el shell renderiza según el sujeto. (Previously: *"Mockeary `authStore.claims` con roles reconocidos (los 5 del PRD) … según rol"*; los 5 roles del PRD ya no existen.)
 - Verificar la invariante C2 (el shell MUST mantener siempre una ruta viva a `/sources`, actualmente en `UserMenuClient`).
-- Fallar cerrado cuando un rol no reconocido se presenta (cero modules visibles, no "renderizar todo de todas formas").
+- Fallar cerrado cuando el sujeto no concede el permiso nombrado que un módulo exige (cero modules visibles, no "renderizar todo de todas formas"). **La propiedad de fail-closed sobrevive; el eje no**: `visibleModules(registry, claims)` (`lib/navigation/modules.ts:106`) delega en `canDo` por `permission_key`, no en un rol. (Previously: *"cuando un rol no reconocido se presenta"*.)
 - No verificar geometría (navbar 54px, sidebar 309px) mediante assertion — esos son detalles de diff, no comportamiento testeable en jsdom.
 
 Runner:
@@ -69,10 +69,15 @@ npm run test -- AppNav AppSidebar AppTopBar UserIdentityBlock UserMenuClient app
 El header azul marino de 56px hardcodeado en `app/(app)/layout.tsx` MUST eliminarse en
 el mismo commit que aterriza el nuevo navbar, estructurado según el Figma `1873:17359`.
 El navbar MUST renderizar un bloque de identidad que muestre el nombre del usuario
-autenticado y una línea `Rol: <role>`, usando el vocabulario de roles ya expuesto por
-`authStore.claims.roles`/`useCan` (`org_admin`, `project_manager`, `analyst`,
-`qa`, `viewer` — PRD §3.1); no se introduce ningún vocabulario de roles nuevo. MUST usarse
-únicamente clases basadas en tokens — ningún literal de color.
+autenticado y una línea `Rol: <sujeto>`, donde `<sujeto>` es lo que el usuario **ES** y no un rol
+por colección: `ADMIN_SUBJECT_LABEL` si `claims.is_admin`, si no `<area_name> — <alias o Nivel N>`
+(`lib/auth/roleLabel.ts:87-115`). Cuando el sujeto no resuelve, la línea MUST omitirse — nunca
+inventarse. No se introduce ningún vocabulario nuevo: la etiqueta sale de la sesión real. MUST
+usarse únicamente clases basadas en tokens — ningún literal de color.
+(Previously: decía *"una línea `Rol: <role>`, usando el vocabulario de roles ya expuesto por
+`authStore.claims.roles`/`useCan` (`org_admin`, `project_manager`, `analyst`, `qa`, `viewer` —
+PRD §3.1)"*. Ese enum se retiró; además `roleLabel` conserva `activeProjectId` en la firma y lo
+**ignora explícitamente** (`roleLabel.ts:70-77`), porque un Nivel es del ÁREA y no del proyecto.)
 
 #### Scenario: el header legacy se elimina junto con el nuevo navbar en un solo commit
 
@@ -81,12 +86,14 @@ autenticado y una línea `Rol: <role>`, usando el vocabulario de roles ya expues
 - THEN el componente de header hardcodeado antiguo y sus tests colocados junto a él se eliminan
   en ese mismo commit
 
-#### Scenario: el navbar renderiza el literal de rol existente del usuario autenticado
+#### Scenario: el navbar renderiza el SUJETO real del usuario autenticado
 
-- GIVEN `authStore.claims.roles` resuelve a `analyst` para el proyecto activo
+- GIVEN `authStore.claims` de un usuario con `is_admin: false` y `level = { area_name: "Tecnología", level_number: 2, alias: "Jefatura" }`
 - WHEN el navbar renderiza
-- THEN muestra `Rol: analyst` (o su etiqueta de display), nunca un rol inventado
-- _Verificacion vitest:_ `test_navbar_renders_existing_role_literal`
+- THEN muestra `Rol: Tecnología — Jefatura`, y **no** una etiqueta de rol del enum retirado (`Analista`) ni la copy de mock del Figma (`Soporte técnico`)
+- AND si el usuario es el sujeto Admin muestra `ADMIN_SUBJECT_LABEL`; si no tiene Nivel, la línea `Rol:` se **omite** en vez de inventarse (`lib/auth/roleLabel.ts:83-98`)
+- _Verificacion vitest:_ `test_navbar_renders_existing_role_literal` (`tests/unit/components/AppTopBarClient.test.tsx:86`) — **el nombre viejo del test es deliberado**: su propio comentario documenta que conservó el NOMBRE porque conservó la propiedad —la etiqueta sale de la sesión real y nunca se inventa— y cambió sólo el literal. El test contradecía a este escenario palabra por palabra y **el que estaba mal era el escenario**.
+  (Previously: el GIVEN decía *"`authStore.claims.roles` resuelve a `analyst` para el proyecto activo"* y el THEN *"muestra `Rol: analyst`"*.)
 
 ### Requirement: sidebar-consultas-shell (modificado por Bloque C de `areas-niveles-proyectos-mvp1`)
 

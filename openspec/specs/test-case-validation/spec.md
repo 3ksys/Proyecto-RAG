@@ -8,6 +8,8 @@
 > `## ADDED Requirements` pasa a `## Requirements` porque este archivo ya no es un delta.
 > **Secciones NO normativas de este archivo (son notas, NO requirements):** `Nota de reconciliacion: desajuste tipo `test_case` (str -> dict)` (antes de los requirements); `Nota de testing (Strict TDD)` (antes de los requirements)
 
+> Esta tabla registra el estado al cierre de su ciclo (`bloque-5-rag-engine`). El contrato vigente vive en los requirements de abajo; donde difieran, manda el requirement.
+
 | Campo | Valor |
 |-------|-------|
 | Capability | `test-case-validation` |
@@ -315,7 +317,8 @@ es obsoleto pero NO se prohibe (retrocompatibilidad con logs/tests de B3 que lo 
 >
 > 1. **`suggestions` en `ValidateResponse`**: el proposal no menciona `suggestions` explicitamente para la respuesta HTTP (solo las lista en el dict interno del use case). El design §7 dice "Decidir exponer suggestions/confidence — el design recomienda aditivo". Esta spec decide: EXPONER ambos como campos opcionales (`None` por defecto). **Gana el design** en la recomendacion aditiva.
 >
-> 2. **`Action.WRITE` en el endpoint**: el router B3 ya usa `require(Action.WRITE)`. El design confirma este criterio. No hay conflicto.
+> 2. **Autorizacion del endpoint**: el endpoint autoriza exigiendo el **sujeto Admin** (`require_admin_subject()` — `api/routers/validate.py:71`), NO un permiso nombrado. Ver el requirement de arriba y la decision registrada del 2026-09-08.
+>    (Previously: este punto decia, en presente afirmativo, *"**`Action.WRITE` en el endpoint**: el router B3 ya usa `require(Action.WRITE)`. El design confirma este criterio. **No hay conflicto.**"* Era falso por partida doble: el enum `Action` se retiro del producto, y el texto contradecia de frente al requirement de este mismo archivo, que exige el sujeto Admin y "NO un permiso nombrado y NO el eje de roles". Un lector que llegaba por esta nota se llevaba lo contrario del contrato, con un "no hay conflicto" encima.)
 >
 > 3. **`SearchPort` en el constructor**: el stub actual tiene `SearchPort` en el constructor. El design §5 muestra que el nodo `validator` llama a `retriever` (que usa `SearchPort`). El use case DEBE pasar `SearchPort` al grafo. Esta spec lo mantiene como dependencia del constructor. No hay conflicto design-vs-proposal — el design lo requiere implicitamente via el flujo del grafo.
 >

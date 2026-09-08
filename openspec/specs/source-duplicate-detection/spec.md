@@ -119,18 +119,37 @@ protección existente contra la carrera de borrado.
 
 La sobrescritura MUST rechazarse (degradando a solo-sufijo) cuando el `source_type` entrante
 difiere del `source_type` almacenado de la fuente en conflicto. La sobrescritura MUST
-autorizarse con `Action.WRITE` — el mismo tier que crear/subir, no `Action.DELETE`. Es una
-decisión de tier deliberada y documentada: sobrescribir vuelve el contenido anterior
-inalcanzable por todo camino normal de servicio a nivel `analyst`, mitigado porque los chunks
-viejos quedan solo soft-deleteados (nunca `DELETE FROM chunks`) y el objeto S3 original se
-conserva (versionado de bucket).
+autorizarse con `require("gestionar_fuentes_propias")` —el mismo gate que crear/subir, porque el
+overwrite corre dentro de `upload_source` (`api/routers/sources.py:634`, rama `is_overwrite` en
+`:874`/`:907`)— y MUST NOT exigir el sujeto Admin, que es el gate de `delete_source`
+(`api/routers/sources.py:1132`). Es una decisión deliberada y documentada: sobrescribir vuelve el
+contenido anterior inalcanzable por todo camino normal de servicio para un Miembro, mitigado
+porque los chunks viejos quedan solo soft-deleteados (nunca `DELETE FROM chunks`) y el objeto S3
+original se conserva (versionado de bucket).
+(Previously: decía *"autorizarse con `Action.WRITE` — el mismo tier que crear/subir, no
+`Action.DELETE`"*, y hablaba de un *"tier"* y del nivel `analyst`. El **contraste que el
+requirement quiere expresar sigue existiendo**; sólo cambió de eje: hoy es **permiso nombrado vs.
+sujeto Admin**, no un orden entre acciones. El **nombre** de este requirement
+—`overwrite-mismo-tipo-y-tier-write`— quedó viejo por lo mismo, pero NO se renombra en este lote,
+que es sólo markdown: la clave está citada desde `tests/integration/test_upload_source_endpoint.py:699`,
+y renombrar acá fabricaría una referencia colgada.)
 
-#### Scenario: un caller con solo Action.WRITE puede confirmar overwrite
+#### Scenario: un Miembro con `gestionar_fuentes_propias` puede confirmar overwrite sin ser Admin
 
-- GIVEN un caller con rol `analyst` (`Action.WRITE`, sin `Action.DELETE`)
+- GIVEN un sujeto Área+Nivel que tiene `gestionar_fuentes_propias` y **no** es el sujeto Admin
 - WHEN confirma sobrescritura sobre una fuente `manual` propia
 - THEN la solicitud se acepta (no 403)
-- _Verificación pytest:_ `test_analyst_write_tier_can_confirm_overwrite`
+- _Verificación pytest:_ `test_a_member_with_gestionar_fuentes_propias_overwrites_but_cannot_delete`
+  (`tests/integration/test_upload_source_endpoint.py`). Declara el sujeto vía `kb_access` con
+  **un solo** permiso de plataforma y afirma el CONTRASTE: 201 en el overwrite y 403 en
+  `DELETE /projects/{id}/sources/{id}`. El contraste es lo que hace distinguibles los dos gates —
+  una asercion de 201 sola queda verde si el borrado se abre a ese mismo permiso, y una de 403
+  sola queda verde si el overwrite se endurece al sujeto Admin.
+  (Previously: citaba `test_analyst_write_tier_can_confirm_overwrite`, que **no discriminaba**:
+  su fixture `upload_client` recibía los 5 permisos de plataforma por traducción de rol, así que
+  no podía distinguir `gestionar_fuentes_propias` de ningún otro permiso ni el gate de permiso
+  nombrado del gate de sujeto Admin. Ese rehecho es este lote.)
+  (Previously: el escenario decía *"un caller con rol `analyst` (`Action.WRITE`, sin `Action.DELETE`)"*.)
 
 ### Requirement: sufijo-incremental-recolisionado
 

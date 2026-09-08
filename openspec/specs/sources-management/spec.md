@@ -145,7 +145,11 @@ Esta capability es puramente de UI: formulario de alta de fuente contra el endpo
 - Existir y fallar (RED) antes de que `CreateSourceForm`, `SourceTypeSelector`, `SourceConfigFields` y `useCreateSource` existan; la implementación los hace pasar (GREEN). Esto aplica a cada componente y hook por separado.
 - **Unit (Vitest + RTL)**: los componentes DEBEN recibir todo por props y emitir eventos — NUNCA hacer `fetch` directo ni leer el token crudo. Mockear `useCreateSource` con `vi.mock` en los tests de componentes. Para `useCreateSource`, mockear `lib/api/client.ts` y verificar que se llama con el body correcto y el header `Authorization: Bearer`. Para `useCan`, mockear el `authStore` de Zustand.
 - **Validación client-side**: testear que cada tipo activa los campos correctos y que los campos requeridos por el discriminador producen error antes del submit (sin necesidad de llamada HTTP). El backend con 422 RFC 7807 es la autoridad — la validación cliente es defensiva, no exhaustiva.
-- **RBAC**: testear con `useCan('WRITE')` mockeado a `false` (viewer) que el form no se renderiza o está deshabilitado. No depender de un Keycloak real en tests unit.
+- **RBAC**: testear con `useCan("gestionar_fuentes_propias")` mockeado a `false` que el form no se
+  renderiza. **NO** `useCan('WRITE')`: esa clave no existe y esa firma tampoco — `useCan` toma un
+  solo `PermissionKey` (`lib/auth/useCan.ts:133`), y el eje de roles se retiró. Tampoco alcanza con
+  deshabilitar: el requirement `alta-de-fuente-gateada-por-permiso-nombrado` exige que el form **no
+  esté en el DOM**. No depender de un Keycloak real en tests unit.
 - **E2E (Playwright)**: flujo de analyst completo (login → /sources → seleccionar tipo → completar campos → submit → ver estado "queued"); flujo de viewer (login → /sources → form ausente/deshabilitado). Tests contra un backend de test con mock OIDC.
 - MUST NOT llamar a Keycloak real ni al backend real en los tests unit.
 

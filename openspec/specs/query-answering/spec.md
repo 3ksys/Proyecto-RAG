@@ -30,6 +30,8 @@
 > Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/query-answering/spec.md`. Evidencia completa,
 > alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
 
+> Esta tabla registra el estado al cierre de su ciclo (`bloque-5-rag-engine`). El contrato vigente vive en los requirements de abajo; donde difieran, manda el requirement. En particular, la celda *Depende de* nombra `require(Action.READ)`: ese eje se retiró y hoy el endpoint autoriza con `require_scope()` (`api/routers/query.py:245`), como ya dice el texto normativo más abajo.
+
 | Campo | Valor |
 |-------|-------|
 | Capability | `query-answering` |

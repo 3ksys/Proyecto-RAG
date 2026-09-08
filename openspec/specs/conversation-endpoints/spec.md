@@ -10,10 +10,16 @@
 > `KB_REQUIRE_INTEGRATION=1`, gate ON en CI.
 >
 > **Resolución del question round (§Proposal question round), aplicada acá:**
+> *Este bloque registra el estado al cierre de su ciclo. El contrato vigente vive en los requirements de abajo; donde difieran, manda el requirement.*
 > - **Q1 — acción RBAC del renombrado: `Action.READ`.** Consistente con D3. Razón registrada: el
 >   título de la conversación propia no es conocimiento compartido del proyecto, y la frontera real
->   es `owner_user_id` por RLS. Se declara como desvío para la lente de review (ver
->   `renombrado-autoriza-con-action-read-desvio-declarado`).
+>   es `owner_user_id` por RLS. Se declaraba como desvío para la lente de review.
+>   **Puntero reapuntado (2026-09-08):** el requirement se renombró a
+>   `renombrado-de-conversacion-propia-no-exige-permiso-nombrado` (renombre registrado abajo, en la
+>   nota de `areas-niveles-proyectos-mvp1`), y ese requirement dice que **ya no es un desvío: es la
+>   regla** — el renombrado autoriza con `require_scope()` sin permiso nombrado
+>   (`api/routers/conversations.py:548`). O sea que este encabezado afirmaba lo contrario de su
+>   propio cuerpo.
 > - **Q2 — aislamiento por persona Y por proyecto.** Dos proyectos ⇒ dos listas separadas para la
 >   misma persona. La ruta anidada de D4 lo implica y este archivo lo fija por escenario.
 > - **Q5 — sin techo de turnos.** El detalle se acota con `limit` más un máximo duro; la paginación
@@ -688,8 +694,9 @@ y hablaba de `owner_sub` como "identificador de sujeto del IdP".)
 Cada handler de conversación MUST seguir el patrón de composition root ya probado en
 `routers/query.py` y `routers/sources.py`, en este orden:
 
-1. Autorizar con `require(Action.READ)` y aplicar la guarda de `sub` vacío (ver
+1. Autorizar con `require_scope()` —sin permiso nombrado en las cuatro rutas de conversación propia (`api/routers/conversations.py:452`, `:504`, `:548`, `:616`) y con `require_scope("compartir_conversaciones")` en la de compartir (`:875`)— y aplicar la guarda de `sub` vacío (ver
    `guarda-de-sub-vacio-en-el-borde-antes-de-abrir-la-transaccion`).
+   (Previously: decía *"Autorizar con `require(Action.READ)`"*. Era la última isla del enum retirado en este archivo, y la peor de todas por estar dentro de una **receta que apply copia**: el mismo spec ya se había corregido más abajo, en `§compartir-...` y en `§autorizacion-owner-scoped-sin-permiso-nombrado-una-regla-sin-excepciones`.)
 2. Abrir sesión y transacción (`async with sm() as session: async with session.begin():`).
 3. Obtener la conexión (`conn = await session.connection()`).
 4. `await set_tenant_guc(conn, claims)` — **antes de cualquier SQL de negocio**.

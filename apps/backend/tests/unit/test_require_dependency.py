@@ -137,17 +137,39 @@ def test_require_write_with_sufficient_role_returns_claims() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Scenario: require(WRITE) with viewer role raises ForbiddenError → 403
-# spec §dependency-require-action: "viewer → ForbiddenError"
+# Scenario: a refusal raised by RbacService is rendered as problem+json 403
 # ---------------------------------------------------------------------------
 
 
-def test_require_write_viewer_role_raises_403() -> None:
-    """viewer role → require(WRITE) must propagate ForbiddenError → 403."""
-    c = _claims(roles={_VALID_PROJECT: "viewer"})
+def test_require_renders_a_service_refusal_as_problem_json_403() -> None:
+    """A ``ForbiddenError`` from the service surfaces as a 5-field problem+json 403.
+
+    RENAMED (was ``test_require_write_viewer_role_raises_403``). THE OLD NAME
+    LIED, and it lied in the way this repo has measured three times already:
+    the assertion passed with the correct implementation AND with an incorrect
+    one. Nothing here decides authorization. The 403 is produced by
+    ``rbac_side_effect`` on a ``MagicMock(spec=RbacService)`` that this very
+    test injects, so it would stay green under the new gate, under the retired
+    ``Action`` ladder, and under no gate at all. The ``roles={"viewer"}`` map it
+    used to build was decoration on top of that: production stopped reading
+    ``claims.roles`` when PR2b moved the decision to the ``AccessProfile``.
+
+    WHAT IT DOES PROVE, WHICH IS WHY IT IS KEPT INSTEAD OF DELETED: the
+    RENDERING contract. ``require()`` never swallows a service refusal, and the
+    registered exception handler turns it into RFC 7807
+    ``application/problem+json`` with exactly the five keys - never a bare 500
+    and never a leaky body. That is a real, falsifiable property; it is simply
+    not the authorization gate.
+
+    The gate itself is covered elsewhere:
+    ``test_require_passes_the_named_permission_through`` (below) for the
+    dependency's half, and
+    ``tests/unit/test_rbac_service.py::test_collection_in_set_without_permission_is_forbidden``
+    for the decision itself, against the real service.
+    """
     app = _make_app(
         action=_WRITE_PERMISSION,
-        claims_to_return=c,
+        claims_to_return=_claims(),
         rbac_side_effect=ForbiddenError("Forbidden"),
     )
     client = TestClient(app, raise_server_exceptions=False)
@@ -159,6 +181,46 @@ def test_require_write_viewer_role_raises_403() -> None:
     _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
     assert set(body.keys()) == _RFC7807_KEYS, (
         f"403 body MUST have exactly {_RFC7807_KEYS}, got {set(body.keys())!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Scenario: require(P) forwards P to the real authorization gate
+# ---------------------------------------------------------------------------
+
+
+def test_require_passes_the_named_permission_through() -> None:
+    """``require(P)`` MUST hand ``P`` to ``RbacService.authorize``.
+
+    THIS IS THE HOLE THE TEST ABOVE LEFT ONCE IT STOPPED CLAIMING TO BE A GATE,
+    and it was a real one: every other test in this file drives the mock's
+    verdict directly, so ``require()`` could call ``rbac.authorize(...,
+    permission=None)`` - silently downgrading every write endpoint to a content
+    read - and the whole file would stay green.
+
+    ``require_scope()`` already had exactly this guard
+    (``test_require_scope_passes_the_named_permission_through``, with the same
+    argument written out: "moving an endpoint to the other factory would strip
+    its permission in silence"). ``require()`` did not, and it is the factory
+    that guards most of the surface.
+
+    The refusal this permission triggers is NOT re-tested here: it belongs to
+    the service, and
+    ``tests/unit/test_rbac_service.py::test_collection_in_set_without_permission_is_forbidden``
+    already proves it against the real ``RbacService``.
+    """
+    from mobeats_kb.api.dependencies.rbac import get_rbac_service
+
+    app = _make_app(action=_WRITE_PERMISSION, claims_to_return=_claims())
+    rbac = app.dependency_overrides[get_rbac_service]()
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.post(f"/test/{_VALID_PROJECT}", headers=_BEARER)
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    rbac.authorize.assert_called_once()
+    assert rbac.authorize.call_args.kwargs["permission"] == _WRITE_PERMISSION, (
+        "require(P) must forward P to rbac.authorize; got "
+        f"{rbac.authorize.call_args.kwargs.get('permission')!r}"
     )
 
 
