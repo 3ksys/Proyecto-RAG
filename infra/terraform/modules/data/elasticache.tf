@@ -34,17 +34,28 @@ resource "aws_elasticache_subnet_group" "valkey" {
 
 resource "aws_elasticache_replication_group" "valkey" {
   replication_group_id = "${local.name_prefix}-valkey"
-  description          = "Valkey (cola Arq + blacklist JWT) - ${local.name_prefix}"
+  # NO dice "blacklist JWT": esa se retiró con ADR-038 (Google no emite un `jti`
+  # estable, la revocación vive en `users.status`/`tokens_valid_from`). Valkey sigue
+  # vivo para la cola de Arq y el cache — "la blacklist se retiró" no es "Valkey se
+  # retiró".
+  description = "Valkey (cola Arq + cache) - ${local.name_prefix}"
 
   engine         = "valkey"
   engine_version = var.elasticache_engine_version
   node_type      = var.elasticache_node_type
   port           = 6379
 
-  # Single-node en dev: cluster mode disabled, sin réplicas ni failover.
-  num_cache_clusters         = 1
-  automatic_failover_enabled = false
-  multi_az_enabled           = false
+  # Multi-AZ derivado del entorno, igual que RDS (`rds.tf:35`). Antes los tres
+  # estaban HARDCODEADOS en el valor de dev, asi que un apply con
+  # environment=prod habria dejado la cache sin réplica ni failover mientras la
+  # base SI iba Multi-AZ.
+  #
+  # Los tres van juntos por construccion: `multi_az_enabled` EXIGE
+  # `automatic_failover_enabled`, y el failover exige al menos 2 nodos. Separarlos
+  # produce un error de validacion, no una configuracion a medias.
+  num_cache_clusters         = local.multi_az ? 2 : 1
+  automatic_failover_enabled = local.multi_az
+  multi_az_enabled           = local.multi_az
 
   subnet_group_name  = aws_elasticache_subnet_group.valkey.name
   security_group_ids = [var.redis_security_group_id]
