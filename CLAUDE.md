@@ -402,6 +402,17 @@ lo respalda. Mientras diga un razonamiento y no un numero, sigue siendo hipotesi
   colgadas—, y un `head -5` me hizo declarar inexistentes dos endpoints que sí existen. La defensa
   no es acordarse de no truncar: es **correr el barrido de verificación DESPUÉS de la acción, sin
   `head`**. Un conteo (`| wc -l`) antes de mirar la lista también sirve.
+- **Agregar un bloque de comentario invalida en silencio TODA cita por número de línea que esté
+  debajo.** Medido el 2026-09-08: un comentario de 27 líneas que suspendía un test lo corrió de
+  `:141` a `:168`, y dejó apuntando al lugar viejo tanto el encabezado del propio archivo como la
+  cita del spec que lo verificaba. **Un renombre se grepea; un corrimiento de líneas no deja nada
+  que grepear** — el nombre sigue existiendo, el archivo sigue existiendo, y la cita sigue
+  pareciendo válida.
+  Esto explica algo que veníamos viendo sin nombrar: la **deriva de −2 a +14** entre los números de
+  línea de un mapa de auditoría y el archivo al momento de editarlo no era mala medición, era
+  desplazamiento acumulado por las ediciones anteriores del mismo lote. La defensa es la misma que
+  la del grep truncado: **después de insertar un bloque, re-grepear las citas por línea del archivo
+  tocado**, y preferir citar por **nombre de símbolo** antes que por número cuando se puede.
 - **No paralelizar suites pesadas entre sí.** Medido el 2026-09-07: correr la del frontend
   concurrente con la del backend mató un worker de vitest por contención
   (`Timeout waiting for worker to respond`), **un archivo entero nunca arrancó** y la corrida quedó
