@@ -85,6 +85,9 @@ const IN_PROJECT_A: Conversation = {
   updated_at: "2026-09-02T10:00:00Z",
   message_count: 5,
   project_id: PROJECT.id,
+  scope_kind: "general",
+  area_id: null,
+  area_name: null,
 };
 const IN_PROJECT_B: Conversation = {
   id: "conv-b",
@@ -92,6 +95,9 @@ const IN_PROJECT_B: Conversation = {
   updated_at: "2026-09-01T10:00:00Z",
   message_count: 2,
   project_id: PROJECT.id,
+  scope_kind: "general",
+  area_id: null,
+  area_name: null,
 };
 const IN_OTHER_PROJECT: Conversation = {
   id: "conv-other",
@@ -99,6 +105,9 @@ const IN_OTHER_PROJECT: Conversation = {
   updated_at: "2026-09-03T10:00:00Z",
   message_count: 9,
   project_id: "pp-2",
+  scope_kind: "general",
+  area_id: null,
+  area_name: null,
 };
 const UNGROUPED: Conversation = {
   id: "conv-ungrouped",
@@ -106,6 +115,9 @@ const UNGROUPED: Conversation = {
   updated_at: "2026-09-04T10:00:00Z",
   message_count: 1,
   project_id: null,
+  scope_kind: "general",
+  area_id: null,
+  area_name: null,
 };
 
 const WHOLE_HISTORY = [UNGROUPED, IN_OTHER_PROJECT, IN_PROJECT_A, IN_PROJECT_B];
@@ -317,17 +329,21 @@ describe("project detail screen", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("project detail renders no area label on any row", async () => {
+  // RETIRED/REPOINTED (B2): this used to assert "project detail renders no
+  // area label on any row", because the listing projection did not yet carry
+  // `scope_kind`/`area_id`/`area_name`. That contract now exists end-to-end, so
+  // asserting the label's ABSENCE would affirm behaviour the code no longer
+  // has. Both fixture rows are `scope_kind: "general"`, so the correct current
+  // behaviour is that EVERY row shows the literal `General` — never derived
+  // from `project_id`, which both rows also carry (this screen's whole point).
+  it("project detail shows each row's own area label, General for both fixture rows", async () => {
     stubBackend();
     renderDetail();
 
     const list = await screen.findByRole("list", { name: /conversaciones/i }, ASYNC_TIMEOUT);
 
-    // Figma shows an area chip per row, one of them reading `General`. The
-    // contract does not carry it and deriving it from `project_id` is
-    // forbidden, so the row MUST stay label-free until the projection grows.
-    expect(within(list).queryByText("General")).not.toBeInTheDocument();
-    expect(within(list).queryByTestId("conversation-area-label")).not.toBeInTheDocument();
+    expect(within(list).getAllByText("General")).toHaveLength(2);
+    expect(within(list).queryByText("Todas")).not.toBeInTheDocument();
   });
 
   it("project detail says so when the project has no conversations", async () => {

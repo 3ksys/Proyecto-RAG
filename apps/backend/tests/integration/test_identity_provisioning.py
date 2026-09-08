@@ -1509,6 +1509,209 @@ async def test_login_with_failed_crypto_checks_never_creates_a_user_row(
     assert users_after == users_before
 
 
+async def test_post_auth_session_unauthorized_domain_returns_distinguishable_code(
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+    identity_engine_url: str,
+    self_service_enabled: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Spec: un dominio no configurado responde con el código distinguible
+    (identity-provisioning, ADDED `el-retorno-de-google-distingue-dominio-no-
+    autorizado-de-otras-fallas`).
+
+    Same wiring as `test_login_with_failed_crypto_checks_never_creates_a_user_row`
+    (fake verifier over the REAL `POST /auth/session` router + REAL
+    `PostgresIdentityAdapter`) — `resolve()` MUST still never be called, and zero
+    rows MUST still be created, because a domain rejection is a crypto-layer
+    failure, same as any other. What this test ADDS is the discriminant: the
+    Problem Detail body MUST carry `code == "unauthorized_domain"`, which is
+    what `test_post_auth_session_generic_crypto_failure_keeps_callback_failed_code`
+    (immediately below) proves does NOT happen for every other cause — the two
+    tests are a discriminating PAIR by design (a change that made every
+    AuthError return this code would pass this test alone and fail the other).
+    """
+    from fastapi.testclient import TestClient
+
+    from mobeats_kb.api.dependencies import (
+        get_code_exchange_port,
+        get_identity_resolver,
+        get_idp_token_verifier,
+    )
+    from mobeats_kb.api.main import app
+    from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthenticationError
+    from mobeats_kb.infrastructure.persistence.postgres.identity_session import (
+        get_identity_engine,
+        get_identity_sessionmaker,
+    )
+    from mobeats_kb.infrastructure.persistence.postgres.session import (
+        get_engine,
+        get_sessionmaker,
+    )
+
+    resolve_calls: list[str] = []
+    real_resolve = PostgresIdentityAdapter.resolve
+
+    async def _counting_resolve(
+        self: PostgresIdentityAdapter,
+        *,
+        email: str,
+        sub: str,
+        iat: int | None,
+        raw: dict[str, object] | None = None,
+    ) -> Any:
+        resolve_calls.append(email)
+        return await real_resolve(self, email=email, sub=sub, iat=iat, raw=raw)
+
+    monkeypatch.setattr(PostgresIdentityAdapter, "resolve", _counting_resolve)
+
+    users_before = (
+        await owner_conn.execute(sa.text("SELECT count(*) AS n FROM users"))
+    ).scalar_one()
+
+    class _RejectingVerifier:
+        async def verify_token(self, token: str) -> Any:
+            raise AuthenticationError(
+                "hd does not match the configured Workspace domain",
+                code="unauthorized_domain",
+            )
+
+    class _FixedExchange:
+        async def exchange(self, *, code: str, code_verifier: str, redirect_uri: str) -> str:
+            return "irrelevant-id-token"
+
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+    get_identity_engine.cache_clear()
+    get_identity_sessionmaker.cache_clear()
+    get_identity_resolver.cache_clear()
+
+    import os
+
+    os.environ["APP_DATABASE_URL"] = app_engine_url
+    os.environ["IDENTITY_DATABASE_URL"] = identity_engine_url
+
+    app.dependency_overrides[get_code_exchange_port] = lambda: _FixedExchange()
+    app.dependency_overrides[get_idp_token_verifier] = lambda: _RejectingVerifier()
+    app.dependency_overrides.pop(get_identity_resolver, None)  # REAL adapter, real DB
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/auth/session",
+            json={
+                "code": "irrelevant-code",
+                "code_verifier": "irrelevant-verifier",
+                "redirect_uri": "https://rag-kb-dev.tekiio.mobeats.io/auth/callback",
+            },
+        )
+    finally:
+        app.dependency_overrides.pop(get_code_exchange_port, None)
+        app.dependency_overrides.pop(get_idp_token_verifier, None)
+        get_engine.cache_clear()
+        get_sessionmaker.cache_clear()
+        get_identity_engine.cache_clear()
+        get_identity_sessionmaker.cache_clear()
+        get_identity_resolver.cache_clear()
+
+    assert resp.status_code == 401, resp.text
+    assert resp.json().get("code") == "unauthorized_domain", resp.text
+
+    assert resolve_calls == [], (
+        "resolve() ran on a token whose verification FAILED — provisioning is "
+        f"reachable before the crypto layer. Calls: {resolve_calls!r}"
+    )
+
+    users_after = (
+        await owner_conn.execute(sa.text("SELECT count(*) AS n FROM users"))
+    ).scalar_one()
+    assert users_after == users_before
+
+
+async def test_post_auth_session_generic_crypto_failure_keeps_callback_failed_code(
+    app_engine_url: str,
+    identity_engine_url: str,
+    self_service_enabled: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Spec: las otras causas de rechazo siguen respondiendo el código genérico
+    (identity-provisioning, mismo requirement ADDED que el test anterior).
+
+    THE TRAP this pair exists to catch: an implementation that made every
+    AuthError carry `code="unauthorized_domain"` would pass the sibling test
+    and pass THIS one too unless it specifically asserts the code is ABSENT
+    (not just "not unauthorized_domain" — `code` must be missing from the body
+    entirely, same "absent, never null" contract `_problem_response` already
+    enforces for every OTHER generic 401).
+    """
+    from fastapi.testclient import TestClient
+
+    from mobeats_kb.api.dependencies import (
+        get_code_exchange_port,
+        get_identity_resolver,
+        get_idp_token_verifier,
+    )
+    from mobeats_kb.api.main import app
+    from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthenticationError
+    from mobeats_kb.infrastructure.persistence.postgres.identity_session import (
+        get_identity_engine,
+        get_identity_sessionmaker,
+    )
+    from mobeats_kb.infrastructure.persistence.postgres.session import (
+        get_engine,
+        get_sessionmaker,
+    )
+
+    class _RejectingVerifier:
+        async def verify_token(self, token: str) -> Any:
+            # Correct domain, but email_verified is false — a generic crypto
+            # failure, NOT the domain-mismatch branch.
+            raise AuthenticationError("email_verified is false")
+
+    class _FixedExchange:
+        async def exchange(self, *, code: str, code_verifier: str, redirect_uri: str) -> str:
+            return "irrelevant-id-token"
+
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+    get_identity_engine.cache_clear()
+    get_identity_sessionmaker.cache_clear()
+    get_identity_resolver.cache_clear()
+
+    import os
+
+    os.environ["APP_DATABASE_URL"] = app_engine_url
+    os.environ["IDENTITY_DATABASE_URL"] = identity_engine_url
+
+    app.dependency_overrides[get_code_exchange_port] = lambda: _FixedExchange()
+    app.dependency_overrides[get_idp_token_verifier] = lambda: _RejectingVerifier()
+    app.dependency_overrides.pop(get_identity_resolver, None)  # REAL adapter, real DB
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/auth/session",
+            json={
+                "code": "irrelevant-code",
+                "code_verifier": "irrelevant-verifier",
+                "redirect_uri": "https://rag-kb-dev.tekiio.mobeats.io/auth/callback",
+            },
+        )
+    finally:
+        app.dependency_overrides.pop(get_code_exchange_port, None)
+        app.dependency_overrides.pop(get_idp_token_verifier, None)
+        get_engine.cache_clear()
+        get_sessionmaker.cache_clear()
+        get_identity_engine.cache_clear()
+        get_identity_sessionmaker.cache_clear()
+        get_identity_resolver.cache_clear()
+
+    assert resp.status_code == 401, resp.text
+    body = resp.json()
+    assert "code" not in body, (
+        f"a generic crypto failure MUST NOT carry a `code` extension member: {body!r}"
+    )
+
+
 async def test_concurrent_first_logins_for_the_same_new_email_create_exactly_one_user(
     adapter: PostgresIdentityAdapter,
     owner_conn: AsyncConnection,
@@ -2315,6 +2518,145 @@ async def test_me_response_marks_the_subjects_own_area_not_cross_area_grants(
     )
 
 
+async def test_revoked_area_leaves_general_scope(
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+    identity_engine_url: str,
+) -> None:
+    """Spec: general-query-scope §Scenario revocar el ultimo grant de un area la saca del scope.
+
+    A subject with access to TWO areas in General mode; an Admin revokes ALL of
+    one area's sensitivities; on the next resolution nothing of that area is in
+    the derived set any more.
+
+    REVOKING DELETES THE ROW. IT NEVER WRITES ``false``
+    ----------------------------------------------------
+    There is no boolean column to flip: the model's invariant is *"absence of a
+    row = no access"*, so revoking a grant is a ``DELETE``. The statement below
+    omits ``sensitivity`` on purpose — the scenario says *"todas las
+    sensibilidades"*, and a delete keyed on one sensitivity would leave the area
+    reachable through the others and the test would be asserting something
+    weaker than the scenario.
+
+    WHY HERE AND NOT IN ``test_query_persists_turn.py``
+    ----------------------------------------------------
+    There the grant is a dict the test itself hands to ``_claims()``, so
+    "revoking" would be editing a dictionary and calling again — a test proving
+    its own fixture. This module has REAL ``level_area_access`` rows and the
+    REAL identity resolver, so the ``DELETE`` has to travel through the database
+    and the resolver before it can change the answer. That is the only place the
+    revocation is falsifiable.
+
+    HONEST SCOPE — WHAT IS OBSERVED IS THE DERIVED SET, NOT A QUERY
+    ----------------------------------------------------------------
+    The assertion reads ``area_access`` from ``GET /me``, not the ``sources`` of
+    a ``POST /query``. This is legitimate rather than a substitution, because
+    ``/me`` and the retrieval filter are the SAME function: ``resolve_access``
+    builds ``area_sensitivities`` (what ``/me`` serialises) and
+    ``area_collection_ids`` (what filters retrieval) from the one ``granted``
+    dict, in one pass — that is guarantee R1, the *"una funcion, dos
+    consumidores"* docstring of ``access_resolution.py``. An area absent from
+    one is absent from the other by construction, not by convention.
+
+    But this test does NOT prove a query returned fewer chunks. The consumption
+    of the derived set on the query side is covered by
+    ``test_general_scope_applies_per_area_sensitivity`` and
+    ``test_single_area_query_limited_to_enabled_folders`` in
+    ``tests/integration/test_pgvector_retrieval.py``. Those two start at
+    in-memory grants; this one starts at rows. Between them the chain is
+    complete; neither alone covers it.
+
+    THE SURVIVING AREA IS THE HALF THAT MAKES THE ASSERTION DISCRIMINATE.
+    A resolver that returned an EMPTY ``area_access`` after any ``DELETE`` — or
+    one that failed and fell back to "no access" — would satisfy "Marketing is
+    gone" while being completely broken. Tecnologia MUST still be there, with
+    its sensitivity untouched.
+    """
+    suffix = uuid.uuid4().hex[:6]
+    kept_area_id, level_id, _kept_folders = await _seed_area_level_and_folders(
+        owner_conn, org, f"Tecnologia revoke {suffix}"
+    )
+    revoked_area_id, _revoked_level_id, _revoked_folders = await _seed_area_level_and_folders(
+        owner_conn, org, f"Marketing revoke {suffix}"
+    )
+    email = f"revoked-area-{suffix}@example.com"
+    user_id = await _insert_user(
+        owner_conn, org_id=org, email=email, status="active", idp_subject=f"sub-revoke-{suffix}"
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET level_id = :lvl WHERE id = :id"),
+        {"lvl": level_id, "id": user_id},
+    )
+    # The SAME Level subject holds both grants, which is what "un usuario con
+    # acceso a dos areas en modo General" means: General is the union of the
+    # areas his subject reaches, not a property of any one area.
+    # Marketing carries TWO sensitivities so that a DELETE keyed on a single one
+    # would visibly fail to revoke the area.
+    for area_id, sensitivity in (
+        (kept_area_id, "publico_interno"),
+        (revoked_area_id, "publico_interno"),
+        (revoked_area_id, "confidencial"),
+    ):
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO level_area_access "
+                "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+                "VALUES (:id, :o, 'level', :lvl, :a, :s)"
+            ),
+            {"id": str(uuid.uuid4()), "o": org, "lvl": level_id, "a": area_id, "s": sensitivity},
+        )
+    await owner_conn.commit()
+
+    before = await _get_me(
+        email=email,
+        sub=f"sub-revoke-{suffix}",
+        app_engine_url=app_engine_url,
+        identity_engine_url=identity_engine_url,
+    )
+    access_before = {entry["area_id"]: entry for entry in before["area_access"]}
+    assert revoked_area_id in access_before, (
+        "the GIVEN is a subject who REACHES both areas; without it the post-revocation "
+        f"assertion would hold for a subject who never had access: {before['area_access']}"
+    )
+    assert sorted(access_before[revoked_area_id]["sensitivities"]) == [
+        "confidencial",
+        "publico_interno",
+    ], f"both seeded sensitivities MUST be visible before revoking: {before['area_access']}"
+
+    # REVOKE = DELETE, and without `sensitivity` in the predicate: ALL of them.
+    result = await owner_conn.execute(
+        sa.text("DELETE FROM level_area_access WHERE subject_level_id = :lvl AND area_id = :a"),
+        {"lvl": level_id, "a": revoked_area_id},
+    )
+    assert result.rowcount == 2, (
+        "the revocation MUST have removed BOTH rows of the area; a DELETE that matched "
+        f"nothing looks exactly like one that worked. rowcount={result.rowcount}"
+    )
+    await owner_conn.commit()
+
+    after = await _get_me(
+        email=email,
+        sub=f"sub-revoke-{suffix}",
+        app_engine_url=app_engine_url,
+        identity_engine_url=identity_engine_url,
+    )
+    access_after = {entry["area_id"]: entry for entry in after["area_access"]}
+
+    assert revoked_area_id not in access_after, (
+        "the revoked area MUST be ABSENT from the derived set — not present with an empty "
+        "sensitivity list. Absent means 403 on an explicit query and out of General; "
+        f"present-with-() means a legitimate empty scope. Got {after['area_access']}"
+    )
+    assert kept_area_id in access_after, (
+        "revoking one area MUST NOT take the other with it; a resolver that emptied the "
+        f"whole set would satisfy the assertion above while being broken: {after!r}"
+    )
+    assert access_after[kept_area_id]["sensitivities"] == ["publico_interno"], (
+        f"and the surviving grant MUST be untouched, not merely present: {after['area_access']}"
+    )
+
+
 async def test_me_response_admin_has_no_own_area(
     owner_conn: AsyncConnection,
     org: str,
@@ -2928,3 +3270,50 @@ def test_the_empty_corpus_causes_are_a_separate_catalogue_from_zero_access() -> 
     }
     assert set(EMPTY_CORPUS_CAUSES) & set(ZERO_ACCESS_CAUSES) == set()
     assert len(ZERO_ACCESS_CAUSES) == 3
+
+
+# ---------------------------------------------------------------------------
+# Bootstrap CLI -> first login: the cold-start path end to end
+# ---------------------------------------------------------------------------
+
+
+async def test_bootstrap_admin_can_reach_admin_config_screen(
+    owner_engine_url: str,
+    org: str,
+    adapter: PostgresIdentityAdapter,
+) -> None:
+    """identity-provisioning §bootstrap-del-primer-admin-por-comando-cli-idempotente.
+
+    Cierra el arranque en frío end-to-end, no solo a nivel de fila: el CLI
+    (`scripts/bootstrap_admin.py`, cubierto por `test_bootstrap_admin_cli.py`)
+    crea el sujeto Admin en `status='pending'`, sin `idp_subject`. Lo que
+    NINGÚN test anterior probaba es que ese sujeto pueda efectivamente LLEGAR
+    a algún lado: su primer login (la misma resolución por email que activa
+    cualquier fila pending, `test_login_pending_user_activates_and_stores_
+    idp_subject`) tiene que resolverle el permiso mínimo no destildable
+    (`seis-permisos-de-administracion-con-minimo-no-destildable`,
+    `level-access-grants`) — que es exactamente lo que
+    `test_admin_config_screen_reachable_with_all_other_permissions_off`
+    (`test_roles_permissions_write_surface.py`) exige para que el endpoint de
+    la pantalla de configuración responda 200. Sin este puente, un bootstrap
+    que por algún motivo no marcara `is_admin` produciría un sistema
+    arrancado pero inalcanzable, y ningún test existente lo detectaría: los
+    de la CLI no miran el resolver, y los del resolver no pasan por la CLI.
+    """
+    from mobeats_kb.domain.value_objects.access import MINIMUM_ADMIN_PERMISSION_KEY
+    from tests.integration.test_bootstrap_admin_cli import _run_bootstrap
+
+    email = "bootstrap-reaches-config@example.com"
+    result = _run_bootstrap(owner_engine_url, email, org)
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+
+    identity = await adapter.resolve(email=email, sub="sub-bootstrap-first-login", iat=_FRESH_IAT)
+
+    assert identity.status == "active", (
+        "el primer login MUST activar la fila pending que dejó el bootstrap"
+    )
+    assert identity.access.is_admin is True
+    assert MINIMUM_ADMIN_PERMISSION_KEY in identity.access.admin_permissions, (
+        "sin el mínimo no destildable, el primer administrador creado por el bootstrap "
+        "queda sin ningún camino de vuelta a la pantalla que concede todo lo demás"
+    )

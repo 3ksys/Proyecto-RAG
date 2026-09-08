@@ -66,11 +66,18 @@ vi.mock("@/lib/api/useQueryKnowledge");
 // mocks below.
 vi.mock("@/lib/api/useConversationTurns");
 vi.mock("@/lib/api/useLatestConversation");
+// general-query-scope §el-scope-de-conversacion-es-un-valor-persistido: ChatPanel
+// now looks an EXISTING conversation's own scope up here (the same cache the
+// sidebar already populates), rather than deriving it from anything else. Mocked
+// for the same reason as the two hooks above — no real QueryClientProvider in
+// this file.
+vi.mock("@/lib/api/useConversations");
 
 import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
 import type { QueryInput } from "@/lib/api/useQueryKnowledge";
 import { useConversationTurns } from "@/lib/api/useConversationTurns";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
+import { useConversations } from "@/lib/api/useConversations";
 import { ChatPanel } from "@/components/organisms/ChatPanel";
 import type { Conversation, ConversationDetail, QueryResponse } from "@/types/api";
 
@@ -137,6 +144,21 @@ function mockLatestConversation(
     isLoading: false,
     ...overrides,
   } as unknown as ReturnType<typeof useLatestConversation>);
+}
+
+/**
+ * mockConversations — default: empty person history. Individual tests override
+ * to place a row with a specific `id`/`scope_kind`/`area_id` in the list, for the
+ * "explicit existing conversation" (`/chat/{id}`) scope-lookup tests below.
+ */
+function mockConversations(
+  overrides: Partial<ReturnType<typeof useConversations>> = {}
+) {
+  vi.mocked(useConversations).mockReturnValue({
+    data: [],
+    isLoading: false,
+    ...overrides,
+  } as unknown as ReturnType<typeof useConversations>);
 }
 
 /**
@@ -352,6 +374,7 @@ describe("ChatPanel", () => {
     vi.clearAllMocks();
     mockConversationTurns();
     mockLatestConversation();
+    mockConversations();
   });
 
   it("test_spinner_visible_when_is_pending_true", () => {
@@ -412,6 +435,8 @@ describe("ChatPanel", () => {
     id: "conv-1",
     title: "conversación de prueba",
     updated_at: "2026-08-20T00:00:00Z",
+    scope_kind: "general",
+    area_id: null,
     turns: [
       {
         id: "turn-1",
@@ -577,6 +602,8 @@ describe("ChatPanel", () => {
         id: "conv-1",
         title: "conversación con fallo",
         updated_at: "2026-08-20T00:00:00Z",
+        scope_kind: "general",
+        area_id: null,
         turns: [
           {
             id: "turn-failed",
@@ -609,6 +636,7 @@ describe("ChatPanel", () => {
       project_id: "p1",
       question: "¿qué es un acorde?",
       conversation_id: "conv-1",
+      scope_kind: "general",
     });
   });
 
@@ -663,6 +691,8 @@ describe("ChatPanel", () => {
       id: "conv-1",
       title: "conversación votada",
       updated_at: "2026-08-20T00:00:00Z",
+      scope_kind: "general",
+      area_id: null,
       turns: [
         {
           id: "turn-voted",
@@ -1006,6 +1036,7 @@ describe("ChatPanel", () => {
       project_id: "p1",
       question: prompt,
       conversation_id: null,
+      scope_kind: "general",
     });
   });
 
@@ -1133,6 +1164,8 @@ describe("ChatPanel", () => {
     id: "conv-resumed",
     title: "conversación retomada",
     updated_at: "2026-08-21T00:00:00Z",
+    scope_kind: "general",
+    area_id: null,
     turns: [
       {
         id: "turn-resumed",
@@ -1154,6 +1187,9 @@ describe("ChatPanel", () => {
     updated_at: "2026-08-21T00:00:00Z",
     message_count: 1,
     project_id: null,
+    scope_kind: "general",
+    area_id: null,
+    area_name: null,
   };
 
   it("test_prop_change_from_resume_latest_to_null_clears_history", () => {
@@ -1349,6 +1385,24 @@ describe("ChatPanel", () => {
     // the mutation response cannot be a NEW adoption — the URL is already canonical
     // and must not be rewritten.
     mockHookWithAsyncSubmit(FULL_RESPONSE);
+    // The panel is mounted ON this conversation, so its row is what
+    // `GET /conversations/{id}` returns -- leaving `turnsQuery` at the
+    // never-resolves default (`data: undefined`, not loading, not an error)
+    // is a state production never reaches, and RESI-001's guard now
+    // (correctly) refuses to submit an unresolved scope from it. `turns: []`
+    // because this test asserts on the MUTATION's answer, not on
+    // server-loaded history.
+    mockConversationTurns({
+      data: {
+        id: FULL_RESPONSE.conversation_id as string,
+        title: "conversación ya fijada",
+        updated_at: "2026-08-20T00:00:00Z",
+        scope_kind: "general",
+        area_id: null,
+        turns: [],
+      },
+      isLoading: false,
+    });
     const onConversationAdopted = vi.fn();
 
     render(
@@ -1434,4 +1488,368 @@ describe("ChatPanel", () => {
 
     expect(screen.getByRole("textbox", { name: /pregunta/i })).toHaveValue("");
   });
+
+  // -------------------------------------------------------------------------
+  // general-query-scope §el-scope-de-conversacion-es-un-valor-persistido
+  //
+  // A conversation's scope is PERSISTED at creation and MUST NOT be re-derived
+  // for a follow-up — the defect this closes: the FIRST question of an area
+  // conversation was scoped correctly (previous fix) but every question AFTER
+  // it silently fell back to General, because nothing read the conversation's
+  // own row. These four tests are two deliberate PAIRS (area/general) across
+  // the two panel shapes that own an EXISTING conversation:
+  //   - an explicit route (`/chat/{id}`, `conversationId` is a string) — its
+  //     row is read off `turnsQuery.data` (`GET /conversations/{id}`, widened
+  //     to carry `scope_kind`/`area_id`), NOT off `useConversations()`'s
+  //     person-history LISTING cache. Reading the listing cache instead was
+  //     itself a defect: a direct `/chat/{id}` visit (bookmark, pasted link,
+  //     refresh) can submit before that UNRELATED fetch settles, and an
+  //     unresolved lookup silently read as General — see the
+  //     `test_follow_up_...` pair's sibling test below, which pins the listing
+  //     cache staying EMPTY while the fix still resolves the scope correctly.
+  //   - resume-latest (bare `/chat`, `conversationId` is `undefined`) — its row
+  //     IS `useLatestConversation()`'s own data, already fetched for D2.
+  // A fix that hardcodes either scope, or that reads it from `scopeKind`/
+  // `areaId` (the props reserved for a brand-new detached conversation) rather
+  // than from the row, fails at least one side of each pair.
+  // -------------------------------------------------------------------------
+
+  it("test_follow_up_in_an_area_scoped_conversation_reuses_that_conversations_own_scope", async () => {
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    // The person-history listing cache is DELIBERATELY left at its empty
+    // default (no `mockConversations` override) — the fix must not depend on
+    // it being warm, which is exactly the defect the sibling test below pins.
+    mockConversationTurns({
+      data: {
+        id: "conv-1",
+        title: "Consulta de área",
+        updated_at: "2026-08-20T00:00:00Z",
+        scope_kind: "area",
+        area_id: "a-1",
+        turns: [],
+      },
+      isLoading: false,
+    });
+
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    await submitQuestion("¿y en el siguiente turno?");
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ scope_kind: "area", area_id: "a-1" })
+    );
+  });
+
+  it("test_follow_up_in_a_general_conversation_stays_general_and_carries_no_area_id", async () => {
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    mockConversationTurns({
+      data: {
+        id: "conv-2",
+        title: "Consulta general",
+        updated_at: "2026-08-20T00:00:00Z",
+        scope_kind: "general",
+        area_id: null,
+        turns: [],
+      },
+      isLoading: false,
+    });
+
+    render(<ChatPanel projectId="p1" conversationId="conv-2" />);
+    await submitQuestion("¿y en el siguiente turno?");
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ scope_kind: "general" })
+    );
+    const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
+    expect(callArgs).not.toHaveProperty("area_id");
+  });
+
+  // -------------------------------------------------------------------------
+  // The defect this cycle closes, pinned directly: a direct `/chat/{id}` visit
+  // (bookmark, pasted link, refresh) has a COLD person-history listing cache.
+  // Before this fix, `resolvedConversationRow` read `conversationsQuery.data`
+  // (`useConversations()`), which is `undefined` while that unrelated fetch is
+  // in flight — the lookup then falls through to General regardless of the
+  // conversation's real scope. Both mocks below are set to their LOADING
+  // defaults for `useConversations` while `turnsQuery` (the fetch this panel
+  // already awaits) has resolved, so a regression back to reading the listing
+  // cache fails this exact pair.
+  // -------------------------------------------------------------------------
+
+  it("test_follow_up_resolves_the_areas_own_scope_even_while_the_listing_cache_is_still_loading", async () => {
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    mockConversations({ data: undefined, isLoading: true });
+    mockConversationTurns({
+      data: {
+        id: "conv-cold-cache",
+        title: "Consulta de área",
+        updated_at: "2026-08-20T00:00:00Z",
+        scope_kind: "area",
+        area_id: "a-9",
+        turns: [],
+      },
+      isLoading: false,
+    });
+
+    render(<ChatPanel projectId="p1" conversationId="conv-cold-cache" />);
+    await submitQuestion("¿y ahora?");
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ scope_kind: "area", area_id: "a-9" })
+    );
+  });
+
+  it("test_follow_up_stays_general_with_no_area_id_even_while_the_listing_cache_is_still_loading", async () => {
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    mockConversations({ data: undefined, isLoading: true });
+    mockConversationTurns({
+      data: {
+        id: "conv-cold-cache-general",
+        title: "Consulta general",
+        updated_at: "2026-08-20T00:00:00Z",
+        scope_kind: "general",
+        area_id: null,
+        turns: [],
+      },
+      isLoading: false,
+    });
+
+    render(<ChatPanel projectId="p1" conversationId="conv-cold-cache-general" />);
+    await submitQuestion("¿y ahora?");
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ scope_kind: "general" })
+    );
+    const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
+    expect(callArgs).not.toHaveProperty("area_id");
+  });
+
+  // -------------------------------------------------------------------------
+  // isHistoryLoading-disables-composer — the invariant that makes the fix
+  // above SAFE: while the conversation's own scope is unknown (turnsQuery in
+  // flight), the composer MUST be disabled, or a submit issued in that window
+  // still has nothing to read and the defect survives under a different
+  // trigger (see ChatComposer's own `disabled` prop, already wired for
+  // `isPending`).
+  // -------------------------------------------------------------------------
+
+  it("test_composer_is_disabled_while_turns_query_is_loading_for_an_explicit_conversation", () => {
+    mockHook({});
+    mockConversationTurns({ data: undefined, isLoading: true });
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+
+    expect(screen.getByLabelText("Pregunta")).toBeDisabled();
+  });
+
+  it("test_composer_is_enabled_once_turns_query_resolves_for_an_explicit_conversation", () => {
+    mockHook({});
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+
+    expect(screen.getByLabelText("Pregunta")).not.toBeDisabled();
+  });
+
+  it("test_resuming_the_latest_area_scoped_conversation_reuses_its_own_scope", async () => {
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    mockLatestConversation({
+      data: {
+        id: "conv-3",
+        title: "La más reciente",
+        updated_at: "2026-08-21T00:00:00Z",
+        message_count: 1,
+        project_id: null,
+        scope_kind: "area",
+        area_id: "a-2",
+        area_name: "Marketing",
+      },
+      isLoading: false,
+    });
+
+    // Bare `/chat`: `conversationId` is `undefined` (resume-latest, D2).
+    render(<ChatPanel projectId="p1" />);
+    await submitQuestion("¿seguimos con esto?");
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ scope_kind: "area", area_id: "a-2" })
+    );
+  });
+
+  it("test_resuming_the_latest_general_conversation_stays_general_and_carries_no_area_id", async () => {
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    mockLatestConversation({
+      data: {
+        id: "conv-4",
+        title: "La más reciente",
+        updated_at: "2026-08-21T00:00:00Z",
+        message_count: 1,
+        project_id: null,
+        scope_kind: "general",
+        area_id: null,
+        area_name: null,
+      },
+      isLoading: false,
+    });
+
+    render(<ChatPanel projectId="p1" />);
+    await submitQuestion("¿seguimos con esto?");
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ scope_kind: "general" })
+    );
+    const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
+    expect(callArgs).not.toHaveProperty("area_id");
+  });
+
+  // -------------------------------------------------------------------------
+  // RESI-001 — a failed history/scope fetch is a THIRD state, distinct from
+  // both "still resolving" (loading, composer disabled) and "resolved to
+  // nothing" (empty, composer enabled, EmptyQueryState's suggestion chips
+  // call `onSubmit` directly). Before this fix, `isHistoryLoading` flipping
+  // to `false` on a FAILED fetch (403/500/timeout) fell through to "empty":
+  // the composer became typable AND EmptyQueryState mounted, so a submit
+  // (typed OR a suggestion-chip click) went out with `effectiveScopeKind`
+  // silently defaulted to "general" — a blank screen indistinguishable from
+  // a brand-new conversation, with nothing telling the user their real
+  // (possibly Area-scoped) conversation failed to load.
+  //
+  // These two mirror the isHistoryLoading-disables-composer pair above
+  // (resume-latest / explicit conversation) because the same "which query
+  // resolves the scope" branch (`shouldResumeLatest`) selects which one's
+  // `isError` this reads — a fix that only wires ONE side leaves the other
+  // exposed to the exact defect this closes.
+  // -------------------------------------------------------------------------
+
+  it("test_resume_latest_fetch_error_disables_composer_and_does_not_render_empty_state", () => {
+    mockHook({});
+    mockLatestConversation({ data: undefined, isLoading: false, isError: true });
+    render(<ChatPanel projectId="p1" />);
+
+    expect(screen.getByLabelText("Pregunta")).toBeDisabled();
+    expect(
+      screen.queryByText("Escribí tu consulta para empezar")
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+  });
+
+  it("test_explicit_conversation_fetch_error_disables_composer_and_does_not_render_empty_state", () => {
+    mockHook({});
+    mockConversationTurns({ data: undefined, isLoading: false, isError: true });
+    render(<ChatPanel projectId="p1" conversationId="conv-err" />);
+
+    expect(screen.getByLabelText("Pregunta")).toBeDisabled();
+    expect(
+      screen.queryByText("Escribí tu consulta para empezar")
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+  });
+
+  it("test_error_phase_exposes_no_suggestion_chip_that_could_submit_with_an_unresolved_scope", () => {
+    mockHook({});
+    // The suggestion chips `EmptyQueryState` renders call `onSubmit` DIRECTLY,
+    // bypassing the composer's own `disabled` attribute entirely — this is
+    // what let a click send `scope_kind: "general"` while the real scope of
+    // an existing (possibly Area-scoped) conversation was still unknown.
+    mockConversationTurns({ data: undefined, isLoading: false, isError: true });
+    render(<ChatPanel projectId="p1" conversationId="conv-err" />);
+
+    expect(
+      screen.queryByRole("button", {
+        name: /¿tenemos algo armado sobre conciliación bancaria\?/i,
+      })
+    ).not.toBeInTheDocument();
+  });
+
+  it("test_answered_conversation_survives_a_later_refetch_error_without_hiding_history", () => {
+    // A REFETCH failing after an earlier successful load (e.g. the 409
+    // conflict refetch, or a background revalidation) must not retroactively
+    // hide history TanStack already delivered, nor re-disable the composer —
+    // only the "nothing resolved yet" case becomes the error phase.
+    mockHook({});
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false, isError: true });
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+
+    expect(screen.getByLabelText("Pregunta")).not.toBeDisabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  // -------------------------------------------------------------------------
+  // RESI-001, QUINTO CAMINO — the premise the previous round's fix rested on
+  // ("history.length > 0 implies the scope already resolved") is false.
+  // `history` is local state, and NOTHING cleared it when the panel moved from
+  // conversation A to conversation B:
+  //   - the prop-adjustment block adopted the new id and left `history` alone;
+  //   - the seeding effect clears only when `activeConversationId === null`, so
+  //     with a non-null id and a fresh cache key (`turnsQuery.data === undefined`,
+  //     since `useConversationTurns` declares no `placeholderData`) it entered
+  //     no branch at all;
+  //   - `ConversationListItem` navigates to `/chat/${id}`, the SAME page file,
+  //     so React re-renders this component instead of remounting it.
+  // A's turns therefore kept `historyLength > 0`, which beats `isHistoryError`
+  // in `deriveQueryPhase`, and a FAILED fetch for B read as "answered".
+  // -------------------------------------------------------------------------
+
+  it("test_switching_conversation_when_the_new_fetch_fails_drops_the_previous_transcript_and_shuts_the_composer", () => {
+    const mutate = vi.fn();
+    mockHook({ mutate });
+
+    // 1. Land on conv-1. Its history loads fine.
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
+    const { rerender } = render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    expect(screen.getByText("primera respuesta del servidor")).toBeInTheDocument();
+
+    // 2. Click conv-2 in the sidebar. Same page file => re-render, NOT remount,
+    //    so every piece of local state survives unless this component clears it.
+    //    The new cache key holds nothing and the fetch fails.
+    mockConversationTurns({ data: undefined, isLoading: false, isError: true });
+    rerender(<ChatPanel projectId="p1" conversationId="conv-2" />);
+
+    // The lethal symptom: conv-1's transcript rendered as though it were
+    // conv-2's. Asserting on the TURN TEXT and not on a phase label is what
+    // makes this test fail for the real reason -- a phase assertion would go
+    // green the moment the phase changed, even with the wrong turns on screen.
+    expect(
+      screen.queryByText("primera respuesta del servidor")
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("segunda respuesta del servidor")
+    ).not.toBeInTheDocument();
+
+    // And with the stale history gone, the failure is finally visible instead
+    // of being masked by an "answered" phase it never earned.
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(screen.getByLabelText("Pregunta")).toBeDisabled();
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it("test_a_suggestion_chip_cannot_submit_while_the_conversations_own_scope_is_unresolved", async () => {
+    // The structural half, and the reason the guard lives in `handleSubmit`
+    // rather than in a phase: this state is neither loading NOR an error.
+    // TanStack pauses a query when the browser is offline -- `isLoading` false,
+    // `isError` false, `data` undefined -- which reads as the EMPTY phase, and
+    // the empty phase mounts `EmptyQueryState`, whose chips call `handleSubmit`
+    // DIRECTLY, past the composer's `disabled` entirely.
+    //
+    // Mutation check: drop the `isConversationScopeUnresolved` early return and
+    // this goes red with `mutate` called carrying `scope_kind: "general"` for a
+    // conversation whose real scope was never read.
+    const user = userEvent.setup();
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    mockConversationTurns({ data: undefined, isLoading: false, isError: false });
+    render(<ChatPanel projectId="p1" conversationId="conv-paused" />);
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "\u00bfTenemos algo armado sobre conciliaci\u00f3n bancaria?",
+      })
+    );
+
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
 });

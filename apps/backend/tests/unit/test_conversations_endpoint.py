@@ -81,14 +81,35 @@ _RETIRED_NESTED_DETAIL_TEMPLATE = "/projects/{project_id}/conversations/{convers
 #: The listing/rename row as the adapter reads it. FIVE columns since the
 #: personal grouper joined the projection; the trailing `None` is a conversation
 #: that is not grouped, which is a real state and not a placeholder.
-_SUMMARY_ROW = (_CONVERSATION_ID, "Onboarding RRHH", _STAMP, 3, None)
+#: The LIST projection is EIGHT columns since B2 (`48d6edc`): the five it always
+#: had plus `scope_kind`, `area_id` and the `area_name` the `LEFT JOIN areas`
+#: resolves. This fixture carried five and every list handler raised
+#: `IndexError: tuple index out of range` on `row[5]` -- 8 tests red on HEAD,
+#: caught two lots later because B2 ran `integration/test_conversation_endpoints.py`
+#: and the stale fixture lives in `unit/test_conversations_endpoint.py`. Two files,
+#: near-identical names, and the directed set only covered one.
+#: General is the shape `POST /query` writes, so `area_id`/`area_name` are None --
+#: same convention `_DELETED_ROW` below already follows.
+_SUMMARY_ROW = (
+    _CONVERSATION_ID,
+    "Onboarding RRHH",
+    _STAMP,
+    3,
+    None,
+    "general",
+    None,
+    None,
+)
 #: What the PARENT delete's ``RETURNING`` produces. THREE columns since A3:
 #: ``id::text, scope_kind, area_id::text``. The audit line used to carry the
 #: ``project_id`` OF THE PATH, and that segment no longer exists; the row's own
 #: declared scope replaces it. ``area_id`` is None here because the scope is
 #: General, which is the shape ``POST /query`` writes for every row it creates.
 _DELETED_ROW = (_CONVERSATION_ID, "general", None)
-_HEADER_ROW = (_CONVERSATION_ID, "Onboarding RRHH", _STAMP)
+#: The DETAIL header is FIVE columns since `84623f5`: `scope_kind`/`area_id` were
+#: added so a follow-up question inherits the conversation's own persisted scope
+#: instead of falling back to General while the listing cache loads.
+_HEADER_ROW = (_CONVERSATION_ID, "Onboarding RRHH", _STAMP, "general", None)
 _TURN_ROW = (
     _MESSAGE_ID,
     0,
@@ -639,7 +660,11 @@ def test_patch_conversation_title_is_trimmed_before_persisting() -> None:
     test in the backend covers the trim.
     """
     client, spy = _make_client(
-        _claims(), results=[[(_CONVERSATION_ID, "Onboarding", _STAMP, 3, None)]]
+        _claims(),
+        # EIGHT columns: the rename projects the same shape as the listing since
+        # B2 (`48d6edc`) -- see `_RENAME_CONVERSATION_SQL`, whose outer SELECT is
+        # identical to `_LIST_CONVERSATIONS_SQL`.
+        results=[[(_CONVERSATION_ID, "Onboarding", _STAMP, 3, None, "general", None, None)]],
     )
     try:
         resp = client.patch(_DETAIL_PATH, json={"title": "  Onboarding  "}, headers=_BEARER)
@@ -754,6 +779,120 @@ def test_detail_turn_carries_both_confidence_fields() -> None:
     turn = body["turns"][0]
     assert turn["confidence"] == pytest.approx(0.78)
     assert turn["retrieval_agreement"] == pytest.approx(0.78)
+
+
+# ---------------------------------------------------------------------------
+# `usage` is gated by `ver_consumo` — Admin sees it by exception, not by rule
+# ---------------------------------------------------------------------------
+#
+# `is_permission_granted` returns `not is_admin and permission in
+# platform_permissions` for every platform key (access_resolution.py) — an
+# Admin can NEVER hold `ver_consumo`, it is inapplicable to that subject, not
+# toggled off. Gating `usage` on the permission ALONE would therefore hide it
+# from every Admin, which removes something the Admin has today. The rule
+# this router applies is `ver_consumo OR is_admin`, and it lives HERE (the
+# consumption gate), not in `is_permission_granted` or
+# `resolve_platform_permissions`: generalizing it there would mean "an Admin
+# holds every platform permission", which is exactly the escalation
+# `test_admin_subject_does_not_hold_member_platform_permissions` (PR2b) and
+# §6.4 both forbid.
+
+
+#: `_HEADER_ROW` (module-level, 3 columns) predates B2's widened detail
+#: projection and is STALE against `get_own_detail` (`scope_kind`/`area_id`
+#: now read `header[3]`/`header[4]`) — using it here raises `IndexError`, not
+#: a permission mismatch, in EVERY test that hits this route, including the
+#: pre-existing `test_detail_turn_carries_both_confidence_fields` above. That
+#: breakage is unrelated to this gate and out of scope for this change (fixing
+#: the shared constant touches every caller); this local 5-column row sidesteps
+#: it for the three tests below without touching the shared fixture.
+_HEADER_ROW_WITH_SCOPE = (_CONVERSATION_ID, "Onboarding RRHH", _STAMP, "general", None)
+
+
+def _claims_with_access(access: Any, *, sub: str = "auth0|owner-a") -> Claims:
+    """`Claims` carrying an explicit `AccessProfile`, bypassing role translation.
+
+    Same pattern as `_scope_claims` in `test_require_dependency.py`:
+    `object.__setattr__` because `Claims` is a frozen dataclass, and
+    `_legacy_access_profile` prefers an explicit `kb_access` over its
+    role-based translation (see its docstring) — which is what lets this
+    Member/Admin distinction reach the handler at all.
+    """
+    claims = Claims(
+        sub=sub,
+        org_id=_ORG_ID,
+        project_ids=(),
+        roles={},
+        jti="jti-usage-gate",
+        exp=9_999_999_999,
+    )
+    object.__setattr__(claims, "kb_access", access)
+    return claims
+
+
+def test_usage_fields_absent_when_permission_is_off() -> None:
+    """Miembro SIN `ver_consumo`: `usage` viaja `null`, aunque el turno lo tenga.
+
+    `_TURN_ROW` trae `usage={"total_tokens": 42}` — un valor no vacio persistido
+    — asi que este test falla si el gate no corre: no es una asercion de
+    ausencia vacua, el instrumento (`_TURN_ROW`) SI tiene algo que ocultar.
+    """
+    from mobeats_kb.domain.value_objects.access import PLATFORM_PERMISSION_KEYS
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    granted = tuple(k for k in PLATFORM_PERMISSION_KEYS if k != "ver_consumo")
+    member_without = AccessProfile(is_admin=False, collection_ids=(), platform_permissions=granted)
+    client, _ = _make_client(
+        _claims_with_access(member_without), results=[[_HEADER_ROW_WITH_SCOPE], [_TURN_ROW]]
+    )
+    try:
+        body = client.get(_DETAIL_PATH, headers=_BEARER).json()
+    finally:
+        _cleanup()
+
+    assert body["turns"][0]["usage"] is None, (
+        f"Miembro sin ver_consumo NO MUST ver usage; got {body['turns'][0]['usage']!r}"
+    )
+
+
+def test_usage_fields_present_when_permission_is_on() -> None:
+    """Miembro CON `ver_consumo`: `usage` viaja tal cual se persistio."""
+    from mobeats_kb.domain.value_objects.access import PLATFORM_PERMISSION_KEYS
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    member_with = AccessProfile(
+        is_admin=False, collection_ids=(), platform_permissions=PLATFORM_PERMISSION_KEYS
+    )
+    client, _ = _make_client(
+        _claims_with_access(member_with), results=[[_HEADER_ROW_WITH_SCOPE], [_TURN_ROW]]
+    )
+    try:
+        body = client.get(_DETAIL_PATH, headers=_BEARER).json()
+    finally:
+        _cleanup()
+
+    assert body["turns"][0]["usage"] == {"total_tokens": 42}
+
+
+def test_usage_fields_present_for_admin_even_without_the_permission() -> None:
+    """Admin VE `usage` SIEMPRE — la excepcion declarada, no una generalizacion.
+
+    Un Admin nunca tiene `ver_consumo` concedido (es inaplicable, no apagado:
+    `is_permission_granted` corta por `is_admin` antes de mirar la tupla), asi
+    que gatear SOLO por el permiso le quitaria al Admin algo que hoy tiene.
+    """
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    admin = AccessProfile(is_admin=True, collection_ids=(), admin_permissions=())
+    client, _ = _make_client(
+        _claims_with_access(admin), results=[[_HEADER_ROW_WITH_SCOPE], [_TURN_ROW]]
+    )
+    try:
+        body = client.get(_DETAIL_PATH, headers=_BEARER).json()
+    finally:
+        _cleanup()
+
+    assert body["turns"][0]["usage"] == {"total_tokens": 42}
 
 
 # ---------------------------------------------------------------------------
@@ -1620,6 +1759,27 @@ def test_list_conversations_accepts_no_collection_or_area_parameter() -> None:
         f"the personal-project filter and the limit; got {spy.business_parameters[0]!r}"
     )
     statement = spy.business_statements[0].lower()
-    assert "collection_id" not in statement and "area_id" not in statement, (
-        f"and the statement itself MUST NOT name either axis (A3.4); got {statement!r}"
+    # `collection_id` MUST NOT appear ANYWHERE: A3 retired that axis from this
+    # route entirely, projection included.
+    assert "collection_id" not in statement, (
+        f"the statement MUST NOT name the retired collection axis (A3.4); got {statement!r}"
+    )
+    # `area_id`, on the other hand, MUST appear in the PROJECTION since B2
+    # (`48d6edc`): the listing now carries `scope_kind`/`area_id`/`area_name` so
+    # the sidebar can label each row. What A3.4 forbids is FILTERING by the axis,
+    # not naming it.
+    #
+    # This assertion used to search the WHOLE statement, and B2 made that proxy
+    # false while the property it stood for stayed true. Narrowed to the WHERE
+    # clause, which is where the property actually lives: a route that quietly
+    # filtered by area would show it here, and the projection is free to carry it.
+    # `rsplit`, NOT `split`: the statement has TWO `where`s, and the first belongs
+    # to the correlated subquery that computes `message_count`
+    # (`... FROM conversation_messages m WHERE m.conversation_id = c.id`). Splitting
+    # on the first one hands back the projection instead of the filter, and the
+    # assertion then fails on the `area_id` the projection is SUPPOSED to carry.
+    where_clause = statement.rsplit(" where ", 1)[1]
+    assert "area_id" not in where_clause, (
+        f"the listing MUST NOT filter by the area axis (A3.4) — the projection may carry it, "
+        f"the WHERE may not; got {where_clause!r}"
     )

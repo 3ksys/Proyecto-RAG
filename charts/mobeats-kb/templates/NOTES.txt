@@ -50,7 +50,7 @@ Environment: {{ .Values.global.env | default "local" }}
   S3: Using external → {{ .Values.externalS3.endpoint }}
 {{- end }}
 {{- if .Values.valkey.enabled }}
-  Valkey: in-cluster (Redis-protocol store — cache + queue Arq + JWT blacklist; ADR-016)
+  Valkey: in-cluster (Redis-protocol store — cache + queue Arq; ADR-016)
 {{- else }}
   Valkey: Using external → {{ .Values.externalRedis.host }}
 {{- end }}
@@ -58,7 +58,8 @@ Environment: {{ .Values.global.env | default "local" }}
 --- Next steps ---
 
   B1: Deploy CloudNativePG Cluster CRD, Alembic migrations, seed data
-  B2: Auth with Keycloak, JWT blacklist activation
+  B2: Auth with Google Workspace (OIDC); revocation is by users.status /
+      users.tokens_valid_from, NOT a JWT blacklist (ADR-038 supersedes ADR-002)
   B3: Document ingestion pipeline (RAG nodes + workers)
 
   See docs/setup/local-k8s.md for cluster setup and PVC gotchas.

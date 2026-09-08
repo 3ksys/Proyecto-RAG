@@ -252,14 +252,15 @@ def test_lint_imports_conversation_port_types_connection_under_type_checking() -
 # ---------------------------------------------------------------------------
 
 
-def test_conversation_list_item_exposes_exactly_the_five_projection_fields() -> None:
-    """Spec §Scenario: la proyección de listado expone exactamente cinco campos.
+def test_conversation_list_item_exposes_exactly_the_eight_projection_fields() -> None:
+    """Spec §Scenario: la proyección de listado expone exactamente ocho campos.
 
-    Repointed from ``..._exposes_only_id_title_updated_at_message_count``. The
+    Repointed from ``..._exposes_exactly_the_five_projection_fields``. The
     property is unchanged -- the projection is CLOSED, and a field appearing here
     is a contract decision rather than an accident -- but the closed set grew by
-    one: ``project_id``, the personal grouper UC-P3 needs and which no client can
-    reconstruct from anything else the API returns.
+    three: ``scope_kind``, ``area_id`` and ``area_name``, the scope axis the
+    per-row area label needs and which no client can reconstruct from anything
+    else the API returns (``sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve``).
 
     ``collection_id`` is asserted ABSENT as well. The equality above already
     implies it; the second assertion still earns its place because it names the
@@ -267,9 +268,16 @@ def test_conversation_list_item_exposes_exactly_the_five_projection_fields() -> 
     says why symmetry is the wrong argument.
     """
     names = {f.name for f in dataclasses.fields(ConversationSummary)}
-    assert names == {"id", "title", "updated_at", "message_count", "project_id"}, (
-        f"ConversationSummary must expose exactly those five fields, got {sorted(names)}"
-    )
+    assert names == {
+        "id",
+        "title",
+        "updated_at",
+        "message_count",
+        "project_id",
+        "scope_kind",
+        "area_id",
+        "area_name",
+    }, f"ConversationSummary must expose exactly those eight fields, got {sorted(names)}"
     assert "collection_id" not in names, (
         "collection_id MUST NOT enter the listing projection: nothing in this cycle reads it "
         "there, and adding it for symmetry with project_id would be inert structure "
@@ -295,10 +303,24 @@ def test_conversation_projections_are_frozen() -> None:
         ConversationRef(id="c1"),
         InsertedMessageRef(id="m1", turn_index=0),
         ConversationSummary(
-            id="c1", title="t", updated_at=_A_DATETIME, message_count=1, project_id=None
+            id="c1",
+            title="t",
+            updated_at=_A_DATETIME,
+            message_count=1,
+            project_id=None,
+            scope_kind="general",
+            area_id=None,
+            area_name=None,
         ),
         _a_turn(),
-        ConversationDetail(id="c1", title="t", updated_at=_A_DATETIME, turns=(_a_turn(),)),
+        ConversationDetail(
+            id="c1",
+            title="t",
+            updated_at=_A_DATETIME,
+            scope_kind="general",
+            area_id=None,
+            turns=(_a_turn(),),
+        ),
     )
     for instance in instances:
         with pytest.raises(dataclasses.FrozenInstanceError):
@@ -517,10 +539,14 @@ def _canned_results() -> list[list[tuple[object, ...]]]:
         [(_CONVERSATION,)],  # insert_conversation RETURNING id::text
         [(_MESSAGE, 0)],  # insert_message RETURNING id::text, turn_index
         [(_CONVERSATION,)],  # touch RETURNING id::text
-        [(_CONVERSATION, "Onboarding", _A_DATETIME, 3, None)],  # list_own
-        [(_CONVERSATION, "Onboarding", _A_DATETIME)],  # get_own_detail header
+        # list_own — id, title, updated_at, message_count, project_id, scope_kind,
+        # area_id, area_name (B2: LEFT JOIN areas widened the projection to 8).
+        [(_CONVERSATION, "Onboarding", _A_DATETIME, 3, None, "general", None, None)],
+        # get_own_detail header — id, title, updated_at, scope_kind, area_id.
+        [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", None)],
         [(_MESSAGE, 0, "q", "a", 0.5, 0.5, [], None, _A_DATETIME)],  # get_own_detail page
-        [(_CONVERSATION, "New title", _A_DATETIME, 3, None)],  # rename
+        # rename — same 8-column shape as list_own.
+        [(_CONVERSATION, "New title", _A_DATETIME, 3, None, "general", None, None)],
         [("5000",)],  # delete_own: the lock_timeout bound (RESI-001)
         [(_CONVERSATION,)],  # delete_own: the FOR UPDATE gate matches
         [(1,), (1,), (1,)],  # delete_own: child DELETE, rowcount 3
@@ -668,8 +694,21 @@ def test_list_conversations_sql_counts_with_correlated_subquery_not_group_by() -
     assert "group by" not in normalized, (
         f"_LIST_CONVERSATIONS_SQL MUST NOT aggregate before the LIMIT. Got: {sql!r}"
     )
-    assert "join" not in normalized, (
+    assert "join conversation_messages" not in normalized, (
         f"the count MUST come from a correlated subquery, not a join. Got: {sql!r}"
+    )
+    # B2 (`conversation-persistence
+    # §una-conversacion-general-aparece-en-el-listado-con-area_name-nulo`): the
+    # ONLY join this statement may carry is the `LEFT JOIN areas` that resolves
+    # `area_name`, and it MUST be LEFT — an INNER join would silently drop
+    # every General conversation (`area_id IS NULL`) from the result instead of
+    # merely leaving its label unset.
+    assert "left join areas" in normalized, (
+        f"expected a LEFT JOIN areas to resolve area_name. Got: {sql!r}"
+    )
+    assert "inner join" not in normalized, (
+        f"the areas join MUST be LEFT, never INNER — an INNER join would drop every "
+        f"General conversation (area_id IS NULL) from the listing. Got: {sql!r}"
     )
     assert "(select count(*) from conversation_messages" in normalized, (
         f"expected a correlated scalar subquery counting conversation_messages. Got: {sql!r}"
@@ -752,7 +791,7 @@ async def test_get_own_detail_binds_before_as_a_parameter_on_both_shapes() -> No
         PostgresConversationRepository,
     )
 
-    header = [(_CONVERSATION, "Onboarding", _A_DATETIME)]
+    header = [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", None)]
     turns = [("m1", 0, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME)]
 
     for cursor in (7, None):
@@ -787,7 +826,7 @@ async def test_get_own_detail_returns_turns_in_ascending_order() -> None:
         PostgresConversationRepository,
     )
 
-    header = [(_CONVERSATION, "Onboarding", _A_DATETIME)]
+    header = [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", None)]
     turns_desc = [
         ("m3", 2, "q3", "a3", 0.5, 0.5, [], None, _A_DATETIME),
         ("m2", 1, "q2", "a2", 0.5, 0.5, [], None, _A_DATETIME),
@@ -826,6 +865,39 @@ async def test_get_own_detail_returns_none_when_no_visible_conversation() -> Non
     assert detail is None
     assert len(conn.statements) == 1, (
         f"MUST NOT read the turn page once the header is invisible; issued {conn.statements!r}"
+    )
+
+
+async def test_get_own_detail_projects_the_conversations_own_scope_kind_and_area_id() -> None:
+    """general-query-scope §el-scope-de-conversacion-es-un-valor-persistido.
+
+    ``get_own_detail`` MUST read ``scope_kind``/``area_id`` off the header row
+    it already queries, not default or hardcode them — the whole point of the
+    widened projection is that a caller has a source for the conversation's
+    OWN declared scope on this response. Two rows (area, general) rather than
+    one: a hardcoded ``"general"`` default would pass a single-row test.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    area_id = "a1111111-1111-1111-1111-111111111111"
+    area_header = [(_CONVERSATION, "Consulta de área", _A_DATETIME, "area", area_id)]
+    conn = _RecordingConnection([area_header, []])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+    detail = await repo.get_own_detail(_CONVERSATION, 50, None)
+    assert detail is not None
+    assert detail.scope_kind == "area", f"expected 'area', got {detail.scope_kind!r}"
+    assert detail.area_id == area_id, f"expected {area_id!r}, got {detail.area_id!r}"
+
+    general_header = [(_CONVERSATION, "Consulta general", _A_DATETIME, "general", None)]
+    conn = _RecordingConnection([general_header, []])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+    detail = await repo.get_own_detail(_CONVERSATION, 50, None)
+    assert detail is not None
+    assert detail.scope_kind == "general", f"expected 'general', got {detail.scope_kind!r}"
+    assert detail.area_id is None, (
+        f"a General conversation MUST project area_id as None, not omitted; got {detail.area_id!r}"
     )
 
 
@@ -1209,10 +1281,16 @@ def test_list_conversations_sql_projects_the_personal_project_and_filters_by_it(
         f"conversations and binds no collection, so the predicate could only ever match LEGACY "
         f"rows -- an axis ageing towards zero. Got: {sql!r}"
     )
-    assert "area_id" not in normalized, (
-        f"and NO area filter replaces it (A3.4): no requirement, use case or frame asks for a "
-        f"history filtered by area, so adding one would swap an inert axis for another one with "
-        f"a new name. The area travels as a per-ROW label, which is a different thing. Got: {sql!r}"
+    # B2 widened the SELECT list to project `area_id`/`area_name` for the per-row
+    # label, so `area_id` legitimately appears in the SQL text now. What A3.4
+    # actually forbids is a FILTER on it — a bound `:area_id` parameter — and
+    # that assertion still holds: no requirement, use case or frame asks for a
+    # history filtered by area, so adding one would swap an inert axis for
+    # another one with a new name.
+    assert ":area_id" not in normalized, (
+        f"NO area FILTER may exist (A3.4): the area travels as a per-ROW label "
+        f"(`c.area_id`/`a.name`, projected, never bound as a parameter), which is a "
+        f"different thing from restricting the result set by it. Got: {sql!r}"
     )
 
 
@@ -1334,8 +1412,17 @@ async def test_list_own_reads_the_project_id_off_the_row_not_a_default() -> None
     conn = _RecordingConnection(
         [
             [
-                (_CONVERSATION, "Grouped", _A_DATETIME, 2, _PERSONAL_PROJECT),
-                (_OTHER_CONVERSATION, "Loose", _A_DATETIME, 0, None),
+                (
+                    _CONVERSATION,
+                    "Grouped",
+                    _A_DATETIME,
+                    2,
+                    _PERSONAL_PROJECT,
+                    "general",
+                    None,
+                    None,
+                ),
+                (_OTHER_CONVERSATION, "Loose", _A_DATETIME, 0, None, "general", None, None),
             ]
         ]
     )
@@ -1355,7 +1442,9 @@ async def test_rename_reads_the_project_id_off_the_renamed_row() -> None:
         PostgresConversationRepository,
     )
 
-    conn = _RecordingConnection([[(_CONVERSATION, "New title", _A_DATETIME, 2, _PERSONAL_PROJECT)]])
+    conn = _RecordingConnection(
+        [[(_CONVERSATION, "New title", _A_DATETIME, 2, _PERSONAL_PROJECT, "general", None, None)]]
+    )
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
     summary = await repo.rename(_CONVERSATION, "New title")

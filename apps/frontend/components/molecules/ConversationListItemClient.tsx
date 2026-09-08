@@ -47,6 +47,7 @@ import { ConversationDeleteFlow } from "@/components/molecules/ConversationDelet
 import { ShareConversationFlow } from "@/components/molecules/ShareConversationFlow";
 import { ConversationProjectPickerFlow } from "@/components/molecules/ConversationProjectPickerFlow";
 import { ConversationRemoveFromProjectFlow } from "@/components/molecules/ConversationRemoveFromProjectFlow";
+import { useCan } from "@/lib/auth/useCan";
 
 export interface ConversationListItemClientProps {
   /** Conversation id — used both as the route target and the selection key. */
@@ -73,6 +74,15 @@ export interface ConversationListItemClientProps {
    * is not one. The routes lost the segment, so the fallback went with it.
    */
   projectId: string | null;
+  /**
+   * The row's own scope kind and resolved area name, forwarded verbatim to
+   * `ConversationListItem` (B2,
+   * `chat-query §sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve`).
+   * Same non-derivation rule as `projectId` above: this wrapper stays pure and
+   * only passes the row's own fields through.
+   */
+  scopeKind: "general" | "area";
+  areaName: string | null;
 }
 
 export function ConversationListItemClient({
@@ -80,6 +90,8 @@ export function ConversationListItemClient({
   title,
   isSelected,
   projectId,
+  scopeKind,
+  areaName,
 }: ConversationListItemClientProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -94,6 +106,11 @@ export function ConversationListItemClient({
   const [isRemoveFromProjectOpen, setIsRemoveFromProjectOpen] = useState(false);
   const [optimisticTitle, setOptimisticTitle] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  // level-access-grants §gating-de-controles-por-permiso-en-dos-capas
+  // (UC-R5): "Compartir" is gated by the named permission
+  // `compartir_conversaciones`. Resolved HERE, not inside ConversationRowMenu,
+  // which keeps its documented "no hooks" contract.
+  const canShare = useCan("compartir_conversaciones");
 
   // Click-outside handler — verbatim shape from UserMenuClient.tsx.
   useEffect(() => {
@@ -142,7 +159,13 @@ export function ConversationListItemClient({
         />
       ) : (
         <>
-          <ConversationListItem id={id} title={displayTitle} isSelected={isSelected} />
+          <ConversationListItem
+            id={id}
+            title={displayTitle}
+            isSelected={isSelected}
+            scopeKind={scopeKind}
+            areaName={areaName}
+          />
           <button
             type="button"
             onClick={() => setMenuOpen((prev) => !prev)}
@@ -181,6 +204,7 @@ export function ConversationListItemClient({
                 setMenuOpen(false);
                 setIsDeleteDialogOpen(true);
               }}
+              canShare={canShare}
             />
           )}
         </>

@@ -30,9 +30,20 @@ class ProblemDetail(BaseModel):
     detail: str | None = None
     instance: str | None = None
     # EXTENSION MEMBER, which RFC 7807 §3.2 allows explicitly — not a parallel error
-    # format. Carries a machine-readable cause where one is safe to disclose (design
-    # D11): today only identity-resolution rejections set it, and those are only
-    # reachable after a token WE signed for that user has already validated. `detail`
+    # format. Carries a machine-readable cause where one is safe to disclose. `detail`
     # stays the human string; this is what the client switches a message on, so nobody
     # has to parse prose.
+    #
+    # Two DIFFERENT disclosure boundaries set it (identity-provisioning
+    # el-retorno-de-google-distingue-dominio-no-autorizado-de-otras-fallas added the
+    # second):
+    #   1. Identity-resolution rejections (design D11) — reachable only AFTER a token
+    #      WE signed for that user has already validated.
+    #   2. `AuthError`'s `unauthorized_domain` (OIDCAuthAdapter._require_workspace_domain)
+    #      — reachable BEFORE identity resolution, at the crypto/claim layer. Narrower:
+    #      the only thing disclosed is "which domain the token's OWN `hd` claim
+    #      carried", a value the browser's login flow already showed the caller —
+    #      never "does this email have an account".
+    # Every OTHER AuthError still carries `code=None`, so it renders with `code`
+    # ABSENT (never null — see `_problem_response`'s `exclude` logic).
     code: str | None = None

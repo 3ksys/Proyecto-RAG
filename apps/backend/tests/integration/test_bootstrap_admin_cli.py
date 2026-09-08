@@ -63,7 +63,7 @@ def _run_bootstrap(database_url: str, email: str, org_id: str) -> subprocess.Com
     )
 
 
-async def test_bootstrap_cli_creates_first_admin_pending_with_org_grant(
+async def test_bootstrap_cli_creates_first_admin_pending_without_area_or_level(
     pg_container: PostgresEndpoint,
 ) -> None:
     org_id = str(uuid.uuid4())

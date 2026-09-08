@@ -57,6 +57,8 @@ const MOCK_DETAIL: ConversationDetail = {
   id: "conv-1",
   title: "First conversation",
   updated_at: "2026-08-21T00:01:00Z",
+  scope_kind: "general",
+  area_id: null,
   turns: [
     {
       id: "turn-1",

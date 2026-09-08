@@ -73,6 +73,9 @@ const AREA_A_CONVERSATION: Conversation = {
   updated_at: "2026-08-22T10:00:00Z",
   message_count: 2,
   project_id: null,
+  scope_kind: "area",
+  area_id: "area-comercial",
+  area_name: "Comercial",
 };
 const AREA_B_CONVERSATION: Conversation = {
   id: "c-area-b",
@@ -80,6 +83,9 @@ const AREA_B_CONVERSATION: Conversation = {
   updated_at: "2026-08-21T10:00:00Z",
   message_count: 1,
   project_id: null,
+  scope_kind: "area",
+  area_id: "area-legal",
+  area_name: "Legal",
 };
 const GENERAL_CONVERSATION: Conversation = {
   id: "c-general",
@@ -87,6 +93,9 @@ const GENERAL_CONVERSATION: Conversation = {
   updated_at: "2026-08-20T10:00:00Z",
   message_count: 4,
   project_id: null,
+  scope_kind: "general",
+  area_id: null,
+  area_name: null,
 };
 /**
  * A conversation the owner GROUPED into a personal project. `project_id` is a
@@ -105,6 +114,9 @@ const GROUPED_CONVERSATION: Conversation = {
   updated_at: "2026-08-23T10:00:00Z",
   message_count: 3,
   project_id: "pp-1",
+  scope_kind: "general",
+  area_id: null,
+  area_name: null,
 };
 
 const QUERY_RESPONSE: QueryResponse = {
@@ -319,6 +331,9 @@ describe("sidebar person-scoped history", () => {
         updated_at: "2026-08-23T10:00:00Z",
         message_count: 1,
         project_id: null,
+        scope_kind: "general",
+        area_id: null,
+        area_name: null,
       },
       ...serverHistory,
     ];
@@ -354,6 +369,9 @@ describe("sidebar person-scoped history", () => {
         updated_at: "2026-08-23T11:00:00Z",
         message_count: 1,
         project_id: null,
+        scope_kind: "general",
+        area_id: null,
+        area_name: null,
       },
     ];
 
@@ -377,6 +395,9 @@ describe("sidebar person-scoped history", () => {
       updated_at: "2026-08-22T10:00:00Z",
       message_count: 1,
       project_id: null,
+      scope_kind: "general",
+      area_id: null,
+      area_name: null,
     }));
 
     render(
@@ -393,15 +414,17 @@ describe("sidebar person-scoped history", () => {
     expect(listCalls).toHaveLength(1);
   });
 
-  it("test_conversation_list_item_renders_no_area_label_without_contract_support", async () => {
-    // The listing projection is exactly
-    // {id, title, updated_at, message_count, project_id} (conversation-endpoints).
-    // There is still no collection_id, no scope_kind and no area name, so a row
-    // MUST NOT render an area label — deriving one from the active project would
-    // be the lying row Addendum 2 rejects. `project_id` does NOT close this gap
-    // and MUST NOT be read as if it did: a personal project spans areas, so it
-    // is a different axis, not a cheaper way to name one. The grouped
-    // counterpart of this test is what pins that.
+  // RETIRED/REPOINTED (B2): this test used to assert
+  // `test_conversation_list_item_renders_no_area_label_without_contract_support`
+  // — that the row rendered NO area label, because the listing projection did
+  // not yet transport `scope_kind`/`area_id`/`area_name`. That contract now
+  // exists end-to-end (backend LEFT JOIN, `ConversationSummaryOut`, `Conversation`
+  // TS type), so asserting the ABSENCE of a label would now be a test whose name
+  // and body affirm something the code no longer does. This body asserts the
+  // CURRENT, correct behaviour instead: the row renders its OWN area_name, and
+  // it is still never derived from the active project (`project_id: null` on
+  // this fixture and an unrelated `activeProjectId` in the store).
+  it("test_conversation_list_item_renders_its_own_area_label_now_that_the_contract_exists", async () => {
     serverHistory = [AREA_A_CONVERSATION];
     projectStore.setState({ activeProjectId: "p-1" });
 
@@ -416,7 +439,10 @@ describe("sidebar person-scoped history", () => {
       { name: AREA_A_CONVERSATION.title },
       ASYNC_TIMEOUT
     );
+    // The Link's own accessible name/textContent stays EXACTLY the title — the
+    // area label renders as a sibling, never nested inside the anchor.
     expect(row.textContent).toBe(AREA_A_CONVERSATION.title);
+    expect(screen.getByText(AREA_A_CONVERSATION.area_name as string)).toBeInTheDocument();
     expect(screen.queryByText("Todas")).not.toBeInTheDocument();
     expect(screen.queryByText("p-1")).not.toBeInTheDocument();
   });

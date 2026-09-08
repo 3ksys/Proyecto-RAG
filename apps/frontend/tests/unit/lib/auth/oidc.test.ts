@@ -354,6 +354,26 @@ describe("handleCallback — tells the failure reasons apart", () => {
     expect(push).toHaveBeenCalledWith(`/login?error=${code}`);
   });
 
+  it("test_handle_callback_redirects_with_unauthorized_domain_error_code", async () => {
+    // identity-provisioning (frontend-auth ADDED requirement
+    // el-callback-oidc-muestra-un-mensaje-distinto-para-dominio-no-autorizado):
+    // POST /auth/session's `code: "unauthorized_domain"` MUST redirect to a
+    // DISTINCT ?error=, not the generic callback_failed the array above already
+    // covers for the other three known codes.
+    await seedCallback("?code=abc");
+    stubSessionExchange(
+      { title: "Unauthorized", code: "unauthorized_domain" },
+      { ok: false, status: 401 },
+    );
+    const push = vi.fn();
+
+    const { handleCallback } = await import("@/lib/auth/oidc");
+    await handleCallback(push);
+
+    expect(push).toHaveBeenCalledWith("/login?error=unauthorized_domain");
+    expect(push).not.toHaveBeenCalledWith("/login?error=callback_failed");
+  });
+
   it("falls back to the generic code when the backend sends one it does not know", async () => {
     // The `code` crosses a trust boundary. Forwarding an unrecognised value would put
     // whatever the response said into the URL and render a raw key at the user.

@@ -173,6 +173,9 @@ const conversation: Conversation = {
   updated_at: "2026-08-21T00:00:00Z",
   message_count: 2,
   project_id: "pp-1",
+  scope_kind: "general",
+  area_id: null,
+  area_name: null,
 };
 
 // An UNGROUPED conversation carries an EXPLICIT null, not an absent key. That is
@@ -185,6 +188,9 @@ const conversationUngrouped: Conversation = {
   updated_at: "2026-08-21T00:02:00Z",
   message_count: 0,
   project_id: null,
+  scope_kind: "general",
+  area_id: null,
+  area_name: null,
 };
 
 // NEGATIVE fixture — `project_id` is REQUIRED. Kept on ONE line so the type
@@ -226,6 +232,8 @@ const conversationDetail: ConversationDetail = {
   id: "conv-1",
   title: "First conversation",
   updated_at: "2026-08-21T00:01:00Z",
+  scope_kind: "general",
+  area_id: null,
   turns: [conversationTurnAnswered, conversationTurnNullAnswer],
 };
 

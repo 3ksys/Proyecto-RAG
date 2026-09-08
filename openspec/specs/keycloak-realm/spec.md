@@ -7,6 +7,10 @@
 > reescribió, reordenó ni tradujo nada. El encabezado de operación delta
 > `## ADDED Requirements` pasa a `## Requirements` porque este archivo ya no es un delta.
 > **Secciones NO normativas de este archivo (son notas, NO requirements):** `Nota de testing` (antes de los requirements)
+>
+> **Modificado por `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07). **Removio 1** (con Reason y Migration en el delta): `cinco-roles-presentes-en-el-realm`.
+> Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/keycloak-realm/spec.md`. Evidencia completa,
+> alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
 
 | Campo | Valor |
 |-------|-------|
@@ -80,26 +84,6 @@ El realm `mobeats` MUST importarse en Keycloak mediante un archivo JSON declarat
 - **WHEN** se inspeccionan los recursos generados
 - **THEN** existe un recurso de tipo `Secret` o `ConfigMap` con el realm JSON como dato; el `Deployment`/`StatefulSet` de Keycloak referencia ese recurso como volumen montado en la ruta de import (`/opt/keycloak/data/import/` o equivalente)
 - _Verificación:_ `helm template ... | grep -A5 'import-realm'` muestra la referencia al volumen
-
----
-
-### Requirement: cinco-roles-presentes-en-el-realm
-
-El realm `mobeats` MUST declarar exactamente los 5 roles del PRD: `org_admin`, `project_manager`, `analyst`, `qa`, `viewer`. Estos roles MUST coincidir con los valores de `Role` en `domain/value_objects/enums.py`. No MUST existir roles con otros nombres que puedan confundir la matriz de permisos.
-
-#### Scenario: los 5 roles del PRD están en el realm JSON
-
-- **GIVEN** el archivo `charts/mobeats-kb/realm/mobeats-realm.json`
-- **WHEN** se parsean los roles del realm
-- **THEN** la lista de roles a nivel de realm incluye exactamente: `org_admin`, `project_manager`, `analyst`, `qa`, `viewer`
-- _Verificación:_ `python3 -c "import json; d=json.load(open('charts/mobeats-kb/realm/mobeats-realm.json')); realm_roles={r['name'] for r in d.get('roles',{}).get('realm',[])}; expected={'org_admin','project_manager','analyst','qa','viewer'}; assert expected.issubset(realm_roles), f'Missing: {expected-realm_roles}'"` retorna código 0
-
-#### Scenario: los nombres de rol coinciden con enums.py
-
-- **GIVEN** el realm JSON y `apps/backend/src/mobeats_kb/domain/value_objects/enums.py`
-- **WHEN** se comparan los roles del realm con los valores de `Role` (excluyendo `NONE`)
-- **THEN** los 5 roles del realm (lowercase) coinciden exactamente con `[r.value for r in Role if r != Role.NONE]`
-- _Verificación:_ test de consistencia incluido en `apps/backend/tests/unit/test_realm_roles_consistency.py` que carga el JSON del realm y compara con `Role`
 
 ---
 

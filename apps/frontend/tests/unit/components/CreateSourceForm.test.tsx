@@ -1893,14 +1893,14 @@ describe("CreateSourceForm — clean state across submits (D11, FCD-2)", () => {
 });
 
 // ---------------------------------------------------------------------------
-// RBAC: viewer cannot see form, analyst can
+// RBAC: gated by the named permission `gestionar_fuentes_propias`
 // ---------------------------------------------------------------------------
 
 describe("CreateSourceForm — RBAC", () => {
-  // Scenario: usuario viewer no ve el formulario de alta de fuente
-  // _Verificación vitest:_ test_viewer_cannot_see_create_source_form
-  it("test_viewer_cannot_see_create_source_form", () => {
-    setupMocks({ canWrite: false }); // viewer: no WRITE
+  // Scenario: sin el permiso, el formulario no está en el DOM
+  // _Verificación vitest:_ test_source_form_absent_without_permission
+  it("test_source_form_absent_without_permission", () => {
+    setupMocks({ canWrite: false }); // gestionar_fuentes_propias: false
     render(<CreateSourceForm />);
 
     // The form and submit button must NOT be present
@@ -1908,10 +1908,10 @@ describe("CreateSourceForm — RBAC", () => {
     expect(screen.queryByRole("textbox", { name: /name|nombre/i })).toBeNull();
   });
 
-  // Scenario: usuario analyst ve el formulario de alta de fuente
-  // _Verificación vitest:_ test_analyst_can_see_create_source_form
-  it("test_analyst_can_see_create_source_form", () => {
-    setupMocks({ canWrite: true }); // analyst: WRITE allowed
+  // Scenario: con el permiso, el formulario se renderiza
+  // _Verificación vitest:_ test_source_form_present_with_permission
+  it("test_source_form_present_with_permission", () => {
+    setupMocks({ canWrite: true }); // gestionar_fuentes_propias: true
     render(<CreateSourceForm />);
 
     expect(screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i })).toBeInTheDocument();

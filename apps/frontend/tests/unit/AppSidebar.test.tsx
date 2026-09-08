@@ -90,6 +90,9 @@ describe("AppSidebar", () => {
             updated_at: "2026-08-20T00:00:00Z",
             message_count: 2,
             project_id: null,
+            scope_kind: "general",
+            area_id: null,
+            area_name: null,
           },
         ]}
       />
@@ -98,6 +101,43 @@ describe("AppSidebar", () => {
     expect(
       screen.getByRole("link", { name: "Como configuro una nota de credito" })
     ).toBeInTheDocument();
+  });
+
+  // Scenario: cada fila de CONSULTAS lleva el subtítulo de área
+  // (frontend-app-shell §sidebar-consultas-shell, ampliado por B2)
+  it("test_sidebar_inicio_conversation_rows_show_area_subtitle", () => {
+    render(
+      <AppSidebar
+        items={[]}
+        activePath="/areas"
+        isPreconditionResolved
+        conversations={[
+          {
+            id: "c-area",
+            title: "Consulta de Tecnologia",
+            updated_at: "2026-08-20T00:00:00Z",
+            message_count: 2,
+            project_id: null,
+            scope_kind: "area",
+            area_id: "area-tec",
+            area_name: "Tecnología",
+          },
+          {
+            id: "c-general",
+            title: "Consulta general",
+            updated_at: "2026-08-19T00:00:00Z",
+            message_count: 1,
+            project_id: null,
+            scope_kind: "general",
+            area_id: null,
+            area_name: null,
+          },
+        ]}
+      />
+    );
+
+    expect(screen.getByText("Tecnología")).toBeInTheDocument();
+    expect(screen.getByText("General")).toBeInTheDocument();
   });
 
   it("test_sidebar_inicio_renders_empty_state_when_resolved_and_empty", () => {

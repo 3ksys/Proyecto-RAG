@@ -141,7 +141,17 @@ async def _auth_error_handler(request: Request, exc: AuthError) -> JSONResponse:
     """401 for any authentication failure — generic body, Bearer challenge.
 
     SECURITY: the exact reason (str(exc)) is logged, NEVER returned to the client
-    (no auth oracle). The body is ALWAYS the same generic detail.
+    (no auth oracle). The ``detail`` is ALWAYS the same generic string.
+
+    ``code`` (el-retorno-de-google-distingue-dominio-no-autorizado-de-otras-fallas,
+    ``identity-provisioning``): forwarded from ``exc.code`` when the raiser set one
+    — today only ``OIDCAuthAdapter._require_workspace_domain``, with
+    ``code="unauthorized_domain"``. Every other ``AuthError`` still carries
+    ``exc.code is None``, and ``_problem_response`` OMITS the ``code`` member
+    entirely in that case (same "absent, never null" contract as
+    ``_identity_resolution_error_handler`` below) — the frontend's fallback to
+    ``callback_failed`` for "no code" is what keeps every OTHER crypto failure
+    indistinguishable from a generic one.
     """
     logger.warning("auth failure on %s: %s", request.url.path, exc)
     problem = ProblemDetail(
@@ -150,6 +160,7 @@ async def _auth_error_handler(request: Request, exc: AuthError) -> JSONResponse:
         status=status.HTTP_401_UNAUTHORIZED,
         detail=_GENERIC_401_DETAIL,
         instance=request.url.path,
+        code=exc.code,
     )
     return _problem_response(problem, headers=_WWW_AUTHENTICATE)
 

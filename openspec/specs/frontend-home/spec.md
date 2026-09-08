@@ -6,6 +6,10 @@
 > `ADDED` / `MODIFIED` deja de tener sentido una vez integrada — todo requirement que sobrevive es
 > simplemente un requirement. El encabezado `## ADDED Requirements` del delta se colapsa
 > en un único **`## Requirements`**.
+>
+> **Modificado por `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07). **Renombro 2**: `home-greeting-and-module-grid` -> `home-greeting-and-scope-cards`; `module-card-navigates-to-chat` -> `area-card-navigates-to-chat-with-scope-preselected`. **Modifico 2**: `home-greeting-and-scope-cards`, `area-card-navigates-to-chat-with-scope-preselected`. **Agrego 1**: `home-cards-son-general-y-una-por-area`. **Removio 1** (con Reason y Migration en el delta): `module-visibility-role-scoped`.
+> Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/frontend-home/spec.md`. Evidencia completa,
+> alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
 
 ---
 
@@ -21,9 +25,9 @@
 | # | Requirement | Origen final | Resolución |
 |---|---|---|---|
 | 1 | `root-route-renders-inicio` | `openspec/changes/figma-shell-home-migration/specs/frontend-home/spec.md:11` | intacto |
-| 2 | `home-greeting-and-module-grid` | ídem:43 | intacto |
+| 2 | `home-greeting-and-scope-cards` | ídem:43 | intacto |
 | 3 | `module-visibility-role-scoped` | ídem:78 | intacto |
-| 4 | `module-card-navigates-to-chat` | ídem:128 | intacto |
+| 4 | `area-card-navigates-to-chat-with-scope-preselected` | ídem:128 | intacto |
 | 5 | `avatar-reuses-module-card-chip-pair` | ídem:163 | intacto |
 
 ### Metadatos heredados de `figma-shell-home-migration`
@@ -96,125 +100,86 @@ es NUEVA en este cambio; antes no existía para `/`.
 - THEN `AuthGuard` redirige a `/login`, sin cambios respecto del comportamiento actual
 - _Verificacion vitest:_ `test_unauthenticated_root_visit_redirects_to_login`
 
-### Requirement: home-greeting-and-module-grid
+### Requirement: home-greeting-and-module-grid → home-greeting-and-scope-cards
 
-La pantalla de inicio MUST renderizar un titular de saludo de dos líneas que interpole el
-nombre de display del usuario autenticado (`¡Hola, [user]!` / `¿Qué necesitás hacer
-hoy?`), un subtítulo ("Elegí un módulo para empezar") y una fila de cards
-de módulo según `1885:21495`. El bloque completo (saludo + fila de cards) MUST
-centrarse tanto horizontal como verticalmente en la región bajo el navbar — evidencia
-Figma: el saludo (x=597.5, ancho 369) y las cards (x=366, ancho 832) centran ambos en
-782 (mitad de 1564); el bloque abarca y=175.5→542.5, centrando en 359 (mitad de 718).
-El nombre de display MUST caer al LOCAL PART del email (`email.split("@")[0]`) cuando
-no hay `name`, nunca la dirección completa — mostrar el email completo duplicaba la
-identidad en las dos líneas del menú de usuario (línea primaria y línea secundaria
-mostrando la misma cadena).
+> **Renombrado.** El requirement ya no describe una "grilla de módulos": describe una fila de
+> tarjetas de scope de consulta (`General` + Áreas). El saludo, el subtítulo y el centrado del
+> bloque se conservan intactos — lo que cambia es qué hay debajo del saludo.
+
+La pantalla de inicio MUST seguir renderizando el titular de saludo de dos líneas que interpola el
+nombre de display del usuario autenticado (`¡Hola, [user]!` / `¿Qué necesitás hacer hoy?`) y el
+subtítulo, sin cambios respecto de la base. Debajo, MUST renderizar una fila de tarjetas de scope
+— ver `home-cards-son-general-y-una-por-area` — en vez de la grilla de cards de módulo.
+(Previously: el subtítulo era "Elegí un módulo para empezar" y la fila de abajo era una grilla de
+cards de módulo, `1885:21495`.)
 
 #### Scenario: el saludo interpola el nombre del usuario autenticado
 
-- GIVEN un usuario autenticado con nombre de display "Mara"
-- WHEN la pantalla de inicio renderiza
-- THEN el titular dice "¡Hola, Mara!" seguido de "¿Qué necesitás hacer hoy?"
-- _Verificacion vitest:_ `test_home_greeting_interpolates_authenticated_user_name`
-
-#### Scenario: el centrado del bloque se verifica por inspección de diff, no por test automatizado
-
-- GIVEN que `jsdom` no calcula layout real
-- WHEN se revisa el diff de `HomeClient.tsx` (`items-center justify-center`)
-- THEN se confirma el centrado horizontal y vertical contra la geometría Figma citada
-  arriba — sin aserción de vitest posible, documentado así explícitamente
+- **GIVEN** un usuario autenticado con nombre de display "Mara"
+- **WHEN** la pantalla de inicio renderiza
+- **THEN** el titular dice "¡Hola, Mara!" seguido de "¿Qué necesitás hacer hoy?"
+- _Verificación vitest:_ `test_home_greeting_interpolates_authenticated_user_name` — test EXISTENTE,
+  sin cambios
 
 #### Scenario: sin nombre, el saludo usa el local part del email, nunca la dirección completa
 
-- GIVEN una sesión sin `name`, con `email: "sbenitez@mobeats.io"`
-- WHEN se deriva el nombre de display
-- THEN resuelve a `"sbenitez"`, no a `"sbenitez@mobeats.io"`
-- _Verificacion vitest:_ `test_display_name_email_fallback_strips_domain (D2): local part only, never the full address` (`displayName.test.ts`)
+- **GIVEN** una sesión sin `name`, con `email: "sbenitez@mobeats.io"`
+- **WHEN** se deriva el nombre de display
+- **THEN** resuelve a `"sbenitez"`, no a `"sbenitez@mobeats.io"`
+- _Verificación vitest:_ `test_display_name_email_fallback_strips_domain (D2): local part only, never the full address` (`displayName.test.ts`) — test EXISTENTE, sin cambios
 
-### Requirement: module-visibility-role-scoped
+#### Scenario: el centrado del bloque se verifica por inspección de diff, no por test automatizado
 
-La visibilidad de las cards de módulo MUST derivarse del rol del usuario autenticado
-usando el vocabulario RBAC existente (`org_admin`, `project_manager`,
-`analyst`, `qa`, `viewer`). Para los dos módulos que entrega este lote (Agente
-de Soporte, Asistente de Proyecto), cada uno de los cinco roles MUST ver ambas
-cards — el PRD §3.1 otorga "Consultar conocimiento" a los cinco roles sin
-restricción. El gate MUST fallar cerrado: un rol ausente o no reconocido ve
-cero cards de módulo en lugar de quedar visible por defecto. Este gate no tiene efecto
-visible hasta que aterrice un módulo restringido por rol (gestión de fuentes/usuarios) en un
-lote posterior.
+- **GIVEN** que `jsdom` no calcula layout real
+- **WHEN** se revisa el diff de `HomeClient.tsx`
+- **THEN** se confirma el centrado horizontal y vertical — sin aserción de vitest posible
+- _Verificación:_ documentado explícitamente, sin cambios respecto de la base
 
-#### Scenario: viewer y org_admin ven las mismas dos cards de módulo
+### Requirement: module-card-navigates-to-chat → area-card-navigates-to-chat-with-scope-preselected
 
-- GIVEN una sesión autenticada como `viewer` y otra como `org_admin`
-- WHEN cada una renderiza la pantalla de inicio
-- THEN ambas ven exactamente las mismas dos cards de módulo
-- _Verificacion vitest:_ `test_visible_modules_filters_by_can_do_anywhere_for_zero_one_and_many_memberships`
-  (`tests/unit/lib/navigation/modules.test.ts`, selector puro sobre `Claims` reales con
-  rol `viewer`, el rol PRD de menor privilegio y por lo tanto el caso vinculante — los
-  cinco roles PRD otorgan READ sin excepción) y
-  `renders both module cards for an authenticated session with a recognized role`
-  (`tests/unit/components/HomeClient.test.tsx`, integración real
-  `authStore.setSession` → `visibleModules` → `ModuleCardList`, vía JWT con
-  `roles_json`). `tests/unit/components/ModuleCardList.test.tsx` NO verifica este
-  escenario — sus tests renderizan un array de módulos fijo, sin claims ni rol.
+> **Reescrito.** Las cards dejan de navegar todas al mismo `/chat` genérico: cada una preselecciona
+> el scope de la consulta que abre.
 
-#### Scenario: un rol ausente no ve ninguna card de módulo
+La tarjeta `General` MUST navegar a `/chat?new=1&scope=general`. Cada tarjeta de Área MUST navegar
+a `/chat?new=1&scope=area&area_id={id}`. La primera pregunta que el usuario haga en esa pestaña
+MUST usar el scope preseleccionado sin que el usuario tenga que volver a elegirlo — mismo
+`scope_kind`/`area_id` que `QueryRequest` ya transporta (`api-endpoints §post-query`,
+`chat-query`). El contenido de cada card MUST centrarse y llevar la misma afordancia de flecha al
+pie que la base ya fijaba; el chip de icono sigue siendo el cuadrado redondeado oscuro
+(`rounded-xl bg-secondary text-secondary-foreground`) — ningún token nuevo.
+(Previously: ambas cards de módulo navegaban a `/chat` sin ningún parámetro de scope, en un lote
+donde el destino todavía no distinguía módulos.)
 
-- GIVEN `authStore.claims.roles` no tiene entrada para el proyecto activo
-- WHEN la pantalla de inicio renderiza
-- THEN renderizan cero cards de módulo, consistente con el comportamiento fail-closed de
-  `useCan` ante claims ausentes
-- _Verificacion vitest:_ `test_visible_modules_filters_by_can_do_anywhere_for_zero_one_and_many_memberships`
-  (`tests/unit/lib/navigation/modules.test.ts`, caso de memberships múltiples sin ningún
-  rol reconocido) y
-  `renders zero module cards when the session has memberships but no recognized role`
-  (`tests/unit/components/HomeClient.test.tsx`, misma integración real que el escenario
-  anterior).
+#### Scenario: activar la tarjeta General navega con el scope general preseleccionado
 
-#### Scenario: una sesión sin rol reconocido ve un estado vacío explícito, no una pantalla en blanco
+- **GIVEN** la pantalla de inicio con la tarjeta `General` renderizada
+- **WHEN** se hace clic o se la activa por teclado
+- **THEN** la aplicación navega a `/chat?new=1&scope=general`
+- _Verificación vitest:_ `test_general_card_navigates_to_chat_with_scope_general`
 
-- GIVEN una sesión con memberships pero sin ningún rol reconocido
-- WHEN la pantalla de inicio renderiza
-- THEN la lista de cards MUST mostrar un mensaje explícito con `role="status"` en vez
-  de no renderizar nada, y el saludo MUST NOT invitar a "elegir un módulo" cuando no
-  hay ninguno para elegir — el copy de ambos mensajes es funcional/neutral, pendiente
-  de revisión de diseño/producto
-- _Verificacion vitest:_ `test_empty_module_list_renders_explicit_empty_state (C3): shows a discoverable message instead of nothing` (`ModuleCardList.test.tsx`) y `test_greeting_subtitle_reflects_empty_module_set (C3): swaps the call-to-action for an explicit empty-state message when hasModules is false` (`GreetingHeader.test.tsx`)
+#### Scenario: activar una tarjeta de Área navega con esa área preseleccionada
 
-### Requirement: module-card-navigates-to-chat
+- **GIVEN** una tarjeta de Área `Tecnología` (id `a-1`)
+- **WHEN** se la activa
+- **THEN** la aplicación navega a `/chat?new=1&scope=area&area_id=a-1`
+- _Verificación vitest:_ `test_area_card_navigates_to_chat_with_its_area_preselected`
 
-Ambas cards de módulo (Agente de Soporte, Asistente de Proyecto) MUST navegar a
-`/chat` cuando se las activa en este lote. Los lotes #2 y #3 son dueños de cambiar ese
-destino. El contenido de cada card MUST centrarse y MUST llevar una afordancia de
-flecha hacia la derecha al pie; el chip de icono MUST ser un cuadrado redondeado oscuro
-(`rounded-xl bg-secondary text-secondary-foreground`, no un círculo claro) — el radio de
-12px es M3 Medium, una elección dentro de la escala existente, no una medida confirmada
-en Figma (`get_metadata` no devuelve radios de esquina). Las cards MUST medir 400px de
-ancho con un gap de 32px entre ellas.
+#### Scenario: la primera pregunta de la pestaña usa el scope preseleccionado sin reelegirlo
 
-#### Scenario: activar cualquiera de las cards de módulo navega a /chat
+- **GIVEN** una pestaña abierta desde una tarjeta de Área
+- **WHEN** el usuario hace su primera pregunta sin tocar ningún selector de scope
+- **THEN** el `POST /query` resultante lleva `scope_kind: "area"` y el `area_id` de esa tarjeta
+- _Verificación vitest:_ `test_first_query_from_a_scoped_card_carries_the_preselected_scope` —
+  **a crear**
 
-- GIVEN la pantalla de inicio con ambas cards de módulo renderizadas
-- WHEN se hace clic en cualquiera de las cards o se la activa por teclado
-- THEN la aplicación navega a `/chat`
-- _Verificacion vitest:_ `test_module_card_navigates_to_chat`
+#### Scenario: cada card conserva la afordancia de flecha y el chip cuadrado
 
-#### Scenario: cada card lleva una afordancia de flecha hacia la derecha
-
-- GIVEN la lista de cards de módulo renderizada
-- WHEN se inspecciona cada card
-- THEN cada una contiene un ícono de flecha (`data-testid="module-card-arrow"`) pineado
-  al pie
-- _Verificacion vitest:_ `renders a right-arrow affordance (Figma bottom-of-card affordance, absent before this batch)` (`ModuleCard.test.tsx`) y `renders the arrow affordance in every card, one per module` (`ModuleCardList.test.tsx`)
-
-#### Scenario: el centrado, el chip cuadrado y el ancho de 400px se verifican por inspección de diff
-
-- GIVEN que `jsdom` no calcula layout real
-- WHEN se revisa el diff de `ModuleCard.tsx` y `ModuleCardList.tsx`
-- THEN se confirma `items-center text-center`, `rounded-xl bg-secondary
-  text-secondary-foreground` y `w-[400px]`/`gap-8` — sin aserción de vitest posible
-  para la geometría; el par de color sí se verifica
-  (`secondary-foreground / secondary is >= 4.5:1`, `token-contrast.test.ts`)
+- **GIVEN** la fila de tarjetas de scope renderizada
+- **WHEN** se inspecciona cada una
+- **THEN** cada una lleva `data-testid="module-card-arrow"` y el chip
+  `rounded-xl bg-secondary text-secondary-foreground`
+- _Verificación vitest:_ hereda `renders a right-arrow affordance` y el par de contraste
+  `secondary-foreground / secondary is >= 4.5:1`, sin cambios
 
 ### Requirement: avatar-reuses-module-card-chip-pair
 
@@ -231,3 +196,63 @@ especifica el PAR de tokens, no el hex: contraste medido en `token-contrast.test
 - WHEN se inspecciona su clase
 - THEN contiene `bg-secondary`/`text-secondary-foreground` y NO `bg-accent`/`text-accent-foreground`
 - _Verificacion vitest:_ `test_avatar_uses_secondary_container_pair: bg-secondary/text-secondary-foreground, not the previous light bg-accent fill` (`UserMenuClient.test.tsx`)
+
+### Requirement: home-cards-son-general-y-una-por-area
+
+Debajo del saludo, la pantalla de inicio MUST renderizar exactamente **una** tarjeta `General` más
+**una** tarjeta por cada área del conjunto de accesos resuelto del sujeto (`AreaAccess[]`,
+`level-access-grants §la-resolucion-de-accesos-viaja-en-la-respuesta-de-identidad`) — nunca una
+tarjeta por área que el sujeto no pueda consultar, y nunca menos de una por área concedida. La
+tarjeta cuyo elemento trae `is_own_area: true` MUST llevar el badge "Tu área"; ninguna otra
+tarjeta lo lleva. Con el conjunto vacío (un Miembro recién asignado, sin ningún acceso todavía),
+MUST renderizar únicamente la tarjeta `General` — nunca cero tarjetas ni un estado de error: modo
+General siempre está disponible (UC-A5) y responde 0 chunks sin error cuando no hay nada que leer.
+
+#### Scenario: la fila trae exactamente una tarjeta por área concedida, más General
+
+- **GIVEN** un sujeto con acceso resuelto a `Tecnología` y a `Marketing`
+- **WHEN** la pantalla de inicio renderiza
+- **THEN** existen exactamente 3 tarjetas: `General`, `Tecnología` y `Marketing` — ni más ni menos
+- _Verificación vitest:_ `test_home_renders_one_card_per_resolved_area_plus_general` — comparte
+  propiedad con `test_home_cards_exact_one_per_granted_area_plus_general`
+  (`HomeClient.test.tsx`)
+
+#### Scenario: un área sin acceso NO tiene tarjeta, aunque exista en la organización
+
+Control negativo del anterior: sin él, una implementación que liste TODAS las áreas de la
+organización (`GET /areas`, gateado a un permiso distinto) pasaría el escenario de arriba con datos
+de prueba que coinciden por casualidad.
+
+- **GIVEN** una organización con 5 áreas, y un sujeto con acceso resuelto solo a 2 de ellas
+- **WHEN** la pantalla de inicio renderiza
+- **THEN** existen exactamente 3 tarjetas (`General` + 2), y las otras 3 áreas de la organización
+  NO tienen tarjeta
+- _Verificación vitest:_ `test_home_does_not_render_a_card_for_an_area_without_access` — comparte
+  propiedad con `test_home_area_without_access_has_no_card` (`HomeClient.test.tsx`)
+
+#### Scenario: la tarjeta del área propia lleva el badge "Tu área", y ninguna otra lo lleva
+
+- **GIVEN** un sujeto cuyo elemento de `Tecnología` trae `is_own_area: true` y el de `Marketing`
+  trae `is_own_area: false`
+- **WHEN** la pantalla de inicio renderiza
+- **THEN** la tarjeta `Tecnología` lleva el badge "Tu área"
+- **AND** ninguna otra tarjeta —ni `Marketing` ni `General`— lo lleva
+- _Verificación vitest:_ `test_home_badges_only_the_subjects_own_area_card` — comparte propiedad
+  con `test_home_own_area_card_has_tu_area_badge_and_only_that_one` (`HomeClient.test.tsx`)
+
+#### Scenario: un sujeto sin ningún acceso todavía ve solo la tarjeta General
+
+- **GIVEN** un sujeto recién asignado, con `area_access: []`
+- **WHEN** la pantalla de inicio renderiza
+- **THEN** existe exactamente 1 tarjeta, `General`, sin badge
+- **AND** NO se renderiza ningún estado de error
+- _Verificación vitest:_ `test_home_with_empty_access_renders_only_the_general_card`
+
+#### Scenario: un Admin ve una tarjeta por cada área de la organización, sin ninguna badgeada
+
+- **GIVEN** un Admin con acceso por default a las 5 áreas de la organización
+- **WHEN** la pantalla de inicio renderiza
+- **THEN** existen 6 tarjetas (`General` + 5), y ninguna lleva el badge "Tu área"
+- _Verificación vitest:_ `test_home_admin_sees_every_area_card_none_badged` — comparte propiedad
+  con `test_home_admin_sees_org_wide_with_no_badge` (`HomeClient.test.tsx`) y con
+  `test_me_response_admin_has_no_own_area` (`level-access-grants`)

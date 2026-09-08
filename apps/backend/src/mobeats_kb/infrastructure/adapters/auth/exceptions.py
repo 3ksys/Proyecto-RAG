@@ -20,11 +20,28 @@ class AuthError(Exception):
     Covers: invalid signature, prohibited algorithm (``none``/symmetric),
     bad ``iss``/``aud``/``exp``/``nbf``, missing/malformed required claim,
     a revoked token, and an unavailable JWKS endpoint.
+
+    ``code`` (el-retorno-de-google-distingue-dominio-no-autorizado-de-otras-fallas,
+    ``identity-provisioning``): an OPTIONAL machine-readable, disclosable cause —
+    ``None`` by default, which ``_auth_error_handler`` (``api/error_handlers.py``)
+    renders as NO ``code`` extension member on the Problem Detail (the frontend
+    then falls back to the generic ``callback_failed``). Today the ONLY caller
+    that sets it is ``OIDCAuthAdapter._require_workspace_domain`` with
+    ``code="unauthorized_domain"`` — every other ``AuthError`` still carries
+    ``code=None``. This is a DIFFERENT disclosure boundary than
+    ``IdentityResolutionError.code`` below: that one is only reachable AFTER a
+    token we signed for a real, verified person has already validated (D11).
+    An ``AuthError`` fires BEFORE that — at the crypto/claim layer, before any
+    identity is resolved — so what is safe to disclose here is narrower: only
+    "which domain the token's own `hd` claim carried" (a value the browser's own
+    login flow already showed the caller), never "does this email have an
+    account".
     """
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, code: str | None = None) -> None:
         super().__init__(message)
         self.message = message
+        self.code = code
 
     def __str__(self) -> str:
         return self.message

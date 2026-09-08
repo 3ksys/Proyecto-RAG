@@ -193,7 +193,7 @@ def _cleanup() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_get_users_management_viewer_returns_403() -> None:
+def test_get_users_management_without_permission_returns_403() -> None:
     """spec api-endpoints §get-users-gestion-de-org-admin: viewer no puede listar.
 
     No ``get_rbac_service`` override here on purpose: the REAL
@@ -1111,7 +1111,7 @@ def test_patch_users_rejects_a_body_that_tries_to_change_the_subject_type() -> N
 # ---------------------------------------------------------------------------
 
 
-def test_get_users_directory_viewer_returns_200() -> None:
+def test_get_users_directory_any_authenticated_user_returns_200() -> None:
     """spec api-endpoints §get-users-directory-solo-autenticado-sin-datos-sensibles."""
     _override(sub=_VIEWER_ID, is_admin=False)
     try:

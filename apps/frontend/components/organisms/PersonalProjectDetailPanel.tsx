@@ -188,6 +188,8 @@ export function PersonalProjectDetailPanel({
                         title={conversation.title}
                         isSelected={false}
                         projectId={conversation.project_id}
+                        scopeKind={conversation.scope_kind}
+                        areaName={conversation.area_name}
                       />
                     </div>
                     <LastUpdatedLabel

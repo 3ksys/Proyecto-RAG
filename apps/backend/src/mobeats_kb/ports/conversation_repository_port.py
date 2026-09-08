@@ -172,9 +172,10 @@ class InsertedMessageRef:
 class ConversationSummary:
     """One row of the activity-ordered list, and of a rename's response.
 
-    Exactly FIVE fields. ``question``/``answer`` are absent on purpose: a list
-    needs the title, not the transcript, and returning the bodies would put the
-    full content of every conversation in a listing payload.
+    Exactly EIGHT fields (grew from five with the scope axis — see below).
+    ``question``/``answer`` are absent on purpose: a list needs the title, not
+    the transcript, and returning the bodies would put the full content of
+    every conversation in a listing payload.
 
     ``project_id`` IS THE PERSONAL GROUPER, AND IT IS NOT AN EXCEPTION TO THE
     EXCLUSION RULE THAT KEEPS ``owner_user_id``/``org_id`` OUT
@@ -197,6 +198,29 @@ class ConversationSummary:
 
     ``collection_id`` deliberately does NOT enter. Nothing in this cycle reads
     it from the listing, and adding it for symmetry would be inert structure.
+
+    ``scope_kind``/``area_id``/``area_name`` ARE THE ROW'S ACCESS AXIS, ADDED
+    FOR THE PER-ROW AREA LABEL (B2, ``sidebar-area-label-se-lee-de-la-fila-y-
+    general-no-se-resuelve``)
+    ---------------------------------------------------------------------------
+    ``scope_kind`` is ``"general"`` or ``"area"`` and is NEVER optional: the
+    client's render rule is total on this value (``General`` vs. ``area_name``)
+    and a missing key would make the branch unreachable rather than false.
+
+    ``area_id: str | None`` mirrors the column: populated when
+    ``scope_kind == "area"``, ``None`` for General. It is NOT the field the
+    label reads (that is ``area_name``); it exists so the client keeps the raw
+    identifier as well.
+
+    ``area_name: str | None`` is the RESOLVED name, joined server-side from
+    ``areas`` — never persisted on ``conversations`` and never derived
+    client-side. It is ``str | None`` and NEVER ``str | None = None``: a
+    default would make "General, no area" indistinguishable from "the adapter
+    forgot to read the column", exactly the ``project_id`` precedent above.
+    A General row MUST still carry the key with value ``None`` — the adapter
+    must resolve it via a ``LEFT JOIN``, never an ``INNER JOIN``, or every
+    General conversation silently disappears from the listing instead of
+    merely losing its label.
     """
 
     id: str
@@ -204,6 +228,9 @@ class ConversationSummary:
     updated_at: datetime
     message_count: int
     project_id: str | None
+    scope_kind: str
+    area_id: str | None
+    area_name: str | None
 
 
 @dataclass(frozen=True)
@@ -236,11 +263,25 @@ class ConversationDetail:
     ordering is part of the contract, so the sequence handed to a caller cannot
     be re-sorted in place. The adapter reads the page DESC (so ``before`` can
     page backwards through recent turns) and reverses it before building this.
+
+    ``scope_kind``/``area_id`` ARE THE CONVERSATION'S OWN PERSISTED ACCESS
+    AXIS, ADDED to close a scope-resolution gap: a client reading
+    ``GET /conversations/{id}`` directly (bookmark, pasted link, refresh) had
+    no source for the conversation's scope on THIS response and could fall
+    back to a stale or unresolved listing-cache lookup. This is the SAME
+    response the frontend already awaits to seed the transcript, so widening
+    it — rather than inventing a second fetch — closes the window instead of
+    narrowing it.
+
+    ``area_id`` is ``None`` exactly when ``scope_kind == "general"``, same
+    invariant as ``ConversationSummary``/``DeletedConversationRef`` above.
     """
 
     id: str
     title: str
     updated_at: datetime
+    scope_kind: str
+    area_id: str | None
     turns: tuple[ConversationTurn, ...]
 
 

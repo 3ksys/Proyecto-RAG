@@ -469,12 +469,14 @@ class OIDCAuthAdapter(AuthPort):
                 "account is not part of any of the configured Workspace domains "
                 f"{self._google_workspace_hds!r} — the token carries no 'hd' claim "
                 "at all, which is how Google marks a personal (non-Workspace) "
-                "account, not a malformed token"
+                "account, not a malformed token",
+                code="unauthorized_domain",
             )
         if hd not in self._google_workspace_hds:
             raise AuthenticationError(
                 "account is not part of any of the configured Workspace domains "
-                f"{self._google_workspace_hds!r} (token hd={hd!r})"
+                f"{self._google_workspace_hds!r} (token hd={hd!r})",
+                code="unauthorized_domain",
             )
 
     @staticmethod

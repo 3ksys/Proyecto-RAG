@@ -215,6 +215,47 @@ def test_a_non_admin_gets_no_admin_permission_not_even_the_minimum() -> None:
     assert resolve_admin_permissions(granted_keys=(), is_admin=False) == ()
 
 
+def test_admin_without_grants_retrieves_nothing() -> None:
+    """spec level-access-grants Scenario: no existe un atajo que ignore los
+    grants del Admin.
+
+    "GIVEN un Admin al que se le borraron todas las filas de grant de
+    contenido; WHEN consulta sobre cualquier area; THEN obtiene 0 chunks; AND
+    NO obtiene acceso total por su condicion de administrador."
+
+    ``resolve_access`` -- the single function that decides what content ANY
+    subject retrieves -- takes NO ``is_admin`` parameter at all. That absence
+    is asserted below by signature inspection, which is a STRONGER guarantee
+    than calling it once with empty grants and checking the result: a future
+    "if is_admin: return every collection" branch would have to ADD a
+    parameter this test would catch changing, not merely produce a result
+    this one instance happens to still pass.
+
+    The behavioural half still matters on its own: an Admin whose content
+    grant rows were all deleted resolves like ANY OTHER subject with an empty
+    grant set -- zero collections -- over collections that DO exist and DO
+    carry content an Admin with grants could otherwise reach.
+    """
+    import inspect
+
+    signature = inspect.signature(resolve_access)
+    assert "is_admin" not in signature.parameters, (
+        "resolve_access must not accept is_admin -- adding one would be exactly "
+        "the shortcut this scenario forbids ('no obtiene acceso total por su "
+        "condicion de administrador')"
+    )
+
+    resolved = resolve_access(grants=(), collections=_collections())
+
+    assert resolved.collection_ids == (), (
+        f"an Admin subject with no grant rows MUST retrieve zero chunks, got "
+        f"{resolved.collection_ids!r} over a fixture that has {len(_collections())} "
+        f"classified collections"
+    )
+    assert resolved.area_sensitivities == {}
+    assert resolved.area_collection_ids == {}
+
+
 def test_permission_resolution_is_pure_without_io() -> None:
     """El resolver no importa NADA de infraestructura — verificado sobre el AST.
 
@@ -333,6 +374,36 @@ def test_named_permissions_do_not_imply_each_other() -> None:
             admin_permissions=(),
             is_admin=False,
         ), f"{key} no tiene fila y se concedio de todas formas"
+
+
+@pytest.mark.parametrize("permission", PLATFORM_PERMISSION_KEYS)
+def test_every_platform_permission_has_a_negative_case(permission: str) -> None:
+    """Cada clave de ``PLATFORM_PERMISSION_KEYS`` tiene su propio caso negativo.
+
+    Parametrizado sobre la TUPLA del catalogo, no sobre 5 claves escritas a
+    mano: si manana aparece una sexta, este test la exige automaticamente en
+    vez de quedarse callado por no conocerla. Cierra el item pendiente de
+    ``areas-niveles-proyectos-mvp1`` — la variante de
+    ``test_named_permissions_do_not_imply_each_other`` que faltaba
+    generalizar.
+
+    Para CADA clave: concedida SOLA da ``True`` para ella misma, y las otras
+    N-1 (concedidas TAMBIEN, para que la ausencia de jerarquia se pruebe con
+    las demas presentes, no ausentes) dan ``False`` para la clave bajo prueba.
+    """
+    others = tuple(k for k in PLATFORM_PERMISSION_KEYS if k != permission)
+    assert is_permission_granted(
+        permission=permission,
+        platform_permissions=(permission,),
+        admin_permissions=(),
+        is_admin=False,
+    ), f"{permission} concedido en solitario MUST dar True"
+    assert not is_permission_granted(
+        permission=permission,
+        platform_permissions=others,
+        admin_permissions=(),
+        is_admin=False,
+    ), f"{permission} SIN su propia fila (con las otras {len(others)} concedidas) MUST dar False"
 
 
 def test_admin_subject_does_not_hold_member_platform_permissions() -> None:

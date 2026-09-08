@@ -63,9 +63,10 @@ DETAIL_TURNS_MAX_LIMIT = 100
 class ConversationSummaryOut(BaseModel):
     """One row of the activity-ordered list, and the body of a successful rename.
 
-    Exactly FIVE fields. ``question``/``answer`` are absent on purpose: a list
-    needs the title, not the transcript, and returning the bodies would put the
-    full content of every conversation into a listing payload.
+    Exactly EIGHT fields (grew from five with the scope axis, B2). ``question``/
+    ``answer`` are absent on purpose: a list needs the title, not the transcript,
+    and returning the bodies would put the full content of every conversation
+    into a listing payload.
 
     ``project_id`` IS THE PERSONAL GROUPER, AND IT IS NOT AN EXCEPTION TO THE
     MODULE-WIDE EXCLUSION ABOVE
@@ -92,6 +93,14 @@ class ConversationSummaryOut(BaseModel):
     it here, and adding it for symmetry would be inert structure. It is the same
     projection on BOTH routes that use this model -- the listing row and the
     rename body -- so the two cannot drift.
+
+    ``scope_kind``/``area_id``/``area_name`` (B2, ``sidebar-area-label-se-lee-de-
+    la-fila-y-general-no-se-resuelve``): the per-row access axis, resolved
+    server-side. ``area_name`` is ``str | None`` and NEVER optional/defaulted —
+    same reasoning as ``project_id`` above: a default would make "General, no
+    area" indistinguishable from "the server forgot to send it", and the
+    client's render rule needs to tell the two apart. The key is ALWAYS present
+    in the JSON, with an explicit ``null`` for a General row — never omitted.
     """
 
     id: str
@@ -99,6 +108,9 @@ class ConversationSummaryOut(BaseModel):
     updated_at: datetime
     message_count: int
     project_id: str | None
+    scope_kind: str
+    area_id: str | None
+    area_name: str | None
 
 
 class ListConversationsResponse(BaseModel):
@@ -152,11 +164,27 @@ class ConversationDetailResponse(BaseModel):
     window: the adapter reads it descending and reverses. Opening a long
     conversation at its oldest turns would force the reader to page forward to
     where they left off.
+
+    ``scope_kind``/``area_id`` — THE CONVERSATION'S OWN PERSISTED ACCESS AXIS.
+    Added to close a scope-resolution gap: a client hitting this route directly
+    (bookmark, pasted link, refresh) had no source for the conversation's scope
+    on THIS response, and a follow-up question submitted before the person-
+    history LISTING cache resolved silently fell back to General. This is the
+    SAME response the frontend already awaits to seed the transcript, so
+    widening it closes the window instead of narrowing it.
+
+    ``area_id: str | None`` and NEVER OPTIONAL, same reasoning as
+    ``ConversationSummaryOut.area_name`` above: an absent key would be
+    indistinguishable from "the server forgot to send it", and ``null`` is the
+    CORRECT value for a General conversation, not a fallback the client
+    invents. The key is ALWAYS present in the JSON.
     """
 
     id: str
     title: str
     updated_at: datetime
+    scope_kind: str
+    area_id: str | None
     turns: list[ConversationTurnOut]
 
 

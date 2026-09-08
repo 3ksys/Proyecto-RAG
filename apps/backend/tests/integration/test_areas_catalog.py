@@ -69,6 +69,18 @@ _FOREIGN_AREA = str(uuid.uuid4())
 _LEVEL_IDS = [str(uuid.uuid4()) for _ in range(3)]
 _SUBAREA_IDS = [str(uuid.uuid4()) for _ in range(2)]
 
+#: The General-mode conversation that makes the GIVEN of
+#: ``test_general_is_not_a_row_in_areas`` real rather than hypothetical.
+_GENERAL_CONVERSATION_ID = str(uuid.uuid4())
+_GENERAL_CONVERSATION_OWNER = "auth0|general-scope-owner"
+
+#: Every spelling of "General" this catalogue MUST NOT contain. Compared after
+#: casefolding and stripping, so ``" GENERAL "`` is caught too. Accented and
+#: unaccented forms are both listed because the seed data of this repo mixes
+#: them (``Tecnologia`` vs ``Tecnología``) and a name check that only knew one
+#: would be a guard with a hole in it.
+_GENERAL_SPELLINGS = frozenset({"general", "géneral", "general (todas las áreas)", "__general__"})
+
 
 async def _seed(owner_url: str) -> None:
     """Dos Areas propias (una con 3 Niveles + 2 Sub-areas) y una de otra org.
@@ -125,6 +137,52 @@ async def _seed(owner_url: str) -> None:
                 ),
                 {"id": str(uuid.uuid4()), "o": _OTHER_ORG_ID, "a": _FOREIGN_AREA},
             )
+            # A conversation in GENERAL mode. It is the GIVEN of
+            # `test_general_is_not_a_row_in_areas`: without a row that actually
+            # scopes itself to General, the "no fake area" assertion would hold
+            # trivially in an organization where General is never used, and the
+            # test would prove nothing about the model.
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+            )
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_user_id', :s, true)"),
+                {"s": _GENERAL_CONVERSATION_OWNER},
+            )
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO conversations "
+                    "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
+                    "VALUES (:id, :o, NULL, :sub, :t, 'general', NULL)"
+                ),
+                {
+                    "id": _GENERAL_CONVERSATION_ID,
+                    "o": _ORG_ID,
+                    "sub": _GENERAL_CONVERSATION_OWNER,
+                    "t": "Consulta en modo General",
+                },
+            )
+    finally:
+        await engine.dispose()
+
+
+async def _read_general_conversation_scope(owner_url: str) -> tuple[str, str | None]:
+    """Read ``(scope_kind, area_id)`` of the seeded General conversation, by SQL.
+
+    Read as the OWNER and straight off the row, not through any endpoint: the
+    point is what the MODEL stores, and an endpoint could project a value the
+    table does not hold.
+    """
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.begin() as conn:
+            result = await conn.execute(
+                sa.text("SELECT scope_kind, area_id FROM conversations WHERE id = :id"),
+                {"id": _GENERAL_CONVERSATION_ID},
+            )
+            row = result.fetchone()
+        assert row is not None, "the General conversation seed did not land"
+        return str(row[0]), None if row[1] is None else str(row[1])
     finally:
         await engine.dispose()
 
@@ -244,3 +302,74 @@ def test_get_areas_rls_hides_another_organizations_area_and_levels(
     # propia: el Nivel de `_FOREIGN_AREA` existe en la base.
     all_level_ids = [level["id"] for area in body["areas"] for level in area["levels"]]
     assert sorted(all_level_ids) == sorted(_LEVEL_IDS)
+
+
+def test_general_is_not_a_row_in_areas(
+    catalog_client: TestClient,
+    catalog_pg_container: PostgresEndpoint,
+) -> None:
+    """Spec: general-query-scope §el-scope-de-conversacion-es-un-valor-persistido.
+
+    Scenario *"no existe un area ficticia llamada General"*: an organization
+    that HAS General-mode conversations MUST NOT have an Area row standing in
+    for General, by name or by identifier.
+
+    WHY THE CATALOGUE IS THE RIGHT PLACE TO FALSIFY THIS
+    -----------------------------------------------------
+    ``GET /areas`` is the surface that would EXHIBIT the sentinel. If someone
+    made General reachable by inserting an Area named "General" — the obvious
+    shortcut for a selector that needs one more option — it would appear here,
+    and it would appear as assignable: a Level could be created under it and a
+    grant written against it. The requirement forbids exactly that structure,
+    for the same reason ADR-040 rejected ``subareas``: a row that lies about
+    the model.
+
+    THE TWO HALVES, AND NEITHER IS SUFFICIENT ALONE
+    ------------------------------------------------
+    1. The General conversation stores ``scope_kind = 'general'`` with
+       ``area_id IS NULL``. General is a VALUE of the discriminator, not a
+       foreign key to a fake Area. Read straight off the row by SQL.
+    2. The catalogue lists exactly the two real Areas, and no name or id of
+       theirs spells "General".
+
+    Without (1), (2) would be satisfied by an organization that simply never
+    uses General — the GIVEN would be missing and the assertion vacuous.
+    Without (2), (1) would not rule out a sentinel Area sitting unreferenced in
+    the catalogue.
+
+    WHAT THIS TEST DOES NOT COVER
+    ------------------------------
+    That the QUERY path honours General; that is
+    ``test_general_scope_applies_per_area_sensitivity``
+    (``test_pgvector_retrieval.py``). Here the subject is the SHAPE of the
+    catalogue, nothing downstream of it.
+    """
+    scope_kind, area_id = asyncio.run(
+        _read_general_conversation_scope(catalog_pg_container.owner_url())
+    )
+    assert scope_kind == "general", (
+        f"the GIVEN of this scenario is a conversation in General mode; got {scope_kind!r}"
+    )
+    assert area_id is None, (
+        "General MUST be a value of the discriminator, never a reference to an Area row. "
+        f"This conversation points at area_id={area_id!r} — that IS the fake Area the "
+        "requirement forbids."
+    )
+
+    resp = catalog_client.get("/areas", headers=_BEARER)
+    assert resp.status_code == 200, resp.text
+    areas = resp.json()["areas"]
+
+    assert {area["id"] for area in areas} == {_AREA_TECH, _AREA_MKT}, (
+        "the catalogue MUST hold exactly the two REAL Areas; an extra entry is the "
+        f"sentinel this scenario forbids: {[(a['id'], a['name']) for a in areas]}"
+    )
+    for area in areas:
+        assert area["name"].strip().casefold() not in _GENERAL_SPELLINGS, (
+            f"an Area named {area['name']!r} represents General as a row. General is a "
+            "scope, not an Area — §el-scope-de-conversacion-es-un-valor-persistido"
+        )
+        assert area["id"].strip().casefold() not in _GENERAL_SPELLINGS, (
+            f"the Area identifier {area['id']!r} is a RESERVED value pretending to be an "
+            "Area id, which the requirement forbids as explicitly as the named row"
+        )

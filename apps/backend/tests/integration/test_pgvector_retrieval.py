@@ -717,6 +717,16 @@ async def test_semantic_search_sensitivity_set_changes_returned_chunks(
 
     async with owner_conn.begin():
         await _set_org(owner_conn, ORG_A)
+        # Siembra su PROPIA org. Sin esto el test es order-dependent: dependia de
+        # que un test anterior del mismo archivo hubiera corrido
+        # `_insert_base_data(ORG_A, ...)`, y corrido aislado por node id explotaba
+        # con `areas_org_id_fkey`. Un test que no corre aislado no sirve en un
+        # `bisect`, ni con `-k`, ni en un shard paralelo — y este es el unico
+        # instrumento de dos MUST (sensibilidad y no-jerarquia).
+        await owner_conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
+            {"id": ORG_A, "n": "Org A"},
+        )
         await owner_conn.execute(
             sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": area_id, "org": ORG_A, "n": "Area de las 3 carpetas"},
@@ -1146,4 +1156,280 @@ async def test_retrieved_chunk_includes_source_url_and_chunk_index(
     )
     assert our[0].chunk_index == expected_index, (
         f"Expected chunk_index={expected_index}, got {our[0].chunk_index}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Spec: general-query-scope §general-consulta-el-conjunto-derivado-de-los-grants
+#
+# THE TWO-AREA SCENE. It exists because the property "General crosses areas
+# RESPECTING each one's sensitivity" had no test at all: the nearest neighbour,
+# `test_semantic_search_sensitivity_set_changes_returned_chunks`, uses ONE area,
+# so a regression that flattened `area_collection_ids` into a plain union would
+# leave the whole suite green. One area cannot exhibit a cross-area leak.
+# ---------------------------------------------------------------------------
+
+#: Axis reserved for the two-area scene, so its chunks cannot be pulled in by
+#: any other test's query vector (21 belongs to the single-area sensitivity test
+#: above, 13/7/0-1 to the earlier ones).
+_TWO_AREA_AXIS = 22
+
+
+@pytest.fixture(scope="module")
+async def two_area_scene(owner_engine_url: str) -> dict[str, Any]:
+    """Two areas x three folders (P/R/C) x one chunk each — six chunks, one axis.
+
+    SHARED BY BOTH TESTS ON PURPOSE. The spec says *"el mismo usuario"* for the
+    single-area scenario, so General and the area-scoped query are the SAME
+    scene looked at twice, not two arrangements that happen to resemble each
+    other. Two independent seeds could drift and the pair would stop being a
+    contrast.
+
+    Every one of the six chunks carries the IDENTICAL embedding. That is what
+    makes the negative assertions load-bearing: nothing here is excluded for
+    being far from the query vector, so an id that is missing is missing because
+    the COLLECTION FILTER excluded it, which is the only mechanism under test.
+    """
+    from mobeats_kb.domain.value_objects.access import Sensitivity
+
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    dim = 1024
+    areas = {
+        "tech": (str(uuid.uuid4()), "Tecnologia (escena de dos areas)"),
+        "mkt": (str(uuid.uuid4()), "Marketing (escena de dos areas)"),
+    }
+    # {area_key: {Sensitivity: (collection_id, source_id, chunk_id)}}
+    folders: dict[str, dict[Sensitivity, tuple[str, str, str]]] = {}
+
+    async with engine.begin() as conn:
+        await _set_org(conn, ORG_A)
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
+            {"id": ORG_A, "n": "Org A (two-area scene)"},
+        )
+        for key, (area_id, area_name) in areas.items():
+            await conn.execute(
+                sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+                {"id": area_id, "org": ORG_A, "n": area_name},
+            )
+            folders[key] = {}
+            for sensitivity in Sensitivity:
+                col_id = str(uuid.uuid4())
+                src_id = str(uuid.uuid4())
+                chunk_id = str(uuid.uuid4())
+                folders[key][sensitivity] = (col_id, src_id, chunk_id)
+                await conn.execute(
+                    sa.text(
+                        "INSERT INTO collections (id, org_id, name, area_id, sensitivity) "
+                        "VALUES (:id, :org, :n, :area, :sens)"
+                    ),
+                    {
+                        "id": col_id,
+                        "org": ORG_A,
+                        "n": f"{area_name} / {sensitivity.value}",
+                        "area": area_id,
+                        "sens": sensitivity.value,
+                    },
+                )
+                await conn.execute(
+                    sa.text(
+                        "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
+                        "VALUES (:id, :org, :col, :n, 'manual')"
+                    ),
+                    {
+                        "id": src_id,
+                        "org": ORG_A,
+                        "col": col_id,
+                        "n": f"src {key} {sensitivity.value}",
+                    },
+                )
+
+    async with engine.begin() as conn:
+        await _set_org(conn, ORG_A)
+        for key in areas:
+            for sensitivity, (col_id, src_id, chunk_id) in folders[key].items():
+                await _insert_chunk(
+                    conn,
+                    chunk_id=chunk_id,
+                    org_id=ORG_A,
+                    project_id=col_id,
+                    source_id=src_id,
+                    text=f"{key} {sensitivity.value}",
+                    source_url=f"https://example.com/{key}-{sensitivity.value}.pdf",
+                    chunk_index=800,
+                    embedding=_unit_vector(dim, _TWO_AREA_AXIS),
+                )
+
+    await engine.dispose()
+    return {
+        "dim": dim,
+        "area_tech": areas["tech"][0],
+        "area_mkt": areas["mkt"][0],
+        "folders": folders,
+    }
+
+
+def _two_area_inputs(scene: dict[str, Any]) -> tuple[Any, Any]:
+    """``(grants, classified)`` for the subject with ``(Tecnologia, P)`` and ``(Marketing, C)``.
+
+    Grants are exactly two rows and nothing else, which is what the scenario
+    says. ``classified`` carries all SIX collections, including the four the
+    subject cannot reach: a scene that only offered the reachable ones would
+    make the negative assertions unfalsifiable.
+    """
+    from mobeats_kb.application.services.access_resolution import (
+        AreaSensitivityGrant,
+        ClassifiedCollection,
+    )
+    from mobeats_kb.domain.value_objects.access import Sensitivity
+
+    grants = (
+        AreaSensitivityGrant(area_id=scene["area_tech"], sensitivity=Sensitivity.PUBLICO_INTERNO),
+        AreaSensitivityGrant(area_id=scene["area_mkt"], sensitivity=Sensitivity.CONFIDENCIAL),
+    )
+    classified = tuple(
+        ClassifiedCollection(
+            collection_id=col_id,
+            area_id=scene[f"area_{key}"],
+            sensitivity=sensitivity,
+        )
+        for key in ("tech", "mkt")
+        for sensitivity, (col_id, _src, _chunk) in scene["folders"][key].items()
+    )
+    return grants, classified
+
+
+def _chunk_of(scene: dict[str, Any], area_key: str, sensitivity: Any) -> str:
+    """The chunk id seeded for one (area, sensitivity) cell of the scene."""
+    return str(scene["folders"][area_key][sensitivity][2])
+
+
+async def test_general_scope_applies_per_area_sensitivity(
+    app_conn: AsyncConnection,
+    two_area_scene: dict[str, Any],
+) -> None:
+    """Spec: §Scenario General cruza areas respetando la sensibilidad de cada una.
+
+    A subject with ``(Tecnologia, P)`` and ``(Marketing, C)`` and NOTHING else
+    queries in General. The result MUST contain ``P`` of Tecnologia and ``C`` of
+    Marketing, and MUST NOT contain ``C`` of Tecnologia nor ``P`` of Marketing.
+
+    THE PROPERTY THAT HAD NO TEST, AND WHY ONE AREA COULD NOT SUPPLY IT
+    --------------------------------------------------------------------
+    ``test_semantic_search_sensitivity_set_changes_returned_chunks`` proves the
+    sensitivity filter inside ONE area. With a single area, the per-area map and
+    a flat union of all granted sensitivities produce the IDENTICAL set, so that
+    test stays green under a regression that collapsed ``area_collection_ids``
+    into one union. Two areas with DISJOINT grants is the smallest scene where
+    the two implementations disagree: the flat union would grant ``{P, C}``
+    everywhere and return four chunks instead of two.
+
+    THE TWO NEGATIVES ARE THE ASSERTION, and they are asymmetric on purpose.
+    ``C`` of Tecnologia leaking would mean the Marketing grant widened
+    Tecnologia; ``P`` of Marketing leaking would mean the reverse. One negative
+    alone would leave one direction of the leak untested.
+
+    HONEST SCOPE — READ THIS BEFORE TRUSTING THE COVERAGE
+    ------------------------------------------------------
+    This test starts at ``AreaSensitivityGrant`` objects BUILT IN PYTHON, not at
+    rows of ``level_area_access``. It therefore covers
+    ``resolve_access -> collection_ids -> SQL`` and NOT the database read that
+    produces the grants. (The neighbour's docstring claims to cover *"la cadena
+    completa grant -> collection_ids -> SQL"*; that claim is partially false for
+    exactly this reason, and it is deliberately not repeated here.) The axis
+    "the grant is a ROW, and removing the row removes the access" is covered by
+    ``test_revoked_area_leaves_general_scope`` in
+    ``tests/integration/test_identity_provisioning.py``, which reads real rows
+    through the real identity resolver.
+    """
+    from mobeats_kb.application.services.access_resolution import resolve_access
+    from mobeats_kb.domain.value_objects.access import Sensitivity
+
+    scene = two_area_scene
+    grants, classified = _two_area_inputs(scene)
+    query_vector = _unit_vector(scene["dim"], _TWO_AREA_AXIS)
+
+    # `area_id=None` IS General: the mode is the absence of an AREA FILTER over
+    # an already-resolved scope, never an absence of authorization.
+    general_scope = resolve_access(
+        grants=grants, collections=classified, area_id=None
+    ).collection_ids
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        adapter = _make_adapter(app_conn)
+        results = await adapter.semantic_search(query_vector, general_scope, top_k=20)
+
+    result_ids = {r.chunk_id for r in results}
+    expected = {
+        _chunk_of(scene, "tech", Sensitivity.PUBLICO_INTERNO),
+        _chunk_of(scene, "mkt", Sensitivity.CONFIDENCIAL),
+    }
+    assert result_ids == expected, (
+        "General MUST return exactly the granted sensitivity OF EACH AREA. Expected "
+        f"{expected!r}, got {result_ids!r}"
+    )
+    assert _chunk_of(scene, "tech", Sensitivity.CONFIDENCIAL) not in result_ids, (
+        "C of Tecnologia appeared. The Marketing C grant widened Tecnologia — the scope is "
+        "being resolved as an INDISCRIMINATE UNION of sensitivities, which "
+        "§general-consulta-el-conjunto-derivado-de-los-grants forbids in so many words."
+    )
+    assert _chunk_of(scene, "mkt", Sensitivity.PUBLICO_INTERNO) not in result_ids, (
+        "P of Marketing appeared. Same defect, opposite direction: the Tecnologia P grant "
+        "widened Marketing."
+    )
+    assert _chunk_of(scene, "tech", Sensitivity.RESTRINGIDO) not in result_ids
+    assert _chunk_of(scene, "mkt", Sensitivity.RESTRINGIDO) not in result_ids, (
+        "R was granted in NEITHER area. If it appears, sensitivities are being resolved by "
+        "HIERARCHY (C implies R), which §5.2 prohibits."
+    )
+
+
+async def test_single_area_query_limited_to_enabled_folders(
+    app_conn: AsyncConnection,
+    two_area_scene: dict[str, Any],
+) -> None:
+    """Spec: §Scenario una consulta a un area concreta se limita a las carpetas habilitadas.
+
+    THE SAME SUBJECT AND THE SAME SCENE as
+    ``test_general_scope_applies_per_area_sensitivity`` — the spec says *"el
+    mismo usuario"*, and the fixture is shared so that stays literally true. The
+    only thing that changes is ``area_id``: ``None`` there, ``Tecnologia`` here.
+    Querying Tecnologia (UC-A4) MUST return ONLY its ``P`` chunk.
+
+    WHAT THIS ADDS OVER THE GENERAL TEST
+    -------------------------------------
+    That naming an area NARROWS and never widens. Marketing's ``C`` is reachable
+    for this subject in General; scoping to Tecnologia MUST drop it. An
+    implementation that ignored ``area_id`` would return the two-chunk General
+    set here while the General test stayed green — which is why the assertion is
+    exact-set equality and not a membership check.
+
+    Same honest-scope caveat as its twin: the grants are Python objects, not
+    ``level_area_access`` rows.
+    """
+    from mobeats_kb.application.services.access_resolution import resolve_access
+    from mobeats_kb.domain.value_objects.access import Sensitivity
+
+    scene = two_area_scene
+    grants, classified = _two_area_inputs(scene)
+    query_vector = _unit_vector(scene["dim"], _TWO_AREA_AXIS)
+
+    tech_scope = resolve_access(
+        grants=grants, collections=classified, area_id=scene["area_tech"]
+    ).collection_ids
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        adapter = _make_adapter(app_conn)
+        results = await adapter.semantic_search(query_vector, tech_scope, top_k=20)
+
+    result_ids = {r.chunk_id for r in results}
+    assert result_ids == {_chunk_of(scene, "tech", Sensitivity.PUBLICO_INTERNO)}, (
+        "a query scoped to Tecnologia MUST contain ONLY the P chunk of Tecnologia; got "
+        f"{result_ids!r}"
+    )
+    assert _chunk_of(scene, "mkt", Sensitivity.CONFIDENCIAL) not in result_ids, (
+        "C of Marketing survived a query scoped to Tecnologia. Naming an area MUST NARROW "
+        "the General set, never leave it untouched."
     )

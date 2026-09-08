@@ -11,7 +11,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, cleanup } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 
 // ---------------------------------------------------------------------------
@@ -74,6 +74,21 @@ describe("LoginPage — failure reason from the callback", () => {
     await renderLogin("error=callback_failed");
 
     expect(screen.getByRole("alert")).toHaveTextContent("errorCallbackFailed");
+  });
+
+  it("test_login_screen_renders_a_distinct_message_for_unauthorized_domain", async () => {
+    // identity-provisioning (frontend-auth ADDED requirement
+    // el-callback-oidc-muestra-un-mensaje-distinto-para-dominio-no-autorizado):
+    // the two renders MUST show DIFFERENT keys — useTranslations is mocked to
+    // echo its key, so distinct keys is exactly what "distinct message" means
+    // in this file's testing strategy (see the module docstring).
+    await renderLogin("error=unauthorized_domain");
+    expect(screen.getByRole("alert")).toHaveTextContent("errorUnauthorizedDomain");
+    cleanup();
+
+    await renderLogin("error=callback_failed");
+    expect(screen.getByRole("alert")).toHaveTextContent("errorCallbackFailed");
+    expect(screen.getByRole("alert")).not.toHaveTextContent("errorUnauthorizedDomain");
   });
 
   it("falls back to the generic message for an unknown error code", async () => {

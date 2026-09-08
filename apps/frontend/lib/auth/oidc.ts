@@ -56,6 +56,16 @@ import { authorizationUrl, beginFlow, consumeFlow } from "@/lib/auth/pkce";
  *                          may work (the token, not the identity, is the problem).
  * - callback_failed      : the authorization-code exchange itself failed
  *                          (invalid_grant, redirect_uri mismatch, lost PKCE state).
+ * - unauthorized_domain  : `POST /auth/session` rejected the token's own `hd` claim
+ *                          against the configured Google Workspace domain(s)
+ *                          (identity-provisioning, ADDED requirement
+ *                          `el-retorno-de-google-distingue-dominio-no-autorizado-de-
+ *                          otras-fallas`). Distinguishable from `callback_failed`
+ *                          because it is the ONE cause a legitimate user can fix
+ *                          themselves (pick the right account) — the message MUST
+ *                          NOT enumerate which domains ARE authorized (that would
+ *                          leak the org's access surface to an unauthenticated
+ *                          caller).
  */
 export const LOGIN_ERROR_CODES = [
   "inactive_account",
@@ -63,6 +73,7 @@ export const LOGIN_ERROR_CODES = [
   "access_check_failed",
   "invalid_token",
   "callback_failed",
+  "unauthorized_domain",
 ] as const;
 
 export type LoginErrorCode = (typeof LOGIN_ERROR_CODES)[number];

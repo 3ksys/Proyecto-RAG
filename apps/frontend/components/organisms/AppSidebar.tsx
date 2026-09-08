@@ -201,6 +201,8 @@ export function AppSidebar({
                   // a derived value — is the lying row the spec forbids, and
                   // `AppSidebar` stays pure by only forwarding it.
                   projectId={conversation.project_id}
+                  scopeKind={conversation.scope_kind}
+                  areaName={conversation.area_name}
                 />
               ))}
           </div>
@@ -267,26 +269,19 @@ export function AppSidebar({
           )}
           {showConversations &&
             conversations.map((conversation) => (
-              // NOTE (PR6-C, gap declared and reported, not resolved silently): the
-              // Figma V2 CONSULTAS row carries an area-subtitle per row
+              // B2 CLOSED THE GAP declared here previously (PR6-C): the contract now
+              // carries `scope_kind`/`area_id`/`area_name` on both sides of the wire
               // (`sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve`,
-              // `chat-query` spec). That requirement's own data contract does not
-              // exist yet on EITHER side of the wire — `Conversation`
-              // (`types/api.ts`) has no `scope_kind`/`area_id`/`area_name`, and
-              // `ListConversationsResponse` (`api/schemas/conversations.py`) does not
-              // project `area_name` either (verified by grep, both empty). This was
-              // already declared as undelivered debt in tasks.md ("Fase 4f — lo que
-              // quedo ESPECIFICADO y SIN IMPLEMENTAR") before this cluster started.
-              // Rendering the row WITHOUT a subtitle here is the honest placeholder;
-              // inventing one from `claims.area_access` would violate the
-              // requirement's own MUST ("la etiqueta MUST derivarse de los campos de
-              // la propia fila").
+              // `chat-query` spec), so the row forwards them straight through —
+              // never derived from `claims.area_access` or from `project_id`.
               <ConversationListItemClient
                 key={conversation.id}
                 id={conversation.id}
                 title={conversation.title}
                 isSelected={conversation.id === activeConversationId}
                 projectId={conversation.project_id}
+                scopeKind={conversation.scope_kind}
+                areaName={conversation.area_name}
               />
             ))}
         </div>

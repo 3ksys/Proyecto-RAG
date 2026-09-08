@@ -259,6 +259,7 @@ async def _call_handler(
     from mobeats_kb.api.dependencies.rbac import AuthorizedScope
     from mobeats_kb.api.routers.query import query_knowledge_base
     from mobeats_kb.domain.value_objects.scope import ConversationScope
+    from mobeats_kb.ports.identity_port import AccessProfile
 
     async def _spy_guc(conn: Any, claims: Any) -> None:
         calls.append(_GUC)
@@ -267,6 +268,10 @@ async def _call_handler(
         claims=_make_claims(),
         scope=scope if scope is not None else ConversationScope.general(),
         collection_ids=collection_ids,
+        # REQUIRED desde `ef7f623`, que expuso el AccessProfile resuelto para que un
+        # router pueda gatear por permiso nombrado. Mismos `collection_ids` que el
+        # `require_scope()` real entregaria: los dos salen de una sola resolucion.
+        profile=AccessProfile(collection_ids=collection_ids),
     )
 
     with (

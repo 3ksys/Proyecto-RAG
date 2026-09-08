@@ -68,4 +68,68 @@ describe("deriveQueryPhase", () => {
       })
     ).toBe("answered");
   });
+
+  // -------------------------------------------------------------------------
+  // RESI-001 — a failed history/scope fetch is a THIRD state, distinct from both
+  // "still resolving" (loading) and "resolved to nothing" (empty). Before this,
+  // `isHistoryLoading` flipping false on a FAILED fetch (not just a successful
+  // one) fell through to "empty" — indistinguishable from a genuinely new
+  // conversation, and `ChatPanel` reads `resolvedConversationRow` as `undefined`
+  // in both cases, defaulting `effectiveScopeKind` to "general" with no signal.
+  // -------------------------------------------------------------------------
+
+  it("test_derives_error_when_history_fetch_failed_and_no_history_yet", () => {
+    expect(
+      deriveQueryPhase({
+        historyLength: 0,
+        isPending: false,
+        isHistoryLoading: false,
+        isHistoryError: true,
+      })
+    ).toBe("error");
+  });
+
+  it("test_answered_wins_over_error_when_history_already_has_content", () => {
+    // A REFETCH failing after an earlier successful load must not hide
+    // history TanStack already delivered — only the "nothing resolved yet"
+    // case becomes "error".
+    expect(
+      deriveQueryPhase({
+        historyLength: 3,
+        isPending: false,
+        isHistoryLoading: false,
+        isHistoryError: true,
+      })
+    ).toBe("answered");
+  });
+
+  it("test_loading_wins_over_error_when_both_are_true", () => {
+    expect(
+      deriveQueryPhase({
+        historyLength: 0,
+        isPending: false,
+        isHistoryLoading: true,
+        isHistoryError: true,
+      })
+    ).toBe("loading");
+  });
+
+  it("test_processing_wins_over_error_when_pending_is_true", () => {
+    expect(
+      deriveQueryPhase({
+        historyLength: 0,
+        isPending: true,
+        isHistoryLoading: false,
+        isHistoryError: true,
+      })
+    ).toBe("processing");
+  });
+
+  it("test_error_defaults_to_falsy_for_pre_existing_callers", () => {
+    // No pre-existing caller passes `isHistoryError` — it must default to a
+    // no-op, same guarantee `isHistoryLoading` already had when it was added.
+    expect(
+      deriveQueryPhase({ historyLength: 0, isPending: false })
+    ).toBe("empty");
+  });
 });

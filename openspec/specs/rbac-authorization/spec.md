@@ -7,6 +7,10 @@
 > reescribió, reordenó ni tradujo nada. El encabezado de operación delta
 > `## ADDED Requirements` pasa a `## Requirements` porque este archivo ya no es un delta.
 > **Secciones NO normativas de este archivo (son notas, NO requirements):** `Nota de testing (Strict TDD)` (antes de los requirements)
+>
+> **Modificado por `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07). **Modifico 2**: `verificacion-de-membresia-al-proyecto`, `forbidden-error-bien-definido`. **Agrego 2**: `autorizacion-por-sujeto-y-permiso-nombrado`, `cobertura-de-la-resolucion-de-permisos`. **Removio 2** (con Reason y Migration en el delta): `matriz-de-permisos-rol-accion`, `cobertura-de-matriz-completa`.
+> Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/rbac-authorization/spec.md`. Evidencia completa,
+> alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
 
 | Campo | Valor |
 |-------|-------|
@@ -33,125 +37,155 @@
 
 ### Requirement: verificacion-de-membresia-al-proyecto
 
-`RbacService.authorize()` MUST verificar que el `project_id` solicitado está en `claims.project_ids` (el usuario es miembro del proyecto). Si el usuario NO es miembro del proyecto, MUST lanzar `ForbiddenError` (HTTP 403) independientemente del rol. La pertenencia al proyecto es verificación previa a la verificación del rol.
+La autorización MUST verificar, **antes** que cualquier otra cosa, que la colección solicitada
+pertenece al **conjunto de colecciones accesibles** que se resuelve para el sujeto del usuario a
+partir de sus grants de contenido. Si la colección no está en ese conjunto, MUST lanzar
+`ForbiddenError` (HTTP 403) sin importar qué permisos nombrados tenga el sujeto. La pertenencia al
+conjunto es verificación previa a la verificación del permiso.
 
-#### Scenario: usuario sin membresía al proyecto recibe 403
+El conjunto MUST resolverse desde la base por request y MUST NOT leerse de claims del token
+(ADR-038: la autorización se resuelve en Postgres, no en el token). La **ausencia** de acceso MUST
+expresarse como ausencia de la colección en el conjunto, nunca como una entrada en `false`.
+(Previously: verificaba `project_id in claims.project_ids` y luego el rol del enum en
+`claims.roles[project_id]`.)
 
-- **GIVEN** `claims = Claims(sub="user-1", org_id="org-1", project_ids=("proj-A",), roles={"proj-A": "analyst"}, jti="jti-1", exp=9999999999)`
-- **AND** se solicita acceso al `project_id = "proj-B"` (proyecto al que el usuario NO pertenece)
-- **WHEN** se llama `rbac.authorize(claims, Action.READ, ProjectId("proj-B"))`
-- **THEN** lanza `ForbiddenError` con mensaje **genérico** (`"Forbidden"`) — NO revela si el motivo es falta de membresía o falta de rol (alineado con `forbidden-error-bien-definido`: el motivo exacto va a logs, nunca a la response). El mensaje MUST NOT contener el `project_id` solicitado ni el nombre del rol.
-- _Verificación pytest:_ `test_non_member_raises_forbidden` (assert `pytest.raises(ForbiddenError)`) y `test_non_member_message_does_not_leak` (assert que el mensaje no contiene `"proj-B"`)
+#### Scenario: usuario sin acceso a la colección recibe 403
 
-#### Scenario: usuario miembro del proyecto con rol adecuado recibe 200
+- **GIVEN** un usuario cuyo conjunto resuelto de colecciones accesibles contiene `col-A` y no `col-B`
+- **AND** se solicita acceso a `col-B`
+- **WHEN** se ejecuta la autorización
+- **THEN** lanza `ForbiddenError` con mensaje **genérico** (`"Forbidden"`) — NO revela si el motivo es falta de acceso o falta de permiso
+- **AND** el mensaje MUST NOT contener el identificador de la colección solicitada, el número de Nivel ni el nombre del permiso
+- _Verificación pytest:_ `test_non_member_raises_forbidden` y `test_non_member_message_does_not_leak` — tests EXISTENTES, **a reapuntar** (la propiedad probada sobrevive: colección fuera del conjunto → 403 genérico)
 
-- **GIVEN** `claims` con `project_ids=("proj-A",)` y `roles={"proj-A": "analyst"}`
-- **WHEN** se llama `rbac.authorize(claims, Action.READ, ProjectId("proj-A"))`
-- **THEN** NO lanza ninguna excepción (retorna `None`)
-- _Verificación pytest:_ `test_member_with_sufficient_role_no_exception` — assert no exception raised
+#### Scenario: usuario con la colección en su conjunto y el permiso requerido es autorizado
 
-#### Scenario: usuario con proyecto en project_ids pero sin entrada en roles recibe 403
+- **GIVEN** un usuario cuyo conjunto resuelto contiene `col-A`
+- **AND** cuyo sujeto tiene el permiso nombrado que la operación exige
+- **WHEN** se ejecuta la autorización sobre `col-A`
+- **THEN** NO lanza ninguna excepción
+- _Verificación pytest:_ `test_subject_with_grant_is_authorized` — reescribe `test_member_with_sufficient_role_no_exception`
 
-- **GIVEN** `claims` con `project_ids=("proj-A",)` pero `roles={}` (sin rol asignado en el proyecto)
-- **WHEN** se llama `rbac.authorize(claims, Action.READ, ProjectId("proj-A"))`
-- **THEN** lanza `ForbiddenError` (rol efectivo es `Role.NONE`, que no tiene permisos)
-- _Verificación pytest:_ `test_member_without_role_entry_raises_forbidden`
+#### Scenario: la colección está en el conjunto pero falta el permiso nombrado
 
----
-
-### Requirement: matriz-de-permisos-rol-accion
-
-`RbacService.authorize()` MUST aplicar la matriz `_PERMISSIONS` definida en `rbac.py` para verificar si el rol del usuario en el proyecto habilita la acción solicitada. La matriz es:
-
-| Rol | READ | WRITE | DELETE | ADMIN |
-|-----|------|-------|--------|-------|
-| `org_admin` | ✓ | ✓ | ✓ | ✓ |
-| `project_manager` | ✓ | ✓ | ✓ | ✗ |
-| `analyst` | ✓ | ✓ | ✗ | ✗ |
-| `qa` | ✓ | ✓ | ✗ | ✗ |
-| `viewer` | ✓ | ✗ | ✗ | ✗ |
-| `none` | ✗ | ✗ | ✗ | ✗ |
-
-#### Scenario: org_admin puede ejecutar todas las acciones
-
-- **GIVEN** `claims` con `roles={"proj-A": "org_admin"}` y miembro de `proj-A`
-- **WHEN** se llama `rbac.authorize(claims, action, ProjectId("proj-A"))` para cada acción en `[READ, WRITE, DELETE, ADMIN]`
-- **THEN** NONE de las llamadas lanza excepción
-- _Verificación pytest:_ `test_org_admin_all_actions_allowed` — parametrize con las 4 acciones
-
-#### Scenario: viewer solo puede READ
-
-- **GIVEN** `claims` con `roles={"proj-A": "viewer"}` y miembro de `proj-A`
-- **WHEN** se llama `rbac.authorize(claims, Action.READ, ProjectId("proj-A"))`
-- **THEN** NO lanza excepción
-- **WHEN** se llama `rbac.authorize(claims, action, ProjectId("proj-A"))` para `action` en `[WRITE, DELETE, ADMIN]`
-- **THEN** lanza `ForbiddenError` para cada una
-- _Verificación pytest:_ `test_viewer_read_allowed` y `test_viewer_write_delete_admin_forbidden` — parametrize
-
-#### Scenario: project_manager NO puede ejecutar ADMIN
-
-- **GIVEN** `claims` con `roles={"proj-A": "project_manager"}` y miembro de `proj-A`
-- **WHEN** se llama `rbac.authorize(claims, Action.ADMIN, ProjectId("proj-A"))`
+- **GIVEN** un usuario cuyo conjunto resuelto contiene `col-A`
+- **AND** cuyo sujeto NO tiene el permiso que la operación exige
+- **WHEN** se ejecuta la autorización sobre `col-A`
 - **THEN** lanza `ForbiddenError`
-- _Verificación pytest:_ `test_project_manager_admin_forbidden`
-
-#### Scenario: analyst puede READ y WRITE pero NO DELETE ni ADMIN
-
-- **GIVEN** `claims` con `roles={"proj-A": "analyst"}` y miembro de `proj-A`
-- **WHEN** se llama `rbac.authorize(claims, Action.READ, ProjectId("proj-A"))` y `rbac.authorize(claims, Action.WRITE, ProjectId("proj-A"))`
-- **THEN** NO lanzan excepción
-- **WHEN** se llama para `Action.DELETE` o `Action.ADMIN`
-- **THEN** lanza `ForbiddenError`
-- _Verificación pytest:_ `test_analyst_permissions` — parametrize
-
-#### Scenario: qa puede READ y WRITE pero NO DELETE ni ADMIN
-
-- **GIVEN** `claims` con `roles={"proj-A": "qa"}` y miembro de `proj-A`
-- **WHEN** se llama `rbac.authorize(claims, Action.READ, ProjectId("proj-A"))` y `rbac.authorize(claims, Action.WRITE, ProjectId("proj-A"))`
-- **THEN** NO lanzan excepción
-- **WHEN** se llama para `Action.DELETE` o `Action.ADMIN`
-- **THEN** lanza `ForbiddenError`
-- _Verificación pytest:_ `test_qa_permissions` — parametrize
-
-#### Scenario: rol none en ninguna acción tiene acceso
-
-- **GIVEN** `claims` con `roles={"proj-A": "none"}` y miembro de `proj-A`
-- **WHEN** se llama `rbac.authorize(claims, action, ProjectId("proj-A"))` para cualquier acción
-- **THEN** lanza `ForbiddenError`
-- _Verificación pytest:_ `test_role_none_all_actions_forbidden` — parametrize las 4 acciones
-
----
-
-### Requirement: cobertura-de-matriz-completa
-
-Los tests de `RbacService` MUST cubrir la **matriz completa** de combinaciones `rol × acción × resultado_esperado`. Esto garantiza que ningún cambio futuro en `_PERMISSIONS` pase desapercibido. Un test parametrizado con la matriz explícita es el mecanismo recomendado.
-
-#### Scenario: test parametrizado cubre todas las combinaciones de la matriz
-
-- **GIVEN** la matriz `_PERMISSIONS` en `rbac.py`
-- **WHEN** se corre `uv run pytest apps/backend/tests/unit/test_rbac_service.py -v`
-- **THEN** el output muestra tests para las 20 combinaciones (5 roles × 4 acciones) + escenarios de no-membresía
-- **AND** la cobertura de `rbac.py` es del 100% de ramas (`--cov=mobeats_kb.application.services.rbac --cov-report=term-missing`)
-- _Verificación:_ `uv run pytest apps/backend/tests/unit/test_rbac_service.py --cov=mobeats_kb.application.services.rbac --cov-fail-under=100` retorna código 0
-
----
+- _Verificación pytest:_ `test_collection_in_set_without_permission_is_forbidden` — reescribe `test_member_without_role_entry_raises_forbidden`
 
 ### Requirement: forbidden-error-bien-definido
 
-`ForbiddenError` MUST ser una excepción del dominio de aplicación (no una excepción de FastAPI ni de una librería externa). MUST ser catcheable en el middleware para retornar HTTP 403 con body JSON `{"detail": "Forbidden"}`. MUST NOT exponer detalles internos del usuario ni del rol en la response HTTP.
+`ForbiddenError` MUST ser una excepción del dominio de aplicación (no una excepción de FastAPI ni
+de una librería externa). MUST ser catcheable en el middleware para retornar HTTP 403 con body
+JSON `{"detail": "Forbidden"}`. MUST NOT exponer detalles internos del usuario, del Área, del
+Nivel ni del permiso denegado en la response HTTP.
+(Previously: la prohibición de fuga se enunciaba sobre "el rol"; el escenario usaba un usuario
+`viewer` intentando `Action.DELETE`.)
 
-> **FASE DE VERIFICACIÓN (NO confundir con B2.5).** Los dos escenarios HTTP de abajo (`test_forbidden_error_returns_403`, `test_403_body_does_not_leak_role_info`) ejercitan el **exception handler del middleware**, que es código de la **Fase 5 / B2.4** (`jwt-middleware`), NO de la Fase 1 / B2.5 (`RbacService` puro). En la Fase 1 NO existe app FastAPI ni handler — `RbacService.authorize` es lógica pura sin I/O. Estos escenarios están anclados en **tasks 5.2 (RED) y 5.3b (GREEN)** y MUST verificarse allí. El test de la Fase 1 que cubre la **no-fuga a nivel de dominio** es `test_forbidden_error_does_not_leak_role_or_action` (sobre `str(exc)`), que NO sustituye a los dos tests HTTP. Un verify de B2.5 NO debe declarar estos dos escenarios cubiertos.
+> **FASE DE VERIFICACIÓN (NO confundir con B2.5).** Los dos escenarios HTTP de abajo
+> (`test_forbidden_error_returns_403`, `test_403_body_does_not_leak_role_info`) ejercitan el
+> **exception handler del middleware**, que es código de la Fase 5 / B2.4 (`jwt-middleware`), NO de
+> la Fase 1 / B2.5. El test de la Fase 1 que cubre la no-fuga a nivel de dominio es
+> `test_forbidden_error_does_not_leak_role_or_action` (sobre `str(exc)`), que NO sustituye a los
+> dos tests HTTP. Un verify de B2.5 NO debe declarar estos dos escenarios cubiertos.
 
 #### Scenario: ForbiddenError se captura en el middleware como 403
 
-- **GIVEN** un handler que llama `rbac.authorize(claims, Action.WRITE, project_id)` con un rol insuficiente
+- **GIVEN** un handler cuya autorización falla por falta de permiso
 - **WHEN** el middleware captura `ForbiddenError`
-- **THEN** retorna HTTP 403 con body `{"detail": "Forbidden"}` (o mensaje equivalente, sin revelar el rol ni el recurso)
-- _Verificación pytest:_ `test_forbidden_error_returns_403` — app de test con endpoint que llama a `rbac.authorize` con mock que lanza `ForbiddenError`; assert `response.status_code == 403`
+- **THEN** retorna HTTP 403 con body `{"detail": "Forbidden"}` (o mensaje equivalente, sin revelar el sujeto ni el recurso)
+- _Verificación pytest:_ `test_forbidden_error_returns_403` — test EXISTENTE, sin cambios
 
-#### Scenario: ForbiddenError no expone información del rol en la response
+#### Scenario: ForbiddenError no expone el sujeto ni el permiso en la response
 
-- **GIVEN** un usuario `viewer` intentando `Action.DELETE`
+- **GIVEN** un usuario de `Tecnología` Nivel 2 al que se le deniega una operación que exige `gestionar_fuentes_propias`
 - **WHEN** el middleware retorna HTTP 403
-- **THEN** el body JSON NO contiene el nombre del rol (`"viewer"`) ni el nombre de la acción denegada (`"delete"`)
-- _Verificación pytest:_ `test_403_body_does_not_leak_role_info` — assert `"viewer" not in response.json().get("detail","")` y `"delete" not in response.json().get("detail","")`
+- **THEN** el body JSON NO contiene el nombre del área, el número del Nivel, el alias del Nivel ni el nombre del permiso denegado
+- _Verificación pytest:_ `test_403_body_does_not_leak_role_info` — test EXISTENTE, **a reescribir** manteniendo el nombre (la propiedad es la misma; cambian los literales que se asevera que NO aparecen)
+
+### Requirement: autorizacion-por-sujeto-y-permiso-nombrado
+
+La decisión de autorización MUST ser una función de `(sujeto, permiso nombrado) → bool`, donde el
+**sujeto** es una combinación Área+Nivel o el rol Admin, y el **permiso nombrado** es uno de los 5
+de plataforma o uno de los 6 de administración. La función MUST cumplir:
+
+1. **Dispersa y fail-closed**: la ausencia de una concesión MUST significar denegado. MUST NOT
+   existir un default permisivo ni un atajo por condición de administrador.
+2. **Sin jerarquía**: ningún permiso MUST implicar otro. Otorgar un permiso "más fuerte" MUST NOT
+   habilitar uno "más débil", porque no existe un orden entre ellos.
+3. **Sujetos disjuntos**: un permiso de administración MUST ser concedible solo al sujeto Admin, y
+   un permiso de plataforma solo a un sujeto Área+Nivel. Cruzarlos MUST rechazarse (§6.4: otorgar
+   "configurar roles y permisos de cualquier área" a un Nivel es una escalada de privilegios).
+4. **Lógica pura**: la resolución MUST NOT hacer I/O; recibe los grants ya cargados y decide.
+
+#### Scenario: sin fila de concesión, el permiso está denegado
+
+- **GIVEN** un sujeto sin ninguna concesión para el permiso `compartir_conversaciones`
+- **WHEN** se evalúa ese permiso
+- **THEN** el resultado es `false`
+- **AND** la operación correspondiente lanza `ForbiddenError`
+- _Verificación pytest:_ `test_subject_without_grant_row_is_forbidden` — reescribe `test_role_none_all_actions_forbidden` (preserva la propiedad fail-closed que ese test verificaba)
+
+#### Scenario: un permiso no implica ningún otro
+
+- **GIVEN** un sujeto con `compartir_conversaciones` en `true` y los otros 4 permisos de plataforma sin fila
+- **WHEN** se evalúan los 5 permisos
+- **THEN** solo `compartir_conversaciones` retorna `true`
+- **AND** los otros 4 retornan `false`
+- _Verificación pytest:_ `test_named_permissions_do_not_imply_each_other`
+
+#### Scenario: el sujeto Admin no obtiene permisos de plataforma por serlo
+
+- **GIVEN** el sujeto Admin con los 6 permisos de administración en `true`
+- **WHEN** se evalúa un permiso de plataforma de Miembro sobre ese sujeto
+- **THEN** el resultado es `false` (los ejes son disjuntos, §6.5.6 resolución 2)
+- _Verificación pytest:_ `test_admin_subject_does_not_hold_member_platform_permissions`
+
+#### Scenario: el Admin tiene los 6 permisos de administración por default
+
+- **GIVEN** una instalación recién sembrada
+- **WHEN** se evalúan los 6 permisos de administración sobre el sujeto Admin
+- **THEN** los 6 retornan `true`
+- _Verificación pytest:_ `test_admin_subject_holds_every_admin_permission_by_default` — hereda la intención de `test_org_admin_all_actions_allowed`
+
+#### Scenario: la resolución no hace I/O
+
+- **GIVEN** la función de resolución de permisos
+- **WHEN** se la invoca con los grants pasados como argumento y sin conexión a base
+- **THEN** decide sin abrir conexión ni ejecutar ninguna query
+- _Verificación pytest:_ `test_permission_resolution_is_pure_without_io`
+
+### Requirement: cobertura-de-la-resolucion-de-permisos
+
+Los tests de la resolución de permisos MUST cubrir la **matriz completa** de combinaciones
+`(tipo de sujeto × permiso × presencia/ausencia de concesión)`, de modo que ningún cambio futuro
+en la tabla de grants o en la función de resolución pase desapercibido. Un test parametrizado con
+la matriz explícita es el mecanismo recomendado. La cobertura de ramas del módulo de resolución
+MUST ser del 100% y el gate MUST NOT relajarse respecto del que protegía a `rbac.py`.
+
+**La cobertura por porcentaje MUST NOT considerarse suficiente por sí sola**: el módulo de
+resolución es una frontera de seguridad, así que MUST cubrirse con mutación (regla de `CLAUDE.md`:
+mutación obligatoria donde el código es un guard o una frontera de seguridad).
+
+#### Scenario: el test parametrizado cubre los dos tipos de sujeto y los 11 permisos
+
+- **GIVEN** los 5 permisos de plataforma y los 6 de administración
+- **WHEN** se corre la suite unitaria de resolución de permisos
+- **THEN** existen casos para cada permiso con concesión presente y con concesión ausente, para el tipo de sujeto que corresponde
+- **AND** existen casos de cruce rechazado (permiso de administración sobre sujeto Área+Nivel y viceversa)
+- _Verificación pytest:_ `test_permission_matrix_is_fully_parametrized` — reemplaza `test_parametrized_covers_all_matrix_combinations`
+
+#### Scenario: la cobertura de ramas del módulo de resolución es del 100%
+
+- **GIVEN** el módulo de resolución de permisos
+- **WHEN** se corre la suite con `--cov` sobre ese módulo y `--cov-fail-under=100`
+- **THEN** el comando retorna código 0
+- _Verificación:_ gate de CI, hereda el de `cobertura-de-matriz-completa`
+
+#### Scenario: mutar la denegación por defecto mata al menos un test
+
+- **GIVEN** la función de resolución
+- **WHEN** se muta el retorno por defecto de `false` a `true` para un permiso sin concesión
+- **THEN** al menos un test falla
+- _Verificación:_ ronda de mutación sobre el módulo de resolución, corrida **al final**, contra el código que se embarca

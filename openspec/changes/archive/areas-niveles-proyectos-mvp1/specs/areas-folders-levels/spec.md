@@ -1,0 +1,196 @@
+# Spec: areas-folders-levels
+
+> **Capability nueva.** No existe spec previo, así que este archivo es un spec completo, no un
+> delta. Trazabilidad: `docs/requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md`
+> §1 (modelo y reglas), UC-A1/A2/A3, §3 (niveles fijos, alias), §6.3.4 y §6.5.6.
+> **Fuera de alcance declarado:** la integración real con Google Drive (adapter, validación del
+> link de UC-A2, detección de cambios, ruta relativa §7.1). Las 3 carpetas se crean **sin
+> vincular**, que §1 declara estado válido.
+
+## Purpose
+
+Modela el eje organizacional del MVP1: Áreas, sus sub-áreas informativas, sus 3 carpetas fijas de
+sensibilidad (P/R/C) y sus 3 Niveles fijos. Es la estructura sobre la que `level-access-grants`
+resuelve el acceso y sobre la que `general-query-scope` computa el scope de consulta.
+
+## Requirements
+
+### Requirement: area-con-tres-carpetas-y-tres-niveles-creados-automaticamente
+
+Dar de alta un Área MUST requerir únicamente su nombre. La creación MUST generar automáticamente,
+en la misma transacción, **exactamente 3 carpetas** con sensibilidad `Público interno`,
+`Restringido` y `Confidencial`, y **exactamente 3 Niveles** numerados 1, 2 y 3. Las carpetas MUST
+nacer **sin vincular** a Drive y los Niveles MUST nacer **sin permisos configurados**. El nombre
+del Área MUST ser único dentro de la organización.
+
+#### Scenario: el alta de un área crea 3 carpetas y 3 niveles
+
+- **GIVEN** una organización sin el área `Tecnología`
+- **WHEN** un Admin crea el área enviando solo el nombre `Tecnología`
+- **THEN** la respuesta es exitosa y el área queda creada
+- **AND** existen exactamente 3 carpetas asociadas, una por cada sensibilidad `P`, `R` y `C`
+- **AND** existen exactamente 3 niveles asociados, numerados 1, 2 y 3
+- **AND** ninguna carpeta tiene vínculo de Drive y ningún nivel tiene grants de acceso
+- _Verificación pytest:_ `test_create_area_creates_three_folders_and_three_levels` — comparte
+  propiedad con `test_post_areas_creates_area_with_three_folders_and_three_levels`
+  (`test_areas_write_surface.py`): mismo escenario (3 carpetas P/R/C sin vincular, 3 niveles 1-2-3
+  sin grants), verificado ahí contra el contrato HTTP
+
+#### Scenario: las carpetas de un área no se agregan, quitan ni renombran
+
+- **GIVEN** un área existente con sus 3 carpetas
+- **WHEN** se intenta crear una cuarta carpeta, borrar una de las 3, o cambiar su sensibilidad vía API
+- **THEN** la operación es rechazada con un error explícito
+- **AND** el área sigue teniendo exactamente 3 carpetas con las sensibilidades originales
+- _Verificación pytest:_ `test_area_folders_are_fixed_and_immutable` — **a crear**
+
+#### Scenario: el alta falla completa si el nombre está repetido
+
+- **GIVEN** una organización que ya tiene el área `Tecnología`
+- **WHEN** un Admin intenta crear otra área con el mismo nombre
+- **THEN** la operación es rechazada
+- **AND** no queda ninguna carpeta ni nivel huérfano de ese intento
+- _Verificación pytest:_ `test_duplicate_area_name_rejected_without_partial_rows` — comparte
+  propiedad con `test_post_areas_duplicate_name_returns_409_without_orphan_rows`
+  (`test_areas_write_surface.py`): verifica el 409 y que el conteo de áreas, niveles y carpetas
+  no cambió
+
+---
+
+### Requirement: carpeta-sin-vincular-no-es-estado-de-error
+
+Una carpeta sin vínculo de Drive MUST considerarse un estado **válido**: MUST NOT bloquear la
+creación del área, la configuración de permisos ni la consulta. El sistema simplemente no
+encuentra contenido en esa carpeta. La UI MUST NOT usar color de error ni de advertencia para el
+conteo de carpetas vinculadas (§6.2, contradicción 4). MUST NOT existir validación cruzada entre
+"acceso otorgado" y "carpeta vinculada": otorgar acceso a una carpeta sin vincular MUST ser
+posible y MUST NOT emitir advertencia en la matriz de permisos (§3).
+
+#### Scenario: consultar un área con carpetas sin vincular no falla
+
+- **GIVEN** un área cuyas 3 carpetas están sin vincular
+- **AND** un usuario cuyo Nivel tiene acceso a `P` en esa área
+- **WHEN** el usuario consulta sobre esa área
+- **THEN** la respuesta es exitosa con 0 chunks recuperados
+- **AND** NO se devuelve un 4xx ni un 500
+- _Verificación pytest:_ `test_query_area_with_unlinked_folders_returns_empty_not_error` — **a crear**
+
+#### Scenario: se puede otorgar acceso a una carpeta sin vincular
+
+- **GIVEN** un área con la carpeta `Confidencial` sin vincular
+- **WHEN** un Admin otorga acceso `C` a un Nivel de esa área
+- **THEN** la operación es exitosa
+- **AND** la respuesta NO contiene ninguna advertencia ni bloqueo por el vínculo faltante
+- _Verificación pytest:_ `test_grant_on_unlinked_folder_is_allowed_without_warning` — **a crear**
+
+#### Scenario: el conteo de carpetas vinculadas no se pinta como error
+
+- **GIVEN** la lista de áreas con un área en `0 de 3` carpetas vinculadas
+- **WHEN** se renderiza la fila
+- **THEN** el indicador NO usa el token de color de error ni el de advertencia del design system
+- _Verificación vitest:_ `unlinked folder count is not rendered with an error token` — **a crear** en el test del componente de lista de áreas
+
+---
+
+### Requirement: subareas-son-informativas
+
+Las sub-áreas MUST ser un dato informativo: MUST NOT filtrar contenido, MUST NOT participar de
+ninguna decisión de acceso y su alta o edición MUST NOT disparar lógica de permisos. Un Admin MUST
+poder crear y **editar** el nombre de una sub-área (UC-A3).
+
+#### Scenario: crear o editar una sub-área no cambia ningún acceso
+
+- **GIVEN** un usuario con un conjunto conocido de accesos resueltos
+- **WHEN** un Admin crea una sub-área y luego le edita el nombre
+- **THEN** el conjunto de accesos resueltos del usuario es idéntico antes y después
+- _Verificación pytest:_ `test_subarea_crud_does_not_change_resolved_access` — **a crear**
+
+#### Scenario: la sub-área no participa del filtro de recuperación
+
+- **GIVEN** dos usuarios de la misma área y el mismo Nivel, con sub-áreas distintas
+- **WHEN** ambos hacen la misma consulta sobre esa área
+- **THEN** el conjunto de chunks recuperados es el mismo para los dos
+- _Verificación pytest:_ `test_subarea_does_not_filter_retrieval` — **a crear**
+
+---
+
+### Requirement: nivel-con-nombre-fijo-y-alias-editable
+
+Los Niveles 1, 2 y 3 MUST existir automáticamente en toda área y MUST NOT poder crearse ni
+eliminarse. El **número** (1/2/3) MUST ser la identidad estable del Nivel. El **nombre** del Nivel
+MUST derivarse del número y MUST ser de solo lectura (§6.3.4, resuelto). El **alias** MUST ser
+opcional y editable, MUST NOT tener efecto funcional, y MUST usarse únicamente como dato de apoyo
+en el selector de nivel del alta de usuario (UC-R1).
+
+La configuración de cada Nivel MUST ser **100% independiente por área**: el Nivel 1 de un área
+MUST NOT heredar ni compartir configuración con el Nivel 1 de otra.
+
+#### Scenario: el nombre del nivel no es editable
+
+- **GIVEN** el Nivel 1 del área `Tecnología`
+- **WHEN** se intenta cambiar su nombre vía API
+- **THEN** la operación es rechazada con un error explícito
+- **AND** el nombre sigue derivándose del número
+- _Verificación pytest:_ `test_level_name_is_read_only` (`test_areas_write_surface.py`)
+
+#### Scenario: editar el alias no cambia ningún acceso ni ninguna referencia
+
+- **GIVEN** el Nivel 1 de `Tecnología` con usuarios asignados y grants configurados
+- **WHEN** un Admin le pone el alias `Gerente`
+- **THEN** los usuarios asignados y los grants siguen resolviendo igual
+- **AND** la clave del Nivel sigue siendo el número 1
+- _Verificación pytest:_ `test_level_alias_has_no_functional_effect` (`test_areas_write_surface.py`)
+
+#### Scenario: la configuración del Nivel 1 es independiente entre áreas
+
+- **GIVEN** las áreas `Tecnología` y `Marketing`, ambas con su Nivel 1
+- **WHEN** un Admin otorga acceso `C` al Nivel 1 de `Tecnología`
+- **THEN** el Nivel 1 de `Marketing` sigue sin acceso `C`
+- _Verificación pytest:_ `test_level_config_is_independent_per_area` (`test_areas_write_surface.py`)
+
+#### Scenario: los niveles no se pueden crear ni eliminar
+
+- **GIVEN** un área con sus 3 niveles
+- **WHEN** se intenta crear un Nivel 4 o eliminar el Nivel 2 vía API
+- **THEN** la operación es rechazada
+- _Verificación pytest:_ `test_levels_cannot_be_created_or_deleted` (`test_areas_write_surface.py`)
+
+---
+
+### Requirement: la-pantalla-de-acceso-a-otras-areas-escala-a-cien-areas
+
+La configuración de "Acceso a otras áreas" MUST soportar del orden de **100 áreas** sin obligar a
+recorrer la lista completa. La tabla MUST ofrecer **búsqueda** por nombre de área y **paginación**,
+y el estado por defecto de un Nivel recién creado MUST ser **explícito**: sin acceso a ninguna otra
+área (ausencia de fila, ver `level-access-grants`).
+
+> **El diseño de esta pantalla NO existe en el Figma V2.** §6.3.1 lo deja abierto y la propuesta lo
+> declara trabajo de diseño pendiente. Este requirement fija la **propiedad funcional** exigible;
+> la disposición visual queda bloqueada hasta que exista diseño. La implementación de la UI MUST NOT
+> asumir un layout: lo que MUST cumplirse es el comportamiento de los escenarios de abajo.
+
+#### Scenario: la tabla no carga las 100 áreas de una vez
+
+- **GIVEN** una organización con 100 áreas
+- **WHEN** un Admin abre la configuración de un Nivel
+- **THEN** la tabla de "Acceso a otras áreas" muestra una página acotada, no las 100 filas
+- **AND** existe un control de paginación
+- _Verificación vitest:_ `renders a paginated page instead of all 100 areas` — comparte propiedad
+  con `test_content_access_matrix_renders_other_areas_paginated`
+  (`ContentAccessMatrix.test.tsx`): con 45 áreas y `pageSize=20` renderiza "página 1 de 3", no las
+  45 filas
+
+#### Scenario: la búsqueda filtra por nombre de área
+
+- **GIVEN** la tabla con 100 áreas
+- **WHEN** el Admin escribe `Comercial` en la búsqueda
+- **THEN** solo se listan las áreas cuyo nombre coincide
+- _Verificación vitest:_ `search filters the other-areas table by name` — **a crear**
+
+#### Scenario: un Nivel nuevo arranca sin acceso a ninguna otra área
+
+- **GIVEN** un área recién creada
+- **WHEN** se consultan los accesos de su Nivel 2
+- **THEN** el conjunto de accesos a otras áreas es vacío
+- **AND** no existe ninguna fila de grant para ese Nivel
+- _Verificación pytest:_ comparte propiedad con `test_get_level_config_returns_defaults_for_a_fresh_level` (`test_roles_permissions_write_surface.py`): `other_areas == []` para un Nivel recién creado es exactamente "sin acceso a ninguna otra área, ausencia de fila".

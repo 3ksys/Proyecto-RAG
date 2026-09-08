@@ -99,6 +99,10 @@ export interface ConversationMockOptions {
     title: string;
     updated_at: string;
     message_count: number;
+    project_id?: string | null;
+    scope_kind?: "general" | "area";
+    area_id?: string | null;
+    area_name?: string | null;
   }>;
   turns?: Array<{
     id: string;
@@ -151,6 +155,10 @@ export async function mockConversationEndpoints(
         title,
         updated_at: new Date().toISOString(),
         message_count: 0,
+        project_id: null,
+        scope_kind: "general",
+        area_id: null,
+        area_name: null,
       },
     ],
     turns = [],
@@ -194,6 +202,10 @@ export async function mockConversationEndpoints(
     }
 
     if (isDetail) {
+      // scope_kind/area_id mirror the matching row in `conversations` when one
+      // exists (same id), defaulting to General — matches the real contract
+      // widened for general-query-scope §el-scope-de-conversacion-es-un-valor-persistido.
+      const ownRow = conversations.find((c) => c.id === conversationId);
       await route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -201,6 +213,8 @@ export async function mockConversationEndpoints(
           id: conversationId,
           title,
           updated_at: new Date().toISOString(),
+          scope_kind: ownRow?.scope_kind ?? "general",
+          area_id: ownRow?.area_id ?? null,
           turns,
         }),
       });

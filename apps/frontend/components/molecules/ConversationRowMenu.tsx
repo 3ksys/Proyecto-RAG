@@ -96,6 +96,21 @@ export interface ConversationRowMenuProps {
   onShare: () => void;
   /** Called when "Eliminar" is activated. Same closing contract as onRename. */
   onDelete: () => void;
+  /**
+   * Whether the caller's subject holds the named permission
+   * `compartir_conversaciones` (level-access-grants
+   * §gating-de-controles-por-permiso-en-dos-capas, UC-R5).
+   *
+   * `false` MUST NOT render "Compartir" AT ALL -- not disabled, not
+   * CSS-hidden, per the requirement's own wording ("no debe estar disponible
+   * en la UI"). REQUIRED and not optional, same reasoning as `projectId`
+   * above: an optional prop a caller forgot to pass would default to
+   * `undefined`, which is falsy and would silently hide the action for every
+   * row rather than fail loud. The caller resolves the permission itself
+   * (`useCan("compartir_conversaciones")`) and passes the boolean down, so
+   * this component keeps its "no hooks" contract.
+   */
+  canShare: boolean;
 }
 
 const MENU_ITEM_BASE_CLASSES =
@@ -111,6 +126,7 @@ export function ConversationRowMenu({
   onRemoveFromProject,
   onShare,
   onDelete,
+  canShare,
 }: ConversationRowMenuProps) {
   return (
     <div
@@ -164,15 +180,24 @@ export function ConversationRowMenu({
           Quitar del proyecto
         </button>
       )}
-      <button
-        type="button"
-        role="menuitem"
-        onClick={onShare}
-        className={`${MENU_ITEM_BASE_CLASSES} text-popover-foreground`}
-      >
-        <Share2 className="h-4 w-4" aria-hidden="true" />
-        Compartir
-      </button>
+      {/*
+        level-access-grants §gating-de-controles-por-permiso-en-dos-capas
+        (UC-R5): `compartir_conversaciones` off MUST NOT render this control
+        at all -- not disabled, not CSS-hidden. `canShare` is REQUIRED so a
+        caller cannot forget to resolve the permission and get a silently
+        hidden action instead of a type error.
+      */}
+      {canShare && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={onShare}
+          className={`${MENU_ITEM_BASE_CLASSES} text-popover-foreground`}
+        >
+          <Share2 className="h-4 w-4" aria-hidden="true" />
+          Compartir
+        </button>
+      )}
       <button
         type="button"
         role="menuitem"

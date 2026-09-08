@@ -297,11 +297,22 @@ class AuthorizedScope:
         scope: el scope resuelto — un area concreta, o General.
         collection_ids: las colecciones que este request puede leer. Vacio
             significa 0 chunks, NUNCA "sin filtro".
+        profile: el ``AccessProfile`` YA resuelto para autorizar este mismo
+            request (``profile.is_admin``, ``platform_permissions``,
+            ``admin_permissions``). ``_dep`` lo recibia via
+            ``Depends(get_current_access_profile)`` y lo usaba para llamar
+            ``rbac.authorize_scope(...)`` pero lo DESCARTABA aca — un handler
+            que necesitara, por ejemplo, gatear un campo de respuesta por un
+            permiso de plataforma (``ver_consumo``) no tenia forma de
+            alcanzarlo sin volver a resolver el perfil, una SEGUNDA fuente de
+            la misma verdad que este objeto existe para evitar (mismo
+            argumento que ``collection_ids`` arriba).
     """
 
     claims: Claims
     scope: ConversationScope
     collection_ids: tuple[str, ...]
+    profile: AccessProfile
 
 
 async def _resolve_conversation_scope(request: Request) -> ConversationScope:
@@ -438,7 +449,9 @@ def require_scope(permission: str | None = None) -> Callable[..., Awaitable[Auth
             raise ForbiddenError("Forbidden")
         scope = await _resolve_conversation_scope(request)
         collection_ids = rbac.authorize_scope(profile=profile, scope=scope, permission=permission)
-        return AuthorizedScope(claims=claims, scope=scope, collection_ids=collection_ids)
+        return AuthorizedScope(
+            claims=claims, scope=scope, collection_ids=collection_ids, profile=profile
+        )
 
     return _dep
 

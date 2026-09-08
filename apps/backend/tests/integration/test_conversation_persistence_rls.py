@@ -1637,3 +1637,128 @@ async def test_list_projection_project_id_is_null_when_ungrouped_and_set_when_gr
         f"the ungrouped projection MUST carry None — the field is NULLABLE and reflects the row; "
         f"got {by_id[loose].project_id!r}"
     )
+
+
+async def test_list_projection_keeps_general_conversations_with_a_null_area_name(
+    app_conn: AsyncConnection, owner_conn: AsyncConnection
+) -> None:
+    """spec §Scenario: una conversación General aparece en el listado, con area_name nulo.
+
+    Control of the ``LEFT``: it is the only scenario an ``INNER JOIN`` CANNOT
+    pass, and its failure mode is that the General row is MISSING — not that it
+    is present with a wrong value. A key-enumeration assertion alone cannot see
+    a row that never arrived, so this test counts rows.
+    """
+    area = str(uuid.uuid4())
+    owner = f"auth0|areaproj-{uuid.uuid4()}"
+    area_scoped = str(uuid.uuid4())
+    general = str(uuid.uuid4())
+
+    async with owner_conn.begin():
+        await owner_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A}
+        )
+        await owner_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner}
+        )
+        await owner_conn.execute(
+            sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :name)"),
+            {"id": area, "org": ORG_A, "name": f"Area {area[:8]}"},
+        )
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO conversations "
+                "(id, org_id, owner_user_id, title, scope_kind, area_id, updated_at) "
+                "VALUES (:id, :org, :sub, 'area scoped', 'area', CAST(:area AS uuid), now())"
+            ),
+            {"id": area_scoped, "org": ORG_A, "sub": owner, "area": area},
+        )
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO conversations "
+                "(id, org_id, owner_user_id, title, scope_kind, area_id, updated_at) "
+                "VALUES (:id, :org, :sub, 'general', 'general', NULL, "
+                "now() - interval '1 hour')"
+            ),
+            {"id": general, "org": ORG_A, "sub": owner},
+        )
+
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, owner, PROJECT_A1))
+        rows = await PostgresConversationRepository(app_conn).list_own(project_id=None, limit=20)
+
+    by_id = {row.id: row for row in rows}
+    assert set(by_id) == {area_scoped, general}, (
+        f"an INNER JOIN would silently drop the General row instead of merely leaving its label "
+        f"unset; both rows MUST be present. Got {sorted(by_id)!r}"
+    )
+    assert by_id[area_scoped].scope_kind == "area"
+    assert by_id[area_scoped].area_id == area
+    assert by_id[area_scoped].area_name == f"Area {area[:8]}", (
+        f"the area row MUST resolve the real area name via the join; got "
+        f"{by_id[area_scoped].area_name!r}"
+    )
+    assert by_id[general].scope_kind == "general"
+    assert by_id[general].area_id is None
+    assert by_id[general].area_name is None, (
+        f"the General row MUST carry area_name=None, not a fabricated label; got "
+        f"{by_id[general].area_name!r}"
+    )
+
+
+async def test_list_projection_area_name_follows_the_area_rename_without_backfill(
+    app_conn: AsyncConnection, owner_conn: AsyncConnection
+) -> None:
+    """spec §Scenario: renombrar un área se ve en la lectura siguiente, sin backfill.
+
+    Positive control that the name is resolved by the JOIN rather than copied
+    onto the conversation row at write time: an implementation that copies the
+    name at creation would pass the previous scenario identically and only fail
+    here, after the rename.
+    """
+    area = str(uuid.uuid4())
+    owner = f"auth0|arearename-{uuid.uuid4()}"
+    conversation_id = str(uuid.uuid4())
+
+    async with owner_conn.begin():
+        await owner_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A}
+        )
+        await owner_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner}
+        )
+        await owner_conn.execute(
+            sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, 'Tecnología')"),
+            {"id": area, "org": ORG_A},
+        )
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO conversations "
+                "(id, org_id, owner_user_id, title, scope_kind, area_id) "
+                "VALUES (:id, :org, :sub, 'renamed area probe', 'area', CAST(:area AS uuid))"
+            ),
+            {"id": conversation_id, "org": ORG_A, "sub": owner, "area": area},
+        )
+
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, owner, PROJECT_A1))
+        before = await PostgresConversationRepository(app_conn).list_own(project_id=None, limit=20)
+    assert {r.id: r.area_name for r in before}[conversation_id] == "Tecnología"
+
+    async with owner_conn.begin():
+        await owner_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A}
+        )
+        await owner_conn.execute(
+            sa.text("UPDATE areas SET name = 'Tecnología y Datos' WHERE id = CAST(:id AS uuid)"),
+            {"id": area},
+        )
+
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, owner, PROJECT_A1))
+        after = await PostgresConversationRepository(app_conn).list_own(project_id=None, limit=20)
+
+    assert {r.id: r.area_name for r in after}[conversation_id] == "Tecnología y Datos", (
+        "the SAME row MUST reflect the rename on the very next read — resolved via the "
+        "join, never backfilled onto conversations"
+    )

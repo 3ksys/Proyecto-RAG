@@ -59,6 +59,9 @@ const MOCK_CONVERSATIONS: Conversation[] = [
     updated_at: "2026-08-21T12:00:00Z",
     message_count: 3,
     project_id: null,
+    scope_kind: "general",
+    area_id: null,
+    area_name: null,
   },
   {
     id: "conv-2",
@@ -66,6 +69,9 @@ const MOCK_CONVERSATIONS: Conversation[] = [
     updated_at: "2026-08-20T09:00:00Z",
     message_count: 1,
     project_id: null,
+    scope_kind: "general",
+    area_id: null,
+    area_name: null,
   },
 ];
 

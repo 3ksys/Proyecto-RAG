@@ -560,11 +560,19 @@ def test_put_platform_permissions_rejects_an_incomplete_body(make_client: Any) -
 def test_put_admin_permissions_disables_for_every_admin(
     make_client: Any, owner_engine: AsyncEngine, seeded_org: str
 ) -> None:
-    """Shares its property with
-    ``test_disabled_admin_permission_blocks_the_action_for_all_admins``: the
-    row this writes is ``subject_kind = 'admin'`` with no per-user column, so
-    "every admin" is a structural fact about the row, verified the same way
-    as B-BE.2's sibling test.
+    """The row this writes is ``subject_kind = 'admin'`` with no per-user
+    column, so "every admin" is a structural fact about the ROW -- this test
+    verifies the write, not a 403 replayed end-to-end through a second real
+    admin.
+
+    This docstring used to open with "Shares its property with
+    ``test_disabled_admin_permission_blocks_the_action_for_all_admins``", a
+    test that exists in NO file of this repo. `READ-001` of the 4R caught the
+    same dangling name in `api-endpoints/spec.md`, and the errata there fixed
+    the spec only, leaving this copy -- the citation lived in two places and
+    the sweep found one. Seventh instance of the dangling-MUST class: the
+    typecheck catches a dangling import, nothing catches a dangling name in
+    prose.
     """
     client = make_client(_AREA_SETUP_PERMS)
 

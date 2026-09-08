@@ -7,6 +7,11 @@
 > reescribió, reordenó ni tradujo nada. El encabezado de operación delta
 > `## ADDED Requirements` pasa a `## Requirements` porque este archivo ya no es un delta.
 > **Secciones NO normativas de este archivo (son notas, NO requirements):** `Nota de testing (Strict TDD)` (antes de los requirements)
+>
+> **Modificado por `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07). **Renombro 3**: `tablas-usuarios-roles-proyectos` -> `tablas-usuarios-y-colecciones`; `politicas-rls-por-org-y-proyecto` -> `politicas-rls-por-org-y-coleccion`; `areas-y-projects-area-id-con-rls` -> `areas-y-collections-area-id-con-rls`. **Modifico 5**: `tablas-usuarios-y-colecciones`, `politicas-rls-por-org-y-coleccion`, `app-conecta-sin-bypassrls`, `aislamiento-cross-tenant`, `areas-y-collections-area-id-con-rls`. **Agrego 1**: `rls-en-las-tablas-nuevas-del-mvp1`. **Removio 1** (con Reason y Migration en el delta): `role-grants-alcance-polimorfico-org-area-collection-con-rls`.
+> Dos requirements pierden un escenario cada uno y los dos casos estan verificados contra el codigo: `politica RLS filtra projects por org_id` y `filtra project_roles por org_id` (verificadores `test_rls_projects_filtered_by_org_id` y `test_rls_project_roles_filtered_by_org`, **ninguno existe**) y `un grant de area no puede tener tambien collection_id` (verificador `test_area_grant_with_collection_id_also_set_is_rejected`, **no existe**; su tabla `role_grants` es la que este mismo delta retira con Reason/Migration).
+> Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/rls-multitenancy/spec.md`. Evidencia completa,
+> alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
 
 | Campo | Valor |
 |-------|-------|
@@ -35,43 +40,63 @@ Los tests de RLS son **tests de integración** (requieren Postgres real con RLS 
 
 ## Requirements
 
-### Requirement: tablas-usuarios-roles-proyectos
+### Requirement: tablas-usuarios-y-colecciones
 
-MUST existir las tablas `users`, `projects`, y `project_roles` en la base de datos `mobeats_kb`. El schema MUST mapear las entidades del dominio: `User` (`id`, `org_id`, `email`, `display_name`, `created_at`), `Project` (`id`, `org_id`, nombre), `ProjectRole` (`user_id`, `project_id`, `role`). Las migraciones MUST ser reproducibles y versionadas (Alembic o equivalente).
+MUST existir las tablas `users` y `collections` en la base `mobeats_kb`. El schema MUST mapear las
+entidades del dominio: `User` (`id`, `org_id`, `email`, `display_name`, `created_at`) y
+`Collection` (`id`, `org_id`, nombre, `area_id`). Las tablas `projects` y `project_roles` MUST NOT
+existir con esa semántica: `projects` se renombra a `collections` y `project_roles` se retira. El
+nombre `projects` MUST quedar libre para el agrupador personal del MVP1 (ver capability
+`personal-projects`). Las migraciones MUST ser reproducibles y versionadas (Alembic). El rename
+MUST ir en **una sola migración**, sin expand-contract ni vistas de compatibilidad, porque no hay
+datos productivos.
+(Previously: exigía `users`, `projects` y `project_roles`, con un scenario que contaba exactamente
+3 filas en `pg_tables` para esos tres nombres.)
 
 #### Scenario: tablas existen tras ejecutar las migraciones
 
-- **GIVEN** la base de datos `mobeats_kb` con las migraciones aplicadas (`uv run alembic upgrade head` o equivalente)
+- **GIVEN** la base `mobeats_kb` con las migraciones aplicadas (`uv run alembic upgrade head`)
 - **WHEN** se consulta el catálogo de tablas
-- **THEN** `SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename IN ('users','projects','project_roles')` retorna exactamente 3 filas
-- _Verificación pytest:_ `test_tables_exist_after_migration` — conectar a Postgres de test, apply migration, assert 3 tablas presentes
+- **THEN** `SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename IN ('users','collections')` retorna exactamente 2 filas
+- _Verificación pytest:_ `test_tables_exist_after_migration` — test EXISTENTE en `apps/backend/tests/integration/test_rls_multitenancy.py`, **a modificar** (hoy asevera 3 filas con los nombres viejos)
+
+#### Scenario: los nombres viejos ya no existen
+
+- **GIVEN** las migraciones aplicadas
+- **WHEN** se consulta el catálogo de tablas
+- **THEN** `SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename IN ('project_roles','projects')` retorna `0`
+- _Verificación pytest:_ `test_legacy_project_tables_are_gone` (`test_rls_multitenancy.py:312`) — test EXISTENTE
 
 #### Scenario: estructura de users coincide con la entidad User del dominio
 
 - **GIVEN** la tabla `users` creada
 - **WHEN** se inspecciona su DDL
 - **THEN** tiene columnas: `id UUID PRIMARY KEY`, `org_id UUID NOT NULL`, `email TEXT NOT NULL UNIQUE`, `display_name TEXT NOT NULL`, `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`
-- _Verificación pytest:_ `test_users_table_schema` — `SELECT column_name, data_type FROM information_schema.columns WHERE table_name='users'`; assert columnas y tipos
+- _Verificación pytest:_ `test_users_table_schema` — test EXISTENTE, sin cambios
 
-#### Scenario: estructura de project_roles mapea la entidad ProjectRole
+#### Scenario: collections conserva la forma que tenía projects
 
-- **GIVEN** la tabla `project_roles` creada
+- **GIVEN** la tabla `collections` creada por la migración de rename
 - **WHEN** se inspecciona su DDL
-- **THEN** tiene columnas: `user_id UUID REFERENCES users(id)`, `project_id UUID REFERENCES projects(id)`, `role TEXT NOT NULL CHECK(role IN ('org_admin','project_manager','analyst','qa','viewer','none'))`, y PK compuesta `(user_id, project_id)`
-- _Verificación pytest:_ `test_project_roles_table_schema` — assert columnas, FK y CHECK constraint presentes
+- **THEN** tiene `id UUID`, `org_id UUID NOT NULL`, `area_id UUID NULL` con FK compuesta `(area_id, org_id)`, y la clave compuesta `(id, org_id)` que sostiene las FKs compuestas de las tablas hijas
+- _Verificación pytest:_ `test_collections_table_schema` (`test_rls_multitenancy.py:394`) — test EXISTENTE (hereda la intención de `test_project_roles_table_schema`, que se retira)
 
----
+### Requirement: politicas-rls-por-org-y-coleccion
 
-### Requirement: politicas-rls-por-org-y-proyecto
+MUST habilitarse Row-Level Security (`ALTER TABLE ... ENABLE ROW LEVEL SECURITY`) en las tablas
+`users` y `collections`. MUST existir políticas RLS que filtren por `org_id` usando el GUC de
+sesión (`current_setting('app.current_org_id', true)`). Las políticas MUST NOT cambiar de
+predicado respecto de las que protegían `projects`: solo cambian el nombre de la tabla y el de la
+policy (`tenant_isolation_projects` → `tenant_isolation_collections`).
+(Previously: exigía RLS en `users`, `projects` y `project_roles`, con una política adicional por
+`project_id`/`org_id` sobre `project_roles`.)
 
-MUST habilitarse Row-Level Security (`ALTER TABLE ... ENABLE ROW LEVEL SECURITY`) en las tablas `users`, `projects`, y `project_roles`. MUST existir políticas RLS que filtren por `org_id` (para `users` y `projects`) y por `project_id`/`org_id` (para `project_roles`). Las políticas MUST usar GUC de sesión (`current_setting('app.current_org_id', true)`) para obtener el tenant actual.
-
-#### Scenario: RLS está habilitado en las tres tablas
+#### Scenario: RLS está habilitado en las dos tablas
 
 - **GIVEN** las migraciones aplicadas
-- **WHEN** se consulta `pg_tables` o `pg_class`
-- **THEN** `SELECT tablename, rowsecurity FROM pg_tables WHERE tablename IN ('users','projects','project_roles')` muestra `rowsecurity = t` para las 3 tablas
-- _Verificación pytest:_ `test_rls_enabled_on_tenant_tables` — assert `rowsecurity` es `true` para las 3 tablas
+- **WHEN** se consulta `pg_tables`
+- **THEN** `SELECT tablename, rowsecurity FROM pg_tables WHERE tablename IN ('users','collections')` muestra `rowsecurity = t` para las 2 tablas
+- _Verificación pytest:_ `test_rls_enabled_on_tenant_tables` — test EXISTENTE, **a modificar** (hoy asevera 3 tablas)
 
 #### Scenario: política RLS filtra users por org_id
 
@@ -79,45 +104,36 @@ MUST habilitarse Row-Level Security (`ALTER TABLE ... ENABLE ROW LEVEL SECURITY`
 - **AND** la conexión de la app configurada con `SET app.current_org_id = 'org-1'`
 - **WHEN** se ejecuta `SELECT id FROM users` con el rol de app (sin BYPASSRLS)
 - **THEN** retorna SOLO el usuario de `org-1` (el de `org-2` NO aparece)
-- _Verificación pytest:_ `test_rls_users_filtered_by_org_id`
+- _Verificación pytest:_ `test_rls_users_filtered_by_org_id` — test EXISTENTE, sin cambios
 
-#### Scenario: política RLS filtra projects por org_id
+#### Scenario: política RLS filtra collections por org_id
 
-- **GIVEN** dos proyectos en `org-1` y un proyecto en `org-2`
+- **GIVEN** dos collections en `org-1` y una en `org-2`
 - **AND** sesión con `SET app.current_org_id = 'org-1'`
-- **WHEN** se ejecuta `SELECT id FROM projects` con el rol de app
-- **THEN** retorna los 2 proyectos de `org-1` y NO el de `org-2`
-- _Verificación pytest:_ `test_rls_projects_filtered_by_org_id`
-
-#### Scenario: política RLS filtra project_roles por org_id del proyecto
-
-- **GIVEN** roles de proyecto para usuarios de `org-1` y `org-2`
-- **AND** sesión con `SET app.current_org_id = 'org-1'`
-- **WHEN** se ejecuta `SELECT * FROM project_roles` con el rol de app
-- **THEN** retorna SOLO los `project_roles` de proyectos que pertenecen a `org-1`
-- _Verificación pytest:_ `test_rls_project_roles_filtered_by_org`
-
----
+- **WHEN** se ejecuta `SELECT id FROM collections` con el rol de app
+- **THEN** retorna las 2 collections de `org-1` y NO la de `org-2`
+- _Verificación pytest:_ `test_rls_collections_filtered_by_org_id` (`test_rls_multitenancy.py:734`) — test EXISTENTE (reapuntado desde `test_rls_projects_filtered_by_org_id`)
 
 ### Requirement: app-conecta-sin-bypassrls
 
-El rol de base de datos con el que se conecta la aplicación (distinto del owner de las tablas) MUST tener `NOINHERIT` y MUST NOT tener `BYPASSRLS`. Esto garantiza que las políticas RLS se aplican a todas las queries de la app, cerrando el vector de fuga de R7.
+El rol de base de datos con el que se conecta la aplicación (distinto del owner de las tablas)
+MUST tener `NOINHERIT` y MUST NOT tener `BYPASSRLS`. Esto garantiza que las políticas RLS se
+aplican a todas las queries de la app, cerrando el vector de fuga de R7.
+(Previously: el scenario de ownership consultaba `('users','projects','project_roles')`.)
 
 #### Scenario: el rol de app no tiene BYPASSRLS
 
 - **GIVEN** el rol `mobeats_app` (o el nombre configurado) creado por las migraciones
 - **WHEN** se consulta los atributos del rol
 - **THEN** `SELECT rolbypassrls FROM pg_roles WHERE rolname = 'mobeats_app'` retorna `f` (false)
-- _Verificación pytest:_ `test_app_role_has_no_bypassrls` — assert `rolbypassrls == False`
+- _Verificación pytest:_ `test_app_role_has_no_bypassrls` — test EXISTENTE, sin cambios
 
-#### Scenario: el owner de las tablas (superuser o migration role) NO es el rol de app
+#### Scenario: el owner de las tablas NO es el rol de app
 
 - **GIVEN** el esquema de base de datos creado
 - **WHEN** se consulta el owner de las tablas
-- **THEN** `SELECT tableowner FROM pg_tables WHERE tablename IN ('users','projects','project_roles')` retorna un owner diferente al rol de app `mobeats_app`
-- _Verificación pytest:_ `test_table_owner_is_not_app_role`
-
----
+- **THEN** `SELECT tableowner FROM pg_tables WHERE tablename IN ('orgs','users','collections','level_area_access')` retorna, para las 4, un owner diferente al rol de app `mobeats_app`
+- _Verificación pytest:_ `test_table_owner_is_not_app_role` (`test_rls_multitenancy.py:691`) — test EXISTENTE, ya modificado. El conjunto NO puede incluir `role_grants`: la unidad 2b.4 dropea esa tabla en este mismo delta, y una aserción de conjunto sobre una tabla inexistente se pone roja sin que nada esté mal. El tercer nombre lo hereda `level_area_access`, y `orgs` entra porque es la otra tabla de tenant que este módulo cubre
 
 ### Requirement: propagacion-de-tenant-desde-claims
 
@@ -142,7 +158,18 @@ El middleware o la capa de persistencia MUST propagar el `org_id` y opcionalment
 
 ### Requirement: aislamiento-cross-tenant
 
-El comportamiento más crítico de RLS es que un usuario de `org-A` MUST NOT poder ver datos de `org-B` bajo ninguna circunstancia cuando se conecta con el rol de app. Este requirement es el test de regresión fundamental de seguridad multi-tenant.
+El comportamiento más crítico de RLS es que un usuario de `org-A` MUST NOT poder ver datos de
+`org-B` bajo ninguna circunstancia cuando se conecta con el rol de app. Este requirement es el
+test de regresión fundamental de seguridad multi-tenant. El vector de integridad que se verificaba
+sobre `project_roles` MUST preservarse sobre `level_area_access`, que tiene **dos** FKs compuestas
+—`(subject_level_id, org_id) → area_levels (id, org_id)` y `(area_id, org_id) → areas (id, org_id)`—
+con la MISMA propiedad: la que se prueba es la de la FK compuesta, no la de la tabla. **Van dos
+saltos** (Decisión 4): `project_roles → role_grants` en PR1 y `role_grants → level_area_access` en
+PR2b, porque la tabla intermedia se dropea. Los tests CRITICAL MUST NOT borrarse sin reemplazo
+equivalente, y el reemplazo MUST verificarse: cada FK compuesta MUST tener al menos un test que se
+ponga rojo al relajarla a una FK simple.
+(Previously: el scenario de JOIN usaba `users JOIN project_roles`, y este párrafo declaraba
+`role_grants` como destino final del vector.)
 
 #### Scenario: query cross-tenant no devuelve filas de otra org
 
@@ -150,75 +177,80 @@ El comportamiento más crítico de RLS es que un usuario de `org-A` MUST NOT pod
 - **AND** la app conectada con el rol `mobeats_app` (sin BYPASSRLS) y `SET app.current_org_id = 'org-1'`
 - **WHEN** se ejecuta `SELECT count(*) FROM users`
 - **THEN** retorna `3` (solo los usuarios de `org-1`, no los 2 de `org-2`)
-- _Verificación pytest:_ `test_cross_tenant_isolation_users` — insert rows de 2 orgs; assert count = 3, no 5
+- _Verificación pytest:_ `test_cross_tenant_isolation_users` — test EXISTENTE, sin cambios
 
-#### Scenario: JOIN entre users y project_roles no filtra datos de otra org
+#### Scenario: un JOIN entre dos tablas de tenant no filtra datos de otra org
 
-- **GIVEN** registros en `project_roles` para `org-1` y `org-2`
+- **GIVEN** un usuario de `org-1` con su Nivel de `org-1` **y** un usuario de `org-2` con su Nivel de `org-2` (la fila negativa: existe, satisface el JOIN, y lo único que la excluye es la política)
 - **AND** sesión con `SET app.current_org_id = 'org-1'`
-- **WHEN** se hace JOIN `users JOIN project_roles ON users.id = project_roles.user_id`
-- **THEN** el resultado NO incluye ninguna fila de `org-2`
-- _Verificación pytest:_ `test_cross_tenant_join_isolation` — assert que ninguna fila del resultado tiene `org_id != 'org-1'`
+- **WHEN** se hace JOIN de `users` con `area_levels` por `users.level_id = area_levels.id`
+- **THEN** el resultado incluye SOLO la fila de `org-1` y NO la de `org-2`
+- **AND** el sembrado de la fila negativa MUST correr bajo el GUC de `org-2` y MUST aseverar que afectó exactamente 1 fila: bajo el GUC de `org-1` la propia RLS lo filtraría en silencio, y el escenario volvería a pasar por correlación del fixture (todos los usuarios sin Nivel salvo el de `org-1`) en vez de por aislamiento
+- _Verificación pytest:_ `test_cross_tenant_join_isolation` (`test_rls_multitenancy.py:802`) — test EXISTENTE. Su segundo salto NO va a `level_area_access`: esa tabla no tiene `user_id` (su sujeto es un Nivel o la marca Admin), así que el JOIN por `user_id` no es expresable sobre ella. El eje que el modelo nuevo SÍ tiene es `users.level_id → area_levels.id`, que son dos tablas de tenant con dos políticas independientes: la misma propiedad, expresable
 
----
+#### Scenario: un grant no puede referenciar el sujeto de otra org (vector CRITICAL)
 
-### Requirement: role-grants-alcance-polimorfico-org-area-collection-con-rls
+- **GIVEN** un Nivel de `org-B` y un área de `org-A`
+- **WHEN** se intenta `INSERT INTO level_area_access (org_id, subject_kind, subject_level_id, area_id, sensitivity)` con `org_id='org-A'` (que coincide con el GUC), el Nivel de `org-B` y el área propia
+- **THEN** PostgreSQL rechaza por violación de la FK compuesta `(subject_level_id, org_id)`
+- **AND** el mensaje de error MUST nombrar la constraint compuesta
+  (`level_area_access_subject_level_id_org_id_fkey`), no "hubo una excepción":
+  `level_area_access` tiene `level_area_access_subject_shape`, un CHECK de `subject_kind`, un
+  `sensitivity NOT NULL` con su CHECK y dos índices únicos parciales, así que un INSERT mal armado
+  tiene al menos cinco maneras de ser rechazado sin tocar el eje de organización
+- **AND** un control POSITIVO con la misma forma de fila dentro de UNA sola org MUST insertar bien
+  (y se revierte), o el rechazo no prueba nada sobre el cruce de organización
+- **AND** el positivo y el negativo MUST diferir en **exactamente un campo** —el `subject_level_id`—
+  para que ninguna otra FK pueda ser la que rechaza
+- _Verificación pytest:_ `test_level_area_access_cross_org_subject_level_rejected` — **reapuntado dos veces** (Decisión 4): desde `test_project_roles_cross_tenant_project_id_rejected` a `test_role_grants_cross_tenant_collection_id_rejected` (PR1) y de ahí a `level_area_access` (PR2b, unidad 2b.2). El negativo cruza **solo** el eje de sujeto para que la FK compuesta `(subject_level_id, org_id)` sea la única que puede rechazarlo
 
-MUST existir `role_grants (id, org_id, user_id, scope_type, collection_id, area_id, role,
-granted_at, granted_by)` con `scope_type IN ('org','area','collection')`, FKs compuestas
-`(user_id, org_id)`, `(collection_id, org_id)`, `(area_id, org_id)`, `(granted_by, org_id)`, y la
-constraint `role_grants_scope_shape` que exige exactamente una de las tres columnas de alcance
-poblada según `scope_type`. MUST tener RLS habilitada y forzada, con política por `org_id` igual al
-patrón existente. MUST existir a lo sumo un grant de alcance `org` por usuario y a lo sumo un grant
-por `(usuario, collection)` y por `(usuario, area)`, vía índices únicos parciales — no
-`NULLS NOT DISTINCT`.
+#### Scenario: un sujeto de org-A no puede recibir un grant sobre el objeto de otra org (vector CRITICAL)
 
-#### Scenario: un grant de collection no puede cruzar de org
+- **GIVEN** un Nivel de `org-A` y un área de `org-B`
+- **WHEN** se intenta insertar la fila con `org_id = 'org-A'`, el Nivel propio y el área de `org-B`
+- **THEN** PostgreSQL rechaza por violación de la FK compuesta `(area_id, org_id)`
+- **AND** el control positivo y el negativo MUST diferir en **exactamente un campo** —el
+  `area_id`— y el mensaje MUST nombrar `level_area_access_area_id_org_id_fkey`
+- _Verificación pytest:_ `test_level_area_access_cross_org_area_rejected` — **reapuntado dos veces** (Decisión 4), último salto en la unidad 2b.2. Cubre la OTRA FK compuesta de la misma tabla, `(area_id, org_id)`, para que cada FK tenga su propio matador y la ronda de mutación de 2b.3 sea informativa
 
-- **GIVEN** un usuario de `org-1` y una collection de `org-2`
-- **WHEN** se intenta insertar `role_grants(user_id, org_id=org-1, scope_type='collection',
-  collection_id=<de org-2>)`
-- **THEN** PostgreSQL rechaza por violación de la FK compuesta `(collection_id, org_id)`
-- _Verificación pytest (integración):_ `test_role_grant_collection_cannot_cross_org`
-
-#### Scenario: un segundo grant de alcance org para el mismo usuario es rechazado
-
-- **GIVEN** un usuario con un grant `('org', NULL, NULL, 'org_admin')`
-- **WHEN** se intenta insertar un segundo grant `('org', NULL, NULL, 'viewer')` para el mismo
-  usuario
-- **THEN** PostgreSQL rechaza por el índice único parcial `role_grants_org_uq`
-- _Verificación pytest:_ `test_second_org_scope_grant_for_same_user_rejected`
-
-#### Scenario: RLS aísla role_grants por organización
-
-- **GIVEN** grants de `org-1` y `org-2`
-- **AND** el GUC de org seteado en `org-1`
-- **WHEN** se hace `SELECT` sobre `role_grants`
-- **THEN** solo aparecen los de `org-1`
-- _Verificación pytest:_ `test_role_grants_isolated_by_org_guc`
-
----
-
-### Requirement: areas-y-projects-area-id-con-rls
+### Requirement: areas-y-collections-area-id-con-rls
 
 MUST existir `areas (id, org_id, name, created_at)` con RLS habilitada y forzada, política por
-`org_id`, y `UNIQUE (org_id, name)`. `projects` MUST ganar `area_id uuid NULL` con FK compuesta
-`(area_id, org_id)`. `role_grants` MUST ganar `area_id uuid NULL` con FK compuesta y su constraint
-de forma MUST extenderse a las tres formas válidas (`org`/`area`/`collection`).
+`org_id`, y `UNIQUE (org_id, name)`. `collections` MUST tener `area_id uuid NULL` con FK compuesta
+`(area_id, org_id)`.
+
+(Previously: la columna `area_id` se exigía sobre `projects`, y el requirement exigía ADEMÁS que
+`role_grants` tuviera `area_id uuid NULL` con FK compuesta y una constraint de forma que cubriera
+las tres formas válidas `org`/`area`/`collection`. **Esa segunda mitad se retira**: este mismo
+cambio **dropea `role_grants`** (`20260903_0003_c6d7e8f9a0b1_drop_role_grants.py`, guardado por
+`test_role_grants_table_is_gone`), así que exigir la forma de sus columnas es un MUST colgado sobre
+una tabla que ya no existe — exactamente la contradicción interna que el bloque `REMOVED` de más
+abajo existe para evitar, y que aquí había sobrevivido por estar escrita en OTRO requirement.)
+
+(**Escenario retirado, y por qué se retira en vez de reencuadrarse**: "un grant de área no puede
+tener también `collection_id`" — verificado por
+`test_area_grant_with_collection_id_also_set_is_rejected`, uno de los ocho tests que la unidad 2b.4
+retiró junto con `_insert_role_grant` (`tests/integration/test_areas_provisioning.py`). La regla del
+repo es que un escenario que fija un PELIGRO se reencuadra y no se borra; acá no aplica porque lo
+que desapareció es el **mecanismo** del peligro, no su tabla. `level_area_access` **no tiene columna
+`collection_id`**: una colección se identifica por la pareja `(area_id, sensitivity)`, así que la
+forma que ese escenario prohibía no es rechazada en runtime — es **inescribible**, no hay columna
+donde ponerla. Reencuadrarlo daría una de dos cosas malas: un escenario que **no puede fallar**,
+que es el defecto que este ciclo ya midió tres veces y el mismo motivo por el que
+`test_role_grants_has_no_role_column` se retiró; o un duplicado, porque el ÚNICO peligro de FORMA
+que el esquema nuevo sí admite es el del SUJETO, y ese ya está fijado por
+`test_level_area_access_rejects_a_row_whose_subject_shape_is_wrong`, citado en el bloque `REMOVED`
+de este mismo delta. La prohibición normativa no se pierde: sobrevive como la forma de sujeto y
+como la ausencia estructural de la columna.)
 
 #### Scenario: un área no puede referenciarse desde otra organización
 
 - **GIVEN** un área de `org-1`
-- **WHEN** se intenta `UPDATE projects SET area_id = <área de org-1> WHERE org_id = 'org-2'`
+- **WHEN** se intenta `UPDATE collections SET area_id = <área de org-1> WHERE org_id = 'org-2'`
 - **THEN** PostgreSQL rechaza por violación de la FK compuesta `(area_id, org_id)`
-- _Verificación pytest:_ `test_project_area_id_cannot_cross_org`
-
-#### Scenario: un grant de área no puede tener también collection_id
-
-- **GIVEN** un intento de insertar `role_grants(scope_type='area', area_id=<x>, collection_id=<y>)`
-- **WHEN** se ejecuta el INSERT
-- **THEN** PostgreSQL rechaza por `role_grants_scope_shape`
-- _Verificación pytest:_ `test_area_grant_with_collection_id_also_set_is_rejected`
+- _Verificación pytest:_ `test_collection_area_id_cannot_cross_org` — ya CREADO (unidad 2b,
+  `tests/integration/test_areas_provisioning.py`), reapuntado desde
+  `test_project_area_id_cannot_cross_org`
 
 #### Scenario: RLS aísla areas por organización
 
@@ -226,4 +258,47 @@ de forma MUST extenderse a las tres formas válidas (`org`/`area`/`collection`).
 - **AND** el GUC de org seteado en `org-1`
 - **WHEN** se hace `SELECT` sobre `areas`
 - **THEN** solo aparecen las de `org-1`
-- _Verificación pytest:_ `test_areas_isolated_by_org_guc`
+- _Verificación pytest:_ `test_areas_isolated_by_org_guc` — test EXISTENTE, sin cambios
+
+### Requirement: rls-en-las-tablas-nuevas-del-mvp1
+
+Toda tabla nueva que este cambio introduzca y que contenga datos de tenant MUST tener
+`ENABLE ROW LEVEL SECURITY` **y** `FORCE ROW LEVEL SECURITY`, y una política de aislamiento por
+`org_id` con el mismo predicado que las existentes. Toda FK que cruce tablas de tenant MUST ser
+**compuesta** con `org_id`. El conjunto mínimo de tablas alcanzadas es: `area_subareas`,
+`area_folders`, `area_levels`, `level_access_grants`, `admin_permissions`, `projects` (agrupador
+personal), `project_conversations` y `conversation_shares`.
+
+> Supuesto explícito: los nombres de tabla son los que este spec usa para poder escribir escenarios
+> verificables. `sdd-design` puede cambiarlos; lo normativo es la **propiedad** (RLS habilitada y
+> forzada, política por `org_id`, FKs compuestas), no el identificador.
+
+#### Scenario: toda tabla de tenant nueva tiene RLS habilitada y forzada
+
+- **GIVEN** las migraciones del cambio aplicadas
+- **WHEN** se consulta `relrowsecurity` y `relforcerowsecurity` en `pg_class` para cada tabla nueva de tenant
+- **THEN** ambas columnas son `true` para **todas** las tablas de la lista
+- _Verificación pytest:_ `test_new_mvp1_tables_have_rls_enabled_and_forced` (`test_mvp1_access_model.py:145`) — test EXISTENTE
+
+#### Scenario: sin GUC de org, las tablas nuevas devuelven 0 filas (fail-closed)
+
+- **GIVEN** filas sembradas en `level_access_grants` para `org-1`
+- **AND** una conexión con el rol de app **sin** `app.current_org_id` seteado
+- **WHEN** se ejecuta `SELECT count(*) FROM level_access_grants`
+- **THEN** retorna `0` y no lanza excepción
+- _Verificación pytest:_ `test_new_mvp1_tables_fail_closed_without_guc` (`test_mvp1_access_model.py:167`) — test EXISTENTE
+
+#### Scenario: política RLS filtra level_area_access por org_id
+
+- **GIVEN** filas de `level_area_access` para `org-1` y `org-2`
+- **AND** sesión con `SET app.current_org_id = 'org-1'`
+- **WHEN** se ejecuta `SELECT * FROM level_area_access` con el rol de app
+- **THEN** retorna SOLO las filas de `org-1`
+- _Verificación pytest:_ `test_rls_level_area_access_filtered_by_org` (`test_rls_multitenancy.py:746`) — test EXISTENTE. Es el SEGUNDO salto del reapuntado (Decisión 4): `test_rls_project_roles_filtered_by_org` → `test_rls_role_grants_filtered_by_org` (PR1) → este nombre en PR2b, cuando la unidad 2b.4 **dropea `role_grants`**. El escenario no podía quedarse en `role_grants`: este mismo delta borra la tabla, así que un MUST sobre ella sería un contrato vivo sobre un sujeto inexistente
+
+#### Scenario: ninguna FK nueva hacia una tabla de tenant es simple
+
+- **GIVEN** el catálogo de constraints tras las migraciones
+- **WHEN** se enumeran las FKs de las tablas nuevas hacia `users`, `areas`, `collections` o `conversations`
+- **THEN** todas son compuestas e incluyen `org_id` en ambos lados
+- _Verificación pytest:_ `test_new_mvp1_foreign_keys_are_composite_with_org_id` (`test_mvp1_access_model.py:209`) — test EXISTENTE

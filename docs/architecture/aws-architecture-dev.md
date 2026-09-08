@@ -295,4 +295,4 @@ aws budgets create-budget \
 - Runbook de deploy: [`docs/setup/b8-deploy-runbook.md`](../setup/b8-deploy-runbook.md)
 - Arquitectura general (cloud-agnostic): [`docs/architecture/mobeats-knowledgebase-architecture.md`](./mobeats-knowledgebase-architecture.md)
 - ADRs relevantes: ADR-037 (IaC Terraform), ADR-018 (Cognito/Keycloak — **superado por el flip a Google Workspace**), ADR-026 (LLMPort), ADR-030 (LangGraph RAG)
-- ADR-002 (blacklist de `jti` en Valkey) quedó **invalidado**: Google no emite un `jti` estable. Ver `openspec/specs/jwt-revocation/spec.md`, hoy una capability vacía con el registro de los cuatro retiros.
+- ADR-002 (blacklist de `jti` en Valkey) quedó **invalidado**: Google no emite un `jti` estable. Ver [ADR-038](../adr/ADR-038-google-idp-and-revocation-by-user-status.md). La capability `jwt-revocation` se **borró** al archivar `areas-niveles-proyectos-mvp1` (2026-09-07): quedaba sin un solo requirement, y el razonamiento de los cuatro retiros vive en ese ADR.

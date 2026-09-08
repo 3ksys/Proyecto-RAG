@@ -146,10 +146,23 @@ export interface QueryResponse {
  * is the owner's grouper and can span several areas; the area is an access axis
  * over the content. Deriving an area label from this field would fabricate the
  * datum by another route — explicitly forbidden by `chat-query`
- * §sidebar-area-label-requires-a-contract-that-today-does-not-exist.
+ * §sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve.
  *
  * There is deliberately no `collection_id` here: nothing reads it from a list
  * row, and adding it for symmetry would be inert structure.
+ *
+ * `scope_kind`/`area_id`/`area_name` (B2) — THE ROW'S OWN ACCESS AXIS, ADDED
+ * FOR THE PER-ROW AREA LABEL
+ * ---------------------------------------------------------------------------
+ * `scope_kind` is `"general" | "area"` and is REQUIRED, never optional: the
+ * render rule (`General` vs. `area_name`) is total over this value, and a
+ * missing key would make the branch unreachable rather than false.
+ *
+ * `area_name: string | null`, NEVER OPTIONAL, same reasoning as `project_id`
+ * above: an absent key would be indistinguishable from "the server forgot to
+ * send it", and `null` is the CORRECT value for a General row — not a
+ * fallback the client invents. The label MUST read this field directly and
+ * MUST NOT derive one from `project_id` or from the active project.
  */
 export interface Conversation {
   id: string;
@@ -157,6 +170,9 @@ export interface Conversation {
   updated_at: string;
   message_count: number;
   project_id: string | null;
+  scope_kind: "general" | "area";
+  area_id: string | null;
+  area_name: string | null;
 }
 
 /**
@@ -192,11 +208,26 @@ export interface ConversationTurn {
   created_at: string;
 }
 
-/** Response body for GET /projects/{project_id}/conversations/{conversation_id}. */
+/**
+ * Response body for GET /conversations/{conversation_id}.
+ *
+ * `scope_kind`/`area_id` — THE CONVERSATION'S OWN PERSISTED ACCESS AXIS, added
+ * to close the "unknown scope resolves to General" window a client hitting
+ * `/chat/{id}` directly (bookmark, pasted link, refresh) could otherwise hit:
+ * without a field on THIS response, a caller has no source to read the scope
+ * from except the person-history LISTING cache, which may not be warm yet.
+ *
+ * Both fields are REQUIRED, never optional, same reasoning as `Conversation`
+ * above: `area_id: string | null` with an explicit `null` for a General
+ * conversation is what lets a client distinguish "no area" from "the server
+ * did not send it" — an absent key would collapse both into `undefined`.
+ */
 export interface ConversationDetail {
   id: string;
   title: string;
   updated_at: string;
+  scope_kind: "general" | "area";
+  area_id: string | null;
   turns: ConversationTurn[];
 }
 

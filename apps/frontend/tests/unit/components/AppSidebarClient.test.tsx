@@ -195,6 +195,9 @@ describe("AppSidebarClient", () => {
         updated_at: "2026-08-20T00:00:00Z",
         message_count: 1,
         project_id: null,
+        scope_kind: "general",
+        area_id: null,
+        area_name: null,
       },
     ];
     mockConversations({ data: conversations, isLoading: false });
@@ -219,6 +222,9 @@ describe("AppSidebarClient", () => {
         updated_at: "2026-08-20T00:00:00Z",
         message_count: 2,
         project_id: null,
+        scope_kind: "general",
+        area_id: null,
+        area_name: null,
       },
     ];
     mockConversations({ data: conversations, isLoading: false });
@@ -354,6 +360,9 @@ describe("AppSidebarClient", () => {
         updated_at: "2026-08-19T00:00:00Z",
         message_count: 1,
         project_id: null,
+        scope_kind: "general",
+        area_id: null,
+        area_name: null,
       },
       {
         id: "c-2",
@@ -361,6 +370,9 @@ describe("AppSidebarClient", () => {
         updated_at: "2026-08-20T00:00:00Z",
         message_count: 3,
         project_id: null,
+        scope_kind: "general",
+        area_id: null,
+        area_name: null,
       },
     ];
     mockConversations({ data: conversations, isLoading: false });

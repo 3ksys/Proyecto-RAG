@@ -1424,6 +1424,8 @@ def _make_scope_app(
             "scope_kind": authorized.scope.kind,
             "area_id": authorized.scope.area_id,
             "collection_ids": list(authorized.collection_ids),
+            "is_admin": authorized.profile.is_admin,
+            "platform_permissions": list(authorized.profile.platform_permissions),
         }
 
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
@@ -1465,6 +1467,35 @@ def test_require_scope_hands_the_authorized_set_to_the_handler() -> None:
 
     assert response.status_code == 200, response.text
     assert response.json()["collection_ids"] == ["col-A", "col-B"]
+
+
+def test_authorized_scope_exposes_the_resolved_profile() -> None:
+    """`AuthorizedScope.profile` MUST be the SAME `AccessProfile` `_dep` already
+
+    resolved to authorize — not a second lookup, not omitted.
+
+    `require_scope()`'s `_dep` receives `profile: AccessProfile =
+    Depends(get_current_access_profile)` and uses it to call
+    `rbac.authorize_scope(profile=profile, ...)`, but used to DISCARD it when
+    building `AuthorizedScope(claims=..., scope=..., collection_ids=...)`. A
+    caller that needs the profile (e.g. to gate a platform permission like
+    `ver_consumo`) had no way to reach it without re-resolving `AccessProfile`
+    a second time in the handler — a second source of the same truth this
+    dependency exists to avoid. This proves the field is populated with the
+    Admin subject, whose `platform_permissions` is always empty by the
+    subjects-are-disjoint invariant (`is_permission_granted`).
+    """
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    admin_access = AccessProfile(is_admin=True, collection_ids=(), admin_permissions=())
+    app, _ = _make_scope_app(claims_to_return=_scope_claims(access=admin_access))
+    with TestClient(app) as client:
+        response = client.post("/scoped", json={"scope_kind": "general"}, headers=_BEARER)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["is_admin"] is True
+    assert body["platform_permissions"] == []
 
 
 def test_require_scope_rejects_an_unknown_discriminator_with_403_not_500() -> None:
@@ -1809,6 +1840,50 @@ def _require_scope_routes(app: Any) -> list[tuple[str, str, Any]]:
     ]
 
 
+def _live_require_scope_route_keys(app: Any) -> set[tuple[str, str]]:
+    """``(method, path)`` for every route CURRENTLY protected by ``require_scope()``."""
+    return {(m, p) for m, p, _ in _require_scope_routes(app)}
+
+
+def _stale_allowlist_entries(
+    app: Any, allowlist: dict[tuple[str, str], str] | None = None
+) -> list[tuple[str, str]]:
+    """Entries of ``allowlist`` that no longer name a live ``require_scope()`` route.
+
+    Extracted from the inline check inside
+    ``test_require_scope_routes_declare_a_scope_or_are_allowlisted`` so the
+    negative scenario (C1: "una entrada rancia de la lista falla el
+    guardrail") can pin it in isolation, against a fixture app, instead of only
+    ever running it against the real one -- which can never exercise the
+    stale branch on purpose.
+    """
+    entries = _REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE if allowlist is None else allowlist
+    live = _live_require_scope_route_keys(app)
+    return sorted(key for key in entries if key not in live)
+
+
+def _declaring_routes_missing_from_inventory(
+    app: Any, declaring_inventory: frozenset[tuple[str, str]] | None = None
+) -> list[tuple[str, str]]:
+    """``require_scope()`` routes that DECLARE their scope but are absent from
+    ``declaring_inventory``.
+
+    Extracted from the set-equality check inside
+    ``test_require_scope_routes_declare_a_scope_or_are_allowlisted`` for the
+    same reason as ``_stale_allowlist_entries``: C1's killer scenario needs a
+    fixture app carrying exactly one declaring-but-unregistered route, which a
+    total (as opposed to a set) could satisfy by coincidence.
+    """
+    inventory = (
+        _REQUIRE_SCOPE_DECLARING_ITS_SCOPE if declaring_inventory is None else declaring_inventory
+    )
+    return sorted(
+        (method, path)
+        for method, path, route in _require_scope_routes(app)
+        if _declares_a_scope(route) and (method, path) not in inventory
+    )
+
+
 def _scope_declaration_offenders(
     app: Any, allowlist: dict[tuple[str, str], str] | None = None
 ) -> list[tuple[str, str]]:
@@ -1894,10 +1969,8 @@ def test_require_scope_routes_declare_a_scope_or_are_allowlisted() -> None:
         "_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE with the reason why."
     )
 
-    live = {(m, p) for m, p, _ in scoped}
-    stale = sorted(
-        f"{m} {p}" for (m, p) in _REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE if (m, p) not in live
-    )
+    live = _live_require_scope_route_keys(app)
+    stale = [f"{m} {p}" for (m, p) in _stale_allowlist_entries(app)]
     assert not stale, (
         f"_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE lists routes that are no longer "
         f"protected by require_scope(): {stale}. Remove them, or the allowlist keeps "
@@ -2032,3 +2105,119 @@ def test_an_allowlist_entry_without_a_reason_fails_the_guardrail() -> None:
         assert _scope_declaration_offenders(app, {key: blank}) == [key], (
             f"an allowlist entry whose reason is {blank!r} MUST NOT silence the guardrail"
         )
+
+
+def test_a_stale_allowlist_entry_fails_the_guardrail() -> None:
+    """spec conversation-endpoints Scenario: una entrada rancia de la lista falla
+    el guardrail (C1).
+
+    KILLER MUTATION: replacing ``_stale_allowlist_entries``'s body with
+    ``return []`` (or inverting its membership test from ``not in live`` to
+    ``in live``) makes this test's assertion go from ``[("POST", "/gone")]`` to
+    ``[]`` -- a loud failure, not a silent pass. Without a fixture-level test,
+    the ONLY place that logic runs is against the real app, where every entry
+    happens to be live -- so a mutant that always returns ``[]`` would be
+    indistinguishable from the correct implementation until somebody actually
+    removed a route.
+
+    The fixture also carries one entry that IS still live, so the assertion
+    below cannot be satisfied by a mutant that reports every entry as stale.
+    """
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require_scope
+
+    app = FastAPI()
+
+    @app.post("/still/here")
+    async def _still_here(
+        body: _NoScopeBody,
+        authorized: AuthorizedScope = Depends(require_scope()),
+    ) -> dict[str, str]:
+        return {}
+
+    allowlist = {
+        ("POST", "/gone"): "used to exist, no longer registered",
+        ("POST", "/still/here"): "deliberately excused, still live",
+    }
+    stale = _stale_allowlist_entries(app, allowlist)
+    assert stale == [("POST", "/gone")], (
+        f"an allowlist entry naming a route the app no longer protects with "
+        f"require_scope() MUST be reported as stale, and a live entry MUST NOT be; "
+        f"got {stale!r}"
+    )
+
+
+def test_a_declaring_route_missing_from_the_inventory_fails_the_guardrail() -> None:
+    """spec conversation-endpoints Scenario: una ruta que declara su scope pero
+    no está en el inventario falla el guardrail (C1).
+
+    KILLER MUTATION: implementing the inventory check as a COUNT
+    (``len(scoped) == len(declared)``) instead of set membership survives a
+    mutant that swaps this fixture's route for a DIFFERENT undeclared one while
+    keeping the size the same -- exactly the defect the spec scenario calls out
+    ("con un total, que entre una y se vaya otra en el mismo commit deja el
+    numero intacto"). Asserting the EXACT tuple, as below, is what a
+    count-based implementation cannot fake.
+    """
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require_scope
+
+    app = FastAPI()
+
+    @app.post("/fixture/declares-but-unregistered")
+    async def _declares(
+        body: _ScopedBody,
+        authorized: AuthorizedScope = Depends(require_scope()),
+    ) -> dict[str, str]:
+        return {}
+
+    # Empty inventory: unambiguous case, count and set membership agree.
+    missing = _declaring_routes_missing_from_inventory(app, frozenset())
+    assert missing == [("POST", "/fixture/declares-but-unregistered")], (
+        f"a require_scope() route that DECLARES its scope but is absent from the "
+        f"declaring inventory MUST be reported by its exact method and path; got {missing!r}"
+    )
+
+    # SWAP case: the inventory has exactly ONE entry -- the same COUNT as the
+    # one live declaring route -- but it names a DIFFERENT path. A count-based
+    # implementation (`len(declaring) == len(inventory)`) would read this as
+    # "nothing missing" and return []; only set membership catches it.
+    decoy_inventory = frozenset({("POST", "/some/other/declaring/route")})
+    swapped = _declaring_routes_missing_from_inventory(app, decoy_inventory)
+    assert swapped == [("POST", "/fixture/declares-but-unregistered")], (
+        f"the inventory names a DIFFERENT route of the same count -- the live declaring "
+        f"route is still missing from it and MUST be reported; got {swapped!r}"
+    )
+
+
+def test_a_new_route_registered_in_the_inventory_keeps_the_guardrail_green() -> None:
+    """spec conversation-endpoints Scenario: control positivo -- agregar una ruta
+    a la factory y al inventario deja el guardrail verde (C1).
+
+    KILLER MUTATION: a guardrail implementation that ALWAYS fails (e.g. an
+    offender function hardcoded to return a non-empty list) satisfies every
+    negative scenario above trivially. Only this positive control can catch
+    that mutant, because it is the one case where the correct answer is "no
+    offenders at all".
+    """
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require_scope
+
+    app = FastAPI()
+
+    @app.post("/fixture/declares-and-registered")
+    async def _declares(
+        body: _ScopedBody,
+        authorized: AuthorizedScope = Depends(require_scope()),
+    ) -> dict[str, str]:
+        return {}
+
+    key = ("POST", "/fixture/declares-and-registered")
+
+    assert _declaring_routes_missing_from_inventory(app, frozenset({key})) == [], (
+        "a declaring route that IS registered in the declaring inventory MUST NOT be "
+        "reported as missing"
+    )
+    assert _scope_declaration_offenders(app, {}) == [], (
+        "a route that declares its own scope is never an offender, regardless of the allowlist"
+    )
+    assert _stale_allowlist_entries(app, {}) == [], (
+        "an empty allowlist against an app with only a declaring route has no stale entries"
+    )

@@ -192,6 +192,7 @@ from mobeats_kb.api.schemas.conversations import (
     ShareConversationResponse,
 )
 from mobeats_kb.api.schemas.problem import ProblemDetail
+from mobeats_kb.application.services.access_resolution import is_permission_granted
 from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
     PostgresConversationRepository,
 )
@@ -204,6 +205,7 @@ from mobeats_kb.ports.conversation_repository_port import (
     ConversationSummary,
     ConversationVanishedError,
 )
+from mobeats_kb.ports.identity_port import AccessProfile
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection
@@ -318,10 +320,10 @@ def _to_summary(summary: ConversationSummary) -> ConversationSummaryOut:
 
     A ``model_validate`` over the dataclass would silently start emitting any
     field a future projection gained — including one that should never leave the
-    process. Naming the five fields makes that impossible by construction, and
-    the fact that this function had to be EDITED to let ``project_id`` through is
-    the property being bought: a widened projection is a decision, not a
-    side effect.
+    process. Naming the eight fields makes that impossible by construction, and
+    the fact that this function had to be EDITED to let ``project_id`` (and now
+    ``scope_kind``/``area_id``/``area_name``, B2) through is the property being
+    bought: a widened projection is a decision, not a side effect.
     """
     return ConversationSummaryOut(
         id=summary.id,
@@ -329,15 +331,54 @@ def _to_summary(summary: ConversationSummary) -> ConversationSummaryOut:
         updated_at=summary.updated_at,
         message_count=summary.message_count,
         project_id=summary.project_id,
+        scope_kind=summary.scope_kind,
+        area_id=summary.area_id,
+        area_name=summary.area_name,
     )
 
 
-def _to_detail(detail: ConversationDetail) -> ConversationDetailResponse:
-    """Map the detail projection, including every turn. Field-by-field, same reason."""
+def _can_view_usage(profile: AccessProfile) -> bool:
+    """``ver_consumo`` OR Admin — the ONE declared exception, and it lives HERE.
+
+    ``is_permission_granted`` returns ``not is_admin and permission in
+    platform_permissions`` for EVERY platform key
+    (``application/services/access_resolution.py``): an Admin can never hold
+    ``ver_consumo`` because it is a platform permission and Admin/Level are
+    disjoint subjects (§6.4) — it is INAPPLICABLE to that subject, not toggled
+    off. Gating this field on the permission alone would therefore hide it
+    from every Admin, taking away something the Admin has today.
+
+    THIS DOES NOT GENERALIZE. It is NOT "an Admin has every platform
+    permission" — this repo has twice refused letting one permission imply
+    another (``is_permission_granted``'s "sin jerarquia" invariant, and the
+    disjoint-subjects check itself). The exception is scoped to THIS gate, and
+    it stays here rather than moving into ``is_permission_granted`` or
+    ``resolve_platform_permissions`` on purpose: doing so would make an Admin
+    pass every platform-permission check, which IS the escalation §6.4
+    forbids. If this needs to move, it needs its own explicit decision, not a
+    refactor.
+    """
+    return profile.is_admin or is_permission_granted(
+        permission="ver_consumo",
+        platform_permissions=profile.platform_permissions,
+        admin_permissions=profile.admin_permissions,
+        is_admin=profile.is_admin,
+    )
+
+
+def _to_detail(detail: ConversationDetail, *, can_view_usage: bool) -> ConversationDetailResponse:
+    """Map the detail projection, including every turn. Field-by-field, same reason.
+
+    ``can_view_usage`` gates ``usage`` per ``_can_view_usage`` above — ``None``
+    when the caller lacks ``ver_consumo`` and is not Admin, the persisted value
+    otherwise. Every other field is unconditional.
+    """
     return ConversationDetailResponse(
         id=detail.id,
         title=detail.title,
         updated_at=detail.updated_at,
+        scope_kind=detail.scope_kind,
+        area_id=detail.area_id,
         turns=[
             ConversationTurnOut(
                 id=turn.id,
@@ -347,7 +388,7 @@ def _to_detail(detail: ConversationDetail) -> ConversationDetailResponse:
                 confidence=turn.confidence,
                 retrieval_agreement=turn.retrieval_agreement,
                 sources=list(turn.sources),
-                usage=turn.usage,
+                usage=turn.usage if can_view_usage else None,
                 created_at=turn.created_at,
             )
             for turn in detail.turns
@@ -490,7 +531,7 @@ async def get_conversation(
 
     if detail is None:
         raise HTTPException(404, detail=_NOT_FOUND)
-    return _to_detail(detail)
+    return _to_detail(detail, can_view_usage=_can_view_usage(authorized.profile))
 
 
 @router.patch(

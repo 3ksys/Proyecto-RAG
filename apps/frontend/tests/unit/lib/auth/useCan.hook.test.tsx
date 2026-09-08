@@ -64,6 +64,10 @@ describe("useCan hook", () => {
   });
 
   it("devuelve true con el permiso concedido", async () => {
+    // Shares its property with `test_use_can_returns_true_only_for_granted_named_permissions`
+    // (`frontend-auth`), junto con el test de abajo: el escenario del spec pide "un permiso
+    // concedido retorna true y uno ausente retorna false" para el mismo sujeto, y eso es
+    // exactamente lo que este par verifica en conjunto.
     await seedSubject({ is_admin: false, platform_permissions: ["gestionar_fuentes_propias"] });
     const { result } = renderHook(() => useCan("gestionar_fuentes_propias"));
     expect(result.current).toBe(true);
