@@ -2,15 +2,17 @@
 //
 // Used by E2E tests to avoid running the real backend.
 // Intercepts POST /query, POST /collections/{id}/sources, the conversation GET
-// routes, and the conversation PATCH (rename) route with fixed responses matching
-// the frozen backend contract (QueryResponse, CreateSourceResponse,
-// ListConversationsResponse, ConversationDetail).
+// routes, the conversation PATCH (rename) route, and GET /me with fixed
+// responses matching the frozen backend contract (QueryResponse,
+// CreateSourceResponse, ListConversationsResponse, ConversationDetail,
+// MeResponse).
 //
 // Spec: MOCK BACKEND — intercept the API calls with page.route
 // Frozen contract: query.py (QueryResponse), sources.py (CreateSourceResponse)
 // Req: e2e-mock-backend-stubs-conversation-routes
 
 import { Page } from "@playwright/test";
+import type { MeResponse } from "@/types/api";
 
 export interface QueryMockOptions {
   answer?: string;
@@ -248,4 +250,176 @@ export async function mockConversationEndpoints(
   // patterns share a prefix, and the order is what keeps the list request from
   // being answered with a detail payload.
   await page.route("**/conversations/*", handleConversationsRequest);
+}
+
+// ---------------------------------------------------------------------------
+// mockMeEndpoint — GET /me (identity-authz-and-areas, PR2b)
+// ---------------------------------------------------------------------------
+
+/**
+ * Mirrors the `Role` union in `helpers/auth.ts` (NOT imported from there — this
+ * file and `auth.ts` would otherwise import each other, and this local copy is
+ * cheaper than untangling that for a five-value string union that only changes
+ * with the backend's own role enum).
+ */
+export type MockRole = "org_admin" | "project_manager" | "analyst" | "qa" | "viewer";
+
+/**
+ * Per-role `GET /me` fixtures — the missing half of `loginAs`'s mock JWT.
+ *
+ * `authStore.setSession` (see that file's header) validates ONLY `sub`/`jti`/`exp`
+ * from the token, then reaches 'authed' ONLY when BOTH hold:
+ *   - `status === "active"`, AND
+ *   - `is_admin === true` OR `area_access` is a non-empty array.
+ * Every payload below satisfies both, or the whole E2E suite would redirect to
+ * `/login` regardless of the token — which is exactly the defect this fixture
+ * closes (`helpers/auth.ts`'s docblock used to track it as an open risk).
+ *
+ * `org_id: "org-test"` on every role matches the JWT's own `orgId` default
+ * (`buildMockJwt`) — `authStore` now sources `claims.org_id` from THIS payload,
+ * never the token, so the two must agree for a caller that still checks it
+ * (`token-storage.spec.ts`'s `login_programatico_configura_claims_por_rol`
+ * checks `claims.org_id`, not the token's).
+ *
+ * `org_admin`: the Admin subject — `is_admin: true`, no Area/Nivel by
+ * definition (design D5, see `authStore.ts`'s comment on the two disjuncts).
+ * The rest are Area+Nivel subjects with one non-empty `area_access` entry each
+ * (`is_own_area: true`, matching their own `level`), differing only in the
+ * level number / alias / named permissions a role of that shape would plausibly
+ * carry — no test today asserts on `project_manager`/`qa`'s exact fields, so
+ * these two are representative fixtures, not derived from a spec assertion.
+ */
+const ME_RESPONSES: Record<MockRole, MeResponse> = {
+  org_admin: {
+    org_id: "org-test",
+    status: "active",
+    email: "admin@mobeats.test",
+    display_name: "Admin Organización",
+    is_admin: true,
+    level: null,
+    area_access: [],
+    platform_permissions: [],
+    admin_permissions: ["gestionar_usuarios", "gestionar_areas", "gestionar_niveles"],
+  },
+  project_manager: {
+    org_id: "org-test",
+    status: "active",
+    email: "project-manager@mobeats.test",
+    display_name: "Gerente de Proyecto",
+    is_admin: false,
+    level: {
+      area_id: "area-1",
+      area_name: "Teoría Musical",
+      level_number: 3,
+      alias: "Gerente",
+    },
+    area_access: [
+      {
+        area_id: "area-1",
+        area_name: "Teoría Musical",
+        sensitivities: ["publica", "interna", "confidencial"],
+        is_own_area: true,
+      },
+    ],
+    platform_permissions: ["gestionar_fuentes_propias", "ver_reportes"],
+    admin_permissions: [],
+  },
+  analyst: {
+    org_id: "org-test",
+    status: "active",
+    email: "analyst@mobeats.test",
+    display_name: "Ana Analista",
+    is_admin: false,
+    level: {
+      area_id: "area-1",
+      area_name: "Teoría Musical",
+      level_number: 2,
+      alias: null,
+    },
+    area_access: [
+      {
+        area_id: "area-1",
+        area_name: "Teoría Musical",
+        sensitivities: ["publica", "interna"],
+        is_own_area: true,
+      },
+    ],
+    platform_permissions: ["gestionar_fuentes_propias"],
+    admin_permissions: [],
+  },
+  qa: {
+    org_id: "org-test",
+    status: "active",
+    email: "qa@mobeats.test",
+    display_name: "QA Aseguramiento",
+    is_admin: false,
+    level: {
+      area_id: "area-2",
+      area_name: "Aseguramiento de Calidad",
+      level_number: 1,
+      alias: null,
+    },
+    area_access: [
+      {
+        area_id: "area-2",
+        area_name: "Aseguramiento de Calidad",
+        sensitivities: ["publica"],
+        is_own_area: true,
+      },
+    ],
+    platform_permissions: [],
+    admin_permissions: [],
+  },
+  viewer: {
+    org_id: "org-test",
+    status: "active",
+    email: "viewer@mobeats.test",
+    display_name: "Vera Viewer",
+    is_admin: false,
+    level: {
+      area_id: "area-1",
+      area_name: "Teoría Musical",
+      level_number: 1,
+      alias: null,
+    },
+    area_access: [
+      {
+        area_id: "area-1",
+        area_name: "Teoría Musical",
+        sensitivities: ["publica"],
+        is_own_area: true,
+      },
+    ],
+    // Viewer is READ-only: no gestionar_fuentes_propias (analyst-flow.spec.ts's
+    // suspended twin, `viewer_accede_sources_page_pero_no_ve_form`, documents this
+    // named permission as the one that should gate source creation).
+    platform_permissions: [],
+    admin_permissions: [],
+  },
+};
+
+/**
+ * mockMeEndpoint — intercepts GET /me and answers with the fixture for `role`.
+ *
+ * `overrides` lets a test narrow a single field (e.g. `status: "inactive"` for a
+ * no-access scenario) without redefining the whole payload.
+ */
+export async function mockMeEndpoint(
+  page: Page,
+  role: MockRole,
+  overrides: Partial<MeResponse> = {}
+): Promise<void> {
+  const body: MeResponse = { ...ME_RESPONSES[role], ...overrides };
+
+  await page.route("**/me", async (route, request) => {
+    if (request.method() === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(body),
+      });
+    } else {
+      await route.continue();
+    }
+  });
 }
