@@ -11,18 +11,18 @@
  * this variant does not replace or extend; the two are siblings selected by route.
  *
  * Reuses the exact hooks `app/(app)/chat/page.tsx` already calls for its own
- * "Proyecto: {name}" label (`useActiveProjectId`, `useProjects`) — relocating an
+ * "Proyecto: {name}" label (`useActiveCollectionId`, `useCollections`) — relocating an
  * already-shipped capability into chrome, not adding a new one. Falls back to the
- * raw id if the name has not resolved yet (`useProjects` still loading, or the
+ * raw id if the name has not resolved yet (`useCollections` still loading, or the
  * active id is not in the list), mirroring `chat/page.tsx`'s own
- * `projectNames[activeProjectId] ?? activeProjectId` fallback.
+ * `collectionNames[activeCollectionId] ?? activeCollectionId` fallback.
  *
  * ASSUMPTION FLAG (ok to revisit, cheap to change): the trailing chevron is
  * rendered as a DECORATIVE, non-interactive affordance (`aria-hidden`, no
  * `onClick`) — this sub-batch is chrome/navigation only, no mutations
  * (explicit user decision), so switching the active project from here is out of
  * scope. If Figma's "⌄" is later confirmed to be a real dropdown, swapping this
- * span for `ProjectSelector` is a small, local change isolated to this file.
+ * span for `CollectionSelector` is a small, local change isolated to this file.
  *
  * Spec: none yet — see this batch's apply-progress note on artifact availability.
  */
@@ -30,12 +30,12 @@
 "use client";
 
 import { ChevronDown } from "lucide-react";
-import { useActiveProjectId } from "@/stores/projectStore";
-import { useProjects } from "@/lib/api/useProjects";
+import { useActiveCollectionId } from "@/stores/collectionStore";
+import { useCollections } from "@/lib/api/useCollections";
 
 export function ProjectTitleClient() {
-  const activeProjectId = useActiveProjectId();
-  const { data: projects } = useProjects();
+  const activeProjectId = useActiveCollectionId();
+  const { data: projects } = useCollections();
 
   if (!activeProjectId) return null;
 

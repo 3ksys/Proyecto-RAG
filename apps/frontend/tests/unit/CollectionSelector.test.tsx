@@ -1,28 +1,30 @@
 /**
- * ProjectSelector.test.tsx — Strict TDD (RED first)
+ * CollectionSelector.test.tsx — Strict TDD (RED first)
  *
- * Spec: selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat
- *   (RENAMED by Addendum 5 from `project-selector-populado-desde-claims`: the old slug
+ * Spec: selector-de-coleccion-se-puebla-del-conjunto-resuelto-y-no-gatea-el-chat
+ *   (RENAMED by adr-040-rename-restante from
+ *   `selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat`, itself
+ *   RENAMED by Addendum 5 from `project-selector-populado-desde-claims`: the old slug
  *   named `claims.project_ids` as the source, and PR2b retired that claim from
- *   `MeResponse` and from `Claims`. The list comes from `GET /projects` — the set
+ *   `MeResponse` and from `Claims`. The list comes from `GET /collections` — the set
  *   RESOLVED on the server — which is where this page already read the NAMES from.)
  * Tests:
- *   test_project_selector_renders_the_resolved_project_ids
- *   test_project_selector_calls_on_select_with_new_id
- *   test_project_selector_empty_informs_without_disabling_submit
+ *   test_collection_selector_renders_the_resolved_collection_ids
+ *   test_collection_selector_calls_on_select_with_new_id
+ *   test_collection_selector_empty_informs_without_disabling_submit
  */
 
 import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { ProjectSelector } from "@/components/molecules/ProjectSelector";
+import { CollectionSelector } from "@/components/molecules/CollectionSelector";
 
-describe("ProjectSelector", () => {
-  it("test_project_selector_renders_the_resolved_project_ids", () => {
+describe("CollectionSelector", () => {
+  it("test_collection_selector_renders_the_resolved_collection_ids", () => {
     render(
-      <ProjectSelector
-        projectIds={["proj-1", "proj-2"]}
-        activeProjectId="proj-1"
+      <CollectionSelector
+        collectionIds={["proj-1", "proj-2"]}
+        activeCollectionId="proj-1"
         onSelect={vi.fn()}
       />
     );
@@ -34,13 +36,13 @@ describe("ProjectSelector", () => {
     expect((select as HTMLSelectElement).value).toBe("proj-1");
   });
 
-  it("test_project_selector_calls_on_select_with_new_id", async () => {
+  it("test_collection_selector_calls_on_select_with_new_id", async () => {
     const spy = vi.fn();
     const user = userEvent.setup();
     render(
-      <ProjectSelector
-        projectIds={["p1", "p2"]}
-        activeProjectId="p1"
+      <CollectionSelector
+        collectionIds={["p1", "p2"]}
+        activeCollectionId="p1"
         onSelect={spy}
       />
     );
@@ -49,7 +51,7 @@ describe("ProjectSelector", () => {
     expect(spy).toHaveBeenCalledWith("p2");
   });
 
-  it("test_project_selector_empty_informs_without_disabling_submit", () => {
+  it("test_collection_selector_empty_informs_without_disabling_submit", () => {
     // A5 INVERTS the clause this test used to be named after. The requirement used to
     // demand that an empty list DISABLE the question's submit; that MUST is the
     // normative source of the closed chat screen, because an empty set is a LEGAL
@@ -62,9 +64,9 @@ describe("ProjectSelector", () => {
     // the molecule must leave alone.
     render(
       <div>
-        <ProjectSelector
-          projectIds={[]}
-          activeProjectId={null}
+        <CollectionSelector
+          collectionIds={[]}
+          activeCollectionId={null}
           onSelect={vi.fn()}
         />
         <button type="submit">Enviar</button>

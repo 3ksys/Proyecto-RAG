@@ -3,7 +3,7 @@
  *
  * Integrates SourceTypeSelector + SourceConfigFields + name field.
  * Client-side validation mirrors the backend discriminated union (defensive).
- * Submit -> useCreateSource.mutate({project_id, name, config}) -> shows 201 queued result
+ * Submit -> useCreateSource.mutate({collection_id, name, config}) -> shows 201 queued result
  * for the 4 non-manual types; `manual` -> useUploadSource.mutate({..., file}) (FormData)
  * instead (design.md D5/D11 — manual is upload-only; the JSON manual path is a
  * knowingly retained, separate failing path this change does not touch).
@@ -30,7 +30,7 @@ import { useCreateSource } from "@/lib/api/useCreateSource";
 import { useUploadSource } from "@/lib/api/useUploadSource";
 import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
 import { useCan } from "@/lib/auth/useCan";
-import { useActiveProjectId } from "@/stores/projectStore";
+import { useActiveCollectionId } from "@/stores/collectionStore";
 import type { SourceType, SourceConfig, SupportedFormat } from "@/types/api";
 
 // ---------------------------------------------------------------------------
@@ -263,9 +263,9 @@ export function CreateSourceForm({
   hideHeading = false,
   renderActions,
 }: CreateSourceFormProps = {}) {
-  const activeProjectId = useActiveProjectId();
+  const activeProjectId = useActiveCollectionId();
   // PR2b: el permiso NOMBRADO que el backend exige en
-  // `POST /projects/{id}/sources` (`require("gestionar_fuentes_propias")`).
+  // `POST /collections/{id}/sources` (`require("gestionar_fuentes_propias")`).
   // Ya no lleva `projectId`: la pertenencia de la coleccion al conjunto del
   // sujeto no es decidible en el frontend (el conjunto no viaja, design D7),
   // asi que el backend la decide y este gate solo mira la CAPACIDAD.
@@ -458,7 +458,7 @@ export function CreateSourceForm({
       if (!selectedFile) return; // validate() already guards this; defensive only
       uploadMutate(
         {
-          project_id: activeProjectId ?? "",
+          collection_id: activeProjectId ?? "",
           name: name.trim(),
           content_type: configValues["content_type"] ?? "",
           file: selectedFile,
@@ -482,7 +482,7 @@ export function CreateSourceForm({
 
     const config = buildConfig();
     mutate(
-      { project_id: activeProjectId ?? "", name: name.trim(), config },
+      { collection_id: activeProjectId ?? "", name: name.trim(), config },
       {
         onSuccess: () => {
           // Reset form on success
@@ -579,7 +579,7 @@ export function CreateSourceForm({
     uploadReset();
     uploadMutate(
       {
-        project_id: activeProjectId ?? "",
+        collection_id: activeProjectId ?? "",
         name: attemptedName,
         content_type: configValues["content_type"] ?? "",
         file: selectedFile,
@@ -608,7 +608,7 @@ export function CreateSourceForm({
       if (!selectedFile) return; // defensive only — file already required to reach this dialog
       uploadMutate(
         {
-          project_id: activeProjectId ?? "",
+          collection_id: activeProjectId ?? "",
           name: suggested,
           content_type: configValues["content_type"] ?? "",
           file: selectedFile,
@@ -629,7 +629,7 @@ export function CreateSourceForm({
     reset();
     const config = buildConfig();
     mutate(
-      { project_id: activeProjectId ?? "", name: suggested, config },
+      { collection_id: activeProjectId ?? "", name: suggested, config },
       {
         onSuccess: () => {
           setName("");

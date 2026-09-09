@@ -1,7 +1,7 @@
 /**
  * useDeleteSource.test.ts — Strict TDD (RED first, then GREEN).
  *
- * Tests: DELETE /projects/{project_id}/sources/{source_id} via apiClient;
+ * Tests: DELETE /collections/{collection_id}/sources/{source_id} via apiClient;
  * invalidates ["sources", projectId] on success ONLY, never on error; the
  * thrown error surfaces the real HTTP status (409 lock-timeout vs. a real
  * purge failure are NOT flattened to the same generic message — design.md
@@ -87,12 +87,12 @@ describe("useDeleteSource — HTTP contract", () => {
       wrapper: makeWrapper(queryClient),
     });
 
-    result.current.mutate({ project_id: "proj-1", source_id: "src-1" });
+    result.current.mutate({ collection_id: "proj-1", source_id: "src-1" });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
     expect(mockApiClient).toHaveBeenCalledWith(
-      "/projects/proj-1/sources/src-1",
+      "/collections/proj-1/sources/src-1",
       expect.objectContaining({ method: "DELETE" }),
       expect.any(Number)
     );
@@ -112,7 +112,7 @@ describe("useDeleteSource — HTTP contract", () => {
       wrapper: makeWrapper(queryClient),
     });
 
-    result.current.mutate({ project_id: "proj-1", source_id: "src-1" });
+    result.current.mutate({ collection_id: "proj-1", source_id: "src-1" });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
@@ -139,7 +139,7 @@ describe("useDeleteSource — HTTP contract", () => {
     });
 
     result.current.mutate(
-      { project_id: "proj-1", source_id: "src-1" },
+      { collection_id: "proj-1", source_id: "src-1" },
       { onError: () => {} }
     );
 
@@ -169,7 +169,7 @@ describe("useDeleteSource — HTTP contract", () => {
       wrapper: makeWrapper(queryClient),
     });
     r409.current.mutate(
-      { project_id: "proj-1", source_id: "src-1" },
+      { collection_id: "proj-1", source_id: "src-1" },
       { onError: () => {} }
     );
     await waitFor(() => expect(r409.current.isError).toBe(true));
@@ -181,7 +181,7 @@ describe("useDeleteSource — HTTP contract", () => {
       wrapper: makeWrapper(queryClient),
     });
     r500.current.mutate(
-      { project_id: "proj-1", source_id: "src-2" },
+      { collection_id: "proj-1", source_id: "src-2" },
       { onError: () => {} }
     );
     await waitFor(() => expect(r500.current.isError).toBe(true));
@@ -199,7 +199,7 @@ describe("useDeleteSource — HTTP contract", () => {
   });
 
   // Task 2.3 — the DELETE call must be bound by DELETE_TIMEOUT_MS, not the
-  // generic default (a 25 MiB upload and GET /projects cannot share a bound —
+  // generic default (a 25 MiB upload and GET /collections cannot share a bound —
   // design.md D1 — and neither can a fanned-out DELETE).
   it("test_use_delete_source_passes_delete_timeout_ms_to_api_client", async () => {
     const { apiClient, DELETE_TIMEOUT_MS } = await import("@/lib/api/client");
@@ -214,12 +214,12 @@ describe("useDeleteSource — HTTP contract", () => {
       wrapper: makeWrapper(queryClient),
     });
 
-    result.current.mutate({ project_id: "proj-1", source_id: "src-1" });
+    result.current.mutate({ collection_id: "proj-1", source_id: "src-1" });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
     expect(apiClient).toHaveBeenCalledWith(
-      "/projects/proj-1/sources/src-1",
+      "/collections/proj-1/sources/src-1",
       expect.objectContaining({ method: "DELETE" }),
       DELETE_TIMEOUT_MS
     );
@@ -244,7 +244,7 @@ describe("useDeleteSource — HTTP contract", () => {
     });
 
     result.current.mutate(
-      { project_id: "proj-1", source_id: "src-1" },
+      { collection_id: "proj-1", source_id: "src-1" },
       { onError: () => {} }
     );
 
@@ -273,7 +273,7 @@ describe("useDeleteSource — HTTP contract", () => {
     });
 
     result.current.mutate(
-      { project_id: "proj-1", source_id: "src-1" },
+      { collection_id: "proj-1", source_id: "src-1" },
       { onError: () => {} }
     );
 

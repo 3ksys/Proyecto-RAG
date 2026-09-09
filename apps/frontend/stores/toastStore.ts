@@ -2,7 +2,7 @@
  * toastStore.ts — Zustand store for the app's single toast slot (identity-
  * authz-and-areas, design.md §7 S3b, F.28, task 5.9).
  *
- * Ephemeral, in-memory only — UNLIKE `authStore`/`projectStore`, this is NOT
+ * Ephemeral, in-memory only — UNLIKE `authStore`/`collectionStore`, this is NOT
  * persisted to sessionStorage: a toast surviving a page reload makes no
  * sense (it is feedback about an action that already happened in THIS
  * session).
@@ -19,7 +19,7 @@
  * builds its message from the recipient's name alone, so sharing twice with
  * the same person produces byte-identical strings.
  *
- * Vanilla store factory (mirrors `projectStore.ts`'s `createProjectStore`)
+ * Vanilla store factory (mirrors `collectionStore.ts`'s `createCollectionStore`)
  * so tests can create an isolated instance instead of sharing the module
  * singleton.
  */

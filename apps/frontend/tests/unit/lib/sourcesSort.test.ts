@@ -2,9 +2,9 @@
  * sourcesSort.test.ts — Strict TDD (RED first).
  *
  * Pure client-side sorting for the "Gestión de fuentes" table. `GET
- * /projects/{project_id}/sources` accepts no ordering param (verified against
+ * /collections/{collection_id}/sources` accepts no ordering param (verified against
  * `apps/backend/src/mobeats_kb/api/routers/sources.py:394` — the handler takes
- * only `project_id`), and `useSources(projectId)` fetches EVERY source for the
+ * only `collection_id`), and `useSources(projectId)` fetches EVERY source for the
  * project in one request. Sorting therefore runs over the complete dataset in
  * memory, which is the only reason a sort header here cannot lie: it can never
  * order a page while claiming to order rows it never saw.

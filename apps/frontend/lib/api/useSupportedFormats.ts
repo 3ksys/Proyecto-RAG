@@ -1,10 +1,10 @@
 /**
  * useSupportedFormats — TanStack Query hook for
- * GET /projects/{project_id}/sources/formats.
+ * GET /collections/{collection_id}/sources/formats.
  *
- * Mirrors useSources/useProjects exactly:
- *   - queryKey: ['supported-formats', projectId] — scoped per project
- *   - enabled: !!projectId — disabled when no project selected
+ * Mirrors useSources/useCollections exactly:
+ *   - queryKey: ['supported-formats', collectionId] — scoped per collection
+ *   - enabled: !!collectionId — disabled when no collection selected
  *   - staleTime: 5 minutes — the registry rarely changes
  *
  * This is the ONLY source of truth for the manual-upload content_type
@@ -24,17 +24,17 @@ import type { SupportedFormatsResponse } from "@/types/api";
 
 /**
  * useSupportedFormats — fetches the registry-backed list of supported upload
- * formats plus the size cap for a project.
+ * formats plus the size cap for a collection.
  *
- * @param projectId - The project UUID to query. Pass null/undefined to disable.
+ * @param collectionId - The collection UUID to query. Pass null/undefined to disable.
  * @returns TanStack Query result with data typed as SupportedFormatsResponse.
  */
-export function useSupportedFormats(projectId: string | null | undefined) {
+export function useSupportedFormats(collectionId: string | null | undefined) {
   return useQuery<SupportedFormatsResponse, Error>({
-    queryKey: ["supported-formats", projectId],
+    queryKey: ["supported-formats", collectionId],
     queryFn: () =>
-      apiClient<SupportedFormatsResponse>(`/projects/${projectId}/sources/formats`),
-    enabled: !!projectId,
+      apiClient<SupportedFormatsResponse>(`/collections/${collectionId}/sources/formats`),
+    enabled: !!collectionId,
     staleTime: 5 * 60 * 1000,
   });
 }

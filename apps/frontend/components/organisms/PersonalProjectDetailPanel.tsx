@@ -27,7 +27,7 @@
  * would give the two menus room to drift, and UC-P3 is precisely what this
  * screen exists to make reachable. `projectId` is passed from the ROW's own
  * `conversation.project_id`, never from the screen's `projectId` prop and never
- * from `projectStore` — *"La UI MUST NOT derivar el proyecto de una
+ * from `collectionStore` — *"La UI MUST NOT derivar el proyecto de una
  * conversacion del 'proyecto activo' del cliente."* Reading it from the row is
  * not pedantry here: it is what makes the value the API's, so a row that the
  * server no longer groups stops offering the action after a refetch instead of

@@ -7,7 +7,7 @@
  *
  * This modal REUSES `CreateSourceForm` for every field/mutation/error path —
  * these tests therefore mock the same hook set `CreateSourceForm.test.tsx`
- * mocks, plus `useProjects` (new dependency, this modal only).
+ * mocks, plus `useCollections` (new dependency, this modal only).
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -19,10 +19,10 @@ vi.mock("@/lib/api/useUploadSource", () => ({ useUploadSource: vi.fn() }));
 vi.mock("@/lib/api/useSupportedFormats", () => ({ useSupportedFormats: vi.fn() }));
 vi.mock("@/lib/api/useSources", () => ({ useSources: vi.fn() }));
 vi.mock("@/lib/auth/useCan", () => ({ useCan: vi.fn() }));
-vi.mock("@/lib/api/useProjects", () => ({ useProjects: vi.fn() }));
-vi.mock("@/stores/projectStore", () => ({
-  useActiveProjectId: vi.fn(() => "proj-test-1"),
-  projectStore: { getState: () => ({ activeProjectId: "proj-test-1" }) },
+vi.mock("@/lib/api/useCollections", () => ({ useCollections: vi.fn() }));
+vi.mock("@/stores/collectionStore", () => ({
+  useActiveCollectionId: vi.fn(() => "proj-test-1"),
+  collectionStore: { getState: () => ({ activeCollectionId: "proj-test-1" }) },
 }));
 
 import { CreateSourceModal } from "@/components/organisms/CreateSourceModal";
@@ -31,16 +31,16 @@ import { useUploadSource } from "@/lib/api/useUploadSource";
 import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
 import { useSources } from "@/lib/api/useSources";
 import { useCan } from "@/lib/auth/useCan";
-import { useProjects } from "@/lib/api/useProjects";
-import { useActiveProjectId } from "@/stores/projectStore";
+import { useCollections } from "@/lib/api/useCollections";
+import { useActiveCollectionId } from "@/stores/collectionStore";
 
 const mockUseCreateSource = vi.mocked(useCreateSource);
 const mockUseUploadSource = vi.mocked(useUploadSource);
 const mockUseSupportedFormats = vi.mocked(useSupportedFormats);
 const mockUseSources = vi.mocked(useSources);
 const mockUseCan = vi.mocked(useCan);
-const mockUseProjects = vi.mocked(useProjects);
-const mockUseActiveProjectId = vi.mocked(useActiveProjectId);
+const mockUseProjects = vi.mocked(useCollections);
+const mockUseActiveProjectId = vi.mocked(useActiveCollectionId);
 
 const mockMutate = vi.fn();
 const mockUploadMutate = vi.fn();
@@ -113,7 +113,7 @@ function setupMocks(overrides?: {
     isSuccess: true,
     isError: false,
     error: null,
-  } as unknown as ReturnType<typeof useProjects>);
+  } as unknown as ReturnType<typeof useCollections>);
 }
 
 beforeEach(() => {

@@ -53,10 +53,10 @@ vi.mock("@/lib/auth/useCan", () => ({
   useCan: vi.fn(),
 }));
 
-// projectStore mock
-vi.mock("@/stores/projectStore", () => ({
-  useActiveProjectId: vi.fn(() => "proj-test-1"),
-  projectStore: { getState: () => ({ activeProjectId: "proj-test-1" }) },
+// collectionStore mock
+vi.mock("@/stores/collectionStore", () => ({
+  useActiveCollectionId: vi.fn(() => "proj-test-1"),
+  collectionStore: { getState: () => ({ activeCollectionId: "proj-test-1" }) },
 }));
 
 // ---------------------------------------------------------------------------
@@ -73,14 +73,14 @@ import { useUploadSource } from "@/lib/api/useUploadSource";
 import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
 import { useSources } from "@/lib/api/useSources";
 import { useCan } from "@/lib/auth/useCan";
-import { useActiveProjectId } from "@/stores/projectStore";
+import { useActiveCollectionId } from "@/stores/collectionStore";
 
 const mockUseCreateSource = vi.mocked(useCreateSource);
 const mockUseUploadSource = vi.mocked(useUploadSource);
 const mockUseSupportedFormats = vi.mocked(useSupportedFormats);
 const mockUseSources = vi.mocked(useSources);
 const mockUseCan = vi.mocked(useCan);
-const mockUseActiveProjectId = vi.mocked(useActiveProjectId);
+const mockUseActiveProjectId = vi.mocked(useActiveCollectionId);
 
 // source-duplicate-detection (design.md D3) — the SAME stable `type` URI the
 // backend's dedicated 409 handler returns. Duplicated here (not imported)
@@ -1920,7 +1920,7 @@ describe("CreateSourceForm — RBAC", () => {
   // Scenario: sin proyecto activo muestra el prompt "seleccioná un proyecto" (NOT "sin permisos")
   // _Verificación vitest:_ test_no_active_project_shows_select_project_prompt
   it("test_no_active_project_shows_select_project_prompt", () => {
-    // Override the projectStore mock to return null
+    // Override the collectionStore mock to return null
     mockUseActiveProjectId.mockReturnValueOnce(null);
     setupMocks({ canWrite: false }); // canWrite=false is irrelevant when no project
     render(<CreateSourceForm />);
@@ -1982,7 +1982,7 @@ describe("CreateSourceForm — architectural boundary", () => {
     for (const filePath of [selectorPath, fieldsPath]) {
       const source = readFileSync(filePath, "utf-8");
       expect(source).not.toMatch(/from\s+['"].*stores\/authStore/);
-      expect(source).not.toMatch(/from\s+['"].*stores\/projectStore/);
+      expect(source).not.toMatch(/from\s+['"].*stores\/collectionStore/);
       expect(source).not.toMatch(/from\s+['"].*lib\/auth/);
     }
   });

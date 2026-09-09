@@ -2,8 +2,8 @@
  * sourcesFilter.test.ts — Strict TDD (RED first).
  *
  * Pure client-side filtering for the "Gestión de fuentes" table. `GET
- * /projects/{project_id}/sources` accepts no query params beyond the path's
- * `project_id` (verified against `sources.py:394`), so every filter here runs
+ * /collections/{collection_id}/sources` accepts no query params beyond the path's
+ * `collection_id` (verified against `sources.py:394`), so every filter here runs
  * over the already-fetched list in memory.
  *
  * REPLACES `filterSourcesBySearchAndStatus` (a name search plus one status

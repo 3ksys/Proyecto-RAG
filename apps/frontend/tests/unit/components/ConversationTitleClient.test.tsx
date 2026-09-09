@@ -30,7 +30,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
-import { projectStore } from "@/stores/projectStore";
+import { collectionStore } from "@/stores/collectionStore";
 import { authStore } from "@/stores/authStore";
 import { ConversationTitleClient } from "@/components/organisms/ConversationTitleClient";
 import { useConversations } from "@/lib/api/useConversations";
@@ -99,7 +99,7 @@ const RENAME_TRIGGER_NAME = /Renombrar conversación/i;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  projectStore.setState({ activeProjectId: "p-1" });
+  collectionStore.setState({ activeCollectionId: "p-1" });
   // PR3c: the real `useConversations` is gated on the session token, not on the
   // active project — the integration test below drives the real hook.
   authStore.setState({ accessToken: "test-token", claims: null, status: "authed" });
@@ -199,7 +199,7 @@ describe("ConversationTitleClient", () => {
     // titleholder whose authorized set is empty (`conversation-endpoints` A3.2)
     // there is no value to pass, and demanding one would put renaming what is
     // theirs behind a project they do not have.
-    projectStore.setState({ activeProjectId: null });
+    collectionStore.setState({ activeCollectionId: null });
     mockConversationsList([
       { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null, scope_kind: "general", area_id: null, area_name: null },
     ]);

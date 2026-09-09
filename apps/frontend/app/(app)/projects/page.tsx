@@ -16,11 +16,14 @@ import { PersonalProjectsPanel } from "@/components/organisms/PersonalProjectsPa
  * divergir.
  *
  * La URL es `/projects` en el front y la API es `/personal-projects`. No es un
- * descuido: `/projects/{id}` en la API significa COLECCIÓN (`_resolve_project_id`
- * lo lee y lo pasa a `rbac.authorize(collection_id=...)`), mientras que el
- * espacio de rutas del front es disjunto del de la API y "Proyectos" es el
- * nombre del producto. Si algún día existe una pantalla de colecciones, la que
- * se renombra es aquélla.
+ * descuido: en la API, `/collections/{id}` (renombrada desde `/projects/{id}`
+ * por adr-040-rename-restante) significa COLECCIÓN (`_resolve_collection_id`,
+ * renombrada desde `_resolve_project_id`, lo lee y lo pasa a
+ * `rbac.authorize(collection_id=...)`), mientras que el espacio de rutas del
+ * front es disjunto del de la API y "Proyectos" es el nombre del producto. Hoy
+ * no existe ninguna pantalla de colecciones en el front (el selector inline de
+ * `/chat` no es una pantalla propia); si algún día existe una, la que se
+ * renombra es aquélla, nunca esta.
  *
  * `min-h-full` y NUNCA `min-h-screen`: no hay contenedor de scroll propio acá,
  * así que la página crece y el `<main>` del shell sigue siendo el único

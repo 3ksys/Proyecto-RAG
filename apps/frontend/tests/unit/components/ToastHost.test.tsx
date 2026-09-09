@@ -23,7 +23,7 @@ describe("ToastHost", () => {
     vi.useFakeTimers();
     // Reset the module SINGLETON between tests — this component deliberately
     // consumes the real module export (not an injectable prop), matching
-    // `authStore`/`projectStore`'s own singleton-store convention.
+    // `authStore`/`collectionStore`'s own singleton-store convention.
     toastStore.getState().dismiss();
   });
 

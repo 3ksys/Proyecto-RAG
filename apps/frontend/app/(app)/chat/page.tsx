@@ -2,7 +2,7 @@
  * chat/page.tsx — Chat route (F2) — single-column layout (Fase 8/WU-8).
  *
  * Client component: reads claims from authStore via useAuth hook,
- * manages activeProjectId via projectStore.
+ * manages activeCollectionId via collectionStore.
  *
  * Layout: a single column centered on the answer — `ChatPanel` renders directly, with
  * no two-pane wrapper. The old `ChatTwoPaneLayout` + `DocumentsSidebar` (left rail,
@@ -47,9 +47,9 @@
  * Design §4 / Fase 8 (WU-8): single-column answer-first layout.
  *
  * A5 (las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada): this page used
- * to mount `ChatPanel` only inside `{activeProjectId ? … : "Seleccioná un proyecto
- * para comenzar."}`. For a Member whose Level enables no folder, `GET /projects`
- * returns `[]` for ever, so `activeProjectId` is `null` for ever and that message —
+ * to mount `ChatPanel` only inside `{activeCollectionId ? … : "Seleccioná un proyecto
+ * para comenzar."}`. For a Member whose Level enables no folder, `GET /collections`
+ * returns `[]` for ever, so `activeCollectionId` is `null` for ever and that message —
  * which names a control with NO options — was the whole screen. The gate is retired
  * WITHOUT REPLACEMENT, and no collection- or area-shaped precondition may take its
  * place: `general-query-scope` forbids the "Área de consulta" selector from offering
@@ -58,7 +58,7 @@
  * axis `AppSidebarClient.tsx` already applies to the person history
  * (`isPreconditionResolved={isAuthed}`); until now the sidebar LISTED a conversation
  * this page refused to open. Scope is these two chat routes only: `/sources` keeps its
- * own project prompt, because its content lives under `/projects/{project_id}/sources`
+ * own project prompt, because its content lives under `/collections/{collection_id}/sources`
  * — a route that is still nested and still gated by membership.
  *
  * Spec: selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat,
@@ -75,10 +75,10 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
-import { projectStore, useActiveProjectId } from "@/stores/projectStore";
-import { ProjectSelector } from "@/components/molecules/ProjectSelector";
+import { collectionStore, useActiveCollectionId } from "@/stores/collectionStore";
+import { CollectionSelector } from "@/components/molecules/CollectionSelector";
 import { ChatPanel } from "@/components/organisms/ChatPanel";
-import { useProjects } from "@/lib/api/useProjects";
+import { useCollections } from "@/lib/api/useCollections";
 import { conversationTurnsQueryOptions } from "@/lib/api/useConversationTurns";
 import { useCallback, useEffect, useRef } from "react";
 
@@ -119,8 +119,8 @@ export default function ChatPage() {
 }
 
 function ChatPageContent() {
-  const activeProjectId = useActiveProjectId();
-  const { data: projects } = useProjects();
+  const activeCollectionId = useActiveCollectionId();
+  const { data: collections } = useCollections();
   const searchParams = useSearchParams();
   const router = useRouter();
   // The ROOT client mounted by app/providers.tsx (single-query-client-for-app). Read,
@@ -133,27 +133,27 @@ function ChatPageContent() {
   // docblock and `resolveScopeFromUrl` above.
   const { scopeKind, areaId } = resolveScopeFromUrl(searchParams);
 
-  // PR2b: los ids salen de `GET /projects` —el conjunto RESUELTO en
+  // PR2b: los ids salen de `GET /collections` —el conjunto RESUELTO en
   // Postgres— y no de `claims.project_ids`, que se retiro con
   // `role_grants`. Es la misma fuente de la que ya salian los NOMBRES en
   // este mismo componente, asi que desaparece la posibilidad de que la
   // lista de ids y la de nombres discrepen.
-  const projectIds = (projects ?? []).map((project) => project.id);
+  const collectionIds = (collections ?? []).map((collection) => collection.id);
 
-  const projectNames: Record<string, string> = {};
-  for (const p of projects ?? []) {
-    projectNames[p.id] = p.name;
+  const collectionNames: Record<string, string> = {};
+  for (const c of collections ?? []) {
+    collectionNames[c.id] = c.name;
   }
 
-  // Auto-select the first project when nothing is selected yet
+  // Auto-select the first collection when nothing is selected yet
   useEffect(() => {
-    if (!activeProjectId && projectIds.length > 0) {
-      projectStore.getState().setActiveProjectId(projectIds[0]);
+    if (!activeCollectionId && collectionIds.length > 0) {
+      collectionStore.getState().setActiveCollectionId(collectionIds[0]);
     }
-  }, [activeProjectId, projectIds]);
+  }, [activeCollectionId, collectionIds]);
 
-  function handleProjectSelect(id: string) {
-    projectStore.getState().setActiveProjectId(id);
+  function handleCollectionSelect(id: string) {
+    collectionStore.getState().setActiveCollectionId(id);
   }
 
   // Is this page still on screen? Read by `handleConversationAdopted` below, which
@@ -221,7 +221,7 @@ function ChatPageContent() {
    *   - still mounted (`isMountedRef`), and
    *   - IF a project is selected at all, the one that issued the query is still the
    *     active one. `ChatPanel` is re-rendered, not remounted, when only `projectId`
-   *     changes, so a query issued before a `ProjectSelector` switch resolves after
+   *     changes, so a query issued before a `CollectionSelector` switch resolves after
    *     it, and dragging the URL onto a conversation the user issued under another
    *     context is the same yank the mounted check prevents.
    *
@@ -234,7 +234,7 @@ function ChatPageContent() {
    *     the cache key.)
    *
    *     "No project selected" is NOT a changed context, and MUST NOT block
-   *     canonicalization: the empty-set titleholder's `GET /projects` returns `[]`
+   *     canonicalization: the empty-set titleholder's `GET /collections` returns `[]`
    *     for ever, so a guard reading "there is a project AND it matches" strands
    *     exactly that user on `?new=1` for ever.
    *
@@ -259,7 +259,7 @@ function ChatPageContent() {
       // titleholder ends up on a `?new=1` tab that answers and NEVER canonicalizes:
       // the exact stale URL with a dead primary control that this requirement exists
       // to close, inflicted on the only user the mount gate was removed for.
-      if (activeProjectId !== null && issuingProjectId !== activeProjectId) return;
+      if (activeCollectionId !== null && issuingProjectId !== activeCollectionId) return;
       if (!isMountedRef.current) return;
       void (async () => {
         try {
@@ -275,7 +275,7 @@ function ChatPageContent() {
         router.replace(`/chat/${conversationId}`);
       })();
     },
-    [isDetachedNewChat, activeProjectId, queryClient, router]
+    [isDetachedNewChat, activeCollectionId, queryClient, router]
   );
 
   // Bounded to the shell's `<main>` (`h-full`), never to the viewport. `main` is
@@ -290,27 +290,27 @@ function ChatPageContent() {
       <div className="flex items-center gap-4 shrink-0">
         <h1 className="text-lg font-bold text-foreground hidden md:block">Chat</h1>
 
-        {/* Project selector — shown when multiple projects */}
-        {projectIds.length > 1 && (
+        {/* Collection selector — shown when multiple collections */}
+        {collectionIds.length > 1 && (
           <section aria-label="Selección de proyecto" className="flex items-center gap-2">
             <label className="text-sm font-medium text-muted-foreground whitespace-nowrap">
               Proyecto:
             </label>
-            <ProjectSelector
-              projectIds={projectIds}
-              activeProjectId={activeProjectId}
-              onSelect={handleProjectSelect}
-              projectNames={projectNames}
+            <CollectionSelector
+              collectionIds={collectionIds}
+              activeCollectionId={activeCollectionId}
+              onSelect={handleCollectionSelect}
+              collectionNames={collectionNames}
             />
           </section>
         )}
 
-        {/* Single project label */}
-        {activeProjectId && projectIds.length === 1 && (
+        {/* Single collection label */}
+        {activeCollectionId && collectionIds.length === 1 && (
           <p className="text-sm text-muted-foreground">
             Proyecto:{" "}
             <span className="font-medium text-foreground">
-              {projectNames[activeProjectId] ?? activeProjectId}
+              {collectionNames[activeCollectionId] ?? activeCollectionId}
             </span>
           </p>
         )}
@@ -322,7 +322,7 @@ function ChatPageContent() {
           axis the sidebar already applies one screen over. See the header docblock. */}
       <div className="flex-1 min-h-0 overflow-y-auto">
         <ChatPanel
-          projectId={activeProjectId}
+          projectId={activeCollectionId}
           conversationId={isDetachedNewChat ? null : undefined}
           onConversationAdopted={handleConversationAdopted}
           scopeKind={scopeKind}

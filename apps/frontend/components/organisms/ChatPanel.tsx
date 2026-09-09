@@ -205,8 +205,8 @@ interface ChatPanelProps {
    * seleccionada`). It decides nothing about the request — `/query`'s body does not
    * carry it, the turn load is keyed `['conversation', conversationId]`, and the
    * post-answer invalidation is the complete `["conversations"]` prefix. Its ONE live
-   * use is `mutate({ project_id: projectId, … })`, from which it reaches
-   * `variables.project_id` and then `onConversationAdopted`'s second argument, as the
+   * use is `mutate({ collection_id: projectId, … })`, from which it reaches
+   * `variables.collection_id` and then `onConversationAdopted`'s second argument, as the
    * identity of the context that ISSUED a late answer.
    *
    * `null` rather than `""`: an empty-set titleholder genuinely HAS no collection, and
@@ -243,7 +243,7 @@ interface ChatPanelProps {
    * The SECOND argument is the project the `/query` mutation was ISSUED with, and it
    * is what lets the page decide whether the announcement is still actionable. It
    * cannot be read from this component's own `projectId` prop at announcement time: a
-   * `ProjectSelector` switch RE-RENDERS this panel (the page puts no `key` on it), the
+   * `CollectionSelector` switch RE-RENDERS this panel (the page puts no `key` on it), the
    * in-flight mutation survives, and TanStack then invokes the LATEST render's
    * `onSuccess` (`useMutation.js:20-21` -> `mutationObserver.js:34-35` ->
    * `mutation.js:123`) — so the prop would already be the project the user switched
@@ -549,11 +549,11 @@ export function ChatPanel({
       conversationCreatedHereRef.current = data.conversation_id;
       setActiveConversationId(data.conversation_id);
       if (isNewAttachment) {
-        // `variables.project_id`, NOT the `projectId` prop: this closure is the
+        // `variables.collection_id`, NOT the `projectId` prop: this closure is the
         // LATEST render's, so after a mid-query project switch the prop is already
         // the project the user switched TO, while `variables` still holds the one
         // this mutation was issued with. See the prop's own doc above.
-        onConversationAdopted?.(data.conversation_id, variables.project_id);
+        onConversationAdopted?.(data.conversation_id, variables.collection_id);
       }
     },
   });
@@ -596,7 +596,7 @@ export function ChatPanel({
     if (isConversationScopeUnresolved) return;
     setPendingQuestion(question);
     mutate({
-      project_id: projectId,
+      collection_id: projectId,
       question,
       conversation_id: activeConversationId,
       // EFFECTIVE, not the raw prop — see `effectiveScopeKind`/`effectiveAreaId`

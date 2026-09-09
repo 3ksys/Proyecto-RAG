@@ -13,9 +13,11 @@
  * for why (`el-par-que-uc-p3-necesita-viaja-en-la-respuesta`,
  * `app/(app)/projects/[projectId]`).
  *
- * `/projects/{id}` in the FRONT is a personal project. In the API the same
- * path means a COLLECTION — the two route spaces are disjoint, a decision
- * `app/(app)/projects/page.tsx` already took and documented.
+ * `/projects/{id}` in the FRONT is a personal project. In the API that same
+ * text no longer means anything (adr-040-rename-restante renamed the
+ * collection route to `/collections/{id}`) — the two route spaces are
+ * disjoint, a decision `app/(app)/projects/page.tsx` already took and
+ * documented.
  *
  * THE KEBAB AND ITS MENU STAY OUTSIDE THE LINK, same reasoning as the two old
  * icon buttons: nesting them would make every menu action navigate as well as

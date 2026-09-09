@@ -128,7 +128,7 @@ export function SourcesPanel({ projectId, renderList }: SourcesPanelProps) {
   function handleConfirmDelete() {
     if (!pendingDelete || !projectId) return;
     deleteMutation.mutate(
-      { project_id: projectId, source_id: pendingDelete.id },
+      { collection_id: projectId, source_id: pendingDelete.id },
       {
         onSuccess: () => {
           setPendingDelete(null);

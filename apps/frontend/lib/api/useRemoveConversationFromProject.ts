@@ -5,11 +5,15 @@
  * THE SIBLING OF `useAssignConversationToProject`, AND IT HANGS OFF THE SAME
  * PREFIX FOR THE SAME REASON
  * ---------------------------------------------------------------------------
- * `/projects/{id}` already means COLLECTION in this codebase, and not by
- * convention: `_resolve_project_id` (`api/dependencies/rbac.py`) reads that
- * segment and hands it to `rbac.authorize(collection_id=...)`. A hook that
- * drifted to `/projects` would 403 systematically, and the symptom would be
- * indistinguishable from a permissions problem.
+ * `/collections/{id}` (renamed from `/projects/{id}` by
+ * adr-040-rename-restante) already means COLLECTION in this codebase, and not
+ * by convention: `_resolve_collection_id` (`api/dependencies/rbac.py`,
+ * renamed from `_resolve_project_id`) reads that segment and hands it to
+ * `rbac.authorize(collection_id=...)`. Before the rename, a hook that drifted
+ * to `/projects` would 403 systematically, indistinguishable from a
+ * permissions problem; after it, `/projects/{id}/...` is not a route at all
+ * (the frontend's OWN `/projects` route means a personal project and never
+ * reaches this backend path), so the same drift would now 404 instead.
  *
  * WHAT MADE THIS HOOK BUILDABLE
  * ------------------------------

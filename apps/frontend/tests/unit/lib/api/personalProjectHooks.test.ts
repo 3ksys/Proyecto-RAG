@@ -6,21 +6,24 @@
  * mutation invalidates the SAME root key the list query is stored under, and
  * NONE of them navigates or shows a toast from the hook's own `onSuccess`.
  *
- * THE ROUTE IS `/personal-projects`, NEVER `/projects`
+ * THE ROUTE IS `/personal-projects`, NEVER `/collections`
  * -----------------------------------------------------
- * `/projects/{id}` already means COLLECTION in this codebase, and not by
- * convention: `_resolve_project_id` (`api/dependencies/rbac.py`) reads that
- * segment and hands it to `rbac.authorize(collection_id=...)`. The URL
- * assertions below are exact strings for that reason — a hook that drifted to
- * `/projects` would 403 systematically and the symptom would be
- * indistinguishable from a permissions problem.
+ * `/collections/{id}` (renamed from `/projects/{id}` by adr-040-rename-restante)
+ * already means COLLECTION in this codebase, and not by convention:
+ * `_resolve_collection_id` (`api/dependencies/rbac.py`, renamed from
+ * `_resolve_project_id`) reads that segment and hands it to
+ * `rbac.authorize(collection_id=...)`. The URL assertions below are exact
+ * strings for that reason — a hook that drifted to `/collections` would 403
+ * systematically and the symptom would be indistinguishable from a
+ * permissions problem.
  *
- * THE CACHE KEY IS `["personal-projects"]`, NEVER `["projects"]`
+ * THE CACHE KEY IS `["personal-projects"]`, NEVER `["collections"]`
  * ---------------------------------------------------------------
- * `["projects"]` is `useProjects`' key — collections, with five product call
- * sites. Sharing the root key would make a personal-project mutation refetch
- * the collection list and vice versa, and `ProjectInfo {id, name}` and a
- * personal project `{id, name}` have the SAME SHAPE, so the mix-up compiles.
+ * `["collections"]` (renamed from `["projects"]`) is `useCollections`' key —
+ * collections, with five product call sites. Sharing the root key would make
+ * a personal-project mutation refetch the collection list and vice versa,
+ * and `CollectionInfo {id, name}` and a personal project `{id, name}` have
+ * the SAME SHAPE, so the mix-up compiles.
  *
  * WHY `onSuccess` OF THE HOOK CARRIES ONLY `invalidateQueries`
  * -------------------------------------------------------------
@@ -152,7 +155,12 @@ describe("usePersonalProjects", () => {
     expect(result.current.data?.map((p) => p.id)).toEqual(["pp-new", "pp-old"]);
   });
 
-  it("is keyed on ['personal-projects'] and never on ['projects']", async () => {
+  // VACUOUS-GUARD FIX (adr-040-rename-restante): the collision this guards
+  // against is with `useCollections`' root key, which this rename moved from
+  // `["projects"]` to `["collections"]`. Checking the old literal here would
+  // pass no matter what `usePersonalProjects` does, because nothing writes to
+  // `["projects"]` any more either way.
+  it("is keyed on ['personal-projects'] and never on ['collections']", async () => {
     const { apiClient } = await import("@/lib/api/client");
     vi.mocked(apiClient).mockResolvedValueOnce({ projects: PROJECTS });
     const queryClient = makeQueryClient();
@@ -164,7 +172,7 @@ describe("usePersonalProjects", () => {
 
     expect(PERSONAL_PROJECTS_QUERY_KEY).toEqual(["personal-projects"]);
     expect(queryClient.getQueryData(PERSONAL_PROJECTS_QUERY_KEY)).toBeDefined();
-    expect(queryClient.getQueryData(["projects"])).toBeUndefined();
+    expect(queryClient.getQueryData(["collections"])).toBeUndefined();
   });
 
   it("does not fetch without a session", async () => {
@@ -416,7 +424,7 @@ describe("useRemoveConversationFromProject", () => {
     });
 
     // The exact URL, for the same reason as every other hook in this file: the
-    // `/projects` prefix means COLLECTION, so a drift would 403 systematically
+    // `/collections` prefix means COLLECTION, so a drift would 403 systematically
     // and read as a permissions problem.
     expect(apiClient).toHaveBeenCalledWith(
       "/personal-projects/pp-new/conversations/conv-1",

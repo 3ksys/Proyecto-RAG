@@ -2,8 +2,8 @@
 
 import { useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { projectStore, useActiveProjectId } from "@/stores/projectStore";
-import { useProjects } from "@/lib/api/useProjects";
+import { collectionStore, useActiveCollectionId } from "@/stores/collectionStore";
+import { useCollections } from "@/lib/api/useCollections";
 import { SourcesFilterBar } from "@/components/molecules/SourcesFilterBar";
 import { SourcesTableSection } from "@/components/molecules/SourcesTableSection";
 import { SourcesPanel } from "@/components/organisms/SourcesPanel";
@@ -16,7 +16,7 @@ import { DEFAULT_SOURCES_VIEW, type SourcesViewState } from "@/lib/sourcesView";
  * fuentes - page", frame 932:22366, openspec/metrics/figma-migration-ledger.json
  * batch C). REPLACES the pre-Figma page (F3/AD-B6-4/AD-B6-5) with the Figma
  * table, while keeping every piece of its REAL wiring: `useAuth`/
- * `useActiveProjectId`, `CreateSourceForm` (now via `CreateSourceModal`),
+ * `useActiveCollectionId`, `CreateSourceForm` (now via `CreateSourceModal`),
  * and `SourcesPanel`'s fetch/RBAC/delete state machine (now driving the
  * table via its `renderList` prop instead of `<SourceList>`).
  *
@@ -37,12 +37,12 @@ import { DEFAULT_SOURCES_VIEW, type SourcesViewState } from "@/lib/sourcesView";
  * Backend-blocked capabilities (openspec/metrics/figma-migration-ledger.json
  * batch C's own backend note), handled so the UI never presents invented
  * data as real:
- *   - Pagination: `GET /projects/{project_id}/sources` has no
+ *   - Pagination: `GET /collections/{collection_id}/sources` has no
  *     `limit`/`offset` -> paginated CLIENT-SIDE over the real fetched list
  *     (lib/pagination.ts), so the "N - M de TOTAL" readout is always real.
  *   - "Proyecto": the endpoint is per-project by path (no cross-project
  *     list exists to filter) -> rendered as a real project SWITCHER
- *     (reuses `ProjectSelector` inside `SourcesFilterBar`) rather than a
+ *     (reuses `CollectionSelector` inside `SourcesFilterBar`) rather than a
  *     decorative disabled field — switching projects is real, already-
  *     shipped capability, not an invented one.
  *   - "Estado": CAN work -> a real client-side filter on `.status`
@@ -63,13 +63,15 @@ import { DEFAULT_SOURCES_VIEW, type SourcesViewState } from "@/lib/sourcesView";
  * worked before this batch.
  *
  * A5 scope boundary: this page KEEPS its own project prompt. Sources are CONTENT under
- * `/projects/{project_id}/sources` — a route that is still nested and still gated by
+ * `/collections/{collection_id}/sources` — a route that is still nested and still gated by
  * membership — so here a selected project really does decide what is requested. The
  * chat routes lost their gate; this one MUST NOT.
  *
  * Spec requirement: sources-management (B6.4),
- *   selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat
- *   (RENAMED by Addendum 5 from `project-selector-populado-desde-claims`)
+ *   selector-de-coleccion-se-puebla-del-conjunto-resuelto-y-no-gatea-el-chat
+ *   (RENAMED by adr-040-rename-restante from
+ *   `selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat`, itself
+ *   RENAMED by Addendum 5 from `project-selector-populado-desde-claims`)
  *
  * PR6 opcion A (decision de producto, 2026-09-07): "+ Nueva fuente" abre
  * `NewAreaSourceModal` (V2, alta por Area + Tipo de carpeta), NO
@@ -97,10 +99,10 @@ export default function SourcesPage() {
 }
 
 function SourcesPageContent() {
-  const activeProjectId = useActiveProjectId();
-  const { data: projects } = useProjects();
+  const activeProjectId = useActiveCollectionId();
+  const { data: projects } = useCollections();
 
-  // PR2b: los ids salen de `GET /projects` —el conjunto RESUELTO en
+  // PR2b: los ids salen de `GET /collections` —el conjunto RESUELTO en
   // Postgres— y no de `claims.project_ids`, que se retiro con
   // `role_grants`. Es la misma fuente de la que ya salian los NOMBRES en
   // este mismo componente, asi que desaparece la posibilidad de que la
@@ -123,7 +125,7 @@ function SourcesPageContent() {
   const [createModalOpen, setCreateModalOpen] = useState(false);
 
   function handleProjectSelect(id: string) {
-    projectStore.getState().setActiveProjectId(id);
+    collectionStore.getState().setActiveCollectionId(id);
     setPage(1);
   }
 

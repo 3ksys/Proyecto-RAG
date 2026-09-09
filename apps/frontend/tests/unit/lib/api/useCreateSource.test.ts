@@ -1,7 +1,7 @@
 /**
  * useCreateSource.test.ts — Strict TDD (RED first, then GREEN).
  *
- * Tests: POST /projects/{project_id}/sources via apiClient;
+ * Tests: POST /collections/{collection_id}/sources via apiClient;
  * propagates ApiError on 422; does NOT import lib/auth directly.
  *
  * Spec requirement: use-create-source-mutation-http
@@ -49,7 +49,7 @@ function makeWrapper() {
 }
 
 // ---------------------------------------------------------------------------
-// Scenario: useCreateSource llama a POST /projects/{project_id}/sources
+// Scenario: useCreateSource llama a POST /collections/{collection_id}/sources
 // _Verificación vitest:_ test_use_create_source_posts_to_correct_endpoint_with_body
 // ---------------------------------------------------------------------------
 
@@ -73,7 +73,7 @@ describe("useCreateSource — HTTP contract", () => {
     });
 
     result.current.mutate({
-      project_id: "proj-1",
+      collection_id: "proj-1",
       name: "Mi fuente",
       config: {
         type: "manual",
@@ -86,7 +86,7 @@ describe("useCreateSource — HTTP contract", () => {
 
     expect(mockApiClient).toHaveBeenCalledOnce();
     expect(mockApiClient).toHaveBeenCalledWith(
-      "/projects/proj-1/sources",
+      "/collections/proj-1/sources",
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({
@@ -123,7 +123,7 @@ describe("useCreateSource — HTTP contract", () => {
 
     result.current.mutate(
       {
-        project_id: "proj-1",
+        collection_id: "proj-1",
         name: "Mi fuente",
         config: { type: "google_drive", folder_id: "abc" },
       },

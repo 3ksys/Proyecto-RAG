@@ -8,34 +8,34 @@
  *
  * Mocking convention mirrors `ConversationTitleClient.test.tsx`/
  * `AppSidebarClient.test.tsx` (mock the DATA hook, not the component):
- * `useProjects` is mocked at the module boundary, `useActiveProjectId` is driven
- * through the real `projectStore` singleton (same convention `AppSidebarClient`'s
+ * `useCollections` is mocked at the module boundary, `useActiveCollectionId` is driven
+ * through the real `collectionStore` singleton (same convention `AppSidebarClient`'s
  * own tests use for `activeProjectId`).
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
-import { projectStore } from "@/stores/projectStore";
+import { collectionStore } from "@/stores/collectionStore";
 import { ProjectTitleClient } from "@/components/organisms/ProjectTitleClient";
-import { useProjects } from "@/lib/api/useProjects";
+import { useCollections } from "@/lib/api/useCollections";
 
-vi.mock("@/lib/api/useProjects");
+vi.mock("@/lib/api/useCollections");
 
 function mockProjects(data: Array<{ id: string; name: string }> | undefined) {
-  vi.mocked(useProjects).mockReturnValue({
+  vi.mocked(useCollections).mockReturnValue({
     data,
     isLoading: false,
-  } as unknown as ReturnType<typeof useProjects>);
+  } as unknown as ReturnType<typeof useCollections>);
 }
 
 beforeEach(() => {
-  projectStore.setState({ activeProjectId: null });
+  collectionStore.setState({ activeCollectionId: null });
   mockProjects([]);
 });
 
 describe("ProjectTitleClient", () => {
   it("test_renders_the_active_projects_name_with_a_proyecto_label", () => {
-    projectStore.getState().setActiveProjectId("p-1");
+    collectionStore.getState().setActiveCollectionId("p-1");
     mockProjects([{ id: "p-1", name: "Ripio" }]);
 
     render(<ProjectTitleClient />);
@@ -45,7 +45,7 @@ describe("ProjectTitleClient", () => {
   });
 
   it("test_renders_a_different_active_projects_name (triangulation)", () => {
-    projectStore.getState().setActiveProjectId("p-2");
+    collectionStore.getState().setActiveCollectionId("p-2");
     mockProjects([
       { id: "p-1", name: "Ripio" },
       { id: "p-2", name: "Tienda Nube" },
@@ -65,7 +65,7 @@ describe("ProjectTitleClient", () => {
   });
 
   it("test_falls_back_to_the_raw_project_id_when_the_name_has_not_resolved_yet", () => {
-    projectStore.getState().setActiveProjectId("p-3");
+    collectionStore.getState().setActiveCollectionId("p-3");
     mockProjects([]);
 
     render(<ProjectTitleClient />);

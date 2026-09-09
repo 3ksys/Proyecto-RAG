@@ -2,7 +2,7 @@
  * useDeleteSource.ts — TanStack Query useMutation hook for deleting a source.
  *
  * Design §Interfaces (web-source-upload-and-delete, D6/D8/D9/D13, CF-2): the
- * ONLY module that calls DELETE /projects/{project_id}/sources/{source_id}.
+ * ONLY module that calls DELETE /collections/{collection_id}/sources/{source_id}.
  * Requires Action.DELETE on the backend (org_admin + project_manager) — the
  * frontend tier gate itself lives in the SourcesPanel organism via
  * useIsAdminSubject(), NOT in this hook.
@@ -45,7 +45,7 @@ import type { ApiRequestError } from "@/lib/api/client";
 // ---------------------------------------------------------------------------
 
 export interface DeleteSourceVariables {
-  project_id: string;
+  collection_id: string;
   source_id: string;
 }
 
@@ -54,7 +54,7 @@ export interface DeleteSourceVariables {
 // ---------------------------------------------------------------------------
 
 /**
- * Mutation hook: DELETE /projects/{project_id}/sources/{source_id}.
+ * Mutation hook: DELETE /collections/{collection_id}/sources/{source_id}.
  *
  * Returns: void (204 No Content on success; also 204 on a repeat/idempotent
  * delete — see design.md D6).
@@ -62,7 +62,7 @@ export interface DeleteSourceVariables {
  * concurrent ingest holds the row lock, retryable), 500 (purge failure),
  * 403, 401 — all relay through with their real HTTP status; or
  * ApiTimeoutError if the request does not settle within DELETE_TIMEOUT_MS.
- * Side effect: invalidates the `["sources", project_id]` query on success,
+ * Side effect: invalidates the `["sources", collection_id]` query on success,
  * AND on a timeout specifically (D5 — a refetch tells the truth either way,
  * this is not a retry). Any other error leaves the list untouched.
  */
@@ -70,19 +70,19 @@ export function useDeleteSource() {
   const queryClient = useQueryClient();
 
   return useMutation<void, ApiRequestError, DeleteSourceVariables>({
-    mutationFn: async ({ project_id, source_id }) => {
+    mutationFn: async ({ collection_id, source_id }) => {
       await apiClient<void>(
-        `/projects/${project_id}/sources/${source_id}`,
+        `/collections/${collection_id}/sources/${source_id}`,
         { method: "DELETE" },
         DELETE_TIMEOUT_MS
       );
     },
-    onSuccess: (_data, { project_id }) => {
-      queryClient.invalidateQueries({ queryKey: ["sources", project_id] });
+    onSuccess: (_data, { collection_id }) => {
+      queryClient.invalidateQueries({ queryKey: ["sources", collection_id] });
     },
-    onError: (error, { project_id }) => {
+    onError: (error, { collection_id }) => {
       if (isTimeoutError(error)) {
-        queryClient.invalidateQueries({ queryKey: ["sources", project_id] });
+        queryClient.invalidateQueries({ queryKey: ["sources", collection_id] });
       }
     },
   });

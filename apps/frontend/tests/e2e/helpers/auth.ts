@@ -85,14 +85,15 @@ export function buildMockJwt(options: LoginAsOptions): string {
   return `${headerPart}.${payloadPart}.${sigPart}`;
 }
 
-// The sessionStorage key used by projectStore.ts for the active project
-export const PROJECT_STORAGE_KEY = "mobeats_kb.active_project";
+// The sessionStorage key used by collectionStore.ts for the active collection
+// (renamed from "mobeats_kb.active_project" by adr-040-rename-restante).
+export const COLLECTION_STORAGE_KEY = "mobeats_kb.active_collection";
 
 /**
  * loginAs — programmatic login helper.
  *
  * Injects the mock JWT into sessionStorage BEFORE page load via `page.addInitScript`.
- * Also clears the projectStore sessionStorage to prevent state leak between tests.
+ * Also clears the collectionStore sessionStorage to prevent state leak between tests.
  *
  * Usage:
  *   await loginAs(page, { role: 'analyst' });
@@ -103,16 +104,16 @@ export const PROJECT_STORAGE_KEY = "mobeats_kb.active_project";
 export async function loginAs(page: Page, options: LoginAsOptions): Promise<string> {
   const token = buildMockJwt(options);
   const authKey = SESSION_STORAGE_KEY;
-  const projectKey = PROJECT_STORAGE_KEY;
+  const collectionKey = COLLECTION_STORAGE_KEY;
 
   await page.addInitScript(
-    ({ authStorageKey, jwt, projectStorageKey }: { authStorageKey: string; jwt: string; projectStorageKey: string }) => {
+    ({ authStorageKey, jwt, collectionStorageKey }: { authStorageKey: string; jwt: string; collectionStorageKey: string }) => {
       sessionStorage.setItem(authStorageKey, jwt);
-      // Clear projectStore to ensure a clean state (no stale activeProjectId from previous tests)
-      sessionStorage.removeItem(projectStorageKey);
+      // Clear collectionStore to ensure a clean state (no stale activeCollectionId from previous tests)
+      sessionStorage.removeItem(collectionStorageKey);
       // Ensure localStorage is NOT touched (AD-B6-2 — token in memory/sessionStorage, NEVER localStorage)
     },
-    { authStorageKey: authKey, jwt: token, projectStorageKey: projectKey }
+    { authStorageKey: authKey, jwt: token, collectionStorageKey: collectionKey }
   );
 
   return token;

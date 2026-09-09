@@ -3,7 +3,7 @@
  *
  * MOVED here from `tests/unit/AppTopBar.test.tsx` (lote 13, finding #11 of the 4R
  * readability follow-up): this file exercises `AppTopBarClient` — the layer that
- * actually reads `authStore.claims.roles` / `projectStore.activeProjectId` and derives
+ * actually reads `authStore.claims.roles` / `collectionStore.activeCollectionId` and derives
  * the identity block — but used to live at `tests/unit/AppTopBar.test.tsx`, never
  * importing or rendering the PURE `AppTopBar` organism it was named after.
  * `AppSidebar.test.tsx` had the inverse problem (only ever rendered the pure
@@ -34,11 +34,11 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
-import { projectStore } from "@/stores/projectStore";
+import { collectionStore } from "@/stores/collectionStore";
 import { AppTopBarClient } from "@/components/organisms/AppTopBarClient";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
 import type { Claims } from "@/types/api";
-import { useProjects } from "@/lib/api/useProjects";
+import { useCollections } from "@/lib/api/useCollections";
 
 const { mockUsePathname, mockUseSearchParams } = vi.hoisted(() => ({
   mockUsePathname: vi.fn<() => string>(() => "/"),
@@ -54,25 +54,25 @@ vi.mock("@/lib/api/useConversations");
 vi.mock("@/lib/api/useLatestConversation");
 vi.mock("@/lib/api/useRenameConversation");
 // B.8: AppTopBarClient composes ProjectTitleClient on the project-assistant
-// route; that component calls useProjects for real, so it needs mocking here
+// route; that component calls useCollections for real, so it needs mocking here
 // too — same "mock the DATA hook, not the component" convention as the three
 // mocks above.
-vi.mock("@/lib/api/useProjects");
+vi.mock("@/lib/api/useCollections");
 
 beforeEach(() => {
   sessionStorage.clear();
   authStore.setState({ accessToken: null, claims: null, status: "anon" });
-  projectStore.setState({ activeProjectId: null });
+  collectionStore.setState({ activeCollectionId: null });
   mockUsePathname.mockReturnValue("/");
   mockUseSearchParams.mockReturnValue(new URLSearchParams());
   vi.mocked(useLatestConversation).mockReturnValue({
     data: null,
     isLoading: false,
   } as unknown as ReturnType<typeof useLatestConversation>);
-  vi.mocked(useProjects).mockReturnValue({
+  vi.mocked(useCollections).mockReturnValue({
     data: [],
     isLoading: false,
-  } as unknown as ReturnType<typeof useProjects>);
+  } as unknown as ReturnType<typeof useCollections>);
 });
 
 /** Seeds an 'authed' session directly — see file header for why not `setSession`. */
@@ -102,7 +102,7 @@ describe("AppTopBarClient", () => {
         alias: "Jefatura",
       },
     });
-    projectStore.getState().setActiveProjectId("p-1");
+    collectionStore.getState().setActiveCollectionId("p-1");
 
     render(<AppTopBarClient />);
 
@@ -131,7 +131,7 @@ describe("AppTopBarClient", () => {
   });
 
   it("test_navbar_left_slot_renders_conversation_title_on_a_conversation_route: leftSlot receives ConversationTitleClient on a /chat route, not on an unrelated one", () => {
-    projectStore.getState().setActiveProjectId("p-1");
+    collectionStore.getState().setActiveCollectionId("p-1");
     vi.mocked(useLatestConversation).mockReturnValue({
       data: {
         id: "c-1",
@@ -149,7 +149,7 @@ describe("AppTopBarClient", () => {
   });
 
   it("does not render a conversation title outside a conversation route", () => {
-    projectStore.getState().setActiveProjectId("p-1");
+    collectionStore.getState().setActiveCollectionId("p-1");
     vi.mocked(useLatestConversation).mockReturnValue({
       data: {
         id: "c-1",
@@ -172,11 +172,11 @@ describe("AppTopBarClient", () => {
   // -------------------------------------------------------------------------
 
   it("test_navbar_left_slot_renders_project_title_on_the_project_assistant_route: leftSlot receives ProjectTitleClient on /project-assistant, not ConversationTitleClient", () => {
-    projectStore.getState().setActiveProjectId("p-1");
-    vi.mocked(useProjects).mockReturnValue({
+    collectionStore.getState().setActiveCollectionId("p-1");
+    vi.mocked(useCollections).mockReturnValue({
       data: [{ id: "p-1", name: "Ripio" }],
       isLoading: false,
-    } as unknown as ReturnType<typeof useProjects>);
+    } as unknown as ReturnType<typeof useCollections>);
     mockUsePathname.mockReturnValue("/project-assistant");
 
     render(<AppTopBarClient />);
@@ -186,11 +186,11 @@ describe("AppTopBarClient", () => {
   });
 
   it("does not render a project title outside the project-assistant route", () => {
-    projectStore.getState().setActiveProjectId("p-1");
-    vi.mocked(useProjects).mockReturnValue({
+    collectionStore.getState().setActiveCollectionId("p-1");
+    vi.mocked(useCollections).mockReturnValue({
       data: [{ id: "p-1", name: "Ripio" }],
       isLoading: false,
-    } as unknown as ReturnType<typeof useProjects>);
+    } as unknown as ReturnType<typeof useCollections>);
     mockUsePathname.mockReturnValue("/chat");
 
     render(<AppTopBarClient />);

@@ -36,19 +36,19 @@ vi.mock("@/lib/api/useLatestConversation");
 // looks the route's conversation up here to read its own persisted scope.
 vi.mock("@/lib/api/useConversations");
 // A5: mutable, and reset in `beforeEach`. `null` is the empty-set titleholder's
-// PERMANENT state (`GET /projects` returns `[]` for ever), and this route is the worst
+// PERMANENT state (`GET /collections` returns `[]` for ever), and this route is the worst
 // half of the defect: the sidebar LISTS the conversation and the page refused to show
 // it. A frozen "proj-test" literal cannot see that at all.
 let activeProjectId: string | null = "proj-test";
 let projects: { id: string; name: string }[] = [
   { id: "proj-test", name: "Test Project" },
 ];
-vi.mock("@/stores/projectStore", () => ({
-  useActiveProjectId: () => activeProjectId,
-  projectStore: { getState: () => ({ setActiveProjectId: vi.fn() }) },
+vi.mock("@/stores/collectionStore", () => ({
+  useActiveCollectionId: () => activeProjectId,
+  collectionStore: { getState: () => ({ setActiveCollectionId: vi.fn() }) },
 }));
-vi.mock("@/lib/api/useProjects", () => ({
-  useProjects: () => ({ data: projects }),
+vi.mock("@/lib/api/useCollections", () => ({
+  useCollections: () => ({ data: projects }),
 }));
 vi.mock("@tanstack/react-query", async () => {
   const actual = await vi.importActual<typeof import("@tanstack/react-query")>(

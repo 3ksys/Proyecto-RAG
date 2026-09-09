@@ -5,15 +5,15 @@
  * openspec/metrics/figma-migration-ledger.json batch C). REPLACES the
  * pre-Figma `app/(app)/sources/page.tsx` (F3/AD-B6-4) with the Figma table,
  * while keeping every piece of REAL wiring the old page had: `useAuth`,
- * `useActiveProjectId`, `ProjectSelector`-driven project switching,
+ * `useActiveCollectionId`, `CollectionSelector`-driven project switching,
  * `CreateSourceForm` (via `CreateSourceModal`), and `SourcesPanel`'s
  * fetch/RBAC/delete state machine (via its new `renderList` prop).
  *
  * Backend-blocked capabilities, handled honestly rather than faked:
- *   - Pagination: no `limit`/`offset` on `GET /projects/{project_id}/sources`
+ *   - Pagination: no `limit`/`offset` on `GET /collections/{collection_id}/sources`
  *     -> client-side over the real list (lib/pagination.ts).
  *   - "Proyecto" filter: the endpoint is per-project by path -> rendered as
- *     a real project SWITCHER (reuses `ProjectSelector`), not a decorative
+ *     a real project SWITCHER (reuses `CollectionSelector`), not a decorative
  *     disabled field.
  *   - "Estado" filter: CAN work -> real client-side filter on `.status`.
  *
@@ -27,7 +27,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("@/lib/auth/useAuth", () => ({ useAuth: vi.fn() }));
-vi.mock("@/lib/api/useProjects", () => ({ useProjects: vi.fn() }));
+vi.mock("@/lib/api/useCollections", () => ({ useCollections: vi.fn() }));
 vi.mock("@/lib/api/useSources", () => ({ useSources: vi.fn() }));
 vi.mock("@/lib/api/useDeleteSource", () => ({ useDeleteSource: vi.fn() }));
 vi.mock("@/lib/auth/useCan", () => ({
@@ -47,15 +47,15 @@ vi.mock("@/lib/api/useAreas", () => ({ useAreas: vi.fn() }));
 vi.mock("@/lib/api/useAreaDetail", () => ({ useAreaDetail: vi.fn() }));
 
 const mockSetActiveProjectId = vi.fn();
-vi.mock("@/stores/projectStore", () => ({
-  useActiveProjectId: vi.fn(),
-  projectStore: { getState: () => ({ setActiveProjectId: mockSetActiveProjectId }) },
+vi.mock("@/stores/collectionStore", () => ({
+  useActiveCollectionId: vi.fn(),
+  collectionStore: { getState: () => ({ setActiveCollectionId: mockSetActiveProjectId }) },
 }));
 
 import SourcesPage from "@/app/(app)/sources/page";
 import { useAuth } from "@/lib/auth/useAuth";
-import { useActiveProjectId } from "@/stores/projectStore";
-import { useProjects } from "@/lib/api/useProjects";
+import { useActiveCollectionId } from "@/stores/collectionStore";
+import { useCollections } from "@/lib/api/useCollections";
 import { useSources } from "@/lib/api/useSources";
 import { useDeleteSource } from "@/lib/api/useDeleteSource";
 import { useCan, useIsAdminSubject } from "@/lib/auth/useCan";
@@ -67,8 +67,8 @@ import { useAreaDetail } from "@/lib/api/useAreaDetail";
 import type { SourceSummary } from "@/types/api";
 
 const mockUseAuth = vi.mocked(useAuth);
-const mockUseActiveProjectId = vi.mocked(useActiveProjectId);
-const mockUseProjects = vi.mocked(useProjects);
+const mockUseActiveProjectId = vi.mocked(useActiveCollectionId);
+const mockUseProjects = vi.mocked(useCollections);
 const mockUseSources = vi.mocked(useSources);
 const mockUseDeleteSource = vi.mocked(useDeleteSource);
 const mockUseCan = vi.mocked(useCan);
@@ -119,7 +119,7 @@ function setupMocks(overrides?: {
     isSuccess: true,
     isError: false,
     error: null,
-  } as unknown as ReturnType<typeof useProjects>);
+  } as unknown as ReturnType<typeof useCollections>);
   mockUseSources.mockReturnValue({
     data: overrides?.sources ?? [buildSource()],
     isLoading: false,

@@ -93,7 +93,7 @@ const COLUMNS: SourceColumnDef[] = [
   // Closed set: a text box would invite typing "PDF" and matching nothing,
   // because the value is the label "PDF Document".
   { label: "Formato", sortKey: "format_label", filter: "format", className: LEFT_ALIGNED },
-  // NOT sortable and NOT filterable: `GET /projects/{project_id}/sources` is
+  // NOT sortable and NOT filterable: `GET /collections/{collection_id}/sources` is
   // scoped to ONE project by path, so this cell holds the SAME value in every
   // row. A control here would advertise capability it does not have.
   { label: "Proyecto", sortKey: null, filter: "none", className: `w-[300px] ${CENTERED}` },

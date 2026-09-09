@@ -633,7 +633,7 @@ describe("ChatPanel", () => {
     await user.click(retryButton);
 
     expect(mutate).toHaveBeenCalledWith({
-      project_id: "p1",
+      collection_id: "p1",
       question: "¿qué es un acorde?",
       conversation_id: "conv-1",
       scope_kind: "general",
@@ -1033,7 +1033,7 @@ describe("ChatPanel", () => {
 
     expect(mutate).toHaveBeenCalledTimes(1);
     expect(mutate).toHaveBeenCalledWith({
-      project_id: "p1",
+      collection_id: "p1",
       question: prompt,
       conversation_id: null,
       scope_kind: "general",
@@ -1314,7 +1314,7 @@ describe("ChatPanel", () => {
 
   // RELI-002 — the announced project is the ISSUING one, not the current prop.
   //
-  // A `ProjectSelector` switch re-renders this panel with a new `projectId`; it does
+  // A `CollectionSelector` switch re-renders this panel with a new `projectId`; it does
   // NOT remount it (the page puts no `key` on it), so a `/query` still in flight keeps
   // running and TanStack hands it THIS render's `onSuccess`
   // (`mutationObserver.js:34-35` -> `mutation.js:123`). Reading `projectId` from the

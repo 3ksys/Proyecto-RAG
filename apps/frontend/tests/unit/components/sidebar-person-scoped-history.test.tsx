@@ -32,7 +32,7 @@ const ASYNC_TIMEOUT = { timeout: 5000 };
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { authStore } from "@/stores/authStore";
-import { projectStore } from "@/stores/projectStore";
+import { collectionStore } from "@/stores/collectionStore";
 import { AppSidebarClient } from "@/components/organisms/AppSidebarClient";
 import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
 import type { Conversation, QueryResponse } from "@/types/api";
@@ -216,7 +216,7 @@ function QueryEmitter() {
   const mutation = useQueryKnowledge();
   fire = () =>
     mutation.mutate({
-      project_id: "p-1",
+      collection_id: "p-1",
       question: "¿que es un acorde?",
       conversation_id: null,
     });
@@ -233,7 +233,7 @@ beforeEach(() => {
     status: "authed",
     claims: { sub: "u-1", org_id: "org-1", jti: "jti-1", exp: 9999999999 },
   });
-  projectStore.setState({ activeProjectId: "p-1" });
+  collectionStore.setState({ activeCollectionId: "p-1" });
   serverHistory = [];
   stubBackend();
 });
@@ -262,17 +262,21 @@ describe("sidebar person-scoped history", () => {
       ).toBeInTheDocument();
     }
 
+    // VACUOUS-GUARD FIX (adr-040-rename-restante): `/collections/` — not the
+    // pre-rename `/projects/` — is the real collection-scoped path prefix now.
+    // The sidebar's history calls are all flat `/conversations` requests, so
+    // checking the old literal would pass no matter what the sidebar builds.
     const urls = vi.mocked(apiClient).mock.calls.map((call) => String(call[0]));
     expect(urls.length).toBeGreaterThan(0);
     for (const url of urls) {
-      expect(url).not.toContain("/projects/");
+      expect(url).not.toContain("/collections/");
     }
   });
 
   // Negative control of the test above: without it, an implementation that keeps
-  // passing the project passes that test whenever the stub answers the same
-  // thing for every project.
-  it("test_sidebar_history_is_unaffected_by_an_active_project_change", async () => {
+  // passing the collection passes that test whenever the stub answers the same
+  // thing for every collection.
+  it("test_sidebar_history_is_unaffected_by_an_active_collection_change", async () => {
     serverHistory = [AREA_A_CONVERSATION, GENERAL_CONVERSATION];
 
     render(
@@ -289,7 +293,7 @@ describe("sidebar person-scoped history", () => {
     const callsBefore = vi.mocked(apiClient).mock.calls.length;
 
     await act(async () => {
-      projectStore.setState({ activeProjectId: "p-2" });
+      collectionStore.setState({ activeCollectionId: "p-2" });
     });
 
     expect(
@@ -298,7 +302,7 @@ describe("sidebar person-scoped history", () => {
     expect(
       screen.getByRole("link", { name: GENERAL_CONVERSATION.title })
     ).toBeInTheDocument();
-    // No refetch keyed by the new project: the key does not carry one.
+    // No refetch keyed by the new collection: the key does not carry one.
     expect(vi.mocked(apiClient).mock.calls.length).toBe(callsBefore);
   });
 
@@ -422,11 +426,11 @@ describe("sidebar person-scoped history", () => {
   // TS type), so asserting the ABSENCE of a label would now be a test whose name
   // and body affirm something the code no longer does. This body asserts the
   // CURRENT, correct behaviour instead: the row renders its OWN area_name, and
-  // it is still never derived from the active project (`project_id: null` on
-  // this fixture and an unrelated `activeProjectId` in the store).
+  // it is still never derived from the active collection (`project_id: null`
+  // on this fixture and an unrelated `activeCollectionId` in the store).
   it("test_conversation_list_item_renders_its_own_area_label_now_that_the_contract_exists", async () => {
     serverHistory = [AREA_A_CONVERSATION];
-    projectStore.setState({ activeProjectId: "p-1" });
+    collectionStore.setState({ activeCollectionId: "p-1" });
 
     render(
       <Harness queryClient={makeQueryClient()}>
@@ -467,7 +471,7 @@ describe("sidebar history — UC-P3 over the real contract", () => {
     // A personal project is not an area: it is the owner's grouper and it spans
     // areas, so there is no area to derive. MUST NOT do it.
     serverHistory = [GROUPED_CONVERSATION];
-    projectStore.setState({ activeProjectId: "p-1" });
+    collectionStore.setState({ activeCollectionId: "p-1" });
 
     render(
       <Harness queryClient={makeQueryClient()}>

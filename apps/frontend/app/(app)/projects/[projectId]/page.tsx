@@ -14,13 +14,15 @@ import { PersonalProjectDetailPanel } from "@/components/organisms/PersonalProje
  * `PersonalProjectDetailPanel`, que es donde vive esa decisión.
  *
  * `/projects/{id}` EN EL FRONT NO ES `/projects/{id}` EN LA API. Acá el
- * segmento es un proyecto PERSONAL; en la API el mismo path significa
- * COLECCIÓN (`_resolve_project_id` lo lee y se lo pasa a
+ * segmento es un proyecto PERSONAL; en la API ese mismo texto ya no
+ * significa nada (adr-040-rename-restante lo renombró a
+ * `/collections/{collection_id}`, que `_resolve_collection_id` —renombrada
+ * desde `_resolve_project_id`— lee y pasa a
  * `rbac.authorize(collection_id=...)`). Los dos espacios de rutas son disjuntos
  * y "Proyectos" es el nombre del producto — la misma decisión que ya tomó
  * `app/(app)/projects/page.tsx`, extendida al detalle. Por eso el panel llama a
  * `/personal-projects/{id}` y a `/conversations?project_id=`, y NUNCA a
- * `/projects/{id}/conversations`, que devolvería el listado de una colección.
+ * `/collections/{id}/conversations`, que devolvería el listado de una colección.
  *
  * `min-h-full` y NUNCA `min-h-screen`: el `<main>` del shell es el único
  * scroller. Lo guarda `tests/unit/no-viewport-height-in-app-shell-pages.test.ts`.

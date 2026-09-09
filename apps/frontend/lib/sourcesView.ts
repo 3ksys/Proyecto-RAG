@@ -24,7 +24,7 @@ import type { SourceSortKey, SortDirection } from "@/lib/sourcesSort";
  * The columns that expose a sort control — exactly the five that carry
  * orderable data. Each exclusion is a decision, not an omission:
  *
- *   Proyecto       — `GET /projects/{project_id}/sources` is scoped to ONE
+ *   Proyecto       — `GET /collections/{collection_id}/sources` is scoped to ONE
  *                    project by path, so every row shows the same value. A
  *                    sort control here is a no-op that advertises capability
  *                    it does not have.
@@ -63,7 +63,7 @@ export const DEFAULT_SOURCES_VIEW: SourcesViewState = {
  * (asc -> desc -> unsorted), on the SAME column.
  *
  * The third state is not a neutral extra press: unsorted is the FETCH ORDER,
- * and `GET /projects/{project_id}/sources` returns `ORDER BY s.created_at DESC`
+ * and `GET /collections/{collection_id}/sources` returns `ORDER BY s.created_at DESC`
  * (`api/routers/sources.py`, `_LIST_SOURCES_SQL`) — newest source first, which
  * is the view someone who just uploaded a document wants. `SourceSummary`
  * carries no `created_at` (`types/api.ts`), so the client CANNOT reconstruct

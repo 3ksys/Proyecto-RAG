@@ -13,7 +13,8 @@
  * 4R correction (finding T3): the original regex covered only gray/white, so it was
  * structurally blind to `focus:border-indigo-500`/`focus:ring-indigo-500`/
  * `focus:ring-blue-500` shipping in `SourceTypeSelector.tsx`, `SourceConfigFields.tsx`
- * (x2), and `ProjectSelector.tsx` — all four now replaced with the `--ring` token
+ * (x2), and `ProjectSelector.tsx` (renamed to `CollectionSelector.tsx` by
+ * adr-040-rename-restante) — all four now replaced with the `--ring` token
  * (`focus:border-ring focus:ring-ring`, the exact pattern `components/ui/text-field.tsx`
  * and `CreateSourceForm.tsx:651` already use). `indigo`/`blue` were added to the palette
  * family list because those were the two families that review found unprotected, both

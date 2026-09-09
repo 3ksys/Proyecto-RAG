@@ -104,7 +104,7 @@ test.describe("viewer flow", () => {
     await page.goto("/chat", { waitUntil: "networkidle" });
     await expect(page).toHaveURL("/chat", { timeout: 20000 });
 
-    // Wait for ProjectSelector to be populated with the viewer's projects
+    // Wait for CollectionSelector to be populated with the viewer's projects
     const projectCombobox = page.getByRole("combobox");
     await expect(projectCombobox).toBeVisible({ timeout: 15000 });
     await projectCombobox.selectOption("proj-1");

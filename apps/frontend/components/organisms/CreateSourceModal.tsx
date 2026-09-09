@@ -45,7 +45,7 @@
  *    second, duplicate close button.
  *
  * "Proyecto/s" — BACKEND-BLOCKED, same root cause as `SourceTableRow`'s
- * "Proyecto" column: `POST /projects/{project_id}/sources` creates under
+ * "Proyecto" column: `POST /collections/{collection_id}/sources` creates under
  * exactly ONE project by path (verified in
  * apps/backend/.../api/routers/sources.py and schemas/sources.py — the
  * request body has no project-list field at all). The Figma frame draws
@@ -65,8 +65,8 @@ import { Check, ChevronDown } from "lucide-react";
 import { FormModalShell } from "@/components/organisms/FormModalShell";
 import { TextField } from "@/components/ui/text-field";
 import { CreateSourceForm } from "@/components/organisms/CreateSourceForm";
-import { useActiveProjectId } from "@/stores/projectStore";
-import { useProjects } from "@/lib/api/useProjects";
+import { useActiveCollectionId } from "@/stores/collectionStore";
+import { useCollections } from "@/lib/api/useCollections";
 
 // ---------------------------------------------------------------------------
 // Props
@@ -84,8 +84,8 @@ export interface CreateSourceModalProps {
 // ---------------------------------------------------------------------------
 
 export function CreateSourceModal({ open, onOpenChange }: CreateSourceModalProps) {
-  const activeProjectId = useActiveProjectId();
-  const { data: projects } = useProjects();
+  const activeProjectId = useActiveCollectionId();
+  const { data: projects } = useCollections();
   const activeProjectName =
     projects?.find((p) => p.id === activeProjectId)?.name ?? activeProjectId ?? "—";
 

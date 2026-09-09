@@ -3,8 +3,8 @@
  *
  * Figma migration ledger C.1 ("Gestion de fuentes - page"). Pure molecule:
  * search-by-name box + "Proyecto" dropdown (reuses the existing, pure,
- * already-tested `ProjectSelector` — switches the ACTIVE project, since
- * `GET /projects/{project_id}/sources` is per-project by path and there is
+ * already-tested `CollectionSelector` — switches the ACTIVE project, since
+ * `GET /collections/{collection_id}/sources` is per-collection by path and there is
  * no cross-project list to filter) + "Estado" dropdown (client-side status
  * filter, backend-verified to return one of 5 real values) + "Nueva fuente"
  * button.
@@ -98,7 +98,7 @@ describe("SourcesFilterBar — global search box", () => {
   });
 });
 
-describe("SourcesFilterBar — Proyecto dropdown (reuses ProjectSelector, switches active project)", () => {
+describe("SourcesFilterBar — Proyecto dropdown (reuses CollectionSelector, switches active project)", () => {
   it("test_filter_bar_renders_the_project_selector_with_the_active_project_selected", () => {
     renderBar();
     expect(screen.getByLabelText("Seleccionar proyecto")).toHaveValue("proj-1");

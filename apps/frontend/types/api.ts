@@ -237,7 +237,9 @@ export interface ConversationDetail {
 
 /** Request body for POST /validate/test-case (mirrors ValidateRequest). */
 export interface ValidateRequest {
-  project_id: string;
+  /** The collection context for RBAC authorization (renamed from `project_id`
+   *  by adr-040-rename-restante, mirrors `api/schemas/validate.py`). */
+  collection_id: string;
   /** The test case payload to validate — must be a JSON object. */
   test_case: Record<string, unknown>;
 }
@@ -252,7 +254,7 @@ export interface ValidateResponse {
 }
 
 // ---------------------------------------------------------------------------
-// POST /projects/{project_id}/sources
+// POST /collections/{collection_id}/sources
 // ---------------------------------------------------------------------------
 
 /**
@@ -306,14 +308,14 @@ export type SourceConfig =
   | VideoConfig
   | ManualConfig;
 
-/** Request body for POST /projects/{project_id}/sources (mirrors CreateSourceRequest). */
+/** Request body for POST /collections/{collection_id}/sources (mirrors CreateSourceRequest). */
 export interface CreateSourceRequest {
   name: string;
   config: SourceConfig;
 }
 
 /**
- * Response body for 201 Created on POST /projects/{project_id}/sources.
+ * Response body for 201 Created on POST /collections/{collection_id}/sources.
  * Mirrors CreateSourceResponse.
  */
 export interface CreateSourceResponse {
@@ -524,7 +526,7 @@ export interface AreaAccessEntry {
 }
 
 // ---------------------------------------------------------------------------
-// GET /projects/{project_id}/sources
+// GET /collections/{collection_id}/sources
 // ---------------------------------------------------------------------------
 
 /**
@@ -539,7 +541,7 @@ export type SourceStatus =
   | "pending_transcription";
 
 /**
- * SourceSummary — one source entry returned by GET /projects/{project_id}/sources.
+ * SourceSummary — one source entry returned by GET /collections/{collection_id}/sources.
  * Mirrors the SourceSummary Pydantic model in api/schemas/sources.py.
  * Spec R-GS-07: { name, type (SourceType), status (SourceStatus), chunk_count, id,
  * failure_code } — `failure_code` added by sources-debt-paydown (slice B);
@@ -581,7 +583,7 @@ export interface SourceSummary {
 }
 
 /**
- * ListSourcesResponse — response body for GET /projects/{project_id}/sources.
+ * ListSourcesResponse — response body for GET /collections/{collection_id}/sources.
  * Mirrors ListSourcesResponse Pydantic model.
  * Spec R-GS-02.
  */
@@ -590,7 +592,7 @@ export interface ListSourcesResponse {
 }
 
 // ---------------------------------------------------------------------------
-// GET /projects/{project_id}/sources/formats
+// GET /collections/{collection_id}/sources/formats
 // ---------------------------------------------------------------------------
 
 /**
@@ -617,7 +619,7 @@ export interface SupportedFormat {
 
 /**
  * SupportedFormatsResponse — response body for
- * GET /projects/{project_id}/sources/formats.
+ * GET /collections/{collection_id}/sources/formats.
  * Mirrors SupportedFormatsResponse Pydantic model.
  *
  * `max_bytes` single-sources the GLOBAL upload size cap so the frontend
@@ -630,11 +632,11 @@ export interface SupportedFormatsResponse {
 }
 
 // ---------------------------------------------------------------------------
-// GET /projects
+// GET /collections
 // ---------------------------------------------------------------------------
 
-/** One project returned by GET /projects. */
-export interface ProjectInfo {
+/** One collection returned by GET /collections. */
+export interface CollectionInfo {
   id: string;
   name: string;
 }
@@ -1086,12 +1088,13 @@ export interface ShareConversationResponse {
 /**
  * One personal project, exactly as every `/personal-projects` route returns it.
  *
- * NOT `ProjectInfo`. `ProjectInfo` (above) is a COLLECTION — the content axis
- * `GET /projects` serves and `useProjects`/`projectStore`/`ProjectSelector`
- * consume. The two shapes overlap on `{id, name}`, so pointing a collection
- * call site at a personal project COMPILES CLEAN and produces a screen that
- * offers personal projects as an upload destination, each of which 403s. The
- * distinct type is what makes that a typecheck error instead of a runtime one.
+ * NOT `CollectionInfo`. `CollectionInfo` (above) is a COLLECTION — the content
+ * axis `GET /collections` serves and `useCollections`/`collectionStore`/
+ * `CollectionSelector` consume. The two shapes overlap on `{id, name}`, so
+ * pointing a collection call site at a personal project COMPILES CLEAN and
+ * produces a screen that offers personal projects as an upload destination,
+ * each of which 403s. The distinct type is what makes that a typecheck error
+ * instead of a runtime one.
  *
  * `updated_at` is part of the contract, not a convenience: it is the field the
  * list order rests on, and the requirement

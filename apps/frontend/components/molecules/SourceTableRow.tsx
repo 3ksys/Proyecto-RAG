@@ -67,7 +67,7 @@
  * re-introducing the naming defect on purpose.
  *
  * "Proyecto" — BLOCKED the same way as `CreateSourceModal`'s "Proyecto/s"
- * field (see that file): `GET /projects/{project_id}/sources` is scoped to
+ * field (see that file): `GET /collections/{collection_id}/sources` is scoped to
  * ONE project by path and `SourceSummary` carries no project field at all,
  * so there is no per-row project to read. The caller supplies `projectName`
  * — in practice the ACTIVE project's name for every row, which is TRUE under
@@ -152,7 +152,7 @@ export interface SourceTableRowProps {
    * The display name of the ONE project this source belongs to. See the
    * module docstring's "Proyecto" note — this is a plain prop, not a hook
    * read, so the component stays pure and testable without mocking
-   * `useProjects`/the project store.
+   * `useCollections`/the collection store.
    */
   projectName: string;
   /**

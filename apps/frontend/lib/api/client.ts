@@ -36,7 +36,7 @@ import type { ProblemDetail } from "@/types/api";
 // default. Each value is derived from a documented number, never a guess.
 // ---------------------------------------------------------------------------
 
-/** ~33x the GET /projects/{id}/sources P95 of 300ms (PRD §10). */
+/** ~33x the GET /collections/{id}/sources P95 of 300ms (PRD §10). */
 export const DEFAULT_TIMEOUT_MS = 10_000;
 /**
  * 15x the documented /query P95 SLA of 2000ms (ADR-026, ADR-029).

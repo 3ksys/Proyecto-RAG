@@ -3,12 +3,12 @@
  *
  * THE CALLER'S OWN PERSONAL PROJECTS. Not collections.
  *
- * WHY THIS IS A NEW HOOK AND NOT A REUSE OF `useProjects`
+ * WHY THIS IS A NEW HOOK AND NOT A REUSE OF `useCollections`
  * --------------------------------------------------------
- * `useProjects` serves `GET /projects`, which returns COLLECTIONS, and it has
- * five product call sites (`sources/page.tsx`, `CreateSourceModal`,
+ * `useCollections` serves `GET /collections`, which returns COLLECTIONS, and it
+ * has five product call sites (`sources/page.tsx`, `CreateSourceModal`,
  * `ProjectTitleClient`, `chat/page.tsx`, `chat/[conversationId]/page.tsx`).
- * `ProjectInfo {id, name}` and a personal project `{id, name}` have the SAME
+ * `CollectionInfo {id, name}` and a personal project `{id, name}` have the SAME
  * SHAPE, so re-pointing any of them COMPILES CLEAN and leaves the sources
  * screen offering personal projects as an upload destination — each of which
  * 403s on upload. The typecheck cannot see that class of defect; a separate
@@ -16,7 +16,8 @@
  *
  * THE ROOT KEY IS `["personal-projects"]`
  * -----------------------------------------
- * Never `["projects"]`. Under TanStack's default non-exact matching, sharing
+ * Never `["collections"]` (renamed from `["projects"]` by
+ * adr-040-rename-restante). Under TanStack's default non-exact matching, sharing
  * the root would make every personal-project write refetch the collection list
  * and vice versa. The key is exported so no mutation re-types it.
  *

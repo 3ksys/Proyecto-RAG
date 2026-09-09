@@ -2,7 +2,7 @@
  * pagination.test.ts — Strict TDD (RED first).
  *
  * Figma migration ledger C.1 ("Gestion de fuentes - page"). `GET
- * /projects/{project_id}/sources` has no `limit`/`offset` (verified against
+ * /collections/{collection_id}/sources` has no `limit`/`offset` (verified against
  * `apps/backend/.../api/routers/sources.py` — 5 routes, none paginated), so
  * pagination for the Figma table happens CLIENT-SIDE over the real,
  * already-fetched list. These are the pure slicing/labelling helpers behind

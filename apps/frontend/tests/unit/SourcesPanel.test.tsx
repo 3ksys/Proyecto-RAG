@@ -240,9 +240,9 @@ mockUseIsAdminSubject.mockReturnValue(true);
     await user.click(confirmBtn);
 
     expect(mockDeleteMutate).toHaveBeenCalledOnce();
-    const [variables] = mockDeleteMutate.mock.calls[0] as [{ project_id: string; source_id: string }];
+    const [variables] = mockDeleteMutate.mock.calls[0] as [{ collection_id: string; source_id: string }];
     expect(variables.source_id).toBe(MOCK_SOURCES[0].id);
-    expect(variables.project_id).toBe("proj-1");
+    expect(variables.collection_id).toBe("proj-1");
   });
 
   // A delete error (e.g. 409 lock-timeout) keeps the dialog open and shows

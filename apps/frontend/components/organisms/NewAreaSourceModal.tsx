@@ -14,14 +14,17 @@
  *
  * EL BACKEND NO CAMBIA
  * ----------------------
- * `POST /projects/{project_id}/sources/upload` ya existe y ya lo consume
+ * `POST /collections/{collection_id}/sources/upload` ya existe y ya lo consume
  * `useUploadSource`. Una "colección" ES la tupla (Área, sensibilidad) desde
  * PR1 — cada Área tiene sus 3 carpetas P/R/C, y `GET /areas/{area_id}`
  * (`useAreaDetail`) devuelve las 3 con su `id` (que ES el `collection_id`) y
  * su `sensitivity`. El selector "Área + Tipo de carpeta" resuelve a
- * EXACTAMENTE una colección, y de ahí sale el `project_id` de la ruta de
- * upload — este componente compone `useAreas` + `useAreaDetail` +
- * `useUploadSource`, no inventa ningún endpoint nuevo.
+ * EXACTAMENTE una colección, y de ahí sale el `collection_id` de la ruta de
+ * upload (adr-040-rename-restante: antes este comentario decía `project_id`,
+ * cuando el nombre de la ruta y el del campo de la mutación todavía diferían
+ * del de la colección real; hoy los tres nombres coinciden) — este componente
+ * compone `useAreas` + `useAreaDetail` + `useUploadSource`, no inventa ningún
+ * endpoint nuevo.
  *
  * "TIPO DE CARPETA" — LOS 3 VALORES SON `LevelLabel` (D.2), NO TEXTO LIBRE
  * --------------------------------------------------------------------------
@@ -160,7 +163,7 @@ export function NewAreaSourceModal({ open, onOpenChange }: NewAreaSourceModalPro
     setSubmitError(null);
     try {
       await uploadMutation.mutateAsync({
-        project_id: selectedFolder.id,
+        collection_id: selectedFolder.id,
         name: file.name,
         content_type: CONTENT_TYPE,
         file,

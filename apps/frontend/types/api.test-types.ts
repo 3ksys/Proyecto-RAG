@@ -248,7 +248,7 @@ const _badConversationTurnConfidence: ConversationTurn = { id: "turn-x", turn_in
 // ValidateRequest — correct shape
 // ---------------------------------------------------------------------------
 const validateReq: ValidateRequest = {
-  project_id: "proj-123",
+  collection_id: "proj-123",
   test_case: { title: "Test case 1", steps: [] },
 };
 
@@ -406,9 +406,9 @@ const _badOpenProject: OpenProjectConfig = { type: "openproject", project_identi
 // @ts-expect-error excess legacy text field must be rejected
 const _badManual: ManualConfig = { type: "manual", filename: "f", content_type: "c", text: "x" };
 
-// CreateSourceRequest is {name, config} only — project_id goes in the URL, NOT the body
-// @ts-expect-error project_id must not be a CreateSourceRequest body field
-const _badCreateSource: CreateSourceRequest = { name: "x", config: googleDriveConfig, project_id: "p" };
+// CreateSourceRequest is {name, config} only — collection_id goes in the URL, NOT the body
+// @ts-expect-error collection_id must not be a CreateSourceRequest body field
+const _badCreateSource: CreateSourceRequest = { name: "x", config: googleDriveConfig, collection_id: "p" };
 
 // QuerySource requires source_url
 // @ts-expect-error missing source_url must be rejected

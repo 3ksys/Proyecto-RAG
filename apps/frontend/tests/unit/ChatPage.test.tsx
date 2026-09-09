@@ -81,20 +81,20 @@ vi.mock("next/navigation", () => ({
 // chat-url-canonicalization / RELI-002: the active project must be able to CHANGE
 // mid-test, so the mocked store hook reads a mutable module-level variable (reset in
 // `beforeEach`) instead of returning a frozen literal — same convention as
-// `searchParams` above. A real `ProjectSelector` switch ends in exactly this: the
+// `searchParams` above. A real `CollectionSelector` switch ends in exactly this: the
 // store hook returns a different id and the page re-renders. It does NOT remount
 // `ChatPanel` (the page puts no `key` on it), which is what makes an in-flight
 // `/query` outlive the switch.
 //
 // A5 widens it to `string | null`: `null` is the empty-set titleholder's PERMANENT
-// state, not a transient one — `GET /projects` returns `[]` for ever for a Member
+// state, not a transient one — `GET /collections` returns `[]` for ever for a Member
 // whose Level enables no folder — and the page must mount the panel anyway.
 let activeProjectId: string | null = "proj-test";
-vi.mock("@/stores/projectStore", () => ({
-  useActiveProjectId: () => activeProjectId,
-  projectStore: { getState: () => ({ setActiveProjectId: vi.fn() }) },
+vi.mock("@/stores/collectionStore", () => ({
+  useActiveCollectionId: () => activeProjectId,
+  collectionStore: { getState: () => ({ setActiveCollectionId: vi.fn() }) },
 }));
-// A5: the selector's list comes from the RESOLVED set (`GET /projects`), and the
+// A5: the selector's list comes from the RESOLVED set (`GET /collections`), and the
 // EMPTY catalogue is a LEGAL configuration, so this mock is mutable and reset per
 // test — same convention as `activeProjectId` above. A frozen one-project literal is
 // exactly what hid the closed screen: with a project available, the gated page and
@@ -102,8 +102,8 @@ vi.mock("@/stores/projectStore", () => ({
 let projects: { id: string; name: string }[] = [
   { id: "proj-test", name: "Test Project" },
 ];
-vi.mock("@/lib/api/useProjects", () => ({
-  useProjects: () => ({ data: projects }),
+vi.mock("@/lib/api/useCollections", () => ({
+  useCollections: () => ({ data: projects }),
 }));
 // chat-url-canonicalization: the page reads the ROOT client via `useQueryClient` (never
 // a second instance — `single-query-client-for-app`). This file renders `ChatPage`
@@ -701,7 +701,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     const { rerender } = render(<ChatPage />);
     await submitQuestion("¿qué es un acorde?");
 
-    // What a `ProjectSelector` switch does, minus the click: the store hook now
+    // What a `CollectionSelector` switch does, minus the click: the store hook now
     // returns a different id and the page re-renders.
     activeProjectId = "proj-switched";
     rerender(<ChatPage />);
@@ -719,7 +719,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
   // A5 — las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada
   //
   // The empty-set titleholder: a Member whose Level enables no folder gets `[]` from
-  // `GET /projects` FOR EVER, so `activeProjectId` is `null` for ever. Both chat
+  // `GET /collections` FOR EVER, so `activeProjectId` is `null` for ever. Both chat
   // routes used to render "Seleccioná un proyecto para comenzar." instead of the
   // panel — an instruction that names a control with no options, on a screen whose
   // sidebar already lists the very conversation the page refuses to open.
