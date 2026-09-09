@@ -11,6 +11,16 @@
  * Strategy: programmatic login via `loginAs` (sessionStorage injection), no real
  * Keycloak/backend required — this smoke closes the gap the previous suite left,
  * where no scenario ever verified the root route "/".
+ *
+ * REWRITTEN against retired vocabulary (fix/e2e-mock-me-endpoint): the five-role
+ * enum ("Rol: Analista") and the old módulo grid ("TUS MÓDULOS", one link per
+ * module) are both gone. `roleLabel.ts` now renders the SUBJECT
+ * (área — Nivel/alias), `AppSidebar.tsx` renamed the section header to
+ * "CONSULTAS" (Bloque C), and `HomeClient.tsx` replaced the módulo grid with
+ * one `General` card plus one card per `claims.area_access` entry
+ * (home-cards-son-general-y-una-por-area). Assertions below match what the app
+ * actually renders for the `analyst` fixture (`fixtures/mock-backend.ts`'s
+ * `ME_RESPONSES.analyst`: area "Teoría Musical", level_number 2, alias null).
  */
 
 import { test, expect } from "@playwright/test";
@@ -30,38 +40,59 @@ test.describe("shell and home — root route", () => {
     await expect(page).toHaveURL("/", { timeout: 30000 });
 
     // navbar: the topbar's role line derives from the real claim (never a mock role).
-    await expect(page.getByText("Rol: Analista")).toBeVisible({ timeout: 15000 });
+    // roleLabel.ts composes "<area_name> — <levelDisplayName>"; the analyst fixture
+    // (ME_RESPONSES.analyst) has area "Teoría Musical", level_number 2, alias null,
+    // and levelDisplayName falls back to "Nivel N" when alias is null/empty.
+    await expect(page.getByText("Rol: Teoría Musical — Nivel 2")).toBeVisible({
+      timeout: 15000,
+    });
 
-    // sidebar-consultas: wordmark + section header.
+    // sidebar-consultas: wordmark + section header ("CONSULTAS", AppSidebar.tsx
+    // Bloque C — replaces the retired "TUS MÓDULOS" heading).
     await expect(page.getByRole("img", { name: "Tekiio" })).toBeVisible();
-    await expect(page.getByText("TUS MÓDULOS")).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "CONSULTAS" })
+    ).toBeVisible();
 
     // inicio greeting headline.
     await expect(page.getByText(/¡Hola,/)).toBeVisible();
 
-    // Both batch #1 module cards, scoped to <main> (the sidebar renders the same
-    // labels as nav links, so an unscoped locator would match twice).
+    // The módulo grid is retired (HomeClient.tsx, PR6-C) — the row is now exactly
+    // one General card plus one card per `claims.area_access` entry, scoped to
+    // <main> (the sidebar renders unrelated labels, so an unscoped locator risks a
+    // double match).
     const main = page.getByRole("main");
-    await expect(
-      main.getByRole("link", { name: /Agente de Soporte/i })
-    ).toBeVisible();
-    await expect(
-      main.getByRole("link", { name: /Asistente de Proyecto/i })
-    ).toBeVisible();
+    const generalCard = main.getByRole("link", { name: /General/ });
+    await expect(generalCard).toBeVisible();
+    await expect(generalCard).toHaveAttribute("href", "/chat?new=1&scope=general");
+
+    const areaCard = main.getByRole("link", { name: /Teoría Musical/ });
+    await expect(areaCard).toBeVisible();
+    await expect(areaCard).toHaveAttribute(
+      "href",
+      "/chat?new=1&scope=area&area_id=area-1"
+    );
   });
 
-  // Scenario: activar una card de módulo navega a /chat
+  // Scenario: activar una scope card navega a /chat con el scope preseleccionado.
+  // The old módulo grid (MODULE_REGISTRY -> ModuleCardList) is retired from `main` —
+  // its only remaining consumer is the icon rail (AppSidebarClient.tsx), not the
+  // home content area. Rewritten against the área scope card HomeClient.tsx now
+  // renders there.
   // _Verificacion playwright:_ module_card_activation_navigates_to_chat
+  // Spec requirement: area-card-navigates-to-chat-with-scope-preselected
   test("module_card_activation_navigates_to_chat", async ({ page }) => {
     await page.goto("/");
     await expect(page).toHaveURL("/", { timeout: 30000 });
 
     const main = page.getByRole("main");
-    const supportCard = main.getByRole("link", { name: /Agente de Soporte/i });
-    await expect(supportCard).toBeVisible({ timeout: 15000 });
+    const areaCard = main.getByRole("link", { name: /Teoría Musical/ });
+    await expect(areaCard).toBeVisible({ timeout: 15000 });
 
-    await supportCard.click();
+    await areaCard.click();
 
-    await expect(page).toHaveURL("/chat", { timeout: 15000 });
+    await expect(page).toHaveURL("/chat?new=1&scope=area&area_id=area-1", {
+      timeout: 15000,
+    });
   });
 });

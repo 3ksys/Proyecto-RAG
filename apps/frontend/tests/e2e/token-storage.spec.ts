@@ -5,7 +5,8 @@
  *
  * Tests:
  *   - login_programatico_no_usa_localstorage
- *   - login_programatico_configura_claims_por_rol
+ *   - login_programatico_configura_claims_por_rol (viewer)
+ *   - login_programatico_configura_claims_por_rol_org_admin
  *   - token_no_en_localstorage_tras_login
  *   - token_no_en_localstorage_tras_reload
  *
@@ -42,6 +43,13 @@ test.describe("token storage security", () => {
     expect(oidcInLocalStorage).toBe(false);
   });
 
+  // `claims.roles`/`claims.project_ids` are retired (identity-authz-and-areas,
+  // PR2b) along with `role_grants` — `authStore.ts`'s `setSession` (:342-366) now
+  // builds `Claims` from `GET /me` as `{sub, org_id, jti, exp, is_admin,
+  // platform_permissions, admin_permissions, level, area_access, email?, name?}`,
+  // no `roles` field at all. Rewritten against the SUBJECT axis, split into two
+  // runs — the test name says "por rol" and one role cannot prove per-role
+  // scoping.
   test("login_programatico_configura_claims_por_rol", async ({ page }) => {
     await loginAs(page, { role: "viewer", projectId: "proj-1" });
     await page.goto("/chat");
@@ -59,8 +67,37 @@ test.describe("token storage security", () => {
     });
 
     expect(claims).not.toBeNull();
-    expect(claims.roles["proj-1"]).toBe("viewer");
     expect(claims.org_id).toBe("org-test");
+    // Viewer fixture (ME_RESPONSES.viewer, mock-backend.ts): not an admin, one
+    // area ("Teoría Musical", level_number 1, alias null), no named permissions.
+    expect(claims.sub).toBe("u-viewer");
+    expect(claims.is_admin).toBe(false);
+    expect(claims.level?.area_name).toBe("Teoría Musical");
+    expect(claims.level?.level_number).toBe(1);
+    expect(claims.platform_permissions).toEqual([]);
+    expect(claims.area_access).toHaveLength(1);
+  });
+
+  test("login_programatico_configura_claims_por_rol_org_admin", async ({ page }) => {
+    await loginAs(page, { role: "org_admin", projectId: "proj-1" });
+    await page.goto("/chat");
+
+    await expect(page).toHaveURL("/chat", { timeout: 10000 });
+    await page.waitForFunction(() => !!(window as any).__authStore, { timeout: 5000 });
+
+    const claims = await page.evaluate(() => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const store = (window as any).__authStore;
+      if (!store) return null;
+      return store.getState().claims;
+    });
+
+    expect(claims).not.toBeNull();
+    expect(claims.org_id).toBe("org-test");
+    // Admin fixture (ME_RESPONSES.org_admin, mock-backend.ts): no Área/Nivel by
+    // definition, and the two admin permissions the fixture grants.
+    expect(claims.is_admin).toBe(true);
+    expect(claims.admin_permissions).toContain("gestionar_usuarios");
   });
 
   test("token_no_en_localstorage_tras_login", async ({ page }) => {
