@@ -1,4 +1,4 @@
-"""Integration tests: POST /projects/{project_id}/sources/upload (web-source-upload-and-delete).
+"""Integration tests: POST /collections/{collection_id}/sources/upload (web-source-upload-and-delete).
 
 Real Postgres (module-scoped pg_container, same pattern as
 test_source_repository.py) + recording fakes for storage/queue/parsers injected
@@ -40,7 +40,7 @@ from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
-from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
+from mobeats_kb.domain.value_objects.ids import CollectionId, OrgId, SourceId
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.source_repository import (
     SQLASourceRepository,
@@ -305,7 +305,7 @@ def _upload(
     if extra_data is not None:
         data = extra_data
     return client.post(
-        f"/projects/{_PROJECT_ID}/sources/upload",
+        f"/collections/{_PROJECT_ID}/sources/upload",
         data=data,
         files={"file": (filename, content, content_type)},
         headers=headers or {"Authorization": "Bearer test-token"},
@@ -497,7 +497,7 @@ def test_oversize_body_returns_413(upload_client: Any) -> None:
 def test_missing_content_type_part_returns_422(upload_client: Any) -> None:
     client, _storage, _queue = upload_client
     resp = client.post(
-        f"/projects/{_PROJECT_ID}/sources/upload",
+        f"/collections/{_PROJECT_ID}/sources/upload",
         data={"name": "My Upload"},  # content_type field missing
         files={"file": ("note.txt", b"hello", "text/plain")},
         headers={"Authorization": "Bearer test-token"},
@@ -508,7 +508,7 @@ def test_missing_content_type_part_returns_422(upload_client: Any) -> None:
 def test_missing_file_part_returns_422(upload_client: Any) -> None:
     client, _storage, _queue = upload_client
     resp = client.post(
-        f"/projects/{_PROJECT_ID}/sources/upload",
+        f"/collections/{_PROJECT_ID}/sources/upload",
         data={"name": "My Upload", "content_type": "text/plain"},
         # httpx only encodes multipart/form-data when `files=` is present —
         # with `data=` alone it would encode application/x-www-form-urlencoded
@@ -528,7 +528,7 @@ def test_missing_file_part_returns_422(upload_client: Any) -> None:
 def test_malformed_multipart_no_boundary_returns_4xx_not_500(upload_client: Any) -> None:
     client, _storage, _queue = upload_client
     resp = client.post(
-        f"/projects/{_PROJECT_ID}/sources/upload",
+        f"/collections/{_PROJECT_ID}/sources/upload",
         content=b"garbage-not-multipart-body",
         headers={
             "Authorization": "Bearer test-token",
@@ -579,7 +579,7 @@ async def _seed_manual_source(conn: AsyncConnection, *, name: str) -> str:
     source = Source(
         id=SourceId(source_id),
         org_id=OrgId(_ORG_ID),
-        project_id=ProjectId(_PROJECT_ID),
+        project_id=CollectionId(_PROJECT_ID),
         name=name,
         source_type=SourceType.MANUAL,
         config={"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
@@ -704,7 +704,7 @@ async def test_cross_source_type_conflict_offers_suffix_only(
     other_source = Source(
         id=SourceId(existing_id),
         org_id=OrgId(_ORG_ID),
-        project_id=ProjectId(_PROJECT_ID),
+        project_id=CollectionId(_PROJECT_ID),
         name=name,
         source_type=SourceType.GOOGLE_DRIVE,
         config={"type": "google_drive", "folder_id": "abc123"},
@@ -799,7 +799,7 @@ async def test_a_member_with_gestionar_fuentes_propias_overwrites_but_cannot_del
     # SAME source row - refused, because deletion asks for the Admin subject and
     # no platform permission can supply it.
     delete_resp = client.delete(
-        f"/projects/{_PROJECT_ID}/sources/{existing_id}",
+        f"/collections/{_PROJECT_ID}/sources/{existing_id}",
         headers={"Authorization": "Bearer test-token"},
     )
     assert delete_resp.status_code == 403, (
@@ -1092,7 +1092,7 @@ async def test_stale_overwrite_over_http_returns_409_when_target_is_not_manual(
     drive_source = Source(
         id=SourceId(existing_id),
         org_id=OrgId(_ORG_ID),
-        project_id=ProjectId(_PROJECT_ID),
+        project_id=CollectionId(_PROJECT_ID),
         name=name,
         source_type=SourceType.GOOGLE_DRIVE,
         config={"type": "google_drive", "folder_id": "abc123"},

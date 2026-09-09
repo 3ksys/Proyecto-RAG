@@ -36,7 +36,12 @@
 
 ## Requirements
 
-### Requirement: verificacion-de-membresia-al-proyecto
+### Requirement: verificacion-de-membresia-a-la-coleccion
+
+(Renamed from `verificacion-de-membresia-al-proyecto` — ADR-040 rename-restante, task 3.5. El
+cuerpo ya hablaba enteramente de "colección"; solo el ID seguía en español "proyecto". Cero cambio
+de comportamiento ni de prosa del cuerpo — ver Reason/Migration en
+`openspec/changes/adr-040-rename-restante/specs/rbac-authorization/spec.md`.)
 
 La autorización MUST verificar, **antes** que cualquier otra cosa, que la colección solicitada
 pertenece al **conjunto de colecciones accesibles** que se resuelve para el sujeto del usuario a

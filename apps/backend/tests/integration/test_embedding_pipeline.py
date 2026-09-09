@@ -1079,7 +1079,7 @@ async def test_embed_insert_without_guc_returns_zero_rows(
     from mobeats_kb.domain.entities.chunk import Chunk
     from mobeats_kb.domain.value_objects.embedding import Embedding
     from mobeats_kb.domain.value_objects.enums import SourceType
-    from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, SourceId
+    from mobeats_kb.domain.value_objects.ids import ChunkId, CollectionId, OrgId, SourceId
     from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import SQLAChunkRepository
 
     embedding = Embedding(values=tuple([0.1] * 1024), model="bge-m3")
@@ -1087,7 +1087,7 @@ async def test_embed_insert_without_guc_returns_zero_rows(
     chunk = Chunk(
         id=ChunkId(value=chunk_id),
         org_id=OrgId(value=_ORG_A),
-        project_id=ProjectId(value=_PROJECT_1),
+        project_id=CollectionId(value=_PROJECT_1),
         source_id=SourceId(value=str(uuid.uuid4())),
         text="test chunk without GUC",
         embedding=embedding,
@@ -1129,7 +1129,7 @@ async def test_embed_insert_with_guc_inserts_rows_correctly(
     from mobeats_kb.domain.entities.chunk import Chunk
     from mobeats_kb.domain.value_objects.embedding import Embedding
     from mobeats_kb.domain.value_objects.enums import SourceType
-    from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, SourceId
+    from mobeats_kb.domain.value_objects.ids import ChunkId, CollectionId, OrgId, SourceId
     from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import SQLAChunkRepository
     from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
     from mobeats_kb.ports.auth_port import Claims
@@ -1141,7 +1141,7 @@ async def test_embed_insert_with_guc_inserts_rows_correctly(
     chunk = Chunk(
         id=ChunkId(value=str(uuid.uuid4())),
         org_id=OrgId(value=_ORG_A),
-        project_id=ProjectId(value=_PROJECT_1),
+        project_id=CollectionId(value=_PROJECT_1),
         source_id=SourceId(value=source_id),
         text="test chunk with GUC and embedding",
         embedding=embedding,
@@ -1196,7 +1196,7 @@ async def test_embedded_chunks_isolated_cross_tenant(
     from mobeats_kb.domain.entities.chunk import Chunk
     from mobeats_kb.domain.value_objects.embedding import Embedding
     from mobeats_kb.domain.value_objects.enums import SourceType
-    from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, SourceId
+    from mobeats_kb.domain.value_objects.ids import ChunkId, CollectionId, OrgId, SourceId
     from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import SQLAChunkRepository
     from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
     from mobeats_kb.ports.auth_port import Claims
@@ -1209,7 +1209,7 @@ async def test_embedded_chunks_isolated_cross_tenant(
     chunk = Chunk(
         id=ChunkId(value=chunk_id),
         org_id=OrgId(value=_ORG_A),
-        project_id=ProjectId(value=_PROJECT_1),
+        project_id=CollectionId(value=_PROJECT_1),
         source_id=SourceId(value=source_id),
         text="cross-tenant isolation test chunk",
         embedding=embedding,

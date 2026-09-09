@@ -26,13 +26,21 @@ of ``chunks`` from ``project_id`` to ``collection_id`` — the FK had pointed at
 exists. Every statement below names ``collection_id``, because that is what the
 database now calls it.
 
-The PYTHON side keeps the name ``project_id``, exactly as
-``conversation_repository`` decided for the same reason: the value is the
-``/projects/{project_id}`` path segment, and whether that ROUTE is renamed is
-its own decision (tasks.md decision 5, still open). Renaming the Python identifier without the
-route would produce two spellings of ``project_id`` inside one module, which is
-worse than one stale one. The translation happens only in the bind dictionaries:
-``{"collection_id": project_id}``.
+The PYTHON side keeps the name ``project_id`` (``Chunk.project_id``, the
+domain entity attribute — its VALUE OBJECT TYPE is ``CollectionId`` since
+ADR-040 rename-restante task 3.9, but the FIELD NAME itself was not part of
+that task's enumerated scope, unlike ``Conversation.project_id`` which was).
+**Decision 5 — whether the ROUTE segment renamed — is RESOLVED**: PR3a
+renamed ``/projects/{project_id}/sources`` to
+``/collections/{collection_id}/sources`` (``api/routers/sources.py``). That
+leaves this module with one spelling (``project_id``) for the entity
+attribute against one different spelling (``collection_id``) for the route
+segment and the database column — the SAME two-spellings-in-one-module state
+this paragraph used to warn against, except now it is the route that moved and
+the entity attribute that stayed, not the reverse. Renaming
+``Chunk.project_id`` itself is future work, out of this PR's enumerated scope.
+The translation happens only in the bind dictionaries:
+``{"collection_id": str(chunk.project_id.value)}``.
 """
 
 from __future__ import annotations

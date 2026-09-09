@@ -113,7 +113,7 @@ async def test_opensearch_rejects_filters_without_the_collection_key() -> None:
 async def test_opensearch_rejects_none_collection_filter() -> None:
     """La clave presente con valor ``None`` MUST rechazar, igual que ausente.
 
-    Mismo criterio que ``_resolve_project_id`` le da a ``project_id=""``: un
+    Mismo criterio que ``_resolve_collection_id`` le da a ``collection_id=""``: un
     valor falsy no es "ausente", es INVALIDO, y lo que hay que evitar es
     arrastrarlo a la consulta. Un ``None`` que llegara a ``{"term": {"collection_id":
     None}}`` es un error de OpenSearch en el mejor caso y una clausula ignorada

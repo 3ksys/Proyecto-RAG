@@ -9,9 +9,12 @@
 NOT ONE OF THE FIVE CARRIES A COLLECTION IN ITS PATH (Addendum 3,
 §rutas-de-conversacion-propia-sin-coleccion-en-el-path)
 --------------------------------------------------------------------------
-Four of them used to be nested under ``/projects/{project_id}/``, and the
-argument for nesting was mechanical: ``_resolve_project_id`` reads the
-``project_id`` from the path or from the JSON body, and a route protected by
+Four of them used to be nested under ``/projects/{project_id}/`` (renamed by
+ADR-040 rename-restante PR3a to ``/collections/{collection_id}/`` for the
+routes that kept the segment — these four never got it back), and the
+argument for nesting was mechanical: ``_resolve_collection_id`` (then named
+``_resolve_project_id``) reads the ``collection_id`` from the path or from the
+JSON body, and a route protected by
 ``require()`` with neither is refused by the existing guardrail
 ``test_no_protected_endpoint_allows_optional_project_id``. That argument does
 NOT survive, for two independent reasons, and the second one is a defect and
@@ -28,7 +31,7 @@ not a preference:
    deleting it went through ``require()``, whose
    ``rbac.authorize(profile, collection_id=…)`` refuses every collection
    outside the resolved set: with an EMPTY set no value passes, and
-   ``GET /projects`` returns none to put in the URL. That is exactly the state
+   ``GET /collections`` returns none to put in the URL. That is exactly the state
    the section further down calls *"actively WRONG"* — a permanently
    undeletable row — reached through the axis of MEMBERSHIP instead of the
    axis of named permission.
@@ -139,11 +142,11 @@ conversations. "Does not exist" and "belongs to somebody else" MUST be
 indistinguishable from outside, which is why both go through the same generic
 problem+json body.
 
-That does NOT contradict the 403 rule for ``project_id`` on the CONTENT routes:
-a ``project_id`` outside ``claims.project_ids`` is resolved before touching the
-database, and answering 404 there would leak whether projects of other
-organizations exist. Two different resources, two different answers, both
-deliberate — and ``GET|POST /projects/{project_id}/sources`` keep theirs
+That does NOT contradict the 403 rule for ``collection_id`` on the CONTENT routes:
+a ``collection_id`` outside the caller's resolved collection set is resolved before
+touching the database, and answering 404 there would leak whether collections of
+other organizations exist. Two different resources, two different answers, both
+deliberate — and ``GET|POST /collections/{collection_id}/sources`` keep theirs
 unchanged.
 
 NO COLLECTION IDENTIFIES, AUTHORIZES OR PARTITIONS ANYTHING HERE (A3)

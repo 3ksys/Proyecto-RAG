@@ -18,10 +18,13 @@ y ``scope.area_id``, los dos del ``AuthorizedScope`` que devolvio
 ``require_scope()`` -- o sea el scope DECLARADO en el request y ya autorizado
 contra la base, nunca un claim del token.
 
-``POST /validate/test-case`` NO esta en el alcance de 3.5: su body conserva
-``project_id`` y su span sigue emitiendo ``project.id``. Por eso
-``_make_validate_body`` conserva el campo y
-``test_validate_router_emits_rag_pipeline_span`` queda verbatim.
+``POST /validate/test-case`` NO esta en el alcance de 3.5: su span sigue
+emitiendo ``project.id`` sin cambios (ADR-040 rename-restante no toca nombres
+de atributo de observabilidad). Su BODY si cambio en rename-restante PR3a
+(task 3.4): el campo paso de ``project_id`` a ``collection_id`` — por eso
+``_make_validate_body`` setea ``body.collection_id`` y no ``body.project_id``,
+mientras ``test_validate_router_emits_rag_pipeline_span`` sigue verbatim en lo
+que afirma (el atributo del span, no el body).
 
 Fixture span_exporter provisto por tests/unit/observability/conftest.py.
 """
@@ -96,9 +99,9 @@ def _make_authorized(
     )
 
 
-def _make_validate_body(project_id: str = "proj-abc") -> MagicMock:
+def _make_validate_body(collection_id: str = "proj-abc") -> MagicMock:
     body = MagicMock()
-    body.project_id = project_id
+    body.collection_id = collection_id
     body.test_case = {"title": "TC-1", "steps": []}
     return body
 
@@ -404,7 +407,7 @@ async def test_validate_router_emits_rag_pipeline_span(span_exporter: Any) -> No
     }
 
     sm_mock, uc_mock = _make_session_mock(uc_result)
-    body = _make_validate_body(project_id="proj-abc")
+    body = _make_validate_body(collection_id="proj-abc")
     claims = _make_claims(org_id="org-xyz")
 
     with (

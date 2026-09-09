@@ -213,7 +213,7 @@ def _make_chunk(
     from mobeats_kb.domain.entities.chunk import Chunk
     from mobeats_kb.domain.value_objects.embedding import Embedding
     from mobeats_kb.domain.value_objects.enums import SourceType
-    from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, SourceId
+    from mobeats_kb.domain.value_objects.ids import ChunkId, CollectionId, OrgId, SourceId
 
     embedding = (
         Embedding(values=embedding_values, model="bge-m3") if embedding_values is not None else None
@@ -221,7 +221,7 @@ def _make_chunk(
     return Chunk(
         id=ChunkId(value=uuid.uuid4()),
         source_id=SourceId(value=uuid.UUID(source_id)),
-        project_id=ProjectId(value=uuid.UUID(project_id)),
+        project_id=CollectionId(value=uuid.UUID(project_id)),
         org_id=OrgId(value=uuid.UUID(org_id)),
         text="test chunk text",
         embedding=embedding,

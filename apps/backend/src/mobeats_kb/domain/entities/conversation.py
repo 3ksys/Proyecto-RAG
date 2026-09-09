@@ -17,10 +17,10 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from mobeats_kb.domain.value_objects.ids import (
+    CollectionId,
     ConversationId,
     ConversationMessageId,
     OrgId,
-    ProjectId,
 )
 from mobeats_kb.domain.value_objects.scope import ConversationScope
 
@@ -32,10 +32,11 @@ class Conversation:
     Isolation runs on TWO axes, organization AND person, so both ``org_id`` and
     ``owner_user_id`` are first-class fields — they are what the row-level-security
     policy compares against ``app.current_org_id`` and ``app.current_user_id``.
-    ``project_id`` IS LEGACY AND IS THE ONLY NULLABLE FIELD (PR3c unidad 3.5,
+    ``collection_id`` IS LEGACY AND IS THE ONLY NULLABLE FIELD (PR3c unidad 3.5,
     design.md Addendum 2). It is the column ``conversations.collection_id``
-    (renamed by migration ``a4b5c6d7e8f9``; the field keeps its old name until
-    PR4 renames the route and the port together). It stopped being the identity
+    (renamed by migration ``a4b5c6d7e8f9``; the field itself kept the name
+    ``project_id`` until ADR-040 rename-restante PR3a renamed it here too, in
+    the same PR as the route and the port). It stopped being the identity
     axis in PR3c unidad A, it stopped being the listing partition in 3.5, and
     every row created from here on carries ``None``: an area spans N folders --
     its three sensitivity levels -- so picking ONE of them to store would be the
@@ -50,7 +51,7 @@ class Conversation:
     ``scope`` IS WHAT REPLACED IT, AND IT IS A VALUE, NEVER AN ABSENCE.
     ``general-query-scope`` §el-scope-de-conversacion-es-un-valor-persistido
     requires the scope to be persisted EXPLICITLY and to distinguish "one
-    concrete area" from "General". Deriving it from ``project_id is None`` would
+    concrete area" from "General". Deriving it from ``collection_id is None`` would
     be precisely that absence: a legacy row has a populated collection and still
     declares no scope, so the two are not each other's complement. The pair
     ``(scope_kind, area_id)`` lands on the row and the database's
@@ -84,14 +85,14 @@ class Conversation:
 
     NO DEFAULTED FIELDS. All eight are required, so the "defaults last" rule has
     nothing to order here; ``ConversationMessage`` below is where it applies.
-    ``project_id`` accepts ``None`` but has NO default on purpose: a writer that
+    ``collection_id`` accepts ``None`` but has NO default on purpose: a writer that
     forgets the legacy collection and a writer that deliberately leaves it NULL
     must not look the same at the call site.
     """
 
     id: ConversationId
     org_id: OrgId
-    project_id: ProjectId | None
+    collection_id: CollectionId | None
     owner_user_id: str
     title: str
     created_at: datetime

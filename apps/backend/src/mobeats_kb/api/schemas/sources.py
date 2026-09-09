@@ -3,7 +3,7 @@
 Reconciliation note (design §2.1 is the source of truth):
   - POST response is 201 + {source_id, job_id, status="queued"}
     (NOT 202+status_url — that was the old spec; design/tasks confirm 201)
-  - GET /projects/{id}/sources response is {sources: list[SourceSummary]}
+  - GET /collections/{id}/sources response is {sources: list[SourceSummary]}
     (Phase 2, R-GS-02/R-GS-06)
 
 B3.6 (Fase 4): config is now a typed SourceConfig discriminated union
@@ -24,7 +24,7 @@ from mobeats_kb.api.schemas.source_config import SourceConfig
 
 
 class CreateSourceRequest(BaseModel):
-    """Request body for POST /projects/{project_id}/sources.
+    """Request body for POST /collections/{collection_id}/sources.
 
     Args:
         name: Human-readable name for the source.
@@ -39,7 +39,7 @@ class CreateSourceRequest(BaseModel):
 
 
 class CreateSourceResponse(BaseModel):
-    """Response body for 201 Created on POST /projects/{project_id}/sources.
+    """Response body for 201 Created on POST /collections/{collection_id}/sources.
 
     Fields:
         source_id: UUID of the newly created source.
@@ -174,7 +174,7 @@ class StaleOverwriteConflictProblem(ProblemDetail):
 
 
 class ListSourcesResponse(BaseModel):
-    """Response body for GET /projects/{project_id}/sources (Phase 2, R-GS-02/R-GS-06).
+    """Response body for GET /collections/{collection_id}/sources (Phase 2, R-GS-02/R-GS-06).
 
     Fields:
         sources: List of source summaries for the project. Empty list when the

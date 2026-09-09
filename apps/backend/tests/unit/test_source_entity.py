@@ -17,14 +17,14 @@ from datetime import UTC, datetime
 
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
-from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
+from mobeats_kb.domain.value_objects.ids import CollectionId, OrgId, SourceId
 
 
 def _base_kwargs() -> dict[str, object]:
     return {
         "id": SourceId("11111111-1111-1111-1111-111111111111"),
         "org_id": OrgId("22222222-2222-2222-2222-222222222222"),
-        "project_id": ProjectId("33333333-3333-3333-3333-333333333333"),
+        "project_id": CollectionId("33333333-3333-3333-3333-333333333333"),
         "name": "Test Source",
         "source_type": SourceType.MANUAL,
         "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},

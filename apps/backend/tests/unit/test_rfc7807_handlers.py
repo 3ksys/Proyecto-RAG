@@ -406,7 +406,7 @@ def test_http_exception_403_detail_is_generic(client: TestClient) -> None:
     from mobeats_kb.api.error_handlers import _http_exception_handler
 
     class _FakeRequest:
-        url = type("URL", (), {"path": "/projects/9f3-internal-secret/sources"})()
+        url = type("URL", (), {"path": "/collections/9f3-internal-secret/sources"})()
 
     exc = StarletteHTTPException(
         403,
@@ -446,7 +446,7 @@ def test_http_exception_404_detail_is_generic(client: TestClient) -> None:
     from mobeats_kb.api.error_handlers import _http_exception_handler
 
     class _FakeRequest:
-        url = type("URL", (), {"path": "/projects/proj-1/sources/42"})()
+        url = type("URL", (), {"path": "/collections/proj-1/sources/42"})()
 
     exc = StarletteHTTPException(
         404,
@@ -474,7 +474,7 @@ def test_http_exception_409_detail_is_generic(client: TestClient) -> None:
     from mobeats_kb.api.error_handlers import _http_exception_handler
 
     class _FakeRequest:
-        url = type("URL", (), {"path": "/projects/proj-1/sources"})()
+        url = type("URL", (), {"path": "/collections/proj-1/sources"})()
 
     exc = StarletteHTTPException(
         409,
@@ -562,7 +562,7 @@ def test_http_exception_413_is_whitelisted_with_generic_detail(client: TestClien
     from mobeats_kb.api.error_handlers import _http_exception_handler
 
     class _FakeRequest:
-        url = type("URL", (), {"path": "/projects/proj-1/sources/upload"})()
+        url = type("URL", (), {"path": "/collections/proj-1/sources/upload"})()
 
     exc = StarletteHTTPException(
         413,

@@ -1,4 +1,4 @@
-"""Unit tests for GET /projects/{project_id}/sources (Phase 2, T2-01).
+"""Unit tests for GET /collections/{collection_id}/sources (Phase 2, T2-01).
 
 Contract + RBAC tests (no Docker, no testcontainers). The mock sessionmaker
 returns a pre-set list of rows so we can verify the response shape without
@@ -175,11 +175,11 @@ def _assert_problem_json(resp: Any, expected_status: int) -> dict[str, Any]:
 
 
 def test_get_sources_route_exists_in_openapi() -> None:
-    """GET /projects/{project_id}/sources MUST appear in the OpenAPI schema (R-GS-01)."""
+    """GET /collections/{collection_id}/sources MUST appear in the OpenAPI schema (R-GS-01)."""
     from mobeats_kb.api.main import app
 
     paths = app.openapi()["paths"]
-    route_key = "/projects/{project_id}/sources"
+    route_key = "/collections/{collection_id}/sources"
     assert route_key in paths, (
         f"Route {route_key!r} not found in OpenAPI paths. Available paths: {list(paths.keys())}"
     )
@@ -197,7 +197,7 @@ def test_get_sources_no_auth_returns_401() -> None:
     """Unauthenticated request → GET /sources → 401 problem+json (R-GS-03)."""
     client = _make_client(None)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
         _assert_problem_json(resp, 401)
     finally:
         _cleanup()
@@ -207,7 +207,7 @@ def test_get_sources_missing_header_returns_401() -> None:
     """Missing Authorization header → 401 problem+json (R-GS-03)."""
     client = _make_client(None)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources")
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources")
         _assert_problem_json(resp, 401)
     finally:
         _cleanup()
@@ -223,7 +223,7 @@ def test_get_sources_non_member_returns_403() -> None:
     claims = _make_claims(project_ids=(_OTHER_PROJECT_ID,), roles={_OTHER_PROJECT_ID: "analyst"})
     client = _make_client(claims, raise_forbidden=True)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
         body = _assert_problem_json(resp, 403)
         # SECURITY: detail must NOT reveal project existence
         detail = str(body.get("detail", "")).lower()
@@ -242,7 +242,7 @@ def test_get_sources_viewer_returns_200() -> None:
     claims = _make_claims(roles={_PROJECT_ID: "viewer"})
     client = _make_client(claims, raise_forbidden=False)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
     finally:
         _cleanup()
@@ -258,7 +258,7 @@ def test_get_sources_analyst_returns_200() -> None:
     claims = _make_claims(roles={_PROJECT_ID: "analyst"})
     client = _make_client(claims, raise_forbidden=False)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
     finally:
         _cleanup()
@@ -288,7 +288,7 @@ def test_get_sources_200_response_shape() -> None:
     ]
     client = _make_client(claims, rows=rows)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         body = resp.json()
 
@@ -375,7 +375,7 @@ def test_get_sources_format_label_maps_a_known_content_type_to_its_human_label()
     ]
     client = _make_client(claims, rows=rows)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         item = resp.json()["sources"][0]
         assert item["format_label"] == "Word Document (DOCX)", (
@@ -406,7 +406,7 @@ def test_get_sources_format_label_is_none_for_a_source_with_no_content_type() ->
     ]
     client = _make_client(claims, rows=rows)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         item = resp.json()["sources"][0]
         assert "format_label" in item, "format_label key MUST always be present, even when null"
@@ -422,7 +422,7 @@ def test_get_sources_empty_list_returns_200_with_empty_sources() -> None:
     claims = _make_claims()
     client = _make_client(claims, rows=[])
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         body = resp.json()
         assert body == {"sources": []}, f"Expected {{sources: []}}, got {body}"
@@ -440,7 +440,7 @@ def test_get_sources_type_field_uses_json_name_type() -> None:
     rows = [("My Source", "transcript", "processing", 2, str(uuid.uuid4()), None, None)]
     client = _make_client(claims, rows=rows)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
         assert resp.status_code == 200
         body = resp.json()
         sources = body["sources"]
@@ -462,7 +462,7 @@ def test_get_sources_chunk_count_is_integer() -> None:
     rows = [("Doc", "manual", "completed", 7, str(uuid.uuid4()), None, None)]
     client = _make_client(claims, rows=rows)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
         assert resp.status_code == 200
         item = resp.json()["sources"][0]
         assert isinstance(item["chunk_count"], int), (
@@ -478,13 +478,21 @@ def test_get_sources_chunk_count_is_integer() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_get_sources_guardrail_requires_project_id_in_path() -> None:
-    """GET /projects/{project_id}/sources has project_id in path → guardrail passes.
+def test_get_sources_guardrail_requires_collection_id_in_path() -> None:
+    """GET /collections/{collection_id}/sources has collection_id in path → guardrail passes.
+
+    RENAMED from ``test_get_sources_guardrail_requires_project_id_in_path``
+    (ADR-040 rename-restante, task 3.7). The old body asserted
+    ``"{project_id}" in sources_get.path`` — a literal that is simply not
+    present in the route anymore after the rename, so leaving it unrenamed
+    would have turned a real regression guard into a guaranteed failure for
+    the wrong reason (this test would go red on EVERY future run, not just
+    the one where the guardrail actually breaks).
 
     The test_no_protected_endpoint_allows_optional_project_id guardrail (in
     test_require_dependency.py) must still count this as a properly-protected
     endpoint. We verify it here independently: the route path MUST include
-    {project_id} so require() can resolve it (R-GS-03).
+    {collection_id} so require() can resolve it (R-GS-03).
     """
     from fastapi.routing import APIRoute
 
@@ -495,16 +503,16 @@ def test_get_sources_guardrail_requires_project_id_in_path() -> None:
             r
             for r in app.routes
             if isinstance(r, APIRoute)
-            and r.path == "/projects/{project_id}/sources"
+            and r.path == "/collections/{collection_id}/sources"
             and "GET" in r.methods
         ),
         None,
     )
     assert sources_get is not None, (
-        "GET /projects/{project_id}/sources route not found in the application"
+        "GET /collections/{collection_id}/sources route not found in the application"
     )
-    assert "{project_id}" in sources_get.path, (
-        "The route path MUST contain {project_id} so require() can resolve and authorize it"
+    assert "{collection_id}" in sources_get.path, (
+        "The route path MUST contain {collection_id} so require() can resolve and authorize it"
     )
 
 
@@ -621,7 +629,7 @@ def test_get_sources_maps_id_index4_and_failure_code_index5_never_leaking_raw_or
     ]
     client = _make_client(claims, rows=rows)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         item = resp.json()["sources"][0]
         assert item["id"] == failed_id, f"id must be mapped from row index 4, got {item['id']!r}"

@@ -1,4 +1,4 @@
-"""Pydantic schemas + metadata table for GET /projects/{project_id}/sources/formats.
+"""Pydantic schemas + metadata table for GET /collections/{collection_id}/sources/formats.
 
 web-source-upload-and-delete, design.md D3 + spec api-endpoints
 §supported-formats-endpoint + spec text-parsers
@@ -100,7 +100,7 @@ def resolve_max_bytes(content_type: str, settings: Settings) -> int:
 def label_for_content_type(content_type: str | None) -> str | None:
     """Human-readable label for a source's MIME ``content_type``.
 
-    Reused by ``GET /projects/{project_id}/sources`` (the sources list's
+    Reused by ``GET /collections/{collection_id}/sources`` (the sources list's
     "format" column, product addition — not in the Figma frame) so that
     label can NEVER diverge from the one this module already serves at
     ``GET .../sources/formats``: both read the SAME ``_FORMAT_META`` table,
@@ -153,7 +153,7 @@ class SupportedFormat(BaseModel):
 
 
 class SupportedFormatsResponse(BaseModel):
-    """Response body for GET /projects/{project_id}/sources/formats.
+    """Response body for GET /collections/{collection_id}/sources/formats.
 
     Fields:
         formats: One entry per currently-registered parser content_type.

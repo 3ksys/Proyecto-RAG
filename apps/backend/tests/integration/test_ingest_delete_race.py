@@ -1128,7 +1128,7 @@ async def test_overwrite_same_key_racing_committed_delete_does_not_resurrect_obj
     try:
         client = TestClient(app, raise_server_exceptions=False)
         resp = client.post(
-            f"/projects/{_PROJECT_ID}/sources/upload",
+            f"/collections/{_PROJECT_ID}/sources/upload",
             data={
                 "name": name,
                 "content_type": "application/pdf",

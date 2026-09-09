@@ -1,4 +1,4 @@
-"""Router for POST /projects/{project_id}/sources (B3.2 + B3.11, design §2.2).
+"""Router for POST /collections/{collection_id}/sources (B3.2 + B3.11, design §2.2).
 
 Entrypoint for source ingestion:
   1. Authorize the named permission on the collection
@@ -93,7 +93,7 @@ from mobeats_kb.application.use_cases.ingest_document import (
 )
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
-from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
+from mobeats_kb.domain.value_objects.ids import CollectionId, OrgId, SourceId
 from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import DEFAULT_INDEX
 from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
 from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import (
@@ -116,7 +116,7 @@ router = APIRouter()
 
 
 @router.post(
-    "/projects/{project_id}/sources",
+    "/collections/{collection_id}/sources",
     status_code=201,
     response_model=CreateSourceResponse,
     summary="Ingest a new source into a project",
@@ -137,7 +137,7 @@ router = APIRouter()
     },
 )
 async def create_source(
-    project_id: str,
+    collection_id: str,
     body: CreateSourceRequest,
     claims: Claims = Depends(require("gestionar_fuentes_propias")),
     queue: QueuePort = Depends(get_queue_port),
@@ -145,7 +145,7 @@ async def create_source(
 ) -> CreateSourceResponse:
     """Create a new ingestion source for a project (B3.11).
 
-    1. Validate body + RBAC (WRITE on project_id via claims).
+    1. Validate body + RBAC (WRITE on collection_id via claims).
     2. Build the Source domain entity (source_id generated here).
     3. Persist it via SourceRepositoryPort in an immediately-committed atomic
        transaction with the tenant GUC set (design §0.1 invariant).
@@ -154,7 +154,7 @@ async def create_source(
 
     Security:
       - org_id ALWAYS from claims (never from the request body).
-      - project_id from the URL path; RBAC already validated membership.
+      - collection_id from the URL path; RBAC already validated membership.
       - The queue payload carries the tenant context (claims.org_id/project_ids)
         so the worker can set the tenant GUC in its own transaction.
       - source_type comes from body.config.type (discriminated union).
@@ -188,11 +188,11 @@ async def create_source(
     config_dict = body.config.model_dump()
 
     # Build the domain entity. org_id ALWAYS from claims (security invariant);
-    # project_id from the URL path (RBAC already validated membership).
+    # collection_id from the URL path (RBAC already validated membership).
     source = Source(
         id=SourceId(source_id),
         org_id=OrgId(claims.org_id),
-        project_id=ProjectId(project_id),
+        project_id=CollectionId(collection_id),
         name=body.name,
         source_type=SourceType(body.config.type),
         config=config_dict,
@@ -213,9 +213,9 @@ async def create_source(
             # insert, same transaction. A hit raises — nothing is persisted,
             # the transaction rolls back (the `async with session.begin()`
             # block exits via exception).
-            conflicting = await repo.find_active_by_name(project_id, body.name)
+            conflicting = await repo.find_active_by_name(collection_id, body.name)
             if conflicting is not None:
-                suggested_name = await suggest_available_name(repo, project_id, body.name)
+                suggested_name = await suggest_available_name(repo, collection_id, body.name)
                 raise DuplicateSourceNameError(
                     existing_source_id=conflicting.id,
                     existing_source_type=conflicting.source_type,
@@ -243,7 +243,7 @@ async def create_source(
             # el resto del conjunto nunca tuvo nada que hacer en este payload.
             # Tras 2b.4 `claims.project_ids` queda en () para todo el mundo, y
             # esto habria mandado un contexto de tenant VACIO al worker.
-            "project_ids": [project_id],
+            "project_ids": [collection_id],
             "source_id": source_id,
             "source_type": body.config.type,
             "config": config_dict,
@@ -255,7 +255,7 @@ async def create_source(
 
 
 # ---------------------------------------------------------------------------
-# GET /projects/{project_id}/sources — Phase 2, T2-02/T2-03, R-GS-01..R-GS-07
+# GET /collections/{collection_id}/sources — Phase 2, T2-02/T2-03, R-GS-01..R-GS-07
 # ---------------------------------------------------------------------------
 
 _LIST_SOURCES_SQL = text(
@@ -385,7 +385,7 @@ def _failure_code(status: str, raw: str | None) -> str | None:
 
 
 @router.get(
-    "/projects/{project_id}/sources",
+    "/collections/{collection_id}/sources",
     response_model=ListSourcesResponse,
     summary="List ingested sources for a project (read-only)",
     tags=["sources"],
@@ -398,7 +398,7 @@ def _failure_code(status: str, raw: str | None) -> str | None:
     },
 )
 async def list_sources(
-    project_id: str,
+    collection_id: str,
     claims: Claims = Depends(require()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> ListSourcesResponse:
@@ -422,7 +422,7 @@ async def list_sources(
       {sources: [{name, type, status, chunk_count, id, failure_code, format_label}]}
       Field 'type' is populated from the source_type DB column via Pydantic alias.
       Field 'id' is the source's unique identifier, so a specific row can be
-      targeted for deletion (DELETE /projects/{project_id}/sources/{source_id},
+      targeted for deletion (DELETE /collections/{collection_id}/sources/{source_id},
       below). Field 'failure_code' (sources-debt-paydown) is the CLOSED-set
       classification of a `failed` source's raw diagnostic — see `_failure_code`
       above; the raw diagnostic itself never reaches this response (design.md U1).
@@ -438,7 +438,7 @@ async def list_sources(
         async with session.begin():
             conn = await session.connection()
             await set_tenant_guc(conn, claims)
-            result = await conn.execute(_LIST_SOURCES_SQL, {"pid": project_id})
+            result = await conn.execute(_LIST_SOURCES_SQL, {"pid": collection_id})
             rows = result.fetchall()
 
     sources = [
@@ -457,7 +457,7 @@ async def list_sources(
 
 
 # ---------------------------------------------------------------------------
-# GET /projects/{project_id}/sources/formats — web-source-upload-and-delete, D3
+# GET /collections/{collection_id}/sources/formats — web-source-upload-and-delete, D3
 # ---------------------------------------------------------------------------
 
 
@@ -489,7 +489,7 @@ def _build_supported_formats(parsers: ParserFactory, settings: Settings) -> list
 
 
 @router.get(
-    "/projects/{project_id}/sources/formats",
+    "/collections/{collection_id}/sources/formats",
     response_model=SupportedFormatsResponse,
     summary="List supported upload formats and the size cap",
     tags=["sources"],
@@ -502,7 +502,7 @@ def _build_supported_formats(parsers: ParserFactory, settings: Settings) -> list
     },
 )
 async def get_supported_formats(
-    project_id: str,
+    collection_id: str,
     claims: Claims = Depends(require()),
     parsers: ParserFactory = Depends(get_parser_factory),
 ) -> SupportedFormatsResponse:
@@ -527,7 +527,7 @@ async def get_supported_formats(
 
 
 # ---------------------------------------------------------------------------
-# POST /projects/{project_id}/sources/upload — web-source-upload-and-delete
+# POST /collections/{collection_id}/sources/upload — web-source-upload-and-delete
 # design.md D4/D7/D9/D10/D12, invariants I-1/I-2, carry-forwards CF-1/CF-5.
 # ---------------------------------------------------------------------------
 
@@ -580,7 +580,7 @@ async def _put_raw_object(
 
 
 @router.post(
-    "/projects/{project_id}/sources/upload",
+    "/collections/{collection_id}/sources/upload",
     status_code=201,
     response_model=CreateSourceResponse,
     summary="Upload a document file as a manual source",
@@ -629,7 +629,7 @@ async def _put_raw_object(
     },
 )
 async def upload_source(
-    project_id: str,
+    collection_id: str,
     request: Request,
     claims: Claims = Depends(require("gestionar_fuentes_propias")),
     queue: QueuePort = Depends(get_queue_port),
@@ -831,7 +831,7 @@ async def upload_source(
                 dup_conn = await dup_session.connection()
                 await set_tenant_guc(dup_conn, claims)
                 dup_repo = SQLASourceRepository(dup_conn)
-                conflicting = await dup_repo.find_active_by_name(project_id, name)
+                conflicting = await dup_repo.find_active_by_name(collection_id, name)
                 if overwrite_source_id_raw is not None:
                     # D7: fail-closed validation of the CLIENT-supplied id —
                     # never trusted, independently confirmed against the
@@ -841,7 +841,7 @@ async def upload_source(
                     # through to a normal create (I-DUP-4).
                     target_id = resolve_overwrite_target(conflicting, str(overwrite_source_id_raw))
                 elif conflicting is not None:
-                    suggested_name = await suggest_available_name(dup_repo, project_id, name)
+                    suggested_name = await suggest_available_name(dup_repo, collection_id, name)
                     raise DuplicateSourceNameError(
                         existing_source_id=conflicting.id,
                         existing_source_type=conflicting.source_type,
@@ -894,7 +894,7 @@ async def upload_source(
         source = Source(
             id=SourceId(source_id),
             org_id=OrgId(claims.org_id),
-            project_id=ProjectId(project_id),
+            project_id=CollectionId(collection_id),
             name=name,
             source_type=SourceType.MANUAL,
             config=config_dict,
@@ -973,7 +973,7 @@ async def upload_source(
                     conn = await session.connection()
                     await set_tenant_guc(conn, claims)
                     repointed_id = await SQLASourceRepository(conn).repoint_manual_payload(
-                        source_id, project_id, storage_key, config_dict
+                        source_id, collection_id, storage_key, config_dict
                     )
             if repointed_id is None:
                 # SEV-OVERWRITE-UNOBSERVABLE: WARNING, not INFO — `mobeats_kb.*`
@@ -1068,7 +1068,7 @@ async def upload_source(
                 {
                     "org_id": claims.org_id,
                     # PR2b: idem create_source -- LA coleccion del path.
-                    "project_ids": [project_id],
+                    "project_ids": [collection_id],
                     "source_id": source_id,
                     "source_type": "manual",
                     "config": config_dict,
@@ -1100,13 +1100,13 @@ async def upload_source(
 
 
 # ---------------------------------------------------------------------------
-# DELETE /projects/{project_id}/sources/{source_id} — web-source-upload-and-delete
+# DELETE /collections/{collection_id}/sources/{source_id} — web-source-upload-and-delete
 # design.md D6/D8/D9/D13, invariants I-2/I-3, carry-forward CF-2.
 # ---------------------------------------------------------------------------
 
 
 @router.delete(
-    "/projects/{project_id}/sources/{source_id}",
+    "/collections/{collection_id}/sources/{source_id}",
     status_code=204,
     summary="Delete a source: soft-delete its chunks and purge the search index + raw object",
     tags=["sources"],
@@ -1127,7 +1127,7 @@ async def upload_source(
     },
 )
 async def delete_source(
-    project_id: str,
+    collection_id: str,
     source_id: str,
     claims: Claims = Depends(require_admin_subject()),
     search: SearchPort = Depends(get_search_adapter),
@@ -1149,7 +1149,7 @@ async def delete_source(
 
     Ordering is NON-NEGOTIABLE (D6): DB transaction (soft-delete the source row
     + its chunks) -> OpenSearch purge -> S3 purge. DB-first keeps the purge
-    behind RLS + ``project_id`` (closes an IDOR on ``delete_by_term`` — a
+    behind RLS + ``collection_id`` (closes an IDOR on ``delete_by_term`` — a
     caller can only ever purge an index/object that a row THEY own actually
     referenced). Do NOT reorder.
 
@@ -1209,7 +1209,9 @@ async def delete_source(
             conn = await session.connection()
             await set_tenant_guc(conn, claims)
             try:
-                ref = await SQLASourceRepository(conn).soft_delete(canonical_source_id, project_id)
+                ref = await SQLASourceRepository(conn).soft_delete(
+                    canonical_source_id, collection_id
+                )
             except SourceLockTimeoutError as exc:
                 raise HTTPException(
                     409, detail="Timed out waiting for a concurrent operation to finish."
@@ -1222,7 +1224,7 @@ async def delete_source(
             # database actually matched.
             await SQLAChunkRepository(conn).soft_delete_active_chunks(ref.id)
         # session.begin() commits here — the soft-delete is durable BEFORE
-        # either purge below runs (D6: DB txn first, behind RLS + project_id).
+        # either purge below runs (D6: DB txn first, behind RLS + collection_id).
 
     key = ref.storage_key
     if key is None and ref.legacy_filename:

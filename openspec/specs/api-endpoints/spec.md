@@ -170,36 +170,39 @@ por defecto).
 
 ---
 
-### Requirement: post-projects-sources
+### Requirement: post-collections-sources
 
-`POST /projects/{project_id}/sources` MUST validar el payload (nombre, `config`), autorizar con `require("gestionar_fuentes_propias")` (`api/routers/sources.py:142`; previamente `Action.WRITE`), persistir la `Source`, encolar el job de ingesta, y retornar HTTP 201 con `{"source_id": "...", "job_id": "...", "status": "queued"}`. El endpoint es el **entregable central de B3**.
+(Renamed from `post-projects-sources` — ADR-040 rename-restante, task 3.5. Reason and migration:
+see `openspec/changes/adr-040-rename-restante/specs/api-endpoints/spec.md`.)
+
+`POST /collections/{collection_id}/sources` MUST validar el payload (nombre, `config`), autorizar con `require("gestionar_fuentes_propias")` (`api/routers/sources.py:142`; previamente `Action.WRITE`), persistir la `Source`, encolar el job de ingesta, y retornar HTTP 201 con `{"source_id": "...", "job_id": "...", "status": "queued"}`. El endpoint es el **entregable central de B3**.
 
 > **Reconciliado con design §2.1 (B3.2):** el código devuelve **201** (no 202) con `{source_id, job_id, status}` (no `status_url`). El planning original decía 202/status_url; la decisión-gate G materializada en el design fija 201/status. La persistencia real de la `Source` y el encolado real se cablean en Fase 6 (cola) y Fase 9/10 (tabla); en B3.2 el endpoint fija el contrato con `QueuePort` (stub) inyectado.
 
-#### Scenario: POST /projects/{id}/sources con payload válido retorna 201
+#### Scenario: POST /collections/{id}/sources con payload válido retorna 201
 
 - **GIVEN** un JWT válido de un sujeto que tiene `gestionar_fuentes_propias` y `proj-1` en su conjunto resuelto
 - **AND** body `{"name": "Test Doc", "config": {...}}`
-- **WHEN** se hace `POST /projects/proj-1/sources`
+- **WHEN** se hace `POST /collections/proj-1/sources`
 - **THEN** la response es HTTP 201
 - **AND** el body contiene `source_id` (UUID), `job_id` (str), `status` (str)
 - _Verificación pytest:_ `test_post_sources_analyst_returns_201` (`tests/integration/test_api_endpoints.py:492`) — assert `status_code == 201`; assert `"source_id" in body`. (Previously: citaba `test_post_sources_valid_returns_201`, que no existe.)
 
-#### Scenario: POST /projects/{id}/sources sin auth retorna 401
+#### Scenario: POST /collections/{id}/sources sin auth retorna 401
 
 - **GIVEN** una request sin header `Authorization`
-- **WHEN** se hace `POST /projects/proj-1/sources`
+- **WHEN** se hace `POST /collections/proj-1/sources`
 - **THEN** la response es HTTP 401 en formato `application/problem+json`
 - _Verificación pytest:_ `test_post_sources_no_auth_returns_401`
 
-#### Scenario: POST /projects/{id}/sources con viewer retorna 403
+#### Scenario: POST /collections/{id}/sources con viewer retorna 403
 
 - **GIVEN** un JWT con rol `viewer` en `proj-1`
-- **WHEN** se hace `POST /projects/proj-1/sources`
+- **WHEN** se hace `POST /collections/proj-1/sources`
 - **THEN** la response es HTTP 403 en formato `application/problem+json`
 - _Verificación pytest:_ `test_post_sources_viewer_returns_403`
 
-#### Scenario: POST /projects/{id}/sources con config inválida retorna 422
+#### Scenario: POST /collections/{id}/sources con config inválida retorna 422
 
 - **GIVEN** un JWT con rol `analyst` y body con `config` inválido para el `source_type` (ver spec `source-config-schema`)
 - **WHEN** se hace el POST
@@ -273,7 +276,8 @@ nombrado. MUST evaluarse como decisión por la lente de review.
 
 (Previously: el payload incluía `project_id` y el endpoint autorizaba con `require(Action.READ)` —la
 decisión D3 se enunciaba como "conserva `Action.READ` aunque ahora escriba"—; un `project_id` fuera
-de `claims.project_ids` respondía 403 por `proyecto-invisible-retorna-403`, y un `project_id`
+de `claims.project_ids` respondía 403 por `coleccion-invisible-retorna-403` (renombrado desde
+`proyecto-invisible-retorna-403`, ADR-040 rename-restante), y un `project_id`
 presente en `claims.project_ids` **pero ausente como fila real en `projects`** respondía 403 por un
 `SELECT 1 FROM projects` que este cambio retira, cláusula que citaba **por número** el "paso 6" de
 `query-answering`, paso que ya no existe.)
@@ -501,17 +505,22 @@ rechazado por los dos modelos y por lo tanto no prueba el gate.
 
 ---
 
-### Requirement: proyecto-invisible-retorna-403
+### Requirement: coleccion-invisible-retorna-403
 
-Un `project_id` que no corresponde a ningún proyecto del que el usuario sea miembro MUST retornar HTTP 403 en formato problem+json. **Decisión de seguridad confirmada en B3.2 (no existence oracle):** se unifica en 403 — NO se distingue "el proyecto no existe" de "existe pero no sos miembro". Devolver 404 para uno y 403 para otro filtraría la existencia de proyectos de otra org. El `RbacService.authorize` ya lanza `ForbiddenError` (→ 403) ante un `project_id` ausente de `claims.project_ids`, sin consultar si el proyecto existe.
+(Renamed from `proyecto-invisible-retorna-403` — ADR-040 rename-restante, task 3.5. Este ID ya
+hablaba de "colección" en su cuerpo mientras el ID seguía en español "proyecto"; ver Reason en
+`openspec/changes/adr-040-rename-restante/specs/api-endpoints/spec.md`.)
 
-#### Scenario: POST /projects/{id}/sources con project_id no visible retorna 403
+Un `collection_id` que no corresponde a ninguna colección de la que el usuario sea miembro MUST retornar HTTP 403 en formato problem+json. **Decisión de seguridad confirmada en B3.2 (no existence oracle):** se unifica en 403 — NO se distingue "la colección no existe" de "existe pero no sos miembro". Devolver 404 para uno y 403 para otro filtraría la existencia de colecciones de otra org. El `RbacService.authorize` ya lanza `ForbiddenError` (→ 403) ante un `collection_id` ausente del conjunto resuelto del sujeto, sin consultar si la colección existe.
+
+#### Scenario: POST /collections/{id}/sources con collection_id no visible retorna 403
 
 - **GIVEN** un JWT con rol `analyst` en `proj-1`
 - **AND** `proj-2` existe pero pertenece a otra org
-- **WHEN** se hace `POST /projects/proj-2/sources`
+- **WHEN** se hace `POST /collections/proj-2/sources`
 - **THEN** la response es HTTP 403 en formato problem+json (sin revelar si `proj-2` existe)
-- _Verificación pytest:_ `test_post_sources_invisible_project_returns_403`
+- _Verificación pytest:_ `test_post_sources_invisible_project_returns_403` (nombre sin cambio —
+  decisión de renombrarlo opcionalmente diferida a PR4, tasks.md Fase 5)
 
 ---
 

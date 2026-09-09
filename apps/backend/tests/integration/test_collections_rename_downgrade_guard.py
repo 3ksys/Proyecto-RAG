@@ -9,7 +9,8 @@ That ``downgrade()`` used to run ``DELETE FROM conversations WHERE collection_id
 IS NULL`` under a docstring that authorised it with *"hoy no puede haber ninguna
 (nada las escribe hasta PR3)"*. **That premise expired inside this very change.**
 Since PR3c ``api/routers/query.py`` builds every new conversation with
-``project_id=None`` UNCONDITIONALLY, and that value binds to the
+``collection_id=None`` UNCONDITIONALLY (the entity field itself was renamed
+from ``project_id`` in ADR-040 rename-restante PR3a), and that value binds to the
 ``collection_id`` column, so ``collection_id IS NULL`` is now the state of every
 conversation the product creates — not of none of them.
 
@@ -279,7 +280,7 @@ async def test_downgrade_refuses_when_a_conversation_has_no_collection(
 
     This is the whole finding: ``/query`` writes ``collection_id = NULL`` on
     every conversation it creates (``query.py`` builds ``Conversation(...,
-    project_id=None, ...)`` with no condition, and that field binds to the
+    collection_id=None, ...)`` with no condition, and that field binds to the
     ``collection_id`` column), so the population this predicate matches is
     "all of them", not "none of them".
 

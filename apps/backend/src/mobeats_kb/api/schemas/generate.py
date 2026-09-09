@@ -15,12 +15,12 @@ class GenerateRequest(BaseModel):
     """Request body for POST /documents/generate.
 
     Args:
-        project_id: The project to generate the document for (RBAC scope).
+        collection_id: The collection to generate the document for (RBAC scope).
         template: Template identifier (e.g. "report", "summary").
         parameters: Optional template parameters (schema is open in B3).
     """
 
-    project_id: str
+    collection_id: str
     template: str = "report"
     parameters: dict[str, Any] = {}
 

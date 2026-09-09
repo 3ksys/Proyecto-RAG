@@ -49,7 +49,7 @@ async def generate_document(
     documentos, y se MIDIO que este endpoint no tiene llamador de producto (cero
     referencias a ``/documents/generate`` en ``apps/frontend/``). Ver
     ``RbacService.authorize_admin_subject``.
-    project_id: resolved from the request body.
+    collection_id: resolved from the request body.
 
     SCOPE DEFERRAL: Real ArqQueueAdapter is Fase 6 (B3.4).
     """
@@ -65,7 +65,7 @@ async def generate_document(
         "generate_document_stub",
         {
             "org_id": claims.org_id,
-            "project_ids": [body.project_id],
+            "project_ids": [body.collection_id],
             "template": body.template,
             "parameters": body.parameters,
         },

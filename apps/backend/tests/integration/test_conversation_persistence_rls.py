@@ -75,10 +75,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from mobeats_kb.domain.entities.conversation import Conversation, ConversationMessage
 from mobeats_kb.domain.value_objects.ids import (
+    CollectionId,
     ConversationId,
     ConversationMessageId,
     OrgId,
-    ProjectId,
 )
 from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
@@ -266,7 +266,7 @@ def _a_conversation(org_id: str, project_id: str, owner_user_id: str, title: str
     return Conversation(
         id=ConversationId.generate(),
         org_id=OrgId(org_id),
-        project_id=ProjectId(project_id),
+        collection_id=CollectionId(project_id),
         owner_user_id=owner_user_id,
         title=title,
         created_at=_A_STAMP,
@@ -1129,7 +1129,7 @@ async def test_insert_conversation_returns_id_from_returning_clause(
     entity = Conversation(
         id=ConversationId(non_canonical),
         org_id=OrgId(ORG_A),
-        project_id=ProjectId(PROJECT_A1),
+        collection_id=CollectionId(PROJECT_A1),
         owner_user_id=OWNER_A,
         title="returning clause",
         created_at=_A_STAMP,

@@ -2,11 +2,11 @@
 
 from mobeats_kb.domain.value_objects.embedding import Embedding
 from mobeats_kb.domain.value_objects.enums import SourceType
-from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, SourceId, UserId
+from mobeats_kb.domain.value_objects.ids import ChunkId, CollectionId, OrgId, SourceId, UserId
 
 __all__ = [
     "OrgId",
-    "ProjectId",
+    "CollectionId",
     "SourceId",
     "ChunkId",
     "UserId",

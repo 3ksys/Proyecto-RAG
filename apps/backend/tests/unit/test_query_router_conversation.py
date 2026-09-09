@@ -696,7 +696,7 @@ async def test_the_written_rows_take_org_and_owner_from_the_claims() -> None:
     # true and load-bearing: the row claims NO collection. It is not dropped —
     # "where did this column's value come from" is exactly what this test is
     # about, and "from nowhere, on purpose" is an answer worth pinning.
-    assert conversation.project_id is None
+    assert conversation.collection_id is None
 
     message = repo.inserted_messages[0]
     assert str(message.org_id) == _ORG
@@ -1198,7 +1198,7 @@ async def test_the_created_conversation_persists_the_scope_that_authorized_it() 
     assert written.scope == ConversationScope.area(area), (
         f"the row MUST carry the scope the dependency authorized; got {written.scope!r}"
     )
-    assert written.project_id is None, (
+    assert written.collection_id is None, (
         "/query MUST NOT invent a collection_id -- an area spans N folders (design.md Addendum 2)"
     )
 
@@ -1226,7 +1226,7 @@ async def test_a_general_request_persists_general_and_no_area() -> None:
     written = repo.inserted_conversations[0]
     assert written.scope.kind == "general"
     assert written.scope.area_id is None
-    assert written.project_id is None
+    assert written.collection_id is None
 
 
 @pytest.mark.asyncio

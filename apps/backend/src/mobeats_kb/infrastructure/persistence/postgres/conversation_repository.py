@@ -48,30 +48,36 @@ the SQL that ships", and neither half depends on how many there are — so it
 survives the correction intact. The count is here to be RECOUNTED, which is the
 only reason a number in a docstring earns its keep.
 
-THE COLUMN IS ``collection_id``; THE PYTHON PARAMETER IS STILL ``project_id``
+THE COLUMN IS ``collection_id``; SO IS THE PYTHON FIELD, AS OF ADR-040 PR3a
 ------------------------------------------------------------------------------
-Deliberate, scoped and temporary. Migration ``a4b5c6d7e8f9`` renamed the content
-grouper ``projects`` to ``collections`` and, with it,
-``conversations.project_id`` to ``conversations.collection_id`` — so wherever a
-statement below names the column at all, it names ``collection_id``, because
-that is what the database calls it. Since A3 only THREE statements do:
-``_INSERT_CONVERSATION_SQL``, ``_INSERT_SHARED_CONVERSATION_SQL`` and
-``_FIND_OWN_FOR_SHARE_SQL``, and none of the three READS it as a filter — two
-write the membership column, and the third projects it so the copy can be
-faithful to the source row.
+Migration ``a4b5c6d7e8f9`` renamed the content grouper ``projects`` to
+``collections`` and, with it, ``conversations.project_id`` to
+``conversations.collection_id`` — so wherever a statement below names the
+column at all, it names ``collection_id``, because that is what the database
+calls it. Since A3 only THREE statements do: ``_INSERT_CONVERSATION_SQL``,
+``_INSERT_SHARED_CONVERSATION_SQL`` and ``_FIND_OWN_FOR_SHARE_SQL``, and none
+of the three READS it as a filter — two write the membership column, and the
+third projects it so the copy can be faithful to the source row.
 
-The Python parameter kept the name ``project_id`` because it is the value of the
-HTTP path segment ``/projects/{project_id}``, and whether that route is renamed
-to ``/collections/...`` is an open product decision (tasks.md, Decisión 5) that
-this migration deliberately does not pre-empt. The mapping happens in the bind
-dictionaries: ``{"collection_id": project_id}``.
+**UPDATE (ADR-040 rename-restante, PR3a — this is the change the paragraph
+below used to defer to)**: ``Conversation.collection_id`` (the domain entity
+field, renamed from ``project_id`` together with the ROUTE in this same PR)
+is what ``insert_conversation`` now reads — see ``conversation.collection_id``
+in ``insert_conversation``'s bind dictionary. The parameter, the route
+(``/projects/{project_id}`` -> ``/collections/{collection_id}``, task 3.3) and
+this repository's own read of the entity field moved TOGETHER, exactly as the
+paragraph below always said they had to. What did NOT move in this PR, and
+remains deliberately out of its enumerated scope: the personal-grouper
+``project_id`` this module's docstring discusses below (``conversations.project_id``,
+a DIFFERENT, real, live column — see "AND NOW THERE IS A SECOND project_id" further
+down) — that one is the PERSONAL axis and this PR does not touch it.
 
 This IS a name that no longer describes what it holds, and the repo rule is to
-fix that in the revision that changes the meaning. The exception is bounded on
-purpose: PR4 introduces a REAL ``projects`` table (the personal grouper), and
-that is the change that has to rename the parameter, the port and the route
-TOGETHER. Renaming half of it here would leave two live meanings of
-``project_id`` inside one module, which is worse than one stale one.
+fix that in the revision that changes the meaning. PR4 introduced a REAL
+``projects`` table (the personal grouper) before this rename was resolved;
+ADR-040 rename-restante PR3a is the revision that renames the entity field,
+the port's Python-side naming and the route TOGETHER, closing the gap this
+paragraph used to describe as open.
 
 THE IDENTITY OF A CONVERSATION IS ``id``, AND THE COLLECTION IS NOT AN AXIS
 ------------------------------------------------------------------------------
@@ -734,11 +740,13 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                 "org_id": str(conversation.org_id),
                 # `None` and not `str(None)`: the legacy column is NULL for
                 # every row created after PR3c, and `str()` over a `None`
-                # project_id would bind the four characters "None" into a uuid
+                # collection_id would bind the four characters "None" into a uuid
                 # column -- a DataError at best, and the kind of stringified
                 # absence that reads as populated at worst.
                 "collection_id": (
-                    str(conversation.project_id) if conversation.project_id is not None else None
+                    str(conversation.collection_id)
+                    if conversation.collection_id is not None
+                    else None
                 ),
                 "owner_user_id": conversation.owner_user_id,
                 "title": conversation.title,

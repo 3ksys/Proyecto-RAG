@@ -2008,7 +2008,7 @@ async def test_owner_with_an_empty_authorized_set_completes_the_full_conversatio
     PERSISTED the conversation; step 2 listed it; and steps 3 to 5 went through
     ``/projects/{project_id}/conversations/...``, whose ``require()`` refuses
     every collection outside the resolved set. With an EMPTY set no value passes,
-    and ``GET /projects`` returns none to put in the URL — a permanently
+    and ``GET /collections`` returns none to put in the URL — a permanently
     undeletable row, which ``api/routers/conversations.py`` itself calls
     *"actively WRONG"*.
 

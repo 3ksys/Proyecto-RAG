@@ -22,12 +22,14 @@ database now calls it.
 ADR-040 (rename restante, PR1) renamed this module's own ``project_id``
 parameters to ``collection_id`` — every caller in ``api/routers/sources.py``
 passes them POSITIONALLY, so this is a pure internal rename with zero wire
-change. What is STILL ``project_id``, deliberately, and out of PR1's scope:
-the ``Source``/``Chunk`` domain entities' ``project_id`` attribute (renaming
-the ``ProjectId`` value object is a cross-cutting change deferred to a later
-PR, tasks.md decision) and the ``/projects/{project_id}`` ROUTE path segment
-(its own decision, PR3). The translation between the two now happens at the
-call boundary: ``{"collection_id": str(source.project_id.value)}``.
+change. **UPDATE (PR3a): the two things PR1 deferred are now BOTH resolved**
+— task 3.9 renamed the ``ProjectId`` value object to ``CollectionId`` (its
+TYPE, not the field name it types), and task 3.3 renamed the ROUTE path
+segment from ``/projects/{project_id}`` to ``/collections/{collection_id}``.
+What remains STILL ``project_id``, deliberately, and out of PR3a's enumerated
+scope: the ``Source``/``Chunk`` domain entities' ``project_id`` FIELD NAME
+itself — only its value-object TYPE changed. The translation between the two
+now happens at the call boundary: ``{"collection_id": str(source.project_id.value)}``.
 """
 
 from __future__ import annotations

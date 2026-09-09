@@ -20,12 +20,12 @@ class ValidateRequest(BaseModel):
     """Request body for POST /validate/test-case.
 
     Args:
-        project_id: The project context for RBAC authorization.
+        collection_id: The collection context for RBAC authorization.
         test_case: The test case payload to validate — MUST be a dict.
             Pydantic enforces this at parse time; a string body yields 422.
     """
 
-    project_id: str
+    collection_id: str
     test_case: dict[str, Any] = {}
 
 

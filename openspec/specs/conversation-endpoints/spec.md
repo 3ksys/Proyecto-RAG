@@ -613,10 +613,11 @@ En el borrado la regla tiene una obligación extra: una conversación invisible 
 **y MUST NOT destruir nada**. Un 404 que igual borró es peor que un 403.
 
 **Precisión para no contradecir el corpus vigente:** `api-endpoints`
-(`proyecto-invisible-retorna-403`) unifica en **403** el caso del `project_id`, y eso **no cambia** —
-ahí la frontera es la membresía en `claims.project_ids`, resuelta antes de tocar la base, y devolver
-404 filtraría la existencia de proyectos de otra organización. Las dos reglas conviven porque
-protegen recursos distintos: `project_id` fuera de los claims ⇒ 403; `conversation_id` invisible bajo
+(`coleccion-invisible-retorna-403`, renombrado desde `proyecto-invisible-retorna-403` en ADR-040
+rename-restante) unifica en **403** el caso del `collection_id`, y eso **no cambia** —
+ahí la frontera es la membresía en el conjunto de colecciones resuelto, resuelta antes de tocar la base, y devolver
+404 filtraría la existencia de colecciones de otra organización. Las dos reglas conviven porque
+protegen recursos distintos: `collection_id` fuera del conjunto resuelto ⇒ 403; `conversation_id` invisible bajo
 RLS ⇒ 404.
 
 Un `conversation_id` que no existe y un `conversation_id` que existe pero es de otro dueño MUST ser

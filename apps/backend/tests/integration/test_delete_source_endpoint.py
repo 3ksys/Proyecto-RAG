@@ -1,4 +1,4 @@
-"""Integration tests: DELETE /projects/{project_id}/sources/{source_id}
+"""Integration tests: DELETE /collections/{collection_id}/sources/{source_id}
 (web-source-upload-and-delete).
 
 Real Postgres (module-scoped pg_container, same pattern as
@@ -296,7 +296,7 @@ def delete_client(app_engine_url: str):
 
 
 def _delete(client: TestClient, source_id: str) -> Any:
-    return client.delete(f"/projects/{_PROJECT_ID}/sources/{source_id}", headers=_BEARER)
+    return client.delete(f"/collections/{_PROJECT_ID}/sources/{source_id}", headers=_BEARER)
 
 
 # ---------------------------------------------------------------------------

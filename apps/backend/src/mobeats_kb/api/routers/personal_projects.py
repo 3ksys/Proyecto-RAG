@@ -7,27 +7,34 @@ Spec: personal-projects
   §fijar-proyecto-es-personal-y-observable
   §el-orden-de-la-lista-viaja-en-la-respuesta
 
-LA RUTA ES ``/personal-projects`` Y NO ``/projects``
------------------------------------------------------
-``/projects/{project_id}`` ya significa COLECCION en este codebase, y no por
-convencion: ``_resolve_project_id`` (``api/dependencies/rbac.py``) LEE ese
+LA RUTA ES ``/personal-projects`` Y NO ``/collections``
+---------------------------------------------------------
+(ACTUALIZADO por ADR-040 rename-restante PR3a: cuando este parrafo se escribio,
+la ruta de coleccion todavia era ``/projects/{project_id}`` y ese era el
+prefijo del que este agrupador tenia que distinguirse. PR3a renombro esa ruta
+a ``/collections/{collection_id}`` y el resolver a ``_resolve_collection_id``;
+el argumento de abajo sigue siendo el mismo, solo con el nombre nuevo.)
+
+``/collections/{collection_id}`` significa COLECCION en este codebase, y no por
+convencion: ``_resolve_collection_id`` (``api/dependencies/rbac.py``) LEE ese
 segmento y se lo pasa a ``rbac.authorize(collection_id=...)``. El delta de
 ``conversation-endpoints`` de este mismo cambio reafirma las cuatro rutas
 anidadas ahi, y ``sources-management`` lo menciona 47 veces.
 
 Montar el agrupador personal en ese prefijo produciria URLs que se VEN legales y
-dan 403 sistematico —``GET /projects/{personal_id}/conversations`` es la
+dan 403 sistematico —``GET /collections/{personal_id}/conversations`` es la
 obvia— y el sintoma seria indistinguible de un problema de permisos. El prefijo
 propio cuesta CERO deltas de spec y vuelve el grep inequivoco.
 
-``GET /projects`` (``api/routers/projects.py``) NO se toca: sirve colecciones en
+``GET /collections`` (``api/routers/projects.py``, ruta renombrada por esta
+misma PR) NO se toca en su AUTORIZACION ni en su forma: sirve colecciones en
 produccion hoy y tiene cinco llamadores de producto en el frontend.
 
 LA AUTORIZACION: ``require_scope``, Y LAS OTRAS TRES ESTAN DESCARTADAS POR
 MECANICA, NO POR GUSTO
 ---------------------------------------------------------------------------
 * ``require("crear_proyectos")`` da **403 a todo el mundo, siempre**: esta ruta
-  no tiene ``project_id``, ``_resolve_project_id`` devuelve ``None`` y eso es un
+  no tiene ``collection_id``, ``_resolve_collection_id`` devuelve ``None`` y eso es un
   ``ForbiddenError`` incondicional (cerrado en identity-authz-and-areas §7 S3, y
   relajarlo esta PROHIBIDO por ``general-query-scope``).
 * ``require_org("crear_proyectos")`` exige el sujeto **Admin**, y
@@ -37,7 +44,7 @@ MECANICA, NO POR GUSTO
 * ``require_admin_subject()`` es admin + coleccion.
 * Queda ``require_scope("crear_proyectos")``, que es el precedente EXACTO que
   fijo ``GET /conversations``: la unica factory que resuelve el ``AccessProfile``
-  contra la base sin exigir un ``project_id`` en ningun lado del request.
+  contra la base sin exigir un ``collection_id`` en ningun lado del request.
 
 La eleccion NO se afirma leyendo este comentario: la fija un par
 positivo/negativo en ``tests/integration/test_personal_projects_endpoints.py``,
@@ -50,10 +57,10 @@ que perdio el permiso sin poder ver ni borrar los proyectos que ya tiene, que es
 una perdida de capacidad que ningun requirement pide. La frontera de esas rutas
 es RLS por ``owner_user_id``, igual que la del historial.
 
-POR QUE HAY UNA RUTA DE ASOCIACION Y NO SE REUSA ``PATCH /projects/{id}/conversations/{id}``
+POR QUE HAY UNA RUTA DE ASOCIACION Y NO SE REUSA ``PATCH /collections/{id}/conversations/{id}``
 ---------------------------------------------------------------------------------------------
 Porque una conversacion en modo General no tiene coleccion: no existe valor
-legal para el segmento ``{project_id}`` de la ruta anidada, asi que por ahi es
+legal para el segmento ``{collection_id}`` de la ruta anidada, asi que por ahi es
 INALCANZABLE. Y el spec exige explicitamente que un proyecto pueda agrupar
 *"conversaciones de distintas áreas, incluidas conversaciones en modo General"*.
 La asociacion cuelga entonces del recurso que SI la nombra.
@@ -410,7 +417,7 @@ async def attach_conversation(
 
     Hangs off ``/personal-projects`` and not off the nested conversation routes
     because a General conversation has NO collection, so there is no legal value
-    for the ``{project_id}`` segment of ``/projects/{project_id}/...`` and it
+    for the ``{collection_id}`` segment of ``/collections/{collection_id}/...`` and it
     would be unreachable there. The spec requires exactly that case: *"un
     proyecto agrupa conversaciones de distintas áreas, incluidas conversaciones
     en modo General"*.

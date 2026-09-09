@@ -7,9 +7,9 @@ Spec: level-access-grants
 
 MUST autorizar solo con ``Depends(get_current_claims)`` — sin ``require()``.
 There is no resource to authorize against: the caller can always see their
-own resolved identity. Same molde as ``GET /projects``
+own resolved identity. Same molde as ``GET /collections``
 (``api/routers/projects.py``): authenticated, not nested under a
-``project_id``, so it does not touch the ``require()`` guardrail either.
+``collection_id``, so it does not touch the ``require()`` guardrail either.
 """
 
 from __future__ import annotations

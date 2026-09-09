@@ -472,13 +472,13 @@ _OTHER_CONVERSATION = "77777777-7777-7777-7777-777777777777"
 
 def _a_conversation() -> object:
     from mobeats_kb.domain.entities.conversation import Conversation
-    from mobeats_kb.domain.value_objects.ids import ConversationId, OrgId, ProjectId
+    from mobeats_kb.domain.value_objects.ids import CollectionId, ConversationId, OrgId
     from mobeats_kb.domain.value_objects.scope import ConversationScope
 
     return Conversation(
         id=ConversationId(_CONVERSATION),
         org_id=OrgId(_ORG),
-        project_id=ProjectId(_PROJECT),
+        collection_id=CollectionId(_PROJECT),
         owner_user_id=_OWNER,
         title="Onboarding",
         created_at=_A_DATETIME,
@@ -1084,14 +1084,14 @@ async def test_find_own_returns_the_canonical_id_from_the_row() -> None:
 _AREA = "66666666-6666-6666-6666-666666666666"
 
 
-def _a_scoped_conversation(scope: object, project_id: object = None) -> object:
+def _a_scoped_conversation(scope: object, collection_id: object = None) -> object:
     from mobeats_kb.domain.entities.conversation import Conversation
     from mobeats_kb.domain.value_objects.ids import ConversationId, OrgId
 
     return Conversation(
         id=ConversationId(_CONVERSATION),
         org_id=OrgId(_ORG),
-        project_id=project_id,  # type: ignore[arg-type]
+        collection_id=collection_id,  # type: ignore[arg-type]
         owner_user_id=_OWNER,
         title="Onboarding",
         created_at=_A_DATETIME,
@@ -1165,7 +1165,7 @@ async def test_a_legacy_row_can_still_be_inserted_with_its_collection() -> None:
     scope they ever declared, and the value the share guard reads — impossible
     to express.
     """
-    from mobeats_kb.domain.value_objects.ids import ProjectId
+    from mobeats_kb.domain.value_objects.ids import CollectionId
     from mobeats_kb.domain.value_objects.scope import ConversationScope
     from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
         PostgresConversationRepository,
@@ -1175,7 +1175,7 @@ async def test_a_legacy_row_can_still_be_inserted_with_its_collection() -> None:
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
     await repo.insert_conversation(
-        _a_scoped_conversation(ConversationScope.general(), project_id=ProjectId(_PROJECT))
+        _a_scoped_conversation(ConversationScope.general(), collection_id=CollectionId(_PROJECT))
     )
 
     params = conn.params[0]
