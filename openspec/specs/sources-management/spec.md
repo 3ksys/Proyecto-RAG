@@ -140,7 +140,7 @@
 
 ## Nota de testing — heredada de `bloque-6-frontend`
 
-Esta capability es puramente de UI: formulario de alta de fuente contra el endpoint `POST /projects/{project_id}/sources`. Los tests DEBEN:
+Esta capability es puramente de UI: formulario de alta de fuente contra el endpoint `POST /collections/{collection_id}/sources`. Los tests DEBEN:
 
 - Existir y fallar (RED) antes de que `CreateSourceForm`, `SourceTypeSelector`, `SourceConfigFields` y `useCreateSource` existan; la implementación los hace pasar (GREEN). Esto aplica a cada componente y hook por separado.
 - **Unit (Vitest + RTL)**: los componentes DEBEN recibir todo por props y emitir eventos — NUNCA hacer `fetch` directo ni leer el token crudo. Mockear `useCreateSource` con `vi.mock` en los tests de componentes. Para `useCreateSource`, mockear `lib/api/client.ts` y verificar que se llama con el body correcto y el header `Authorization: Bearer`. Para `useCan`, mockear el `authStore` de Zustand.

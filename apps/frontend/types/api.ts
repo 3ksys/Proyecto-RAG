@@ -122,12 +122,14 @@ export interface QueryResponse {
 }
 
 // ---------------------------------------------------------------------------
-// GET /projects/{project_id}/conversations, GET .../conversations/{id}
+// GET /conversations (optionally ?project_id=), GET /conversations/{id}
 // ---------------------------------------------------------------------------
 
 /**
- * One conversation summary returned by `GET /conversations` (and by the
- * collection-filtered `GET /projects/{project_id}/conversations`). It is also
+ * One conversation summary returned by `GET /conversations`, optionally
+ * filtered by the personal project via `?project_id=` (the nested
+ * `GET /projects/{project_id}/conversations` route was RETIRED before this
+ * rename, by A3 — it never became `/collections/...`). It is also
  * the body of a successful rename (`PATCH`) — the same projection on both.
  *
  * `project_id` IS THE PERSONAL PROJECT THAT GROUPS THE CONVERSATION, AND IT IS
@@ -176,7 +178,7 @@ export interface Conversation {
 }
 
 /**
- * Response body for GET /projects/{project_id}/conversations.
+ * Response body for GET /conversations.
  * Wrapped in an object rather than a bare array, mirroring
  * `ListSourcesResponse` (backend: `ListConversationsResponse`, so a sibling
  * field like a cursor or total can be added without breaking every client).
@@ -187,7 +189,7 @@ export interface ListConversationsResponse {
 
 /**
  * A single persisted turn in a conversation, returned by
- * GET /projects/{project_id}/conversations/{conversation_id}.
+ * GET /conversations/{conversation_id}.
  *
  * `answer` is nullable: `null` means the RAG pipeline failed to generate a
  * response for this turn (not the "no context found" case, which has a
@@ -1065,7 +1067,7 @@ export interface AdminPermissionsResponse extends AdminPermissionsRequest {
 }
 
 // ---------------------------------------------------------------------------
-// Conversation sharing — POST /projects/{project_id}/conversations/{id}/share
+// Conversation sharing — POST /conversations/{id}/share
 // (identity-authz-and-areas, design.md D10 — copy/snapshot, not shared access)
 // ---------------------------------------------------------------------------
 

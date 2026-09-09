@@ -69,7 +69,7 @@ Todos los errores de la API (auth, autorización, validación, errores de negoci
 - **WHEN** el middleware detecta el error de autenticación y el handler lo captura
 - **THEN** la response es HTTP 401
 - **AND** `Content-Type` contiene `application/problem+json`
-- **AND** el body contiene `{"type": "...", "title": "Unauthorized", "status": 401, "detail": "Invalid or missing credentials", "instance": "/projects/.../sources"}`
+- **AND** el body contiene `{"type": "...", "title": "Unauthorized", "status": 401, "detail": "Invalid or missing credentials", "instance": "/collections/.../sources"}`
 - **AND** el body NO contiene `traceback` ni `stack_trace` ni el nombre del claim
 - _Verificación pytest:_ `test_401_returns_problem_json` — request con JWT de firma inválida; assert `content_type` + body structure
 
