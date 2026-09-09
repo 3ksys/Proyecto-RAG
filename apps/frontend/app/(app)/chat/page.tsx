@@ -81,6 +81,7 @@ import { ChatPanel } from "@/components/organisms/ChatPanel";
 import { useCollections } from "@/lib/api/useCollections";
 import { conversationTurnsQueryOptions } from "@/lib/api/useConversationTurns";
 import { useAssignConversationToProject } from "@/lib/api/useAssignConversationToProject";
+import { toastStore } from "@/stores/toastStore";
 import { useCallback, useEffect, useRef } from "react";
 
 // ---------------------------------------------------------------------------
@@ -282,10 +283,37 @@ function ChatPageContent() {
       // this silent-skip-on-unmount, matching the guard's own documented
       // degradation.
       if (issuingAttachProjectId) {
-        assignConversationToProject({
-          projectId: issuingAttachProjectId,
-          conversationId,
-        });
+        // RELI correction (nueva-consulta-en-proyecto-personal): this mutation had
+        // NO per-call callbacks, so a failed grouping PUT (project deleted in another
+        // tab, network error, 500) left the conversation ungrouped with ZERO visible
+        // indication -- no toast, no inline error, no retry. The hook's own docblock
+        // (`useAssignConversationToProject.ts`) says a 404 is RELAYED because "the
+        // caller must say so"; nothing here did.
+        //
+        // Per-call, not hook-level: this page fires this mutation AT MOST ONCE per
+        // mounted instance -- `onConversationAdopted` above only announces the FIRST
+        // adoption (see `ChatPanel`'s `isNewAttachment` guard, gated on
+        // `data.conversation_id !== activeConversationId`), and this page never
+        // re-issues the PUT for later turns of the same conversation. So there is no
+        // second `mutate()` call in flight on this path to drop this one's per-call
+        // callback -- the dropped-callback trap `ConversationProjectPickerFlow.tsx`
+        // documents does not apply here.
+        //
+        // Error-only, unlike the picker's success+error pair: there the toast
+        // confirms an EXPLICIT user action (picking a project from a menu). Here the
+        // grouping is a side effect of asking a question -- a success toast on every
+        // answer would be noise nobody asked for, while silence on failure is the
+        // actual defect this correction closes.
+        assignConversationToProject(
+          { projectId: issuingAttachProjectId, conversationId },
+          {
+            onError: () => {
+              toastStore
+                .getState()
+                .show("No se pudo agregar la conversación al proyecto.");
+            },
+          }
+        );
       }
       // The panel reports the project the mutation was ISSUED with (its `variables`),
       // not its current prop — comparing here is therefore a real check, not a

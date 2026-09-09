@@ -139,6 +139,7 @@ import { useConversationTurns } from "@/lib/api/useConversationTurns";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
 import { useConversations } from "@/lib/api/useConversations";
 import { useAssignConversationToProject } from "@/lib/api/useAssignConversationToProject";
+import { toastStore } from "@/stores/toastStore";
 import ChatPage from "@/app/(app)/chat/page";
 // A5: two of the scenarios below are about BOTH chat routes at once ("el mensaje no
 // queda en ninguna de las dos", "las dos rutas pueblan el selector desde el
@@ -912,11 +913,16 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     });
 
     await waitFor(() =>
-      expect(assignConversationToProjectMutate).toHaveBeenCalledWith({
-        projectId: "proj-A",
-        conversationId: ANSWER.conversation_id,
-      })
+      expect(assignConversationToProjectMutate).toHaveBeenCalled()
     );
+    // RELI correction: the call now also carries a per-call `onError` (second
+    // argument), so the variables are asserted off the recorded call's first
+    // argument instead of `toHaveBeenCalledWith`, which requires an exact match
+    // of ALL arguments.
+    expect(assignConversationToProjectMutate.mock.calls[0][0]).toEqual({
+      projectId: "proj-A",
+      conversationId: ANSWER.conversation_id,
+    });
     expect(assignConversationToProjectMutate).toHaveBeenCalledTimes(1);
   });
 
@@ -958,5 +964,44 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     expect(assignConversationToProjectMutate).not.toHaveBeenCalled();
     expect(routerSpies.replace).not.toHaveBeenCalled();
     expect(routerSpies.push).not.toHaveBeenCalled();
+  });
+
+  // RELI correction (reliability lens, CRITICAL): a failed grouping PUT left the
+  // conversation ungrouped with ZERO visible indication -- no toast, no inline
+  // error, no retry. `assignConversationToProjectMutate` is a `vi.fn()` here (the
+  // whole hook is mocked, per the `vi.mock` at the top of this file), so this test
+  // does not exercise a real rejected PUT -- it exercises the CONTRACT: the page
+  // must pass a per-call `onError` to `mutate()`, and that callback must show a
+  // toast. Simulating a real network rejection through TanStack is
+  // `ConversationProjectPickerFlow.test.tsx`'s job (it mounts a real QueryClient);
+  // here the mutation hook itself is a mock, so the ONLY way this test can fail is
+  // if the page stops wiring `onError` or stops calling the toast from it -- it
+  // cannot pass by coincidence the way a `vi.fn()`-based test can when it never
+  // invokes the callback it captured.
+  it("test_assign_conversation_to_project_error_shows_toast", async () => {
+    toastStore.setState({ message: null, shownAt: 0 });
+    searchParams = new URLSearchParams("new=1&attach_project_id=proj-A");
+    mockQueryKnowledgeWithAsyncSubmit(ANSWER);
+
+    render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+
+    await waitFor(() =>
+      expect(assignConversationToProjectMutate).toHaveBeenCalled()
+    );
+
+    // The second argument `mutate()` was called with -- this page's per-call
+    // options object. Invoked here to simulate the PUT rejecting (project deleted
+    // in another tab, network error, 500).
+    const options = assignConversationToProjectMutate.mock.calls[0][1] as
+      | { onError?: (err: unknown) => void }
+      | undefined;
+    act(() => {
+      options?.onError?.(new Error("boom"));
+    });
+
+    expect(toastStore.getState().message).toMatch(
+      /no se pudo agregar la conversación al proyecto/i
+    );
   });
 });

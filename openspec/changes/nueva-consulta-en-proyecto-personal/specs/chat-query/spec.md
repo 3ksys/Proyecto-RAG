@@ -48,3 +48,27 @@ silencio no documentado.
 - THEN al resolver, ningún `PUT` de agrupamiento se emite y no aparece ningún error visible
 - _Verificación vitest:_ `test_grouping_is_skipped_silently_when_page_unmounts_before_resolve`
   (`ChatPage.test.tsx`).
+
+### Requirement: un-put-de-agrupamiento-fallido-mientras-la-pagina-sigue-montada-MUST-mostrar-un-toast-de-error
+
+Distinto del salteo silencioso de arriba: si la página `/chat?new=1` SIGUE montada cuando el `PUT`
+de `useAssignConversationToProject` rechaza (el proyecto se borró en otra pestaña, error de red, un
+500), el agrupamiento MUST hacerse visible — un toast de error — y MUST NOT desaparecer sin ningún
+indicio, que es lo que ocurría antes de esta corrección: la conversación quedaba sin agrupar y nada
+en pantalla lo decía. El propio docblock de `useAssignConversationToProject.ts` documenta que un 404
+se RELAYA porque "the caller must say so"; este requirement es esa obligación desde el lado de quien
+llama.
+
+No lleva toast de ÉXITO: a diferencia de `ConversationProjectPickerFlow` (donde el usuario elige un
+proyecto de un menú y espera confirmación), acá el agrupamiento es un efecto colateral de hacer una
+pregunta — un toast en cada respuesta sería ruido no pedido, mientras que el silencio en el fallo es
+el defecto real.
+
+#### Scenario: el PUT de agrupamiento falla mientras la página sigue montada
+
+- GIVEN la usuaria activó la barra del proyecto A, hizo una pregunta y la página sigue montada
+  cuando la respuesta resuelve
+- WHEN el `PUT` de agrupamiento (`useAssignConversationToProject`) rechaza
+- THEN se muestra un toast de error ("No se pudo agregar la conversación al proyecto.") y la
+  conversación queda sin agrupar de forma visible, nunca en silencio
+- _Verificación vitest:_ `test_assign_conversation_to_project_error_shows_toast` (`ChatPage.test.tsx`).

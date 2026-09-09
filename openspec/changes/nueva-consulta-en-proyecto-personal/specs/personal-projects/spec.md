@@ -55,6 +55,20 @@ explícitamente en vez de dejarse como silencio no documentado.
   (`ChatPage.test.tsx` — la navegación fuera de `/chat` es el mismo desmontaje que ese test
   ejercita; el agrupamiento comparte la guarda `isMountedRef` con la canonicalización de URL).
 
+Distinto del caso anterior: si la usuaria NO navega fuera y el `PUT` de agrupamiento rechaza
+mientras la página sigue montada (el proyecto se borró en otra pestaña, error de red, un 500), el
+agrupamiento MUST hacerse visible con un toast de error — MUST NOT desaparecer sin ningún indicio,
+que es la degradación que esta barra tenía hasta esta corrección.
+
+#### Scenario: el PUT de agrupamiento falla mientras la página sigue montada
+
+- GIVEN la usuaria activó la barra, hizo una pregunta y la página sigue montada cuando la
+  respuesta resuelve
+- WHEN el `PUT` de agrupamiento (`useAssignConversationToProject`) rechaza
+- THEN se muestra un toast de error y la conversación queda sin agrupar de forma visible, nunca en
+  silencio
+- _Verificación vitest:_ `test_assign_conversation_to_project_error_shows_toast` (`ChatPage.test.tsx`).
+
 ## Affected Files (non-normative note for apply)
 
 `components/organisms/PersonalProjectDetailPanel.tsx:57-66` documenta hoy, en mayúsculas, que esta
