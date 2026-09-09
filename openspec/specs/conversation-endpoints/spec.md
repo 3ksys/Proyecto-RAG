@@ -49,10 +49,13 @@
 | `DELETE /conversations/{conversation_id}` | `require_scope()`, sin permiso nombrado |
 | `POST /conversations/{conversation_id}/share` | `require_scope("compartir_conversaciones")` |
 
-`GET /projects/{project_id}/conversations` MUST NOT existir. No se renombra a `/areas/{area_id}/…`
+`GET /collections/{collection_id}/conversations` MUST NOT existir. No se renombra a `/areas/{area_id}/…`
 ni a ninguna otra forma anidada: ver A3.4 (no hay pantalla que lo pida) y, aunque la hubiera, un
 listado anidado sería la misma promesa que el listado por persona con un filtro, y **dos caminos con
 la misma promesa son dos lugares donde divergir**.
+(Previously: el texto normativo prohibía `GET /projects/{project_id}/conversations`; tras el rename
+el segmento retirado es de COLECCIÓN, así que la prohibición se reformula sobre
+`/collections/{collection_id}/conversations`.)
 
 **Que las cuatro sin permiso nombrado no exijan capacidad NO es una nota de desvío por ruta: es una
 regla única.** El vocabulario vigente de autorización son las cuatro factories —`require(permiso)`,
@@ -102,15 +105,20 @@ nunca ninguna— MUST cubrir las cinco rutas.
 - _Verificación pytest:_ `test_conversation_routes_carry_no_collection_segment` — **reapuntado** desde
   `test_conversation_routes_are_nested_under_projects`
 
-#### Scenario: no queda ninguna ruta de conversación anidada bajo projects (A3)
+#### Scenario: no queda ninguna ruta de conversación anidada bajo collections (A3)
 
 Control negativo del anterior. Sin él, **agregar** las cinco rutas y **dejar** las anidadas pasa el
 escenario de arriba entero, y el 403 que A3.2 cierra sigue vivo por la ruta vieja.
+(Previously: el prefijo verificado era `/projects/{project_id}/`; tras el rename de `sources` a
+`/collections/{collection_id}/...` ningún backend route sigue empezando con `/projects/`, así que la
+aserción original quedaba vacía — pasaría aunque el bug reapareciera. Se reformula sobre el prefijo
+que sigue teniendo sujeto: `/collections/{collection_id}/`, donde `sources` sigue anidada.)
 
 - **GIVEN** la app FastAPI después de este cambio
-- **WHEN** se enumeran las rutas cuyo path empieza con `/projects/{project_id}/`
+- **WHEN** se enumeran las rutas cuyo path empieza con `/collections/{collection_id}/`
 - **THEN** ninguna de ellas es de conversación — sólo quedan las de `sources`
-- _Verificación pytest:_ `test_no_conversation_route_remains_under_the_projects_prefix`
+- _Verificación pytest:_ `test_no_conversation_route_remains_under_the_collections_prefix` —
+  **renombrado y reescrito** desde `test_no_conversation_route_remains_under_the_projects_prefix`
 
 #### Scenario: las cinco autorizan con require_scope y ninguna con require (A3)
 
@@ -659,13 +667,16 @@ Un `conversation_id` que no existe y un `conversation_id` que existe pero es de 
   discriminantes
 - _Verificación pytest:_ `test_delete_nonexistent_foreign_and_already_deleted_are_indistinguishable`
 
-#### Scenario: un project_id fuera de los claims sigue respondiendo 403
-
-- **GIVEN** un JWT cuyo `project_ids` no incluye `proj-9`
-- **WHEN** `GET /projects/proj-9/conversations`
-- **THEN** HTTP 403 en formato `application/problem+json` (regla vigente de `api-endpoints`, sin
-  cambio)
-- _Verificación pytest:_ `test_conversation_route_with_foreign_project_id_returns_403`
+(El escenario "un project_id fuera de los claims sigue respondiendo 403" que vivía acá se retira,
+registrado como REMOVED por `adr-040-rename-restante`: la ruta que afirmaba (`GET
+/projects/proj-9/conversations`) la retiró A3 desde antes de este rename —este mismo requirement,
+dos párrafos arriba, dice que NO existe—, `claims.project_ids` se retiró en PR2b, y su verificador
+citado, `test_conversation_route_with_foreign_project_id_returns_403`, no existe como `def` en
+ningún archivo de test. El test real es `test_a_foreign_collection_no_longer_gates_a_conversation_route`
+y prueba la propiedad OPUESTA: un caller sin ninguna colección en su conjunto SÍ llega a su propio
+historial con 200, porque el filtro por colección se retiró junto con la ruta anidada. La propiedad
+de 403-por-colección-fuera-de-conjunto para RUTAS DE COLECCIÓN —no de conversación— sigue cubierta,
+sin cambios, por `api-endpoints §coleccion-invisible-retorna-403`.)
 
 ---
 
@@ -777,13 +788,20 @@ membresía; A3 retira también eso.)
 Control negativo del desanidado. Sin él, agregar la ruta nueva y **dejar** la vieja pasa todos los
 escenarios de arriba, y el segmento que A3 declara retirado sigue vivo y sigue devolviendo 403 al
 titular de §5.3.
+(Previously: la ruta emitida era `/projects/{project_id}/conversations/...`; tras el rename de
+`sources` a `/collections/{collection_id}/...` esa ruta ya no resuelve NADA —ni siquiera `sources`
+vive ahí—, así que un 404 dejó de probar que la app rechace específicamente una conversación
+anidada. Se reformula emitiendo la request contra el prefijo vigente, `/collections/{collection_id}/`,
+donde `sources` sí resuelve.)
 
 - **GIVEN** la app FastAPI de producción
 - **WHEN** se enumeran las rutas registradas
-- **THEN** ninguna ruta de conversación propia lleva el prefijo `/projects/{project_id}/`
-- **AND** `DELETE /projects/{project_id}/conversations/{conversation_id}` responde 404 de ruta no
-  registrada
-- _Verificación pytest:_ `test_the_nested_conversation_routes_are_gone`
+- **THEN** ninguna ruta de conversación propia lleva el prefijo `/collections/{collection_id}/`
+- **AND** `GET|PATCH|DELETE /collections/{collection_id}/conversations/{conversation_id}` y
+  `POST .../conversations/{conversation_id}/share` responden 404 de ruta no registrada, para un
+  `collection_id` real
+- _Verificación pytest:_ `test_no_conversation_route_is_nested_under_collections` —
+  **renombrado y reescrito** desde `test_the_nested_conversation_routes_are_gone`
 
 ### Requirement: compuerta-de-identidad-con-for-update-antes-de-cualquier-statement-destructivo
 
@@ -987,7 +1005,7 @@ MUST agregarse acá en el mismo cambio que la crea.
 
 | Ruta | ¿Destruye filas? | Qué acota su radio |
 |---|---|---|
-| `DELETE /projects/{project_id}/sources/{source_id}` | Sí — soft-delete de la fuente y sus chunks, purga de OpenSearch y del objeto raw | **Capacidad**: el permiso nombrado de borrado de fuentes (hoy, el sujeto Admin — hueco declarado en `api-endpoints/delete-source-action-delete-tier`) |
+| `DELETE /collections/{collection_id}/sources/{source_id}` | Sí — soft-delete de la fuente y sus chunks, purga de OpenSearch y del objeto raw | **Capacidad**: el permiso nombrado de borrado de fuentes (hoy, el sujeto Admin — hueco declarado en `api-endpoints/delete-source-action-delete-tier`) |
 | `DELETE /conversations/{conversation_id}` | Sí — **borrado duro e irreversible** de la fila y de todos sus turnos | **Propiedad bajo RLS**: `tenant_owner_isolation_conversations` (`org_id` + `owner_user_id`). Sin capacidad **por diseño**: exigir una dejaría al dueño con una conversación imborrable. Sin colección en el path **por diseño (A3)**: exigirla dejaba al dueño de conjunto vacío con una conversación imborrable por el otro eje |
 | `DELETE /personal-projects/{project_id}` | Sí, pero **sólo el agrupamiento** — nunca contenido | **Propiedad bajo RLS**: la política de `personal_projects` (`org_id` + `owner_user_id`, `FORCE`). Las conversaciones vuelven al historial general por `ON DELETE SET NULL (project_id)`, garantía de la base y no del handler |
 | `DELETE /personal-projects/{project_id}/conversations/{conversation_id}` | **No** — desagrupa: nulea `conversations.project_id` | **Propiedad bajo RLS** sobre las dos tablas. Al no destruir, MUST NOT exigir una capacidad de borrado |
@@ -1413,7 +1431,7 @@ habilita ninguna carpeta, y `authorize_scope` tiene prohibido colapsar *scope va
 irresoluble*.
 
 Este requirement MUST NOT leerse como permiso para relajar ninguna otra frontera: la frontera del
-recurso sigue siendo la RLS de propietario, y las rutas de **contenido** (`/projects/{project_id}/…`)
+recurso sigue siendo la RLS de propietario, y las rutas de **contenido** (`/collections/{collection_id}/…`)
 conservan su 403 por membresía sin cambios.
 
 #### Scenario: el ciclo completo de una conversación con conjunto autorizado vacío

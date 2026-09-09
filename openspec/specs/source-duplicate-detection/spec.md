@@ -66,7 +66,7 @@ resolución ofrecida MUST ser el sufijo de versión.
 #### Scenario: colisión manual vía JSON no ofrece sobrescritura
 
 - GIVEN una fuente `manual` "Informe.pdf" existente
-- WHEN se envía `POST /projects/{id}/sources` con `config.type="manual"` y `name="Informe.pdf"`
+- WHEN se envía `POST /collections/{id}/sources` con `config.type="manual"` y `name="Informe.pdf"`
 - THEN la respuesta de conflicto ofrece solo sufijo
 - _Verificación pytest:_ `test_json_manual_conflict_offers_suffix_only`
 
@@ -142,7 +142,7 @@ y renombrar acá fabricaría una referencia colgada.)
 - _Verificación pytest:_ `test_a_member_with_gestionar_fuentes_propias_overwrites_but_cannot_delete`
   (`tests/integration/test_upload_source_endpoint.py`). Declara el sujeto vía `kb_access` con
   **un solo** permiso de plataforma y afirma el CONTRASTE: 201 en el overwrite y 403 en
-  `DELETE /projects/{id}/sources/{id}`. El contraste es lo que hace distinguibles los dos gates —
+  `DELETE /collections/{id}/sources/{id}`. El contraste es lo que hace distinguibles los dos gates —
   una asercion de 201 sola queda verde si el borrado se abre a ese mismo permiso, y una de 403
   sola queda verde si el overwrite se endurece al sujeto Admin.
   (Previously: citaba `test_analyst_write_tier_can_confirm_overwrite`, que **no discriminaba**:

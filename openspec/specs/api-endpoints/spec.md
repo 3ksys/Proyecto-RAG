@@ -526,7 +526,7 @@ Un `collection_id` que no corresponde a ninguna colección de la que el usuario 
 
 ### Requirement: multipart-upload-manual-source
 
-`POST /projects/{project_id}/sources/upload` MUST accept a `multipart/form-data` body (`name`, `content_type`, `file`) for the `manual` source type, authorizing with `require("gestionar_fuentes_propias")` (`api/routers/sources.py:634`; previously `Action.WRITE`). Body size MUST be capped at `upload_max_bytes` (env-configurable, default 26,214,400 bytes), enforced by bounded reading of the request body — a declared `Content-Length` MUST NOT be trusted as authority over the bytes actually consumed. On success it MUST store the file, create the source (`status: "queued"`), enqueue ingestion, and return HTTP 201 `{source_id, job_id, status}`. `content_type` MUST be validated against the parser registry, never a hardcoded list.
+`POST /collections/{collection_id}/sources/upload` MUST accept a `multipart/form-data` body (`name`, `content_type`, `file`) for the `manual` source type, authorizing with `require("gestionar_fuentes_propias")` (`api/routers/sources.py:634`; previously `Action.WRITE`). Body size MUST be capped at `upload_max_bytes` (env-configurable, default 26,214,400 bytes), enforced by bounded reading of the request body — a declared `Content-Length` MUST NOT be trusted as authority over the bytes actually consumed. On success it MUST store the file, create the source (`status: "queued"`), enqueue ingestion, and return HTTP 201 `{source_id, job_id, status}`. `content_type` MUST be validated against the parser registry, never a hardcoded list.
 
 #### Scenario: supported file type uploads and enqueues successfully
 
@@ -566,7 +566,7 @@ Un `collection_id` que no corresponde a ninguna colección de la que el usuario 
 
 #### Scenario: the 4 JSON source types and JSON manual remain unaffected
 
-- GIVEN `POST /projects/{project_id}/sources` with a JSON body for `google_drive`, `openproject`, `transcript`, `video`, or `manual`
+- GIVEN `POST /collections/{collection_id}/sources` with a JSON body for `google_drive`, `openproject`, `transcript`, `video`, or `manual`
 - WHEN the request is submitted exactly as before this change
 - THEN behavior is unchanged, including that a JSON `manual` source still predictably ends `failed` (knowingly retained, not addressed by this change)
 
@@ -613,7 +613,7 @@ An uploaded file's name MUST be sanitized (Unicode NFD-normalized, diacritics st
 
 ### Requirement: delete-source-action-delete-tier
 
-`DELETE /projects/{project_id}/sources/{source_id}` MUST exigir el **sujeto Admin**
+`DELETE /collections/{collection_id}/sources/{source_id}` MUST exigir el **sujeto Admin**
 (`require_admin_subject()`), y MUST rechazar con 403 a todo llamante que no lo sea — incluido
 un sujeto Área+Nivel que tenga concedidos **todos** los permisos nombrados de plataforma. En
 éxito hace soft-delete de la fila de la fuente y de sus chunks, purga los documentos de
@@ -683,7 +683,7 @@ rechazaba explícitamente a los roles con solo `Action.WRITE` — `analyst`, `qa
 
 ### Requirement: markdown-uploads-accepted
 
-Once `text/markdown` is registered in the parser registry, `POST /projects/{project_id}/sources/upload` MUST accept it like any other registered content type (previously returned 415), and `GET /projects/{project_id}/sources/formats` MUST list it with its label and extension — with zero code changes to either endpoint, per the existing registry-driven requirements.
+Once `text/markdown` is registered in the parser registry, `POST /collections/{collection_id}/sources/upload` MUST accept it like any other registered content type (previously returned 415), and `GET /collections/{collection_id}/sources/formats` MUST list it with its label and extension — with zero code changes to either endpoint, per the existing registry-driven requirements.
 
 #### Scenario: a markdown upload is now accepted instead of rejected
 
@@ -701,7 +701,7 @@ Once `text/markdown` is registered in the parser registry, `POST /projects/{proj
 
 ### Requirement: supported-formats-endpoint
 
-`GET /projects/{project_id}/sources/formats` MUST authorize with plain `require()` — authentication plus membership of the collection in the caller's resolved set, and NO named permission — and return `200 {formats: [{content_type, label, extensions}], max_bytes}`. The `formats` list MUST be derived from the parser registry — it MUST NOT be hardcoded in this endpoint or duplicated from any other list, so adding a supported format elsewhere requires no change here.
+`GET /collections/{collection_id}/sources/formats` MUST authorize with plain `require()` — authentication plus membership of the collection in the caller's resolved set, and NO named permission — and return `200 {formats: [{content_type, label, extensions}], max_bytes}`. The `formats` list MUST be derived from the parser registry — it MUST NOT be hardcoded in this endpoint or duplicated from any other list, so adding a supported format elsewhere requires no change here.
 (Previously: exigía `Action.READ`; el gate real nunca fue un tier de acción sino la pertenencia de la colección — `api/routers/sources.py:506`.)
 
 #### Scenario: authenticated read returns the current registry-backed list
@@ -720,24 +720,24 @@ Once `text/markdown` is registered in the parser registry, `POST /projects/{proj
 
 ### Requirement: list-sources-response-exposes-id
 
-The response items of `GET /projects/{project_id}/sources` MUST include the source's unique identifier, so a specific row can be targeted for deletion.
+The response items of `GET /collections/{collection_id}/sources` MUST include the source's unique identifier, so a specific row can be targeted for deletion.
 
 #### Scenario: list item contains the source id
 
 - GIVEN at least one source exists for the project
-- WHEN `GET /projects/{project_id}/sources` is called
+- WHEN `GET /collections/{collection_id}/sources` is called
 - THEN each item in the response includes an `id` matching the source's actual identifier
 
 ---
 
 ### Requirement: list-sources-response-exposes-failure-code
 
-The response items of `GET /projects/{project_id}/sources` MUST include a failure classification for sources in status `failed`, drawn from a closed, predefined set of codes. A failure that does not match any known class MUST be reported under a generic fallback code within that same closed set — never as free text. The raw diagnostic string stored server-side, and any credential or configuration value stored alongside it, MUST NEVER appear anywhere in the response.
+The response items of `GET /collections/{collection_id}/sources` MUST include a failure classification for sources in status `failed`, drawn from a closed, predefined set of codes. A failure that does not match any known class MUST be reported under a generic fallback code within that same closed set — never as free text. The raw diagnostic string stored server-side, and any credential or configuration value stored alongside it, MUST NEVER appear anywhere in the response.
 
 #### Scenario: a recognized failure exposes its mapped code
 
 - GIVEN a source in status `failed` whose stored diagnostic matches a known failure class
-- WHEN `GET /projects/{project_id}/sources` is called
+- WHEN `GET /collections/{collection_id}/sources` is called
 - THEN the corresponding item carries the mapped code from the closed set
 
 #### Scenario: an unrecognized failure exposes the generic fallback code, never the raw text

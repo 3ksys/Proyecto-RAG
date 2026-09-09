@@ -134,14 +134,17 @@ El comportamiento crítico de RLS sobre las tablas nuevas: un usuario de `org-A`
 
 ### Requirement: test-e2e-pdf-chunks-rls-via-http
 
-El test de integración E2E que cierra B3.12: `POST /projects/{id}/sources` con JWT real, fixture PDF, testcontainers Postgres+MinIO → chunks en DB con metadata + RLS verificado.
+El test de integración E2E que cierra B3.12: `POST /collections/{id}/sources` con JWT real, fixture PDF, testcontainers Postgres+MinIO → chunks en DB con metadata + RLS verificado.
+(Previously: `POST /projects/{id}/sources`; la columna `chunks.project_id` ya se renombró a
+`collection_id` en la mitad de base de datos de ADR-040 — esta actualización solo corrige la ruta
+HTTP y la ilustración del GIVEN, no repite ese trabajo de schema.)
 
 #### Scenario: POST /sources con PDF produce chunks en DB con metadata correcta
 
 - **GIVEN** JWT válido de `org-A` con rol `analyst` en `proj-1`
-- **AND** body `POST /projects/proj-1/sources` con `source_type="manual"` y `config={"text": "<texto de 1500 tokens>"}` (o archivo PDF via multipart)
+- **AND** body `POST /collections/proj-1/sources` con `source_type="manual"` y `config={"text": "<texto de 1500 tokens>"}` (o archivo PDF via multipart)
 - **WHEN** el endpoint acepta, el job corre sincrónicamente en el test (o vía await del worker)
-- **THEN** la tabla `chunks` contiene chunks con `org_id = <uuid-org-A>`, `project_id = <uuid-proj-1>`, `chunk_index` consecutivo desde 0 (sin columna `embedding` en B3 — B4 la agrega)
+- **THEN** la tabla `chunks` contiene chunks con `org_id = <uuid-org-A>`, `collection_id = <uuid-proj-1>`, `chunk_index` consecutivo desde 0 (sin columna `embedding` en B3 — B4 la agrega)
 - _Verificación pytest:_ `test_e2e_post_sources_pdf_produces_chunks_in_db`
 
 #### Scenario: chunks de org-A no son visibles para org-B tras la ingesta

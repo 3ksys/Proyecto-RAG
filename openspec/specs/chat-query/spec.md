@@ -205,7 +205,7 @@ El componente `ProjectSelector` MUST ser puro: recibe `projectIds: string[]`,
 `activeProjectId: string | null` y `onSelect: (id: string) => void` por props. MUST NOT leer el store
 ni hacer fetch internamente.
 
-**La lista MUST salir del conjunto RESUELTO en el servidor** —`GET /projects`, vía
+**La lista MUST salir del conjunto RESUELTO en el servidor** —`GET /collections`, vía
 `lib/api/useProjects`— y MUST NOT salir de `claims.project_ids`, que ya no existe. Es la misma fuente
 de la que ya salían los NOMBRES en esa misma página, así que desaparece la posibilidad de que la
 lista de ids y la de nombres discrepen.
@@ -269,7 +269,7 @@ Control negativo de la fuente. Sin él, leer `claims.project_ids` —que hoy es 
 vacío, que es justo el caso que este addendum arregla.
 
 - **GIVEN** las dos rutas de chat con un `authStore` cuyos claims no tienen `project_ids` y un
-  `GET /projects` que devuelve dos proyectos
+  `GET /collections` que devuelve dos proyectos
 - **WHEN** la página renderiza
 - **THEN** el selector ofrece los **dos** proyectos del servidor
 - _Verificación vitest:_ `test_chat_pages_populate_the_selector_from_the_projects_endpoint` — **a
@@ -977,7 +977,7 @@ cambiar de proyecto dentro de ella. La página MUST por lo tanto verificar AL RE
 - **NO tener ningún proyecto seleccionado NO es un contexto abandonado, y MUST NOT bloquear la
   canonicalización.** Sin proyecto no hay contexto emisor que haya cambiado: no hay nada de qué
   cambiar. Una guarda escrita como *"hay `activeProjectId` vigente **y** coincide"* deja al titular
-  de conjunto vacío —cuyo `GET /projects` devuelve `[]` para siempre
+  de conjunto vacío —cuyo `GET /collections` devuelve `[]` para siempre
   (`conversation-endpoints §el-titular-de-conjunto-vacio-alcanza-su-propio-historial`)— con una
   pestaña `?new=1` que responde y **nunca** canonicaliza, o sea exactamente el URL obsoleto de
   control primario muerto que este requirement existe para cerrar. La verificación de contexto emisor
@@ -1041,7 +1041,7 @@ Es la mitad de canonicalización del CRITICAL del titular de conjunto vacío, y 
 los tres escenarios de arriba**: los tres corren con un proyecto vigente, así que una guarda escrita
 como *"hay proyecto y coincide"* los pasa a los tres y falla sólo acá.
 
-- GIVEN un usuario cuyo catálogo de proyectos es vacío —`GET /projects` devuelve `[]`— en
+- GIVEN un usuario cuyo catálogo de proyectos es vacío —`GET /collections` devuelve `[]`— en
   `/chat?new=1`
 - WHEN hace una pregunta y `/query` responde con un `conversation_id` nuevo
 - THEN los turnos se prefetchean y el URL pasa a `/chat/{conversation_id}`
@@ -1590,7 +1590,7 @@ La mitad de runtime, no redundante con la anterior: `tsc` se borra en compilaci�
 
 `tests/e2e/fixtures/mock-backend.ts` MUST interceptar `GET **/conversations` (con y sin query
 string), `GET **/conversations/*` y `PATCH **/conversations/*` (además de las rutas ya stubeadas
-`**/query` y `**/projects/*/sources`), devolviendo respuestas fijas consistentes con el contrato de
+`**/query` y `**/collections/*/sources`), devolviendo respuestas fijas consistentes con el contrato de
 `conversation-endpoints`, para que los E2E de `/chat` no dependan de un backend real para el
 historial o el renombrado.
 
@@ -1829,12 +1829,12 @@ direcciona por `['conversation', conversationId]` y la invalidación es el prefi
 
 **Alcance, explícito para que el arreglo no se desborde:** este requirement gobierna **sólo** las dos
 rutas de chat. `/sources` y `CreateSourceForm` MUST conservar su propio prompt de proyecto sin
-cambios — las fuentes son contenido bajo `/projects/{project_id}/sources`, ruta que sigue anidada y
+cambios — las fuentes son contenido bajo `/collections/{collection_id}/sources`, ruta que sigue anidada y
 sigue exigiendo membresía, así que ahí el proyecto seleccionado sí decide qué se pide.
 
 #### Scenario: `/chat` sin ningún proyecto ofrece el composer
 
-- **GIVEN** un usuario autenticado cuyo `GET /projects` devuelve `[]`
+- **GIVEN** un usuario autenticado cuyo `GET /collections` devuelve `[]`
 - **WHEN** navega a `/chat`
 - **THEN** el composer de pregunta está en el DOM y habilitado
 - _Verificación vitest:_ `test_chat_page_renders_the_composer_with_an_empty_project_catalogue`
@@ -1855,7 +1855,7 @@ la lista, y hoy al abrirla ve un cartel en vez de sus turnos.
 Control negativo. Sin él, montar el panel **y además** dejar el cartel en otro lugar de la página
 pasa los dos escenarios de arriba, y el usuario sigue viendo una instrucción que no puede cumplir.
 
-- **GIVEN** las dos rutas de chat con `GET /projects` devolviendo `[]`
+- **GIVEN** las dos rutas de chat con `GET /collections` devolviendo `[]`
 - **WHEN** cada una renderiza
 - **THEN** el texto "Seleccioná un proyecto" no aparece en ninguna de las dos
 - _Verificación vitest:_ `test_neither_chat_route_asks_the_user_to_select_a_project`

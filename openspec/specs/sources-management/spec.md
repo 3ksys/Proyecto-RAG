@@ -464,25 +464,25 @@ diálogo incluso si el pre-chequeo local no detectó nada (caché con `staleTime
 ### Requirement: use-create-source-mutation-http
 
 `useCreateSource` MUST ser un hook de TanStack Query (useMutation) definido en `lib/api/useCreateSource.ts`.
-MUST disparar `POST /projects/{project_id}/sources` con body `{ name, config }` donde `config`
+MUST disparar `POST /collections/{collection_id}/sources` con body `{ name, config }` donde `config`
 incluye el campo `type` discriminador. MUST adjuntar el header `Authorization: Bearer {token}`
 vía `lib/api/client.ts` — MUST NOT leer el token directamente desde el store o sessionStorage
 dentro del hook. MUST retornar `CreateSourceResponse` (`{ source_id, job_id, status: "queued" }`)
 en caso de 201. MUST relanzar un `ApiError` parseado desde el body RFC 7807 en caso de 422 u
 otro error HTTP (el componente maneja el error vía `onError` de useMutation).
 
-El `project_id` MUST ser un parámetro del hook o de `mutate` — MUST NOT derivarse de ningún
+El `collection_id` MUST ser un parámetro del hook o de `mutate` — MUST NOT derivarse de ningún
 lugar que no sea el contexto de proyecto activo pasado explícitamente.
 
 MUST NOT importar `lib/auth/` directamente — el token llega a través de `lib/api/client.ts`
 (frontera arquitectónica §0 del design).
 
-#### Scenario: useCreateSource llama a POST /projects/{project_id}/sources con el body correcto
+#### Scenario: useCreateSource llama a POST /collections/{collection_id}/sources con el body correcto
 
 - **GIVEN** `lib/api/client.ts` mockeado para retornar `{ source_id: "s-1", job_id: "j-1", status: "queued" }` con status 201
 - **AND** `useCreateSource` renderizado en un wrapper con `QueryClientProvider`
-- **WHEN** se llama `mutate({ project_id: "proj-1", name: "Mi fuente", config: { type: "manual", filename: "doc.pdf", content_type: "application/pdf" } })`
-- **THEN** `client.ts` es llamado con `POST /projects/proj-1/sources` y body `{ name: "Mi fuente", config: { type: "manual", filename: "doc.pdf", content_type: "application/pdf" } }`
+- **WHEN** se llama `mutate({ collection_id: "proj-1", name: "Mi fuente", config: { type: "manual", filename: "doc.pdf", content_type: "application/pdf" } })`
+- **THEN** `client.ts` es llamado con `POST /collections/proj-1/sources` y body `{ name: "Mi fuente", config: { type: "manual", filename: "doc.pdf", content_type: "application/pdf" } }`
 - **AND** el resultado de la mutación es `{ source_id: "s-1", job_id: "j-1", status: "queued" }`
 - _Verificación vitest:_ `test_use_create_source_posts_to_correct_endpoint_with_body`
 
@@ -566,7 +566,7 @@ retornado por el backend.
 
 #### Scenario: tras submit exitoso NO se inicia ninguna llamada de polling a /jobs
 
-- **GIVEN** `client.ts` mockeado — `POST /projects/{id}/sources` retorna 201 con status "queued"
+- **GIVEN** `client.ts` mockeado — `POST /collections/{id}/sources` retorna 201 con status "queued"
 - **WHEN** el usuario hace submit y la mutación completa
 - **THEN** `client.ts` fue llamado exactamente una vez (el POST inicial)
 - **AND** NO se realizó ninguna llamada a una URL que contenga `/jobs/`
@@ -991,7 +991,7 @@ orden**, y MUST resetear la dirección a `asc` junto con eso para que un click p
 columna no herede un `desc` rancio. El ciclo es de **tres** estados (asc → desc → sin orden).
 
 El tercer estado no es una pulsación de más: **sin orden es el ORDEN DE FETCH**, y
-`GET /projects/{project_id}/sources` devuelve `ORDER BY s.created_at DESC` (`_LIST_SOURCES_SQL`),
+`GET /collections/{collection_id}/sources` devuelve `ORDER BY s.created_at DESC` (`_LIST_SOURCES_SQL`),
 o sea la fuente más nueva primero — que es la vista que quiere alguien que acaba de subir un
 documento. `SourceSummary` NO lleva `created_at`, así que el cliente no puede reconstruir ese orden
 ordenando por ninguna columna: la única vuelta es dejar de ordenar. Un ciclo de dos estados vuelve
@@ -1120,7 +1120,7 @@ Los filtros de columna MUST repartirse por la forma del dominio, no uniformement
 
 Las opciones de cada dropdown MUST derivarse del conjunto de filas **SIN filtrar**, no del filtrado
 actual: derivarlas del filtrado hace que las opciones desaparezcan mientras el usuario angosta, lo
-que se lee como pérdida de datos. Derivar MUST NOT usar `GET /projects/{id}/sources/formats` — las
+que se lee como pérdida de datos. Derivar MUST NOT usar `GET /collections/{id}/sources/formats` — las
 filas ya cargadas llevan todo label presente, y derivar del dato **no puede** ofrecer una opción que
 devuelva cero filas, mientras que el endpoint sí puede.
 

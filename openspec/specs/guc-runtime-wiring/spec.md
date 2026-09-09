@@ -94,7 +94,7 @@ El `org_id` de los `Claims` MUST ser validado como UUID v4 válido en el borde (
 #### Scenario: org_id no-uuid en el token retorna 401 (no 500)
 
 - **GIVEN** un JWT válido (firma OK, exp futuro, RBAC OK) con `org_id = "org-abc-no-uuid"`
-- **WHEN** se hace `POST /projects/{id}/sources` con ese token
+- **WHEN** se hace `POST /collections/{id}/sources` con ese token
 - **THEN** la response es HTTP 401
 - **AND** el body es `application/problem+json` con `"status": 401`
 - **AND** Postgres NEVER recibe un statement con `org-abc-no-uuid` como parámetro
