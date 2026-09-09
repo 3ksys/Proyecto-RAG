@@ -452,12 +452,22 @@ diálogo incluso si el pre-chequeo local no detectó nada (caché con `staleTime
 - THEN `DuplicateNameDialog` se abre igualmente con los datos del 409 del servidor
 - _Verificación vitest:_ `test_create_source_form_server_409_overrides_stale_client_cache`
 
-#### Scenario: un nombre presente en el caché abre el diálogo antes de cualquier llamada de red
+#### Scenario: un nombre presente en el caché igual se somete al servidor
 
 - GIVEN el caché de `useSources` con el nombre "Informe" ya presente
 - WHEN el usuario escribe "informe" y hace submit
-- THEN `DuplicateNameDialog` se abre sin que se haya invocado la mutación de creación/upload
-- _Verificación vitest:_ `test_create_source_form_client_precheck_opens_dialog_without_network_call`
+- THEN la mutación se invoca igual, y el diálogo solo se abre con el 409 del servidor
+- _Verificación vitest:_ `test_create_source_form_cache_hit_still_submits_to_the_server`
+  — reescrito desde `test_create_source_form_client_precheck_opens_dialog_without_network_call`,
+  que aseveraba lo OPUESTO
+
+> **Por qué se invirtió este scenario (RESIL-004).** La versión anterior exigía que un acierto de
+> caché abriera el diálogo SIN llamar al servidor, y eso **se embarcó y se rompió en dev**. El
+> precheck del cliente no puede conocer `overwrite_available` ni calcular un `suggested_name` —solo
+> la búsqueda acotada del servidor puede (design.md D5)—, así que el diálogo que abría renderizaba
+> **cero acciones**: el usuario veía únicamente "Cancelar", sin poder sobrescribir ni versionar, en
+> el camino feliz de la propia feature. Un acierto de caché es una PISTA (el caché tolera hasta 5
+> minutos de desactualización), nunca una autoridad. El servidor decide.
 
 ---
 

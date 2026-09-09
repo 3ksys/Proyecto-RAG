@@ -298,12 +298,21 @@ el client (`settings.anthropic_api_key.get_secret_value()`).
 - **THEN** `settings.llm_model == "claude-sonnet-4-6"` y `settings.llm_max_tokens == 2048`
 - _Verificacion pytest:_ `test_settings_llm_defaults`
 
-#### Scenario: settings falla si anthropic_api_key no esta configurada
+#### Scenario: la clave de Anthropic se exige al construir el adaptador, no al construir Settings
 
-- **GIVEN** un entorno sin la variable `ANTHROPIC_API_KEY` (o sin pasarla al constructor)
-- **WHEN** se intenta construir `Settings(...)` sin `anthropic_api_key`
-- **THEN** lanza `ValidationError` (pydantic) antes de que el adaptador se construya
-- _Verificacion pytest:_ `test_settings_raises_if_anthropic_api_key_missing`
+- **GIVEN** un entorno sin la variable `ANTHROPIC_API_KEY`
+- **WHEN** se resuelve el adaptador de LLM con `provider=claude`
+- **THEN** lanza `ValueError` en la construccion del adaptador
+- **AND** `Settings(...)` SI se construye: `anthropic_api_key` es opcional y su default es `None`
+- _Verificacion pytest:_ `test_get_llm_adapter_claude_requires_key`
+  — reescrito desde `test_settings_raises_if_anthropic_api_key_missing`, que exigia el fallo una
+  capa antes
+
+> **Por que se movio la validacion (switch de proveedor).** El scenario anterior exigia que
+> `Settings(...)` lanzara `ValidationError` sin la clave. Eso dejo de ser correcto cuando el LLM
+> paso a ser configurable: con `LLM_PROVIDER=ollama` la app **debe** poder arrancar sin una cuenta
+> de Anthropic. La clave sigue siendo obligatoria, pero para el proveedor que la usa, y el fallo
+> ocurre donde se elige ese proveedor. El contrato no se aflojo: se movio de capa.
 
 ---
 
