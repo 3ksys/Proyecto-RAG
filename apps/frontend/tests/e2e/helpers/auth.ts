@@ -16,7 +16,7 @@
  */
 
 import { Page } from "@playwright/test";
-import { mockMeEndpoint } from "../fixtures/mock-backend";
+import { mockCollectionsEndpoint, mockMeEndpoint } from "../fixtures/mock-backend";
 
 // The sessionStorage key used by authStore.ts (SESSION_STORAGE_KEY)
 export const SESSION_STORAGE_KEY = "mobeats_kb.access_token";
@@ -127,6 +127,7 @@ export async function loginAs(page: Page, options: LoginAsOptions): Promise<stri
   const collectionKey = COLLECTION_STORAGE_KEY;
 
   await mockMeEndpoint(page, options.role);
+  await mockCollectionsEndpoint(page);
 
   await page.addInitScript(
     ({ authStorageKey, jwt, collectionStorageKey }: { authStorageKey: string; jwt: string; collectionStorageKey: string }) => {

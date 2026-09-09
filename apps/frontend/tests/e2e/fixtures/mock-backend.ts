@@ -404,6 +404,42 @@ const ME_RESPONSES: Record<MockRole, MeResponse> = {
  * `overrides` lets a test narrow a single field (e.g. `status: "inactive"` for a
  * no-access scenario) without redefining the whole payload.
  */
+/**
+ * mockCollectionsEndpoint — intercepta `GET /collections`.
+ *
+ * POR QUE HACE FALTA, y por que no se noto antes: `chat/page.tsx` monta el
+ * `CollectionSelector` SOLO cuando `collectionIds.length > 1`. Sin este stub la lista
+ * viene vacia, el selector nunca se renderiza, y cuatro tests fallan buscando
+ * `getByRole("combobox")` con el mensaje "element(s) not found" --- que se lee como
+ * "el selector se retiro" y no lo es: el `<select>` existe y esta montado.
+ *
+ * Es la MISMA clase que `GET /me`: un endpoint que la app empezo a consumir y que el
+ * mock nunca stubeo. Los dos quedaron invisibles porque la suite no corria.
+ *
+ * Devuelve DOS colecciones a proposito: con una sola el selector tampoco aparece, y el
+ * test pasaria o fallaria por una razon distinta de la que dice verificar.
+ */
+export async function mockCollectionsEndpoint(
+  page: Page,
+  collections: Array<{ id: string; name: string }> = [
+    { id: "proj-1", name: "Proyecto Uno" },
+    { id: "proj-2", name: "Proyecto Dos" },
+  ]
+): Promise<void> {
+  await page.route("**/collections", async (route, request) => {
+    if (request.method() === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(collections),
+      });
+    } else {
+      await route.continue();
+    }
+  });
+}
+
+
 export async function mockMeEndpoint(
   page: Page,
   role: MockRole,
