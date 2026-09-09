@@ -154,7 +154,7 @@ admin— y 403 para todos los demás.
 RLS filtra 0 filas cuando el GUC de usuario está vacío (fail-closed correcto para contención), pero
 el **fallo ruidoso corresponde al borde**. Por lo tanto MUST existir una guarda explícita, en un
 único lugar de la capa `api/`, que rechace un `claims.sub` vacío **ANTES de abrir la transacción**,
-con el mismo criterio fail-closed que `_resolve_project_id` le da a `project_id=""`.
+con el mismo criterio fail-closed que `_resolve_collection_id` le da a `collection_id=""`.
 
 La guarda MUST aplicarse a los **seis** handlers que leen, escriben o borran conversaciones: las
 **cinco** rutas de conversación y `POST /query`. MUST responder 403 en `application/problem+json` y
