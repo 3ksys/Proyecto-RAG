@@ -30,16 +30,16 @@
  * PROJECT-SCOPED SEMANTICS (product decision, 4R follow-up correction — finding F1):
  * "Rol: X" is the user's role IN THE PROJECT THEY ARE CURRENTLY VIEWING, not a global
  * identity attribute. Concretely:
- *   - `activeCollectionId` set -> the role for THAT project only, after a membership
+ *   - `activeProjectId` set -> the role for THAT project only, after a membership
  *     check identical to `canDo`'s (`useCan.ts`, AD-B6-4 defense in depth — a JWT can
  *     carry `roles[pid]` for a project the user is not a member of; the backend denies
  *     it with 403). NEVER falls back to another project's role: if the user has no
  *     verified role in the project being viewed, the label is omitted.
- *   - `activeCollectionId` null (the `inicio` screen has no active project by design) ->
+ *   - `activeProjectId` null (the `inicio` screen has no active project by design) ->
  *     falls back to the user's single VERIFIED membership (same membership check).
  *     Zero or more than one verified membership omits the label.
  *
- * Consumed by `AppTopBarClient` (Fase 6) with `claims` + `activeCollectionId`; the result
+ * Consumed by `AppTopBarClient` (Fase 6) with `claims` + `activeProjectId`; the result
  * (a plain `string | null`) is then passed down to the pure `UserIdentityBlock` as a
  * PROP named `roleLabel` — that molecule never imports or calls this function itself
  * (it stays free of hooks/store reads, the purity boundary `AppSidebar`/

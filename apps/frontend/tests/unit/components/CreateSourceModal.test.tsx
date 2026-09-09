@@ -40,7 +40,7 @@ const mockUseSupportedFormats = vi.mocked(useSupportedFormats);
 const mockUseSources = vi.mocked(useSources);
 const mockUseCan = vi.mocked(useCan);
 const mockUseProjects = vi.mocked(useCollections);
-const mockUseActiveProjectId = vi.mocked(useActiveCollectionId);
+const mockUseActiveCollectionId = vi.mocked(useActiveCollectionId);
 
 const mockMutate = vi.fn();
 const mockUploadMutate = vi.fn();
@@ -53,7 +53,7 @@ function setupMocks(overrides?: {
   activeCollectionId?: string | null;
   projects?: { id: string; name: string }[];
 }) {
-  mockUseActiveProjectId.mockReturnValue(
+  mockUseActiveCollectionId.mockReturnValue(
     overrides?.activeCollectionId === undefined ? "proj-test-1" : overrides.activeCollectionId
   );
   mockUseCan.mockReturnValue(overrides?.canWrite ?? true);

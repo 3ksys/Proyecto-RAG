@@ -49,11 +49,11 @@
 | # | Requirement | Aportado por | Origen (`file:line`) |
 |---|---|---|---|
 | 1 | `dependency-require-action` | `bloque-3-api-ingesta` | `openspec/changes/bloque-3-api-ingesta/specs/api-endpoints/spec.md:32` |
-| 2 | `post-projects-sources` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:68` |
+| 2 | `post-collections-sources` (renombrado desde `post-projects-sources` por `adr-040-rename-restante`) | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:68` |
 | 3 | `post-query` | `bloque-3-api-ingesta` → `MODIFIED` por `query-project-existence-check` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:106` → `openspec/changes/query-project-existence-check/specs/api-endpoints/spec.md:25` (403 para `project_id` fantasma; 8 scenarios base conservados + 1 nuevo, 9 total) |
 | 4 | `post-documents-generate` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:130` |
 | 5 | `post-validate-test-case` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:152` |
-| 6 | `proyecto-invisible-retorna-403` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:176` |
+| 6 | `coleccion-invisible-retorna-403` (renombrado desde `proyecto-invisible-retorna-403` por `adr-040-rename-restante`) | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:176` |
 | 7 | `multipart-upload-manual-source` | `web-source-upload-and-delete` | `.../web-source-upload-and-delete/specs/api-endpoints/spec.md:13` |
 | 8 | `uploaded-filename-sanitization` | `web-source-upload-and-delete` | `.../web-source-upload-and-delete/specs/api-endpoints/spec.md:61` |
 | 9 | `delete-source-action-delete-tier` | `web-source-upload-and-delete` | `.../web-source-upload-and-delete/specs/api-endpoints/spec.md:79` |

@@ -191,3 +191,33 @@ object, `activeProjectId`/`projectId` as a collection-carrying identifier) acros
 - [ ] G.1 Docker up (`docker version`, never ports) before any DB-touching phase.
 - [ ] G.2 Full backend suite once, split by ordered file list, redirect not piped; full frontend suite once, not concurrent with backend.
 - [ ] G.3 Mutation testing last, against shipped code, on rbac.py resolver (security boundary).
+
+## Review 4R — findings and decisions (2026-09-09)
+
+Four lenses ran read-only against `dev..HEAD`. R1 (risk), R2 (readability), R3 (reliability),
+R4 (resilience).
+
+- **R1 risk — no findings.** `_resolve_collection_id` returning `None` reaches an unconditional
+  fail-closed branch in `require()` (`api/dependencies/rbac.py:259-266`), so a route whose path
+  param name does not match 403s rather than becoming ungated. The 7 `/personal-projects` routes
+  resolve through `require_scope()` and never reach the collection resolver. `Claims.project_ids`
+  is dead and guarded by `test_no_production_module_authorizes_on_claims_project_ids`.
+- **R3 reliability — no findings.** The rewritten guards carry real non-vacuity assertions
+  (`assert still_nested`, `test_no_conversation_route_remains_under_the_collections_prefix`).
+  The personal axis is never crossed in the diff.
+- **R4-001 resilience — CRITICAL, ACCEPTED IN DEV by the user on 2026-09-09.** The old
+  `/projects/...` routes were removed, not aliased, and `.gitlab/ci/deploy.yml:279` rolls API,
+  worker and frontend as independent Deployments. Requests landing in the rollout window get 404s.
+  Accepted because an alias would reintroduce the very ambiguity this change removes, and dev runs
+  `replicaCount: 1` so the window is bounded by pod readiness.
+  **MUST be revisited before a prod deploy**: `values-aws.yaml` sets `replicaCount: 2`, so mixed
+  old/new pods serve concurrently for longer. The shared `IMAGE_TAG` shrinks the exposure but was
+  built to avoid `ImagePullBackOff`, not to protect an API-shape change — it is not deploy ordering.
+- **R4-002 resilience — WARNING, accepted.** The sessionStorage key rename means a rolled-back
+  frontend finds no `mobeats_kb.active_project` and open tabs lose their selection once.
+
+### Gates
+
+- Backend full suite (no coverage, `KB_REQUIRE_INTEGRATION=1`): **2433 passed, 1 skipped, 0 failed,
+  0 errors, 19m43s**. The 1 skip matches the repo's documented baseline.
+- Playwright e2e: NOT RUN. Declared unrun rather than reported green.
