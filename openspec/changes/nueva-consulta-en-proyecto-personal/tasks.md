@@ -119,7 +119,7 @@ Chain strategy: pending
 - [x] G.3 `npx next lint` limpio.
 - [x] G.4 `npx vitest run --coverage=false` — reportar el CONTEO DE ARCHIVOS (esperado 162+), no
   solo pass/fail. No pipear la salida; redirigir a archivo o leer `${PIPESTATUS[0]}`.
-  RESULTADO: 163 test files passed (163), 1601 tests passed, 2 skipped (pre-existentes). Una
+  RESULTADO: 163 test files passed (163), 1602 tests passed, 2 skipped (pre-existentes). Una
   corrida intermedia encontró 14 tests rotos en `tests/unit/app/project-detail-page.test.tsx`
   (colateral: la barra agrega `useRouter()` al panel, y ese archivo no mockeaba
   `next/navigation`; y uno de sus tests afirmaba la AUSENCIA de la barra, premisa retirada por
