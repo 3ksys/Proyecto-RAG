@@ -113,3 +113,27 @@ Cada job encolado por B3 (específicamente el job de ingesta) MUST llevar el ten
 - **WHEN** el worker procesa el job
 - **THEN** el handler del worker puede acceder a `ctx["job_payload"]["org_id"]` y `ctx["job_payload"]["project_ids"]`
 - _Verificación pytest:_ `test_worker_receives_tenant_context_from_payload`
+
+---
+
+### Requirement: la-clave-de-payload-de-coleccion-no-se-renombra-en-la-cola
+
+(Agregado por `adr-040-rename-restante`.)
+
+El payload del job de ingesta MUST seguir llevando el/los identificador(es) de colección de tenant
+bajo la clave literal `project_id`/`project_ids` — el nombre de campo NO sigue el rename
+HTTP/código de ADR-040. El worker MUST seguir leyendo esa clave sin cambio. Ningún handler ni test
+posterior a este cambio MUST introducir `collection_id`/`collection_ids` como clave del payload de
+cola: jobs ya encolados en Valkey al momento del deploy dejarían de parsear.
+
+#### Scenario: un job encolado antes de este cambio sigue parseando después de desplegarlo
+
+- **GIVEN** un job en Valkey con payload `{"source_id": "...", "org_id": "...", "project_ids": [...]}`
+  encolado con el código previo a ADR-040
+- **WHEN** el worker actualizado por este cambio lo procesa
+- **THEN** el worker lee `project_id`/`project_ids` exactamente igual que antes y completa el job
+- _Verificación pytest:_ `test_worker_still_parses_pre_rename_job_payload_key`
+  (`tests/integration/test_queue_arq.py:512`) — verifica por firma que `ingest_source` y
+  `run_ingest_source` siguen aceptando `project_ids` y que ninguna introdujo
+  `collection_id`/`collection_ids`, y que un payload pre-rename bindea de verdad. Confirmado en las
+  dos direcciones: verde sobre el código real, rojo al renombrar el kwarg a `collection_ids`.

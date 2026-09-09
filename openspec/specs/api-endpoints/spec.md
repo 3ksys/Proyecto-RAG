@@ -1809,6 +1809,41 @@ permisos nombrados.
 - **THEN** HTTP 403
 - _Verificación pytest:_ `test_get_admin_permissions_rejects_a_non_admin_subject`
 
+### Requirement: las-rutas-de-proyecto-personal-no-viven-bajo-el-namespace-de-coleccion
+
+(Agregado por `adr-040-rename-restante`.)
+
+Ninguna ruta de `api/routers/personal_projects.py` (prefijo `/personal-projects/`) MUST coincidir
+con, ni quedar anidada bajo, el prefijo `/collections/` que este cambio introduce para el recurso
+de colección. Es la propiedad que un rename ingenuo pondría en riesgo de volverse trivial: antes
+del rename, "proyecto personal" y "colección" ya usaban palabras distintas en el path
+(`/personal-projects/` vs `/projects/`) por construcción; este requirement existe para que, tras
+mover la colección a `/collections/`, no se reintroduzca sin querer un alias o una ruta de
+colección bajo `/projects/` que vuelva a coincidir con el prefijo de proyecto personal.
+
+#### Scenario: ninguna ruta de colección usa el prefijo de proyecto personal
+
+- **GIVEN** la app FastAPI después de este cambio
+- **WHEN** se enumeran las rutas cuyo path empieza con `/personal-projects/`
+- **THEN** las 7 rutas son exactamente las de `personal_projects.py`, ninguna es de `sources` ni de
+  ningún otro recurso de colección
+- _Verificación pytest:_ `test_personal_projects_do_not_live_under_the_collection_namespace`
+  (`tests/unit/test_personal_projects_endpoint.py:136`)
+
+#### Scenario: el path-param de proyecto personal no resuelve como collection_id
+
+Control cruzado con `rbac-authorization
+§el-resolver-de-collection-id-no-comparte-clave-de-path-con-otra-ruta` (mismo cambio): la
+propiedad de namespace de arriba no alcanza sola si el resolver de autorización lee por nombre de
+parámetro en vez de por prefijo de ruta.
+
+- **GIVEN** una request a `/personal-projects/{project_id}`
+- **WHEN** se resuelve qué valor extraería el resolver de `collection_id`
+- **THEN** ningún valor se extrae — el path-param se llama `project_id`, no `collection_id`
+- _Verificación pytest:_ ver `rbac-authorization
+  §el-resolver-de-collection-id-no-comparte-clave-de-path-con-otra-ruta`, mismo verificador, no se
+  duplica
+
 ## RESTAURADO AL ARCHIVAR
 
 **Nada, para los primeros tres deltas.** Los tres deltas originales de esta capability son

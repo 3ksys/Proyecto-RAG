@@ -289,11 +289,15 @@ por un control `+ Nueva consulta` en color accent con icono leading plus, enlaza
 (`chat-query`), llamado **sin argumentos**.
 
 La lista MUST ser el historial general del usuario: MUST contener sus conversaciones de cualquier
-área y las del modo General, y MUST NOT estar filtrada por el proyecto activo. Es el lugar al que
-UC-P3 y UC-P4 dicen que una conversación **vuelve** cuando sale de un proyecto
+área y las del modo General, y MUST NOT estar filtrada por la colección activa
+(`activeCollectionId`, antes `activeProjectId` del `projectStore`/`collectionStore`). Es el lugar
+al que UC-P3 y UC-P4 dicen que una conversación **vuelve** cuando sale de un proyecto personal —
+esa referencia a UC-P3/UC-P4 es al agrupador personal y NO cambia con `adr-040-rename-restante`
 (`docs/requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md:106-107`, `:131-132`).
 (Previously: la lista se originaba de `useConversations(activeProjectId)` y estaba particionada por
-el proyecto activo, y el tercer estado previo era `activeProjectId` sin resolver.)
+el proyecto activo, y el tercer estado previo era `activeProjectId` sin resolver. Renombrado por
+`adr-040-rename-restante`: la aserción de "ningún segmento" comparaba contra `/projects/`, que dejó
+de ser la ruta de colección real.)
 
 Cada fila de conversación (`ConversationListItem.tsx`, nueva molecule) MUST renderizar el título
 de la conversación truncado a exactamente una línea con ellipsis. La fila cuyo id matching el
@@ -319,19 +323,23 @@ resolved-and-empty.
 #### Scenario: la lista es el historial por persona, no la del proyecto activo
 
 - GIVEN un historial que contiene conversaciones de dos áreas distintas y una de modo General
-- WHEN el sidebar renderiza con un proyecto activo cualquiera
-- THEN las tres filas están presentes, y ninguna request del sidebar lleva un segmento `/projects/`
+- WHEN el sidebar renderiza con una colección activa cualquiera
+- THEN las tres filas están presentes, y ninguna request del sidebar lleva un segmento
+  `/collections/`
 - _Verificacion vitest:_ `test_sidebar_renders_the_person_scoped_history_not_the_active_project_list`
+  (aserción de segmento actualizada por `adr-040-rename-restante`: comparaba contra `/projects/`)
 
-#### Scenario: cambiar de proyecto activo no cambia el historial
+#### Scenario: cambiar de colección activa no cambia el historial
 
-Control negativo del anterior: sin él, una implementación que siga pasando el proyecto pasa el
+Control negativo del anterior: sin él, una implementación que siga pasando la colección pasa el
 escenario de arriba si el mock devuelve todo igual.
+(Previously: `test_sidebar_history_is_unaffected_by_an_active_project_change` — renombrado por
+`adr-040-rename-restante`, mismo cuerpo, mismo comportamiento.)
 
 - GIVEN el sidebar montado y el historial resuelto
-- WHEN el proyecto activo cambia
-- THEN la lista mostrada es la misma y no se dispara un refetch keyeado por el proyecto nuevo
-- _Verificacion vitest:_ `test_sidebar_history_is_unaffected_by_an_active_project_change`
+- WHEN la colección activa cambia
+- THEN la lista mostrada es la misma y no se dispara un refetch keyeado por la colección nueva
+- _Verificacion vitest:_ `test_sidebar_history_is_unaffected_by_an_active_collection_change`
 
 #### Scenario: filas de conversación se truncan a una línea
 

@@ -1161,12 +1161,15 @@ un solo recurso. El listado filtrado por colección MUST vivir en un hook aparte
 #### Scenario: la URL nunca lleva un segmento de colección
 
 Control negativo del anterior: sin él, una implementación que arme
-`/projects/undefined/conversations` pasa "se llamó a apiClient" y falla en producción exactamente
-como hoy.
+`/collections/undefined/conversations` pasa "se llamó a apiClient" y falla en producción
+exactamente como hoy.
+(Previously: el requirement y su verificador ya decían "collection" en el nombre, pero la
+aserción seguía comparando contra la subcadena literal `/projects/`, que dejó de ser la ruta de
+colección real tras `adr-040-rename-restante`.)
 
-- GIVEN el hook montado como arriba, con y sin un proyecto activo en el store
+- GIVEN el hook montado como arriba, con y sin una colección activa en el store
 - WHEN la query se resuelve
-- THEN ninguna URL pasada a `apiClient` contiene la subcadena `/projects/`
+- THEN ninguna URL pasada a `apiClient` contiene la subcadena `/collections/`
 - _Verificación vitest:_ `test_use_conversations_never_requests_a_collection_scoped_url`
 
 #### Scenario: la clave de query no lleva el proyecto activo
