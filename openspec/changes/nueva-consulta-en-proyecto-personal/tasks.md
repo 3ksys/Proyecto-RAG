@@ -126,3 +126,29 @@ Chain strategy: pending
   este cambio) — corregido y re-verificado en verde antes de este resultado final.
 - [x] G.5 No correr backend gates (cero archivos `.py` tocados) salvo que la decisión de 6.3
   resuelva lo contrario. No se corrieron — cero archivos backend tocados; 6.3 queda abierta.
+
+## Decisiones del usuario (2026-09-09) — cerradas
+
+- **6.1 Orden del menu (E.3): QUEDA COMO ESTA.** `ConversationRowMenu.tsx` es un superset de su
+  frame; ninguna capacidad falta. La unica divergencia era el orden de "Compartir" vs "Quitar del
+  proyecto", y el docstring ya lo justifica por ejes. Sin cambio de codigo.
+
+- **6.2 Playwright: CORRIDO, y el resultado cambio el plan.** 12 failed / 2 skipped / 4 passed en
+  6,3 min. Se corrio la MISMA suite en `dev` para poder atribuir: 12 failed / 4 passed en 6,7 min, y
+  el `diff` de los tests fallidos da **IDENTICO**. Conclusion: **este cambio no introduce ninguna
+  regresion e2e**; la suite ya estaba rota.
+  Causa raiz, una sola y no doce: `tests/e2e/fixtures/mock-backend.ts` no stubea `GET /me`, y la app
+  paso a resolver permisos y sujeto desde ese endpoint (`ee6ab33`). Sin sesion, todo redirige a
+  `/login` y falla cualquier test que asuma usuario autenticado.
+  **NO es ADR-040**: su PR3b toco solo la clave de coleccion del helper (`PROJECT_STORAGE_KEY` ->
+  `COLLECTION_STORAGE_KEY`), de forma consistente; la clave de sesion no se toco.
+  Se difiere a un cambio propio, junto con el job de CI. **Agregar el job hoy pondria el pipeline en
+  rojo permanente**, y un job siempre rojo se ignora o se desactiva, que es peor que no tenerlo.
+  Dato para dimensionarlo cuando llegue: **6,3-6,7 min** con los browsers ya cacheados, dos
+  mediciones independientes.
+
+- **6.3 Suite de backend: NO se corre, y el motivo queda escrito.** Este cambio toca **cero**
+  archivos de backend. La regla del repo ("suite completa UNA vez por cambio, NO NEGOCIABLE") nacio
+  de un caso donde el set dirigido era ciego justo donde estaba el cambio; aca no hay cambio de
+  backend que pueda ser ciego. Se documenta la excepcion para que no se vuelva costumbre silenciosa:
+  la regla sigue vigente para cualquier cambio que toque `apps/backend/`.
