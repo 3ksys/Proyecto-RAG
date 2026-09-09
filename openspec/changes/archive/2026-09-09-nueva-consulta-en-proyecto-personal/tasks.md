@@ -94,18 +94,18 @@ Chain strategy: pending
 
 ## Phase 6: Decisiones a exponer al usuario (no resolver acá)
 
-- [ ] 6.1 **Orden de `ConversationRowMenu.tsx`**: el frame de Figma trae 3 ítems, el componente real
+- [x] 6.1 **Orden de `ConversationRowMenu.tsx`**: el frame de Figma trae 3 ítems, el componente real
   trae 5 (superset, ninguna capability falta). La única divergencia es el ORDEN de "Compartir" vs
   "Quitar del proyecto"; el docstring actual (`ConversationRowMenu.tsx:83-93`) justifica el orden
   vigente por ejes ("Agregar/Quitar del proyecto" son el mismo eje de agrupamiento y van antes de
   "Compartir", que es el único ítem que saca la conversación del alcance del caller). Presentar
   esta justificación al usuario; "dejar como está" cierra el punto. No tocar el orden en este
   cambio.
-- [ ] 6.2 **Playwright**: no corrió para el trabajo frontend reciente y se declaró sin correr en vez
+- [x] 6.2 **Playwright**: no corrió para el trabajo frontend reciente y se declaró sin correr en vez
   de reportarse verde. Este cambio es 100% frontend — momento natural para saldar la deuda. Costo
   real: requiere `next build && next start` (no cabe en una corrida corta). Presentar al usuario
   para aceptar el costo o diferirlo; no decidir acá.
-- [ ] 6.3 **Gate de suite completa de backend**: la regla del repo es "suite completa UNA vez por
+- [x] 6.3 **Gate de suite completa de backend**: la regla del repo es "suite completa UNA vez por
   cambio, NO NEGOCIABLE" (nacida de un caso donde un set dirigido era ciego justo donde estaba el
   cambio). Este cambio toca CERO archivos backend. Correr la suite de ~20 min contra un diff sin
   backend es cuestionable; saltearla contradice la regla escrita tal cual está. Presentar la
@@ -152,3 +152,14 @@ Chain strategy: pending
   de un caso donde el set dirigido era ciego justo donde estaba el cambio; aca no hay cambio de
   backend que pueda ser ciego. Se documenta la excepcion para que no se vuelva costumbre silenciosa:
   la regla sigue vigente para cualquier cambio que toque `apps/backend/`.
+
+
+## Nota de reconciliacion de archivado (2026-09-09)
+
+Los tres items de la Fase 6 quedaron marcados `[ ]` porque eran preguntas para el usuario, no
+tareas de implementacion pendientes. Los tres se resolvieron y quedaron documentados en la seccion
+"Decisiones del usuario (2026-09-09) - cerradas" de este mismo archivo (6.1 sin cambio de codigo,
+6.2 corrido con resultado analizado, 6.3 explicitamente diferido con motivo). El agente de archivado
+marca los checkboxes `[x]` para reflejar ese cierre, por instruccion explicita del orquestador y con
+la seccion de decisiones cerradas como evidencia -- no se reinterpreta ningun contenido, solo se
+sincroniza el checkbox con la decision ya tomada y registrada.
