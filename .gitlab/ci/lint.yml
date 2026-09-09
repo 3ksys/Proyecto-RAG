@@ -57,3 +57,35 @@ lint:frontend:
     # MR y feature branches (commits normales, changes es confiable) → solo si cambió el frontend.
     - changes:
         - apps/frontend/**
+
+# Gate de citas de spec: un requirement que cita `_Verificacion pytest:_ test_x` cuyo
+# test no existe se ve EXACTAMENTE igual que uno verificado, y ninguna suite verde lo
+# delata -- el typecheck atrapa el import colgado, nada atrapaba el MUST colgado. Este
+# repo acumula ocho instancias de esa clase.
+#
+# Job PROPIO y no un paso de lint:backend, por dos razones:
+#   1. Una cita colgada se crea editando `openspec/specs/`, que NO esta en el
+#      `changes: apps/backend/**` de aquel job: ahi el gate no correria justo en los
+#      cambios que lo necesitan.
+#   2. El script es Python de stdlib pura, sin dependencias, asi que no necesita el
+#      `uv sync` del backend (~170 paquetes).
+#
+# Corre contra un baseline de deuda preexistente (openspec/specs/.citation-baseline.json)
+# y falla SOLO con citas NUEVAS. Regenerar el baseline para silenciar una falla desactiva
+# el gate: la cita se arregla, o se decide explicitamente que es deuda.
+lint:spec-citations:
+  stage: lint
+  image: python:3.12-slim
+  tags:
+    - arm64
+  script:
+    - python scripts/check-spec-citations.py
+  rules:
+    # dev/main (integracion: son merge commits donde rules:changes es flaky) -> SIEMPRE corre.
+    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "main"'
+    # MR y feature branches -> si cambiaron los specs, los tests que verifican, o el gate mismo.
+    - changes:
+        - openspec/specs/**
+        - apps/backend/tests/**
+        - apps/frontend/tests/**
+        - scripts/check-spec-citations.py
