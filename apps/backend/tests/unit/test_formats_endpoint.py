@@ -1,4 +1,4 @@
-"""Unit tests for GET /projects/{project_id}/sources/formats (web-source-upload-and-delete, D3).
+"""Unit tests for GET /collections/{collection_id}/sources/formats (web-source-upload-and-delete, D3).
 
 Contract + RBAC tests (no Docker, no testcontainers) — mirrors
 tests/unit/test_list_sources_endpoint.py's dependency-override pattern.
@@ -97,7 +97,7 @@ def _make_client_with_real_registry(claims: Claims | None) -> TestClient:
 def test_get_formats_no_auth_returns_401() -> None:
     client = _make_client(None)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources/formats", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources/formats", headers=_BEARER)
         assert resp.status_code == 401
         assert "application/problem+json" in resp.headers.get("content-type", "")
         assert set(resp.json().keys()) == _RFC7807_KEYS
@@ -110,7 +110,7 @@ def test_get_formats_viewer_returns_200() -> None:
     claims = _make_claims(roles={_PROJECT_ID: "viewer"})
     client = _make_client(claims)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources/formats", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources/formats", headers=_BEARER)
         assert resp.status_code == 200, resp.text
     finally:
         _cleanup()
@@ -123,7 +123,7 @@ def test_get_formats_response_shape_is_derived_from_the_injected_registry() -> N
     claims = _make_claims()
     client = _make_client(claims)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources/formats", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources/formats", headers=_BEARER)
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert set(body.keys()) == {"formats", "max_bytes"}
@@ -168,7 +168,7 @@ def test_get_formats_lists_markdown_with_non_empty_metadata() -> None:
     claims = _make_claims()
     client = _make_client_with_real_registry(claims)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources/formats", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources/formats", headers=_BEARER)
         assert resp.status_code == 200, resp.text
         body = resp.json()
 
@@ -200,7 +200,7 @@ def test_get_formats_lists_application_json_with_its_own_stricter_max_bytes() ->
     claims = _make_claims()
     client = _make_client_with_real_registry(claims)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources/formats", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources/formats", headers=_BEARER)
         assert resp.status_code == 200, resp.text
         body = resp.json()
 
@@ -230,7 +230,7 @@ def test_get_formats_lists_application_json_with_its_own_stricter_max_bytes() ->
 def test_get_formats_lists_xlsx_with_its_own_stricter_max_bytes() -> None:
     """ingest-xlsx-source-type + 4R review CRITICAL 7: the new
     `_FORMAT_MAX_BYTES` XLSX entry changes what
-    `GET /projects/{id}/sources/formats` advertises AND moves the upload
+    `GET /collections/{id}/sources/formats` advertises AND moves the upload
     413 threshold — this was previously PINNED for text/markdown and
     application/json (the two tests immediately above) but had ZERO tests
     for XLSX. A wrong attribute name in `_FORMAT_MAX_BYTES` makes
@@ -240,7 +240,7 @@ def test_get_formats_lists_xlsx_with_its_own_stricter_max_bytes() -> None:
     claims = _make_claims()
     client = _make_client_with_real_registry(claims)
     try:
-        resp = client.get(f"/projects/{_PROJECT_ID}/sources/formats", headers=_BEARER)
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources/formats", headers=_BEARER)
         assert resp.status_code == 200, resp.text
         body = resp.json()
 
@@ -269,7 +269,7 @@ def test_get_formats_lists_xlsx_with_its_own_stricter_max_bytes() -> None:
 
 
 # ---------------------------------------------------------------------------
-# label_for_content_type — pure helper reused by GET /projects/{id}/sources
+# label_for_content_type — pure helper reused by GET /collections/{id}/sources
 # (the sources list's new "format" column, product addition requested during
 # the dev smoke test — not part of the Figma frame). Direct unit tests, no
 # TestClient/mocks needed: this is a total pure function over _FORMAT_META,

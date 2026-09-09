@@ -3,10 +3,10 @@
  * table.
  *
  * WHY THIS IS ALLOWED TO BE CLIENT-SIDE, and why that is the only reason it is
- * correct: `useSources(projectId)` (`lib/api/useSources.ts`) fetches EVERY
+ * correct: `useSources(collectionId)` (`lib/api/useSources.ts`) fetches EVERY
  * source of the project in ONE request, and `list_sources`
  * (`apps/backend/src/mobeats_kb/api/routers/sources.py:394`) accepts only
- * `project_id` — no pagination, no ordering, no filtering. The comparator here
+ * `collection_id` — no pagination, no ordering, no filtering. The comparator here
  * therefore sees the complete dataset, so a sort header can never claim an
  * order over rows it never received.
  *

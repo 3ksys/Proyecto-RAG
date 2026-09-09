@@ -23,8 +23,8 @@ parameter that changes the AUTHORIZATION LEVEL is exactly the kind of branch a
 future refactor deletes without noticing — the two endpoints below cannot be
 collapsed into one by a mechanical change, they would have to be deliberately
 merged AND have someone re-derive the authorization split by hand. Same "molde"
-as ``GET /projects`` (``api/routers/projects.py``) for the directory:
-authenticated, not nested under a project_id, so it does not touch the
+as ``GET /collections`` (``api/routers/projects.py``) for the directory:
+authenticated, not nested under a collection_id, so it does not touch the
 ``require()`` guardrail either.
 
 THAT ARGUMENT USED TO NAME ``?purpose=recipients`` AS ITS EXAMPLE, AND PR5 ADDED

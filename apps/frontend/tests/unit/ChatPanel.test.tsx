@@ -319,7 +319,7 @@ function mockHookWithManuallyResolvedPending() {
  *
  * `mockHookWithAsyncSubmit` resolves on a microtask, which `await user.click(...)`
  * already flushes — there is no window in which to re-render the panel with a
- * different `projectId`. `/query` runs an LLM pipeline, so in production that window
+ * different `collectionId`. `/query` runs an LLM pipeline, so in production that window
  * is seconds wide. `resolve()` here invokes the LATEST render's `onSuccess` with the
  * variables the FIRST `mutate()` was issued with, exactly as `mutation.js:123` does.
  */
@@ -379,7 +379,7 @@ describe("ChatPanel", () => {
 
   it("test_spinner_visible_when_is_pending_true", () => {
     mockHook({ isPending: true });
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
     expect(screen.getByRole("status")).toBeInTheDocument();
     // Submit button disabled while pending
     const submitBtn = screen.getByRole("button", { name: /enviar|send|submit/i });
@@ -389,7 +389,7 @@ describe("ChatPanel", () => {
   it("test_spinner_hidden_when_response_received", async () => {
     const user = userEvent.setup();
     mockHook({ isPending: false, isSuccess: true, data: FULL_RESPONSE });
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
     // Submit is enabled once the composer has content — spec
@@ -407,7 +407,7 @@ describe("ChatPanel", () => {
   // _Verificación vitest:_ test_processing_bubble_renders_spinner_atom_not_animated_dots
   it("test_processing_bubble_renders_spinner_atom_not_animated_dots", () => {
     mockHook({ isPending: true });
-    const { container } = render(<ChatPanel projectId="p1" />);
+    const { container } = render(<ChatPanel collectionId="p1" />);
 
     // The Spinner atom carries role="status" — assert it renders, and that the old
     // three-dot `animate-bounce` indicator is gone from the DOM entirely.
@@ -419,7 +419,7 @@ describe("ChatPanel", () => {
   // _Verificación vitest:_ test_at_most_one_role_status_element_while_pending
   it("test_at_most_one_role_status_element_while_pending", () => {
     mockHook({ isPending: true });
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
 
     // ChatComposer no longer mounts its own Spinner in the submit button once the
     // transcript's "Procesando" row shows one — at most one role="status" total.
@@ -466,7 +466,7 @@ describe("ChatPanel", () => {
   it("test_chat_panel_loads_turns_from_server_on_mount", () => {
     mockHook({});
     mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
-    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
 
     expect(screen.getByText("primera pregunta del servidor")).toBeInTheDocument();
     expect(screen.getByText("primera respuesta del servidor")).toBeInTheDocument();
@@ -480,14 +480,14 @@ describe("ChatPanel", () => {
     // `test_chat_panel_loads_turns_from_server_on_mount` right above does NOT
     // assert the address, so it passes with the OLD route and with the new one.
     // This one reads what the panel actually handed the hook: ONE argument, the
-    // conversation id. A panel that kept passing its `projectId` — which it still
+    // conversation id. A panel that kept passing its `collectionId` — which it still
     // holds, for the mutation's cache key and for the identity of the issuing
     // context — would build `/projects/{id}/conversations/{cid}` again, and
     // `useConversationTurns.test.ts` pins that the single argument becomes that
     // URL.
     mockHook({});
     mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
-    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
 
     const calls = vi.mocked(useConversationTurns).mock.calls;
     expect(calls.length).toBeGreaterThan(0);
@@ -504,7 +504,7 @@ describe("ChatPanel", () => {
     // and the new one behave identically.
     //
     // EXPRESSED AS INDEPENDENCE RATHER THAN AS AN ABSENT VALUE, deliberately, and
-    // A5 does not change that. `projectId` is now `string | null` (the chat PAGES
+    // A5 does not change that. `collectionId` is now `string | null` (the chat PAGES
     // mount the panel with no selected collection), but "the transcript does not
     // depend on the project" is a stronger claim than "it survives one particular
     // value": rendering the SAME conversation under two DIFFERENT projects and
@@ -520,14 +520,14 @@ describe("ChatPanel", () => {
     mockHook({});
     mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
 
-    const first = render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    const first = render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
     expect(screen.getByText("primera pregunta del servidor")).toBeInTheDocument();
     const callsUnderP1 = vi.mocked(useConversationTurns).mock.calls.slice();
     first.unmount();
 
     vi.mocked(useConversationTurns).mockClear();
     mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
-    render(<ChatPanel projectId="a-completely-different-project" conversationId="conv-1" />);
+    render(<ChatPanel collectionId="a-completely-different-project" conversationId="conv-1" />);
 
     expect(screen.getByText("primera pregunta del servidor")).toBeInTheDocument();
     expect(screen.getByText("segunda respuesta del servidor")).toBeInTheDocument();
@@ -545,7 +545,7 @@ describe("ChatPanel", () => {
     const user = userEvent.setup();
     mockHook({});
     mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
-    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
 
     const pills = screen.getAllByRole("button", { name: /fundamentado en 1 fuente/i });
     expect(pills).toHaveLength(2);
@@ -569,7 +569,7 @@ describe("ChatPanel", () => {
     // Explicit conversationId (not resuming) with the turns fetch still in flight —
     // isHistoryLoading must come from turnsQuery.isLoading and gate EmptyQueryState.
     mockConversationTurns({ data: undefined, isLoading: true });
-    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
 
     expect(screen.getAllByRole("status")).toHaveLength(1);
     expect(
@@ -580,7 +580,7 @@ describe("ChatPanel", () => {
   it("test_bare_chat_with_no_conversations_renders_empty_state", () => {
     mockHook({});
     mockLatestConversation({ data: null, isLoading: false });
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
 
     expect(
       screen.getByText("Escribí tu consulta para empezar")
@@ -620,7 +620,7 @@ describe("ChatPanel", () => {
       },
       isLoading: false,
     });
-    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
 
     expect(screen.getByText("¿qué es un acorde?")).toBeInTheDocument();
     expect(
@@ -633,7 +633,7 @@ describe("ChatPanel", () => {
     await user.click(retryButton);
 
     expect(mutate).toHaveBeenCalledWith({
-      project_id: "p1",
+      collection_id: "p1",
       question: "¿qué es un acorde?",
       conversation_id: "conv-1",
       scope_kind: "general",
@@ -659,7 +659,7 @@ describe("ChatPanel", () => {
     (err as { detail: string }).detail = "Conflict.";
 
     mockHook({ isPending: false, error: err });
-    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
 
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent("Conflict.");
@@ -709,7 +709,7 @@ describe("ChatPanel", () => {
     };
     mockConversationTurns({ data: conversationWithAnswer, isLoading: false });
 
-    const { unmount } = render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    const { unmount } = render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
     expect(screen.getByText("respuesta votada")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Marcar como útil" }));
@@ -719,7 +719,7 @@ describe("ChatPanel", () => {
     // the server's turns (the vote was never persisted — D6).
     unmount();
     mockConversationTurns({ data: conversationWithAnswer, isLoading: false });
-    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
 
     expect(screen.getByText("respuesta votada")).toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -739,7 +739,7 @@ describe("ChatPanel", () => {
       message_id: "msg-no-context",
     };
     mockHook({ isPending: false, isSuccess: true, data: noContextResponse });
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
 
     // Answer visible
     expect(
@@ -771,7 +771,7 @@ describe("ChatPanel", () => {
       message_id: "msg-null-conf",
     };
     mockHook({ isPending: false, isSuccess: true, data: nullConfResponse });
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
     expect(screen.getByText("resp")).toBeInTheDocument();
     expect(screen.getByText(/Sin dato/i)).toBeInTheDocument();
   });
@@ -788,7 +788,7 @@ describe("ChatPanel", () => {
     (err as { detail: string }).detail = "project_id es requerido";
 
     mockHook({ isPending: false, error: err });
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
 
     const alert = screen.getByRole("alert");
     expect(alert).toBeInTheDocument();
@@ -806,7 +806,7 @@ describe("ChatPanel", () => {
     (err as { detail: string }).detail = "Error interno del servidor";
 
     mockHook({ isPending: false, error: err });
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
 
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent("Error interno del servidor");
@@ -817,7 +817,7 @@ describe("ChatPanel", () => {
     const err = new TypeError("Failed to fetch");
 
     mockHook({ isPending: false, error: err });
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
 
     const alert = screen.getByRole("alert");
     expect(alert).toBeInTheDocument();
@@ -837,7 +837,7 @@ describe("ChatPanel", () => {
     (err as { detail: string }).detail = "Unauthorized";
 
     mockHook({ isPending: false, error: err });
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
 
     // No toast should appear for a 401
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -916,7 +916,7 @@ describe("ChatPanel", () => {
       conversation_id: "conv-both-fields",
       message_id: "msg-both-fields",
     });
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
     await submitQuestion("pregunta de prueba");
 
     await waitFor(() => expect(screen.getByText("respuesta")).toBeInTheDocument());
@@ -937,7 +937,7 @@ describe("ChatPanel", () => {
     } as unknown as QueryResponse; // confidence key genuinely ABSENT (old-frontend/new-backend skew)
 
     mockHookWithAsyncSubmit(response);
-    expect(() => render(<ChatPanel projectId="p1" />)).not.toThrow();
+    expect(() => render(<ChatPanel collectionId="p1" />)).not.toThrow();
     await expect(submitQuestion("otra pregunta")).resolves.not.toThrow();
 
     await waitFor(() => expect(screen.getByText("respuesta nueva")).toBeInTheDocument());
@@ -957,7 +957,7 @@ describe("ChatPanel", () => {
     } as unknown as QueryResponse;
 
     mockHookWithAsyncSubmit(response);
-    expect(() => render(<ChatPanel projectId="p1" />)).not.toThrow();
+    expect(() => render(<ChatPanel collectionId="p1" />)).not.toThrow();
     await expect(submitQuestion("tercera pregunta")).resolves.not.toThrow();
 
     await waitFor(() => expect(screen.getByText("respuesta vieja")).toBeInTheDocument());
@@ -987,7 +987,7 @@ describe("ChatPanel", () => {
       conversation_id: "conv-aggregate-refusal",
       message_id: "msg-aggregate-refusal",
     });
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
     await submitQuestion("¿Cuál es el total de débitos del período?");
 
     await waitFor(() => expect(screen.getByText(DECLINE_TEXT)).toBeInTheDocument());
@@ -1003,7 +1003,7 @@ describe("ChatPanel", () => {
 
   it("test_empty_phase_mounts_empty_query_state", () => {
     mockHook({ isPending: false });
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
 
     // EmptyQueryState's own verbatim copy (Fase 5/WU-6) — proves it is actually
     // mounted by ChatPanel, not just unit-tested in isolation.
@@ -1026,14 +1026,14 @@ describe("ChatPanel", () => {
     const user = userEvent.setup();
     const mutate = vi.fn();
     mockHook({ isPending: false, mutate });
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
 
     const prompt = "¿Cuál es el proceso de onboarding de un nuevo cliente?";
     await user.click(screen.getByRole("button", { name: prompt }));
 
     expect(mutate).toHaveBeenCalledTimes(1);
     expect(mutate).toHaveBeenCalledWith({
-      project_id: "p1",
+      collection_id: "p1",
       question: prompt,
       conversation_id: null,
       scope_kind: "general",
@@ -1042,7 +1042,7 @@ describe("ChatPanel", () => {
 
   it("test_user_question_bubble_uses_accent_token_pair_not_nav", async () => {
     mockHookWithAsyncSubmit(FULL_RESPONSE);
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
     await submitQuestion("una pregunta de prueba");
 
     await waitFor(() =>
@@ -1076,7 +1076,7 @@ describe("ChatPanel", () => {
         message_id: "msg-pills-2",
       },
     ]);
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
     await submitQuestion("primera pregunta");
     await waitFor(() =>
       expect(screen.getByText("primera respuesta")).toBeInTheDocument()
@@ -1100,7 +1100,7 @@ describe("ChatPanel", () => {
 
   it("test_follow_up_chips_use_captured_design_copy_not_the_t3_09_placeholder", async () => {
     mockHookWithAsyncSubmit(FULL_RESPONSE);
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
     await submitQuestion("una pregunta");
     await waitFor(() =>
       expect(screen.getByText(FULL_RESPONSE.answer as string)).toBeInTheDocument()
@@ -1121,7 +1121,7 @@ describe("ChatPanel", () => {
   it("test_feedback_confirmation_and_processing_spinner_together_never_exceed_one_role_status", async () => {
     const user = userEvent.setup();
     const control = mockHookWithManuallyResolvedPending();
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
 
     // Round-trip #1 — lands an answered message in history.
     await submitQuestion("primera pregunta");
@@ -1198,13 +1198,13 @@ describe("ChatPanel", () => {
     mockConversationTurns({ data: RESUMED_CONVERSATION, isLoading: false });
 
     const { rerender } = render(
-      <ChatPanel projectId="p1" conversationId={undefined} />
+      <ChatPanel collectionId="p1" conversationId={undefined} />
     );
     expect(screen.getByText("pregunta retomada")).toBeInTheDocument();
 
     // "Nueva consulta" while staying on the SAME page file — same as
     // app/(app)/chat/page.tsx's `isDetachedNewChat ? null : undefined`.
-    rerender(<ChatPanel projectId="p1" conversationId={null} />);
+    rerender(<ChatPanel collectionId="p1" conversationId={null} />);
 
     expect(screen.queryByText("pregunta retomada")).not.toBeInTheDocument();
     expect(screen.queryByText("respuesta retomada")).not.toBeInTheDocument();
@@ -1215,11 +1215,11 @@ describe("ChatPanel", () => {
     mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
 
     const { rerender } = render(
-      <ChatPanel projectId="p1" conversationId="conv-1" />
+      <ChatPanel collectionId="p1" conversationId="conv-1" />
     );
     expect(screen.getByText("primera pregunta del servidor")).toBeInTheDocument();
 
-    rerender(<ChatPanel projectId="p1" conversationId={null} />);
+    rerender(<ChatPanel collectionId="p1" conversationId={null} />);
 
     expect(
       screen.queryByText("primera pregunta del servidor")
@@ -1238,7 +1238,7 @@ describe("ChatPanel", () => {
   it("test_same_prop_rerender_preserves_conversation_adopted_from_mutation_response", async () => {
     mockHookWithAsyncSubmit(FULL_RESPONSE);
     const { rerender } = render(
-      <ChatPanel projectId="p1" conversationId={undefined} />
+      <ChatPanel collectionId="p1" conversationId={undefined} />
     );
     await submitQuestion("una pregunta de prueba");
 
@@ -1247,7 +1247,7 @@ describe("ChatPanel", () => {
     );
 
     // Parent re-renders with the SAME prop (still `undefined`).
-    rerender(<ChatPanel projectId="p1" conversationId={undefined} />);
+    rerender(<ChatPanel collectionId="p1" conversationId={undefined} />);
 
     expect(screen.getByText(FULL_RESPONSE.answer as string)).toBeInTheDocument();
   });
@@ -1258,18 +1258,18 @@ describe("ChatPanel", () => {
     mockConversationTurns({ data: RESUMED_CONVERSATION, isLoading: false });
 
     const { rerender } = render(
-      <ChatPanel projectId="p1" conversationId={undefined} />
+      <ChatPanel collectionId="p1" conversationId={undefined} />
     );
     expect(screen.getByText("pregunta retomada")).toBeInTheDocument();
 
     // "Nueva consulta" — detach.
-    rerender(<ChatPanel projectId="p1" conversationId={null} />);
+    rerender(<ChatPanel collectionId="p1" conversationId={null} />);
     expect(screen.queryByText("pregunta retomada")).not.toBeInTheDocument();
 
     // Back to bare `/chat` (`undefined` again) — `resumeAttemptedRef` must not
     // still be spent from the FIRST resume, or `bare-chat-resumes-latest-
     // conversation` silently stops working the second time.
-    rerender(<ChatPanel projectId="p1" conversationId={undefined} />);
+    rerender(<ChatPanel collectionId="p1" conversationId={undefined} />);
     await waitFor(() =>
       expect(screen.getByText("pregunta retomada")).toBeInTheDocument()
     );
@@ -1292,7 +1292,7 @@ describe("ChatPanel", () => {
 
     render(
       <ChatPanel
-        projectId="p1"
+        collectionId="p1"
         conversationId={null}
         onConversationAdopted={onConversationAdopted}
       />
@@ -1314,12 +1314,12 @@ describe("ChatPanel", () => {
 
   // RELI-002 — the announced project is the ISSUING one, not the current prop.
   //
-  // A `ProjectSelector` switch re-renders this panel with a new `projectId`; it does
+  // A `CollectionSelector` switch re-renders this panel with a new `collectionId`; it does
   // NOT remount it (the page puts no `key` on it), so a `/query` still in flight keeps
   // running and TanStack hands it THIS render's `onSuccess`
-  // (`mutationObserver.js:34-35` -> `mutation.js:123`). Reading `projectId` from the
+  // (`mutationObserver.js:34-35` -> `mutation.js:123`). Reading `collectionId` from the
   // closure would therefore report the project the user switched TO, and the page —
-  // comparing it against its own equally-new `activeProjectId` — would find them equal
+  // comparing it against its own equally-new `activeCollectionId` — would find them equal
   // and navigate to a conversation belonging to the OLD project.
   it("test_adoption_announces_the_project_the_mutation_was_issued_with", async () => {
     const submit = mockHookWithDeferredSubmit(FULL_RESPONSE);
@@ -1327,7 +1327,7 @@ describe("ChatPanel", () => {
 
     const { rerender } = render(
       <ChatPanel
-        projectId="p-issuing"
+        collectionId="p-issuing"
         conversationId={null}
         onConversationAdopted={onConversationAdopted}
       />
@@ -1337,7 +1337,7 @@ describe("ChatPanel", () => {
     // The switch happens WHILE /query is in flight — re-render, not remount.
     rerender(
       <ChatPanel
-        projectId="p-switched"
+        collectionId="p-switched"
         conversationId={null}
         onConversationAdopted={onConversationAdopted}
       />
@@ -1363,7 +1363,7 @@ describe("ChatPanel", () => {
 
     render(
       <ChatPanel
-        projectId="p1"
+        collectionId="p1"
         conversationId={null}
         onConversationAdopted={onConversationAdopted}
       />
@@ -1407,7 +1407,7 @@ describe("ChatPanel", () => {
 
     render(
       <ChatPanel
-        projectId="p1"
+        collectionId="p1"
         conversationId={FULL_RESPONSE.conversation_id}
         onConversationAdopted={onConversationAdopted}
       />
@@ -1457,12 +1457,12 @@ describe("ChatPanel", () => {
     mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
 
     const first = render(
-      <ChatPanel projectId="p1" conversationId="conv-1" />
+      <ChatPanel collectionId="p1" conversationId="conv-1" />
     );
     expect(screen.getByText("primera pregunta del servidor")).toBeInTheDocument();
     first.unmount();
 
-    render(<ChatPanel projectId="p1" conversationId={null} />);
+    render(<ChatPanel collectionId="p1" conversationId={null} />);
 
     expect(
       screen.queryByText("primera pregunta del servidor")
@@ -1475,7 +1475,7 @@ describe("ChatPanel", () => {
     mockHook({});
 
     const { rerender } = render(
-      <ChatPanel projectId="p1" conversationId={undefined} />
+      <ChatPanel collectionId="p1" conversationId={undefined} />
     );
 
     const input = screen.getByRole("textbox", { name: /pregunta/i });
@@ -1484,7 +1484,7 @@ describe("ChatPanel", () => {
 
     // "Nueva consulta" — product decision: an unsent draft is DISCARDED (same
     // behavior as Claude Code), not preserved across the intent change.
-    rerender(<ChatPanel projectId="p1" conversationId={null} />);
+    rerender(<ChatPanel collectionId="p1" conversationId={null} />);
 
     expect(screen.getByRole("textbox", { name: /pregunta/i })).toHaveValue("");
   });
@@ -1532,7 +1532,7 @@ describe("ChatPanel", () => {
       isLoading: false,
     });
 
-    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
     await submitQuestion("¿y en el siguiente turno?");
 
     expect(mutate).toHaveBeenCalledWith(
@@ -1555,7 +1555,7 @@ describe("ChatPanel", () => {
       isLoading: false,
     });
 
-    render(<ChatPanel projectId="p1" conversationId="conv-2" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-2" />);
     await submitQuestion("¿y en el siguiente turno?");
 
     expect(mutate).toHaveBeenCalledWith(
@@ -1593,7 +1593,7 @@ describe("ChatPanel", () => {
       isLoading: false,
     });
 
-    render(<ChatPanel projectId="p1" conversationId="conv-cold-cache" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-cold-cache" />);
     await submitQuestion("¿y ahora?");
 
     expect(mutate).toHaveBeenCalledWith(
@@ -1617,7 +1617,7 @@ describe("ChatPanel", () => {
       isLoading: false,
     });
 
-    render(<ChatPanel projectId="p1" conversationId="conv-cold-cache-general" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-cold-cache-general" />);
     await submitQuestion("¿y ahora?");
 
     expect(mutate).toHaveBeenCalledWith(
@@ -1639,7 +1639,7 @@ describe("ChatPanel", () => {
   it("test_composer_is_disabled_while_turns_query_is_loading_for_an_explicit_conversation", () => {
     mockHook({});
     mockConversationTurns({ data: undefined, isLoading: true });
-    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
 
     expect(screen.getByLabelText("Pregunta")).toBeDisabled();
   });
@@ -1647,7 +1647,7 @@ describe("ChatPanel", () => {
   it("test_composer_is_enabled_once_turns_query_resolves_for_an_explicit_conversation", () => {
     mockHook({});
     mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
-    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
 
     expect(screen.getByLabelText("Pregunta")).not.toBeDisabled();
   });
@@ -1670,7 +1670,7 @@ describe("ChatPanel", () => {
     });
 
     // Bare `/chat`: `conversationId` is `undefined` (resume-latest, D2).
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
     await submitQuestion("¿seguimos con esto?");
 
     expect(mutate).toHaveBeenCalledWith(
@@ -1695,7 +1695,7 @@ describe("ChatPanel", () => {
       isLoading: false,
     });
 
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
     await submitQuestion("¿seguimos con esto?");
 
     expect(mutate).toHaveBeenCalledWith(
@@ -1727,7 +1727,7 @@ describe("ChatPanel", () => {
   it("test_resume_latest_fetch_error_disables_composer_and_does_not_render_empty_state", () => {
     mockHook({});
     mockLatestConversation({ data: undefined, isLoading: false, isError: true });
-    render(<ChatPanel projectId="p1" />);
+    render(<ChatPanel collectionId="p1" />);
 
     expect(screen.getByLabelText("Pregunta")).toBeDisabled();
     expect(
@@ -1739,7 +1739,7 @@ describe("ChatPanel", () => {
   it("test_explicit_conversation_fetch_error_disables_composer_and_does_not_render_empty_state", () => {
     mockHook({});
     mockConversationTurns({ data: undefined, isLoading: false, isError: true });
-    render(<ChatPanel projectId="p1" conversationId="conv-err" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-err" />);
 
     expect(screen.getByLabelText("Pregunta")).toBeDisabled();
     expect(
@@ -1755,7 +1755,7 @@ describe("ChatPanel", () => {
     // what let a click send `scope_kind: "general"` while the real scope of
     // an existing (possibly Area-scoped) conversation was still unknown.
     mockConversationTurns({ data: undefined, isLoading: false, isError: true });
-    render(<ChatPanel projectId="p1" conversationId="conv-err" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-err" />);
 
     expect(
       screen.queryByRole("button", {
@@ -1771,7 +1771,7 @@ describe("ChatPanel", () => {
     // only the "nothing resolved yet" case becomes the error phase.
     mockHook({});
     mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false, isError: true });
-    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
 
     expect(screen.getByLabelText("Pregunta")).not.toBeDisabled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -1799,14 +1799,14 @@ describe("ChatPanel", () => {
 
     // 1. Land on conv-1. Its history loads fine.
     mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
-    const { rerender } = render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    const { rerender } = render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
     expect(screen.getByText("primera respuesta del servidor")).toBeInTheDocument();
 
     // 2. Click conv-2 in the sidebar. Same page file => re-render, NOT remount,
     //    so every piece of local state survives unless this component clears it.
     //    The new cache key holds nothing and the fetch fails.
     mockConversationTurns({ data: undefined, isLoading: false, isError: true });
-    rerender(<ChatPanel projectId="p1" conversationId="conv-2" />);
+    rerender(<ChatPanel collectionId="p1" conversationId="conv-2" />);
 
     // The lethal symptom: conv-1's transcript rendered as though it were
     // conv-2's. Asserting on the TURN TEXT and not on a phase label is what
@@ -1841,7 +1841,7 @@ describe("ChatPanel", () => {
     const mutate = vi.fn();
     mockHook({ mutate });
     mockConversationTurns({ data: undefined, isLoading: false, isError: false });
-    render(<ChatPanel projectId="p1" conversationId="conv-paused" />);
+    render(<ChatPanel collectionId="p1" conversationId="conv-paused" />);
 
     await user.click(
       screen.getByRole("button", {

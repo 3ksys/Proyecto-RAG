@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
-from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
+from mobeats_kb.domain.value_objects.ids import CollectionId, OrgId, SourceId
 from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import (
     SQLAChunkRepository,
 )
@@ -158,7 +158,7 @@ def _make_source(
     return Source(
         id=SourceId(source_id or str(uuid.uuid4())),
         org_id=OrgId(org_id),
-        project_id=ProjectId(project_id),
+        project_id=CollectionId(project_id),
         name=name,
         source_type=SourceType.MANUAL,
         config={"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
@@ -703,7 +703,7 @@ async def test_duplicate_lookup_query_never_selects_config_column(
     secret_source = Source(
         id=SourceId(str(uuid.uuid4())),
         org_id=OrgId(ORG_A),
-        project_id=ProjectId(proj_a_id),
+        project_id=CollectionId(proj_a_id),
         name=f"Secret OpenProject Source {uuid.uuid4().hex[:8]}",
         source_type=SourceType.OPENPROJECT,
         config={
@@ -910,7 +910,7 @@ async def test_repoint_manual_payload_returns_none_for_non_manual_type(
     source = Source(
         id=SourceId(str(uuid.uuid4())),
         org_id=OrgId(ORG_A),
-        project_id=ProjectId(proj_a_id),
+        project_id=CollectionId(proj_a_id),
         name=f"Repoint Non Manual {uuid.uuid4().hex[:8]}",
         source_type=SourceType.OPENPROJECT,
         config={

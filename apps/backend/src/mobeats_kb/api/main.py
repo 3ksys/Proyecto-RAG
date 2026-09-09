@@ -198,7 +198,7 @@ app.include_router(
 )
 app.include_router(
     projects.router,
-    tags=["projects"],
+    tags=["collections"],
 )
 app.include_router(
     sources.router,
@@ -208,11 +208,13 @@ app.include_router(
     query.router,
     tags=["query"],
 )
-# conversation-domain-backend + conversation-hard-delete: the four per-person
-# conversation routes. All
-# nested under /projects/{project_id} for the mechanical reason documented in
-# routers/conversations.py — an unnested route would have no project_id for
-# _resolve_project_id and the existing fail-open guardrail would refuse it.
+# conversation-domain-backend + conversation-hard-delete + A3: the five
+# per-person conversation routes. FLAT, not nested under any collection
+# segment (``/collections/...``) — see
+# routers/conversations.py's own docblock for why the route USED TO be
+# nested and stopped: ``require_scope()`` resolves the AccessProfile without
+# needing any collection_id in the request, and a caller with an empty
+# authorized set had no legal value for the segment anyway.
 app.include_router(
     conversations.router,
     tags=["conversations"],
@@ -227,7 +229,7 @@ app.include_router(
 )
 # identity-authz-and-areas, S3: GET /users, POST /users (require_org(ADMIN)),
 # GET /users/directory (authenticated only, R10). Org-scoped — not nested
-# under /projects/{project_id} (design §7 S3's guardián table).
+# under /collections/{collection_id} (design §7 S3's guardián table).
 app.include_router(
     users.router,
     tags=["users"],
@@ -237,14 +239,14 @@ app.include_router(
 # require_org("asignar_area_subarea_nivel") y NO con la clave de gestion de
 # usuarios: quien asigna sujeto es justamente quien necesita ver las Areas
 # (ver el docstring del router para la asimetria declarada con POST /users).
-# Org-scoped — no anidado bajo /projects/{project_id}, misma razon que /users.
+# Org-scoped — no anidado bajo /collections/{collection_id}, misma razon que /users.
 app.include_router(
     areas.router,
     tags=["areas"],
 )
 # areas-niveles-proyectos-mvp1, PR4: el agrupador ESTRICTAMENTE PERSONAL de
-# conversaciones. Prefijo propio `/personal-projects` y NO `/projects/...`:
-# `_resolve_project_id` lee ese segmento como COLECCION y se lo pasa a
+# conversaciones. Prefijo propio `/personal-projects` y NO `/collections/...`:
+# `_resolve_collection_id` lee ese segmento como COLECCION y se lo pasa a
 # `rbac.authorize(collection_id=...)`, asi que un proyecto personal montado ahi
 # daria URLs que se ven legales y 403 sistematico. Ver el docstring del router.
 # Crear esta gateado con `require_scope("crear_proyectos")`; el resto de las

@@ -1,8 +1,8 @@
 /**
  * useSupportedFormats.test.ts — Strict TDD (RED first, then GREEN).
  *
- * Tests: GET /projects/{project_id}/sources/formats via apiClient;
- * mirrors useSources/useProjects pattern; exposes {formats, max_bytes}.
+ * Tests: GET /collections/{collection_id}/sources/formats via apiClient;
+ * mirrors useSources/useCollections pattern; exposes {formats, max_bytes}.
  *
  * Spec requirement: use-supported-formats-query (sources-management)
  */
@@ -96,7 +96,7 @@ describe("useSupportedFormats — HTTP contract", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
     expect(result.current.data).toEqual(MOCK_FORMATS);
-    expect(apiClient).toHaveBeenCalledWith("/projects/proj-1/sources/formats");
+    expect(apiClient).toHaveBeenCalledWith("/collections/proj-1/sources/formats");
   });
 
   // Scenario: never hardcodes a MIME list — options come only from the hook's
@@ -118,7 +118,7 @@ describe("useSupportedFormats — HTTP contract", () => {
     );
   });
 
-  // Scenario: disabled (enabled:false) when projectId is null — no HTTP call
+  // Scenario: disabled (enabled:false) when collectionId is null — no HTTP call
   it("test_use_supported_formats_disabled_when_no_project_id", async () => {
     const { apiClient } = await import("@/lib/api/client");
 

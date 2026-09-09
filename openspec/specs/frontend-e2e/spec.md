@@ -217,7 +217,7 @@ MUST NOT requerir intervencion manual del usuario (el test es completamente auto
 - **AND** el backend de test configurado para responder a `POST /query` con `{ answer: "Un acorde es la combinacion de tres o mas notas", sources: [{ source_url: "s3://mobeats-kb/teoria-musical.pdf", chunk_index: 2 }], confidence: 0.82, status: "ok" }`
 - **WHEN** el browser navega a `/login`
 - **AND** completa el flujo PKCE (redirect → mock OIDC authorize → callback)
-- **AND** selecciona el proyecto `proj-1` en el `ProjectSelector`
+- **AND** selecciona el proyecto `proj-1` en el `CollectionSelector`
 - **AND** escribe `"que es un acorde?"` en el input del `ChatComposer` y hace submit
 - **THEN** el `ChatPanel` muestra el texto `"Un acorde es la combinacion de tres o mas notas"`
 - **AND** muestra al menos un elemento que contiene `"s3://mobeats-kb/teoria-musical.pdf"` (source_url) y el numero `2` (chunk_index)
@@ -243,7 +243,7 @@ MUST NOT requerir intervencion manual del usuario (el test es completamente auto
 
 ### Requirement: rbac-viewer-no-ve-control-alta-source
 
-Un usuario **sin el permiso nombrado de alta de fuentes** MUST NOT ver el control de alta de source (`data-testid="add-source-btn"` o equivalente) ni ningún otro control cuya acción exija ese permiso. El ocultamiento MUST implementarse con la firma vigente de un solo argumento, `useCan(permission: PermissionKey)` (`lib/auth/useCan.ts:133`), que lee los permisos ya resueltos de `authStore.claims` (AD-B6-4: doble defensa — el backend sigue siendo la autoridad vía 403, la UI no muestra el control). Si el usuario entra directamente a `/sources`, MUST ver la página con el formulario de alta oculto o deshabilitado, y MUST NOT ser redirigido (la ruta es protegida por autenticación, no por permiso). El backend sigue siendo la autoridad: `POST /projects/{id}/sources` responde 403.
+Un usuario **sin el permiso nombrado de alta de fuentes** MUST NOT ver el control de alta de source (`data-testid="add-source-btn"` o equivalente) ni ningún otro control cuya acción exija ese permiso. El ocultamiento MUST implementarse con la firma vigente de un solo argumento, `useCan(permission: PermissionKey)` (`lib/auth/useCan.ts:133`), que lee los permisos ya resueltos de `authStore.claims` (AD-B6-4: doble defensa — el backend sigue siendo la autoridad vía 403, la UI no muestra el control). Si el usuario entra directamente a `/sources`, MUST ver la página con el formulario de alta oculto o deshabilitado, y MUST NOT ser redirigido (la ruta es protegida por autenticación, no por permiso). El backend sigue siendo la autoridad: `POST /collections/{id}/sources` responde 403.
 (Previously: *"Un usuario con rol `viewer`… El ocultamiento MUST ser implementado por `useCan('WRITE', projectId)` retornando `false` para el rol `viewer`"*. **Doble muerto**: la firma de dos argumentos —el `projectId` se retiró porque la pertenencia de una colección al conjunto del sujeto NO es decidible en el frontend, `useCan.ts:127-131`— y la clave `'WRITE'`, que no es un `PermissionKey`.)
 
 #### Scenario: viewer no ve el boton de alta de source en la UI

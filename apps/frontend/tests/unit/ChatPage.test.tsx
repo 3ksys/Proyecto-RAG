@@ -23,7 +23,7 @@
  *       new-chat-url-is-canonicalized-after-first-answer,
  *       single-query-client-for-app,
  *       las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada,
- *       selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat
+ *       selector-de-coleccion-se-puebla-del-conjunto-resuelto-y-no-gatea-el-chat
  */
 
 import { readFileSync, existsSync } from "fs";
@@ -81,29 +81,29 @@ vi.mock("next/navigation", () => ({
 // chat-url-canonicalization / RELI-002: the active project must be able to CHANGE
 // mid-test, so the mocked store hook reads a mutable module-level variable (reset in
 // `beforeEach`) instead of returning a frozen literal — same convention as
-// `searchParams` above. A real `ProjectSelector` switch ends in exactly this: the
+// `searchParams` above. A real `CollectionSelector` switch ends in exactly this: the
 // store hook returns a different id and the page re-renders. It does NOT remount
 // `ChatPanel` (the page puts no `key` on it), which is what makes an in-flight
 // `/query` outlive the switch.
 //
 // A5 widens it to `string | null`: `null` is the empty-set titleholder's PERMANENT
-// state, not a transient one — `GET /projects` returns `[]` for ever for a Member
+// state, not a transient one — `GET /collections` returns `[]` for ever for a Member
 // whose Level enables no folder — and the page must mount the panel anyway.
-let activeProjectId: string | null = "proj-test";
-vi.mock("@/stores/projectStore", () => ({
-  useActiveProjectId: () => activeProjectId,
-  projectStore: { getState: () => ({ setActiveProjectId: vi.fn() }) },
+let activeCollectionId: string | null = "proj-test";
+vi.mock("@/stores/collectionStore", () => ({
+  useActiveCollectionId: () => activeCollectionId,
+  collectionStore: { getState: () => ({ setActiveCollectionId: vi.fn() }) },
 }));
-// A5: the selector's list comes from the RESOLVED set (`GET /projects`), and the
+// A5: the selector's list comes from the RESOLVED set (`GET /collections`), and the
 // EMPTY catalogue is a LEGAL configuration, so this mock is mutable and reset per
-// test — same convention as `activeProjectId` above. A frozen one-project literal is
+// test — same convention as `activeCollectionId` above. A frozen one-project literal is
 // exactly what hid the closed screen: with a project available, the gated page and
 // the ungated one behave identically.
 let projects: { id: string; name: string }[] = [
   { id: "proj-test", name: "Test Project" },
 ];
-vi.mock("@/lib/api/useProjects", () => ({
-  useProjects: () => ({ data: projects }),
+vi.mock("@/lib/api/useCollections", () => ({
+  useCollections: () => ({ data: projects }),
 }));
 // chat-url-canonicalization: the page reads the ROOT client via `useQueryClient` (never
 // a second instance — `single-query-client-for-app`). This file renders `ChatPage`
@@ -315,7 +315,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     searchParams = new URLSearchParams();
-    activeProjectId = "proj-test";
+    activeCollectionId = "proj-test";
     projects = [{ id: "proj-test", name: "Test Project" }];
     // Default: a resolved prefetch, so tests that only care about the navigation do
     // not have to drive the promise themselves.
@@ -681,7 +681,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
 
   it("test_no_canonicalizing_navigation_when_the_project_changed_mid_query", async () => {
     // Cross-context navigation, WITH A PROJECT SELECTED on both sides of the switch.
-    // `ChatPanel` is re-rendered, not remounted, when only `projectId` changes, so a
+    // `ChatPanel` is re-rendered, not remounted, when only `collectionId` changes, so a
     // `/query` issued under `proj-test` resolves after the switch, and dragging the
     // URL to a conversation the user issued under another context is the same class
     // of yank the unmount guard prevents.
@@ -701,9 +701,9 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     const { rerender } = render(<ChatPage />);
     await submitQuestion("¿qué es un acorde?");
 
-    // What a `ProjectSelector` switch does, minus the click: the store hook now
+    // What a `CollectionSelector` switch does, minus the click: the store hook now
     // returns a different id and the page re-renders.
-    activeProjectId = "proj-switched";
+    activeCollectionId = "proj-switched";
     rerender(<ChatPage />);
 
     await act(async () => {
@@ -719,7 +719,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
   // A5 — las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada
   //
   // The empty-set titleholder: a Member whose Level enables no folder gets `[]` from
-  // `GET /projects` FOR EVER, so `activeProjectId` is `null` for ever. Both chat
+  // `GET /collections` FOR EVER, so `activeCollectionId` is `null` for ever. Both chat
   // routes used to render "Seleccioná un proyecto para comenzar." instead of the
   // panel — an instruction that names a control with no options, on a screen whose
   // sidebar already lists the very conversation the page refuses to open.
@@ -732,7 +732,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
 
   it("test_chat_page_renders_the_composer_with_an_empty_project_catalogue", async () => {
     projects = [];
-    activeProjectId = null;
+    activeCollectionId = null;
 
     render(<ChatPage />);
 
@@ -754,7 +754,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     // banner somewhere else on the page passes every positive scenario while the user
     // still reads an instruction they cannot carry out.
     projects = [];
-    activeProjectId = null;
+    activeCollectionId = null;
     const PROMPT = /Seleccioná un proyecto/i;
 
     const bare = render(<ChatPage />);
@@ -775,7 +775,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
       { id: "proj-server-1", name: "Proyecto Uno" },
       { id: "proj-server-2", name: "Proyecto Dos" },
     ];
-    activeProjectId = "proj-server-1";
+    activeCollectionId = "proj-server-1";
     // The GIVEN, asserted rather than assumed (see `AUTH_CLAIMS`).
     expect(AUTH_CLAIMS).not.toHaveProperty("project_ids");
 
@@ -805,7 +805,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     // abandoned issuing context — there is nothing to have changed.
     searchParams = new URLSearchParams("new=1");
     projects = [];
-    activeProjectId = null;
+    activeCollectionId = null;
     mockQueryKnowledgeWithAsyncSubmit(ANSWER);
 
     render(<ChatPage />);
@@ -832,7 +832,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     // is nothing that could have changed", so the issuing-context check MUST NOT
     // apply at all when the current selection is `null`.
     //
-    // Bare `issuingProjectId !== activeProjectId` passes both empty-catalogue tests by
+    // Bare `issuingProjectId !== activeCollectionId` passes both empty-catalogue tests by
     // accident (`null !== null` is false), so without this case that guard is
     // untested. It matters ahead of PR6a, which replaces this selector with "Área de
     // consulta": the moment the selection can be CLEARED, equality alone starts
@@ -844,7 +844,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     await submitQuestion("¿qué es un acorde?");
 
     // The selection clears while `/query` is in flight.
-    activeProjectId = null;
+    activeCollectionId = null;
     projects = [];
     rerender(<ChatPage />);
 

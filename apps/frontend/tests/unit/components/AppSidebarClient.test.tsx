@@ -57,7 +57,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
-import { projectStore } from "@/stores/projectStore";
+import { collectionStore } from "@/stores/collectionStore";
 import { AppSidebarClient } from "@/components/organisms/AppSidebarClient";
 import { useConversations } from "@/lib/api/useConversations";
 import type { Claims, Conversation } from "@/types/api";
@@ -117,7 +117,7 @@ function authenticateWithRecognizedRole(sub: string) {
 beforeEach(() => {
   sessionStorage.clear();
   authStore.setState({ accessToken: null, claims: null, status: "anon" });
-  projectStore.setState({ activeProjectId: null });
+  collectionStore.setState({ activeCollectionId: null });
   mockUsePathname.mockReturnValue("/");
   mockConversations();
 });
@@ -214,7 +214,7 @@ describe("AppSidebarClient", () => {
 
   it("test_app_sidebar_client_renders_agente_de_soporte_variant_under_chat_route", () => {
     mockUsePathname.mockReturnValue("/chat");
-    projectStore.getState().setActiveProjectId("p-1");
+    collectionStore.getState().setActiveCollectionId("p-1");
     const conversations: Conversation[] = [
       {
         id: "c-1",
@@ -243,7 +243,7 @@ describe("AppSidebarClient", () => {
 
   it("test_sidebar_renders_empty_state_when_list_resolved_and_empty", () => {
     mockUsePathname.mockReturnValue("/chat");
-    projectStore.getState().setActiveProjectId("p-1");
+    collectionStore.getState().setActiveCollectionId("p-1");
     mockConversations({ data: [], isLoading: false });
     authenticateWithRecognizedRole("u-6");
 
@@ -254,7 +254,7 @@ describe("AppSidebarClient", () => {
 
   it("test_sidebar_does_not_render_empty_state_while_loading", () => {
     mockUsePathname.mockReturnValue("/chat");
-    projectStore.getState().setActiveProjectId("p-1");
+    collectionStore.getState().setActiveCollectionId("p-1");
     mockConversations({ data: undefined, isLoading: true });
     authenticateWithRecognizedRole("u-7");
 
@@ -282,10 +282,10 @@ describe("AppSidebarClient", () => {
 
   // Positive control of the test above, and the assertion that pins the gate to
   // the session rather than the project: WITHOUT it, an implementation still
-  // gated on `activeProjectId` passes the negative check identically.
+  // gated on `activeCollectionId` passes the negative check identically.
   it("test_sidebar_renders_the_empty_state_with_a_resolved_session_and_no_active_project", () => {
     mockUsePathname.mockReturnValue("/chat");
-    // activeProjectId deliberately left null — it is not an axis of this list.
+    // activeCollectionId deliberately left null — it is not an axis of this list.
     mockConversations({ data: [], isLoading: false });
     authenticateWithRecognizedRole("u-8");
 
@@ -298,7 +298,7 @@ describe("AppSidebarClient", () => {
 
   it("test_sidebar_agente_de_soporte_variant_shows_no_backoffice_destinations", () => {
     mockUsePathname.mockReturnValue("/chat");
-    projectStore.getState().setActiveProjectId("p-1");
+    collectionStore.getState().setActiveCollectionId("p-1");
     mockConversations({ data: [], isLoading: false });
     authenticateWithRecognizedRole("u-9");
 
@@ -334,7 +334,7 @@ describe("AppSidebarClient", () => {
     // changed is that the match is no longer ambiguous, so the support agent now
     // legitimately claims it instead of exclusivity suppressing it for both.
     mockUsePathname.mockReturnValue("/chat");
-    projectStore.getState().setActiveProjectId("p-1");
+    collectionStore.getState().setActiveCollectionId("p-1");
     mockConversations({ data: [], isLoading: false });
     authenticateWithRecognizedRole("u-10");
 
@@ -352,7 +352,7 @@ describe("AppSidebarClient", () => {
 
   it("highlights the conversation row matching the routes conversation id segment (sidebar-agente-de-soporte-variant-renders-conversation-list: row selection MUST match the current route)", () => {
     mockUsePathname.mockReturnValue("/chat/c-2");
-    projectStore.getState().setActiveProjectId("p-1");
+    collectionStore.getState().setActiveCollectionId("p-1");
     const conversations: Conversation[] = [
       {
         id: "c-1",
@@ -395,7 +395,7 @@ describe("AppSidebarClient", () => {
     // Asserted here because a variant switch that silently loses a shell element is
     // exactly the regression no typecheck and no snapshot-free unit test would catch.
     mockUsePathname.mockReturnValue("/chat");
-    projectStore.getState().setActiveProjectId("p-1");
+    collectionStore.getState().setActiveCollectionId("p-1");
     mockConversations({ data: [], isLoading: false });
     authenticateWithRecognizedRole("u-9");
 

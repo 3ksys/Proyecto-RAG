@@ -49,11 +49,11 @@
 | # | Requirement | Aportado por | Origen (`file:line`) |
 |---|---|---|---|
 | 1 | `dependency-require-action` | `bloque-3-api-ingesta` | `openspec/changes/bloque-3-api-ingesta/specs/api-endpoints/spec.md:32` |
-| 2 | `post-projects-sources` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:68` |
+| 2 | `post-collections-sources` (renombrado desde `post-projects-sources` por `adr-040-rename-restante`) | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:68` |
 | 3 | `post-query` | `bloque-3-api-ingesta` → `MODIFIED` por `query-project-existence-check` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:106` → `openspec/changes/query-project-existence-check/specs/api-endpoints/spec.md:25` (403 para `project_id` fantasma; 8 scenarios base conservados + 1 nuevo, 9 total) |
 | 4 | `post-documents-generate` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:130` |
 | 5 | `post-validate-test-case` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:152` |
-| 6 | `proyecto-invisible-retorna-403` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:176` |
+| 6 | `coleccion-invisible-retorna-403` (renombrado desde `proyecto-invisible-retorna-403` por `adr-040-rename-restante`) | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:176` |
 | 7 | `multipart-upload-manual-source` | `web-source-upload-and-delete` | `.../web-source-upload-and-delete/specs/api-endpoints/spec.md:13` |
 | 8 | `uploaded-filename-sanitization` | `web-source-upload-and-delete` | `.../web-source-upload-and-delete/specs/api-endpoints/spec.md:61` |
 | 9 | `delete-source-action-delete-tier` | `web-source-upload-and-delete` | `.../web-source-upload-and-delete/specs/api-endpoints/spec.md:79` |
@@ -166,40 +166,43 @@ por defecto).
 - **GIVEN** un `project_id` que resuelve a `None` (path ausente y sin campo requerido en el body)
 - **WHEN** se invoca `require()` **sin permiso nombrado**
 - **THEN** se lanza `ForbiddenError`, nunca los claims sin autorizar
-- _Verificación pytest:_ `test_require_with_project_id_none_raises_forbidden_unconditionally`
+- _Verificación pytest:_ `test_require_with_collection_id_none_raises_forbidden_unconditionally`
 
 ---
 
-### Requirement: post-projects-sources
+### Requirement: post-collections-sources
 
-`POST /projects/{project_id}/sources` MUST validar el payload (nombre, `config`), autorizar con `require("gestionar_fuentes_propias")` (`api/routers/sources.py:142`; previamente `Action.WRITE`), persistir la `Source`, encolar el job de ingesta, y retornar HTTP 201 con `{"source_id": "...", "job_id": "...", "status": "queued"}`. El endpoint es el **entregable central de B3**.
+(Renamed from `post-projects-sources` — ADR-040 rename-restante, task 3.5. Reason and migration:
+see `openspec/changes/adr-040-rename-restante/specs/api-endpoints/spec.md`.)
+
+`POST /collections/{collection_id}/sources` MUST validar el payload (nombre, `config`), autorizar con `require("gestionar_fuentes_propias")` (`api/routers/sources.py:142`; previamente `Action.WRITE`), persistir la `Source`, encolar el job de ingesta, y retornar HTTP 201 con `{"source_id": "...", "job_id": "...", "status": "queued"}`. El endpoint es el **entregable central de B3**.
 
 > **Reconciliado con design §2.1 (B3.2):** el código devuelve **201** (no 202) con `{source_id, job_id, status}` (no `status_url`). El planning original decía 202/status_url; la decisión-gate G materializada en el design fija 201/status. La persistencia real de la `Source` y el encolado real se cablean en Fase 6 (cola) y Fase 9/10 (tabla); en B3.2 el endpoint fija el contrato con `QueuePort` (stub) inyectado.
 
-#### Scenario: POST /projects/{id}/sources con payload válido retorna 201
+#### Scenario: POST /collections/{id}/sources con payload válido retorna 201
 
 - **GIVEN** un JWT válido de un sujeto que tiene `gestionar_fuentes_propias` y `proj-1` en su conjunto resuelto
 - **AND** body `{"name": "Test Doc", "config": {...}}`
-- **WHEN** se hace `POST /projects/proj-1/sources`
+- **WHEN** se hace `POST /collections/proj-1/sources`
 - **THEN** la response es HTTP 201
 - **AND** el body contiene `source_id` (UUID), `job_id` (str), `status` (str)
 - _Verificación pytest:_ `test_post_sources_analyst_returns_201` (`tests/integration/test_api_endpoints.py:492`) — assert `status_code == 201`; assert `"source_id" in body`. (Previously: citaba `test_post_sources_valid_returns_201`, que no existe.)
 
-#### Scenario: POST /projects/{id}/sources sin auth retorna 401
+#### Scenario: POST /collections/{id}/sources sin auth retorna 401
 
 - **GIVEN** una request sin header `Authorization`
-- **WHEN** se hace `POST /projects/proj-1/sources`
+- **WHEN** se hace `POST /collections/proj-1/sources`
 - **THEN** la response es HTTP 401 en formato `application/problem+json`
 - _Verificación pytest:_ `test_post_sources_no_auth_returns_401`
 
-#### Scenario: POST /projects/{id}/sources con viewer retorna 403
+#### Scenario: POST /collections/{id}/sources con viewer retorna 403
 
 - **GIVEN** un JWT con rol `viewer` en `proj-1`
-- **WHEN** se hace `POST /projects/proj-1/sources`
+- **WHEN** se hace `POST /collections/proj-1/sources`
 - **THEN** la response es HTTP 403 en formato `application/problem+json`
 - _Verificación pytest:_ `test_post_sources_viewer_returns_403`
 
-#### Scenario: POST /projects/{id}/sources con config inválida retorna 422
+#### Scenario: POST /collections/{id}/sources con config inválida retorna 422
 
 - **GIVEN** un JWT con rol `analyst` y body con `config` inválido para el `source_type` (ver spec `source-config-schema`)
 - **WHEN** se hace el POST
@@ -273,7 +276,8 @@ nombrado. MUST evaluarse como decisión por la lente de review.
 
 (Previously: el payload incluía `project_id` y el endpoint autorizaba con `require(Action.READ)` —la
 decisión D3 se enunciaba como "conserva `Action.READ` aunque ahora escriba"—; un `project_id` fuera
-de `claims.project_ids` respondía 403 por `proyecto-invisible-retorna-403`, y un `project_id`
+de `claims.project_ids` respondía 403 por `coleccion-invisible-retorna-403` (renombrado desde
+`proyecto-invisible-retorna-403`, ADR-040 rename-restante), y un `project_id`
 presente en `claims.project_ids` **pero ausente como fila real en `projects`** respondía 403 por un
 `SELECT 1 FROM projects` que este cambio retira, cláusula que citaba **por número** el "paso 6" de
 `query-answering`, paso que ya no existe.)
@@ -501,23 +505,28 @@ rechazado por los dos modelos y por lo tanto no prueba el gate.
 
 ---
 
-### Requirement: proyecto-invisible-retorna-403
+### Requirement: coleccion-invisible-retorna-403
 
-Un `project_id` que no corresponde a ningún proyecto del que el usuario sea miembro MUST retornar HTTP 403 en formato problem+json. **Decisión de seguridad confirmada en B3.2 (no existence oracle):** se unifica en 403 — NO se distingue "el proyecto no existe" de "existe pero no sos miembro". Devolver 404 para uno y 403 para otro filtraría la existencia de proyectos de otra org. El `RbacService.authorize` ya lanza `ForbiddenError` (→ 403) ante un `project_id` ausente de `claims.project_ids`, sin consultar si el proyecto existe.
+(Renamed from `proyecto-invisible-retorna-403` — ADR-040 rename-restante, task 3.5. Este ID ya
+hablaba de "colección" en su cuerpo mientras el ID seguía en español "proyecto"; ver Reason en
+`openspec/changes/adr-040-rename-restante/specs/api-endpoints/spec.md`.)
 
-#### Scenario: POST /projects/{id}/sources con project_id no visible retorna 403
+Un `collection_id` que no corresponde a ninguna colección de la que el usuario sea miembro MUST retornar HTTP 403 en formato problem+json. **Decisión de seguridad confirmada en B3.2 (no existence oracle):** se unifica en 403 — NO se distingue "la colección no existe" de "existe pero no sos miembro". Devolver 404 para uno y 403 para otro filtraría la existencia de colecciones de otra org. El `RbacService.authorize` ya lanza `ForbiddenError` (→ 403) ante un `collection_id` ausente del conjunto resuelto del sujeto, sin consultar si la colección existe.
+
+#### Scenario: POST /collections/{id}/sources con collection_id no visible retorna 403
 
 - **GIVEN** un JWT con rol `analyst` en `proj-1`
 - **AND** `proj-2` existe pero pertenece a otra org
-- **WHEN** se hace `POST /projects/proj-2/sources`
+- **WHEN** se hace `POST /collections/proj-2/sources`
 - **THEN** la response es HTTP 403 en formato problem+json (sin revelar si `proj-2` existe)
-- _Verificación pytest:_ `test_post_sources_invisible_project_returns_403`
+- _Verificación pytest:_ `test_post_sources_invisible_project_returns_403` (nombre sin cambio —
+  decisión de renombrarlo opcionalmente diferida a PR4, tasks.md Fase 5)
 
 ---
 
 ### Requirement: multipart-upload-manual-source
 
-`POST /projects/{project_id}/sources/upload` MUST accept a `multipart/form-data` body (`name`, `content_type`, `file`) for the `manual` source type, authorizing with `require("gestionar_fuentes_propias")` (`api/routers/sources.py:634`; previously `Action.WRITE`). Body size MUST be capped at `upload_max_bytes` (env-configurable, default 26,214,400 bytes), enforced by bounded reading of the request body — a declared `Content-Length` MUST NOT be trusted as authority over the bytes actually consumed. On success it MUST store the file, create the source (`status: "queued"`), enqueue ingestion, and return HTTP 201 `{source_id, job_id, status}`. `content_type` MUST be validated against the parser registry, never a hardcoded list.
+`POST /collections/{collection_id}/sources/upload` MUST accept a `multipart/form-data` body (`name`, `content_type`, `file`) for the `manual` source type, authorizing with `require("gestionar_fuentes_propias")` (`api/routers/sources.py:634`; previously `Action.WRITE`). Body size MUST be capped at `upload_max_bytes` (env-configurable, default 26,214,400 bytes), enforced by bounded reading of the request body — a declared `Content-Length` MUST NOT be trusted as authority over the bytes actually consumed. On success it MUST store the file, create the source (`status: "queued"`), enqueue ingestion, and return HTTP 201 `{source_id, job_id, status}`. `content_type` MUST be validated against the parser registry, never a hardcoded list.
 
 #### Scenario: supported file type uploads and enqueues successfully
 
@@ -557,7 +566,7 @@ Un `project_id` que no corresponde a ningún proyecto del que el usuario sea mie
 
 #### Scenario: the 4 JSON source types and JSON manual remain unaffected
 
-- GIVEN `POST /projects/{project_id}/sources` with a JSON body for `google_drive`, `openproject`, `transcript`, `video`, or `manual`
+- GIVEN `POST /collections/{collection_id}/sources` with a JSON body for `google_drive`, `openproject`, `transcript`, `video`, or `manual`
 - WHEN the request is submitted exactly as before this change
 - THEN behavior is unchanged, including that a JSON `manual` source still predictably ends `failed` (knowingly retained, not addressed by this change)
 
@@ -604,7 +613,7 @@ An uploaded file's name MUST be sanitized (Unicode NFD-normalized, diacritics st
 
 ### Requirement: delete-source-action-delete-tier
 
-`DELETE /projects/{project_id}/sources/{source_id}` MUST exigir el **sujeto Admin**
+`DELETE /collections/{collection_id}/sources/{source_id}` MUST exigir el **sujeto Admin**
 (`require_admin_subject()`), y MUST rechazar con 403 a todo llamante que no lo sea — incluido
 un sujeto Área+Nivel que tenga concedidos **todos** los permisos nombrados de plataforma. En
 éxito hace soft-delete de la fila de la fuente y de sus chunks, purga los documentos de
@@ -674,7 +683,7 @@ rechazaba explícitamente a los roles con solo `Action.WRITE` — `analyst`, `qa
 
 ### Requirement: markdown-uploads-accepted
 
-Once `text/markdown` is registered in the parser registry, `POST /projects/{project_id}/sources/upload` MUST accept it like any other registered content type (previously returned 415), and `GET /projects/{project_id}/sources/formats` MUST list it with its label and extension — with zero code changes to either endpoint, per the existing registry-driven requirements.
+Once `text/markdown` is registered in the parser registry, `POST /collections/{collection_id}/sources/upload` MUST accept it like any other registered content type (previously returned 415), and `GET /collections/{collection_id}/sources/formats` MUST list it with its label and extension — with zero code changes to either endpoint, per the existing registry-driven requirements.
 
 #### Scenario: a markdown upload is now accepted instead of rejected
 
@@ -692,7 +701,7 @@ Once `text/markdown` is registered in the parser registry, `POST /projects/{proj
 
 ### Requirement: supported-formats-endpoint
 
-`GET /projects/{project_id}/sources/formats` MUST authorize with plain `require()` — authentication plus membership of the collection in the caller's resolved set, and NO named permission — and return `200 {formats: [{content_type, label, extensions}], max_bytes}`. The `formats` list MUST be derived from the parser registry — it MUST NOT be hardcoded in this endpoint or duplicated from any other list, so adding a supported format elsewhere requires no change here.
+`GET /collections/{collection_id}/sources/formats` MUST authorize with plain `require()` — authentication plus membership of the collection in the caller's resolved set, and NO named permission — and return `200 {formats: [{content_type, label, extensions}], max_bytes}`. The `formats` list MUST be derived from the parser registry — it MUST NOT be hardcoded in this endpoint or duplicated from any other list, so adding a supported format elsewhere requires no change here.
 (Previously: exigía `Action.READ`; el gate real nunca fue un tier de acción sino la pertenencia de la colección — `api/routers/sources.py:506`.)
 
 #### Scenario: authenticated read returns the current registry-backed list
@@ -711,24 +720,24 @@ Once `text/markdown` is registered in the parser registry, `POST /projects/{proj
 
 ### Requirement: list-sources-response-exposes-id
 
-The response items of `GET /projects/{project_id}/sources` MUST include the source's unique identifier, so a specific row can be targeted for deletion.
+The response items of `GET /collections/{collection_id}/sources` MUST include the source's unique identifier, so a specific row can be targeted for deletion.
 
 #### Scenario: list item contains the source id
 
 - GIVEN at least one source exists for the project
-- WHEN `GET /projects/{project_id}/sources` is called
+- WHEN `GET /collections/{collection_id}/sources` is called
 - THEN each item in the response includes an `id` matching the source's actual identifier
 
 ---
 
 ### Requirement: list-sources-response-exposes-failure-code
 
-The response items of `GET /projects/{project_id}/sources` MUST include a failure classification for sources in status `failed`, drawn from a closed, predefined set of codes. A failure that does not match any known class MUST be reported under a generic fallback code within that same closed set — never as free text. The raw diagnostic string stored server-side, and any credential or configuration value stored alongside it, MUST NEVER appear anywhere in the response.
+The response items of `GET /collections/{collection_id}/sources` MUST include a failure classification for sources in status `failed`, drawn from a closed, predefined set of codes. A failure that does not match any known class MUST be reported under a generic fallback code within that same closed set — never as free text. The raw diagnostic string stored server-side, and any credential or configuration value stored alongside it, MUST NEVER appear anywhere in the response.
 
 #### Scenario: a recognized failure exposes its mapped code
 
 - GIVEN a source in status `failed` whose stored diagnostic matches a known failure class
-- WHEN `GET /projects/{project_id}/sources` is called
+- WHEN `GET /collections/{collection_id}/sources` is called
 - THEN the corresponding item carries the mapped code from the closed set
 
 #### Scenario: an unrecognized failure exposes the generic fallback code, never the raw text
@@ -1799,6 +1808,41 @@ permisos nombrados.
 - **WHEN** `GET /admin/permissions`
 - **THEN** HTTP 403
 - _Verificación pytest:_ `test_get_admin_permissions_rejects_a_non_admin_subject`
+
+### Requirement: las-rutas-de-proyecto-personal-no-viven-bajo-el-namespace-de-coleccion
+
+(Agregado por `adr-040-rename-restante`.)
+
+Ninguna ruta de `api/routers/personal_projects.py` (prefijo `/personal-projects/`) MUST coincidir
+con, ni quedar anidada bajo, el prefijo `/collections/` que este cambio introduce para el recurso
+de colección. Es la propiedad que un rename ingenuo pondría en riesgo de volverse trivial: antes
+del rename, "proyecto personal" y "colección" ya usaban palabras distintas en el path
+(`/personal-projects/` vs `/projects/`) por construcción; este requirement existe para que, tras
+mover la colección a `/collections/`, no se reintroduzca sin querer un alias o una ruta de
+colección bajo `/projects/` que vuelva a coincidir con el prefijo de proyecto personal.
+
+#### Scenario: ninguna ruta de colección usa el prefijo de proyecto personal
+
+- **GIVEN** la app FastAPI después de este cambio
+- **WHEN** se enumeran las rutas cuyo path empieza con `/personal-projects/`
+- **THEN** las 7 rutas son exactamente las de `personal_projects.py`, ninguna es de `sources` ni de
+  ningún otro recurso de colección
+- _Verificación pytest:_ `test_personal_projects_do_not_live_under_the_collection_namespace`
+  (`tests/unit/test_personal_projects_endpoint.py:136`)
+
+#### Scenario: el path-param de proyecto personal no resuelve como collection_id
+
+Control cruzado con `rbac-authorization
+§el-resolver-de-collection-id-no-comparte-clave-de-path-con-otra-ruta` (mismo cambio): la
+propiedad de namespace de arriba no alcanza sola si el resolver de autorización lee por nombre de
+parámetro en vez de por prefijo de ruta.
+
+- **GIVEN** una request a `/personal-projects/{project_id}`
+- **WHEN** se resuelve qué valor extraería el resolver de `collection_id`
+- **THEN** ningún valor se extrae — el path-param se llama `project_id`, no `collection_id`
+- _Verificación pytest:_ ver `rbac-authorization
+  §el-resolver-de-collection-id-no-comparte-clave-de-path-con-otra-ruta`, mismo verificador, no se
+  duplica
 
 ## RESTAURADO AL ARCHIVAR
 

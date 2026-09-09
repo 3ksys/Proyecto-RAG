@@ -57,7 +57,7 @@ const SOURCE_LABELS: SourceLabelResolvers = {
 export interface SourcesTableSectionProps {
   /** RAW, unfiltered/unsorted/unpaginated — the full per-project list `SourcesPanel` fetched. */
   sources: SourceSummary[];
-  projectName: string;
+  collectionName: string;
   /** Filters + sort in one object; see `lib/sourcesView.ts` for why it is not one prop each. */
   view: SourcesViewState;
   onViewChange: (next: SourcesViewState) => void;
@@ -70,7 +70,7 @@ export interface SourcesTableSectionProps {
 
 export function SourcesTableSection({
   sources,
-  projectName,
+  collectionName,
   view,
   onViewChange,
   page,
@@ -93,7 +93,7 @@ export function SourcesTableSection({
     <div className="flex flex-col gap-4">
       <SourcesTable
         sources={pageItems}
-        projectName={projectName}
+        collectionName={collectionName}
         view={view}
         onViewChange={onViewChange}
         filterOptions={filterOptions}

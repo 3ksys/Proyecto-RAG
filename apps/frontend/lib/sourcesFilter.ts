@@ -2,7 +2,7 @@
  * sourcesFilter.ts — pure client-side filtering for the "Gestión de fuentes"
  * table.
  *
- * `GET /projects/{project_id}/sources` takes no query params beyond the
+ * `GET /collections/{collection_id}/sources` takes no query params beyond the
  * project id in the path (verified against `sources.py:394`) — there is no
  * server-side search or filter to call, and `useSources` fetches the whole
  * per-project list in one request. Every filter here therefore runs in memory
@@ -150,7 +150,7 @@ export interface SourceFilterOptions {
  * data loss rather than as a filter.
  *
  * Deriving from the loaded rows — rather than calling
- * `GET /projects/{id}/sources/formats` — is what makes every option
+ * `GET /collections/{id}/sources/formats` — is what makes every option
  * guaranteed non-empty: this function structurally cannot offer a value that
  * matches zero rows, while the endpoint enumerates every format the backend
  * supports, most of which a given project has never ingested.

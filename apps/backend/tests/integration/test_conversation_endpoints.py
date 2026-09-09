@@ -669,8 +669,74 @@ async def test_a_general_conversation_appears_in_its_owners_list(
     assert general not in _ids(client.get(_person_list_path(), headers=_BEARER))
 
 
-async def test_the_nested_conversation_routes_are_gone(client_factory: Any) -> None:
+async def test_list_by_personal_project_id_filters_the_personal_axis_not_the_collection_one(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """Characterization test — adr-040-rename-restante PR2, hazard #2.
+
+    ``GET /conversations?project_id=<personal project id>`` MUST filter on the
+    PERSONAL grouper column (``conversations.project_id``), never on the
+    LEGACY collection column (``conversations.collection_id``). The two are one
+    keyword apart in ``conversation_repository.py`` (see that module's own
+    docstring), and a blind rename that pointed the bind at the wrong column
+    would make this query return an EMPTY list with HTTP 200 for every caller,
+    because ``collection_id`` is a real column with real values that are never
+    equal to a ``personal_projects.id`` — silent, no error, looks healthy.
+
+    ``in_personal`` is seeded into a COLLECTION too (``_PROJECT_ID``) and THEN
+    grouped into the personal project, so its ``collection_id`` is a value that
+    is guaranteed to never equal the personal project's id — a wrong-column
+    filter therefore cannot accidentally still match it.
+    ``in_collection_only`` is grouped into a DIFFERENT collection and never
+    into the personal project, so it must be excluded either way; it exists so
+    the test cannot pass merely because the personal project has one row.
+    """
+    owner = f"auth0|personal-axis-{uuid.uuid4()}"
+    async with app_conn.begin():
+        personal = await _seed_personal_project(app_conn, owner_user_id=owner, name="mine")
+        in_personal = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="in personal"
+        )
+        await _group_into(app_conn, conversation_id=in_personal, project_id=personal)
+        in_collection_only = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_OTHER_PROJECT_ID, title="in collection only"
+        )
+
+    client = client_factory(_claims(sub=owner))
+
+    filtered = _ids(client.get(_person_list_path(project_id=personal), headers=_BEARER))
+
+    assert in_personal in filtered, (
+        f"the conversation grouped into the PERSONAL project MUST appear when filtering by "
+        f"its id; got {filtered!r}. An empty result here is the exact silent failure mode of "
+        f"a blind project_id -> collection_id rename: collection_id is never equal to a "
+        f"personal_projects.id, so the filter would match nothing."
+    )
+    assert in_collection_only not in filtered, (
+        f"a conversation grouped only into a DIFFERENT collection MUST NOT leak into the "
+        f"personal project's filtered list; got {filtered!r}"
+    )
+    assert filtered == [in_personal], f"expected exactly [{in_personal!r}], got {filtered!r}"
+
+
+async def test_no_conversation_route_is_nested_under_collections(client_factory: Any) -> None:
     """spec §Scenario: la ruta anidada de borrado ya no existe (A3).
+
+    RENAMED and REWRITTEN from ``test_the_nested_conversation_routes_are_gone``
+    (ADR-040 rename-restante, task 3.7). The old body only ever drove the
+    RETIRED shape (``/projects/{project_id}/conversations...``), which this
+    same change's task 3.3 makes doubly retired: it was never a live route
+    (A3 removed the nesting) and it is now ALSO not spelled the way the live
+    collection prefix is spelled (``/collections/{collection_id}``). Renaming
+    only the function name and leaving the body driving ``/projects/...``
+    would still 404 — but for the WRONG reason. FastAPI already returns 404
+    for ANY unmatched path, so hitting a URL that is doubly wrong (retired
+    shape AND retired prefix spelling) proves nothing about whether a route
+    got RE-NESTED under the CURRENT collection prefix, which is the actual
+    regression this guard exists to catch. The body below drives
+    ``/collections/{collection_id}/...`` — the prefix a careless future change
+    could plausibly re-nest a conversation route under — so a regression has
+    something real to trip over.
 
     NEGATIVE CONTROL over the real ASGI app, and it replaces
     ``test_nested_route_matches_the_person_list_filtered_by_that_collection``,
@@ -687,11 +753,11 @@ async def test_the_nested_conversation_routes_are_gone(client_factory: Any) -> N
     conversation_id = str(uuid.uuid4())
 
     for method, path in (
-        ("get", f"/projects/{_PROJECT_ID}/conversations"),
-        ("get", f"/projects/{_PROJECT_ID}/conversations/{conversation_id}"),
-        ("patch", f"/projects/{_PROJECT_ID}/conversations/{conversation_id}"),
-        ("delete", f"/projects/{_PROJECT_ID}/conversations/{conversation_id}"),
-        ("post", f"/projects/{_PROJECT_ID}/conversations/{conversation_id}/share"),
+        ("get", f"/collections/{_PROJECT_ID}/conversations"),
+        ("get", f"/collections/{_PROJECT_ID}/conversations/{conversation_id}"),
+        ("patch", f"/collections/{_PROJECT_ID}/conversations/{conversation_id}"),
+        ("delete", f"/collections/{_PROJECT_ID}/conversations/{conversation_id}"),
+        ("post", f"/collections/{_PROJECT_ID}/conversations/{conversation_id}/share"),
     ):
         request = getattr(client, method)
         resp = (
@@ -700,13 +766,26 @@ async def test_the_nested_conversation_routes_are_gone(client_factory: Any) -> N
             else request(path, headers=_BEARER)
         )
         assert resp.status_code == 404, (
-            f"{method.upper()} {path} MUST NOT be a registered route any more; it answered "
-            f"{resp.status_code}: {resp.text}"
+            f"{method.upper()} {path} MUST NOT be a registered route; it answered "
+            f"{resp.status_code}: {resp.text}. A conversation route nested under the "
+            f"CURRENT collection prefix would be exactly the regression A3 closed, spelled "
+            f"with today's name for the collection segment instead of the retired one."
         )
 
     # POSITIVE CONTROL: the unnested route really exists, so the 404s above are
     # "this shape is retired" and not "the router failed to load at all".
     assert client.get(_person_list_path(), headers=_BEARER).status_code == 200
+
+    # SECOND POSITIVE CONTROL: the collection prefix itself is alive and well —
+    # it just holds the sources routes, not conversations. Without this, a
+    # typo'd or dead ``/collections`` prefix would make every 404 above trivially
+    # true for a reason that has nothing to do with conversations.
+    sources_probe = client.get(f"/collections/{_PROJECT_ID}/sources/formats", headers=_BEARER)
+    assert sources_probe.status_code != 404, (
+        f"/collections/{{collection_id}}/... itself must be a live prefix (sources routes "
+        f"still live there) or the 404s above prove nothing about conversations specifically; "
+        f"got {sources_probe.status_code}: {sources_probe.text}"
+    )
 
 
 async def test_list_conversations_excludes_other_owners_same_org(
@@ -1332,7 +1411,7 @@ def test_a_foreign_collection_no_longer_gates_a_conversation_route(client_factor
     which is NOT EXPRESSIBLE any more: there is no collection segment on a
     conversation route to make foreign. The 403-on-foreign-collection rule
     survives UNTOUCHED for the CONTENT routes -- ``api-endpoints
-    §proyecto-invisible-retorna-403`` and ``GET|POST /projects/{project_id}/sources``
+    §coleccion-invisible-retorna-403`` and ``GET|POST /collections/{collection_id}/sources``
     -- and its own tests keep it there.
 
     What is asserted here instead is the half the retirement rests on: the

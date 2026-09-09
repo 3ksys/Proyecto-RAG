@@ -211,7 +211,7 @@ def test_oversize_upload_stops_draining_at_the_cap(_app_with_overrides: Any) -> 
     status_code, consumed = asyncio.run(
         _drive_asgi(
             _app_with_overrides,
-            path=f"/projects/{_PROJECT_ID}/sources/upload",
+            path=f"/collections/{_PROJECT_ID}/sources/upload",
             headers=headers,
             chunks=chunks,
         )
@@ -258,7 +258,7 @@ def test_oversize_upload_never_instantiates_spooled_temp_file(
     status_code, _consumed = asyncio.run(
         _drive_asgi(
             _app_with_overrides,
-            path=f"/projects/{_PROJECT_ID}/sources/upload",
+            path=f"/collections/{_PROJECT_ID}/sources/upload",
             headers=headers,
             chunks=chunks,
         )
@@ -298,7 +298,7 @@ def test_lying_content_length_does_not_bypass_the_cap(_app_with_overrides: Any) 
     status_code, consumed = asyncio.run(
         _drive_asgi(
             _app_with_overrides,
-            path=f"/projects/{_PROJECT_ID}/sources/upload",
+            path=f"/collections/{_PROJECT_ID}/sources/upload",
             headers=headers,
             chunks=chunks,
         )
@@ -354,7 +354,7 @@ def test_client_disconnect_mid_drain_returns_4xx_not_500(_app_with_overrides: An
     status_code = asyncio.run(
         _drive_asgi_with_receive(
             _app_with_overrides,
-            path=f"/projects/{_PROJECT_ID}/sources/upload",
+            path=f"/collections/{_PROJECT_ID}/sources/upload",
             headers=headers,
             receive=_disconnect_immediately,
         )
@@ -386,7 +386,7 @@ def test_missing_content_type_header_returns_4xx_not_500(_app_with_overrides: An
     status_code, _consumed = asyncio.run(
         _drive_asgi(
             _app_with_overrides,
-            path=f"/projects/{_PROJECT_ID}/sources/upload",
+            path=f"/collections/{_PROJECT_ID}/sources/upload",
             headers=headers,
             chunks=[b"irrelevant body bytes, never parsed as multipart"],
         )

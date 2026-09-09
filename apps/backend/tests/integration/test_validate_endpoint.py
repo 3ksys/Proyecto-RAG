@@ -417,7 +417,7 @@ def test_validate_endpoint_returns_401_without_jwt(
     try:
         resp = client.post(
             "/validate/test-case",
-            json={"project_id": str(uuid.uuid4()), "test_case": {"steps": []}},
+            json={"collection_id": str(uuid.uuid4()), "test_case": {"steps": []}},
         )
     finally:
         app.dependency_overrides.clear()
@@ -473,7 +473,7 @@ def test_validate_endpoint_returns_403_for_member_with_write_capability(
     try:
         resp = client.post(
             "/validate/test-case",
-            json={"project_id": proj_a, "test_case": {"steps": []}},
+            json={"collection_id": proj_a, "test_case": {"steps": []}},
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:
@@ -514,7 +514,7 @@ def test_validate_endpoint_returns_422_for_non_dict_test_case(
     try:
         resp = client.post(
             "/validate/test-case",
-            json={"project_id": proj_a, "test_case": "not a dict — should be 422"},
+            json={"collection_id": proj_a, "test_case": "not a dict — should be 422"},
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:
@@ -556,7 +556,7 @@ def test_validate_endpoint_returns_200_for_admin_subject(
         resp = client.post(
             "/validate/test-case",
             json={
-                "project_id": proj_a,
+                "collection_id": proj_a,
                 "test_case": {"title": "Login test", "steps": ["Open browser"]},
             },
             headers={"Authorization": f"Bearer {token}"},
@@ -625,7 +625,7 @@ def test_validate_endpoint_calls_set_tenant_guc_before_use_case(
         ):
             resp = client.post(
                 "/validate/test-case",
-                json={"project_id": proj_a, "test_case": {"title": "GUC order test"}},
+                json={"collection_id": proj_a, "test_case": {"title": "GUC order test"}},
                 headers={"Authorization": f"Bearer {token}"},
             )
     finally:
@@ -673,7 +673,7 @@ def test_validate_endpoint_rls_org_a_cannot_see_org_b_chunks(
     try:
         resp = client.post(
             "/validate/test-case",
-            json={"project_id": proj_a, "test_case": {"title": "RLS test"}},
+            json={"collection_id": proj_a, "test_case": {"title": "RLS test"}},
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:

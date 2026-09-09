@@ -333,7 +333,7 @@ async def query_knowledge_base(
                         # sensitivity levels — so choosing one to store here
                         # would be the "lying row" ADR-040 rejected. The scope
                         # below is the honest one.
-                        project_id=None,
+                        collection_id=None,
                         owner_user_id=claims.sub,
                         title=derive_title(body.question),
                         # Both are DB-generated and NOT persisted from here; the

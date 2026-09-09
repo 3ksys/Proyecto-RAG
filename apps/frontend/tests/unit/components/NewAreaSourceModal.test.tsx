@@ -11,7 +11,7 @@
  *
  * "Área + Tipo de carpeta" resuelve a EXACTAMENTE una colección (`GET
  * /areas/{area_id}`'s `folders[].id` === `collection_id`), de donde sale el
- * `project_id` de `POST /projects/{project_id}/sources/upload`
+ * `collection_id` de `POST /collections/{collection_id}/sources/upload`
  * (`useUploadSource`). El backend NO cambia — este componente compone
  * `useAreas` + `useAreaDetail` + `useUploadSource`.
  *
@@ -21,7 +21,7 @@
  *   test_new_area_source_modal_submit_disabled_until_area_folder_and_file_are_set
  *   test_new_area_source_modal_rejects_a_non_csv_file
  *   test_new_area_source_modal_rejects_a_file_over_5mb
- *   test_new_area_source_modal_submits_with_the_folder_id_as_project_id
+ *   test_new_area_source_modal_submits_with_the_folder_id_as_collection_id
  *   test_new_area_source_modal_shows_an_error_message_on_upload_failure
  */
 
@@ -154,7 +154,7 @@ describe("NewAreaSourceModal", () => {
     expect(screen.getByRole("button", { name: /crear fuente/i })).toBeDisabled();
   });
 
-  it("test_new_area_source_modal_submits_with_the_folder_id_as_project_id", async () => {
+  it("test_new_area_source_modal_submits_with_the_folder_id_as_collection_id", async () => {
     const user = userEvent.setup();
     const onOpenChange = vi.fn();
     vi.mocked(useAreaDetail).mockReturnValue({
@@ -175,7 +175,7 @@ describe("NewAreaSourceModal", () => {
     await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
     expect(mutateAsync).toHaveBeenCalledWith(
       expect.objectContaining({
-        project_id: "col-r",
+        collection_id: "col-r",
         name: "clientes.csv",
         content_type: "text/csv",
       })

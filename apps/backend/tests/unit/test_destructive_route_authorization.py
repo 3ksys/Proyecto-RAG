@@ -110,7 +110,7 @@ class Containment(NamedTuple):
 #: and nobody decided anything. A new route MUST be added here in the same
 #: change that creates it.
 DESTRUCTIVE_ROUTE_INVENTORY: dict[tuple[str, str], Containment] = {
-    ("DELETE", "/projects/{project_id}/sources/{source_id}"): Containment(
+    ("DELETE", "/collections/{collection_id}/sources/{source_id}"): Containment(
         mechanism=CAPABILITY,
         destroys_rows=True,
         why=(

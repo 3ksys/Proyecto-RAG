@@ -77,7 +77,7 @@ async def get_current_claims(
 
     Use as a dependency on every protected endpoint::
 
-        @router.get("/projects/{pid}")
+        @router.get("/collections/{pid}")
         async def list(claims: Claims = Depends(get_current_claims)): ...
 
     identity-authz-and-areas (design §3): the token now proves ONLY "who is

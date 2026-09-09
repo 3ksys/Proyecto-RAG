@@ -1,17 +1,20 @@
-"""Router for GET /projects: name+id de cada COLECCION del acceso resuelto.
+"""Router for GET /collections: name+id de cada COLECCION del acceso resuelto.
 
 Dos correcciones sobre lo que esta linea decia antes — "returns name+id for
 projects in the token claims" — y las dos importaban:
 
 * LA FUENTE NO ES EL TOKEN. Es ``AccessProfile.collection_ids``, resuelto en
   Postgres por request (ADR-038). Leia ``claims.project_ids`` hasta PR2b; el
-  docstring de ``list_projects`` ya contaba el cambio y por que no podia
+  docstring de ``list_collections`` ya contaba el cambio y por que no podia
   esperar a 2b.4, mientras esta linea seguia anunciando la fuente vieja.
 * NO SON "projects". El SQL de abajo consulta ``collections``, y desde PR4
   ``project`` nombra OTRA cosa en este backend (``personal_projects``, el
-  agrupador personal). La ruta sigue siendo ``/projects`` porque renombrarla es
-  la Decision 5, todavia abierta — el path es lo unico que quedo con el nombre
-  viejo, no el contenido.
+  agrupador personal). La ruta era ``/projects`` porque renombrarla era la
+  Decision 5 — ADR-040 rename-restante (esta PR3a) la resuelve: la ruta, el
+  handler, el modelo de respuesta y el tag OpenAPI pasan a "colección". El
+  MODULO se queda con este nombre de archivo (``projects.py``) por ahora:
+  renombrar el archivo es un cambio de import path sin beneficio funcional,
+  fuera del alcance de esta PR.
 """
 
 from __future__ import annotations
@@ -33,22 +36,22 @@ from mobeats_kb.ports.identity_port import AccessProfile
 router = APIRouter()
 
 
-class ProjectInfo(BaseModel):
+class CollectionInfo(BaseModel):
     id: str
     name: str
 
 
 @router.get(
-    "/projects",
-    response_model=list[ProjectInfo],
-    summary="List projects accessible to the current user",
-    tags=["projects"],
+    "/collections",
+    response_model=list[CollectionInfo],
+    summary="List collections accessible to the current user",
+    tags=["collections"],
 )
-async def list_projects(
+async def list_collections(
     claims: Claims = Depends(get_current_claims),
     access: AccessProfile = Depends(get_current_access_profile),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
-) -> list[ProjectInfo]:
+) -> list[CollectionInfo]:
     """Return id + name for each collection in the caller's RESOLVED access set.
 
     PR2b: leia ``claims.project_ids``, o sea el conjunto que el token cargaba.
@@ -77,4 +80,4 @@ async def list_projects(
             )
             rows = result.fetchall()
 
-    return [ProjectInfo(id=str(row[0]), name=str(row[1])) for row in rows]
+    return [CollectionInfo(id=str(row[0]), name=str(row[1])) for row in rows]

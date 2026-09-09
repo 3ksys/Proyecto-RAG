@@ -65,7 +65,7 @@ def test_an_area_scope_carries_its_area() -> None:
 
 def test_an_area_scope_with_a_falsy_area_id_is_rejected() -> None:
     """Una identidad falsy es INVALIDA, no "ausente" — misma postura que
-    ``_resolve_project_id`` le da a ``project_id=""``.
+    ``_resolve_collection_id`` le da a ``collection_id=""``.
 
     Sin esta guarda, ``ConversationScope.area("")`` produciria un scope que se
     lee como de area y no nombra ninguna, o sea la ausencia disfrazada de valor

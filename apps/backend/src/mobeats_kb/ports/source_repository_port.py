@@ -56,7 +56,7 @@ class ActiveSourceRef:
     """Row data returned by ``find_active_by_name()`` (source-duplicate-detection).
 
     Represents the FIRST active (``deleted_at IS NULL``) row whose name matches
-    the lookup's normalized comparison (design.md D1) within a project, when at
+    the lookup's normalized comparison (design.md D1) within a collection, when at
     least one such row exists. Because there is no unique constraint on
     ``sources.name`` (design.md D2 — no retroactive dedup, no DB migration in
     this iteration), MORE than one row can match; ``id``/``name``/``source_type``/
@@ -141,7 +141,7 @@ class SourceRepositoryPort(abc.ABC):
         """
 
     @abc.abstractmethod
-    async def soft_delete(self, source_id: str, project_id: str) -> DeletedSourceRef | None:
+    async def soft_delete(self, source_id: str, collection_id: str) -> DeletedSourceRef | None:
         """Soft-delete a source: ``deleted_at = COALESCE(deleted_at, now())``.
 
         Deliberately NO ``AND deleted_at IS NULL`` guard (design.md D6): a
@@ -154,16 +154,16 @@ class SourceRepositoryPort(abc.ABC):
 
         Implementations MUST run inside an already-open transaction with the
         tenant GUC already set (same contract as ``insert()``) — the caller
-        owns the transaction lifecycle. ``project_id`` is part of the WHERE
+        owns the transaction lifecycle. ``collection_id`` is part of the WHERE
         clause (defense in depth alongside RLS) so the RETURNING clause only
-        ever exposes a row from the caller's own project.
+        ever exposes a row from the caller's own collection.
 
         Args:
             source_id: UUID string of the source to soft-delete.
-            project_id: UUID string of the project the caller is scoped to.
+            collection_id: UUID string of the collection the caller is scoped to.
 
         Returns:
-            ``DeletedSourceRef`` if a row matched (id AND project_id), else
+            ``DeletedSourceRef`` if a row matched (id AND collection_id), else
             ``None`` — the caller maps that to 404 (unknown or foreign source).
             ``DeletedSourceRef.id`` is the row's OWN canonical id (``id::text``,
             RETURNING) — RISK-001 correction: the caller MUST use it, not the
@@ -176,11 +176,11 @@ class SourceRepositoryPort(abc.ABC):
         """
 
     @abc.abstractmethod
-    async def find_active_by_name(self, project_id: str, name: str) -> ActiveSourceRef | None:
+    async def find_active_by_name(self, collection_id: str, name: str) -> ActiveSourceRef | None:
         """Return the deterministically-chosen active source matching ``name``.
 
         source-duplicate-detection design.md D1/D2. The match is:
-          - Scoped to ``project_id`` (never cross-project).
+          - Scoped to ``collection_id`` (never cross-collection).
           - Case-insensitive and trim-insensitive
             (``lower(btrim(..., <explicit whitespace set>))`` on BOTH sides of
             the comparison — design.md D1: the SAME SQL expression is the ONLY
@@ -206,7 +206,7 @@ class SourceRepositoryPort(abc.ABC):
             never a duplicate.
           - Deterministic when MORE than one row matches:
             ``ORDER BY created_at ASC, id ASC LIMIT 1``. There is NO unique
-            constraint on ``(project_id, name)`` (accepted limitation, rule
+            constraint on ``(collection_id, name)`` (accepted limitation, rule
             7 — this iteration does not add a DB migration or a retroactive
             dedup pass), so duplicate rows can already exist; without a
             total order the row returned here could differ between the
@@ -228,27 +228,27 @@ class SourceRepositoryPort(abc.ABC):
         change resolves.
 
         Args:
-            project_id: UUID string of the project to scope the search to.
+            collection_id: UUID string of the collection to scope the search to.
             name: The candidate name, as typed by the caller (untrimmed,
                 any case) — normalization happens entirely in SQL.
 
         Returns:
             ``ActiveSourceRef`` for the matched row, or ``None`` when no
-            active source in this project matches.
+            active source in this collection matches.
         """
 
     @abc.abstractmethod
     async def repoint_manual_payload(
         self,
         source_id: str,
-        project_id: str,
+        collection_id: str,
         storage_key: str,
         config: dict[str, object],
     ) -> str | None:
         """Repoint an existing ``manual`` source's payload for an overwrite (design.md D8).
 
         ``UPDATE sources SET storage_key = ..., config = ..., status = 'queued'
-        WHERE id = :id AND project_id = :pid AND deleted_at IS NULL AND
+        WHERE id = :id AND collection_id = :collection_id AND deleted_at IS NULL AND
         source_type = 'manual' RETURNING id::text`` — the SECOND, commit-time
         validation of an overwrite (design.md D7's caller-supplied-id check is
         the FIRST, pre-upload one). This is the ONLY router-owned write to
@@ -290,7 +290,7 @@ class SourceRepositoryPort(abc.ABC):
             source_id: Canonical id of the row to repoint — ALWAYS the id read
                 back from ``ActiveSourceRef``/D7's validated match, NEVER the
                 raw client-supplied ``overwrite_source_id`` string (I-DUP-4).
-            project_id: UUID string of the project to scope the WHERE to
+            collection_id: UUID string of the collection to scope the WHERE to
                 (defense in depth alongside RLS).
             storage_key: The NEW raw-bucket key the fresh bytes were just
                 written to (``put_object`` already succeeded when this runs —
@@ -303,6 +303,6 @@ class SourceRepositoryPort(abc.ABC):
             The row's own ``id::text`` (always equal to ``source_id`` when a
             row matched — RETURNING, never echoed) if exactly one row was
             repointed, or ``None`` when the WHERE clause matched zero rows
-            (the row died in between: soft-deleted, moved project, or its
+            (the row died in between: soft-deleted, moved collection, or its
             ``source_type`` changed).
         """

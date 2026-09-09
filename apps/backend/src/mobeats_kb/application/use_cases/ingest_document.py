@@ -36,7 +36,7 @@ from mobeats_kb.application.services.text_sanitization import sanitize_text
 from mobeats_kb.application.services.upload_policy import build_raw_storage_key
 from mobeats_kb.domain.entities.chunk import Chunk
 from mobeats_kb.domain.value_objects.enums import SourceType
-from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, SourceId
+from mobeats_kb.domain.value_objects.ids import ChunkId, CollectionId, OrgId, SourceId
 from mobeats_kb.ports.chunk_repository_port import ChunkRepositoryPort
 from mobeats_kb.ports.search_port import COLLECTION_FILTER_FIELD, DEFAULT_INDEX
 from mobeats_kb.ports.storage_port import StoragePort
@@ -321,7 +321,7 @@ class IngestDocumentUseCase:
         # Step 6 — materialise Chunk entities (embedding=None in B3)
         now = datetime.now(tz=UTC)
         org_id_vo = OrgId(value=org_id)
-        project_id_vo = ProjectId(value=project_id)
+        project_id_vo = CollectionId(value=project_id)
         source_id_vo = SourceId(value=source_id)
         source_type_vo = SourceType(source_type)
 

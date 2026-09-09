@@ -97,9 +97,14 @@ describe("useConversationTurns", () => {
     expect(apiClient).toHaveBeenCalledWith("/conversations/conv-1");
     // A3: the URL MUST NOT carry a collection segment. Asserting the exact
     // string already covers it, and this second assertion says WHY out loud so
-    // a future edit that reintroduces `/projects/` reads as a regression rather
-    // than as a fixture detail.
-    expect(vi.mocked(apiClient).mock.calls[0][0]).not.toContain("/projects/");
+    // a future edit that reintroduces `/collections/` reads as a regression
+    // rather than as a fixture detail.
+    //
+    // VACUOUS-GUARD FIX (adr-040-rename-restante): `/collections/` is the real
+    // collection prefix post-rename (it used to be `/projects/`, which is now
+    // a personal-project frontend route, never a collection URL) — checking
+    // the old literal here would pass no matter what this hook built.
+    expect(vi.mocked(apiClient).mock.calls[0][0]).not.toContain("/collections/");
   });
 
   it("test_use_conversation_turns_disabled_when_conversation_id_is_null", async () => {

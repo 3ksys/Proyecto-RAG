@@ -8,7 +8,7 @@
  * THE `projectId` IS GONE, AND IT IS NOT OPTIONAL EITHER (conversation-endpoints
  * Addendum 3). The route lost its collection segment because there was no legal
  * value for it: a titleholder whose authorized set is empty — §5.3's Miembro,
- * correctly provisioned — has no project to name and `GET /projects` returns
+ * correctly provisioned — has no project to name and `GET /collections` returns
  * none. Removing the parameter turns every stale call site into a compile
  * error; leaving it optional would let the defect survive the fix.
  *

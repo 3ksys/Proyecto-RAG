@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from mobeats_kb.ports.source_repository_port import ActiveSourceRef, SourceRepositoryPort
 
 # design.md D5: bounded loop, " (2)".." (100)" — 99 candidates. Unbounded would
-# let a pathological project (someone scripting collisions) turn one create
+# let a pathological collection (someone scripting collisions) turn one create
 # request into an unbounded number of duplicate-lookup queries.
 _FIRST_SUFFIX = 2
 _LAST_SUFFIX = 100
@@ -138,7 +138,7 @@ def resolve_overwrite_target(conflicting: ActiveSourceRef | None, overwrite_sour
     """Fail-closed validation of a client-supplied overwrite intention (D7).
 
     PURE and SYNCHRONOUS — no I/O. ``conflicting`` is the row
-    ``find_active_by_name(project_id, name)`` ALREADY returned in the SAME
+    ``find_active_by_name(collection_id, name)`` ALREADY returned in the SAME
     transaction the caller (the router) is inside (design.md's flow diagram:
     "find_active_by_name -> hit con overwrite_source_id -> validar D7"). This
     function does NOT re-query — reusing the already-fetched row is what
@@ -153,7 +153,7 @@ def resolve_overwrite_target(conflicting: ActiveSourceRef | None, overwrite_sour
          same defensive pattern as ``api/routers/sources.py``'s
          ``delete_source`` path-parameter canonicalization).
       2. ``conflicting`` MUST NOT be ``None`` — the client says "overwrite
-         THIS name's existing source", but no active source in this project
+         THIS name's existing source", but no active source in this collection
          matches that name (any more) to overwrite.
       3. ``conflicting.source_type`` MUST be ``"manual"`` — overwrite is
          scoped exclusively to manual/manual (design.md D6, decision 4); a
@@ -161,7 +161,7 @@ def resolve_overwrite_target(conflicting: ActiveSourceRef | None, overwrite_sour
          safely repoint.
       4. The canonicalized ``overwrite_source_id`` MUST equal
          ``conflicting.id`` — the id the client sent must name the SAME row
-         ``find_active_by_name`` (project-scoped, name-scoped) authoritatively
+         ``find_active_by_name`` (collection-scoped, name-scoped) authoritatively
          resolved, never an id merely syntactically valid.
 
     ``deleted_at IS NULL`` is NOT re-checked here — ``find_active_by_name``'s
@@ -173,7 +173,7 @@ def resolve_overwrite_target(conflicting: ActiveSourceRef | None, overwrite_sour
 
     Args:
         conflicting: The row ``find_active_by_name`` returned for this
-            request's ``(project_id, name)``, or ``None`` when no active
+            request's ``(collection_id, name)``, or ``None`` when no active
             source matches.
         overwrite_source_id: The RAW, UNTRUSTED string the client sent —
             never assumed to be a canonical UUID, never assumed to reference
@@ -204,7 +204,7 @@ def resolve_overwrite_target(conflicting: ActiveSourceRef | None, overwrite_sour
 
 
 async def suggest_available_name(
-    repo: SourceRepositoryPort, project_id: str, base: str
+    repo: SourceRepositoryPort, collection_id: str, base: str
 ) -> str | None:
     """Return the first free ``"<base> (N)"`` candidate, N in 2..100, else ``None``.
 
@@ -252,7 +252,7 @@ async def suggest_available_name(
         repo: The SAME repository the caller's transaction already has open
             (already-set tenant GUC — same contract as every other
             ``SourceRepositoryPort`` method).
-        project_id: UUID string of the project to scope candidates to.
+        collection_id: UUID string of the collection to scope candidates to.
         base: The name that conflicted (untrimmed is fine — see above).
 
     Returns:
@@ -264,7 +264,7 @@ async def suggest_available_name(
     trimmed_base = base.strip()
     for suffix in range(_FIRST_SUFFIX, _LAST_SUFFIX + 1):
         candidate = f"{trimmed_base} ({suffix})"
-        existing = await repo.find_active_by_name(project_id, candidate)
+        existing = await repo.find_active_by_name(collection_id, candidate)
         if existing is None:
             return candidate
     return None

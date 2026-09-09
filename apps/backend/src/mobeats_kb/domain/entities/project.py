@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId
+from mobeats_kb.domain.value_objects.ids import CollectionId, OrgId
 
 
 @dataclass(frozen=True)
@@ -16,7 +16,7 @@ class Project:
     multi-tenant isolation at the domain level (design §2.4).
     """
 
-    id: ProjectId
+    id: CollectionId
     org_id: OrgId
     name: str
     description: str

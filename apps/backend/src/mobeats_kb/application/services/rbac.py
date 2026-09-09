@@ -131,7 +131,7 @@ class RbacService:
         Tres endpoints existentes no tienen NINGUN permiso nombrado al que
         migrar, porque ninguno de los 11 del requerimiento los cubre:
 
-        - ``DELETE /projects/{id}/sources/{id}``: los 5 de plataforma llegan a
+        - ``DELETE /collections/{id}/sources/{id}``: los 5 de plataforma llegan a
           "agregar/desactivar fuentes **propias**" — "desactivar" no es "borrar"
           y "propias" no es "ajenas"; los 6 de administracion no mencionan
           fuentes. `api-endpoints §delete-source-action-delete-tier` resuelve el

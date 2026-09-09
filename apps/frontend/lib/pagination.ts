@@ -3,7 +3,7 @@
  *
  * Figma migration ledger C.1 ("Gestion de fuentes - page",
  * openspec/metrics/figma-migration-ledger.json batch C). `GET
- * /projects/{project_id}/sources` has no `limit`/`offset` — verified against
+ * /collections/{collection_id}/sources` has no `limit`/`offset` — verified against
  * `apps/backend/.../api/routers/sources.py` (exactly 5 routes: create,
  * upload, list, formats, delete; none paginated) — so the Figma table's
  * pagination happens entirely CLIENT-SIDE over the real, already-fetched

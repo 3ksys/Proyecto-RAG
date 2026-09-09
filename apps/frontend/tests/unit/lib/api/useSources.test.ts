@@ -1,8 +1,8 @@
 /**
  * useSources.test.ts — Strict TDD (RED first, then GREEN via T2-09).
  *
- * Tests: GET /projects/{projectId}/sources via apiClient;
- * mirrors useProjects pattern.
+ * Tests: GET /collections/{collectionId}/sources via apiClient;
+ * mirrors useCollections pattern.
  * Spec: R-DP-01 through R-DP-06 (useSources hook contract).
  *
  * Tasks: T2-08 (RED), T2-09 (IMPL makes this GREEN).
@@ -62,7 +62,7 @@ const MOCK_SOURCES: SourceSummary[] = [
 // Tests
 // ---------------------------------------------------------------------------
 
-describe("useSources — HTTP contract (mirrors useProjects)", () => {
+describe("useSources — HTTP contract (mirrors useCollections)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -81,7 +81,7 @@ describe("useSources — HTTP contract (mirrors useProjects)", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
     expect(result.current.data).toEqual(MOCK_SOURCES);
-    expect(apiClient).toHaveBeenCalledWith("/projects/proj-1/sources");
+    expect(apiClient).toHaveBeenCalledWith("/collections/proj-1/sources");
   });
 
   // Scenario: returns empty array when backend returns empty sources list
@@ -117,7 +117,7 @@ describe("useSources — HTTP contract (mirrors useProjects)", () => {
     expect(result.current.error).toBeDefined();
   });
 
-  // Scenario: disabled (enabled:false) when projectId is null — no HTTP call
+  // Scenario: disabled (enabled:false) when collectionId is null — no HTTP call
   // _Verificación vitest:_ test_use_sources_disabled_when_no_project_id
   it("test_use_sources_disabled_when_no_project_id", async () => {
     const { apiClient } = await import("@/lib/api/client");
@@ -136,7 +136,7 @@ describe("useSources — HTTP contract (mirrors useProjects)", () => {
     expect(apiClient).not.toHaveBeenCalled();
   });
 
-  // Scenario: query key includes projectId for cache isolation
+  // Scenario: query key includes collectionId for cache isolation
   // _Verificación vitest:_ test_use_sources_query_key_includes_project_id
   it("test_use_sources_query_key_includes_project_id", async () => {
     const { apiClient } = await import("@/lib/api/client");
@@ -154,7 +154,7 @@ describe("useSources — HTTP contract (mirrors useProjects)", () => {
     await waitFor(() => expect(r1.current.isSuccess).toBe(true));
     await waitFor(() => expect(r2.current.isSuccess).toBe(true));
 
-    expect(apiClient).toHaveBeenCalledWith("/projects/proj-A/sources");
-    expect(apiClient).toHaveBeenCalledWith("/projects/proj-B/sources");
+    expect(apiClient).toHaveBeenCalledWith("/collections/proj-A/sources");
+    expect(apiClient).toHaveBeenCalledWith("/collections/proj-B/sources");
   });
 });

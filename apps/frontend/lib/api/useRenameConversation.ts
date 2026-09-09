@@ -11,7 +11,7 @@
  * IS NOT LEFT OPTIONAL. The route lost its collection segment because there was
  * no legal value for it: a titleholder whose authorized set is empty — §5.3's
  * Miembro, correctly provisioned and with an Area and a Level — has no project
- * to name, and `GET /projects` returns none. Removing the parameter turns every
+ * to name, and `GET /collections` returns none. Removing the parameter turns every
  * stale call site into a compile error, which is the cheapest lever available
  * here; leaving it optional would let the arrangement that produced the defect
  * survive the fix.

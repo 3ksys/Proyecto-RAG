@@ -208,7 +208,7 @@ _ORG_HAS_ANY_CONTENT_GRANT_SQL = sa.text(
 # `collection_ids` de la interseccion con las colecciones CLASIFICADAS), asi
 # que "grants no vacios + cero colecciones" es alcanzable, y su docstring lo
 # declara estado legal de primera clase. Observable: `POST /query` responde 200
-# con 0 chunks y `GET /projects` devuelve []. Cero logs, cero movimiento en la
+# con 0 chunks y `GET /collections` devuelve []. Cero logs, cero movimiento en la
 # tasa de error, y todo el corpus previo desaparecido.
 #
 #   `org_has_no_classified_collections`

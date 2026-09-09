@@ -33,10 +33,10 @@
  * client-side over data already fetched; the frame's "Estado" dropdown now
  * lives in the table column instead (see above).
  *
- * "Proyecto" dropdown: reuses `ProjectSelector` UNCHANGED (pure, already
- * tested, `ProjectSelector.test.tsx` is one of the 8 pinned files). Renders
+ * "Proyecto" dropdown: reuses `CollectionSelector` UNCHANGED (pure, already
+ * tested, `CollectionSelector.test.tsx` is one of the 8 pinned files). Renders
  * it as a real, working PROJECT SWITCHER rather than a decorative disabled
- * field: `GET /projects/{project_id}/sources` is per-project by path, so
+ * field: `GET /collections/{collection_id}/sources` is per-collection by path, so
  * there is no cross-project list a "filter" could narrow — but switching
  * the active project is real, already-shipped capability (the OLD page's
  * own selector), and reusing it here is strictly more honest than a control
@@ -48,13 +48,13 @@
  * the "Secondary"/"On Secondary" ROLE pair, which maps to `--accent`/
  * `--accent-foreground` here, NOT `--secondary` despite the token's name.
  *
- * PURE: no hooks, no store reads, no HTTP calls. `onProjectSelect` /
+ * PURE: no hooks, no store reads, no HTTP calls. `onCollectionSelect` /
  * `onSearchChange` / `onNewSourceClick` are all caller-supplied callbacks —
  * this component owns no state.
  */
 
 import { Plus, Search } from "lucide-react";
-import { ProjectSelector } from "@/components/molecules/ProjectSelector";
+import { CollectionSelector } from "@/components/molecules/CollectionSelector";
 
 /**
  * The one place this copy is written. It is BOTH the placeholder and the
@@ -67,20 +67,20 @@ export interface SourcesFilterBarProps {
   /** The GLOBAL search term — matches name, format, type and status labels. */
   searchValue: string;
   onSearchChange: (value: string) => void;
-  projectIds: string[];
-  activeProjectId: string | null;
-  projectNames?: Record<string, string>;
-  onProjectSelect: (id: string) => void;
+  collectionIds: string[];
+  activeCollectionId: string | null;
+  collectionNames?: Record<string, string>;
+  onCollectionSelect: (id: string) => void;
   onNewSourceClick: () => void;
 }
 
 export function SourcesFilterBar({
   searchValue,
   onSearchChange,
-  projectIds,
-  activeProjectId,
-  projectNames,
-  onProjectSelect,
+  collectionIds,
+  activeCollectionId,
+  collectionNames,
+  onCollectionSelect,
   onNewSourceClick,
 }: SourcesFilterBarProps) {
   return (
@@ -107,11 +107,11 @@ export function SourcesFilterBar({
         {/* Proyecto — real project switcher, see module docstring. */}
         <div className="flex flex-col gap-1">
           <span className="text-xs text-muted-foreground">Proyecto</span>
-          <ProjectSelector
-            projectIds={projectIds}
-            activeProjectId={activeProjectId}
-            onSelect={onProjectSelect}
-            projectNames={projectNames}
+          <CollectionSelector
+            collectionIds={collectionIds}
+            activeCollectionId={activeCollectionId}
+            onSelect={onCollectionSelect}
+            collectionNames={collectionNames}
           />
         </div>
 

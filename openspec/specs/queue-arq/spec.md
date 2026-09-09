@@ -14,7 +14,7 @@
 | Change | `bloque-3-api-ingesta` |
 | Tarea roadmap | B3.3 + B3.4 |
 | Trazabilidad proposal | §What Changes §3 "Cola Arq sobre Valkey + dead-letter" + §4 "QueuePort + adaptador de cola"; §Riesgos R4 (fail-open en la cola) |
-| Decisiones resueltas | AD-008: Arq (async, Redis-native) sobre Valkey; dead-letter explícito tras N reintentos; `QueuePort` es el único contrato que el dominio/aplicación conoce; `ArqQueueAdapter` vive en `infrastructure/adapters/queue/`; el job lleva `org_id` + `project_id` como tenant context |
+| Decisiones resueltas | AD-008: Arq (async, Redis-native) sobre Valkey; dead-letter explícito tras N reintentos; `QueuePort` es el único contrato que el dominio/aplicación conoce; `ArqQueueAdapter` vive en `infrastructure/adapters/queue/`; el job lleva `org_id` + `project_ids` (lista) como tenant context |
 | ADR relacionados | ADR-008 (Arq sobre Valkey), ADR-016 (Valkey protocolo Redis) |
 | Archivos afectados | `apps/backend/src/mobeats_kb/infrastructure/adapters/queue/arq_adapter.py` (nuevo), `apps/backend/src/mobeats_kb/infrastructure/workers/` (nuevo) |
 | Depende de | B1 (Valkey corriendo en `mobeats-kb-valkey`), B3.0 (gate) |
@@ -98,18 +98,42 @@ MUST existir un worker base Arq que procese jobs con retry automático con backo
 
 ### Requirement: tenant-context-en-el-job
 
-Cada job encolado por B3 (específicamente el job de ingesta) MUST llevar el tenant context (`org_id`, `project_id`) como parte del payload. El worker MUST recibir y poder usar ese context (para invocar la capa de persistencia con RLS correcto en el worker).
+Cada job encolado por B3 (específicamente el job de ingesta) MUST llevar el tenant context (`org_id`, `project_ids`) como parte del payload. `project_ids` MUST ser una lista de strings UUID (no un string singular) — el payload real siempre encola exactamente una colección hoy (`[collection_id]`), pero la forma de la clave es plural desde su introducción y no se renombra: hacerlo rompería jobs ya encolados en Valkey al momento del deploy. El worker MUST recibir y poder usar ese context (para invocar la capa de persistencia con RLS correcto en el worker).
 
-#### Scenario: payload del job incluye org_id y project_id
+#### Scenario: payload del job incluye org_id y project_ids
 
-- **GIVEN** un endpoint `POST /projects/{id}/sources` que encola un job de ingesta
+- **GIVEN** un endpoint `POST /collections/{id}/sources` que encola un job de ingesta
 - **WHEN** se hace la request y se inspecciona el payload del job en Valkey
-- **THEN** el payload contiene `org_id` y `project_id` como strings UUID
+- **THEN** el payload contiene `org_id` (string UUID) y `project_ids` (lista de strings UUID)
 - _Verificación pytest:_ `test_ingestion_job_payload_has_tenant_context` — enqueue + inspect Valkey key; assert keys presentes
 
-#### Scenario: worker de ingesta recibe org_id y project_id del payload
+#### Scenario: worker de ingesta recibe org_id y project_ids del payload
 
-- **GIVEN** un job con payload `{"source_id": "...", "org_id": "<uuid>", "project_id": "<uuid>"}`
+- **GIVEN** un job con payload `{"source_id": "...", "org_id": "<uuid>", "project_ids": ["<uuid>"]}`
 - **WHEN** el worker procesa el job
-- **THEN** el handler del worker puede acceder a `ctx["job_payload"]["org_id"]` y `ctx["job_payload"]["project_id"]`
+- **THEN** el handler del worker puede acceder a `ctx["job_payload"]["org_id"]` y `ctx["job_payload"]["project_ids"]`
 - _Verificación pytest:_ `test_worker_receives_tenant_context_from_payload`
+
+---
+
+### Requirement: la-clave-de-payload-de-coleccion-no-se-renombra-en-la-cola
+
+(Agregado por `adr-040-rename-restante`.)
+
+El payload del job de ingesta MUST seguir llevando el/los identificador(es) de colección de tenant
+bajo la clave literal `project_id`/`project_ids` — el nombre de campo NO sigue el rename
+HTTP/código de ADR-040. El worker MUST seguir leyendo esa clave sin cambio. Ningún handler ni test
+posterior a este cambio MUST introducir `collection_id`/`collection_ids` como clave del payload de
+cola: jobs ya encolados en Valkey al momento del deploy dejarían de parsear.
+
+#### Scenario: un job encolado antes de este cambio sigue parseando después de desplegarlo
+
+- **GIVEN** un job en Valkey con payload `{"source_id": "...", "org_id": "...", "project_ids": [...]}`
+  encolado con el código previo a ADR-040
+- **WHEN** el worker actualizado por este cambio lo procesa
+- **THEN** el worker lee `project_id`/`project_ids` exactamente igual que antes y completa el job
+- _Verificación pytest:_ `test_worker_still_parses_pre_rename_job_payload_key`
+  (`tests/integration/test_queue_arq.py:512`) — verifica por firma que `ingest_source` y
+  `run_ingest_source` siguen aceptando `project_ids` y que ninguna introdujo
+  `collection_id`/`collection_ids`, y que un payload pre-rename bindea de verdad. Confirmado en las
+  dos direcciones: verde sobre el código real, rojo al renombrar el kwarg a `collection_ids`.

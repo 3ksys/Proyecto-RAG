@@ -43,7 +43,7 @@ describe("roleLabel — el sujeto ADMIN", () => {
 
   it("la etiqueta del Admin no depende de la colección activa", () => {
     // La semantica project-scoped murio con el enum: un Nivel es del AREA. Se
-    // pasan dos valores distintos de `activeProjectId` y la etiqueta no cambia.
+    // pasan dos valores distintos de `activeCollectionId` y la etiqueta no cambia.
     const claims = makeClaims({ is_admin: true });
     expect(roleLabel(claims, "p-1")).toBe("Administrador");
     expect(roleLabel(claims, "p-9")).toBe("Administrador");

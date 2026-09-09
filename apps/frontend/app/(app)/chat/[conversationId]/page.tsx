@@ -7,7 +7,7 @@
  * (`bare-chat-resumes-latest-conversation`, unmodified, belongs to bare `/chat` only).
  *
  * Client component: mirrors `chat/page.tsx`'s auth/project-selector shell verbatim
- * (same claims -> activeProjectId resolution, same single-QueryClient-for-app note
+ * (same claims -> activeCollectionId resolution, same single-QueryClient-for-app note
  * below) so the two routes present identically — they differ ONLY in how each
  * resolves `ChatPanel.conversationId`: this one from the dynamic route segment, that
  * one from resume-latest or `?new=1`. Kept self-contained rather than factored into a
@@ -18,7 +18,7 @@
  * invariant `chat/page.tsx` already honours (chat-route-single-column-without-two-
  * pane-layout, MODIFIED in this slice to name this route too).
  *
- * A5: mounts `ChatPanel` whether or not an `activeProjectId` exists — see
+ * A5: mounts `ChatPanel` whether or not an `activeCollectionId` exists — see
  * `chat/page.tsx`'s header for the full argument, which this route mirrors verbatim
  * along with the rest of the shell.
  *
@@ -31,10 +31,10 @@
 
 "use client";
 
-import { projectStore, useActiveProjectId } from "@/stores/projectStore";
-import { ProjectSelector } from "@/components/molecules/ProjectSelector";
+import { collectionStore, useActiveCollectionId } from "@/stores/collectionStore";
+import { CollectionSelector } from "@/components/molecules/CollectionSelector";
 import { ChatPanel } from "@/components/organisms/ChatPanel";
-import { useProjects } from "@/lib/api/useProjects";
+import { useCollections } from "@/lib/api/useCollections";
 import { useEffect } from "react";
 
 interface ChatConversationPageProps {
@@ -50,30 +50,30 @@ export default function ChatConversationPage({ params }: ChatConversationPagePro
 }
 
 function ChatConversationPageContent({ conversationId }: { conversationId: string }) {
-  const activeProjectId = useActiveProjectId();
-  const { data: projects } = useProjects();
+  const activeCollectionId = useActiveCollectionId();
+  const { data: collections } = useCollections();
 
-  // PR2b: los ids salen de `GET /projects` —el conjunto RESUELTO en
+  // PR2b: los ids salen de `GET /collections` —el conjunto RESUELTO en
   // Postgres— y no de `claims.project_ids`, que se retiro con
   // `role_grants`. Es la misma fuente de la que ya salian los NOMBRES en
   // este mismo componente, asi que desaparece la posibilidad de que la
   // lista de ids y la de nombres discrepen.
-  const projectIds = (projects ?? []).map((project) => project.id);
+  const collectionIds = (collections ?? []).map((collection) => collection.id);
 
-  const projectNames: Record<string, string> = {};
-  for (const p of projects ?? []) {
-    projectNames[p.id] = p.name;
+  const collectionNames: Record<string, string> = {};
+  for (const c of collections ?? []) {
+    collectionNames[c.id] = c.name;
   }
 
-  // Auto-select the first project when nothing is selected yet (mirrors chat/page.tsx)
+  // Auto-select the first collection when nothing is selected yet (mirrors chat/page.tsx)
   useEffect(() => {
-    if (!activeProjectId && projectIds.length > 0) {
-      projectStore.getState().setActiveProjectId(projectIds[0]);
+    if (!activeCollectionId && collectionIds.length > 0) {
+      collectionStore.getState().setActiveCollectionId(collectionIds[0]);
     }
-  }, [activeProjectId, projectIds]);
+  }, [activeCollectionId, collectionIds]);
 
-  function handleProjectSelect(id: string) {
-    projectStore.getState().setActiveProjectId(id);
+  function handleCollectionSelect(id: string) {
+    collectionStore.getState().setActiveCollectionId(id);
   }
 
   // Bounded to the shell's `<main>` (`h-full`), never to the viewport — same fix and
@@ -87,25 +87,25 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
       <div className="flex items-center gap-4 shrink-0">
         <h1 className="text-lg font-bold text-foreground hidden md:block">Chat</h1>
 
-        {projectIds.length > 1 && (
+        {collectionIds.length > 1 && (
           <section aria-label="Selección de proyecto" className="flex items-center gap-2">
             <label className="text-sm font-medium text-muted-foreground whitespace-nowrap">
               Proyecto:
             </label>
-            <ProjectSelector
-              projectIds={projectIds}
-              activeProjectId={activeProjectId}
-              onSelect={handleProjectSelect}
-              projectNames={projectNames}
+            <CollectionSelector
+              collectionIds={collectionIds}
+              activeCollectionId={activeCollectionId}
+              onSelect={handleCollectionSelect}
+              collectionNames={collectionNames}
             />
           </section>
         )}
 
-        {activeProjectId && projectIds.length === 1 && (
+        {activeCollectionId && collectionIds.length === 1 && (
           <p className="text-sm text-muted-foreground">
             Proyecto:{" "}
             <span className="font-medium text-foreground">
-              {projectNames[activeProjectId] ?? activeProjectId}
+              {collectionNames[activeCollectionId] ?? activeCollectionId}
             </span>
           </p>
         )}
@@ -120,7 +120,7 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
           answered "Seleccioná un proyecto para comenzar." — one screen contradicting
           itself, with an instruction the empty-set titleholder cannot carry out. */}
       <div className="flex-1 min-h-0 overflow-y-auto">
-        <ChatPanel projectId={activeProjectId} conversationId={conversationId} />
+        <ChatPanel collectionId={activeCollectionId} conversationId={conversationId} />
       </div>
     </div>
   );

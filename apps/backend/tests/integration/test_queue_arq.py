@@ -501,3 +501,64 @@ async def test_prod_dead_letter_written_by_wrapper_without_scan(valkey_url: str)
     )
     entry = json.loads(dl_entries[-1])
     assert "job_id" in entry or "error" in entry, f"Dead-letter entry malformed: {entry}"
+
+
+# ---------------------------------------------------------------------------
+# ADR-040 rename-restante — spec queue-arq
+# §el-payload-de-cola-conserva-la-clave-pre-rename
+# ---------------------------------------------------------------------------
+
+
+def test_worker_still_parses_pre_rename_job_payload_key() -> None:
+    """spec queue-arq: un job encolado ANTES de este cambio sigue parseando despues.
+
+    ADR-040 renombro `project_id` -> `collection_id` en el HTTP y en el codigo,
+    pero la clave del payload de cola quedo EXENTA por decision explicita: un job
+    ya encolado en Valkey lleva `project_ids` en su payload, y arq lo entrega al
+    job function como KWARGS. Si alguien renombrara ese parametro a
+    `collection_ids`, cada job en vuelo moriria con
+    `TypeError: unexpected keyword argument`.
+
+    Este test NO necesita Valkey: la propiedad en riesgo es la FIRMA de las dos
+    funciones que reciben el payload, y se verifica de forma determinista con
+    `inspect`. Un test que levantara un contenedor para esto seria mas lento y
+    probaria menos.
+
+    MUTACION NOMBRADA: renombrar el kwarg `project_ids` a `collection_ids` en
+    `worker_settings.ingest_source` o en `ingest.run_ingest_source` MUST poner
+    este test en ROJO. Si sigue verde, no discrimina nada.
+    """
+    import inspect
+
+    from mobeats_kb.infrastructure.adapters.queue.worker_settings import ingest_source
+    from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
+
+    # Un payload tal como lo escribio el codigo PREVIO a este cambio.
+    pre_rename_payload = {
+        "org_id": str(uuid.uuid4()),
+        "project_ids": [str(uuid.uuid4())],
+        "source_id": str(uuid.uuid4()),
+        "source_type": "manual",
+        "config": {"filename": "x.md", "content_type": "text/markdown"},
+    }
+
+    for fn in (ingest_source, run_ingest_source):
+        sig = inspect.signature(fn)
+        params = set(sig.parameters)
+
+        assert "project_ids" in params, (
+            f"{fn.__module__}.{fn.__qualname__} ya no acepta `project_ids`. "
+            f"La clave del payload de cola esta EXENTA del rename de ADR-040: "
+            f"renombrarla rompe todo job ya encolado. Parametros: {sorted(params)}"
+        )
+        assert not (params & {"collection_id", "collection_ids"}), (
+            f"{fn.__module__}.{fn.__qualname__} introdujo una clave "
+            f"`collection_id`/`collection_ids` en el payload de cola, que el spec "
+            f"queue-arq prohibe explicitamente. Parametros: {sorted(params)}"
+        )
+
+        # La asercion decisiva: el payload viejo BINDEA de verdad contra la firma,
+        # no solo comparte un nombre de parametro. `ctx` es posicional y arq lo
+        # provee, asi que se pasa aparte.
+        bound = sig.bind({}, **pre_rename_payload)
+        assert bound.arguments["project_ids"] == pre_rename_payload["project_ids"]

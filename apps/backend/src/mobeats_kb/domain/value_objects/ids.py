@@ -29,18 +29,18 @@ class OrgId:
 
 
 @dataclass(frozen=True)
-class ProjectId:
-    """Identifier for a Project."""
+class CollectionId:
+    """Identifier for a Collection."""
 
     value: str
 
     def __post_init__(self) -> None:
         if not self.value:
-            raise ValueError("ProjectId cannot be empty")
+            raise ValueError("CollectionId cannot be empty")
 
     @classmethod
-    def generate(cls) -> ProjectId:
-        """Generate a new random ProjectId."""
+    def generate(cls) -> CollectionId:
+        """Generate a new random CollectionId."""
         return cls(value=str(uuid.uuid4()))
 
     def __str__(self) -> str:

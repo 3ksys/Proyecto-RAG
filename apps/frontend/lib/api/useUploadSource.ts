@@ -3,21 +3,21 @@
  * document file as a manual source.
  *
  * Design §Interfaces (web-source-upload-and-delete, D4/D7/D10): the ONLY
- * module that calls POST /projects/{project_id}/sources/upload. Builds a
+ * module that calls POST /collections/{collection_id}/sources/upload. Builds a
  * FormData body with exactly the 3 parts the backend expects (name,
  * content_type, file) — NEVER sets a Content-Type header itself; client.ts's
  * isFormData branch (Phase 13) lets the browser generate the multipart
  * boundary.
  *
  * Bound by UPLOAD_TIMEOUT_MS (design.md D1/D2, sources-debt-paydown) — a
- * 25 MiB multipart upload must not share a bound with GET /projects; the
+ * 25 MiB multipart upload must not share a bound with GET /collections; the
  * 180s figure assumes a ~1.16 Mbps minimum sustained uplink for the cap.
  * On a timeout the outcome is UNKNOWN (the file, source row and ingestion
  * job may already exist server-side, D5) — CreateSourceForm surfaces
  * non-committal copy, never a claim the upload did not happen (review
  * correction, SEV-UPLOAD-TIMEOUT-COMMITTAL). `onError` mirrors
  * useDeleteSource's equivalent guard: on an `ApiTimeoutError` specifically,
- * it invalidates `["sources", project_id]` as a targeted refetch — never a
+ * it invalidates `["sources", collection_id]` as a targeted refetch — never a
  * retry, no second upload is ever issued — so a source that may already
  * exist server-side becomes visible instead of silently missing from the
  * list. A confirmed `ApiError` (413/415/422/...) does NOT invalidate: the
@@ -35,7 +35,7 @@
  * ABSENCE, not an empty string, is what tells the router "this is a normal
  * create/suffix resubmit" (the router reads it with `form.get(...)`, never
  * `Form(...)`, design.md D7/SEV-001). On success this hook invalidates
- * `["sources", project_id]` (mirrors useDeleteSource's own success
+ * `["sources", collection_id]` (mirrors useDeleteSource's own success
  * invalidation) — an overwrite reuses the existing source_id and triggers
  * re-ingestion, so the cached list must reflect the new state either way.
  *
@@ -49,11 +49,11 @@ import type { ApiRequestError } from "@/lib/api/client";
 import type { CreateSourceResponse } from "@/types/api";
 
 // ---------------------------------------------------------------------------
-// Mutation variables — project_id goes in the URL path, NOT the FormData body
+// Mutation variables — collection_id goes in the URL path, NOT the FormData body
 // ---------------------------------------------------------------------------
 
 export interface UploadSourceVariables {
-  project_id: string;
+  collection_id: string;
   name: string;
   content_type: string;
   file: File;
@@ -71,7 +71,7 @@ export interface UploadSourceVariables {
 // ---------------------------------------------------------------------------
 
 /**
- * Mutation hook: POST /projects/{project_id}/sources/upload (multipart/form-data).
+ * Mutation hook: POST /collections/{collection_id}/sources/upload (multipart/form-data).
  *
  * FormData parts sent: name, content_type, file.
  * Returns: CreateSourceResponse { source_id, job_id, status: "queued" }.
@@ -85,7 +85,7 @@ export function useUploadSource() {
   const queryClient = useQueryClient();
 
   return useMutation<CreateSourceResponse, ApiRequestError, UploadSourceVariables>({
-    mutationFn: async ({ project_id, name, content_type, file, overwrite_source_id }) => {
+    mutationFn: async ({ collection_id, name, content_type, file, overwrite_source_id }) => {
       const body = new FormData();
       body.append("name", name);
       body.append("content_type", content_type);
@@ -95,7 +95,7 @@ export function useUploadSource() {
       }
 
       return apiClient<CreateSourceResponse>(
-        `/projects/${project_id}/sources/upload`,
+        `/collections/${collection_id}/sources/upload`,
         {
           method: "POST",
           body,
@@ -103,12 +103,12 @@ export function useUploadSource() {
         UPLOAD_TIMEOUT_MS
       );
     },
-    onSuccess: (_data, { project_id }) => {
-      queryClient.invalidateQueries({ queryKey: ["sources", project_id] });
+    onSuccess: (_data, { collection_id }) => {
+      queryClient.invalidateQueries({ queryKey: ["sources", collection_id] });
     },
-    onError: (error, { project_id }) => {
+    onError: (error, { collection_id }) => {
       if (isTimeoutError(error)) {
-        queryClient.invalidateQueries({ queryKey: ["sources", project_id] });
+        queryClient.invalidateQueries({ queryKey: ["sources", collection_id] });
       }
     },
   });

@@ -1,7 +1,7 @@
 /**
  * useUploadSource.test.ts — Strict TDD (RED first, then GREEN).
  *
- * Tests: POST /projects/{project_id}/sources/upload via apiClient with a
+ * Tests: POST /collections/{collection_id}/sources/upload via apiClient with a
  * FormData body {name, content_type, file}; no manually-set Content-Type
  * header (client.ts's isFormData branch owns that — Phase 13); propagates
  * ApiError (incl. status) on 413/415/422/403/401.
@@ -93,7 +93,7 @@ describe("useUploadSource — HTTP contract", () => {
 
     const file = makeFile();
     result.current.mutate({
-      project_id: "proj-1",
+      collection_id: "proj-1",
       name: "My Doc",
       content_type: "application/pdf",
       file,
@@ -103,7 +103,7 @@ describe("useUploadSource — HTTP contract", () => {
 
     expect(mockApiClient).toHaveBeenCalledOnce();
     const [path, options] = mockApiClient.mock.calls[0] as [string, RequestInit];
-    expect(path).toBe("/projects/proj-1/sources/upload");
+    expect(path).toBe("/collections/proj-1/sources/upload");
     expect(options.method).toBe("POST");
     expect(options.body).toBeInstanceOf(FormData);
 
@@ -137,7 +137,7 @@ describe("useUploadSource — HTTP contract", () => {
     });
 
     result.current.mutate({
-      project_id: "proj-1",
+      collection_id: "proj-1",
       name: "My Doc",
       content_type: "application/pdf",
       file: makeFile(),
@@ -170,7 +170,7 @@ describe("useUploadSource — HTTP contract", () => {
 
     result.current.mutate(
       {
-        project_id: "proj-1",
+        collection_id: "proj-1",
         name: "My Doc",
         content_type: "application/pdf",
         file: makeFile(),
@@ -198,7 +198,7 @@ describe("useUploadSource — HTTP contract", () => {
     });
 
     result.current.mutate({
-      project_id: "proj-1",
+      collection_id: "proj-1",
       name: "My Doc",
       content_type: "application/x-weird",
       file: makeFile(),
@@ -209,7 +209,7 @@ describe("useUploadSource — HTTP contract", () => {
   });
 
   // Task 2.4 — a 25 MiB multipart upload must not share a bound with
-  // GET /projects (design.md D1/D2): the upload tier reaches apiClient.
+  // GET /collections (design.md D1/D2): the upload tier reaches apiClient.
   it("test_use_upload_source_passes_upload_timeout_ms_to_api_client", async () => {
     const { apiClient, UPLOAD_TIMEOUT_MS } = await import("@/lib/api/client");
     const mockApiClient = vi.mocked(apiClient);
@@ -225,7 +225,7 @@ describe("useUploadSource — HTTP contract", () => {
     });
 
     result.current.mutate({
-      project_id: "proj-1",
+      collection_id: "proj-1",
       name: "My Doc",
       content_type: "application/pdf",
       file: makeFile(),
@@ -259,7 +259,7 @@ describe("useUploadSource — HTTP contract", () => {
 
     result.current.mutate(
       {
-        project_id: "proj-1",
+        collection_id: "proj-1",
         name: "My Doc",
         content_type: "application/pdf",
         file: makeFile(),
@@ -293,7 +293,7 @@ describe("useUploadSource — HTTP contract", () => {
 
     result.current.mutate(
       {
-        project_id: "proj-1",
+        collection_id: "proj-1",
         name: "My Doc",
         content_type: "application/pdf",
         file: makeFile(),
@@ -340,7 +340,7 @@ describe("useUploadSource — HTTP contract", () => {
     });
 
     result.current.mutate({
-      project_id: "proj-1",
+      collection_id: "proj-1",
       name: "My Doc",
       content_type: "application/pdf",
       file: makeFile(),
@@ -369,7 +369,7 @@ describe("useUploadSource — HTTP contract", () => {
     });
 
     result.current.mutate({
-      project_id: "proj-1",
+      collection_id: "proj-1",
       name: "My Doc",
       content_type: "application/pdf",
       file: makeFile(),
@@ -408,7 +408,7 @@ describe("useUploadSource — HTTP contract", () => {
     });
 
     result.current.mutate({
-      project_id: "proj-1",
+      collection_id: "proj-1",
       name: "My Doc",
       content_type: "application/pdf",
       file: makeFile(),

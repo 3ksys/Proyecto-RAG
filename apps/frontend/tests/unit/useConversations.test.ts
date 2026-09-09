@@ -17,7 +17,7 @@ import { createElement } from "react";
 import type { ReactNode } from "react";
 import type { Conversation } from "@/types/api";
 import { authStore } from "@/stores/authStore";
-import { projectStore } from "@/stores/projectStore";
+import { collectionStore } from "@/stores/collectionStore";
 
 vi.mock("@/lib/api/client", () => ({
   apiClient: vi.fn(),
@@ -79,7 +79,7 @@ describe("useConversations", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     authStore.setState({ accessToken: "tok", claims: null, status: "authed" });
-    projectStore.setState({ activeProjectId: null });
+    collectionStore.setState({ activeCollectionId: null });
   });
 
   it("test_use_conversations_fetches_the_person_scoped_history", async () => {
@@ -98,22 +98,30 @@ describe("useConversations", () => {
   });
 
   // Negative control of the test above: without it, an implementation building
-  // `/projects/undefined/conversations` satisfies "apiClient was called" and
+  // `/collections/undefined/conversations` satisfies "apiClient was called" and
   // fails in production exactly the way this change exists to fix.
+  //
+  // VACUOUS-GUARD FIX (adr-040-rename-restante): after the projects->collections
+  // rename, `/collections/` — not `/projects/` — is the real collection-scoped
+  // prefix. Asserting against the old literal would pass trivially forever
+  // (this hook never built that string, before or after the rename), silently
+  // stopping being a regression guard. The property that survives is "the
+  // sidebar history hook never leaks the active collection into the request
+  // URL"; the body below re-proves it against the CURRENT collection prefix.
   it("test_use_conversations_never_requests_a_collection_scoped_url", async () => {
     const { apiClient } = await import("@/lib/api/client");
     vi.mocked(apiClient).mockResolvedValue({ conversations: MOCK_CONVERSATIONS });
 
     const { useConversations } = await import("@/lib/api/useConversations");
 
-    // With no active project...
+    // With no active collection...
     const first = renderHook(() => useConversations(), {
       wrapper: wrapperFor(makeQueryClient()),
     });
     await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
 
     // ...and with one.
-    projectStore.setState({ activeProjectId: "proj-1" });
+    collectionStore.setState({ activeCollectionId: "col-1" });
     const second = renderHook(() => useConversations(), {
       wrapper: wrapperFor(makeQueryClient()),
     });
@@ -122,7 +130,7 @@ describe("useConversations", () => {
     const urls = vi.mocked(apiClient).mock.calls.map((call) => String(call[0]));
     expect(urls.length).toBeGreaterThan(0);
     for (const url of urls) {
-      expect(url).not.toContain("/projects/");
+      expect(url).not.toContain("/collections/");
     }
   });
 
@@ -133,13 +141,13 @@ describe("useConversations", () => {
     const queryClient = makeQueryClient();
     const { useConversations } = await import("@/lib/api/useConversations");
 
-    projectStore.setState({ activeProjectId: "proj-1" });
+    collectionStore.setState({ activeCollectionId: "col-1" });
     const { result, rerender } = renderHook(() => useConversations(), {
       wrapper: wrapperFor(queryClient),
     });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-    projectStore.setState({ activeProjectId: "proj-2" });
+    collectionStore.setState({ activeCollectionId: "col-2" });
     rerender();
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 

@@ -211,7 +211,7 @@ Los 8 archivos que llevan literales de color hardcodeados de modo claro (`bg-whi
 cada ocurrencia reemplazada por la clase de token equivalente, sin cambio de markup ni
 de comportamiento: `app/(app)/sources/page.tsx`, `app/(auth)/login/page.tsx`,
 `components/atoms/SourceTypeSelector.tsx`,
-`components/molecules/ProjectSelector.tsx`,
+`components/molecules/CollectionSelector.tsx`,
 `components/molecules/SourceConfigFields.tsx`,
 `components/organisms/ChatComposer.tsx`, `components/organisms/ChatPanel.tsx`,
 `components/organisms/CreateSourceForm.tsx`.

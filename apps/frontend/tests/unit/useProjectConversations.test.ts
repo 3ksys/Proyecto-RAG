@@ -313,10 +313,16 @@ describe("useProjectConversations", () => {
 
     const urls = vi.mocked(apiClient).mock.calls.map((c) => String(c[0]));
     expect(urls.length).toBeGreaterThan(0);
+    // VACUOUS-GUARD FIX (adr-040-rename-restante): `/collections/` — not the
+    // pre-rename `/projects/` — is the real collection-scoped path prefix now.
+    // None of the three conversation hooks under test ever built the OLD
+    // literal (they are all flat `/conversations` calls), so that check would
+    // pass no matter what; it now guards against the CURRENT possible mistake
+    // (a collection-nested conversations path) instead of a retired one.
     for (const url of urls) {
       expect(url).not.toContain("collection_id");
       expect(url).not.toContain("area_id");
-      expect(url).not.toContain("/projects/");
+      expect(url).not.toContain("/collections/");
     }
   });
 });

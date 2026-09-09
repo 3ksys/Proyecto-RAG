@@ -205,8 +205,8 @@ interface ChatPanelProps {
    * seleccionada`). It decides nothing about the request — `/query`'s body does not
    * carry it, the turn load is keyed `['conversation', conversationId]`, and the
    * post-answer invalidation is the complete `["conversations"]` prefix. Its ONE live
-   * use is `mutate({ project_id: projectId, … })`, from which it reaches
-   * `variables.project_id` and then `onConversationAdopted`'s second argument, as the
+   * use is `mutate({ collection_id: collectionId, … })`, from which it reaches
+   * `variables.collection_id` and then `onConversationAdopted`'s second argument, as the
    * identity of the context that ISSUED a late answer.
    *
    * `null` rather than `""`: an empty-set titleholder genuinely HAS no collection, and
@@ -214,13 +214,13 @@ interface ChatPanelProps {
    * would make the page's issuing-context comparison read `"" !== null` and bail on
    * the very user this widening exists for.
    */
-  projectId: string | null;
+  collectionId: string | null;
   /**
    * The conversation to load. `undefined` (prop omitted) means "resume the most
    * recently updated conversation" (D2, `bare-chat-resumes-latest-conversation`) —
    * `useLatestConversation` resolves it. `null` explicitly means "no conversation,
    * start a fresh one" (figma-conversation-domain, slice b). Optional so slice (a)
-   * stays additive — existing callers that pass only `projectId` keep working.
+   * stays additive — existing callers that pass only `collectionId` keep working.
    *
    * Adopted into `activeConversationId` both at mount AND whenever this prop's
    * VALUE changes on an already-mounted instance (bugfix, dev smoke test) — a
@@ -242,20 +242,20 @@ interface ChatPanelProps {
    *
    * The SECOND argument is the project the `/query` mutation was ISSUED with, and it
    * is what lets the page decide whether the announcement is still actionable. It
-   * cannot be read from this component's own `projectId` prop at announcement time: a
-   * `ProjectSelector` switch RE-RENDERS this panel (the page puts no `key` on it), the
+   * cannot be read from this component's own `collectionId` prop at announcement time: a
+   * `CollectionSelector` switch RE-RENDERS this panel (the page puts no `key` on it), the
    * in-flight mutation survives, and TanStack then invokes the LATEST render's
    * `onSuccess` (`useMutation.js:20-21` -> `mutationObserver.js:34-35` ->
    * `mutation.js:123`) — so the prop would already be the project the user switched
    * TO. It comes from the mutation's own `variables` instead, which TanStack captures
    * once per mutation and never rewrites.
    *
-   * Optional, so existing callers that pass only `projectId` (and
+   * Optional, so existing callers that pass only `collectionId` (and
    * `/chat/{id}`, which is already canonical) keep working untouched.
    */
   onConversationAdopted?: (
     conversationId: string,
-    projectId: string | null
+    collectionId: string | null
   ) => void;
   /**
    * The PRESELECTED query scope for a BRAND-NEW, DETACHED conversation only
@@ -287,7 +287,7 @@ interface ChatPanelProps {
 }
 
 export function ChatPanel({
-  projectId,
+  collectionId,
   conversationId,
   onConversationAdopted,
   scopeKind = "general",
@@ -315,7 +315,7 @@ export function ChatPanel({
   // conversation-chrome: the `?new=1` route intent passes it explicitly,
   // conversation-route-intent-resolves-panel-state).
   const shouldResumeLatest = conversationId === undefined;
-  // PR3c: no `projectId`. The person's most recent conversation may belong to
+  // PR3c: no `collectionId`. The person's most recent conversation may belong to
   // another area or to General mode, and a collection-filtered listing makes it
   // unresolvable. `shouldResumeLatest` still gates whether the result is ADOPTED
   // (below) — it just no longer gates the fetch.
@@ -401,7 +401,7 @@ export function ChatPanel({
     }
   }, [shouldResumeLatest, latestConversationQuery.data]);
 
-  // A3: the turn load is addressed by the conversation id ALONE. `projectId` is
+  // A3: the turn load is addressed by the conversation id ALONE. `collectionId` is
   // still a prop of this panel for other reasons — the mutation's cache key and
   // the identity of the issuing context for a late answer — and it MUST NOT be
   // used to build this URL.
@@ -549,11 +549,11 @@ export function ChatPanel({
       conversationCreatedHereRef.current = data.conversation_id;
       setActiveConversationId(data.conversation_id);
       if (isNewAttachment) {
-        // `variables.project_id`, NOT the `projectId` prop: this closure is the
+        // `variables.collection_id`, NOT the `collectionId` prop: this closure is the
         // LATEST render's, so after a mid-query project switch the prop is already
         // the project the user switched TO, while `variables` still holds the one
         // this mutation was issued with. See the prop's own doc above.
-        onConversationAdopted?.(data.conversation_id, variables.project_id);
+        onConversationAdopted?.(data.conversation_id, variables.collection_id);
       }
     },
   });
@@ -596,7 +596,7 @@ export function ChatPanel({
     if (isConversationScopeUnresolved) return;
     setPendingQuestion(question);
     mutate({
-      project_id: projectId,
+      collection_id: collectionId,
       question,
       conversation_id: activeConversationId,
       // EFFECTIVE, not the raw prop — see `effectiveScopeKind`/`effectiveAreaId`

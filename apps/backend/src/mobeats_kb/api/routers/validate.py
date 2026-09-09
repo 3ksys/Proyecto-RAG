@@ -87,14 +87,19 @@ async def validate_test_case(
 
     Security:
       - org_id ALWAYS from claims (never from the request body).
-      - project_id from the request body; RBAC already validated WRITE permission.
+      - collection_id from the request body; RBAC already validated WRITE permission.
 
     Action: WRITE (validation is classified as a write operation per G6 matrix).
 
     RECONCILIATION: response field is "is_valid" (not "valid") per design §2.1.
     """
     with trace.get_tracer(_PIPELINE_TRACER_NAME).start_as_current_span("rag.pipeline") as span:
-        span.set_attribute("project.id", body.project_id)
+        # ATTRIBUTE NAME "project.id" DOES NOT CHANGE (custom-spans-llm-rag
+        # §span-raiz-rag-pipeline-en-query-router; ADR-040 rename-restante did
+        # not touch observability attribute names) — only the VALUE's source
+        # moves from body.project_id to body.collection_id, since the field
+        # itself was renamed (task 3.4).
+        span.set_attribute("project.id", body.collection_id)
         span.set_attribute("org.id", claims.org_id)  # NUNCA del body — invariante de seguridad
 
         t0 = time.perf_counter()
@@ -112,11 +117,11 @@ async def validate_test_case(
                 )
                 # Conjunto de un elemento: `require_admin_subject()` ya
                 # verifico que la coleccion esta en el conjunto resuelto del
-                # llamante, asi que `{body.project_id}` ES el alcance
+                # llamante, asi que `{body.collection_id}` ES el alcance
                 # autorizado. Misma nota que en `query.py` sobre la unidad 3.5.
                 result = await uc.execute(
                     test_case=body.test_case,
-                    collection_ids=(body.project_id,),
+                    collection_ids=(body.collection_id,),
                     org_id=claims.org_id,
                 )
         span.set_attribute("rag.retrieval_latency_ms", (time.perf_counter() - t0) * 1000)

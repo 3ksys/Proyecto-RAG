@@ -251,7 +251,7 @@ test.describe("analyst flow", () => {
     await expect(page).toHaveURL("/chat", { timeout: 30000 });
     // A single-project token auto-selects (chat/page.tsx's own effect) — no combobox
     // needed. Wait for ChatPanel's composer instead, which only mounts once
-    // activeProjectId resolves.
+    // activeCollectionId resolves.
     await expect(page.getByPlaceholder("Escribí tu pregunta...")).toBeVisible({
       timeout: 15000,
     });

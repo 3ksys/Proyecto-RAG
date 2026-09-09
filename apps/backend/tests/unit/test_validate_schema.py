@@ -77,10 +77,10 @@ class TestValidateResponseAdditiveFields:
         This test documents the Pydantic validation behavior: the schema enforces
         dict type at the API layer automatically. We verify the default is an empty dict.
         """
-        req = ValidateRequest(project_id="proj-1", test_case={"key": "val"})
+        req = ValidateRequest(collection_id="proj-1", test_case={"key": "val"})
         assert req.test_case == {"key": "val"}
 
     def test_validate_request_test_case_default_empty_dict(self) -> None:
         """ValidateRequest.test_case defaults to empty dict."""
-        req = ValidateRequest(project_id="proj-1")
+        req = ValidateRequest(collection_id="proj-1")
         assert req.test_case == {}

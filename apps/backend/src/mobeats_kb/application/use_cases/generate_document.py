@@ -6,7 +6,7 @@ Depends only on ports and domain.
 
 from __future__ import annotations
 
-from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId
+from mobeats_kb.domain.value_objects.ids import CollectionId, OrgId
 from mobeats_kb.ports.llm_port import LLMPort
 from mobeats_kb.ports.search_port import SearchPort
 from mobeats_kb.ports.storage_port import StoragePort
@@ -28,7 +28,7 @@ class GenerateDocumentUseCase:
     async def execute(
         self,
         org_id: OrgId,
-        project_id: ProjectId,
+        project_id: CollectionId,
         template: str,
         context_query: str,
     ) -> str:

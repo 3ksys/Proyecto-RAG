@@ -158,7 +158,7 @@ Los 5 modelos con sus campos EXACTOS (design §6):
 
 ### Requirement: config-invalido-retorna-422-via-http
 
-Cuando `POST /projects/{id}/sources` recibe un `config` inválido para el `source_type` declarado, el endpoint MUST retornar HTTP 422 en formato `application/problem+json` (RFC 7807). La validación MUST ocurrir en la capa API antes de llegar al use case.
+Cuando `POST /collections/{id}/sources` recibe un `config` inválido para el `source_type` declarado, el endpoint MUST retornar HTTP 422 en formato `application/problem+json` (RFC 7807). La validación MUST ocurrir en la capa API antes de llegar al use case.
 
 El payload de la request NO incluye `source_type` en el nivel padre — el discriminador es solo `config.type` (**RECONCILIACIÓN** respecto a los ejemplos originales de la spec).
 
@@ -166,7 +166,7 @@ El payload de la request NO incluye `source_type` en el nivel padre — el discr
 
 - **GIVEN** un JWT válido con rol `analyst`
 - **AND** body `{"name": "Test", "config": {"type": "google_drive"}}` (sin `folder_id`)
-- **WHEN** se hace `POST /projects/proj-1/sources`
+- **WHEN** se hace `POST /collections/proj-1/sources`
 - **THEN** la response es HTTP 422
 - **AND** `Content-Type` contiene `application/problem+json`
 - **AND** el body contiene `"status": 422` y `"detail"` describiendo el campo faltante
@@ -175,7 +175,7 @@ El payload de la request NO incluye `source_type` en el nivel padre — el discr
 #### Scenario: type desconocido retorna 422
 
 - **GIVEN** body `{"name": "Test", "config": {"type": "rss_feed", "url": "..."}}`
-- **WHEN** se hace `POST /projects/{id}/sources`
+- **WHEN** se hace `POST /collections/{id}/sources`
 - **THEN** la response es HTTP 422
 - _Verificación pytest:_ `test_post_sources_unknown_type_returns_422`
 

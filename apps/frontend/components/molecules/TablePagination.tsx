@@ -8,7 +8,7 @@
  * icons carry `opacity-38`/no handler; the last two do not).
  *
  * All pagination happens CLIENT-SIDE (see lib/pagination.ts's module
- * docstring for why: `GET /projects/{project_id}/sources` has no
+ * docstring for why: `GET /collections/{collection_id}/sources` has no
  * `limit`/`offset`) — this component is a pure controlled input over
  * `page`/`pageSize`, owning no state itself.
  *

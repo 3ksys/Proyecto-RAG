@@ -1,4 +1,4 @@
-"""Integration tests: GET /projects/{id}/sources — chunk_count correctness + RLS (Phase 2, T2-01).
+"""Integration tests: GET /collections/{id}/sources — chunk_count correctness + RLS (Phase 2, T2-01).
 
 Uses a REAL Postgres via testcontainers (same pattern as test_chunks_persistence_rls.py).
 Connects as mobeats_app (no BYPASSRLS) and exercises the SQL query directly against
@@ -437,7 +437,7 @@ async def test_only_active_sources_returned_for_project(
     # its row tuples BY HAND — so it asserts the router's mapping against its own
     # restatement of the assumption, never against the database. Without the check
     # below, `s.id::text` could be `s.org_id::text` or `s.project_id::text` and the
-    # entire suite would still pass while GET /projects/{id}/sources returned the
+    # entire suite would still pass while GET /collections/{id}/sources returned the
     # wrong identifier — the exact value the DELETE endpoint targets. This is the
     # only place where the shipped SQL and the `id` semantic are proven together.
     by_name = {row[0]: row for row in rows}

@@ -12,14 +12,20 @@ sessionmaker against the testcontainer, ``get_auth_port`` mocked and the REAL
 ``RbacService`` left in place. Mocking RBAC too would make the permission tests
 assert their own mock.
 
-WHY THE ROUTE IS ``/personal-projects`` AND NOT ``/projects``
--------------------------------------------------------------
-``/projects/{project_id}`` already means COLLECTION: ``_resolve_project_id``
+WHY THE ROUTE IS ``/personal-projects`` AND NOT ``/collections``
+-------------------------------------------------------------------
+(UPDATED by ADR-040 rename-restante PR3a: this paragraph originally argued
+against mounting under ``/projects``, back when that was still the live
+collection prefix. PR3a renamed the collection prefix to ``/collections`` and
+the resolver to ``_resolve_collection_id``; the argument is unchanged, only
+the names are current.)
+
+``/collections/{collection_id}`` already means COLLECTION: ``_resolve_collection_id``
 (``api/dependencies/rbac.py``) reads that segment and hands it to
 ``rbac.authorize(collection_id=...)``, and the four nested conversation routes
 plus every ``sources-management`` route are built on that meaning. A personal
 project mounted there would make
-``GET /projects/{personal_id}/conversations`` a URL that LOOKS legal and 403s
+``GET /collections/{personal_id}/conversations`` a URL that LOOKS legal and 403s
 systematically. The distinct prefix costs zero spec deltas and makes the grep
 unambiguous.
 
@@ -28,8 +34,8 @@ WHY ``require_scope("crear_proyectos")`` AND NONE OF THE OTHER THREE FACTORIES
 Not asserted by reading the source — pinned by a positive/negative pair, which
 is the only instrument that can tell the four apart from outside:
 
-* ``require("crear_proyectos")`` would 403 EVERY caller: ``_resolve_project_id``
-  returns ``None`` on a route with no ``project_id``, and that is an
+* ``require("crear_proyectos")`` would 403 EVERY caller: ``_resolve_collection_id``
+  returns ``None`` on a route with no ``collection_id``, and that is an
   unconditional ``ForbiddenError``. Killed by the POSITIVE control.
 * ``require_org("crear_proyectos")`` demands the ADMIN subject, and
   ``is_permission_granted`` returns ``not is_admin and ...`` for a platform key —
@@ -483,7 +489,7 @@ async def test_project_groups_conversations_across_areas_and_general(
     Three conversations that genuinely differ on the CONTENT axis — one per
     collection plus one with ``collection_id IS NULL``. The General one is the
     reason the association route cannot be nested under
-    ``/projects/{project_id}``: a General conversation has no collection, so
+    ``/collections/{collection_id}``: a General conversation has no collection, so
     there is no legal value for that segment and it would be unreachable.
     """
     client = client_factory(_claims(sub=_USER_A))

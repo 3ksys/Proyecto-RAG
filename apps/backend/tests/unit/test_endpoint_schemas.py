@@ -226,8 +226,8 @@ def test_query_response_defaults_contract() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_generate_request_requires_project_id() -> None:
-    """GenerateRequest requires project_id."""
+def test_generate_request_requires_collection_id() -> None:
+    """GenerateRequest requires collection_id."""
     from mobeats_kb.api.schemas.generate import GenerateRequest
 
     with pytest.raises(ValidationError):
@@ -235,11 +235,11 @@ def test_generate_request_requires_project_id() -> None:
 
 
 def test_generate_request_valid() -> None:
-    """GenerateRequest accepts project_id and template."""
+    """GenerateRequest accepts collection_id and template."""
     from mobeats_kb.api.schemas.generate import GenerateRequest
 
-    req = GenerateRequest(project_id="proj-1", template="report")
-    assert req.project_id == "proj-1"
+    req = GenerateRequest(collection_id="proj-1", template="report")
+    assert req.collection_id == "proj-1"
 
 
 def test_generate_response_has_job_id_and_status_url() -> None:
@@ -265,8 +265,8 @@ def test_generate_response_requires_job_id() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_validate_request_requires_project_id() -> None:
-    """ValidateRequest requires project_id."""
+def test_validate_request_requires_collection_id() -> None:
+    """ValidateRequest requires collection_id."""
     from mobeats_kb.api.schemas.validate import ValidateRequest
 
     with pytest.raises(ValidationError):
@@ -274,11 +274,11 @@ def test_validate_request_requires_project_id() -> None:
 
 
 def test_validate_request_valid() -> None:
-    """ValidateRequest accepts project_id."""
+    """ValidateRequest accepts collection_id."""
     from mobeats_kb.api.schemas.validate import ValidateRequest
 
-    req = ValidateRequest(project_id="proj-1")
-    assert req.project_id == "proj-1"
+    req = ValidateRequest(collection_id="proj-1")
+    assert req.collection_id == "proj-1"
 
 
 def test_validate_response_defaults_contract() -> None:

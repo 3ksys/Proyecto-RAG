@@ -44,11 +44,11 @@
  * `/query` creates the conversation WITHOUT a `collection_id`, Area mode and
  * General mode alike (`api/routers/query.py`). The mutation therefore has no
  * way to know which collection-filtered lists it affects: a key carrying
- * `project_id` is not an optimization, it is an invalidation that
+ * `collection_id` is not an optimization, it is an invalidation that
  * demonstrably does not cover the case that motivates it.
  *
  * PR3c also fixed what the refetch READS. Both listing hooks used to call
- * `GET /projects/{id}/conversations`, which filters on `collection_id`
+ * `GET /collections/{id}/conversations`, which filters on `collection_id`
  * (`collection_id = :cid` against NULL is never true), so a brand-new
  * conversation did not appear in the sidebar even after a full reload. They now
  * call the non-nested `GET /conversations` — the person's own history.
@@ -68,17 +68,17 @@ import type { QueryResponse } from "@/types/api";
 
 // ---------------------------------------------------------------------------
 // Input type for the mutation. NOTE: these are the MUTATION's inputs, not the
-// request body — `project_id` never leaves the client. top_k is hardcoded.
+// request body — `collection_id` never leaves the client. top_k is hardcoded.
 // ---------------------------------------------------------------------------
 
 export interface QueryInput {
   /**
-   * The project this question is asked FROM. It is a CLIENT-SIDE value only.
+   * The collection this question is asked FROM. It is a CLIENT-SIDE value only.
    *
    * WHAT IT IS FOR:
-   *   - it identifies the issuing project for a late answer, forwarded to the
+   *   - it identifies the issuing collection for a late answer, forwarded to the
    *     caller's `onSuccess` so `ChatPanel` can announce an adoption against the
-   *     project the mutation was ISSUED with rather than the current one.
+   *     collection the mutation was ISSUED with rather than the current one.
    *
    * WHAT IT IS NOT: it does NOT travel in the request body, and it decides
    * NOTHING about authorization or retrieval. PR3c removed `project_id` from
@@ -89,12 +89,12 @@ export interface QueryInput {
    *
    * `| null` since A5: the chat routes mount without any selected collection
    * (`las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada`), and a person
-   * whose `GET /projects` returns `[]` has no id to name. `null` and not `""`: the
-   * page compares this value against the current `activeProjectId`, and an empty
-   * string would fail that comparison against `null` and silently suppress the
-   * canonicalizing navigation for exactly that person.
+   * whose `GET /collections` returns `[]` has no id to name. `null` and not `""`:
+   * the page compares this value against the current `activeCollectionId`, and an
+   * empty string would fail that comparison against `null` and silently suppress
+   * the canonicalizing navigation for exactly that person.
    */
-  project_id: string | null;
+  collection_id: string | null;
   question: string;
   /**
    * Active conversation id, or `null` to create a new conversation
@@ -131,10 +131,10 @@ export interface QueryInput {
  *
  * Usage:
  *   const { mutate, isPending, data, error } = useQueryKnowledge();
- *   mutate({ project_id: 'proj-1', question: 'what is a chord?', conversation_id: null });
+ *   mutate({ collection_id: 'col-1', question: 'what is a chord?', conversation_id: null });
  *
- * `project_id` is a client-side cache/navigation key — it is NOT sent. See
- * `QueryInput.project_id`.
+ * `collection_id` is a client-side cache/navigation key — it is NOT sent. See
+ * `QueryInput.collection_id`.
  *
  * top_k is hardcoded to 10 per design §4 and spec (backend default = 10).
  * MUST NOT hardcode the URL base — apiClient prepends NEXT_PUBLIC_API_URL.
@@ -190,7 +190,7 @@ export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
       );
     },
     onSuccess: (data, variables) => {
-      // The COMPLETE prefix — see the module header. `variables.project_id` is
+      // The COMPLETE prefix — see the module header. `variables.collection_id` is
       // deliberately NOT part of this key: the row `/query` just created has no
       // collection, so no narrower key can cover it.
       queryClient.invalidateQueries({ queryKey: ["conversations"] });

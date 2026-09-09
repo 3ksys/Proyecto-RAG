@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
-from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
+from mobeats_kb.domain.value_objects.ids import CollectionId, OrgId, SourceId
 from mobeats_kb.infrastructure.persistence.postgres.source_repository import (
     SQLASourceRepository,
 )
@@ -94,7 +94,7 @@ def _make_source(name: str) -> Source:
     return Source(
         id=SourceId(str(uuid.uuid4())),
         org_id=OrgId(_ORG_ID),
-        project_id=ProjectId(_PROJECT_ID),
+        project_id=CollectionId(_PROJECT_ID),
         name=name,
         source_type=SourceType.MANUAL,
         config={"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},

@@ -36,19 +36,19 @@ vi.mock("@/lib/api/useLatestConversation");
 // looks the route's conversation up here to read its own persisted scope.
 vi.mock("@/lib/api/useConversations");
 // A5: mutable, and reset in `beforeEach`. `null` is the empty-set titleholder's
-// PERMANENT state (`GET /projects` returns `[]` for ever), and this route is the worst
+// PERMANENT state (`GET /collections` returns `[]` for ever), and this route is the worst
 // half of the defect: the sidebar LISTS the conversation and the page refused to show
 // it. A frozen "proj-test" literal cannot see that at all.
-let activeProjectId: string | null = "proj-test";
+let activeCollectionId: string | null = "proj-test";
 let projects: { id: string; name: string }[] = [
   { id: "proj-test", name: "Test Project" },
 ];
-vi.mock("@/stores/projectStore", () => ({
-  useActiveProjectId: () => activeProjectId,
-  projectStore: { getState: () => ({ setActiveProjectId: vi.fn() }) },
+vi.mock("@/stores/collectionStore", () => ({
+  useActiveCollectionId: () => activeCollectionId,
+  collectionStore: { getState: () => ({ setActiveCollectionId: vi.fn() }) },
 }));
-vi.mock("@/lib/api/useProjects", () => ({
-  useProjects: () => ({ data: projects }),
+vi.mock("@/lib/api/useCollections", () => ({
+  useCollections: () => ({ data: projects }),
 }));
 vi.mock("@tanstack/react-query", async () => {
   const actual = await vi.importActual<typeof import("@tanstack/react-query")>(
@@ -142,7 +142,7 @@ const TWO_TURN_CONVERSATION: ConversationDetail = {
 describe("chat/[conversationId]/page.tsx — conversation detail route (unit 11)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    activeProjectId = "proj-test";
+    activeCollectionId = "proj-test";
     projects = [{ id: "proj-test", name: "Test Project" }];
     mockQueryKnowledge();
     mockAuth();
@@ -212,7 +212,7 @@ describe("chat/[conversationId]/page.tsx — conversation detail route (unit 11)
     // `test_chat_panel_loads_the_transcript_with_no_active_project` mounts the panel
     // itself, so it cannot see a page that never mounts it — it stayed green with the
     // whole defect in place.
-    activeProjectId = null;
+    activeCollectionId = null;
     projects = [];
     vi.mocked(useConversationTurns).mockReturnValue({
       data: TWO_TURN_CONVERSATION,

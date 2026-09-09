@@ -160,7 +160,7 @@ const ALLOWLIST: Record<string, AllowlistEntry[]> = {
   ],
   "components/organisms/NewAreaSourceModal.tsx": [
     {
-      line: 268,
+      line: 271,
       reason:
         'Same class as SourceConfigFields.tsx:227 — native <input type="file"> ' +
         "paints no user-agent background, and this one is additionally " +
@@ -207,7 +207,8 @@ describe("native-control-themed-background — G1 guard (no UA-default colour le
     // for having scanned nothing. Floor set to 5: today's real count is exactly 9
     // (`SourceTypeSelector.tsx`, `ui/text-field.tsx`, `CreateSourceForm.tsx`,
     // `ChatComposer.tsx`, `SourceConfigFields.tsx` x3 incl. the allowlisted `file`
-    // input, `DocSearchInput.tsx`, `ProjectSelector.tsx` — verified by grep before
+    // input, `DocSearchInput.tsx`, `CollectionSelector.tsx` (renamed from
+    // `ProjectSelector.tsx` by adr-040-rename-restante) — verified by grep before
     // writing this floor), so 5 tolerates a couple of controls being removed or
     // refactored away without forcing churn on this test, while still catching a
     // full-scope regression, which drops the count to 0.

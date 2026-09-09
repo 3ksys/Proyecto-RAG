@@ -63,8 +63,8 @@ describe("types/api.ts — fixture runtime checks (task 0.4)", () => {
     expect(queryRespNull.sources).toHaveLength(0);
   });
 
-  it("ValidateRequest has project_id and test_case", () => {
-    expect(validateReq.project_id).toBeTruthy();
+  it("ValidateRequest has collection_id and test_case", () => {
+    expect(validateReq.collection_id).toBeTruthy();
     expect(validateReq.test_case).toBeTypeOf("object");
   });
 

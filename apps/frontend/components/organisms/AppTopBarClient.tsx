@@ -1,7 +1,7 @@
 /**
  * AppTopBarClient.tsx — Thin client adapter for AppTopBar.
  *
- * Reads `authStore.claims` (via `useAuth()`) and `projectStore.activeProjectId`,
+ * Reads `authStore.claims` (via `useAuth()`) and `collectionStore.activeCollectionId`,
  * derives `name` (`lib/auth/displayName.ts`) and `roleLabel` (`lib/auth/roleLabel.ts`
  * — the real role, never Figma's mock "Soporte técnico" copy), and passes both into
  * the pure `AppTopBar`. Mirrors `AppSidebarClient`'s role for `AppSidebar`.
@@ -27,7 +27,7 @@
 import { useStore } from "zustand";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/lib/auth/useAuth";
-import { projectStore } from "@/stores/projectStore";
+import { collectionStore } from "@/stores/collectionStore";
 import { getDisplayName } from "@/lib/auth/displayName";
 import { roleLabel as deriveRoleLabel } from "@/lib/auth/roleLabel";
 import { AppTopBar } from "@/components/organisms/AppTopBar";
@@ -36,11 +36,11 @@ import { ProjectTitleClient } from "@/components/organisms/ProjectTitleClient";
 
 export function AppTopBarClient() {
   const { claims } = useAuth();
-  const activeProjectId = useStore(projectStore, (s) => s.activeProjectId);
+  const activeCollectionId = useStore(collectionStore, (s) => s.activeCollectionId);
   const pathname = usePathname();
 
   const name = getDisplayName(claims?.name, claims?.email, claims?.sub);
-  const label = deriveRoleLabel(claims, activeProjectId);
+  const label = deriveRoleLabel(claims, activeCollectionId);
   const isChatRoute = pathname.startsWith("/chat");
   // B.8 (figma-migration-ledger.json, batch B): mirrors `isChatRoute`'s own shape
   // for the project-assistant route's "tipo=solo proyecto" navbar variant.

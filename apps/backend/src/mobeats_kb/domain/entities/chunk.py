@@ -7,7 +7,7 @@ from datetime import datetime
 
 from mobeats_kb.domain.value_objects.embedding import Embedding
 from mobeats_kb.domain.value_objects.enums import SourceType
-from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, SourceId
+from mobeats_kb.domain.value_objects.ids import ChunkId, CollectionId, OrgId, SourceId
 
 
 @dataclass(frozen=True)
@@ -20,7 +20,7 @@ class Chunk:
 
     id: ChunkId
     source_id: SourceId
-    project_id: ProjectId
+    project_id: CollectionId
     org_id: OrgId
     text: str
     embedding: Embedding | None

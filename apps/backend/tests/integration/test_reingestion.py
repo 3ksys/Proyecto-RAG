@@ -347,7 +347,7 @@ async def _run_reingestion(
 
     from mobeats_kb.domain.entities.chunk import Chunk
     from mobeats_kb.domain.value_objects.enums import SourceType
-    from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, SourceId
+    from mobeats_kb.domain.value_objects.ids import ChunkId, CollectionId, OrgId, SourceId
     from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import (
         SQLAChunkRepository,
     )
@@ -388,7 +388,7 @@ async def _run_reingestion(
                 # Step: insert new chunks with new version
                 now = datetime.now(tz=UTC)
                 org_id_vo = OrgId(value=org_id)
-                project_id_vo = ProjectId(value=project_id)
+                project_id_vo = CollectionId(value=project_id)
                 source_id_vo = SourceId(value=source_id)
                 source_type_vo = SourceType("manual")
 
@@ -764,7 +764,7 @@ async def test_reingestion_does_not_execute_delete(
 
     from mobeats_kb.domain.entities.chunk import Chunk
     from mobeats_kb.domain.value_objects.enums import SourceType
-    from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, SourceId
+    from mobeats_kb.domain.value_objects.ids import ChunkId, CollectionId, OrgId, SourceId
     from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import (
         SQLAChunkRepository,
     )
@@ -804,7 +804,7 @@ async def test_reingestion_does_not_execute_delete(
 
                 now = datetime.now(tz=UTC)
                 org_id_vo = OrgId(value=org_id)
-                project_id_vo = ProjectId(value=project_id)
+                project_id_vo = CollectionId(value=project_id)
                 source_id_vo = SourceId(value=source_id)
                 source_type_vo = SourceType("manual")
 
@@ -964,7 +964,7 @@ async def test_upload_overwrite_end_to_end_triggers_reingestion_soft_delete(
     try:
         client = TestClient(app, raise_server_exceptions=False)
         resp = client.post(
-            f"/projects/{project_id}/sources/upload",
+            f"/collections/{project_id}/sources/upload",
             data={
                 "name": "Test Source",
                 "content_type": "text/plain",

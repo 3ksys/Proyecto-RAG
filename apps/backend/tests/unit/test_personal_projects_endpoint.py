@@ -10,7 +10,7 @@ Precedent for this file's shape: ``tests/unit/test_conversations_endpoint.py``.
 WHAT IS PROVEN HERE VERSUS IN THE INTEGRATION FILE
 ---------------------------------------------------
 Here: the OpenAPI schema carries no sharing surface, the routes do NOT live
-under ``/projects``, the response models cannot leak ``owner_user_id``/``org_id``,
+under ``/collections``, the response models cannot leak ``owner_user_id``/``org_id``,
 and the create payload has exactly one required field. All of that is decidable
 from the app object alone, so none of it can skip itself away when Docker is
 down — which matters most for the sharing assertion, the one whose whole job is
@@ -134,13 +134,25 @@ def test_openapi_has_no_project_sharing_surface() -> None:
 
 
 def test_personal_projects_do_not_live_under_the_collection_namespace() -> None:
-    """``/projects/{project_id}`` means COLLECTION, and it must keep meaning that.
+    """``/collections/{collection_id}`` means COLLECTION, and it must keep meaning that.
 
-    ``_resolve_project_id`` reads that path segment and hands it to
+    ``_resolve_collection_id`` reads that path segment and hands it to
     ``rbac.authorize(collection_id=...)``. A personal project mounted there
     would produce URLs that look legal and 403 systematically —
-    ``GET /projects/{personal_id}/conversations`` being the obvious one — and
+    ``GET /collections/{personal_id}/conversations`` being the obvious one — and
     the failure would be indistinguishable from a permissions problem.
+
+    THIS TEST ALREADY EXISTED BEFORE ADR-040 rename-restante, asserting the
+    same property against the OLD ``/projects`` prefix. Renaming only the
+    prefix literal (``/projects`` -> ``/collections``) without ALSO adding the
+    non-vacuity assertion on ``collection_routes`` would have been exactly the
+    vacuous-guard trap this change's own brief warns about: after the route
+    rename, a query for routes still starting with the OLD prefix returns an
+    empty list, the ``for`` loop below iterates zero times, and the test stays
+    green whether or not the property it claims to check is real. The
+    ``assert collection_routes`` line is what turns that silent pass back into
+    a real failure if the collection routes ever disappear or get renamed
+    again out from under this test.
 
     The guard runs in BOTH directions on purpose: the personal routes must exist
     under their own prefix (non-vacuity again), and the collection routes must
@@ -152,14 +164,18 @@ def test_personal_projects_do_not_live_under_the_collection_namespace() -> None:
     collection_routes = [
         route
         for route in app.routes
-        if isinstance(route, APIRoute) and route.path.startswith("/projects")
+        if isinstance(route, APIRoute) and route.path.startswith("/collections")
     ]
+    assert collection_routes, (
+        "no route starts with /collections — either the rename regressed, or this "
+        "query itself is broken; either way the loop below would pass vacuously"
+    )
     for route in collection_routes:
         assert "personal" not in route.path, (
             f"{route.path} mixes the personal grouping into the collection namespace"
         )
         assert "personal" not in (route.name or ""), (
-            f"handler {route.name} is mounted under /projects but names the personal axis"
+            f"handler {route.name} is mounted under /collections but names the personal axis"
         )
 
 

@@ -1,7 +1,7 @@
 // mock-backend.ts — Playwright route interceptors for the backend API.
 //
 // Used by E2E tests to avoid running the real backend.
-// Intercepts POST /query, POST /projects/{id}/sources, the conversation GET
+// Intercepts POST /query, POST /collections/{id}/sources, the conversation GET
 // routes, and the conversation PATCH (rename) route with fixed responses matching
 // the frozen backend contract (QueryResponse, CreateSourceResponse,
 // ListConversationsResponse, ConversationDetail).
@@ -67,7 +67,10 @@ export async function mockQueryEndpoint(
 }
 
 // mockSourcesEndpoint — intercepts POST requests to the sources endpoint.
-// Route pattern: **/projects/*/sources
+// Route pattern: **/collections/*/sources (renamed from **/projects/*/sources
+// by adr-040-rename-restante — playwright-msw-stub-glob-no-sobre-ancho: scoped
+// to the real collection resource, never a bare "**/collections/*/" that would
+// also swallow the detail route).
 export async function mockSourcesEndpoint(
   page: Page,
   options: SourceMockOptions = {}
@@ -78,7 +81,7 @@ export async function mockSourcesEndpoint(
     status = "queued",
   } = options;
 
-  await page.route("**/projects/*/sources", async (route, request) => {
+  await page.route("**/collections/*/sources", async (route, request) => {
     if (request.method() === "POST") {
       await route.fulfill({
         status: 201,
@@ -131,7 +134,8 @@ export interface ConversationMockOptions {
 // to do with the product (e2e-mock-backend-stubs-conversation-routes).
 //
 // THE TWO PATTERNS NOW SHARE A PREFIX, WHICH THEY DID NOT WHILE THE DETAIL LIVED
-// UNDER "/projects/*/". "**/conversations*" and "**/conversations/*" overlap, and
+// UNDER "/collections/*/" (renamed from "/projects/*/"). "**/conversations*" and
+// "**/conversations/*" overlap, and
 // a glob that is too wide makes the DETAIL stub answer the LIST request with the
 // wrong shape — the E2E then fails with a render error instead of a routing one.
 // Playwright matches the LAST-registered handler first, so the more specific

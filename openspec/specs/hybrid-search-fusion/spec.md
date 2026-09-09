@@ -495,7 +495,7 @@ es un paso que no está.
 - **WHEN** se invoca `lexical_search` con la clave de colección en `None`
 - **THEN** lanza y no consulta
 - _Verificacion pytest:_ `test_opensearch_rejects_none_collection_filter` (`tests/unit/adapters/test_opensearch_collection_filter.py:113`) — test EXISTENTE.
-- _Criterio:_ el mismo que `_resolve_project_id` aplica a `project_id=""` — un valor falsy no es
+- _Criterio:_ el mismo que `_resolve_collection_id` aplica a `collection_id=""` — un valor falsy no es
   "ausente", es **inválido**, y lo que hay que evitar es arrastrarlo a la consulta.
 
 #### Scenario: el conjunto vacío consulta y no matchea nada

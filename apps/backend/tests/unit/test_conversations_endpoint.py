@@ -74,8 +74,13 @@ _SHARE_TEMPLATE = "/conversations/{conversation_id}/share"
 #: The nested shapes A3 RETIRES. Kept as constants so the negative control below
 #: names them exactly rather than grepping for a substring that also matches the
 #: ``sources`` routes, which stay nested and are not affected.
-_RETIRED_NESTED_LIST_TEMPLATE = "/projects/{project_id}/conversations"
-_RETIRED_NESTED_DETAIL_TEMPLATE = "/projects/{project_id}/conversations/{conversation_id}"
+#: ADR-040 rename-restante PR3a renamed the collection prefix itself
+#: (``/projects/{project_id}`` -> ``/collections/{collection_id}``); these two
+#: constants track the CURRENT prefix so the negative control below keeps
+#: checking a route that could actually be registered, not a spelling nobody
+#: uses anymore.
+_RETIRED_NESTED_LIST_TEMPLATE = "/collections/{collection_id}/conversations"
+_RETIRED_NESTED_DETAIL_TEMPLATE = "/collections/{collection_id}/conversations/{conversation_id}"
 
 #: Row shapes the adapter reads, so the fake connection can answer like Postgres.
 #: The listing/rename row as the adapter reads it. FIVE columns since the
@@ -359,12 +364,13 @@ def test_conversation_routes_carry_no_collection_segment() -> None:
     """spec §Scenario: las cinco rutas de conversación existen sin ningún segmento de colección.
 
     Re-pointed from ``test_conversation_routes_are_nested_under_projects``,
-    whose docstring argued the nesting was MECHANICAL: ``_resolve_project_id``
-    reads the ``project_id`` from the path or the body, and a protected route
-    with neither is refused by ``test_no_protected_endpoint_allows_optional_project_id``.
+    whose docstring argued the nesting was MECHANICAL: ``_resolve_collection_id``
+    (then named ``_resolve_project_id``) reads the ``collection_id`` from the
+    path or the body, and a protected route with neither is refused by
+    ``test_no_protected_endpoint_allows_optional_project_id``.
     That premise died twice over. ``require_scope()`` resolves the
     ``AccessProfile`` against the database before authorizing and demands no
-    ``project_id`` anywhere; and a titleholder whose authorized set is EMPTY had
+    ``collection_id`` anywhere; and a titleholder whose authorized set is EMPTY had
     no legal value to put in the segment, so the routes were unreachable for
     exactly the subject §5.3 declares first-class.
     """
@@ -382,14 +388,37 @@ def test_conversation_routes_carry_no_collection_segment() -> None:
     assert "post" in paths[_SHARE_TEMPLATE]
 
     for template in (_LIST_TEMPLATE, _DETAIL_TEMPLATE, _SHARE_TEMPLATE):
-        assert "{project_id}" not in template, (
+        # Checked against BOTH spellings — the current one (``collection_id``,
+        # ADR-040 rename-restante) and the retired one (``project_id``).
+        # Checking only the retired spelling would go vacuous the moment
+        # someone re-nests a route using the NEW name instead of the old one:
+        # the string "{project_id}" would correctly stay absent while
+        # "{collection_id}" quietly reappeared, and this assertion would never
+        # see it.
+        assert "{project_id}" not in template and "{collection_id}" not in template, (
             f"{template!r} MUST NOT carry a collection segment: with an empty authorized set "
             f"there is no legal value for it, and the client has nothing to put there"
         )
 
 
-def test_no_conversation_route_remains_under_the_projects_prefix() -> None:
-    """spec §Scenario: no queda ninguna ruta de conversación anidada bajo projects (A3).
+def test_no_conversation_route_remains_under_the_collections_prefix() -> None:
+    """spec §Scenario: no queda ninguna ruta de conversación anidada bajo collections (A3).
+
+    RENAMED from ``test_no_conversation_route_remains_under_the_projects_prefix``
+    (ADR-040 rename-restante, task 3.7) — and REWRITTEN, not just renamed. The
+    prefix this test polices moved from ``/projects/{project_id}/`` to
+    ``/collections/{collection_id}/`` in the SAME change (task 3.3). Renaming
+    only the function name while leaving the body checking the OLD prefix
+    would have been the exact vacuous-guard trap this change's own brief warns
+    about: every path in the app is guaranteed to not start with a prefix
+    nobody uses anymore, so the negative assertion would pass for free, and
+    the setup assertion at the bottom (checking that the prefix still holds
+    the SOURCES routes) would instead go RED for an unrelated reason — a
+    ``still_nested`` list emptied by the rename, not by a real regression.
+    Both assertions below are rewritten against the CURRENT prefix so the
+    property they were written to protect — a route existing where it
+    should not, or vanishing where it should not — is still something that
+    can actually happen and therefore actually be caught.
 
     NEGATIVE CONTROL of the test above, and it is the one that matters. Without
     it, ADDING the five unnested routes and LEAVING the nested ones passes the
@@ -398,7 +427,7 @@ def test_no_conversation_route_remains_under_the_projects_prefix() -> None:
 
     The ``sources`` routes stay nested and are NOT affected: the segment still
     authorizes CONTENT, where membership of the collection is exactly the right
-    question. Asserting "no route under /projects/ at all" would therefore be
+    question. Asserting "no route under /collections/ at all" would therefore be
     wrong and would fail for the right reason on the wrong routes.
     """
     from mobeats_kb.api.main import app
@@ -414,17 +443,17 @@ def test_no_conversation_route_remains_under_the_projects_prefix() -> None:
     nested_conversation_paths = [
         path
         for path in paths
-        if path.startswith("/projects/{project_id}/") and "conversation" in path
+        if path.startswith("/collections/{collection_id}/") and "conversation" in path
     ]
     assert nested_conversation_paths == [], (
-        f"no conversation route may remain under the /projects/{{project_id}}/ prefix; only "
-        f"the sources routes belong there. Found: {nested_conversation_paths!r}"
+        f"no conversation route may remain under the /collections/{{collection_id}}/ prefix; "
+        f"only the sources routes belong there. Found: {nested_conversation_paths!r}"
     )
 
-    still_nested = sorted(p for p in paths if p.startswith("/projects/{project_id}/"))
+    still_nested = sorted(p for p in paths if p.startswith("/collections/{collection_id}/"))
     assert still_nested, (
-        "setup: the /projects/{project_id}/ prefix MUST still hold the sources routes, or "
-        "this test would pass over an app that lost them too and nobody would notice"
+        "setup: the /collections/{collection_id}/ prefix MUST still hold the sources routes, "
+        "or this test would pass over an app that lost them too and nobody would notice"
     )
 
 
@@ -436,7 +465,7 @@ def test_conversation_routes_all_authorize_with_require_scope() -> None:
     factory and hoping two calls compare equal.
 
     ``require()`` is excluded and not merely absent: it fail-closes without a
-    ``project_id``, so on a route that no longer carries one it would answer 403
+    ``collection_id``, so on a route that no longer carries one it would answer 403
     to EVERYBODY. ``require_org()`` and ``require_admin_subject()`` are
     admin-only and fail silently in the worse direction — green for whoever
     writes the route with an admin token, 403 for every Member.
@@ -950,9 +979,9 @@ def test_conversation_routes_do_not_403_on_collection_membership() -> None:
     """spec §Scenario: el dueño sin ninguna colección autorizada puede abrir/renombrar/borrar (A3).
 
     Re-pointed from ``test_conversation_route_with_foreign_project_id_returns_403``,
-    which is NOT EXPRESSIBLE any more: there is no ``project_id`` in these paths
+    which is NOT EXPRESSIBLE any more: there is no ``collection_id`` in these paths
     to make foreign. The 403-on-foreign-collection rule survives untouched for
-    the CONTENT routes (``GET|POST /projects/{project_id}/sources``), where
+    the CONTENT routes (``GET|POST /collections/{collection_id}/sources``), where
     membership of the collection is exactly the right question, and
     ``test_require_dependency`` guards it there.
 
@@ -1278,7 +1307,7 @@ def test_nonexistent_and_foreign_conversation_bodies_are_identical() -> None:
         client, _ = _make_client(_claims(), results=[[]])
         try:
             resp = client.get(
-                f"/projects/{_PROJECT_ID}/conversations/{conversation_id}", headers=_BEARER
+                f"/collections/{_PROJECT_ID}/conversations/{conversation_id}", headers=_BEARER
             )
             body = _assert_problem_json(resp, 404)
             body.pop("instance")
@@ -1658,7 +1687,7 @@ def test_person_scoped_conversation_list_route_exists_without_a_collection_segme
     """spec §Scenario: existe un listado de conversaciones sin coleccion en el path.
 
     A General conversation has ``collection_id IS NULL``, so no nested route can
-    list it: there is no legal value for the ``{project_id}`` segment. Without
+    list it: there is no legal value for the ``{collection_id}`` segment. Without
     this route, unidad 3.5 creates rows the owner loses the moment the page
     reloads -- operable if you already hold the id, and unreachable from any
     screen. Measured, not assumed: ``_LIST_CONVERSATIONS_SQL`` filtered
@@ -1681,7 +1710,7 @@ def test_the_person_scoped_list_authorizes_with_require_scope_not_require_or_req
     All three exclusions are asserted because each fails differently and two of
     them fail SILENTLY IN THE WRONG DIRECTION:
 
-    * ``require()`` fail-closes without a ``project_id`` -- unconditionally,
+    * ``require()`` fail-closes without a ``collection_id`` -- unconditionally,
       since S3 -- so the route would answer 403 to everybody. Relaxing it is
       forbidden by ``general-query-scope``.
     * ``require_org()`` is admin-only, so the route would be green for whoever
@@ -1706,7 +1735,7 @@ def test_the_person_scoped_list_authorizes_with_require_scope_not_require_or_req
         f"GET /conversations MUST authorize with require_scope(); got {qualnames!r}"
     )
     assert not any(q.startswith("require.") for q in qualnames), (
-        "require() fail-closes without a project_id, so it would 403 this route for "
+        "require() fail-closes without a collection_id, so it would 403 this route for "
         f"everybody; got {qualnames!r}"
     )
     assert not any(q.startswith("require_org.") for q in qualnames), (

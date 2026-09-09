@@ -18,7 +18,7 @@ import { createElement } from "react";
 import type { ReactNode } from "react";
 import type { Conversation } from "@/types/api";
 import { authStore } from "@/stores/authStore";
-import { projectStore } from "@/stores/projectStore";
+import { collectionStore } from "@/stores/collectionStore";
 
 vi.mock("@/lib/api/client", () => ({
   apiClient: vi.fn(),
@@ -69,7 +69,7 @@ describe("useLatestConversation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     authStore.setState({ accessToken: "tok", claims: null, status: "authed" });
-    projectStore.setState({ activeProjectId: null });
+    collectionStore.setState({ activeCollectionId: null });
   });
 
   it("test_bare_chat_resumes_the_latest_person_scoped_conversation", async () => {
@@ -113,7 +113,7 @@ describe("useLatestConversation", () => {
     const { apiClient } = await import("@/lib/api/client");
     vi.mocked(apiClient).mockResolvedValueOnce({ conversations: [generalMode] });
 
-    projectStore.setState({ activeProjectId: "proj-1" });
+    collectionStore.setState({ activeCollectionId: "col-1" });
 
     const { useLatestConversation } = await import(
       "@/lib/api/useLatestConversation"
@@ -126,10 +126,14 @@ describe("useLatestConversation", () => {
 
     // Resolved even though it belongs to no collection, and the request carried
     // no collection segment that could have excluded it.
+    //
+    // VACUOUS-GUARD FIX (adr-040-rename-restante): `/collections/` — not the
+    // pre-rename `/projects/` — is the real collection prefix now; the old
+    // literal would never appear in any URL this hook builds, rename or not.
     expect(result.current.data).toEqual(generalMode);
     const urls = vi.mocked(apiClient).mock.calls.map((call) => String(call[0]));
     for (const url of urls) {
-      expect(url).not.toContain("/projects/");
+      expect(url).not.toContain("/collections/");
     }
   });
 

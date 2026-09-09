@@ -60,7 +60,7 @@ export interface ConversationListItemClientProps {
    * The personal project grouping this conversation, straight from the row's
    * own `Conversation.project_id`. `null` means NOT GROUPED.
    *
-   * REQUIRED, not optional, and deliberately NOT read from `projectStore`.
+   * REQUIRED, not optional, and deliberately NOT read from `collectionStore`.
    * Reaching for the ACTIVE project here would be the lying row: *"La UI MUST
    * NOT derivar el proyecto de una conversacion del 'proyecto activo' del
    * cliente"* — the same defect already rejected for the area label. The two are

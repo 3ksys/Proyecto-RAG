@@ -709,7 +709,7 @@ async def test_e2e_post_sources_pdf_produces_chunks_in_db(
     """E2E: JWT org-A/analyst/proj-1 + POST /sources (PDF) -> chunks in DB.
 
     GIVEN a valid RS256 analyst token (org-A, proj-1) and a PDF file
-    WHEN POST /projects/{_PROJECT_1_ID}/sources is called
+    WHEN POST /collections/{_PROJECT_1_ID}/sources is called
     THEN:
       - HTTP 201 with source_id, job_id, status="queued"
       - The endpoint INSERT-s the source row into the sources table (B3.11)
@@ -759,7 +759,7 @@ async def test_e2e_post_sources_pdf_produces_chunks_in_db(
         token = _member_subject_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
 
         resp = client.post(
-            f"/projects/{_PROJECT_1_ID}/sources",
+            f"/collections/{_PROJECT_1_ID}/sources",
             json={
                 "name": "E2E PDF Source",
                 "config": {
@@ -872,7 +872,7 @@ async def test_e2e_ingested_chunks_isolated_by_rls(
         token = _member_subject_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
 
         resp = client.post(
-            f"/projects/{_PROJECT_1_ID}/sources",
+            f"/collections/{_PROJECT_1_ID}/sources",
             json={
                 "name": "RLS Test Source",
                 "config": {
@@ -954,7 +954,7 @@ def test_e2e_viewer_cannot_post_sources(
         token = _viewer_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
 
         resp = client.post(
-            f"/projects/{_PROJECT_1_ID}/sources",
+            f"/collections/{_PROJECT_1_ID}/sources",
             json={
                 "name": "Viewer Attempt",
                 "config": {
@@ -1016,7 +1016,7 @@ def test_e2e_invalid_config_returns_422(
         token = _member_subject_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
 
         resp = client.post(
-            f"/projects/{_PROJECT_1_ID}/sources",
+            f"/collections/{_PROJECT_1_ID}/sources",
             json={
                 "name": "Invalid Type Source",
                 "config": {"type": "unknown_type_xyz"},
@@ -1139,7 +1139,7 @@ def test_e2e_generate_returns_job_id(
 
         resp = client.post(
             "/documents/generate",
-            json={"project_id": _PROJECT_1_ID, "template": "report"},
+            json={"collection_id": _PROJECT_1_ID, "template": "report"},
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:
@@ -1210,7 +1210,7 @@ def test_e2e_validate_returns_contract(
 
         resp = client.post(
             "/validate/test-case",
-            json={"project_id": _PROJECT_1_ID, "test_case": {"steps": []}},
+            json={"collection_id": _PROJECT_1_ID, "test_case": {"steps": []}},
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:

@@ -457,11 +457,12 @@ class ConversationRepositoryPort(abc.ABC):
         whose ``org_id`` or ``owner_user_id`` disagrees with the GUCs is rejected by
         the database rather than by a convention.
 
-        ``conversation.scope`` IS PERSISTED, AND ``conversation.project_id`` IS
-        LEGACY (PR3c unidad 3.5, design.md Addendum 2). The implementation MUST
+        ``conversation.scope`` IS PERSISTED, AND ``conversation.collection_id`` IS
+        LEGACY (PR3c unidad 3.5, design.md Addendum 2; field renamed from
+        ``project_id`` in ADR-040 rename-restante PR3a). The implementation MUST
         write ``(scope_kind, area_id)`` from the scope and MUST NOT derive
         either from the collection: an area spans N folders, so no single
-        collection identifies it. A ``project_id`` of ``None`` MUST land as SQL
+        collection identifies it. A ``collection_id`` of ``None`` MUST land as SQL
         NULL, which is what every row created after PR3c carries.
         """
 

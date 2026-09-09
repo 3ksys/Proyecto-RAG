@@ -49,7 +49,7 @@ from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver, ge
 from mobeats_kb.api.error_handlers import register_exception_handlers
 from mobeats_kb.api.middleware.auth import get_current_claims
 from mobeats_kb.application.services.rbac import RbacService
-from mobeats_kb.domain.value_objects.ids import ProjectId
+from mobeats_kb.domain.value_objects.ids import CollectionId
 from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 from mobeats_kb.ports.auth_port import Claims
 
@@ -229,7 +229,7 @@ def _build_app(adapter: OIDCAuthAdapter) -> FastAPI:
     ) -> dict[str, Any]:
         # REAL RBAC — raises ForbiddenError (→ 403) si la coleccion no esta en
         # el conjunto resuelto del sujeto.
-        rbac.authorize(profile=_profile_of(request), collection_id=str(ProjectId(project_id)))
+        rbac.authorize(profile=_profile_of(request), collection_id=str(CollectionId(project_id)))
         state_claims: Claims = request.state.claims
         return {
             "sub": state_claims.sub,
@@ -248,7 +248,7 @@ def _build_app(adapter: OIDCAuthAdapter) -> FastAPI:
     ) -> dict[str, Any]:
         rbac.authorize(
             profile=_profile_of(request),
-            collection_id=str(ProjectId(project_id)),
+            collection_id=str(CollectionId(project_id)),
             permission=_SOURCES_PERMISSION,
         )
         state_claims: Claims = request.state.claims
@@ -261,7 +261,7 @@ def _build_app(adapter: OIDCAuthAdapter) -> FastAPI:
         claims: Claims = Depends(get_current_claims),
     ) -> dict[str, Any]:
         rbac.authorize_admin_subject(
-            profile=_profile_of(request), collection_id=str(ProjectId(project_id))
+            profile=_profile_of(request), collection_id=str(CollectionId(project_id))
         )
         state_claims: Claims = request.state.claims
         return {"sub": state_claims.sub, "demand": _ADMIN_SUBJECT}

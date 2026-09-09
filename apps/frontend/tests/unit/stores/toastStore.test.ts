@@ -1,7 +1,7 @@
 /**
  * toastStore.test.ts — Strict TDD (RED first).
  *
- * Ephemeral, in-memory zustand store (mirrors `projectStore.ts`'s
+ * Ephemeral, in-memory zustand store (mirrors `collectionStore.ts`'s
  * vanilla-store shape, minus persistence — a toast surviving a reload makes
  * no sense). Holds a single `message` field, never a queue: "a new toast
  * replaces the previous one, they never stack" (design.md §7 S3b).

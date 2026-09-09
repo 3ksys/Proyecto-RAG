@@ -3,8 +3,8 @@
  *
  * Figma migration ledger C.1 ("Gestion de fuentes - page"). Pure molecule:
  * search-by-name box + "Proyecto" dropdown (reuses the existing, pure,
- * already-tested `ProjectSelector` — switches the ACTIVE project, since
- * `GET /projects/{project_id}/sources` is per-project by path and there is
+ * already-tested `CollectionSelector` — switches the ACTIVE project, since
+ * `GET /collections/{collection_id}/sources` is per-collection by path and there is
  * no cross-project list to filter) + "Estado" dropdown (client-side status
  * filter, backend-verified to return one of 5 real values) + "Nueva fuente"
  * button.
@@ -44,10 +44,10 @@ function renderBar(overrides: Partial<Parameters<typeof SourcesFilterBar>[0]> = 
   const props = {
     searchValue: "",
     onSearchChange: vi.fn(),
-    projectIds: ["proj-1", "proj-2"],
-    activeProjectId: "proj-1",
-    projectNames: { "proj-1": "Tienda Nube", "proj-2": "Otro Proyecto" },
-    onProjectSelect: vi.fn(),
+    collectionIds: ["proj-1", "proj-2"],
+    activeCollectionId: "proj-1",
+    collectionNames: { "proj-1": "Tienda Nube", "proj-2": "Otro Proyecto" },
+    onCollectionSelect: vi.fn(),
     onNewSourceClick: vi.fn(),
     ...overrides,
   };
@@ -76,9 +76,9 @@ describe("SourcesFilterBar — global search box", () => {
         <SourcesFilterBar
           searchValue={value}
           onSearchChange={setValue}
-          projectIds={["proj-1"]}
-          activeProjectId="proj-1"
-          onProjectSelect={vi.fn()}
+          collectionIds={["proj-1"]}
+          activeCollectionId="proj-1"
+          onCollectionSelect={vi.fn()}
           onNewSourceClick={vi.fn()}
         />
       );
@@ -98,24 +98,24 @@ describe("SourcesFilterBar — global search box", () => {
   });
 });
 
-describe("SourcesFilterBar — Proyecto dropdown (reuses ProjectSelector, switches active project)", () => {
+describe("SourcesFilterBar — Proyecto dropdown (reuses CollectionSelector, switches active project)", () => {
   it("test_filter_bar_renders_the_project_selector_with_the_active_project_selected", () => {
     renderBar();
     expect(screen.getByLabelText("Seleccionar proyecto")).toHaveValue("proj-1");
   });
 
-  it("test_filter_bar_selecting_a_project_calls_onProjectSelect", async () => {
+  it("test_filter_bar_selecting_a_project_calls_onCollectionSelect", async () => {
     const user = userEvent.setup();
-    const onProjectSelect = vi.fn();
-    renderBar({ onProjectSelect });
+    const onCollectionSelect = vi.fn();
+    renderBar({ onCollectionSelect });
 
     await user.selectOptions(screen.getByLabelText("Seleccionar proyecto"), "proj-2");
 
-    expect(onProjectSelect).toHaveBeenCalledWith("proj-2");
+    expect(onCollectionSelect).toHaveBeenCalledWith("proj-2");
   });
 
   it("test_filter_bar_renders_the_project_selectors_own_empty_state_when_there_are_no_projects: inherited, not re-implemented", () => {
-    renderBar({ projectIds: [] });
+    renderBar({ collectionIds: [] });
     expect(screen.getByText("No hay proyectos asignados")).toBeInTheDocument();
   });
 });

@@ -31,6 +31,12 @@ tasks:
       # archivo existe. Corre aca porque `ci:validate` es el gate que ya se corre antes
       # de cada push. Solo aplica desde EFFORT_MANDATORY_FROM hacia adelante.
       - uv run --directory apps/backend python ../../scripts/metrics.py health --strict
+      # Gate de citas de spec: un requirement que cita `_Verificacion pytest:_ test_x`
+      # cuyo test no existe se ve EXACTAMENTE igual que uno verificado, y ninguna suite
+      # verde lo delata. Este repo acumula ocho instancias de esa clase. El control ya
+      # estaba documentado como el mas barato que hay, pero era manual: esto lo hace gate.
+      # Respeta un baseline de deuda preexistente y falla SOLO con citas nuevas.
+      - uv run --directory apps/backend python ../../scripts/check-spec-citations.py
 
   docs:matriz:
     desc: "Regenerate the roles/permissions matrix doc + JSON from the Tekiio xlsx"

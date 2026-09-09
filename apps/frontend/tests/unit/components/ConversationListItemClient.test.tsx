@@ -21,7 +21,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { projectStore } from "@/stores/projectStore";
+import { collectionStore } from "@/stores/collectionStore";
 import { ConversationListItemClient } from "@/components/molecules/ConversationListItemClient";
 import { useCan } from "@/lib/auth/useCan";
 
@@ -131,10 +131,10 @@ vi.mock("@/components/molecules/ConversationRemoveFromProjectFlow", () => ({
 }));
 
 beforeEach(() => {
-  // `activeProjectId` is set to a value DELIBERATELY DIFFERENT from any row's
+  // `activeCollectionId` is set to a value DELIBERATELY DIFFERENT from any row's
   // own `projectId` below. It is the value a wrong implementation would reach
   // for, so the tests can tell "read from the row" from "read from the store".
-  projectStore.setState({ activeProjectId: "p-1" });
+  collectionStore.setState({ activeCollectionId: "p-1" });
   // Default ON: every existing test in this file opens the menu and expects
   // "Compartir" to be there. Only the dedicated gate test below flips it off.
   mockUseCan.mockReturnValue(true);
@@ -486,7 +486,7 @@ describe("ConversationListItemClient — UC-P3, remove from project", () => {
   });
 
   it("test_the_flow_receives_the_pair_from_the_row_not_the_active_project", async () => {
-    // `projectStore.activeProjectId` is "p-1" (see beforeEach) and this row's
+    // `collectionStore.activeCollectionId` is "p-1" (see beforeEach) and this row's
     // own grouper is "pp-9". If the wrapper read the store instead of the row,
     // this assertion would report "p-1" — which is the exact lying-row defect
     // `chat-query` §sidebar-area-label-... rejects, and the reason the spec

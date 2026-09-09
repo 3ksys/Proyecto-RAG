@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from mobeats_kb.domain.value_objects.enums import SourceType
-from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
+from mobeats_kb.domain.value_objects.ids import CollectionId, OrgId, SourceId
 
 
 @dataclass(frozen=True)
@@ -20,7 +20,7 @@ class Source:
 
     id: SourceId
     org_id: OrgId
-    project_id: ProjectId
+    project_id: CollectionId
     name: str
     source_type: SourceType
     config: dict[str, object]

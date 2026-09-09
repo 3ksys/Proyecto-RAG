@@ -12,7 +12,7 @@ and returns a FastAPI dependency that composes authentication
 ``require_org(permission)`` (identity-authz-and-areas, design 7 S3) is the same
 shape for endpoints scoped to the ORGANIZATION rather than a collection --
 authorizes against an ADMIN named permission and never resolves a
-``project_id``::
+``collection_id``::
 
     claims: Claims = Depends(require_org("crear_editar_desactivar_usuarios"))
 
@@ -27,7 +27,7 @@ FOURTH form, and the only one that hands the handler a VALUE rather than just
 ``Claims``. Its axis is the query SCOPE -- one Area (its enabled folders) or
 General (every Area the subject reaches) -- which is 0..N collections, not the
 scalar one ``require()`` decides on. Like ``require_org()`` it MUST NOT resolve
-or demand a ``project_id`` anywhere in the request::
+or demand a ``collection_id`` anywhere in the request::
 
     authorized: AuthorizedScope = Depends(require_scope())
 
@@ -39,11 +39,11 @@ es que un endpoint protegido no use NINGUNA.
 
 Design decisions (design §3, §7 S3):
 - Fail-closed: any failure in auth or RBAC raises a 401/403 exception. NEVER
-  falls through to a default 200. ``require()``'s ``project_id is None``
+  falls through to a default 200. ``require()``'s ``collection_id is None``
   branch is UNCONDITIONALLY fail-closed (S3) — it no longer relies on every
-  caller happening to make ``project_id`` mandatory.
-- project_id resolution: _resolve_project_id reads from the path param
-  ``project_id`` if it exists; otherwise from the parsed JSON body.
+  caller happening to make ``collection_id`` mandatory.
+- collection_id resolution: _resolve_collection_id reads from the path param
+  ``collection_id`` if it exists; otherwise from the parsed JSON body.
 
   **CORRECTED ORDERING NOTE (discovered while implementing S3, contradicts
   the module's OLD claim of "422 antes que RBAC"):** FastAPI's
@@ -55,16 +55,16 @@ Design decisions (design §3, §7 S3):
   the opposite ("Pydantic validates body params before dependency body is
   executed"), and design §3's "422 antes que RBAC" repeats the same claim.
   That was ALWAYS the real execution order; it was merely invisible before
-  S3 because the old fail-open branch never raised on ``project_id is
+  S3 because the old fail-open branch never raised on ``collection_id is
   None`` — it silently returned claims and let Pydantic's 422 win a race it
   was never actually running concurrently with. Now that this branch raises
-  unconditionally, a request that omits ``project_id`` entirely from a
+  unconditionally, a request that omits ``collection_id`` entirely from a
   body-validated endpoint (``/query``, ``/documents/generate``,
   ``/validate/test-case``) gets **403 fail-closed from require(), not 422
   from Pydantic** — the dependency never reaches the point where Pydantic
   would have run. This is a real, narrow behavior change for those three
   endpoints (previously 422, now 403, for a body that omits the
-  ``project_id`` key specifically) — see
+  ``collection_id`` key specifically) — see
   ``test_require_missing_project_id_in_body_returns_403_not_422`` and the
   apply-progress report for identity-authz-and-areas Phase 5 for the full
   account. It is arguably the SAFER ordering (no request-shape information
@@ -88,7 +88,7 @@ from fastapi import Depends, Request
 from mobeats_kb.api.middleware.auth import get_current_access_profile, get_current_claims
 from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.domain.exceptions import ForbiddenError, ValidationError
-from mobeats_kb.domain.value_objects.ids import ProjectId
+from mobeats_kb.domain.value_objects.ids import CollectionId
 from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.identity_port import AccessProfile
@@ -105,37 +105,37 @@ def get_rbac_service() -> RbacService:
     return RbacService()
 
 
-async def _resolve_project_id(request: Request) -> str | None:
-    """Extract the ``project_id`` from the request path params or JSON body.
+async def _resolve_collection_id(request: Request) -> str | None:
+    """Extract the ``collection_id`` from the request path params or JSON body.
 
     Resolution order (design §3):
-    1. Path parameter ``project_id`` — present on routes like
-       ``/projects/{project_id}/sources``.
-    2. JSON body field ``project_id`` — present on routes like ``/query``,
+    1. Path parameter ``collection_id`` — present on routes like
+       ``/collections/{collection_id}/sources``.
+    2. JSON body field ``collection_id`` — present on routes like ``/query``,
        ``/documents/generate``, ``/validate/test-case``.
     3. None — if neither is present, ``require()`` (design §7 S3) now rejects
        unconditionally with ``ForbiddenError`` (403) BEFORE Pydantic's body
        validation ever runs — see the corrected ordering note on the module
        docstring above. This is NOT the same as Pydantic's 422: a body that
        merely fails OTHER field validations (wrong type, extra required
-       field) while still carrying a truthy ``project_id`` key reaches
+       field) while still carrying a truthy ``collection_id`` key reaches
        Pydantic normally, since this function already returned a value.
     """
     # 1. Path parameter
-    path_pid = request.path_params.get("project_id")
+    path_pid = request.path_params.get("collection_id")
     if path_pid:
         return str(path_pid)
 
     # 2. JSON body.
     #    Two distinct cases (fail-closed, design §3):
-    #    a) Key PRESENT + truthy value → extract and return as the project_id.
+    #    a) Key PRESENT + truthy value → extract and return as the collection_id.
     #    b) Key PRESENT + falsy value (e.g. "" or 0) → key exists but value is
     #       semantically invalid. We raise ForbiddenError HERE instead of returning
-    #       a falsy string that would crash ProjectId("") with ValueError → 500.
+    #       a falsy string that would crash CollectionId("") with ValueError → 500.
     #
     #    WHY THE FALSY CASE IS ITS OWN BRANCH AND NOT JUST `return None`:
     #    both end in a 403, but they end there by DIFFERENT routes, and the
-    #    difference is what keeps `ProjectId("")` from ever being constructed.
+    #    difference is what keeps `CollectionId("")` from ever being constructed.
     #    A missing key falls through to `return None` and `_dep` rejects it; a
     #    falsy value must not reach the `if pid_value:` check's else-path and be
     #    returned as `""`.
@@ -149,15 +149,15 @@ async def _resolve_project_id(request: Request) -> str | None:
     #    real y es la que quedó; la mitad sobre quién contesta era la falsa.)
     try:
         body = await request.json()
-        if isinstance(body, dict) and "project_id" in body:
-            pid_value = body["project_id"]
+        if isinstance(body, dict) and "collection_id" in body:
+            pid_value = body["collection_id"]
             if pid_value:
                 return str(pid_value)
             # Key present but falsy (e.g. "") — fail-closed immediately.
             raise ForbiddenError("Forbidden")
     except ForbiddenError:
         raise  # let the specific error propagate, don't swallow it
-    except Exception:  # noqa: BLE001,S110 — body no parsea → sin project_id; RBAC fail-closed abajo
+    except Exception:  # noqa: BLE001,S110 — body no parsea → sin collection_id; RBAC fail-closed abajo
         # Swallow deliberado: si el body no parsea, caemos a ``return None`` y RBAC decide.
         pass
 
@@ -169,9 +169,9 @@ def require(permission: str | None = None) -> Callable[..., Awaitable[Claims]]:
 
     Uso::
 
-        @router.post("/projects/{project_id}/sources", status_code=201)
+        @router.post("/collections/{collection_id}/sources", status_code=201)
         async def create_source(
-            project_id: str,
+            collection_id: str,
             claims: Claims = Depends(require("gestionar_fuentes_propias")),
         ) -> ...:
             ...
@@ -190,7 +190,7 @@ def require(permission: str | None = None) -> Callable[..., Awaitable[Claims]]:
        ``get_current_access_profile`` -- el conjunto de colecciones y los
        permisos nombrados, leidos de POSTGRES por request y nunca del token
        (ADR-038).
-    3. Resuelve el ``project_id`` del path o del body.
+    3. Resuelve el ``collection_id`` del path o del body.
     4. Llama ``rbac.authorize(...)`` -- 403 si la coleccion no esta en el
        conjunto resuelto, o si falta el permiso nombrado.
     5. Devuelve los ``Claims`` verificados al handler.
@@ -212,33 +212,33 @@ def require(permission: str | None = None) -> Callable[..., Awaitable[Claims]]:
         profile: AccessProfile = Depends(get_current_access_profile),
         rbac: RbacService = Depends(get_rbac_service),
     ) -> Claims:
-        """Dependencia interna -- resuelve project_id y autoriza.
+        """Dependencia interna -- resuelve collection_id y autoriza.
 
         SECURITY MODEL (design 7 S3 -- fail-closed INCONDICIONAL):
-        El ``project_id`` SIEMPRE debe estar presente para un endpoint protegido
-        por ``require()`` -- del path param (``/projects/{project_id}/...``) o
+        El ``collection_id`` SIEMPRE debe estar presente para un endpoint protegido
+        por ``require()`` -- del path param (``/collections/{collection_id}/...``) o
         como campo REQUERIDO del body model. Cuando falta en el body, quien
         contesta es ESTA funcion, con 403: FastAPI resuelve las sub-dependencies
         ANTES de validar el body contra el modelo Pydantic, asi que Pydantic no
         llega a correr. Ver la nota de orden corregido en el docstring del
         modulo, que es la fuente de verdad.
 
-        ``_resolve_project_id`` devuelve ``None`` cuando el body no trae la key
-        O cuando el endpoint simplemente no tiene ningun project_id que
+        ``_resolve_collection_id`` devuelve ``None`` cuando el body no trae la key
+        O cuando el endpoint simplemente no tiene ningun collection_id que
         resolver. Esa rama lanza ``ForbiddenError`` INCONDICIONALMENTE: un
         endpoint que necesita alcance de organizacion usa ``require_org()``,
-        nunca ``require()`` con project_id opcional.
+        nunca ``require()`` con collection_id opcional.
 
         El GUARDRAIL ``test_no_protected_endpoint_allows_optional_project_id``
         sigue existiendo y sigue fallando si CUALQUIER endpoint protegido por
-        ``require()`` no exige project_id -- pero ya no es la UNICA capa: es
+        ``require()`` no exige collection_id -- pero ya no es la UNICA capa: es
         defensa en profundidad sobre una funcion que tambien es fail-closed por
         si misma.
 
         EMPTY-``sub`` GUARD (conversation-domain-backend, design Decision 6).
         Rechazado ACA, antes de autorizar y por lo tanto antes de que cualquier
         handler abra su transaccion. Mismo tratamiento que
-        ``_resolve_project_id`` le da a ``project_id=""``: una identidad falsy no
+        ``_resolve_collection_id`` le da a ``collection_id=""``: una identidad falsy no
         es "ausente", es invalida, y lo que hay que evitar es arrastrarla al SQL.
 
         POR QUE EN EL BORDE Y NO EN RLS: con un ``sub`` vacio las politicas de
@@ -256,10 +256,10 @@ def require(permission: str | None = None) -> Callable[..., Awaitable[Claims]]:
         if not claims.sub:
             raise ForbiddenError("Forbidden")
 
-        project_id = await _resolve_project_id(request)
-        if project_id is None:
+        collection_id = await _resolve_collection_id(request)
+        if collection_id is None:
             # Fail-OPEN historico, cerrado en identity-authz-and-areas 7 S3:
-            # sin project_id no se tomo ninguna decision de autorizacion sobre
+            # sin collection_id no se tomo ninguna decision de autorizacion sobre
             # una coleccion, asi que esto MUST rechazar -- nunca caer a un
             # handler con claims no autorizados. Un endpoint sin coleccion en
             # scope pertenece a require_org(), no a require().
@@ -268,7 +268,7 @@ def require(permission: str | None = None) -> Callable[..., Awaitable[Claims]]:
         # esta en el conjunto resuelto, o si falta el permiso nombrado.
         rbac.authorize(
             profile=profile,
-            collection_id=str(ProjectId(project_id)),
+            collection_id=str(CollectionId(collection_id)),
             permission=permission,
         )
         return claims
@@ -411,7 +411,7 @@ def require_scope(permission: str | None = None) -> Callable[..., Awaitable[Auth
     para los endpoints sin coleccion en scope."*
 
     Esta factory es esa hermana. Como ``require_org()``, MUST NOT resolver ni
-    exigir un ``project_id`` en ningun lado del request: su eje es el scope, no
+    exigir un ``collection_id`` en ningun lado del request: su eje es el scope, no
     la carpeta. Resolverlo volveria a conflar los dos ejes que este cambio
     separa.
 
@@ -462,7 +462,7 @@ def require_admin_subject() -> Callable[..., Awaitable[Claims]]:
     EL HUECO DECLARADO DEL MODELO NUEVO, FAIL-CLOSED Y REVERSIBLE
     --------------------------------------------------------------
     Existe para los TRES endpoints que ninguno de los 11 ``permission_key`` del
-    requerimiento nombra: ``DELETE /projects/{id}/sources/{id}``,
+    requerimiento nombra: ``DELETE /collections/{id}/sources/{id}``,
     ``POST /documents/generate`` y ``POST /validate/test-case``. La razon
     completa --incluida la medicion de que los dos ultimos no tienen llamador de
     producto, y por que no se invento un 12.o permiso-- esta en el docstring de
@@ -490,12 +490,12 @@ def require_admin_subject() -> Callable[..., Awaitable[Claims]]:
     ) -> Claims:
         if not claims.sub:
             raise ForbiddenError("Forbidden")
-        project_id = await _resolve_project_id(request)
-        if project_id is None:
+        collection_id = await _resolve_collection_id(request)
+        if collection_id is None:
             raise ForbiddenError("Forbidden")
         rbac.authorize_admin_subject(
             profile=profile,
-            collection_id=str(ProjectId(project_id)),
+            collection_id=str(CollectionId(collection_id)),
         )
         return claims
 
@@ -514,7 +514,7 @@ def require_org(permission: str) -> Callable[..., Awaitable[Claims]]:
             ...
 
     A diferencia de ``require(permission)``, esta dependencia MUST NOT resolver
-    ni exigir un ``project_id`` en ningun lado del request -- existe justamente
+    ni exigir un ``collection_id`` en ningun lado del request -- existe justamente
     para los endpoints que no tienen ninguna coleccion en scope (design 7 S3,
     spec api-endpoints require-org-para-endpoints-de-alcance-organizacion).
 

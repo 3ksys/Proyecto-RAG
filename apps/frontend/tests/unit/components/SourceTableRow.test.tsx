@@ -33,11 +33,11 @@ function buildSource(overrides: Partial<SourceSummary> = {}): SourceSummary {
 
 /** Every row is real tabular data — wrap it the way its future C.1
  * consumer will, instead of asserting on an orphan <tr>. */
-function renderRow(source: SourceSummary, projectName = "Tienda Nube") {
+function renderRow(source: SourceSummary, collectionName = "Tienda Nube") {
   return render(
     <table>
       <tbody>
-        <SourceTableRow source={source} projectName={projectName} />
+        <SourceTableRow source={source} collectionName={collectionName} />
       </tbody>
     </table>
   );
@@ -200,7 +200,7 @@ describe("SourceTableRow", () => {
         <tbody>
           <SourceTableRow
             source={buildSource()}
-            projectName="Tienda Nube"
+            collectionName="Tienda Nube"
             onRequestDelete={() => undefined}
           />
         </tbody>
@@ -226,7 +226,7 @@ describe("SourceTableRow", () => {
               type: "google_drive",
               status: "failed",
             })}
-            projectName="Tienda Nube"
+            collectionName="Tienda Nube"
             onRequestDelete={() => undefined}
           />
         </tbody>

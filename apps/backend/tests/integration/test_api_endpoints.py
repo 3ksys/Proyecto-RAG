@@ -51,7 +51,7 @@ from mobeats_kb.api.dependencies import (
 )
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
-from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
+from mobeats_kb.domain.value_objects.ids import CollectionId, OrgId, SourceId
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.source_repository import (
     SQLASourceRepository,
@@ -485,7 +485,7 @@ def _assert_problem_json(resp: Any, expected_status: int) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# POST /projects/{project_id}/sources
+# POST /collections/{collection_id}/sources
 # ---------------------------------------------------------------------------
 
 
@@ -496,7 +496,7 @@ def test_post_sources_analyst_returns_201(client: TestClient) -> None:
     (NOT 202+status_url — design §2.1 is the source of truth).
     """
     resp = client.post(
-        f"/projects/{_PROJECT_ID}/sources",
+        f"/collections/{_PROJECT_ID}/sources",
         json={
             "name": "Test Source",
             "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
@@ -521,7 +521,7 @@ def test_post_sources_no_auth_returns_401(no_auth_client: TestClient) -> None:
     request reaches the auth layer (where the mock raises AuthError → 401).
     """
     resp = no_auth_client.post(
-        f"/projects/{_PROJECT_ID}/sources",
+        f"/collections/{_PROJECT_ID}/sources",
         json={
             "name": "Test Source",
             "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
@@ -537,7 +537,7 @@ def test_post_sources_without_header_returns_401(client: TestClient) -> None:
     B3.6 update: config must be a valid SourceConfig to avoid early 422.
     """
     resp = client.post(
-        f"/projects/{_PROJECT_ID}/sources",
+        f"/collections/{_PROJECT_ID}/sources",
         json={
             "name": "Test Source",
             "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
@@ -559,7 +559,7 @@ def test_post_sources_viewer_returns_403(viewer_client: TestClient) -> None:
     before RBAC — use a valid config so the request reaches the RBAC layer.
     """
     resp = viewer_client.post(
-        f"/projects/{_PROJECT_ID}/sources",
+        f"/collections/{_PROJECT_ID}/sources",
         json={
             "name": "Test Source",
             "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
@@ -580,7 +580,7 @@ def test_post_sources_viewer_returns_403(viewer_client: TestClient) -> None:
 def test_post_sources_invalid_body_returns_422(client: TestClient) -> None:
     """Missing required 'name' field → 422 problem+json."""
     resp = client.post(
-        f"/projects/{_PROJECT_ID}/sources",
+        f"/collections/{_PROJECT_ID}/sources",
         json={
             "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"}
         },  # name is missing
@@ -597,7 +597,7 @@ def test_post_sources_invalid_config_returns_422(client: TestClient) -> None:
     422 application/problem+json (design §6, spec requirement config-invalido-retorna-422-via-http).
     """
     resp = client.post(
-        f"/projects/{_PROJECT_ID}/sources",
+        f"/collections/{_PROJECT_ID}/sources",
         json={
             "name": "Test Source",
             "config": {"type": "google_drive"},  # folder_id is missing
@@ -615,7 +615,7 @@ def test_post_sources_unknown_type_returns_422(client: TestClient) -> None:
     B3.6: an unknown 'type' value is rejected by the discriminated union discriminator.
     """
     resp = client.post(
-        f"/projects/{_PROJECT_ID}/sources",
+        f"/collections/{_PROJECT_ID}/sources",
         json={
             "name": "Test Source",
             "config": {"type": "rss_feed", "url": "https://example.com/feed.xml"},
@@ -648,7 +648,7 @@ def test_post_sources_invisible_project_returns_403(mock_queue: _MockQueuePort) 
 
     try:
         resp = tc.post(
-            f"/projects/{_OTHER_PROJECT_ID}/sources",
+            f"/collections/{_OTHER_PROJECT_ID}/sources",
             # B3.6 update: config must be valid SourceConfig so body validation
             # passes and the request reaches the RBAC layer (non-member → 403).
             json={
@@ -750,7 +750,7 @@ def test_post_documents_generate_admin_subject_returns_202(
     """
     resp = admin_subject_client.post(
         "/documents/generate",
-        json={"project_id": _PROJECT_ID, "template": "report"},
+        json={"collection_id": _PROJECT_ID, "template": "report"},
         headers=_BEARER,
     )
     assert resp.status_code == 202, f"Expected 202, got {resp.status_code}: {resp.text}"
@@ -783,7 +783,7 @@ def test_post_documents_generate_member_with_write_capability_returns_403(
     """
     resp = member_with_write_capability_client.post(
         "/documents/generate",
-        json={"project_id": _PROJECT_ID, "template": "report"},
+        json={"collection_id": _PROJECT_ID, "template": "report"},
         headers=_BEARER,
     )
     body = _assert_problem_json(resp, 403)
@@ -818,7 +818,7 @@ def test_post_validate_test_case_admin_subject_returns_200_contract(
     """
     resp = admin_subject_client.post(
         "/validate/test-case",
-        json={"project_id": _PROJECT_ID, "test_case": {"steps": []}},
+        json={"collection_id": _PROJECT_ID, "test_case": {"steps": []}},
         headers=_BEARER,
     )
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
@@ -833,7 +833,7 @@ def test_post_validate_no_auth_returns_401(no_auth_client: TestClient) -> None:
     """No auth → POST /validate/test-case → 401 problem+json."""
     resp = no_auth_client.post(
         "/validate/test-case",
-        json={"project_id": _PROJECT_ID, "test_case": {}},
+        json={"collection_id": _PROJECT_ID, "test_case": {}},
         headers=_BEARER,
     )
     _assert_problem_json(resp, 401)
@@ -872,7 +872,7 @@ def _multipart_upload(
         else {"unrelated": (None, "placeholder")}
     )
     return tc.post(
-        f"/projects/{_PROJECT_ID}/sources/upload",
+        f"/collections/{_PROJECT_ID}/sources/upload",
         data=data,
         files=files,
         headers=headers if headers is not None else _BEARER,
@@ -924,7 +924,7 @@ def test_post_sources_upload_missing_file_part_returns_422(client: TestClient) -
 def test_delete_source_no_auth_returns_401(no_auth_client: TestClient) -> None:
     """No valid JWT → DELETE .../sources/{id} → 401 problem+json."""
     resp = no_auth_client.delete(
-        f"/projects/{_PROJECT_ID}/sources/{uuid.uuid4()}",
+        f"/collections/{_PROJECT_ID}/sources/{uuid.uuid4()}",
         headers=_BEARER,
     )
     _assert_problem_json(resp, 401)
@@ -938,7 +938,7 @@ def test_delete_source_analyst_returns_403(client: TestClient) -> None:
     eje equivocado.
     """
     resp = client.delete(
-        f"/projects/{_PROJECT_ID}/sources/{uuid.uuid4()}",
+        f"/collections/{_PROJECT_ID}/sources/{uuid.uuid4()}",
         headers=_BEARER,
     )
     body = _assert_problem_json(resp, 403)
@@ -953,14 +953,14 @@ def test_delete_source_analyst_returns_403(client: TestClient) -> None:
 def test_get_formats_no_auth_returns_401(no_auth_client: TestClient) -> None:
     """No valid JWT → GET .../sources/formats → 401 problem+json."""
     resp = no_auth_client.get(
-        f"/projects/{_PROJECT_ID}/sources/formats",
+        f"/collections/{_PROJECT_ID}/sources/formats",
         headers=_BEARER,
     )
     _assert_problem_json(resp, 401)
 
 
 # ---------------------------------------------------------------------------
-# source-duplicate-detection — Commit B: POST /projects/{id}/sources 409 conflict
+# source-duplicate-detection — Commit B: POST /collections/{id}/sources 409 conflict
 # (real Postgres).
 #
 # `_make_mock_sessionmaker`'s `client`/`viewer_client`/`no_auth_client` fixtures
@@ -1041,7 +1041,7 @@ async def _seed_dup_source(conn: AsyncConnection, *, name: str) -> str:
     source = Source(
         id=SourceId(source_id),
         org_id=OrgId(_DUP_ORG_ID),
-        project_id=ProjectId(_DUP_PROJECT_ID),
+        project_id=CollectionId(_DUP_PROJECT_ID),
         name=name,
         source_type=SourceType.MANUAL,
         config={"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
@@ -1117,7 +1117,7 @@ async def test_post_sources_duplicate_name_returns_409_conflict_contract(
     existing_id = await _seed_dup_source(dup_app_conn, name="Informe")
 
     resp = client.post(
-        f"/projects/{_DUP_PROJECT_ID}/sources",
+        f"/collections/{_DUP_PROJECT_ID}/sources",
         json={"name": "informe", "config": _dup_manual_config()},
         headers=_BEARER,
     )
@@ -1148,7 +1148,7 @@ async def test_post_sources_suffix_confirmation_creates_with_transformed_name(
     await _seed_dup_source(dup_app_conn, name="Reporte Suffix")
 
     conflict = client.post(
-        f"/projects/{_DUP_PROJECT_ID}/sources",
+        f"/collections/{_DUP_PROJECT_ID}/sources",
         json={"name": "Reporte Suffix", "config": _dup_manual_config()},
         headers=_BEARER,
     )
@@ -1157,7 +1157,7 @@ async def test_post_sources_suffix_confirmation_creates_with_transformed_name(
     assert suggested == "Reporte Suffix (2)"
 
     resubmit = client.post(
-        f"/projects/{_DUP_PROJECT_ID}/sources",
+        f"/collections/{_DUP_PROJECT_ID}/sources",
         json={"name": suggested, "config": _dup_manual_config()},
         headers=_BEARER,
     )
@@ -1183,7 +1183,7 @@ async def test_post_sources_conflict_never_offers_overwrite(
     existing_id = await _seed_dup_source(dup_app_conn, name="Never Overwrite")
 
     resp = client.post(
-        f"/projects/{_DUP_PROJECT_ID}/sources",
+        f"/collections/{_DUP_PROJECT_ID}/sources",
         json={
             "name": "Never Overwrite",
             "config": _dup_manual_config(),
@@ -1227,7 +1227,7 @@ async def test_json_manual_conflict_offers_suffix_only(
     await _seed_dup_source(dup_app_conn, name="Json Manual Conflict")
 
     resp = client.post(
-        f"/projects/{_DUP_PROJECT_ID}/sources",
+        f"/collections/{_DUP_PROJECT_ID}/sources",
         json={"name": "Json Manual Conflict", "config": _dup_manual_config()},
         headers=_BEARER,
     )
@@ -1253,7 +1253,7 @@ async def test_non_manual_conflict_offers_suffix_only(
     other_source = Source(
         id=SourceId(existing_id),
         org_id=OrgId(_DUP_ORG_ID),
-        project_id=ProjectId(_DUP_PROJECT_ID),
+        project_id=CollectionId(_DUP_PROJECT_ID),
         name=name,
         source_type=SourceType.GOOGLE_DRIVE,
         config={"type": "google_drive", "folder_id": "abc123"},
@@ -1264,7 +1264,7 @@ async def test_non_manual_conflict_offers_suffix_only(
         await SQLASourceRepository(dup_app_conn).insert(other_source)
 
     resp = client.post(
-        f"/projects/{_DUP_PROJECT_ID}/sources",
+        f"/collections/{_DUP_PROJECT_ID}/sources",
         json={"name": name, "config": {"type": "google_drive", "folder_id": "xyz"}},
         headers=_BEARER,
     )

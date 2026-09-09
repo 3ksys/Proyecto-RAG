@@ -112,7 +112,7 @@ def test_openapi_contains_all_prd_endpoints(client: TestClient) -> None:
     paths = schema.get("paths", {})
 
     expected = [
-        "/projects/{project_id}/sources",
+        "/collections/{collection_id}/sources",
         "/query",
         "/documents/generate",
         "/validate/test-case",
@@ -139,7 +139,7 @@ def test_endpoints_have_tags_and_summary(client: TestClient) -> None:
     paths = schema.get("paths", {})
 
     expected = {
-        "/projects/{project_id}/sources": "sources",
+        "/collections/{collection_id}/sources": "sources",
         "/query": "query",
         "/documents/generate": "documents",
         "/validate/test-case": "validate",
