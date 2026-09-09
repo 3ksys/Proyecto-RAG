@@ -1128,7 +1128,11 @@ por nombre **sin leer el docstring** no puede equivocar el contrato.
 - **THEN** HTTP 410 Gone en formato `application/problem+json`
 - **AND** `type` en problem+json es **distinto** del 409 (`Conflict` vs `Gone`)
 - **AND** no hay turno en la conversación (al revés de 409, donde el turno ya existe)
-- _Verificación pytest:_ `test_query_returns_410_when_conversation_is_deleted_during_generation`
+- _Verificación pytest:_ `test_conversation_vanished_error_maps_to_410_with_a_type_distinct_from_409`
+  (`test_rfc7807_handlers.py:503`) y
+  `test_query_persistence_raises_conversation_vanished_when_deleted_during_generation`
+  (`test_query_persists_turn.py:1751`) — el escenario se divide en estos dos tests; reapuntado
+  desde test_query_returns_410_when_conversation_is_deleted_during_generation
 
 #### Scenario: 410 es terminal en OpenAPI
 

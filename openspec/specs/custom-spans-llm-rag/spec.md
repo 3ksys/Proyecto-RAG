@@ -436,7 +436,7 @@ MUST existir `apps/backend/tests/unit/test_otel_purity.py` que:
 - **AND** `apps/backend/src/mobeats_kb/api/telemetry.py` importando `opentelemetry.sdk.*` y `opentelemetry.exporter.*` (fuera del scope del AST-walk — `api/` no forma parte del contrato puro)
 - **WHEN** `uv run pytest tests/unit/test_otel_purity.py`
 - **THEN** el test PASA — ningún módulo puro contiene `opentelemetry.sdk` ni `opentelemetry.exporter`
-- _Verificacion pytest:_ `test_otel_purity_rag_nodes_do_not_import_sdk`
+- _Verificacion pytest:_ `TestOtelPurity::test_rag_layers_do_not_import_otel_sdk` (`test_otel_purity.py:89`) — reapuntado desde test_otel_purity_rag_nodes_do_not_import_sdk, nombre retirado
 
 #### Scenario: test_otel_purity FALLA si un nodo rag importa opentelemetry.sdk (red de seguridad)
 
@@ -450,7 +450,7 @@ MUST existir `apps/backend/tests/unit/test_otel_purity.py` que:
 - **GIVEN** `apps/backend/src/mobeats_kb/rag/nodes/*.py` con `from opentelemetry import trace` (el import real de la instrumentación)
 - **WHEN** `uv run pytest tests/unit/test_otel_purity.py`
 - **THEN** el test PASA — `opentelemetry.trace` está en la lista de permitidos; solo `opentelemetry.sdk` y `opentelemetry.exporter` están en la lista de prohibidos
-- _Verificacion pytest:_ incluido en `test_otel_purity_rag_nodes_do_not_import_sdk`
+- _Verificacion pytest:_ incluido en `TestOtelPurity::test_rag_layers_otel_trace_is_allowed` (`test_otel_purity.py:106`) — reapuntado desde test_otel_purity_rag_nodes_do_not_import_sdk, nombre retirado
 
 #### Scenario: lint-imports sigue reportando contratos existentes KEPT sin cambios
 

@@ -63,7 +63,7 @@ worker). El adaptador SHOULD aceptar un `timeout: float` con valor por defecto a
 - **GIVEN** una clase `OllamaEmbeddingAdapter` definida en `infrastructure/adapters/embedding/ollama_adapter.py`
 - **WHEN** se inspecciona con `issubclass(OllamaEmbeddingAdapter, EmbeddingPort)`
 - **THEN** retorna `True` sin lanzar excepcion
-- _Verificacion pytest:_ `test_ollama_adapter_is_subclass_of_embedding_port`
+- _Verificacion pytest:_ `TestAdapterContract::test_adapter_is_subclass_of_embedding_port` (`test_ollama_embedding_adapter.py:76`) — reapuntado desde test_ollama_adapter_is_subclass_of_embedding_port, nombre retirado
 
 #### Scenario: el cliente HTTP no se importa fuera del package de infra
 
