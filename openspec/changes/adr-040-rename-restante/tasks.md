@@ -106,7 +106,7 @@ Chain strategy: stacked-to-main
 
 - [x] 5.1 **Re-audit found the predicted "12 stale collision docstrings" were already fixed by PR3b's own edits** (per apply-progress note). The REAL remaining defect was references to `GET/POST /projects/{project_id}/conversations` — a route retired by A3 **before** ADR-040, now doubly wrong since `/projects` isn't even a collection namespace any more. Fixed: `apps/frontend/types/api.ts` (4 doc-comment route citations: `Conversation`/`ListConversationsResponse`/`ConversationTurn`'s header + inline comments, plus the `POST .../share` section banner → `POST /conversations/{id}/share`), `apps/backend/.../identity_adapter.py:211` (an inline comment claiming `GET /projects` as PRESENT-TENSE observable behavior — the only backend site of this class; all other 21 backend `/projects/…/conversation` hits were already correctly phrased as historical/"RETIRED", including the two the brief itself surfaced as already-fixed). Also fixed the two named non-normative items: `sources-management:143` (testing note citing `POST /projects/{project_id}/sources`, now `/collections/{collection_id}/sources`) and `fastapi-rfc7807` example `instance` value (`/projects/.../sources` → `/collections/.../sources`).
 - [ ] 5.2 NOT decided this session — brief did not ask for it; deferred (leave-as-is remains valid per this task's own text).
-- [ ] 5.3 NOT written this session — out of the apply brief's stated scope (brief scoped this cycle to prose/spec fixes, not new test authorship); deferred.
+- [x] 5.3 **HECHO** (cerrado tras el hallazgo CRITICAL de verify). `test_worker_still_parses_pre_rename_job_payload_key` existe en `apps/backend/tests/integration/test_queue_arq.py`. Verifica por firma que `ingest_source` y `run_ingest_source` siguen aceptando `project_ids` y que ninguna introdujo `collection_id`/`collection_ids`, y que un payload pre-rename BINDEA de verdad. Verificado en las dos direcciones: verde sobre el codigo real, ROJO al renombrar el kwarg a `collection_ids` (exit 1, no 2).
 - [x] 5.4 Re-confirmed `api-endpoints:1829` orphaned-gap annotation — left untouched, unresolved, exactly as this task specifies (it is itself an archival note about a documented gap, not a stale route reference).
 
 **NEW finding, not predicted by this task or by the apply brief**: a much larger set of NORMATIVE (MUST-level) mentions of `/projects/{project_id}/sources` and `/projects/{project_id}/conversations` survive as the asserted CURRENT contract across `api-endpoints`, `sources-management`, `chunks-persistence-rls`, `guc-runtime-wiring`, `source-config-schema`, `source-duplicate-detection`, `conversation-endpoints`, `chat-query`, `frontend-e2e` spec bodies (~25+ occurrences beyond what PR3a's task 3.5 intentionally left — task 3.5 renamed only requirement IDs, not body prose, "scope kept NARROW"). This is real: the endpoint moved to `/collections/{collection_id}/sources` in PR3a (task 3.3), so these MUST-level scenario/requirement bodies now describe a route that does not exist, the same defect class as the queue-arq fix above.
@@ -188,9 +188,9 @@ object, `activeProjectId`/`projectId` as a collection-carrying identifier) acros
 
 ## Gates (run once, end of cycle, not per unit)
 
-- [ ] G.1 Docker up (`docker version`, never ports) before any DB-touching phase.
-- [ ] G.2 Full backend suite once, split by ordered file list, redirect not piped; full frontend suite once, not concurrent with backend.
-- [ ] G.3 Mutation testing last, against shipped code, on rbac.py resolver (security boundary).
+- [x] G.1 Docker up verificado con `docker version` (28.1.1), nunca por puertos.
+- [x] G.2 Suite completa UNA vez: backend 2433 passed / 1 skipped / 0 failed en 19m43s (sin coverage, `KB_REQUIRE_INTEGRATION=1`, redirigido a archivo, no pipeado); frontend 162/162 ARCHIVOS, 1595 passed, 4m15s. SECUENCIALES, nunca concurrentes.
+- [x] G.3 Mutacion al final sobre `rbac.py`: M1 murio, M2 sobrevivio en unit Y en integracion y se le escribio el test que lo mata (`dd9802e`). Detalle en la seccion de Mutacion.
 
 ## Review 4R — findings and decisions (2026-09-09)
 
@@ -215,6 +215,31 @@ R4 (resilience).
   built to avoid `ImagePullBackOff`, not to protect an API-shape change — it is not deploy ordering.
 - **R4-002 resilience — WARNING, accepted.** The sessionStorage key rename means a rolled-back
   frontend finds no `mobeats_kb.active_project` and open tabs lose their selection once.
+
+### Mutación (obligatoria: `rbac.py` es frontera de seguridad)
+
+Corrida al final, contra el código que se embarca. Dos mutantes sobre las DOS copias del
+guard fail-closed `if collection_id is None: raise ForbiddenError`.
+
+- **M1 — `require()`, línea ~260: MURIÓ.** Tres tests lo cazaron
+  (`test_require_with_collection_id_none_raises_forbidden_unconditionally`,
+  `test_a_hypothetical_require_gated_personal_project_route_cannot_authorize_by_name_collision`,
+  `test_require_missing_project_id_in_body_returns_403_not_422`). Exit 1, no 2.
+- **M2 — `require_admin_subject()`, línea ~494: SOBREVIVIÓ**, y en las DOS capas: 100 passed en la
+  suite unit y 54 passed en integración con Docker arriba y `KB_REQUIRE_INTEGRATION=1`.
+  La rama es alcanzable —los dos schemas declaran `collection_id: str` obligatorio, pero la
+  dependencia lee el body CRUDO antes de que Pydantic valide el modelo del endpoint— y gatea tres
+  endpoints admin-only: `DELETE /collections/{collection_id}/sources/{source_id}`,
+  `POST /documents/generate` y `POST /validate/test-case`.
+  El código estaba CORRECTO; lo que faltaba era el test. Escrito y commiteado (`dd9802e`),
+  verificado en las dos direcciones: verde sobre el código correcto, ROJO sobre el mutante
+  (`assert 500 == 403`, exit 1 y no 2).
+  **Alcance honesto del hallazgo:** sin el guard sale un 500, no un bypass de autorización
+  —`CollectionId(None)` lanza—. Es defensa en profundidad, no la única barrera.
+
+Nota de método: el primer intento de mutar no matcheó (literal con LF contra archivo CRLF) y el
+`assert` sobre el match lo cazó. Sin esa aserción se habría corrido el test contra código SIN
+mutar, concluyendo que el mutante murió — evidencia falsa en la dirección que da confianza.
 
 ### Gates
 
