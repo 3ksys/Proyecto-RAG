@@ -166,7 +166,7 @@ por defecto).
 - **GIVEN** un `project_id` que resuelve a `None` (path ausente y sin campo requerido en el body)
 - **WHEN** se invoca `require()` **sin permiso nombrado**
 - **THEN** se lanza `ForbiddenError`, nunca los claims sin autorizar
-- _Verificación pytest:_ `test_require_with_project_id_none_raises_forbidden_unconditionally`
+- _Verificación pytest:_ `test_require_with_collection_id_none_raises_forbidden_unconditionally`
 
 ---
 
