@@ -33,7 +33,6 @@
     "openspec/specs/custom-spans-llm-rag/spec.md::test_otel_purity_rag_nodes_do_not_import_sdk",
     "openspec/specs/embedding-port-ollama-adapter/spec.md::test_lint_imports_forbids_http_client_outside_adapter",
     "openspec/specs/embedding-port-ollama-adapter/spec.md::test_ollama_adapter_is_subclass_of_embedding_port",
-    "openspec/specs/frontend-app-shell/spec.md::test_sidebar_history_is_unaffected_by_an_active_project_change",
     "openspec/specs/frontend-app-shell/spec.md::test_sidebar_module_links_render_for_recognized_role",
     "openspec/specs/frontend-auth/spec.md::test_auth_provider_rehydrates_from_session_storage_not_local_storage",
     "openspec/specs/frontend-auth/spec.md::test_frontend_has_no_local_permission_table",
