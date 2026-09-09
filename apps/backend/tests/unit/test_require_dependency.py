@@ -2401,3 +2401,76 @@ def test_a_new_route_registered_in_the_inventory_keeps_the_guardrail_green() -> 
     assert _stale_allowlist_entries(app, {}) == [], (
         "an empty allowlist against an app with only a declaring route has no stale entries"
     )
+
+
+def test_require_admin_subject_with_collection_id_none_raises_forbidden_unconditionally() -> None:
+    """spec api-endpoints §dependency-require-action, admin-subject variant.
+
+    SISTER TEST of ``test_require_with_collection_id_none_raises_forbidden_
+    unconditionally`` above, for the OTHER guard. ``require_admin_subject()``
+    has its own copy of the same fail-closed branch, and it gates three
+    admin-only endpoints: ``DELETE /collections/{collection_id}/sources/
+    {source_id}`` (``sources.py``), ``POST /documents/generate``
+    (``generate.py``) and ``POST /validate/test-case`` (``validate.py``).
+
+    WHY THIS EXISTS: a mutation run during the ADR-040 rename-restante gates
+    replaced that branch with ``if False:`` and the mutant SURVIVED the whole
+    unit suite — 100 passed. The branch in ``require()`` was killed by three
+    tests; the identical branch in ``require_admin_subject()`` was covered by
+    none. The code was correct; nothing would have caught it breaking.
+
+    The branch is REACHABLE, which is what makes the gap matter: both body
+    schemas declare ``collection_id: str`` (required), but this dependency
+    reads the RAW request body before Pydantic validates the endpoint model,
+    so a body with no ``collection_id`` reaches the guard and MUST get 403 —
+    not 422, and never a fall-through to an unauthorized handler.
+
+    NAMED MUTATION: turning the branch into ``if False:`` (or restoring a
+    historical ``if collection_id is not None: authorize(...)`` shape) MUST
+    turn this test RED. If it stays green, it discriminates nothing.
+    """
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
+    from mobeats_kb.api.dependencies.rbac import get_rbac_service, require_admin_subject
+    from mobeats_kb.api.error_handlers import register_exception_handlers
+
+    c = _claims()
+
+    test_app = FastAPI()
+    register_exception_handlers(test_app)
+
+    mock_auth = AsyncMock()
+    mock_auth.verify_token.return_value = c
+
+    mock_rbac = MagicMock(spec=RbacService)
+
+    # No {collection_id} path param and a free-form body: the exact shape
+    # _resolve_collection_id cannot resolve anything from.
+    @test_app.post("/test-admin-subject-no-collection-id-anywhere")
+    async def endpoint(
+        body: dict[str, Any],
+        claims: Claims = Depends(require_admin_subject()),
+    ) -> dict[str, Any]:
+        return {"ok": True}
+
+    test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
+    test_app.dependency_overrides[get_rbac_service] = lambda: mock_rbac
+
+    client = TestClient(test_app, raise_server_exceptions=False)
+    resp = client.post(
+        "/test-admin-subject-no-collection-id-anywhere",
+        json={"unrelated": "value"},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 403, (
+        f"require_admin_subject with collection_id resolving to None MUST raise "
+        f"ForbiddenError unconditionally, got {resp.status_code}: {resp.text}"
+    )
+    assert "application/problem+json" in resp.headers.get("content-type", "")
+    body_json = resp.json()
+    assert set(body_json.keys()) == {"type", "title", "status", "detail", "instance"}
+    # The decisive assertion: the guard must reject BEFORE any authorization
+    # call. Without it the test would still pass on a mutant that fell through
+    # to authorize_admin_subject() and got refused there for another reason.
+    mock_rbac.authorize_admin_subject.assert_not_called()
