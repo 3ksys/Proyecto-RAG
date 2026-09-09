@@ -255,7 +255,8 @@ interface ChatPanelProps {
    */
   onConversationAdopted?: (
     conversationId: string,
-    collectionId: string | null
+    collectionId: string | null,
+    attachProjectId: string | null
   ) => void;
   /**
    * The PRESELECTED query scope for a BRAND-NEW, DETACHED conversation only
@@ -284,6 +285,16 @@ interface ChatPanelProps {
    * the check and risking the two drifting apart.
    */
   areaId?: string | null;
+  /**
+   * The personal project the "Nueva consulta para este proyecto" bar wants the
+   * resulting conversation grouped into (nueva-consulta-en-proyecto-personal).
+   * Same "only for a BRAND-NEW, DETACHED conversation" scope as `scopeKind`/
+   * `areaId` above: read only when `conversationId === null` (the `?new=1`
+   * intent). A follow-up turn on an already-adopted conversation, or one
+   * resumed/routed to explicitly, never re-attaches — the grouping is a
+   * one-time act tied to activating the bar, not a persisted per-turn value.
+   */
+  attachProjectId?: string | null;
 }
 
 export function ChatPanel({
@@ -292,6 +303,7 @@ export function ChatPanel({
   onConversationAdopted,
   scopeKind = "general",
   areaId = null,
+  attachProjectId = null,
 }: ChatPanelProps) {
   const [history, setHistory] = useState<ChatMessage[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
@@ -447,6 +459,14 @@ export function ChatPanel({
     : effectiveScopeKind === "area"
       ? (resolvedConversationRow?.area_id ?? null)
       : null;
+  // nueva-consulta-en-proyecto-personal — gated the same way as scope/area
+  // above: only a brand-new, detached conversation may carry a grouping
+  // intent. A resumed or explicitly-routed conversation was already grouped
+  // (or not) by whatever created it; re-attaching on every follow-up would
+  // not be wrong (the PUT is idempotent) but is not what this prop is for.
+  const effectiveAttachProjectId: string | null = isDetachedNewConversation
+    ? attachProjectId
+    : null;
 
   // RESI-001, fifth path -- the STRUCTURAL half of the fix above. Clearing
   // `history` removes the one state that made a failed fetch read as
@@ -553,7 +573,11 @@ export function ChatPanel({
         // LATEST render's, so after a mid-query project switch the prop is already
         // the project the user switched TO, while `variables` still holds the one
         // this mutation was issued with. See the prop's own doc above.
-        onConversationAdopted?.(data.conversation_id, variables.collection_id);
+        onConversationAdopted?.(
+          data.conversation_id,
+          variables.collection_id,
+          variables.attach_project_id ?? null
+        );
       }
     },
   });
@@ -610,6 +634,12 @@ export function ChatPanel({
       // enforces it), but it keeps this panel from ever declaring an area_id
       // the scope_kind it sends does not name.
       ...(effectiveScopeKind === "area" ? { area_id: effectiveAreaId } : {}),
+      // nueva-consulta-en-proyecto-personal — omitted entirely (not sent as
+      // `null`) when there is no project to group into, so every pre-existing
+      // exact-shape assertion on this call (no bar activated) is untouched.
+      ...(effectiveAttachProjectId
+        ? { attach_project_id: effectiveAttachProjectId }
+        : {}),
     });
   }
 

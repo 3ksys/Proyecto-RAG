@@ -120,6 +120,28 @@ export interface QueryInput {
    * contract does not describe (`QueryRequest`'s own docstring).
    */
   area_id?: string | null;
+  /**
+   * The personal project to GROUP the resulting conversation into, once it
+   * receives a server-assigned id — nueva-consulta-en-proyecto-personal
+   * (chat-query §attach-project-id-se-captura-al-emitir-la-consulta-no-al-
+   * resolverla). CLIENT-SIDE ONLY, same treatment as `collection_id`: it MUST
+   * NOT travel in `/query`'s request body (`QueryRequest` carries no such
+   * field), and grouping happens AFTER the answer, via the already-existing
+   * `PUT /personal-projects/{project_id}/conversations/{conversation_id}`.
+   *
+   * Captured here — in the mutation's own `variables` — for the same reason
+   * `collection_id` is: the caller reads it back from `onSuccess`'s SECOND
+   * argument, which TanStack freezes at the moment `mutate()` was called and
+   * never rewrites. Re-reading the intended project from `searchParams` at
+   * resolve time instead would let a second "Nueva consulta" bar activated
+   * while this question is still in flight steal the grouping — `/query` runs
+   * an LLM pipeline, so that window is seconds wide.
+   *
+   * `undefined`/omitted (not `null`) is the ordinary "Nueva consulta" path with
+   * no project to group into — the bar this field exists for is the only
+   * caller that ever sets it.
+   */
+  attach_project_id?: string | null;
 }
 
 // ---------------------------------------------------------------------------

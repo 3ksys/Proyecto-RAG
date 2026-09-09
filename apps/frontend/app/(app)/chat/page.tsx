@@ -80,6 +80,7 @@ import { CollectionSelector } from "@/components/molecules/CollectionSelector";
 import { ChatPanel } from "@/components/organisms/ChatPanel";
 import { useCollections } from "@/lib/api/useCollections";
 import { conversationTurnsQueryOptions } from "@/lib/api/useConversationTurns";
+import { useAssignConversationToProject } from "@/lib/api/useAssignConversationToProject";
 import { useCallback, useEffect, useRef } from "react";
 
 // ---------------------------------------------------------------------------
@@ -109,6 +110,19 @@ function resolveScopeFromUrl(searchParams: URLSearchParams): ResolvedScope {
   return { scopeKind: "general", areaId: null };
 }
 
+/**
+ * resolveAttachProjectIdFromUrl — nueva-consulta-en-proyecto-personal
+ * (chat-query §attach-project-id-se-captura-al-emitir-la-consulta-no-al-
+ * resolverla). `attach_project_id` is set by the personal-project detail
+ * screen's "Nueva consulta para este proyecto" bar; its absence (bare `/chat`,
+ * a home-card `?new=1`, or `?new=1` with no project) is the ordinary path and
+ * resolves to `null` — same "absent means no declared value" shape as
+ * `resolveScopeFromUrl` above.
+ */
+function resolveAttachProjectIdFromUrl(searchParams: URLSearchParams): string | null {
+  return searchParams.get("attach_project_id");
+}
+
 // Single-query-client-for-app: the app uses one TanStack Query cache, mounted in
 // app/providers.tsx at the (app) root. This page used to mount its own second,
 // nested cache instance (its `mutations: { retry: false }` default now lives on the
@@ -132,6 +146,11 @@ function ChatPageContent() {
   // (bare `/chat`, or an unrecognized/incomplete `scope` param). See the header
   // docblock and `resolveScopeFromUrl` above.
   const { scopeKind, areaId } = resolveScopeFromUrl(searchParams);
+  // nueva-consulta-en-proyecto-personal: the project the "Nueva consulta para
+  // este proyecto" bar wants the resulting conversation grouped into, or
+  // `null` on every other path (see the resolver's own doc above).
+  const attachProjectId = resolveAttachProjectIdFromUrl(searchParams);
+  const { mutate: assignConversationToProject } = useAssignConversationToProject();
 
   // PR2b: los ids salen de `GET /collections` —el conjunto RESUELTO en
   // Postgres— y no de `claims.project_ids`, que se retiro con
@@ -245,8 +264,29 @@ function ChatPageContent() {
    * nobody is looking at any more.
    */
   const handleConversationAdopted = useCallback(
-    (conversationId: string, issuingCollectionId: string | null) => {
+    (
+      conversationId: string,
+      issuingCollectionId: string | null,
+      issuingAttachProjectId: string | null
+    ) => {
       if (!isDetachedNewChat) return;
+      if (!isMountedRef.current) return;
+      // nueva-consulta-en-proyecto-personal (chat-query §attach-project-id-se-
+      // captura-al-emitir-la-consulta-no-al-resolverla). `issuingAttachProjectId`
+      // is the value the mutation was ISSUED with (ChatPanel's `variables`), never
+      // re-read from `searchParams` here — by the time this fires, `searchParams`
+      // may already name a DIFFERENT project (a second bar activated while this
+      // question was in flight). Independent of the collection-match check below:
+      // a personal project groups across collections/areas, so it has no
+      // collection axis to compare against. The mounted check above is what makes
+      // this silent-skip-on-unmount, matching the guard's own documented
+      // degradation.
+      if (issuingAttachProjectId) {
+        assignConversationToProject({
+          projectId: issuingAttachProjectId,
+          conversationId,
+        });
+      }
       // The panel reports the project the mutation was ISSUED with (its `variables`),
       // not its current prop — comparing here is therefore a real check, not a
       // tautology.
@@ -260,7 +300,6 @@ function ChatPageContent() {
       // the exact stale URL with a dead primary control that this requirement exists
       // to close, inflicted on the only user the mount gate was removed for.
       if (activeCollectionId !== null && issuingCollectionId !== activeCollectionId) return;
-      if (!isMountedRef.current) return;
       void (async () => {
         try {
           await queryClient.prefetchQuery(
@@ -275,7 +314,7 @@ function ChatPageContent() {
         router.replace(`/chat/${conversationId}`);
       })();
     },
-    [isDetachedNewChat, activeCollectionId, queryClient, router]
+    [isDetachedNewChat, activeCollectionId, queryClient, router, assignConversationToProject]
   );
 
   // Bounded to the shell's `<main>` (`h-full`), never to the viewport. `main` is
@@ -327,6 +366,7 @@ function ChatPageContent() {
           onConversationAdopted={handleConversationAdopted}
           scopeKind={scopeKind}
           areaId={areaId}
+          attachProjectId={attachProjectId}
         />
       </div>
     </div>

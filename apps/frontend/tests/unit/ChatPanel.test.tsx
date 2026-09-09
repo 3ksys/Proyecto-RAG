@@ -1299,14 +1299,17 @@ describe("ChatPanel", () => {
     );
     await submitQuestion("una pregunta de prueba");
 
-    // TWO arguments: the adopted id AND the project the mutation was ISSUED with.
-    // The second one exists so the page can verify at resolution time that the
-    // context which issued the query is still current (see the abandonment tests in
-    // `ChatPage.test.tsx`); without it the page would have to guess.
+    // THREE arguments: the adopted id, the project the mutation was ISSUED with,
+    // and the attach-project-id it was issued with (nueva-consulta-en-proyecto-
+    // personal — null here, no bar was activated). The second one exists so the
+    // page can verify at resolution time that the context which issued the query
+    // is still current (see the abandonment tests in `ChatPage.test.tsx`);
+    // without it the page would have to guess.
     await waitFor(() =>
       expect(onConversationAdopted).toHaveBeenCalledWith(
         FULL_RESPONSE.conversation_id,
-        "p1"
+        "p1",
+        null
       )
     );
     expect(onConversationAdopted).toHaveBeenCalledTimes(1);
@@ -1349,7 +1352,8 @@ describe("ChatPanel", () => {
 
     expect(onConversationAdopted).toHaveBeenCalledWith(
       FULL_RESPONSE.conversation_id,
-      "p-issuing"
+      "p-issuing",
+      null
     );
   });
 
