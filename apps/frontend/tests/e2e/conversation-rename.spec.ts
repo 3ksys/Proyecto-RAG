@@ -17,7 +17,7 @@
 
 import { test, expect } from "@playwright/test";
 import { loginAs } from "./helpers/auth";
-import { mockQueryEndpoint, mockConversationEndpoints } from "./fixtures/mock-backend";
+import { mockQueryEndpoint } from "./fixtures/mock-backend";
 
 test.describe("conversation rename", () => {
   test.beforeEach(async ({ page }) => {
@@ -29,10 +29,9 @@ test.describe("conversation rename", () => {
     page,
   }) => {
     await mockQueryEndpoint(page);
-    await mockConversationEndpoints(page, {
-      conversationId: "conv-mock-001",
-      title: "Conversación mock",
-    });
+    // mockConversationEndpoints is hoisted into loginAs (helpers/auth.ts) — its
+    // defaults (conversationId "conv-mock-001", title "Conversación mock") already
+    // match what this test needs, so no per-spec call/options are required.
 
     // A single-project token auto-selects (chat/[conversationId]/page.tsx's own
     // effect, mirroring chat/page.tsx) — no combobox needed.

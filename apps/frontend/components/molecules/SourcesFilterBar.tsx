@@ -48,6 +48,17 @@
  * the "Secondary"/"On Secondary" ROLE pair, which maps to `--accent`/
  * `--accent-foreground` here, NOT `--secondary` despite the token's name.
  *
+ * `canCreateSource` GATES the "Nueva fuente" button (fix/e2e-mock-me-endpoint,
+ * closes a real gap: this component rendered the button UNCONDITIONALLY —
+ * `POST /collections/{id}/sources` requires the named permission
+ * `gestionar_fuentes_propias` (`api/routers/sources.py`), so a viewer without it
+ * saw an affordance the backend would refuse). REQUIRED, no default: this stays
+ * a PURE presentational molecule (no hooks, no `useCan` here), so the decision
+ * is the caller's — `sources/page.tsx`'s `SourcesPageContent` calls
+ * `useCan("gestionar_fuentes_propias")` and passes the result down, the same
+ * container/presentational split `CreateSourceForm.tsx` already follows for the
+ * same permission.
+ *
  * PURE: no hooks, no store reads, no HTTP calls. `onCollectionSelect` /
  * `onSearchChange` / `onNewSourceClick` are all caller-supplied callbacks —
  * this component owns no state.
@@ -72,6 +83,13 @@ export interface SourcesFilterBarProps {
   collectionNames?: Record<string, string>;
   onCollectionSelect: (id: string) => void;
   onNewSourceClick: () => void;
+  /**
+   * Whether the subject holds `gestionar_fuentes_propias` — gates the
+   * "Nueva fuente" button. No default on purpose: the caller (a container,
+   * per this component's own PURE contract below) must resolve it via
+   * `useCan` and pass it explicitly.
+   */
+  canCreateSource: boolean;
 }
 
 export function SourcesFilterBar({
@@ -82,6 +100,7 @@ export function SourcesFilterBar({
   collectionNames,
   onCollectionSelect,
   onNewSourceClick,
+  canCreateSource,
 }: SourcesFilterBarProps) {
   return (
     <div className="flex items-center justify-between gap-6">
@@ -119,14 +138,16 @@ export function SourcesFilterBar({
             column now. See the module docstring: one control per field. */}
       </div>
 
-      <button
-        type="button"
-        onClick={onNewSourceClick}
-        className="flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-medium text-accent-foreground hover:bg-accent/90 focus:outline-none focus:ring-2 focus:ring-ring"
-      >
-        <Plus className="size-5" aria-hidden="true" />
-        Nueva fuente
-      </button>
+      {canCreateSource && (
+        <button
+          type="button"
+          onClick={onNewSourceClick}
+          className="flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-medium text-accent-foreground hover:bg-accent/90 focus:outline-none focus:ring-2 focus:ring-ring"
+        >
+          <Plus className="size-5" aria-hidden="true" />
+          Nueva fuente
+        </button>
+      )}
     </div>
   );
 }

@@ -35,48 +35,38 @@ test.describe("viewer flow", () => {
     await loginAs(page, { role: "viewer", projectId: "proj-1" });
   });
 
-  // SUSPENDED (lote 7 del archivado, `sources-management`). This test cannot fail,
-  // and fixing it needs a production change that is deliberately out of this cycle.
+  // REACTIVATED (fix/e2e-mock-me-endpoint). Was SUSPENDED (`test.fixme`, lote 7
+  // del archivado, `sources-management`) for TWO blockers, both now CLOSED:
   //
-  // WHY IT IS A NO-OP. Both testids it asserts absent live ONLY in
-  // `components/organisms/CreateSourceForm.tsx` (`:671`, `:769`). That component is
-  // rendered only by `CreateSourceModal`, and `CreateSourceModal` is rendered by
-  // NOBODY: `app/(app)/sources/page.tsx` mounts `NewAreaSourceModal` instead, a
-  // product decision taken in PR6. So both elements are absent for EVERY user, with
-  // the permission or without it, and the two assertions below pass unconditionally.
+  // 1. "The live affordance — the '+ Nueva fuente' button in
+  //    `components/molecules/SourcesFilterBar.tsx` — was rendered UNCONDITIONALLY:
+  //    neither the page, nor the filter bar, nor `NewAreaSourceModal` consulted
+  //    `useCan`. The gate stayed underneath `CreateSourceForm.tsx`, a component no
+  //    production screen mounts." CLOSED in the same commit as this reactivation:
+  //    `SourcesFilterBar` now takes a required `canCreateSource` prop, and
+  //    `sources/page.tsx`'s `SourcesPageContent` (the container) resolves it via
+  //    `useCan("gestionar_fuentes_propias")` and passes it down — same
+  //    container/presentational split `CreateSourceForm.tsx` already used for the
+  //    same permission.
+  // 2. "`tests/e2e/helpers/auth.ts` mocks the JWT by ROLE and does not mock the
+  //    `GET /me` that resolves named permissions." CLOSED on this branch:
+  //    `loginAs` now calls `mockMeEndpoint(page, options.role)`
+  //    (`fixtures/mock-backend.ts`), and the `viewer` fixture there
+  //    (`ME_RESPONSES.viewer`) deliberately grants an empty
+  //    `platform_permissions` — no `gestionar_fuentes_propias`.
   //
-  // WHY REWRITING IT AGAINST THE LIVE CONTROL WOULD FAIL — and legitimately. The
-  // live affordance is the "+ Nueva fuente" button in
-  // `components/molecules/SourcesFilterBar.tsx:124`, and it is rendered
-  // UNCONDITIONALLY: neither the page, nor the filter bar, nor `NewAreaSourceModal`
-  // consults `useCan`. The gate stayed underneath the component that stopped being
-  // mounted — `CreateSourceForm.tsx:272` still calls
-  // `useCan("gestionar_fuentes_propias")`, which is why that component's unit tests
-  // are green. So the requirement `alta-de-fuente-gateada-por-permiso-nombrado` is
-  // today satisfied ONLY by dead code, and a test asserting the button is hidden
-  // would go red against a real gap rather than a broken assertion.
+  // NOT A SECURITY HOLE even while this was suspended, and the distinction still
+  // matters: the backend already enforced the same named permission on
+  // `POST /collections/{id}/sources`
+  // (`api/routers/sources.py` — `require("gestionar_fuentes_propias")`). What was
+  // missing was the UI affordance gate, which the spec
+  // (`alta-de-fuente-gateada-por-permiso-nombrado`) calls the primary contract and
+  // the 403 "defensa adicional".
   //
-  // NOT A SECURITY HOLE, and the distinction matters: the backend enforces the same
-  // named permission on `POST /sources`
-  // (`api/routers/sources.py:142`, `:634` — `require("gestionar_fuentes_propias")`).
-  // A user without it gets a 403. What is missing is the UI affordance gate, which
-  // the spec calls the primary contract and the 403 "defensa adicional". The lived
-  // symptom is a user without the permission seeing the button, filling the form,
-  // and only then being refused.
-  //
-  // SECOND, INDEPENDENT BLOCKER: `tests/e2e/helpers/auth.ts` mocks the JWT by ROLE
-  // (`role: "viewer"`) and does not mock the `GET /me` that resolves named
-  // permissions. Even with the gate in place, this test would exercise a retired
-  // axis. Both blockers must lift together for it to mean anything.
-  //
-  // TO REVIVE: gate the "+ Nueva fuente" control on
-  // `useCan("gestionar_fuentes_propias")`, switch `helpers/auth.ts` to mock `GET /me`
-  // with named permissions, then assert on that button by role and name — never on a
-  // testid, whose disappearance is indistinguishable from the control never being
-  // mounted. That is a permission change, which this repo classifies as carril Grande
-  // with a full 4R regardless of diff size, and it is expected to land with the
-  // Google Drive ingestion module, which touches this same create flow.
-  test.fixme("viewer_accede_sources_page_pero_no_ve_form", async ({ page }) => {
+  // Asserted by ROLE AND NAME, never a testid — a testid's disappearance is
+  // indistinguishable from the control never being mounted at all, which is
+  // exactly the shape of the old no-op this test used to be.
+  test("viewer_accede_sources_page_pero_no_ve_form", async ({ page }) => {
     await page.goto("/sources");
 
     // Viewer IS authenticated — should NOT be redirected to /login
@@ -85,11 +75,10 @@ test.describe("viewer flow", () => {
     // Select the project
     await page.getByRole("combobox").selectOption("proj-1");
 
-    // Kept verbatim ON PURPOSE rather than rewritten: these two lines are the
-    // evidence of the defect described above, and a rewritten body would hide what
-    // the next reader needs to see.
-    await expect(page.getByTestId("create-source-form")).not.toBeVisible();
-    await expect(page.getByTestId("add-source-btn")).not.toBeVisible();
+    // Viewer has no gestionar_fuentes_propias — the gated button never renders.
+    await expect(
+      page.getByRole("button", { name: "Nueva fuente" })
+    ).not.toBeVisible();
   });
 
   test("viewer_puede_preguntar_y_ver_respuesta", async ({ page }) => {

@@ -49,6 +49,10 @@ function renderBar(overrides: Partial<Parameters<typeof SourcesFilterBar>[0]> = 
     collectionNames: { "proj-1": "Tienda Nube", "proj-2": "Otro Proyecto" },
     onCollectionSelect: vi.fn(),
     onNewSourceClick: vi.fn(),
+    // Explicit default — this is the permission gate under test in its own
+    // describe block below; every OTHER describe block is testing something
+    // unrelated and wants the button present.
+    canCreateSource: true,
     ...overrides,
   };
   return { ...render(<SourcesFilterBar {...props} />), props };
@@ -80,6 +84,7 @@ describe("SourcesFilterBar — global search box", () => {
           activeCollectionId="proj-1"
           onCollectionSelect={vi.fn()}
           onNewSourceClick={vi.fn()}
+          canCreateSource
         />
       );
     }
@@ -150,5 +155,16 @@ describe("SourcesFilterBar — Nueva fuente button", () => {
     await user.click(screen.getByRole("button", { name: "Nueva fuente" }));
 
     expect(onNewSourceClick).toHaveBeenCalledOnce();
+  });
+
+  // fix/e2e-mock-me-endpoint: closes a real gap — this component used to render
+  // the button UNCONDITIONALLY, so a subject without `gestionar_fuentes_propias`
+  // saw an affordance the backend would refuse (POST /collections/{id}/sources
+  // requires it). Gated on the caller-supplied `canCreateSource` prop.
+  it("test_filter_bar_hides_the_nueva_fuente_button_when_canCreateSource_is_false", () => {
+    renderBar({ canCreateSource: false });
+    expect(
+      screen.queryByRole("button", { name: "Nueva fuente" })
+    ).not.toBeInTheDocument();
   });
 });

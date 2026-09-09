@@ -16,6 +16,11 @@
  */
 
 import { Page } from "@playwright/test";
+import {
+  mockCollectionsEndpoint,
+  mockConversationEndpoints,
+  mockMeEndpoint,
+} from "../fixtures/mock-backend";
 
 // The sessionStorage key used by authStore.ts (SESSION_STORAGE_KEY)
 export const SESSION_STORAGE_KEY = "mobeats_kb.access_token";
@@ -41,10 +46,25 @@ export interface LoginAsOptions {
  * longer reads `org_id`/`project_ids`/`roles_json` from the token AT ALL — it only
  * validates `sub`/`jti`/`exp`, then resolves permissions from `GET /me`. The fields
  * below are kept in the mock payload for now (harmless, ignored by setSession) but
- * this helper's actual role-scoping now depends on whatever `GET /me` returns for
- * this identity in the E2E backend — this file was NOT updated to mock/seed that
- * response as part of this batch (frontend-only unit-test migration; the E2E surface
- * needs its own follow-up, tracked as a risk, not silently assumed to still work).
+ * this helper's actual role-scoping depends on whatever `GET /me` returns for this
+ * identity.
+ *
+ * STATUS UPDATE (fix/e2e-mock-me-endpoint): the risk this note used to flag — "this
+ * file was NOT updated to mock/seed that response... the E2E surface needs its own
+ * follow-up, tracked as a risk, not silently assumed to still work" — is CLOSED.
+ * `loginAs` below now calls `mockMeEndpoint(page, role)`
+ * (`fixtures/mock-backend.ts`) in the same call that injects the token, so every
+ * spec that already calls `loginAs` in a `beforeEach` gets a `GET /me` stub for
+ * free, with no per-spec changes required. The follow-up never happened until this
+ * commit; the whole suite redirected every authenticated scenario to `/login`
+ * because `GET /me` had no handler at all (12 failed / 2 skipped / 4 passed on
+ * `dev`, measured 2026-09-09 — the 4 that passed asserted only on the redirect
+ * itself, i.e. `unauthenticated.spec.ts`).
+ *
+ * This history is kept, not deleted, because the shape of the defect —a comment
+ * that correctly named a risk and a follow-up that silently never landed— is worth
+ * recognizing again the next time a permission model changes out from under an E2E
+ * mock that authenticates by JWT alone.
  */
 export function buildMockJwt(options: LoginAsOptions): string {
   const {
@@ -95,6 +115,15 @@ export const COLLECTION_STORAGE_KEY = "mobeats_kb.active_collection";
  * Injects the mock JWT into sessionStorage BEFORE page load via `page.addInitScript`.
  * Also clears the collectionStore sessionStorage to prevent state leak between tests.
  *
+ * Also stubs `GET /me` for `options.role` (`mockMeEndpoint`,
+ * `fixtures/mock-backend.ts`) — the identity half `setSession` now resolves over
+ * the network, not from the token. See this file's header docblock. Also stubs
+ * `GET /conversations*` (`mockConversationEndpoints`) with its defaults, since
+ * ChatPanel/AppSidebarClient query it on mount for every authenticated flow —
+ * a spec that needs a custom conversation fixture may still call
+ * `mockConversationEndpoints(page, {...})` again with options; the later
+ * registration wins for the same route pattern.
+ *
  * Usage:
  *   await loginAs(page, { role: 'analyst' });
  *   await page.goto('/chat');
@@ -105,6 +134,13 @@ export async function loginAs(page: Page, options: LoginAsOptions): Promise<stri
   const token = buildMockJwt(options);
   const authKey = SESSION_STORAGE_KEY;
   const collectionKey = COLLECTION_STORAGE_KEY;
+
+  await mockMeEndpoint(page, options.role);
+  await mockCollectionsEndpoint(page);
+  // Hoisted here (third instance of the same shape as /me and /collections) so no
+  // spec can forget it: ChatPanel reads GET /conversations on mount for every
+  // authenticated flow, analyst and viewer alike.
+  await mockConversationEndpoints(page);
 
   await page.addInitScript(
     ({ authStorageKey, jwt, collectionStorageKey }: { authStorageKey: string; jwt: string; collectionStorageKey: string }) => {

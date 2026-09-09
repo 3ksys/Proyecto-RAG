@@ -226,3 +226,71 @@ test:frontend:
     # MR y feature branches (commits normales, changes es confiable) → solo si cambió el frontend.
     - changes:
         - apps/frontend/**
+
+# ---------------------------------------------------------------------------
+# E2E (Playwright). Nuevo el 2026-09-09, junto con la reparacion de la suite.
+#
+# POR QUE NO EXISTIA ANTES, y por que se agrega recien ahora: la suite estaba
+# ROTA en dev --- 12 de 18 fallando --- y llevaba asi varios cambios sin que
+# nadie lo supiera, porque no habia job y nadie la corria a mano. Uno de los
+# fallos escondia un gap de produccion real (el boton "Nueva fuente" sin gate
+# de permiso, con el `useCan` viviendo en codigo muerto).
+#
+# El job se agrega DESPUES de dejarla en verde, a proposito: un job
+# permanentemente rojo se ignora o se desactiva, que es peor que no tenerlo.
+#
+# IMAGEN: node:20-bookworm-slim + `playwright install`, y NO la imagen oficial
+# de Playwright. Los runners son arm64 y este repo ya se quemo una vez con
+# dependencias opcionales de linux-arm64 (ver el comment de lint:frontend sobre
+# `npm ci`). La imagen que ya se sabe que funciona en estos runners vale mas que
+# ahorrar el minuto que tarda bajar chromium. Se instala SOLO chromium porque
+# `playwright.config.ts` declara un unico project.
+#
+# TIEMPO MEDIDO el 2026-09-09 en local, maquina sin carga: 6,5 min con build
+# FRIO incluido, 1,5 min con cache caliente. En CI el cache siempre esta frio.
+#
+# SI FALLA CON UN LOG DE ~58 BYTES que dice "Timed out waiting ... from
+# config.webServer": no fallo ningun test, no llego a arrancar. El `command` del
+# webServer incluye `npm run build`, que tarda 229s medidos en frio. Ese timeout
+# esta en playwright.config.ts y ya se subio a 900s por esto mismo. Mirar el
+# tamano del log antes de concluir que fallo la suite.
+# ---------------------------------------------------------------------------
+test:e2e:
+  stage: test
+  image: node:20-bookworm-slim
+  tags:
+    - arm64
+  variables:
+    npm_config_cache: "$CI_PROJECT_DIR/.npm-frontend"
+  # Misma key que lint:frontend y test:frontend -> comparten el cache de npm.
+  cache:
+    key:
+      files:
+        - apps/frontend/package-lock.json
+    paths:
+      - .npm-frontend
+  script:
+    - cd apps/frontend
+    # npm install (NO ci): mismo motivo que lint:frontend y test:frontend.
+    - npm install --no-audit --no-fund
+    # --with-deps trae las libs de sistema que chromium necesita en la imagen slim.
+    - npx playwright install --with-deps chromium
+    - npx playwright test
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      # El reporte y los error-context.md son lo unico que permite diagnosticar un
+      # fallo sin reproducirlo local. Un locator que no matchea se entiende leyendo
+      # el snapshot del DOM, no el mensaje de error.
+      - apps/frontend/playwright-report/
+      - apps/frontend/test-results/
+  needs:
+    - job: lint:frontend
+      optional: true
+  rules:
+    # dev/main (integracion: son merge commits donde rules:changes es flaky) -> SIEMPRE corre.
+    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "main"'
+    # MR y feature branches -> solo si cambio el frontend.
+    - changes:
+        - apps/frontend/**

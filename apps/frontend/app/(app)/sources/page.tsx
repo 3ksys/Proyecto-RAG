@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { collectionStore, useActiveCollectionId } from "@/stores/collectionStore";
 import { useCollections } from "@/lib/api/useCollections";
+import { useCan } from "@/lib/auth/useCan";
 import { SourcesFilterBar } from "@/components/molecules/SourcesFilterBar";
 import { SourcesTableSection } from "@/components/molecules/SourcesTableSection";
 import { SourcesPanel } from "@/components/organisms/SourcesPanel";
@@ -101,6 +102,12 @@ export default function SourcesPage() {
 function SourcesPageContent() {
   const activeCollectionId = useActiveCollectionId();
   const { data: projects } = useCollections();
+  // Gates "Nueva fuente" (fix/e2e-mock-me-endpoint): SourcesFilterBar is a PURE
+  // presentational molecule and reads no hooks itself, so this container resolves
+  // the named permission and passes it down — the backend enforces the same key
+  // on POST /collections/{id}/sources, so this is the UI half of that gate, not a
+  // new authorization boundary.
+  const canCreateSource = useCan("gestionar_fuentes_propias");
 
   // PR2b: los ids salen de `GET /collections` —el conjunto RESUELTO en
   // Postgres— y no de `claims.project_ids`, que se retiro con
@@ -169,6 +176,7 @@ function SourcesPageContent() {
         collectionNames={collectionNames}
         onCollectionSelect={handleCollectionSelect}
         onNewSourceClick={() => setCreateModalOpen(true)}
+        canCreateSource={canCreateSource}
       />
 
       <SourcesPanel
