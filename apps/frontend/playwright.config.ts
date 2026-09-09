@@ -27,17 +27,22 @@ export default defineConfig({
     command: "npm run build && npm run start",
     url: "http://localhost:3000",
     reuseExistingServer: false,
-    // 180000 no alcanzaba y nunca tuvo margen. `command` incluye `npm run build`, y
-    // medido el 2026-09-09 en esta maquina: build FRIO 700s, build con cache tibia y
-    // NEXT_PUBLIC_E2E_TEST=true 356s. Las dos corridas que pasaron ese dia lo hicieron
-    // raspando --- 378s y 401s TOTALES, de los cuales ~200 eran los 12 tests fallando a
-    // 15s cada uno; el build entraba en ~180 por poco. Cuando los tests se arreglaron y
-    // dejaron de tardar, el build quedo solo contra el limite y timeouteo cuatro veces
-    // seguidas.
+    // 180000 no alcanza para un build FRIO, que es el unico caso que importa en CI.
     //
-    // El sintoma engana: exit 1, CERO tests fallidos, y un archivo de salida de 58 bytes
-    // que dice "Timed out waiting 180000ms from config.webServer". Leer solo el exit code
-    // lleva a concluir que fallo la suite cuando en realidad no corrio un solo test.
+    // Medido el 2026-09-09, con `.next` borrado y la maquina SIN otra carga:
+    // `npm run build` con NEXT_PUBLIC_E2E_TEST=true tarda 229s. El `command` de abajo
+    // incluye ese build, asi que 180s lo corta siempre en un clon limpio. Con cache
+    // caliente si entra --- por eso las corridas locales venian pasando y nadie lo noto.
+    //
+    // ADVERTENCIA SOBRE LAS PRIMERAS MEDICIONES DE ESE DIA: se tomaron con otro proceso
+    // pesado en la maquina y dieron 700s y 356s. Al repetirlas sin carga dieron 229s ---
+    // un factor de 3. Si alguien necesita re-dimensionar esto, que mida con la maquina
+    // libre; una medicion bajo carga ajena no sirve para elegir un timeout.
+    //
+    // El sintoma de que este numero quedo corto engana: exit 1, CERO tests fallidos, y un
+    // archivo de salida de 58 bytes que dice "Timed out waiting from config.webServer".
+    // Leer solo el exit code lleva a concluir que fallo la suite cuando no corrio un solo
+    // test.
     timeout: 900000,
     env: {
       NEXT_PUBLIC_E2E_TEST: "true",
