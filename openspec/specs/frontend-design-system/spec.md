@@ -427,7 +427,7 @@ el chrome de esta app.
 - WHEN renderiza
 - THEN expone `role="img"` con nombre accesible `"Tekiio"` — el contrato es el nombre
   accesible, no el tratamiento visual (que puede cambiar sin romper consumidores)
-- _Verificacion vitest:_ `test_sidebar_consultas_renders_inicio_variant` (`AppSidebar.test.tsx`, asserts `getByRole("img", { name: "Tekiio" })`)
+- _Verificacion vitest:_ `test_sidebar_consultas_renders_the_redesigned_inicio_variant` (`AppSidebar.test.tsx`, asserts `getByRole("img", { name: "Tekiio" })`) — reapuntado desde `test_sidebar_consultas_renders_inicio_variant`
 
 ### Requirement: m3-batch2a-token-additions
 

@@ -232,7 +232,11 @@ ni el nodo `aggregate_guard`.)
   `state_aggregate = {"intent": "aggregate"}`
 - **WHEN** `route_by_intent` es llamado en cada uno
 - **THEN** los tres retornan `"retriever"`
-- _Verificacion pytest:_ `test_route_by_intent_always_goes_to_retriever`
+- _Verificacion pytest:_ `test_route_by_intent_always_goes_to_retriever_query` (`test_build_graph.py:23`) y
+  `test_route_by_intent_always_goes_to_retriever_validate` (`test_build_graph.py:30`) — reapuntado desde
+  test_route_by_intent_always_goes_to_retriever. **Hueco de cobertura:** el escenario está marcado
+  `(extended)` y agrega `intent="aggregate"`, pero ningún test cubre ese caso — los dos tests
+  existentes solo cubren `"query"` y `"validate"`.
 
 #### Scenario: route_after_rerank rutea a generator o validator segun intent (unchanged)
 
@@ -484,7 +488,7 @@ el nodo `validator` es el nodo del grafo que la materializa. El state que recibe
 - **THEN** `result["is_valid"] == True`
 - **AND** `result["issues"] == []`
 - **AND** `llm_mock.generate_tool` fue llamado exactamente una vez con el tool `"validate"`
-- _Verificacion pytest:_ `test_validator_returns_is_valid_true_when_test_case_is_correct`
+- _Verificacion pytest:_ `test_validator_node_extracts_is_valid_and_issues` (`test_validator_node.py:44`) — reapuntado desde test_validator_returns_is_valid_true_when_test_case_is_correct
 
 #### Scenario: validator retorna is_valid=False con lista de issues cuando hay problemas
 
@@ -508,7 +512,7 @@ el nodo `validator` es el nodo del grafo que la materializa. El state que recibe
 - **WHEN** `await validator_node(state)`
 - **THEN** `generate_tool` fue llamado con un `tools` que contiene un tool de nombre `"validate"`
 - **AND** el schema del tool incluye las propiedades `"is_valid"` y `"issues"`
-- _Verificacion pytest:_ `test_validator_calls_generate_tool_with_validate_schema`
+- _Verificacion pytest:_ `test_validator_node_calls_generate_tool_with_validate_schema` (`test_validator_node.py:80`) — reapuntado desde test_validator_calls_generate_tool_with_validate_schema
 
 ---
 

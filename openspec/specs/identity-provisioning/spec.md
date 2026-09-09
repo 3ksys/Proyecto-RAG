@@ -208,7 +208,11 @@ autorización se resuelve en Postgres por request.
 - **WHEN** se resuelve
 - **THEN** el conjunto resuelto es vacío
 - **AND** ninguna de las tres collections aparece
-- _Verificación pytest:_ `test_org_grant_covers_all_org_collections_when_no_more_specific_grant` — test EXISTENTE, **a reescribir e invertir**, renombrándolo a `test_user_without_grants_resolves_to_an_empty_set`. Es la contraparte directa del fail-open que este delta cierra en el aprovisionamiento self-service
+- _Verificación pytest:_ `test_user_without_grants_resolves_to_an_empty_set`
+  (`test_access_resolution.py:100`) — test EXISTENTE, reapuntado desde
+  test_org_grant_covers_all_org_collections_when_no_more_specific_grant (invertido: el fail-open
+  se cerró). Es la contraparte directa del fail-open que este delta cierra en el aprovisionamiento
+  self-service
 
 ### Requirement: get-me-resuelve-identidad-permisos-y-colecciones-desde-la-base
 
@@ -227,7 +231,9 @@ lee como "esta persona no tiene acceso a nada" en vez de "este campo ya no signi
   token de Cognito
 - **WHEN** `GET /me`
 - **THEN** el body refleja los grants de BD
-- _Verificación pytest:_ `test_get_me_reflects_database_grants_not_token_claims`
+- _Verificación pytest:_ `test_get_me_reflects_database_access_not_token_claims`
+  (`test_identity_provisioning.py:599`) — reapuntado desde
+  test_get_me_reflects_database_grants_not_token_claims
 
 #### Scenario: GET /me sin autenticación responde 401
 
@@ -502,7 +508,9 @@ presente pero vacío haría renderizar `¡Hola, !` en vez de caer a la prioridad
 - **GIVEN** un usuario `active` con su fila en `users`
 - **WHEN** `GET /me`
 - **THEN** el body incluye `email` con el valor de la fila
-- _Verificación pytest:_ `test_get_me_reflects_database_grants_not_token_claims`
+- _Verificación pytest:_ `test_get_me_reflects_database_access_not_token_claims`
+  (`test_identity_provisioning.py:599`) — reapuntado desde
+  test_get_me_reflects_database_grants_not_token_claims
 
 #### Scenario: el frontend prefiere el email de /me sobre el del token
 
@@ -607,7 +615,11 @@ expande.
 - **WHEN** se crea una collection nueva en ese org, sin ningún grant adicional
 - **THEN** el usuario NO la ve en su conjunto de colecciones accesibles
 - **AND** una consulta en modo General le devuelve 0 chunks, sin error
-- _Verificación pytest:_ `test_self_service_viewer_sees_collections_created_after_provisioning` — test EXISTENTE, **a reescribir e invertir**, renombrándolo a `test_self_service_user_does_not_see_collections_created_after_provisioning`. **MUST NOT borrarse**: es el único test que prueba la propiedad de no-expansión, y borrarlo dejaría el fail-open sin guardia
+- _Verificación pytest:_ `test_self_service_user_does_not_see_collections_created_after_provisioning`
+  (`test_identity_provisioning.py:1315`) — test EXISTENTE, reapuntado desde
+  test_self_service_viewer_sees_collections_created_after_provisioning (invertido: el fail-open se
+  cerró). **MUST NOT borrarse**: es el único test que prueba la propiedad de no-expansión, y
+  borrarlo dejaría el fail-open sin guardia
 
 #### Scenario: un token que falla la verificación criptográfica nunca crea una fila
 

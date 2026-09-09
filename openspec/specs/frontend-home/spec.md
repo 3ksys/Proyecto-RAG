@@ -218,9 +218,9 @@ General siempre está disponible (UC-A5) y responde 0 chunks sin error cuando no
 - **GIVEN** un sujeto con acceso resuelto a `Tecnología` y a `Marketing`
 - **WHEN** la pantalla de inicio renderiza
 - **THEN** existen exactamente 3 tarjetas: `General`, `Tecnología` y `Marketing` — ni más ni menos
-- _Verificación vitest:_ `test_home_renders_one_card_per_resolved_area_plus_general` — comparte
-  propiedad con `test_home_cards_exact_one_per_granted_area_plus_general`
-  (`HomeClient.test.tsx`)
+- _Verificación vitest:_ `test_home_cards_exact_one_per_granted_area_plus_general`
+  (`HomeClient.test.tsx`) — comparte propiedad con
+  `test_home_renders_one_card_per_resolved_area_plus_general`
 
 #### Scenario: un área sin acceso NO tiene tarjeta, aunque exista en la organización
 
@@ -232,8 +232,8 @@ de prueba que coinciden por casualidad.
 - **WHEN** la pantalla de inicio renderiza
 - **THEN** existen exactamente 3 tarjetas (`General` + 2), y las otras 3 áreas de la organización
   NO tienen tarjeta
-- _Verificación vitest:_ `test_home_does_not_render_a_card_for_an_area_without_access` — comparte
-  propiedad con `test_home_area_without_access_has_no_card` (`HomeClient.test.tsx`)
+- _Verificación vitest:_ `test_home_area_without_access_has_no_card` (`HomeClient.test.tsx`) —
+  comparte propiedad con `test_home_does_not_render_a_card_for_an_area_without_access`
 
 #### Scenario: la tarjeta del área propia lleva el badge "Tu área", y ninguna otra lo lleva
 
@@ -242,8 +242,8 @@ de prueba que coinciden por casualidad.
 - **WHEN** la pantalla de inicio renderiza
 - **THEN** la tarjeta `Tecnología` lleva el badge "Tu área"
 - **AND** ninguna otra tarjeta —ni `Marketing` ni `General`— lo lleva
-- _Verificación vitest:_ `test_home_badges_only_the_subjects_own_area_card` — comparte propiedad
-  con `test_home_own_area_card_has_tu_area_badge_and_only_that_one` (`HomeClient.test.tsx`)
+- _Verificación vitest:_ `test_home_own_area_card_has_tu_area_badge_and_only_that_one`
+  (`HomeClient.test.tsx`) — comparte propiedad con `test_home_badges_only_the_subjects_own_area_card`
 
 #### Scenario: un sujeto sin ningún acceso todavía ve solo la tarjeta General
 
@@ -258,6 +258,6 @@ de prueba que coinciden por casualidad.
 - **GIVEN** un Admin con acceso por default a las 5 áreas de la organización
 - **WHEN** la pantalla de inicio renderiza
 - **THEN** existen 6 tarjetas (`General` + 5), y ninguna lleva el badge "Tu área"
-- _Verificación vitest:_ `test_home_admin_sees_every_area_card_none_badged` — comparte propiedad
-  con `test_home_admin_sees_org_wide_with_no_badge` (`HomeClient.test.tsx`) y con
+- _Verificación vitest:_ `test_home_admin_sees_org_wide_with_no_badge` (`HomeClient.test.tsx`) —
+  comparte propiedad con `test_home_admin_sees_every_area_card_none_badged` y con
   `test_me_response_admin_has_no_own_area` (`level-access-grants`)

@@ -366,11 +366,14 @@ está RETIRADO — ver [RETIRADO](#retirado-silent-renew-antes-del-vencimiento) 
 
 - **GIVEN** `sessionStorage` con `'mobeats_kb.access_token'` = un JWT valido no expirado
 - **AND** `localStorage.getItem` espiado
-- **WHEN** `AuthProvider` monta (render del componente `providers.tsx`)
+- **WHEN** se llama `rehydrateFromSessionStorage(store)` directamente (no vía mount de
+  `AuthProvider`/`providers.tsx`)
 - **THEN** `authStore.accessToken` es igual al token de sessionStorage
 - **AND** `authStore.status` es `'authed'`
 - **AND** `localStorage.getItem` NO es llamado
-- _Verificacion vitest:_ `test_auth_provider_rehydrates_from_session_storage_not_local_storage`
+- _Verificacion vitest:_ `test_rehydrates_from_session_storage_and_never_writes_local_storage`
+  (`authStore.test.ts:792`) — reapuntado desde
+  test_auth_provider_rehydrates_from_session_storage_not_local_storage
 
 ---
 
@@ -1010,11 +1013,12 @@ final (403), el frontend oculta los controles por UX.
 - **WHEN** se consulta cada uno de los dos permisos
 - **THEN** `compartir_conversaciones` retorna `true`
 - **AND** `crear_proyectos` retorna `false`
-- _Verificación vitest:_ `test_use_can_returns_true_only_for_granted_named_permissions` —
-  comparte propiedad con el par `"devuelve true con el permiso concedido"` /
-  `"devuelve false para OTRO permiso del mismo sujeto"` (`useCan.hook.test.tsx`): juntos verifican
-  que el permiso concedido resuelve `true` y uno ausente resuelve `false` para el mismo sujeto.
-  Hereda la intención de `test_use_can_viewer_can_only_read`
+- _Verificación vitest:_ reapuntado desde test_use_can_returns_true_only_for_granted_named_permissions,
+  nombre retirado — comparte propiedad con el par `it("devuelve true con el permiso concedido")`
+  (`useCan.hook.test.tsx:66`) / `it("devuelve false para OTRO permiso del mismo sujeto")`
+  (`useCan.hook.test.tsx:76`): juntos verifican que el permiso concedido resuelve `true` y uno
+  ausente resuelve `false` para el mismo sujeto. Hereda la intención de
+  `test_use_can_viewer_can_only_read`
 
 #### Scenario: ningún permiso implica otro en el frontend
 
@@ -1028,14 +1032,18 @@ final (403), el frontend oculta los controles por UX.
 - **GIVEN** la identidad en `null` (usuario no autenticado)
 - **WHEN** se consulta cualquier permiso
 - **THEN** retorna `false`
-- _Verificación vitest:_ `test_use_can_returns_false_when_no_claims` — test EXISTENTE, **a reapuntar** (la propiedad es idéntica; cambia el argumento)
+- _Verificación vitest:_ `it("sin claims deniega todo")` (`useCan.test.ts:62`) — test EXISTENTE,
+  reapuntado desde test_use_can_returns_false_when_no_claims (la propiedad es idéntica; cambia el
+  argumento)
 
 #### Scenario: un permiso desconocido retorna false, no lanza
 
 - **GIVEN** una identidad con su conjunto resuelto
 - **WHEN** se consulta un identificador de permiso que no existe en el modelo
 - **THEN** retorna `false` sin lanzar excepción
-- _Verificación vitest:_ `test_use_can_returns_false_for_missing_role` — test EXISTENTE, **a reapuntar** conservando el nombre (probaba lo mismo: ausencia → `false`)
+- _Verificación vitest:_ `it("ausencia de la clave = denegado, no default permisivo")`
+  (`useCan.test.ts:82`) — test EXISTENTE, reapuntado desde
+  test_use_can_returns_false_for_missing_role (probaba lo mismo: ausencia → false)
 
 #### Scenario: no existe una tabla de permisos en el frontend
 

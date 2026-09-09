@@ -38,6 +38,38 @@ LOS TRES FALSOS POSITIVOS QUE EL REPO YA DOCUMENTA
    son tests vivos. Medido: con el indice ingenuo figuraba colgado un test que
    existe. El patron de abajo cubre it/test x each/skip/only/todo/fixme/concurrent.
 
+LOS MODOS DE FALSO POSITIVO -- ampliado tras una auditoria (2026-09-09)
+-----------------------------------------------------------------------
+La primera version documentaba TRES. Una auditoria de las 116 citas encontro
+otros tres, y dos eran graves. Se anotan todos porque el patron se repite: el
+indice del checker termina siendo mas ANGOSTO que la realidad que mide.
+
+4. LA CITA LLEVA MAS DE UN NOMBRE, y solo el primero es la cita. Este repo
+   documenta de donde vino un rename en la MISMA linea:
+     _Verificacion pytest:_ `test_vivo` (file:line) -- (Previously: citaba `test_viejo`)
+   Cosechar todos los backticks castigaba exactamente la higiene que este gate
+   existe para fomentar: cuanto mejor documentado el spec, mas ruido generaba.
+   Eran 24 de 118. Se toma SOLO el primer nombre, no 'cualquiera que resuelva':
+   cuando el rename ya aterrizo y el nombre stale quedo PRIMERO, se sigue
+   marcando, que es un verdadero positivo. Verificado sobre los tres casos.
+
+5. EL INDICE DEL FRONTEND ESTABA MAS ANGOSTO QUE EL RUNNER. Apuntaba a
+   `apps/frontend/tests`, pero `vitest.config.ts` incluye `**/*.test.{ts,tsx}`
+   con raiz en `apps/frontend`. Habia tests vivos invisibles en `types/`,
+   `lib/chat/` y `components/atoms/`. Es LA MISMA CLASE de bug que el `it.each`
+   del punto 3, que este mismo docstring celebraba haber arreglado.
+   Tambien se indexan los titulos de `describe(...)`: `vitest -t` los corre y
+   al menos un spec cita uno.
+
+6. LA CITA PUEDE NOMBRAR UN ARCHIVO SIN EXTENSION. El filtro por extension
+   atrapaba `foo.py` pero no `test_parsers_do_not_sanitize_nul_themselves`,
+   que es un modulo real con tres tests. Se resuelve tambien contra los
+   nombres de archivo de test.
+
+Queda SIN resolver, reportado por la auditoria y NO reproducido: que
+`JS_TITLE_RE` con DOTALL pueda fabricar titulos partidos por un salto de linea.
+Al medirlo dio cero. Se deja anotado por si reaparece.
+
 Uso:
     python scripts/check-spec-citations.py                  # gate (respeta baseline)
     python scripts/check-spec-citations.py --all            # reporta TODO, ignora baseline
@@ -75,7 +107,7 @@ PY_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)", re.MULTILINE)
 # y con comilla simple, doble o backtick. El `.each` lleva parentesis en el medio,
 # por eso el grupo opcional no-greedy.
 JS_TITLE_RE = re.compile(
-    r"""\b(?:it|test)                     # it | test
+    r"""\b(?:it|test|describe)                     # it | test
         (?:\.(?:each|skip|only|todo|fixme|concurrent|failing))*   # modificadores encadenados
         (?:\s*\([^)]*\))?                 # el (...) de .each
         \s*\(\s*                          # apertura de la llamada
@@ -89,6 +121,24 @@ def _read(p: Path) -> str:
     # newline="" preserva el EOL; este repo mezcla CRLF y LF POR ARCHIVO.
     with io.open(p, encoding="utf-8", newline="", errors="replace") as f:
         return f.read()
+
+
+def build_module_stems() -> set[str]:
+    """Nombres de ARCHIVO de test, sin extension.
+
+    Una cita puede nombrar un MODULO entero en vez de una funcion:
+    `test_parsers_do_not_sanitize_nul_themselves` es un archivo real con tres
+    tests adentro. El filtro por extension no lo agarraba porque la cita no la
+    lleva, y el checker lo reportaba como funcion colgada.
+    """
+    stems: set[str] = set()
+    for root in (BACKEND_TESTS, FRONTEND_TESTS):
+        if not root.exists():
+            continue
+        for p in root.rglob("test_*.py"):
+            if "__pycache__" not in p.parts:
+                stems.add(p.stem)
+    return stems
 
 
 def build_python_index() -> set[str]:
@@ -122,7 +172,7 @@ def collect_citations() -> list[tuple[Path, int, str, str]]:
             if not m:
                 continue
             tool = m.group(1).lower()
-            for name in NAME_RE.findall(m.group(2)):
+            for name in NAME_RE.findall(m.group(2))[:1]:
                 # Los nombres de archivo no son funciones de test (falso positivo 2).
                 if name.endswith((".py", ".ts", ".tsx", ".js", ".jsx", ".md")):
                     continue
@@ -137,8 +187,8 @@ def collect_citations() -> list[tuple[Path, int, str, str]]:
     return out
 
 
-def resolves(name: str, py: set[str], js: set[str]) -> bool:
-    if name in py or name in js:
+def resolves(name: str, py: set[str], js: set[str], stems: set[str] | None = None) -> bool:
+    if name in py or name in js or (stems and name in stems):
         return True
     # Un titulo puede llevar sufijo descriptivo tras el identificador:
     #   it("test_algo: explicacion de por que", ...)
@@ -154,12 +204,13 @@ def main() -> int:
     args = ap.parse_args()
 
     py, js = build_python_index(), build_js_index()
+    stems = build_module_stems()
     citations = collect_citations()
 
     unresolved = [
         (spec, ln, tool, name)
         for spec, ln, tool, name in citations
-        if not resolves(name, py, js)
+        if not resolves(name, py, js, stems)
     ]
     keys = {f"{spec.relative_to(REPO).as_posix()}::{name}" for spec, _, _, name in unresolved}
 

@@ -590,10 +590,18 @@ MUST NOT inventar informacion ni responder con contenido no fundamentado en los 
 
 - **GIVEN** un grafo donde el reranker produce lista vacia
 - **AND** la formula AD-005: `confidence = 0.0` cuando no hay hits
-- **WHEN** `await uc.execute(question="q", project_id="p", org_id="o", top_k=5)`
-- **THEN** `result["confidence"] == 0.0` (float, no None)
-- **AND** `result["sources"] == []`
-- _Verificacion pytest:_ `test_confidence_is_zero_float_when_no_hits`
+- **WHEN** el reranker resuelve sin hits
+- **THEN** `confidence == 0.0` (float, no None) y `reranked_chunks == []`
+- _Verificacion pytest:_ `test_reranker_confidence_zero_when_no_hits`
+  — reapuntado desde `test_confidence_is_zero_float_when_no_hits`, que citaba la capa equivocada
+
+> **Nota de capa.** El `0.0` es una propiedad del RERANKER, y ahi esta verificada
+> (`tests/unit/rag/test_reranker.py`). El use case tiene una propiedad DISTINTA y tambien
+> verificada: cuando el grafo devuelve `confidence=None`, lo propaga como `None` y **no** lo
+> convierte en `0.0` (`test_query_knowledge_use_case_propagates_none_confidence`). Las dos son
+> ciertas; el scenario citaba la del use case para exigir la del reranker.
+> El `WHEN` anterior invocaba `uc.execute(..., project_id=...)`, un kwarg que ADR-040 renombro a
+> `collection_ids`.
 
 ---
 

@@ -36,10 +36,10 @@ del Área MUST ser único dentro de la organización.
 - **AND** existen exactamente 3 carpetas asociadas, una por cada sensibilidad `P`, `R` y `C`
 - **AND** existen exactamente 3 niveles asociados, numerados 1, 2 y 3
 - **AND** ninguna carpeta tiene vínculo de Drive y ningún nivel tiene grants de acceso
-- _Verificación pytest:_ `test_create_area_creates_three_folders_and_three_levels` — comparte
-  propiedad con `test_post_areas_creates_area_with_three_folders_and_three_levels`
-  (`test_areas_write_surface.py`): mismo escenario (3 carpetas P/R/C sin vincular, 3 niveles 1-2-3
-  sin grants), verificado ahí contra el contrato HTTP
+- _Verificación pytest:_ `test_post_areas_creates_area_with_three_folders_and_three_levels`
+  (`test_areas_write_surface.py`) — comparte propiedad con
+  `test_create_area_creates_three_folders_and_three_levels`: mismo escenario (3 carpetas P/R/C sin
+  vincular, 3 niveles 1-2-3 sin grants), verificado ahí contra el contrato HTTP
 
 #### Scenario: las carpetas de un área no se agregan, quitan ni renombran
 
@@ -55,10 +55,10 @@ del Área MUST ser único dentro de la organización.
 - **WHEN** un Admin intenta crear otra área con el mismo nombre
 - **THEN** la operación es rechazada
 - **AND** no queda ninguna carpeta ni nivel huérfano de ese intento
-- _Verificación pytest:_ `test_duplicate_area_name_rejected_without_partial_rows` — comparte
-  propiedad con `test_post_areas_duplicate_name_returns_409_without_orphan_rows`
-  (`test_areas_write_surface.py`): verifica el 409 y que el conteo de áreas, niveles y carpetas
-  no cambió
+- _Verificación pytest:_ `test_post_areas_duplicate_name_returns_409_without_orphan_rows`
+  (`test_areas_write_surface.py`) — comparte propiedad con
+  `test_duplicate_area_name_rejected_without_partial_rows`: verifica el 409 y que el conteo de
+  áreas, niveles y carpetas no cambió
 
 ---
 
@@ -78,7 +78,9 @@ posible y MUST NOT emitir advertencia en la matriz de permisos (§3).
 - **WHEN** el usuario consulta sobre esa área
 - **THEN** la respuesta es exitosa con 0 chunks recuperados
 - **AND** NO se devuelve un 4xx ni un 500
-- _Verificación pytest:_ `test_query_area_with_unlinked_folders_returns_empty_not_error` — **a crear**
+- _Verificación pytest:_ `test_query_on_a_granted_area_with_an_empty_set_returns_200_with_zero_chunks`
+  (`test_query_persists_turn.py:972`) — test EXISTENTE, reapuntado desde
+  `test_query_area_with_unlinked_folders_returns_empty_not_error`
 
 #### Scenario: se puede otorgar acceso a una carpeta sin vincular
 
@@ -86,7 +88,9 @@ posible y MUST NOT emitir advertencia en la matriz de permisos (§3).
 - **WHEN** un Admin otorga acceso `C` a un Nivel de esa área
 - **THEN** la operación es exitosa
 - **AND** la respuesta NO contiene ninguna advertencia ni bloqueo por el vínculo faltante
-- _Verificación pytest:_ `test_grant_on_unlinked_folder_is_allowed_without_warning` — **a crear**
+- _Verificación pytest:_ `test_put_content_access_grants_a_cell_creates_the_row`
+  (`test_roles_permissions_write_surface.py:245`) — test EXISTENTE, reapuntado desde
+  `test_grant_on_unlinked_folder_is_allowed_without_warning`
 
 #### Scenario: el conteo de carpetas vinculadas no se pinta como error
 

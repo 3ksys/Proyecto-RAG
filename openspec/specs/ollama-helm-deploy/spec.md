@@ -98,7 +98,7 @@ El modelo `bge-m3` MUST estar disponible (descargado/pulled) antes de que el Pod
 - **GIVEN** un cliente que llama a `POST http://mobeats-kb-ollama:11434/api/embeddings` (endpoint legacy)
 - **WHEN** el servidor procesa la request
 - **THEN** la respuesta puede ser `200` (Ollama aun mantiene el alias deprecated) pero el adaptador `OllamaEmbeddingAdapter` de B4.2 MUST NOT usar este endpoint — los tests del adaptador (B4.2) MUST aseveran que la URL construida contiene `/api/embed` y NO `/api/embeddings`
-- _Verificacion pytest:_ `test_ollama_adapter_uses_api_embed_not_legacy_endpoint` (en B4.2 unit tests, no en este smoke)
+- _Verificacion pytest:_ `test_embed_uses_input_key_and_correct_endpoint` (`test_ollama_embedding_adapter.py:124`) — reapuntado desde test_ollama_adapter_uses_api_embed_not_legacy_endpoint (en B4.2 unit tests, no en este smoke)
 
 ---
 
@@ -111,28 +111,28 @@ MUST existir en `apps/backend/src/mobeats_kb/api/settings.py` dos nuevas keys ti
 - **GIVEN** la variable de entorno `OLLAMA_BASE_URL=http://custom-ollama:11434` seteada en el proceso
 - **WHEN** se instancia `Settings()` (con `get_settings.cache_clear()` previo)
 - **THEN** `settings.ollama_base_url == "http://custom-ollama:11434"`
-- _Verificacion pytest:_ `test_settings_ollama_base_url_from_env`
+- _Verificacion pytest:_ `test_ollama_base_url_from_env` (`test_settings_b4.py:30`) — reapuntado desde test_settings_ollama_base_url_from_env
 
 #### Scenario: settings usa el default in-cluster cuando la variable no está seteada
 
 - **GIVEN** la variable de entorno `OLLAMA_BASE_URL` no está seteada en el proceso
 - **WHEN** se instancia `Settings()`
 - **THEN** `settings.ollama_base_url == "http://mobeats-kb-ollama:11434"`
-- _Verificacion pytest:_ `test_settings_ollama_base_url_default`
+- _Verificacion pytest:_ `test_ollama_base_url_default_in_cluster` (`test_settings_b4.py:25`) — reapuntado desde test_settings_ollama_base_url_default
 
 #### Scenario: settings lee embedding_model desde la variable de entorno
 
 - **GIVEN** la variable de entorno `EMBEDDING_MODEL=bge-large` seteada en el proceso
 - **WHEN** se instancia `Settings()` (con `get_settings.cache_clear()` previo)
 - **THEN** `settings.embedding_model == "bge-large"`
-- _Verificacion pytest:_ `test_settings_embedding_model_from_env`
+- _Verificacion pytest:_ `test_embedding_model_from_env` (`test_settings_b4.py:47`) — reapuntado desde test_settings_embedding_model_from_env
 
 #### Scenario: settings usa bge-m3 como modelo default
 
 - **GIVEN** la variable de entorno `EMBEDDING_MODEL` no está seteada en el proceso
 - **WHEN** se instancia `Settings()`
 - **THEN** `settings.embedding_model == "bge-m3"`
-- _Verificacion pytest:_ `test_settings_embedding_model_default`
+- _Verificacion pytest:_ `test_embedding_model_default_bge_m3` (`test_settings_b4.py:42`) — reapuntado desde test_settings_embedding_model_default
 
 ---
 
