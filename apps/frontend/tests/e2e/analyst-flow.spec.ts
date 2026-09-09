@@ -16,7 +16,7 @@
 
 import { test, expect } from "@playwright/test";
 import { loginAs } from "./helpers/auth";
-import { mockQueryEndpoint, mockConversationEndpoints } from "./fixtures/mock-backend";
+import { mockQueryEndpoint } from "./fixtures/mock-backend";
 
 test.describe("analyst flow", () => {
   test.beforeEach(async ({ page }) => {
@@ -37,9 +37,8 @@ test.describe("analyst flow", () => {
       status: "ok",
     });
     // ChatPanel (slice b) also calls the two conversation GET routes on mount
-    // (resume-latest + turn history) — stub them so /chat can render without
-    // depending on a real backend for conversation history.
-    await mockConversationEndpoints(page);
+    // (resume-latest + turn history) — now hoisted into loginAs (helpers/auth.ts),
+    // no per-spec call needed.
 
     // Navigate to chat — AuthGuard should let us through (analyst is authed)
     await page.goto("/chat");
@@ -238,7 +237,8 @@ test.describe("analyst flow", () => {
   // which is exactly what a too-wide detail glob would break.
   test("mock_backend_intercepts_conversation_get_routes", async ({ page }) => {
     await mockQueryEndpoint(page);
-    await mockConversationEndpoints(page);
+    // mockConversationEndpoints is hoisted into loginAs (helpers/auth.ts) now —
+    // this test asserts against that default stub, not a per-spec call.
 
     const conversationResponses: { url: string; status: number }[] = [];
     page.on("response", (response) => {

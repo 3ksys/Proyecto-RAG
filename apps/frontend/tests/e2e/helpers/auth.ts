@@ -16,7 +16,11 @@
  */
 
 import { Page } from "@playwright/test";
-import { mockCollectionsEndpoint, mockMeEndpoint } from "../fixtures/mock-backend";
+import {
+  mockCollectionsEndpoint,
+  mockConversationEndpoints,
+  mockMeEndpoint,
+} from "../fixtures/mock-backend";
 
 // The sessionStorage key used by authStore.ts (SESSION_STORAGE_KEY)
 export const SESSION_STORAGE_KEY = "mobeats_kb.access_token";
@@ -113,7 +117,12 @@ export const COLLECTION_STORAGE_KEY = "mobeats_kb.active_collection";
  *
  * Also stubs `GET /me` for `options.role` (`mockMeEndpoint`,
  * `fixtures/mock-backend.ts`) — the identity half `setSession` now resolves over
- * the network, not from the token. See this file's header docblock.
+ * the network, not from the token. See this file's header docblock. Also stubs
+ * `GET /conversations*` (`mockConversationEndpoints`) with its defaults, since
+ * ChatPanel/AppSidebarClient query it on mount for every authenticated flow —
+ * a spec that needs a custom conversation fixture may still call
+ * `mockConversationEndpoints(page, {...})` again with options; the later
+ * registration wins for the same route pattern.
  *
  * Usage:
  *   await loginAs(page, { role: 'analyst' });
@@ -128,6 +137,10 @@ export async function loginAs(page: Page, options: LoginAsOptions): Promise<stri
 
   await mockMeEndpoint(page, options.role);
   await mockCollectionsEndpoint(page);
+  // Hoisted here (third instance of the same shape as /me and /collections) so no
+  // spec can forget it: ChatPanel reads GET /conversations on mount for every
+  // authenticated flow, analyst and viewer alike.
+  await mockConversationEndpoints(page);
 
   await page.addInitScript(
     ({ authStorageKey, jwt, collectionStorageKey }: { authStorageKey: string; jwt: string; collectionStorageKey: string }) => {
