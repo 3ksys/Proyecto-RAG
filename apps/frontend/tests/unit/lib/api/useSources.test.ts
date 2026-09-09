@@ -117,7 +117,7 @@ describe("useSources — HTTP contract (mirrors useCollections)", () => {
     expect(result.current.error).toBeDefined();
   });
 
-  // Scenario: disabled (enabled:false) when projectId is null — no HTTP call
+  // Scenario: disabled (enabled:false) when collectionId is null — no HTTP call
   // _Verificación vitest:_ test_use_sources_disabled_when_no_project_id
   it("test_use_sources_disabled_when_no_project_id", async () => {
     const { apiClient } = await import("@/lib/api/client");
@@ -136,7 +136,7 @@ describe("useSources — HTTP contract (mirrors useCollections)", () => {
     expect(apiClient).not.toHaveBeenCalled();
   });
 
-  // Scenario: query key includes projectId for cache isolation
+  // Scenario: query key includes collectionId for cache isolation
   // _Verificación vitest:_ test_use_sources_query_key_includes_project_id
   it("test_use_sources_query_key_includes_project_id", async () => {
     const { apiClient } = await import("@/lib/api/client");

@@ -34,14 +34,14 @@ import { useActiveCollectionId } from "@/stores/collectionStore";
 import { useCollections } from "@/lib/api/useCollections";
 
 export function ProjectTitleClient() {
-  const activeProjectId = useActiveCollectionId();
+  const activeCollectionId = useActiveCollectionId();
   const { data: projects } = useCollections();
 
-  if (!activeProjectId) return null;
+  if (!activeCollectionId) return null;
 
   const name =
-    projects?.find((project) => project.id === activeProjectId)?.name ??
-    activeProjectId;
+    projects?.find((project) => project.id === activeCollectionId)?.name ??
+    activeCollectionId;
 
   return (
     <span className="flex items-center gap-1 text-sm text-muted-foreground">

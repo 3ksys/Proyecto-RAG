@@ -69,7 +69,7 @@
  * "Proyecto" — BLOCKED the same way as `CreateSourceModal`'s "Proyecto/s"
  * field (see that file): `GET /collections/{collection_id}/sources` is scoped to
  * ONE project by path and `SourceSummary` carries no project field at all,
- * so there is no per-row project to read. The caller supplies `projectName`
+ * so there is no per-row project to read. The caller supplies `collectionName`
  * — in practice the ACTIVE project's name for every row, which is TRUE under
  * the real endpoint (every row in a `GET .../sources` response belongs to
  * that one project) rather than invented. This component stays PURE (no
@@ -154,7 +154,7 @@ export interface SourceTableRowProps {
    * read, so the component stays pure and testable without mocking
    * `useCollections`/the collection store.
    */
-  projectName: string;
+  collectionName: string;
   /**
    * Optional. When supplied, renders an 8th "Acciones" `<td>` with a delete
    * button that calls this with the row's `source.id` — mirrors
@@ -170,7 +170,7 @@ export interface SourceTableRowProps {
  * table. See module docstring for the normalized column mapping and the
  * Switch's always-disabled contract.
  */
-export function SourceTableRow({ source, projectName, onRequestDelete }: SourceTableRowProps) {
+export function SourceTableRow({ source, collectionName, onRequestDelete }: SourceTableRowProps) {
   const statusConfig = getStatusConfig(source.status);
   const chunkDisplay = source.chunk_count > 0 ? String(source.chunk_count) : "—";
 
@@ -202,9 +202,9 @@ export function SourceTableRow({ source, projectName, onRequestDelete }: SourceT
           every row of a per-project response belongs to". */}
       <td
         className="w-[300px] whitespace-nowrap border-b border-muted p-4 align-top text-center text-sm text-foreground"
-        title={projectName}
+        title={collectionName}
       >
-        {projectName}
+        {collectionName}
       </td>
 
       {/* Fragmentos */}

@@ -36,11 +36,11 @@ import { ProjectTitleClient } from "@/components/organisms/ProjectTitleClient";
 
 export function AppTopBarClient() {
   const { claims } = useAuth();
-  const activeProjectId = useStore(collectionStore, (s) => s.activeCollectionId);
+  const activeCollectionId = useStore(collectionStore, (s) => s.activeCollectionId);
   const pathname = usePathname();
 
   const name = getDisplayName(claims?.name, claims?.email, claims?.sub);
-  const label = deriveRoleLabel(claims, activeProjectId);
+  const label = deriveRoleLabel(claims, activeCollectionId);
   const isChatRoute = pathname.startsWith("/chat");
   // B.8 (figma-migration-ledger.json, batch B): mirrors `isChatRoute`'s own shape
   // for the project-assistant route's "tipo=solo proyecto" navbar variant.

@@ -46,10 +46,10 @@ vi.mock("@/lib/api/useSupportedFormats", () => ({ useSupportedFormats: vi.fn() }
 vi.mock("@/lib/api/useAreas", () => ({ useAreas: vi.fn() }));
 vi.mock("@/lib/api/useAreaDetail", () => ({ useAreaDetail: vi.fn() }));
 
-const mockSetActiveProjectId = vi.fn();
+const mockSetActiveCollectionId = vi.fn();
 vi.mock("@/stores/collectionStore", () => ({
   useActiveCollectionId: vi.fn(),
-  collectionStore: { getState: () => ({ setActiveCollectionId: mockSetActiveProjectId }) },
+  collectionStore: { getState: () => ({ setActiveCollectionId: mockSetActiveCollectionId }) },
 }));
 
 import SourcesPage from "@/app/(app)/sources/page";
@@ -67,8 +67,8 @@ import { useAreaDetail } from "@/lib/api/useAreaDetail";
 import type { SourceSummary } from "@/types/api";
 
 const mockUseAuth = vi.mocked(useAuth);
-const mockUseActiveProjectId = vi.mocked(useActiveCollectionId);
-const mockUseProjects = vi.mocked(useCollections);
+const mockUseActiveCollectionId = vi.mocked(useActiveCollectionId);
+const mockUseCollections = vi.mocked(useCollections);
 const mockUseSources = vi.mocked(useSources);
 const mockUseDeleteSource = vi.mocked(useDeleteSource);
 const mockUseCan = vi.mocked(useCan);
@@ -93,7 +93,7 @@ function buildSource(overrides: Partial<SourceSummary> = {}): SourceSummary {
 function setupMocks(overrides?: {
   sources?: SourceSummary[];
   canDelete?: boolean;
-  activeProjectId?: string | null;
+  activeCollectionId?: string | null;
 }) {
   mockUseAuth.mockReturnValue({
     claims: {
@@ -107,10 +107,10 @@ function setupMocks(overrides?: {
     login: vi.fn(),
     logout: vi.fn(),
   });
-  mockUseActiveProjectId.mockReturnValue(
-    overrides?.activeProjectId === undefined ? "proj-1" : overrides.activeProjectId
+  mockUseActiveCollectionId.mockReturnValue(
+    overrides?.activeCollectionId === undefined ? "proj-1" : overrides.activeCollectionId
   );
-  mockUseProjects.mockReturnValue({
+  mockUseCollections.mockReturnValue({
     data: [
       { id: "proj-1", name: "Tienda Nube" },
       { id: "proj-2", name: "Otro Proyecto" },
@@ -207,7 +207,7 @@ describe("SourcesPage — table renders real fetched data", () => {
   });
 
   it("test_sources_page_empty_project_variant_renders_sourcespanels_own_prompt: no active project -> inherited SourcesPanel message, not a broken table", () => {
-    setupMocks({ activeProjectId: null });
+    setupMocks({ activeCollectionId: null });
     render(<SourcesPage />);
 
     expect(screen.getByText("Seleccioná un proyecto para ver sus fuentes.")).toBeInTheDocument();
@@ -221,7 +221,7 @@ describe("SourcesPage — Proyecto switches the active project", () => {
 
     await user.selectOptions(screen.getByLabelText("Seleccionar proyecto"), "proj-2");
 
-    expect(mockSetActiveProjectId).toHaveBeenCalledWith("proj-2");
+    expect(mockSetActiveCollectionId).toHaveBeenCalledWith("proj-2");
   });
 });
 

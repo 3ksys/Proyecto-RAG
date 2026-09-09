@@ -10,7 +10,7 @@
  * `AppSidebarClient.test.tsx` (mock the DATA hook, not the component):
  * `useCollections` is mocked at the module boundary, `useActiveCollectionId` is driven
  * through the real `collectionStore` singleton (same convention `AppSidebarClient`'s
- * own tests use for `activeProjectId`).
+ * own tests use for `activeCollectionId`).
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -58,7 +58,7 @@ describe("ProjectTitleClient", () => {
   });
 
   it("test_renders_nothing_when_no_project_is_active", () => {
-    // activeProjectId stays null (beforeEach default) — nothing to label yet,
+    // activeCollectionId stays null (beforeEach default) — nothing to label yet,
     // mirroring ConversationTitleClient's `if (!conversation) return null`.
     const { container } = render(<ProjectTitleClient />);
     expect(container).toBeEmptyDOMElement();

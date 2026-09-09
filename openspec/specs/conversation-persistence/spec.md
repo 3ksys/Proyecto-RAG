@@ -64,7 +64,7 @@ heads encontrados, no sólo su cantidad.
 ### Requirement: conversation-id-value-object-mismo-molde-que-los-cinco-existentes
 
 `ConversationId` MUST vivir en `domain/value_objects/ids.py` con el mismo molde que
-`OrgId/ProjectId/SourceId/ChunkId/UserId`: dataclass frozen con `value: str`, guarda de no-vacío en
+`OrgId/CollectionId/SourceId/ChunkId/UserId`: dataclass frozen con `value: str`, guarda de no-vacío en
 `__post_init__`, classmethod `generate()` basado en `uuid.uuid4()`, y `__str__` que devuelve
 `value`. MUST NOT introducir una forma nueva de identificador.
 

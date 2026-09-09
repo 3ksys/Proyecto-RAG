@@ -47,7 +47,7 @@ const NO_OPTIONS: SourceFilterOptions = { formats: [], types: [], statuses: [] }
 function tableProps(overrides: Partial<SourcesTableProps> = {}): SourcesTableProps {
   return {
     sources: [],
-    projectName: "Tienda Nube",
+    collectionName: "Tienda Nube",
     view: DEFAULT_SOURCES_VIEW,
     onViewChange: vi.fn(),
     filterOptions: NO_OPTIONS,
@@ -403,7 +403,7 @@ describe("SourcesTable — rows", () => {
   it("test_sources_table_passes_the_project_name_through_to_every_row", () => {
     renderTable({
       sources: [buildSource({ id: "1" }), buildSource({ id: "2" })],
-      projectName: "Mi Proyecto",
+      collectionName: "Mi Proyecto",
     });
 
     expect(screen.getAllByTitle("Mi Proyecto")).toHaveLength(2);

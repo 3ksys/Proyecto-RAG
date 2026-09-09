@@ -136,7 +136,7 @@ describe("useQueryKnowledge", () => {
   });
 
   // Task 4.4 — the prefix invalidation MUST reach useLatestConversation's
-  // cached query (["conversations", projectId, "latest"]) too, under
+  // cached query (["conversations", "me", "latest"]) too, under
   // TanStack Query's default non-exact key matching. This asserts through
   // the real onSuccess call site (useQueryKnowledge's own invalidation),
   // never by calling invalidateQueries directly — a direct call would only

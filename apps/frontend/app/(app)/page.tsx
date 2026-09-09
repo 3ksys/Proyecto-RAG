@@ -8,7 +8,7 @@
  * files resolving to "/" is a Next.js build error, not a style choice.
  *
  * Server component — inherits the shell (`AppSidebarClient` + `AppTopBarClient`) and
- * `AuthGuard` from `app/(app)/layout.tsx`. `claims`/`activeProjectId` live in client
+ * `AuthGuard` from `app/(app)/layout.tsx`. `claims`/`activeCollectionId` live in client
  * Zustand stores, so the actual content is delegated to `HomeClient` (see its header
  * for why that file is inferred, not listed in design.md's file table).
  *

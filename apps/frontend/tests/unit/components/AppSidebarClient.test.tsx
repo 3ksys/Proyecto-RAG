@@ -282,10 +282,10 @@ describe("AppSidebarClient", () => {
 
   // Positive control of the test above, and the assertion that pins the gate to
   // the session rather than the project: WITHOUT it, an implementation still
-  // gated on `activeProjectId` passes the negative check identically.
+  // gated on `activeCollectionId` passes the negative check identically.
   it("test_sidebar_renders_the_empty_state_with_a_resolved_session_and_no_active_project", () => {
     mockUsePathname.mockReturnValue("/chat");
-    // activeProjectId deliberately left null — it is not an axis of this list.
+    // activeCollectionId deliberately left null — it is not an axis of this list.
     mockConversations({ data: [], isLoading: false });
     authenticateWithRecognizedRole("u-8");
 

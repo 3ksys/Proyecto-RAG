@@ -76,7 +76,7 @@ inventarse. No se introduce ningún vocabulario nuevo: la etiqueta sale de la se
 usarse únicamente clases basadas en tokens — ningún literal de color.
 (Previously: decía *"una línea `Rol: <role>`, usando el vocabulario de roles ya expuesto por
 `authStore.claims.roles`/`useCan` (`org_admin`, `project_manager`, `analyst`, `qa`, `viewer` —
-PRD §3.1)"*. Ese enum se retiró; además `roleLabel` conserva `activeProjectId` en la firma y lo
+PRD §3.1)"*. Ese enum se retiró; además `roleLabel` conserva `activeCollectionId` en la firma y lo
 **ignora explícitamente** (`roleLabel.ts:70-77`), porque un Nivel es del ÁREA y no del proyecto.)
 
 #### Scenario: el header legacy se elimina junto con el nuevo navbar en un solo commit

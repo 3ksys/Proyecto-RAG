@@ -7,7 +7,7 @@
  * frontend tier gate itself lives in the SourcesPanel organism via
  * useIsAdminSubject(), NOT in this hook.
  *
- * Invalidates ["sources", projectId] on success, and ALSO on an
+ * Invalidates ["sources", collection_id] on success, and ALSO on an
  * `ApiTimeoutError` specifically (see the bound-by-DELETE_TIMEOUT_MS
  * paragraph below — R2-002 review correction: this is no longer "success
  * only", that claim went stale the moment the timeout invalidation was

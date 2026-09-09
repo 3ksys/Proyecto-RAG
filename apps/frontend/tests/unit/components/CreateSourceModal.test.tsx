@@ -50,11 +50,11 @@ const mockUploadReset = vi.fn();
 function setupMocks(overrides?: {
   isPending?: boolean;
   canWrite?: boolean;
-  activeProjectId?: string | null;
+  activeCollectionId?: string | null;
   projects?: { id: string; name: string }[];
 }) {
   mockUseActiveProjectId.mockReturnValue(
-    overrides?.activeProjectId === undefined ? "proj-test-1" : overrides.activeProjectId
+    overrides?.activeCollectionId === undefined ? "proj-test-1" : overrides.activeCollectionId
   );
   mockUseCan.mockReturnValue(overrides?.canWrite ?? true);
   mockUseCreateSource.mockReturnValue({
@@ -236,7 +236,7 @@ describe("CreateSourceModal — Proyecto/s (backend-blocked, single-project hone
   });
 
   it("test_create_source_modal_project_field_shows_an_em_dash_when_no_active_project", () => {
-    setupMocks({ activeProjectId: null });
+    setupMocks({ activeCollectionId: null });
     render(<CreateSourceModal open onOpenChange={vi.fn()} />);
 
     expect(screen.getByLabelText("Proyecto/s")).toHaveValue("—");

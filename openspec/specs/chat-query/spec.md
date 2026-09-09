@@ -199,20 +199,20 @@ llevar el campo.
 
 > **El instrumento de los dos primeros escenarios es el typecheck, NO vitest.** Sus cláusulas `THEN` afirman la forma de una interfaz de TypeScript, y las interfaces se borran en compilación: un test de vitest no puede leerlas en runtime. Las citas anteriores nombraban tres tests de vitest que nunca existieron — no por un olvido, sino porque no podían hacer el trabajo. Este repo no usa `expectTypeOf` ni `assertType` en ninguna parte. Los requirements SÍ están verificados: `tsc --noEmit` corre en cada pipeline. Si alguna vez hace falta afirmar una forma de tipo desde la suite, eso exige adoptar el testeo de tipos de vitest primero, y esa es una decisión aparte.
 
-### Requirement: selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat
+### Requirement: selector-de-coleccion-se-puebla-del-conjunto-resuelto-y-no-gatea-el-chat
 
-El componente `ProjectSelector` MUST ser puro: recibe `projectIds: string[]`,
-`activeProjectId: string | null` y `onSelect: (id: string) => void` por props. MUST NOT leer el store
+El componente `CollectionSelector` MUST ser puro: recibe `collectionIds: string[]`,
+`activeCollectionId: string | null` y `onSelect: (id: string) => void` por props. MUST NOT leer el store
 ni hacer fetch internamente.
 
 **La lista MUST salir del conjunto RESUELTO en el servidor** —`GET /collections`, vía
-`lib/api/useProjects`— y MUST NOT salir de `claims.project_ids`, que ya no existe. Es la misma fuente
+`lib/api/useCollections`— y MUST NOT salir de `claims.project_ids`, que ya no existe. Es la misma fuente
 de la que ya salían los NOMBRES en esa misma página, así que desaparece la posibilidad de que la
 lista de ids y la de nombres discrepen.
 
-El `projectStore` MUST persistir el `activeProjectId` entre renders (Zustand).
+El `collectionStore` MUST persistir el `activeCollectionId` entre renders (Zustand).
 
-Cuando se lo renderiza con una lista vacía, `ProjectSelector` MUST mostrar un mensaje informativo
+Cuando se lo renderiza con una lista vacía, `CollectionSelector` MUST mostrar un mensaje informativo
 ("No hay proyectos asignados" o equivalente i18n).
 
 **Y con la lista vacía, ni el selector ni la página que lo monta MUST deshabilitar el submit de la
@@ -234,33 +234,28 @@ fetch para obtener la lista de proyectos"* —dos cláusulas que el código cont
 retiró el claim— y exigía que con la lista vacía se **deshabilitara el submit de la pregunta**, que
 es la fuente normativa de la pantalla cerrada que A5 abre.)
 
-#### Scenario: ProjectSelector renderiza los proyectos del conjunto resuelto
+#### Scenario: CollectionSelector renderiza las colecciones del conjunto resuelto
 
-- **GIVEN** `<ProjectSelector projectIds={['proj-1', 'proj-2']} activeProjectId="proj-1" onSelect={vi.fn()} />`
+- **GIVEN** `<CollectionSelector collectionIds={['proj-1', 'proj-2']} activeCollectionId="proj-1" onSelect={vi.fn()} />`
 - **WHEN** se renderiza el componente
 - **THEN** aparecen exactamente dos opciones: "proj-1" y "proj-2"
 - **AND** "proj-1" está marcado como seleccionado (aria-selected o valor del select)
-- _Verificación vitest:_ `test_project_selector_renders_the_resolved_project_ids` — **a renombrar**
-  desde `test_project_selector_renders_claims_project_ids` (misma propiedad, mismo cuerpo; el nombre
-  viejo nombra una fuente retirada)
+- _Verificación vitest:_ `test_collection_selector_renders_the_resolved_collection_ids`
 
-#### Scenario: ProjectSelector llama onSelect al cambiar la selección
+#### Scenario: CollectionSelector llama onSelect al cambiar la selección
 
-- **GIVEN** `<ProjectSelector projectIds={['p1', 'p2']} activeProjectId="p1" onSelect={spy} />`
+- **GIVEN** `<CollectionSelector collectionIds={['p1', 'p2']} activeCollectionId="p1" onSelect={spy} />`
 - **WHEN** el usuario selecciona "p2"
 - **THEN** `spy` es llamado con `"p2"`
-- _Verificación vitest:_ `test_project_selector_calls_on_select_with_new_id` — test EXISTENTE, sin
-  cambios
+- _Verificación vitest:_ `test_collection_selector_calls_on_select_with_new_id`
 
-#### Scenario: ProjectSelector con lista vacía informa, y NO deshabilita nada (A5)
+#### Scenario: CollectionSelector con lista vacía informa, y NO deshabilita nada (A5)
 
-- **GIVEN** `<ProjectSelector projectIds={[]} activeProjectId={null} onSelect={vi.fn()} />`
+- **GIVEN** `<CollectionSelector collectionIds={[]} activeCollectionId={null} onSelect={vi.fn()} />`
 - **WHEN** se renderiza
 - **THEN** el componente muestra el mensaje de "sin proyectos"
 - **AND** no deshabilita ni oculta ningún control ajeno a él mismo
-- _Verificación vitest:_ `test_project_selector_empty_informs_without_disabling_submit` — **a
-  reapuntar** desde `test_project_selector_empty_disables_submit`, cuya aserción es exactamente la
-  que se invierte
+- _Verificación vitest:_ `test_collection_selector_empty_informs_without_disabling_submit`
 
 #### Scenario: la página no lee ningún claim de proyectos (A5)
 
@@ -283,7 +278,7 @@ El hook `useQueryKnowledge` MUST vivir exclusivamente en `lib/api/useQueryKnowle
 el `client.ts` prepende `NEXT_PUBLIC_API_URL`. El `top_k` por defecto MUST ser 10
 (consistente con el backend schema). MUST exponer `{ mutate, isPending, data, error }`.
 
-**El body MUST NOT transportar `project_id`.** El eje de `/query` es el scope autorizado, no una
+**El body MUST NOT transportar `collection_id`.** El eje de `/query` es el scope autorizado, no una
 colección escalar (`api-endpoints` → `post-query`).
 
 **El scope MUST declararse, no quedar implícito.** Mientras no exista el selector "Área de consulta"
@@ -292,9 +287,9 @@ colección escalar (`api-endpoints` → `post-query`).
 resultado observable —y ésa es justamente la razón para no omitirlo: un General accidental y uno
 elegido MUST ser distinguibles en la request misma.
 
-**`project_id` sobrevive como entrada de la MUTACIÓN, y sólo eso.** `QueryInput` MUST conservar
-`project_id: string` como valor **de cliente**: identifica el proyecto emisor de una respuesta tardía
-para `new-chat-url-is-canonicalized-after-first-answer`. MUST NOT viajar en el body y MUST NOT
+**`collection_id` sobrevive como entrada de la MUTACIÓN, y sólo eso.** `QueryInput` MUST conservar
+`collection_id: string` como valor **de cliente**: identifica la colección emisora de una respuesta
+tardía para `new-chat-url-is-canonicalized-after-first-answer`. MUST NOT viajar en el body y MUST NOT
 decidir nada sobre autorización ni retrieval. La entrada de la mutación y el body de la request son
 **dos contratos distintos**; tratarlos como uno es lo que reintroduce el campo en el payload.
 
@@ -308,7 +303,7 @@ colección escalar como eje.)
 
 - **GIVEN** un mock del cliente HTTP que captura el cuerpo de la request
 - **AND** el hook montado con `renderHook(() => useQueryKnowledge())`
-- **WHEN** `result.current.mutate({ project_id: 'p1', question: '¿qué es un acorde?', conversation_id: null })`
+- **WHEN** `result.current.mutate({ collection_id: 'p1', question: '¿qué es un acorde?', conversation_id: null })`
 - **THEN** la request es un `POST` a `/query` con body
   `{ scope_kind: 'general', question: '¿qué es un acorde?', top_k: 10, conversation_id: null }`
 - _Verificación vitest:_ `test_use_query_knowledge_posts_to_query_with_correct_body`
@@ -323,18 +318,18 @@ colección escalar como eje.)
 #### Scenario: el body no lleva ningún id de colección escalar
 
 Par deliberado con el anterior: el primero afirma el valor que SÍ se manda, éste la clave que NO. Sin
-él, un `project_id` dejado al lado de `scope_kind` pasaría igual.
+él, un `collection_id` dejado al lado de `scope_kind` pasaría igual.
 
-- **GIVEN** el hook montado y una mutación emitida con `project_id: 'p1'`
+- **GIVEN** el hook montado y una mutación emitida con `collection_id: 'p1'`
 - **WHEN** la request se resuelve
 - **THEN** las claves del body son exactamente
-  `["conversation_id", "question", "scope_kind", "top_k"]` — sin `project_id`
+  `["conversation_id", "question", "scope_kind", "top_k"]` — sin `collection_id`
 - _Verificación vitest:_ `test_query_body_does_not_carry_a_scalar_collection_id`
 
 #### Scenario: useQueryKnowledge retorna isPending=true durante la request
 
 - **GIVEN** el hook montado y el cliente HTTP bloqueado (Promise pendiente)
-- **WHEN** `result.current.mutate({ project_id: 'p1', question: 'q', conversation_id: null })`
+- **WHEN** `result.current.mutate({ collection_id: 'p1', question: 'q', conversation_id: null })`
 - **THEN** `result.current.isPending === true`
 - _Verificación vitest:_ `test_use_query_knowledge_is_pending_during_request`
 
@@ -643,7 +638,7 @@ Esta frontera es verificable estáticamente. Un análisis de imports que encuent
 ### Requirement: e2e-flujo-chat-completo-analyst (modificado por `figma-conversation-domain`)
 
 El test E2E MUST verificar el flujo completo del chat para `analyst`: login mock OIDC → `/chat`
-resuelve un `activeProjectId` → el usuario escribe y envía una pregunta → aparece el `Spinner` →
+resuelve un `activeCollectionId` → el usuario escribe y envía una pregunta → aparece el `Spinner` →
 aparece la respuesta con `answer`, al menos una tarjeta enlazada de fuente (producida por
 `SourceGroupList` o, si el drawer está conectado, accesible al abrir el pill "Fundamentado en N
 fuentes") y el `ConfidenceBadge`. El test MUST usar un backend de test que responda `POST /query`
@@ -789,7 +784,7 @@ historial) MUST resolver a `bg-accent`/`text-accent-foreground`, no a
 ### Requirement: e2e-regression-gate-against-pre-change-control (agregado por `figma-support-agent-migration`)
 
 `app/(app)/chat/page.tsx` tiene 4 fallos E2E preexistentes en `analyst-flow.spec.ts`
-(`projectIds.length > 1`, los 4 empiezan en `getByRole("combobox")`) desde el lote #1. Antes de
+(`collectionIds.length > 1`, los 4 empiezan en `getByRole("combobox")`) desde el lote #1. Antes de
 tocar esta ruta, `npm run test:e2e` MUST correrse como control, y su salida exacta — incluido el
 motivo de cada fallo, no solo el conteo — MUST quedar registrada: al menos uno de los 4 tests
 (`analyst-flow.spec.ts:70-77`) tiene una SEGUNDA causa de fallo hoy inalcanzable (espera un
@@ -897,7 +892,7 @@ quedaba en pantalla.)
 `ChatPanel` adopta su primer `conversation_id` asignado por el servidor.
 
 **Costura entre página y panel.** `ChatPanel` MUST exponer una prop opcional
-`onConversationAdopted?: (conversationId: string, projectId: string) => void` y MUST invocarla desde
+`onConversationAdopted?: (conversationId: string, collectionId: string | null) => void` y MUST invocarla desde
 el `onSuccess` de `useQueryKnowledge`, inmediatamente después de
 `setActiveConversationId(data.conversation_id)`, **solo cuando el id recibido difiere del
 `activeConversationId` vigente**. El segundo argumento es el proyecto con el que la mutación fue
@@ -965,9 +960,9 @@ cambiar de proyecto dentro de ella. La página MUST por lo tanto verificar AL RE
   repetirse a AMBOS lados del `await` del prefetch: el `await` es un punto de suspensión y el usuario
   puede irse durante él, así que un solo chequeo previo no alcanza.
 - **Proyecto cambiado.** Si el usuario tiene un proyecto seleccionado y el que emitió la consulta ya
-  no es el `activeProjectId` vigente, MUST NOT prefetchear ni navegar. `ChatPanel` se RE-RENDERIZA
-  (no se remonta) cuando solo cambia `projectId`, de modo que una consulta emitida antes de un switch
-  del `ProjectSelector` resuelve después, y arrastrar el URL a una conversación que el usuario emitió
+  no es el `activeCollectionId` vigente, MUST NOT prefetchear ni navegar. `ChatPanel` se RE-RENDERIZA
+  (no se remonta) cuando solo cambia `collectionId`, de modo que una consulta emitida antes de un switch
+  del `CollectionSelector` resuelve después, y arrastrar el URL a una conversación que el usuario emitió
   bajo otro contexto es la misma clase de tirón que la guarda de desmontaje impide.
   (Corrección A5: este bullet justificaba la guarda diciendo que sin ella la página prefetchearía
   `['conversation', <proyecto nuevo>, <conversación del proyecto viejo>]`. **Esa clave cruzada no
@@ -976,7 +971,7 @@ cambiar de proyecto dentro de ella. La página MUST por lo tanto verificar AL RE
   justificación falsa, que es peor que ninguna porque induce a re-agregar el proyecto a la clave.)
 - **NO tener ningún proyecto seleccionado NO es un contexto abandonado, y MUST NOT bloquear la
   canonicalización.** Sin proyecto no hay contexto emisor que haya cambiado: no hay nada de qué
-  cambiar. Una guarda escrita como *"hay `activeProjectId` vigente **y** coincide"* deja al titular
+  cambiar. Una guarda escrita como *"hay `activeCollectionId` vigente **y** coincide"* deja al titular
   de conjunto vacío —cuyo `GET /collections` devuelve `[]` para siempre
   (`conversation-endpoints §el-titular-de-conjunto-vacio-alcanza-su-propio-historial`)— con una
   pestaña `?new=1` que responde y **nunca** canonicaliza, o sea exactamente el URL obsoleto de
@@ -984,17 +979,17 @@ cambiar de proyecto dentro de ella. La página MUST por lo tanto verificar AL RE
   MUST por lo tanto no aplicarse cuando no hay ningún proyecto seleccionado.
 
 `ChatPanel` MUST anunciar el proyecto con el que la mutación fue EMITIDA, y MUST NOT leerlo de su
-prop `projectId` vigente: mientras la mutación está pendiente TanStack re-lee `onSuccess` del ÚLTIMO
+prop `collectionId` vigente: mientras la mutación está pendiente TanStack re-lee `onSuccess` del ÚLTIMO
 render (`useMutation.js:20-21` -> `mutationObserver.js:34-35` -> `mutation.js:123`), así que después
 de un switch esa prop ya es el proyecto al que el usuario cambió y la comparación de la página sería
 una tautología. `lib/api/useQueryKnowledge.ts` MUST por lo tanto reenviar a su caller las `variables`
 de la mutación —que TanStack captura una vez por mutación y nunca reescribe— y `ChatPanel` MUST leer
-`variables.project_id`.
+`variables.collection_id`.
 
-**`variables.project_id` es la entrada de la MUTACIÓN, no un campo del body.** `variables` es
-`QueryInput`, no `QueryRequest`: el payload de `/query` MUST NOT transportar `project_id`
+**`variables.collection_id` es la entrada de la MUTACIÓN, no un campo del body.** `variables` es
+`QueryInput`, no `QueryRequest`: el payload de `/query` MUST NOT transportar `collection_id`
 (`use-query-knowledge-mutation-solo-en-lib-api`; `api-endpoints` → `post-query`). Se dice acá porque
-la cláusula de arriba es el único lugar del spec donde `project_id` sigue siendo legítimo, y leerla
+la cláusula de arriba es el único lugar del spec donde `collection_id` sigue siendo legítimo, y leerla
 como si autorizara el campo en el payload es exactamente cómo se reintroduce.
 
 **Descartar no pierde nada que el usuario necesite.** La conversación nueva llega igual al sidebar
@@ -1049,17 +1044,17 @@ como *"hay proyecto y coincide"* los pasa a los tres y falla sólo acá.
 
 #### Scenario: el panel anuncia el proyecto con el que se emitió la mutación
 
-- GIVEN `ChatPanel` montado con `projectId="p-issuing"` y una consulta en vuelo
-- WHEN el panel es re-renderizado con `projectId="p-switched"` y solo entonces la mutación resuelve
+- GIVEN `ChatPanel` montado con `collectionId="p-issuing"` y una consulta en vuelo
+- WHEN el panel es re-renderizado con `collectionId="p-switched"` y solo entonces la mutación resuelve
 - THEN `onConversationAdopted` es invocada con `"p-issuing"`, no con `"p-switched"`
 - _Verificación vitest:_ `test_adoption_announces_the_project_the_mutation_was_issued_with`
 
 #### Scenario: `useQueryKnowledge` reenvía a su caller las variables emisoras
 
-- GIVEN un `useQueryKnowledge` real con una mutación en vuelo emitida con `project_id: "p-issuing"`
+- GIVEN un `useQueryKnowledge` real con una mutación en vuelo emitida con `collection_id: "p-issuing"`
 - WHEN el componente se re-renderiza antes de que la mutación resuelva
 - THEN el `onSuccess` que corre es el del ÚLTIMO render y recibe igual las `variables` con
-  `project_id: "p-issuing"` — las dos mitades del mecanismo en las que se apoya la guarda
+  `collection_id: "p-issuing"` — las dos mitades del mecanismo en las que se apoya la guarda
 - _Verificación vitest:_ `test_caller_on_success_receives_the_variables_the_mutation_was_issued_with`
 
 #### Scenario: el URL de una pestaña `?new=1` se canonicaliza después de la primera respuesta
@@ -1073,7 +1068,7 @@ como *"hay proyecto y coincide"* los pasa a los tres y falla sólo acá.
 
 - GIVEN el usuario está en `/chat?new=1` y hace una pregunta
 - WHEN el servidor responde y el prefetch de los turnos está todavía en vuelo
-- THEN `prefetchQuery` fue llamado con la clave `['conversation', projectId, conversationId]` y
+- THEN `prefetchQuery` fue llamado con la clave `['conversation', conversationId]` y
   `router.replace` **no** fue llamado todavía; recién cuando el prefetch resuelve, la página navega
 - _Verificación vitest:_ `test_turns_are_prefetched_before_the_canonicalizing_navigation`
 
@@ -1309,7 +1304,7 @@ mapearse a un `ChatMessage` con `id: string` (el `id` de turno del servidor, ya 
 
 **El `projectId` requerido se retira de la carga de turnos.** La ruta ya no lo lleva y no hay valor
 que pasarle: para el titular de conjunto vacío (`conversation-endpoints` A3.2) no existe ninguno. Si
-`ChatPanel` conserva un `projectId` por otra razón —clave de caché de la mutación, identidad del
+`ChatPanel` conserva un `collectionId` por otra razón —clave de caché de la mutación, identidad del
 contexto emisor de una respuesta tardía (`§new-chat-url-is-canonicalized-after-first-answer`
 `:867`)— MUST NOT usarse para construir esta URL.
 (Previously: `ChatPanel` MUST aceptaba un `projectId` **requerido** y cargaba los turnos vía
@@ -1806,7 +1801,7 @@ satisface "ninguna request por fila" trivialmente, incluida una que no renderice
 ### Requirement: las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada
 
 **`app/(app)/chat/page.tsx` y `app/(app)/chat/[conversationId]/page.tsx` MUST montar `ChatPanel` —con
-su transcript y su composer— exista o no un `activeProjectId`.** Ninguna de las dos MUST renderizar
+su transcript y su composer— exista o no un `activeCollectionId`.** Ninguna de las dos MUST renderizar
 *"Seleccioná un proyecto para comenzar."* ni ningún mensaje equivalente en su lugar.
 
 **La precondición de las rutas de chat es la SESIÓN**, el mismo eje que el sidebar ya aplica al
@@ -1820,7 +1815,7 @@ exige que el selector "Área de consulta" no ofrezca áreas sin ninguna carpeta 
 para el Miembro de §5.3 sale vacío también—, y sería reemplazar un eje inerte por otro con nombre
 nuevo, la clase R1 que A3.4 ya rechazó.
 
-**Lo que `ChatPanel` conserve de `projectId` MUST NOT expresarse como precondición de montaje.** Ese
+**Lo que `ChatPanel` conserve de `collectionId` MUST NOT expresarse como precondición de montaje.** Ese
 valor es identidad **de cliente** del contexto que emitió una consulta
 (`§new-chat-url-is-canonicalized-after-first-answer`) y no decide nada de la request: el body de
 `/query` no lo transporta (`§use-query-knowledge-mutation-solo-en-lib-api`), la carga de turnos se

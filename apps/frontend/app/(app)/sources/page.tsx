@@ -99,7 +99,7 @@ export default function SourcesPage() {
 }
 
 function SourcesPageContent() {
-  const activeProjectId = useActiveCollectionId();
+  const activeCollectionId = useActiveCollectionId();
   const { data: projects } = useCollections();
 
   // PR2b: los ids salen de `GET /collections` —el conjunto RESUELTO en
@@ -107,13 +107,13 @@ function SourcesPageContent() {
   // `role_grants`. Es la misma fuente de la que ya salian los NOMBRES en
   // este mismo componente, asi que desaparece la posibilidad de que la
   // lista de ids y la de nombres discrepen.
-  const projectIds = (projects ?? []).map((project) => project.id);
-  const projectNames: Record<string, string> = {};
+  const collectionIds = (projects ?? []).map((project) => project.id);
+  const collectionNames: Record<string, string> = {};
   for (const project of projects ?? []) {
-    projectNames[project.id] = project.name;
+    collectionNames[project.id] = project.name;
   }
-  const activeProjectName = activeProjectId
-    ? projectNames[activeProjectId] ?? activeProjectId
+  const activeCollectionName = activeCollectionId
+    ? collectionNames[activeCollectionId] ?? activeCollectionId
     : "—";
 
   // Filters + sort in ONE piece of state with ONE setter (`lib/sourcesView.ts`
@@ -124,7 +124,7 @@ function SourcesPageContent() {
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [createModalOpen, setCreateModalOpen] = useState(false);
 
-  function handleProjectSelect(id: string) {
+  function handleCollectionSelect(id: string) {
     collectionStore.getState().setActiveCollectionId(id);
     setPage(1);
   }
@@ -164,19 +164,19 @@ function SourcesPageContent() {
       <SourcesFilterBar
         searchValue={view.globalSearch}
         onSearchChange={(value) => handleViewChange({ ...view, globalSearch: value })}
-        projectIds={projectIds}
-        activeProjectId={activeProjectId}
-        projectNames={projectNames}
-        onProjectSelect={handleProjectSelect}
+        collectionIds={collectionIds}
+        activeCollectionId={activeCollectionId}
+        collectionNames={collectionNames}
+        onCollectionSelect={handleCollectionSelect}
         onNewSourceClick={() => setCreateModalOpen(true)}
       />
 
       <SourcesPanel
-        projectId={activeProjectId}
+        collectionId={activeCollectionId}
         renderList={({ sources, onRequestDelete }) => (
           <SourcesTableSection
             sources={sources}
-            projectName={activeProjectName}
+            collectionName={activeCollectionName}
             view={view}
             onViewChange={handleViewChange}
             page={page}

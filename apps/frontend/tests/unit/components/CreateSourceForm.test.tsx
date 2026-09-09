@@ -80,7 +80,7 @@ const mockUseUploadSource = vi.mocked(useUploadSource);
 const mockUseSupportedFormats = vi.mocked(useSupportedFormats);
 const mockUseSources = vi.mocked(useSources);
 const mockUseCan = vi.mocked(useCan);
-const mockUseActiveProjectId = vi.mocked(useActiveCollectionId);
+const mockUseActiveCollectionId = vi.mocked(useActiveCollectionId);
 
 // source-duplicate-detection (design.md D3) — the SAME stable `type` URI the
 // backend's dedicated 409 handler returns. Duplicated here (not imported)
@@ -1921,7 +1921,7 @@ describe("CreateSourceForm — RBAC", () => {
   // _Verificación vitest:_ test_no_active_project_shows_select_project_prompt
   it("test_no_active_project_shows_select_project_prompt", () => {
     // Override the collectionStore mock to return null
-    mockUseActiveProjectId.mockReturnValueOnce(null);
+    mockUseActiveCollectionId.mockReturnValueOnce(null);
     setupMocks({ canWrite: false }); // canWrite=false is irrelevant when no project
     render(<CreateSourceForm />);
 

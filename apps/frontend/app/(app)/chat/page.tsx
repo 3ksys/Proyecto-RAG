@@ -61,7 +61,7 @@
  * own project prompt, because its content lives under `/collections/{collection_id}/sources`
  * — a route that is still nested and still gated by membership.
  *
- * Spec: selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat,
+ * Spec: selector-de-coleccion-se-puebla-del-conjunto-resuelto-y-no-gatea-el-chat,
  *       las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada,
  *       chat-route-single-column-without-two-pane-layout,
  *       conversation-route-intent-resolves-panel-state,
@@ -220,7 +220,7 @@ function ChatPageContent() {
    *
    *   - still mounted (`isMountedRef`), and
    *   - IF a project is selected at all, the one that issued the query is still the
-   *     active one. `ChatPanel` is re-rendered, not remounted, when only `projectId`
+   *     active one. `ChatPanel` is re-rendered, not remounted, when only `collectionId`
    *     changes, so a query issued before a `CollectionSelector` switch resolves after
    *     it, and dragging the URL onto a conversation the user issued under another
    *     context is the same yank the mounted check prevents.
@@ -245,7 +245,7 @@ function ChatPageContent() {
    * nobody is looking at any more.
    */
   const handleConversationAdopted = useCallback(
-    (conversationId: string, issuingProjectId: string | null) => {
+    (conversationId: string, issuingCollectionId: string | null) => {
       if (!isDetachedNewChat) return;
       // The panel reports the project the mutation was ISSUED with (its `variables`),
       // not its current prop — comparing here is therefore a real check, not a
@@ -259,7 +259,7 @@ function ChatPageContent() {
       // titleholder ends up on a `?new=1` tab that answers and NEVER canonicalizes:
       // the exact stale URL with a dead primary control that this requirement exists
       // to close, inflicted on the only user the mount gate was removed for.
-      if (activeCollectionId !== null && issuingProjectId !== activeCollectionId) return;
+      if (activeCollectionId !== null && issuingCollectionId !== activeCollectionId) return;
       if (!isMountedRef.current) return;
       void (async () => {
         try {
@@ -322,7 +322,7 @@ function ChatPageContent() {
           axis the sidebar already applies one screen over. See the header docblock. */}
       <div className="flex-1 min-h-0 overflow-y-auto">
         <ChatPanel
-          projectId={activeCollectionId}
+          collectionId={activeCollectionId}
           conversationId={isDetachedNewChat ? null : undefined}
           onConversationAdopted={handleConversationAdopted}
           scopeKind={scopeKind}

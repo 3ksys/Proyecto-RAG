@@ -657,7 +657,7 @@ Esta frontera es verificable en CI via import linting (análogo al `lint-imports
 
 - **GIVEN** los archivos fuente de `SourceTypeSelector.tsx` y `SourceConfigFields.tsx`
 - **WHEN** se analizan con linter de imports
-- **THEN** ninguno de los dos importa `stores/authStore`, `stores/projectStore` ni `lib/auth/`
+- **THEN** ninguno de los dos importa `stores/authStore`, `stores/collectionStore` ni `lib/auth/`
 - _Verificación vitest:_ `test_atom_components_do_not_import_global_stores`
 
 ---

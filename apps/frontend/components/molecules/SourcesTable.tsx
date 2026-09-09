@@ -291,7 +291,7 @@ export interface SourcesTableProps {
   /** Already filtered + sorted + paginated — this component renders exactly what it is given. */
   sources: SourceSummary[];
   /** The display name of the ONE project every row belongs to — see SourceTableRow.tsx. */
-  projectName: string;
+  collectionName: string;
   /** Filters + sort as one object, so this never grows a prop per control. */
   view: SourcesViewState;
   /** Called with the COMPLETE next view state; the caller also resets the page. */
@@ -308,7 +308,7 @@ export interface SourcesTableProps {
 
 export function SourcesTable({
   sources,
-  projectName,
+  collectionName,
   view,
   onViewChange,
   filterOptions,
@@ -374,7 +374,7 @@ export function SourcesTable({
               <SourceTableRow
                 key={source.id}
                 source={source}
-                projectName={projectName}
+                collectionName={collectionName}
                 onRequestDelete={onRequestDelete}
               />
             ))

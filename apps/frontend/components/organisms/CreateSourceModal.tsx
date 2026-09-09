@@ -84,10 +84,10 @@ export interface CreateSourceModalProps {
 // ---------------------------------------------------------------------------
 
 export function CreateSourceModal({ open, onOpenChange }: CreateSourceModalProps) {
-  const activeProjectId = useActiveCollectionId();
+  const activeCollectionId = useActiveCollectionId();
   const { data: projects } = useCollections();
   const activeProjectName =
-    projects?.find((p) => p.id === activeProjectId)?.name ?? activeProjectId ?? "—";
+    projects?.find((p) => p.id === activeCollectionId)?.name ?? activeCollectionId ?? "—";
 
   return (
     <FormModalShell open={open} onOpenChange={onOpenChange} title="Cargar nueva fuente">

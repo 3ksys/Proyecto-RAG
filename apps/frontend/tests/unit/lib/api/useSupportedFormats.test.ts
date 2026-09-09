@@ -118,7 +118,7 @@ describe("useSupportedFormats — HTTP contract", () => {
     );
   });
 
-  // Scenario: disabled (enabled:false) when projectId is null — no HTTP call
+  // Scenario: disabled (enabled:false) when collectionId is null — no HTTP call
   it("test_use_supported_formats_disabled_when_no_project_id", async () => {
     const { apiClient } = await import("@/lib/api/client");
 

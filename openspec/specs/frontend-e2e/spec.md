@@ -217,7 +217,7 @@ MUST NOT requerir intervencion manual del usuario (el test es completamente auto
 - **AND** el backend de test configurado para responder a `POST /query` con `{ answer: "Un acorde es la combinacion de tres o mas notas", sources: [{ source_url: "s3://mobeats-kb/teoria-musical.pdf", chunk_index: 2 }], confidence: 0.82, status: "ok" }`
 - **WHEN** el browser navega a `/login`
 - **AND** completa el flujo PKCE (redirect → mock OIDC authorize → callback)
-- **AND** selecciona el proyecto `proj-1` en el `ProjectSelector`
+- **AND** selecciona el proyecto `proj-1` en el `CollectionSelector`
 - **AND** escribe `"que es un acorde?"` en el input del `ChatComposer` y hace submit
 - **THEN** el `ChatPanel` muestra el texto `"Un acorde es la combinacion de tres o mas notas"`
 - **AND** muestra al menos un elemento que contiene `"s3://mobeats-kb/teoria-musical.pdf"` (source_url) y el numero `2` (chunk_index)

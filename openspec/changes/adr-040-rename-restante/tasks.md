@@ -109,7 +109,82 @@ Chain strategy: stacked-to-main
 - [ ] 5.3 NOT written this session — out of the apply brief's stated scope (brief scoped this cycle to prose/spec fixes, not new test authorship); deferred.
 - [x] 5.4 Re-confirmed `api-endpoints:1829` orphaned-gap annotation — left untouched, unresolved, exactly as this task specifies (it is itself an archival note about a documented gap, not a stale route reference).
 
-**NEW finding, not predicted by this task or by the apply brief**: a much larger set of NORMATIVE (MUST-level) mentions of `/projects/{project_id}/sources` and `/projects/{project_id}/conversations` survive as the asserted CURRENT contract across `api-endpoints`, `sources-management`, `chunks-persistence-rls`, `guc-runtime-wiring`, `source-config-schema`, `source-duplicate-detection`, `conversation-endpoints`, `chat-query`, `frontend-e2e` spec bodies (~25+ occurrences beyond what PR3a's task 3.5 intentionally left — task 3.5 renamed only requirement IDs, not body prose, "scope kept NARROW"). This is real: the endpoint moved to `/collections/{collection_id}/sources` in PR3a (task 3.3), so these MUST-level scenario/requirement bodies now describe a route that does not exist, the same defect class as the queue-arq fix above. **Deliberately NOT fixed this session** — outside this session's stated scope (which named only the conversations-route cleanup + queue-arq), and large enough (10 files, mixed normative text) to warrant its own explicit decision rather than silent scope creep. Flagged for the user to decide: separate PR5, or fold into a future spec-accuracy pass.
+**NEW finding, not predicted by this task or by the apply brief**: a much larger set of NORMATIVE (MUST-level) mentions of `/projects/{project_id}/sources` and `/projects/{project_id}/conversations` survive as the asserted CURRENT contract across `api-endpoints`, `sources-management`, `chunks-persistence-rls`, `guc-runtime-wiring`, `source-config-schema`, `source-duplicate-detection`, `conversation-endpoints`, `chat-query`, `frontend-e2e` spec bodies (~25+ occurrences beyond what PR3a's task 3.5 intentionally left — task 3.5 renamed only requirement IDs, not body prose, "scope kept NARROW"). This is real: the endpoint moved to `/collections/{collection_id}/sources` in PR3a (task 3.3), so these MUST-level scenario/requirement bodies now describe a route that does not exist, the same defect class as the queue-arq fix above.
+
+**RESOLVED by commit `9fc1e95`** ("docs(openspec): actualizar prosa normativa de rutas /projects a /collections"), a prior apply pass that fixed the live route prose across those 9 capabilities. Verified in this session — no live (non-historical) `/projects/{project_id}/sources` or `/projects/{project_id}/conversations` MUST/scenario prose remains; every surviving hit is inside a "heredada de"/"Metadatos heredados"/"(Previously: ...)"/"registrado al archivar" block.
+
+## Phase 6 (systematic rename-map sweep, prop-level finish) — DONE 2026-09-09
+
+Triggered by a fresh audit brief: four prior agents each grepped only the symbols their own brief
+named, and the half-renamed `activeProjectId`/`projectId` PROP pattern (store/hook renamed, local
+vars and prop names left alone) had never been swept end-to-end. Full sweep of the rename map
+(`ProjectSelector`, `projectStore`, `useProjects`, `ProjectInfo`, `list_projects`, `ProjectId` value
+object, `activeProjectId`/`projectId` as a collection-carrying identifier) across
+`openspec/specs/` (all capabilities), this change's own delta, `apps/backend/src`, `apps/frontend`
+(excl. `node_modules`), and `docs/`.
+
+- [x] 6.1 **Finished the half-rename in CODE**, not just the store/hook: `SourcesFilterBar.tsx`
+  (`projectIds`/`activeProjectId`/`projectNames`/`onProjectSelect` → `collectionIds`/
+  `activeCollectionId`/`collectionNames`/`onCollectionSelect`), `SourcesPanel.tsx`
+  (`projectId`→`collectionId`), `SourcesTableSection.tsx`/`SourcesTable.tsx`/`SourceTableRow.tsx`
+  (`projectName`→`collectionName`), `ChatPanel.tsx` (`projectId`→`collectionId`, 11 sites; its
+  `onConversationAdopted` second arg too), `app/(app)/sources/page.tsx`, `app/(app)/chat/page.tsx`
+  (+ `issuingProjectId`→`issuingCollectionId`), `app/(app)/chat/[conversationId]/page.tsx`,
+  `AppTopBarClient.tsx`, `CreateSourceForm.tsx`, `CreateSourceModal.tsx`, `ProjectTitleClient.tsx`,
+  `lib/auth/roleLabel.ts` (param only — the historical "documentación anterior, conservada" block
+  above the function left untouched), `lib/sourcesSort.ts`, `lib/api/useDeleteSource.ts` (comment
+  citing its own invalidation key). Confirmed by classifying each hit's VALUE source
+  (`useActiveCollectionId()`/`collectionStore` = collection; `Conversation.project_id`/
+  `useProjectConversations`'s `?project_id=`/`app/(app)/projects/[projectId]` = personal, left
+  untouched) — no personal-axis file was touched.
+- [x] 6.2 Matching test-file updates (props, mock var names, comments): `SourcesFilterBar.test.tsx`,
+  `SourcesPanel.test.tsx`, `sources-page.test.tsx`, `SourcesTableSection.test.tsx`,
+  `SourcesTable.test.tsx`, `SourceTableRow.test.tsx`, `ChatPanel.test.tsx` (69 sites),
+  `ChatPage.test.tsx` (13 sites — **1 reverted**: a historical quote of a retired bail condition,
+  `if (!isDetachedNewChat || !activeProjectId) return`, correctly stays `activeProjectId` since
+  that's what the code literally said before A5, not this rename), `ChatConversationPage.test.tsx`,
+  `CreateSourceForm.test.tsx`, `CreateSourceModal.test.tsx`, `ProjectTitleClient.test.tsx`,
+  `AppSidebarClient.test.tsx`, `roleLabel.test.ts`, `useDeleteSource.test.ts`,
+  `useQueryKnowledge.test.ts`, `useSources.test.ts`, `useSupportedFormats.test.ts`,
+  `sourcesSort.test.ts`, `analyst-flow.spec.ts` (comment only).
+- [x] 6.3 **Live spec fixes** (all in `openspec/specs/`, none in this change's own delta — the delta
+  was already internally consistent): `chat-query/spec.md` — renamed the still-live requirement ID
+  `selector-de-proyecto-se-pobla-...` → `selector-de-coleccion-se-puebla-...` (component's own
+  header already claimed this rename; the live spec had never caught up), plus ~20 body-prose fixes
+  (`ProjectSelector`→`CollectionSelector`, `projectIds`→`collectionIds`, `activeProjectId`→
+  `activeCollectionId`, `projectStore`→`collectionStore`, `useProjects`→`useCollections`,
+  `QueryInput.project_id`→`collection_id`, `ChatPanel`'s `projectId`→`collectionId`) — leaving
+  every "(Previously: ...)"/provenance-table occurrence verbatim. **Also fixed one unrelated
+  pre-existing spec bug found in the same sweep**: a THEN clause asserting the turns-prefetch cache
+  key as `['conversation', projectId, conversationId]`, contradicting both the MUST one paragraph
+  above it (key MUST NOT carry a collection segment) and the real verifying test — corrected to
+  `['conversation', conversationId]`. `conversation-persistence/spec.md` (`ProjectId`→`CollectionId`
+  in the five-value-object mold list), `sources-management/spec.md` (import-boundary scenario:
+  `stores/projectStore`→`stores/collectionStore`, matching what the real test already checks),
+  `frontend-design-system/spec.md` (8-file hardcoded-color list: `ProjectSelector.tsx`→
+  `CollectionSelector.tsx`), `frontend-app-shell/spec.md` (one live "roleLabel conserva
+  `activeProjectId`" correction-note sentence — its OWN "(Previously:" companion two paragraphs
+  down correctly stays `activeProjectId`, describing pre-A3 code), `frontend-e2e/spec.md`
+  (`ProjectSelector`→`CollectionSelector` in one e2e scenario step — its `project_ids` JWT-claims
+  citation stays, since the e2e fixture genuinely still sends that claim even though the frontend
+  no longer reads it).
+- [x] 6.4 **Explicitly left alone** (with reasoning, not silence): `docs/planning/analisis-implementacion-areas-sensibilidad.md`
+  (banner-marked "Documento superado", 3 hits) and `docs/requirements/rfc-001-knowledge-mcp.md`
+  (forward-looking, not-yet-built MCP tool proposal predating this rename, 4 hits) — both out of
+  scope as non-live planning artifacts, not specs of shipped behavior. `docs/adr/ADR-031...`/
+  `ADR-033...` (ADRs are immutable point-in-time records). `docs/architecture/estado-actual-b3.md`
+  (dated 2026-06-05 snapshot doc, explicitly self-described as "lo que existe HOY" **at time of
+  writing**, not a living spec). Every `openspec/changes/archive/**` hit (immutable archive).
+  Every "heredada de"/"Metadatos heredados de"/"(Previously: ...)"/"registrado al archivar" block
+  across `api-endpoints`, `sources-management`, `frontend-home`, `chat-query`
+  (`ProjectSelector.tsx`/`stores/projectStore.ts` in a `bloque-6-frontend` provenance table) — left
+  verbatim per this repo's established provenance-preservation convention.
+- [x] 6.5 Gates: `npx tsc --noEmit` clean (0 errors — caught all 41 mechanical misses across
+  `SourcesPanel.test.tsx`, `CreateSourceForm.test.tsx`, `CreateSourceModal.test.tsx` before this was
+  marked done). `npx next lint` clean. `npx vitest run --coverage=false`: **162/162 files, 1595
+  passed, 2 skipped (pre-existing), 0 failed**. Backend gates NOT run — zero `.py` files touched
+  this session (verified via `git diff --stat -- '*.py'`), matching the brief's own "run pytest only
+  if you touched Python" scoping.
 
 ## Gates (run once, end of cycle, not per unit)
 

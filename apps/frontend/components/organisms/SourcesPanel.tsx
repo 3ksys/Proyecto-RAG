@@ -7,7 +7,7 @@
  *
  * Renders the Documents panel for the /sources page.
  * Four fetch states:
- *   - no projectId       → "Seleccioná un proyecto" prompt (R-DP-04) — does NOT call API
+ *   - no collectionId    → "Seleccioná un proyecto" prompt (R-DP-04) — does NOT call API
  *   - loading            → Skeleton rows (R-DP-05) [T2-13: shadcn Skeleton]
  *   - error              → "Error al cargar las fuentes" (R-DP-06)
  *   - empty []           → "No hay fuentes ingresadas aún" (R-DP-03)
@@ -48,7 +48,7 @@ import type { SourceSummary } from "@/types/api";
 // ---------------------------------------------------------------------------
 
 interface SourcesPanelProps {
-  projectId: string | null | undefined;
+  collectionId: string | null | undefined;
   /**
    * Overrides the default `<SourceList>` rendering with caller-supplied
    * markup for the SAME sources + delete-permission wiring this organism
@@ -79,8 +79,8 @@ interface SourcesPanelProps {
  * SourcesPanel — organism.
  * Fetches sources for the active project and renders the appropriate state.
  */
-export function SourcesPanel({ projectId, renderList }: SourcesPanelProps) {
-  const { data, isLoading, isError, isSuccess } = useSources(projectId);
+export function SourcesPanel({ collectionId, renderList }: SourcesPanelProps) {
+  const { data, isLoading, isError, isSuccess } = useSources(collectionId);
   // PR2b: el borrado de una fuente ajena no lo cubre NINGUNO de los 11
   // `permission_key` del requerimiento, asi que el backend lo gatea con
   // `require_admin_subject()` — el hueco declarado y reversible. El gate del
@@ -126,9 +126,9 @@ export function SourcesPanel({ projectId, renderList }: SourcesPanelProps) {
   }
 
   function handleConfirmDelete() {
-    if (!pendingDelete || !projectId) return;
+    if (!pendingDelete || !collectionId) return;
     deleteMutation.mutate(
-      { collection_id: projectId, source_id: pendingDelete.id },
+      { collection_id: collectionId, source_id: pendingDelete.id },
       {
         onSuccess: () => {
           setPendingDelete(null);
@@ -140,7 +140,7 @@ export function SourcesPanel({ projectId, renderList }: SourcesPanelProps) {
   }
 
   // R-DP-04 — no project selected
-  if (!projectId) {
+  if (!collectionId) {
     return (
       <div className="flex items-center justify-center rounded-lg border border-dashed border-border py-12 text-sm text-muted-foreground">
         Seleccioná un proyecto para ver sus fuentes.

@@ -120,7 +120,7 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
           answered "Seleccioná un proyecto para comenzar." — one screen contradicting
           itself, with an instruction the empty-set titleholder cannot carry out. */}
       <div className="flex-1 min-h-0 overflow-y-auto">
-        <ChatPanel projectId={activeCollectionId} conversationId={conversationId} />
+        <ChatPanel collectionId={activeCollectionId} conversationId={conversationId} />
       </div>
     </div>
   );

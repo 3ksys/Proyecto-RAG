@@ -48,7 +48,7 @@
  * the "Secondary"/"On Secondary" ROLE pair, which maps to `--accent`/
  * `--accent-foreground` here, NOT `--secondary` despite the token's name.
  *
- * PURE: no hooks, no store reads, no HTTP calls. `onProjectSelect` /
+ * PURE: no hooks, no store reads, no HTTP calls. `onCollectionSelect` /
  * `onSearchChange` / `onNewSourceClick` are all caller-supplied callbacks —
  * this component owns no state.
  */
@@ -67,20 +67,20 @@ export interface SourcesFilterBarProps {
   /** The GLOBAL search term — matches name, format, type and status labels. */
   searchValue: string;
   onSearchChange: (value: string) => void;
-  projectIds: string[];
-  activeProjectId: string | null;
-  projectNames?: Record<string, string>;
-  onProjectSelect: (id: string) => void;
+  collectionIds: string[];
+  activeCollectionId: string | null;
+  collectionNames?: Record<string, string>;
+  onCollectionSelect: (id: string) => void;
   onNewSourceClick: () => void;
 }
 
 export function SourcesFilterBar({
   searchValue,
   onSearchChange,
-  projectIds,
-  activeProjectId,
-  projectNames,
-  onProjectSelect,
+  collectionIds,
+  activeCollectionId,
+  collectionNames,
+  onCollectionSelect,
   onNewSourceClick,
 }: SourcesFilterBarProps) {
   return (
@@ -108,10 +108,10 @@ export function SourcesFilterBar({
         <div className="flex flex-col gap-1">
           <span className="text-xs text-muted-foreground">Proyecto</span>
           <CollectionSelector
-            collectionIds={projectIds}
-            activeCollectionId={activeProjectId}
-            onSelect={onProjectSelect}
-            collectionNames={projectNames}
+            collectionIds={collectionIds}
+            activeCollectionId={activeCollectionId}
+            onSelect={onCollectionSelect}
+            collectionNames={collectionNames}
           />
         </div>
 

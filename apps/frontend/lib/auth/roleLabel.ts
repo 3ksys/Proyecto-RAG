@@ -60,21 +60,21 @@ import type { Claims } from "@/types/api";
  * Resolve the Spanish display label for the user's role in the project they are
  * CURRENTLY VIEWING.
  *
- * `activeProjectId` set: a membership-checked role lookup for that project only — never
- * a cross-project fallback. `activeProjectId` null (e.g. `inicio`): the user's single
+ * `activeCollectionId` set: a membership-checked role lookup for that project only — never
+ * a cross-project fallback. `activeCollectionId` null (e.g. `inicio`): the user's single
  * verified membership, membership-checked the same way. Anything else (an active
  * project with no verified role, or zero/multiple verified memberships when none is
  * selected, or an unrecognized role) resolves to `null`. Never invents a role the
  * backend didn't issue.
  */
-export function roleLabel(claims: Claims | null, activeProjectId: string | null): string | null {
-  // `activeProjectId` se conserva en la firma y se IGNORA. No es descuido:
+export function roleLabel(claims: Claims | null, activeCollectionId: string | null): string | null {
+  // `activeCollectionId` se conserva en la firma y se IGNORA. No es descuido:
   // el sujeto del modelo nuevo NO depende de la colección que se esté viendo.
   // Un Nivel es del ÁREA, no del proyecto, así que "tu rol en este proyecto"
   // dejó de existir como concepto. Se conserva el parámetro para no editar los
   // call sites en el mismo diff que cambia la semántica; su retiro va con la
   // unidad que rehaga la pantalla de Usuarios.
-  void activeProjectId;
+  void activeCollectionId;
   if (!claims) return null;
 
   // El sujeto ADMIN primero: no tiene Área ni Nivel por definición

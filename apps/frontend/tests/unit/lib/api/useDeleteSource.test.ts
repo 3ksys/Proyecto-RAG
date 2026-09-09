@@ -2,7 +2,7 @@
  * useDeleteSource.test.ts — Strict TDD (RED first, then GREEN).
  *
  * Tests: DELETE /collections/{collection_id}/sources/{source_id} via apiClient;
- * invalidates ["sources", projectId] on success ONLY, never on error; the
+ * invalidates ["sources", collection_id] on success ONLY, never on error; the
  * thrown error surfaces the real HTTP status (409 lock-timeout vs. a real
  * purge failure are NOT flattened to the same generic message — design.md
  * D13/CF-2).

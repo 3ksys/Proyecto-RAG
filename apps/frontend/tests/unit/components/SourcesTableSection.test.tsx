@@ -49,7 +49,7 @@ function buildSources(
 function renderSection(overrides: Partial<SourcesTableSectionProps> = {}) {
   const props: SourcesTableSectionProps = {
     sources: buildSources(10),
-    projectName: "Tienda Nube",
+    collectionName: "Tienda Nube",
     view: DEFAULT_SOURCES_VIEW,
     onViewChange: vi.fn(),
     page: 1,
@@ -78,7 +78,7 @@ function renderStatefulSection(
     return (
       <SourcesTableSection
         sources={rest.sources ?? buildSources(10)}
-        projectName="Tienda Nube"
+        collectionName="Tienda Nube"
         view={view}
         onViewChange={(next) => {
           setView(next);
@@ -173,7 +173,7 @@ describe("SourcesTableSection — order of operations: filter -> sort -> paginat
     const asc = render(
       <SourcesTableSection
         sources={sources}
-        projectName="Tienda Nube"
+        collectionName="Tienda Nube"
         view={{ ...DEFAULT_SOURCES_VIEW, sortKey: "name", sortDirection: "asc" }}
         onViewChange={vi.fn()}
         page={2}
@@ -188,7 +188,7 @@ describe("SourcesTableSection — order of operations: filter -> sort -> paginat
     render(
       <SourcesTableSection
         sources={sources}
-        projectName="Tienda Nube"
+        collectionName="Tienda Nube"
         view={{ ...DEFAULT_SOURCES_VIEW, sortKey: "name", sortDirection: "desc" }}
         onViewChange={vi.fn()}
         page={2}
