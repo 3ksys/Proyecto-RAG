@@ -62,6 +62,11 @@ vi.mock("@/lib/api/useConversationTurns", async () => {
   return { ...actual, useConversationTurns: vi.fn() };
 });
 vi.mock("@/lib/api/useLatestConversation");
+// nueva-consulta-en-proyecto-personal: attach_project_id capture-at-issue-time
+// (chat-query §attach-project-id-se-captura-al-emitir-la-consulta-no-al-resolverla).
+// The grouping PUT this page fires from `handleConversationAdopted` — mocked here so
+// the three tests below can assert on it without a real personal-projects backend.
+vi.mock("@/lib/api/useAssignConversationToProject");
 // general-query-scope §el-scope-de-conversacion-es-un-valor-persistido: ChatPanel
 // (rendered by ChatPage) now also calls this to look an existing conversation's
 // own scope up. Mocked for the same reason as the two hooks above.
@@ -133,6 +138,8 @@ import { useAuth } from "@/lib/auth/useAuth";
 import { useConversationTurns } from "@/lib/api/useConversationTurns";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
 import { useConversations } from "@/lib/api/useConversations";
+import { useAssignConversationToProject } from "@/lib/api/useAssignConversationToProject";
+import { toastStore } from "@/stores/toastStore";
 import ChatPage from "@/app/(app)/chat/page";
 // A5: two of the scenarios below are about BOTH chat routes at once ("el mensaje no
 // queda en ninguna de las dos", "las dos rutas pueblan el selector desde el
@@ -311,6 +318,12 @@ function mockConversationHistoryHooks() {
   } as unknown as ReturnType<typeof useConversations>);
 }
 
+// nueva-consulta-en-proyecto-personal: the assign-to-project mutation's `mutate`
+// spy, reset per test in `beforeEach` — same convention as `routerSpies`/
+// `queryClientSpies` above (a frozen module-level `vi.fn()` would leak call counts
+// across tests).
+let assignConversationToProjectMutate: ReturnType<typeof vi.fn>;
+
 describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -323,6 +336,15 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     mockQueryKnowledge();
     mockAuth();
     mockConversationHistoryHooks();
+    assignConversationToProjectMutate = vi.fn();
+    vi.mocked(useAssignConversationToProject).mockReturnValue({
+      mutate: assignConversationToProjectMutate,
+      isPending: false,
+      isSuccess: false,
+      data: undefined,
+      error: null,
+      reset: vi.fn(),
+    } as unknown as ReturnType<typeof useAssignConversationToProject>);
   });
 
   it("test_chat_page_does_not_import_two_pane_layout_or_documents_sidebar", () => {
@@ -856,6 +878,130 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
       expect(routerSpies.replace).toHaveBeenCalledWith(
         `/chat/${ANSWER.conversation_id}`
       )
+    );
+  });
+
+  // -------------------------------------------------------------------------
+  // nueva-consulta-en-proyecto-personal (chat-query)
+  // §attach-project-id-se-captura-al-emitir-la-consulta-no-al-resolverla
+  //
+  // `?new=1&attach_project_id={id}` is the URL the personal-project detail
+  // screen's "Nueva consulta para este proyecto" bar navigates to. The intent MUST
+  // be captured into the `/query` mutation's issued VARIABLES, never re-read from
+  // `searchParams` inside `handleConversationAdopted` at resolve time — the same
+  // mechanism `variables.collection_id` already uses above.
+  // -------------------------------------------------------------------------
+
+  it("test_query_variables_capture_attach_project_id_at_issue_time_not_at_resolve_time", async () => {
+    // THE mid-flight swap. Project A's bar is activated, a question is asked, and
+    // — before /query resolves — project B's bar is activated. Both land on
+    // `/chat?new=1&...`, so this is a same-page-file re-render, not a remount
+    // (mirrors `test_no_canonicalizing_navigation_when_the_project_changed_mid_
+    // query` above). If the page re-read `attach_project_id` from `searchParams`
+    // at resolve time, the conversation issued under A would attach to B.
+    searchParams = new URLSearchParams("new=1&attach_project_id=proj-A");
+    const submit = mockQueryKnowledgeWithDeferredSubmit(ANSWER);
+
+    const { rerender } = render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+
+    searchParams = new URLSearchParams("new=1&attach_project_id=proj-B");
+    rerender(<ChatPage />);
+
+    await act(async () => {
+      submit.resolve();
+    });
+
+    await waitFor(() =>
+      expect(assignConversationToProjectMutate).toHaveBeenCalled()
+    );
+    // RELI correction: the call now also carries a per-call `onError` (second
+    // argument), so the variables are asserted off the recorded call's first
+    // argument instead of `toHaveBeenCalledWith`, which requires an exact match
+    // of ALL arguments.
+    expect(assignConversationToProjectMutate.mock.calls[0][0]).toEqual({
+      projectId: "proj-A",
+      conversationId: ANSWER.conversation_id,
+    });
+    expect(assignConversationToProjectMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it("test_no_attach_project_id_in_url_emits_no_grouping_put", async () => {
+    // Bare `?new=1`, no `attach_project_id` — the ordinary "Nueva consulta" path
+    // (sidebar/home), untouched by this change. No grouping PUT may fire.
+    searchParams = new URLSearchParams("new=1");
+    mockQueryKnowledgeWithAsyncSubmit(ANSWER);
+
+    render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+
+    await waitFor(() =>
+      expect(routerSpies.replace).toHaveBeenCalledWith(
+        `/chat/${ANSWER.conversation_id}`
+      )
+    );
+    expect(assignConversationToProjectMutate).not.toHaveBeenCalled();
+  });
+
+  it("test_grouping_is_skipped_silently_when_page_unmounts_before_resolve", async () => {
+    // Same abandonment shape as `test_no_canonicalizing_navigation_after_the_
+    // page_unmounts_before_the_answer` above: the hook-level `onSuccess` still
+    // fires after unmount (no listener check), so the mounted guard is what
+    // must stop the PUT — and it must do so WITHOUT throwing or surfacing any
+    // visible error.
+    searchParams = new URLSearchParams("new=1&attach_project_id=proj-A");
+    const submit = mockQueryKnowledgeWithDeferredSubmit(ANSWER);
+
+    const { unmount } = render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+
+    unmount();
+
+    await act(async () => {
+      submit.resolve();
+    });
+
+    expect(assignConversationToProjectMutate).not.toHaveBeenCalled();
+    expect(routerSpies.replace).not.toHaveBeenCalled();
+    expect(routerSpies.push).not.toHaveBeenCalled();
+  });
+
+  // RELI correction (reliability lens, CRITICAL): a failed grouping PUT left the
+  // conversation ungrouped with ZERO visible indication -- no toast, no inline
+  // error, no retry. `assignConversationToProjectMutate` is a `vi.fn()` here (the
+  // whole hook is mocked, per the `vi.mock` at the top of this file), so this test
+  // does not exercise a real rejected PUT -- it exercises the CONTRACT: the page
+  // must pass a per-call `onError` to `mutate()`, and that callback must show a
+  // toast. Simulating a real network rejection through TanStack is
+  // `ConversationProjectPickerFlow.test.tsx`'s job (it mounts a real QueryClient);
+  // here the mutation hook itself is a mock, so the ONLY way this test can fail is
+  // if the page stops wiring `onError` or stops calling the toast from it -- it
+  // cannot pass by coincidence the way a `vi.fn()`-based test can when it never
+  // invokes the callback it captured.
+  it("test_assign_conversation_to_project_error_shows_toast", async () => {
+    toastStore.setState({ message: null, shownAt: 0 });
+    searchParams = new URLSearchParams("new=1&attach_project_id=proj-A");
+    mockQueryKnowledgeWithAsyncSubmit(ANSWER);
+
+    render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+
+    await waitFor(() =>
+      expect(assignConversationToProjectMutate).toHaveBeenCalled()
+    );
+
+    // The second argument `mutate()` was called with -- this page's per-call
+    // options object. Invoked here to simulate the PUT rejecting (project deleted
+    // in another tab, network error, 500).
+    const options = assignConversationToProjectMutate.mock.calls[0][1] as
+      | { onError?: (err: unknown) => void }
+      | undefined;
+    act(() => {
+      options?.onError?.(new Error("boom"));
+    });
+
+    expect(toastStore.getState().message).toMatch(
+      /no se pudo agregar la conversación al proyecto/i
     );
   });
 });

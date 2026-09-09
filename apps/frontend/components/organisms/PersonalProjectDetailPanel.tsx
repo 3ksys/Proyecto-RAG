@@ -54,16 +54,37 @@
  * §sidebar-area-label-requires-a-contract-that-today-does-not-exist). Rendering
  * it needs the contract to grow, which is another change.
  *
- * NO "NUEVA CONSULTA PARA ESTE PROYECTO" BAR, AND THAT IS NOT AN OVERSIGHT
+ * "NUEVA CONSULTA PARA ESTE PROYECTO" BAR — BUILT BY
+ * nueva-consulta-en-proyecto-personal, THE PREMISE BELOW NO LONGER HOLDS
  * -------------------------------------------------------------------------
- * Figma has it and UC-P2 describes it, but NO requirement in this change's
- * specs asks for it, and it is not buildable end to end today: `POST /query`
- * carries `scope_kind`/`area_id`/`conversation_id` and NOTHING that associates
- * the new conversation with a personal project (`api/schemas/query.py` — the
- * old scalar `project_id` was REMOVED in PR3c and meant a collection anyway).
- * A bar wired to `/chat?new=1` would therefore produce a conversation OUTSIDE
- * this project while promising the opposite — worse than absent, which is the
- * standard the governing scenario of this very screen sets. Reported as a gap.
+ * This block used to say the bar was not buildable end to end because
+ * `POST /query` carries `scope_kind`/`area_id`/`conversation_id` and NOTHING
+ * that associates the new conversation with a personal project
+ * (`api/schemas/query.py` — the old scalar `project_id` was REMOVED in PR3c
+ * and meant a collection anyway). Every fact in that paragraph was true and
+ * still is: `POST /query`'s body is UNCHANGED by this change, and personal
+ * projects still only GROUP conversations — they filter neither generation
+ * nor retrieval.
+ *
+ * What changed is the CONCLUSION drawn from those facts: the association was
+ * assumed to need to travel INSIDE `/query`, and it does not. This bar
+ * navigates to `/chat?new=1&attach_project_id={id}`; `chat/page.tsx` captures
+ * `attach_project_id` into the `/query` mutation's own client-side variables
+ * (mirroring `collection_id`, never sent in the request body) and, once the
+ * answer resolves with a server-assigned `conversation_id`, calls the
+ * ALREADY-EXISTING `PUT /personal-projects/{project_id}/conversations/
+ * {conversation_id}` (`useAssignConversationToProject`) — the same endpoint
+ * UC-P3's "Agregar al proyecto" menu action already uses. The grouping
+ * happens AFTER the answer, idempotently, never inside `/query` itself.
+ *
+ * `router.push`, not a `<Link>`: a `<Link>` to a fixed href is exactly the
+ * shape `SidebarPinnedProjects.tsx:23` documents as producing a same-URL
+ * no-op, and this bar's whole job is to reliably start a NEW chat on every
+ * activation, including a repeat one.
+ *
+ * Spec: personal-projects
+ * §bar-de-nueva-consulta-en-el-detalle-de-proyecto-agrupa-la-conversacion-resultante,
+ * chat-query §attach-project-id-se-captura-al-emitir-la-consulta-no-al-resolverla.
  *
  * NO RENAME CONTROL EITHER. `PATCH /personal-projects/{id}` accepts a name and
  * the Figma cross-read lists renaming as a missing control, but no requirement
@@ -77,7 +98,8 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowLeft } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { ArrowLeft, Plus } from "lucide-react";
 import { Spinner } from "@/components/atoms/Spinner";
 import { LastUpdatedLabel } from "@/components/atoms/LastUpdatedLabel";
 import { ConversationListItemClient } from "@/components/molecules/ConversationListItemClient";
@@ -92,10 +114,24 @@ export interface PersonalProjectDetailPanelProps {
 export function PersonalProjectDetailPanel({
   projectId,
 }: PersonalProjectDetailPanelProps) {
+  const router = useRouter();
   const projectQuery = usePersonalProject(projectId);
   const conversationsQuery = useProjectConversations(projectId);
 
   const conversations = conversationsQuery.data ?? [];
+
+  /**
+   * "Nueva consulta para este proyecto" — nueva-consulta-en-proyecto-personal.
+   * `router.push`, deliberately NOT a `<Link>`: a `<Link>` to a fixed href is
+   * exactly the shape `SidebarPinnedProjects.tsx:23` documents as producing a
+   * same-URL no-op — the "Nueva consulta" defect this repo has reported twice.
+   * `router.push` fires a real navigation trigger on every click, so repeated
+   * activation always starts a new chat instead of silently doing nothing the
+   * second time.
+   */
+  function handleNewQueryForProject() {
+    router.push(`/chat?new=1&attach_project_id=${projectId}`);
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -136,6 +172,18 @@ export function PersonalProjectDetailPanel({
           <h1 className="text-2xl font-medium text-foreground">
             {projectQuery.data.name}
           </h1>
+
+          {/* "Nueva consulta para este proyecto" (Figma 2400:26376, UC-P2) —
+              nueva-consulta-en-proyecto-personal. See the header docblock's
+              rewritten note below for what this bar does and does not do. */}
+          <button
+            type="button"
+            onClick={handleNewQueryForProject}
+            className="inline-flex w-fit items-center gap-2 rounded-md border border-input bg-card px-3 py-2 text-sm font-medium text-foreground hover:bg-accent/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Nueva consulta para este proyecto
+          </button>
 
           <section className="flex flex-col gap-3">
             {/* E.2: renamed from "Conversaciones del proyecto" to "Consultas". */}

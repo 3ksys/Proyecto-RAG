@@ -65,6 +65,15 @@ vi.mock("@/lib/api/client", () => ({
   DEFAULT_TIMEOUT_MS: 10_000,
 }));
 
+// nueva-consulta-en-proyecto-personal: the panel now calls `useRouter` (the
+// "Nueva consulta para este proyecto" bar), which throws outside an app-router
+// context — this file renders with no such context, so it needs the same
+// `next/navigation` mock `ChatPage.test.tsx` already establishes.
+const routerSpies = { push: vi.fn(), replace: vi.fn() };
+vi.mock("next/navigation", () => ({
+  useRouter: () => routerSpies,
+}));
+
 /**
  * Raised from the 1000ms default of `findBy*`/`waitFor`. Measured in this repo:
  * under the full suite's parallelism a file driving REAL query hooks times out
@@ -380,22 +389,34 @@ describe("project detail screen", () => {
     expect(back).toHaveAttribute("href", "/projects");
   });
 
-  it("project detail does not offer a query control it cannot associate to the project", async () => {
+  // RETIRED/REPOINTED (nueva-consulta-en-proyecto-personal): this used to assert
+  // the bar's ABSENCE, because `POST /query` had no personal-project association
+  // and a bar wired to it would produce a conversation OUTSIDE this project
+  // while promising the opposite. That premise no longer holds — the
+  // association travels AFTER the answer, via the already-existing
+  // `PUT /personal-projects/{project_id}/conversations/{conversation_id}`, not
+  // inside `/query` — so this asserts the bar's PRESENCE and correct wiring
+  // instead. See `PersonalProjectDetailPanel.test.tsx` for the two behavioral
+  // scenarios (repeat-activation, grouping) this screen-level test does not
+  // re-cover.
+  it("project detail offers the 'Nueva consulta para este proyecto' bar, wired to this project", async () => {
+    const user = userEvent.setup();
     stubBackend();
     renderDetail();
 
     await screen.findByText(IN_PROJECT_A.title, {}, ASYNC_TIMEOUT);
 
-    // UC-P2's bar is DELIBERATELY absent: no spec requirement authorizes it and
-    // `POST /query` has no personal-project association, so the resulting
-    // conversation would land OUTSIDE this project while the button promised
-    // otherwise. See the panel header.
-    expect(
-      screen.queryByRole("link", { name: /nueva consulta/i })
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /nueva consulta/i })
-    ).not.toBeInTheDocument();
+    const bar = screen.getByRole("button", {
+      name: /nueva consulta para este proyecto/i,
+    });
+    // NOT a `<Link>` — see `SidebarPinnedProjects.tsx:23`'s documented same-URL
+    // no-op defect, which this bar's `router.push` mechanism avoids.
+    expect(screen.queryByRole("link", { name: /nueva consulta/i })).not.toBeInTheDocument();
+
+    await user.click(bar);
+    expect(routerSpies.push).toHaveBeenCalledWith(
+      `/chat?new=1&attach_project_id=${PROJECT.id}`
+    );
   });
 
   // E.2: the section heading is "Consultas", not "Conversaciones del proyecto".
