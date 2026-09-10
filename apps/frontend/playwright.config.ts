@@ -46,6 +46,21 @@ export default defineConfig({
     timeout: 900000,
     env: {
       NEXT_PUBLIC_E2E_TEST: "true",
+      // La suite dependia de `apps/frontend/.env.local`, que esta GITIGNOREADO. Solo
+      // estaba verde en una maquina que tuviera ese archivo: en CI la variable caia a
+      // "" (el default de `lib/api/client.ts:168`), las llamadas iban al propio server
+      // de Next en vez de a un origen aparte, y `waitUntil: "networkidle"` no se
+      // asentaba nunca. Sintoma: `page.goto` timeouteando a los 45s.
+      //
+      // El valor NO necesita ser real y no debe serlo: `mock-backend.ts` intercepta por
+      // patron (`**/me`, `**/collections`, `**/query`, `**/conversations*`), que son
+      // agnosticos del origen. Un host no ruteable es MEJOR que el server local: si
+      // alguna llamada quedara sin interceptar, falla rapido y ruidoso en vez de
+      // recibir el 404 HTML de Next y seguir como si nada.
+      //
+      // Definirlo aca y no en el job de CI es deliberado: hace la suite reproducible en
+      // cualquier maquina, sin depender de un archivo que el repo no versiona.
+      NEXT_PUBLIC_API_URL: "http://e2e-mock.invalid",
     },
   },
 });
