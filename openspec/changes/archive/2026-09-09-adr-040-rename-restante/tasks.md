@@ -213,6 +213,23 @@ R4 (resilience).
   **MUST be revisited before a prod deploy**: `values-aws.yaml` sets `replicaCount: 2`, so mixed
   old/new pods serve concurrently for longer. The shared `IMAGE_TAG` shrinks the exposure but was
   built to avoid `ImagePullBackOff`, not to protect an API-shape change — it is not deploy ordering.
+
+  > **Corrección (2026-09-10): esa advertencia estaba mal encuadrada y la corrigió el usuario.**
+  > **PROD NO EXISTE.** `deploy-prod` es un placeholder: su script entero es
+  > `echo "placeholder — deploy blue-green en EKS prod, implementar en B8"`, y es `when: manual`.
+  > No hay `values-prod.yaml`, y **`values-aws.yaml` no lo usa ningún job** — es un perfil de
+  > referencia que nadie despliega, así que sus `replicaCount: 2` no son la configuración de nada.
+  > Citarlos como agravante fue proyectar sobre un archivo muerto.
+  >
+  > Y el placeholder dice **blue-green**. Si prod nace así, **esta ventana no existe por
+  > construcción**: blue-green conmuta entre versiones, no las hace convivir sirviendo tráfico. El
+  > problema que R4-001 describe es específico de un rolling update con réplicas superpuestas.
+  >
+  > **Entonces R4-001 no es una compuerta pendiente, es una CONDICIÓN para quien implemente B8:**
+  > si el deploy de prod termina siendo rolling y no blue-green, la ventana existe y hay que
+  > decidirla; si es blue-green, el punto muere solo. Dejarlo escrito como "revisar antes de prod"
+  > hacía creer que había una tarea pendiente que no existe, y una lista de pendientes con ítems
+  > que no aplican pierde el valor de señalar los que sí.
 - **R4-002 resilience — WARNING, accepted.** The sessionStorage key rename means a rolled-back
   frontend finds no `mobeats_kb.active_project` and open tabs lose their selection once.
 
