@@ -7,12 +7,14 @@ Tekiio → Drive API. Si esto lista el documento de prueba, la credencial de pro
 CORRE DENTRO DE UN POD DEL CLUSTER, nunca desde una laptop: la identidad sale del rol de IRSA
 (`mobeats-kb-dev-backend-irsa`) que solo existe ahí. Desde AWS CloudShell:
 
-    apps/backend/scripts/kubectl-dev.sh exec -i deploy/mobeats-kb-api -c api -- \\
+    apps/backend/scripts/kubectl-dev.sh exec -i -n mobeats-kb-dev deploy/mobeats-kb-api -c api -- \\
         env WIF_POOL=mobeats-kb WIF_PROVIDER=mobeats-aws DRIVE_ID=0AF-PV7h2uHOtUk9PVA python - \\
         < apps/backend/scripts/drive_read_probe.py
 
-    (`kubectl exec` no tiene flag --env: las variables se inyectan con `env VAR=... python -`
-     dentro del contenedor. El archivo viaja por stdin, así que no hace falta copiarlo al pod.)
+    (`-n mobeats-kb-dev` es obligatorio: el KUBECONFIG aislado de kubectl-dev.sh cae en `default`
+     y kubectl responde "deployments.apps mobeats-kb-api not found". `kubectl exec` no tiene flag
+     --env: las variables se inyectan con `env VAR=... python -` dentro del contenedor. El archivo
+     viaja por stdin, así que no hace falta copiarlo al pod.)
 
 POR QUÉ NO ALCANZA CON `GOOGLE_APPLICATION_CREDENTIALS=cred-config.json`: el proveedor AWS nativo
 de google-auth toma credenciales de variables estáticas (AWS_ACCESS_KEY_ID...) o del IMDS de EC2.
