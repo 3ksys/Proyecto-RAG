@@ -242,10 +242,15 @@ IRSA que solo existe ahí. El camino establecido es AWS CloudShell (cuenta `8288
 túnel SSM de `kubectl-dev.sh`:
 
 ```bash
-apps/backend/scripts/kubectl-dev.sh exec -i deploy/mobeats-kb-api -c api -- \
+apps/backend/scripts/kubectl-dev.sh exec -i -n mobeats-kb-dev deploy/mobeats-kb-api -c api -- \
   env WIF_POOL=mobeats-kb WIF_PROVIDER=mobeats-aws DRIVE_ID=0AF-PV7h2uHOtUk9PVA python - \
   < apps/backend/scripts/drive_read_probe.py
 ```
+
+**El `-n mobeats-kb-dev` no es opcional.** `kubectl-dev.sh` arma un KUBECONFIG aislado cuyo namespace
+por defecto es `default`, así que sin el flag kubectl responde
+`deployments.apps "mobeats-kb-api" not found` — un error que parece de nombre y es de namespace.
+Medido el 2026-09-16 en el primer intento.
 
 Valores confirmados por Tekiio el 2026-09-16 con la salida de 3.3-bis: pool `mobeats-kb` (ACTIVE),
 proveedor `mobeats-aws` con el mapping recomendado y `accountId 828876761290`, binding
