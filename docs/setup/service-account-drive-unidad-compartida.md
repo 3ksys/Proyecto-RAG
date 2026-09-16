@@ -56,15 +56,21 @@ Si el compartido externo está bloqueado, la Fase 2 va a fallar. Conviene saberl
 **Recomendado: un proyecto separado** del que hoy aloja el OAuth client del inicio de sesión. Aísla
 radios de impacto y deja intacto lo que ya funciona. Un proyecto compartido también sirve.
 
-### 1.2 Habilitar la Drive API
-
-`APIs & Services → Library → "Google Drive API" → Enable`
+### 1.2 Habilitar las DOS APIs que hacen falta
 
 ```bash
-gcloud services enable drive.googleapis.com --project=PROJECT_ID
+gcloud services enable drive.googleapis.com iamcredentials.googleapis.com --project=PROJECT_ID
 ```
 
-Sin esto, todas las llamadas fallan aunque los permisos de Drive estén bien.
+| API | Para qué | Si falta |
+|---|---|---|
+| `drive.googleapis.com` | Leer la unidad compartida | Toda llamada a Drive falla aunque los permisos estén bien |
+| `iamcredentials.googleapis.com` | **Impersonar la SA por federación.** El segundo salto del intercambio llama a `generateAccessToken` de esta API | La Fase 4 falla en `[2/4]` con `Unable to acquire impersonated credentials` + `SERVICE_DISABLED` |
+
+**La segunda no es obvia y se olvida** — medido el 2026-09-16: el primer intento real de la Fase 4 pasó
+el intercambio AWS → Google y se cortó justo ahí. La consola también la muestra como *IAM Service
+Account Credentials API*. Tras habilitarla, Google avisa que puede tardar **unos minutos** en
+propagar; reintentar sin cambiar nada más.
 
 ### 1.3 Crear la cuenta
 
@@ -274,7 +280,9 @@ string con lo que Tekiio configuró resuelve el 90 % de los casos.
 | Salida | Qué significa |
 |---|---|
 | `OK — cadena completa funcionando` | 🟢 Fase 4 en verde |
-| `[2/4] FALLÓ el intercambio de identidad` | El binding de 3.3 no matchea el `member` impreso en `[1/4]` — comparar con la salida de 3.3-bis: número de proyecto, pool/provider, y que `attribute.aws_role` valga solo el nombre del rol |
+| `[2/4] FALLÓ … Unable to acquire impersonated credentials` + `SERVICE_DISABLED` / `iamcredentials.googleapis.com` | **El intercambio AWS → Google ya funcionó** (pool, proveedor y mapping probados). Falta habilitar la IAM Service Account Credentials API (1.2). Esperar unos minutos tras habilitarla y reintentar |
+| `[2/4] FALLÓ … Unable to acquire impersonated credentials` + `PERMISSION_DENIED` sin `SERVICE_DISABLED` | El binding de 3.3 no matchea el `member` impreso en `[1/4]` — comparar con la salida de 3.3-bis |
+| `[2/4] FALLÓ` sin mención a `iamcredentials` | El primer salto falló: número de proyecto, pool o provider mal, o el mapping no define `attribute.aws_role` |
 | `[3/4] drives.get → HTTP 404` | `DRIVE_ID` incorrecto, o la SA no ve esa unidad (Drive devuelve 404 también por no-acceso) |
 | `[3/4] drives.get → HTTP 403` + `accessNotConfigured` | Falta habilitar la Drive API (1.2) |
 | `[3/4] drives.get → HTTP 403` | La SA no es miembro de la unidad (Fase 2) o falta el scope `drive.readonly` |

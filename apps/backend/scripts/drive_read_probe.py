@@ -119,10 +119,28 @@ def main() -> int:
     try:
         creds.refresh(Request())
     except gauth_exceptions.RefreshError as exc:
-        print(f"[2/4] FALLÓ el intercambio de identidad: {exc}")
-        print("      Causas típicas: PROJECT_NUMBER/pool/provider mal, el member del binding no")
-        print("      coincide con el impreso en [1/4], o el mapping del proveedor no define")
-        print("      attribute.aws_role (o lo define con otra expresión).")
+        text = str(exc)
+        print(f"[2/4] FALLÓ el intercambio de identidad: {text[:500]}")
+        # El intercambio tiene DOS saltos y el texto del error dice en cuál se cortó:
+        #   1) AWS → STS de Google (token federado)      → falla sin mencionar iamcredentials
+        #   2) token federado → impersonar la SA         → "Unable to acquire impersonated
+        #      credentials", vía iamcredentials.googleapis.com
+        if "iamcredentials.googleapis.com" in text and "SERVICE_DISABLED" in text:
+            print("      El salto AWS → Google FUNCIONÓ: pool, proveedor y mapping están bien.")
+            print("      Falló la impersonación porque la IAM Service Account Credentials API está")
+            print("      DESHABILITADA en el proyecto de Tekiio. Fix (admin de Cloud de Tekiio):")
+            print("        gcloud services enable iamcredentials.googleapis.com \\")
+            print(f"          --project={project_number}")
+            print("      Google avisa que puede tardar unos minutos en propagar; reintentar igual.")
+        elif "impersonated" in text or "iamcredentials.googleapis.com" in text:
+            print("      El salto AWS → Google FUNCIONÓ. Falló la impersonación: el binding")
+            print("      roles/iam.workloadIdentityUser de la SA no matchea el member de [1/4].")
+            print("      Comparar con `gcloud iam service-accounts get-iam-policy <SA>`.")
+        else:
+            print(
+                "      Falló el PRIMER salto (AWS → Google): PROJECT_NUMBER, pool o provider mal,"
+            )
+            print("      o el mapping del proveedor no define attribute.aws_role.")
         return 2
     print(f"[2/4] token de Google obtenido, impersonando {sa_email}")
 
