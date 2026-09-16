@@ -263,15 +263,15 @@ unidad). Orden = orden de dependencia; **A y B pueden correr en paralelo**, el r
 
 ### 2.A Validación del link y encolado inicial (clúster C — depende de 1.7 y 1.11)
 
-- [ ] 2.1 **(RED)** `test_put_folder_link_rejects_a_link_the_service_account_cannot_read` y `test_put_folder_link_failure_preserves_the_previous_link`.
-- [ ] 2.2 **(GREEN)** Crear `application/use_cases/verify_drive_link.py` y cablearlo en `api/routers/areas.py:704-744`. **La llamada a Drive va ANTES del `BEGIN`** (`areas.py:722` hoy abre `async with sm() as session, session.begin()`): una llamada de red dentro de una transacción con locks es el defecto que el diagrama 1 evita. Respuesta de fallo en `application/problem+json`.
-- [ ] 2.3 **(RED/GREEN)** `test_put_folder_link_persists_the_resolved_drive_and_folder_identity`: persistir `drive_id`/`drive_folder_id`/`drive_link_verified_at` junto con el link.
-- [ ] 2.4 **INVERTIR o BORRAR** `test_put_folder_link_does_not_call_drive_to_validate_the_link` (`test_areas_write_surface.py:845`). **Dejarlo verde significa que el link sigue sin validarse.** Retirar además el scenario de `openspec/specs/api-endpoints/spec.md:1520-1526`.
-- [ ] 2.5 Actualizar los **tres** tests restantes de 0.5 (`:791`, `:810`, `:833`) para inyectar un doble de `DrivePort`. El de `:833` MUST assertar **cero llamadas** a Drive (la validación de `sensitivity` ocurre antes). **Sin este punto los tres pasan probando el camino viejo.**
-- [ ] 2.6 **(RED)** `test_put_folder_link_enqueues_the_initial_sync_on_success`, `..._enqueues_nothing_when_validation_fails`, `test_initial_sync_job_never_sees_the_folder_without_resolved_identity`, `test_put_folder_link_keeps_the_link_when_enqueueing_fails`.
-- [ ] 2.7 **(GREEN)** Encolar `initial_sync(collection_id)` **después** de confirmar la persistencia y **solo si** `DRIVE_SYNC_ENABLED`. Un fallo del encolado NO revierte el vínculo: deja la carpeta en `pendiente` y el cron la recoge.
-- [ ] 2.8 **(RED/GREEN)** `test_relinking_the_same_folder_enqueues_again_without_reingesting` y `test_relinking_to_a_different_folder_keeps_the_previously_ingested_content`.
-- [ ] 2.9 **(RED/GREEN)** `areas-folders-levels`: `test_no_folder_has_a_link_without_resolved_drive_identity`, `test_folders_linked_count_counts_only_verified_links`, `test_unlinking_a_folder_keeps_the_already_ingested_content`.
+- [x] 2.1 **(RED)** `test_put_folder_link_rejects_a_link_the_service_account_cannot_read` y `test_put_folder_link_failure_preserves_the_previous_link`.
+- [x] 2.2 **(GREEN)** Crear `application/use_cases/verify_drive_link.py` y cablearlo en `api/routers/areas.py:704-744`. **La llamada a Drive va ANTES del `BEGIN`** (`areas.py:722` hoy abre `async with sm() as session, session.begin()`): una llamada de red dentro de una transacción con locks es el defecto que el diagrama 1 evita. Respuesta de fallo en `application/problem+json`.
+- [x] 2.3 **(RED/GREEN)** `test_put_folder_link_persists_the_resolved_drive_and_folder_identity`: persistir `drive_id`/`drive_folder_id`/`drive_link_verified_at` junto con el link.
+- [x] 2.4 **INVERTIR o BORRAR** `test_put_folder_link_does_not_call_drive_to_validate_the_link` (`test_areas_write_surface.py:845`). **Dejarlo verde significa que el link sigue sin validarse.** Retirar además el scenario de `openspec/specs/api-endpoints/spec.md:1520-1526`.
+- [x] 2.5 Actualizar los **tres** tests restantes de 0.5 (`:791`, `:810`, `:833`) para inyectar un doble de `DrivePort`. El de `:833` MUST assertar **cero llamadas** a Drive (la validación de `sensitivity` ocurre antes). **Sin este punto los tres pasan probando el camino viejo.**
+- [x] 2.6 **(RED)** `test_put_folder_link_enqueues_the_initial_sync_on_success`, `..._enqueues_nothing_when_validation_fails`, `test_initial_sync_job_never_sees_the_folder_without_resolved_identity`, `test_put_folder_link_keeps_the_link_when_enqueueing_fails`.
+- [x] 2.7 **(GREEN)** Encolar `initial_sync(collection_id)` **después** de confirmar la persistencia y **solo si** `DRIVE_SYNC_ENABLED`. Un fallo del encolado NO revierte el vínculo: deja la carpeta en `pendiente` y el cron la recoge.
+- [x] 2.8 **(RED/GREEN)** `test_relinking_the_same_folder_enqueues_again_without_reingesting` y `test_relinking_to_a_different_folder_keeps_the_previously_ingested_content`.
+- [x] 2.9 **(RED/GREEN)** `areas-folders-levels`: `test_no_folder_has_a_link_without_resolved_drive_identity`, `test_folders_linked_count_counts_only_verified_links`, `test_unlinking_a_folder_keeps_the_already_ingested_content`.
 
 ### 2.B Motor de sync (clúster D — depende de 1.14 y 2.3)
 

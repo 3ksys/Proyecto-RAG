@@ -1,6 +1,7 @@
 # Apply progress: drive-shared-drive-sync
 
-**Batch 1 of N** — clusters **A** and **B** (tasks 1.1 – 1.14). Clusters C–G pending.
+**Batches 1–2 of N** — clusters **A**, **B** (tasks 1.1 – 1.14) and **C** (tasks 2.1 – 2.9).
+Clusters D–G pending. Batch 1's sections below are preserved verbatim; batch 2 appends its own.
 **Mode**: Strict TDD (active, not degraded). **Delivery**: `single-pr` with `size:exception`
 registered before this phase. **Branch**: `feat/drive-shared-drive-sync`.
 **Runner**: `uv run pytest` from `apps/backend`. **Docker**: 28.1.1, verified with
@@ -15,9 +16,10 @@ registered before this phase. **Branch**: `feat/drive-shared-drive-sync`.
 |---|---|---|
 | A — `DrivePort` + exceptions + WIF/httpx adapter + link parsing | 1.1 – 1.8 | **done** |
 | B — migration (3 tables + RLS FORCE + policies + composite FKs + `collections` columns + role) + sync repository | 1.9 – 1.14 | **done** |
-| C – G | 2.1 – 5.8 | not started (later batches) |
+| C — `PUT .../link` validates before persisting, persists the resolved identity, enqueues the initial sync, and the four PUT tests of §0.5 are inverted/injected | 2.1 – 2.9 | **done** (batch 2) |
+| D – G | 2.10 – 5.8 | not started (later batches) |
 
-14 / 82 units complete. No unit blocked.
+23 / 82 units complete. No unit blocked.
 
 ---
 
@@ -249,3 +251,210 @@ move, and because it is unplanned proof that the FK is enforced and not merely d
   reads it yet.
 - R3 (`files.export` never exercised against the real API) is untouched by this batch; the adapter
   implements `export()` but no test drives a real Google-native file. Task 4.4's label stands.
+
+---
+---
+
+# Batch 2 — cluster C (tasks 2.1 – 2.9)
+
+**Mode**: Strict TDD (active, not degraded — with ONE declared breach, see Deviations D-C3).
+**Docker**: 28.1.1, verified with `docker version`, never by ports. Every integration run used
+`KB_REQUIRE_INTEGRATION=1`, so a skip would have been an error — **0 skipped** in every run.
+
+## Commits (batch 2)
+
+| SHA | Work unit | Rollback boundary |
+|---|---|---|
+| `c1942f3` | `feat(drive): el PUT del link verifica acceso efectivo antes de persistir` (2.1 – 2.5) | Revert the commit: `application/use_cases/verify_drive_link.py` and `get_drive_port` are new files/symbols with no other caller; `areas.py` returns to the single-transaction handler. The 2 settings and the spec-merge requirement revert with it. |
+| `035bb1e` | `feat(drive): el alta del vinculo encola la sincronizacion inicial` (2.6 – 2.9) | The enqueue is ONE `if` block at the end of `put_folder_link` (step 4) plus its tests. Deleting it leaves the verification and persistence intact — the folder stays `pendiente` and the cron backstop is exactly the documented fallback. |
+
+Nothing pushed, no PR opened (repo rule: push/PR/merge are the user's).
+
+## TDD Cycle Evidence (batch 2)
+
+| Task | Test(s) | Layer | RED | GREEN | TRIANGULATE | REFACTOR |
+|---|---|---|---|---|---|---|
+| 2.1 | `..._rejects_a_link_the_service_account_cannot_read`, `..._failure_preserves_the_previous_link` | Integration (testcontainers) | **Yes, behavioural** — `7 failed, 1 passed` with the port plumbing present and the router unwired | Yes — `8 passed`, exit 0 | Yes — rejection asserted on the API response AND on the row, with and without a previous link | None needed |
+| 2.2 | same run | Integration + Unit | Yes (same RED) | Yes | Yes — `tests/unit/test_verify_drive_link.py` adds the type-preservation case HTTP cannot observe | Policy extracted into `VerifyDriveLinkUseCase`; the type→status table became `_drive_error_response` (pure) |
+| 2.3 | `..._persists_the_resolved_drive_and_folder_identity` | Integration | Yes (same RED) | Yes | Yes — `drive_id`/`folder_id` deliberately DIFFERENT values, so swapping the two columns fails | None needed |
+| 2.4 | `test_put_folder_link_calls_drive_to_validate_the_link` (**inversion** of `..._does_not_call_drive_...`) | Integration | Yes (same RED) | Yes | Single (one ordering property) | Instrument changed from an httpx-transport spy to a `DrivePort` double |
+| 2.5 | `..._creates_link_without_previous_value`, `..._changes_an_already_linked_folder`, `..._invalid_sensitivity_returns_422` | Integration | 2 of 3 RED; the 422 one is an **absence guard with no RED by construction** | Yes | Yes — the change case asserts BOTH links were verified, not just the first | None needed |
+| 2.6 | `..._enqueues_the_initial_sync_on_success`, `..._enqueues_nothing_when_validation_fails`, `test_initial_sync_job_never_sees_the_folder_without_resolved_identity`, `..._keeps_the_link_when_enqueueing_fails` | Integration | **RED obtained by removing the enqueue block** (`3 failed, 6 passed`) — the implementation was written before these tests (breach D-C3) | Yes — `45 passed` on the whole file | Yes — success / rejected / queue-down / read-at-enqueue-time | None needed |
+| 2.7 | same | Integration | same | Yes | — | None needed |
+| 2.8 | `test_relinking_the_same_folder_enqueues_again_without_reingesting`, `..._to_a_different_folder_keeps_the_previously_ingested_content` | Integration | 1 of 2 RED (the re-enqueue one); the content-preservation one is an absence guard | Yes | Yes — same identity and different identity | None needed |
+| 2.9 | `test_no_folder_has_a_link_without_resolved_drive_identity`, `test_folders_linked_count_counts_only_verified_links`, `test_unlinking_a_folder_keeps_the_already_ingested_content` | Integration | No RED — all three are invariant/absence guards over behaviour introduced by 2.2/2.3 | Yes | Yes — 3 folders swept, rejected link counted, unlink + chunk survival | None needed |
+
+### Test summary (batch 2)
+
+- Tests written: **16** (13 integration on `test_areas_write_surface.py`, 3 unit on the use case).
+- Tests passing: **16**. Skipped: **0** under `KB_REQUIRE_INTEGRATION=1`.
+- Tests **inverted**: 1 (`..._does_not_call_drive_...` → `..._calls_drive_...`).
+- Tests **modified to inject the port double**: 3 (§0.5's `:791`, `:810`, `:833`).
+- Pure functions created: `_drive_error_response`.
+
+## Work Unit Evidence (batch 2)
+
+### C1 — verification before persistence (`c1942f3`, tasks 2.1 – 2.5)
+
+| Evidence | Value |
+|---|---|
+| Focused test command | `KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_areas_write_surface.py -k put_folder_link --no-cov -q` |
+| Exact result | RED: `7 failed, 1 passed, 28 deselected in 11.47s`, exit 1. GREEN: `8 passed, 28 deselected in 72.34s`, exit 0. |
+| Unit command / result | `uv run pytest tests/unit/test_verify_drive_link.py --no-cov -q` → `3 passed in 15.91s`, exit 0 |
+| Runtime harness | Real Postgres via testcontainers (the endpoint is a two-transaction write path with RLS; a mock session would not exercise the `rowcount == 0` branch or the GUC). The `DRIVE_LINK_VALIDATION_ENFORCED=false` degradation named as cluster C's harness in tasks.md is exercised as a test, not as a manual run: `..._degrades_to_a_warning_when_validation_is_not_enforced`. |
+| Mutation evidence | Calling `drive.resolve_link` **before** the `sensitivity` check → `7 failed, 1 passed`, exit 1, killing among others `test_put_folder_link_invalid_sensitivity_returns_422`, the ONE test with no RED phase. Reverted with `cp`; `md5sum -c` OK before and after. |
+| Regression sweep | `test_areas_write_surface.py` + `test_openapi_contract.py` + `test_verify_drive_link.py` + `test_drive_port.py` + `test_drive_adapter.py` → `70 passed`, exit 0. Then `test_areas_router.py`, `test_require_dependency.py`, `test_destructive_route_authorization.py`, `test_rfc7807_handlers.py`, `test_areas_catalog.py`, `test_mvp1_access_model.py` → `86 passed`, exit 0. |
+| Rollback boundary | `git revert c1942f3`. `verify_drive_link.py` and `get_drive_port` have no other caller; `areas.py` returns to the single-transaction handler and the PUT stops validating. |
+
+### C2 — initial-sync enqueue (`035bb1e`, tasks 2.6 – 2.9)
+
+| Evidence | Value |
+|---|---|
+| Focused test command | `KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_areas_write_surface.py --no-cov -q` |
+| Exact result | `45 passed, 3 warnings in 61.40s`, exit 0, **0 skipped** |
+| Runtime harness | `test_initial_sync_job_never_sees_the_folder_without_resolved_identity` IS the harness: its queue double opens its **own** Postgres connection at enqueue time and reads the row. If the enqueue ran inside the UPDATE's transaction the identity would not be visible yet and the test would fail — the ordering is observed, not assumed. `DRIVE_SYNC_ENABLED=false` (the default) is covered by every other test in the file: none of them enqueues. |
+| Mutation evidence | Three mutants, all killed, all reverted with `cp` + `md5sum -c`: (a) removing the whole enqueue block → `3 failed, 6 passed`; (b) dropping the `target is not None` half of the gate → kills `..._degrades_to_a_warning_...`; (c) removing the `try/except` around the enqueue → kills `..._keeps_the_link_when_enqueueing_fails`. |
+| Rollback boundary | Delete step 4 of `put_folder_link` (one `if` block) and the 7 tests of this unit. Verification and persistence survive; the folder stays `pendiente` and the cron backstop picks it up, which is the documented fallback and not a degraded state. |
+
+## Static gates (batch 2 files)
+
+| Gate | Result |
+|---|---|
+| `ruff check` | All checks passed (2 import-order errors auto-fixed before commit) |
+| `ruff format --check` | Clean after `ruff format` on the touched files |
+| `mypy` (strict) | `Success: no issues found in 4 source files` |
+| `lint-imports` | `Contracts: 3 kept, 0 broken` — `pyproject.toml` untouched |
+| `git diff --stat` proportionality | `test_areas_write_surface.py` is CRLF and was edited with `io.open(..., newline="")` throughout: 384 changed lines for a ~350-line change, then +402 pure insertions. No whole-file EOL rewrite. `openspec/specs/api-endpoints/spec.md` (also CRLF): 79+/22- for one requirement block. |
+| `# type: ignore` displacement | No `type: ignore` added or moved in batch 2. |
+
+## Findings (batch 2) — contradictions reported, never silently accommodated
+
+### 9. `areas-folders-levels` contradicts D13 about folders with a link and no identity
+
+The delta's scenario says *"ninguna tiene `drive_link` no nulo con `driveId` o `folderId` nulos"*,
+over **cualquier área del sistema**. D13 (and task 1.11) decide the OPPOSITE on purpose: pre-existing
+links are **not** backfilled — it would need network inside a migration — and
+`drive_link IS NOT NULL AND drive_id IS NULL` is *defined* as the legal state "vinculado legacy, no
+sincronizable". The two cannot both hold on a database that existed before this migration.
+
+The same clash reappears from a second direction: `DRIVE_LINK_VALIDATION_ENFORCED=false` — a MUST of
+the same spec — **produces** that state by design.
+
+**What was implemented**: `test_no_folder_has_a_link_without_resolved_drive_identity` scopes to the
+test's own organization under the normative default configuration, with the scope written into the
+docstring. It fixes what is true and load-bearing (nothing linked *through this endpoint* lands
+without identity) instead of asserting something the design deliberately allows.
+
+### 10. `areas-folders-levels` norms an operation that does not exist anywhere
+
+*"Desvincular una carpeta MUST limpiar link e identidad juntos"* + the scenario verified by
+`test_unlinking_a_folder_keeps_the_already_ingested_content` (task 2.9). Grep **without `head`** over
+`apps/backend/src`, `apps/backend/tests`, `apps/frontend/{components,app,lib}`: there is **no unlink
+endpoint, no unlink UI control, and no task among the 82** that creates one. The only hits are the
+word "unlinked" as a UI state label and as a test name about folders born unlinked.
+
+**What was implemented**: the test performs the unlink at row level and asserts the half that is both
+verifiable today and load-bearing — that **nothing cascades** from `collections` to ingested content.
+Scope written into the docstring. Whoever adds the endpoint inherits an invariant already pinned.
+
+### 11. Cluster C cannot run without settings that task 2.44 places in cluster F
+
+Task 2.7 requires the enqueue to be gated by `DRIVE_SYNC_ENABLED`, and the spec requires the
+degradation lever `DRIVE_LINK_VALIDATION_ENFORCED` — but **2.44, which creates both, is in cluster F**
+and depends on 2.15 (cluster D). The dependency graph in tasks.md is inverted for these two settings.
+
+**What was implemented**: batch 2 adds **only** the two settings cluster C cannot run without, plus
+the four non-secret `drive_wif_*` fields needed to build the adapter in the composition root. It does
+**not** add `DRIVE_SYNC_DATABASE_URL`, `DRIVE_SYNC_MAX_IN_FLIGHT`, `DRIVE_SYNC_MAX_ANCESTOR_HOPS` or
+`DRIVE_SYNC_LOCK_RETRIES`. **Task 2.44 is NOT marked done** — cluster F must add the remaining four
+and must not re-declare the two that already exist.
+
+### 12. Task 2.4 as written would have produced a partial delta, which is worse than none
+
+2.4 says to retire the scenario at `openspec/specs/api-endpoints/spec.md:1520-1526`. Retiring only
+the scenario would have left the requirement's own prose, four lines above, still saying
+**`MUST NOT validar que el link sea accesible en Drive`** — i.e. a merged spec that contradicts both
+the code and itself, carrying the signature of having been fixed.
+
+**What was implemented**: the whole `put-carpetas-vincula-o-cambia-el-link-de-drive` requirement in
+the merge was replaced with the delta's MODIFIED body, plus a dated blockquote recording the retired
+scenario and the inversion. This is in mild tension with §0.4 C3, which declares that touching a live
+spec is outside the cycle's scope; 2.4 is an explicit instruction to do exactly that, and a partial
+edit was the one outcome not worth choosing.
+
+### 13. A MUST of `api-endpoints` had no named verifier in any of the 82 units
+
+*"La verificación MUST poder degradarse a advertencia sin bloquear el guardado por configuración …
+El default MUST ser bloquear."* No task names a test for it; 2.43 covers the OTHER lever
+(`DRIVE_SYNC_ENABLED`).
+
+**What was implemented**: `test_put_folder_link_degrades_to_a_warning_when_validation_is_not_enforced`
+(integration) plus `test_verify_drive_link_degraded_returns_none_and_warns` (unit). A rollback lever
+with no test is indistinguishable from a broken one on the day it is needed.
+
+### 14. `api-endpoints` demands the 404 happen before any Drive call, and the old handler could not
+
+*"Un `area_id` o una `sensitivity` fuera de `{P, R, C}` MUST responder 404/422, y esa validación MUST
+ocurrir **antes** de cualquier llamada a Drive."* The `sensitivity` half is trivial, but the folder's
+existence was resolved **inside** the write transaction. Honouring the MUST while keeping the network
+outside the transaction (Diagrama 1) forces **two** transactions: a short read that resolves the 404,
+then the Drive call with nothing open, then the write.
+
+Neither design.md nor tasks.md mentions the second transaction; Diagrama 1 shows a single `BEGIN`.
+The second one costs one extra round trip to Postgres and is the only shape that satisfies both MUSTs.
+The write re-resolves nothing it cannot prove: it checks `rowcount == 0` and returns 404 if the folder
+vanished during the Drive call.
+
+### 15. `DriveCredentialError` and `DriveUnavailable` must NOT map to 422, and no artifact said so
+
+The delta only says *"responder error en formato `application/problem+json`"*. Mapping every
+`DriveError` to 422 would tell an Admin *"your link is invalid"* when the real cause is our credential
+or a Drive 5xx — an assertion we do not have. The taxonomy that batch 1 added exists precisely to keep
+that distinction, and collapsing it at the HTTP boundary would have thrown it away one layer later.
+
+**What was implemented**: exact-type lookup, `422` for not-parseable/404/403, `503` for
+credential/unavailable, and **503 as the fallback for an unknown type** — fail toward "we do not know"
+rather than toward a diagnosis we cannot support.
+
+### 16. `openspec/specs/api-endpoints/spec.md:1520-1526` (cited by task 2.4) is now stale coordinates
+
+Self-inflicted and unavoidable: the edit that 2.4 asks for moves those very lines. Five citations to
+`test_areas_write_surface.py:845` also went stale (design.md:418, proposal.md:75 and :133, the delta's
+:89, tasks.md:269) — all of them historical records of the pre-change state, none pointing at live
+code. The inverted test now lives at `test_areas_write_surface.py:1022` and, more durably, is cited
+**by name** in the spec merge. Task 5.3 owns the sweep; the count is 5 and it is listed here so the
+sweep starts from a number rather than a memory.
+
+## Deviations from tasks.md (batch 2, all declared)
+
+- **D-C1 — 2.9's two scenarios were narrowed, with the scope written into the docstrings.** See
+  findings 9 and 10. Asserting them as literally written would have required either contradicting
+  D13 or inventing an unlink endpoint nobody asked for.
+- **D-C2 — 2.8's first scenario is covered by halves.** *"al ejecutarse no reingesta ninguna fuente
+  ni soft-deletea ningún chunk"* is the **engine's** behaviour and the engine does not exist until
+  cluster D (dedupe by hash is 2.24). The test covers what the PUT can break — re-enqueue on relink,
+  and no destruction performed by the endpoint itself — and says so. Simulating the job run would have
+  asserted behaviour nobody has written yet.
+- **D-C3 — STRICT TDD BREACH on 2.7, declared, not hidden.** `put_folder_link` was rewritten in ONE
+  pass that already contained step 4 (the enqueue), so 2.6's four tests were written **after** their
+  implementation instead of before it. The failability evidence was recovered by **removing** the
+  enqueue block and re-running: `3 failed, 6 passed`. That is a mutation, not a RED-first cycle, and
+  it is reported as such. Units 2.1 – 2.5 and their tests followed RED → GREEN properly.
+- **D-C4 — the settings of finding 11 were added early**, only the two that cluster C cannot run
+  without plus the four `drive_wif_*` fields. Task 2.44 stays open.
+- **D-C5 — a test not named by any task was added**: the degradation lever of finding 13.
+- **D-C6 — the spec merge's requirement was replaced, not only its scenario** (finding 12).
+- **D-C7 — `put_folder_link` now opens two transactions** instead of one (finding 14). Diagrama 1
+  shows one `BEGIN`; the second is the price of the "404 before any Drive call" MUST.
+
+## Risks carried into the next batches (updated by batch 2)
+
+- **The arq task name `initial_sync` is produced here and consumed nowhere yet.** Cluster F (2.41)
+  must register a worker function with **exactly** that name in `worker_settings.py`. arq does not
+  warn about a job enqueued to a name no worker knows: it just never runs. The constant lives at
+  `areas.py::_INITIAL_SYNC_TASK` so there is one place to grep.
+- **`get_drive_port` is `lru_cache`d and reads Settings once.** Same trade-off as `get_storage_port`.
+  A test that changes the WIF env vars after the first call gets the old adapter; every test in this
+  batch overrides the dependency instead, which side-steps it.
+- Findings 5 (chart wiring, now task 5.9) and 6 (resolved by §0.8) from batch 1 still stand as stated.
+- `DRIVE_SYNC_MAX_IN_FLIGHT` remains unmeasured (4.6); nothing in batch 2 reads it.
