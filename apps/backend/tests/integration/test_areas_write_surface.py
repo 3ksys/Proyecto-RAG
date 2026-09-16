@@ -245,6 +245,14 @@ class _RecordingQueue(QueuePort):
     async def get_status(self, job_id: str) -> dict[str, Any]:
         return {"job_id": job_id, "status": "queued"}
 
+    # `QueuePort.depth` es abstracto desde D16 (drive-shared-drive-sync): sin
+    # el metodo, este doble ni siquiera se puede instanciar. Devuelve 0 porque
+    # ninguna ruta de este test lee la profundidad; si alguna empezara a
+    # leerla, el 0 seria una respuesta y no un olvido, asi que el dia que eso
+    # pase el assert que falle va a apuntar aca.
+    async def depth(self, queue: str = "default") -> int:
+        return 0
+
 
 @pytest.fixture
 def make_client(write_app_engine_url: str, seeded_org: str) -> Iterator[Any]:
@@ -1342,6 +1350,14 @@ def test_initial_sync_job_never_sees_the_folder_without_resolved_identity(
 
         async def get_status(self, job_id: str) -> dict[str, Any]:
             return {"job_id": job_id, "status": "queued"}
+
+        # `QueuePort.depth` es abstracto desde D16 (drive-shared-drive-sync): sin
+        # el metodo, este doble ni siquiera se puede instanciar. Devuelve 0 porque
+        # ninguna ruta de este test lee la profundidad; si alguna empezara a
+        # leerla, el 0 seria una respuesta y no un olvido, asi que el dia que eso
+        # pase el assert que falle va a apuntar aca.
+        async def depth(self, queue: str = "default") -> int:
+            return 0
 
     client = make_client(
         (_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT),

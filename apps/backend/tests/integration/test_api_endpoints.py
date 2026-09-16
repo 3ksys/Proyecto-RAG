@@ -236,6 +236,14 @@ class _MockQueuePort(QueuePort):
     async def get_status(self, job_id: str) -> dict[str, Any]:
         return {"status": "queued", "job_id": job_id}
 
+    # `QueuePort.depth` es abstracto desde D16 (drive-shared-drive-sync): sin
+    # el metodo, este doble ni siquiera se puede instanciar. Devuelve 0 porque
+    # ninguna ruta de este test lee la profundidad; si alguna empezara a
+    # leerla, el 0 seria una respuesta y no un olvido, asi que el dia que eso
+    # pase el assert que falle va a apuntar aca.
+    async def depth(self, queue: str = "default") -> int:
+        return 0
+
 
 @pytest.fixture
 def mock_queue() -> _MockQueuePort:

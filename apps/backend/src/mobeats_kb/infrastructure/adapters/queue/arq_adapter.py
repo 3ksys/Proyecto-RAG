@@ -148,6 +148,27 @@ class ArqQueueAdapter(QueuePort):
             "dead_letter": dead_letter,
         }
 
+    async def depth(self, queue: str = _ARQ_DEFAULT_QUEUE) -> int:
+        """Return how many jobs are WAITING in ``queue`` (D16).
+
+        arq keeps the queue in a Valkey SORTED SET keyed by the queue name and
+        removes a job id when the worker STARTS it, so ``zcard`` is precisely
+        the backlog — the quantity that decides how long a job enqueued right
+        now will wait. Jobs already running are not counted, and that is not a
+        rounding error to fix: with ``max_jobs = 1`` they are at most one, while
+        the backlog is unbounded and is what R5 is about.
+
+        Deferred jobs ARE included: their id sits in the same sorted set with a
+        future score, and a job that will run before ours is part of our wait
+        whether or not it has come due yet.
+
+        The ``"default"`` sentinel of the port maps to arq's real default queue
+        name, exactly as ``enqueue`` does — otherwise the ceiling would read a
+        key nobody ever writes and always see zero.
+        """
+        arq_queue = _ARQ_DEFAULT_QUEUE if queue == "default" else queue
+        return int(await cast("Awaitable[int]", self._pool.zcard(arq_queue)))
+
     async def _is_in_dead_letter(self, job_id: str) -> bool:
         """Check if job_id appears in the arq:dead-letter Valkey list."""
         # redis-py tipa lrange como ``Awaitable[list] | list`` (firma compartida

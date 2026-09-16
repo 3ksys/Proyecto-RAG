@@ -1101,6 +1101,14 @@ async def test_overwrite_same_key_racing_committed_delete_does_not_resurrect_obj
         async def get_status(self, job_id: str) -> dict[str, Any]:
             return {"status": "queued", "job_id": job_id}
 
+        # `QueuePort.depth` es abstracto desde D16 (drive-shared-drive-sync): sin
+        # el metodo, este doble ni siquiera se puede instanciar. Devuelve 0 porque
+        # ninguna ruta de este test lee la profundidad; si alguna empezara a
+        # leerla, el 0 seria una respuesta y no un olvido, asi que el dia que eso
+        # pase el assert que falle va a apuntar aca.
+        async def depth(self, queue: str = "default") -> int:
+            return 0
+
     class _FakeParsers:
         def list_supported_types(self) -> list[str]:
             return ["text/plain", "application/pdf"]
