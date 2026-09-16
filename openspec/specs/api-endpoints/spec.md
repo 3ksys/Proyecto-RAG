@@ -1492,47 +1492,104 @@ por ese motivo (a diferencia de `DELETE /areas`, acá no hay grant que perder).
 
 `PUT /areas/{area_id}/folders/{sensitivity}/link` MUST autorizar con
 `require_org(vincular_carpetas_drive)`, aceptar `{drive_link: string}` con `sensitivity` en
-`{P, R, C}`, y MUST NOT validar que el link sea accesible en Drive — la validación real está fuera
-de alcance de `areas-folders-levels` (encabezado del spec: *"Fuera de alcance declarado: la
-integración real con Google Drive... detección de cambios, ruta relativa"*), así que este endpoint
-persiste el link y marca la carpeta como vinculada sin verificarlo. MUST poder invocarse sin
-restricción sobre una carpeta ya vinculada, para cambiar el link (UC-A2: *"se puede cambiar la
-carpeta vinculada en cualquier momento sin restricción"*) — el mismo endpoint sirve al modal
-"Vincular carpeta" y al modal "Editar carpeta" del Figma, porque la operación es idéntica
-(upsert del link). Un `area_id` o una `sensitivity` fuera de `{P, R, C}` MUST responder 404/422.
+`{P, R, C}`, y MUST **validar que el link sea accesible en Drive antes de persistirlo**: "accesible"
+significa que la service account tiene **lectura efectiva** sobre la carpeta (UC-A2, decisión D5 del
+ciclo `drive-shared-drive-sync`). Si la verificación falla, el endpoint MUST responder error en
+formato `application/problem+json` y la carpeta MUST quedar **exactamente como estaba** — sin link
+nuevo, y sin perder el link previo si ya tenía uno.
+
+Cuando la verificación resulta exitosa, el endpoint MUST persistir, además del link tal como el
+usuario lo escribió, la **identidad resuelta** de la carpeta (`driveId` y `folderId`): el link es
+texto libre y no es un identificador estable, así que el motor de sync MUST NOT depender de
+reparsearlo en cada corrida.
+
+MUST poder invocarse sin restricción sobre una carpeta ya vinculada, para cambiar el link (UC-A2:
+*"se puede cambiar la carpeta vinculada en cualquier momento sin restricción"*) — el mismo endpoint
+sirve al modal "Vincular carpeta" y al modal "Editar carpeta" del Figma, porque la operación es
+idéntica (upsert del link). Un `area_id` o una `sensitivity` fuera de `{P, R, C}` MUST responder
+404/422, y esa validación MUST ocurrir **antes** de cualquier llamada a Drive.
+
+La verificación MUST poder degradarse a advertencia sin bloquear el guardado **por configuración**,
+sin revertir código (plan de rollback de la propuesta). El default MUST ser bloquear.
+
+> **Scenario retirado el 2026-09-16** (ciclo `drive-shared-drive-sync`, tarea 2.4): *"no valida
+> accesibilidad de Drive — declarado, no un bug"*. Su verificador
+> `test_put_folder_link_does_not_call_drive_to_validate_the_link` existía y estaba vivo (la
+> anotación "a crear" del spec estaba rancia); se **invirtió** a
+> `test_put_folder_link_calls_drive_to_validate_the_link`. La prosa del requirement se reemplazó en
+> el mismo commit: retirar sólo el scenario habría dejado vivo el `MUST NOT validar que el link sea
+> accesible` de este mismo párrafo, o sea un delta parcial — el corpus igual de contradictorio, con
+> la firma de haberlo arreglado.
 
 #### Scenario: vincular una carpeta sin vínculo previo devuelve 200
 
-- **GIVEN** el Área `Tecnología` con la carpeta `C` sin vincular
+- **GIVEN** el Área `Tecnología` con la carpeta `C` sin vincular, y un link legible por la service account
 - **WHEN** `PUT /areas/{id}/folders/C/link` con `{"drive_link": "https://drive.google.com/..."}`
 - **THEN** HTTP 200, y `GET /areas` refleja `folders_linked_count` incrementado en 1 para esa Área
-- _Verificación pytest:_ `test_put_folder_link_creates_link_without_previous_value` (`test_areas_write_surface.py`) — comparte propiedad con
-  `test_put_folder_link_links_an_unlinked_folder`
+- _Verificación pytest:_ `test_put_folder_link_creates_link_without_previous_value`
+  (`test_areas_write_surface.py`) — inyecta un doble de `DrivePort` accesible y afirma que la
+  verificación ocurrió
 
 #### Scenario: cambiar el link de una carpeta ya vinculada no está restringido
 
-- **GIVEN** la carpeta `C` ya vinculada a un link
+- **GIVEN** la carpeta `C` ya vinculada a un link, y un link nuevo legible por la service account
 - **WHEN** `PUT /areas/{id}/folders/C/link` con un link distinto
 - **THEN** HTTP 200, y el link queda actualizado — `folders_linked_count` no cambia (ya contaba)
-- _Verificación pytest:_ comparte propiedad con
-  `test_put_folder_link_changes_an_already_linked_folder` (`test_areas_write_surface.py`): cambia el link de una carpeta ya vinculada, verifica 200 y que `folders_linked_count` no cambia
+- _Verificación pytest:_ `test_put_folder_link_changes_an_already_linked_folder`
+  (`test_areas_write_surface.py`): afirma además que los **dos** links pasaron por la verificación,
+  no sólo el primero
 
-#### Scenario: no valida accesibilidad de Drive — declarado, no un bug
+#### Scenario: el link se verifica contra Drive antes de persistirse
 
-- **GIVEN** cualquier string no vacío como `drive_link`
+- **GIVEN** un `drive_link` legible por la service account
+- **WHEN** `PUT /areas/{id}/folders/P/link` responde 200
+- **THEN** hubo exactamente una resolución del link contra el `DrivePort`
+- _Verificación pytest:_ `test_put_folder_link_calls_drive_to_validate_the_link`
+  (`test_areas_write_surface.py`)
+
+#### Scenario: un link inaccesible para la service account NO se guarda
+
+- **GIVEN** un `drive_link` sintácticamente válido sobre una carpeta que la service account no puede leer
 - **WHEN** `PUT /areas/{id}/folders/P/link`
-- **THEN** HTTP 200, sin ninguna llamada de red a Drive
-- _Verificación pytest:_ `test_put_folder_link_does_not_call_drive_to_validate_the_link` —
-  **a crear**
+- **THEN** la respuesta es un error `application/problem+json`
+- **AND** `GET /areas/{id}` muestra esa carpeta con `drive_link: null` y `linked: false`
+- _Verificación pytest:_ `test_put_folder_link_rejects_a_link_the_service_account_cannot_read`
+  (`test_areas_write_surface.py`)
 
-#### Scenario: una sensitivity fuera de P/R/C es 422
+#### Scenario: un link inaccesible no destruye el vínculo previo
+
+- **GIVEN** la carpeta `R` ya vinculada y funcionando
+- **WHEN** `PUT /areas/{id}/folders/R/link` con un link inaccesible
+- **THEN** la respuesta es un error
+- **AND** `GET /areas/{id}` sigue mostrando el link ANTERIOR intacto
+- _Verificación pytest:_ `test_put_folder_link_failure_preserves_the_previous_link`
+  (`test_areas_write_surface.py`)
+
+#### Scenario: al vincular se persiste la identidad resuelta de la carpeta
+
+- **GIVEN** un link accesible que resuelve a una unidad compartida y una carpeta concretas
+- **WHEN** `PUT /areas/{id}/folders/C/link` responde 200
+- **THEN** la carpeta queda con `driveId` y `folderId` persistidos y no vacíos
+- _Verificación pytest:_ `test_put_folder_link_persists_the_resolved_drive_and_folder_identity`
+  (`test_areas_write_surface.py`)
+
+#### Scenario: la verificación se degrada a advertencia por configuración
+
+- **GIVEN** `DRIVE_LINK_VALIDATION_ENFORCED` apagado y un link que Drive rechaza
+- **WHEN** `PUT /areas/{id}/folders/P/link`
+- **THEN** HTTP 200 y el link queda guardado sin identidad resuelta, con una advertencia en el log
+- **AND** no se encola ninguna sincronización — sin identidad no hay carpeta que el job pueda leer
+- _Verificación pytest:_ `test_put_folder_link_degrades_to_a_warning_when_validation_is_not_enforced`
+  (`test_areas_write_surface.py`)
+
+#### Scenario: una sensitivity fuera de P/R/C es 422 sin tocar Drive
 
 - **GIVEN** un administrador con el permiso
 - **WHEN** `PUT /areas/{id}/folders/X/link`
 - **THEN** HTTP 422
+- **AND** no se realizó ninguna llamada a Drive
 - _Verificación pytest:_ `test_put_folder_link_invalid_sensitivity_returns_422`
-  (`test_areas_write_surface.py`) — comparte propiedad con
-  `test_put_folder_link_rejects_an_unknown_sensitivity`
+  (`test_areas_write_surface.py`)
 
 ### Requirement: put-content-access-otorga-o-revoca-una-celda-de-un-nivel
 

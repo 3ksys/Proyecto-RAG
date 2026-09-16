@@ -37,16 +37,31 @@ from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock
 
-import httpx
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
-from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
+from mobeats_kb.api.dependencies import (
+    get_auth_port,
+    get_drive_port,
+    get_identity_resolver,
+    get_queue_port,
+)
+from mobeats_kb.api.settings import get_settings
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.ports.auth_port import Claims
+from mobeats_kb.ports.drive_port import (
+    ChangePage,
+    DriveAccessDenied,
+    DriveError,
+    DriveFile,
+    DrivePort,
+    DriveTarget,
+    FilePage,
+)
 from mobeats_kb.ports.identity_port import AccessProfile, ResolvedIdentity
+from mobeats_kb.ports.queue_port import QueuePort
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
     postgres_endpoint,
@@ -147,11 +162,102 @@ def seeded_org(owner_engine: AsyncEngine, org_id: str) -> str:
     return org_id
 
 
+#: Identidad resuelta por defecto del doble de Drive. Valores distintos entre
+#: si a proposito: si el endpoint intercambiara `driveId` y `folderId` al
+#: persistirlos, una identidad simetrica lo dejaria pasar.
+_FAKE_TARGET = DriveTarget(
+    drive_id="0ADriveIdDePrueba", folder_id="folderIdDePrueba", name="Carpeta"
+)
+
+
+class _FakeDrivePort(DrivePort):
+    """Doble de contrato de ``DrivePort`` que CUENTA sus llamadas.
+
+    Existe porque los tres tests preexistentes del PUT (``:791``, ``:810``,
+    ``:833`` antes de este ciclo) pasaban probando el camino VIEJO: sin inyectar
+    un doble, el endpoint validado y el endpoint sin validar son
+    indistinguibles desde el cliente HTTP. El contador ``resolve_link_calls`` es
+    lo unico que puede distinguirlos, en las dos direcciones -- exige la llamada
+    donde debe ocurrir y exige CERO llamadas donde la validacion de
+    ``sensitivity`` tiene que cortar antes.
+
+    Solo ``resolve_link`` esta implementado: es la unica operacion del port que
+    la superficie de escritura de Areas ejerce. El resto levanta
+    ``NotImplementedError`` a proposito -- si el endpoint empezara a usarlas, el
+    test tiene que enterarse, no adivinar.
+    """
+
+    def __init__(
+        self, *, target: DriveTarget | None = None, error: DriveError | None = None
+    ) -> None:
+        self.resolve_link_calls: list[str] = []
+        self._target = target if target is not None else _FAKE_TARGET
+        self._error = error
+
+    async def resolve_link(self, link: str) -> DriveTarget:
+        self.resolve_link_calls.append(link)
+        if self._error is not None:
+            raise self._error
+        return self._target
+
+    async def get_start_page_token(self, drive_id: str) -> str:
+        raise NotImplementedError("the Areas write surface never reads the change feed")
+
+    async def list_changes(self, drive_id: str, page_token: str) -> ChangePage:
+        raise NotImplementedError("the Areas write surface never reads the change feed")
+
+    async def list_folder_children(
+        self, drive_id: str, folder_id: str, page_token: str | None = None
+    ) -> FilePage:
+        raise NotImplementedError("listing is the sync engine's job, not the PUT's")
+
+    async def get_file(self, file_id: str) -> DriveFile:
+        raise NotImplementedError("the Areas write surface never reads file metadata")
+
+    async def get_parents(self, file_id: str) -> list[str]:
+        raise NotImplementedError("ancestor resolution is the sync engine's job")
+
+    async def download(self, file_id: str) -> tuple[bytes, str]:
+        raise NotImplementedError("the PUT never moves content")
+
+    async def export(self, file_id: str, export_mime: str) -> tuple[bytes, str]:
+        raise NotImplementedError("the PUT never moves content")
+
+
+class _RecordingQueue(QueuePort):
+    """Cola en memoria que registra cada encolado, o falla si el test lo pide.
+
+    ``fail=True`` cubre el escenario "un fallo al encolar no revierte el
+    vinculo": el vinculo ya esta verificado y persistido cuando el encolado
+    corre, asi que perder el atajo no puede perder el vinculo.
+    """
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.enqueued: list[tuple[str, dict[str, Any]]] = []
+        self._fail = fail
+
+    async def enqueue(self, task_name: str, payload: dict[str, Any], queue: str = "default") -> str:
+        if self._fail:
+            raise RuntimeError("queue is down")
+        self.enqueued.append((task_name, payload))
+        return f"job-{len(self.enqueued)}"
+
+    async def get_status(self, job_id: str) -> dict[str, Any]:
+        return {"job_id": job_id, "status": "queued"}
+
+
 @pytest.fixture
 def make_client(write_app_engine_url: str, seeded_org: str) -> Iterator[Any]:
     engines: list[Any] = []
 
-    def _make(admin_permissions: tuple[str, ...]) -> TestClient:
+    def _make(
+        admin_permissions: tuple[str, ...],
+        *,
+        drive: DrivePort | None = None,
+        queue: QueuePort | None = None,
+        sync_enabled: bool = False,
+        validation_enforced: bool = True,
+    ) -> TestClient:
         from mobeats_kb.api.main import app
 
         engine = create_async_engine(write_app_engine_url, poolclass=sa.pool.NullPool)
@@ -173,6 +279,21 @@ def make_client(write_app_engine_url: str, seeded_org: str) -> Iterator[Any]:
             user_id=admin_id, org_id=seeded_org, admin_permissions=admin_permissions
         )
         app.dependency_overrides[get_sessionmaker] = lambda: sm
+        # Los dobles se resuelven UNA vez y la lambda cierra sobre la instancia:
+        # construirlos dentro de la lambda daria un doble nuevo por request y el
+        # contador de llamadas quedaria siempre en cero -- un test que no puede
+        # fallar.
+        drive_port = drive if drive is not None else _FakeDrivePort()
+        queue_port = queue if queue is not None else _RecordingQueue()
+        app.dependency_overrides[get_drive_port] = lambda: drive_port
+        app.dependency_overrides[get_queue_port] = lambda: queue_port
+        settings = get_settings().model_copy(
+            update={
+                "drive_sync_enabled": sync_enabled,
+                "drive_link_validation_enforced": validation_enforced,
+            }
+        )
+        app.dependency_overrides[get_settings] = lambda: settings
         return TestClient(app, raise_server_exceptions=False)
 
     try:
@@ -788,8 +909,39 @@ def test_subareas_crud_without_permission_returns_403(make_client: Any, verb: st
 # ---------------------------------------------------------------------------
 
 
+def _read_folder_row(owner_engine: AsyncEngine, folder_id: str) -> Any:
+    """Lee la fila de ``collections`` con el rol OWNER (sin RLS de por medio).
+
+    La identidad resuelta (``drive_id``/``drive_folder_id``/``drive_link_verified_at``)
+    NO viaja en ninguna respuesta de la API, asi que la unica forma de afirmar
+    que se persistio es mirar la fila.
+    """
+
+    async def _read() -> Any:
+        async with owner_engine.begin() as conn:
+            return (
+                await conn.execute(
+                    sa.text(
+                        "SELECT drive_link, drive_id, drive_folder_id, "
+                        "drive_link_verified_at, drive_sync_state "
+                        "FROM collections WHERE id = :id"
+                    ),
+                    {"id": folder_id},
+                )
+            ).first()
+
+    return asyncio.run(_read())
+
+
 def test_put_folder_link_creates_link_without_previous_value(make_client: Any) -> None:
-    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT))
+    """spec api-endpoints §put-carpetas-vincula-o-cambia-el-link-de-drive.
+
+    Inyecta un doble de ``DrivePort`` accesible (tarea 2.5). Sin el, este test
+    seguiria pasando contra el camino VIEJO --el que persistia cualquier string
+    sin ninguna llamada de red-- y su verde no diria nada del camino nuevo.
+    """
+    drive = _FakeDrivePort()
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), drive=drive)
     area = client.post("/areas", json={"name": "Vincular Carpeta"}, headers=_BEARER).json()
 
     resp = client.put(
@@ -801,6 +953,9 @@ def test_put_folder_link_creates_link_without_previous_value(make_client: Any) -
     body = resp.json()
     assert body["drive_link"] == "https://drive.google.com/drive/folders/abc"
     assert body["sensitivity"] == "confidencial"
+    assert drive.resolve_link_calls == ["https://drive.google.com/drive/folders/abc"], (
+        "el link MUST verificarse contra Drive antes de persistirse"
+    )
 
     reread = client.get("/areas", headers=_BEARER).json()
     tech = next(a for a in reread["areas"] if a["id"] == area["id"])
@@ -808,7 +963,13 @@ def test_put_folder_link_creates_link_without_previous_value(make_client: Any) -
 
 
 def test_put_folder_link_changes_an_already_linked_folder(make_client: Any) -> None:
-    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT))
+    """Cambiar el link de una carpeta ya vinculada no esta restringido (UC-A2).
+
+    Con el doble inyectado (tarea 2.5): los DOS links pasan por la validacion,
+    no solo el primero.
+    """
+    drive = _FakeDrivePort()
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), drive=drive)
     area = client.post("/areas", json={"name": "Cambiar Link"}, headers=_BEARER).json()
     client.put(
         f"/areas/{area['id']}/folders/P/link",
@@ -823,6 +984,10 @@ def test_put_folder_link_changes_an_already_linked_folder(make_client: Any) -> N
     )
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
     assert resp.json()["drive_link"] == "https://drive.google.com/drive/folders/new"
+    assert drive.resolve_link_calls == [
+        "https://drive.google.com/drive/folders/old",
+        "https://drive.google.com/drive/folders/new",
+    ], "re-vincular MUST volver a verificar: el link nuevo es texto libre igual que el primero"
 
     # folders_linked_count no cambia — ya contaba.
     reread = client.get("/areas", headers=_BEARER).json()
@@ -831,7 +996,16 @@ def test_put_folder_link_changes_an_already_linked_folder(make_client: Any) -> N
 
 
 def test_put_folder_link_invalid_sensitivity_returns_422(make_client: Any) -> None:
-    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT))
+    """spec api-endpoints: el 422 de ``sensitivity`` ocurre ANTES de cualquier
+    llamada a Drive.
+
+    La asercion que importa es ``resolve_link_calls == []``: el 422 se obtenia
+    igual con el orden invertido, asi que sin el contador este test no
+    distingue "valido primero" de "llamo a Drive y despues valido". El doble
+    hace observable un orden que la respuesta HTTP no revela.
+    """
+    drive = _FakeDrivePort()
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), drive=drive)
     area = client.post("/areas", json={"name": "Sensibilidad Invalida"}, headers=_BEARER).json()
 
     resp = client.put(
@@ -840,51 +1014,185 @@ def test_put_folder_link_invalid_sensitivity_returns_422(make_client: Any) -> No
         headers=_BEARER,
     )
     assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+    assert drive.resolve_link_calls == [], (
+        "una sensitivity fuera de P/R/C MUST cortar antes de gastar una llamada a Drive"
+    )
 
 
-def test_put_folder_link_does_not_call_drive_to_validate_the_link(
-    make_client: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """spec api-endpoints §put-carpetas-vincula-o-cambia-el-link-de-drive — "no valida
-    accesibilidad de Drive: declarado, no un bug".
+def test_put_folder_link_calls_drive_to_validate_the_link(make_client: Any) -> None:
+    """spec api-endpoints §put-carpetas-vincula-o-cambia-el-link-de-drive —
+    ``MUST validar que el link sea accesible en Drive antes de persistirlo``.
 
-    ASERCION DE AUSENCIA, instrumentada. No hay ningun cliente Drive inyectado en
-    este endpoint que se pueda espiar directamente (verificado por grep: ``PUT
-    .../folders/{sensitivity}/link`` en ``api/routers/areas.py`` no importa
-    ``httpx`` ni ninguna otra libreria HTTP — es un UPDATE de Postgres y nada
-    mas). El instrumento que SI puede fallar si alguien agrega esa llamada es la
-    capa de transporte HTTP saliente REAL: se parchea
-    ``httpx.HTTPTransport.handle_request``/``httpx.AsyncHTTPTransport.handle_async_request``
-    (las clases que abren un socket de verdad) para levantar sobre CUALQUIER
-    request saliente durante la llamada al endpoint. Deliberadamente NO se
-    parchea ``httpx.Client.send``: ``fastapi.testclient.TestClient`` HEREDA de
-    ``httpx.Client`` y lo usa para hablarle a la app vía su propio
-    ``_TestClientTransport`` (no ``HTTPTransport``) — parchear ``.send`` habria
-    roto el propio ``client.put(...)`` de este test, no solo una llamada a
-    Drive. httpx es la unica libreria HTTP que este backend usa para salir a la
-    red (ver ``infrastructure/adapters/auth/oidc_adapter.py``), asi que este
-    espia cubre cualquier forma futura de integracion real con Drive.
+    INVERSION DECLARADA (tarea 2.4). Hasta este ciclo este test se llamaba
+    ``test_put_folder_link_does_not_call_drive_to_validate_the_link`` y fijaba
+    la propiedad CONTRARIA: espiaba el transporte de httpx y fallaba ante
+    cualquier request saliente. Esa propiedad era correcta mientras la
+    integracion con Drive estaba fuera de alcance de ``areas-folders-levels``;
+    este ciclo la deroga con D5, y el scenario correspondiente se retira de la
+    spec merge en el mismo commit.
+
+    Se conserva invertido porque lo que hay que fijar ahora es que la llamada
+    OCURRE y que ocurre ANTES de persistir. El instrumento cambia de un espia
+    del transporte de httpx a un doble del PORT, porque el port es el limite
+    real: el adapter concreto vive detras y este endpoint no debe conocerlo.
     """
-
-    def _forbidden_request(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError(
-            "PUT /areas/{id}/folders/{sensitivity}/link MUST NOT make any outbound "
-            "network call to validate the Drive link (declared out of scope) — an "
-            "outbound HTTP request was attempted"
-        )
-
-    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _forbidden_request)
-    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _forbidden_request)
-
-    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT))
-    area = client.post("/areas", json={"name": "Sin Llamada A Drive"}, headers=_BEARER).json()
+    drive = _FakeDrivePort()
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), drive=drive)
+    area = client.post("/areas", json={"name": "Con Llamada A Drive"}, headers=_BEARER).json()
 
     resp = client.put(
         f"/areas/{area['id']}/folders/P/link",
-        json={"drive_link": "https://any-non-empty-string-works-because-its-not-validated"},
+        json={"drive_link": "https://drive.google.com/drive/folders/verificable"},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    assert drive.resolve_link_calls == ["https://drive.google.com/drive/folders/verificable"]
+
+
+def test_put_folder_link_rejects_a_link_the_service_account_cannot_read(
+    make_client: Any, owner_engine: AsyncEngine
+) -> None:
+    """spec api-endpoints: ``un link inaccesible para la service account NO se guarda``.
+
+    El veredicto llega por TIPO (``DriveAccessDenied``), no por un flag ni por
+    ``str(exc)``: es la distincion que ``drive_port`` existe para sostener.
+    """
+    drive = _FakeDrivePort(error=DriveAccessDenied("403 desde Drive"))
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), drive=drive)
+    area = client.post("/areas", json={"name": "Link Inaccesible"}, headers=_BEARER).json()
+
+    resp = client.put(
+        f"/areas/{area['id']}/folders/P/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/sin-acceso"},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+    assert resp.headers["content-type"].startswith("application/problem+json"), (
+        "la spec exige application/problem+json para el fallo de verificacion"
+    )
+
+    detail = client.get(f"/areas/{area['id']}", headers=_BEARER).json()
+    folder = next(f for f in detail["folders"] if f["sensitivity"] == "publico_interno")
+    assert folder["drive_link"] is None, "un link rechazado MUST NOT quedar persistido"
+    assert folder["linked"] is False
+
+    row = _read_folder_row(owner_engine, folder["id"])
+    assert row.drive_id is None and row.drive_folder_id is None
+
+
+def test_put_folder_link_failure_preserves_the_previous_link(make_client: Any) -> None:
+    """spec api-endpoints: ``un link inaccesible no destruye el vinculo previo``.
+
+    El modo de falla que este test cierra no es "guarda basura": es "borra lo
+    que funcionaba". Un endpoint que primero limpia y despues valida deja a la
+    carpeta PEOR que antes del intento.
+    """
+    good = _FakeDrivePort()
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), drive=good)
+    area = client.post("/areas", json={"name": "Vinculo Previo"}, headers=_BEARER).json()
+    previous = "https://drive.google.com/drive/folders/la-que-funciona"
+    first = client.put(
+        f"/areas/{area['id']}/folders/R/link",
+        json={"drive_link": previous},
+        headers=_BEARER,
+    )
+    assert first.status_code == 200, f"setup failed: {first.text}"
+
+    broken = _FakeDrivePort(error=DriveAccessDenied("403 desde Drive"))
+    client2 = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), drive=broken)
+    resp = client2.put(
+        f"/areas/{area['id']}/folders/R/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/sin-acceso"},
+        headers=_BEARER,
+    )
+    assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+
+    detail = client2.get(f"/areas/{area['id']}", headers=_BEARER).json()
+    folder = next(f for f in detail["folders"] if f["sensitivity"] == "restringido")
+    assert folder["drive_link"] == previous, "el link ANTERIOR MUST seguir intacto"
+    assert folder["linked"] is True
+
+
+def test_put_folder_link_persists_the_resolved_drive_and_folder_identity(
+    make_client: Any, owner_engine: AsyncEngine
+) -> None:
+    """spec api-endpoints: ``al vincular se persiste la identidad resuelta`` (D13).
+
+    El link es texto libre y no es un identificador estable: el motor de sync
+    MUST NOT reparsearlo en cada corrida. ``_FAKE_TARGET`` usa ``drive_id`` y
+    ``folder_id`` DISTINTOS entre si justamente para que un intercambio de las
+    dos columnas no pase inadvertido.
+    """
+    drive = _FakeDrivePort()
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), drive=drive)
+    area = client.post("/areas", json={"name": "Identidad Resuelta"}, headers=_BEARER).json()
+
+    resp = client.put(
+        f"/areas/{area['id']}/folders/C/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/resuelta"},
         headers=_BEARER,
     )
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+
+    row = _read_folder_row(owner_engine, resp.json()["id"])
+    assert row.drive_id == _FAKE_TARGET.drive_id
+    assert row.drive_folder_id == _FAKE_TARGET.folder_id
+    assert row.drive_link_verified_at is not None, (
+        "sin la marca de verificacion no hay forma de distinguir un vinculo "
+        "verificado de un link legacy nunca comprobado (D13)"
+    )
+    assert row.drive_sync_state == "pendiente", (
+        "una carpeta recien vinculada y verificada queda pendiente de listado (0.2)"
+    )
+
+
+def test_put_folder_link_degrades_to_a_warning_when_validation_is_not_enforced(
+    make_client: Any, owner_engine: AsyncEngine
+) -> None:
+    """spec api-endpoints: ``la verificacion MUST poder degradarse a advertencia
+    sin bloquear el guardado POR CONFIGURACION, sin revertir codigo. El default
+    MUST ser bloquear``.
+
+    Es la palanca de rollback del ciclo y la spec la exige como MUST, pero
+    NINGUNA de las 82 unidades nombra un verificador para ella (reportado en
+    apply-progress). Se escribe aca porque una palanca de rollback sin test es
+    indistinguible de una palanca rota el dia que hace falta usarla.
+
+    Con la validacion degradada la fila queda ``drive_link IS NOT NULL AND
+    drive_id IS NULL``, que es EXACTAMENTE el estado que D13 define como
+    "vinculado legacy, no sincronizable". No se encola nada: sin identidad
+    resuelta el job no tendria que leer.
+    """
+    drive = _FakeDrivePort(error=DriveAccessDenied("403 desde Drive"))
+    queue = _RecordingQueue()
+    client = make_client(
+        (_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT),
+        drive=drive,
+        queue=queue,
+        sync_enabled=True,
+        validation_enforced=False,
+    )
+    area = client.post("/areas", json={"name": "Validacion Degradada"}, headers=_BEARER).json()
+
+    resp = client.put(
+        f"/areas/{area['id']}/folders/P/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/no-verificable"},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    assert drive.resolve_link_calls != [], (
+        "degradar NO es saltearse la verificacion, es no bloquear con su resultado"
+    )
+
+    row = _read_folder_row(owner_engine, resp.json()["id"])
+    assert row.drive_link == "https://drive.google.com/drive/folders/no-verificable"
+    assert row.drive_id is None and row.drive_folder_id is None
+    assert queue.enqueued == [], (
+        "sin identidad resuelta no hay nada que sincronizar: el job no debe existir"
+    )
 
 
 # ---------------------------------------------------------------------------

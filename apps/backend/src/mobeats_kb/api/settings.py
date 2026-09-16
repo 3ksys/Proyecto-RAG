@@ -299,6 +299,44 @@ class Settings(BaseSettings):
     # barrido simplemente no corre. Produccion lo setea desde el secrets manager.
     reconciler_database_url: str = ""
 
+    # --- Sync de Google Drive (drive-shared-drive-sync, D25) ----------------- #
+    # TRES settings SEPARADAS, una por proposito. Conflacionarlas ya produjo un
+    # medio flag: la version previa del diseno usaba la ausencia del DSN del
+    # sync como palanca de rollback, y el `PUT` del link encola por Redis
+    # (`ArqQueueAdapter`), no por Postgres -- con el DSN vacio el cron quedaba
+    # inerte y el alta SEGUIA encolando.
+    #
+    # Este clúster (C) agrega las DOS que el `PUT` necesita. `DRIVE_SYNC_DATABASE_URL`
+    # (capacidad del cron) y los techos del motor llegan con el clúster F (2.44).
+
+    # POLITICA: gatea el cron Y el encolado del PUT. Nace APAGADO -- apagarlo
+    # devuelve el sistema a la ingesta manual sin revertir codigo ni migracion
+    # (`queue-arq` §cron-de-sync-de-drive-apagado-por-defecto-y-sin-solapamiento).
+    drive_sync_enabled: bool = False
+    # Degrada la verificacion del link a ADVERTENCIA sin bloquear el guardado.
+    # El default MUST ser bloquear (`api-endpoints`
+    # §put-carpetas-vincula-o-cambia-el-link-de-drive). Con `false`, una carpeta
+    # puede quedar `drive_link IS NOT NULL AND drive_id IS NULL`, que es el
+    # mismo estado "vinculado legacy, no sincronizable" que D13 ya define para
+    # los links preexistentes a esta migracion.
+    drive_link_validation_enforced: bool = True
+
+    # Identidad de la federacion (WIF) que el adapter de Drive usa para
+    # impersonar la service account de solo lectura. NINGUNO de estos campos es
+    # material de clave: la federacion no monta ningun secreto nuevo, que es
+    # justamente la propiedad que el test negativo del chart protege. Por eso
+    # viven en el ConfigMap y no en un Secret.
+    #
+    # VACIOS POR DEFECTO A PROPOSITO, con el precedente de
+    # `reconciler_database_url`: un entorno sin cablear es el estado esperado.
+    # Un entorno asi falla como `DriveCredentialError` en la primera llamada
+    # --"nosotros estamos rotos", 503-- y NUNCA como `DriveNotFound`, que
+    # habria dicho "tu carpeta no existe" sobre una carpeta perfectamente sana.
+    drive_wif_project_number: str = ""
+    drive_wif_pool_id: str = ""
+    drive_wif_provider_id: str = ""
+    drive_service_account_email: str = ""
+
     # --- Identidad pre-GUC (identity-authz-and-areas, design §4) ------------- #
     # Conecta como `mobeats_identity` — el rol que resuelve `email -> (user_id,
     # org_id, status)` ANTES de que exista un GUC de org que setear (huevo y
