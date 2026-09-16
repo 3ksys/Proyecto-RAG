@@ -230,9 +230,24 @@ class SyncDriveCorpusUseCase:
     # --------------------------------------------------------- dispatch --- #
 
     async def _dispatch(self, org_id: str, drive_id: str) -> int:
-        pending = await self._repository.list_pending_file_states(
-            org_id, drive_id, self._max_in_flight
-        )
+        """Dispatch at most the REMAINING in-flight capacity (D16 revisada).
+
+        ``max(0, ceiling - current_depth)`` and not ``ceiling``: a per-run
+        ceiling bounds nothing once runs pile up. With ``max_jobs = 1``, 50 big
+        documents do not fit in the 15 minutes between ticks, and a per-run
+        ceiling would add 50 more on top of a queue that never drained — the
+        backlog grows without bound and R5 comes back through the side door.
+        The quantity that decides the wait is the queue that is PENDING, not the
+        one this run dispatched.
+
+        The depth is read even when there is nothing pending. That costs one
+        cheap Redis call and buys the property that the budget can never be
+        computed from a stale assumption about the queue.
+        """
+        budget = max(0, self._max_in_flight - await self._queue.depth())
+        if budget == 0:
+            return 0
+        pending = await self._repository.list_pending_file_states(org_id, drive_id, budget)
         dispatched = 0
         for state in pending:
             if await self._dispatch_one(state):

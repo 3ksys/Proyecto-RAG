@@ -105,7 +105,9 @@ def test_boto_not_imported_outside_adapter() -> None:
     """boto3, aioboto3, and botocore MUST only be imported inside the AWS-facing
     adapters: infrastructure/adapters/storage/ (S3 via aioboto3),
     infrastructure/adapters/search/ (OpenSearch SigV4 via boto3), and
-    infrastructure/adapters/embedding/ (Cohere on Bedrock via boto3 invoke_model).
+    infrastructure/adapters/embedding/ (Cohere on Bedrock via boto3
+    invoke_model), and infrastructure/adapters/drive/ (WIF credential supplier
+    fed by boto3 — D12).
     Domain, application, ports, and non-AWS adapters must NEVER import them
     (hexagonal boundary, import-linter).
 
@@ -121,6 +123,13 @@ def test_boto_not_imported_outside_adapter() -> None:
         _SRC_ROOT / "infrastructure" / "adapters" / "storage",
         _SRC_ROOT / "infrastructure" / "adapters" / "search",
         _SRC_ROOT / "infrastructure" / "adapters" / "embedding",
+        # drive (drive-shared-drive-sync, D12): la credencial WIF alimenta
+        # `AwsSecurityCredentialsSupplier` con boto3 porque el proveedor AWS
+        # NATIVO de google-auth lee variables estaticas o el IMDS de EC2, y un
+        # pod con IRSA no tiene ninguna de las dos. Es la misma clase de uso que
+        # las tres de arriba --hablar con AWS desde un adapter-- y no una
+        # excepcion al principio: boto3 sigue sin poder entrar al nucleo.
+        _SRC_ROOT / "infrastructure" / "adapters" / "drive",
     )
 
     violations: list[str] = []
@@ -153,7 +162,7 @@ def test_boto_not_imported_outside_adapter() -> None:
 
     assert not violations, (
         "boto3/aioboto3/botocore MUST only be imported in the AWS-facing adapters\n"
-        "(infrastructure/adapters/{storage,search,embedding}/).\n"
+        "(infrastructure/adapters/{storage,search,embedding,drive}/).\n"
         "Violations found:\n" + "\n".join(violations)
     )
 

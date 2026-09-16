@@ -410,6 +410,24 @@ def _seed_cursor(repository: _FakeSyncRepository, token: str = "t0") -> None:
     repository.cursors[(ORG, DRIVE)] = DriveSyncCursor(org_id=ORG, drive_id=DRIVE, page_token=token)
 
 
+def _seed_pending(
+    repository: _FakeSyncRepository, drive: _FakeDrive, count: int, *, content: bytes = b"x"
+) -> None:
+    """``count`` filas ya drenadas, esperando despacho."""
+    for index in range(count):
+        file_id = f"p{index}"
+        drive.files[file_id] = _doc(file_id, f"doc{index}.docx")
+        drive.content[file_id] = content + str(index).encode()
+        repository.file_states[(ORG, DRIVE, file_id)] = DriveFileState(
+            org_id=ORG,
+            drive_id=DRIVE,
+            file_id=file_id,
+            collection_id=COLLECTION,
+            state="pending",
+            relative_path=f"Confidencial/doc{index}.docx",
+        )
+
+
 # --------------------------------------------------------------------------- #
 # 2.10 / 2.11 — drenar y despachar, y el cursor
 # --------------------------------------------------------------------------- #
@@ -543,3 +561,83 @@ async def test_drive_sync_ignores_files_outside_any_linked_folder() -> None:
     assert repository.file_states == {}
     assert queue.enqueued == []
     assert repository.cursors[(ORG, DRIVE)].page_token == "t1"
+
+
+# --------------------------------------------------------------------------- #
+# 2.14 / 2.15 — el techo es sobre la PROFUNDIDAD DE COLA EN VUELO
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_drive_sync_dispatches_zero_when_the_queue_is_already_at_the_ceiling() -> None:
+    """D16 revisada: con la cola en el techo, la corrida despacha CERO.
+
+    Un techo por corrida no acota nada si las corridas se apilan: con
+    ``max_jobs = 1`` el tick siguiente agrega N mas sobre una cola que no drenó,
+    el backlog crece y R5 vuelve por la puerta de atrás. Lo que determina la
+    espera es la cola PENDIENTE, no lo despachado.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    drive = _FakeDrive()
+    _seed_pending(repository, drive, 4)
+    queue = _FakeQueue(depth=5)
+
+    result = await _use_case(drive=drive, repository=repository, queue=queue, max_in_flight=5).run(
+        ORG, DRIVE
+    )
+
+    assert result.dispatched == 0
+    assert queue.enqueued == []
+    assert queue.depth_calls == 1
+    assert all(state.state == "pending" for state in repository.file_states.values())
+
+
+@pytest.mark.asyncio
+async def test_drive_sync_dispatch_budget_is_the_remaining_in_flight_capacity() -> None:
+    """``max(0, TECHO − profundidad_actual)``, y no el techo entero.
+
+    Este es el test que DISTINGUE las dos lecturas: con la cola a 3 y el techo
+    en 5 quedan 2 de presupuesto. Un techo por corrida despacharía 5 y dejaría
+    la cola en 8, que es exactamente el apilamiento que D16 corrige.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    drive = _FakeDrive()
+    _seed_pending(repository, drive, 7)
+    queue = _FakeQueue(depth=3)
+
+    result = await _use_case(drive=drive, repository=repository, queue=queue, max_in_flight=5).run(
+        ORG, DRIVE
+    )
+
+    assert result.dispatched == 2
+    assert len(queue.enqueued) == 2
+
+
+@pytest.mark.asyncio
+async def test_drive_sync_run_respects_the_configured_item_ceiling() -> None:
+    """spec `drive-sync`: "procesa exactamente el techo y deja el resto pendiente".
+
+    Se escribe con **profundidad de cola = 0**, que es el único caso donde el
+    techo por corrida y el techo de cola en vuelo coinciden (tasks §0.3). Por
+    eso este test NO tuvo un RED propio: pasa bajo las dos lecturas por
+    construcción, y quien separa una de la otra es el test de arriba.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    drive = _FakeDrive()
+    _seed_pending(repository, drive, 7)
+    queue = _FakeQueue(depth=0)
+
+    result = await _use_case(drive=drive, repository=repository, queue=queue, max_in_flight=3).run(
+        ORG, DRIVE
+    )
+
+    assert result.dispatched == 3
+    assert len(queue.enqueued) == 3
+    pendientes = [s for s in repository.file_states.values() if s.state == "pending"]
+    assert len(pendientes) == 4

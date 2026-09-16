@@ -337,6 +337,34 @@ class Settings(BaseSettings):
     drive_wif_provider_id: str = ""
     drive_service_account_email: str = ""
 
+    # --- Techos del motor de sync (D16 / D24 / resolucion de ancestros) ------ #
+    # Los agrega el cluster D porque el motor no corre sin ellos; 2.44 (cluster
+    # F) NO los vuelve a declarar, agrega solo `DRIVE_SYNC_DATABASE_URL`.
+    #
+    # TECHO SOBRE LA PROFUNDIDAD DE COLA EN VUELO, no sobre lo despachado por
+    # corrida: `max(0, DRIVE_SYNC_MAX_IN_FLIGHT - profundidad_actual)`. Un techo
+    # por corrida no acota nada si las corridas se apilan -- con `max_jobs = 1`
+    # el tick siguiente agrega mas sobre una cola que no drenó y R5 vuelve por
+    # la puerta de atras.
+    #
+    # EL 20 ES SIN MEDICION y se calibra en la tarea 4.6. Lo que si esta fijado
+    # por test es la INVARIANTE que tiene que seguir cumpliendo contra
+    # `reconcile_stale_after_seconds`
+    # (`tests/unit/test_drive_sync_ceiling_invariant.py`), no el valor.
+    drive_sync_max_in_flight: int = 20
+
+    # Techo de saltos de la resolucion de ancestros, y tambien de profundidad
+    # del BFS del listado inicial (Q6). Existe para que un ciclo o una jerarquia
+    # patologica no cuelgue la corrida; no es una cota de correccion.
+    drive_sync_max_ancestor_hops: int = 10
+
+    # Intentos de la sincronizacion inicial contra el lock del corpus (D24),
+    # con backoff exponencial y jitter. El numero NO es load-bearing justamente
+    # porque no es la unica red: agotados los intentos la carpeta queda
+    # `pendiente` y el cron la retoma, asi que el peor caso es un tick de
+    # demora, no una carpeta sin sincronizar.
+    drive_sync_lock_retries: int = 5
+
     # --- Identidad pre-GUC (identity-authz-and-areas, design §4) ------------- #
     # Conecta como `mobeats_identity` — el rol que resuelve `email -> (user_id,
     # org_id, status)` ANTES de que exista un GUC de org que setear (huevo y
