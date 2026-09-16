@@ -182,6 +182,29 @@ en el punto exacto donde iría.
 
 ---
 
+### 0.8 Qué rol escribe `sources` en el despacho (resuelto por el orquestador)
+
+Hueco detectado por `sdd-apply` en el clúster A+B: D20 le da a `mobeats_drive_sync` un SELECT
+cross-tenant sobre el cursor, y D14 dice que el despacho hace *"upsert source + state='ingested'"*,
+pero **ni el design ni las tareas decían qué rol corre esa escritura**. La migración del clúster B
+le otorgó DML **solo sobre las tres tablas `drive_*`**, sin inventar un grant sobre `sources`.
+
+**Decisión: `mobeats_drive_sync` NUNCA escribe `sources`. Las escrituras por tenant van por el rol
+de aplicación con `app.current_org_id` seteado.**
+
+Es el *two-role dance* que el propio design ya nombra en `infrastructure/workers/sync_drive.py`,
+explicitado: el rol de sync lee el cursor cross-tenant **solo para saber qué organizaciones tienen
+trabajo**; después, por cada organización, el rol de aplicación con el GUC puesto hace las
+escrituras tenant-scoped.
+
+**Por qué no al revés.** Darle DML sobre `sources` al rol de sync ensancharía el alcance de un rol
+**capaz de leer cross-tenant** hasta una tabla de tenant, que es exactamente la dirección contraria
+a D20 — cuyo sentido es una policy angosta. Un rol con lectura cross-tenant y escritura sobre datos
+de tenant es la combinación que este repo evita en todas las demás rutas.
+
+**Falla ruidosa, no silenciosa**: si alguien implementa el camino equivocado, Postgres devuelve
+`permission denied` y el test de integración lo ve. No hay modo de falla callado acá.
+
 ## Review Workload Forecast
 
 | Field | Value |
@@ -335,7 +358,9 @@ unidad). Orden = orden de dependencia; **A y B pueden correr en paralelo**, el r
 - [ ] 5.4 Documentar en el runbook (`docs/setup/service-account-drive-unidad-compartida.md`) las tres settings de D25 y el orden de magnitud declarado: con el techo en 20 y el cron cada 15 min el piso es ~80 documentos/hora **si el worker drena**; el limitante real es `max_jobs = 1`. **Una carpeta de cientos de documentos tarda horas, y eso es correcto, no un cuelgue.**
 - [ ] 5.5 Dejar anotado en el spec de `drive-sync` el estado de **R9**: R2 asume que **no existe** obligación de eliminación a pedido de Tekiio — pregunta abierta en §8.1 del documento de solicitud. **Si responden que existe, R2 deja de ser válida** y la política MUST revisarse antes de producción.
 - [ ] 5.6 Verificar `git diff --stat` con conteo **proporcional** al cambio en cada archivo tocado: este repo mezcla finales de línea **por archivo** y una herramienta que no preserva el EOL convierte el archivo entero y deja el diff irrevisable.
-- [ ] 5.7 **Corregir las dos derivas de `design.md`** que este documento detectó, para que nadie las implemente leyendo los diagramas: (a) el comentario `%% N = DRIVE_SYNC_MAX_DISPATCH_PER_RUN` del diagrama 2 → `DRIVE_SYNC_MAX_IN_FLIGHT` (C4); (b) la rama 404 del diagrama 3 escribe `sources.status='suspended'` → debe dejar `sources.status` intacto y escribir solo `drive_file_state.state='removed'` (C2). **Los dos son prosa del design refutada por una decisión posterior del propio design o del orquestador**, no errores de transcripción.
+- [x] 5.7 ~~**Corregir las dos derivas de `design.md`**~~ **HECHO por el orquestador antes del clúster C**, y **eran TRES, no dos**. La deriva C2 vivía en `:97` (prosa del modelo de datos: *"el `CHECK` … se amplía con `'suspended'`"*), `:273` (diagrama 3) y `:399` (tabla de cambios de archivos: *"… + `CHECK` de `sources.status`"*). Esta tarea nombraba solo el diagrama, así que corregirla como estaba escrita habría dejado **dos instrucciones vivas** para ampliar el `CHECK`. La tercera se escapa a un grep por `suspended` porque `:399` **no contiene esa palabra** — lo encontró `sdd-apply` barriendo por `CHECK`. C4 sí era de ocurrencia única (`:245`), verificado. Barrido posterior: cero instrucciones vivas. *(Texto original abajo, para trazabilidad.)*
+  > (a) el comentario `%% N = DRIVE_SYNC_MAX_DISPATCH_PER_RUN` que este documento detectó, para que nadie las implemente leyendo los diagramas: (a) el comentario `%% N = DRIVE_SYNC_MAX_DISPATCH_PER_RUN` del diagrama 2 → `DRIVE_SYNC_MAX_IN_FLIGHT` (C4); (b) la rama 404 del diagrama 3 escribe `sources.status='suspended'` → debe dejar `sources.status` intacto y escribir solo `drive_file_state.state='removed'` (C2). **Los dos son prosa del design refutada por una decisión posterior del propio design o del orquestador**, no errores de transcripción.
+- [ ] 5.9 **Cablear las settings de Drive en el chart de Helm** — hueco detectado por `sdd-apply` en el clúster A+B: **ninguna de las 82 unidades tocaba `charts/mobeats-kb/`**, y 2.44 se detiene en `api/settings.py`. Hoy el hueco está cubierto **solo negativamente** (un test barre `worker-deployment.yaml` + `secrets.yaml` y falla si aparece material de clave de Drive). Sin la mitad positiva, **el sync es inconfigurable con todos los tests en verde** — el peor modo de falla posible. Agregar a `configmaps.yaml` las settings no secretas de D25 (`DRIVE_SYNC_ENABLED`, `DRIVE_SYNC_MAX_IN_FLIGHT`, `DRIVE_SYNC_MAX_ANCESTOR_HOPS`, `DRIVE_SYNC_LOCK_RETRIES`, `DRIVE_LINK_VALIDATION_ENFORCED`, `wif_*`) y `DRIVE_SYNC_DATABASE_URL` por External Secrets como los demás DSN. **Recordar que la credencial de Drive NO es una clave**: la federación no monta ningún secreto nuevo, que es justamente lo que el test negativo protege. Va en el clúster F, junto con 2.44.
 - [ ] 5.8 Registrar en el delta de `sources-management` que `getStatusConfig` (`components/molecules/SourceList`) **no necesita ninguna entrada nueva**: al no agregarse `'suspended'` a `sources.status` (C2), el chip de `Estado` conserva su conjunto de valores actual. Es una simplificación que cae de C2 y conviene que quede escrita para que no se redescubra como omisión.
 
 ---

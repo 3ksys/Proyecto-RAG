@@ -94,9 +94,17 @@ Tres tablas nuevas. **Las tres siguen el patrón obligatorio de multi-tenancy** 
 
 Además:
 - `collections` += `drive_id text NULL`, `drive_folder_id text NULL`, `drive_link_verified_at timestamptz NULL` (D13) y `drive_sync_state text NULL CHECK (... IN ('pendiente','listando','activa'))` (D23).
-- `sources.status` — el `CHECK` de `b3c4d5e6f7a8:63` se amplía con **`'suspended'`**, para que el
-  badge no mienta cuando los chunks ya salieron del retrieval. Es un estado **terminal**: el
-  janitor solo mira `('queued','processing')`, así que no lo toca.
+- `sources.status` — **NO se toca. El `CHECK` NO se amplía.** *(Corregido por C2; la versión previa
+  de este punto mandaba agregar `'suspended'` y quedó refutada.)* El delta de `sources-management`
+  separa `Estado` (= estado de **ingesta**) de `Sincronización` (= estado de **sync**) justamente
+  para cerrar el defecto donde un header no nombraba su dato; meter un hecho de sync en
+  `sources.status` lo reintroduce. Y el argumento original —"para que el badge no mienta"— no se
+  sostiene: cuando un documento se suspende **la ingesta sí se completó**, y los chunks se cortaron
+  por una decisión de nivel sync. `completed` es correcto para la columna de ingesta; la suspensión
+  la lleva `drive_file_state.state` y se publica vía `SyncStatus`.
+  La garantía que este punto buscaba **se conserva por otra vía**: el janitor solo mira
+  `('queued','processing')` (verificado en `reconcile_orphaned_sources.py:58`), así que `completed`
+  es igual de inerte que lo habría sido un `'suspended'` terminal.
 - La migración es **aditiva**; `downgrade` borra tablas/columnas/rol y deja el sistema en la
   ingesta manual de hoy (plan de rollback del proposal, verificado contra la forma real).
 
@@ -242,7 +250,7 @@ sequenceDiagram
         W->>G: changes.list(driveId, pageToken, includeRemoved=true, supportsAllDrives)
         G-->>W: cambios + newStartPageToken
         W->>DB: UPSERT drive_file_state (state='pending'); UPDATE cursor; COMMIT
-        W->>DB: SELECT pendientes LIMIT N   %% N = DRIVE_SYNC_MAX_DISPATCH_PER_RUN
+        W->>DB: SELECT pendientes LIMIT N   %% N = max(0, DRIVE_SYNC_MAX_IN_FLIGHT - profundidad actual)
         loop a lo sumo N
             W->>G: files.get / files.export
             W->>W: sha256(contenido) vs content_hash
@@ -270,7 +278,7 @@ sequenceDiagram
     W->>G: files.get(fileId, supportsAllDrives)
     alt HTTP 404
         G-->>W: notFound
-        W->>DB: state='removed'; soft_delete_active_chunks; sources.status='suspended'
+        W->>DB: state='removed'; soft_delete_active_chunks   %% sources.status NO se toca (C2)
         W->>OS: delete_by_term(source_id)
         Note over S3: la copia cruda NO se toca (D8/R2)
     else HTTP 403
@@ -396,7 +404,7 @@ llamador no puede confundirlas por descuido. Es el mismo razonamiento que llevó
 | `application/use_cases/verify_drive_link.py` | Crear | D5 — usado por `put_folder_link` |
 | `application/use_cases/sync_drive_corpus.py` | Crear | Drenar + despachar (D15) |
 | `infrastructure/workers/sync_drive.py` | Crear | Entry point del cron, two-role dance |
-| `.../postgres/versions/<rev>_drive_sync_state.py` | Crear | 3 tablas + columnas de `collections` + rol + `CHECK` de `sources.status` |
+| `.../postgres/versions/<rev>_drive_sync_state.py` | Crear | 3 tablas + columnas de `collections` + rol. **El `CHECK` de `sources.status` NO se toca (C2)** |
 | `api/routers/areas.py:704-744` | Modificar | Verificar antes del `BEGIN`; persistir `drive_id`/`drive_folder_id` |
 | `api/routers/sources.py` | Modificar | Estado de sync en el listado. **No se toca el `DELETE` destructivo (`:1108`)** |
 | `api/schemas/source_config.py:37-46` | Modificar | `GoogleDriveConfig` += identidad de **archivo** (`file_id`, `drive_id`) |
