@@ -1,0 +1,106 @@
+"""DriveSourceWriterPort — the sync engine's ONLY door into ``sources``.
+
+WHY A SEPARATE PORT INSTEAD OF ``SourceRepositoryPort``
+-------------------------------------------------------
+``SourceRepositoryPort`` receives an open connection whose transaction and
+tenant GUC the CALLER already owns, because its caller is an HTTP request. The
+sync engine has no request: its caller is a cron that loops over tenants, so
+"did somebody set the GUC for THIS iteration?" must not be a convention to
+remember. Same reasoning as ``DriveSyncRepositoryPort`` — the implementation
+owns one transaction per org with ``set_config(..., true)``.
+
+WHY IT IS NOT PART OF ``DriveSyncRepositoryPort``
+--------------------------------------------------
+Because the ROLE differs, and that is the whole point of tasks §0.8.
+``mobeats_drive_sync`` — the role that can read cursors cross-tenant — MUST
+NEVER write ``sources``. A role with cross-tenant read plus tenant-data write is
+the combination this repo avoids everywhere else. Keeping the two contracts
+apart makes the boundary visible in the type system instead of in a comment:
+the cursor sweep takes ``DriveSyncRepositoryPort`` built on the sweep engine,
+every tenant write takes THIS port built on the application engine.
+
+If somebody wires it backwards, Postgres answers ``permission denied`` and the
+integration test sees it. There is no silent failure mode here.
+
+WHAT IT DELIBERATELY DOES NOT EXPOSE
+------------------------------------
+No delete of any kind. ``drive-sync`` §retencion-r2 states that no automatic
+route of this cycle may invoke the destructive source delete; a port that
+cannot express it cannot be made to do it by a careless caller.
+
+No ``overwrite``: ``repoint_drive_source`` is guarded by
+``source_type = 'google_drive'``, so a name collision with a ``manual`` source
+can only ever be resolved by suffix (spec ``source-duplicate-detection``), never
+by replacing content a human uploaded.
+"""
+
+from __future__ import annotations
+
+import abc
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from mobeats_kb.ports.source_repository_port import ActiveSourceRef
+
+
+class DriveSourceWriterPort(abc.ABC):
+    """Tenant-scoped writes to ``sources`` performed by the Drive sync engine."""
+
+    @abc.abstractmethod
+    async def find_active_by_name(self, collection_id: str, name: str) -> ActiveSourceRef | None:
+        """Same contract and SAME SQL comparison as ``SourceRepositoryPort``.
+
+        The signature is identical on purpose: ``suggest_available_name`` is
+        reused verbatim, so the suffix the sync picks and the suffix the HTTP
+        path picks can never disagree about whether two names collide.
+        """
+        ...
+
+    @abc.abstractmethod
+    async def create_source(
+        self,
+        *,
+        org_id: str,
+        collection_id: str,
+        source_id: str,
+        name: str,
+        storage_key: str | None,
+        config: dict[str, Any],
+        status: str = "queued",
+    ) -> None:
+        """Insert one ``google_drive`` source row.
+
+        ``status`` is a parameter — unlike ``SourceRepositoryPort.insert``,
+        which hardcodes ``'queued'`` — because the engine has one terminal
+        outcome that never reaches the queue: an unmapped Google-native MIME
+        (D18). That row is created ``failed`` with its reason in ``config``,
+        which is what makes it publish ``ingestion_error`` instead of silently
+        ingesting an empty document.
+        """
+        ...
+
+    @abc.abstractmethod
+    async def repoint_drive_source(
+        self,
+        *,
+        org_id: str,
+        source_id: str,
+        collection_id: str,
+        name: str,
+        storage_key: str,
+        config: dict[str, Any],
+    ) -> bool:
+        """Point an EXISTING Drive source at new bytes, and re-queue it.
+
+        This is the reingestion path (ADR-021 / spec ``reingestion``): the same
+        ``source_id`` is reused, ``status`` goes back to ``'queued'`` and the
+        ALREADY-TESTED worker branch does the soft-delete-old-chunks plus
+        version bump. This port never writes ``chunks`` and never writes
+        ``version``.
+
+        Returns:
+            ``False`` when no row matched — deleted, or not a Drive source. The
+            caller MUST NOT fall back to overwriting: a ``manual`` row is
+            exactly what this guard exists to protect.
+        """
+        ...

@@ -275,8 +275,8 @@ unidad). Orden = orden de dependencia; **A y B pueden correr en paralelo**, el r
 
 ### 2.B Motor de sync (clúster D — depende de 1.14 y 2.3)
 
-- [ ] 2.10 **(RED)** `test_drive_sync_second_run_processes_nothing_when_no_changes` y `test_drive_sync_failed_run_does_not_advance_the_cursor`.
-- [ ] 2.11 **(GREEN)** Crear `application/use_cases/sync_drive_corpus.py` con las **dos etapas desacopladas de D15**: (1) *drenar* → escribe `pending` en `drive_file_state` y avanza el cursor; (2) *despachar* → encola a lo sumo N. El cursor avanza **solo** sin error irrecuperable.
+- [x] 2.10 **(RED)** `test_drive_sync_second_run_processes_nothing_when_no_changes` y `test_drive_sync_failed_run_does_not_advance_the_cursor`.
+- [x] 2.11 **(GREEN)** Crear `application/use_cases/sync_drive_corpus.py` con las **dos etapas desacopladas de D15**: (1) *drenar* → escribe `pending` en `drive_file_state` y avanza el cursor; (2) *despachar* → encola a lo sumo N. El cursor avanza **solo** sin error irrecuperable.
 - [ ] 2.12 **(RED)** `ports/queue_port.py`: `test_queue_port_exposes_queue_depth`. Falla — hoy el port solo tiene `enqueue` y `get_status` (verificado en 0.6).
 - [ ] 2.13 **(GREEN)** Agregar `async def depth(self, queue: str = "default") -> int` a `QueuePort` **e implementarlo en `infrastructure/adapters/queue/arq_adapter.py`**. Se lee de **arq, no de Postgres**: es agnóstico del origen (cuenta también las subidas manuales, que compiten por el mismo worker) y no ensancha ninguna policy cross-tenant.
 - [ ] 2.14 **(RED)** `test_drive_sync_dispatches_zero_when_the_queue_is_already_at_the_ceiling` (doble de `depth()` devolviendo el techo) y `test_drive_sync_run_respects_the_configured_item_ceiling` — este último **con profundidad de cola = 0**, per 0.3.

@@ -48,6 +48,17 @@ FILE_STATES: tuple[str, ...] = (
 FOLDER_SYNC_STATES: tuple[str, ...] = ("pendiente", "listando", "activa")
 
 
+class CorpusLockUnavailable(Exception):
+    """Somebody else is draining this corpus right now.
+
+    NOT an error of the run: D21 makes the cursor row the natural mutex, so
+    finding it taken means the system is behaving. The caller decides what to
+    do — the cron skips (it will tick again), the initial sync RETRIES within a
+    bounded budget (D24), because dropping it silently returns exactly the
+    problem the enqueue solves.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class DriveSyncCursor:
     """Where the change feed of one corpus stands, for one tenant."""
@@ -137,6 +148,25 @@ class DriveSyncRepositoryPort(abc.ABC):
         ...
 
     @abc.abstractmethod
+    async def acquire_corpus_lock(self, org_id: str, drive_id: str) -> None:
+        """Take the corpus mutex for the DRAIN stage only (D21).
+
+        The lock deliberately does NOT cover dispatch: downloads, exports and
+        ``put_object`` take minutes, and a lock that spanned them would turn
+        D24's retry window from seconds into minutes — no reasonable retry
+        budget covers that.
+
+        Raises:
+            CorpusLockUnavailable: another run holds it.
+        """
+        ...
+
+    @abc.abstractmethod
+    async def release_corpus_lock(self, org_id: str, drive_id: str) -> None:
+        """Release the corpus mutex. Idempotent: releasing twice is not an error."""
+        ...
+
+    @abc.abstractmethod
     async def upsert_folder_mapping(self, mapping: DriveFolderMapping) -> None:
         """Insert or refresh one folder -> collection edge."""
         ...
@@ -144,6 +174,19 @@ class DriveSyncRepositoryPort(abc.ABC):
     @abc.abstractmethod
     async def get_folder_mapping(self, org_id: str, folder_id: str) -> DriveFolderMapping | None:
         """The cached resolution of a folder, or None when it was never resolved."""
+        ...
+
+    @abc.abstractmethod
+    async def find_collection_for_linked_folder(self, org_id: str, folder_id: str) -> str | None:
+        """The collection whose ``drive_folder_id`` IS this folder, or None.
+
+        This is the STOP condition of the ancestor walk, and it is deliberately
+        a different question from ``get_folder_mapping``: the map answers "which
+        collection does this folder resolve to" (cache, populated by previous
+        walks), while this one answers "is this folder itself a linked one"
+        (truth, read from ``collections``). Collapsing them would let a stale
+        cache entry define the corpus boundary.
+        """
         ...
 
     @abc.abstractmethod

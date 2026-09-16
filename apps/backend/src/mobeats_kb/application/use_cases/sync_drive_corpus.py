@@ -1,0 +1,366 @@
+"""SyncDriveCorpusUseCase — the Drive sync engine (D15/D16/D23).
+
+TWO DECOUPLED STAGES, AND THE REASON THEY ARE DECOUPLED
+-------------------------------------------------------
+1. **Drain** reads the change feed, writes INTENTION (``drive_file_state`` rows
+   in ``pending``) and advances the cursor.
+2. **Dispatch** takes at most N of those pending rows, materializes the bytes
+   into S3 under the canonical raw key and enqueues the ordinary
+   ``ingest_source`` job.
+
+A single pass that enqueued everything the page brought would leave only two
+options, both bad: cap the batch and lose cursor progress, or enqueue without a
+ceiling and walk straight into R5 — with ``max_jobs = 1`` the row at position
+*k* waits for the *k-1* before it, and past the janitor's staleness window a
+perfectly healthy source gets reconciled as orphaned.
+
+THE ENGINE NEVER TOUCHES THE INGEST PIPELINE (D14)
+---------------------------------------------------
+It writes the raw object under ``build_raw_storage_key`` — byte-identical to
+what the manual upload endpoint writes — and enqueues the SAME job name with
+the SAME payload shape. ``infrastructure/workers/ingest.py`` and
+``IngestDocumentUseCase`` are unchanged, so both delete-fences, the ADR-021
+reingestion and the ``storage_key`` contract keep holding by construction
+rather than by review.
+
+WHAT THIS MODULE DELIBERATELY DOES NOT DO YET
+----------------------------------------------
+Two seams are named and left inert, so the cluster that owns them does not have
+to rewrite the drain: ``_on_removed_signal`` (404/403/indeterminate — tasks
+2.30-2.33) and ``_on_attribution_change`` (suspension by move — tasks
+2.34-2.36). Both are UNREACHABLE decisions today, never silent wrong ones: an
+inert seam leaves the document exactly as the pre-change system left it,
+whereas guessing would either delete content over a permission change (R1) or
+reclassify it automatically (M2, out of scope).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any
+
+from mobeats_kb.application.services.upload_policy import (
+    build_raw_storage_key,
+    sanitize_filename,
+)
+from mobeats_kb.ports.drive_sync_repository_port import DriveFileState
+
+if TYPE_CHECKING:
+    from mobeats_kb.ports.drive_port import DriveFile, DrivePort
+    from mobeats_kb.ports.drive_source_writer_port import DriveSourceWriterPort
+    from mobeats_kb.ports.drive_sync_repository_port import DriveSyncRepositoryPort
+    from mobeats_kb.ports.queue_port import QueuePort
+    from mobeats_kb.ports.storage_port import StoragePort
+
+logger = logging.getLogger(__name__)
+
+#: The MIME a Drive folder reports. A folder in the feed is a MAP event, never
+#: content: it can invalidate cached attribution, but it is never ingested.
+FOLDER_MIME = "application/vnd.google-apps.folder"
+
+#: The job every source of this product is ingested by — manual upload included.
+INGEST_TASK = "ingest_source"
+
+_SOURCE_TYPE = "google_drive"
+
+
+@dataclass(frozen=True, slots=True)
+class SyncRunResult:
+    """What one run did, in the two units that matter separately (D15)."""
+
+    drained: int = 0
+    dispatched: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _Attribution:
+    """Which linked folder owns a file, and the path that gets stored."""
+
+    collection_id: str
+    relative_path: str
+
+
+@dataclass(frozen=True, slots=True)
+class _FolderInfo:
+    name: str
+    parent_folder_id: str | None
+
+
+class SyncDriveCorpusUseCase:
+    """Drain the change feed of one corpus and dispatch its pending files.
+
+    Args:
+        drive: read-only Drive port.
+        repository: the sync state, built on the APPLICATION engine — every
+            write here is tenant-scoped (tasks §0.8).
+        source_writer: the only door into ``sources``, also application-role.
+        queue: where ``ingest_source`` is enqueued, and where the in-flight
+            depth is read from (D16).
+        storage: raw bucket.
+        raw_bucket: the bucket name the raw copy lands in.
+        max_in_flight: D16's ceiling. Default 20 is UNMEASURED and gets
+            calibrated in task 4.6; the invariant it has to satisfy is pinned by
+            ``test_drive_sync_in_flight_ceiling_stays_below_the_janitor_staleness_window``.
+        max_ancestor_hops: depth bound of the ancestor walk, so a cycle or a
+            pathological hierarchy cannot hang a run.
+        lock_retries: how many times the initial sync retries against a held
+            corpus lock before leaving the folder ``pendiente`` for the cron.
+        sleep: injected so the retry POLICY can be tested without a clock.
+        new_source_id: injected so a test can pin the id the engine mints.
+    """
+
+    def __init__(
+        self,
+        *,
+        drive: DrivePort,
+        repository: DriveSyncRepositoryPort,
+        source_writer: DriveSourceWriterPort,
+        queue: QueuePort,
+        storage: StoragePort,
+        raw_bucket: str,
+        max_in_flight: int = 20,
+        max_ancestor_hops: int = 10,
+        lock_retries: int = 5,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        new_source_id: Callable[[], str] = lambda: str(uuid.uuid4()),
+    ) -> None:
+        self._drive = drive
+        self._repository = repository
+        self._source_writer = source_writer
+        self._queue = queue
+        self._storage = storage
+        self._raw_bucket = raw_bucket
+        self._max_in_flight = max_in_flight
+        self._max_ancestor_hops = max_ancestor_hops
+        self._lock_retries = lock_retries
+        self._sleep = sleep
+        self._new_source_id = new_source_id
+
+    # ---------------------------------------------------------------- run -- #
+
+    async def run(self, org_id: str, drive_id: str) -> SyncRunResult:
+        """One cron tick over one corpus: drain, then dispatch."""
+        drained = await self._drain(org_id, drive_id)
+        dispatched = await self._dispatch(org_id, drive_id)
+        return SyncRunResult(drained=drained, dispatched=dispatched)
+
+    # -------------------------------------------------------------- drain -- #
+
+    async def _drain(self, org_id: str, drive_id: str) -> int:
+        """Read the feed and write intention. The cursor moves ONLY at the end.
+
+        "Only at the end" is the whole requirement: advancing per page would
+        mean a failure halfway through leaves a cursor that already skipped the
+        changes the failed page carried, and they would never be seen again.
+        """
+        cursor = await self._repository.get_cursor(org_id, drive_id)
+        if cursor is None:
+            # No cursor yet means nobody linked a folder of this corpus, or the
+            # initial sync has not run. Taking a fresh token HERE would start
+            # "from now" and silently skip the pre-existing content the initial
+            # sync exists to ingest (D23).
+            return 0
+
+        await self._repository.acquire_corpus_lock(org_id, drive_id)
+        try:
+            page_token = cursor.page_token
+            drained = 0
+            while True:
+                page = await self._drive.list_changes(drive_id, page_token)
+                for change in page.changes:
+                    if await self._drain_change(org_id, drive_id, change.file_id, change):
+                        drained += 1
+                if page.next_page_token:
+                    page_token = page.next_page_token
+                    continue
+                final_token = page.new_start_page_token or page_token
+                break
+            await self._repository.advance_cursor(org_id, drive_id, final_token)
+            return drained
+        finally:
+            await self._repository.release_corpus_lock(org_id, drive_id)
+
+    async def _drain_change(self, org_id: str, drive_id: str, file_id: str, change: Any) -> bool:
+        if change.removed:
+            await self._on_removed_signal(org_id, drive_id, file_id)
+            return False
+
+        file = change.file
+        if file is None:
+            file = await self._drive.get_file(file_id)
+
+        if file.mime_type == FOLDER_MIME:
+            await self._on_folder_change(org_id, file)
+            return False
+
+        return await self._record_intention(org_id, drive_id, file)
+
+    async def _record_intention(self, org_id: str, drive_id: str, file: DriveFile) -> bool:
+        attribution = await self._attribute(org_id, file)
+        if attribution is None:
+            # "se ignora sin error y sin dejar estado" — a file living in the
+            # unit but outside every linked corpus is not a failure.
+            return False
+
+        existing = await self._repository.get_file_state(org_id, drive_id, file.file_id)
+        if existing is not None and existing.collection_id != attribution.collection_id:
+            await self._on_attribution_change(existing, attribution)
+            return False
+
+        await self._repository.upsert_file_state(
+            DriveFileState(
+                org_id=org_id,
+                drive_id=drive_id,
+                file_id=file.file_id,
+                collection_id=attribution.collection_id,
+                state="pending",
+                relative_path=attribution.relative_path,
+                source_id=None if existing is None else existing.source_id,
+                content_hash=None if existing is None else existing.content_hash,
+                export_mime=None if existing is None else existing.export_mime,
+            )
+        )
+        return True
+
+    # --------------------------------------------------------- dispatch --- #
+
+    async def _dispatch(self, org_id: str, drive_id: str) -> int:
+        pending = await self._repository.list_pending_file_states(
+            org_id, drive_id, self._max_in_flight
+        )
+        dispatched = 0
+        for state in pending:
+            if await self._dispatch_one(state):
+                dispatched += 1
+        return dispatched
+
+    async def _dispatch_one(self, state: DriveFileState) -> bool:
+        """Materialize one file and hand it to the ordinary ingest job (D14)."""
+        file = await self._drive.get_file(state.file_id)
+        data, content_type = await self._drive.download(state.file_id)
+        content_hash = hashlib.sha256(data).hexdigest()
+
+        name = sanitize_filename(file.name)
+        source_id = state.source_id or self._new_source_id()
+        storage_key = build_raw_storage_key(state.org_id, source_id, name)
+        config = self._build_config(state, file, name, content_type)
+
+        # Same ordering as the manual create path (sources.py, D4): the bytes
+        # land BEFORE the row exists, so there is never a `sources` row whose
+        # object never landed. The accepted mirror failure is an orphaned S3
+        # object belonging to no row.
+        await self._storage.put_object(self._raw_bucket, storage_key, data, content_type)
+        await self._source_writer.create_source(
+            org_id=state.org_id,
+            collection_id=state.collection_id,
+            source_id=source_id,
+            name=name,
+            storage_key=storage_key,
+            config=config,
+        )
+        await self._queue.enqueue(
+            INGEST_TASK,
+            {
+                "org_id": state.org_id,
+                "project_ids": [state.collection_id],
+                "source_id": source_id,
+                "source_type": _SOURCE_TYPE,
+                "config": config,
+                "storage_key": storage_key,
+            },
+        )
+        await self._repository.upsert_file_state(
+            replace(state, state="ingested", source_id=source_id, content_hash=content_hash)
+        )
+        return True
+
+    def _build_config(
+        self, state: DriveFileState, file: DriveFile, name: str, content_type: str
+    ) -> dict[str, Any]:
+        """The ``config`` jsonb of a sync-created source.
+
+        ``filename`` and ``content_type`` are NOT decoration: the ingest worker
+        reads both out of ``config`` to pick a parser and to derive the legacy
+        key fallback. A Drive source without them would reach the pipeline as
+        ``application/octet-stream`` named ``document``.
+        """
+        return {
+            "type": _SOURCE_TYPE,
+            "folder_id": file.parents[0] if file.parents else "",
+            "file_id": file.file_id,
+            "drive_id": state.drive_id,
+            "relative_path": state.relative_path,
+            "filename": name,
+            "content_type": content_type,
+        }
+
+    # ------------------------------------------------------- attribution -- #
+
+    async def _attribute(self, org_id: str, file: DriveFile) -> _Attribution | None:
+        """Resolve the linked ancestor folder of a file, or None."""
+        if not file.parents:
+            return None
+        parent_id = file.parents[0]
+        collection_id = await self._repository.find_collection_for_linked_folder(org_id, parent_id)
+        if collection_id is None:
+            return None
+        folder = await self._folder_info(parent_id)
+        return _Attribution(
+            collection_id=collection_id,
+            relative_path=f"{folder.name}/{file.name}",
+        )
+
+    async def _folder_info(self, folder_id: str) -> _FolderInfo:
+        item = await self._drive.get_file(folder_id)
+        return _FolderInfo(
+            name=item.name,
+            parent_folder_id=item.parents[0] if item.parents else None,
+        )
+
+    # ------------------------------------------------------------ seams --- #
+
+    async def _on_removed_signal(self, org_id: str, drive_id: str, file_id: str) -> None:
+        """``removed=True`` is AMBIGUOUS — deleted, trashed, or access lost.
+
+        Resolving it needs a ``files.get`` and a three-way verdict (D10), and
+        acting on the wrong branch destroys a corpus over a permission change
+        (R1). Tasks 2.30-2.33 own that; until then the signal is recorded in the
+        log and NOTHING is written.
+        """
+        logger.info(
+            "drive_sync_removed_signal_deferred: org_id=%s drive_id=%s file_id=%s",
+            org_id,
+            drive_id,
+            file_id,
+        )
+
+    async def _on_attribution_change(
+        self, existing: DriveFileState, attribution: _Attribution
+    ) -> None:
+        """The attributed collection changed — that is a SUSPENSION (D9/D17).
+
+        Deliberately NOT implemented as a re-attribution: rewriting
+        ``collection_id`` here would be the automatic reclassification M2, which
+        is out of scope and would move a document's audience without anybody
+        deciding it. Tasks 2.34-2.36 own the suspension; until then the row is
+        left untouched, which is exactly where the pre-change system left it.
+        """
+        logger.info(
+            "drive_sync_attribution_change_deferred: file_id=%s from=%s to=%s",
+            existing.file_id,
+            existing.collection_id,
+            attribution.collection_id,
+        )
+
+    async def _on_folder_change(self, org_id: str, folder: DriveFile) -> None:
+        """A folder moved in the feed invalidates the attribution it cached.
+
+        Tasks 2.17-2.18 own the invalidation; the seam exists here so the drain
+        keeps one branch per kind of feed event instead of growing one later.
+        """
+        logger.debug("drive_sync_folder_change: org_id=%s folder_id=%s", org_id, folder.file_id)

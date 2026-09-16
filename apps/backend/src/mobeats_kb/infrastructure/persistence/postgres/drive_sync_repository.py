@@ -37,8 +37,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
+from sqlalchemy import exc as sa_exc
 
 from mobeats_kb.ports.drive_sync_repository_port import (
+    CorpusLockUnavailable,
     DriveFileState,
     DriveFolderMapping,
     DriveSyncCursor,
@@ -46,6 +48,8 @@ from mobeats_kb.ports.drive_sync_repository_port import (
 )
 
 if TYPE_CHECKING:
+    from contextlib import AbstractAsyncContextManager as AsyncContextManager
+
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 _SET_ORG = sa.text("SELECT set_config('app.current_org_id', :org, true)")
@@ -83,6 +87,27 @@ _ADVANCE_CURSOR = sa.text(
            consecutive_failures = 0
      WHERE drive_id = :drive_id
     """
+)
+
+# D21: the cursor ROW is the natural mutex — nobody can drain a corpus without
+# taking it, with the same `FOR UPDATE` pattern the repo already uses in fence B.
+# NOWAIT rather than a wait: both callers are better off being told immediately.
+# The cron will tick again, and the initial sync has its own bounded retry budget
+# with backoff (D24); blocking here would only convert a fast "busy" into a slow
+# one while holding a connection.
+_LOCK_CURSOR = sa.text(
+    "SELECT drive_id FROM drive_sync_cursor WHERE drive_id = :drive_id FOR UPDATE NOWAIT"
+)
+
+# 55P03 = lock_not_available. This is the ONE code that means "somebody else is
+# draining", and it is matched by code, never by message text.
+_LOCK_NOT_AVAILABLE = "55P03"
+
+# The STOP condition of the ancestor walk. Reads `collections`, not the cache:
+# the cache says where a folder resolved LAST time, this says which folders are
+# linked RIGHT NOW. RLS scopes it to the org named by the transaction's GUC.
+_SELECT_LINKED_COLLECTION = sa.text(
+    "SELECT id::text AS id FROM collections WHERE drive_folder_id = :folder_id LIMIT 1"
 )
 
 _UPSERT_FOLDER_MAP = sa.text(
@@ -190,10 +215,48 @@ class PostgresDriveSyncRepository(DriveSyncRepositoryPort):
 
     def __init__(self, engine: AsyncEngine) -> None:
         self._engine = engine
+        self._lock_ctx: AsyncContextManager[AsyncConnection] | None = None
 
     async def _tenant_connection(self, conn: AsyncConnection, org_id: str) -> None:
         """Name the tenant for THIS transaction. SET LOCAL, never global."""
         await conn.execute(_SET_ORG, {"org": org_id})
+
+    # ---- corpus lock (D21) -------------------------------------------------- #
+
+    async def acquire_corpus_lock(self, org_id: str, drive_id: str) -> None:
+        """Hold the cursor row locked until ``release_corpus_lock``.
+
+        This is the one method whose transaction OUTLIVES the call, because a
+        row lock that ended with its transaction would not be a lock at all.
+        The scope is deliberately the DRAIN only (D21): dispatch does downloads,
+        exports and ``put_object``, and a lock spanning those would push D24's
+        retry window from seconds to minutes.
+        """
+        if self._lock_ctx is not None:
+            raise RuntimeError("acquire_corpus_lock: this repository already holds a lock")
+        ctx = self._engine.begin()
+        conn = await ctx.__aenter__()
+        try:
+            await self._tenant_connection(conn, org_id)
+            await conn.execute(_LOCK_CURSOR, {"drive_id": drive_id})
+        except sa_exc.DBAPIError as exc:
+            await ctx.__aexit__(type(exc), exc, exc.__traceback__)
+            if getattr(exc.orig, "sqlstate", None) == _LOCK_NOT_AVAILABLE:
+                raise CorpusLockUnavailable(
+                    f"another run is draining drive_id={drive_id!r}"
+                ) from exc
+            raise
+        except BaseException as exc:
+            await ctx.__aexit__(type(exc), exc, exc.__traceback__)
+            raise
+        self._lock_ctx = ctx
+
+    async def release_corpus_lock(self, org_id: str, drive_id: str) -> None:
+        """Commit the lock transaction. Releasing an unheld lock is a no-op."""
+        ctx = self._lock_ctx
+        self._lock_ctx = None
+        if ctx is not None:
+            await ctx.__aexit__(None, None, None)
 
     # ---- cursor ------------------------------------------------------------ #
 
@@ -249,6 +312,14 @@ class PostgresDriveSyncRepository(DriveSyncRepositoryPort):
             collection_id=row.collection_id,
             parent_folder_id=row.parent_folder_id,
         )
+
+    async def find_collection_for_linked_folder(self, org_id: str, folder_id: str) -> str | None:
+        async with self._engine.begin() as conn:
+            await self._tenant_connection(conn, org_id)
+            row = (
+                await conn.execute(_SELECT_LINKED_COLLECTION, {"folder_id": folder_id})
+            ).fetchone()
+        return str(row.id) if row is not None else None
 
     # ---- file state -------------------------------------------------------- #
 
