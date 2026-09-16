@@ -1,0 +1,166 @@
+"""DriveSyncRepositoryPort — persistence contract of the Drive sync state.
+
+Three concerns, one port, because they are always read and written by the same
+actor inside the same per-org transaction: the cursor of a corpus, the
+folder -> collection map, and the state of each file.
+
+WHY THIS PORT OWNS ITS TRANSACTION AND THE OTHERS DO NOT
+--------------------------------------------------------
+``SourceRepositoryPort`` receives a connection: its caller is an HTTP request
+that already owns a transaction and already set the tenant GUC. The sync has no
+request. Its caller is a cron, and the shape the design fixes (D20, tasks 1.14)
+is ONE TRANSACTION PER ORG with ``set_config('app.current_org_id', ..., true)``
+— the reconciler's two-role dance. Handing the transaction to the caller would
+make "did somebody set the GUC?" a convention to remember; here it is the
+implementation's own invariant.
+
+``list_cursors`` is the ONE cross-tenant read, and it deliberately takes no
+``org_id``: its visibility comes from the narrow Postgres policy granted to
+``mobeats_drive_sync``, not from SQL. With the app role the same call returns
+zero rows, which is the fail-closed behaviour the spec asks for.
+
+The state names here are the INTERNAL ones (tasks §0.1). The closed set the API
+publishes (``SyncStatus``) is a projection of these, resolved in the response
+serializer — not a rename.
+"""
+
+from __future__ import annotations
+
+import abc
+from dataclasses import dataclass
+from datetime import datetime
+
+# The internal file states. Kept here, next to the contract that carries them,
+# so a caller can validate without importing infrastructure or re-typing the
+# literals. Mirrors the CHECK constraint of ``drive_file_state``.
+FILE_STATES: tuple[str, ...] = (
+    "pending",
+    "ingested",
+    "suspended",
+    "removed",
+    "access_lost",
+    "tombstoned",
+)
+
+# The folder-level states (D23). Spanish because the spec names them and the
+# spec is authoritative over state names; the file states are English because
+# the spec does not name them. The mix is declared, not accidental.
+FOLDER_SYNC_STATES: tuple[str, ...] = ("pendiente", "listando", "activa")
+
+
+@dataclass(frozen=True, slots=True)
+class DriveSyncCursor:
+    """Where the change feed of one corpus stands, for one tenant."""
+
+    org_id: str
+    drive_id: str
+    page_token: str
+    last_drained_at: datetime | None = None
+    last_dispatched_at: datetime | None = None
+    consecutive_failures: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class DriveFolderMapping:
+    """One resolved edge of the ancestor cache.
+
+    ``parent_folder_id`` is what lets a moved folder invalidate its cached
+    descendants. Without the edge, a nested file keeps resolving to the old
+    collection — and therefore to the old sensitivity — indefinitely.
+    """
+
+    org_id: str
+    folder_id: str
+    collection_id: str
+    parent_folder_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DriveFileState:
+    """The row of the per-file state machine.
+
+    ``source_id`` is None while the row is ``pending``: the intention is written
+    by the drain stage before the source exists (D15).
+
+    ``suspended_from_collection_id`` records where the document came FROM. A
+    suspension never mutates ``sources.collection_id`` (that would be the
+    automatic reclassification M2, out of scope), so the lift has to compare
+    against something, and this is it.
+
+    ``relative_path`` is stored COMPLETE, classified first segment included
+    (D19). The trimming happens in the response serializer, because other
+    readers consume the same row.
+    """
+
+    org_id: str
+    drive_id: str
+    file_id: str
+    collection_id: str
+    state: str
+    relative_path: str = ""
+    source_id: str | None = None
+    content_hash: str | None = None
+    export_mime: str | None = None
+    suspended_from_collection_id: str | None = None
+
+
+class DriveSyncRepositoryPort(abc.ABC):
+    """Abstract persistence of the Drive sync state."""
+
+    @abc.abstractmethod
+    async def list_cursors(self) -> list[DriveSyncCursor]:
+        """Every cursor the caller's role is allowed to see.
+
+        Cross-tenant ONLY for ``mobeats_drive_sync``; zero rows for any other
+        role, because the tenant policy has no GUC to match against.
+        """
+        ...
+
+    @abc.abstractmethod
+    async def get_cursor(self, org_id: str, drive_id: str) -> DriveSyncCursor | None:
+        """The cursor of one corpus, read inside that org's transaction."""
+        ...
+
+    @abc.abstractmethod
+    async def create_cursor_if_absent(self, org_id: str, drive_id: str, page_token: str) -> bool:
+        """Insert the cursor only if it is not already there. Returns whether it inserted.
+
+        Never overwrites an existing token: doing so would silently discard every
+        change since the previous run. An overlap is absorbed by the hash dedupe;
+        a hole is never detected (D23).
+        """
+        ...
+
+    @abc.abstractmethod
+    async def advance_cursor(self, org_id: str, drive_id: str, page_token: str) -> None:
+        """Move the cursor forward after a SUCCESSFUL drain."""
+        ...
+
+    @abc.abstractmethod
+    async def upsert_folder_mapping(self, mapping: DriveFolderMapping) -> None:
+        """Insert or refresh one folder -> collection edge."""
+        ...
+
+    @abc.abstractmethod
+    async def get_folder_mapping(self, org_id: str, folder_id: str) -> DriveFolderMapping | None:
+        """The cached resolution of a folder, or None when it was never resolved."""
+        ...
+
+    @abc.abstractmethod
+    async def upsert_file_state(self, state: DriveFileState) -> None:
+        """Insert or update the state of one file, keyed by ``(org, drive, file)``."""
+        ...
+
+    @abc.abstractmethod
+    async def get_file_state(
+        self, org_id: str, drive_id: str, file_id: str
+    ) -> DriveFileState | None:
+        """The state of one file, or None when it was never seen."""
+        ...
+
+    @abc.abstractmethod
+    async def list_pending_file_states(
+        self, org_id: str, drive_id: str, limit: int
+    ) -> list[DriveFileState]:
+        """The files waiting to be dispatched, bounded (D15/D16)."""
+        ...

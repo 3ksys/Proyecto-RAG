@@ -1,0 +1,376 @@
+"""Integration tests: ``PostgresDriveSyncRepository`` against a real Postgres.
+
+Why integration and not unit: every property under test IS a Postgres property.
+The tenant GUC, the ``ON CONFLICT`` semantics of the cursor, and the fact that a
+write without the GUC is REFUSED by ``WITH CHECK`` cannot be observed against a
+fake — a fake would answer whatever the fake was written to answer.
+
+THE SHAPE THIS REPOSITORY DOES **NOT** FOLLOW, AND WHY
+------------------------------------------------------
+``SQLASourceRepository`` receives a connection and lets the caller own the
+transaction and the GUC, because its caller is an HTTP request that already has
+both. This one owns the engine and opens ONE TRANSACTION PER ORG with
+``set_config(..., true)``, because its caller is a cron with no request — the
+reconciler's two-role dance (design D20, tasks 1.14).
+
+THESE TESTS DO NOT RUN WITHOUT DOCKER::
+
+    KB_REQUIRE_INTEGRATION=1 uv run pytest -v \\
+        tests/integration/test_drive_sync_repository.py --no-cov
+
+Strict TDD: written BEFORE the repository existed (RED -> GREEN).
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+from typing import TYPE_CHECKING
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from mobeats_kb.infrastructure.persistence.postgres.drive_sync_repository import (
+    PostgresDriveSyncRepository,
+)
+from mobeats_kb.ports.drive_sync_repository_port import (
+    DriveFileState,
+    DriveFolderMapping,
+)
+from tests.support.postgres_endpoint import (
+    PostgresEndpoint,
+    postgres_endpoint,
+    run_alembic_upgrade,
+)
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+pytestmark = pytest.mark.integration
+
+_PG_IMAGE = "pgvector/pgvector:pg16"
+_OWNER_USER = "postgres"
+_OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
+_DB_NAME = "mobeats_kb"
+_APP_USER = "mobeats_app"
+_APP_PASSWORD = "mobeats_app_local"  # noqa: S105 - throwaway test container credential
+_SYNC_USER = "mobeats_drive_sync"
+_SYNC_PASSWORD = "drive_sync_dev"  # noqa: S105 - throwaway test container credential
+
+ORG_A = str(uuid.uuid4())
+ORG_B = str(uuid.uuid4())
+DRIVE_A = "0AFdriveA"
+DRIVE_B = "0AFdriveB"
+
+
+@pytest.fixture(scope="module")
+def pg_container() -> Iterator[PostgresEndpoint]:
+    with postgres_endpoint(
+        image=_PG_IMAGE,
+        owner_user=_OWNER_USER,
+        owner_password=_OWNER_PASSWORD,
+        db_name=_DB_NAME,
+    ) as endpoint:
+        run_alembic_upgrade(endpoint.owner_url())
+        yield endpoint
+
+
+@pytest.fixture(scope="module")
+async def seeded(pg_container: PostgresEndpoint) -> dict[str, str]:
+    """One org + one collection per tenant, and LOGIN for the sync role.
+
+    The sync role ships ``NOLOGIN`` from the migration on purpose; granting it
+    here against a throwaway container keeps the asymmetry with production
+    explicit instead of accidental.
+    """
+    created: dict[str, str] = {}
+    engine = create_async_engine(pg_container.owner_url())
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text(f"ALTER ROLE {_SYNC_USER} LOGIN PASSWORD '{_SYNC_PASSWORD}'")  # noqa: S608
+        )
+    for org_id, label in ((ORG_A, "a"), (ORG_B, "b")):
+        collection_id = str(uuid.uuid4())
+        source_id = str(uuid.uuid4())
+        created[f"collection_{label}"] = collection_id
+        created[f"source_{label}"] = source_id
+        async with engine.begin() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+            )
+            await conn.execute(
+                sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT DO NOTHING"),
+                {"id": org_id, "n": f"Org {label.upper()}"},
+            )
+            await conn.execute(
+                sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
+                {"id": collection_id, "org": org_id, "n": f"Folder {label.upper()}"},
+            )
+            # A REAL source row, because `drive_file_state.source_id` carries a
+            # COMPOSITE FK into `sources(id, org_id)`. A random uuid here fails
+            # the constraint — which is the constraint doing its job, and is how
+            # this fixture earned its existence.
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
+                    "VALUES (:id, :org, :coll, :n, 'google_drive')"
+                ),
+                {"id": source_id, "org": org_id, "coll": collection_id, "n": f"acta-{label}.docx"},
+            )
+    await engine.dispose()
+    return created
+
+
+@pytest.fixture
+async def app_engine(pg_container: PostgresEndpoint) -> AsyncEngine:
+    engine = create_async_engine(
+        pg_container.async_url(_APP_USER, _APP_PASSWORD), poolclass=sa.pool.NullPool
+    )
+    yield engine
+    await engine.dispose()
+
+
+@pytest.fixture
+async def sync_engine(pg_container: PostgresEndpoint, seeded: dict[str, str]) -> AsyncEngine:
+    assert seeded  # the role only has LOGIN after the seed fixture ran
+    engine = create_async_engine(
+        pg_container.async_url(_SYNC_USER, _SYNC_PASSWORD), poolclass=sa.pool.NullPool
+    )
+    yield engine
+    await engine.dispose()
+
+
+@pytest.fixture
+def repo(app_engine: AsyncEngine) -> PostgresDriveSyncRepository:
+    return PostgresDriveSyncRepository(app_engine)
+
+
+async def test_create_cursor_if_absent_is_idempotent_and_keeps_the_first_token(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str]
+) -> None:
+    """D23: the token is taken BEFORE the listing, with ``ON CONFLICT DO NOTHING``.
+
+    The second call MUST NOT overwrite the token. Overwriting would mean a
+    re-triggered initial sync silently discards every change that arrived since
+    the first one — a hole in the feed, and a hole is exactly what D23 exists to
+    prevent (an overlap is absorbed; a hole is never detected).
+    """
+    assert seeded
+    created_first = await repo.create_cursor_if_absent(ORG_A, DRIVE_A, "token-1")
+    created_again = await repo.create_cursor_if_absent(ORG_A, DRIVE_A, "token-2")
+
+    assert created_first is True
+    assert created_again is False
+
+    cursor = await repo.get_cursor(ORG_A, DRIVE_A)
+    assert cursor is not None
+    assert cursor.page_token == "token-1"
+    assert cursor.consecutive_failures == 0
+
+
+async def test_advance_cursor_moves_only_the_org_it_names(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str]
+) -> None:
+    """One transaction per org: advancing A cannot touch B.
+
+    Both orgs deliberately hold a cursor for a DIFFERENT drive id, so the only
+    thing separating them is the tenant scoping — not a coincidental id mismatch.
+    """
+    assert seeded
+    await repo.create_cursor_if_absent(ORG_A, DRIVE_A, "a-1")
+    await repo.create_cursor_if_absent(ORG_B, DRIVE_B, "b-1")
+
+    await repo.advance_cursor(ORG_A, DRIVE_A, "a-2")
+
+    cursor_a = await repo.get_cursor(ORG_A, DRIVE_A)
+    cursor_b = await repo.get_cursor(ORG_B, DRIVE_B)
+    assert cursor_a is not None
+    assert cursor_b is not None
+    assert cursor_a.page_token == "a-2"
+    assert cursor_a.last_drained_at is not None
+    assert cursor_b.page_token == "b-1"
+    assert cursor_b.last_drained_at is None
+
+
+async def test_list_cursors_is_cross_tenant_only_for_the_sync_role(
+    repo: PostgresDriveSyncRepository,
+    sync_engine: AsyncEngine,
+    seeded: dict[str, str],
+) -> None:
+    """D20: the sweep sees every tenant's cursor and NOTHING else.
+
+    Two engines, one repository class. The app role reads the same statement
+    with no GUC and gets ZERO — that negative half is the whole point: the
+    cross-tenant power comes from the ROLE's narrow policy, not from the SQL.
+    """
+    assert seeded
+    await repo.create_cursor_if_absent(ORG_A, DRIVE_A, "a-1")
+    await repo.create_cursor_if_absent(ORG_B, DRIVE_B, "b-1")
+
+    swept = await PostgresDriveSyncRepository(sync_engine).list_cursors()
+    assert {(c.org_id, c.drive_id) for c in swept} == {(ORG_A, DRIVE_A), (ORG_B, DRIVE_B)}
+
+    assert await repo.list_cursors() == []
+
+
+async def test_upsert_file_state_updates_the_same_row_instead_of_duplicating(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str]
+) -> None:
+    """``(org, drive, file)`` is the identity — correspondence is by ``file_id``.
+
+    A rename in Drive MUST land on the existing row, never create a second one
+    (spec ``reingestion``). Asserting the state CHANGED as well as the count
+    staying at one is what separates a real upsert from a silent no-op.
+    """
+    source_id = seeded["source_a"]
+    await repo.upsert_file_state(
+        DriveFileState(
+            org_id=ORG_A,
+            drive_id=DRIVE_A,
+            file_id="file-1",
+            collection_id=seeded["collection_a"],
+            state="pending",
+            relative_path="Confidencial/acta.docx",
+        )
+    )
+    await repo.upsert_file_state(
+        DriveFileState(
+            org_id=ORG_A,
+            drive_id=DRIVE_A,
+            file_id="file-1",
+            collection_id=seeded["collection_a"],
+            state="ingested",
+            relative_path="Confidencial/acta-renombrada.docx",
+            content_hash="sha256:abc",
+            source_id=source_id,
+        )
+    )
+
+    stored = await repo.get_file_state(ORG_A, DRIVE_A, "file-1")
+    assert stored is not None
+    assert stored.state == "ingested"
+    assert stored.content_hash == "sha256:abc"
+    assert stored.relative_path == "Confidencial/acta-renombrada.docx"
+    assert stored.source_id == source_id
+
+    pending = await repo.list_pending_file_states(ORG_A, DRIVE_A, limit=10)
+    assert pending == []
+
+
+async def test_file_state_of_one_org_is_invisible_to_another(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str]
+) -> None:
+    """The per-org transaction is the isolation, and it is enforced by RLS.
+
+    Same ``file_id`` in both tenants on purpose: if the repository ever dropped
+    the GUC, this test would read org B's row while looking green on identity.
+    """
+    await repo.upsert_file_state(
+        DriveFileState(
+            org_id=ORG_A,
+            drive_id=DRIVE_A,
+            file_id="shared-name",
+            collection_id=seeded["collection_a"],
+            state="ingested",
+            relative_path="a.docx",
+        )
+    )
+    await repo.upsert_file_state(
+        DriveFileState(
+            org_id=ORG_B,
+            drive_id=DRIVE_A,
+            file_id="shared-name",
+            collection_id=seeded["collection_b"],
+            state="suspended",
+            relative_path="b.docx",
+        )
+    )
+
+    from_a = await repo.get_file_state(ORG_A, DRIVE_A, "shared-name")
+    from_b = await repo.get_file_state(ORG_B, DRIVE_A, "shared-name")
+    assert from_a is not None
+    assert from_b is not None
+    assert (from_a.state, from_a.relative_path) == ("ingested", "a.docx")
+    assert (from_b.state, from_b.relative_path) == ("suspended", "b.docx")
+
+
+async def test_list_pending_file_states_returns_only_this_org_and_this_drive(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str]
+) -> None:
+    """The dispatch stage (D15) reads pendings, bounded and tenant-scoped.
+
+    Three rows are seeded that MUST NOT come back — an ingested one, another
+    org's, and another drive's — so a query that forgot any one of the three
+    filters fails instead of passing on a coincidence.
+    """
+    await repo.upsert_file_state(
+        DriveFileState(
+            org_id=ORG_A,
+            drive_id=DRIVE_A,
+            file_id="wanted",
+            collection_id=seeded["collection_a"],
+            state="pending",
+            relative_path="w.docx",
+        )
+    )
+    await repo.upsert_file_state(
+        DriveFileState(
+            org_id=ORG_A,
+            drive_id=DRIVE_A,
+            file_id="already-done",
+            collection_id=seeded["collection_a"],
+            state="ingested",
+            relative_path="d.docx",
+        )
+    )
+    await repo.upsert_file_state(
+        DriveFileState(
+            org_id=ORG_A,
+            drive_id=DRIVE_B,
+            file_id="other-drive",
+            collection_id=seeded["collection_a"],
+            state="pending",
+            relative_path="o.docx",
+        )
+    )
+    await repo.upsert_file_state(
+        DriveFileState(
+            org_id=ORG_B,
+            drive_id=DRIVE_A,
+            file_id="other-org",
+            collection_id=seeded["collection_b"],
+            state="pending",
+            relative_path="x.docx",
+        )
+    )
+
+    pending = await repo.list_pending_file_states(ORG_A, DRIVE_A, limit=10)
+
+    assert [row.file_id for row in pending] == ["wanted"]
+
+
+async def test_folder_mapping_roundtrip_is_scoped_to_its_org(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str]
+) -> None:
+    """The ancestor cache resolves a folder to a collection, per tenant.
+
+    ``parent_folder_id`` is stored because it is the edge that lets a moved
+    folder invalidate its cached descendants; without it a nested file keeps
+    resolving to the old sensitivity forever.
+    """
+    await repo.upsert_folder_mapping(
+        DriveFolderMapping(
+            org_id=ORG_A,
+            folder_id="folder-x",
+            collection_id=seeded["collection_a"],
+            parent_folder_id="folder-root",
+        )
+    )
+
+    mapped = await repo.get_folder_mapping(ORG_A, "folder-x")
+    assert mapped is not None
+    assert mapped.collection_id == seeded["collection_a"]
+    assert mapped.parent_folder_id == "folder-root"
+
+    assert await repo.get_folder_mapping(ORG_B, "folder-x") is None
