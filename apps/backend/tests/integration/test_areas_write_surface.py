@@ -1196,6 +1196,408 @@ def test_put_folder_link_degrades_to_a_warning_when_validation_is_not_enforced(
 
 
 # ---------------------------------------------------------------------------
+# api-endpoints §vincular-una-carpeta-encola-su-sincronizacion-inicial
+# (clúster C, unidades 2.6 – 2.9)
+# ---------------------------------------------------------------------------
+
+
+def _seed_ingested_source(owner_engine: AsyncEngine, *, org_id: str, collection_id: str) -> str:
+    """Siembra una fuente YA ingerida con un chunk activo, como la dejaria el
+    pipeline. Sirve para afirmar lo que el re-vinculo NO hace."""
+    source_id = str(uuid.uuid4())
+
+    async def _seed() -> None:
+        async with owner_engine.begin() as conn:
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type, status) "
+                    "VALUES (:id, :org, :coll, :n, 'google_drive', 'completed')"
+                ),
+                {"id": source_id, "org": org_id, "coll": collection_id, "n": "acta-previa.docx"},
+            )
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO chunks "
+                    "(id, org_id, collection_id, source_id, text, source_type, chunk_index) "
+                    "VALUES (:id, :org, :coll, :src, :t, 'google_drive', 0)"
+                ),
+                {
+                    "id": str(uuid.uuid4()),
+                    "org": org_id,
+                    "coll": collection_id,
+                    "src": source_id,
+                    "t": "contenido ya ingerido",
+                },
+            )
+
+    asyncio.run(_seed())
+    return source_id
+
+
+def _count_active_chunks(owner_engine: AsyncEngine, source_id: str) -> int:
+    async def _count() -> int:
+        async with owner_engine.begin() as conn:
+            return int(
+                (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT COUNT(*) FROM chunks "
+                            "WHERE source_id = :src AND deleted_at IS NULL"
+                        ),
+                        {"src": source_id},
+                    )
+                ).scalar_one()
+            )
+
+    return asyncio.run(_count())
+
+
+def test_put_folder_link_enqueues_the_initial_sync_on_success(make_client: Any) -> None:
+    """spec api-endpoints §vincular-una-carpeta-encola-su-sincronizacion-inicial.
+
+    Sin este encolado, vincular una carpeta no produce ningun efecto observable
+    hasta el proximo tick del cron, y el Admin no puede distinguir "funciono y
+    todavia no corrio" de "no funciono".
+    """
+    queue = _RecordingQueue()
+    client = make_client(
+        (_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), queue=queue, sync_enabled=True
+    )
+    area = client.post("/areas", json={"name": "Encola La Inicial"}, headers=_BEARER).json()
+
+    resp = client.put(
+        f"/areas/{area['id']}/folders/C/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/con-sync"},
+        headers=_BEARER,
+    )
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+
+    assert len(queue.enqueued) == 1, "MUST encolarse EXACTAMENTE un job, no cero y no dos"
+    task_name, payload = queue.enqueued[0]
+    assert task_name == "initial_sync"
+    assert payload["collection_id"] == resp.json()["id"]
+    assert payload["org_id"], "el payload MUST llevar contexto de tenant (design §4.3)"
+
+
+def test_put_folder_link_enqueues_nothing_when_validation_fails(make_client: Any) -> None:
+    """``Un link rechazado MUST NOT encolar nada -- ni un job que despues falle,
+    ni uno que se cancele: cero jobs.``"""
+    queue = _RecordingQueue()
+    client = make_client(
+        (_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT),
+        drive=_FakeDrivePort(error=DriveAccessDenied("403 desde Drive")),
+        queue=queue,
+        sync_enabled=True,
+    )
+    area = client.post("/areas", json={"name": "No Encola Si Falla"}, headers=_BEARER).json()
+
+    resp = client.put(
+        f"/areas/{area['id']}/folders/C/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/sin-acceso"},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+    assert queue.enqueued == [], "cero jobs, no un job que despues se cancela"
+
+
+def test_initial_sync_job_never_sees_the_folder_without_resolved_identity(
+    make_client: Any, write_owner_url: str, owner_engine: AsyncEngine
+) -> None:
+    """``El job MUST NOT poder observar la carpeta sin su identidad resuelta.``
+
+    El instrumento es una cola que LEE LA FILA en el instante del encolado, con
+    su propia conexion. Es la unica forma de observar el orden real: una
+    asercion post-hoc sobre la fila veria el estado final y pasaria igual si el
+    encolado hubiera ocurrido ANTES del commit.
+
+    Una conexion distinta es parte del instrumento, no un detalle: si el
+    encolado corriera dentro de la transaccion del UPDATE, esta lectura NO
+    veria la identidad --todavia sin commitear-- y el test caeria.
+    """
+    seen: dict[str, Any] = {}
+
+    class _ReadingQueue(QueuePort):
+        async def enqueue(
+            self, task_name: str, payload: dict[str, Any], queue: str = "default"
+        ) -> str:
+            engine = create_async_engine(write_owner_url, poolclass=sa.pool.NullPool)
+            try:
+                async with engine.begin() as conn:
+                    row = (
+                        await conn.execute(
+                            sa.text(
+                                "SELECT drive_id, drive_folder_id, drive_sync_state "
+                                "FROM collections WHERE id = :id"
+                            ),
+                            {"id": payload["collection_id"]},
+                        )
+                    ).first()
+                seen["drive_id"] = row.drive_id if row is not None else None
+                seen["drive_folder_id"] = row.drive_folder_id if row is not None else None
+                seen["drive_sync_state"] = row.drive_sync_state if row is not None else None
+            finally:
+                await engine.dispose()
+            return "job-1"
+
+        async def get_status(self, job_id: str) -> dict[str, Any]:
+            return {"job_id": job_id, "status": "queued"}
+
+    client = make_client(
+        (_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT),
+        queue=_ReadingQueue(),
+        sync_enabled=True,
+    )
+    area = client.post("/areas", json={"name": "Job Ve Identidad"}, headers=_BEARER).json()
+
+    resp = client.put(
+        f"/areas/{area['id']}/folders/C/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/visible"},
+        headers=_BEARER,
+    )
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+
+    assert seen, "el job MUST haberse encolado"
+    assert seen["drive_id"] == _FAKE_TARGET.drive_id
+    assert seen["drive_folder_id"] == _FAKE_TARGET.folder_id
+    assert seen["drive_sync_state"] == "pendiente"
+
+
+def test_put_folder_link_keeps_the_link_when_enqueueing_fails(
+    make_client: Any, owner_engine: AsyncEngine
+) -> None:
+    """``Un fallo del encolado MUST NOT revertir el vinculo ni convertir la
+    respuesta en error. Perder el atajo MUST NOT perder el vinculo.``
+
+    La carpeta queda `pendiente` y el cron la recoge en su siguiente corrida:
+    el encolado es un ATAJO sobre un backstop que ya existe, no el unico camino.
+    """
+    queue = _RecordingQueue(fail=True)
+    client = make_client(
+        (_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), queue=queue, sync_enabled=True
+    )
+    area = client.post("/areas", json={"name": "Cola Caida"}, headers=_BEARER).json()
+
+    resp = client.put(
+        f"/areas/{area['id']}/folders/C/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/cola-caida"},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    row = _read_folder_row(owner_engine, resp.json()["id"])
+    assert row.drive_link == "https://drive.google.com/drive/folders/cola-caida"
+    assert row.drive_id == _FAKE_TARGET.drive_id
+    assert row.drive_sync_state == "pendiente", (
+        "la carpeta MUST quedar pendiente para que el cron la recoja"
+    )
+
+
+def test_relinking_the_same_folder_enqueues_again_without_reingesting(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+) -> None:
+    """``Re-vincular MUST encolar de nuevo, incluso si la identidad no cambio.``
+
+    ALCANCE DECLARADO: este test cubre la mitad que el `PUT` puede fallar --que
+    re-vincular encola otra vez y que el endpoint no toca por su cuenta nada ya
+    ingerido--. La otra mitad del scenario ("al ejecutarse no reingesta ninguna
+    fuente ni soft-deletea ningun chunk") es del MOTOR, que no existe hasta el
+    clúster D, y la verifica el dedupe por hash de la unidad 2.24. Se dice aca y
+    no se simula: un test que fingiera ejecutar el job estaria afirmando una
+    conducta que todavia nadie escribio.
+    """
+    queue = _RecordingQueue()
+    client = make_client(
+        (_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), queue=queue, sync_enabled=True
+    )
+    area = client.post("/areas", json={"name": "Re Vincular Igual"}, headers=_BEARER).json()
+    link = "https://drive.google.com/drive/folders/la-misma"
+
+    first = client.put(
+        f"/areas/{area['id']}/folders/C/link", json={"drive_link": link}, headers=_BEARER
+    )
+    assert first.status_code == 200, f"setup failed: {first.text}"
+    collection_id = first.json()["id"]
+    source_id = _seed_ingested_source(owner_engine, org_id=seeded_org, collection_id=collection_id)
+
+    second = client.put(
+        f"/areas/{area['id']}/folders/C/link", json={"drive_link": link}, headers=_BEARER
+    )
+
+    assert second.status_code == 200, f"Expected 200, got {second.status_code}: {second.text}"
+    assert len(queue.enqueued) == 2, (
+        "re-vincular es una accion explicita del Admin: MUST encolar de nuevo "
+        "aunque la identidad resuelta no haya cambiado"
+    )
+    assert _count_active_chunks(owner_engine, source_id) == 1, (
+        "el PUT MUST NOT soft-deletear nada: la suspension es una decision del motor"
+    )
+
+
+def test_relinking_to_a_different_folder_keeps_the_previously_ingested_content(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+) -> None:
+    """``El contenido ya ingerido desde la carpeta anterior MUST NOT borrarse por
+    el re-vinculo.``
+
+    Es la contracara de la politica R2: cambiar de carpeta es una decision de
+    gobierno, no una orden de destruir el corpus que ya se ingirio.
+    """
+    drive = _FakeDrivePort()
+    client = make_client(
+        (_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), drive=drive, sync_enabled=False
+    )
+    area = client.post("/areas", json={"name": "Re Vincular Otra"}, headers=_BEARER).json()
+    first = client.put(
+        f"/areas/{area['id']}/folders/C/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/la-vieja"},
+        headers=_BEARER,
+    )
+    assert first.status_code == 200, f"setup failed: {first.text}"
+    collection_id = first.json()["id"]
+    source_id = _seed_ingested_source(owner_engine, org_id=seeded_org, collection_id=collection_id)
+
+    otra = DriveTarget(drive_id="0AOtraUnidad", folder_id="otroFolderId", name="Otra")
+    client2 = make_client(
+        (_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), drive=_FakeDrivePort(target=otra)
+    )
+    second = client2.put(
+        f"/areas/{area['id']}/folders/C/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/la-nueva"},
+        headers=_BEARER,
+    )
+
+    assert second.status_code == 200, f"Expected 200, got {second.status_code}: {second.text}"
+    row = _read_folder_row(owner_engine, collection_id)
+    assert row.drive_folder_id == otra.folder_id, "la identidad MUST apuntar a la carpeta nueva"
+    assert _count_active_chunks(owner_engine, source_id) == 1, (
+        "lo ingerido desde la carpeta anterior sigue consultable"
+    )
+
+
+def test_no_folder_has_a_link_without_resolved_drive_identity(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+) -> None:
+    """spec areas-folders-levels §una-carpeta-vinculada-tiene-identidad-de-drive-resuelta.
+
+    ALCANCE DECLARADO: el barrido se hace sobre las carpetas de ESTA
+    organizacion y bajo la configuracion NORMATIVA POR DEFECTO
+    (`DRIVE_LINK_VALIDATION_ENFORCED` encendido). La invariante NO puede
+    afirmarse sobre toda fila de `collections` del sistema, y no por un
+    descuido: D13 decide explicitamente NO backfillear los links preexistentes
+    --requeriria red dentro de una migracion-- y define
+    `drive_link IS NOT NULL AND drive_id IS NULL` como el estado *vinculado
+    legacy, no sincronizable*. El scenario del delta, leido al pie de la letra,
+    contradice a D13; la contradiccion esta reportada en apply-progress y aca se
+    fija lo que SI es cierto y load-bearing: ninguna carpeta vinculada POR ESTE
+    ENDPOINT queda sin identidad.
+    """
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT))
+    area = client.post("/areas", json={"name": "Sin Zona Gris"}, headers=_BEARER).json()
+    for code in ("P", "R", "C"):
+        resp = client.put(
+            f"/areas/{area['id']}/folders/{code}/link",
+            json={"drive_link": f"https://drive.google.com/drive/folders/{code}"},
+            headers=_BEARER,
+        )
+        assert resp.status_code == 200, f"setup failed for {code}: {resp.text}"
+
+    async def _scan() -> list[Any]:
+        async with owner_engine.begin() as conn:
+            return list(
+                (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT id FROM collections WHERE org_id = :org "
+                            "AND drive_link IS NOT NULL "
+                            "AND (drive_id IS NULL OR drive_folder_id IS NULL)"
+                        ),
+                        {"org": seeded_org},
+                    )
+                ).all()
+            )
+
+    assert asyncio.run(_scan()) == [], (
+        "MUST NOT existir el estado intermedio 'tiene link pero no se sabe si sirve'"
+    )
+
+
+def test_folders_linked_count_counts_only_verified_links(make_client: Any) -> None:
+    """spec areas-folders-levels: ``el conteo cuenta solo las verificadas``.
+
+    El conteo sigue siendo `drive_link IS NOT NULL` y NO se toco: es correcto
+    por construccion desde que un link rechazado ya no llega a persistirse. El
+    test fija esa consecuencia --que es la que se puede romper-- en vez del
+    predicado, que es un detalle de implementacion.
+    """
+    client = make_client(
+        (_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT),
+        drive=_FakeDrivePort(error=DriveAccessDenied("403 desde Drive")),
+    )
+    area = client.post("/areas", json={"name": "Conteo Verificado"}, headers=_BEARER).json()
+
+    rechazado = client.put(
+        f"/areas/{area['id']}/folders/C/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/sin-acceso"},
+        headers=_BEARER,
+    )
+    assert rechazado.status_code == 422, f"Expected 422, got {rechazado.text}"
+
+    catalogo = client.get("/areas", headers=_BEARER).json()
+    tech = next(a for a in catalogo["areas"] if a["id"] == area["id"])
+    assert tech["folders_linked_count"] == 0, (
+        "una carpeta cuyo vinculo fue rechazado MUST NOT contar como vinculada"
+    )
+
+
+def test_unlinking_a_folder_keeps_the_already_ingested_content(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+) -> None:
+    """spec areas-folders-levels: ``desvincular no destruye el contenido ya ingerido``.
+
+    ALCANCE DECLARADO: **no existe ninguna operacion de desvinculacion** en el
+    sistema --ni endpoint, ni control de UI, ni tarea entre las 82 del ciclo que
+    la cree-- (verificado por grep sin `head` sobre `apps/`). El delta norma una
+    operacion inexistente; esta reportado en apply-progress.
+
+    Lo que SI se puede verificar, y es la mitad load-bearing del requirement, es
+    que **nada cascadea** de `collections` hacia el contenido ingerido: limpiar
+    link e identidad no arrastra fuentes ni chunks. Por eso la desvinculacion se
+    hace a nivel fila. Si manana se agrega el endpoint, esta invariante ya esta
+    fijada y el endpoint solo tiene que respetarla.
+    """
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT))
+    area = client.post("/areas", json={"name": "Desvincular"}, headers=_BEARER).json()
+    linked = client.put(
+        f"/areas/{area['id']}/folders/C/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/a-desvincular"},
+        headers=_BEARER,
+    )
+    assert linked.status_code == 200, f"setup failed: {linked.text}"
+    collection_id = linked.json()["id"]
+    source_id = _seed_ingested_source(owner_engine, org_id=seeded_org, collection_id=collection_id)
+
+    async def _unlink() -> None:
+        async with owner_engine.begin() as conn:
+            await conn.execute(
+                sa.text(
+                    "UPDATE collections SET drive_link = NULL, drive_id = NULL, "
+                    "drive_folder_id = NULL, drive_link_verified_at = NULL, "
+                    "drive_sync_state = NULL WHERE id = :id"
+                ),
+                {"id": collection_id},
+            )
+
+    asyncio.run(_unlink())
+
+    row = _read_folder_row(owner_engine, collection_id)
+    assert row.drive_link is None and row.drive_id is None, "link e identidad se limpian JUNTOS"
+    assert _count_active_chunks(owner_engine, source_id) == 1, (
+        "desvincular MUST NOT borrar ni purgar el contenido ya ingerido"
+    )
+
+
+# ---------------------------------------------------------------------------
 # GET /areas — folders_linked_count (agregado por A-BE, api-endpoints
 # §get-areas-catalogo-asignable-con-niveles-y-subareas)
 # ---------------------------------------------------------------------------
