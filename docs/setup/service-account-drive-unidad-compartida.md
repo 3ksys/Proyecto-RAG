@@ -283,6 +283,25 @@ string con lo que Tekiio configuró resuelve el 90 % de los casos.
 | `[2/4] FALLÓ … Unable to acquire impersonated credentials` + `SERVICE_DISABLED` / `iamcredentials.googleapis.com` | **El intercambio AWS → Google ya funcionó** (pool, proveedor y mapping probados). Falta habilitar la IAM Service Account Credentials API (1.2). Esperar unos minutos tras habilitarla y reintentar |
 | `[2/4] FALLÓ … Unable to acquire impersonated credentials` + `PERMISSION_DENIED` sin `SERVICE_DISABLED` | El binding de 3.3 no matchea el `member` impreso en `[1/4]` — comparar con la salida de 3.3-bis |
 | `[2/4] FALLÓ` sin mención a `iamcredentials` | El primer salto falló: número de proyecto, pool o provider mal, o el mapping no define `attribute.aws_role` |
+
+### Resultado en dev — VERIFICADO el 2026-09-16
+
+Tres intentos desde CloudShell, y los dos fallos fueron **del runbook**, no de Tekiio:
+
+| Intento | Resultado | Causa |
+|---|---|---|
+| 1 | `deployments.apps "mobeats-kb-api" not found` | Faltaba `-n mobeats-kb-dev` en el comando |
+| 2 | `[1/4]` OK, `[2/4]` `SERVICE_DISABLED` sobre `iamcredentials.googleapis.com` | La Fase 1.2 no pedía habilitar esa API |
+| 3 | **`[1/4]` → `[4/4]` OK** | — |
+
+Salida del tercero: identidad `assumed-role/mobeats-kb-dev-backend-irsa`, token de Google
+impersonando `kb-drive-reader@account-unidad-compartida.iam.gserviceaccount.com`, unidad
+`KB - prueba` visible, **3 ítems listados** (dos `.docx`, un `.pdf`). Cero claves en ningún lado.
+
+**Lo que esta corrida NO ejercitó:** la unidad de prueba no tenía archivos nativos de Google
+(Docs/Sheets/Slides). Esos no se descargan crudos ni tienen `md5Checksum` — van por `files.export`
+— y ese camino sigue sin probar. Conviene que Tekiio suba un Google Doc a la unidad de prueba antes
+de que el adapter real lo necesite.
 | `[3/4] drives.get → HTTP 404` | `DRIVE_ID` incorrecto, o la SA no ve esa unidad (Drive devuelve 404 también por no-acceso) |
 | `[3/4] drives.get → HTTP 403` + `accessNotConfigured` | Falta habilitar la Drive API (1.2) |
 | `[3/4] drives.get → HTTP 403` | La SA no es miembro de la unidad (Fase 2) o falta el scope `drive.readonly` |
