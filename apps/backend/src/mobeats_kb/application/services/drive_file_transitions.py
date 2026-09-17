@@ -21,6 +21,13 @@ module and the engine loses suspension, it does not break.
 
 THE THIRD VERDICT IS THE ONE THAT SAVES DATA
 ---------------------------------------------
+A THIRD DECISION LIVES HERE, AND IT IS NOT ABOUT CONTENT
+--------------------------------------------------------
+``hash_to_carry`` decides whether a row keeps the dedupe key that lets the
+dispatcher skip a reingestion. It is in this module for the same reason as the
+other two: getting it wrong takes a document out of retrieval for ever while
+every state keeps claiming it is fine.
+
 ``UNDETERMINED`` exists because 5xx, a timeout or a quota answer is not a
 negative answer. Without it, a transient Drive outage turns into a deletion:
 every branch would have to fall into "gone" or "access lost", and "gone" is the
@@ -44,9 +51,12 @@ from mobeats_kb.ports.drive_port import (
 #: the feed MUST NOT resurrect it (design §D9, rule 3).
 LIVE_STATES: tuple[str, ...] = ("pending", "ingested", "suspended", "removed", "access_lost")
 
-#: The states whose chunks are ALREADY out of retrieval, because reaching them
-#: ran ``soft_delete_active_chunks`` + ``delete_by_term``.
-CUT_STATES: tuple[str, ...] = ("removed", "suspended")
+#: The ONE state in which a row's chunks are certainly LIVE in retrieval. It is
+#: an allow-list, and the direction matters more than the contents — see
+#: ``hash_to_carry``. It replaced ``CUT_STATES``, a deny-list of the states whose
+#: chunks had already been cut, which was wrong by omission: ``access_lost`` is
+#: reachable FROM a cut state and was not in it.
+INGESTED_STATE = "ingested"
 
 #: "It is gone from Drive". Named because two different signals reach it — a 404
 #: and a file found in the bin — and both must write the SAME state.
@@ -206,16 +216,29 @@ def hash_to_carry(*, previous_state: str, content_hash: str | None) -> str | Non
     leave the document permanently out of retrieval — with every state saying it
     is fine.
 
-    Dropping the hash costs one re-export and one re-embedding of a document a
-    human explicitly brought back. That is the cheap side of the trade.
+    IT IS AN ALLOW-LIST OF ONE STATE, AND THAT SHAPE IS THE FIX (review C-7).
+    The first version enumerated the states whose chunks were already cut and
+    carried the hash in every other one. A deny-list fails in the expensive
+    direction: forgetting one cut state loses a document from retrieval for
+    ever, silently. And one WAS forgotten — ``access_lost`` is reachable FROM a
+    cut state, keeps its ``content_hash``, and needs no edit of the file to be
+    re-reported: any event carrying the same exported bytes (a rename, a
+    re-save) is enough. ``ingested`` is the only state in which the chunks are
+    certainly alive, so it is the only one the hash may travel out of.
+
+    THE PRICE, STATED SO NOBODY "FIXES" IT BACK: a file reported twice by the
+    feed before its first dispatch goes ``pending`` -> ``pending`` and drops a
+    hash that was still valid, so identical bytes are re-exported and
+    re-embedded once. That is the cheap side of the trade, and it is the side
+    this function is deliberately wrong on.
 
     Args:
         previous_state: the state the row is leaving.
         content_hash: the hash recorded by the last ingestion.
 
     Returns:
-        None when the previous state had its chunks cut, the hash otherwise.
+        The hash only when the row is leaving ``ingested``; None otherwise.
     """
-    if previous_state in CUT_STATES:
+    if previous_state != INGESTED_STATE:
         return None
     return content_hash

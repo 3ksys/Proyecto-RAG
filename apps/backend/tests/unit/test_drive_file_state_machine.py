@@ -28,6 +28,7 @@ from mobeats_kb.application.services.drive_file_transitions import (
     GONE,
     UNDETERMINED,
     classify_removed_signal,
+    hash_to_carry,
 )
 from mobeats_kb.ports.drive_port import (
     ChangePage,
@@ -981,3 +982,133 @@ def test_the_sync_writer_port_cannot_express_a_destructive_delete() -> None:
         "repoint_drive_source",
         "soft_delete_source_chunks",
     }
+
+
+# --------------------------------------------------------------------------- #
+# Correccion del review 4R — C-7: el registro de que los chunks se cortaron
+# --------------------------------------------------------------------------- #
+
+THIRD_FOLDER = "folder-tercero"
+
+
+def test_the_hash_travels_only_out_of_ingested() -> None:
+    """`hash_to_carry` es una LISTA BLANCA de un solo estado, no una lista negra.
+
+    La version anterior enumeraba los estados CORTADOS (`removed`, `suspended`)
+    y llevaba el hash en todos los demas. Esa forma falla en la direccion cara:
+    olvidarse de un estado cortado hace que el despacho tome la rama "mismos
+    bytes, nada que hacer" sobre un documento cuyos chunks ya no existen, y lo
+    deja fuera del retrieval PARA SIEMPRE publicando `synced`. `access_lost` era
+    exactamente ese olvido, porque se alcanza DESDE un estado cortado.
+
+    `ingested` es el unico estado donde los chunks estan vivos con certeza, asi
+    que es el unico del que el hash puede viajar. Equivocarse ahora cuesta una
+    reingesta de bytes identicos, que es la direccion barata.
+    """
+    for previous in ("pending", "suspended", "removed", "access_lost", "tombstoned"):
+        assert hash_to_carry(previous_state=previous, content_hash="h") is None, (
+            f"un hash que sobrevive a `{previous}` puede saltear una reingesta necesaria"
+        )
+    assert hash_to_carry(previous_state="ingested", content_hash="h") == "h"
+    assert hash_to_carry(previous_state="ingested", content_hash=None) is None
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_lost_access_comes_back_into_retrieval_when_access_returns() -> None:
+    """El viaje completo del defecto C-7, sin que el archivo se edite.
+
+    La fila sale de `suspended` (chunks CORTADOS) hacia `access_lost` por un 403.
+    Cuando el acceso vuelve, el feed la reporta con los MISMOS bytes exportados
+    —alcanza un rename o un re-guardado, no hace falta editar nada—. Con el hash
+    conservado, el despacho concluye "mismos bytes, nada que hacer", marca la
+    fila `ingested` y el documento queda fuera del retrieval indefinidamente
+    mientras la proyeccion publica `synced`.
+
+    La asercion que separa las dos implementaciones es el ENCOLADO: un documento
+    cuyos chunks se cortaron tiene que volver a ingerirse, no a declararse al dia.
+    """
+    contenido = b"el acuerdo, sin un byte de diferencia"
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    _ingested_file(repository, writer, state="access_lost")
+    repository.file_states[(ORG, DRIVE, "f1")] = replace(
+        repository.file_states[(ORG, DRIVE, "f1")],
+        content_hash=hashlib.sha256(contenido).hexdigest(),
+    )
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    drive.pages = _moved_feed(LINKED_FOLDER)
+    drive.files["f1"] = doc("f1", "acuerdo.docx", parent=LINKED_FOLDER)
+    drive.content["f1"] = contenido
+    queue = FakeQueue()
+
+    await build_use_case(
+        drive=drive, repository=repository, writer=writer, queue=queue, storage=FakeStorage()
+    ).run(ORG, DRIVE)
+
+    assert [nombre for nombre, _ in queue.enqueued] == ["ingest_source"], (
+        "los chunks estaban cortados: el documento MUST reingerirse, no declararse al dia"
+    )
+    assert queue.enqueued[0][1]["source_id"] == SOURCE_ID
+    estado = repository.file_states[(ORG, DRIVE, "f1")]
+    assert estado.state == "ingested"
+    assert estado.content_hash == hashlib.sha256(contenido).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_a_second_suspension_keeps_the_collection_the_chunks_belong_to() -> None:
+    """`suspended_from_collection_id` es el ORIGEN, y solo se escribe una vez.
+
+    La variante de segundo orden de C-7. `_suspend` escribia
+    `suspended_from = existing.collection_id`, que para una fila que YA venia
+    suspendida es el DESTINO de la suspension anterior, no donde viven los
+    chunks. `sources.collection_id` nunca se mueve (M2 esta fuera de alcance),
+    asi que un levantado posterior repointearia contra la collection equivocada,
+    el `UPDATE` no matchearia ninguna fila y el motor dejaria la fila
+    `tombstoned` con un log que dice que la borro un humano.
+
+    El camino es alcanzable sin inventar nada: suspendida -> 403 (`access_lost`,
+    que conserva `suspended_from`) -> vuelve el acceso con el archivo en una
+    TERCERA carpeta vinculada, que es una suspension nueva sobre una fila que ya
+    traia origen.
+    """
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    # Los chunks viven en COLLECTION; la fila ya se movio a OTHER_COLLECTION.
+    _ingested_file(
+        repository,
+        writer,
+        collection_id=OTHER_COLLECTION,
+        state="suspended",
+        suspended_from=COLLECTION,
+    )
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    drive.pages = _removed_feed()
+    drive.errors["f1"] = DriveAccessDenied("403 desde Drive")
+    use_case = build_use_case(drive=drive, repository=repository, writer=writer)
+
+    await use_case.run(ORG, DRIVE)
+
+    intermedio = repository.file_states[(ORG, DRIVE, "f1")]
+    assert intermedio.state == "access_lost", "setup: el 403 saca la fila de `suspended`"
+    assert intermedio.suspended_from_collection_id == COLLECTION
+
+    # Vuelve el acceso, y el archivo aparece en una TERCERA carpeta vinculada.
+    drive.errors.clear()
+    repository.linked_folders[(ORG, THIRD_FOLDER)] = THIRD_COLLECTION
+    repository.collection_links[(ORG, THIRD_COLLECTION)] = (DRIVE, THIRD_FOLDER)
+    drive.files[THIRD_FOLDER] = folder(THIRD_FOLDER, "Restringido")
+    drive.pages = _moved_feed(THIRD_FOLDER, token="t2")
+
+    await use_case.run(ORG, DRIVE)
+
+    estado = repository.file_states[(ORG, DRIVE, "f1")]
+    assert estado.state == "suspended"
+    assert estado.suspended_from_collection_id == COLLECTION, (
+        "el origen es donde estan los chunks, y ese dato no se pisa con el destino"
+    )
+    assert estado.collection_id == THIRD_COLLECTION
+    assert writer.rows[SOURCE_ID].collection_id == COLLECTION, "M2 sigue fuera de alcance"

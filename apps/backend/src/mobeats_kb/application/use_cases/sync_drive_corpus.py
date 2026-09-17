@@ -605,7 +605,15 @@ class SyncDriveCorpusUseCase:
         - ``drive_file_state.state = 'suspended'`` plus
           ``suspended_from_collection_id``, which is the only record of where the
           chunks belong — and therefore the only thing the lift can compare
-          against.
+          against. IT IS WRITTEN ONCE AND NEVER OVERWRITTEN (review C-7): on a
+          row that already carries an origin, ``existing.collection_id`` is the
+          DESTINATION of the previous suspension, not where the chunks are.
+          Overwriting it points a later lift at the wrong collection, the
+          ``repoint`` guarded by ``collection_id`` matches no row, and the
+          engine tombstones the file with a log that says a human deleted it.
+          The path is ordinary: suspend, lose access (403 keeps the origin while
+          leaving ``suspended``), then get the access back with the file in a
+          third linked folder.
         - ``collection_id`` follows the file to its new folder when there is one.
           When the file left every linked folder there IS no destination, so the
           row keeps the collection it came from; the source still lives there.
@@ -625,7 +633,9 @@ class SyncDriveCorpusUseCase:
                 existing,
                 state="suspended",
                 collection_id=resolved or existing.collection_id,
-                suspended_from_collection_id=existing.collection_id,
+                suspended_from_collection_id=(
+                    existing.suspended_from_collection_id or existing.collection_id
+                ),
             )
         )
         logger.info(
