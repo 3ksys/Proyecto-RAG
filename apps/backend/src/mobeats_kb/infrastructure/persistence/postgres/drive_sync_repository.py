@@ -151,8 +151,17 @@ _LOCK_NOT_AVAILABLE = "55P03"
 # The STOP condition of the ancestor walk. Reads `collections`, not the cache:
 # the cache says where a folder resolved LAST time, this says which folders are
 # linked RIGHT NOW. RLS scopes it to the org named by the transaction's GUC.
+#
+# THIS QUERY DECIDES A SENSITIVITY, so `LIMIT 1` without an `ORDER BY` was not a
+# style question (review RISK-004): with the same folder linked to two
+# collections, which audience a file ended up in was whatever the planner
+# returned first — not reproducible, and not a bug anybody could file. The real
+# fix is the partial unique index `ux_collections_drive_folder`
+# (`b1c2d3e4f5a6`), which makes that state impossible; the `ORDER BY` stays as
+# defence in depth, so the answer is still deterministic if the index is ever
+# dropped.
 _SELECT_LINKED_COLLECTION = sa.text(
-    "SELECT id::text AS id FROM collections WHERE drive_folder_id = :folder_id LIMIT 1"
+    "SELECT id::text AS id FROM collections WHERE drive_folder_id = :folder_id ORDER BY id LIMIT 1"
 )
 
 _UPSERT_FOLDER_MAP = sa.text(
@@ -179,7 +188,15 @@ _SELECT_FOLDER_MAP = sa.text(
 # cycle, but the recursion is driven by data we do not control, and `UNION`
 # deduplicates, so a cycle terminates instead of spinning forever inside a
 # transaction that holds a lock.
-_INVALIDATE_FOLDER_SUBTREE = sa.text(
+#
+# PUBLIC, and it is the only statement in this module that is (review C-3). The
+# `PUT` that re-points a link has to invalidate the old and the new subtree
+# inside the transaction that persists the identity, and it owns its own
+# connection so it cannot go through this class. Exporting the statement keeps
+# ONE definition of "drop this folder and everything under it": a second copy of
+# a recursive delete in `areas.py` is exactly how the two drift while both look
+# right.
+INVALIDATE_FOLDER_SUBTREE_SQL = sa.text(
     """
     WITH RECURSIVE subtree AS (
         SELECT folder_id FROM drive_folder_map WHERE folder_id = :folder_id
@@ -507,7 +524,7 @@ class PostgresDriveSyncRepository(DriveSyncRepositoryPort):
     async def invalidate_folder_subtree(self, org_id: str, folder_id: str) -> None:
         async with self._engine.begin() as conn:
             await self._tenant_connection(conn, org_id)
-            await conn.execute(_INVALIDATE_FOLDER_SUBTREE, {"folder_id": folder_id})
+            await conn.execute(INVALIDATE_FOLDER_SUBTREE_SQL, {"folder_id": folder_id})
 
     async def find_collection_for_linked_folder(self, org_id: str, folder_id: str) -> str | None:
         async with self._engine.begin() as conn:

@@ -520,3 +520,76 @@ async def test_drive_sync_migration_downgrades_and_reupgrades_cleanly(
 
     assert restored == len(_DRIVE_TABLES)
     assert revision != _DOWN_REVISION
+
+
+# ---------------------------------------------------------------------------
+# Correccion del review 4R — RISK-004: una carpeta, UNA collection por org
+# ---------------------------------------------------------------------------
+
+
+async def test_a_drive_folder_cannot_be_linked_to_two_collections_of_the_same_org(
+    app_conn: AsyncConnection, seeded: dict[str, str]
+) -> None:
+    """La condicion de PARADA de la caminata de ancestros decide una SENSIBILIDAD.
+
+    `_SELECT_LINKED_COLLECTION` resolvia con `LIMIT 1` y sin `ORDER BY` sobre una
+    tabla sin unicidad: con la misma carpeta vinculada a dos collections, a que
+    audiencia iba a parar cada archivo lo decidia el planner. El indice parcial
+    convierte ese estado en IMPOSIBLE, que es mas fuerte que hacerlo
+    determinista.
+
+    Las tres mitades van juntas porque cada una descarta una forma de estar mal:
+    el duplicado dentro del org se rechaza, la MISMA carpeta en OTRO org se
+    acepta —un indice sin `org_id` seria una fuga de aislamiento disfrazada de
+    integridad— y varias collections sin vincular conviven, que es el estado
+    mayoritario y el que un indice no parcial romperia.
+    """
+    folder = f"folder-compartida-{uuid.uuid4().hex[:8]}"
+    second_in_org_a = str(uuid.uuid4())
+    in_org_b = str(uuid.uuid4())
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await app_conn.execute(
+            sa.text(
+                "INSERT INTO collections (id, org_id, name, drive_folder_id) "
+                "VALUES (:id, :org, :n, :f)"
+            ),
+            {"id": str(uuid.uuid4()), "org": ORG_A, "n": "Primera", "f": folder},
+        )
+
+    with pytest.raises(sa.exc.IntegrityError):
+        async with app_conn.begin():
+            await _set_org(app_conn, ORG_A)
+            await app_conn.execute(
+                sa.text(
+                    "INSERT INTO collections (id, org_id, name, drive_folder_id) "
+                    "VALUES (:id, :org, :n, :f)"
+                ),
+                {"id": second_in_org_a, "org": ORG_A, "n": "Segunda", "f": folder},
+            )
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_B)
+        await app_conn.execute(
+            sa.text(
+                "INSERT INTO collections (id, org_id, name, drive_folder_id) "
+                "VALUES (:id, :org, :n, :f)"
+            ),
+            {"id": in_org_b, "org": ORG_B, "n": "De otro org", "f": folder},
+        )
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        for _ in range(2):
+            await app_conn.execute(
+                sa.text(
+                    "INSERT INTO collections (id, org_id, name, drive_folder_id) "
+                    "VALUES (:id, :org, :n, NULL)"
+                ),
+                {
+                    "id": str(uuid.uuid4()),
+                    "org": ORG_A,
+                    "n": f"Sin vincular {uuid.uuid4().hex[:6]}",
+                },
+            )

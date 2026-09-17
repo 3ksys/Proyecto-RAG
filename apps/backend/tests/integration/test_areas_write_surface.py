@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -195,14 +196,31 @@ class _FakeDrivePort(DrivePort):
         self, *, target: DriveTarget | None = None, error: DriveError | None = None
     ) -> None:
         self.resolve_link_calls: list[str] = []
-        self._target = target if target is not None else _FAKE_TARGET
+        self._target = _FAKE_TARGET
+        self._explicit_target = target
         self._error = error
 
     async def resolve_link(self, link: str) -> DriveTarget:
+        """Deriva el ``folder_id`` del link, como hace el adapter real.
+
+        Devolver SIEMPRE el mismo ``folder_id`` para links distintos describia un
+        estado que la base ya no admite: ``ux_collections_drive_folder`` (review
+        RISK-004) dice que una carpeta de Drive pertenece a UNA collection por
+        org. Con el doble constante, dos carpetas del mismo Area vinculadas a
+        dos links distintos compartian identidad — un doble mas permisivo que la
+        base, que es como un test verde afirma algo imposible.
+
+        El ``drive_id`` SI es constante, y eso es fiel: una unidad compartida es
+        una, y todas sus carpetas viven adentro.
+
+        Un ``target`` explicito gana, para los tests que fijan una identidad.
+        """
         self.resolve_link_calls.append(link)
         if self._error is not None:
             raise self._error
-        return self._target
+        if self._explicit_target is not None:
+            return self._explicit_target
+        return replace(self._target, folder_id=link.rstrip("/").rsplit("/", 1)[-1])
 
     async def get_start_page_token(self, drive_id: str) -> str:
         raise NotImplementedError("the Areas write surface never reads the change feed")
@@ -1133,9 +1151,10 @@ def test_put_folder_link_persists_the_resolved_drive_and_folder_identity(
     """spec api-endpoints: ``al vincular se persiste la identidad resuelta`` (D13).
 
     El link es texto libre y no es un identificador estable: el motor de sync
-    MUST NOT reparsearlo en cada corrida. ``_FAKE_TARGET`` usa ``drive_id`` y
-    ``folder_id`` DISTINTOS entre si justamente para que un intercambio de las
-    dos columnas no pase inadvertido.
+    MUST NOT reparsearlo en cada corrida. El doble devuelve un ``drive_id``
+    constante y un ``folder_id`` derivado del link —como el adapter real— y son
+    DISTINTOS entre si justamente para que un intercambio de las dos columnas no
+    pase inadvertido.
     """
     drive = _FakeDrivePort()
     client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), drive=drive)
@@ -1150,7 +1169,7 @@ def test_put_folder_link_persists_the_resolved_drive_and_folder_identity(
 
     row = _read_folder_row(owner_engine, resp.json()["id"])
     assert row.drive_id == _FAKE_TARGET.drive_id
-    assert row.drive_folder_id == _FAKE_TARGET.folder_id
+    assert row.drive_folder_id == "resuelta"
     assert row.drive_link_verified_at is not None, (
         "sin la marca de verificacion no hay forma de distinguir un vinculo "
         "verificado de un link legacy nunca comprobado (D13)"
@@ -1430,7 +1449,7 @@ def test_initial_sync_job_never_sees_the_folder_without_resolved_identity(
 
     assert seen, "el job MUST haberse encolado"
     assert seen["drive_id"] == _FAKE_TARGET.drive_id
-    assert seen["drive_folder_id"] == _FAKE_TARGET.folder_id
+    assert seen["drive_folder_id"] == "visible"
     assert seen["drive_sync_state"] == "pendiente"
 
 
@@ -1907,3 +1926,157 @@ def test_put_folder_link_over_http_answers_503_and_leaves_no_row_when_drive_is_d
     assert row.drive_link is None
     assert row.drive_id is None and row.drive_folder_id is None
     assert row.drive_sync_state is None
+
+
+# ---------------------------------------------------------------------------
+# Correccion del review 4R — C-3: re-apuntar el link invalida el mapa de carpetas
+# ---------------------------------------------------------------------------
+
+
+def _seed_folder_mapping(
+    owner_engine: AsyncEngine,
+    *,
+    org_id: str,
+    folder_id: str,
+    collection_id: str,
+    parent_folder_id: str | None = None,
+) -> None:
+    """Una entrada del cache de atribucion, como la dejaria una caminata previa."""
+
+    async def _write() -> None:
+        async with owner_engine.begin() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+            )
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO drive_folder_map "
+                    "(org_id, folder_id, collection_id, parent_folder_id) "
+                    "VALUES (CAST(:org AS uuid), :f, CAST(:c AS uuid), :p)"
+                ),
+                {"org": org_id, "f": folder_id, "c": collection_id, "p": parent_folder_id},
+            )
+
+    asyncio.run(_write())
+
+
+def _mapped_folders(owner_engine: AsyncEngine, org_id: str) -> set[str]:
+    async def _read() -> set[str]:
+        async with owner_engine.begin() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+            )
+            rows = (
+                await conn.execute(
+                    sa.text(
+                        "SELECT folder_id FROM drive_folder_map WHERE org_id = CAST(:o AS uuid)"
+                    ),
+                    {"o": org_id},
+                )
+            ).fetchall()
+        return {row.folder_id for row in rows}
+
+    return asyncio.run(_read())
+
+
+def test_linking_a_drive_folder_already_linked_elsewhere_is_a_conflict_not_a_500(
+    make_client: Any, owner_engine: AsyncEngine
+) -> None:
+    """La otra mitad de RISK-004: el indice tiene que dar un ERROR UTIL.
+
+    `ux_collections_drive_folder` convierte "una carpeta en dos collections" en
+    imposible, y lo que vuelve por HTTP decide si eso es una guarda o un
+    accidente: sin la rama que traduce la violacion, pegar dos veces el mismo
+    link —una equivocacion corriente— responde 500, y un 500 no dice que hacer.
+
+    Se aserta ademas que la SEGUNDA carpeta quedo intacta: el rollback tiene que
+    dejar el estado anterior, no una fila a medio vincular.
+    """
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT))
+    area = client.post("/areas", json={"name": "Carpeta Repetida"}, headers=_BEARER).json()
+    link = "https://drive.google.com/drive/folders/la-unica"
+
+    first = client.put(
+        f"/areas/{area['id']}/folders/C/link", json={"drive_link": link}, headers=_BEARER
+    )
+    assert first.status_code == 200, f"setup failed: {first.text}"
+
+    second = client.put(
+        f"/areas/{area['id']}/folders/R/link", json={"drive_link": link}, headers=_BEARER
+    )
+
+    assert second.status_code == 409, f"Expected 409, got {second.status_code}: {second.text}"
+    detail = client.get(f"/areas/{area['id']}", headers=_BEARER).json()
+    restringido = next(f for f in detail["folders"] if f["sensitivity"] == "restringido")
+    assert restringido["linked"] is False, "el rollback deja la fila como estaba, sin vincular"
+    row = _read_folder_row(owner_engine, restringido["id"])
+    assert row.drive_folder_id is None and row.drive_sync_state is None
+
+
+def test_relinking_invalidates_the_cached_attribution_of_both_folders(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+) -> None:
+    """``invalidate_folder_subtree`` tenia UN solo llamador, y no era este.
+
+    `_attribute` corta en el acierto de cache y hace `break` ANTES de llegar a
+    `find_collection_for_linked_folder`, asi que la entrada rancia GANA: un Admin
+    que corrige un link mal puesto sigue viendo los archivos ingiriendose con la
+    sensibilidad vieja, indefinidamente.
+
+    Se asertan las DOS carpetas y el SUBARBOL:
+
+    - la anterior, con su descendiente, que es el caso del enunciado;
+    - la nueva, que tambien puede traer entradas rancias de un vinculo anterior
+      de otra collection — y una entrada rancia sobre la carpeta nueva atribuye
+      igual de mal;
+    - una entrada de OTRA carpeta sin relacion, que MUST sobrevivir: sin ella,
+      un `DELETE` sin `WHERE` pasaria este test en verde.
+    """
+    # Sin `target` explicito: el doble deriva el `folder_id` del link, igual que
+    # el adapter real, asi que los dos `PUT` resuelven a carpetas DISTINTAS.
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), sync_enabled=False)
+    area = client.post("/areas", json={"name": "Relink"}, headers=_BEARER).json()
+
+    first = client.put(
+        f"/areas/{area['id']}/folders/C/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/carpeta-vieja"},
+        headers=_BEARER,
+    )
+    assert first.status_code == 200, f"setup failed: {first.text}"
+    collection_id = first.json()["id"]
+
+    # El cache que dejaria una caminata: la carpeta vieja, un hijo suyo, la
+    # carpeta nueva ya resuelta desde antes, y una ajena que no se toca.
+    _seed_folder_mapping(
+        owner_engine, org_id=seeded_org, folder_id="carpeta-vieja", collection_id=collection_id
+    )
+    _seed_folder_mapping(
+        owner_engine,
+        org_id=seeded_org,
+        folder_id="hijo-de-la-vieja",
+        collection_id=collection_id,
+        parent_folder_id="carpeta-vieja",
+    )
+    _seed_folder_mapping(
+        owner_engine, org_id=seeded_org, folder_id="carpeta-nueva", collection_id=collection_id
+    )
+    _seed_folder_mapping(
+        owner_engine, org_id=seeded_org, folder_id="carpeta-ajena", collection_id=collection_id
+    )
+
+    second = client.put(
+        f"/areas/{area['id']}/folders/C/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/carpeta-nueva"},
+        headers=_BEARER,
+    )
+
+    assert second.status_code == 200, f"Expected 200, got {second.status_code}: {second.text}"
+    restantes = _mapped_folders(owner_engine, seeded_org)
+    assert "carpeta-vieja" not in restantes, "la entrada rancia gana si no se invalida"
+    assert "hijo-de-la-vieja" not in restantes, "el SUBARBOL tambien resuelve a la collection vieja"
+    assert "carpeta-nueva" not in restantes
+    assert "carpeta-ajena" in restantes, (
+        "invalidar de mas seria un DELETE sin WHERE: este assert es lo que lo distingue"
+    )
+    row = _read_folder_row(owner_engine, collection_id)
+    assert row.drive_folder_id == "carpeta-nueva", "y el vinculo nuevo quedo persistido igual"
