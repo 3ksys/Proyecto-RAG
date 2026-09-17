@@ -18,11 +18,17 @@ previous tenant into the next iteration of the cron's loop.
 
 WHAT IS NOT HERE, AND WHY
 --------------------------
-No delete, no ``version`` write, no ``chunks`` write. The reingestion path
-re-queues the SAME ``source_id`` and the already-tested worker branch does the
-soft-delete plus version bump (ADR-021). Duplicating that here would be a
-second implementation of the one thing the repo most needs to have exactly one
-of.
+No destructive delete and no ``version`` write. The reingestion path re-queues
+the SAME ``source_id`` and the already-tested worker branch does the soft-delete
+plus version bump (ADR-021). Duplicating that here would be a second
+implementation of the one thing the repo most needs to have exactly one of.
+
+``soft_delete_source_chunks`` is the one exception, and it is not a second
+implementation either: it CALLS ``SQLAChunkRepository.soft_delete_active_chunks``
+rather than re-typing its UPDATE. The state machine needs to cut chunks without
+a reingestion — a 404 in Drive or a suspension by move has no new bytes to
+ingest — and the only thing this adapter adds on top is the
+``source_type = 'google_drive'`` precondition every other method here carries.
 """
 
 from __future__ import annotations
@@ -32,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
+from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import SQLAChunkRepository
 from mobeats_kb.infrastructure.persistence.postgres.source_repository import (
     _TRIM_CHARS as _SOURCE_TRIM_CHARS,
 )
@@ -87,6 +94,16 @@ _REPOINT_DRIVE_SOURCE = sa.text(
     "WHERE id = CAST(:id AS uuid) AND collection_id = CAST(:collection_id AS uuid) "
     "AND deleted_at IS NULL AND source_type = 'google_drive' "
     "RETURNING id::text"
+)
+
+# The precondition of the cut, evaluated in SQL and not in Python so RLS and the
+# `source_type` guard are checked by the same engine that owns the rows.
+# `deleted_at IS NULL`: a source a human already deleted has had its chunks cut
+# by the DELETE endpoint, and re-cutting them would move `deleted_at` forward on
+# rows that were archived for a different reason.
+_IS_LIVE_DRIVE_SOURCE = sa.text(
+    "SELECT 1 FROM sources "
+    "WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL AND source_type = 'google_drive'"
 )
 
 
@@ -158,6 +175,23 @@ class PostgresDriveSourceWriter(DriveSourceWriterPort):
                 )
             ).fetchone()
         return row is not None
+
+    async def soft_delete_source_chunks(self, *, org_id: str, source_id: str) -> int:
+        """Archive the active chunks of a Drive source, inside this org's transaction.
+
+        Delegates the UPDATE to ``SQLAChunkRepository`` on purpose: that method
+        is the repo's single definition of "archive a source's chunks", it is
+        already covered by the reingestion tests, and it is the one that
+        guarantees no ``DELETE`` statement is ever issued (ADR-021).
+        """
+        async with self._engine.begin() as conn:
+            await self._tenant_connection(conn)
+            is_drive_source = (
+                await conn.execute(_IS_LIVE_DRIVE_SOURCE, {"id": source_id})
+            ).fetchone()
+            if is_drive_source is None:
+                return 0
+            return await SQLAChunkRepository(conn).soft_delete_active_chunks(source_id)
 
     async def repoint_drive_source(
         self,

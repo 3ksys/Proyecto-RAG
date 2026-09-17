@@ -1,4 +1,9 @@
-"""Integration tests: ``PostgresDriveSyncRepository`` against a real Postgres.
+"""Integration tests: los dos adapters Postgres del sync de Drive, contra un Postgres real.
+
+``PostgresDriveSyncRepository`` (cursor, mapa y estado por archivo) y, al final
+del archivo, el CORTE de chunks de ``PostgresDriveSourceWriter``. Comparten el
+contenedor a proposito: levantar un segundo para dos tests cuesta mas que la
+separacion por archivo compra.
 
 Why integration and not unit: every property under test IS a Postgres property.
 The tenant GUC, the ``ON CONFLICT`` semantics of the cursor, and the fact that a
@@ -25,12 +30,15 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from mobeats_kb.infrastructure.persistence.postgres.drive_source_writer import (
+    PostgresDriveSourceWriter,
+)
 from mobeats_kb.infrastructure.persistence.postgres.drive_sync_repository import (
     PostgresDriveSyncRepository,
 )
@@ -553,3 +561,145 @@ async def test_set_folder_sync_state_accepts_only_the_three_folder_states(
 
     with pytest.raises(sa.exc.DBAPIError):
         await repo.set_folder_sync_state(ORG_B, collection_id, "sincronizando")
+
+
+# --------------------------------------------------------------------------- #
+# El CORTE: `PostgresDriveSourceWriter.soft_delete_source_chunks` (2.32 / 2.35)
+# --------------------------------------------------------------------------- #
+
+
+async def _insert_chunk(
+    engine: AsyncEngine, org_id: str, collection_id: str, source_id: str, index: int
+) -> str:
+    chunk_id = str(uuid.uuid4())
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+        )
+        await conn.execute(
+            sa.text(
+                "INSERT INTO chunks (id, org_id, collection_id, source_id, text, "
+                "source_type, chunk_index) VALUES (CAST(:id AS uuid), CAST(:org AS uuid), "
+                "CAST(:coll AS uuid), CAST(:src AS uuid), :t, 'google_drive', :i)"
+            ),
+            {
+                "id": chunk_id,
+                "org": org_id,
+                "coll": collection_id,
+                "src": source_id,
+                "t": f"parrafo {index}",
+                "i": index,
+            },
+        )
+    return chunk_id
+
+
+async def _source_row(engine: AsyncEngine, org_id: str, source_id: str) -> Any:
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+        )
+        row = (
+            await conn.execute(
+                sa.text(
+                    "SELECT status, collection_id::text AS collection_id, deleted_at, storage_key "
+                    "FROM sources WHERE id = CAST(:id AS uuid)"
+                ),
+                {"id": source_id},
+            )
+        ).fetchone()
+    assert row is not None
+    return row
+
+
+async def test_soft_delete_source_chunks_archives_them_and_leaves_the_source_row_alone(
+    app_engine: AsyncEngine, seeded: dict[str, str]
+) -> None:
+    """ADR-021 + C2 + R2 en una sola corrida contra Postgres de verdad.
+
+    Las tres propiedades que este test fija son PROPIEDADES DE LA BASE, y ningun
+    doble las puede probar: que el UPDATE no borra filas, que `sources` no se
+    mueve, y que una segunda corrida archiva cero en vez de re-fechar lo que ya
+    estaba archivado.
+    """
+    source_id = seeded["source_a"]
+    collection_id = seeded["collection_a"]
+    await _insert_chunk(app_engine, ORG_A, collection_id, source_id, 0)
+    await _insert_chunk(app_engine, ORG_A, collection_id, source_id, 1)
+    antes = await _source_row(app_engine, ORG_A, source_id)
+    writer = PostgresDriveSourceWriter(app_engine, org_id=ORG_A)
+
+    archivados = await writer.soft_delete_source_chunks(org_id=ORG_A, source_id=source_id)
+
+    assert archivados == 2
+    async with app_engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A}
+        )
+        conteos = (
+            await conn.execute(
+                sa.text(
+                    "SELECT count(*) AS total, "
+                    "count(*) FILTER (WHERE deleted_at IS NULL) AS activos "
+                    "FROM chunks WHERE source_id = CAST(:s AS uuid)"
+                ),
+                {"s": source_id},
+            )
+        ).fetchone()
+    assert conteos is not None
+    # NUNCA un DELETE fisico: las dos filas siguen ahi, archivadas.
+    assert conteos.total == 2
+    assert conteos.activos == 0
+
+    despues = await _source_row(app_engine, ORG_A, source_id)
+    assert despues.status == antes.status
+    assert despues.collection_id == antes.collection_id
+    assert despues.deleted_at is None
+    assert despues.storage_key == antes.storage_key
+
+    # Idempotente: la segunda corrida no re-fecha nada.
+    assert await writer.soft_delete_source_chunks(org_id=ORG_A, source_id=source_id) == 0
+
+
+async def test_soft_delete_source_chunks_refuses_a_manual_source(
+    app_engine: AsyncEngine, seeded: dict[str, str]
+) -> None:
+    """El motor NO puede cortar los chunks de una fuente que subio un humano.
+
+    La guarda es `source_type = 'google_drive'`, la misma que protege el repoint
+    y el rename: el spec dice que el sync opera exclusivamente sobre filas de
+    origen Drive, y una ausencia en el feed no es evidencia sobre una manual.
+    """
+    collection_id = seeded["collection_a"]
+    manual_id = str(uuid.uuid4())
+    async with app_engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A}
+        )
+        await conn.execute(
+            sa.text(
+                "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
+                "VALUES (CAST(:id AS uuid), CAST(:org AS uuid), CAST(:coll AS uuid), :n, 'manual')"
+            ),
+            {"id": manual_id, "org": ORG_A, "coll": collection_id, "n": "subida-a-mano.pdf"},
+        )
+    await _insert_chunk(app_engine, ORG_A, collection_id, manual_id, 0)
+    writer = PostgresDriveSourceWriter(app_engine, org_id=ORG_A)
+
+    archivados = await writer.soft_delete_source_chunks(org_id=ORG_A, source_id=manual_id)
+
+    assert archivados == 0
+    async with app_engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A}
+        )
+        activos = (
+            await conn.execute(
+                sa.text(
+                    "SELECT count(*) FROM chunks "
+                    "WHERE source_id = CAST(:s AS uuid) AND deleted_at IS NULL"
+                ),
+                {"s": manual_id},
+            )
+        ).scalar_one()
+    assert activos == 1

@@ -23,15 +23,16 @@ the SAME payload shape. ``infrastructure/workers/ingest.py`` and
 reingestion and the ``storage_key`` contract keep holding by construction
 rather than by review.
 
-WHAT THIS MODULE DELIBERATELY DOES NOT DO YET
-----------------------------------------------
-Two seams are named and left inert, so the cluster that owns them does not have
-to rewrite the drain: ``_on_removed_signal`` (404/403/indeterminate — tasks
-2.30-2.33) and ``_on_attribution_change`` (suspension by move — tasks
-2.34-2.36). Both are UNREACHABLE decisions today, never silent wrong ones: an
-inert seam leaves the document exactly as the pre-change system left it,
-whereas guessing would either delete content over a permission change (R1) or
-reclassify it automatically (M2, out of scope).
+THE TWO DECISIONS WITH A SECURITY EDGE
+---------------------------------------
+``_on_removed_signal`` disambiguates the feed's ambiguous ``removed=True`` into
+gone / access lost / indeterminate (D10), and ``_on_attribution_change``
+suspends a document whose attributed collection moved (D9). Both VERDICTS are
+pure functions in ``application/services/drive_file_transitions.py``; what lives
+here is only the I/O around them. The asymmetry that shapes both: cutting
+content that merely became unreadable destroys a corpus over a permission
+change (R1), and reclassifying a document automatically moves its audience
+without anybody deciding it (M2, out of scope).
 """
 
 from __future__ import annotations
@@ -45,22 +46,29 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from mobeats_kb.application.services.drive_file_transitions import (
+    LIVE_STATES,
+    classify_removed_signal,
+)
 from mobeats_kb.application.services.source_naming import suggest_available_name
 from mobeats_kb.application.services.upload_policy import (
     build_raw_storage_key,
     sanitize_filename,
 )
+from mobeats_kb.ports.drive_port import DriveError
 from mobeats_kb.ports.drive_sync_repository_port import (
     CorpusLockUnavailable,
     DriveFileState,
     DriveFolderMapping,
 )
+from mobeats_kb.ports.search_port import DEFAULT_INDEX
 
 if TYPE_CHECKING:
     from mobeats_kb.ports.drive_port import DriveFile, DrivePort
     from mobeats_kb.ports.drive_source_writer_port import DriveSourceWriterPort
     from mobeats_kb.ports.drive_sync_repository_port import DriveSyncRepositoryPort
     from mobeats_kb.ports.queue_port import QueuePort
+    from mobeats_kb.ports.search_port import SearchPort
     from mobeats_kb.ports.storage_port import StoragePort
 
 logger = logging.getLogger(__name__)
@@ -180,6 +188,11 @@ class SyncDriveCorpusUseCase:
         source_writer: the only door into ``sources``, also application-role.
         queue: where ``ingest_source`` is enqueued, and where the in-flight
             depth is read from (D16).
+        search: the index the cut has to purge. NOT optional, unlike the ingest
+            pipeline's best-effort port: there, a failed index write degrades
+            retrieval to semantic-only; HERE a missing purge leaves content
+            answering BM25 queries after the document was supposed to leave
+            retrieval. The two directions are not symmetric.
         storage: raw bucket.
         raw_bucket: the bucket name the raw copy lands in.
         max_in_flight: D16's ceiling. Default 20 is UNMEASURED and gets
@@ -200,6 +213,7 @@ class SyncDriveCorpusUseCase:
         repository: DriveSyncRepositoryPort,
         source_writer: DriveSourceWriterPort,
         queue: QueuePort,
+        search: SearchPort,
         storage: StoragePort,
         raw_bucket: str,
         max_in_flight: int = 20,
@@ -212,6 +226,7 @@ class SyncDriveCorpusUseCase:
         self._repository = repository
         self._source_writer = source_writer
         self._queue = queue
+        self._search = search
         self._storage = storage
         self._raw_bucket = raw_bucket
         self._max_in_flight = max_in_flight
@@ -220,6 +235,12 @@ class SyncDriveCorpusUseCase:
         self._sleep = sleep
         self._new_source_id = new_source_id
         self._folder_cache: dict[str, _FolderInfo] = {}
+        #: Set by an INDETERMINATE verdict during the drain. It is the mechanism
+        #: that makes "the decision is postponed to the next run" true instead of
+        #: a figure of speech: without holding the cursor, that `removed` signal
+        #: would never be reported again and the postponed decision would never
+        #: be taken.
+        self._cursor_deferred = False
 
     # ---------------------------------------------------------------- run -- #
 
@@ -417,6 +438,7 @@ class SyncDriveCorpusUseCase:
             return 0
 
         await self._repository.acquire_corpus_lock(org_id, drive_id)
+        self._cursor_deferred = False
         try:
             page_token = cursor.page_token
             drained = 0
@@ -430,6 +452,20 @@ class SyncDriveCorpusUseCase:
                     continue
                 final_token = page.new_start_page_token or page_token
                 break
+            if self._cursor_deferred:
+                # An INDETERMINATE verdict is in this batch. Advancing would
+                # discard the only signal that says "somebody has to decide
+                # about this file", and nothing would ever raise it again. The
+                # overlap the next run pays for is absorbed by the idempotent
+                # upserts and by the hash dedupe (D23); a hole is never detected.
+                logger.info(
+                    "drive_sync_cursor_held: un veredicto indeterminado deja el cursor "
+                    "quieto para que la corrida siguiente vuelva a ver el cambio. "
+                    "org_id=%s drive_id=%s",
+                    org_id,
+                    drive_id,
+                )
+                return drained
             await self._repository.advance_cursor(org_id, drive_id, final_token)
             return drained
         finally:
@@ -856,18 +892,87 @@ class SyncDriveCorpusUseCase:
     # ------------------------------------------------------------ seams --- #
 
     async def _on_removed_signal(self, org_id: str, drive_id: str, file_id: str) -> None:
-        """``removed=True`` is AMBIGUOUS — deleted, trashed, or access lost.
+        """``removed=True`` is AMBIGUOUS — deleted, trashed, or access lost (D10).
 
-        Resolving it needs a ``files.get`` and a three-way verdict (D10), and
-        acting on the wrong branch destroys a corpus over a permission change
-        (R1). Tasks 2.30-2.33 own that; until then the signal is recorded in the
-        log and NOTHING is written.
+        The feed carries the signal and no verdict, so the verdict is asked for:
+        one ``files.get``, whose FAILURE MODE is the answer. A 404 is the only
+        branch that cuts content; a 403 records that we lost access and writes
+        nothing else; anything else is indeterminate and postpones the decision.
+
+        An untracked file is not a decision at all — it returns before the
+        network call, which also keeps a big shared unit from paying one
+        ``files.get`` per change on files that live outside every linked folder.
         """
+        existing = await self._repository.get_file_state(org_id, drive_id, file_id)
+        if existing is None:
+            return
+        if existing.state not in LIVE_STATES:
+            # `tombstoned`: a human deleted that source. The feed MUST NOT
+            # resurrect it, and it MUST NOT re-decide anything about it either.
+            return
+
+        try:
+            await self._drive.get_file(file_id)
+        except DriveError as exc:
+            await self._apply_removed_verdict(existing, exc)
+            return
+
+        # HTTP 200 — the file is still readable, so `removed` meant it left our
+        # scope (moved out of the linked tree, or trashed), not that it vanished.
+        # Re-attribution is what decides, and that is tasks 2.34-2.36.
         logger.info(
-            "drive_sync_removed_signal_deferred: org_id=%s drive_id=%s file_id=%s",
-            org_id,
-            drive_id,
+            "drive_sync_removed_signal_still_readable: file_id=%s org_id=%s",
             file_id,
+            org_id,
+        )
+
+    async def _apply_removed_verdict(self, existing: DriveFileState, error: DriveError) -> None:
+        """Act on the three-way verdict, and on exactly one of the three."""
+        verdict = classify_removed_signal(error)
+        if verdict.defers_the_run:
+            self._cursor_deferred = True
+            logger.warning(
+                "drive_sync_removed_signal_undetermined: %s no contesta por %s; "
+                "no se toca el contenido y la decision queda para la corrida siguiente",
+                existing.file_id,
+                error,
+            )
+            return
+
+        if verdict.cuts_content:
+            await self._cut_chunks(existing)
+        if verdict.next_state is not None:
+            await self._repository.upsert_file_state(replace(existing, state=verdict.next_state))
+
+    async def _cut_chunks(self, state: DriveFileState) -> None:
+        """Take a document out of retrieval, in BOTH stores and in THIS order.
+
+        Postgres first, OpenSearch second — the same ordering the DELETE
+        endpoint uses (D6), so the index purge always happens behind a write
+        that RLS already authorised.
+
+        A failure of either half propagates on purpose. It aborts the drain, the
+        cursor stays where it was, and the next run sees the same change again.
+        The alternative —swallowing it— would leave a document that the state
+        machine believes is out of retrieval and that BM25 still answers with:
+        the leak family of RISK-001, and invisible.
+
+        The raw object in S3 is NOT touched (R2/D8): the copy is what makes the
+        decision reversible, and purging it is exclusively a human action.
+        """
+        if state.source_id is None:
+            # Nothing was ever ingested for this file, so there is nothing to
+            # cut. Reached by a row that was still `pending` when it disappeared.
+            return
+        archived = await self._source_writer.soft_delete_source_chunks(
+            org_id=state.org_id, source_id=state.source_id
+        )
+        purged = await self._search.delete_by_term(DEFAULT_INDEX, "source_id", state.source_id)
+        logger.info(
+            "drive_sync_chunks_cut: source_id=%s chunks=%d docs=%d (la copia cruda se conserva)",
+            state.source_id,
+            archived,
+            purged,
         )
 
     async def _on_attribution_change(

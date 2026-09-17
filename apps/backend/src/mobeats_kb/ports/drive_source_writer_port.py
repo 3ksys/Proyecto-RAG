@@ -24,9 +24,12 @@ integration test sees it. There is no silent failure mode here.
 
 WHAT IT DELIBERATELY DOES NOT EXPOSE
 ------------------------------------
-No delete of any kind. ``drive-sync`` §retencion-r2 states that no automatic
-route of this cycle may invoke the destructive source delete; a port that
-cannot express it cannot be made to do it by a careless caller.
+No destructive delete of any kind. ``drive-sync`` §retencion-r2 states that no
+automatic route of this cycle may invoke the destructive source delete; a port
+that cannot express it cannot be made to do it by a careless caller. The ONE
+delete-shaped method here, ``soft_delete_source_chunks``, is the ADR-021
+soft-delete of chunks — an ``UPDATE deleted_at = now()`` that never touches the
+``sources`` row, the raw object or the ``sources.status`` column.
 
 No ``overwrite``: ``repoint_drive_source`` is guarded by
 ``source_type = 'google_drive'``, so a name collision with a ``manual`` source
@@ -127,5 +130,36 @@ class DriveSourceWriterPort(abc.ABC):
             ``False`` when no row matched — deleted, or not a Drive source. The
             caller MUST NOT fall back to overwriting: a ``manual`` row is
             exactly what this guard exists to protect.
+        """
+        ...
+
+    @abc.abstractmethod
+    async def soft_delete_source_chunks(self, *, org_id: str, source_id: str) -> int:
+        """Take a source's chunks out of retrieval. NEVER a physical delete.
+
+        The Postgres half of the cut the state machine performs on a confirmed
+        disappearance (404) and on a suspension by move. The OpenSearch half is
+        the caller's ``delete_by_term``, and the order is not negotiable: the
+        database first, the index second — the same ordering the DELETE endpoint
+        uses, so the purge always stays behind RLS.
+
+        WHAT IT MUST NOT TOUCH, AND WHY EACH ONE MATTERS:
+
+        - ``sources.status``: C2. A suspension or a removal is a SYNC fact; the
+          ingestion did complete. Writing it into the ingestion column
+          reintroduces the "a header that does not name its data" defect the
+          Estado/Sincronizacion split exists to close.
+        - ``sources.collection_id``: that would be the automatic
+          reclassification M2, out of scope.
+        - the raw object in S3: R2. Purging it is exclusively a human action
+          through the existing DELETE endpoint.
+
+        Guarded by ``source_type = 'google_drive'``, for the same reason every
+        other method here is: the engine must not be able to cut the chunks of a
+        source a human uploaded by hand.
+
+        Returns:
+            How many chunks were archived. 0 is legal and idempotent — a second
+            run over an already-cut source archives nothing.
         """
         ...
