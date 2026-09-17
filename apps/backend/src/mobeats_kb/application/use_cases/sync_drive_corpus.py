@@ -48,7 +48,7 @@ from mobeats_kb.application.services.upload_policy import (
     build_raw_storage_key,
     sanitize_filename,
 )
-from mobeats_kb.ports.drive_sync_repository_port import DriveFileState
+from mobeats_kb.ports.drive_sync_repository_port import DriveFileState, DriveFolderMapping
 
 if TYPE_CHECKING:
     from mobeats_kb.ports.drive_port import DriveFile, DrivePort
@@ -140,11 +140,13 @@ class SyncDriveCorpusUseCase:
         self._lock_retries = lock_retries
         self._sleep = sleep
         self._new_source_id = new_source_id
+        self._folder_cache: dict[str, _FolderInfo] = {}
 
     # ---------------------------------------------------------------- run -- #
 
     async def run(self, org_id: str, drive_id: str) -> SyncRunResult:
         """One cron tick over one corpus: drain, then dispatch."""
+        self._folder_cache.clear()
         drained = await self._drain(org_id, drive_id)
         dispatched = await self._dispatch(org_id, drive_id)
         return SyncRunResult(drained=drained, dispatched=dispatched)
@@ -317,25 +319,97 @@ class SyncDriveCorpusUseCase:
     # ------------------------------------------------------- attribution -- #
 
     async def _attribute(self, org_id: str, file: DriveFile) -> _Attribution | None:
-        """Resolve the linked ancestor folder of a file, or None."""
+        """Walk up to the linked ancestor folder, or return None.
+
+        THE WALK CANNOT STOP AT THE FIRST CACHE HIT, and that is not an
+        oversight. The map answers "which collection", but the stored path has
+        to start at the LINKED folder's own name (spec
+        §ruta-relativa-almacenada-completa), so the walk keeps going until it
+        reaches the boundary. What the cache buys is the per-hop
+        ``collections`` query, not the walk itself.
+
+        THAT LIMITATION IS STRUCTURAL AND WORTH NAMING: ``drive_folder_map`` has
+        no name (or path-prefix) column, so "cache the map so ancestors resolve
+        only for unknown parents" and "store the complete relative path" cannot
+        both be served from the cache alone. Within one run the names cost one
+        ``files.get`` per distinct folder thanks to the memo below; across runs
+        they are fetched again.
+
+        The BOUNDARY is marked in the map by ``parent_folder_id IS NULL``: the
+        linked folder maps to itself with no edge upward, which is what lets a
+        later walk stop without asking ``collections`` again.
+        """
         if not file.parents:
             return None
-        parent_id = file.parents[0]
-        collection_id = await self._repository.find_collection_for_linked_folder(org_id, parent_id)
+
+        segments = [file.name]
+        walked: list[tuple[str, str | None]] = []
+        folder_id: str | None = file.parents[0]
+        collection_id: str | None = None
+
+        for _ in range(self._max_ancestor_hops):
+            if folder_id is None:
+                break
+            info = await self._folder_info(folder_id)
+            segments.append(info.name)
+
+            mapping = await self._repository.get_folder_mapping(org_id, folder_id)
+            if mapping is not None:
+                collection_id = mapping.collection_id
+                if mapping.parent_folder_id is None:
+                    break
+                folder_id = mapping.parent_folder_id
+                continue
+
+            linked = await self._repository.find_collection_for_linked_folder(org_id, folder_id)
+            if linked is not None:
+                collection_id = linked
+                walked.append((folder_id, None))
+                break
+
+            walked.append((folder_id, info.parent_folder_id))
+            folder_id = info.parent_folder_id
+        else:
+            # Hops exhausted WITHOUT reaching the boundary. Even when a cache hit
+            # already named a collection, the path is incomplete, so the file is
+            # treated as unattributed rather than stored with a truncated path.
+            collection_id = None
+
         if collection_id is None:
             return None
-        folder = await self._folder_info(parent_id)
+
+        for cached_folder_id, parent_folder_id in walked:
+            await self._repository.upsert_folder_mapping(
+                DriveFolderMapping(
+                    org_id=org_id,
+                    folder_id=cached_folder_id,
+                    collection_id=collection_id,
+                    parent_folder_id=parent_folder_id,
+                )
+            )
         return _Attribution(
             collection_id=collection_id,
-            relative_path=f"{folder.name}/{file.name}",
+            relative_path="/".join(reversed(segments)),
         )
 
     async def _folder_info(self, folder_id: str) -> _FolderInfo:
+        """Name and parent of a folder, memoized for the CURRENT RUN ONLY.
+
+        Run-scoped and not longer-lived on purpose: a folder's name and parent
+        are exactly what a move changes, and a memo that outlived the run would
+        be the stale-ancestor hazard that D26 names as the ONE way the automatic
+        lift can over-expose a document.
+        """
+        cached = self._folder_cache.get(folder_id)
+        if cached is not None:
+            return cached
         item = await self._drive.get_file(folder_id)
-        return _FolderInfo(
+        info = _FolderInfo(
             name=item.name,
             parent_folder_id=item.parents[0] if item.parents else None,
         )
+        self._folder_cache[folder_id] = info
+        return info
 
     # ------------------------------------------------------------ seams --- #
 
@@ -373,9 +447,13 @@ class SyncDriveCorpusUseCase:
         )
 
     async def _on_folder_change(self, org_id: str, folder: DriveFile) -> None:
-        """A folder moved in the feed invalidates the attribution it cached.
+        """A folder in the feed invalidates the attribution it cached.
 
-        Tasks 2.17-2.18 own the invalidation; the seam exists here so the drain
-        keeps one branch per kind of feed event instead of growing one later.
+        The subtree goes too: ``parent_folder_id`` is the edge that makes that
+        expressible, and without it a nested file would keep resolving to the
+        old collection —and therefore to the old sensitivity— indefinitely.
+        Re-resolution is lazy: the next file that names one of these folders
+        pays for it.
         """
+        await self._repository.invalidate_folder_subtree(org_id, folder.file_id)
         logger.debug("drive_sync_folder_change: org_id=%s folder_id=%s", org_id, folder.file_id)

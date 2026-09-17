@@ -177,6 +177,22 @@ class DriveSyncRepositoryPort(abc.ABC):
         ...
 
     @abc.abstractmethod
+    async def invalidate_folder_subtree(self, org_id: str, folder_id: str) -> None:
+        """Drop the cached resolution of a folder AND of everything under it.
+
+        Called for ANY folder event in the feed, not only for a detected move:
+        the feed does not say what changed, and telling a move from a rename
+        would cost a ``files.get`` per folder event to save a lazy
+        re-resolution that is already cheap. Conservative in the right
+        direction — the expensive mistake is the STALE entry, because it
+        resolves a document to a sensitivity it no longer has.
+
+        ``parent_folder_id`` is the edge that makes "everything under it"
+        expressible at all.
+        """
+        ...
+
+    @abc.abstractmethod
     async def find_collection_for_linked_folder(self, org_id: str, folder_id: str) -> str | None:
         """The collection whose ``drive_folder_id`` IS this folder, or None.
 

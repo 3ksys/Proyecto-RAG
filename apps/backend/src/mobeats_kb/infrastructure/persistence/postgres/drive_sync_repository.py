@@ -130,6 +130,23 @@ _SELECT_FOLDER_MAP = sa.text(
     """
 )
 
+# `UNION` and not `UNION ALL` on purpose: Drive should not produce a folder
+# cycle, but the recursion is driven by data we do not control, and `UNION`
+# deduplicates, so a cycle terminates instead of spinning forever inside a
+# transaction that holds a lock.
+_INVALIDATE_FOLDER_SUBTREE = sa.text(
+    """
+    WITH RECURSIVE subtree AS (
+        SELECT folder_id FROM drive_folder_map WHERE folder_id = :folder_id
+        UNION
+        SELECT m.folder_id
+          FROM drive_folder_map m
+          JOIN subtree s ON m.parent_folder_id = s.folder_id
+    )
+    DELETE FROM drive_folder_map WHERE folder_id IN (SELECT folder_id FROM subtree)
+    """
+)
+
 _FILE_STATE_COLUMNS = (
     "org_id::text AS org_id, drive_id, file_id, collection_id::text AS collection_id, "
     "state, relative_path, source_id::text AS source_id, content_hash, export_mime, "
@@ -312,6 +329,11 @@ class PostgresDriveSyncRepository(DriveSyncRepositoryPort):
             collection_id=row.collection_id,
             parent_folder_id=row.parent_folder_id,
         )
+
+    async def invalidate_folder_subtree(self, org_id: str, folder_id: str) -> None:
+        async with self._engine.begin() as conn:
+            await self._tenant_connection(conn, org_id)
+            await conn.execute(_INVALIDATE_FOLDER_SUBTREE, {"folder_id": folder_id})
 
     async def find_collection_for_linked_folder(self, org_id: str, folder_id: str) -> str | None:
         async with self._engine.begin() as conn:

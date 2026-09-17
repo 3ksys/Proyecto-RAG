@@ -641,3 +641,179 @@ async def test_drive_sync_run_respects_the_configured_item_ceiling() -> None:
     assert len(queue.enqueued) == 3
     pendientes = [s for s in repository.file_states.values() if s.state == "pending"]
     assert len(pendientes) == 4
+
+
+# --------------------------------------------------------------------------- #
+# 2.17 / 2.18 — resolucion de ancestros, cache y su invalidacion
+# --------------------------------------------------------------------------- #
+
+
+def _nested_drive() -> _FakeDrive:
+    """`Confidencial/Contratos/2026/acuerdo.docx` — tres saltos hasta la vinculada."""
+    anidado = _doc("f7", "acuerdo.docx", parent="folder-2026")
+    return _FakeDrive(
+        files={
+            "f7": anidado,
+            "folder-2026": _folder("folder-2026", "2026", parent="folder-contratos"),
+            "folder-contratos": _folder("folder-contratos", "Contratos", parent=LINKED_FOLDER),
+            LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial"),
+        },
+        pages=[
+            ChangePage(
+                changes=(DriveChange(file_id="f7", removed=False, file=anidado),),
+                new_start_page_token="t1",
+            )
+        ],
+        content={"f7": b"anidado"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_drive_sync_attributes_a_nested_file_to_its_linked_ancestor_folder() -> None:
+    """spec `drive-sync`: la fuente pertenece a la collection de la VINCULADA.
+
+    El feed es por unidad y la unidad de vinculacion del producto es la carpeta,
+    asi que sin subir por la cadena de ancestros todo archivo que no cuelgue
+    directo de la carpeta vinculada queda fuera del corpus en silencio.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    drive = _nested_drive()
+    queue = _FakeQueue()
+
+    result = await _use_case(drive=drive, repository=repository, queue=queue).run(ORG, DRIVE)
+
+    assert result.drained == 1
+    assert repository.file_states[(ORG, DRIVE, "f7")].collection_id == COLLECTION
+    assert queue.enqueued[0][1]["project_ids"] == [COLLECTION]
+
+
+@pytest.mark.asyncio
+async def test_drive_sync_stores_the_full_relative_path_including_the_first_segment() -> None:
+    """spec `drive-sync` §ruta-relativa-almacenada-completa.
+
+    El recorte del primer segmento clasificado es una regla de PRESENTACION y
+    vive en el serializador (D19); el dato almacenado lo conserva. Recortarlo
+    aca lo perderia para los demas lectores de la misma fila.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    drive = _nested_drive()
+
+    await _use_case(drive=drive, repository=repository).run(ORG, DRIVE)
+
+    state = repository.file_states[(ORG, DRIVE, "f7")]
+    assert state.relative_path == "Confidencial/Contratos/2026/acuerdo.docx"
+
+
+@pytest.mark.asyncio
+async def test_drive_sync_caches_every_folder_of_the_resolved_chain() -> None:
+    """ "la resolucion de ancestros MUST ejecutarse solo para padres desconocidos".
+
+    Se cachea la cadena ENTERA, no solo el padre inmediato, y cada entrada lleva
+    su arista hacia arriba: sin la arista, mover una carpeta no puede invalidar
+    a sus descendientes y un archivo anidado seguiria resolviendo a la
+    sensibilidad vieja indefinidamente.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    drive = _nested_drive()
+
+    await _use_case(drive=drive, repository=repository).run(ORG, DRIVE)
+
+    cacheadas = {fid: m for (_, fid), m in repository.folder_map.items()}
+    assert set(cacheadas) == {"folder-2026", "folder-contratos", LINKED_FOLDER}
+    assert cacheadas["folder-2026"].parent_folder_id == "folder-contratos"
+    assert cacheadas["folder-contratos"].parent_folder_id == LINKED_FOLDER
+    # La vinculada es la FRONTERA del corpus y se marca con la arista en None:
+    # es lo que permite parar la caminata sin volver a preguntar `collections`.
+    assert cacheadas[LINKED_FOLDER].parent_folder_id is None
+    assert all(m.collection_id == COLLECTION for m in cacheadas.values())
+
+
+@pytest.mark.asyncio
+async def test_drive_sync_ancestor_walk_stops_at_the_configured_hop_ceiling() -> None:
+    """Un ciclo o una jerarquia patologica NO cuelga la corrida.
+
+    Agotado el techo, el archivo se trata como cualquier otro sin carpeta
+    vinculada ancestro: se ignora sin error y sin dejar estado.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    profundo = _doc("f8", "hondo.docx", parent="nivel-0")
+    files: dict[str, DriveFile] = {"f8": profundo}
+    for nivel in range(12):
+        files[f"nivel-{nivel}"] = _folder(
+            f"nivel-{nivel}", f"N{nivel}", parent=f"nivel-{nivel + 1}"
+        )
+    files["nivel-12"] = _folder("nivel-12", "N12", parent=LINKED_FOLDER)
+    files[LINKED_FOLDER] = _folder(LINKED_FOLDER, "Confidencial")
+    drive = _FakeDrive(
+        files=files,
+        pages=[
+            ChangePage(
+                changes=(DriveChange(file_id="f8", removed=False, file=profundo),),
+                new_start_page_token="t1",
+            )
+        ],
+    )
+    queue = _FakeQueue()
+
+    result = await _use_case(
+        drive=drive, repository=repository, queue=queue, max_ancestor_hops=3
+    ).run(ORG, DRIVE)
+
+    assert result.drained == 0
+    assert repository.file_states == {}
+    assert queue.enqueued == []
+
+
+@pytest.mark.asyncio
+async def test_drive_sync_folder_move_invalidates_the_cached_descendants() -> None:
+    """Una carpeta que aparece en el feed invalida su subarbol cacheado.
+
+    Se invalida ante CUALQUIER evento de carpeta y no solo ante un movimiento
+    detectado, porque el feed no dice que cambio: distinguirlo exigiria un
+    `files.get` por evento de carpeta para ahorrar una re-resolucion perezosa
+    que ya es barata. Conservador en la direccion correcta -- lo caro es la
+    entrada rancia, que sobre-expone.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    repository.folder_map[(ORG, LINKED_FOLDER)] = DriveFolderMapping(
+        org_id=ORG, folder_id=LINKED_FOLDER, collection_id=COLLECTION, parent_folder_id=None
+    )
+    repository.folder_map[(ORG, "folder-contratos")] = DriveFolderMapping(
+        org_id=ORG,
+        folder_id="folder-contratos",
+        collection_id=COLLECTION,
+        parent_folder_id=LINKED_FOLDER,
+    )
+    repository.folder_map[(ORG, "folder-2026")] = DriveFolderMapping(
+        org_id=ORG,
+        folder_id="folder-2026",
+        collection_id=COLLECTION,
+        parent_folder_id="folder-contratos",
+    )
+    movida = _folder("folder-contratos", "Contratos", parent=LINKED_FOLDER)
+    drive = _FakeDrive(
+        files={"folder-contratos": movida},
+        pages=[
+            ChangePage(
+                changes=(DriveChange(file_id="folder-contratos", removed=False, file=movida),),
+                new_start_page_token="t1",
+            )
+        ],
+    )
+
+    result = await _use_case(drive=drive, repository=repository).run(ORG, DRIVE)
+
+    assert result.drained == 0
+    assert (ORG, "folder-contratos") not in repository.folder_map
+    assert (ORG, "folder-2026") not in repository.folder_map, "el descendiente tambien"
+    assert (ORG, LINKED_FOLDER) in repository.folder_map, "el ancestro NO se toca"

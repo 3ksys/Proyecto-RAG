@@ -35,6 +35,7 @@ from mobeats_kb.infrastructure.persistence.postgres.drive_sync_repository import
     PostgresDriveSyncRepository,
 )
 from mobeats_kb.ports.drive_sync_repository_port import (
+    CorpusLockUnavailable,
     DriveFileState,
     DriveFolderMapping,
 )
@@ -374,3 +375,105 @@ async def test_folder_mapping_roundtrip_is_scoped_to_its_org(
     assert mapped.parent_folder_id == "folder-root"
 
     assert await repo.get_folder_mapping(ORG_B, "folder-x") is None
+
+
+async def test_invalidate_folder_subtree_removes_the_folder_and_its_descendants(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str]
+) -> None:
+    """A moved folder invalidates the WHOLE subtree, not just its own row.
+
+    The recursive CTE is the only piece of SQL here that a unit test literally
+    cannot check: a fake would answer whatever the fake was written to answer,
+    and what is being asserted is that Postgres walks the `parent_folder_id`
+    edge in the right direction.
+    """
+    chain = (
+        ("inv-root", None),
+        ("inv-mid", "inv-root"),
+        ("inv-leaf", "inv-mid"),
+        ("inv-aparte", "inv-root"),
+    )
+    for folder_id, parent in chain:
+        await repo.upsert_folder_mapping(
+            DriveFolderMapping(
+                org_id=ORG_A,
+                folder_id=folder_id,
+                collection_id=seeded["collection_a"],
+                parent_folder_id=parent,
+            )
+        )
+    await repo.upsert_folder_mapping(
+        DriveFolderMapping(
+            org_id=ORG_B,
+            folder_id="inv-mid",
+            collection_id=seeded["collection_b"],
+            parent_folder_id="inv-root",
+        )
+    )
+
+    await repo.invalidate_folder_subtree(ORG_A, "inv-mid")
+
+    assert await repo.get_folder_mapping(ORG_A, "inv-mid") is None
+    assert await repo.get_folder_mapping(ORG_A, "inv-leaf") is None, "el descendiente tambien"
+    assert await repo.get_folder_mapping(ORG_A, "inv-root") is not None, "el ancestro NO"
+    assert await repo.get_folder_mapping(ORG_A, "inv-aparte") is not None, "el hermano NO"
+    # La invalidacion es tenant-scoped por RLS, no por un WHERE que haya que
+    # acordarse de escribir: el mismo `folder_id` del otro org sobrevive.
+    assert await repo.get_folder_mapping(ORG_B, "inv-mid") is not None
+
+
+async def test_find_collection_for_linked_folder_reads_collections_and_is_tenant_scoped(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str], app_engine: AsyncEngine
+) -> None:
+    """La frontera del corpus sale de `collections`, no del cache.
+
+    Son dos preguntas distintas a proposito: el mapa dice a que collection
+    resolvio una carpeta la vez pasada, esto dice que carpetas estan vinculadas
+    AHORA. Colapsarlas dejaria que una entrada rancia definiera la frontera.
+    """
+    async with app_engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A}
+        )
+        await conn.execute(
+            sa.text("UPDATE collections SET drive_folder_id = :f WHERE id = CAST(:c AS uuid)"),
+            {"f": "folder-vinculada-a", "c": seeded["collection_a"]},
+        )
+
+    assert (
+        await repo.find_collection_for_linked_folder(ORG_A, "folder-vinculada-a")
+        == seeded["collection_a"]
+    )
+    assert await repo.find_collection_for_linked_folder(ORG_A, "folder-cualquiera") is None
+    assert await repo.find_collection_for_linked_folder(ORG_B, "folder-vinculada-a") is None
+
+
+async def test_acquire_corpus_lock_is_refused_while_another_run_holds_it(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str], pg_container: PostgresEndpoint
+) -> None:
+    """D21: la fila del cursor ES el mutex, y tomarla es `FOR UPDATE NOWAIT`.
+
+    NOWAIT y no una espera: los dos llamadores estan mejor enterandose rapido.
+    El cron vuelve a tickear y la inicial tiene su propio presupuesto de
+    reintentos con backoff (D24); bloquear aca solo convertiria un "ocupado"
+    rapido en uno lento, reteniendo una conexion mientras tanto.
+    """
+    drive_lock = "0AFdriveLock"
+    await repo.create_cursor_if_absent(ORG_A, drive_lock, "token-lock")
+
+    otro_engine = create_async_engine(
+        pg_container.async_url(_APP_USER, _APP_PASSWORD), poolclass=sa.pool.NullPool
+    )
+    otro = PostgresDriveSyncRepository(otro_engine)
+    try:
+        await repo.acquire_corpus_lock(ORG_A, drive_lock)
+        with pytest.raises(CorpusLockUnavailable):
+            await otro.acquire_corpus_lock(ORG_A, drive_lock)
+
+        await repo.release_corpus_lock(ORG_A, drive_lock)
+
+        # Soltado, el segundo entra: el lock no es un estado pegajoso.
+        await otro.acquire_corpus_lock(ORG_A, drive_lock)
+        await otro.release_corpus_lock(ORG_A, drive_lock)
+    finally:
+        await otro_engine.dispose()
