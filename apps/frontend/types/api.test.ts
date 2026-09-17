@@ -24,7 +24,11 @@ import {
   conversationDetail,
   conversationTurnAnswered,
   conversationTurnNullAnswer,
+  syncStatuses,
+  sourceSummarySynced,
+  googleDriveConfigWithFileIdentity,
 } from "./api.test-types";
+import { SYNC_STATUS_LABELS, syncStatusLabel } from "@/lib/syncStatus";
 
 /**
  * Runtime verification that the type fixtures are valid objects.
@@ -201,5 +205,83 @@ describe("Conversation — the personal grouper travels in the row", () => {
     // nothing", which is the state UC-P3 decides on.
     expect("project_id" in conversationUngrouped).toBe(true);
     expect(conversationUngrouped.project_id).toBeNull();
+  });
+});
+
+
+/**
+ * SyncStatus — drive-shared-drive-sync, task 3.12.
+ *
+ * The compile-time half lives in `api.test-types.ts` (`@ts-expect-error` on a
+ * value outside the closed set). The runtime half below is NOT redundant with
+ * it: `tsc` erases at build time, and the ONE property that has to survive into
+ * the running app is that the label map the table renders from has an entry for
+ * every published value. A `SyncStatus` widened to `string` would still compile
+ * `Record<SyncStatus, string>` with any subset of keys, so a missing state would
+ * render blank while the typecheck stayed green.
+ */
+describe("SyncStatus — the closed set the sync column renders from", () => {
+  it("test_sync_status_type_rejects_a_value_outside_the_closed_set", () => {
+    // `_badSyncStatus` is typed `SyncStatus` and assigned "suspended" — an
+    // INTERNAL state name, the most plausible wrong value — under a
+    // `@ts-expect-error`. If `SyncStatus` ever became `string`, the assignment
+    // would stop erroring and tsc would fail on the now-unused directive, so
+    // `npm run typecheck` is the executable half of this assertion.
+    expect(syncStatuses).toHaveLength(7);
+    expect(new Set(syncStatuses).size).toBe(7);
+    expect(syncStatuses).toEqual([
+      "not_synced",
+      "pending",
+      "synced",
+      "suspended_by_move",
+      "removed_in_drive",
+      "access_lost",
+      "ingestion_error",
+    ]);
+  });
+
+  it("test_sync_status_label_map_covers_every_published_value", () => {
+    expect(Object.keys(SYNC_STATUS_LABELS).sort()).toEqual([...syncStatuses].sort());
+  });
+
+  it("test_sync_status_labels_are_all_distinct", () => {
+    const labels = Object.values(SYNC_STATUS_LABELS);
+    expect(new Set(labels).size).toBe(labels.length);
+  });
+
+  it("test_removed_in_drive_label_differs_from_suspended_by_move", () => {
+    // C1, load-bearing: under R2 the raw copy survives BOTH, so the label is
+    // the only thing that tells the Admin which action the row needs.
+    expect(SYNC_STATUS_LABELS.removed_in_drive).toBe("Eliminada en Drive");
+    expect(SYNC_STATUS_LABELS.suspended_by_move).toBe("Suspendida por movimiento");
+    expect(SYNC_STATUS_LABELS.removed_in_drive).not.toBe(SYNC_STATUS_LABELS.suspended_by_move);
+  });
+
+  it("test_sync_status_label_of_a_missing_value_says_unknown_not_not_synced", () => {
+    // A response that predates the field must not be rendered as "No
+    // sincronizada": that is a CLAIM about the source, and we do not have it.
+    expect(syncStatusLabel(undefined)).toBe("Sin estado de sincronización");
+    expect(syncStatusLabel(undefined)).not.toBe(SYNC_STATUS_LABELS.not_synced);
+  });
+
+  it("test_sync_status_label_resolves_each_published_value", () => {
+    for (const status of syncStatuses) {
+      expect(syncStatusLabel(status)).toBe(SYNC_STATUS_LABELS[status]);
+    }
+  });
+
+  it("test_source_summary_carries_the_trimmed_relative_path", () => {
+    expect(sourceSummarySynced.relative_path).toBe("Contratos/acuerdo.docx");
+    expect(sourceSummarySynced.relative_path).not.toContain("Confidencial");
+  });
+
+  it("test_google_drive_config_mirrors_the_backend_file_identity", () => {
+    expect(googleDriveConfigWithFileIdentity.file_id).toBe("9zY");
+    expect(googleDriveConfigWithFileIdentity.drive_id).toBe("0AF");
+    // The CONFIG keeps the complete path — it mirrors `sources.config`, which
+    // the backend stores untrimmed. Only the LISTING response is trimmed.
+    expect(googleDriveConfigWithFileIdentity.relative_path).toBe(
+      "Confidencial/Contratos/acuerdo.docx"
+    );
   });
 });
