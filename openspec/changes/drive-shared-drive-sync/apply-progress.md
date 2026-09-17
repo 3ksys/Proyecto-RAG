@@ -1257,3 +1257,241 @@ to the change, not to the file).
   would close it cheaply; no task names one.
 - `.claude/settings.local.json` and `openspec/metrics/sdd-cycle-times.jsonl` remain modified and OUT
   of scope for this agent — **commit or stash them BEFORE `review-start`**.
+
+
+---
+
+# Batch 6 — cluster G (3.1 – 3.14): the surface the Admin actually sees
+
+Everything clusters A–F built was invisible until this batch: there was no place in the product
+where a sync state appeared. **16 checkboxes (3.1 – 3.14, including 3.4b and 3.4c) are now `[x]`.**
+Phases 4 and 5 remain — 16 open checkboxes, all of them there.
+
+**Mode**: Strict TDD. **ONE declared breach**, D-G1 below, and its RED was recovered by removal +
+mutation rather than left unstated. **Delivery**: `single-pr` with `size:exception`, unchanged.
+**Branch**: `feat/drive-shared-drive-sync`. Nothing pushed, no PR.
+**Runners**: `uv run pytest` from `apps/backend`; `npm run test` (Vitest) + `npm run typecheck` +
+`npm run lint` from `apps/frontend`. **Docker 28.1.1** verified with `docker version`. Every
+integration run used `KB_REQUIRE_INTEGRATION=1` — **0 skipped**.
+
+## Commits
+
+| Commit | Units | What |
+|---|---|---|
+| `b197f1c` | 3.1, 3.2 | the config of a Drive source describes the FILE, not just the folder |
+| `82478e0` | 3.3, 3.4, 3.4b, 3.4c, 3.5, 3.6, 3.7 | the listing publishes the sync state and the already-trimmed path |
+| `e897d59` | 3.8 – 3.13 | the `Sincronización` cell shows state instead of a dead Switch |
+| `12ccbd9` | 3.14 | one unreadable file no longer takes the whole run down |
+| `7978c7c` | — | the ten line citations cluster G shifted |
+| `da8c80e` | — | the test docstring that still promised a disabled Switch |
+
+## Files
+
+| File | Action | What |
+|---|---|---|
+| `api/schemas/source_config.py` | MOD | `GoogleDriveConfig` += `file_id`/`drive_id`/`relative_path`, all optional; `folder_id` still required |
+| `api/schemas/sources.py` | MOD | `SyncStatus` (closed set of 7), `SYNC_STATUSES`, `project_sync_status`, `strip_sensitivity_segment`, `SourceSummary.sync_status`/`.relative_path` |
+| `api/routers/sources.py` | MOD | `_LIST_SOURCES_SQL` += `LEFT JOIN LATERAL` over `drive_file_state` (cols 7/8); handler projects + trims; `_failure_code` += `drive_fetch_failed` |
+| `application/use_cases/sync_drive_corpus.py` | MOD | `DRIVE_FETCH_FAILURE_PREFIX`, `_handle_fetch_failure`, `_fail_drive_fetch`, `except DriveError` around `get_file` and `_fetch_content` |
+| `tests/support/drive_sync_doubles.py` | MOD | `FakeDrive.download_errors` / `.export_errors` (metadata answers 200, content does not) |
+| `tests/unit/test_sync_status_projection.py` | NEW | 17 tests — the projection table, precedence, C1, totality |
+| `tests/unit/test_relative_path_serializer.py` | NEW | 9 tests — D19's trim |
+| `tests/unit/test_ingest_drive_source.py` | NEW | 5 tests — the real Drive download path end-to-end + its three failure classes |
+| `tests/unit/test_list_sources_endpoint.py` | MOD | +6 tests; every legacy 7-tuple row extended to 9 columns |
+| `tests/unit/test_source_config_schema.py` | MOD | +2 tests |
+| `tests/unit/test_sync_drive_corpus.py` | MOD | +1 test (`..._carries_file_identity`, asserted THROUGH the schema) |
+| `tests/integration/test_list_sources_rls.py` | MOD | +2 tests against real Postgres, incl. the fan-out guard |
+| `types/api.ts` | MOD | `SyncStatus` union literal, `GoogleDriveConfig` file identity, `SourceSummary` += 2 fields |
+| `types/api.test-types.ts` / `types/api.test.ts` | MOD | compile-time `@ts-expect-error` guards + 8 runtime tests |
+| `lib/syncStatus.ts` | NEW | `SYNC_STATUS_LABELS: Record<SyncStatus, string>` + `syncStatusLabel` |
+| `components/molecules/SourceTableRow.tsx` | MOD | `SyncToggle` → `SyncIndicator` (read-only); three docstring blocks rewritten |
+| `components/molecules/SourcesTable.tsx` | MOD | the `Sincronización` column comment + the Figma deviation note |
+| `components/molecules/SourceList.tsx` | MOD | `FAILURE_REASON_COPY.drive_fetch_failed` |
+| `tests/unit/components/SourceTableRow.test.tsx` | MOD | 3 Switch tests RETIRED, 1 RENAMED, 4 added |
+| `tests/unit/components/SourceSyncStateRefresh.test.tsx` | NEW | 2 tests — refresh by invalidation, zero mutations in play |
+| `tests/unit/SourceList.test.tsx` | MOD | +1 test (the consumer half of `drive_fetch_failed`) |
+| `openspec/specs/{api-endpoints,source-duplicate-detection,sources-management,frontend-auth,frontend-design-system}/spec.md` | MOD | 10 line citations repointed |
+
+## TDD cycle evidence
+
+| Unit | RED observed (exact) | GREEN |
+|---|---|---|
+| 3.1 / 3.2 | `2 failed` — `AttributeError: 'GoogleDriveConfig' object has no attribute 'file_id'`; then `1 failed` same error from the engine test | 63 passed |
+| 3.3 / 3.4 / 3.4b / 3.4c (pure) | `ImportError: cannot import name 'SYNC_STATUSES'` | 17 passed |
+| 3.3 (endpoint) | `3 failed` — `sync_status` / `relative_path` absent from the body | 59 passed |
+| 3.6 / 3.7 (serializer) | see **D-G1** — `ImportError`, then mutation: `7 failed, 2 passed` | 9 passed |
+| 3.8 – 3.13 (types) | `Failed to resolve import "@/lib/syncStatus"` | 28 passed |
+| 3.8 – 3.11 (cell) | `14 failed | 22 passed` | 36 passed |
+| 3.14 | `3 failed` — `'FakeDrive' object has no attribute 'download_errors'` | 5 passed |
+| 3.14 (frontend copy) | `1 failed | 27 passed` — copy degraded to the generic fallback | 28 passed |
+
+**Tests with NO RED, listed honestly** — all four are guards over behaviour that already held, and
+none of them is claimed as new coverage:
+
+- `test_openapi_exposes_no_manual_sync_trigger_endpoint` (3.5): the requirement is that nothing
+  exists, so it is green by construction. That is the point of the task.
+- `test_list_sources_never_leaks_drive_diagnostics_or_credential_config` and
+  `test_list_sources_sql_selects_no_credential_or_drive_config_key` (3.4): the "select only the key
+  you need" discipline predates this cycle. The second one asserts against the SHIPPED SQL
+  (imported, not copied) because the first can only see what the fixture row happens to carry.
+- `test_drive_sync_stores_the_full_relative_path_including_the_first_segment` (3.6, backend half):
+  **already existed** from cluster D (`test_sync_drive_corpus.py:339`). Only the serializer half of
+  3.6 was new.
+- `test_ingest_pipeline_downloads_and_ingests_a_google_drive_source` and
+  `..._never_completes_a_google_drive_source_without_calling_drive` (3.14): D14's path was built in
+  cluster D; these verify the handoff end to end. Only the three failure branches were RED.
+
+## Mutations (3 rounds, reverted with `cp`, md5 verified before and after)
+
+All three died **by assertion**, never by a collection or syntax error.
+
+1. **`LEFT JOIN LATERAL` → plain `LEFT JOIN`** (`routers/sources.py`, hash `6474cac1…` both ways).
+   `test_a_second_drive_file_state_row_does_not_double_the_chunk_count` died with `assert 4 == 2`
+   against real Postgres. The fan-out is real, not hypothetical.
+2. **`strip_sensitivity_segment` → `return relative_path`** (`schemas/sources.py`, hash
+   `3e4ace14…` both ways). `7 failed, 2 passed`.
+3. **`_handle_fetch_failure` → treat every Drive error as `GONE`** (`sync_drive_corpus.py`, hash
+   `a961999d…` both ways). `2 failed` — `assert 'removed' == 'access_lost'`. A credential rotation
+   would have been recorded as a deletion.
+
+Plus one **type-level** mutation: widening `SyncStatus` to `string` in `types/api.ts` (hash
+`974ce70d…` both ways) makes `npm run typecheck` fail on **both** `@ts-expect-error` directives
+(`TS2578: Unused '@ts-expect-error' directive`). That is the executable proof that 3.12's "MUST NOT
+be `string`" is enforced and not just asserted in prose.
+
+## Batch verification
+
+```
+BACKEND
+ruff check          → All checks passed!
+ruff format --check → 410 files already formatted
+mypy src/           → Success (193 files)
+lint-imports        → 3 kept, 0 broken
+pytest tests/unit (minus the two memory-ceiling files) → 1863 passed, 0 failed
+KB_REQUIRE_INTEGRATION=1 list_sources_rls + drive_sync_repository + drive_sync_rls
+                         + reingestion + ingestion_pipeline → 70 passed, 0 skipped
+KB_REQUIRE_INTEGRATION=1 areas_write_surface               → 46 passed, 0 skipped
+
+FRONTEND (run AFTER the backend finished — never concurrent)
+npm run test      → 164 test files passed, 1621 passed | 2 skipped (1623)
+                    the 2 skips are pre-existing `it.skip` in ChatPanel.test.tsx, not this batch
+npm run typecheck → exit 0
+npm run lint      → No ESLint warnings or errors
+
+commit-guard --change drive-shared-drive-sync --range dev..HEAD
+  → only the known out-of-scope pair (.claude/settings.local.json, sdd-cycle-times.jsonl)
+```
+
+The **164 test files** number is the one that matters on Windows: vitest exits 0 with zero workers
+started when the cwd carries a lowercase drive letter, so the file count — not the exit code — is
+what proves the suite ran.
+
+## New findings (49 – 60)
+
+49. **`_LIST_SOURCES_SQL` fans out on a plain join, and the damage lands on an EXISTING column.**
+    Nothing makes `drive_file_state.source_id` unique — its index is non-unique and the row's real
+    key is `(org_id, drive_id, file_id)` — so two file rows pointing at one source multiply the
+    `chunk_count` aggregated in the same statement. Adding a new column would have silently
+    corrupted an old one. Closed with `LEFT JOIN LATERAL ... LIMIT 1`; proven by mutation.
+50. **The spec of `ingestion-pipeline` contradicts C2 for two of its own failure classes.** It says
+    a fetch failure MUST leave the source `failed`. For a 404 and a 403 that is a SYNC fact, and C2
+    resolved against writing sync facts into `sources.status`. Resolved in favour of C2: 404/403 go
+    through the state machine (`removed` / `access_lost`, published `removed_in_drive` /
+    `access_lost`), and only a REFUSED EXPORT — genuinely terminal, genuinely an ingestion problem —
+    becomes `failed`. Everything else stays `pending`. **This is a deviation from the spec text and
+    is declared as D-G2, not silently absorbed.**
+51. **A single unreadable file aborted the entire dispatch.** `_dispatch` had no guard, so any
+    `DriveError` propagated out of `run()` and every other pending file of the corpus went
+    undispatched with an ERROR line as the only symptom. Found while writing 3.14, not named by any
+    task.
+52. **`_fail_unsupported` writes a diagnostic that classifies as `unknown`.** Its `config['error']`
+    is a bare `str(exc)` with no sentinel prefix, so `_failure_code` degrades it to the generic copy
+    — an unsupported Google-native type shows "error inesperado". NOT fixed here (it predates this
+    batch and is cluster D's code), but the new `DRIVE_FETCH_FAILURE_PREFIX` is exactly the shape
+    that would fix it in one line.
+53. **The sync writes `filename` and `content_type` into `config`, and `GoogleDriveConfig` declares
+    neither.** Pydantic ignores extras, so validating a sync-created config against the published
+    model silently drops them. Harmless today (the domain treats `config` as an opaque dict and the
+    ingest worker reads the raw jsonb), but the published schema does NOT describe the config the
+    engine actually writes. Same defect family as the one 3.2 just closed for the identity fields.
+54. **Inserting blocks into `api/routers/sources.py` shifted TEN line citations in FIVE live specs.**
+    +52 lines in the router, +17 in `types/api.ts`, +13 in `SourceList.tsx`. `sources.py:142` now
+    points at a function signature instead of the `Depends` a requirement names. Repointed in
+    `7978c7c` by matching the cited line's CONTENT against `dev`, not by adding an offset — and one
+    of them (`:506`) needed the extra check, because the content appears twice and the correct
+    enclosing function is `get_supported_formats`.
+55. **`test_api_types_typecheck_clean`, `test_openproject_config_type_accepts_correct_fields` and
+    `test_source_config_rejects_unknown_fields` do not exist.** All three are cited as verifiers in
+    the `sources-management` delta. Grep without `head` over the whole frontend: zero matches. The
+    equivalent coverage DOES exist (`types/api.test.ts` + `api.test-types.ts` + `npm run typecheck`)
+    under different names. Same family as C3; for task 5.2 to pick up.
+56. **`not_synced` has no precedence rule in §0.1 note 4**, which orders only the other six. Decided
+    here and declared: the presence of the `drive_file_state` row decides, NOT `source_type`, so a
+    `google_drive` source created by hand also reports `not_synced` — and a FAILED manual source
+    reports `not_synced` rather than `ingestion_error`, because its ingestion failure is already
+    named by the `Estado` column and repeating it packs two facts into one column (C2's own
+    argument). This is a real product decision, not an implementation detail.
+57. **An absent `sync_status` must not render as "No sincronizada".** The two are different claims:
+    the first is "we do not know", the second is "this source is outside Drive governance". Only the
+    backend can assert the second. `syncStatusLabel(undefined)` returns
+    "Sin estado de sincronización", pinned by its own test.
+58. **`tombstoned` has no published projection and the function still has to be total.** It degrades
+    to `not_synced` — the one value that asserts no governance fact. Unreachable in practice (the
+    source row is soft-deleted, so the listing never selects it), and an import-time guard now fails
+    LOUDLY if `LIVE_STATES` ever grows a state nobody projected, instead of letting `.get()` return
+    `not_synced` for a file the engine is actively governing.
+59. **The tasks file's own unit accounting does not reconcile.** The header says 61/82 units while
+    the file holds 94 checkboxes (62 `[x]` before this batch, 78 after; 16 open). The discrepancy
+    predates cluster G — sub-units like `2.32b`, `3.4b`, `3.4c` are checkboxes that the "82" figure
+    does not count. Reported so the verify phase does not read a mismatch as missing work.
+60. **The live `sources-management` spec still says `Sincronización` "es un Switch sin campo de
+    backing"** (`:989`). That is CORRECT and deliberate: the change delta that inverts it is applied
+    at archive time, not now. Noted so a reader sweeping for stale prose does not "fix" it early.
+
+## Declared deviations (batch 6)
+
+- **D-G1 — the one Strict TDD breach.** `strip_sensitivity_segment` was written in the SAME edit as
+  the projection, before its own test existed. Recovered honestly rather than hidden: the function
+  was REMOVED and the suite re-run (`ImportError`), then restored and MUTATED to a pass-through
+  (`7 failed, 2 passed` by assertion), then restored again with the md5 verified both times. The RED
+  is real; what was skipped is the ORDERING, and that is what this entry records.
+- **D-G2 — 404/403 at dispatch do NOT mark the source `failed`**, against the literal text of
+  `ingestion-pipeline` §rama-real-de-descarga-para-google-drive. Reasoning in finding 50. The
+  published `SyncStatus` is still correct either way, because the governance states win over
+  `ingestion_error` in the projection.
+- **D-G3 — `SourceSummary.sync_status` is OPTIONAL in `types/api.ts`**, matching the existing
+  `failure_code?` / `format_label?` convention, rather than required. The backend always sends it.
+  Requiredness was not the task's requirement: the closed-set guarantee comes from the union literal
+  (`sync_status: "sincronizada"` fails to compile either way), and making it required would have
+  churned 41 construction sites across 11 files for no enforcement gain.
+- **D-G4 — the UI labels are sentence case** ("Eliminada en Drive"), not the all-lowercase prose of
+  §0.1's table. Same words, rendered as user-facing copy in a chip.
+- **D-G5 — one new failure sentinel and its frontend copy landed in 3.14**, beyond what the task
+  named. Without it a refused export classifies as `unknown` and shows "error inesperado", which is
+  the generic-copy hole the repo already paid for twice (`storage_failed`, `timeout_failed`).
+- **D-G6 — two integration tests added to `test_list_sources_rls.py`** beyond the task list. The
+  fan-out one (finding 49) cannot be written against doubles: it needs a real aggregate.
+- **D-G7 — ten live-spec citations repointed** (`7978c7c`). That work belongs to task 5.3, which is
+  still `[ ]`; it was done here because the batch that shifted the lines is the only one that can
+  prove which line moved where. 5.3 still has to sweep the files this batch did NOT touch.
+
+## Risks carried into phases 4 and 5
+
+- Every risk from batch 5 stands unchanged: **5.9 is load-bearing** (the sync is inconfigurable in a
+  deployed pod with the suite green), **`mobeats_drive_sync` ships NOLOGIN**, **the two-direction
+  lift test is still not written**, **R3** (`files.export` never exercised against the real API),
+  **`DRIVE_SYNC_MAX_IN_FLIGHT` unmeasured** (4.6), and **no end-to-end test builds
+  `_ProductionRuntime`**.
+- **Task 4.1's `test_drive_sync_status_is_readable_from_the_backend_after_the_client_disconnects`
+  and `..._distinguishes_the_five_normed_states` are NOT written.** Cluster G covered the projection
+  at unit level and the SQL at integration level, but no integration test drives the projection
+  end-to-end through the endpoint against real Postgres. That is 4.1's job and it is still open.
+- **Task 4.5's mutation rounds still have to run at the END**, against the code that ships. The
+  three rounds recorded above are cluster G's own guards; the 403/404 guard (2.31) and the
+  suspension decision (2.35) are 4.5's, and 4.5's evidence expires if any gate forces a code change
+  after it.
+- **`drive_fetch_failed` is a three-way manual pairing** — sentinel in `sync_drive_corpus.py`,
+  classification in `_failure_code`, copy in `FAILURE_REASON_COPY`. Nothing enforces it; a fourth
+  Drive failure class added later degrades to the generic copy in silence.
+- `.claude/settings.local.json` and `openspec/metrics/sdd-cycle-times.jsonl` remain modified and OUT
+  of scope for this agent — **commit or stash them BEFORE `review-start`**.
