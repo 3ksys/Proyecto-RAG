@@ -192,6 +192,19 @@ class FakeSyncRepository(DriveSyncRepositoryPort):
     async def list_cursors(self) -> list[DriveSyncCursor]:
         return list(self.cursors.values())
 
+    async def list_pending_initial_syncs(self) -> list[tuple[str, str]]:
+        """Las carpetas `pendiente` CON identidad resuelta, cross-tenant (C-1).
+
+        El doble aplica las dos condiciones del `SELECT` real: sin la de la
+        identidad, una carpeta "vinculada legacy" (D13) volveria de aca y el
+        motor la rescataria sin tener ningun `folder_id` que listar.
+        """
+        return sorted(
+            (org_id, collection_id)
+            for (org_id, collection_id), state in self.folder_states.items()
+            if state == "pendiente" and (org_id, collection_id) in self.collection_links
+        )
+
     async def get_cursor(self, org_id: str, drive_id: str) -> DriveSyncCursor | None:
         return self.cursors.get((org_id, drive_id))
 

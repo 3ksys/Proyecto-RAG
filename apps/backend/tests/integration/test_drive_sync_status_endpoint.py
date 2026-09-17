@@ -455,3 +455,116 @@ async def test_drive_sync_status_distinguishes_the_five_normed_states(
     assert len(set(published.values())) == len(_FIVE_NORMED_CASES), (
         f"the five situations MUST report five distinct values, got {published}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Correccion del review 4R — C-1: la secuencia de rollout, de punta a punta
+# ---------------------------------------------------------------------------
+
+
+async def test_content_linked_while_the_sync_was_off_is_dispatched_once_it_is_rescued(
+    app_engine_url: str,
+    owner_engine_url: str,
+) -> None:
+    """La carpeta que el backstop prometia recoger, y no recogia.
+
+    El estado sembrado es EXACTAMENTE el que deja el `PUT` con
+    `DRIVE_SYNC_ENABLED` apagado: identidad resuelta, `drive_sync_state =
+    'pendiente'`, ningun job encolado y —lo que importa— NINGUN CURSOR. Sin
+    cursor no hay corpus, asi que el barrido por `drive_sync_cursor` devuelve la
+    lista vacia y el contenido preexistente de esa carpeta no se sincroniza
+    jamas.
+
+    Las dos mitades del rescate se asertan sobre la base real:
+
+    1. la consulta nueva ENCUENTRA la carpeta (y deja de encontrarla cuando el
+       listado inicial la pasa a `activa`, que es lo que evita re-listarla en
+       cada tick para siempre);
+    2. el contenido PREEXISTENTE —el que nunca aparece en el feed de cambios,
+       porque `changes.list` solo reporta lo posterior al cursor— termina
+       despachado.
+
+    La consulta corre con el ROL DEL BARRIDO, que es el unico que la puede
+    contestar: no setea GUC —a proposito— asi que con el rol de la app devuelve
+    cero filas siempre, y asertar contra ella seria un test que no puede fallar.
+    El alcance de la policy (por filas y por columnas) se verifica aparte, en
+    `test_drive_sync_rls.py`.
+    """
+    from mobeats_kb.application.use_cases.sync_drive_corpus import SyncDriveCorpusUseCase
+
+    org_id = str(uuid.uuid4())
+    collection_id = str(uuid.uuid4())
+    await _seed_linked_collection(
+        owner_engine_url,
+        org_id=org_id,
+        collection_id=collection_id,
+        name="Confidencial",
+        drive_folder_id=_LINKED_FOLDER,
+    )
+
+    # El rol del barrido viaja NOLOGIN en produccion (D20): el test le da LOGIN
+    # contra su contenedor descartable, lo que deja la asimetria explicita en vez
+    # de accidental.
+    bootstrap = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    async with bootstrap.begin() as conn:
+        await conn.execute(
+            sa.text("ALTER ROLE mobeats_drive_sync LOGIN PASSWORD 'drive_sync_dev'")  # noqa: S608
+        )
+    await bootstrap.dispose()
+    sweep_url = owner_engine_url.replace(
+        f"{_OWNER_USER}:{_OWNER_PASSWORD}@", "mobeats_drive_sync:drive_sync_dev@"
+    )
+    sweep_engine = create_async_engine(sweep_url, poolclass=sa.pool.NullPool)
+    sweep_repository = PostgresDriveSyncRepository(sweep_engine)
+
+    engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    repository = PostgresDriveSyncRepository(engine)
+    writer = PostgresDriveSourceWriter(engine, org_id=org_id)
+    preexistente = doc("file-viejo", "acta-vieja.docx", parent=_LINKED_FOLDER)
+    drive = FakeDrive(
+        files={_LINKED_FOLDER: folder(_LINKED_FOLDER, "Confidencial"), "file-viejo": preexistente},
+        # El feed NO lo reporta: `changes.list` solo trae lo posterior al cursor,
+        # y este archivo ya estaba en la carpeta cuando se vinculo. Ese es el
+        # agujero entero que el listado inicial existe para tapar.
+        pages=[],
+        children={_LINKED_FOLDER: [preexistente]},
+        content={"file-viejo": b"bytes del acta vieja"},
+    )
+    queue = FakeQueue()
+    use_case = SyncDriveCorpusUseCase(
+        drive=drive,
+        repository=repository,
+        source_writer=writer,
+        queue=queue,
+        search=FakeSearch(),
+        storage=FakeStorage(),
+        raw_bucket=_RAW_BUCKET,
+        max_bytes_for=lambda _ct: NO_SIZE_CEILING,
+    )
+
+    try:
+        assert await repository.get_cursor(org_id, _DRIVE_ID) is None, (
+            "setup: la secuencia de rollout deja la carpeta SIN cursor"
+        )
+        pendientes = await sweep_repository.list_pending_initial_syncs()
+        assert (org_id, collection_id) in pendientes, (
+            "sin esta consulta no hay forma de descubrir la carpeta: no tiene cursor"
+        )
+
+        initial = await use_case.run_initial_sync(org_id, collection_id)
+        assert initial.listed == 1, f"el listado inicial tiene que ver el archivo viejo: {initial}"
+
+        # El rescate ya creo el cursor, asi que el corpus entra en el barrido del
+        # MISMO tick y el archivo se despacha sin esperar quince minutos mas.
+        assert await repository.get_cursor(org_id, _DRIVE_ID) is not None
+        result = await use_case.run(org_id, _DRIVE_ID)
+        assert result.dispatched == 1, f"el contenido preexistente tiene que despacharse: {result}"
+        assert [name for name, _ in queue.enqueued] == ["ingest_source"]
+
+        despues = await sweep_repository.list_pending_initial_syncs()
+        assert (org_id, collection_id) not in despues, (
+            "una carpeta ya listada no vuelve como pendiente, o el cron la re-lista por siempre"
+        )
+    finally:
+        await engine.dispose()
+        await sweep_engine.dispose()

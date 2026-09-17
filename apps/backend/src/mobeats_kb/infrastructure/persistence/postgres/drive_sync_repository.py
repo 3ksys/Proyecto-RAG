@@ -16,13 +16,20 @@ to remember, because the caller is a cron that loops over tenants: "did somebody
 set the GUC before this statement?" is precisely the question that must not have
 to be asked once per loop iteration.
 
-THE ONE CROSS-TENANT READ
---------------------------
-``list_cursors`` runs with NO GUC on purpose. Its visibility comes from the
-Postgres policy ``drive_sync_read_cursors``, granted only to
-``mobeats_drive_sync`` (D20). Constructed with the app engine, the very same
-statement returns zero rows — the power is in the role, not in the SQL. That is
-what keeps a bug in this module from becoming a cross-tenant read of content.
+THE TWO CROSS-TENANT READS
+---------------------------
+``list_cursors`` and ``list_pending_initial_syncs`` run with NO GUC on purpose.
+Their visibility comes from two narrow Postgres policies granted only to
+``mobeats_drive_sync``: ``drive_sync_read_cursors`` (D20) and
+``drive_sync_read_pending_folders`` (review C-1). Constructed with the app
+engine, the very same statements return zero rows — the power is in the role, not
+in the SQL. That is what keeps a bug in this module from becoming a cross-tenant
+read of content.
+
+They are two and not one because the second question cannot be derived from the
+first: the cursor of a corpus is created BY the initial sync, so a folder that
+never completed one has no cursor and is invisible to ``list_cursors`` — which is
+precisely the folder that needs rescuing.
 
 WRITES STAY SCOPED EVEN FOR THE SWEEP ROLE
 -------------------------------------------
@@ -220,6 +227,26 @@ _SELECT_COLLECTION_LINK = sa.text(
      WHERE id = CAST(:collection_id AS uuid)
        AND drive_id IS NOT NULL
        AND drive_folder_id IS NOT NULL
+    """
+)
+
+# The SECOND cross-tenant read (review C-1), and like `_SELECT_ALL_CURSORS` it
+# carries no `WHERE org_id`: its reach is the policy
+# `drive_sync_read_pending_folders`, granted only to `mobeats_drive_sync`. The
+# predicate is repeated here anyway — not for security, which the policy owns,
+# but so the statement is honest about what it means on its own, and so the app
+# role gets the same (empty) answer for the same reason.
+#
+# `ORDER BY id` makes the rescue order stable across ticks; without it a folder
+# could keep landing last on every tick for no reason anybody could see.
+_SELECT_PENDING_INITIAL_SYNCS = sa.text(
+    """
+    SELECT org_id::text AS org_id, id::text AS collection_id
+      FROM collections
+     WHERE drive_sync_state = 'pendiente'
+       AND drive_id IS NOT NULL
+       AND drive_folder_id IS NOT NULL
+     ORDER BY id
     """
 )
 
@@ -449,6 +476,11 @@ class PostgresDriveSyncRepository(DriveSyncRepositoryPort):
         async with self._engine.begin() as conn:
             rows = (await conn.execute(_SELECT_ALL_CURSORS)).fetchall()
         return [_to_cursor(row) for row in rows]
+
+    async def list_pending_initial_syncs(self) -> list[tuple[str, str]]:
+        async with self._engine.begin() as conn:
+            rows = (await conn.execute(_SELECT_PENDING_INITIAL_SYNCS)).fetchall()
+        return [(row.org_id, row.collection_id) for row in rows]
 
     async def get_cursor(self, org_id: str, drive_id: str) -> DriveSyncCursor | None:
         async with self._engine.begin() as conn:

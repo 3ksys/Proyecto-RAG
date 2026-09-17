@@ -593,3 +593,86 @@ async def test_a_drive_folder_cannot_be_linked_to_two_collections_of_the_same_or
                     "n": f"Sin vincular {uuid.uuid4().hex[:6]}",
                 },
             )
+
+
+async def test_the_sweep_role_sees_pending_folders_cross_tenant_and_nothing_more(
+    owner_engine_url: str, app_engine_url: str, seeded: dict[str, str]
+) -> None:
+    """La SEGUNDA lectura cross-tenant (C-1), y sus dos cotas.
+
+    El rescate de carpetas `pendiente` no puede colgarse de los cursores —la
+    carpeta que hay que rescatar es justo la que no tiene ninguno—, asi que el
+    rol del barrido necesita ver `collections`. Lo que se fija aca es que esa
+    apertura sea la mas angosta que la pregunta admite:
+
+    - **por filas**: una carpeta `activa` y una sin vincular NO vuelven, aunque
+      esten en el mismo org que una `pendiente` que si vuelve;
+    - **por columnas**: `name` responde `permission denied` incluso sobre una
+      fila que la policy deja ver. Sin el `GRANT` por columnas, el rol podria
+      leer el organigrama entero de todos los tenants.
+
+    Y la negativa que sostiene a las dos: con el rol de la APP, la misma
+    consulta devuelve CERO filas, porque su unica policy exige un GUC que el
+    barrido nunca setea. El poder esta en el rol, no en el SQL.
+    """
+    pendiente_a = str(uuid.uuid4())
+    pendiente_b = str(uuid.uuid4())
+    activa_a = str(uuid.uuid4())
+    engine = create_async_engine(owner_engine_url)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text("ALTER ROLE mobeats_drive_sync LOGIN PASSWORD 'drive_sync_dev'")  # noqa: S608
+        )
+        for collection_id, org_id, state in (
+            (pendiente_a, ORG_A, "pendiente"),
+            (pendiente_b, ORG_B, "pendiente"),
+            (activa_a, ORG_A, "activa"),
+        ):
+            await _set_org(conn, org_id)
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO collections (id, org_id, name, drive_id, drive_folder_id, "
+                    "drive_sync_state) VALUES (:id, :org, :n, :d, :f, :s)"
+                ),
+                {
+                    "id": collection_id,
+                    "org": org_id,
+                    "n": f"Secreta {collection_id[:8]}",
+                    "d": f"0AF{collection_id[:4]}",
+                    "f": f"folder-{collection_id[:8]}",
+                    "s": state,
+                },
+            )
+    await engine.dispose()
+
+    sync_url = owner_engine_url.replace(
+        f"{_OWNER_USER}:{_OWNER_PASSWORD}@", "mobeats_drive_sync:drive_sync_dev@"
+    )
+    sync_engine = create_async_engine(sync_url, poolclass=sa.pool.NullPool)
+    async with sync_engine.connect() as conn:
+        visible = (
+            await conn.execute(
+                sa.text(
+                    "SELECT id::text FROM collections "
+                    "WHERE drive_sync_state = 'pendiente' "
+                    "AND drive_id IS NOT NULL AND drive_folder_id IS NOT NULL"
+                )
+            )
+        ).fetchall()
+        with pytest.raises(sa.exc.ProgrammingError):
+            await conn.execute(sa.text("SELECT name FROM collections"))
+    await sync_engine.dispose()
+
+    ids = {row[0] for row in visible}
+    assert {pendiente_a, pendiente_b} <= ids, "el barrido tiene que ver las dos, de los dos orgs"
+    assert activa_a not in ids, "una carpeta ya listada no es trabajo pendiente"
+
+    app_engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    async with app_engine.connect() as conn:
+        from_app = (
+            await conn.execute(
+                sa.text("SELECT count(*) FROM collections WHERE drive_sync_state = 'pendiente'")
+            )
+        ).scalar_one()
+    await app_engine.dispose()
+    assert from_app == 0, "sin GUC el rol de la app no ve nada: el poder esta en el rol"

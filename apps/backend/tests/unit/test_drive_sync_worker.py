@@ -39,6 +39,8 @@ _ORG_A = "11111111-1111-1111-1111-111111111111"
 _ORG_B = "22222222-2222-2222-2222-222222222222"
 _DRIVE_A = "0AAcorpusA"
 _DRIVE_B = "0AAcorpusB"
+_COLLECTION_A = "33333333-3333-3333-3333-333333333333"
+_COLLECTION_B = "44444444-4444-4444-4444-444444444444"
 _SYNC_DSN = "postgresql+asyncpg://mobeats_drive_sync:pw@db:5432/mobeats_kb"
 
 
@@ -83,9 +85,15 @@ class _FakeRuntime:
         corpora: Sequence[tuple[str, str]] = (),
         *,
         raises: dict[str, Exception] | None = None,
+        pending_initial: Sequence[tuple[str, str]] = (),
     ) -> None:
         self._corpora = list(corpora)
         self._raises = raises or {}
+        self._pending_initial = list(pending_initial)
+        #: El ORDEN en que el barrido pregunta cada cosa. El rescate tiene que
+        #: correr ANTES del listado de corpus (C-1), y un doble que solo contara
+        #: llamadas no podria distinguirlo.
+        self.order: list[str] = []
         self.ran: list[tuple[str, str]] = []
         #: El reparto que el barrido le comunico a cada corpus (C-8). Sin este
         #: registro, "el techo global se divide" no seria observable en esta capa.
@@ -94,7 +102,12 @@ class _FakeRuntime:
         self.closed = False
 
     async def list_corpora(self) -> list[tuple[str, str]]:
+        self.order.append("corpora")
         return list(self._corpora)
+
+    async def list_pending_initial_syncs(self) -> list[tuple[str, str]]:
+        self.order.append("initial")
+        return list(self._pending_initial)
 
     async def run_corpus(
         self, org_id: str, drive_id: str, *, corpora_in_tick: int = 1
@@ -108,6 +121,9 @@ class _FakeRuntime:
 
     async def run_initial(self, org_id: str, collection_id: str) -> InitialSyncResult:
         self.initial.append((org_id, collection_id))
+        error = self._raises.get(collection_id)
+        if error is not None:
+            raise error
         return InitialSyncResult(listed=3)
 
     async def aclose(self) -> None:
@@ -421,3 +437,96 @@ async def test_the_sweep_summary_reports_what_each_corpus_dispatched(
         {"org_id": _ORG_A, "drive_id": _DRIVE_A, "drained": 2, "dispatched": 1},
         {"org_id": _ORG_B, "drive_id": _DRIVE_B, "drained": 2, "dispatched": 1},
     ]
+
+
+# --------------------------------------------------------------------------- #
+# 4R review correction — C-1: the cron actually picks up a `pendiente` folder
+# --------------------------------------------------------------------------- #
+
+
+async def test_the_cron_runs_the_initial_sync_of_every_pending_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three code paths promised a backstop that did not exist.
+
+    The sweep did `list_corpora()` + `run_corpus()` and NOTHING else: nobody
+    called `run_initial`, and no query selected collections by
+    `drive_sync_state`. So "la carpeta queda pendiente y el cron la recoge" —
+    written in the deferred-lock log, in the failed-enqueue handler and in two
+    test docstrings — was false in all three.
+
+    The worst of the three is the ORDINARY ROLLOUT SEQUENCE, and it is the next
+    test: link a folder with the flag off, turn the flag on, and that folder
+    never syncs.
+    """
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    _configure(monkeypatch)
+    runtime = _FakeRuntime(
+        [(_ORG_A, _DRIVE_A)],
+        pending_initial=[(_ORG_A, _COLLECTION_A), (_ORG_B, _COLLECTION_B)],
+    )
+
+    result = await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert runtime.initial == [(_ORG_A, _COLLECTION_A), (_ORG_B, _COLLECTION_B)]
+    assert result["initial_rescued"] == 2
+    assert result["initial_listed"] == 6, "3 archivos por carpeta, segun el doble"
+
+
+async def test_a_folder_linked_while_the_sync_was_off_is_rescued_without_any_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LA SECUENCIA DE ROLLOUT, que es el caso que no tenia salida.
+
+    Con `DRIVE_SYNC_ENABLED` apagado el `PUT` verifica el link, persiste la
+    identidad y deja la carpeta `pendiente` — pero NO encola el job, asi que
+    `run_initial_sync` nunca corre y el cursor del corpus nunca se crea. Cuando
+    el flag se prende, `list_corpora()` —que barre `drive_sync_cursor`— devuelve
+    la lista VACIA: no hay corpus que visitar y la carpeta no sincroniza jamas.
+
+    Por eso el rescate NO puede colgarse de los cursores, y por eso corre ANTES
+    del barrido: la sincronizacion inicial crea el cursor, asi que el corpus
+    recien rescatado ya entra en el barrido de este mismo tick.
+    """
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    _configure(monkeypatch)
+    runtime = _FakeRuntime([], pending_initial=[(_ORG_A, _COLLECTION_A)])
+
+    result = await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert runtime.initial == [(_ORG_A, _COLLECTION_A)], (
+        "sin cursor no hay corpus, y sin rescate la carpeta nunca sincroniza"
+    )
+    assert result["status"] == "ok"
+    assert runtime.order.index("initial") < runtime.order.index("corpora"), (
+        "el rescate va ANTES del barrido, para que el cursor que crea entre en este tick"
+    )
+
+
+async def test_one_failing_initial_sync_does_not_take_the_rest_of_the_tick_down(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Misma disciplina que el barrido de corpus, y por el mismo motivo.
+
+    Una excepcion que escapara saltearia todas las carpetas siguientes Y todos
+    los corpus, dejando a arq un cron fallido — o sea que una carpeta rota
+    apagaria el sync de todos los tenants.
+    """
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    _configure(monkeypatch)
+    runtime = _FakeRuntime(
+        [(_ORG_A, _DRIVE_A)],
+        pending_initial=[(_ORG_A, _COLLECTION_A), (_ORG_B, _COLLECTION_B)],
+        raises={_COLLECTION_A: RuntimeError("Drive contesto algo que nadie esperaba")},
+    )
+
+    result = await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert runtime.initial == [(_ORG_A, _COLLECTION_A), (_ORG_B, _COLLECTION_B)]
+    assert runtime.ran == [(_ORG_A, _DRIVE_A)], "el barrido de corpus corre igual"
+    assert result["status"] == "failed"
+    assert result["failed"] == 1
+    assert runtime.closed is True

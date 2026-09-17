@@ -14,10 +14,14 @@ is ONE TRANSACTION PER ORG with ``set_config('app.current_org_id', ..., true)``
 make "did somebody set the GUC?" a convention to remember; here it is the
 implementation's own invariant.
 
-``list_cursors`` is the ONE cross-tenant read, and it deliberately takes no
-``org_id``: its visibility comes from the narrow Postgres policy granted to
-``mobeats_drive_sync``, not from SQL. With the app role the same call returns
-zero rows, which is the fail-closed behaviour the spec asks for.
+``list_cursors`` and ``list_pending_initial_syncs`` are the TWO cross-tenant
+reads, and both deliberately take no ``org_id``: their visibility comes from two
+narrow Postgres policies granted to ``mobeats_drive_sync``, not from SQL. With
+the app role the same calls return zero rows, which is the fail-closed behaviour
+the spec asks for.
+
+They are two because a folder that never completed its initial sync has no
+cursor at all, so the first read cannot see it (review C-1).
 
 The state names here are the INTERNAL ones (tasks §0.1). The closed set the API
 publishes (``SyncStatus``) is a projection of these, resolved in the response
@@ -124,6 +128,27 @@ class DriveSyncRepositoryPort(abc.ABC):
 
         Cross-tenant ONLY for ``mobeats_drive_sync``; zero rows for any other
         role, because the tenant policy has no GUC to match against.
+        """
+        ...
+
+    @abc.abstractmethod
+    async def list_pending_initial_syncs(self) -> list[tuple[str, str]]:
+        """``(org_id, collection_id)`` of every linked folder still ``pendiente``.
+
+        THE SECOND CROSS-TENANT READ, and it exists because the first one cannot
+        answer this question (review C-1). ``list_cursors`` finds corpora that
+        already have a cursor, and a corpus only gets one when
+        ``run_initial_sync`` runs. A folder that never completed its first sync
+        therefore has NO cursor and is invisible to the sweep — which is exactly
+        the folder that needs rescuing, and the state the ordinary rollout
+        produces: link with ``DRIVE_SYNC_ENABLED`` off (identity persisted,
+        ``pendiente``, nothing enqueued), then turn the flag on.
+
+        Takes no ``org_id`` for the same reason ``list_cursors`` does not: its
+        visibility comes from the narrow Postgres policy granted to
+        ``mobeats_drive_sync`` (``drive_sync_read_pending_folders``), which is
+        restricted BY ROW to ``pendiente`` folders with resolved identity and BY
+        COLUMN to four ids. With the app role the same call returns zero rows.
         """
         ...
 

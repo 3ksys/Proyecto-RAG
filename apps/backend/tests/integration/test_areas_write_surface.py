@@ -1359,6 +1359,16 @@ def test_disabled_sync_flag_also_disables_the_enqueue_on_link(
         "la carpeta queda pendiente: es lo que permite que el cron la levante el dia "
         "que el flag se prenda, sin volver a guardar el link"
     )
+    # ESTA MITAD SOLO ASERTA EL ESTACIONAMIENTO. Que el cron efectivamente la
+    # levante era prosa falsa hasta la correccion del review (C-1): nadie llamaba
+    # a `run_initial` y ninguna consulta seleccionaba colecciones por
+    # `drive_sync_state`. Lo prueban, cada uno su mitad:
+    #   - `test_drive_sync_worker.py`
+    #     `::test_a_folder_linked_while_the_sync_was_off_is_rescued_without_any_cursor`
+    #     — el cron llama al rescate, y antes del barrido.
+    #   - `test_drive_sync_status_endpoint.py`
+    #     `::test_content_linked_while_the_sync_was_off_is_dispatched_once_it_is_rescued`
+    #     — el contenido preexistente termina despachado, contra Postgres real.
 
 
 def test_put_folder_link_enqueues_nothing_when_validation_fails(make_client: Any) -> None:
@@ -1481,6 +1491,9 @@ def test_put_folder_link_keeps_the_link_when_enqueueing_fails(
     assert row.drive_sync_state == "pendiente", (
         "la carpeta MUST quedar pendiente para que el cron la recoja"
     )
+    # Igual que arriba: aca se aserta el ESTACIONAMIENTO. Que el cron la recoja
+    # lo prueba
+    # `test_drive_sync_worker.py::test_the_cron_runs_the_initial_sync_of_every_pending_folder`.
 
 
 def test_relinking_the_same_folder_enqueues_again_without_reingesting(
