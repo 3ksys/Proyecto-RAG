@@ -45,6 +45,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from mobeats_kb.application.services.source_naming import suggest_available_name
 from mobeats_kb.application.services.upload_policy import (
     build_raw_storage_key,
     sanitize_filename,
@@ -520,15 +521,29 @@ class SyncDriveCorpusUseCase:
         # write, the source write and the queue, which is where the cost is.
         content_hash = hashlib.sha256(data).hexdigest()
         if state.source_id is not None and state.content_hash == content_hash:
+            # Same bytes: no reingestion. The DISPLAY name is still synced,
+            # because a rename in Drive changes the name and not the content, and
+            # the source has to follow it (spec `reingestion`). The update is
+            # idempotent, so it is issued unconditionally rather than guarded by
+            # a comparison against a name this layer would have to re-read.
+            await self._source_writer.rename_drive_source(
+                org_id=state.org_id,
+                source_id=state.source_id,
+                collection_id=state.collection_id,
+                name=self._display_name(file, export_mime),
+            )
             await self._repository.upsert_file_state(
                 replace(state, state="ingested", export_mime=export_mime)
             )
             return False
 
-        name = self._materialized_name(file, export_mime)
+        display_name = self._display_name(file, export_mime)
+        if state.source_id is None:
+            display_name = await self._free_name(state.collection_id, display_name)
+        filename = self._storage_filename(file, export_mime)
         source_id = state.source_id or self._new_source_id()
-        storage_key = build_raw_storage_key(state.org_id, source_id, name)
-        config = self._build_config(state, file, name, content_type)
+        storage_key = build_raw_storage_key(state.org_id, source_id, filename)
+        config = self._build_config(state, file, filename, content_type)
 
         if state.source_id is None:
             # Same ordering as the manual create path (sources.py, D4): the bytes
@@ -540,7 +555,7 @@ class SyncDriveCorpusUseCase:
                 org_id=state.org_id,
                 collection_id=state.collection_id,
                 source_id=source_id,
-                name=name,
+                name=display_name,
                 storage_key=storage_key,
                 config=config,
             )
@@ -555,7 +570,7 @@ class SyncDriveCorpusUseCase:
                 org_id=state.org_id,
                 source_id=source_id,
                 collection_id=state.collection_id,
-                name=name,
+                name=display_name,
                 storage_key=storage_key,
                 config=config,
             )
@@ -594,6 +609,41 @@ class SyncDriveCorpusUseCase:
             )
         )
         return True
+
+    async def _free_name(self, collection_id: str, name: str) -> str:
+        """Resolve a name collision by SUFFIX, with no confirmation trip.
+
+        Only asked for a file the engine has never seen: for a known ``file_id``
+        the question is not even posed (spec ``source-duplicate-detection`` — the
+        correspondence is by file identity, never by name).
+
+        The engine is not an HTTP caller. The live policy already mandates the
+        version suffix for every non-``manual`` type; what it describes is the
+        409-and-resubmit round trip, and the sync has nobody to make that trip
+        with. So it picks the suffix itself — reusing ``suggest_available_name``
+        verbatim, so the name it picks and the name the HTTP path would pick
+        cannot disagree about what is free.
+
+        Overwrite is NEVER offered: replacing a manual source with Drive content
+        would destroy content a human uploaded by hand.
+
+        With all 99 candidates taken the fallback keeps the collision rather than
+        dropping the file — a collision must not abort the run nor leave the file
+        un-ingested, and two similarly named sources are a far smaller problem
+        than a document silently missing from the corpus.
+        """
+        existing = await self._source_writer.find_active_by_name(collection_id, name)
+        if existing is None:
+            return name
+        suggested = await suggest_available_name(self._source_writer, collection_id, name)
+        if suggested is None:
+            logger.warning(
+                "drive_sync_name_collision_unresolved: los 99 sufijos estan tomados en "
+                "collection_id=%s; la fuente se crea con el nombre colisionado",
+                collection_id,
+            )
+            return name
+        return suggested
 
     async def _fetch_content(self, file: DriveFile) -> tuple[bytes, str, str | None]:
         """Return ``(bytes, content_type, export_mime)`` for one Drive item.
@@ -634,16 +684,16 @@ class SyncDriveCorpusUseCase:
         export that does not exist. The published status is ``ingestion_error``
         either way, because the projection reads ``sources.status`` (tasks §0.1).
         """
-        name = sanitize_filename(file.name)
+        filename = sanitize_filename(file.name)
         source_id = state.source_id or self._new_source_id()
-        config = self._build_config(state, file, name, file.mime_type)
+        config = self._build_config(state, file, filename, file.mime_type)
         config["error"] = str(exc)
         if state.source_id is None:
             await self._source_writer.create_source(
                 org_id=state.org_id,
                 collection_id=state.collection_id,
                 source_id=source_id,
-                name=name,
+                name=file.name,
                 storage_key=None,
                 config=config,
                 status="failed",
@@ -657,20 +707,36 @@ class SyncDriveCorpusUseCase:
             replace(state, state="ingested", source_id=source_id, export_mime=None)
         )
 
-    def _materialized_name(self, file: DriveFile, export_mime: str | None) -> str:
-        """Sanitized filename, with the export's extension when there is one.
+    def _display_name(self, file: DriveFile, export_mime: str | None) -> str:
+        """The name a human sees, with the export's extension when there is one.
 
         A Google Doc carries no extension in Drive. Without adding it the source
-        shows up as ``Acta de reunion`` and the raw key ends extensionless —
-        which is exactly the datum a human uses to tell whether the file in the
-        list is the one they uploaded.
+        shows up as ``Acta de reunion`` — and the extension is exactly the datum
+        a human uses to tell whether the file in the list is the one they know.
+
+        NOT sanitized, and that is the point of having two functions: this one
+        feeds ``sources.name`` (a label, which is where the collision suffix
+        lands) while ``_storage_filename`` feeds the raw key and
+        ``config.filename``. Conflating them would push ``" (2)"`` — a space and
+        two parentheses — into the S3 key, and the key contract
+        (``build_raw_storage_key`` MUST receive the sanitized basename) is what
+        keeps the DELETE purge and the ingest worker pointing at the same object.
         """
         name = file.name
-        if export_mime is not None:
-            suffix = _EXPORT_EXTENSIONS.get(export_mime, "")
-            if suffix and not name.lower().endswith(suffix):
-                name = f"{name}{suffix}"
-        return sanitize_filename(name)
+        if export_mime is None:
+            return name
+        suffix = _EXPORT_EXTENSIONS.get(export_mime, "")
+        if suffix and not name.lower().endswith(suffix):
+            return f"{name}{suffix}"
+        return name
+
+    def _storage_filename(self, file: DriveFile, export_mime: str | None) -> str:
+        """The sanitized basename the raw object is stored under.
+
+        Two Drive files with the same name never collide in S3 anyway — the key
+        carries the ``source_id`` — so the display suffix has no business here.
+        """
+        return sanitize_filename(self._display_name(file, export_mime))
 
     def _build_config(
         self, state: DriveFileState, file: DriveFile, name: str, content_type: str

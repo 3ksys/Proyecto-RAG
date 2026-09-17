@@ -74,6 +74,13 @@ _INSERT_SOURCE = sa.text(
 # row simply does not match, the UPDATE touches zero rows, and the caller
 # resolves by suffix. `deleted_at IS NULL` is the second half — a source a human
 # deleted while the run was materializing bytes MUST NOT come back.
+_RENAME_DRIVE_SOURCE = sa.text(
+    "UPDATE sources SET name = :name "
+    "WHERE id = CAST(:id AS uuid) AND collection_id = CAST(:collection_id AS uuid) "
+    "AND deleted_at IS NULL AND source_type = 'google_drive' "
+    "RETURNING id::text"
+)
+
 _REPOINT_DRIVE_SOURCE = sa.text(
     "UPDATE sources SET storage_key = :storage_key, config = CAST(:config AS jsonb), "
     "name = :name, status = 'queued' "
@@ -138,6 +145,19 @@ class PostgresDriveSourceWriter(DriveSourceWriterPort):
                     "storage_key": storage_key,
                 },
             )
+
+    async def rename_drive_source(
+        self, *, org_id: str, source_id: str, collection_id: str, name: str
+    ) -> bool:
+        async with self._engine.begin() as conn:
+            await self._tenant_connection(conn)
+            row = (
+                await conn.execute(
+                    _RENAME_DRIVE_SOURCE,
+                    {"id": source_id, "collection_id": collection_id, "name": name},
+                )
+            ).fetchone()
+        return row is not None
 
     async def repoint_drive_source(
         self,

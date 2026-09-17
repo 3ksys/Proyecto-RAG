@@ -304,6 +304,8 @@ class _FakeSourceWriter(DriveSourceWriterPort):
     def __init__(self) -> None:
         self.rows: dict[str, _Row] = {}
         self.repoint_attempts: list[str] = []
+        self.name_lookups: list[str] = []
+        self.renames: list[tuple[str, str]] = []
 
     def add_manual(self, source_id: str, name: str, collection_id: str = COLLECTION) -> None:
         self.rows[source_id] = _Row(
@@ -317,6 +319,7 @@ class _FakeSourceWriter(DriveSourceWriterPort):
         )
 
     async def find_active_by_name(self, collection_id: str, name: str) -> ActiveSourceRef | None:
+        self.name_lookups.append(name)
         for row in self.rows.values():
             if row.collection_id != collection_id:
                 continue
@@ -379,6 +382,16 @@ class _FakeSourceWriter(DriveSourceWriterPort):
         row.storage_key = storage_key
         row.config = config
         row.status = "queued"
+        return True
+
+    async def rename_drive_source(
+        self, *, org_id: str, source_id: str, collection_id: str, name: str
+    ) -> bool:
+        self.renames.append((source_id, name))
+        row = self.rows.get(source_id)
+        if row is None or row.source_type != "google_drive":
+            return False
+        row.name = name
         return True
 
 
@@ -1247,3 +1260,252 @@ async def test_exported_native_gets_the_extension_of_its_export_mime() -> None:
     assert payload["config"]["filename"].endswith(".docx")
     assert payload["storage_key"].endswith(".docx")
     assert next(iter(writer.rows.values())).name.endswith(".docx")
+
+
+# --------------------------------------------------------------------------- #
+# 2.27 / 2.28 / 2.29 — reingesta, colisiones de nombre y fuentes manuales
+# --------------------------------------------------------------------------- #
+
+MANUAL_ID = "44444444-4444-4444-4444-444444444444"
+
+
+@pytest.mark.asyncio
+async def test_drive_sync_content_change_reingests_the_same_source_id() -> None:
+    """spec `reingestion`: se REUSA el `source_id`, no se crea una fuente por version.
+
+    Los chunks viejos quedan soft-deleteados y la version se incrementa por el
+    camino YA probado del worker; este motor nunca escribe `chunks` ni `version`.
+    Duplicar ese trabajo aca seria una segunda implementacion de lo unico que
+    este repo mas necesita tener una sola vez.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    archivo = _doc("f1", "acuerdo.docx")
+    drive = _FakeDrive(
+        files={"f1": archivo, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(archivo),
+        content={"f1": b"v1"},
+    )
+    queue = _FakeQueue()
+    writer = _FakeSourceWriter()
+    caso = _use_case(drive=drive, repository=repository, queue=queue, writer=writer)
+
+    await caso.run(ORG, DRIVE)
+    source_id = queue.enqueued[0][1]["source_id"]
+
+    drive.content["f1"] = b"v2 distinto"
+    drive.pages = _feed_for(archivo, token="t2")
+    await caso.run(ORG, DRIVE)
+
+    assert writer.repoint_attempts == [source_id]
+    assert len(writer.rows) == 1
+    assert writer.rows[source_id].status == "queued"
+    assert queue.enqueued[1][1]["source_id"] == source_id
+
+
+@pytest.mark.asyncio
+async def test_drive_rename_updates_the_existing_source_instead_of_creating_one() -> None:
+    """La correspondencia es por `file_id`, NUNCA por nombre.
+
+    Y un renombre con contenido identico NO reingesta: se sincroniza el nombre
+    visible y nada mas. Re-subir el objeto bajo una clave nueva y re-encolar
+    costaria re-embeddear el documento entero por un cambio de rotulo — que es el
+    mismo desperdicio que D7 evita para `modifiedTime`.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    archivo = _doc("f1", "acuerdo.docx")
+    drive = _FakeDrive(
+        files={"f1": archivo, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(archivo),
+        content={"f1": b"contenido estable"},
+    )
+    queue = _FakeQueue()
+    storage = _FakeStorage()
+    writer = _FakeSourceWriter()
+    caso = _use_case(
+        drive=drive, repository=repository, queue=queue, storage=storage, writer=writer
+    )
+
+    await caso.run(ORG, DRIVE)
+    source_id = queue.enqueued[0][1]["source_id"]
+    clave_original = writer.rows[source_id].storage_key
+    objetos_antes = dict(storage.objects)
+
+    renombrado = _doc("f1", "acuerdo-firmado.docx")
+    drive.files["f1"] = renombrado
+    drive.pages = _feed_for(renombrado, token="t2")
+    await caso.run(ORG, DRIVE)
+
+    assert len(writer.rows) == 1, "la cantidad de fuentes NO cambia"
+    assert writer.rows[source_id].name == "acuerdo-firmado.docx"
+    assert len(queue.enqueued) == 1, "un renombre no reingesta"
+    assert writer.rows[source_id].storage_key == clave_original
+    assert storage.objects == objetos_antes
+
+
+@pytest.mark.asyncio
+async def test_drive_sync_reingestion_performs_no_physical_delete() -> None:
+    """ADR-021 / R2: ni un `delete_object` ni un borrado destructivo de fuente.
+
+    Se assertar la AUSENCIA de escrituras destructivas, no un status: un status
+    puede quedar bien mientras el objeto ya se fue.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    archivo = _doc("f1", "acuerdo.docx")
+    drive = _FakeDrive(
+        files={"f1": archivo, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(archivo),
+        content={"f1": b"v1"},
+    )
+    storage = _FakeStorage()
+    writer = _FakeSourceWriter()
+    caso = _use_case(drive=drive, repository=repository, storage=storage, writer=writer)
+
+    await caso.run(ORG, DRIVE)
+    drive.content["f1"] = b"v2 distinto y mas largo"
+    drive.pages = _feed_for(archivo, token="t2")
+    await caso.run(ORG, DRIVE)
+
+    assert storage.deleted == []
+    assert len(storage.objects) == 1, "la copia cruda anterior comparte clave, no se purga"
+    assert not hasattr(writer, "deleted"), "el port del motor no expresa borrado"
+
+
+@pytest.mark.asyncio
+async def test_sync_matches_by_file_id_and_skips_name_duplicate_detection() -> None:
+    """Un archivo YA conocido no dispara el flujo de duplicado por nombre.
+
+    El motor no es un caller HTTP: no tiene con quien hacer el viaje de
+    confirmacion que usa el 409. Para un `file_id` conocido la pregunta ni
+    siquiera se hace.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    archivo = _doc("f1", "Informe.pdf", mime="application/pdf")
+    drive = _FakeDrive(
+        files={"f1": archivo, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(archivo),
+        content={"f1": b"v1"},
+    )
+    writer = _FakeSourceWriter()
+    caso = _use_case(drive=drive, repository=repository, writer=writer)
+    await caso.run(ORG, DRIVE)
+    source_id = next(iter(writer.rows))
+
+    # Recien AHORA aparece una manual homonima, y el archivo de Drive cambia.
+    writer.add_manual(MANUAL_ID, "Informe.pdf")
+    writer.name_lookups.clear()
+    drive.content["f1"] = b"v2"
+    drive.pages = _feed_for(archivo, token="t2")
+
+    await caso.run(ORG, DRIVE)
+
+    assert writer.name_lookups == [], "no se evaluo colision por nombre"
+    assert writer.repoint_attempts == [source_id]
+    assert writer.rows[source_id].name == "Informe.pdf"
+
+
+@pytest.mark.asyncio
+async def test_sync_name_collision_resolves_by_suffix_without_confirmation() -> None:
+    """Colision con una fuente DISTINTA: sufijo de version, sin confirmacion.
+
+    La resolucion por sufijo ya es la que manda la politica vigente para todo lo
+    que no sea `manual` + multipart. Lo que falta cubrir es que el sync no tiene
+    interlocutor: no puede devolver un 409 y esperar. Una colision MUST NOT
+    abortar la corrida ni dejar el archivo sin ingerir.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    archivo = _doc("f1", "Informe.pdf", mime="application/pdf")
+    drive = _FakeDrive(
+        files={"f1": archivo, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(archivo),
+        content={"f1": b"de drive"},
+    )
+    queue = _FakeQueue()
+    writer = _FakeSourceWriter()
+    writer.add_manual(MANUAL_ID, "Informe.pdf")
+
+    resultado = await _use_case(drive=drive, repository=repository, queue=queue, writer=writer).run(
+        ORG, DRIVE
+    )
+
+    assert resultado.dispatched == 1
+    creada = next(fila for sid, fila in writer.rows.items() if sid != MANUAL_ID)
+    assert creada.name == "Informe.pdf (2)"
+    assert len(queue.enqueued) == 1
+    # El sufijo vive en el NOMBRE VISIBLE, no en la clave cruda: meterlo ahi
+    # empujaria un espacio y dos parentesis dentro de la key de S3, y el
+    # contrato de `build_raw_storage_key` --recibe el basename SANITIZADO-- es lo
+    # que mantiene al purgado del DELETE y al worker apuntando al mismo objeto.
+    assert queue.enqueued[0][1]["config"]["filename"] == "Informe.pdf"
+    assert queue.enqueued[0][1]["storage_key"].endswith("/Informe.pdf")
+
+
+@pytest.mark.asyncio
+async def test_sync_never_overwrites_a_manual_source() -> None:
+    """La manual conserva su fila, su clave cruda y su tipo.
+
+    No hay camino de sobrescritura que ejercitar: `repoint_drive_source` esta
+    guardado por `source_type = 'google_drive'`, asi que una fila manual
+    simplemente no matchea. La garantia es estructural, no una regla para
+    acordarse.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    archivo = _doc("f1", "Informe.pdf", mime="application/pdf")
+    drive = _FakeDrive(
+        files={"f1": archivo, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(archivo),
+        content={"f1": b"de drive"},
+    )
+    storage = _FakeStorage()
+    writer = _FakeSourceWriter()
+    writer.add_manual(MANUAL_ID, "Informe.pdf")
+    clave_manual = writer.rows[MANUAL_ID].storage_key
+
+    await _use_case(drive=drive, repository=repository, storage=storage, writer=writer).run(
+        ORG, DRIVE
+    )
+
+    assert MANUAL_ID not in writer.repoint_attempts
+    assert writer.rows[MANUAL_ID].source_type == "manual"
+    assert writer.rows[MANUAL_ID].storage_key == clave_manual
+    assert writer.rows[MANUAL_ID].status == "completed"
+    assert clave_manual not in storage.objects, "no se piso su objeto crudo"
+
+
+@pytest.mark.asyncio
+async def test_manual_source_survives_a_full_drive_sync_run() -> None:
+    """Una manual NO aparece en el feed de Drive, y su ausencia NO es una senal.
+
+    Interpretarla como huerfana es el modo de falla que borraria contenido que un
+    humano subio a mano.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    archivo = _doc("f1", "acuerdo.docx")
+    drive = _FakeDrive(
+        files={"f1": archivo, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(archivo),
+        content={"f1": b"de drive"},
+    )
+    writer = _FakeSourceWriter()
+    writer.add_manual(MANUAL_ID, "subida-a-mano.pdf")
+    antes = dict(vars(writer.rows[MANUAL_ID]))
+
+    await _use_case(drive=drive, repository=repository, writer=writer).run(ORG, DRIVE)
+
+    assert vars(writer.rows[MANUAL_ID]) == antes, "ni un campo cambio"
+    assert MANUAL_ID not in writer.repoint_attempts
+    # Y no se le fabrico estado de sync: el motor opera SOLO sobre filas de Drive.
+    assert all(s.source_id != MANUAL_ID for s in repository.file_states.values())

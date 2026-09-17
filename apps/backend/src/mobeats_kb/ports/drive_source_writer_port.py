@@ -80,6 +80,31 @@ class DriveSourceWriterPort(abc.ABC):
         ...
 
     @abc.abstractmethod
+    async def rename_drive_source(
+        self, *, org_id: str, source_id: str, collection_id: str, name: str
+    ) -> bool:
+        """Sync the DISPLAY name of an existing Drive source. Nothing else.
+
+        Renaming a file in Drive MUST update the existing source rather than
+        create another (spec ``reingestion``), and the correspondence is by
+        ``file_id``, never by name.
+
+        It does NOT touch ``storage_key``, ``config`` or ``status``, and that is
+        the decision worth stating: the raw key embeds the filename, so keeping
+        it in step would mean re-uploading the object under a new key and
+        re-queueing the source — re-embedding a whole document because somebody
+        changed a label. That is the same waste D7 refuses to pay for a moved
+        ``modifiedTime``. The stored object and the citations keep the name the
+        bytes were ingested under; the name the user sees follows Drive.
+
+        Returns:
+            ``False`` when no row matched. Guarded by
+            ``source_type = 'google_drive'``, so a ``manual`` row can never be
+            renamed by the engine.
+        """
+        ...
+
+    @abc.abstractmethod
     async def repoint_drive_source(
         self,
         *,
