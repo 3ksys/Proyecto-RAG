@@ -93,7 +93,10 @@ from mobeats_kb.application.use_cases.ingest_document import (
     STORAGE_FAILURE_PREFIX,
     TIMEOUT_FAILURE_PREFIX,
 )
-from mobeats_kb.application.use_cases.sync_drive_corpus import DRIVE_FETCH_FAILURE_PREFIX
+from mobeats_kb.application.use_cases.sync_drive_corpus import (
+    DRIVE_FETCH_FAILURE_PREFIX,
+    DRIVE_TOO_LARGE_FAILURE_PREFIX,
+)
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
 from mobeats_kb.domain.value_objects.ids import CollectionId, OrgId, SourceId
@@ -419,6 +422,19 @@ def _failure_code(status: str, raw: str | None) -> str | None:
     # warning as the codes above.
     if raw.startswith(DRIVE_FETCH_FAILURE_PREFIX):
         return "drive_fetch_failed"
+    # drive-shared-drive-sync, review correction C-2: the engine REFUSED to
+    # materialize the file because it exceeds the ingestion ceiling of its
+    # destination format. Drive answered fine; we are the ones saying no.
+    #
+    # Its own code rather than `drive_fetch_failed`: that copy tells the user to
+    # upload the file by hand, and the manual path enforces the SAME cap
+    # (`resolve_max_bytes`), so the advice could not work — the exact defect
+    # RELI-001 closed for `storage_failed`.
+    #
+    # PAIRED WITH `FAILURE_REASON_COPY` in SourceList.tsx — same manual pairing
+    # warning as the codes above.
+    if raw.startswith(DRIVE_TOO_LARGE_FAILURE_PREFIX):
+        return "drive_too_large"
     if raw == "No text extracted from document":
         return "no_text_extracted"
     if raw == "Failed to enqueue ingestion job after upload.":

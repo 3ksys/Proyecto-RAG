@@ -61,6 +61,7 @@ from mobeats_kb.ports.drive_sync_repository_port import DriveFileState
 from mobeats_kb.ports.identity_port import AccessProfile, ResolvedIdentity
 from tests.conftest import make_auth_override, make_claims
 from tests.support.drive_sync_doubles import (
+    NO_SIZE_CEILING,
     FakeDrive,
     FakeQueue,
     FakeSearch,
@@ -336,6 +337,7 @@ async def test_drive_sync_status_is_readable_from_the_backend_after_the_client_d
         search=FakeSearch(),
         storage=FakeStorage(),
         raw_bucket=_RAW_BUCKET,
+        max_bytes_for=lambda _ct: NO_SIZE_CEILING,
     )
     await repository.create_cursor_if_absent(org_id, _DRIVE_ID, "t0")
 

@@ -78,7 +78,7 @@ from mobeats_kb.ports.drive_sync_repository_port import DriveFolderMapping
 from mobeats_kb.ports.embedding_port import EmbeddingPort
 from mobeats_kb.ports.search_port import COLLECTION_FILTER_FIELD, DEFAULT_INDEX
 from tests.conftest import make_claims
-from tests.support.drive_sync_doubles import FakeQueue, FakeStorage
+from tests.support.drive_sync_doubles import NO_SIZE_CEILING, FakeQueue, FakeStorage
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
     postgres_endpoint,
@@ -436,6 +436,7 @@ async def _round_trip(
         search=search,
         storage=storage,
         raw_bucket=_RAW_BUCKET,
+        max_bytes_for=lambda _ct: NO_SIZE_CEILING,
     )
 
     try:
@@ -662,6 +663,7 @@ async def test_a_suspension_that_races_the_ingest_job_never_leaves_it_retrievabl
         search=search,
         storage=storage,
         raw_bucket=_RAW_BUCKET,
+        max_bytes_for=lambda _ct: NO_SIZE_CEILING,
     )
 
     try:

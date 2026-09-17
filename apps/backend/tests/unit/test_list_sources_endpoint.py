@@ -802,6 +802,37 @@ def test_list_sources_never_leaks_drive_diagnostics_or_credential_config() -> No
         _cleanup()
 
 
+def test_an_oversized_drive_file_is_classified_apart_from_a_refused_fetch() -> None:
+    """Correccion del review C-2: `drive_too_large` tiene codigo PROPIO.
+
+    Reusar `drive_fetch_failed` habria dejado al usuario con la copy que termina
+    en "subilo a mano", y el camino manual aplica EL MISMO tope
+    (`resolve_max_bytes`): un consejo que no puede funcionar. Es el mismo defecto
+    que RELI-001 cerro para `storage_failed`.
+
+    Las dos filas se asertan juntas porque lo que importa es que el clasificador
+    las SEPARE; una sola no distingue "clasifica bien" de "clasifica todo igual".
+    """
+    claims = _make_claims()
+    rows = [
+        _drive_row(
+            "Grande",
+            status="failed",
+            error="drive_too_large: 41943040 bytes exceed the 26214400-byte ingestion ceiling",
+        ),
+        _drive_row("Negado", status="failed", error="drive_fetch_failed: 403 desde Drive"),
+    ]
+    client = _make_client(claims, rows=rows)
+    try:
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        codes = [item["failure_code"] for item in resp.json()["sources"]]
+        assert codes == ["drive_too_large", "drive_fetch_failed"]
+        assert "41943040" not in resp.text, "el diagnostico crudo nunca cruza a la respuesta"
+    finally:
+        _cleanup()
+
+
 def test_list_sources_sql_selects_no_credential_or_drive_config_key() -> None:
     """La query no selecciona el blob `config` ni ninguna clave de credencial.
 

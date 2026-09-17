@@ -18,6 +18,7 @@ un unico archivo.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -559,6 +560,11 @@ async def no_sleep(_seconds: float) -> None:
     return None
 
 
+#: Un techo que ningun contenido de test alcanza, para que los ~100 tests que no
+#: hablan de tamano no tengan que declararlo. El que SI lo prueba pasa el suyo.
+NO_SIZE_CEILING = 1 << 40
+
+
 def build_use_case(
     *,
     drive: FakeDrive,
@@ -570,6 +576,7 @@ def build_use_case(
     max_in_flight: int = 20,
     max_ancestor_hops: int = 10,
     lock_retries: int = 5,
+    max_bytes_for: Callable[[str], int] | None = None,
 ) -> SyncDriveCorpusUseCase:
     return SyncDriveCorpusUseCase(
         drive=drive,
@@ -579,6 +586,7 @@ def build_use_case(
         storage=storage or FakeStorage(),
         search=search or FakeSearch(),
         raw_bucket=RAW_BUCKET,
+        max_bytes_for=max_bytes_for or (lambda _ct: NO_SIZE_CEILING),
         max_in_flight=max_in_flight,
         max_ancestor_hops=max_ancestor_hops,
         lock_retries=lock_retries,

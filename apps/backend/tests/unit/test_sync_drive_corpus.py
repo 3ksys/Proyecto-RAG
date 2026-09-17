@@ -1363,3 +1363,140 @@ async def test_the_share_floor_never_dispatches_over_the_in_flight_ceiling() -> 
 
     assert result.dispatched == 0
     assert queue.enqueued == []
+
+
+# --------------------------------------------------------------------------- #
+# Correccion del review 4R — C-2: el techo de tamano en la materializacion
+# --------------------------------------------------------------------------- #
+
+CSV_MIME = "text/csv"
+
+
+@pytest.mark.asyncio
+async def test_an_oversized_binary_is_failed_without_ever_being_downloaded() -> None:
+    """El camino de Drive encolaba el MISMO `ingest_source` salteando los dos topes.
+
+    El camino HTTP tiene `upload_max_bytes` (413) y los topes por formato; este
+    iba directo a `download()` y devolvia los bytes sin consultar `DriveFile.size`
+    — un campo que el adapter ya trae y mapea. Con `max_jobs = 1` y el worker
+    compartido entre tenants, un archivo grande mata la ingesta de todos, y como
+    la fila quedaba `pending` era la primera del tick siguiente: un bucle de OOM
+    cada 15 minutos.
+
+    La fuente se FALLA por el camino terminal que ya existe, que es lo que saca
+    la fila del `pending` y corta el bucle. Y `download` no se llama: el tamano
+    viaja en la metadata, asi que los bytes grandes nunca entran al proceso.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    grande = DriveFile(
+        file_id="big",
+        name="dataset.pdf",
+        mime_type="application/pdf",
+        parents=(LINKED_FOLDER,),
+        size=40 * 1024 * 1024,
+    )
+    drive = _FakeDrive(
+        files={"big": grande, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(grande),
+        content={"big": b"x" * 100},
+    )
+    queue = _FakeQueue()
+    storage = _FakeStorage()
+    writer = _FakeSourceWriter()
+
+    await _use_case(
+        drive=drive,
+        repository=repository,
+        queue=queue,
+        storage=storage,
+        writer=writer,
+        max_bytes_for=lambda _ct: 26 * 1024 * 1024,
+    ).run(ORG, DRIVE)
+
+    assert drive.download_calls == [], "el tamano viaja en la metadata: no hay por que bajarlo"
+    assert queue.enqueued == [], "encolar esto es el bucle de OOM"
+    assert storage.objects == {}
+    fila = next(iter(writer.rows.values()))
+    assert fila.status == "failed"
+    assert "drive_too_large" in str(fila.config.get("error", ""))
+    assert repository.file_states[(ORG, DRIVE, "big")].state != "pending", (
+        "dejarla pendiente la pone primera en el tick siguiente: ese ES el bucle"
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_oversized_export_is_failed_even_though_drive_reports_no_size() -> None:
+    """Un `size` nulo NO habilita saltear el chequeo.
+
+    Los nativos de Google no traen `size` —solo existen como export—, asi que la
+    unica cota posible es sobre los bytes exportados. Sin este backstop, la clase
+    entera de archivos que el `size` no describe entraria sin techo.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    nativo = _doc("nat", "Planilla enorme", mime=GOOGLE_DOC_MIME)
+    assert nativo.size is None, "setup: un nativo no reporta tamano"
+    drive = _FakeDrive(
+        files={"nat": nativo, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(nativo),
+        content={"nat": b"y" * 5000},
+    )
+    queue = _FakeQueue()
+    writer = _FakeSourceWriter()
+
+    await _use_case(
+        drive=drive,
+        repository=repository,
+        queue=queue,
+        writer=writer,
+        max_bytes_for=lambda _ct: 1000,
+    ).run(ORG, DRIVE)
+
+    assert queue.enqueued == []
+    fila = next(iter(writer.rows.values()))
+    assert fila.status == "failed"
+    assert "drive_too_large" in str(fila.config.get("error", ""))
+
+
+@pytest.mark.asyncio
+async def test_the_ceiling_is_the_one_of_the_destination_format_not_the_global_one() -> None:
+    """`resolve_max_bytes` puede APRETAR el tope global, nunca aflojarlo.
+
+    Un CSV de 8 MiB pasa el tope de transporte (26 MiB) y NO pasa el propio del
+    formato (6 MiB). Un chequeo contra el global a secas lo dejaria entrar, y el
+    worker fallaria despues con `parse_failed` — un mensaje que dice "corrupto o
+    formato no soportado" y es falso. Esa es la ventana de rechazo silencioso que
+    RESIL-001 cerro para el camino HTTP.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    planilla = DriveFile(
+        file_id="csv1",
+        name="ventas.csv",
+        mime_type=CSV_MIME,
+        parents=(LINKED_FOLDER,),
+        size=8 * 1024 * 1024,
+    )
+    drive = _FakeDrive(
+        files={"csv1": planilla, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(planilla),
+        content={"csv1": b"a,b\n"},
+    )
+    queue = _FakeQueue()
+    writer = _FakeSourceWriter()
+    caps = {CSV_MIME: 6 * 1024 * 1024}
+
+    await _use_case(
+        drive=drive,
+        repository=repository,
+        queue=queue,
+        writer=writer,
+        max_bytes_for=lambda ct: caps.get(ct, 26 * 1024 * 1024),
+    ).run(ORG, DRIVE)
+
+    assert queue.enqueued == [], "el tope del formato aprieta el global, y este archivo no entra"
+    assert next(iter(writer.rows.values())).status == "failed"

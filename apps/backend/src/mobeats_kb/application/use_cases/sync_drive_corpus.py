@@ -91,6 +91,15 @@ FOLDER_MIME = "application/vnd.google-apps.folder"
 #: silently to the generic fallback.
 DRIVE_FETCH_FAILURE_PREFIX = "drive_fetch_failed: "
 
+#: Sentinel prefix for a file the engine REFUSED to materialize because it
+#: exceeds the ingestion ceiling. Its own code rather than
+#: ``drive_fetch_failed``: that copy tells the user to upload the file by hand,
+#: and the manual path enforces the SAME cap, so the advice could not work — the
+#: defect RELI-001 already closed once for ``storage_failed``. Consumer:
+#: ``_failure_code`` in ``api/routers/sources.py``, paired by hand with
+#: ``FAILURE_REASON_COPY`` in ``components/molecules/SourceList.tsx``.
+DRIVE_TOO_LARGE_FAILURE_PREFIX = "drive_too_large: "
+
 #: The job every source of this product is ingested by — manual upload included.
 INGEST_TASK = "ingest_source"
 
@@ -132,6 +141,25 @@ class UnsupportedNativeMime(Exception):
     def __init__(self, mime_type: str) -> None:
         super().__init__(f"Google-native MIME without a registered export: {mime_type}")
         self.mime_type = mime_type
+
+
+class ContentTooLarge(Exception):
+    """The file exceeds the ingestion ceiling for its destination format.
+
+    NOT a ``DriveError``: Drive answered perfectly well, WE are the ones
+    refusing. Routing it through the Drive error taxonomy would let it reach
+    ``classify_removed_signal``, whose default is UNDETERMINED — and undetermined
+    means "leave the row pending and ask again", which is precisely the loop this
+    ceiling exists to break.
+    """
+
+    def __init__(self, *, size: int, limit: int, content_type: str) -> None:
+        super().__init__(
+            f"{size} bytes exceed the {limit}-byte ingestion ceiling for {content_type}"
+        )
+        self.size = size
+        self.limit = limit
+        self.content_type = content_type
 
 
 #: Base of D24's exponential backoff. Over 5 attempts the accumulated wait is
@@ -209,6 +237,16 @@ class SyncDriveCorpusUseCase:
             retrieval. The two directions are not symmetric.
         storage: raw bucket.
         raw_bucket: the bucket name the raw copy lands in.
+        max_bytes_for: the ingestion ceiling for a destination content type.
+            REQUIRED rather than defaulted, because a default here would be a
+            second definition of the upload policy, free to drift from
+            ``Settings`` without anything noticing. Production passes
+            ``resolve_max_bytes`` bound to the live settings, which is the SAME
+            function the HTTP upload path enforces — the point of the injection
+            is that the two paths cannot disagree about how big is too big.
+            It is a callable and not a number because ``api/schemas/formats``
+            lives ABOVE this layer: importing it here would break the hexagonal
+            contract that ``application`` never imports ``api``.
         max_in_flight: D16's ceiling. Default 20 is STILL UNMEASURED — task 4.6
             closed WITHOUT measuring it, because the quantity needed is the p95
             of the whole per-document chain (real Drive fetch, parse, chunk and
@@ -235,6 +273,7 @@ class SyncDriveCorpusUseCase:
         search: SearchPort,
         storage: StoragePort,
         raw_bucket: str,
+        max_bytes_for: Callable[[str], int],
         max_in_flight: int = 20,
         max_ancestor_hops: int = 10,
         lock_retries: int = 5,
@@ -248,6 +287,7 @@ class SyncDriveCorpusUseCase:
         self._search = search
         self._storage = storage
         self._raw_bucket = raw_bucket
+        self._max_bytes_for = max_bytes_for
         self._max_in_flight = max_in_flight
         self._max_ancestor_hops = max_ancestor_hops
         self._lock_retries = lock_retries
@@ -774,6 +814,9 @@ class SyncDriveCorpusUseCase:
         except UnsupportedNativeMime as exc:
             await self._fail_unsupported(state, file, exc)
             return False
+        except ContentTooLarge as exc:
+            await self._fail_too_large(state, file, exc)
+            return False
         except DriveError as exc:
             await self._handle_fetch_failure(state, exc)
             return False
@@ -1027,18 +1070,56 @@ class SyncDriveCorpusUseCase:
         A Google-native file has no bytes to download: it only exists as an
         export. Everything else is downloaded as-is.
 
+        THE SIZE CEILING OF THE HTTP PATH APPLIES HERE TOO (review C-2). This
+        path enqueues the SAME ``ingest_source`` job the upload endpoint does,
+        and it used to skip both of that endpoint's limits: the global
+        ``upload_max_bytes`` (a 413) and the per-format ceiling. With
+        ``max_jobs = 1`` and one worker shared across tenants, one oversized file
+        takes everybody's ingestion down — and because the row stayed ``pending``
+        it was first in line on the next tick: an OOM loop every fifteen minutes.
+
+        THE CHECK IS MADE TWICE, AND NEITHER IS REDUNDANT:
+
+        - before the download, off ``DriveFile.size``, so the bytes never enter
+          the process at all. This is the one that actually protects memory.
+        - after the transfer, off ``len(data)``. A Google-native reports NO size
+          (it only exists as an export), so for that whole class the exported
+          bytes are the only cota there is. It also catches a binary whose
+          metadata lied about its size.
+
         Raises:
             UnsupportedNativeMime: a native type with no export in D18's map.
+            ContentTooLarge: the file exceeds the ceiling for its destination.
         """
         if not file.mime_type.startswith(_NATIVE_MIME_PREFIX):
+            self._enforce_size_ceiling(file.mime_type, file.size)
             data, content_type = await self._drive.download(file.file_id)
+            self._enforce_size_ceiling(content_type, len(data))
             return data, content_type, None
 
         export_mime = NATIVE_EXPORT_MIMES.get(file.mime_type)
         if export_mime is None:
             raise UnsupportedNativeMime(file.mime_type)
         data, content_type = await self._drive.export(file.file_id, export_mime)
+        # The cap of the DESTINATION format, not of the Google-native source:
+        # what gets ingested is the export, and that is what `xlsx_max_upload_bytes`
+        # and friends describe.
+        self._enforce_size_ceiling(export_mime, len(data))
         return data, content_type, export_mime
+
+    def _enforce_size_ceiling(self, content_type: str, size: int | None) -> None:
+        """Raise when ``size`` is over the ceiling. A ``None`` size decides nothing.
+
+        ``None`` is NOT a pass: it means the metadata does not carry the size,
+        which is the normal state of every Google-native file. The caller's
+        post-transfer check is what covers that case, so this one simply has
+        nothing to say.
+        """
+        if size is None:
+            return
+        limit = self._max_bytes_for(content_type)
+        if size > limit:
+            raise ContentTooLarge(size=size, limit=limit, content_type=content_type)
 
     async def _fail_unsupported(
         self, state: DriveFileState, file: DriveFile, exc: UnsupportedNativeMime
@@ -1084,6 +1165,46 @@ class SyncDriveCorpusUseCase:
             await self._mark_source_failed(state, source_id, str(exc))
         logger.warning(
             "drive_sync_unsupported_native_mime: %s (file_id=%s) — la fuente queda failed",
+            exc,
+            file.file_id,
+        )
+        await self._repository.upsert_file_state(
+            replace(state, state="ingested", source_id=source_id, export_mime=None)
+        )
+
+    async def _fail_too_large(
+        self, state: DriveFileState, file: DriveFile, exc: ContentTooLarge
+    ) -> None:
+        """Refuse the file TERMINALLY instead of leaving it pending (review C-2).
+
+        Terminal is the whole point. Leaving the row ``pending`` is what turned
+        one oversized file into an OOM loop: ``_SELECT_PENDING`` orders by
+        ``last_seen_at``, so the file that just killed the worker is first in
+        line on the next tick, for ever. Nothing about its size improves by
+        asking again.
+
+        Same shape as ``_fail_unsupported`` — no S3 object and no queue job,
+        because enqueuing for an object that was never written leaves the row
+        ``queued`` for ever, indistinguishable from a slow queue.
+        """
+        filename = sanitize_filename(file.name)
+        source_id = state.source_id or self._new_source_id()
+        config = self._build_config(state, file, filename, file.mime_type)
+        config["error"] = f"{DRIVE_TOO_LARGE_FAILURE_PREFIX}{exc}"
+        if state.source_id is None:
+            await self._source_writer.create_source(
+                org_id=state.org_id,
+                collection_id=state.collection_id,
+                source_id=source_id,
+                name=file.name,
+                storage_key=None,
+                config=config,
+                status="failed",
+            )
+        else:
+            await self._mark_source_failed(state, source_id, config["error"])
+        logger.warning(
+            "drive_sync_content_too_large: %s (file_id=%s) — la fuente queda failed",
             exc,
             file.file_id,
         )

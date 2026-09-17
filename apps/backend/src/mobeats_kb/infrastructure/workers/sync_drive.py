@@ -145,6 +145,7 @@ class _ProductionRuntime:
         so sharing one instance across corpora would make the second
         acquisition raise on the first one's held transaction.
         """
+        from mobeats_kb.api.schemas.formats import resolve_max_bytes
         from mobeats_kb.infrastructure.persistence.postgres.drive_source_writer import (
             PostgresDriveSourceWriter,
         )
@@ -154,6 +155,7 @@ class _ProductionRuntime:
         from mobeats_kb.infrastructure.persistence.postgres.session import get_engine
 
         app_engine = get_engine()
+        settings = self._settings
         return SyncDriveCorpusUseCase(
             drive=self._drive,
             repository=PostgresDriveSyncRepository(app_engine),
@@ -162,6 +164,12 @@ class _ProductionRuntime:
             search=self._search,
             storage=self._storage,
             raw_bucket=self._settings.storage_bucket_raw,
+            # THE SAME function the upload endpoint enforces (C-2). Bound here
+            # and injected because `api/schemas/formats` sits ABOVE the
+            # application layer: the engine may not import it, and a constant
+            # copied down would be a second definition of the upload policy,
+            # free to drift from `Settings` with nothing to notice.
+            max_bytes_for=lambda content_type: resolve_max_bytes(content_type, settings),
             max_in_flight=self._settings.drive_sync_max_in_flight,
             max_ancestor_hops=self._settings.drive_sync_max_ancestor_hops,
             lock_retries=self._settings.drive_sync_lock_retries,

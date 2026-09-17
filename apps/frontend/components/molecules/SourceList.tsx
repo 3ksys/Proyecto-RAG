@@ -184,6 +184,18 @@ const FAILURE_REASON_COPY: Record<string, string> = {
   // listado sólo trae la clasificación, nunca el texto del error (U1).
   drive_fetch_failed:
     "No pudimos obtener el contenido de este archivo desde Google Drive. Suele pasar con archivos demasiado grandes para exportar: revisalo en Drive o subilo a mano.",
+  // drive-shared-drive-sync, corrección del review C-2. Producido por
+  // `DRIVE_TOO_LARGE_FAILURE_PREFIX` en el motor de sync y clasificado por
+  // `_failure_code` en `api/routers/sources.py`.
+  //
+  // Por qué NO reusa `drive_fetch_failed`: aquella termina en "subilo a mano", y
+  // el camino manual aplica EL MISMO tope (`resolve_max_bytes`), así que el
+  // consejo no puede funcionar. Es el mismo defecto que RELI-001 cerró para
+  // `storage_failed`: una copy que instruye una recuperación imposible.
+  //
+  // El camino real es reducir el archivo o dividirlo, y eso es lo que dice.
+  drive_too_large:
+    "Este archivo supera el tamaño máximo que podemos ingerir. Reducilo o dividilo en partes más chicas: subirlo a mano tiene el mismo límite.",
 };
 
 const GENERIC_FAILURE_REASON =
