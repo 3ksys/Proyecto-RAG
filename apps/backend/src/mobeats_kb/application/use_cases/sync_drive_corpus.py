@@ -321,6 +321,16 @@ class SyncDriveCorpusUseCase:
     async def run_initial_sync(self, org_id: str, collection_id: str) -> InitialSyncResult:
         """List a freshly linked folder and write intention for what is in it.
 
+        CALLER INVARIANT: THE FOLDER MUST ALREADY BE ``pendiente`` ON ENTRY.
+        ``_take_start_token`` writes nothing when it raises, so on that path the
+        folder keeps whatever state it came in with. That is safe today only
+        because both entry points enter from ``pendiente`` — the cron rescue
+        selects on it (``list_pending_initial_syncs``) and the ``PUT`` writes it
+        before enqueueing the arq job. A third caller entering from any other
+        state would strand the folder there silently, with no way back: it is
+        the same dead end SFV-001 closed for ``listando``, and the reason the
+        invariant is written here instead of being left implicit.
+
         THIS IS A VARIANT OF *DRAIN*, NOT OF *DISPATCH* (D23). It writes
         ``pending`` rows and stops; the dispatcher — and its ceiling — is the
         same one the cron uses, so there is no parallel path that could slip
