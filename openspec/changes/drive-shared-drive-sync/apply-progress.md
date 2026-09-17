@@ -657,3 +657,300 @@ Backup re-taken immediately before, verified by hash both ways.
 - `.claude/settings.local.json` and `openspec/metrics/sdd-cycle-times.jsonl` remain modified and OUT
   of scope for this agent — **commit or stash them BEFORE `review-start`**, or the tracked half of
   the target picks them up.
+
+---
+
+# Batch 4 — cluster E (tasks 2.30 – 2.39): the state machine
+
+**Mode**: Strict TDD. **ZERO undeclared breaches**; the two tests that could not have a real RED are
+listed below with the mutation that replaced it.
+**Delivery**: `single-pr` with `size:exception`. **Branch**: `feat/drive-shared-drive-sync`. Nothing
+pushed, no PR.
+Runner: `uv run pytest` from `apps/backend`. Docker 28.1.1 (`docker version`).
+Every integration run used `KB_REQUIRE_INTEGRATION=1` — **0 skipped**.
+
+## Status — 54/82 units
+
+- A (1.1 – 1.8), B (1.9 – 1.14), C (2.1 – 2.9), D (2.10 – 2.29) done in batches 1 – 3.
+- **E (2.30 – 2.39, plus 2.32b) DONE — the state machine.** F (2.40 – 2.46) and G (3.x) not started.
+- Nothing blocked.
+
+## Commits (batch 4)
+
+| Commit | Units | What |
+|---|---|---|
+| `66623c1` | 2.30, 2.31, 2.32, 2.32b | disambiguate the `removed` signal before touching content |
+| `079bab3` | 2.34, 2.35, 2.36 | suspension by move, both directions, no reclassification |
+| `ba9c4be` | 2.37, 2.38 | lift, re-resolving ancestors against the API |
+| `c0c2880` | 2.39 | what a human deleted does not come back |
+| `408ee92` | 2.33 | zero destructive deletes with every signal in one run |
+| `e350d87` | extends 2.31 | the fourth branch of `removed` (HTTP 200: bin vs moved out) |
+
+**Unit order was changed on purpose**: 2.33 ran LAST instead of third. Its requirement is "zero
+invocations in ANY combination of signals", and the combination is only complete once suspension,
+lift and tombstone exist. Run before them, the test would have asserted absence over three branches
+instead of seven.
+
+## Files
+
+| File | Action | What |
+|---|---|---|
+| `application/services/drive_file_transitions.py` | **NEW** | the verdicts, pure: `classify_removed_signal`, `should_suspend`, `should_lift`, `hash_to_carry` |
+| `application/use_cases/sync_drive_corpus.py` | MOD | `_on_removed_signal` / `_route_tracked_file` / `_suspend` / `_lift_suspension` / `_cut_chunks`; `search` port; cursor hold |
+| `ports/drive_source_writer_port.py` | MOD | `+ soft_delete_source_chunks` |
+| `infrastructure/persistence/postgres/drive_source_writer.py` | MOD | its implementation, delegating to `SQLAChunkRepository` |
+| `tests/support/drive_sync_doubles.py` | **NEW** | the five doubles + `FakeSearch`, extracted from the cluster-D test file |
+| `tests/unit/test_drive_file_state_machine.py` | **NEW** | 24 tests |
+| `tests/unit/test_sync_drive_corpus.py` | MOD | imports the extracted doubles; 32 tests unchanged and green |
+| `tests/integration/test_drive_sync_repository.py` | MOD | +2 tests for the real cut |
+
+Diff of the batch: **+2295 / −469** over 9 files (`git diff --stat 3e09896..HEAD`).
+
+## TDD cycle evidence (exact commands, exact results)
+
+| Unit | Test file | RED observed | GREEN |
+|---|---|---|---|
+| 2.30/2.31 (verdict) | `test_drive_file_state_machine.py` | `ModuleNotFoundError: drive_file_transitions` (exit 2) | 5 passed |
+| 2.32/2.32b | same | `5 failed, 5 passed` — `TypeError: ... unexpected keyword argument 'search'` | 10 passed |
+| 2.34/2.35/2.36 | same | `4 failed, 11 passed` | 15 passed |
+| 2.37/2.38 | same | `1 failed, 17 passed` | 18 passed |
+| 2.39 | same | no RED by construction → mutation, below | 20 passed |
+| 2.33 | same | no RED by construction → mutation, below | 22 passed |
+| 200/bin branch | same | `assert 'ingested' == 'suspended'`, then `assert 'ingested' == 'removed'` | 24 passed |
+
+Command used throughout: `uv run pytest tests/unit/test_drive_file_state_machine.py --no-cov -q`.
+
+### Tests with no RED, listed honestly
+
+Two units are GUARDS over an absence, so their test passes the moment it is written. Neither was
+presented as a RED→GREEN cycle; each was proven falsifiable by mutation instead.
+
+- **2.33** (`test_drive_sync_never_invokes_the_destructive_source_delete`) and its structural twin
+  `test_the_sync_writer_port_cannot_express_a_destructive_delete`.
+- **2.39** (`test_tombstoned_file_is_not_resurrected_by_the_feed`) — see finding 35: its naive
+  version passed for a reason other than its name, and the mutation is what showed it.
+
+Also without a real RED: `test_a_suspended_file_moved_to_a_third_folder_stays_suspended` and
+`test_suspension_lift_re_resolves_ancestors_against_the_api_not_the_cache`, because while no lift
+existed at all, "it stays suspended" was true for free. The second one is covered by mutation 1.
+
+### Mutation runs (all reverted with `cp`, hash verified before and after)
+
+| # | Mutation | Result |
+|---|---|---|
+| 1 | `_IS_LIVE_DRIVE_SOURCE` without `source_type = 'google_drive'` | dies: `assert 1 == 0` in the manual-source integration test |
+| 2 | `use_cache=not is_suspended` → `use_cache=True` | dies: `assert 'ingested' == 'suspended'` |
+| 3 | `hash_to_carry` always returning the hash | dies: the repoint of the lift never happens |
+| 4 | both tombstone guards disabled | dies: `assert 'removed' == 'tombstoned'` |
+| 5 | the tombstone guard of `_route_tracked_file` alone | dies: `repoint_attempts` — **only after** the assertion was strengthened; see finding 35 |
+| 6 | `_cut_chunks` also calling `storage.delete_object` | dies: 3 tests, including 2.33's |
+
+Every mutant died **by assertion, never by a collection or syntax error**. Backup re-taken
+immediately before each round; `md5sum` compared before mutating and after reverting.
+
+## Work Unit Evidence
+
+### E1 — the `removed` verdict (`66623c1`, 2.30 – 2.32b)
+
+- Focused: `uv run pytest tests/unit/test_drive_file_state_machine.py --no-cov -q` → **10 passed**.
+- Runtime: `KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_drive_sync_repository.py --no-cov -q`
+  → **14 passed, 0 skipped** (12 pre-existing + the 2 new ones for the real cut, against a Postgres
+  container with the real migration and RLS).
+- Rollback: `drive_file_transitions.py` plus the `_on_removed_signal` / `_cut_chunks` block. Reverting
+  leaves the engine exactly where cluster D left it — an inert seam.
+
+### E2 — suspension (`079bab3`, 2.34 – 2.36)
+
+- Focused: same file → **15 passed**.
+- Runtime: `N/A` at this layer — the suspension writes no SQL of its own; its two writes are
+  `soft_delete_source_chunks` (covered by the integration test of E1) and a `drive_file_state`
+  upsert (covered by cluster D's integration tests). The semantic query before/after the move that
+  `tasks.md` names as the harness needs a dev environment with OpenSearch and a real shared drive,
+  which this agent does not have; it stays for the gates phase.
+- Rollback: `_suspend` + `should_suspend` + `hash_to_carry`. Without them the engine stops
+  suspending; it does not break.
+
+### E3 — lift (`ba9c4be`, 2.37 – 2.38)
+
+- Focused: same file → **18 passed**.
+- Runtime: `N/A`, same reason as E2, and with the same debt: the two-direction integration test
+  (`P→C→P` and `C→P→C`) that `design.md` asks for is NOT written — see the risks.
+- Rollback: `_lift_suspension` + `should_lift` + the `use_cache` parameter.
+
+### E4 — tombstone (`c0c2880`, 2.39) and E5 — destructive delete (`408ee92`, 2.33)
+
+- Focused: same file → **20** and **22 passed**.
+- Runtime: `N/A` — both are absences. The one real SQL guard behind them
+  (`repoint_drive_source` with `deleted_at IS NULL AND source_type = 'google_drive'`) shipped and was
+  exercised in cluster D.
+- Rollback: test-only for E5; for E4 the two state guards.
+
+### Batch verification
+
+```
+uv run ruff check src/ tests/            → All checks passed!
+uv run ruff format --check src/ tests/   → 405 files already formatted
+uv run mypy src/                         → Success: no issues found in 192 source files
+uv run lint-imports                      → Contracts: 3 kept, 0 broken
+uv run pytest tests/unit --no-cov -q -p no:randomly \
+  --ignore=tests/unit/test_xlsx_memory_ceiling.py \
+  --ignore=tests/unit/test_json_memory_ceiling.py   → 1813 passed in 177.62s
+KB_REQUIRE_INTEGRATION=1 uv run pytest \
+  tests/integration/test_drive_sync_repository.py \
+  tests/integration/test_drive_sync_rls.py --no-cov -q → 23 passed, 0 skipped
+```
+
+The two memory-ceiling files are excluded per the repo's own rule (they are ~91% of unit wall clock
+and touch nothing in this batch); the full suite belongs to the gates phase.
+
+## New findings (29 – 38) — reported, never silently accommodated
+
+### 29. Task 2.32 and the spec disagree about whether the 403 writes a state
+
+`tasks.md` 2.32 says the 403 **"no escribe nada"**. `drive-sync` §retencion-r2 says the engine
+**MUST** register the file's state as "acceso perdido", `design.md`'s diagram 3 writes
+`state='access_lost'`, and §0.1 publishes `access_lost` as one of the seven `SyncStatus` values.
+
+**Resolved in favour of the spec, because the two statements are about different things.** The
+load-bearing half of 2.32 is its second clause — *assert the ABSENCE of writes, not a status* — and
+that is what the test does: no chunk cut, no `delete_by_term`, no S3 delete, no enqueue, no change to
+`sources`. The diagnostic row is written because without it `access_lost` could never be published
+and the closed set of §0.1 would have a member nothing can produce.
+
+### 30. The spec asks for an "indeterminado" state that **cannot be written**
+
+Same requirement: *"MUST registrar el estado del archivo como «acceso perdido» / «indeterminado»"*.
+There is no `undetermined` in `FILE_STATES` nor in the `CHECK` of `drive_file_state` — the migration
+of cluster B is already committed, so writing it would need a second migration, which C2 explicitly
+avoided.
+
+**Resolved**: the indeterminate verdict writes **no state at all**, which is also what task 2.31
+demands ("no habilita ninguna acción"). The fact is not lost: it is in the log and, above all, in the
+cursor that does not advance.
+
+### 31. "The decision is postponed to the next run" was FALSE as written
+
+The drain advances the cursor at the end of the page loop, unconditionally. An indeterminate verdict
+that only logged would have had its `removed` signal **discarded forever**: the next run reads from a
+cursor that already passed it. Nothing in `design.md` or `tasks.md` notices this.
+
+**Resolved**: an indeterminate verdict sets `_cursor_deferred` and the drain skips
+`advance_cursor`. The overlap that the next run pays for is absorbed by the idempotent upserts and
+the hash dedupe — which is D23's own argument, applied in the other direction.
+
+### 32. The hash dedupe (D7) breaks any transition that cuts chunks
+
+`content_hash` unchanged is used to conclude "the chunks already reflect these bytes, do not
+re-ingest". After a suspension or a 404, the premise is false: the bytes are identical AND there are
+no chunks. A row that went back to `pending` carrying its hash would take the no-op branch of the
+dispatcher, be marked `ingested`, and **stay out of retrieval permanently with every state claiming
+it is fine**. Not named in any artifact.
+
+**Resolved** with `hash_to_carry`: leaving a `CUT_STATES` state drops the hash. It costs one
+re-export of a document a human explicitly brought back.
+
+### 33. The engine had no way to cut chunks — the "zero new surface" of 2.35 was not achievable
+
+2.35 says the cut goes through `soft_delete_active_chunks` + `delete_by_term`, "mecanismo existente,
+cero superficie nueva". But `DriveSourceWriterPort` documented that it exposes **no delete of any
+kind**, and `SyncDriveCorpusUseCase` had no `SearchPort`.
+
+**Declared deviation**: `soft_delete_source_chunks` was added to the port and `search: SearchPort` to
+the use case's constructor. The MECHANISM is reused verbatim — the adapter calls
+`SQLAChunkRepository.soft_delete_active_chunks` instead of re-typing its UPDATE (finding 19's lesson)
+— but the SURFACE is new, and saying otherwise would be false. `search` is required, not optional
+like the ingest pipeline's: there a failed index write degrades retrieval, here a missing purge
+leaves content answering BM25 after the document was supposed to leave the corpus.
+
+### 34. A double MORE PERMISSIVE than the base, again — and it was hiding an impossible fixture
+
+`FakeSourceWriter.repoint_drive_source` ignored `collection_id`, which **is** part of the real SQL
+guard (`AND collection_id = :collection_id`). With the loose double, the lift test passed while
+describing a state production cannot produce: the source seeded in the DESTINATION collection. In
+production that repoint matches zero rows and the caller **tombstones the source** — the lift would
+have destroyed the very thing it was restoring.
+
+Same family as finding 20 of batch 3. The double now guards by `collection_id` (and so does
+`rename_drive_source`), and the fixture seeds the source in `suspended_from`, because a suspension
+never moves `sources.collection_id`.
+
+### 35. 2.39's obvious test passes for a reason other than its name
+
+`test_tombstoned_file_is_not_resurrected_by_the_feed`, written as "the state is still `tombstoned`
+at the end", **survives deleting the guard entirely**: the row goes to `pending`, the dispatcher
+tries to repoint, the repoint misses because the source is gone, and the engine writes `tombstoned`
+again. Two independent defenses reach the same final state, so the assertion could not tell them
+apart.
+
+Fixed by asserting `repoint_attempts` and `download_calls` — the only observable difference — and by
+covering the FULL journey: a first run that discovers the deletion and tombstones, and a second one
+that does not even try. **Related gap closed**: cluster D had no test at all for the repoint-miss →
+`tombstoned` path, the only writer of that state.
+
+### 36. The `else 200` branch of diagram 3 was not covered by any task
+
+The three units of the removed signal (2.30 – 2.32) norm 404, 403 and indeterminate. `files.get`
+answering **200** is in the design's diagram and in no task. Two sub-cases, and they need opposite
+treatment:
+
+- **file in the bin** (`trashed=True`): re-attribution would resolve it to the SAME folder and
+  re-ingest it — sending a file to the bin would keep it in the corpus. Treated as the 404 is.
+- **moved out of the unit**: re-attribution decides, which suspends it.
+
+`DriveFile.trashed` shipped in cluster A with a comment saying it matters and **no consumer**; it has
+one now. Declared as a decision taken here, not as something already normed.
+
+### 37. `DrivePort.get_parents` is still dead surface (finding 25 stands)
+
+The no-cache walk the lift needs uses `get_file` too, because it needs the folder NAME as well as its
+parent. Nothing in the engine calls `get_parents`.
+
+### 38. A suspension has nowhere to record the ORIGIN path
+
+`suspended_from_collection_id` records where the chunks belong, and that is enough for the lift. But
+`relative_path` is a single column: while suspended, the row keeps the path it was INGESTED under
+(deliberate — it is what lets a human recognise the source), so the UI cannot show where the file is
+NOW. The spec asks the state to "registrar la sensibilidad de origen y la de destino"; only the
+origin is recoverable, the destination lives in `collection_id`. No schema change was made — flagged
+for cluster G, which is what renders it.
+
+## Declared deviations (batch 4)
+
+- **D-E1**: unit order changed — 2.33 ran last. Reason above.
+- **D-E2**: new port surface (`soft_delete_source_chunks`) and a new required constructor argument
+  (`search`), against 2.35's "cero superficie nueva". See finding 33.
+- **D-E3**: the doubles of the engine were EXTRACTED to `tests/support/drive_sync_doubles.py`, which
+  no task asks for. Copying them into the new file would have repeated finding 20 in the same cycle.
+  `test_sync_drive_corpus.py` imports them under their old private names so that ~100 call sites did
+  not change and the diff stays reviewable.
+- **D-E4**: the two integration tests for the cut were written AFTER the adapter method (regression,
+  not RED→GREEN). Falsifiability proven by mutation 1. Same shape as D-D3 of batch 3.
+- **D-E5**: `trashed` handling and the 200 branch are implemented without a task naming them.
+  See finding 36.
+- **D-E6**: the `else 200` branch delegates to `_record_intention`, which means a `removed` signal
+  over a file that is still in its own folder and not trashed RE-WRITES the intention (`pending`) and
+  re-ingests it. That is the conservative direction — Drive reported something changed — but it is a
+  decision, not a requirement.
+- **D-E7**: `relative_path` is NOT updated on a suspension. See finding 38.
+
+## Risks carried into F and G
+
+- **The two-direction integration test of the lift (`P→C→P`, `C→P→C`) is NOT written.** `design.md`
+  asks for it with a semantic query at the three moments. It needs OpenSearch plus a real shared
+  drive, so it belongs to the gates phase, and until it runs the lift is verified only against
+  doubles. It is the single biggest piece of missing evidence in this batch.
+- **The engine still has no composition root** (unchanged): `SyncDriveCorpusUseCase` now also needs a
+  `SearchPort`, so **2.41 must wire FOUR adapters plus the search one**, and the search adapter it
+  passes must point at the same `DEFAULT_INDEX` the ingest pipeline uses (it is the shared constant
+  in `ports/search_port.py`, so this holds by construction unless somebody passes a different index).
+- **`initial_sync` is still enqueued and consumed by nobody** — batch 3's risk, unchanged and still
+  the highest-value thing 2.41 closes.
+- **A suspension is a permanent state with no exit other than moving the file back.** Q1 in the
+  design says the human path is out of scope for this cycle; with cluster G showing
+  `suspended_by_move`, the Admin will see a state whose only documented remedy lives in Drive.
+- **`sources.status` never changes on a suspension (C2)**, so a suspended document keeps showing
+  `completed` in the ingestion column. That is correct and intentional, and it WILL look wrong to
+  anybody reading only that column — which is exactly what G's `Sincronización` column is for.
+- R3 stands: `files.export` has never been exercised against the real API.
+- `.claude/settings.local.json` and `openspec/metrics/sdd-cycle-times.jsonl` remain modified and OUT
+  of scope for this agent — commit or stash them BEFORE `review-start`.
