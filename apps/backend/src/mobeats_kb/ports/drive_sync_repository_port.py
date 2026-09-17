@@ -243,8 +243,31 @@ class DriveSyncRepositoryPort(abc.ABC):
         ...
 
     @abc.abstractmethod
+    async def touch_file_state(self, org_id: str, drive_id: str, file_id: str) -> None:
+        """Refresh ``last_seen_at`` WITHOUT changing a single other column.
+
+        It exists for the one branch that must record "we looked at this file
+        and decided nothing": an UNDETERMINED verdict. Writing no row at all
+        looks harmless and is not — ``list_pending_file_states`` orders by
+        ``last_seen_at``, so a file that never gets touched stays FIRST in the
+        pending queue for ever and consumes the whole dispatch budget on every
+        tick, starving every other file of the corpus.
+
+        Deliberately not expressed as ``upsert_file_state(existing)``: that
+        would write back a row read before the network call, so any concurrent
+        change to it would be silently reverted. Refreshing one timestamp
+        cannot clobber anything.
+        """
+        ...
+
+    @abc.abstractmethod
     async def list_pending_file_states(
         self, org_id: str, drive_id: str, limit: int
     ) -> list[DriveFileState]:
-        """The files waiting to be dispatched, bounded (D15/D16)."""
+        """The files waiting to be dispatched, bounded (D15/D16).
+
+        Ordered by ``last_seen_at`` so the oldest intention goes first. That
+        ordering is what makes ``touch_file_state`` a fairness mechanism rather
+        than bookkeeping.
+        """
         ...

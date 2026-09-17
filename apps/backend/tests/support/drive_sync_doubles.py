@@ -177,6 +177,14 @@ class FakeSyncRepository(DriveSyncRepositoryPort):
         self.lock_acquisitions = 0
         self.lock_attempts = 0
         self._lock_held_times = lock_held_times
+        #: El reloj logico de `last_seen_at`. El doble tiene que ORDENAR los
+        #: pendientes igual que `_SELECT_PENDING` (`ORDER BY last_seen_at`), o
+        #: no puede distinguir la rama que refresca el sello de la que no
+        #: escribe nada — que es exactamente el defecto C-4. Un doble que
+        #: devolviera los pendientes en orden de insercion seria mas permisivo
+        #: que la base y dejaria pasar en verde la inanicion.
+        self._seen_clock = 0
+        self.last_seen: dict[tuple[str, str, str], int] = {}
 
     # -- cursor ------------------------------------------------------------- #
 
@@ -241,8 +249,20 @@ class FakeSyncRepository(DriveSyncRepositoryPort):
 
     # -- estado por archivo ------------------------------------------------- #
 
+    def _touch(self, key: tuple[str, str, str]) -> None:
+        self._seen_clock += 1
+        self.last_seen[key] = self._seen_clock
+
     async def upsert_file_state(self, state: DriveFileState) -> None:
-        self.file_states[(state.org_id, state.drive_id, state.file_id)] = state
+        key = (state.org_id, state.drive_id, state.file_id)
+        self.file_states[key] = state
+        # El upsert real escribe `last_seen_at = now()` en su DO UPDATE.
+        self._touch(key)
+
+    async def touch_file_state(self, org_id: str, drive_id: str, file_id: str) -> None:
+        key = (org_id, drive_id, file_id)
+        if key in self.file_states:
+            self._touch(key)
 
     async def get_file_state(
         self, org_id: str, drive_id: str, file_id: str
@@ -253,11 +273,14 @@ class FakeSyncRepository(DriveSyncRepositoryPort):
         self, org_id: str, drive_id: str, limit: int
     ) -> list[DriveFileState]:
         pending = [
-            state
-            for state in self.file_states.values()
+            (self.last_seen.get(key, 0), key, state)
+            for key, state in self.file_states.items()
             if state.org_id == org_id and state.drive_id == drive_id and state.state == "pending"
         ]
-        return pending[:limit]
+        # `ORDER BY last_seen_at` es la del SELECT real; el `key` desempata para
+        # que dos filas sembradas en el mismo instante logico sean estables.
+        pending.sort(key=lambda entry: (entry[0], entry[1]))
+        return [state for _, _, state in pending[:limit]]
 
 
 class FakeQueue(QueuePort):

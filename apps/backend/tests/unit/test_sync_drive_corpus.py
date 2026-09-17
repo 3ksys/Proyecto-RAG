@@ -1159,3 +1159,43 @@ async def test_manual_source_survives_a_full_drive_sync_run() -> None:
     assert MANUAL_ID not in writer.repoint_attempts
     # Y no se le fabrico estado de sync: el motor opera SOLO sobre filas de Drive.
     assert all(s.source_id != MANUAL_ID for s in repository.file_states.values())
+
+
+# --------------------------------------------------------------------------- #
+# Correccion del review 4R — C-4: el veredicto indeterminado no monopoliza
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_undetermined_fetch_stops_monopolizing_the_dispatch_budget() -> None:
+    """Un veredicto INDETERMINADO deja la fila `pending` Y refresca `last_seen_at`.
+
+    `_SELECT_PENDING` ordena `ORDER BY last_seen_at`, asi que una rama que no
+    escribe NADA deja al archivo indeterminado primero en la cola para siempre:
+    con el presupuesto en 1, se lo come entero en cada tick y ningun otro
+    archivo del corpus se despacha jamas.
+
+    El instrumento es el ORDEN, no una llamada al doble: se siembran dos
+    pendientes, el primero contesta 5xx, y lo que se asevera es que la corrida
+    SIGUIENTE despacha al SEGUNDO. Asertar "se llamo a touch" seria asertar el
+    doble; asertar quien se despacha es la consecuencia que el usuario sufre.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    drive = _FakeDrive()
+    _seed_pending(repository, drive, 2)
+    drive.errors["p0"] = DriveUnavailable("503 desde Drive")
+    queue = _FakeQueue(depth=0)
+    use_case = _use_case(drive=drive, repository=repository, queue=queue, max_in_flight=1)
+
+    await use_case.run(ORG, DRIVE)
+    assert queue.enqueued == [], "el 5xx no despacha nada, y no escribe estado"
+
+    await use_case.run(ORG, DRIVE)
+
+    assert len(queue.enqueued) == 1, "la corrida siguiente MUST despachar al que no fallo"
+    assert queue.enqueued[0][1]["config"]["file_id"] == "p1"
+    assert repository.file_states[(ORG, DRIVE, "p0")].state == "pending", (
+        "el indeterminado sigue pendiente: se reintenta, no se descarta"
+    )

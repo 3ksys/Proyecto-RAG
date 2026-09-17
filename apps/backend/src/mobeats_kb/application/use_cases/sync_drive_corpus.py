@@ -1213,6 +1213,19 @@ class SyncDriveCorpusUseCase:
         verdict = classify_removed_signal(error)
         if verdict.defers_the_run:
             self._cursor_deferred = True
+            # THE ONE THING AN UNDETERMINED VERDICT DOES WRITE, AND WHY IT IS NOT
+            # "nothing" (review finding C-4). The verdict forbids touching the
+            # STATE, not recording that the file was looked at. `_SELECT_PENDING`
+            # orders by `last_seen_at`, so a branch that wrote literally nothing
+            # left this row first in the pending queue for ever: with a budget of
+            # one it consumed the whole tick, every tick, and no other file of
+            # the corpus was ever dispatched again. Refreshing the timestamp
+            # sends it to the back on its own — the file is still retried, just
+            # when its turn comes round, and no attempt counter or migration is
+            # needed to get there.
+            await self._repository.touch_file_state(
+                existing.org_id, existing.drive_id, existing.file_id
+            )
             logger.warning(
                 "drive_sync_removed_signal_undetermined: %s no contesta por %s; "
                 "no se toca el contenido y la decision queda para la corrida siguiente",

@@ -246,6 +246,16 @@ _SELECT_FILE_STATE = sa.text(
     """  # noqa: S608 - the only interpolation is the module constant _FILE_STATE_COLUMNS
 )
 
+# The one write of an UNDETERMINED verdict, and the reason it is its own
+# statement instead of a full upsert: a 5xx answer authorises changing NOTHING
+# about the file, but it still has to record that the file was LOOKED AT.
+# Without it the row keeps the oldest `last_seen_at` of the corpus, `_SELECT_PENDING`
+# hands it back first on every tick, and it eats the whole dispatch budget for ever.
+_TOUCH_FILE_STATE = sa.text(
+    "UPDATE drive_file_state SET last_seen_at = now() "
+    "WHERE drive_id = :drive_id AND file_id = :file_id"
+)
+
 # Bounded by the caller (D16). `last_seen_at` orders it so the oldest intention
 # is dispatched first and nothing starves behind a busy folder.
 _SELECT_PENDING = sa.text(
@@ -546,6 +556,11 @@ class PostgresDriveSyncRepository(DriveSyncRepositoryPort):
                     "suspended_from_collection_id": state.suspended_from_collection_id,
                 },
             )
+
+    async def touch_file_state(self, org_id: str, drive_id: str, file_id: str) -> None:
+        async with self._engine.begin() as conn:
+            await self._tenant_connection(conn, org_id)
+            await conn.execute(_TOUCH_FILE_STATE, {"drive_id": drive_id, "file_id": file_id})
 
     async def get_file_state(
         self, org_id: str, drive_id: str, file_id: str

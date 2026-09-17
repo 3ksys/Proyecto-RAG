@@ -889,3 +889,53 @@ async def test_create_cursor_if_absent_does_not_block_against_the_lock_this_repo
     cursor = await repo.get_cursor(ORG_A, drive_self_insert)
     assert cursor is not None
     assert cursor.page_token == "primero", "ON CONFLICT DO NOTHING conserva el primer token"
+
+
+# ---------------------------------------------------------------------------
+# Correccion del review 4R — C-4: `touch_file_state` y el orden que lo usa
+# ---------------------------------------------------------------------------
+
+
+async def test_touch_file_state_moves_the_row_to_the_back_without_changing_it(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str]
+) -> None:
+    """El sello que cobra un veredicto INDETERMINADO, contra Postgres real.
+
+    Las dos mitades de la propiedad se asertan juntas a proposito: que el
+    `UPDATE` no toque ninguna otra columna, y que `_SELECT_PENDING` respete el
+    orden que ese sello produce. Verificar solo la primera dejaria pasar un
+    `ORDER BY` ausente —que es como la inanicion llegaba— y verificar solo la
+    segunda dejaria pasar un upsert que pisa el estado.
+
+    Un `drive_id` propio aisla el caso de las filas que otros tests de este
+    modulo dejaron pendientes en la misma base.
+    """
+    drive_touch = "0AFdriveTouch"
+    for file_id, path in (("primero", "1.docx"), ("segundo", "2.docx")):
+        await repo.upsert_file_state(
+            DriveFileState(
+                org_id=ORG_A,
+                drive_id=drive_touch,
+                file_id=file_id,
+                collection_id=seeded["collection_a"],
+                state="pending",
+                relative_path=path,
+                content_hash="hash-original",
+            )
+        )
+    before = await repo.list_pending_file_states(ORG_A, drive_touch, limit=10)
+    assert [row.file_id for row in before] == ["primero", "segundo"], "setup: orden de insercion"
+
+    await repo.touch_file_state(ORG_A, drive_touch, "primero")
+
+    after = await repo.list_pending_file_states(ORG_A, drive_touch, limit=10)
+    assert [row.file_id for row in after] == ["segundo", "primero"], (
+        "el indeterminado pasa al fondo solo, sin contador de intentos ni migracion"
+    )
+    unchanged = await repo.get_file_state(ORG_A, drive_touch, "primero")
+    assert unchanged is not None
+    assert (unchanged.state, unchanged.relative_path, unchanged.content_hash) == (
+        "pending",
+        "1.docx",
+        "hash-original",
+    ), "refrescar el sello MUST NOT tocar ninguna otra columna"
