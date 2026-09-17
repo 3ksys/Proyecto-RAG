@@ -487,6 +487,118 @@ async def test_acquire_corpus_lock_is_refused_while_another_run_holds_it(
         await otro_engine.dispose()
 
 
+async def test_acquire_corpus_lock_is_not_vacuous_before_the_cursor_row_exists(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str], pg_container: PostgresEndpoint
+) -> None:
+    """2.42: `FOR UPDATE` sobre CERO filas TRIUNFA, y eso no es exclusion mutua.
+
+    Es el agujero que el clúster D dejo anotado (hallazgo 26): la fila del cursor
+    es el mutex, pero en la primerisima corrida de un corpus esa fila todavia no
+    existe, asi que las dos corridas la "toman" y las dos siguen. Es exactamente
+    la ventana de la sincronizacion inicial, o sea el unico momento en que el
+    lock hace falta de verdad para no listar la misma carpeta dos veces.
+
+    El corpus de este test NO tiene cursor a proposito: crearlo lo convertiria
+    en el test que ya existe mas arriba.
+    """
+    drive_sin_cursor = "0AFdriveSinCursor"
+    assert await repo.get_cursor(ORG_A, drive_sin_cursor) is None, (
+        "la premisa del test es que la fila NO existe"
+    )
+
+    otro_engine = create_async_engine(
+        pg_container.async_url(_APP_USER, _APP_PASSWORD), poolclass=sa.pool.NullPool
+    )
+    otro = PostgresDriveSyncRepository(otro_engine)
+    try:
+        await repo.acquire_corpus_lock(ORG_A, drive_sin_cursor)
+        with pytest.raises(CorpusLockUnavailable):
+            await otro.acquire_corpus_lock(ORG_A, drive_sin_cursor)
+
+        await repo.release_corpus_lock(ORG_A, drive_sin_cursor)
+
+        # Soltado, el segundo entra: sigue sin ser un estado pegajoso.
+        await otro.acquire_corpus_lock(ORG_A, drive_sin_cursor)
+        await otro.release_corpus_lock(ORG_A, drive_sin_cursor)
+    finally:
+        await otro_engine.dispose()
+
+
+async def test_two_corpora_without_a_cursor_row_do_not_block_each_other(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str], pg_container: PostgresEndpoint
+) -> None:
+    """La exclusion es POR CORPUS, tambien en la ventana en que no hay fila.
+
+    Sin este test, un lock global sobre "el sync" pasaria el de arriba con
+    nota: serializaria la sincronizacion inicial de TODOS los corpus del
+    sistema y nadie se enteraria hasta tener dos tenants dandose de alta a la
+    vez.
+    """
+    otro_engine = create_async_engine(
+        pg_container.async_url(_APP_USER, _APP_PASSWORD), poolclass=sa.pool.NullPool
+    )
+    otro = PostgresDriveSyncRepository(otro_engine)
+    try:
+        await repo.acquire_corpus_lock(ORG_A, "0AFdriveSinCursorUno")
+        await otro.acquire_corpus_lock(ORG_A, "0AFdriveSinCursorDos")
+        await otro.release_corpus_lock(ORG_A, "0AFdriveSinCursorDos")
+        await repo.release_corpus_lock(ORG_A, "0AFdriveSinCursorUno")
+    finally:
+        await otro_engine.dispose()
+
+
+async def test_a_zombie_holder_cannot_retain_the_corpus_lock_forever(
+    repo: PostgresDriveSyncRepository,
+    seeded: dict[str, str],
+    pg_container: PostgresEndpoint,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2.42: el techo del que HABLA D24, puesto donde de verdad acota.
+
+    D24 dice que "el `lock_timeout` de la transaccion de drenado impide que
+    alguien lo retenga sin techo", y eso es un error de categoria: `lock_timeout`
+    acota cuanto ESPERA una sentencia por un lock, nunca cuanto lo RETIENE una
+    transaccion. La transaccion del lock esta *idle* durante todo el drenado
+    (las llamadas a Drive van por otra conexion), asi que el unico GUC que
+    describe ese riesgo es `idle_in_transaction_session_timeout`.
+
+    El caso que acota no es el que arq ya cubre: un worker que muere por SIGKILL
+    cierra el TCP y Postgres hace rollback solo. El caso es el worker que pierde
+    la RED — el backend queda `idle in transaction` reteniendo la fila hasta que
+    el keepalive lo coseche, que puede ser horas.
+
+    El valor real es holgado a proposito (ver `_LOCK_HOLD_TIMEOUT_MS`); aca se
+    baja a milisegundos para poder observar la cosecha sin dormir 15 minutos.
+    """
+    import asyncio
+    import contextlib
+
+    from mobeats_kb.infrastructure.persistence.postgres import drive_sync_repository as repo_mod
+
+    drive_zombie = "0AFdriveZombie"
+    await repo.create_cursor_if_absent(ORG_A, drive_zombie, "token-zombie")
+    monkeypatch.setattr(repo_mod, "_LOCK_HOLD_TIMEOUT_MS", 300)
+
+    otro_engine = create_async_engine(
+        pg_container.async_url(_APP_USER, _APP_PASSWORD), poolclass=sa.pool.NullPool
+    )
+    otro = PostgresDriveSyncRepository(otro_engine)
+    try:
+        await repo.acquire_corpus_lock(ORG_A, drive_zombie)
+        # Nadie toca esa conexion: es el worker colgado.
+        await asyncio.sleep(1.5)
+
+        # Sin el techo, esto levanta `CorpusLockUnavailable` para siempre.
+        await otro.acquire_corpus_lock(ORG_A, drive_zombie)
+        await otro.release_corpus_lock(ORG_A, drive_zombie)
+    finally:
+        # La sesion del primero ya esta muerta, asi que soltar el lock falla.
+        # Es el escenario, no un defecto del test.
+        with contextlib.suppress(Exception):
+            await repo.release_corpus_lock(ORG_A, drive_zombie)
+        await otro_engine.dispose()
+
+
 async def test_get_linked_folder_of_collection_refuses_the_legacy_linked_state(
     repo: PostgresDriveSyncRepository, seeded: dict[str, str], app_engine: AsyncEngine
 ) -> None:

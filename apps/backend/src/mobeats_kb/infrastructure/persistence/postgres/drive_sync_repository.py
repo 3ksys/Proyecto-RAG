@@ -99,6 +99,51 @@ _LOCK_CURSOR = sa.text(
     "SELECT drive_id FROM drive_sync_cursor WHERE drive_id = :drive_id FOR UPDATE NOWAIT"
 )
 
+# WHAT THE ROW LOCK CANNOT DO, AND WHY THIS EXISTS (2.42, cluster-D finding 26).
+#
+# `FOR UPDATE` matching ZERO rows SUCCEEDS. So on the very first run of a corpus
+# — before any cursor row exists — the mutex simply is not there: two initial
+# syncs both "take" it and both list the same folder. That is the one moment the
+# lock is most needed, because the initial listing is the expensive part.
+#
+# The row lock stays the mechanism (D21); this is the stand-in for the window in
+# which the row it locks does not exist yet. It is a TRANSACTION-scoped advisory
+# lock, so it lives and dies with exactly the same transaction as the row lock —
+# there is no second thing to remember to release.
+#
+# The key is built in SQL out of two `hashtext` calls instead of a magic number:
+# the first namespaces this lock against every other advisory-lock user in the
+# database, the second names the corpus. A hash collision in the second half
+# would make two unrelated corpora refuse each other for one tick, which is the
+# cheap direction to be wrong in.
+_TRY_CORPUS_ADVISORY_LOCK = sa.text(
+    "SELECT pg_try_advisory_xact_lock(hashtext('drive_sync_corpus_lock'), hashtext(:key))"
+)
+
+# The ceiling on how long the lock can be HELD, which is a different question
+# from how long a caller waits for it — and the one D24 conflated when it said a
+# `lock_timeout` "impide que alguien lo retenga sin techo". `lock_timeout` bounds
+# waiting, never holding.
+#
+# The lock transaction is IDLE for the whole drain: the feed, the downloads and
+# the exports all travel on other connections. So the GUC that describes this
+# risk is `idle_in_transaction_session_timeout`, and the case it covers is NOT
+# the one arq already covers. A SIGKILLed worker drops its TCP connection and
+# Postgres rolls back by itself; a worker that loses the NETWORK leaves the
+# backend `idle in transaction`, holding the cursor row until a keepalive reaps
+# it — which can be hours.
+#
+# 15 minutes: comfortably above the cron's own 600 s timeout, so it can only
+# fire after arq has already given up on the run it would be reaping. That
+# relationship is pinned by
+# `test_the_corpus_lock_cannot_outlive_the_cron_that_holds_it`; the number on its
+# own is not load-bearing.
+_LOCK_HOLD_TIMEOUT_MS = 900_000
+
+_SET_LOCK_HOLD_TIMEOUT = sa.text(
+    "SELECT set_config('idle_in_transaction_session_timeout', :ms, true)"
+)
+
 # 55P03 = lock_not_available. This is the ONE code that means "somebody else is
 # draining", and it is matched by code, never by message text.
 _LOCK_NOT_AVAILABLE = "55P03"
@@ -266,6 +311,27 @@ class PostgresDriveSyncRepository(DriveSyncRepositoryPort):
         The scope is deliberately the DRAIN only (D21): dispatch does downloads,
         exports and ``put_object``, and a lock spanning those would push D24's
         retry window from seconds to minutes.
+
+        NOWAIT AND NOT THE ``lock_timeout`` D21 WROTE (resolved in 2.42). Both
+        callers are better off learning immediately: the cron ticks again, and
+        the initial sync already owns a bounded retry budget with backoff (D24)
+        — which IS the wait, expressed where it can be tuned and observed. A
+        ``lock_timeout`` would turn a fast "busy" into a slow one while pinning a
+        connection, and it would sit *underneath* D24's own retries rather than
+        replacing them. The other half of D24's sentence — a ceiling on holding
+        the lock — is real and is implemented, but by
+        ``_LOCK_HOLD_TIMEOUT_MS``; see its comment for why it cannot be a
+        ``lock_timeout``.
+
+        THE RESIDUAL WINDOW, STATED RATHER THAN IMPLIED: the advisory lock only
+        fires when the cursor row is missing, so a run that took it pre-row and a
+        run that took the row lock after that same row appeared can overlap. It
+        is reachable only through the initial sync, whose one write under the
+        lock is an ``ON CONFLICT DO NOTHING`` insert of the cursor, and a drain
+        cannot even start without a cursor. The cost of that overlap is one
+        wasted ``getStartPageToken`` call; the cost of closing it would be making
+        the advisory lock the primary mutex, which is the alternative D21
+        rejected.
         """
         if self._lock_ctx is not None:
             raise RuntimeError("acquire_corpus_lock: this repository already holds a lock")
@@ -273,7 +339,20 @@ class PostgresDriveSyncRepository(DriveSyncRepositoryPort):
         conn = await ctx.__aenter__()
         try:
             await self._tenant_connection(conn, org_id)
-            await conn.execute(_LOCK_CURSOR, {"drive_id": drive_id})
+            await conn.execute(_SET_LOCK_HOLD_TIMEOUT, {"ms": str(_LOCK_HOLD_TIMEOUT_MS)})
+            locked = (await conn.execute(_LOCK_CURSOR, {"drive_id": drive_id})).fetchone()
+            if locked is None:
+                held = (
+                    await conn.execute(_TRY_CORPUS_ADVISORY_LOCK, {"key": f"{org_id}:{drive_id}"})
+                ).scalar()
+                if not held:
+                    raise CorpusLockUnavailable(
+                        f"another run is draining drive_id={drive_id!r} "
+                        "(no cursor row yet; refused by the advisory stand-in)"
+                    )
+        except CorpusLockUnavailable as exc:
+            await ctx.__aexit__(type(exc), exc, exc.__traceback__)
+            raise
         except sa_exc.DBAPIError as exc:
             await ctx.__aexit__(type(exc), exc, exc.__traceback__)
             if getattr(exc.orig, "sqlstate", None) == _LOCK_NOT_AVAILABLE:

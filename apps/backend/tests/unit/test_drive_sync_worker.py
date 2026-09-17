@@ -255,6 +255,33 @@ async def test_drive_sync_cron_exception_does_not_crash_the_worker(
     assert runtime.closed is True, "los recursos se sueltan incluso cuando una corrida falla"
 
 
+def test_the_corpus_lock_cannot_outlive_the_cron_that_holds_it() -> None:
+    """2.42: the DB ceiling must never reap a run arq would still let finish.
+
+    The lock transaction sits idle for the whole drain, so
+    ``idle_in_transaction_session_timeout`` is the one GUC that bounds how long a
+    zombie holder keeps the cursor row. It is only a safety net if it fires
+    AFTER arq's own timeout: set below it, the ceiling would kill healthy runs
+    mid-drain and the failure would look like a database problem.
+
+    This pins the RELATIONSHIP, not either number — raising the cron's timeout
+    past the ceiling is precisely the edit this test exists to stop.
+    """
+    from mobeats_kb.infrastructure.adapters.queue.worker_settings import WorkerSettings
+    from mobeats_kb.infrastructure.persistence.postgres.drive_sync_repository import (
+        _LOCK_HOLD_TIMEOUT_MS,
+    )
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    cron_job = next(j for j in WorkerSettings.cron_jobs if j.coroutine is run_drive_sync)
+    assert cron_job.timeout_s is not None
+
+    assert _LOCK_HOLD_TIMEOUT_MS / 1000 > cron_job.timeout_s, (
+        "el techo de la base MUST quedar POR ENCIMA del timeout del cron: por debajo "
+        "cosecha corridas sanas en pleno drenado"
+    )
+
+
 # --------------------------------------------------------------------------- #
 # 2.41 — the job the API enqueues
 # --------------------------------------------------------------------------- #
