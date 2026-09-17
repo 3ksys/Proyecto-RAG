@@ -661,3 +661,106 @@ async def test_a_suspended_file_moved_to_a_third_folder_stays_suspended() -> Non
     assert estado.state == "suspended"
     assert estado.suspended_from_collection_id == THIRD_COLLECTION
     assert queue.enqueued == []
+
+
+# --------------------------------------------------------------------------- #
+# 2.39 — lo que un humano borro NO vuelve
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_tombstoned_file_is_not_resurrected_by_the_feed() -> None:
+    """design §D9 regla 3, el viaje completo: un humano borra y el feed insiste.
+
+    El archivo sigue vivo en Drive y sigue cambiando, asi que el feed lo va a
+    reportar una y otra vez. Las dos mitades del test cubren las DOS defensas,
+    que son independientes:
+
+    1. La primera corrida descubre el borrado porque el repoint no matchea
+       (`deleted_at IS NULL AND source_type = 'google_drive'`) y escribe
+       `tombstoned` en vez de recrear la fuente.
+    2. La segunda corrida no vuelve a intentarlo siquiera: sin la guarda de
+       estado, cada corrida re-descargaria el archivo para terminar en el mismo
+       lugar. Por eso se assertan `download_calls` y `repoint_attempts`, que es
+       lo unico observable que distingue tener la guarda de no tenerla.
+    """
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    # La fila de estado quedo `ingested`, pero la FUENTE ya no esta: la borro
+    # una persona con el DELETE existente mientras el motor no miraba.
+    repository.file_states[(ORG, DRIVE, "f1")] = DriveFileState(
+        org_id=ORG,
+        drive_id=DRIVE,
+        file_id="f1",
+        collection_id=COLLECTION,
+        state="pending",
+        relative_path="Confidencial/acuerdo.docx",
+        source_id=SOURCE_ID,
+    )
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    drive.files["f1"] = doc("f1", "acuerdo.docx")
+    drive.content["f1"] = b"el acuerdo, editado despues del borrado"
+    drive.pages = _moved_feed(LINKED_FOLDER)
+    queue = FakeQueue()
+    storage = FakeStorage()
+    caso = build_use_case(
+        drive=drive, repository=repository, writer=writer, queue=queue, storage=storage
+    )
+
+    await caso.run(ORG, DRIVE)
+
+    assert repository.file_states[(ORG, DRIVE, "f1")].state == "tombstoned"
+    assert writer.repoint_attempts == [SOURCE_ID]
+    assert writer.rows == {}
+    assert queue.enqueued == []
+    assert storage.objects == {}
+
+    # Segunda corrida, con el archivo cambiando de nuevo en Drive.
+    drive.pages = _moved_feed(LINKED_FOLDER, token="t2")
+    drive.content["f1"] = b"y editado otra vez"
+    writer.repoint_attempts.clear()
+    drive.download_calls.clear()
+
+    await caso.run(ORG, DRIVE)
+
+    assert repository.file_states[(ORG, DRIVE, "f1")].state == "tombstoned"
+    assert writer.repoint_attempts == []
+    assert drive.download_calls == []
+    assert writer.rows == {}
+    assert queue.enqueued == []
+
+
+@pytest.mark.asyncio
+async def test_a_removed_signal_on_a_tombstoned_file_decides_nothing() -> None:
+    """La otra puerta al mismo estado: la rama de `removed` tampoco re-decide.
+
+    Ni siquiera gasta el `files.get`: no hay veredicto que buscar sobre un
+    archivo cuya fuente ya no existe por decision de una persona.
+    """
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    repository.file_states[(ORG, DRIVE, "f1")] = DriveFileState(
+        org_id=ORG,
+        drive_id=DRIVE,
+        file_id="f1",
+        collection_id=COLLECTION,
+        state="tombstoned",
+        relative_path="Confidencial/acuerdo.docx",
+        source_id=SOURCE_ID,
+    )
+    drive = FakeDrive(pages=_removed_feed())
+    drive.errors["f1"] = DriveNotFound("404 notFound")
+    search = FakeSearch()
+
+    await build_use_case(drive=drive, repository=repository, writer=writer, search=search).run(
+        ORG, DRIVE
+    )
+
+    assert repository.file_states[(ORG, DRIVE, "f1")].state == "tombstoned"
+    assert writer.chunk_cuts == []
+    assert search.deleted_terms == []
+    assert "get_file" not in drive.call_names()

@@ -308,7 +308,7 @@ unidad). Orden = orden de dependencia; **A y B pueden correr en paralelo**, el r
 - [x] 2.36 **(RED/GREEN)** `test_losing_folder_attribution_suspends_an_already_ingested_file`: un archivo **ya `ingested`** que pierde su atribución **suspende**; la regla de "se ignora" vale **solo** para archivos nunca trackeados.
 - [x] 2.37 **(RED)** `test_suspension_lift_re_resolves_ancestors_against_the_api_not_the_cache`: `drive_folder_map` sembrado con una entrada **rancia** que apunta a la sensibilidad equivocada.
 - [x] 2.38 **(GREEN)** Levantado (D26) como **reingesta por el camino existente**, nunca como undelete: la fila vuelve a `pending` y se despacha normal. Re-resolver la cadena de ancestros **contra la API en esa misma corrida** es **precondición del auto-levantado**, no un extra — es la única forma de sobre-exponer que existe.
-- [ ] 2.39 **(RED/GREEN)** `test_tombstoned_file_is_not_resurrected_by_the_feed`: una fuente borrada por un humano no vuelve con el siguiente evento del feed.
+- [x] 2.39 **(RED/GREEN)** `test_tombstoned_file_is_not_resurrected_by_the_feed`: una fuente borrada por un humano no vuelve con el siguiente evento del feed.
 
 ### 2.D Cron, settings y limpieza de diagnóstico (clúster F — depende de 2.15)
 
