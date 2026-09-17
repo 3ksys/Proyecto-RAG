@@ -340,6 +340,17 @@ class _FakeSourceWriter(DriveSourceWriterPort):
         config: dict[str, Any],
         status: str = "queued",
     ) -> None:
+        # El doble LEVANTA ante un id repetido, igual que el INSERT real. La
+        # version permisiva de este metodo hacia pasar
+        # `test_drive_sync_reingests_when_exported_content_hash_changes` por
+        # accidente: sobrescribia la fila y dejaba `len(rows) == 1`, mientras que
+        # en produccion el mismo camino habria violado la PK. Un doble mas
+        # permisivo que la base es un test que no puede fallar donde importa.
+        if source_id in self.rows:
+            raise AssertionError(
+                f"create_source sobre un source_id existente ({source_id}): "
+                "la reingesta va por repoint_drive_source, no por INSERT"
+            )
         self.rows[source_id] = _Row(
             source_id=source_id,
             collection_id=collection_id,
@@ -1032,3 +1043,207 @@ async def test_initial_sync_and_cron_run_produce_a_single_source_for_the_same_fi
     assert len(writer.rows) == 1
     assert len(queue.enqueued) == 1
     assert repository.file_states[(ORG, DRIVE, "compartido")].state == "ingested"
+
+
+# --------------------------------------------------------------------------- #
+# 2.24 / 2.25 / 2.26 — dedupe por hash, materializacion y export de nativos
+# --------------------------------------------------------------------------- #
+
+GOOGLE_DOC_MIME = "application/vnd.google-apps.document"
+GOOGLE_SHEET_MIME = "application/vnd.google-apps.spreadsheet"
+GOOGLE_SLIDES_MIME = "application/vnd.google-apps.presentation"
+GOOGLE_FORM_MIME = "application/vnd.google-apps.form"
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _feed_for(file: DriveFile, token: str = "t1") -> list[ChangePage]:
+    return [
+        ChangePage(
+            changes=(DriveChange(file_id=file.file_id, removed=False, file=file),),
+            new_start_page_token=token,
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_drive_sync_does_not_reingest_when_exported_content_hash_is_unchanged() -> None:
+    """spec `drive-sync` §dedupe-por-hash-del-contenido-exportado.
+
+    Abrir y volver a guardar un Google Doc mueve `modifiedTime` con CERO cambio
+    real. Reingestar por esa senal cuesta re-embeddear el documento entero, y
+    con una unidad compartida viva eso pasa todos los dias.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    archivo = _doc("f1", "acuerdo.docx")
+    drive = _FakeDrive(
+        files={"f1": archivo, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(archivo),
+        content={"f1": b"mismo contenido"},
+    )
+    queue = _FakeQueue()
+    storage = _FakeStorage()
+    writer = _FakeSourceWriter()
+    caso = _use_case(
+        drive=drive, repository=repository, queue=queue, storage=storage, writer=writer
+    )
+
+    await caso.run(ORG, DRIVE)
+    assert len(queue.enqueued) == 1
+    primer_hash = repository.file_states[(ORG, DRIVE, "f1")].content_hash
+    assert primer_hash is not None
+
+    # Segunda corrida: `modifiedTime` cambio, el contenido exportado NO.
+    tocado = DriveFile(
+        file_id="f1",
+        name="acuerdo.docx",
+        mime_type=DOCX_MIME,
+        parents=(LINKED_FOLDER,),
+        modified_time="2026-09-16T12:00:00Z",
+    )
+    drive.files["f1"] = tocado
+    drive.pages = _feed_for(tocado, token="t2")
+
+    await caso.run(ORG, DRIVE)
+
+    assert len(queue.enqueued) == 1, "no se encolo ninguna reingesta"
+    assert len(writer.rows) == 1
+    assert repository.file_states[(ORG, DRIVE, "f1")].state == "ingested"
+    assert repository.file_states[(ORG, DRIVE, "f1")].content_hash == primer_hash
+
+
+@pytest.mark.asyncio
+async def test_drive_sync_reingests_when_exported_content_hash_changes() -> None:
+    """Triangulacion del anterior: si el contenido cambia DE VERDAD, si reingesta.
+
+    Sin este par, un motor que nunca reingesta pasaria el test de arriba.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    archivo = _doc("f1", "acuerdo.docx")
+    drive = _FakeDrive(
+        files={"f1": archivo, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(archivo),
+        content={"f1": b"version uno"},
+    )
+    queue = _FakeQueue()
+    writer = _FakeSourceWriter()
+    caso = _use_case(drive=drive, repository=repository, queue=queue, writer=writer)
+
+    await caso.run(ORG, DRIVE)
+    source_id = queue.enqueued[0][1]["source_id"]
+
+    drive.content["f1"] = b"version dos, mas larga"
+    drive.pages = _feed_for(archivo, token="t2")
+
+    await caso.run(ORG, DRIVE)
+
+    assert len(queue.enqueued) == 2
+    assert queue.enqueued[1][1]["source_id"] == source_id, "el MISMO source_id (ADR-021)"
+    assert len(writer.rows) == 1, "no se creo una fuente nueva por version"
+
+
+@pytest.mark.asyncio
+async def test_google_native_file_is_exported_not_downloaded() -> None:
+    """D18: nativos a MIMEs YA registrados, cero parsers nuevos.
+
+    `text/markdown` seria mejor para chunking, pero es un export mas nuevo y la
+    ruta entera esta sin evidencia real (R3). Se elige el export con mas
+    kilometraje y parser probado.
+    """
+    esperado = {
+        GOOGLE_DOC_MIME: DOCX_MIME,
+        GOOGLE_SHEET_MIME: XLSX_MIME,
+        GOOGLE_SLIDES_MIME: "application/pdf",
+    }
+    for nativo, export_mime in esperado.items():
+        repository = _FakeSyncRepository()
+        _seed_cursor(repository)
+        _seed_linked_folder(repository)
+        archivo = _doc("nat", "Acta de reunion", mime=nativo)
+        drive = _FakeDrive(
+            files={"nat": archivo, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+            pages=_feed_for(archivo),
+            content={"nat": b"exportado"},
+        )
+        queue = _FakeQueue()
+        writer = _FakeSourceWriter()
+
+        await _use_case(drive=drive, repository=repository, queue=queue, writer=writer).run(
+            ORG, DRIVE
+        )
+
+        assert drive.export_calls == [("nat", export_mime)], f"nativo {nativo}"
+        assert drive.download_calls == [], "un nativo NO se descarga"
+        payload = queue.enqueued[0][1]
+        assert payload["config"]["content_type"] == export_mime
+        assert repository.file_states[(ORG, DRIVE, "nat")].export_mime == export_mime
+
+
+@pytest.mark.asyncio
+async def test_unmapped_native_mime_fails_the_source_instead_of_ingesting_empty() -> None:
+    """Un nativo sin export mapeado (un Form) NO se ingiere vacio.
+
+    Se crea la fuente en `failed` con su motivo, que es lo que la proyeccion de
+    §0.1 publica como `ingestion_error`: el Admin ve QUE archivo y POR QUE, en
+    vez de un documento sin contenido que responde consultas con nada.
+
+    Y NO se encola: encolar un objeto que nunca se escribio dejaria la fuente
+    `queued` para siempre, indistinguible de una cola lenta.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    formulario = _doc("form1", "Encuesta", mime=GOOGLE_FORM_MIME)
+    drive = _FakeDrive(
+        files={"form1": formulario, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(formulario),
+    )
+    queue = _FakeQueue()
+    storage = _FakeStorage()
+    writer = _FakeSourceWriter()
+
+    await _use_case(
+        drive=drive, repository=repository, queue=queue, storage=storage, writer=writer
+    ).run(ORG, DRIVE)
+
+    assert drive.export_calls == []
+    assert drive.download_calls == []
+    assert queue.enqueued == []
+    assert storage.objects == {}
+    fila = next(iter(writer.rows.values()))
+    assert fila.status == "failed"
+    assert GOOGLE_FORM_MIME in str(fila.config.get("error", ""))
+    # La fila de estado NO queda `pending`: si quedara, cada corrida gastaria un
+    # lugar del techo reintentando un export que no existe.
+    assert repository.file_states[(ORG, DRIVE, "form1")].state == "ingested"
+
+
+@pytest.mark.asyncio
+async def test_exported_native_gets_the_extension_of_its_export_mime() -> None:
+    """Un Google Doc no tiene extension en Drive.
+
+    Sin agregarla, la fuente se llama `Acta de reunion` y la clave cruda termina
+    sin extension, que es justo el dato con el que un humano decide si el archivo
+    que ve en la lista es el que subio.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    archivo = _doc("nat", "Acta de reunion", mime=GOOGLE_DOC_MIME)
+    drive = _FakeDrive(
+        files={"nat": archivo, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(archivo),
+        content={"nat": b"exportado"},
+    )
+    queue = _FakeQueue()
+    writer = _FakeSourceWriter()
+
+    await _use_case(drive=drive, repository=repository, queue=queue, writer=writer).run(ORG, DRIVE)
+
+    payload = queue.enqueued[0][1]
+    assert payload["config"]["filename"].endswith(".docx")
+    assert payload["storage_key"].endswith(".docx")
+    assert next(iter(writer.rows.values())).name.endswith(".docx")

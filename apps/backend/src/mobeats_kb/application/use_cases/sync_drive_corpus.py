@@ -73,6 +73,44 @@ INGEST_TASK = "ingest_source"
 
 _SOURCE_TYPE = "google_drive"
 
+#: Prefix every Google-native (non-binary) MIME shares.
+_NATIVE_MIME_PREFIX = "application/vnd.google-apps."
+
+#: D18 — natives are exported to MIMEs the pipeline ALREADY parses. Zero new
+#: parsers. `text/markdown` would chunk better, but it is a newer export and the
+#: whole route is without real evidence (R3), so the export with mileage and a
+#: proven parser wins. Markdown stays an optimization, not an opening bet.
+NATIVE_EXPORT_MIMES: dict[str, str] = {
+    "application/vnd.google-apps.document": (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    ),
+    "application/vnd.google-apps.spreadsheet": (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    ),
+    "application/vnd.google-apps.presentation": "application/pdf",
+}
+
+#: Extension per export MIME, so an exported native stops being extensionless.
+_EXPORT_EXTENSIONS: dict[str, str] = {
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/pdf": ".pdf",
+}
+
+
+class UnsupportedNativeMime(Exception):
+    """A Google-native type with no export in D18's map.
+
+    Its own type and not a ``None`` return: the caller has to DECIDE something
+    (create the source failed), and a ``None`` mixed with "no content" would be
+    the kind of ambiguity the Drive error taxonomy exists to avoid.
+    """
+
+    def __init__(self, mime_type: str) -> None:
+        super().__init__(f"Google-native MIME without a registered export: {mime_type}")
+        self.mime_type = mime_type
+
+
 #: Base of D24's exponential backoff. Over 5 attempts the accumulated wait is
 #: around 31 s, which covers the BOUNDED lock of D21 (one `changes.list` call
 #: plus upserts) with room to spare.
@@ -468,27 +506,73 @@ class SyncDriveCorpusUseCase:
     async def _dispatch_one(self, state: DriveFileState) -> bool:
         """Materialize one file and hand it to the ordinary ingest job (D14)."""
         file = await self._drive.get_file(state.file_id)
-        data, content_type = await self._drive.download(state.file_id)
-        content_hash = hashlib.sha256(data).hexdigest()
 
-        name = sanitize_filename(file.name)
+        try:
+            data, content_type, export_mime = await self._fetch_content(file)
+        except UnsupportedNativeMime as exc:
+            await self._fail_unsupported(state, file, exc)
+            return False
+
+        # THE DEDUPE KEY IS THE HASH OF THE EXPORTED CONTENT, NEVER `modifiedTime`
+        # (D7). Opening and re-saving a Google Doc moves `modifiedTime` with zero
+        # real change, and re-ingesting costs re-embedding the whole document.
+        # The bytes have to be fetched to hash them; what is skipped is the S3
+        # write, the source write and the queue, which is where the cost is.
+        content_hash = hashlib.sha256(data).hexdigest()
+        if state.source_id is not None and state.content_hash == content_hash:
+            await self._repository.upsert_file_state(
+                replace(state, state="ingested", export_mime=export_mime)
+            )
+            return False
+
+        name = self._materialized_name(file, export_mime)
         source_id = state.source_id or self._new_source_id()
         storage_key = build_raw_storage_key(state.org_id, source_id, name)
         config = self._build_config(state, file, name, content_type)
 
-        # Same ordering as the manual create path (sources.py, D4): the bytes
-        # land BEFORE the row exists, so there is never a `sources` row whose
-        # object never landed. The accepted mirror failure is an orphaned S3
-        # object belonging to no row.
-        await self._storage.put_object(self._raw_bucket, storage_key, data, content_type)
-        await self._source_writer.create_source(
-            org_id=state.org_id,
-            collection_id=state.collection_id,
-            source_id=source_id,
-            name=name,
-            storage_key=storage_key,
-            config=config,
-        )
+        if state.source_id is None:
+            # Same ordering as the manual create path (sources.py, D4): the bytes
+            # land BEFORE the row exists, so there is never a `sources` row whose
+            # object never landed. The accepted mirror failure is an orphaned S3
+            # object belonging to no row.
+            await self._storage.put_object(self._raw_bucket, storage_key, data, content_type)
+            await self._source_writer.create_source(
+                org_id=state.org_id,
+                collection_id=state.collection_id,
+                source_id=source_id,
+                name=name,
+                storage_key=storage_key,
+                config=config,
+            )
+        else:
+            # Reingestion reuses the SAME `source_id` (ADR-021 / spec
+            # `reingestion`): the row is repointed and re-queued, and the
+            # already-tested worker branch does the soft-delete of the old chunks
+            # plus the version bump. The ordering is the mirror image of create,
+            # for the same reason the overwrite path uses it: no byte may be
+            # written for a target a concurrent DELETE already purged.
+            repointed = await self._source_writer.repoint_drive_source(
+                org_id=state.org_id,
+                source_id=source_id,
+                collection_id=state.collection_id,
+                name=name,
+                storage_key=storage_key,
+                config=config,
+            )
+            if not repointed:
+                # The row is gone or is not a Drive source. NOT a fallback to
+                # create: a human deleted it, and resurrecting it here would undo
+                # that decision on the next feed event.
+                logger.info(
+                    "drive_sync_repoint_missed: la fuente ya no es repointable, "
+                    "no se recrea. source_id=%s file_id=%s",
+                    source_id,
+                    state.file_id,
+                )
+                await self._repository.upsert_file_state(replace(state, state="tombstoned"))
+                return False
+            await self._storage.put_object(self._raw_bucket, storage_key, data, content_type)
+
         await self._queue.enqueue(
             INGEST_TASK,
             {
@@ -501,9 +585,92 @@ class SyncDriveCorpusUseCase:
             },
         )
         await self._repository.upsert_file_state(
-            replace(state, state="ingested", source_id=source_id, content_hash=content_hash)
+            replace(
+                state,
+                state="ingested",
+                source_id=source_id,
+                content_hash=content_hash,
+                export_mime=export_mime,
+            )
         )
         return True
+
+    async def _fetch_content(self, file: DriveFile) -> tuple[bytes, str, str | None]:
+        """Return ``(bytes, content_type, export_mime)`` for one Drive item.
+
+        A Google-native file has no bytes to download: it only exists as an
+        export. Everything else is downloaded as-is.
+
+        Raises:
+            UnsupportedNativeMime: a native type with no export in D18's map.
+        """
+        if not file.mime_type.startswith(_NATIVE_MIME_PREFIX):
+            data, content_type = await self._drive.download(file.file_id)
+            return data, content_type, None
+
+        export_mime = NATIVE_EXPORT_MIMES.get(file.mime_type)
+        if export_mime is None:
+            raise UnsupportedNativeMime(file.mime_type)
+        data, content_type = await self._drive.export(file.file_id, export_mime)
+        return data, content_type, export_mime
+
+    async def _fail_unsupported(
+        self, state: DriveFileState, file: DriveFile, exc: UnsupportedNativeMime
+    ) -> None:
+        """Create the source already ``failed`` instead of ingesting an empty doc.
+
+        The Admin needs to see WHICH file and WHY. The alternative — skipping it
+        — is invisible: nothing in the product would ever say that a file in a
+        linked folder is not in the corpus.
+
+        Nothing is enqueued and nothing is written to S3: enqueuing a job for an
+        object that was never written would leave the row ``queued`` forever,
+        indistinguishable from a slow queue.
+
+        The file state goes to ``ingested`` and not ``pending``. ``ingested``
+        already means "the engine handed this off", not "ingestion succeeded" —
+        the ordinary path sets it before the ingest job even runs. Leaving it
+        ``pending`` would burn one slot of the ceiling on every run retrying an
+        export that does not exist. The published status is ``ingestion_error``
+        either way, because the projection reads ``sources.status`` (tasks §0.1).
+        """
+        name = sanitize_filename(file.name)
+        source_id = state.source_id or self._new_source_id()
+        config = self._build_config(state, file, name, file.mime_type)
+        config["error"] = str(exc)
+        if state.source_id is None:
+            await self._source_writer.create_source(
+                org_id=state.org_id,
+                collection_id=state.collection_id,
+                source_id=source_id,
+                name=name,
+                storage_key=None,
+                config=config,
+                status="failed",
+            )
+        logger.warning(
+            "drive_sync_unsupported_native_mime: %s (file_id=%s) — la fuente queda failed",
+            exc,
+            file.file_id,
+        )
+        await self._repository.upsert_file_state(
+            replace(state, state="ingested", source_id=source_id, export_mime=None)
+        )
+
+    def _materialized_name(self, file: DriveFile, export_mime: str | None) -> str:
+        """Sanitized filename, with the export's extension when there is one.
+
+        A Google Doc carries no extension in Drive. Without adding it the source
+        shows up as ``Acta de reunion`` and the raw key ends extensionless —
+        which is exactly the datum a human uses to tell whether the file in the
+        list is the one they uploaded.
+        """
+        name = file.name
+        if export_mime is not None:
+            suffix = _EXPORT_EXTENSIONS.get(export_mime, "")
+            if suffix and not name.lower().endswith(suffix):
+                name = f"{name}{suffix}"
+        return sanitize_filename(name)
 
     def _build_config(
         self, state: DriveFileState, file: DriveFile, name: str, content_type: str
