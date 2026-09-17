@@ -296,10 +296,46 @@ class PostgresDriveSyncRepository(DriveSyncRepositoryPort):
     def __init__(self, engine: AsyncEngine) -> None:
         self._engine = engine
         self._lock_ctx: AsyncContextManager[AsyncConnection] | None = None
+        #: The connection the lock transaction lives on, plus the corpus it
+        #: named. Kept so a write to the LOCKED ROW can travel on it instead of
+        #: queueing behind it — see `_cursor_row_connection`.
+        self._lock_conn: AsyncConnection | None = None
+        self._lock_corpus: tuple[str, str] | None = None
 
     async def _tenant_connection(self, conn: AsyncConnection, org_id: str) -> None:
         """Name the tenant for THIS transaction. SET LOCAL, never global."""
         await conn.execute(_SET_ORG, {"org": org_id})
+
+    def _cursor_row_connection(self, org_id: str, drive_id: str) -> AsyncConnection | None:
+        """The lock connection, when THIS repository holds the row being written.
+
+        WHY THIS EXISTS (task 4.1, finding 61). `acquire_corpus_lock` takes the
+        cursor row with `FOR UPDATE` and keeps that transaction open for the
+        whole drain. `_drain` then calls `advance_cursor` — an `UPDATE` of that
+        very row — while still holding it. On a SECOND connection that `UPDATE`
+        waits for a lock its own caller will not release until the `UPDATE`
+        returns: the run blocks against itself until
+        `idle_in_transaction_session_timeout` (15 minutes) kills the holder, and
+        the cursor NEVER advances, so the corpus re-reads the same changes
+        forever. Every engine test ran against `FakeSyncRepository`, which has
+        no locks, so no double could reproduce it.
+
+        Routing the write onto the lock's own connection removes the wait
+        entirely and makes the advance atomic with the release: the same
+        transaction that held the row commits the new token, so a crash before
+        the release cannot leave a cursor that moved without the lock ever
+        having been given up.
+
+        Returns ``None`` when no lock is held, or when the caller names a
+        DIFFERENT corpus than the one locked — in that case the row is not the
+        one this transaction holds, and the ordinary path is correct. The org is
+        part of the check because the lock connection carries ONE tenant's GUC
+        (SET LOCAL) and reusing it for another org would run the statement under
+        the wrong tenant.
+        """
+        if self._lock_conn is None or self._lock_corpus != (org_id, drive_id):
+            return None
+        return self._lock_conn
 
     # ---- corpus lock (D21) -------------------------------------------------- #
 
@@ -364,11 +400,19 @@ class PostgresDriveSyncRepository(DriveSyncRepositoryPort):
             await ctx.__aexit__(type(exc), exc, exc.__traceback__)
             raise
         self._lock_ctx = ctx
+        self._lock_conn = conn
+        self._lock_corpus = (org_id, drive_id)
 
     async def release_corpus_lock(self, org_id: str, drive_id: str) -> None:
-        """Commit the lock transaction. Releasing an unheld lock is a no-op."""
+        """Commit the lock transaction. Releasing an unheld lock is a no-op.
+
+        The COMMIT is also what publishes any cursor write routed through
+        `_cursor_row_connection`, which is why the two cannot drift apart.
+        """
         ctx = self._lock_ctx
         self._lock_ctx = None
+        self._lock_conn = None
+        self._lock_corpus = None
         if ctx is not None:
             await ctx.__aexit__(None, None, None)
 
@@ -386,6 +430,20 @@ class PostgresDriveSyncRepository(DriveSyncRepositoryPort):
         return _to_cursor(row) if row is not None else None
 
     async def create_cursor_if_absent(self, org_id: str, drive_id: str, page_token: str) -> bool:
+        """Insert the cursor row, or report that somebody else already did.
+
+        Runs on the lock connection when this repository holds the corpus, for
+        the same reason `advance_cursor` does: `_take_start_token` calls it
+        UNDER the lock, and keeping both cursor writes on one transaction means
+        there is exactly one place where "the row is locked by us" can matter.
+        """
+        locked = self._cursor_row_connection(org_id, drive_id)
+        if locked is not None:
+            result = await locked.execute(
+                _INSERT_CURSOR,
+                {"org_id": org_id, "drive_id": drive_id, "page_token": page_token},
+            )
+            return result.rowcount == 1
         async with self._engine.begin() as conn:
             await self._tenant_connection(conn, org_id)
             result = await conn.execute(
@@ -395,6 +453,15 @@ class PostgresDriveSyncRepository(DriveSyncRepositoryPort):
         return result.rowcount == 1
 
     async def advance_cursor(self, org_id: str, drive_id: str, page_token: str) -> None:
+        """Move the cursor of ONE corpus, on the lock's connection when held.
+
+        See `_cursor_row_connection`: on any other connection this statement
+        waits for a row lock whose owner is the very caller issuing it.
+        """
+        locked = self._cursor_row_connection(org_id, drive_id)
+        if locked is not None:
+            await locked.execute(_ADVANCE_CURSOR, {"drive_id": drive_id, "page_token": page_token})
+            return
         async with self._engine.begin() as conn:
             await self._tenant_connection(conn, org_id)
             await conn.execute(_ADVANCE_CURSOR, {"drive_id": drive_id, "page_token": page_token})

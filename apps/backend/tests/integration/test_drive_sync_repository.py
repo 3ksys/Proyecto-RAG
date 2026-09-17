@@ -28,6 +28,7 @@ Strict TDD: written BEFORE the repository existed (RED -> GREEN).
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
@@ -815,3 +816,76 @@ async def test_soft_delete_source_chunks_refuses_a_manual_source(
             )
         ).scalar_one()
     assert activos == 1
+
+
+# ---------------------------------------------------------------------------
+# drive-shared-drive-sync, task 4.1 (finding 61): el drenaje avanza su PROPIO
+# cursor mientras sostiene el lock que toma esa misma fila.
+# ---------------------------------------------------------------------------
+
+
+async def test_advance_cursor_does_not_block_against_the_lock_this_repository_holds(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str]
+) -> None:
+    """``_drain`` hace exactamente esto, y contra Postgres real se trababa.
+
+    La secuencia es la del motor, no una hipotesis: ``_drain`` toma el lock del
+    corpus (``SELECT ... FOR UPDATE NOWAIT`` sobre la fila del cursor), drena el
+    feed y, TODAVIA con el lock tomado, llama ``advance_cursor`` — un ``UPDATE``
+    de esa misma fila. Con el ``UPDATE`` en otra conexion, Postgres lo hace
+    esperar al lock de la primera, que no se suelta hasta el ``finally`` de
+    ``_drain``: la corrida se cuelga contra si misma hasta que
+    ``idle_in_transaction_session_timeout`` (15 min) mata al tenedor.
+
+    Ningun test lo vio antes porque todos los del motor corren contra
+    ``FakeSyncRepository``, que no tiene locks: un doble sin la propiedad de la
+    base no puede reproducir un interbloqueo de la base.
+
+    ``wait_for`` y no una espera libre: una regresion tiene que FALLAR en
+    segundos, no colgar la suite quince minutos. El timeout cancela la consulta
+    del lado del cliente y asyncpg la cancela tambien del lado del servidor.
+    """
+    assert seeded
+    drive_self_lock = "0AFdriveSelfLock"
+    await repo.create_cursor_if_absent(ORG_A, drive_self_lock, "t0")
+
+    await repo.acquire_corpus_lock(ORG_A, drive_self_lock)
+    try:
+        await asyncio.wait_for(repo.advance_cursor(ORG_A, drive_self_lock, "t1"), timeout=15)
+    finally:
+        await repo.release_corpus_lock(ORG_A, drive_self_lock)
+
+    cursor = await repo.get_cursor(ORG_A, drive_self_lock)
+    assert cursor is not None
+    assert cursor.page_token == "t1", (
+        "el avance tiene que quedar COMMITEADO al soltar el lock, no perderse con el"
+    )
+    assert cursor.last_drained_at is not None
+
+
+async def test_create_cursor_if_absent_does_not_block_against_the_lock_this_repository_holds(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str]
+) -> None:
+    """La OTRA escritura del cursor que el motor hace bajo el lock.
+
+    ``_take_start_token`` (sincronizacion inicial) toma el lock, pide el token a
+    Drive e inserta la fila del cursor SIN soltarlo. Se aserta junto con el
+    avance porque son las dos unicas escrituras de esa fila y comparten el modo
+    de falla; separarlas dejaria media propiedad sin verificar.
+    """
+    assert seeded
+    drive_self_insert = "0AFdriveSelfInsert"
+    await repo.create_cursor_if_absent(ORG_A, drive_self_insert, "primero")
+
+    await repo.acquire_corpus_lock(ORG_A, drive_self_insert)
+    try:
+        inserted = await asyncio.wait_for(
+            repo.create_cursor_if_absent(ORG_A, drive_self_insert, "segundo"), timeout=15
+        )
+    finally:
+        await repo.release_corpus_lock(ORG_A, drive_self_insert)
+
+    assert inserted is False, "la fila ya existia: el insert no puede reclamar haberla creado"
+    cursor = await repo.get_cursor(ORG_A, drive_self_insert)
+    assert cursor is not None
+    assert cursor.page_token == "primero", "ON CONFLICT DO NOTHING conserva el primer token"
