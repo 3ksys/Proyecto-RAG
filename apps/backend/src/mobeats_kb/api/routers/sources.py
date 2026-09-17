@@ -70,6 +70,8 @@ from mobeats_kb.api.schemas.sources import (
     CreateSourceResponse,
     ListSourcesResponse,
     SourceSummary,
+    project_sync_status,
+    strip_sensitivity_segment,
 )
 from mobeats_kb.api.settings import Settings, get_settings
 from mobeats_kb.application.services.source_naming import (
@@ -267,12 +269,21 @@ _LIST_SOURCES_SQL = text(
         COUNT(c.id) FILTER (WHERE c.deleted_at IS NULL) AS chunk_count,
         s.id::text,
         s.config->>'error',
-        s.config->>'content_type'
+        s.config->>'content_type',
+        dfs.state,
+        dfs.relative_path
     FROM sources s
     LEFT JOIN chunks c ON c.source_id = s.id AND c.org_id = s.org_id
+    LEFT JOIN LATERAL (
+        SELECT f.state, f.relative_path
+        FROM drive_file_state f
+        WHERE f.source_id = s.id AND f.org_id = s.org_id
+        ORDER BY f.last_seen_at DESC
+        LIMIT 1
+    ) dfs ON TRUE
     WHERE s.collection_id = :pid
       AND s.deleted_at IS NULL
-    GROUP BY s.id, s.name, s.source_type, s.status
+    GROUP BY s.id, s.name, s.source_type, s.status, dfs.state, dfs.relative_path
     ORDER BY s.created_at DESC
     """
 )
@@ -293,7 +304,26 @@ process solely so `label_for_content_type` below can map it to a display
 label; the raw MIME is not sensitive, but the same "select the one key you
 need, never the blob" discipline is kept regardless. Imported directly by
 tests/integration/test_list_sources_rls.py instead of being re-declared there,
-so that real-Postgres suite always covers the SQL actually shipped."""
+so that real-Postgres suite always covers the SQL actually shipped.
+
+`dfs.state` (index 7) and `dfs.relative_path` (index 8) are appended LAST
+(drive-shared-drive-sync, task 3.4), so indices 0..6 — including the index-4
+`id` pin and the index-5 `error` pin — are unaffected again.
+
+WHY A `LEFT JOIN LATERAL ... LIMIT 1` AND NOT A PLAIN `LEFT JOIN`. Nothing in
+the schema makes `drive_file_state.source_id` unique: its index
+(`ix_drive_file_state_source`) is non-unique, and the row's real uniqueness is
+`(org_id, drive_id, file_id)`. A plain join would therefore FAN OUT on a source
+referenced by two file-state rows and DOUBLE this query's `chunk_count`, which
+is aggregated in the same statement — a silent wrong number in an existing
+column, produced by adding a new one. The lateral bounds it to at most one row
+by construction, so the aggregate cannot change. `ORDER BY f.last_seen_at DESC`
+makes the pick deterministic rather than whatever the planner returned first.
+
+`f.org_id = s.org_id` is not redundant with RLS: RLS decides which rows are
+VISIBLE, the predicate decides which row is JOINED, and the composite
+`(source_id, org_id)` FK on `drive_file_state` is what makes the pair the real
+key. Same discipline as the `chunks` join right above it."""
 
 
 # ---------------------------------------------------------------------------
@@ -450,6 +480,14 @@ async def list_sources(
             id=row[4],
             failure_code=_failure_code(row[2], row[5]),
             format_label=label_for_content_type(row[6]),
+            # Index 7 is the INTERNAL `drive_file_state.state`; it never reaches
+            # the response. What is published is its projection onto the closed
+            # `SyncStatus` set (tasks 0.1), decided by a pure function so the
+            # precedence rule is mutatable without a database.
+            sync_status=project_sync_status(file_state=row[7], ingestion_status=row[2]),
+            # Index 8 is the COMPLETE stored path. The first segment is the
+            # sensitivity folder and is dropped HERE, on the way out (D19).
+            relative_path=strip_sensitivity_segment(row[8]),
         )
         for row in rows
     ]

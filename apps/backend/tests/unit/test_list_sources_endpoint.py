@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 from mobeats_kb.api.dependencies import get_auth_port
 from mobeats_kb.api.dependencies.rbac import get_rbac_service
 from mobeats_kb.api.routers.sources import _failure_code
+from mobeats_kb.api.schemas.sources import SYNC_STATUSES
 from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.application.use_cases.ingest_document import (
     PARSE_FAILURE_PREFIX,
@@ -98,8 +99,8 @@ def _make_mock_sessionmaker(rows: list[tuple[Any, ...]] | None = None) -> Any:
     """
     if rows is None:
         rows = [
-            ("Source Alpha", "manual", "completed", 3, str(uuid.uuid4()), None, None),
-            ("Source Beta", "google_drive", "queued", 0, str(uuid.uuid4()), None, None),
+            ("Source Alpha", "manual", "completed", 3, str(uuid.uuid4()), None, None, None, None),
+            ("Source Beta", "google_drive", "queued", 0, str(uuid.uuid4()), None, None, None, None),
         ]
 
     mock_execute_result = MagicMock()
@@ -280,11 +281,11 @@ def test_get_sources_200_response_shape() -> None:
     alpha_id = str(uuid.uuid4())
     beta_id = str(uuid.uuid4())
     rows = [
-        ("Alpha Doc", "manual", "completed", 5, alpha_id, None, "application/pdf"),
+        ("Alpha Doc", "manual", "completed", 5, alpha_id, None, "application/pdf", None, None),
         # Beta is a google_drive (connector) source — GoogleDriveConfig carries
         # no content_type at all (source_config.py), so its 7th column is None,
         # exactly like a real row would be.
-        ("Beta Drive", "google_drive", "queued", 0, beta_id, None, None),
+        ("Beta Drive", "google_drive", "queued", 0, beta_id, None, None, None, None),
     ]
     client = _make_client(claims, rows=rows)
     try:
@@ -307,6 +308,11 @@ def test_get_sources_200_response_shape() -> None:
             "id",
             "failure_code",
             "format_label",
+            # drive-shared-drive-sync task 3.4: the two Drive columns. Pinned in
+            # the SAME set, not in a second softer assertion, so an omitted key
+            # fails here instead of degrading silently in the table cell.
+            "sync_status",
+            "relative_path",
         }
         for item in sources:
             assert set(item.keys()) == required_keys, (
@@ -371,6 +377,8 @@ def test_get_sources_format_label_maps_a_known_content_type_to_its_human_label()
             str(uuid.uuid4()),
             None,
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            None,
+            None,
         ),
     ]
     client = _make_client(claims, rows=rows)
@@ -400,6 +408,8 @@ def test_get_sources_format_label_is_none_for_a_source_with_no_content_type() ->
             "pending_transcription",
             0,
             str(uuid.uuid4()),
+            None,
+            None,
             None,
             None,
         ),
@@ -437,7 +447,7 @@ def test_get_sources_type_field_uses_json_name_type() -> None:
     This test verifies the aliasing works end-to-end.
     """
     claims = _make_claims()
-    rows = [("My Source", "transcript", "processing", 2, str(uuid.uuid4()), None, None)]
+    rows = [("My Source", "transcript", "processing", 2, str(uuid.uuid4()), None, None, None, None)]
     client = _make_client(claims, rows=rows)
     try:
         resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
@@ -459,7 +469,7 @@ def test_get_sources_type_field_uses_json_name_type() -> None:
 def test_get_sources_chunk_count_is_integer() -> None:
     """chunk_count MUST be an integer in the JSON response (R-GS-02)."""
     claims = _make_claims()
-    rows = [("Doc", "manual", "completed", 7, str(uuid.uuid4()), None, None)]
+    rows = [("Doc", "manual", "completed", 7, str(uuid.uuid4()), None, None, None, None)]
     client = _make_client(claims, rows=rows)
     try:
         resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
@@ -615,7 +625,12 @@ def test_failure_code_classifies_storage_retrieval_failure_as_its_own_sentinel()
 def test_get_sources_maps_id_index4_and_failure_code_index5_never_leaking_raw_or_credential() -> (
     None
 ):
-    """A 7-tuple row maps `id` from index 4 and `failure_code` from index 5 (3.2).
+    """A row maps `id` from index 4 and `failure_code` from index 5 (3.2).
+
+    The name says the INDICES and not the tuple width on purpose: the row grew
+    to 9 columns in drive-shared-drive-sync and what this test pins — that the
+    two indices keep their meaning as columns are appended — is exactly what
+    survives that growth.
 
     The raw fixture error text (which stands in for a credential-adjacent
     diagnostic per U1) MUST be absent from the serialized response, and no
@@ -625,7 +640,7 @@ def test_get_sources_maps_id_index4_and_failure_code_index5_never_leaking_raw_or
     failed_id = str(uuid.uuid4())
     raw_error = "Traceback: boom while calling https://openproject.example/api key=sk-do-not-leak"
     rows = [
-        ("Failing Source", "openproject", "failed", 0, failed_id, raw_error, None),
+        ("Failing Source", "openproject", "failed", 0, failed_id, raw_error, None, None, None),
     ]
     client = _make_client(claims, rows=rows)
     try:
@@ -648,3 +663,175 @@ def test_get_sources_maps_id_index4_and_failure_code_index5_never_leaking_raw_or
         )
     finally:
         _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# drive-shared-drive-sync, cluster G (tasks 3.3 / 3.4 / 3.5):
+# `el-listado-de-fuentes-expone-estado-de-sync-y-ruta-relativa`
+#
+# Row shape grew to 9: `drive_file_state.state` (index 7) and
+# `drive_file_state.relative_path` (index 8) are appended LAST, so every index
+# pinned by the tests above and by tests/integration/test_list_sources_rls.py
+# (notably index 4 = `sources.id`) keeps its exact prior meaning.
+# ---------------------------------------------------------------------------
+
+
+def _drive_row(
+    name: str,
+    *,
+    status: str = "completed",
+    error: str | None = None,
+    file_state: str | None = "ingested",
+    relative_path: str | None = "Confidencial/Contratos/acuerdo.docx",
+) -> tuple[Any, ...]:
+    """One 9-column row as `_LIST_SOURCES_SQL` returns it."""
+    return (
+        name,
+        "google_drive",
+        status,
+        0,
+        str(uuid.uuid4()),
+        error,
+        None,
+        file_state,
+        relative_path,
+    )
+
+
+def test_list_sources_reports_a_closed_set_sync_status_for_every_source() -> None:
+    """Cada item trae un `sync_status` del conjunto cerrado, y la fuente manual
+    reporta `not_synced` — nunca `null` ni texto libre (spec `api-endpoints`).
+    """
+    claims = _make_claims()
+    rows = [
+        _drive_row("Sincronizada", file_state="ingested"),
+        _drive_row("Pendiente", file_state="pending"),
+        _drive_row("Movida", file_state="suspended"),
+        _drive_row("Sin acceso", file_state="access_lost"),
+        _drive_row("Borrada en Drive", file_state="removed"),
+        _drive_row("Fallida", status="failed", error="boom", file_state="ingested"),
+        ("Manual", "manual", "completed", 2, str(uuid.uuid4()), None, None, None, None),
+    ]
+    client = _make_client(claims, rows=rows)
+    try:
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        by_name = {item["name"]: item for item in resp.json()["sources"]}
+
+        assert len(by_name) == 7
+        for name, item in by_name.items():
+            assert item["sync_status"] in SYNC_STATUSES, (
+                f"{name} publica {item['sync_status']!r}, fuera del conjunto cerrado"
+            )
+        # No es solo "pertenece al conjunto": cada fila publica el valor de su
+        # propio estado, asi que un mapeo constante no puede pasar este test.
+        assert by_name["Sincronizada"]["sync_status"] == "synced"
+        assert by_name["Pendiente"]["sync_status"] == "pending"
+        assert by_name["Movida"]["sync_status"] == "suspended_by_move"
+        assert by_name["Sin acceso"]["sync_status"] == "access_lost"
+        assert by_name["Borrada en Drive"]["sync_status"] == "removed_in_drive"
+        assert by_name["Fallida"]["sync_status"] == "ingestion_error"
+        assert by_name["Manual"]["sync_status"] == "not_synced"
+    finally:
+        _cleanup()
+
+
+def test_list_sources_publishes_the_relative_path_without_its_first_segment() -> None:
+    """La ruta viaja recortada EN EL CABLE (D19), no recortada por el cliente."""
+    claims = _make_claims()
+    rows = [_drive_row("Acuerdo", relative_path="Confidencial/Contratos/acuerdo.docx")]
+    client = _make_client(claims, rows=rows)
+    try:
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        item = resp.json()["sources"][0]
+        assert item["relative_path"] == "Contratos/acuerdo.docx"
+        assert "Confidencial" not in resp.text, (
+            "el segmento clasificado viajo en el JSON: recortarlo despues no recorta nada"
+        )
+    finally:
+        _cleanup()
+
+
+def test_list_sources_reports_a_null_relative_path_for_a_non_drive_source() -> None:
+    """Triangulacion del test de arriba: la clave existe siempre, con valor
+    `null` para una fuente sin fila de Drive — nunca ausente ni cadena vacia."""
+    claims = _make_claims()
+    rows = [("Manual", "manual", "completed", 1, str(uuid.uuid4()), None, None, None, None)]
+    client = _make_client(claims, rows=rows)
+    try:
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        item = resp.json()["sources"][0]
+        assert "relative_path" in item
+        assert item["relative_path"] is None
+    finally:
+        _cleanup()
+
+
+def test_list_sources_never_leaks_drive_diagnostics_or_credential_config() -> None:
+    """El cuerpo no lleva el diagnostico crudo, ni el mail de la service
+    account, ni ningun valor de configuracion de la credencial.
+
+    El diagnostico crudo entra por `config->>'error'` y sale SOLO clasificado en
+    `failure_code`; el resto del `config` ni siquiera se selecciona en la query,
+    que es lo que el segundo bloque de asserts fija.
+    """
+    claims = _make_claims()
+    raw = (
+        "drive_fetch_failed: 403 desde https://www.googleapis.com/drive/v3/files/9zY "
+        "para kb-drive-reader@mobeats-kb-dev.iam.gserviceaccount.com (wif_pool=kb-pool)"
+    )
+    rows = [_drive_row("Acuerdo", status="failed", error=raw)]
+    client = _make_client(claims, rows=rows)
+    try:
+        resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        body = resp.text
+        for leak in (
+            "gserviceaccount.com",
+            "wif_pool",
+            "googleapis.com",
+            raw,
+        ):
+            assert leak not in body, f"la respuesta filtro {leak!r}"
+        item = resp.json()["sources"][0]
+        # Y no es que se haya omitido todo: la CLASIFICACION si viaja.
+        assert item["failure_code"] is not None
+    finally:
+        _cleanup()
+
+
+def test_list_sources_sql_selects_no_credential_or_drive_config_key() -> None:
+    """La query no selecciona el blob `config` ni ninguna clave de credencial.
+
+    Se asierta sobre el SQL que se embarca (importado, no copiado), porque el
+    test de arriba solo puede ver lo que la fila de prueba trae: una fila real
+    con una `api_key` adentro no se puede fabricar desde el doble.
+    """
+    from mobeats_kb.api.routers.sources import _LIST_SOURCES_SQL
+
+    sql = str(_LIST_SOURCES_SQL)
+    assert "s.config->>" in sql, "la query dejo de seleccionar claves puntuales"
+    for forbidden in ("s.config,", "s.config ", "api_key", "service_account", "wif_"):
+        assert forbidden not in sql, f"la query selecciona {forbidden!r}"
+
+
+def test_openapi_exposes_no_manual_sync_trigger_endpoint() -> None:
+    """Este ciclo NO agrega ningun endpoint de disparo manual de sync.
+
+    Decision del usuario, y el motor corre por cron. Un control de "sincronizar
+    ahora" pertenece al nivel de CARPETA y queda fuera de alcance, asi que el
+    barrido cubre `sources` y `collections` por igual.
+    """
+    from mobeats_kb.api.main import app
+
+    paths = app.openapi()["paths"]
+    triggers = [
+        f"{method.upper()} {path}"
+        for path, methods in paths.items()
+        for method in methods
+        if ("sources" in path or "collections" in path)
+        and any(word in path.lower() for word in ("sync", "resync", "refresh", "reingest"))
+    ]
+    assert triggers == [], f"aparecio un endpoint de disparo de sync: {triggers}"

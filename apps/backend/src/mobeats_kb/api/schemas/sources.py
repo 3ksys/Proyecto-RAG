@@ -17,10 +17,172 @@ receives a Pydantic model (requirement: config-opaco-en-la-entidad).
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.schemas.source_config import SourceConfig
+from mobeats_kb.application.services.drive_file_transitions import (
+    LIVE_STATES,
+    REMOVED_STATE,
+)
+
+# ---------------------------------------------------------------------------
+# SyncStatus — the CLOSED set GET /collections/{id}/sources publishes
+# (drive-shared-drive-sync, tasks 0.1 + 0.4 C1)
+#
+# It is a PROJECTION of `drive_file_state.state`, never a rename. The internal
+# machine (application/services/drive_file_transitions.py) and the published
+# contract are two LAYERS: the design owns the first, the spec owns the second,
+# and this module is the single place the two meet.
+#
+# Seven values, not five. `api-endpoints` says "como minimo" the five it norms
+# in prose, and two more are required on top:
+#   - `not_synced`, because a source outside Drive governance MUST report a
+#     value of the same closed set and never an ambiguous `null`;
+#   - `removed_in_drive`, because under the R2 retention policy the raw copy is
+#     kept for BOTH a 404 and a move, so the state is the only thing that tells
+#     "it was deleted in Drive and we kept the copy" apart from "somebody moved
+#     it between folders" — two situations that ask the Admin for different
+#     actions (0.4 C1).
+# ---------------------------------------------------------------------------
+
+SyncStatus = Literal[
+    "not_synced",
+    "pending",
+    "synced",
+    "suspended_by_move",
+    "removed_in_drive",
+    "access_lost",
+    "ingestion_error",
+]
+
+#: The same seven as a runtime tuple, in the same order, so a test can assert
+#: the whole closed set rather than membership one value at a time.
+SYNC_STATUSES: tuple[str, ...] = (
+    "not_synced",
+    "pending",
+    "synced",
+    "suspended_by_move",
+    "removed_in_drive",
+    "access_lost",
+    "ingestion_error",
+)
+
+#: internal `drive_file_state.state` -> published `SyncStatus`.
+#: `tombstoned` is deliberately ABSENT: a human deleted that source, its row is
+#: soft-deleted, and there is no live row left to render (tasks 0.1).
+_PUBLISHED_BY_FILE_STATE: dict[str, SyncStatus] = {
+    "pending": "pending",
+    "ingested": "synced",
+    "suspended": "suspended_by_move",
+    REMOVED_STATE: "removed_in_drive",
+    "access_lost": "access_lost",
+}
+
+#: The three that describe the document's CURRENT GOVERNANCE, as opposed to the
+#: outcome of its last ingestion attempt. They win over `ingestion_error`
+#: (tasks 0.1 note 4): a file whose last ingestion failed and which was THEN
+#: moved is `suspended_by_move`, because the move is the actionable fact now.
+_GOVERNANCE_STATUSES: frozenset[str] = frozenset(
+    {"suspended_by_move", "removed_in_drive", "access_lost"}
+)
+
+#: Fail LOUDLY at import time if the state machine grows a live state nobody
+#: projected. The alternative — the `.get()` below quietly returning
+#: `not_synced` — would publish "this source is not under sync" for a file the
+#: engine is actively governing, which is the exact class of lying label this
+#: cycle exists to remove.
+_UNPROJECTED_LIVE_STATES = set(LIVE_STATES) - set(_PUBLISHED_BY_FILE_STATE)
+if _UNPROJECTED_LIVE_STATES:  # pragma: no cover - guarded by a unit test
+    raise RuntimeError(
+        "drive_file_state live states with no published projection: "
+        f"{sorted(_UNPROJECTED_LIVE_STATES)}"
+    )
+
+
+def project_sync_status(*, file_state: str | None, ingestion_status: str) -> SyncStatus:
+    """Project one source's sync facts onto the closed published set.
+
+    TOTAL by construction: every input returns a member of ``SYNC_STATUSES``.
+    Never raises and never returns ``None`` — an ambiguous `null` in this field
+    is exactly what the spec forbids.
+
+    Precedence, in the order the branches below read (tasks 0.1 note 4):
+
+    1. **No ``drive_file_state`` row at all -> ``not_synced``.** The presence of
+       the row, not ``source_type``, is what decides: a `google_drive` source
+       created by hand is not under sync governance either, and saying it is
+       would be a claim the engine cannot back. This also means a FAILED manual
+       source reports ``not_synced`` and not ``ingestion_error`` — its ingestion
+       failure is already named by the `Estado` column, and repeating it here
+       would pack two facts into one column (tasks 0.4 C2).
+    2. **Governance beats a stale ingestion failure.** Suspended / removed /
+       access-lost describe where the document stands NOW; ``failed`` describes
+       the last ingestion attempt, which is no longer the actionable datum.
+    3. **``ingestion_error`` beats ``synced``/``pending``.** Without this a
+       failed source would publish as synchronised (tasks 0.1 note 2).
+
+    Args:
+        file_state: ``drive_file_state.state`` for this source, or ``None``
+            when no row references it.
+        ingestion_status: ``sources.status`` — the INGESTION column, which C2
+            keeps free of every sync fact.
+
+    Returns:
+        One of ``SYNC_STATUSES``.
+    """
+    if file_state is None:
+        return "not_synced"
+    published = _PUBLISHED_BY_FILE_STATE.get(file_state)
+    if published in _GOVERNANCE_STATUSES:
+        return published
+    if ingestion_status == "failed":
+        return "ingestion_error"
+    if published is None:
+        # `tombstoned`, or a state this projection does not know. Unreachable
+        # for `tombstoned` (the source row is soft-deleted, so the listing never
+        # selects it) and impossible for anything else while the import-time
+        # guard above holds. It degrades to the ONE value that asserts no
+        # governance fact rather than inventing one.
+        return "not_synced"
+    return published
+
+
+def strip_sensitivity_segment(relative_path: str | None) -> str | None:
+    """Drop the FIRST segment of a stored Drive path (design D19).
+
+    That first segment IS the sensitivity folder (`Confidencial`, `Restringido`,
+    `Publico interno`), and showing it leaks the document's classification to
+    somebody who has no business reading it.
+
+    THE TRIM LIVES HERE AND NOT IN THE CLIENT, and that is the whole decision.
+    Trimming in the frontend leaves the classified segment travelling inside the
+    JSON, so it trims nothing where it matters. It does not live in the query
+    either: the same ``drive_file_state`` row feeds other readers (exports,
+    citations) that need the complete value, and each of them would have to
+    remember. The stored value stays COMPLETE (spec `drive-sync`
+    ruta-relativa-almacenada-completa).
+
+    Args:
+        relative_path: the stored path, first segment included, or ``None`` for
+            a source with no Drive row.
+
+    Returns:
+        The path without its first segment; ``None`` when there is no path, and
+        ``None`` again when the file sits at the root of the linked folder (the
+        path is then the sensitivity folder plus the filename, so what is left
+        after the trim is the filename alone — see the tests; a path with NO
+        separator at all is the sensitivity folder by itself and yields
+        ``None``, never that single classifying segment).
+    """
+    if not relative_path:
+        return None
+    _, separator, tail = relative_path.partition("/")
+    if not separator or not tail:
+        return None
+    return tail
 
 
 class CreateSourceRequest(BaseModel):
@@ -92,6 +254,22 @@ class SourceSummary(BaseModel):
             `None` when the source carries no `content_type` at all (every
             connector type — google_drive/openproject/transcript/video —
             has none; only `ManualConfig` does, per `source_config.py`).
+        sync_status: The source's SYNCHRONISATION state, from the closed set
+            `SyncStatus` above (drive-shared-drive-sync). Projected by
+            `project_sync_status` from `drive_file_state.state` (index 7 of
+            `_LIST_SOURCES_SQL`) and `sources.status`. NEVER `null`: a source
+            with no Drive row reports `not_synced`, which is what makes this
+            column readable without a second "is it a Drive source?" question.
+            This is a DIFFERENT fact from `status` above — `status` is the
+            INGESTION column and carries no sync value at all (tasks 0.4 C2),
+            which is why the table renders them under two separate headers.
+        relative_path: The Drive path of the source WITHOUT its first segment
+            (design D19), or `None` for a source with no Drive row / no path.
+            The first segment is the sensitivity folder, so the trim happens
+            HERE and not in the client: trimming downstream of the wire leaves
+            the classification travelling inside the JSON. The stored value in
+            `drive_file_state.relative_path` stays complete for the other
+            readers of that row.
             Labelled here (backend), NOT as a raw MIME the frontend maps
             itself: `_FORMAT_META` and its "unmapped MIME degrades to
             itself" fallback already live on the backend, and duplicating
@@ -116,6 +294,8 @@ class SourceSummary(BaseModel):
     id: str
     failure_code: str | None = None
     format_label: str | None = None
+    sync_status: SyncStatus = "not_synced"
+    relative_path: str | None = None
 
 
 class DuplicateSourceNameProblem(ProblemDetail):

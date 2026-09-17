@@ -716,3 +716,143 @@ async def test_set_tenant_guc_helper_scopes_sources_query(
     assert "Multi Chunk Source" in names
     assert "Zero Chunk Source" in names
     assert "Partial Deleted Chunks Source" in names
+
+
+# ---------------------------------------------------------------------------
+# drive-shared-drive-sync (task 3.4): the two appended Drive columns, against
+# real Postgres. A dedicated org/project again, for the same reason as the
+# block above — so no count-based assertion on the module-scoped seed moves.
+# ---------------------------------------------------------------------------
+
+
+async def _insert_drive_file_state(
+    conn: AsyncConnection,
+    org_id: str,
+    project_id: str,
+    source_id: str | None,
+    file_id: str,
+    state: str,
+    relative_path: str,
+    drive_id: str = "0AShared",
+) -> None:
+    await conn.execute(
+        sa.text(
+            "INSERT INTO drive_file_state "
+            "(org_id, drive_id, file_id, collection_id, source_id, state, relative_path) "
+            "VALUES (:org, :drv, :fid, :proj, :src, :state, :path)"
+        ),
+        {
+            "org": org_id,
+            "drv": drive_id,
+            "fid": file_id,
+            "proj": project_id,
+            "src": source_id,
+            "state": state,
+            "path": relative_path,
+        },
+    )
+
+
+async def test_list_sources_reads_the_drive_file_state_at_index7_and_path_at_index8(
+    app_conn: AsyncConnection,
+    owner_engine_url: str,
+) -> None:
+    """The lateral join returns the file's INTERNAL state and its COMPLETE path.
+
+    The stored path keeps its first segment here — the trim is a response-
+    serializer rule (D19) and this is the query, one layer below it.
+    """
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    drive_source_id = str(uuid.uuid4())
+    manual_source_id = str(uuid.uuid4())
+
+    engine = create_async_engine(owner_engine_url)
+    async with engine.begin() as conn:
+        await _insert_org(conn, org_id, "Drive sync status org")
+        await _insert_project(conn, project_id, org_id, "Drive sync status project")
+        await _insert_source(
+            conn,
+            drive_source_id,
+            org_id,
+            project_id,
+            "Acuerdo marco",
+            source_type="google_drive",
+            status="completed",
+        )
+        await _insert_source(
+            conn, manual_source_id, org_id, project_id, "Subido a mano", status="completed"
+        )
+        await _insert_drive_file_state(
+            conn,
+            org_id,
+            project_id,
+            drive_source_id,
+            "file-acuerdo",
+            "suspended",
+            "Confidencial/Contratos/acuerdo.docx",
+        )
+    await engine.dispose()
+
+    async with app_conn.begin():
+        await _set_org(app_conn, org_id)
+        rows = (await app_conn.execute(_LIST_SOURCES_SQL, {"pid": project_id})).fetchall()
+
+    by_name = {row[0]: row for row in rows}
+    assert len(by_name) == 2, f"Expected the two seeded sources, got {list(by_name)}"
+    assert by_name["Acuerdo marco"][7] == "suspended"
+    assert by_name["Acuerdo marco"][8] == "Confidencial/Contratos/acuerdo.docx"
+    # The manual source has no drive_file_state row at all: BOTH columns are
+    # NULL, which is what the projection turns into `not_synced` rather than an
+    # ambiguous absent key.
+    assert by_name["Subido a mano"][7] is None
+    assert by_name["Subido a mano"][8] is None
+
+
+async def test_a_second_drive_file_state_row_does_not_double_the_chunk_count(
+    app_conn: AsyncConnection,
+    owner_engine_url: str,
+) -> None:
+    """Nothing makes `drive_file_state.source_id` unique.
+
+    Its index is non-unique and the row's real key is
+    `(org_id, drive_id, file_id)`, so two file rows CAN reference one source —
+    for instance a file replaced in Drive whose new id was attached to the same
+    row. With a plain `LEFT JOIN` that fan-out would multiply the `chunk_count`
+    aggregated in the SAME statement: a silent wrong number in a column that
+    already shipped, caused by adding a different one. The lateral bounds the
+    join to one row, so the aggregate cannot move.
+    """
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+
+    engine = create_async_engine(owner_engine_url)
+    async with engine.begin() as conn:
+        await _insert_org(conn, org_id, "Drive fan-out org")
+        await _insert_project(conn, project_id, org_id, "Drive fan-out project")
+        await _insert_source(
+            conn,
+            source_id,
+            org_id,
+            project_id,
+            "Acuerdo con dos filas de estado",
+            source_type="google_drive",
+            status="completed",
+        )
+        for index in range(2):
+            await _insert_chunk(conn, str(uuid.uuid4()), org_id, project_id, source_id, index)
+        for file_id in ("file-viejo", "file-nuevo"):
+            await _insert_drive_file_state(
+                conn, org_id, project_id, source_id, file_id, "ingested", "Confidencial/a.docx"
+            )
+    await engine.dispose()
+
+    async with app_conn.begin():
+        await _set_org(app_conn, org_id)
+        rows = (await app_conn.execute(_LIST_SOURCES_SQL, {"pid": project_id})).fetchall()
+
+    assert len(rows) == 1, f"Two state rows must not duplicate the source row, got {len(rows)}"
+    assert rows[0][3] == 2, (
+        f"chunk_count must stay 2 with two drive_file_state rows attached, got {rows[0][3]}"
+    )
