@@ -1287,6 +1287,57 @@ def test_put_folder_link_enqueues_the_initial_sync_on_success(make_client: Any) 
     assert payload["org_id"], "el payload MUST llevar contexto de tenant (design §4.3)"
 
 
+def test_disabled_sync_flag_also_disables_the_enqueue_on_link(
+    make_client: Any, owner_engine: AsyncEngine
+) -> None:
+    """spec `queue-arq` §cron-de-sync-de-drive-apagado-por-defecto-y-sin-solapamiento.
+
+    LA PALANCA TIENE QUE APAGAR LOS DOS DISPARADORES O NO ES UNA PALANCA. Esa es
+    la version corregida de D20: la de antes usaba la ausencia del DSN de
+    Postgres como rollback, y el `PUT` encola por Redis (`ArqQueueAdapter`), que
+    no consulta ningun DSN — o sea que el cron quedaba inerte y el alta seguia
+    encolando contra un motor apagado. Media palanca.
+
+    Y apagar el sync NO es apagar el vinculo: el `PUT` sigue validando contra
+    Drive, sigue persistiendo la identidad resuelta y la carpeta queda
+    `pendiente`. Eso es lo que hace que prender el flag mas tarde no pida
+    reguardar ningun link — el trabajo util ya esta hecho y el cron lo levanta.
+
+    El assert que importa es el de CERO jobs. Los otros tres estan para que
+    "cero jobs" no pueda conseguirse de la forma equivocada, que seria un `PUT`
+    que no hizo nada.
+    """
+    drive = _FakeDrivePort()
+    queue = _RecordingQueue()
+    client = make_client(
+        (_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT),
+        drive=drive,
+        queue=queue,
+        sync_enabled=False,
+    )
+    area = client.post("/areas", json={"name": "Sync Apagado"}, headers=_BEARER).json()
+
+    resp = client.put(
+        f"/areas/{area['id']}/folders/C/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/sync-apagado"},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    assert queue.enqueued == [], (
+        "con el sync apagado se encolan CERO jobs, no uno que despues falla"
+    )
+
+    assert drive.resolve_link_calls != [], "el flag apaga el sync, NO la validacion del link"
+    row = _read_folder_row(owner_engine, resp.json()["id"])
+    assert row.drive_link == "https://drive.google.com/drive/folders/sync-apagado"
+    assert row.drive_id == _FAKE_TARGET.drive_id, "el vinculo se persiste igual, con su identidad"
+    assert row.drive_sync_state == "pendiente", (
+        "la carpeta queda pendiente: es lo que permite que el cron la levante el dia "
+        "que el flag se prenda, sin volver a guardar el link"
+    )
+
+
 def test_put_folder_link_enqueues_nothing_when_validation_fails(make_client: Any) -> None:
     """``Un link rechazado MUST NOT encolar nada -- ni un job que despues falle,
     ni uno que se cancele: cero jobs.``"""
