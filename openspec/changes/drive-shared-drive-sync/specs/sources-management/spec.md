@@ -13,6 +13,21 @@ escrita en un comentario del código— pasaría a afirmar algo falso.
 schema del backend. El delta de `source-config-schema` le agrega campos, así que dejarlo sin tocar
 deja un MUST vivo describiendo un contrato que ya no existe.
 
+> **Simplificación que cae de C2, escrita para que no se redescubra como omisión (tarea 5.8):**
+> `getStatusConfig` (`components/molecules/SourceList.tsx`) **no necesita ninguna entrada nueva**.
+> Al no agregarse `'suspended'` a `sources.status` —C2 resuelto a favor del spec: la suspensión es
+> un hecho de sync y vive en `drive_file_state.state`— el chip de la columna `Estado` conserva
+> exactamente su conjunto de valores actual (`queued`, `processing`, `completed`, `failed`,
+> `pending_transcription`).
+>
+> **Y si esa decisión se revirtiera, el compilador lo diría**: el `switch` es exhaustivo sobre
+> `SourceStatus` y no tiene `default`, así que un miembro nuevo del union deja una rama sin
+> `return` y `tsc --noEmit` falla. Eso convierte esta nota en una observación, no en una guarda que
+> haya que recordar.
+>
+> No confundir con la columna `Sincronización`, que es **otra** columna y **otro** conjunto cerrado
+> (`SyncStatus`, siete valores), con su propio mapa de etiquetas en `lib/syncStatus`.
+
 > **Inconsistencia residual declarada, NO resuelta en este ciclo:**
 > `filtro-por-columna-conjuntos-cerrados-con-dropdown` (`:1119-1129`) reparte filtros "por la forma
 > del dominio" y manda dropdown para los conjuntos cerrados, pero deja `Sincronización` **sin
