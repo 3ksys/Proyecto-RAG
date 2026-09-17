@@ -44,6 +44,10 @@ from mobeats_kb.ports.drive_port import (
 #: the feed MUST NOT resurrect it (design §D9, rule 3).
 LIVE_STATES: tuple[str, ...] = ("pending", "ingested", "suspended", "removed", "access_lost")
 
+#: The states whose chunks are ALREADY out of retrieval, because reaching them
+#: ran ``soft_delete_active_chunks`` + ``delete_by_term``.
+CUT_STATES: tuple[str, ...] = ("removed", "suspended")
+
 
 @dataclass(frozen=True, slots=True)
 class RemovedVerdict:
@@ -106,3 +110,106 @@ def classify_removed_signal(error: DriveError) -> RemovedVerdict:
     if isinstance(error, DriveAccessDenied):
         return ACCESS_LOST
     return UNDETERMINED
+
+
+def should_suspend(
+    *,
+    current_state: str,
+    source_id: str | None,
+    owning_collection: str,
+    resolved_collection: str | None,
+) -> bool:
+    """Whether a tracked file whose attribution was just re-resolved must suspend.
+
+    ANY change of the attributed collection suspends — not only a change of
+    sensitivity. Two Areas with the same sensitivity are two audiences, and
+    comparing ``sensitivity`` values would be a looser guard that is easier to
+    break (design D9, rule 1).
+
+    ``resolved_collection is None`` — the file left every linked folder — is a
+    change like any other, and the one that matters most: the rule "a file
+    outside every linked folder is ignored" holds ONLY for files that were never
+    tracked. Ignoring it here would leave a document answering queries
+    indefinitely after somebody pulled it out of the governed corpus.
+
+    Args:
+        current_state: the state the row is in right now.
+        source_id: the source whose chunks are exposed, or None when this file
+            never reached ingestion.
+        owning_collection: the collection the row is attributed to today.
+        resolved_collection: what the ancestor walk just resolved, or None.
+
+    Returns:
+        True when the chunks must leave retrieval and the row must wait for a
+        human. False when there is nothing exposed to cut (``source_id is
+        None``), when the row is already suspended (the LIFT owns that case), or
+        when the file is tombstoned (a human deleted it).
+    """
+    if current_state == "suspended" or current_state not in LIVE_STATES:
+        return False
+    if resolved_collection is None:
+        # It left the governed corpus. Even with nothing ingested yet, the row
+        # MUST stop being dispatchable: materializing it would create a source in
+        # a collection that no longer contains the file.
+        return True
+    if source_id is None:
+        # Moved between two linked folders before anything was ever ingested. No
+        # audience ever saw it, so re-pointing the intention at the new folder is
+        # the whole correction; suspending would park the file waiting for a
+        # human decision nobody has to make.
+        return False
+    return resolved_collection != owning_collection
+
+
+def should_lift(*, suspended_from: str | None, resolved_collection: str | None) -> bool:
+    """Whether a suspended file goes back into the corpus (D26).
+
+    The exit from a suspension is moving the file back to its original folder in
+    Drive: the run that sees it there finds the attributed collection equal to
+    the one the chunks belong to, and lifts by itself.
+
+    THE CALLER MUST HAVE RESOLVED ``resolved_collection`` AGAINST THE API, NEVER
+    AGAINST THE CACHED FOLDER MAP. This function cannot enforce that — it only
+    compares two ids — and that is exactly why the requirement is written at the
+    call site too: a stale ``drive_folder_map`` is the ONE way the automatic lift
+    can over-expose a document, by making the attribution "match" an answer that
+    is no longer true.
+
+    Args:
+        suspended_from: the collection the chunks were ingested under.
+        resolved_collection: the freshly resolved attribution, or None when the
+            file is outside every linked folder.
+
+    Returns:
+        True only when the file is back where its content already belongs.
+    """
+    if resolved_collection is None or suspended_from is None:
+        return False
+    return resolved_collection == suspended_from
+
+
+def hash_to_carry(*, previous_state: str, content_hash: str | None) -> str | None:
+    """The hash a row keeps when it goes back to ``pending``.
+
+    THE DEDUPE BY HASH (D7) ASSUMES SOMETHING THAT STOPS BEING TRUE AFTER A CUT.
+    "The exported content hash did not change" is used to conclude "the chunks
+    already reflect these bytes, so re-ingesting is waste". Once a suspension or
+    a 404 archived those chunks and purged the index, the premise is false: the
+    bytes are the same AND there are no chunks. Carrying the hash forward would
+    make the dispatcher take the no-op branch, mark the row ``ingested`` and
+    leave the document permanently out of retrieval — with every state saying it
+    is fine.
+
+    Dropping the hash costs one re-export and one re-embedding of a document a
+    human explicitly brought back. That is the cheap side of the trade.
+
+    Args:
+        previous_state: the state the row is leaving.
+        content_hash: the hash recorded by the last ingestion.
+
+    Returns:
+        None when the previous state had its chunks cut, the hash otherwise.
+    """
+    if previous_state in CUT_STATES:
+        return None
+    return content_hash

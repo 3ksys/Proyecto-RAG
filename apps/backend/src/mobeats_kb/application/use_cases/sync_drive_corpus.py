@@ -26,8 +26,8 @@ rather than by review.
 THE TWO DECISIONS WITH A SECURITY EDGE
 ---------------------------------------
 ``_on_removed_signal`` disambiguates the feed's ambiguous ``removed=True`` into
-gone / access lost / indeterminate (D10), and ``_on_attribution_change``
-suspends a document whose attributed collection moved (D9). Both VERDICTS are
+gone / access lost / indeterminate (D10), and ``_route_tracked_file`` suspends a
+document whose attributed collection moved (D9). Both VERDICTS are
 pure functions in ``application/services/drive_file_transitions.py``; what lives
 here is only the I/O around them. The asymmetry that shapes both: cutting
 content that merely became unreadable destroys a corpus over a permission
@@ -49,6 +49,8 @@ from typing import TYPE_CHECKING, Any
 from mobeats_kb.application.services.drive_file_transitions import (
     LIVE_STATES,
     classify_removed_signal,
+    hash_to_carry,
+    should_suspend,
 )
 from mobeats_kb.application.services.source_naming import suggest_available_name
 from mobeats_kb.application.services.upload_policy import (
@@ -487,15 +489,18 @@ class SyncDriveCorpusUseCase:
         return await self._record_intention(org_id, drive_id, file)
 
     async def _record_intention(self, org_id: str, drive_id: str, file: DriveFile) -> bool:
+        """Decide what one changed file means for the row that tracks it."""
+        existing = await self._repository.get_file_state(org_id, drive_id, file.file_id)
         attribution = await self._attribute(org_id, file)
+
+        if existing is not None:
+            return await self._route_tracked_file(existing, attribution)
+
         if attribution is None:
             # "se ignora sin error y sin dejar estado" — a file living in the
-            # unit but outside every linked corpus is not a failure.
-            return False
-
-        existing = await self._repository.get_file_state(org_id, drive_id, file.file_id)
-        if existing is not None and existing.collection_id != attribution.collection_id:
-            await self._on_attribution_change(existing, attribution)
+            # unit but outside every linked corpus is not a failure. This holds
+            # ONLY for a file nobody ever tracked; one that LOSES its attribution
+            # suspends, and that branch is in `_route_tracked_file`.
             return False
 
         await self._repository.upsert_file_state(
@@ -506,12 +511,102 @@ class SyncDriveCorpusUseCase:
                 collection_id=attribution.collection_id,
                 state="pending",
                 relative_path=attribution.relative_path,
-                source_id=None if existing is None else existing.source_id,
-                content_hash=None if existing is None else existing.content_hash,
-                export_mime=None if existing is None else existing.export_mime,
             )
         )
         return True
+
+    async def _route_tracked_file(
+        self, existing: DriveFileState, attribution: _Attribution | None
+    ) -> bool:
+        """Where a file the engine ALREADY tracks goes, given its fresh attribution.
+
+        Four outcomes, in the order they are asked, because the order is what
+        keeps the dangerous one from swallowing the others:
+
+        1. ``tombstoned`` — a human deleted this source. Nothing here re-decides
+           anything about it; without this branch the next feed event re-ingests
+           what somebody explicitly removed (design D9, rule 3).
+        2. ``suspended`` — the automatic LIFT (D26, tasks 2.37-2.38) owns it, and
+           until that lands a suspended row stays exactly where it is. Falling
+           through to the ordinary path would re-ingest a document that is
+           waiting for a human, which is the one direction that over-exposes.
+        3. the attributed collection changed — SUSPEND (D9/D17).
+        4. anything else — the ordinary "write the intention" path.
+        """
+        resolved = None if attribution is None else attribution.collection_id
+
+        if existing.state not in LIVE_STATES:
+            logger.info(
+                "drive_sync_tombstoned_file_ignored: file_id=%s — la borro un humano",
+                existing.file_id,
+            )
+            return False
+
+        if existing.state == "suspended":
+            return False
+
+        if should_suspend(
+            current_state=existing.state,
+            source_id=existing.source_id,
+            owning_collection=existing.collection_id,
+            resolved_collection=resolved,
+        ):
+            await self._suspend(existing, resolved)
+            return False
+
+        # Every "lost attribution" case was already routed to the suspension
+        # above, so a tracked file that reaches here always has one.
+        assert attribution is not None  # noqa: S101 - `should_suspend` is True for None
+        await self._repository.upsert_file_state(
+            replace(
+                existing,
+                collection_id=attribution.collection_id,
+                state="pending",
+                relative_path=attribution.relative_path,
+                content_hash=hash_to_carry(
+                    previous_state=existing.state, content_hash=existing.content_hash
+                ),
+            )
+        )
+        return True
+
+    async def _suspend(self, existing: DriveFileState, resolved: str | None) -> None:
+        """Take a moved document out of retrieval and park it for a human (D9/D17).
+
+        WHAT IT WRITES AND WHAT IT REFUSES TO WRITE:
+
+        - ``drive_file_state.state = 'suspended'`` plus
+          ``suspended_from_collection_id``, which is the only record of where the
+          chunks belong — and therefore the only thing the lift can compare
+          against.
+        - ``collection_id`` follows the file to its new folder when there is one.
+          When the file left every linked folder there IS no destination, so the
+          row keeps the collection it came from; the source still lives there.
+        - NOT ``sources.collection_id``: that is the automatic reclassification
+          M2, explicitly out of scope, and it would drag the chunks into an
+          audience nobody decided on.
+        - NOT ``sources.status``: C2. The ingestion did complete.
+        - NOT the raw object: R2. The copy is what makes this reversible.
+
+        ``relative_path`` is left as it was on purpose: it describes where the
+        INGESTED content came from, which is what a human looking at the
+        suspended source needs to recognise it.
+        """
+        await self._cut_chunks(existing)
+        await self._repository.upsert_file_state(
+            replace(
+                existing,
+                state="suspended",
+                collection_id=resolved or existing.collection_id,
+                suspended_from_collection_id=existing.collection_id,
+            )
+        )
+        logger.info(
+            "drive_sync_suspended_by_move: file_id=%s from=%s to=%s — espera accion humana",
+            existing.file_id,
+            existing.collection_id,
+            resolved,
+        )
 
     # --------------------------------------------------------- dispatch --- #
 
@@ -973,24 +1068,6 @@ class SyncDriveCorpusUseCase:
             state.source_id,
             archived,
             purged,
-        )
-
-    async def _on_attribution_change(
-        self, existing: DriveFileState, attribution: _Attribution
-    ) -> None:
-        """The attributed collection changed — that is a SUSPENSION (D9/D17).
-
-        Deliberately NOT implemented as a re-attribution: rewriting
-        ``collection_id`` here would be the automatic reclassification M2, which
-        is out of scope and would move a document's audience without anybody
-        deciding it. Tasks 2.34-2.36 own the suspension; until then the row is
-        left untouched, which is exactly where the pre-change system left it.
-        """
-        logger.info(
-            "drive_sync_attribution_change_deferred: file_id=%s from=%s to=%s",
-            existing.file_id,
-            existing.collection_id,
-            attribution.collection_id,
         )
 
     async def _on_folder_change(self, org_id: str, folder: DriveFile) -> None:

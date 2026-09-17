@@ -40,7 +40,9 @@ from mobeats_kb.ports.search_port import DEFAULT_INDEX
 from tests.support.drive_sync_doubles import (
     COLLECTION,
     DRIVE,
+    LINKED_FOLDER,
     ORG,
+    OTHER_COLLECTION,
     FakeDrive,
     FakeQueue,
     FakeSearch,
@@ -48,6 +50,8 @@ from tests.support.drive_sync_doubles import (
     FakeStorage,
     FakeSyncRepository,
     build_use_case,
+    doc,
+    folder,
     seed_cursor,
     seed_linked_folder,
 )
@@ -296,3 +300,210 @@ async def test_a_removed_signal_for_a_file_we_never_tracked_writes_nothing() -> 
     assert writer.chunk_cuts == []
     assert search.deleted_terms == []
     assert "get_file" not in drive.call_names()
+
+
+# --------------------------------------------------------------------------- #
+# 2.34 / 2.35 / 2.36 — suspension por movimiento, en las dos direcciones
+# --------------------------------------------------------------------------- #
+
+#: La carpeta vinculada de la que sale el documento en los tests de movimiento.
+#: `COLLECTION` es su collection; `OTHER_COLLECTION` es la del destino.
+PUBLIC_FOLDER = "folder-publico"
+UNLINKED_FOLDER = "folder-sin-vincular"
+
+
+def _seed_second_linked_folder(repository: FakeSyncRepository, drive: FakeDrive) -> None:
+    """Una SEGUNDA carpeta vinculada, con su propia collection.
+
+    Que sean dos collections distintas es todo el punto de D9: dos Areas son dos
+    audiencias, aunque compartieran sensibilidad.
+    """
+    repository.linked_folders[(ORG, PUBLIC_FOLDER)] = OTHER_COLLECTION
+    repository.collection_links[(ORG, OTHER_COLLECTION)] = (DRIVE, PUBLIC_FOLDER)
+    drive.files[PUBLIC_FOLDER] = folder(PUBLIC_FOLDER, "Publico interno")
+
+
+def _moved_feed(destination: str, token: str = "t1") -> list[ChangePage]:
+    """El feed reporta el archivo con su padre NUEVO. No dice que se movio."""
+    movido = doc("f1", "acuerdo.docx", parent=destination)
+    return [
+        ChangePage(
+            changes=(DriveChange(file_id="f1", removed=False, file=movido),),
+            new_start_page_token=token,
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_drive_sync_suspends_a_document_moved_to_a_more_restrictive_folder() -> None:
+    """spec `drive-sync` §movimiento-entre-sensibilidades-suspende-el-documento.
+
+    De `Publico interno` a `Confidencial`. Congelar la clasificacion sin
+    suspender seria inseguro en esta direccion: el documento seguiria
+    respondiendo consultas con su clasificacion anterior, que es la mas abierta.
+    """
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    # Ingerido en la collection del `PUBLIC_FOLDER`, se mueve al `LINKED_FOLDER`
+    # (Confidencial), que es el que `seed_linked_folder` vincula a COLLECTION.
+    _ingested_file(repository, writer, collection_id=OTHER_COLLECTION)
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_second_linked_folder(repository, drive)
+    drive.pages = _moved_feed(LINKED_FOLDER)
+    search = FakeSearch()
+    queue = FakeQueue()
+
+    await build_use_case(
+        drive=drive, repository=repository, writer=writer, search=search, queue=queue
+    ).run(ORG, DRIVE)
+
+    estado = repository.file_states[(ORG, DRIVE, "f1")]
+    assert estado.state == "suspended"
+    assert estado.suspended_from_collection_id == OTHER_COLLECTION
+    assert estado.collection_id == COLLECTION
+    # Los chunks salen del retrieval de inmediato, en los DOS almacenes.
+    assert writer.chunk_cuts == [SOURCE_ID]
+    assert search.deleted_terms == [(DEFAULT_INDEX, "source_id", SOURCE_ID)]
+    # Y la fuente NO se reclasifico sola: eso seria M2, fuera de alcance.
+    assert writer.rows[SOURCE_ID].collection_id == OTHER_COLLECTION
+    assert writer.rows[SOURCE_ID].status == "completed"
+    assert queue.enqueued == []
+
+
+@pytest.mark.asyncio
+async def test_drive_sync_suspends_a_document_moved_to_a_less_restrictive_folder() -> None:
+    """La misma regla en la direccion contraria: `Confidencial` -> `Publico interno`.
+
+    Es la direccion que una guarda por SENSIBILIDAD dejaria pasar, y por eso el
+    criterio es "cambio de collection atribuido", no "subio de nivel".
+    """
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    _ingested_file(repository, writer, collection_id=COLLECTION)
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_second_linked_folder(repository, drive)
+    drive.pages = _moved_feed(PUBLIC_FOLDER)
+    search = FakeSearch()
+
+    await build_use_case(drive=drive, repository=repository, writer=writer, search=search).run(
+        ORG, DRIVE
+    )
+
+    estado = repository.file_states[(ORG, DRIVE, "f1")]
+    assert estado.state == "suspended"
+    assert estado.suspended_from_collection_id == COLLECTION
+    assert estado.collection_id == OTHER_COLLECTION
+    assert writer.chunk_cuts == [SOURCE_ID]
+    assert writer.rows[SOURCE_ID].collection_id == COLLECTION
+
+
+@pytest.mark.asyncio
+async def test_suspension_by_move_preserves_the_raw_copy() -> None:
+    """R2: la suspension es reversible, y lo que la hace reversible es la copia.
+
+    Purgar S3 aca convertiria una decision que un humano puede deshacer moviendo
+    el archivo de vuelta en una perdida definitiva.
+    """
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    _ingested_file(repository, writer, collection_id=COLLECTION)
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_second_linked_folder(repository, drive)
+    drive.pages = _moved_feed(PUBLIC_FOLDER)
+    storage = FakeStorage()
+    storage.objects[RAW_KEY] = b"los bytes crudos"
+
+    await build_use_case(drive=drive, repository=repository, writer=writer, storage=storage).run(
+        ORG, DRIVE
+    )
+
+    # El corte SI ocurrio —si no, este test pasaria por no hacer nada— y aun asi
+    # la copia cruda sigue entera.
+    assert writer.chunk_cuts == [SOURCE_ID]
+    assert storage.deleted == []
+    assert storage.objects[RAW_KEY] == b"los bytes crudos"
+    assert writer.rows[SOURCE_ID].storage_key == RAW_KEY
+
+
+@pytest.mark.asyncio
+async def test_losing_folder_attribution_suspends_an_already_ingested_file() -> None:
+    """La regla "se ignora" vale SOLO para archivos nunca trackeados.
+
+    Sacar un documento de la carpeta gobernada y que siga respondiendo consultas
+    indefinidamente es el peor de los dos errores posibles. Su contraparte —un
+    archivo que nunca se trackeo y vive fuera de toda carpeta vinculada se ignora
+    sin dejar estado— la fija `test_drive_sync_ignores_files_outside_any_linked_folder`.
+    """
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    _ingested_file(repository, writer, collection_id=COLLECTION)
+    drive = FakeDrive(
+        files={
+            LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial"),
+            UNLINKED_FOLDER: folder(UNLINKED_FOLDER, "Borradores"),
+        }
+    )
+    drive.pages = _moved_feed(UNLINKED_FOLDER)
+    search = FakeSearch()
+
+    await build_use_case(drive=drive, repository=repository, writer=writer, search=search).run(
+        ORG, DRIVE
+    )
+
+    estado = repository.file_states[(ORG, DRIVE, "f1")]
+    assert estado.state == "suspended"
+    assert estado.suspended_from_collection_id == COLLECTION
+    # Sin destino gobernado, la fila conserva la collection de origen: no hay
+    # ninguna otra a la que apuntar, y la fuente sigue viviendo en esa.
+    assert estado.collection_id == COLLECTION
+    assert writer.chunk_cuts == [SOURCE_ID]
+    assert search.deleted_terms == [(DEFAULT_INDEX, "source_id", SOURCE_ID)]
+
+
+@pytest.mark.asyncio
+async def test_a_move_before_the_first_dispatch_retargets_instead_of_suspending() -> None:
+    """Una fila `pending` que nunca ingirio nada NO tiene que suspender.
+
+    Nunca hubo chunks respondiendo, asi que no hay audiencia equivocada que
+    cortar: la intencion simplemente se re-apunta a la carpeta nueva. Suspender
+    aca dejaria el archivo esperando una accion humana que no hace falta.
+    """
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    repository.file_states[(ORG, DRIVE, "f1")] = DriveFileState(
+        org_id=ORG,
+        drive_id=DRIVE,
+        file_id="f1",
+        collection_id=COLLECTION,
+        state="pending",
+        relative_path="Confidencial/acuerdo.docx",
+        source_id=None,
+    )
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_second_linked_folder(repository, drive)
+    drive.pages = _moved_feed(PUBLIC_FOLDER)
+    drive.files["f1"] = doc("f1", "acuerdo.docx", parent=PUBLIC_FOLDER)
+    drive.content["f1"] = b"contenido"
+    search = FakeSearch()
+
+    await build_use_case(drive=drive, repository=repository, writer=writer, search=search).run(
+        ORG, DRIVE
+    )
+
+    estado = repository.file_states[(ORG, DRIVE, "f1")]
+    assert estado.collection_id == OTHER_COLLECTION
+    assert estado.suspended_from_collection_id is None
+    assert writer.chunk_cuts == []
+    assert search.deleted_terms == []
+    # Y se ingiere normalmente, en la carpeta nueva.
+    assert estado.state == "ingested"
