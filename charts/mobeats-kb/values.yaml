@@ -387,6 +387,37 @@ appConfig:
   # get_settings() is @lru_cache(maxsize=1) in the backend, so a running pod never
   # observes the new value without restarting.
   aggregateGuardEnabled: true
+  # --- Sync de Google Drive (drive-shared-drive-sync, D25) ------------------
+  # Los cinco escalares NO llevan `default` en el template (SCOPED-001 extendido
+  # a enteros: sprig trata `false` y `0` como vacio), asi que ESTOS son los
+  # defaults reales. Borrar una de estas claves no vuelve al default de
+  # settings.py: renderiza "" y el pod muere al arrancar.
+  #
+  # `driveSyncEnabled: false` es la PALANCA DE ROLLBACK de toda la feature y
+  # nace apagada: apagarla devuelve el sistema a la ingesta manual sin revertir
+  # codigo ni migracion. Gatea los DOS disparadores (el cron y el encolado del
+  # PUT del link).
+  driveSyncEnabled: false
+  # El default MUST ser bloquear: con `false`, una carpeta puede quedar
+  # vinculada sin identidad de Drive resuelta -- el estado "vinculado legacy,
+  # no sincronizable" que D13 define para los links previos a la migracion.
+  driveLinkValidationEnforced: true
+  # ESTE 20 SIGUE SIN MEDICION y la tarea 4.6 cerro sin medirlo: el numero que
+  # hace falta es el p95 POR DOCUMENTO de la cadena completa (bajada de Drive,
+  # parseo, chunking y embedding), y ahi manda el embedding, no el sync. Lo
+  # unico fijado por test es la invariante contra `reconcile_stale_after_seconds`
+  # (`test_drive_sync_ceiling_invariant.py`), sobre un p95 SUPUESTO de 60 s.
+  driveSyncMaxInFlight: 20
+  driveSyncMaxAncestorHops: 10
+  driveSyncLockRetries: 5
+  # Identidad de la federacion (WIF). NO es material de clave -- por eso va en
+  # values/ConfigMap y no en un Secret. Vacios = entorno sin cablear, que es un
+  # estado legal: la primera llamada a Drive falla como DriveCredentialError.
+  driveWif:
+    projectNumber: ""
+    poolId: ""
+    providerId: ""
+    serviceAccountEmail: ""
   gcp:
     projectId: ""
     region: "us-central1"

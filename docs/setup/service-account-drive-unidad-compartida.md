@@ -336,6 +336,78 @@ solo puede ampliar el acceso, nunca reducirlo. Con una sola unidad, o todos en T
 anula el sentido de la unidad compartida.
 
 ---
+## Fase 6 — Encender el sync en la plataforma *(Mobeats)*
+
+Las fases anteriores dejan a la service account **pudiendo leer**. Esta fase es la que hace que la
+plataforma efectivamente lea, y son **dos palancas distintas más un paso que no es del chart**.
+
+### 6.1 El paso que NO está en ningún chart: el rol nace `NOLOGIN`
+
+La migración `20260916_0001_..._drive_sync_state` crea el rol `mobeats_drive_sync`
+**`NOLOGIN` y sin password**, a propósito: publicar una credencial que funciona para un rol que
+todavía nadie consume es todo el riesgo y ninguno de los beneficios.
+
+**Mientras no se corra esto, cablear el DSN sólo produce un error de autenticación:**
+
+```sql
+-- contra la base, con un rol que pueda hacer ALTER ROLE (el owner de la migración)
+ALTER ROLE mobeats_drive_sync LOGIN PASSWORD '<password del secrets manager>';
+```
+
+El rol es `NOBYPASSRLS` y su única policy le deja **leer** `drive_sync_cursor` entre tenants (D20).
+No escribe nada: el `LOGIN` no le agrega alcance, sólo le permite conectarse.
+
+### 6.2 Las tres settings de D25 — una por propósito, y no son intercambiables
+
+| Setting | Qué es | Dónde vive | Default |
+|---|---|---|---|
+| `DRIVE_SYNC_ENABLED` | **Política.** Gatea los **dos** disparadores: el cron y el encolado que hace el `PUT` del link | ConfigMap `mobeats-kb-app-config` (`appConfig.driveSyncEnabled`) | `false` |
+| `DRIVE_LINK_VALIDATION_ENFORCED` | Si la verificación del link **bloquea** el guardado o sólo advierte | ConfigMap `mobeats-kb-app-config` (`appConfig.driveLinkValidationEnforced`) | `true` |
+| `DRIVE_SYNC_DATABASE_URL` | **Capacidad**, y de una sola cosa: el barrido cross-tenant de cursores que el cron hace al empezar cada tick | Secret `mobeats-kb-app-secret` (`secrets.driveSync.databaseUrl`, o External Secrets en AWS) | `""` |
+
+**`DRIVE_SYNC_ENABLED` es la palanca de rollback, y el DSN NO lo es.** Vaciar el DSN deja el cron
+inerte pero el `PUT` del link **sigue encolando**, porque encola por Redis y no consulta ningún DSN
+de Postgres. Usar la ausencia del DSN como rollback fue exactamente el medio flag que D20 corrigió.
+
+Con el DSN vacío el cron devuelve `{"status": "disabled"}` y **no falla**: un entorno sin cablear es
+el estado esperado, no un incidente. El precedente es `RECONCILER_DATABASE_URL`, que se comporta
+igual por el mismo motivo (su rol también nace `NOLOGIN`).
+
+Además de esas tres, el chart cablea los techos del motor
+(`DRIVE_SYNC_MAX_IN_FLIGHT`, `DRIVE_SYNC_MAX_ANCESTOR_HOPS`, `DRIVE_SYNC_LOCK_RETRIES`) y la
+identidad de la federación (`DRIVE_WIF_PROJECT_NUMBER`, `DRIVE_WIF_POOL_ID`,
+`DRIVE_WIF_PROVIDER_ID`, `DRIVE_SERVICE_ACCOUNT_EMAIL`). **Ninguno de esos cuatro últimos es
+material de clave** — son identificadores públicos de la federación — y por eso viven en el
+ConfigMap. Si alguna vez aparece algo con forma de clave privada de Drive en el chart, el test
+`test_drive_credentials_never_accept_a_service_account_private_key` se pone rojo.
+
+### 6.3 Orden de magnitud del ritmo — una carpeta grande tarda horas, y está bien
+
+Esto es **aritmética declarada, no una medición**. Sirve para fijar expectativa, no para prometer
+un tiempo.
+
+- El cron corre **cada 15 minutos** (minutos `{5,20,35,50}`, desfasado del janitor).
+- Cada tick despacha a lo sumo `DRIVE_SYNC_MAX_IN_FLIGHT` (hoy **20**) menos lo que ya esté en vuelo.
+- Techo aritmético: **~80 documentos por hora encolados**, y sólo *si el worker drena la cola*.
+
+**El limitante real no es ese techo, es `max_jobs = 1`**: el worker ingiere de a **un** documento
+por vez, para que cada ingesta tenga la CPU entera. El ritmo efectivo es entonces
+`3600 / (segundos por documento)`, y **ese número no está medido** — la tarea 4.6 cerró sin
+medirlo, porque el p95 por documento lo domina el *embedding*, no el sync, y medirlo exige un
+corpus representativo y un servicio de embeddings real.
+
+**Consecuencia operativa: una carpeta de cientos de documentos tarda horas en aparecer completa, y
+eso es el comportamiento correcto, no un cuelgue.** El indicador de la columna *Sincronización*
+muestra `pendiente` mientras tanto. Antes de escalar un "no sincroniza", comparar la cantidad de
+documentos ya sincronizados entre dos ticks: si sube, está drenando.
+
+El **20** también está sin medición. Lo único fijado por test es la invariante contra
+`reconcile_stale_after_seconds` (`tests/unit/test_drive_sync_ceiling_invariant.py`), calculada sobre
+un p95 **supuesto** de 60 s con margen 2×. Cuando exista la medición real se reemplaza ese supuesto
+y el test dice si el 20 sigue siendo legal.
+
+---
+
 
 ## Anexo — Qué NO hacer
 

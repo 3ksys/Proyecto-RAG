@@ -115,6 +115,11 @@ def test_drive_credentials_never_accept_a_service_account_private_key() -> None:
     chart = _REPO_ROOT / "charts" / "mobeats-kb" / "templates"
     mounted = (chart / "worker-deployment.yaml").read_text(encoding="utf-8").lower()
     mounted += (chart / "secrets.yaml").read_text(encoding="utf-8").lower()
+    # `configmaps.yaml` SE SUMO CON LA TAREA 5.9, y no es cosmetico: ese es el
+    # archivo donde el cableado positivo puso la identidad de WIF. Sin esta
+    # linea, la guarda negativa dejaba de mirar exactamente el archivo que el
+    # cableado empezo a tocar -- un `DRIVE_PRIVATE_KEY` ahi habria pasado verde.
+    mounted += (chart / "configmaps.yaml").read_text(encoding="utf-8").lower()
     for marker in _PRIVATE_KEY_MARKERS:
         assert f"drive_{marker}" not in mounted
         assert f"drive-{marker.replace('_', '-')}" not in mounted
