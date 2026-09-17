@@ -48,6 +48,10 @@ LIVE_STATES: tuple[str, ...] = ("pending", "ingested", "suspended", "removed", "
 #: ran ``soft_delete_active_chunks`` + ``delete_by_term``.
 CUT_STATES: tuple[str, ...] = ("removed", "suspended")
 
+#: "It is gone from Drive". Named because two different signals reach it — a 404
+#: and a file found in the bin — and both must write the SAME state.
+REMOVED_STATE = "removed"
+
 
 @dataclass(frozen=True, slots=True)
 class RemovedVerdict:
@@ -72,7 +76,9 @@ class RemovedVerdict:
 
 #: 404 — the file really is gone. The ONLY verdict that authorises the cut, and
 #: even then the raw copy in S3 stays (R2/D8): purging it is a human action.
-GONE = RemovedVerdict(name="gone", next_state="removed", cuts_content=True, defers_the_run=False)
+GONE = RemovedVerdict(
+    name="gone", next_state=REMOVED_STATE, cuts_content=True, defers_the_run=False
+)
 
 #: 403 — we lost READ ACCESS; the content did not disappear. Deleting anything
 #: here destroys a corpus over a permission change (R1). The state is recorded

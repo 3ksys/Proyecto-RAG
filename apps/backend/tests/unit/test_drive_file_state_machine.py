@@ -35,6 +35,7 @@ from mobeats_kb.ports.drive_port import (
     DriveChange,
     DriveCredentialError,
     DriveError,
+    DriveFile,
     DriveNotFound,
     DriveUnavailable,
 )
@@ -43,6 +44,7 @@ from mobeats_kb.ports.drive_sync_repository_port import DriveFileState, DriveFol
 from mobeats_kb.ports.search_port import DEFAULT_INDEX
 from tests.support.drive_sync_doubles import (
     COLLECTION,
+    DOCX_MIME,
     DRIVE,
     LINKED_FOLDER,
     ORG,
@@ -315,6 +317,75 @@ async def test_a_removed_signal_for_a_file_we_never_tracked_writes_nothing() -> 
     assert writer.chunk_cuts == []
     assert search.deleted_terms == []
     assert "get_file" not in drive.call_names()
+
+
+@pytest.mark.asyncio
+async def test_a_removed_signal_whose_file_is_still_readable_is_decided_by_re_attribution() -> None:
+    """La cuarta rama del diagrama 3: `files.get` contesta 200.
+
+    `removed=True` tambien cubre "salio de esta unidad", y en ese caso el archivo
+    se lee perfecto. No hay desaparicion que actuar, pero tampoco sigue estando
+    en la carpeta gobernada: lo decide la re-atribucion, igual que cualquier otro
+    movimiento. Sin esta rama el documento se quedaria `ingested` y respondiendo
+    consultas para siempre.
+    """
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    _ingested_file(repository, writer)
+    drive = FakeDrive(pages=_removed_feed())
+    drive.files["f1"] = doc("f1", "acuerdo.docx", parent=UNLINKED_FOLDER)
+    drive.files[UNLINKED_FOLDER] = folder(UNLINKED_FOLDER, "Otra unidad")
+    search = FakeSearch()
+
+    await build_use_case(drive=drive, repository=repository, writer=writer, search=search).run(
+        ORG, DRIVE
+    )
+
+    estado = repository.file_states[(ORG, DRIVE, "f1")]
+    assert estado.state == "suspended"
+    assert estado.suspended_from_collection_id == COLLECTION
+    assert writer.chunk_cuts == [SOURCE_ID]
+
+
+@pytest.mark.asyncio
+async def test_a_trashed_file_leaves_the_corpus_instead_of_being_reingested() -> None:
+    """Un archivo en la papelera se lee perfecto con `files.get`, y el feed lo
+    reporta como `removed`. Sin mirar `trashed`, la rama de 200 lo re-atribuiria
+    a la MISMA carpeta y lo volveria a ingerir: mandar algo a la papelera lo
+    dejaria en el corpus, que es exactamente al reves de lo que hizo la persona.
+
+    Se trata como el 404 —chunks fuera, copia cruda intacta— y por eso es
+    reversible: sacarlo de la papelera lo devuelve al feed y se reingiere por el
+    camino de siempre.
+    """
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    _ingested_file(repository, writer)
+    drive = FakeDrive(pages=_removed_feed())
+    drive.files["f1"] = DriveFile(
+        file_id="f1",
+        name="acuerdo.docx",
+        mime_type=DOCX_MIME,
+        parents=(LINKED_FOLDER,),
+        trashed=True,
+    )
+    drive.files[LINKED_FOLDER] = folder(LINKED_FOLDER, "Confidencial")
+    storage = FakeStorage()
+    storage.objects[RAW_KEY] = b"los bytes crudos"
+    queue = FakeQueue()
+
+    await build_use_case(
+        drive=drive, repository=repository, writer=writer, storage=storage, queue=queue
+    ).run(ORG, DRIVE)
+
+    assert repository.file_states[(ORG, DRIVE, "f1")].state == "removed"
+    assert writer.chunk_cuts == [SOURCE_ID]
+    assert queue.enqueued == []
+    assert storage.objects[RAW_KEY] == b"los bytes crudos"
 
 
 # --------------------------------------------------------------------------- #

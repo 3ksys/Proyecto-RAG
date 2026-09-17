@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any
 
 from mobeats_kb.application.services.drive_file_transitions import (
     LIVE_STATES,
+    REMOVED_STATE,
     classify_removed_signal,
     hash_to_carry,
     should_lift,
@@ -1069,19 +1070,35 @@ class SyncDriveCorpusUseCase:
             return
 
         try:
-            await self._drive.get_file(file_id)
+            file = await self._drive.get_file(file_id)
         except DriveError as exc:
             await self._apply_removed_verdict(existing, exc)
             return
 
-        # HTTP 200 — the file is still readable, so `removed` meant it left our
-        # scope (moved out of the linked tree, or trashed), not that it vanished.
-        # Re-attribution is what decides, and that is tasks 2.34-2.36.
-        logger.info(
-            "drive_sync_removed_signal_still_readable: file_id=%s org_id=%s",
-            file_id,
-            org_id,
-        )
+        # HTTP 200 — the file is still readable, so `removed` meant it left THIS
+        # corpus, not that it vanished. Two very different reasons, and telling
+        # them apart is what `trashed` is for (no artifact of the cycle norms it,
+        # so the decision is recorded here):
+        #
+        # - IN THE BIN: a person deleted it. It still answers `files.get`, but
+        #   re-attributing it would resolve to the SAME folder and re-ingest it —
+        #   sending something to the bin would keep it in the corpus, the exact
+        #   opposite of what the person did. It is treated as the 404 is, which
+        #   is what makes it reversible: the raw copy stays, and restoring it in
+        #   Drive brings it back through the feed.
+        # - MOVED OUT of the unit: no disappearance to act on, and no longer in
+        #   the governed folder either. Re-attribution decides, exactly as for
+        #   any other move (design, diagram 3, branch `else 200`). Without this
+        #   the document would stay `ingested` and answering queries forever.
+        if file.trashed:
+            await self._cut_chunks(existing)
+            await self._repository.upsert_file_state(replace(existing, state=REMOVED_STATE))
+            logger.info(
+                "drive_sync_file_trashed: file_id=%s sale del corpus; la copia cruda se conserva",
+                file_id,
+            )
+            return
+        await self._record_intention(org_id, drive_id, file)
 
     async def _apply_removed_verdict(self, existing: DriveFileState, error: DriveError) -> None:
         """Act on the three-way verdict, and on exactly one of the three."""
