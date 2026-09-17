@@ -854,6 +854,15 @@ it is fine**. Not named in any artifact.
 **Resolved** with `hash_to_carry`: leaving a `CUT_STATES` state drops the hash. It costs one
 re-export of a document a human explicitly brought back.
 
+> **CORREGIDO por el review 4R (C-7), 2026-09-17.** Ese `CUT_STATES` era una lista NEGRA y le
+> faltaba un estado: `access_lost` es alcanzable DESDE un estado cortado, conserva su
+> `content_hash`, y no hace falta que el archivo se edite — cualquier evento con los mismos bytes
+> exportados (un rename, un re-guardado) bastaba para dejar el documento fuera del retrieval
+> **para siempre** publicando `synced`, que es justo el defecto que este hallazgo decia haber
+> cerrado. `hash_to_carry` es ahora una lista BLANCA de un solo estado: el hash viaja solo desde
+> `ingested`. La leccion reutilizable es la FORMA, no el estado que faltaba — una lista negra de
+> "estados seguros de omitir" falla en la direccion cara.
+
 ### 33. The engine had no way to cut chunks — the "zero new surface" of 2.35 was not achievable
 
 2.35 says the cut goes through `soft_delete_active_chunks` + `delete_by_term`, "mecanismo existente,
