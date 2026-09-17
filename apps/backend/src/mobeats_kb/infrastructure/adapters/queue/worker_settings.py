@@ -52,6 +52,7 @@ from mobeats_kb.api.settings import get_settings
 from mobeats_kb.infrastructure.workers.reconcile_orphaned_sources import (
     reconcile_orphaned_sources,
 )
+from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
 
 logger = logging.getLogger("mobeats_kb.worker")
 
@@ -303,6 +304,32 @@ async def ingest_source(
         source_type=source_type,
         config=config,
         storage_key=storage_key,
+    )
+
+
+async def initial_sync(
+    ctx: dict[str, Any],
+    *,
+    org_id: str,
+    project_ids: list[str],
+    collection_id: str,
+) -> dict[str, Any]:
+    """Sincronizacion inicial de una carpeta recien vinculada.
+
+    EL NOMBRE DE ESTA FUNCION ES EL CONTRATO. `areas.py` encola la cadena
+    `"initial_sync"` (`_INITIAL_SYNC_TASK`) cuando se guarda un link, y arq
+    resuelve las funciones por nombre: un job encolado a un nombre que el worker
+    no conoce se acepta, se guarda y NO CORRE NUNCA, sin warning y sin error.
+    Por eso `test_worker_settings_registers_the_initial_sync_under_the_name_the_api_enqueues`
+    compara los dos lados contra el mismo simbolo en vez de contra un literal.
+
+    El cuerpo vive en `infrastructure/workers/sync_drive.py` por el mismo
+    patron que `ingest_source`: este modulo es el registro, no el motor.
+    """
+    from mobeats_kb.infrastructure.workers.sync_drive import initial_sync as run_initial_sync
+
+    return await run_initial_sync(
+        ctx, org_id=org_id, project_ids=project_ids, collection_id=collection_id
     )
 
 
@@ -592,6 +619,11 @@ class WorkerSettings:
     functions = [
         _make_job_wrapper(ingest_source, _MAX_TRIES),
         _make_job_wrapper(generate_document_stub, _MAX_TRIES),
+        # El wrapper usa `functools.wraps`, asi que `__qualname__` sobrevive y
+        # arq registra esta funcion como `initial_sync` — exactamente el nombre
+        # que `areas.py` encola. Si eso dejara de ser cierto el job se
+        # encolaria a una cola que nadie consume, en silencio.
+        _make_job_wrapper(initial_sync, _MAX_TRIES),
     ]
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
     max_tries: int = _MAX_TRIES
@@ -622,6 +654,28 @@ class WorkerSettings:
     #
     # `timeout` holgado pero acotado: el barrido esta limitado a 500 filas por
     # corrida, asi que 120s alcanza de sobra y evita que un lock lo deje colgado.
+    # Sync de Google Drive, cada 15 minutos, DESFASADO del barrido de arriba.
+    #
+    # `minute={5,20,35,50}` y no `{0,15,30,45}` por `max_jobs = 1`: con los dos
+    # crons en el mismo minuto uno espera al otro, y el que espera es siempre el
+    # mismo. El desfase de 5 minutos no es una optimizacion de latencia, es lo
+    # que evita que el sync herede la latencia del janitor todos los ticks.
+    #
+    # `unique=True` con el mismo motivo que arriba, y con una red debajo: el
+    # lock de la fila del cursor (D21) refuta a la segunda corrida igual. Pero
+    # gastar un tick entero en enterarse es un default peor.
+    #
+    # `max_tries=1`: reintentar un barrido que fallo solo suma carga cuando el
+    # sistema ya esta teniendo un mal momento. El tick siguiente ES el reintento,
+    # y el cursor no avanzo, asi que no se perdio nada.
+    #
+    # `timeout` ES LA COTA DE CUANTO SE PUEDE RETENER EL LOCK DEL CORPUS, y por
+    # eso no es holgado por costumbre: mientras la corrida drena, la transaccion
+    # del lock esta tomada. Sin techo, un `httpx` colgado la retendria
+    # indefinidamente y la inicial de D24 —31 s de presupuesto— nunca entraria.
+    # 600 s deja lugar de sobra para varias paginas de `changes.list` mas las
+    # descargas del despacho, y sigue siendo dos ordenes de magnitud menos que
+    # `reconcile_stale_after_seconds`.
     cron_jobs = [
         cron(
             reconcile_orphaned_sources,
@@ -630,7 +684,15 @@ class WorkerSettings:
             unique=True,
             max_tries=1,
             timeout=120,
-        )
+        ),
+        cron(
+            run_drive_sync,
+            minute={5, 20, 35, 50},
+            run_at_startup=False,
+            unique=True,
+            max_tries=1,
+            timeout=600,
+        ),
     ]
 
     on_startup = _worker_startup

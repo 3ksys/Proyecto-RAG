@@ -306,8 +306,9 @@ class Settings(BaseSettings):
     # (`ArqQueueAdapter`), no por Postgres -- con el DSN vacio el cron quedaba
     # inerte y el alta SEGUIA encolando.
     #
-    # Este clúster (C) agrega las DOS que el `PUT` necesita. `DRIVE_SYNC_DATABASE_URL`
-    # (capacidad del cron) y los techos del motor llegan con el clúster F (2.44).
+    # Las dos que el `PUT` necesita llegaron con el clúster C; los techos del
+    # motor con el D (desviacion D-D1); `DRIVE_SYNC_DATABASE_URL` -- la
+    # capacidad del cron -- con el F (2.44), que es lo unico que 2.44 agrega.
 
     # POLITICA: gatea el cron Y el encolado del PUT. Nace APAGADO -- apagarlo
     # devuelve el sistema a la ingesta manual sin revertir codigo ni migracion
@@ -320,6 +321,29 @@ class Settings(BaseSettings):
     # mismo estado "vinculado legacy, no sincronizable" que D13 ya define para
     # los links preexistentes a esta migracion.
     drive_link_validation_enforced: bool = True
+
+    # CAPACIDAD, y de UNA sola cosa: el barrido cross-tenant de cursores que el
+    # cron hace al empezar cada tick. Conecta como `mobeats_drive_sync`, el
+    # unico rol con la policy angosta de D20 (`drive_sync_read_cursors`).
+    #
+    # VACIO POR DEFECTO, mismo precedente que `reconciler_database_url`: el rol
+    # nace NOLOGIN, asi que un entorno sin cablear es el estado esperado y el
+    # cron se auto-deshabilita en vez de fallar cada quince minutos.
+    #
+    # NO GATEA LA SINCRONIZACION INICIAL, y la distincion es la razon de que
+    # esta setting exista separada de `drive_sync_enabled`: el job inicial
+    # recibe su `org_id` en el payload, asi que no lee cursores de nadie mas y
+    # no tiene nada que pedirle a este rol. Gatearlo aca apagaria el disparador
+    # de baja latencia en todo entorno donde solo la mitad de la API esta
+    # cableada, y la carpeta quedaria `pendiente` esperando a un cron que
+    # tampoco corre.
+    #
+    # CAPACIDAD NO ES POLITICA. Usar la ausencia de este DSN como palanca de
+    # rollback fue exactamente el medio flag de D20: el `PUT` encola por
+    # `ArqQueueAdapter` (Redis) y no consulta ningun DSN de Postgres, asi que
+    # con el DSN vacio el cron quedaba inerte y el alta SEGUIA encolando. La
+    # palanca es `drive_sync_enabled`, que apaga los dos disparadores.
+    drive_sync_database_url: str = ""
 
     # Identidad de la federacion (WIF) que el adapter de Drive usa para
     # impersonar la service account de solo lectura. NINGUNO de estos campos es
