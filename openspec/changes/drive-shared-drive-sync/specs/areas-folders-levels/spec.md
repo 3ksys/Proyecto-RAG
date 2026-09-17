@@ -9,11 +9,23 @@ El blockquote de encabezado de la spec merge (`:6-8`) declara:
 > **Fuera de alcance declarado:** la integración real con Google Drive (adapter, validación del
 > link de UC-A2, detección de cambios, ruta relativa §7.1).
 
-Al archivar este cambio, esas cuatro exclusiones MUST retirarse del encabezado y reemplazarse por un
-puntero a las capabilities que las implementan (`drive-connector`, `drive-sync`) y al requirement
-`put-carpetas-vincula-o-cambia-el-link-de-drive` de `api-endpoints`. Dejar el encabezado como está
+Esas cuatro exclusiones MUST retirarse del encabezado y reemplazarse por un puntero a las
+capabilities que las implementan (`drive-connector`, `drive-sync`) y al requirement
+`put-carpetas-vincula-o-cambia-el-link-de-drive` de `api-endpoints`. Dejar el encabezado como estaba
 convierte en falsa una declaración de alcance que el resto del repo cita — es exactamente el defecto
 de MUST colgado que este delta existe para cerrar.
+
+> **YA APLICADO en la tarea 5.1 de esta misma rama**, no pendiente para el archive. Este delta decía
+> *"al archivar este cambio"* y la tarea 5.1 decía *"retirar del encabezado"*: una contradicción de
+> momento, no de contenido. Se resolvió a favor de 5.1 porque la rama ya lleva la implementación, así
+> que el encabezado viejo era falso **en esta rama**, no sólo después del archive. El archive MUST
+> **verificar** el texto, no volver a aplicarlo: reaplicarlo sobre el encabezado nuevo no encuentra
+> el literal viejo, y un reemplazo que no matchea se ve exactamente igual que uno exitoso.
+>
+> Lo escrito NO nombra rutas de archivo de `openspec/specs/drive-connector/` ni
+> `openspec/specs/drive-sync/`, que no existen hasta el archive: nombra las **capabilities** y el
+> cambio que las trae. Un puntero a un archivo inexistente habría sido la misma referencia colgada
+> que este delta viene a cerrar.
 
 La frase *"Las 3 carpetas se crean **sin vincular**, que §1 declara estado válido"* **se conserva**:
 sigue siendo verdadera y el requirement `carpeta-sin-vincular-no-es-estado-de-error` sigue vigente

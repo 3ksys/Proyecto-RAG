@@ -3,9 +3,15 @@
 > **Capability nueva.** No existe spec previo, así que este archivo es un spec completo, no un
 > delta. Trazabilidad: `docs/requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md`
 > §1 (modelo y reglas), UC-A1/A2/A3, §3 (niveles fijos, alias), §6.3.4 y §6.5.6.
-> **Fuera de alcance declarado:** la integración real con Google Drive (adapter, validación del
-> link de UC-A2, detección de cambios, ruta relativa §7.1). Las 3 carpetas se crean **sin
-> vincular**, que §1 declara estado válido.
+> **Qué de Google Drive NO vive acá:** el adapter, la validación del link de UC-A2, la detección
+> de cambios y la ruta relativa §7.1. **Ya no son exclusiones de alcance del producto** — las
+> implementan las capabilities `drive-connector` y `drive-sync`, y el requirement
+> `put-carpetas-vincula-o-cambia-el-link-de-drive` de `api-endpoints`. Las tres llegan con el
+> cambio `drive-shared-drive-sync`, que además agrega acá el requirement
+> `una-carpeta-vinculada-tiene-identidad-de-drive-resuelta`. Dejar el texto anterior convertía en
+> falsa una declaración de alcance que el resto del repo cita.
+> Las 3 carpetas se crean **sin vincular**, que §1 declara estado válido: eso **sigue siendo
+> verdadero** y `carpeta-sin-vincular-no-es-estado-de-error` sigue vigente sin cambios.
 >
 > **Producido al archivar `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07).
 > Copia literal del delta de origen `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/areas-folders-levels/spec.md`:
