@@ -1495,3 +1495,237 @@ what proves the suite ran.
   Drive failure class added later degrades to the generic copy in silence.
 - `.claude/settings.local.json` and `openspec/metrics/sdd-cycle-times.jsonl` remain modified and OUT
   of scope for this agent — **commit or stash them BEFORE `review-start`**.
+---
+
+# Batch 7 — phase 4 (4.1 – 4.8): verification, measurement and the gates
+
+Phase 4 is not construction. Three units write the integration tests that were
+missing, one measures, one mutates and three run gates. **86 / 94 checkboxes are
+now `[x]`; the 8 open ones are all phase 5.**
+
+**Mode**: Strict TDD where a RED existed — and one of them was a REAL red that
+exposed a production deadlock (finding 61). The rest is verification over code
+that already shipped, so falsifiability was proven by MUTATION and each such
+test says so in its own docstring. **Delivery**: `single-pr` with
+`size:exception`, unchanged. **Branch**: `feat/drive-shared-drive-sync`. Nothing
+pushed, no PR.
+**Docker**: 28.1.1, verified with `docker version` (never by ports). Every
+integration run used `KB_REQUIRE_INTEGRATION=1`.
+
+## Commits
+
+| Commit | Units | What |
+|---|---|---|
+| `c3f6787` | (finding 61) | the drain deadlocked against its own corpus lock |
+| `63446c2` | 4.1 | the sync state is read from the backend with the client disconnected |
+| `8937e63` | 4.3 | the PUT of the link against the Drive HOST, not against a port double |
+| `c59f70f` | 4.2 | the lift, in both directions and against real retrieval |
+| `20cc486` | 4.4, 4.6 | the two numbers this cycle could NOT measure, said as such |
+| `da932e3` | 4.5 + checkboxes | the 503 has no text witness, and the test now says so |
+
+## Unit by unit
+
+| Unit | State | Evidence |
+|---|---|---|
+| 4.1 | **done** | `tests/integration/test_drive_sync_status_endpoint.py` — 2 passed in 16.49s |
+| 4.2 | **done** | `tests/integration/test_drive_suspension_lift_retrieval.py` — 2 passed in 75.44s, real Postgres + real OpenSearch |
+| 4.3 | **done** | 2 tests appended to `test_areas_write_surface.py` — the whole file: 48 passed |
+| 4.4 | **done (as a LABEL, not as evidence)** | `openspec/changes/.../specs/drive-connector/spec.md` — R3 resolved in the negative |
+| 4.5 | **done** | 5 mutation rounds, all killed BY ASSERTION, all reverted with `cp` and md5-verified |
+| 4.6 | **done (verdict: NOT MEASURED)** | and the three dangling "gets calibrated in 4.6" instructions corrected |
+| 4.7 | **done** | full suite once — the exact numbers are below |
+| 4.8 | **done** | every static gate + `task ci:validate` + the five transversal guards |
+
+## 4.7 — the full suite, once, exact
+
+```
+docker version                      -> 28.1.1 (never checked by ports)
+
+BACKEND unit, minus the two ceiling files
+  uv run pytest tests/unit --no-cov -p no:randomly
+      --ignore=tests/unit/test_json_memory_ceiling.py
+      --ignore=tests/unit/test_xlsx_memory_ceiling.py
+  -> 1863 passed, 28 warnings in 157.08s (2:37)
+
+BACKEND the two ceiling files, paid once
+  uv run pytest tests/unit/test_json_memory_ceiling.py
+                tests/unit/test_xlsx_memory_ceiling.py --no-cov
+  -> 15 passed in 908.42s (15:08)
+     slowest single test: 327.54s (test_formula_only_at_cap_workbook_...)
+
+BACKEND integration, ALL of it
+  KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration --no-cov
+  -> 749 passed, 1 skipped, 52 warnings in 424.69s (7:04)
+
+FRONTEND (run alone, never concurrent with the backend)
+  npm run test  -> run 1: 153 files / 1311 tests, EXIT 0  <- REJECTED, see finding 62
+                -> run 2: 164 files passed (164), 1621 passed | 2 skipped (1623), 283.80s
+  npm run typecheck -> exit 0
+  npm run lint      -> No ESLint warnings or errors
+  the five transversal guards, explicitly:
+      token-ledger, text-field, token-contrast, no-light-mode-tokens,
+      no-viewport-height-in-app-shell-pages -> 5 files, 43 tests, all passed
+```
+
+**Backend total: 2627 passed, 0 failed, 1 skipped.** The single skip is
+`test_opensearch_span_appears_for_lexical_search`, an AUTHOR-declared
+`@pytest.mark.skip` (no OTel auto-instrumentor for `opensearch-py` on PyPI), not
+a missing-infrastructure skip — which is what `KB_REQUIRE_INTEGRATION=1` would
+have turned into an error. The 2 frontend skips are the pre-existing `it.skip`
+in `ChatPanel.test.tsx`.
+
+## 4.8 — static gates, exact
+
+```
+ruff check .          -> All checks passed!
+ruff format --check . -> 420 files already formatted
+mypy src/             -> Success: no issues found in 193 source files
+lint-imports          -> Contracts: 3 kept, 0 broken
+task ci:validate      -> exit 0
+    OK: script items are strings in 8 files
+    OK: each job's K8S_MINOR follows the cluster (1.35)
+    metrics health --strict -> OK, no row past the cut-off date is non-compliant
+    check-spec-citations    -> 1136 typed citations, 48 unresolved, NONE new
+```
+
+**`# type: ignore` displacement check**: the four `# type: ignore[arg-type]` of
+`api/settings.py` live at `:1398-1470`, well below this batch's edit at `:374`.
+They shifted by the inserted lines but stayed attached to their own statements,
+and `mypy` Success is the executable proof — that is the check, not reading the
+diff.
+
+## 4.5 — mutation, at the END, against the code that ships
+
+Protocol per round: backup RE-TAKEN immediately before the round, md5 verified
+before AND after, revert with `cp` (never `git checkout --`). Every round died
+**by assertion**; none died of a syntax or collection error, so the exit code is
+informative here rather than ambiguous.
+
+| # | File (md5 before = after) | Mutation | Result |
+|---|---|---|---|
+| 1 | `drive_file_transitions.py` `8f36ade7…` | a 403 verdict returns `GONE` instead of `ACCESS_LOST` | `2 failed, 55 passed` — a permission change would have been recorded as a deletion |
+| 2 | `drive_file_transitions.py` `8f36ade7…` | `should_suspend` always returns `False` | `6 failed, 53 passed` — incl. BOTH new 4.2 integration tests |
+| 3 | `sync_drive_corpus.py` `d6601995…` | the lift resolves WITH the cache (`use_cache=True`) | `3 failed, 56 passed` — the 2.37 unit test and BOTH 4.2 tests |
+| 4 | `api/schemas/sources.py` `ea615b45…` | `ingestion_error` loses to `synced`/`pending` | `3 failed, 16 passed` — incl. 4.1's five-state test |
+| 5 | `http_drive_adapter.py` `cc03b274…` | 5xx no longer maps to `DriveUnavailable` | the ENDPOINT test **survived** — see finding 64; the adapter unit test killed it (`1 failed, 21 passed`) |
+
+Round 3 is the one that matters most in this cycle: it is the executable proof
+that the automatic lift re-resolves against the API, because with the cache
+poisoned the two round-trip tests go red the moment the guard is removed.
+
+## New findings (61 – 66)
+
+61. **THE DRAIN DEADLOCKED AGAINST ITS OWN CORPUS LOCK. Production bug, fixed in
+    `c3f6787`.** `acquire_corpus_lock` takes the cursor row with `FOR UPDATE` and
+    keeps that transaction open for the whole drain; `_drain` then calls
+    `advance_cursor` — an `UPDATE` of that same row — while still holding it. On
+    a second connection that `UPDATE` waits for a lock its own caller will not
+    release until the `UPDATE` returns. The run blocks against itself until
+    `idle_in_transaction_session_timeout` (15 min) kills the holder, **and the
+    cursor never advances**, so the corpus re-reads the same changes forever.
+    Nothing caught it because EVERY engine test runs against
+    `FakeSyncRepository`, which has no locks: a double without the database's
+    property cannot reproduce a database deadlock. It surfaced the first time a
+    test wired the real engine to real Postgres, which is what 4.1 is.
+    RED observed: `TimeoutError` at 15s. Fix: the write travels on the
+    connection that already holds the row, which also makes the advance atomic
+    with the release. `create_cursor_if_absent` — the other cursor write the
+    engine makes under the lock (`_take_start_token`) — is covered by the same
+    change and its own regression test.
+62. **THE FRONTEND SUITE REPORTED EXIT 0 WITH 11 FILES THAT NEVER STARTED.**
+    Run 1: `153 passed (153)` files, `1311 passed`, exit 0 — against the known
+    `164 / 1623`. The output carried `Vitest caught 11 unhandled errors`, every
+    one of them `[vitest-pool]: Failed to start forks worker ... Timeout waiting
+    for worker to respond`. **It was NOT concurrent with the backend suite**,
+    which is new information relative to the gotcha already written down: the
+    repo's note blames backend concurrency, and this run had none. What caught
+    it was the FILE COUNT, exactly as the note says. Run 2, alone and unchanged,
+    gave `164 / 1621 + 2 skipped`. **A frontend run is only evidence if the file
+    count is checked; the exit code is not evidence.**
+63. **The five user-facing messages of `_DRIVE_ERROR_RESPONSES` never reach the
+    Admin.** `_http_exception_handler` (`api/error_handlers.py:277-290`) NEVER
+    forwards an `HTTPException`'s `detail`; it substitutes a per-status
+    whitelist and falls back to the title. Neither 422 nor 503 is in `_TITLES`
+    or in `_GENERIC_HTTP_DETAIL`, so all five arrive as
+    `{"title": "HTTP Error", "detail": "HTTP Error"}`. The 422-vs-503 split the
+    router's own docstring calls "not cosmetic" survives — as the STATUS CODE —
+    but "la carpeta no existe", "la SA no tiene acceso", "el link no es un link
+    de Drive" and "la credencial falló" collapse into one body. The suppression
+    is deliberate (do not leak internals) and no spec scenario asserts those
+    strings, so this is REPORTED, not fixed: what the Admin may see is a product
+    decision. Today the message column of `_DRIVE_ERROR_RESPONSES` has exactly
+    one consumer, the log.
+64. **An endpoint-level assertion could not tell "5xx classified" from "unknown
+    error caught by the fail-closed default".** Both produce 503, because
+    `_drive_error_response`'s fallback is also 503. Found by mutation round 5,
+    which the endpoint test SURVIVED. Not a coverage hole —
+    `tests/unit/test_drive_adapter.py` kills that mutant — but the endpoint test
+    was promising more than it could deliver, so the claim was rewritten to what
+    it can observe (status + no raw Drive diagnostic in the body) with the limit
+    named in place.
+65. **`OpenSearchSearchAdapter` has no `close`/`aclose`.** Every test that builds
+    one leaks an `aiohttp` ClientSession, and the suite prints
+    `ERROR asyncio Unclosed client session` after the run finishes. Harmless for
+    correctness (the process is ending) and it predates this batch, but it means
+    no caller can release the connector deterministically — including production
+    code, if it ever needs to.
+66. **Two runs of the SAME integration file stalled >10 min in fixture setup
+    while other Postgres test processes/containers were alive; a third, run
+    alone, took 16s (9.31s of it setup).** The stall was invisible in the output
+    file because pytest block-buffers stdout when it is redirected —
+    `PYTHONUNBUFFERED=1` is what made progress observable, and is now used for
+    every run in this batch. Consistent with the repo's "do not run heavy suites
+    concurrently" rule, extended: it applies to two POSTGRES-backed pytest
+    processes too, not only to frontend-vs-backend.
+
+## Declared deviations (batch 7)
+
+- **D-P4.1 — a production fix inside phase 4, which is nominally verification.**
+  Finding 61 is a deadlock that makes the cron non-functional; leaving it for
+  phase 5 would have meant knowingly shipping a sync engine that cannot advance
+  its cursor. It is committed separately (`c3f6787`) with its own regression
+  tests, so its rollback boundary is independent of every test-only commit.
+- **D-P4.2 — 4.1 and 4.3 had no RED.** The behaviour shipped in clusters D–G.
+  Each affected test says so in its own docstring and the falsifiability is
+  proven by the 4.5 mutation rounds, not asserted.
+- **D-P4.3 — 4.3 added a 5xx case beyond the task's literal text** ("un link
+  inaccesible"). A 404 and a 5xx take different branches of the same translation
+  and land on different status codes; testing only one leaves the branch that
+  decides "your link is bad" vs "we could not check" unexercised at the HTTP
+  boundary.
+- **D-P4.4 — 4.2 uses `_MovableDrive`, a local double, instead of
+  `tests/support/drive_sync_doubles.FakeDrive`.** The shared double consumes its
+  page list and cannot re-parent a file, which is the event this test has to
+  produce three times. It is NOT a second definition of the port's behaviour for
+  the engine's unit tests — it only serves this file's structural moves.
+- **D-P4.5 — 4.2 also asserts the LEXICAL half.** The task names the semantic
+  query; the cut has two halves and the OpenSearch one has no RLS, so a failure
+  there leaves the document answering BM25 with everything else claiming it left
+  retrieval.
+
+## Risks carried into phase 5
+
+- **5.9 is still open and still load-bearing.** The chart has no Drive settings
+  and `DRIVE_SYNC_DATABASE_URL` gates the cron's capability, so a deploy today
+  produces a worker whose Drive cron disables itself on every tick **with the
+  suite green**. Finding 61 is the same family and was fixable here; this one is
+  not — it is phase 5's.
+- **`mobeats_drive_sync` still ships NOLOGIN** and nobody documented the
+  `ALTER ROLE ... LOGIN PASSWORD`. The integration fixtures grant it explicitly
+  against a throwaway container, which keeps the asymmetry with production
+  visible rather than accidental.
+- **No test builds `_ProductionRuntime` for real.** The cron's policy is still
+  proven against a fake runtime. A smoke test expecting `DriveCredentialError`
+  with the credential unwired would close it cheaply, and no task names it.
+- **R3 stands, now as a definitive label**: `files.export` is not exercised
+  against the real API. Task 4.4 wrote the label; what closes the risk is a
+  Google Doc in the test unit, not code.
+- **`DRIVE_SYNC_MAX_IN_FLIGHT = 20` stands unmeasured**, and task 4.6 closed
+  without measuring it. The invariant against `reconcile_stale_after_seconds` is
+  the only thing pinned, and it rests on an ASSUMED p95 of 60 s.
+- **Findings 63 and 65 are reported, not fixed.** 63 is a product decision about
+  what the Admin may see; 65 predates this cycle.
+- `.claude/settings.local.json` and `openspec/metrics/sdd-cycle-times.jsonl`
+  remain modified and OUT of scope for this agent — **commit or stash them
+  BEFORE `review-start`**. `commit-guard --change drive-shared-drive-sync
+  --range dev..HEAD` reports exactly that pair and nothing else.
