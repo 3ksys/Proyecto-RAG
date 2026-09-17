@@ -49,6 +49,10 @@ from mobeats_kb.api.dependencies import (
     get_queue_port,
 )
 from mobeats_kb.api.settings import get_settings
+from mobeats_kb.infrastructure.adapters.drive.http_drive_adapter import (
+    DRIVE_API_HOST,
+    HttpDriveAdapter,
+)
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.drive_port import (
@@ -1756,3 +1760,128 @@ def test_get_area_detail_unknown_area_returns_404(make_client: Any) -> None:
     client = make_client((_MANAGE_AREAS,))
     resp = client.get(f"/areas/{uuid.uuid4()}", headers=_BEARER)
     assert resp.status_code == 404, f"Expected 404, got {resp.status_code}: {resp.text}"
+
+
+# ---------------------------------------------------------------------------
+# drive-shared-drive-sync, task 4.3 — el PUT contra el HOST de Drive
+#
+# Todo lo de arriba inyecta ``_FakeDrivePort``: un doble del PUERTO, que por
+# construccion decide el veredicto ANTES de que exista un status HTTP. La
+# cadena que ningun test ejercita entera es la otra:
+#
+#     HTTP 404/403/5xx  ->  HttpDriveAdapter._translate  ->  DriveError tipado
+#                       ->  _DRIVE_ERROR_RESPONSES        ->  422 / 503
+#                       ->  la fila de `collections`
+#
+# Un doble del port no puede cubrirla porque empieza despues del primer paso.
+# Con ``pytest-httpx`` el adapter REAL sale a ``www.googleapis.com`` y lo unico
+# simulado es la respuesta, que es exactamente el borde que no controlamos.
+# ---------------------------------------------------------------------------
+
+
+class _StubDriveCredentials:
+    """Token fijo. La federacion WIF tiene su propia suite y no es lo que 4.3 mide."""
+
+    async def access_token(self) -> str:
+        return "ya29.stub-token"
+
+
+def _drive_files_url(folder_id: str) -> str:
+    """La URL EXACTA que el adapter construye, incluidos sus dos query params.
+
+    Se escribe entera a proposito: si el adapter dejara de mandar
+    ``supportsAllDrives`` —el flag sin el cual una unidad compartida responde
+    404— este match dejaria de aplicar y el test fallaria, que es justo lo que
+    se quiere que pase.
+    """
+    return (
+        f"https://{DRIVE_API_HOST}/drive/v3/files/{folder_id}"
+        "?supportsAllDrives=true&fields=id%2CdriveId%2Cname%2CmimeType"
+    )
+
+
+@pytest.mark.httpx_mock(assert_all_responses_were_requested=True)
+def test_put_folder_link_over_http_leaves_no_linked_row_when_drive_answers_404(
+    make_client: Any, owner_engine: AsyncEngine, httpx_mock: Any
+) -> None:
+    """spec api-endpoints: ``un link inaccesible para la service account NO se guarda``.
+
+    Misma propiedad que ``test_put_folder_link_rejects_a_link_the_service_account
+    _cannot_read``, un piso mas abajo: aca el 404 es un STATUS HTTP real que el
+    adapter tiene que traducir, no un tipo de excepcion que el test eligio.
+    """
+    folder_id = "carpetaQueNoExiste"
+    httpx_mock.add_response(
+        url=_drive_files_url(folder_id),
+        status_code=404,
+        json={"error": {"code": 404, "message": "File not found"}},
+    )
+
+    client = make_client(
+        (_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT),
+        drive=HttpDriveAdapter(_StubDriveCredentials()),
+    )
+    area = client.post("/areas", json={"name": "Http 404"}, headers=_BEARER).json()
+
+    resp = client.put(
+        f"/areas/{area['id']}/folders/C/link",
+        json={"drive_link": f"https://drive.google.com/drive/folders/{folder_id}"},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+    detail = client.get(f"/areas/{area['id']}", headers=_BEARER).json()
+    folder = next(f for f in detail["folders"] if f["sensitivity"] == "confidencial")
+    assert folder["linked"] is False, "un 404 de Drive MUST NOT dejar la fila vinculada"
+    assert folder["drive_link"] is None
+
+    row = _read_folder_row(owner_engine, folder["id"])
+    assert row.drive_link is None
+    assert row.drive_id is None and row.drive_folder_id is None
+    assert row.drive_link_verified_at is None
+    # `pendiente` significa "vinculada y esperando el listado". Escribirlo sobre
+    # una carpeta que NO quedo vinculada le daria al cron una carpeta que
+    # atender y al Admin un estado que no corresponde a nada.
+    assert row.drive_sync_state is None
+
+
+@pytest.mark.httpx_mock(assert_all_responses_were_requested=True)
+def test_put_folder_link_over_http_answers_503_and_leaves_no_row_when_drive_is_down(
+    make_client: Any, owner_engine: AsyncEngine, httpx_mock: Any
+) -> None:
+    """Un 5xx es INDETERMINADO: 503, nunca 422 (``_DRIVE_ERROR_RESPONSES``).
+
+    La distincion solo es observable extremo a extremo: el adapter la produce
+    (``_translate``: 429 y >=500 -> ``DriveUnavailable``) y el router la
+    traduce. Decirle 422 al Admin lo manda a revisar un link que probablemente
+    este perfecto, y ademas la carpeta tampoco queda vinculada — las dos mitades
+    importan, asi que las dos se asertan.
+    """
+    folder_id = "carpetaConDriveCaido"
+    httpx_mock.add_response(
+        url=_drive_files_url(folder_id),
+        status_code=503,
+        json={"error": {"code": 503, "message": "Backend Error"}},
+    )
+
+    client = make_client(
+        (_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT),
+        drive=HttpDriveAdapter(_StubDriveCredentials()),
+    )
+    area = client.post("/areas", json={"name": "Http 503"}, headers=_BEARER).json()
+
+    resp = client.put(
+        f"/areas/{area['id']}/folders/C/link",
+        json={"drive_link": f"https://drive.google.com/drive/folders/{folder_id}"},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 503, f"Expected 503, got {resp.status_code}: {resp.text}"
+    detail = client.get(f"/areas/{area['id']}", headers=_BEARER).json()
+    folder = next(f for f in detail["folders"] if f["sensitivity"] == "confidencial")
+    assert folder["linked"] is False, "un Drive caido MUST NOT dejar la fila vinculada"
+
+    row = _read_folder_row(owner_engine, folder["id"])
+    assert row.drive_link is None
+    assert row.drive_id is None and row.drive_folder_id is None
+    assert row.drive_sync_state is None
