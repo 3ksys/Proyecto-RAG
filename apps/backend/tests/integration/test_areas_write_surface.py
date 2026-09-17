@@ -1877,6 +1877,28 @@ def test_put_folder_link_over_http_answers_503_and_leaves_no_row_when_drive_is_d
     )
 
     assert resp.status_code == 503, f"Expected 503, got {resp.status_code}: {resp.text}"
+    # LO QUE ESTE TEST **NO** PUEDE AFIRMAR, y conviene decirlo donde se lee.
+    #
+    # Mutando la rama 5xx de `_translate` (ronda 5 de la tarea 4.5) este endpoint
+    # SIGUE contestando 503: `_drive_error_response` cae a 503 tambien para un
+    # `DriveError` que nadie clasifico, asi que el status no distingue "5xx bien
+    # clasificado" de "error desconocido atrapado por el respaldo". Quien mata
+    # esa mutacion es `tests/unit/test_drive_adapter.py`
+    # (`..._translates_http_status_into_a_typed_domain_error[503-DriveUnavailable]`).
+    #
+    # El texto tampoco sirve de testigo: `_http_exception_handler` NUNCA reenvia
+    # el `detail` de una `HTTPException` —lo reemplaza por una tabla blanca por
+    # status— y ni 422 ni 503 figuran en esa tabla, asi que los CINCO mensajes de
+    # `_DRIVE_ERROR_RESPONSES` llegan al Admin como `"HTTP Error"`. Es deliberado
+    # (no filtrar internals) y esta reportado como hallazgo 63, no se arregla aca.
+    #
+    # Lo que si es observable y es un MUST: la respuesta NO lleva diagnostico
+    # crudo de Drive.
+    body = resp.json()
+    assert "Backend Error" not in resp.text, (
+        "el diagnostico crudo de Drive nunca viaja al cliente (design §RBAC)"
+    )
+    assert body["status"] == 503, body
     detail = client.get(f"/areas/{area['id']}", headers=_BEARER).json()
     folder = next(f for f in detail["folders"] if f["sensitivity"] == "confidencial")
     assert folder["linked"] is False, "un Drive caido MUST NOT dejar la fila vinculada"
