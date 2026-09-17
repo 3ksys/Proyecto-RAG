@@ -105,9 +105,22 @@ Los archivos nativos de Google (Documentos, Hojas de cálculo, Presentaciones) M
 binaria directa. Un MIME nativo sin mapeo de export definido MUST marcarse como no soportado y
 registrar la fuente como fallida con motivo explícito, nunca ingerirse vacía.
 
-> **Evidencia declarada (R3):** la unidad de prueba no contenía nativos de Google al momento de
-> escribir este spec. Si no hay un Google Doc real antes de apply, estos escenarios se entregan
-> contra un doble de contrato y el camino queda declarado **no ejercitado contra la API real**.
+> **R3 — RÓTULO DEFINITIVO, resuelto en la tarea 4.4: `files.export` NO ESTÁ EJERCITADO CONTRA LA
+> API REAL DE DRIVE.**
+>
+> La unidad de prueba de Tekiio no contenía ningún nativo de Google en todo el ciclo, así que la
+> condición que este bloque dejaba abierta ("si no hay un Google Doc real antes de apply") se
+> resolvió por la negativa. Los dos escenarios de abajo se entregan contra un **doble de contrato**
+> (`tests/unit/test_sync_drive_corpus.py`, `FakeDrive.export`), y eso prueba que el motor **elige**
+> exportar y **cómo** clasifica un MIME sin mapeo — nunca que la llamada real a `files.export`
+> devuelva lo que el mapeo asume, ni que un export grande caiga en `DriveExportTooLarge` donde el
+> adapter lo espera.
+>
+> **Un doble NO es evidencia de integración, y esta unidad no se marca como verificada contra la
+> API por el hecho de que sus tests estén en verde.** Lo que falta es un archivo, no código: subir
+> un Google Doc a la unidad compartida y volver a correr los dos escenarios contra el conector
+> real. Hasta entonces, el riesgo vive y está declarado acá, que es el único lugar donde un lector
+> del requirement lo va a encontrar.
 
 #### Scenario: un Google Doc se exporta en vez de descargarse
 

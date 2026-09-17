@@ -371,10 +371,23 @@ class Settings(BaseSettings):
     # el tick siguiente agrega mas sobre una cola que no drenó y R5 vuelve por
     # la puerta de atras.
     #
-    # EL 20 ES SIN MEDICION y se calibra en la tarea 4.6. Lo que si esta fijado
-    # por test es la INVARIANTE que tiene que seguir cumpliendo contra
-    # `reconcile_stale_after_seconds`
-    # (`tests/unit/test_drive_sync_ceiling_invariant.py`), no el valor.
+    # EL 20 SIGUE SIN MEDICION, Y LA TAREA 4.6 CERRO SIN MEDIRLO.
+    #
+    # No es un olvido: el numero que hace falta es el p95 del tiempo POR
+    # DOCUMENTO de la cadena completa -- bajada real de Drive, parseo, chunking
+    # y EMBEDDING --, y el costo ahi lo domina el embedding, no el sync.
+    # Medirlo exige la unidad de prueba de Tekiio con un corpus representativo y
+    # el worker apuntando a un servicio de embeddings real; ninguna de las dos
+    # cosas existio en este ciclo (la unidad ni siquiera tenia nativos de
+    # Google, ver R3). Medirlo con `FakeDrive` y un embedding determinista daria
+    # un numero que no describe nada, y una autoestimacion es indistinguible de
+    # una medicion para quien lea este archivo despues.
+    #
+    # Lo que SI esta fijado por test es la INVARIANTE que el valor tiene que
+    # seguir cumpliendo contra `reconcile_stale_after_seconds`
+    # (`tests/unit/test_drive_sync_ceiling_invariant.py`), calculada sobre un
+    # p95 SUPUESTO de 60 s con margen 2x. Cuando exista la medicion, se
+    # reemplaza ahi el supuesto y el test dice si este 20 sigue siendo legal.
     drive_sync_max_in_flight: int = 20
 
     # Techo de saltos de la resolucion de ancestros, y tambien de profundidad

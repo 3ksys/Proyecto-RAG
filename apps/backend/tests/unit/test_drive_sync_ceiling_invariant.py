@@ -1,11 +1,13 @@
 """Unit: la INVARIANTE de D16 entre el techo de cola y la ventana del janitor.
 
 Este test NO fija el valor correcto de `DRIVE_SYNC_MAX_IN_FLIGHT`. El default
-**20 es sin medición** y se calibra en la tarea 4.6, con el p95 real de la
-primera corrida contra la unidad de prueba. Lo que fija es la RELACIÓN que los
-dos números tienen que seguir cumpliendo, de modo que mover cualquiera de los
-dos —el techo hacia arriba, o la ventana del janitor hacia abajo— haga fallar
-algo en vez de reabrir R5 en silencio.
+**20 sigue sin medición**: la tarea 4.6 cerró SIN medirlo, porque el número que
+hace falta es el p95 del tiempo por documento de la cadena completa —bajada real
+de Drive, parseo, chunking y embedding— y no hubo unidad de prueba con un corpus
+representativo ni un servicio de embeddings real contra el cual correrla. Lo que
+este test fija es la RELACIÓN que los dos números tienen que seguir cumpliendo,
+de modo que mover cualquiera de los dos —el techo hacia arriba, o la ventana del
+janitor hacia abajo— haga fallar algo en vez de reabrir R5 en silencio.
 
 POR QUÉ LA INVARIANTE ES ÉSA
 -----------------------------
@@ -28,9 +30,11 @@ from __future__ import annotations
 from mobeats_kb.api.settings import Settings
 
 #: Segundos por documento que el design usa en §R5 para su propia cuenta
-#: ("con un p de 60 s eso ocurre a partir de la fila ~120"). NO ES UNA MEDICIÓN:
-#: la medición es la tarea 4.6 y, cuando exista, este número se reemplaza por el
-#: p95 observado y el test se vuelve a correr contra él.
+#: ("con un p de 60 s eso ocurre a partir de la fila ~120"). NO ES UNA MEDICIÓN,
+#: y al cierre de la tarea 4.6 SIGUE sin serlo. Cuando exista una medición real
+#: —un corpus representativo en la unidad de prueba, con el worker apuntando a
+#: un servicio de embeddings real— este número se reemplaza por el p95 observado
+#: y el test dice si el techo vigente sigue siendo legal.
 ASSUMED_P95_SECONDS = 60
 
 #: La mitad de la ventana. Margen explícito, por lo de arriba.
@@ -48,7 +52,8 @@ def test_drive_sync_in_flight_ceiling_stays_below_the_janitor_staleness_window()
         f"{ASSUMED_P95_SECONDS}s deja la última fila esperando {worst_case_wait}s, que ya no cabe "
         f"en {janitor_budget}s (la mitad de reconcile_stale_after_seconds="
         f"{settings.reconcile_stale_after_seconds}). Una fuente sana terminaría reconciliada como "
-        "huérfana. Bajá el techo, subí la ventana, o medí el p95 real (tarea 4.6) y actualizá "
+        "huérfana. Bajá el techo, subí la ventana, o medí el p95 real (sigue sin medir) y "
+        "actualizá "
         "ASSUMED_P95_SECONDS con el número medido."
     )
 

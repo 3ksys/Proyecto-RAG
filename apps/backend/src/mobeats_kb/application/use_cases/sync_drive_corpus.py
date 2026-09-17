@@ -209,9 +209,14 @@ class SyncDriveCorpusUseCase:
             retrieval. The two directions are not symmetric.
         storage: raw bucket.
         raw_bucket: the bucket name the raw copy lands in.
-        max_in_flight: D16's ceiling. Default 20 is UNMEASURED and gets
-            calibrated in task 4.6; the invariant it has to satisfy is pinned by
-            ``test_drive_sync_in_flight_ceiling_stays_below_the_janitor_staleness_window``.
+        max_in_flight: D16's ceiling. Default 20 is STILL UNMEASURED — task 4.6
+            closed WITHOUT measuring it, because the quantity needed is the p95
+            of the whole per-document chain (real Drive fetch, parse, chunk and
+            EMBED) and no representative corpus was available. See the comment
+            on ``drive_sync_max_in_flight`` in ``api/settings.py``. The invariant
+            it has to satisfy is pinned by
+            ``test_drive_sync_in_flight_ceiling_stays_below_the_janitor_staleness_window``,
+            against an ASSUMED p95.
         max_ancestor_hops: depth bound of the ancestor walk, so a cycle or a
             pathological hierarchy cannot hang a run.
         lock_retries: how many times the initial sync retries against a held
