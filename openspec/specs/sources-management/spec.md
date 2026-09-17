@@ -634,7 +634,7 @@ WRITE — `org_admin`, `project_manager`, `analyst`, `qa` — y cuál no — `vi
   **incondicionalmente**: ni la página, ni la barra de filtros, ni `NewAreaSourceModal` consultan
   `useCan`. O sea que este requirement hoy lo satisface **únicamente código muerto**.
   **No es un agujero de seguridad**: el backend exige el mismo permiso nombrado en `POST /sources`
-  (`api/routers/sources.py:142` y `:634`), así que un usuario sin él recibe 403. Pero el cuerpo
+  (`api/routers/sources.py:145` y `:686`), así que un usuario sin él recibe 403. Pero el cuerpo
   normativo de arriba llama a ese 403 *"defensa adicional"* — el gate de UI es el contrato
   primario. El síntoma vivido es que el usuario ve el botón, llena el formulario y recién ahí se
   come el 403. **Diferido por decisión del usuario (2026-09-07)**: implementar el gate es un

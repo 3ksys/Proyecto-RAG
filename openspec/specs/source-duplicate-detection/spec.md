@@ -120,9 +120,9 @@ protección existente contra la carrera de borrado.
 La sobrescritura MUST rechazarse (degradando a solo-sufijo) cuando el `source_type` entrante
 difiere del `source_type` almacenado de la fuente en conflicto. La sobrescritura MUST
 autorizarse con `require("gestionar_fuentes_propias")` —el mismo gate que crear/subir, porque el
-overwrite corre dentro de `upload_source` (`api/routers/sources.py:634`, rama `is_overwrite` en
+overwrite corre dentro de `upload_source` (`api/routers/sources.py:686`, rama `is_overwrite` en
 `:874`/`:907`)— y MUST NOT exigir el sujeto Admin, que es el gate de `delete_source`
-(`api/routers/sources.py:1132`). Es una decisión deliberada y documentada: sobrescribir vuelve el
+(`api/routers/sources.py:1184`). Es una decisión deliberada y documentada: sobrescribir vuelve el
 contenido anterior inalcanzable por todo camino normal de servicio para un Miembro, mitigado
 porque los chunks viejos quedan solo soft-deleteados (nunca `DELETE FROM chunks`) y el objeto S3
 original se conserva (versionado de bucket).

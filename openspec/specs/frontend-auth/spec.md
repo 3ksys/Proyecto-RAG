@@ -382,7 +382,7 @@ está RETIRADO — ver [RETIRADO](#retirado-silent-renew-antes-del-vencimiento) 
 > **Agregado en la pasada de specs del bloque 5.** Ningun delta de este cambio tocaba este
 > requirement, y la unidad 2b.4 lo falsifico de frente: exigia poblar
 > `authStore.claims.project_ids`/`roles` desde `GET /me`, y los dos campos se retiraron de la
-> respuesta de identidad Y del tipo `Claims` (`apps/frontend/types/api.ts:320-361`, verificado por
+> respuesta de identidad Y del tipo `Claims` (`apps/frontend/types/api.ts:337-378`, verificado por
 > lectura). Sin este bloque, al archivar queda un MUST que ningun codigo puede satisfacer — la
 > septima instancia de la clase MUST-colgado que `CLAUDE.md` cuenta.
 

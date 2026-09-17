@@ -175,7 +175,7 @@ por defecto).
 (Renamed from `post-projects-sources` — ADR-040 rename-restante, task 3.5. Reason and migration:
 see `openspec/changes/adr-040-rename-restante/specs/api-endpoints/spec.md`.)
 
-`POST /collections/{collection_id}/sources` MUST validar el payload (nombre, `config`), autorizar con `require("gestionar_fuentes_propias")` (`api/routers/sources.py:142`; previamente `Action.WRITE`), persistir la `Source`, encolar el job de ingesta, y retornar HTTP 201 con `{"source_id": "...", "job_id": "...", "status": "queued"}`. El endpoint es el **entregable central de B3**.
+`POST /collections/{collection_id}/sources` MUST validar el payload (nombre, `config`), autorizar con `require("gestionar_fuentes_propias")` (`api/routers/sources.py:145`; previamente `Action.WRITE`), persistir la `Source`, encolar el job de ingesta, y retornar HTTP 201 con `{"source_id": "...", "job_id": "...", "status": "queued"}`. El endpoint es el **entregable central de B3**.
 
 > **Reconciliado con design §2.1 (B3.2):** el código devuelve **201** (no 202) con `{source_id, job_id, status}` (no `status_url`). El planning original decía 202/status_url; la decisión-gate G materializada en el design fija 201/status. La persistencia real de la `Source` y el encolado real se cablean en Fase 6 (cola) y Fase 9/10 (tabla); en B3.2 el endpoint fija el contrato con `QueuePort` (stub) inyectado.
 
@@ -526,7 +526,7 @@ Un `collection_id` que no corresponde a ninguna colección de la que el usuario 
 
 ### Requirement: multipart-upload-manual-source
 
-`POST /collections/{collection_id}/sources/upload` MUST accept a `multipart/form-data` body (`name`, `content_type`, `file`) for the `manual` source type, authorizing with `require("gestionar_fuentes_propias")` (`api/routers/sources.py:634`; previously `Action.WRITE`). Body size MUST be capped at `upload_max_bytes` (env-configurable, default 26,214,400 bytes), enforced by bounded reading of the request body — a declared `Content-Length` MUST NOT be trusted as authority over the bytes actually consumed. On success it MUST store the file, create the source (`status: "queued"`), enqueue ingestion, and return HTTP 201 `{source_id, job_id, status}`. `content_type` MUST be validated against the parser registry, never a hardcoded list.
+`POST /collections/{collection_id}/sources/upload` MUST accept a `multipart/form-data` body (`name`, `content_type`, `file`) for the `manual` source type, authorizing with `require("gestionar_fuentes_propias")` (`api/routers/sources.py:686`; previously `Action.WRITE`). Body size MUST be capped at `upload_max_bytes` (env-configurable, default 26,214,400 bytes), enforced by bounded reading of the request body — a declared `Content-Length` MUST NOT be trusted as authority over the bytes actually consumed. On success it MUST store the file, create the source (`status: "queued"`), enqueue ingestion, and return HTTP 201 `{source_id, job_id, status}`. `content_type` MUST be validated against the parser registry, never a hardcoded list.
 
 #### Scenario: supported file type uploads and enqueues successfully
 
@@ -622,7 +622,7 @@ fuente ya borrada MUST devolver 204 también y MUST re-ejecutar ambas purgas (ca
 de recuperación). Un id de fuente no visible para el llamante MUST devolver 404. Una falla de
 purga posterior al commit de base MUST aflorar como error no-2xx, nunca como un 204 silencioso.
 (Previously: el cuerpo de este requirement exigía *"un permiso nombrado de borrado de fuentes"*,
-contradiciendo a su propia nota de abajo y al código — `api/routers/sources.py:1132` usa
+contradiciendo a su propia nota de abajo y al código — `api/routers/sources.py:1184` usa
 `require_admin_subject()`. Se resolvió 2026-09-08 a favor de la nota y del código.)
 (Previously: exigía `Action.DELETE`, *"held only by `org_admin` and `project_manager`"*, y
 rechazaba explícitamente a los roles con solo `Action.WRITE` — `analyst`, `qa`.)
@@ -630,7 +630,7 @@ rechazaba explícitamente a los roles con solo `Action.WRITE` — `analyst`, `qa
 > **Nombre del requirement desactualizado — deuda declarada (2026-09-08).** La clave
 > `delete-source-action-delete-tier` nombra un eje (`Action.DELETE`) que ya no existe. NO se
 > renombra en este lote —que es sólo markdown— porque la clave está citada desde ocho lugares
-> vivos fuera de él: `api/routers/sources.py:1144`, `application/services/rbac.py:137`,
+> vivos fuera de él: `api/routers/sources.py:1196`, `application/services/rbac.py:137`,
 > `tests/integration/test_delete_source_endpoint.py:13,376`,
 > `tests/unit/test_destructive_route_authorization.py:119`, `lib/api/useDeleteSource.ts:36`,
 > `tests/unit/lib/api/useDeleteSource.test.ts:11`, `conversation-endpoints/spec.md:982` y
@@ -702,7 +702,7 @@ Once `text/markdown` is registered in the parser registry, `POST /collections/{c
 ### Requirement: supported-formats-endpoint
 
 `GET /collections/{collection_id}/sources/formats` MUST authorize with plain `require()` — authentication plus membership of the collection in the caller's resolved set, and NO named permission — and return `200 {formats: [{content_type, label, extensions}], max_bytes}`. The `formats` list MUST be derived from the parser registry — it MUST NOT be hardcoded in this endpoint or duplicated from any other list, so adding a supported format elsewhere requires no change here.
-(Previously: exigía `Action.READ`; el gate real nunca fue un tier de acción sino la pertenencia de la colección — `api/routers/sources.py:506`.)
+(Previously: exigía `Action.READ`; el gate real nunca fue un tier de acción sino la pertenencia de la colección — `api/routers/sources.py:558`.)
 
 #### Scenario: authenticated read returns the current registry-backed list
 
