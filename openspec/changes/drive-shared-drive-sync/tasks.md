@@ -294,7 +294,7 @@ unidad). Orden = orden de dependencia; **A y B pueden correr en paralelo**, el r
 - [x] 2.26 **(RED/GREEN)** Export de nativos (D18): Docs→DOCX, Sheets→XLSX, Slides→PDF; el resto `unsupported`. `test_google_native_file_is_exported_not_downloaded`, `test_unmapped_native_mime_fails_the_source_instead_of_ingesting_empty`. **⚠ R3: ver 4.4 antes de marcar esta unidad como hecha.**
 - [x] 2.27 **(RED/GREEN)** `reingestion`: `test_drive_sync_content_change_reingests_the_same_source_id`, `test_drive_rename_updates_the_existing_source_instead_of_creating_one`, `test_drive_sync_reingestion_performs_no_physical_delete`. Correspondencia por **`file_id`**, nunca por nombre.
 - [x] 2.28 **(RED/GREEN)** `source-duplicate-detection`: `test_sync_matches_by_file_id_and_skips_name_duplicate_detection`, `test_sync_name_collision_resolves_by_suffix_without_confirmation`, `test_sync_never_overwrites_a_manual_source`. **Sobrescritura prohibida en todos los casos.**
-- [ ] 2.29 **(RED/GREEN)** `test_manual_source_survives_a_full_drive_sync_run` y `test_manual_upload_still_works_in_a_drive_linked_collection`. El motor opera **solo** sobre filas de origen Drive.
+- [x] 2.29 **(RED/GREEN)** `test_manual_source_survives_a_full_drive_sync_run` y `test_manual_upload_still_works_in_a_drive_linked_collection`. El motor opera **solo** sobre filas de origen Drive.
 
 ### 2.C Máquina de estados y retención (clúster E — depende de 2.11 y 2.18)
 

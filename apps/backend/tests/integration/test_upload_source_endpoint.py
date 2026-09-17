@@ -1460,3 +1460,73 @@ def test_overwrite_resolves_to_the_rows_canonical_id_on_success() -> None:
     alias = canonical_id.replace("-", "").upper()
     resolved = resolve_overwrite_target(conflicting, alias)
     assert resolved == canonical_id
+
+
+# ---------------------------------------------------------------------------
+# drive-sync 2.29: la subida manual NO se rompe en una collection vinculada
+# ---------------------------------------------------------------------------
+
+
+async def test_manual_upload_still_works_in_a_drive_linked_collection(
+    upload_client: Any, app_conn: AsyncConnection
+) -> None:
+    """spec `drive-sync` §el-sync-opera-solo-sobre-fuentes-de-origen-drive.
+
+    ES UNA GUARDA, NO UN DRIVER, y queda declarado: no tuvo ciclo RED porque el
+    motor de sync vive aguas arriba de este endpoint y no lo toca. Justamente por
+    eso hace falta el test — la afirmacion "la subida manual sigue funcionando en
+    una collection vinculada" no la verifica ningun test del motor, y el unico
+    lugar donde puede fallar es este camino HTTP.
+
+    Las cuatro columnas de Drive en `collections` son ADITIVAS (D13): "sin
+    vincular", "vinculado legacy" y "vinculada y activa" son los tres estados
+    validos de la misma tabla, y ninguno es una precondicion del alta manual.
+    """
+    linked = {
+        "drive_id": "0AFdriveManual",
+        "drive_folder_id": "folder-vinculada",
+        "drive_sync_state": "activa",
+    }
+    async with app_conn.begin():
+        await _set_org(app_conn, _ORG_ID)
+        await app_conn.execute(
+            sa.text(
+                "UPDATE collections SET drive_link = :l, drive_id = :d, "
+                "drive_folder_id = :f, drive_link_verified_at = now(), "
+                "drive_sync_state = :s WHERE id = CAST(:c AS uuid)"
+            ),
+            {
+                "l": "https://drive.google.com/drive/folders/folder-vinculada",
+                "d": linked["drive_id"],
+                "f": linked["drive_folder_id"],
+                "s": linked["drive_sync_state"],
+                "c": _PROJECT_ID,
+            },
+        )
+
+    try:
+        client, storage, queue = upload_client
+        resp = _upload(client, filename="subida-a-mano.txt")
+
+        assert resp.status_code == 201, resp.text
+        body = resp.json()
+        row = await _fetch_source_row(app_conn, body["source_id"])
+        assert row is not None
+        assert row._mapping["status"] == "queued"
+        assert len(queue.calls) == 1
+        assert queue.calls[0]["payload"]["source_type"] == "manual"
+        assert storage.keys_in(_RAW_BUCKET), "los bytes crudos aterrizaron igual"
+    finally:
+        # El estado vinculado es de este test y no del modulo: dejarlo puesto
+        # haria que el orden de ejecucion decidiera con que fixture corre el
+        # siguiente, que es la clase de acoplamiento que despues nadie encuentra.
+        async with app_conn.begin():
+            await _set_org(app_conn, _ORG_ID)
+            await app_conn.execute(
+                sa.text(
+                    "UPDATE collections SET drive_link = NULL, drive_id = NULL, "
+                    "drive_folder_id = NULL, drive_link_verified_at = NULL, "
+                    "drive_sync_state = NULL WHERE id = CAST(:c AS uuid)"
+                ),
+                {"c": _PROJECT_ID},
+            )
