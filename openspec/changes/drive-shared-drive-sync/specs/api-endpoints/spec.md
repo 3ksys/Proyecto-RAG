@@ -83,12 +83,18 @@ string no vacío sin ninguna llamada de red.)
   (`test_areas_write_surface.py`) — comparte propiedad con
   `test_put_folder_link_rejects_an_unknown_sensitivity`
 
-> **Scenario retirado en este ciclo:** *"no valida accesibilidad de Drive — declarado, no un bug"*
-> (`api-endpoints/spec.md:1520-1526`). Su verificador
-> `test_put_folder_link_does_not_call_drive_to_validate_the_link` **existe y está vivo** en
-> `apps/backend/tests/integration/test_areas_write_surface.py:845` — la anotación "a crear" del spec
-> estaba rancia. El apply MUST **invertirlo o borrarlo**; dejarlo verde significa que el link sigue
-> sin validarse. Es trabajo real, no una nota de documentación.
+> **Scenario retirado en este ciclo, YA EJECUTADO:** *"no valida accesibilidad de Drive — declarado,
+> no un bug"* ya no existe en `openspec/specs/api-endpoints/spec.md` (verificado: cero ocurrencias).
+> Su verificador `test_put_folder_link_does_not_call_drive_to_validate_the_link` **fue invertido**, no
+> borrado: hoy es `test_put_folder_link_calls_drive_to_validate_the_link`
+> (`apps/backend/tests/integration/test_areas_write_surface.py`), y su propio docstring registra de
+> dónde viene. Dejarlo verde con el nombre viejo habría significado que el link sigue sin validarse.
+>
+> **Repuntado en la tarea 5.3.** Este bloque citaba el scenario y su verificador por **número de
+> línea**, y las dos coordenadas quedaron inválidas por las ediciones de este mismo ciclo sin dejar
+> de **parecer** válidas. Se reescriben por nombre de símbolo y se borran los números: un renombre
+> se grepea, un corrimiento de líneas no deja nada que grepear — y conservar la coordenada vieja
+> "como registro" reintroduce exactamente el objeto que este repunte vino a sacar.
 
 ## ADDED Requirements
 

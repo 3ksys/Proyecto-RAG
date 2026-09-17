@@ -131,7 +131,8 @@ original se conserva (versionado de bucket).
 requirement quiere expresar sigue existiendo**; sólo cambió de eje: hoy es **permiso nombrado vs.
 sujeto Admin**, no un orden entre acciones. El **nombre** de este requirement
 —`overwrite-mismo-tipo-y-tier-write`— quedó viejo por lo mismo, pero NO se renombra en este lote,
-que es sólo markdown: la clave está citada desde `tests/integration/test_upload_source_endpoint.py:699`,
+que es sólo markdown: la clave está citada desde el docstring de `test_cross_source_type_conflict_offers_suffix_only`
+(`tests/integration/test_upload_source_endpoint.py`),
 y renombrar acá fabricaría una referencia colgada.)
 
 #### Scenario: un Miembro con `gestionar_fuentes_propias` puede confirmar overwrite sin ser Admin

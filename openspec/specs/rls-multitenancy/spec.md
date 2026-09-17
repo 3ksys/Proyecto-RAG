@@ -65,7 +65,7 @@ datos productivos.
 - **GIVEN** las migraciones aplicadas
 - **WHEN** se consulta el catálogo de tablas
 - **THEN** `SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename IN ('project_roles','projects')` retorna `0`
-- _Verificación pytest:_ `test_legacy_project_tables_are_gone` (`test_rls_multitenancy.py:312`) — test EXISTENTE
+- _Verificación pytest:_ `test_legacy_project_tables_are_gone` (`test_rls_multitenancy.py`) — test EXISTENTE
 
 #### Scenario: estructura de users coincide con la entidad User del dominio
 
@@ -79,7 +79,7 @@ datos productivos.
 - **GIVEN** la tabla `collections` creada por la migración de rename
 - **WHEN** se inspecciona su DDL
 - **THEN** tiene `id UUID`, `org_id UUID NOT NULL`, `area_id UUID NULL` con FK compuesta `(area_id, org_id)`, y la clave compuesta `(id, org_id)` que sostiene las FKs compuestas de las tablas hijas
-- _Verificación pytest:_ `test_collections_table_schema` (`test_rls_multitenancy.py:394`) — test EXISTENTE (hereda la intención de `test_project_roles_table_schema`, que se retira)
+- _Verificación pytest:_ `test_collections_table_schema` (`test_rls_multitenancy.py`) — test EXISTENTE (hereda la intención de `test_project_roles_table_schema`, que se retira)
 
 ### Requirement: politicas-rls-por-org-y-coleccion
 
@@ -112,7 +112,7 @@ policy (`tenant_isolation_projects` → `tenant_isolation_collections`).
 - **AND** sesión con `SET app.current_org_id = 'org-1'`
 - **WHEN** se ejecuta `SELECT id FROM collections` con el rol de app
 - **THEN** retorna las 2 collections de `org-1` y NO la de `org-2`
-- _Verificación pytest:_ `test_rls_collections_filtered_by_org_id` (`test_rls_multitenancy.py:734`) — test EXISTENTE (reapuntado desde `test_rls_projects_filtered_by_org_id`)
+- _Verificación pytest:_ `test_rls_collections_filtered_by_org_id` (`test_rls_multitenancy.py`) — test EXISTENTE (reapuntado desde `test_rls_projects_filtered_by_org_id`)
 
 ### Requirement: app-conecta-sin-bypassrls
 
@@ -133,7 +133,7 @@ aplican a todas las queries de la app, cerrando el vector de fuga de R7.
 - **GIVEN** el esquema de base de datos creado
 - **WHEN** se consulta el owner de las tablas
 - **THEN** `SELECT tableowner FROM pg_tables WHERE tablename IN ('orgs','users','collections','level_area_access')` retorna, para las 4, un owner diferente al rol de app `mobeats_app`
-- _Verificación pytest:_ `test_table_owner_is_not_app_role` (`test_rls_multitenancy.py:691`) — test EXISTENTE, ya modificado. El conjunto NO puede incluir `role_grants`: la unidad 2b.4 dropea esa tabla en este mismo delta, y una aserción de conjunto sobre una tabla inexistente se pone roja sin que nada esté mal. El tercer nombre lo hereda `level_area_access`, y `orgs` entra porque es la otra tabla de tenant que este módulo cubre
+- _Verificación pytest:_ `test_table_owner_is_not_app_role` (`test_rls_multitenancy.py`) — test EXISTENTE, ya modificado. El conjunto NO puede incluir `role_grants`: la unidad 2b.4 dropea esa tabla en este mismo delta, y una aserción de conjunto sobre una tabla inexistente se pone roja sin que nada esté mal. El tercer nombre lo hereda `level_area_access`, y `orgs` entra porque es la otra tabla de tenant que este módulo cubre
 
 ### Requirement: propagacion-de-tenant-desde-claims
 
@@ -186,7 +186,7 @@ ponga rojo al relajarla a una FK simple.
 - **WHEN** se hace JOIN de `users` con `area_levels` por `users.level_id = area_levels.id`
 - **THEN** el resultado incluye SOLO la fila de `org-1` y NO la de `org-2`
 - **AND** el sembrado de la fila negativa MUST correr bajo el GUC de `org-2` y MUST aseverar que afectó exactamente 1 fila: bajo el GUC de `org-1` la propia RLS lo filtraría en silencio, y el escenario volvería a pasar por correlación del fixture (todos los usuarios sin Nivel salvo el de `org-1`) en vez de por aislamiento
-- _Verificación pytest:_ `test_cross_tenant_join_isolation` (`test_rls_multitenancy.py:802`) — test EXISTENTE. Su segundo salto NO va a `level_area_access`: esa tabla no tiene `user_id` (su sujeto es un Nivel o la marca Admin), así que el JOIN por `user_id` no es expresable sobre ella. El eje que el modelo nuevo SÍ tiene es `users.level_id → area_levels.id`, que son dos tablas de tenant con dos políticas independientes: la misma propiedad, expresable
+- _Verificación pytest:_ `test_cross_tenant_join_isolation` (`test_rls_multitenancy.py`) — test EXISTENTE. Su segundo salto NO va a `level_area_access`: esa tabla no tiene `user_id` (su sujeto es un Nivel o la marca Admin), así que el JOIN por `user_id` no es expresable sobre ella. El eje que el modelo nuevo SÍ tiene es `users.level_id → area_levels.id`, que son dos tablas de tenant con dos políticas independientes: la misma propiedad, expresable
 
 #### Scenario: un grant no puede referenciar el sujeto de otra org (vector CRITICAL)
 
@@ -294,7 +294,7 @@ personal), `project_conversations` y `conversation_shares`.
 - **AND** sesión con `SET app.current_org_id = 'org-1'`
 - **WHEN** se ejecuta `SELECT * FROM level_area_access` con el rol de app
 - **THEN** retorna SOLO las filas de `org-1`
-- _Verificación pytest:_ `test_rls_level_area_access_filtered_by_org` (`test_rls_multitenancy.py:746`) — test EXISTENTE. Es el SEGUNDO salto del reapuntado (Decisión 4): `test_rls_project_roles_filtered_by_org` → `test_rls_role_grants_filtered_by_org` (PR1) → este nombre en PR2b, cuando la unidad 2b.4 **dropea `role_grants`**. El escenario no podía quedarse en `role_grants`: este mismo delta borra la tabla, así que un MUST sobre ella sería un contrato vivo sobre un sujeto inexistente
+- _Verificación pytest:_ `test_rls_level_area_access_filtered_by_org` (`test_rls_multitenancy.py`) — test EXISTENTE. Es el SEGUNDO salto del reapuntado (Decisión 4): `test_rls_project_roles_filtered_by_org` → `test_rls_role_grants_filtered_by_org` (PR1) → este nombre en PR2b, cuando la unidad 2b.4 **dropea `role_grants`**. El escenario no podía quedarse en `role_grants`: este mismo delta borra la tabla, así que un MUST sobre ella sería un contrato vivo sobre un sujeto inexistente
 
 #### Scenario: ninguna FK nueva hacia una tabla de tenant es simple
 

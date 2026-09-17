@@ -328,9 +328,9 @@ SigNoz Cloud, el collector exporta a un endpoint externo).
 - _Verificacion_: grep positivo (collector) y grep negativo (signoz)
 
 > **DESVIACIÓN CONOCIDA (registrada al archivar):** el perfil full ya NO cumple la tabla de
-> arriba. `charts/mobeats-kb/values-local.yaml:326` tiene `observability.enabled: false` y
-> `charts/mobeats-kb/values-local.yaml:333` tiene `otelCollector.enabled: false`, mientras la tabla
-> exige `true` en ambos para `values-local.yaml` (full). `values-local.yaml:349` sí mantiene
+> arriba. `charts/mobeats-kb/values-local.yaml` tiene `observability.enabled: false` y
+> `charts/mobeats-kb/values-local.yaml` tiene `otelCollector.enabled: false`, mientras la tabla
+> exige `true` en ambos para `values-local.yaml` (full). `values-local.yaml` sí mantiene
 > `signoz.enabled: true`. El propio archivo de values documenta el motivo en un comentario: con
 > `observability.enabled: true` y sin collector desplegado, el exporter OTLP del api reintenta
 > contra un Service inexistente (`mobeats-kb-otel-collector:4317`) y degrada el pod hasta
@@ -381,9 +381,9 @@ verificarse y reemplazarse por las versiones estables vigentes al ejecutar F0
   validacion manual del semver
 
 > **DESVIACIÓN CONOCIDA (registrada al archivar):** la regla `never latest` se cumple (el tag sigue
-> pineado), pero el pin ya no resuelve. `charts/mobeats-kb/values.yaml:239-240` fija
+> pineado), pero el pin ya no resuelve. `charts/mobeats-kb/values.yaml` (bloque `otelCollector.image`) fija
 > `repository: otel/opentelemetry-collector-contrib` con `tag: "0.115.0"` (Docker Hub); el mismo par
-> repository/tag se repite en `values-local.yaml:335-336`, `values-local-minimal.yaml:220-221` y
+> repository/tag se repite en `values-local.yaml`, `values-local-minimal.yaml` y
 > `values-aws.yaml:133-134`.
 >
 > `docs/architecture/estado-actual.md:569` registra que la imagen del collector migró a **GHCR** y

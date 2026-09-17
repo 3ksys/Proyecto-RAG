@@ -117,7 +117,7 @@ nivel de módulo porque `configure_otel` también vive ahí, no dentro de un hoo
 
 `infrastructure/adapters/queue/worker_settings.py` MUST invocar `configure_logging(settings.log_level)`
 dentro de `_worker_startup(ctx)`, ANTES de la invocación existente a `configure_otel`
-(`worker_settings.py:347`) y antes de construir cualquier adapter (redis_pool, sessionmaker,
+(en `_worker_startup`, `worker_settings.py`) y antes de construir cualquier adapter (redis_pool, sessionmaker,
 LLMAdapter, EmbeddingAdapter, etc.). MUST NOT modificar la lógica existente del startup —
 solo agregar la llamada al inicio, por delante de `configure_otel`.
 

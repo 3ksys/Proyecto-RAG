@@ -186,7 +186,7 @@ see `openspec/changes/adr-040-rename-restante/specs/api-endpoints/spec.md`.)
 - **WHEN** se hace `POST /collections/proj-1/sources`
 - **THEN** la response es HTTP 201
 - **AND** el body contiene `source_id` (UUID), `job_id` (str), `status` (str)
-- _Verificación pytest:_ `test_post_sources_analyst_returns_201` (`tests/integration/test_api_endpoints.py:492`) — assert `status_code == 201`; assert `"source_id" in body`. (Previously: citaba `test_post_sources_valid_returns_201`, que no existe.)
+- _Verificación pytest:_ `test_post_sources_analyst_returns_201` (`tests/integration/test_api_endpoints.py`) — assert `status_code == 201`; assert `"source_id" in body`. (Previously: citaba `test_post_sources_valid_returns_201`, que no existe.)
 
 #### Scenario: POST /collections/{id}/sources sin auth retorna 401
 
