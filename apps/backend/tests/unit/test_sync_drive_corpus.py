@@ -10,7 +10,10 @@ Lo que NO se cubre acá, declarado para que no se lea como omisión:
 - La clasificación 404/403/indeterminado y la suspensión por movimiento son el
   clúster E (2.30-2.39). El motor deja dos costuras explícitas y este archivo
   verifica que hoy NO actúan sobre el contenido.
-- El cron, sus settings y el lock real de Postgres son el clúster F (2.40-2.46).
+- El cron y sus settings viven en `test_drive_sync_worker.py`, y el lock real de
+  Postgres en `test_drive_sync_repository.py` (clúster F, 2.40-2.46). Acá el
+  lock es un doble, así que lo que se fija es CUÁNDO se toma y cuándo se suelta,
+  nunca que excluya de verdad.
 """
 
 from __future__ import annotations

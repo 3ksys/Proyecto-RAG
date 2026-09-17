@@ -4,6 +4,9 @@ This module defines:
   - WorkerSettings: arq worker configuration class
   - ingest_source:  STUB job function (Fase 6 scope only — real E2E is Fase 10/B3.7)
   - generate_document_stub: STUB job function
+  - initial_sync: sincronizacion inicial de una carpeta de Drive recien
+    vinculada. El nombre es el contrato con `areas.py`, que lo encola por
+    cadena; el cuerpo vive en `infrastructure/workers/sync_drive.py`
   - make_dead_letter_on_job_failure: dead-letter helper (used internally by wrapper)
   - _make_job_wrapper: factory that wraps job functions with dead-letter logic (design §4.2)
   - _worker_startup / _worker_shutdown: lifecycle hooks
