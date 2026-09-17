@@ -18,6 +18,9 @@ definicion de "asi se comporta la base", libre de divergir sin que nada lo note.
 
 from __future__ import annotations
 
+import hashlib
+from dataclasses import replace
+
 import pytest
 
 from mobeats_kb.application.services.drive_file_transitions import (
@@ -35,7 +38,7 @@ from mobeats_kb.ports.drive_port import (
     DriveNotFound,
     DriveUnavailable,
 )
-from mobeats_kb.ports.drive_sync_repository_port import DriveFileState
+from mobeats_kb.ports.drive_sync_repository_port import DriveFileState, DriveFolderMapping
 from mobeats_kb.ports.search_port import DEFAULT_INDEX
 from tests.support.drive_sync_doubles import (
     COLLECTION,
@@ -119,6 +122,8 @@ def test_an_unclassified_drive_error_defaults_to_undetermined() -> None:
 # --------------------------------------------------------------------------- #
 
 SOURCE_ID = "44444444-4444-4444-4444-444444444444"
+#: Una tercera collection, para el caso "volvio, pero a otra carpeta".
+THIRD_COLLECTION = "55555555-5555-5555-5555-555555555555"
 RAW_KEY = f"{ORG}/{SOURCE_ID}/acuerdo.docx"
 
 
@@ -507,3 +512,152 @@ async def test_a_move_before_the_first_dispatch_retargets_instead_of_suspending(
     assert search.deleted_terms == []
     # Y se ingiere normalmente, en la carpeta nueva.
     assert estado.state == "ingested"
+
+
+# --------------------------------------------------------------------------- #
+# 2.37 / 2.38 — el levantado, y su unica precondicion
+# --------------------------------------------------------------------------- #
+
+SUBFOLDER = "folder-contratos"
+
+
+@pytest.mark.asyncio
+async def test_suspension_lift_re_resolves_ancestors_against_the_api_not_the_cache() -> None:
+    """D26: un `drive_folder_map` rancio es la UNICA forma de sobre-exponer que existe.
+
+    El escenario es exactamente el que describe el diseno: la subcarpeta fue
+    re-parentada bajo otra sensibilidad y el mapa todavia la resuelve a la
+    collection vieja. Leyendo el cache, la atribucion "coincide" con la
+    collection de la que salieron los chunks y el levantado restituiria como
+    Publico interno un documento que hoy vive en Confidencial.
+
+    Por eso el test no mira que puerto se llamo: mira el RESULTADO, que es lo
+    unico que distingue las dos implementaciones.
+    """
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)  # LINKED_FOLDER (Confidencial) -> COLLECTION
+    writer = FakeSourceWriter()
+    # Los chunks se ingirieron bajo la collection PUBLICA, y la fila esta
+    # suspendida esperando volver a ella.
+    _ingested_file(
+        repository,
+        writer,
+        collection_id=COLLECTION,
+        state="suspended",
+        suspended_from=OTHER_COLLECTION,
+    )
+    # El MAPA miente: dice que la subcarpeta resuelve a la collection publica y
+    # que ahi termina la cadena.
+    repository.folder_map[(ORG, SUBFOLDER)] = DriveFolderMapping(
+        org_id=ORG,
+        folder_id=SUBFOLDER,
+        collection_id=OTHER_COLLECTION,
+        parent_folder_id=None,
+    )
+    # La VERDAD: la subcarpeta cuelga de la carpeta Confidencial.
+    drive = FakeDrive(
+        files={
+            SUBFOLDER: folder(SUBFOLDER, "Contratos", parent=LINKED_FOLDER),
+            LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial"),
+        }
+    )
+    drive.pages = _moved_feed(SUBFOLDER)
+    # El archivo y sus bytes existen: si la implementacion leyera el cache,
+    # levantaria y llegaria hasta el final del despacho, y lo que la atrapa es la
+    # ASERCION de abajo y no un KeyError del doble.
+    drive.files["f1"] = doc("f1", "acuerdo.docx", parent=SUBFOLDER)
+    drive.content["f1"] = b"el acuerdo"
+    queue = FakeQueue()
+
+    await build_use_case(drive=drive, repository=repository, writer=writer, queue=queue).run(
+        ORG, DRIVE
+    )
+
+    estado = repository.file_states[(ORG, DRIVE, "f1")]
+    assert estado.state == "suspended"
+    assert estado.suspended_from_collection_id == OTHER_COLLECTION
+    assert queue.enqueued == []
+    assert writer.repoint_attempts == []
+
+
+@pytest.mark.asyncio
+async def test_suspension_lift_reingests_through_the_ordinary_path() -> None:
+    """D26: volver el archivo a su carpeta original levanta la suspension sola.
+
+    Y lo hace como REINGESTA, no como undelete. La asercion que separa las dos
+    implementaciones es la del encolado CON EL HASH INTACTO: los bytes no
+    cambiaron, asi que una fila que conservara su `content_hash` caeria en la
+    rama "mismo contenido, no hay nada que hacer" del despacho, quedaria
+    `ingested` y dejaria el documento fuera del retrieval para siempre — sin que
+    ningun estado lo diga.
+    """
+    contenido = b"el acuerdo, sin un byte de diferencia"
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    _ingested_file(
+        repository,
+        writer,
+        collection_id=OTHER_COLLECTION,
+        state="suspended",
+        suspended_from=COLLECTION,
+    )
+    repository.file_states[(ORG, DRIVE, "f1")] = replace(
+        repository.file_states[(ORG, DRIVE, "f1")],
+        content_hash=hashlib.sha256(contenido).hexdigest(),
+    )
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    drive.pages = _moved_feed(LINKED_FOLDER)
+    drive.files["f1"] = doc("f1", "acuerdo.docx", parent=LINKED_FOLDER)
+    drive.content["f1"] = contenido
+    queue = FakeQueue()
+    storage = FakeStorage()
+
+    await build_use_case(
+        drive=drive, repository=repository, writer=writer, queue=queue, storage=storage
+    ).run(ORG, DRIVE)
+
+    estado = repository.file_states[(ORG, DRIVE, "f1")]
+    assert estado.state == "ingested"
+    assert estado.suspended_from_collection_id is None
+    assert estado.collection_id == COLLECTION
+    # La reingesta va por el camino de siempre: repoint del MISMO source_id y el
+    # job `ingest_source` de toda la vida, que es el que soft-deletea los chunks
+    # viejos y sube la version (ADR-021).
+    assert writer.repoint_attempts == [SOURCE_ID]
+    assert [nombre for nombre, _ in queue.enqueued] == ["ingest_source"]
+    assert queue.enqueued[0][1]["source_id"] == SOURCE_ID
+    assert queue.enqueued[0][1]["project_ids"] == [COLLECTION]
+    # Y la fuente sigue siendo la misma fila: no se creo una segunda.
+    assert len(writer.rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_suspended_file_moved_to_a_third_folder_stays_suspended() -> None:
+    """Solo vuelve del lugar del que salio. Cualquier otro destino sigue siendo
+    una audiencia que nadie decidio, asi que la fila espera a un humano."""
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    _ingested_file(
+        repository,
+        writer,
+        collection_id=OTHER_COLLECTION,
+        state="suspended",
+        suspended_from=THIRD_COLLECTION,
+    )
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    drive.pages = _moved_feed(LINKED_FOLDER)
+    queue = FakeQueue()
+
+    await build_use_case(drive=drive, repository=repository, writer=writer, queue=queue).run(
+        ORG, DRIVE
+    )
+
+    estado = repository.file_states[(ORG, DRIVE, "f1")]
+    assert estado.state == "suspended"
+    assert estado.suspended_from_collection_id == THIRD_COLLECTION
+    assert queue.enqueued == []

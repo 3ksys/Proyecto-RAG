@@ -50,6 +50,7 @@ from mobeats_kb.application.services.drive_file_transitions import (
     LIVE_STATES,
     classify_removed_signal,
     hash_to_carry,
+    should_lift,
     should_suspend,
 )
 from mobeats_kb.application.services.source_naming import suggest_available_name
@@ -491,7 +492,12 @@ class SyncDriveCorpusUseCase:
     async def _record_intention(self, org_id: str, drive_id: str, file: DriveFile) -> bool:
         """Decide what one changed file means for the row that tracks it."""
         existing = await self._repository.get_file_state(org_id, drive_id, file.file_id)
-        attribution = await self._attribute(org_id, file)
+        # THE STATE IS READ BEFORE THE ATTRIBUTION IS RESOLVED, and the order is
+        # a requirement rather than a style: a SUSPENDED row must be re-resolved
+        # against the API and never against `drive_folder_map` (D26), so what the
+        # row says decides HOW the walk is allowed to answer.
+        is_suspended = existing is not None and existing.state == "suspended"
+        attribution = await self._attribute(org_id, file, use_cache=not is_suspended)
 
         if existing is not None:
             return await self._route_tracked_file(existing, attribution)
@@ -526,10 +532,10 @@ class SyncDriveCorpusUseCase:
         1. ``tombstoned`` — a human deleted this source. Nothing here re-decides
            anything about it; without this branch the next feed event re-ingests
            what somebody explicitly removed (design D9, rule 3).
-        2. ``suspended`` — the automatic LIFT (D26, tasks 2.37-2.38) owns it, and
-           until that lands a suspended row stays exactly where it is. Falling
-           through to the ordinary path would re-ingest a document that is
-           waiting for a human, which is the one direction that over-exposes.
+        2. ``suspended`` — only a LIFT moves it, and only when the attribution
+           re-resolved AGAINST THE API says it is back where its chunks belong.
+           Falling through to the ordinary path would re-ingest a document that
+           is waiting for a human, which is the direction that over-exposes.
         3. the attributed collection changed — SUSPEND (D9/D17).
         4. anything else — the ordinary "write the intention" path.
         """
@@ -543,7 +549,12 @@ class SyncDriveCorpusUseCase:
             return False
 
         if existing.state == "suspended":
-            return False
+            if not should_lift(
+                suspended_from=existing.suspended_from_collection_id, resolved_collection=resolved
+            ):
+                return False
+            await self._lift_suspension(existing, attribution)
+            return True
 
         if should_suspend(
             current_state=existing.state,
@@ -606,6 +617,44 @@ class SyncDriveCorpusUseCase:
             existing.file_id,
             existing.collection_id,
             resolved,
+        )
+
+    async def _lift_suspension(
+        self, existing: DriveFileState, attribution: _Attribution | None
+    ) -> None:
+        """Put a returned document back through the ORDINARY path (D26).
+
+        NOT an undelete. Clearing ``deleted_at`` would be a write path with no
+        precedent in this repo, contrary to ADR-021's soft-delete-only
+        discipline, and it would leave OpenSearch without the documents that
+        ``delete_by_term`` removed — the hybrid RAG would silently degrade to
+        semantic-only. So the row goes back to ``pending`` and the dispatcher
+        every other file uses re-materializes it: same source id, ADR-021
+        reingestion, zero new mechanisms.
+
+        ``content_hash`` is dropped by ``hash_to_carry``, and that is what makes
+        the lift actually reinstate the document: keeping it would send the
+        dispatcher into the "same bytes, nothing to do" branch and leave the
+        document out of retrieval with every state claiming it is fine.
+        """
+        assert attribution is not None  # noqa: S101 - `should_lift` is False without one
+        await self._repository.upsert_file_state(
+            replace(
+                existing,
+                state="pending",
+                collection_id=attribution.collection_id,
+                relative_path=attribution.relative_path,
+                suspended_from_collection_id=None,
+                content_hash=hash_to_carry(
+                    previous_state=existing.state, content_hash=existing.content_hash
+                ),
+            )
+        )
+        logger.info(
+            "drive_sync_suspension_lifted: file_id=%s volvio a %s; se reingesta por el "
+            "camino de siempre",
+            existing.file_id,
+            attribution.collection_id,
         )
 
     # --------------------------------------------------------- dispatch --- #
@@ -891,8 +940,19 @@ class SyncDriveCorpusUseCase:
 
     # ------------------------------------------------------- attribution -- #
 
-    async def _attribute(self, org_id: str, file: DriveFile) -> _Attribution | None:
+    async def _attribute(
+        self, org_id: str, file: DriveFile, *, use_cache: bool = True
+    ) -> _Attribution | None:
         """Walk up to the linked ancestor folder, or return None.
+
+        ``use_cache=False`` RESOLVES THE WHOLE CHAIN AGAINST THE API, and it is a
+        precondition of the automatic lift, not a tuning knob (D26). A folder
+        that was re-parented under another sensitivity keeps resolving to its old
+        collection in ``drive_folder_map`` until something invalidates it; a lift
+        that believed that entry would restore a Confidential document as Publico
+        interno. It is the ONE way this cycle can over-expose a document.
+        The walk still writes what it learns, so the run that refuses the lift
+        also repairs the stale entry for everybody else.
 
         THE WALK CANNOT STOP AT THE FIRST CACHE HIT, and that is not an
         oversight. The map answers "which collection", but the stored path has
@@ -926,7 +986,9 @@ class SyncDriveCorpusUseCase:
             info = await self._folder_info(folder_id)
             segments.append(info.name)
 
-            mapping = await self._repository.get_folder_mapping(org_id, folder_id)
+            mapping = (
+                await self._repository.get_folder_mapping(org_id, folder_id) if use_cache else None
+            )
             if mapping is not None:
                 collection_id = mapping.collection_id
                 if mapping.parent_folder_id is None:
