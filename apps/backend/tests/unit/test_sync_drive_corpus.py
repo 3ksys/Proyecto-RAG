@@ -1287,3 +1287,79 @@ async def test_an_unmapped_native_marks_an_already_ingested_source_as_failed() -
     assert GOOGLE_FORM_MIME in str(writer.rows[INGESTED_ID].config.get("error", ""))
     assert queue.enqueued == []
     assert len(writer.rows) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Correccion del review 4R — C-8: el presupuesto se reparte entre los corpus
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_the_dispatch_budget_is_split_between_the_corpora_of_the_tick() -> None:
+    """El techo es GLOBAL (la profundidad de la cola default, todos los tenants).
+
+    Con el barrido recorriendo los corpus en orden fijo, el primero se comia el
+    presupuesto entero y los siguientes calculaban `budget = 0` indefinidamente,
+    con el summary del cron reportando `ok`. Repartir es lo que convierte eso en
+    degradacion proporcional: con el techo en 20 y tres corpus en el tick, este
+    despacha 6 y deja capacidad para los otros dos.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    drive = _FakeDrive()
+    _seed_pending(repository, drive, 30)
+    queue = _FakeQueue(depth=0)
+
+    result = await _use_case(drive=drive, repository=repository, queue=queue, max_in_flight=20).run(
+        ORG, DRIVE, corpora_in_tick=3
+    )
+
+    assert result.dispatched == 6, "20 // 3 = 6; sin reparto habria despachado 20"
+    assert len(queue.enqueued) == 6
+
+
+@pytest.mark.asyncio
+async def test_a_corpus_never_gets_a_share_of_zero_while_there_is_capacity() -> None:
+    """El piso de 1: con mas corpus que presupuesto, la division entera da 0.
+
+    Sin piso, un tick con capacidad real para 3 trabajos y 10 corpus no
+    despacharia NADA: todos calcularian `3 // 10 == 0` y el backlog no se movería
+    nunca. El piso convierte eso en "los primeros avanzan de a uno".
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    drive = _FakeDrive()
+    _seed_pending(repository, drive, 5)
+    queue = _FakeQueue(depth=17)
+
+    result = await _use_case(drive=drive, repository=repository, queue=queue, max_in_flight=20).run(
+        ORG, DRIVE, corpora_in_tick=10
+    )
+
+    assert result.dispatched == 1, "3 // 10 == 0, y el piso lo sube a 1"
+
+
+@pytest.mark.asyncio
+async def test_the_share_floor_never_dispatches_over_the_in_flight_ceiling() -> None:
+    """El piso se aplica SOLO cuando queda capacidad, y esta es la mitad que lo dice.
+
+    `max(1, budget // n)` a secas despacharia un trabajo con la cola ya en el
+    techo, una vez por corpus — rompiendo D16, que es la propiedad que mantiene
+    la espera por debajo de la ventana de obsolescencia del janitor (R5). Sin
+    capacidad global el reparto es cero, no uno.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    drive = _FakeDrive()
+    _seed_pending(repository, drive, 5)
+    queue = _FakeQueue(depth=20)
+
+    result = await _use_case(drive=drive, repository=repository, queue=queue, max_in_flight=20).run(
+        ORG, DRIVE, corpora_in_tick=10
+    )
+
+    assert result.dispatched == 0
+    assert queue.enqueued == []

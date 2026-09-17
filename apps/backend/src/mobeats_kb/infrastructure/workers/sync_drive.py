@@ -71,8 +71,15 @@ class DriveSyncRuntime(Protocol):
         """``(org_id, drive_id)`` of every corpus with a cursor. Cross-tenant."""
         ...
 
-    async def run_corpus(self, org_id: str, drive_id: str) -> SyncRunResult:
-        """One drain+dispatch pass over one corpus, tenant-scoped."""
+    async def run_corpus(
+        self, org_id: str, drive_id: str, *, corpora_in_tick: int = 1
+    ) -> SyncRunResult:
+        """One drain+dispatch pass over one corpus, tenant-scoped.
+
+        ``corpora_in_tick`` travels from the sweep into the engine because the
+        dispatch ceiling is read off the SHARED default queue and the engine
+        only ever sees one corpus (C-8).
+        """
         ...
 
     async def run_initial(self, org_id: str, collection_id: str) -> InitialSyncResult:
@@ -183,8 +190,10 @@ class _ProductionRuntime:
             await engine.dispose()
         return [(cursor.org_id, cursor.drive_id) for cursor in cursors]
 
-    async def run_corpus(self, org_id: str, drive_id: str) -> SyncRunResult:
-        return await self._use_case(org_id).run(org_id, drive_id)
+    async def run_corpus(
+        self, org_id: str, drive_id: str, *, corpora_in_tick: int = 1
+    ) -> SyncRunResult:
+        return await self._use_case(org_id).run(org_id, drive_id, corpora_in_tick=corpora_in_tick)
 
     async def run_initial(self, org_id: str, collection_id: str) -> InitialSyncResult:
         return await self._use_case(org_id).run_initial_sync(org_id, collection_id)
@@ -235,11 +244,16 @@ async def run_drive_sync(
 
     runtime = runtime_factory(ctx)
     drained = dispatched = skipped = failed = 0
+    per_corpus: list[dict[str, Any]] = []
     try:
         corpora = await runtime.list_corpora()
+        # The dispatch ceiling is read off the SHARED default queue, so the
+        # engine cannot know how many ways it has to be split. This is the one
+        # place that does (C-8).
+        corpora_in_tick = max(1, len(corpora))
         for org_id, drive_id in corpora:
             try:
-                result = await runtime.run_corpus(org_id, drive_id)
+                result = await runtime.run_corpus(org_id, drive_id, corpora_in_tick=corpora_in_tick)
             except CorpusLockUnavailable:
                 skipped += 1
                 logger.info(
@@ -260,6 +274,14 @@ async def run_drive_sync(
                 continue
             drained += result.drained
             dispatched += result.dispatched
+            per_corpus.append(
+                {
+                    "org_id": org_id,
+                    "drive_id": drive_id,
+                    "drained": result.drained,
+                    "dispatched": result.dispatched,
+                }
+            )
     finally:
         await runtime.aclose()
 
@@ -270,6 +292,10 @@ async def run_drive_sync(
         "dispatched": dispatched,
         "skipped": skipped,
         "failed": failed,
+        # PER CORPUS, not only the totals (C-8). One corpus taking the whole
+        # budget and the rest taking nothing produces exactly the same totals as
+        # a fair tick, so aggregated counters cannot tell starvation from health.
+        "per_corpus": per_corpus,
     }
 
 

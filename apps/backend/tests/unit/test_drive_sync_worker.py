@@ -87,14 +87,20 @@ class _FakeRuntime:
         self._corpora = list(corpora)
         self._raises = raises or {}
         self.ran: list[tuple[str, str]] = []
+        #: El reparto que el barrido le comunico a cada corpus (C-8). Sin este
+        #: registro, "el techo global se divide" no seria observable en esta capa.
+        self.shares: list[int] = []
         self.initial: list[tuple[str, str]] = []
         self.closed = False
 
     async def list_corpora(self) -> list[tuple[str, str]]:
         return list(self._corpora)
 
-    async def run_corpus(self, org_id: str, drive_id: str) -> SyncRunResult:
+    async def run_corpus(
+        self, org_id: str, drive_id: str, *, corpora_in_tick: int = 1
+    ) -> SyncRunResult:
         self.ran.append((org_id, drive_id))
+        self.shares.append(corpora_in_tick)
         error = self._raises.get(drive_id)
         if error is not None:
             raise error
@@ -365,3 +371,53 @@ async def test_initial_sync_job_is_a_noop_when_the_sync_is_disabled(
     )
 
     assert result["status"] == "disabled"
+
+
+# --------------------------------------------------------------------------- #
+# 4R review correction — C-8: no corpus of the tick is starved, and it shows
+# --------------------------------------------------------------------------- #
+
+
+async def test_the_sweep_tells_every_corpus_how_many_share_the_tick(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dispatch ceiling is GLOBAL, so the split has to be made by the sweep.
+
+    `queue.depth()` counts the default queue — every tenant and every job type —
+    so a per-corpus ceiling applied blindly lets the FIRST corpus of the fixed
+    `ORDER BY drive_id` consume all of it and leaves every later one computing
+    `budget = 0`, for ever, with this very summary reporting `ok`. The engine can
+    divide the budget only if it is told how many corpora the tick has to serve;
+    that number exists here and nowhere else.
+    """
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    _configure(monkeypatch)
+    runtime = _FakeRuntime([(_ORG_A, _DRIVE_A), (_ORG_B, _DRIVE_B)])
+
+    await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert runtime.shares == [2, 2], "cada corpus tiene que saber entre cuantos se reparte"
+
+
+async def test_the_sweep_summary_reports_what_each_corpus_dispatched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Starvation used to leave NO trace: the totals add up and look healthy.
+
+    With only `drained`/`dispatched` aggregated, one corpus taking everything and
+    the rest taking nothing produces exactly the same summary as a fair tick. The
+    per-corpus breakdown is what makes the difference legible in
+    `logs:worker-dev` without correlating log lines.
+    """
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    _configure(monkeypatch)
+    runtime = _FakeRuntime([(_ORG_A, _DRIVE_A), (_ORG_B, _DRIVE_B)])
+
+    result = await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert result["per_corpus"] == [
+        {"org_id": _ORG_A, "drive_id": _DRIVE_A, "drained": 2, "dispatched": 1},
+        {"org_id": _ORG_B, "drive_id": _DRIVE_B, "drained": 2, "dispatched": 1},
+    ]

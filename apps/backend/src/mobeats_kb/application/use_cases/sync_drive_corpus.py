@@ -263,11 +263,19 @@ class SyncDriveCorpusUseCase:
 
     # ---------------------------------------------------------------- run -- #
 
-    async def run(self, org_id: str, drive_id: str) -> SyncRunResult:
-        """One cron tick over one corpus: drain, then dispatch."""
+    async def run(self, org_id: str, drive_id: str, *, corpora_in_tick: int = 1) -> SyncRunResult:
+        """One cron tick over one corpus: drain, then dispatch.
+
+        ``corpora_in_tick`` is how many corpora this tick has to serve, and it
+        is the caller's to know: the in-flight ceiling is read off the DEFAULT
+        QUEUE, which is shared by every tenant and every job type, while this
+        object only ever sees one corpus. See ``_dispatch`` for what it buys.
+        The default of 1 is the single-corpus case, where dividing by anything
+        else would be wrong.
+        """
         self._folder_cache.clear()
         drained = await self._drain(org_id, drive_id)
-        dispatched = await self._dispatch(org_id, drive_id)
+        dispatched = await self._dispatch(org_id, drive_id, corpora_in_tick=corpora_in_tick)
         return SyncRunResult(drained=drained, dispatched=dispatched)
 
     async def run_initial_sync(self, org_id: str, collection_id: str) -> InitialSyncResult:
@@ -685,8 +693,8 @@ class SyncDriveCorpusUseCase:
 
     # --------------------------------------------------------- dispatch --- #
 
-    async def _dispatch(self, org_id: str, drive_id: str) -> int:
-        """Dispatch at most the REMAINING in-flight capacity (D16 revisada).
+    async def _dispatch(self, org_id: str, drive_id: str, *, corpora_in_tick: int = 1) -> int:
+        """Dispatch at most this corpus's SHARE of the remaining capacity (D16).
 
         ``max(0, ceiling - current_depth)`` and not ``ceiling``: a per-run
         ceiling bounds nothing once runs pile up. With ``max_jobs = 1``, 50 big
@@ -699,9 +707,37 @@ class SyncDriveCorpusUseCase:
         The depth is read even when there is nothing pending. That costs one
         cheap Redis call and buys the property that the budget can never be
         computed from a stale assumption about the queue.
+
+        AND THE REMAINDER IS SPLIT BETWEEN THE CORPORA OF THE TICK (review C-8).
+        That ceiling is global — the depth counts the default queue, every
+        tenant and every job type — while the sweep visits corpora in the fixed
+        order of ``ORDER BY drive_id``. Handing the whole remainder to whoever
+        is visited first meant every later corpus computed ``budget = 0``
+        indefinitely, with the cron summary still reporting ``ok``. Dividing
+        turns monopoly into proportional degradation. The first corpus still
+        gets the largest share, because it is evaluated against the emptiest
+        queue; that is slower for the others, never zero for them.
+
+        THE FLOOR APPLIES ONLY WHERE THERE IS CAPACITY, and the distinction is
+        load-bearing. ``max(1, budget // n)`` written flat would dispatch one
+        job per corpus with the queue already AT the ceiling — breaking the very
+        invariant D16 exists for, once per corpus. With no global capacity the
+        share is zero; the floor only rescues the case where the remainder is
+        real but the integer division rounds it away.
         """
         budget = max(0, self._max_in_flight - await self._queue.depth())
+        if budget > 0 and corpora_in_tick > 1:
+            budget = max(1, budget // corpora_in_tick)
         if budget == 0:
+            # Named in the log, because starvation used to leave no trace at
+            # all: the summary added up and looked healthy.
+            logger.info(
+                "drive_sync_no_budget: la cola esta en el techo, este corpus no despacha "
+                "nada en este tick. org_id=%s drive_id=%s corpora_in_tick=%d",
+                org_id,
+                drive_id,
+                corpora_in_tick,
+            )
             return 0
         pending = await self._repository.list_pending_file_states(org_id, drive_id, budget)
         dispatched = 0
