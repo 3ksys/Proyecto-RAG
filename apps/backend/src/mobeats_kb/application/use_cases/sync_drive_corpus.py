@@ -634,8 +634,17 @@ class SyncDriveCorpusUseCase:
         ``relative_path`` is left as it was on purpose: it describes where the
         INGESTED content came from, which is what a human looking at the
         suspended source needs to recognise it.
+
+        DEFERRING IS NOT A WEAKER OUTCOME (review C-6). When the ingest job this
+        row handed off has not landed, the document spends one more tick in the
+        collection it was ALREADY in, so deferring cannot make the exposure
+        worse than the state it is correcting. Suspending anyway would archive
+        nothing and let the job write the chunks afterwards — a document marked
+        ``suspended_by_move`` answering queries, invisibly and for ever.
         """
-        await self._cut_chunks(existing)
+        if not await self._cut_chunks(existing):
+            await self._defer_for_in_flight_job(existing, "la suspension por movimiento")
+            return
         await self._repository.upsert_file_state(
             replace(
                 existing,
@@ -1285,7 +1294,9 @@ class SyncDriveCorpusUseCase:
         #   any other move (design, diagram 3, branch `else 200`). Without this
         #   the document would stay `ingested` and answering queries forever.
         if file.trashed:
-            await self._cut_chunks(existing)
+            if not await self._cut_chunks(existing):
+                await self._defer_for_in_flight_job(existing, "la salida del corpus por papelera")
+                return
             await self._repository.upsert_file_state(replace(existing, state=REMOVED_STATE))
             logger.info(
                 "drive_sync_file_trashed: file_id=%s sale del corpus; la copia cruda se conserva",
@@ -1320,12 +1331,36 @@ class SyncDriveCorpusUseCase:
             )
             return
 
-        if verdict.cuts_content:
-            await self._cut_chunks(existing)
+        if verdict.cuts_content and not await self._cut_chunks(existing):
+            # Same window as the suspension (C-6): the row says `ingested`
+            # because the job was HANDED OFF, not because it finished. Writing
+            # `removed` now and letting the job index the chunks afterwards is
+            # how a document Drive says is gone keeps answering queries.
+            await self._defer_for_in_flight_job(existing, "el corte por desaparicion")
+            return
         if verdict.next_state is not None:
             await self._repository.upsert_file_state(replace(existing, state=verdict.next_state))
 
-    async def _cut_chunks(self, state: DriveFileState) -> None:
+    async def _defer_for_in_flight_job(self, state: DriveFileState, reason: str) -> None:
+        """Leave the row exactly as it is and make sure the decision comes back.
+
+        Holding the cursor is what turns "postponed" from a figure of speech into
+        a fact — the same mechanism an UNDETERMINED verdict uses. Without it the
+        drain would advance past the change that asked for the cut and nothing
+        would ever raise it again, which is strictly worse than the defect being
+        fixed. The timestamp is refreshed for the same fairness reason as C-4.
+        """
+        self._cursor_deferred = True
+        await self._repository.touch_file_state(state.org_id, state.drive_id, state.file_id)
+        logger.info(
+            "drive_sync_cut_deferred: el job de ingesta todavia no aterrizo, %s se pospone "
+            "al tick siguiente. file_id=%s source_id=%s",
+            reason,
+            state.file_id,
+            state.source_id,
+        )
+
+    async def _cut_chunks(self, state: DriveFileState) -> bool:
         """Take a document out of retrieval, in BOTH stores and in THIS order.
 
         Postgres first, OpenSearch second — the same ordering the DELETE
@@ -1340,11 +1375,24 @@ class SyncDriveCorpusUseCase:
 
         The raw object in S3 is NOT touched (R2/D8): the copy is what makes the
         decision reversible, and purging it is exclusively a human action.
+
+        IT IS ALSO THE GATE AGAINST AN IN-FLIGHT INGESTION (review C-6), and it
+        lives here rather than in each caller so no future caller can forget it.
+
+        Returns:
+            ``True`` when the caller may go on and write the new state, ``False``
+            when the whole decision has to wait for the next tick because the
+            ingest job this row handed off has not landed. See
+            ``DriveSourceWriterPort.is_ingestion_in_flight``.
         """
         if state.source_id is None:
             # Nothing was ever ingested for this file, so there is nothing to
             # cut. Reached by a row that was still `pending` when it disappeared.
-            return
+            return True
+        if await self._source_writer.is_ingestion_in_flight(
+            org_id=state.org_id, source_id=state.source_id
+        ):
+            return False
         archived = await self._source_writer.soft_delete_source_chunks(
             org_id=state.org_id, source_id=state.source_id
         )
@@ -1355,6 +1403,7 @@ class SyncDriveCorpusUseCase:
             archived,
             purged,
         )
+        return True
 
     async def _on_folder_change(self, org_id: str, folder: DriveFile) -> None:
         """A folder in the feed invalidates the attribution it cached.

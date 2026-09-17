@@ -332,6 +332,10 @@ class Row:
     status: str
     storage_key: str | None
     config: dict[str, Any]
+    #: Si la fuente tiene chunks vivos en retrieval. El doble lo modela porque
+    #: `is_ingestion_in_flight` lo pregunta (C-6): sin el, "el job todavia no
+    #: aterrizo" y "el job ya escribio" serian indistinguibles en los tests.
+    active_chunks: bool = True
 
 
 class FakeSourceWriter(DriveSourceWriterPort):
@@ -437,6 +441,8 @@ class FakeSourceWriter(DriveSourceWriterPort):
             status=status,
             storage_key=storage_key,
             config=config,
+            # Recien creada: el job todavia no corrio, asi que no hay chunks.
+            active_chunks=False,
         )
 
     async def repoint_drive_source(
@@ -494,6 +500,17 @@ class FakeSourceWriter(DriveSourceWriterPort):
         row.name = name
         return True
 
+    async def is_ingestion_in_flight(self, *, org_id: str, source_id: str) -> bool:
+        """Las MISMAS dos condiciones del `SELECT` real (C-6).
+
+        Un doble que contestara solo por `status` seria mas permisivo que la
+        base y diferiria suspensiones que hay que hacer ahora.
+        """
+        row = self.rows.get(source_id)
+        if row is None or row.source_type != "google_drive":
+            return False
+        return row.status in ("queued", "processing") and not row.active_chunks
+
     async def soft_delete_source_chunks(self, *, org_id: str, source_id: str) -> int:
         """Corta los chunks de una fuente. NUNCA toca la fila de `sources`.
 
@@ -505,7 +522,9 @@ class FakeSourceWriter(DriveSourceWriterPort):
         row = self.rows.get(source_id)
         if row is None or row.source_type != "google_drive":
             return 0
-        return 1
+        archived = 1 if row.active_chunks else 0
+        row.active_chunks = False
+        return archived
 
 
 class FakeSearch(SearchPort):

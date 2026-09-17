@@ -981,11 +981,15 @@ def test_the_sync_writer_port_cannot_express_a_destructive_delete() -> None:
     fila que ya existe, que es la misma escritura que `create_source(status=
     'failed')` ya podia hacer para una fuente nueva. No borra filas, no toca
     chunks y no toca el objeto crudo.
+
+    `is_ingestion_in_flight` se sumo por C-6 y es de SOLO LECTURA: contesta si el
+    job de ingesta todavia no aterrizo. No escribe nada.
     """
     assert set(DriveSourceWriterPort.__abstractmethods__) == {
         "find_active_by_name",
         "create_source",
         "fail_drive_source",
+        "is_ingestion_in_flight",
         "rename_drive_source",
         "repoint_drive_source",
         "soft_delete_source_chunks",
@@ -1120,3 +1124,87 @@ async def test_a_second_suspension_keeps_the_collection_the_chunks_belong_to() -
     )
     assert estado.collection_id == THIRD_COLLECTION
     assert writer.rows[SOURCE_ID].collection_id == COLLECTION, "M2 sigue fuera de alcance"
+
+
+# --------------------------------------------------------------------------- #
+# Correccion del review 4R — C-6: el corte se serializa contra el job en vuelo
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_a_suspension_is_deferred_while_the_ingest_job_has_not_landed() -> None:
+    """La fila se marca `ingested` AL ENCOLAR, no al terminar.
+
+    Si una suspension cae mientras el job sigue en cola, `_cut_chunks` corta
+    chunks que TODAVIA NO EXISTEN; despues el job corre, los escribe y los
+    indexa, y queda un documento que dice `suspended_by_move` contestando
+    semantica y BM25. Ninguna delete-fence lo ve: las dos leen
+    `sources.deleted_at` y el corte no escribe nada en `sources`.
+
+    Diferir NO empeora la exposicion: el documento se queda un tick mas en la
+    coleccion vieja, que es donde ya estaba. Y la decision se posterga de verdad
+    porque el cursor se retiene — igual que con un veredicto indeterminado—, asi
+    que la corrida siguiente vuelve a ver el cambio.
+    """
+    repository = FakeSyncRepository()
+    seed_cursor(repository, "t0")
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    _ingested_file(repository, writer, collection_id=OTHER_COLLECTION)
+    # El job sigue en cola: la fuente esta `queued` y todavia no tiene chunks.
+    writer.rows[SOURCE_ID].status = "queued"
+    writer.rows[SOURCE_ID].active_chunks = False
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_second_linked_folder(repository, drive)
+    drive.pages = _moved_feed(LINKED_FOLDER)
+    search = FakeSearch()
+
+    await build_use_case(drive=drive, repository=repository, writer=writer, search=search).run(
+        ORG, DRIVE
+    )
+
+    estado = repository.file_states[(ORG, DRIVE, "f1")]
+    assert estado.state == "ingested", "la suspension se difiere, no se escribe a medias"
+    assert estado.suspended_from_collection_id is None
+    assert writer.chunk_cuts == [], "cortar ahora corta chunks que el job todavia no escribio"
+    assert search.deleted_terms == []
+    assert repository.cursors[(ORG, DRIVE)].page_token == "t0", (
+        "el cursor MUST quedarse quieto, o la decision diferida no se vuelve a ver nunca"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_deferred_suspension_cuts_on_the_next_tick() -> None:
+    """La otra mitad: diferir es POSTERGAR, no cancelar.
+
+    Sin esta asercion, "difiere" y "se olvida" son indistinguibles — y olvidarse
+    deja un documento en la coleccion equivocada para siempre, que es peor que
+    el defecto original.
+    """
+    repository = FakeSyncRepository()
+    seed_cursor(repository, "t0")
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    _ingested_file(repository, writer, collection_id=OTHER_COLLECTION)
+    writer.rows[SOURCE_ID].status = "queued"
+    writer.rows[SOURCE_ID].active_chunks = False
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_second_linked_folder(repository, drive)
+    drive.pages = _moved_feed(LINKED_FOLDER)
+    search = FakeSearch()
+    use_case = build_use_case(drive=drive, repository=repository, writer=writer, search=search)
+
+    await use_case.run(ORG, DRIVE)
+
+    # El job aterrizo: la fuente quedo `completed` y sus chunks existen.
+    writer.rows[SOURCE_ID].status = "completed"
+    writer.rows[SOURCE_ID].active_chunks = True
+    drive.pages = _moved_feed(LINKED_FOLDER, token="t2")
+
+    await use_case.run(ORG, DRIVE)
+
+    estado = repository.file_states[(ORG, DRIVE, "f1")]
+    assert estado.state == "suspended"
+    assert estado.suspended_from_collection_id == OTHER_COLLECTION
+    assert writer.chunk_cuts == [SOURCE_ID], "ahora si hay chunks que sacar del retrieval"
+    assert search.deleted_terms == [(DEFAULT_INDEX, "source_id", SOURCE_ID)]

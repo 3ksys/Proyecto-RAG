@@ -113,6 +113,18 @@ _REPOINT_DRIVE_SOURCE = sa.text(
 # `deleted_at IS NULL`: a source a human already deleted has had its chunks cut
 # by the DELETE endpoint, and re-cutting them would move `deleted_at` forward on
 # rows that were archived for a different reason.
+# The window in which a cut would archive NOTHING and the queued job would then
+# write the chunks anyway (C-6). `NOT EXISTS` over the partial index
+# `ix_chunks_source_active`, the same predicate `has_active_chunks` uses.
+_INGESTION_IN_FLIGHT = sa.text(
+    "SELECT 1 FROM sources s "
+    "WHERE s.id = CAST(:id AS uuid) AND s.deleted_at IS NULL "
+    "AND s.source_type = 'google_drive' AND s.status IN ('queued', 'processing') "
+    "AND NOT EXISTS ("
+    "  SELECT 1 FROM chunks c WHERE c.source_id = s.id AND c.deleted_at IS NULL"
+    ")"
+)
+
 _IS_LIVE_DRIVE_SOURCE = sa.text(
     "SELECT 1 FROM sources "
     "WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL AND source_type = 'google_drive'"
@@ -194,6 +206,12 @@ class PostgresDriveSourceWriter(DriveSourceWriterPort):
                     {"id": source_id, "collection_id": collection_id, "name": name},
                 )
             ).fetchone()
+        return row is not None
+
+    async def is_ingestion_in_flight(self, *, org_id: str, source_id: str) -> bool:
+        async with self._engine.begin() as conn:
+            await self._tenant_connection(conn)
+            row = (await conn.execute(_INGESTION_IN_FLIGHT, {"id": source_id})).fetchone()
         return row is not None
 
     async def soft_delete_source_chunks(self, *, org_id: str, source_id: str) -> int:

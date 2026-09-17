@@ -162,6 +162,31 @@ class DriveSourceWriterPort(abc.ABC):
         ...
 
     @abc.abstractmethod
+    async def is_ingestion_in_flight(self, *, org_id: str, source_id: str) -> bool:
+        """Whether an ingest job was handed off for this source and has not landed.
+
+        THE CUT IS NOT SERIALIZED AGAINST THE QUEUE, AND THIS IS WHAT MAKES IT SO
+        (review C-6). The state row is marked ``ingested`` when the job is
+        ENQUEUED, not when it finishes. A suspension or a 404 arriving in that
+        window cuts chunks that do not exist yet; the job then runs, writes them
+        and indexes them, and the result is a document the state machine calls
+        ``suspended_by_move`` still answering semantic and BM25 queries. Neither
+        delete-fence sees it — both read ``sources.deleted_at``, and the cut
+        writes nothing to ``sources``.
+
+        The predicate is deliberately narrow: ``status IN ('queued',
+        'processing')`` AND no active chunk. That is exactly the window in which
+        cutting would archive nothing, so deferring costs nothing either. A
+        reingestion whose OLD chunks are still live does NOT match, because
+        there the cut has real work to do.
+
+        Returns:
+            ``False`` for anything that is not a live Drive source, so an
+            unknown row can never defer a cut for ever.
+        """
+        ...
+
+    @abc.abstractmethod
     async def soft_delete_source_chunks(self, *, org_id: str, source_id: str) -> int:
         """Take a source's chunks out of retrieval. NEVER a physical delete.
 

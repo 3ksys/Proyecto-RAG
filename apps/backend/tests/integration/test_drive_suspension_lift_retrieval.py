@@ -585,3 +585,140 @@ async def test_suspension_lift_round_trip_from_confidencial_to_publico_interno_a
         home_label="confidencial",
         away_label="publico-interno",
     )
+
+
+# ---------------------------------------------------------------------------
+# Correccion del review 4R — C-6: el corte contra un job que todavia esta en vuelo
+# ---------------------------------------------------------------------------
+
+
+async def test_a_suspension_that_races_the_ingest_job_never_leaves_it_retrievable(
+    app_engine_url: str,
+    owner_engine_url: str,
+    opensearch_container: dict[str, Any],
+) -> None:
+    """La fila se marca `ingested` AL ENCOLAR, no al terminar — y esa es la carrera.
+
+    El orden de este test es el defecto: despachar, suspender en una SEGUNDA
+    corrida, y recien entonces correr el job encolado. Con el corte sin
+    serializar, `_cut_chunks` archiva cero (todavia no hay chunks), la fila queda
+    `suspended`, el job corre despues y escribe e indexa el documento. Queda algo
+    que dice `suspended_by_move` contestando semantica y BM25, y ninguna
+    delete-fence lo ve: las dos leen `sources.deleted_at` y el corte no escribe
+    nada en `sources`.
+
+    Por eso las dos aserciones finales son sobre RETRIEVAL REAL y no sobre la
+    fila: asertar el estado probaria que la maquina cree que corto.
+
+    El `announce_file_change` antes de la tercera corrida no es una concesion:
+    el cursor NO avanzo —se asevera— asi que el feed real volveria a reportar el
+    mismo cambio. `_MovableDrive` consume su pagina, y hay que volver a ponersela.
+    """
+    org_id = str(uuid.uuid4())
+    home_folder = f"folder-home-{uuid.uuid4().hex[:6]}"
+    away_folder = f"folder-away-{uuid.uuid4().hex[:6]}"
+    home_collection = str(uuid.uuid4())
+    away_collection = str(uuid.uuid4())
+    file_id = f"file-{uuid.uuid4().hex[:8]}"
+
+    await _seed(
+        owner_engine_url,
+        org_id=org_id,
+        folders={home_folder: home_collection, away_folder: away_collection},
+    )
+
+    drive = _MovableDrive(
+        folders={
+            home_folder: DriveFile(
+                file_id=home_folder,
+                name="home",
+                mime_type="application/vnd.google-apps.folder",
+                parents=(),
+            ),
+            away_folder: DriveFile(
+                file_id=away_folder,
+                name="away",
+                mime_type="application/vnd.google-apps.folder",
+                parents=(),
+            ),
+        },
+        file=DriveFile(
+            file_id=file_id, name="acuerdo.txt", mime_type="text/plain", parents=(home_folder,)
+        ),
+        content=_TEXT.encode("utf-8"),
+    )
+
+    engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    repository = PostgresDriveSyncRepository(engine)
+    writer = PostgresDriveSourceWriter(engine, org_id=org_id)
+    storage = FakeStorage()
+    queue = FakeQueue()
+    search = OpenSearchSearchAdapter(base_url=opensearch_container["url"])
+    use_case = SyncDriveCorpusUseCase(
+        drive=drive,  # type: ignore[arg-type] - doble estructural del port
+        repository=repository,
+        source_writer=writer,
+        queue=queue,
+        search=search,
+        storage=storage,
+        raw_bucket=_RAW_BUCKET,
+    )
+
+    try:
+        await search.ensure_index(DEFAULT_INDEX)
+        await repository.create_cursor_if_absent(org_id, _DRIVE_ID, "t0")
+
+        # --- corrida 1: se despacha, y el job queda EN COLA sin correr ------ #
+        drive.announce_file_change()
+        first = await use_case.run(org_id, _DRIVE_ID)
+        assert first.dispatched == 1, f"setup: el archivo tiene que despacharse: {first}"
+        job = queue.enqueued[0][1]
+        source_id = job["source_id"]
+        token_after_dispatch = await repository.get_cursor(org_id, _DRIVE_ID)
+        assert token_after_dispatch is not None
+
+        # --- corrida 2: se mueve mientras el job sigue en vuelo ------------- #
+        drive.move_file_to(away_folder)
+        drive.announce_file_change()
+        await use_case.run(org_id, _DRIVE_ID)
+
+        row = await _file_state_row(app_engine_url, org_id=org_id, file_id=file_id)
+        assert row.state == "ingested", (
+            "la suspension se DIFIERE mientras el job no aterrizo; quedo "
+            f"{row.state!r}, que es el estado a medias que deja el documento expuesto"
+        )
+        held = await repository.get_cursor(org_id, _DRIVE_ID)
+        assert held is not None
+        assert held.page_token == token_after_dispatch.page_token, (
+            "una decision diferida solo vuelve si el cursor se queda quieto"
+        )
+
+        # --- el job aterriza DESPUES de la decision diferida ---------------- #
+        await _run_ingest_job(
+            app_engine_url=app_engine_url,
+            storage=storage,
+            search=search,
+            embedding=_ConstantEmbedding(),
+            payload=job,
+        )
+        assert await _semantic_hits(app_engine_url, org_id=org_id, collection_id=home_collection), (
+            "setup: el job escribio los chunks, que es lo que el corte prematuro no veia"
+        )
+
+        # --- corrida 3: el tick siguiente SI suspende, y ahora hay que cortar #
+        drive.announce_file_change()
+        await use_case.run(org_id, _DRIVE_ID)
+
+        row = await _file_state_row(app_engine_url, org_id=org_id, file_id=file_id)
+        assert row.state == "suspended", "diferir es POSPONER, no cancelar"
+        assert row.suspended_from == home_collection
+
+        for scope in (home_collection, away_collection):
+            assert not await _semantic_hits(app_engine_url, org_id=org_id, collection_id=scope), (
+                "el documento suspendido NO puede seguir contestando la consulta semantica"
+            )
+        assert not await _lexical_hits(
+            search, source_id=source_id, collection_id=home_collection
+        ), "ni BM25, que es la mitad del corte que no tiene RLS"
+    finally:
+        await engine.dispose()
