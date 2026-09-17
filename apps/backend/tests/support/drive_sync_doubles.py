@@ -415,7 +415,14 @@ class FakeSourceWriter(DriveSourceWriterPort):
     ) -> bool:
         self.repoint_attempts.append(source_id)
         row = self.rows.get(source_id)
+        # `collection_id` ES parte de la guarda en el SQL real
+        # (`AND collection_id = :collection_id`). Sin el, este doble seria mas
+        # permisivo que la base y haria pasar en verde una reingesta que en
+        # produccion no matchea ninguna fila —y que por lo tanto termina
+        # tumbando la fuente en vez de repointearla—.
         if row is None or row.source_type != "google_drive":
+            return False
+        if row.collection_id != collection_id:
             return False
         row.name = name
         row.storage_key = storage_key
@@ -429,6 +436,8 @@ class FakeSourceWriter(DriveSourceWriterPort):
         self.renames.append((source_id, name))
         row = self.rows.get(source_id)
         if row is None or row.source_type != "google_drive":
+            return False
+        if row.collection_id != collection_id:
             return False
         row.name = name
         return True

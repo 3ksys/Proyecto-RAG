@@ -38,6 +38,7 @@ from mobeats_kb.ports.drive_port import (
     DriveNotFound,
     DriveUnavailable,
 )
+from mobeats_kb.ports.drive_source_writer_port import DriveSourceWriterPort
 from mobeats_kb.ports.drive_sync_repository_port import DriveFileState, DriveFolderMapping
 from mobeats_kb.ports.search_port import DEFAULT_INDEX
 from tests.support.drive_sync_doubles import (
@@ -147,8 +148,17 @@ def _ingested_file(
     state: str = "ingested",
     suspended_from: str | None = None,
 ) -> None:
-    """Una fuente de Drive YA ingerida y su fila de estado, como la dejo el motor."""
-    writer.add_drive(source_id, collection_id=collection_id)
+    """Una fuente de Drive YA ingerida y su fila de estado, como la dejo el motor.
+
+    La FUENTE vive donde estan sus chunks, que no es necesariamente donde apunta
+    la fila de estado: una suspension mueve `drive_file_state.collection_id` al
+    destino y deja `sources.collection_id` intacto (M2 esta fuera de alcance).
+    Por eso, cuando la fila esta suspendida, la fuente se siembra en
+    `suspended_from`. Sembrarla en el destino describiria un estado que el motor
+    no puede producir, y el repoint real —guardado por `collection_id`— no
+    matchearia.
+    """
+    writer.add_drive(source_id, collection_id=suspended_from or collection_id)
     repository.file_states[(ORG, DRIVE, file_id)] = DriveFileState(
         org_id=ORG,
         drive_id=DRIVE,
@@ -764,3 +774,139 @@ async def test_a_removed_signal_on_a_tombstoned_file_decides_nothing() -> None:
     assert writer.chunk_cuts == []
     assert search.deleted_terms == []
     assert "get_file" not in drive.call_names()
+
+
+# --------------------------------------------------------------------------- #
+# 2.33 — la purga sigue siendo EXCLUSIVAMENTE accion humana
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_drive_sync_never_invokes_the_destructive_source_delete() -> None:
+    """spec `drive-sync` §retencion-r2, sobre una corrida con TODAS las senales.
+
+    Una sola corrida mezcla las siete situaciones que el motor sabe decidir —alta,
+    404, 403, indeterminado, movimiento entre carpetas, perdida de atribucion y
+    tombstone— porque el requisito no es "el 404 no purga": es que NINGUNA
+    combinacion llegue al borrado destructivo. El endpoint `DELETE` de
+    `sources.py` sigue siendo la unica puerta, y es humana.
+
+    Lo que se asserta es la AUSENCIA por tres vias distintas, que fallan por
+    motivos distintos:
+
+    - ningun objeto de S3 se borro (la purga de la copia cruda es lo unico
+      irreversible de todo el ciclo);
+    - ninguna fuente desaparecio ni cambio de `status`;
+    - las trampas del doble —metodos destructivos que el puerto NO expone—
+      nunca se llamaron.
+    """
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)
+    writer = FakeSourceWriter()
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_second_linked_folder(repository, drive)
+    drive.files[UNLINKED_FOLDER] = folder(UNLINKED_FOLDER, "Borradores")
+    storage = FakeStorage()
+    search = FakeSearch()
+    queue = FakeQueue()
+
+    # Una fuente por situacion, todas con su copia cruda en el bucket.
+    situaciones = {
+        "f_404": ("s404", "ingested", COLLECTION, None),
+        "f_403": ("s403", "ingested", COLLECTION, None),
+        "f_5xx": ("s5xx", "ingested", COLLECTION, None),
+        "f_movido": ("smov", "ingested", COLLECTION, None),
+        "f_sin_carpeta": ("ssin", "ingested", COLLECTION, None),
+        "f_tumba": ("stum", "tombstoned", COLLECTION, None),
+        "f_suspendido": ("ssus", "suspended", OTHER_COLLECTION, COLLECTION),
+    }
+    for file_id, (source_id, state, collection_id, suspended_from) in situaciones.items():
+        _ingested_file(
+            repository,
+            writer,
+            file_id=file_id,
+            source_id=source_id,
+            collection_id=collection_id,
+            state=state,
+            suspended_from=suspended_from,
+        )
+        storage.objects[f"{ORG}/{source_id}/acuerdo.docx"] = b"la copia cruda"
+        drive.content[file_id] = b"contenido de " + file_id.encode()
+
+    drive.errors["f_404"] = DriveNotFound("404 notFound")
+    drive.errors["f_403"] = DriveAccessDenied("403 forbidden")
+    drive.errors["f_5xx"] = DriveUnavailable("503 backendError")
+    drive.files["f_movido"] = doc("f_movido", "movido.docx", parent=PUBLIC_FOLDER)
+    drive.files["f_sin_carpeta"] = doc("f_sin_carpeta", "afuera.docx", parent=UNLINKED_FOLDER)
+    drive.files["f_tumba"] = doc("f_tumba", "borrado.docx")
+    drive.files["f_suspendido"] = doc("f_suspendido", "vuelve.docx")
+    drive.files["f_nuevo"] = doc("f_nuevo", "nuevo.docx")
+    drive.content["f_nuevo"] = b"contenido nuevo"
+
+    drive.pages = [
+        ChangePage(
+            changes=(
+                DriveChange(file_id="f_404", removed=True),
+                DriveChange(file_id="f_403", removed=True),
+                DriveChange(file_id="f_5xx", removed=True),
+                DriveChange(file_id="f_movido", removed=False, file=drive.files["f_movido"]),
+                DriveChange(
+                    file_id="f_sin_carpeta", removed=False, file=drive.files["f_sin_carpeta"]
+                ),
+                DriveChange(file_id="f_tumba", removed=False, file=drive.files["f_tumba"]),
+                DriveChange(
+                    file_id="f_suspendido", removed=False, file=drive.files["f_suspendido"]
+                ),
+                DriveChange(file_id="f_nuevo", removed=False, file=drive.files["f_nuevo"]),
+                DriveChange(file_id=LINKED_FOLDER, removed=False, file=drive.files[LINKED_FOLDER]),
+            ),
+            new_start_page_token="t1",
+        )
+    ]
+    filas_antes = {sid: (row.status, row.collection_id) for sid, row in writer.rows.items()}
+
+    await build_use_case(
+        drive=drive,
+        repository=repository,
+        writer=writer,
+        storage=storage,
+        search=search,
+        queue=queue,
+    ).run(ORG, DRIVE)
+
+    # La corrida hizo trabajo de verdad: sin esto, "cero borrados" seria cierto
+    # tambien para una corrida que no decidio nada.
+    assert writer.chunk_cuts, "la corrida no ejercito ninguna rama que corte contenido"
+    assert repository.file_states[(ORG, DRIVE, "f_404")].state == "removed"
+    assert repository.file_states[(ORG, DRIVE, "f_movido")].state == "suspended"
+
+    assert storage.deleted == []
+    assert writer.forbidden_calls == []
+    # Ninguna fila preexistente desaparecio ni se reclasifico, y la unica que se
+    # sumo es el alta de `f_nuevo`. El `status` NO entra en la comparacion a
+    # proposito: el levantado de `f_suspendido` es una reingesta legitima que lo
+    # devuelve a `queued`, y confundir eso con un borrado haria el test inutil.
+    assert set(filas_antes) <= set(writer.rows)
+    for source_id, (_, collection_antes) in filas_antes.items():
+        assert writer.rows[source_id].collection_id == collection_antes
+        assert writer.rows[source_id].storage_key is not None
+    assert len(writer.rows) == len(filas_antes) + 1
+
+
+def test_the_sync_writer_port_cannot_express_a_destructive_delete() -> None:
+    """La otra mitad de 2.33, y la que sobrevive a que alguien escriba codigo nuevo.
+
+    Un test de comportamiento prueba que ESTA version del motor no borra. Este
+    prueba que el puerto no tiene con que: agregar un metodo destructivo lo pone
+    en rojo y obliga a la conversacion antes de que exista el primer llamador.
+    `soft_delete_source_chunks` es el unico con forma de borrado y es el
+    soft-delete de ADR-021 — nunca toca la fila de `sources` ni el objeto crudo.
+    """
+    assert set(DriveSourceWriterPort.__abstractmethods__) == {
+        "find_active_by_name",
+        "create_source",
+        "rename_drive_source",
+        "repoint_drive_source",
+        "soft_delete_source_chunks",
+    }
