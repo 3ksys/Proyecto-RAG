@@ -277,6 +277,26 @@ describe("SourceList — failure reason + correlation id (sources-debt-paydown)"
     expect(reason).not.toHaveTextContent(/error inesperado/i);
   });
 
+  // La otra mitad del par `drive_fetch_failed` (drive-shared-drive-sync 3.14).
+  // Lo que se fija es que NO reuse el diagnóstico de `storage_failed`: aquella
+  // culpa a nuestro almacenamiento, y acá el objeto nunca existió porque Drive
+  // se negó a producirlo — un re-upload no arregla un export que Drive rechaza.
+  it("test_failure_reason_drive_fetch_failed_points_at_drive_and_not_at_our_storage", () => {
+    render(<SourceList sources={[failedSource("drive_fetch_failed")]} />);
+    const reason = screen.getByTestId("failure-reason");
+    // Nombra a Drive, que es donde está el problema y la solución.
+    expect(reason).toHaveTextContent(/google drive/i);
+    // No culpa al almacenamiento nuestro ni manda a avisarle al equipo.
+    expect(reason).not.toHaveTextContent(/archivo almacenado|problema del almacenamiento/i);
+    // Ni afirma que se leyó el archivo.
+    expect(reason).not.toHaveTextContent(/leímos el archivo/i);
+    // Ni filtra el diagnóstico crudo o la credencial (U1).
+    expect(reason).not.toHaveTextContent(/gserviceaccount|drive_fetch_failed:/i);
+    // Y no es el genérico — un código sin copy degrada a él EN SILENCIO, así que
+    // esta aserción es la única que prueba que el emparejamiento se completó.
+    expect(reason).not.toHaveTextContent(/error inesperado/i);
+  });
+
   it("test_failure_reason_null_degrades_to_generic_never_raw", () => {
     // A legacy `failed` row with no failure_code MUST degrade to the SAME
     // generic copy as "unknown" — never nothing, never raw internals.

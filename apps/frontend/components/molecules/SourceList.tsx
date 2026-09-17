@@ -171,6 +171,19 @@ const FAILURE_REASON_COPY: Record<string, string> = {
   // tenía nada de malo es trabajo inútil basado en un diagnóstico equivocado.
   orphaned:
     "El procesamiento se interrumpió y no va a retomarse solo. No es un problema del archivo: probá subirlo de nuevo y elegí «Sobrescribir». Si vuelve a pasar, avisale al equipo con el identificador de abajo.",
+  // drive-shared-drive-sync (3.14). Producido por el MOTOR DE SYNC, no por
+  // el pipeline: para cuando el job de ingesta corre, el objeto crudo ya está
+  // en storage, así que esta clase de fallo no puede llegarle.
+  //
+  // Por qué NO reusa `storage_failed`: aquella dice que el problema es
+  // NUESTRO almacenamiento. Acá el objeto nunca existió porque DRIVE se negó a
+  // producirlo, y el camino de recuperación está del lado de Drive — no hay
+  // re-upload que arregle un export que el propio Drive rechaza.
+  //
+  // Y NO menciona la credencial ni el diagnóstico crudo: la respuesta del
+  // listado sólo trae la clasificación, nunca el texto del error (U1).
+  drive_fetch_failed:
+    "No pudimos obtener el contenido de este archivo desde Google Drive. Suele pasar con archivos demasiado grandes para exportar: revisalo en Drive o subilo a mano.",
 };
 
 const GENERIC_FAILURE_REASON =

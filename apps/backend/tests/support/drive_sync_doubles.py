@@ -104,6 +104,12 @@ class FakeDrive(DrivePort):
         self.page_errors: dict[str, Exception] = {}
         self.export_calls: list[tuple[str, str]] = []
         self.download_calls: list[str] = []
+        #: Errores por archivo para la BAJADA de contenido, separados de
+        #: `errors` (que cubre `get_file`). Sin la separacion no se puede
+        #: escribir el caso que importa en 3.14: la metadata contesta 200 y
+        #: el contenido no se puede obtener.
+        self.download_errors: dict[str, Exception] = {}
+        self.export_errors: dict[str, Exception] = {}
 
     async def resolve_link(self, link: str) -> DriveTarget:  # pragma: no cover - sin uso
         raise NotImplementedError
@@ -140,11 +146,17 @@ class FakeDrive(DrivePort):
     async def download(self, file_id: str) -> tuple[bytes, str]:
         self.calls.append(("download", file_id))
         self.download_calls.append(file_id)
+        error = self.download_errors.get(file_id)
+        if error is not None:
+            raise error
         return self.content.get(file_id, b""), self.files[file_id].mime_type
 
     async def export(self, file_id: str, export_mime: str) -> tuple[bytes, str]:
         self.calls.append(("export", file_id))
         self.export_calls.append((file_id, export_mime))
+        error = self.export_errors.get(file_id)
+        if error is not None:
+            raise error
         return self.content.get(file_id, b""), export_mime
 
     def call_names(self) -> list[str]:

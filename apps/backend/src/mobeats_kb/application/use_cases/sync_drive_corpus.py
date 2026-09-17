@@ -59,7 +59,7 @@ from mobeats_kb.application.services.upload_policy import (
     build_raw_storage_key,
     sanitize_filename,
 )
-from mobeats_kb.ports.drive_port import DriveError
+from mobeats_kb.ports.drive_port import DriveError, DriveExportTooLarge
 from mobeats_kb.ports.drive_sync_repository_port import (
     CorpusLockUnavailable,
     DriveFileState,
@@ -80,6 +80,16 @@ logger = logging.getLogger(__name__)
 #: The MIME a Drive folder reports. A folder in the feed is a MAP event, never
 #: content: it can invalidate cached attribution, but it is never ingested.
 FOLDER_MIME = "application/vnd.google-apps.folder"
+
+#: Sentinel prefix for a diagnostic written when Drive refused to hand over a
+#: file's CONTENT. Its consumer is ``_failure_code`` in
+#: ``api/routers/sources.py``, which maps it to the closed-set code
+#: ``drive_fetch_failed``; that code's user-facing copy lives in
+#: ``FAILURE_REASON_COPY`` (``components/molecules/SourceList.tsx``). NOTHING
+#: enforces that three-way pairing automatically — the raw text after the
+#: prefix never crosses into a response, so a missing copy entry degrades
+#: silently to the generic fallback.
+DRIVE_FETCH_FAILURE_PREFIX = "drive_fetch_failed: "
 
 #: The job every source of this product is ingested by — manual upload included.
 INGEST_TASK = "ingest_source"
@@ -686,13 +696,26 @@ class SyncDriveCorpusUseCase:
         return dispatched
 
     async def _dispatch_one(self, state: DriveFileState) -> bool:
-        """Materialize one file and hand it to the ordinary ingest job (D14)."""
-        file = await self._drive.get_file(state.file_id)
+        """Materialize one file and hand it to the ordinary ingest job (D14).
+
+        EVERY Drive failure is caught here, and that is not defensive padding:
+        without it a single unreadable file propagates out of ``_dispatch`` and
+        aborts the whole tick, leaving every other pending file of the corpus
+        undispatched with an ERROR line as the only symptom.
+        """
+        try:
+            file = await self._drive.get_file(state.file_id)
+        except DriveError as exc:
+            await self._handle_fetch_failure(state, exc)
+            return False
 
         try:
             data, content_type, export_mime = await self._fetch_content(file)
         except UnsupportedNativeMime as exc:
             await self._fail_unsupported(state, file, exc)
+            return False
+        except DriveError as exc:
+            await self._handle_fetch_failure(state, exc)
             return False
 
         # THE DEDUPE KEY IS THE HASH OF THE EXPORTED CONTENT, NEVER `modifiedTime`
@@ -825,6 +848,86 @@ class SyncDriveCorpusUseCase:
             )
             return name
         return suggested
+
+    async def _handle_fetch_failure(self, state: DriveFileState, exc: DriveError) -> None:
+        """Route a Drive failure at DISPATCH time into one of three outcomes.
+
+        The split is by what the error MEANS, and the first branch is the one
+        the spec text does not anticipate:
+
+        - **404 / 403 are GOVERNANCE facts, not ingestion failures.** They go
+          through the SAME verdict function the feed path uses
+          (``classify_removed_signal``), so a file that disappeared between the
+          feed and the dispatch is recorded ``removed`` (published
+          ``removed_in_drive``) and one we lost access to is ``access_lost``.
+          ``sources.status`` is NOT touched: writing a sync fact into the
+          ingestion column is exactly what tasks 0.4 C2 resolved against, and
+          the projection publishes the governance state anyway because it wins
+          over ``ingestion_error``.
+        - **A refused export is terminal.** Nothing about it improves by
+          retrying the same file forever, and the Admin needs to see WHICH file
+          and WHY, so the source is created/marked ``failed`` with a
+          closed-set diagnostic — the same treatment an unsupported native
+          mime already gets.
+        - **Everything else is UNDETERMINED.** A 5xx, a timeout, a quota
+          answer or a credential we could not build is not a negative answer.
+          Nothing is written and the row stays ``pending``, so the next run
+          asks again. Turning a key rotation into a deletion is the one
+          mistake here that cannot be undone.
+        """
+        if isinstance(exc, DriveExportTooLarge):
+            await self._fail_drive_fetch(state, exc)
+            return
+        # `_apply_removed_verdict` owns the 404/403/undetermined three-way and
+        # the chunk cut. Reused rather than re-expressed: two copies of the
+        # rule that decides when content leaves retrieval is how they drift.
+        #
+        # ONE ASYMMETRY WORTH NAMING: on an UNDETERMINED verdict that helper
+        # also raises `_cursor_deferred`, and here that flag does nothing —
+        # `_drain` resets it at the top of the next run, and the drain already
+        # finished by the time dispatch runs. The retry at THIS stage comes from
+        # the row staying `pending`, which the dispatcher re-selects next tick.
+        # Nothing leaks across runs; the flag is simply inert on this path.
+        await self._apply_removed_verdict(state, exc)
+
+    async def _fail_drive_fetch(self, state: DriveFileState, exc: DriveError) -> None:
+        """Record a terminal fetch failure as a `failed` source, writing nothing else.
+
+        Mirrors ``_fail_unsupported`` deliberately, including the ``ingested``
+        file state: ``ingested`` means *the engine handed this off*, not
+        *ingestion succeeded*. Leaving it ``pending`` would burn one slot of
+        the in-flight ceiling on every run retrying a fetch that fails the same
+        way. No S3 object and no queue job, for the reason
+        ``_fail_unsupported`` already states: enqueuing for an object that was
+        never written leaves the row ``queued`` forever, indistinguishable from
+        a slow queue.
+        """
+        source_id = state.source_id
+        if source_id is None:
+            source_id = self._new_source_id()
+            await self._source_writer.create_source(
+                org_id=state.org_id,
+                collection_id=state.collection_id,
+                source_id=source_id,
+                name=state.relative_path.rsplit("/", 1)[-1] or state.file_id,
+                storage_key=None,
+                config={
+                    "type": _SOURCE_TYPE,
+                    "file_id": state.file_id,
+                    "drive_id": state.drive_id,
+                    "relative_path": state.relative_path,
+                    "error": f"{DRIVE_FETCH_FAILURE_PREFIX}{exc}",
+                },
+                status="failed",
+            )
+        logger.warning(
+            "drive_sync_fetch_failed: %s (file_id=%s) — la fuente queda failed",
+            exc,
+            state.file_id,
+        )
+        await self._repository.upsert_file_state(
+            replace(state, state="ingested", source_id=source_id, export_mime=None)
+        )
 
     async def _fetch_content(self, file: DriveFile) -> tuple[bytes, str, str | None]:
         """Return ``(bytes, content_type, export_mime)`` for one Drive item.

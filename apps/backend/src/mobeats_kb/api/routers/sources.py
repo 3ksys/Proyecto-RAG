@@ -93,6 +93,7 @@ from mobeats_kb.application.use_cases.ingest_document import (
     STORAGE_FAILURE_PREFIX,
     TIMEOUT_FAILURE_PREFIX,
 )
+from mobeats_kb.application.use_cases.sync_drive_corpus import DRIVE_FETCH_FAILURE_PREFIX
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
 from mobeats_kb.domain.value_objects.ids import CollectionId, OrgId, SourceId
@@ -405,6 +406,19 @@ def _failure_code(status: str, raw: str | None) -> str | None:
     # emparejamiento manual que los codigos de arriba.
     if raw.startswith(ORPHANED_FAILURE_PREFIX):
         return "orphaned"
+    # drive-shared-drive-sync (task 3.14): Drive refused to hand over the
+    # file CONTENT (an export over the ceiling). Written by the sync engine,
+    # never by `ingest.py`: by the time the ingest job runs, the raw object is
+    # already in storage, so this class of failure cannot reach it.
+    #
+    # Its own code rather than `storage_failed`: that copy says the problem is
+    # ours (the bucket), and here the object never existed because DRIVE would
+    # not produce it. The recovery path differs too — it is a Drive-side action.
+    #
+    # PAIRED WITH `FAILURE_REASON_COPY` in SourceList.tsx — same manual pairing
+    # warning as the codes above.
+    if raw.startswith(DRIVE_FETCH_FAILURE_PREFIX):
+        return "drive_fetch_failed"
     if raw == "No text extracted from document":
         return "no_text_extracted"
     if raw == "Failed to enqueue ingestion job after upload.":
