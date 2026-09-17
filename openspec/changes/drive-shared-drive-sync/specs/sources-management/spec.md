@@ -216,7 +216,8 @@ congelados del backend para la capability de sources. Específicamente:
 - `CreateSourceRequest`: `{ name: string; config: SourceConfig }`
 - `CreateSourceResponse`: `{ source_id: string; job_id: string; status: string }`
 - `SyncStatus`: union literal del conjunto **cerrado** de estados de sincronización que el backend
-  publica; MUST NOT ser `string`, porque un `string` no obliga a la UI a contemplar los cinco casos
+  publica; MUST NOT ser `string`, porque un `string` no obliga a la UI a contemplar los siete
+  casos (`api-endpoints` norma cinco textualmente; el conjunto cerrado publicado tiene siete)
 
 MUST NOT inventar campos que no existan en el backend (ej. `api_key`, `project_url`, `text`).
 MUST NOT omitir campos requeridos. Si el backend cambia el schema, `types/api.ts` MUST ser
@@ -232,21 +233,33 @@ una mejora opcional.)
 - **GIVEN** los tipos definidos en `types/api.ts`
 - **WHEN** se ejecuta `npx tsc --noEmit`
 - **THEN** exit code 0 — el compilador no reporta errores de tipo en los tipos de la API
-- _Verificación vitest:_ `test_api_types_typecheck_clean` (tsc como subprocess)
+- _Verificación:_ `npm run typecheck` (`tsc --noEmit`) desde `apps/frontend`
+  — **corregido en la tarea 5.2**: la cita anterior nombraba `test_api_types_typecheck_clean`,
+  un test de vitest que no existe y que **no podría** hacer este trabajo. El instrumento de un
+  escenario de compilación es el compilador, no el runner de tests.
 
 #### Scenario: CreateSourceRequest con tipo openproject tiene project_identifier y api_url
 
 - **GIVEN** el tipo `CreateSourceRequest` con `config` de tipo `OpenProjectConfig`
 - **WHEN** se construye `{ name: "n", config: { type: "openproject", project_identifier: "p", api_url: "https://op.example.com" } }`
 - **THEN** TypeScript acepta la construcción sin error (inferencia de tipo en tiempo de compilación)
-- _Verificación vitest:_ `test_openproject_config_type_accepts_correct_fields` (test de tipos con `expectTypeOf`)
+- _Verificación:_ `npm run typecheck` sobre la fixture `openProjectConfig` de
+  `apps/frontend/types/api.test-types.ts` — **corregido en la tarea 5.2**: la cita anterior
+  nombraba `test_openproject_config_type_accepts_correct_fields`, que no existe. La cobertura
+  equivalente sí: la fixture se compila con `tsc`, y su forma en runtime la afirma el `it(...)`
+  `"OpenProjectConfig has project_identifier and api_url"` de `types/api.test.ts`. Se cita por
+  **nombre de símbolo** y no por línea, a propósito.
 
 #### Scenario: SourceConfig con campo api_key no compila (campo no existe en el backend)
 
 - **GIVEN** el tipo `SourceConfig`
 - **WHEN** se intenta asignar `{ type: "openproject", project_identifier: "p", api_url: "u", api_key: "secret" }` a `SourceConfig`
 - **THEN** TypeScript rechaza la asignación con error de compilación (excess property check)
-- _Verificación vitest:_ `test_source_config_rejects_unknown_fields` (test de tipos negativo con `@ts-expect-error`)
+- _Verificación:_ `npm run typecheck` sobre la fixture negativa `_badOpenProject` de
+  `apps/frontend/types/api.test-types.ts`, cuyo `@ts-expect-error excess legacy api_key field
+  must be rejected` **falla la compilación si el campo de más deja de ser rechazado**
+  — **corregido en la tarea 5.2**: la cita anterior nombraba
+  `test_source_config_rejects_unknown_fields`, que no existe.
 
 #### Scenario: un estado de sync fuera del conjunto cerrado no compila
 
@@ -259,32 +272,49 @@ una mejora opcional.)
 
 ### Requirement: ruta-relativa-mostrada-sin-su-primer-segmento
 
-Cuando la UI muestra la ruta relativa de una fuente proveniente de Drive, MUST recortar su **primer
-segmento** (§7.1 `:638-655`). Ese primer segmento ES la carpeta de sensibilidad, y mostrarlo filtra
-la clasificación del documento a quien no tiene por qué verla. El recorte MUST vivir en la capa de
-presentación: el valor almacenado MUST seguir completo (ver `drive-sync`).
+La ruta relativa de una fuente proveniente de Drive MUST llegar a la UI **sin su primer segmento**
+(§7.1 `:638-655`). Ese primer segmento ES la carpeta de sensibilidad, y mostrarlo filtra la
+clasificación del documento a quien no tiene por qué verla.
 
-Una ruta de un solo segmento (archivo en la raíz de la carpeta vinculada) MUST mostrarse vacía o
-como raíz, nunca mostrando ese único segmento.
+**El recorte MUST ocurrir en el serializador de respuesta del backend, NO en el cliente** (D19).
+Recortar en la UI dejaría el segmento clasificado viajando dentro del JSON, o sea que no recortaría
+nada donde importa: cualquiera con la respuesta en la mano lee la sensibilidad. Tampoco vive en la
+query, porque la misma fila de `drive_file_state` la consumen otros lectores que necesitan el valor
+completo. El valor **almacenado** MUST seguir completo (ver `drive-sync`).
+
+> **Corregido en la tarea 5.2.** La versión previa de este requirement decía *"el recorte MUST vivir
+> en la capa de presentación"* y citaba tres verificadores de vitest que nunca se escribieron, porque
+> D19 movió el recorte al backend antes de que existieran. Un MUST que la implementación contradice
+> y tres citas colgadas son el mismo defecto visto dos veces; se cierran juntos.
+
+Una ruta de un solo segmento (archivo en la raíz de la carpeta vinculada) MUST llegar vacía, nunca
+con ese único segmento.
 
 #### Scenario: la ruta mostrada no revela la carpeta de sensibilidad
 
 - **GIVEN** una fuente cuya ruta almacenada es `Confidencial/Contratos/acuerdo.docx`
-- **WHEN** se renderiza su ruta
-- **THEN** el texto mostrado es `Contratos/acuerdo.docx`
+- **WHEN** el backend serializa la fuente
+- **THEN** la ruta publicada es `Contratos/acuerdo.docx`
 - **AND** no contiene `Confidencial`
-- _Verificación vitest:_ `test_relative_path_display_strips_the_sensitivity_first_segment` — **a crear**
+- _Verificación pytest:_ `test_relative_path_response_strips_the_sensitivity_first_segment`
 
 #### Scenario: ninguna de las tres sensibilidades aparece como primer segmento
 
 - **GIVEN** rutas almacenadas que empiezan con `Público interno`, `Restringido` y `Confidencial`
-- **WHEN** se renderizan
-- **THEN** ninguna ruta mostrada empieza con alguno de esos tres literales
-- _Verificación vitest:_ `test_relative_path_display_never_starts_with_a_sensitivity_label` — **a crear**
+- **WHEN** el backend las serializa
+- **THEN** ninguna ruta publicada empieza con alguno de esos tres literales
+- _Verificación pytest:_ `test_relative_path_response_never_starts_with_a_sensitivity_label`
 
 #### Scenario: una ruta de un solo segmento no filtra nada
 
 - **GIVEN** una fuente cuya ruta almacenada es `Restringido/informe.pdf`
-- **WHEN** se renderiza su ruta
-- **THEN** el texto mostrado es `informe.pdf`
-- _Verificación vitest:_ `test_relative_path_display_handles_a_file_at_the_linked_folder_root` — **a crear**
+- **WHEN** el backend serializa la fuente
+- **THEN** la ruta publicada es `informe.pdf`
+- _Verificación pytest:_ `test_relative_path_response_handles_a_file_at_the_linked_folder_root`
+
+#### Scenario: una ruta que es SOLO el segmento clasificado no publica nada
+
+- **GIVEN** una fuente cuya ruta almacenada es `Confidencial`, sin separador
+- **WHEN** el backend serializa la fuente
+- **THEN** la ruta publicada es vacía, nunca ese único segmento
+- _Verificación pytest:_ `test_relative_path_response_shows_nothing_for_a_single_segment_path`
