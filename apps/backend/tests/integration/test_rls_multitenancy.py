@@ -537,16 +537,33 @@ async def test_composite_fks_survive_rename(app_conn: AsyncConnection) -> None:
     assert index is not None, "collections_area_idx not found (ALTER INDEX ... RENAME did not run)"
     assert "collections" in index[0].lower()
 
-    policies = {
-        row[0]
-        for row in (
-            await app_conn.execute(
-                sa.text("SELECT policyname FROM pg_policies WHERE tablename = 'collections'")
+    policy_rows = (
+        await app_conn.execute(
+            sa.text(
+                "SELECT policyname, cmd, roles::text FROM pg_policies "
+                "WHERE tablename = 'collections'"
             )
-        ).fetchall()
-    }
-    assert policies == {"tenant_isolation_collections"}, (
-        f"collections must carry exactly the renamed isolation policy; got {policies!r}"
+        )
+    ).fetchall()
+    policies = {row[0] for row in policy_rows}
+    # The sweep role's read of `pendiente` folders (drive-shared-drive-sync,
+    # review correction C-1) is the SECOND policy this table carries, and it was
+    # added deliberately — this guard fired on it, which is what it is for.
+    assert policies == {"tenant_isolation_collections", "drive_sync_read_pending_folders"}, (
+        f"collections must carry exactly the isolation policy and the sweep read; got {policies!r}"
+    )
+
+    # AND THE SHAPE OF THE SECOND ONE, which is where the danger actually is.
+    # Permissive policies combine with OR, so a policy on `collections` WITHOUT a
+    # `TO` clause would apply to `mobeats_app` as well and hand every tenant a
+    # read of every other org's linked folders — a cross-tenant leak introduced
+    # by a line that looks like it only adds a capability. Asserting the name
+    # alone cannot see that.
+    sweep_policy = next(row for row in policy_rows if row[0] == "drive_sync_read_pending_folders")
+    assert sweep_policy[1] == "SELECT", "the sweep role MUST NOT be able to write collections"
+    assert sweep_policy[2] == "{mobeats_drive_sync}", (
+        "a policy on collections without a TO clause applies to the app role too, and "
+        f"ORs away tenant isolation; got roles={sweep_policy[2]!r}"
     )
 
     # --- 3. nothing left under the old name ------------------------------- #
