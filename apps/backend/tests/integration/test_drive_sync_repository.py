@@ -939,3 +939,70 @@ async def test_touch_file_state_moves_the_row_to_the_back_without_changing_it(
         "1.docx",
         "hash-original",
     ), "refrescar el sello MUST NOT tocar ninguna otra columna"
+
+
+# ---------------------------------------------------------------------------
+# Correccion del review 4R — C-5: el fallo terminal sobre una fuente que existe
+# ---------------------------------------------------------------------------
+
+
+async def test_fail_drive_source_writes_status_and_diagnostic_on_an_existing_row(
+    app_engine: AsyncEngine, seeded: dict[str, str]
+) -> None:
+    """El `UPDATE` que faltaba, contra Postgres real y con sus dos guardas.
+
+    Se asertan juntas la escritura y sus dos negativas: que el diagnostico llegue
+    a `config->>'error'` —la clave que la lista de fuentes ya renderiza y que D22
+    limpia al recuperarse— y que una fuente MANUAL no se pueda ensuciar por esta
+    via. Sin la segunda mitad, la guarda `source_type = 'google_drive'` seria
+    prosa.
+    """
+    collection_id = seeded["collection_a"]
+    drive_id = str(uuid.uuid4())
+    manual_id = str(uuid.uuid4())
+    async with app_engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A}
+        )
+        for source_id, source_type in ((drive_id, "google_drive"), (manual_id, "manual")):
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type, status) "
+                    "VALUES (CAST(:id AS uuid), CAST(:org AS uuid), CAST(:coll AS uuid), "
+                    ":n, :t, 'completed')"
+                ),
+                {
+                    "id": source_id,
+                    "org": ORG_A,
+                    "coll": collection_id,
+                    "n": f"{source_type}.docx",
+                    "t": source_type,
+                },
+            )
+    writer = PostgresDriveSourceWriter(app_engine, org_id=ORG_A)
+
+    assert await writer.fail_drive_source(
+        org_id=ORG_A, source_id=drive_id, error="drive_fetch_failed: 413"
+    )
+    assert not await writer.fail_drive_source(
+        org_id=ORG_A, source_id=manual_id, error="drive_fetch_failed: 413"
+    ), "el motor no puede marcar failed una fuente que subio un humano"
+
+    async with app_engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A}
+        )
+        rows = (
+            await conn.execute(
+                sa.text(
+                    "SELECT id::text AS id, status, config->>'error' AS error FROM sources "
+                    "WHERE id = ANY(CAST(:ids AS uuid[])) ORDER BY source_type"
+                ),
+                {"ids": [drive_id, manual_id]},
+            )
+        ).fetchall()
+    by_id = {row.id: row for row in rows}
+    assert by_id[drive_id].status == "failed"
+    assert by_id[drive_id].error == "drive_fetch_failed: 413"
+    assert by_id[manual_id].status == "completed"
+    assert by_id[manual_id].error is None

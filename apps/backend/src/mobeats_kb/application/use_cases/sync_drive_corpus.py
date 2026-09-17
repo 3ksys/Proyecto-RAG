@@ -916,8 +916,17 @@ class SyncDriveCorpusUseCase:
         ``_fail_unsupported`` already states: enqueuing for an object that was
         never written leaves the row ``queued`` forever, indistinguishable from
         a slow queue.
+
+        THE FAILURE IS WRITTEN WHETHER OR NOT THE SOURCE ALREADY EXISTS (review
+        C-5). The write used to sit inside ``if source_id is None``, so a file
+        that had already been ingested got nothing: ``sources.status`` stayed
+        ``completed`` and the projection published ``synced`` over a file the
+        engine could not fetch — while this very function logged "la fuente
+        queda failed". A diagnostic that only appears for files nobody had
+        ingested yet is the opposite of what an Admin needs.
         """
         source_id = state.source_id
+        diagnostic = f"{DRIVE_FETCH_FAILURE_PREFIX}{exc}"
         if source_id is None:
             source_id = self._new_source_id()
             await self._source_writer.create_source(
@@ -931,10 +940,12 @@ class SyncDriveCorpusUseCase:
                     "file_id": state.file_id,
                     "drive_id": state.drive_id,
                     "relative_path": state.relative_path,
-                    "error": f"{DRIVE_FETCH_FAILURE_PREFIX}{exc}",
+                    "error": diagnostic,
                 },
                 status="failed",
             )
+        else:
+            await self._mark_source_failed(state, source_id, diagnostic)
         logger.warning(
             "drive_sync_fetch_failed: %s (file_id=%s) — la fuente queda failed",
             exc,
@@ -943,6 +954,27 @@ class SyncDriveCorpusUseCase:
         await self._repository.upsert_file_state(
             replace(state, state="ingested", source_id=source_id, export_mime=None)
         )
+
+    async def _mark_source_failed(
+        self, state: DriveFileState, source_id: str, diagnostic: str
+    ) -> None:
+        """Write the terminal diagnostic onto a source row that already exists.
+
+        A miss is LOGGED rather than swallowed: the only ways the update matches
+        nothing are a source a human deleted and a row that is not a Drive
+        source, and both are worth seeing when the next question is "why does
+        this file say it is fine?".
+        """
+        marked = await self._source_writer.fail_drive_source(
+            org_id=state.org_id, source_id=source_id, error=diagnostic
+        )
+        if not marked:
+            logger.info(
+                "drive_sync_fail_missed: la fuente ya no existe o no es de Drive, "
+                "no se pudo marcar failed. source_id=%s file_id=%s",
+                source_id,
+                state.file_id,
+            )
 
     async def _fetch_content(self, file: DriveFile) -> tuple[bytes, str, str | None]:
         """Return ``(bytes, content_type, export_mime)`` for one Drive item.
@@ -982,6 +1014,12 @@ class SyncDriveCorpusUseCase:
         ``pending`` would burn one slot of the ceiling on every run retrying an
         export that does not exist. The published status is ``ingestion_error``
         either way, because the projection reads ``sources.status`` (tasks §0.1).
+
+        AND IT IS WRITTEN FOR AN ALREADY-INGESTED FILE TOO (review C-5), for the
+        same reason and by the same helper as ``_fail_drive_fetch``: a document
+        that somebody converts to a native type without an export cannot stay
+        ``completed``, because the indexed bytes no longer correspond to what is
+        in Drive and nothing in the product would say so.
         """
         filename = sanitize_filename(file.name)
         source_id = state.source_id or self._new_source_id()
@@ -997,6 +1035,8 @@ class SyncDriveCorpusUseCase:
                 config=config,
                 status="failed",
             )
+        else:
+            await self._mark_source_failed(state, source_id, str(exc))
         logger.warning(
             "drive_sync_unsupported_native_mime: %s (file_id=%s) — la fuente queda failed",
             exc,

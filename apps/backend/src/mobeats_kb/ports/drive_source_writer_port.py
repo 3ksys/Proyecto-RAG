@@ -83,6 +83,34 @@ class DriveSourceWriterPort(abc.ABC):
         ...
 
     @abc.abstractmethod
+    async def fail_drive_source(self, *, org_id: str, source_id: str, error: str) -> bool:
+        """Mark an EXISTING Drive source ``failed`` with its diagnostic.
+
+        The other half of ``create_source(status='failed')``, and the half that
+        was missing (review C-5). The engine has two terminal outcomes — a
+        refused fetch and an unmapped native MIME — and both only wrote to
+        ``sources`` when the row did not exist yet. For a file that HAD already
+        been ingested nothing was written at all: ``status`` stayed
+        ``completed``, the state row went to ``ingested``, and the projection
+        published **``synced``** over a file the engine could not fetch, while
+        the log line claimed "la fuente queda failed".
+
+        ``config['error']`` and not a new column: it is the key the sources list
+        already renders, and the one every transition away from ``failed``
+        already clears (D22), so the diagnostic disappears by itself when the
+        source recovers.
+
+        NOT GUARDED BY ``collection_id``, unlike ``repoint``/``rename``, and the
+        asymmetry is deliberate: those two write content and must refuse a row
+        that drifted, while this one records that something went wrong. A guard
+        that can silently skip the write is exactly the defect being fixed.
+
+        Returns:
+            ``False`` when no row matched — deleted, or not a Drive source.
+        """
+        ...
+
+    @abc.abstractmethod
     async def rename_drive_source(
         self, *, org_id: str, source_id: str, collection_id: str, name: str
     ) -> bool:

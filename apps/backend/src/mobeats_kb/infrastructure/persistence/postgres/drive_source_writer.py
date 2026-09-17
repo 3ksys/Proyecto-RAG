@@ -88,6 +88,18 @@ _RENAME_DRIVE_SOURCE = sa.text(
     "RETURNING id::text"
 )
 
+# The terminal outcome of the engine, written onto a row that ALREADY exists.
+# `config || jsonb_build_object('error', ...)` is the same shape
+# `SQLAChunkRepository.update_source_status` writes, so the sources list renders
+# it through the path it already has and D22 clears it on the way out of
+# `failed` without anybody adding a second cleanup.
+_FAIL_DRIVE_SOURCE = sa.text(
+    "UPDATE sources SET status = 'failed', "
+    "config = config || jsonb_build_object('error', CAST(:error AS text)) "
+    "WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL AND source_type = 'google_drive' "
+    "RETURNING id::text"
+)
+
 _REPOINT_DRIVE_SOURCE = sa.text(
     "UPDATE sources SET storage_key = :storage_key, config = CAST(:config AS jsonb), "
     "name = :name, status = 'queued' "
@@ -162,6 +174,14 @@ class PostgresDriveSourceWriter(DriveSourceWriterPort):
                     "storage_key": storage_key,
                 },
             )
+
+    async def fail_drive_source(self, *, org_id: str, source_id: str, error: str) -> bool:
+        async with self._engine.begin() as conn:
+            await self._tenant_connection(conn)
+            row = (
+                await conn.execute(_FAIL_DRIVE_SOURCE, {"id": source_id, "error": error})
+            ).fetchone()
+        return row is not None
 
     async def rename_drive_source(
         self, *, org_id: str, source_id: str, collection_id: str, name: str

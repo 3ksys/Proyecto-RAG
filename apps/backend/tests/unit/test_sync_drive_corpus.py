@@ -24,6 +24,7 @@ from mobeats_kb.application.services.upload_policy import build_raw_storage_key
 from mobeats_kb.ports.drive_port import (
     ChangePage,
     DriveChange,
+    DriveExportTooLarge,
     DriveFile,
     DriveUnavailable,
 )
@@ -1199,3 +1200,90 @@ async def test_undetermined_fetch_stops_monopolizing_the_dispatch_budget() -> No
     assert repository.file_states[(ORG, DRIVE, "p0")].state == "pending", (
         "el indeterminado sigue pendiente: se reintenta, no se descarta"
     )
+
+
+# --------------------------------------------------------------------------- #
+# Correccion del review 4R — C-5: un fallo terminal sobre algo YA ingerido
+# --------------------------------------------------------------------------- #
+
+INGESTED_ID = "66666666-6666-6666-6666-666666666666"
+
+
+def _already_ingested(
+    repository: _FakeSyncRepository, writer: _FakeSourceWriter, file_id: str
+) -> None:
+    """Una fuente de Drive ya ingerida (`completed`) con su fila apuntando a ella."""
+    writer.add_drive(INGESTED_ID, name="acuerdo.docx")
+    repository.file_states[(ORG, DRIVE, file_id)] = DriveFileState(
+        org_id=ORG,
+        drive_id=DRIVE,
+        file_id=file_id,
+        collection_id=COLLECTION,
+        state="pending",
+        relative_path="Confidencial/acuerdo.docx",
+        source_id=INGESTED_ID,
+        content_hash="hash-viejo",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_refused_export_marks_an_already_ingested_source_as_failed() -> None:
+    """El fallo terminal se escribe en `sources` TAMBIEN cuando la fuente ya existe.
+
+    La escritura vivia dentro de `if source_id is None`, asi que para un archivo
+    ya ingerido no se escribia nada: `sources.status` quedaba `completed`, la fila
+    de estado iba a `ingested` y la proyeccion publicaba **`synced`** sobre un
+    archivo que el motor no pudo traer. El log, en cambio, decia "la fuente queda
+    failed" siempre.
+
+    `config['error']` es la ruta que D22 ya sabe limpiar cuando la fuente se
+    recupera, asi que el diagnostico no se queda pegado.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    nativo = _doc("nat", "Acta de reunion", mime=GOOGLE_DOC_MIME)
+    writer = _FakeSourceWriter()
+    _already_ingested(repository, writer, "nat")
+    drive = _FakeDrive(
+        files={"nat": nativo, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+    )
+    drive.export_errors["nat"] = DriveExportTooLarge("export exceeded Drive's ceiling")
+    queue = _FakeQueue()
+
+    await _use_case(drive=drive, repository=repository, queue=queue, writer=writer).run(ORG, DRIVE)
+
+    assert writer.rows[INGESTED_ID].status == "failed", (
+        "sin esto la proyeccion publica `synced` sobre un archivo que no se pudo traer"
+    )
+    assert "drive_fetch_failed" in str(writer.rows[INGESTED_ID].config.get("error", ""))
+    assert queue.enqueued == [], "un fallo terminal no encola nada"
+    assert len(writer.rows) == 1, "se marca la fuente existente, no se crea una segunda"
+
+
+@pytest.mark.asyncio
+async def test_an_unmapped_native_marks_an_already_ingested_source_as_failed() -> None:
+    """El mismo patron en `_fail_unsupported`, y por eso se corrige junto.
+
+    Un documento ya ingerido cuyo tipo pasa a ser un nativo sin export mapeado
+    (por ejemplo, alguien lo convierte a Google Forms) no puede quedar
+    `completed`: los bytes que la ultima ingesta indexo ya no corresponden a lo
+    que hay en Drive, y el producto no tendria como decirlo.
+    """
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    formulario = _doc("form1", "Encuesta", mime=GOOGLE_FORM_MIME)
+    writer = _FakeSourceWriter()
+    _already_ingested(repository, writer, "form1")
+    drive = _FakeDrive(
+        files={"form1": formulario, LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")},
+    )
+    queue = _FakeQueue()
+
+    await _use_case(drive=drive, repository=repository, queue=queue, writer=writer).run(ORG, DRIVE)
+
+    assert writer.rows[INGESTED_ID].status == "failed"
+    assert GOOGLE_FORM_MIME in str(writer.rows[INGESTED_ID].config.get("error", ""))
+    assert queue.enqueued == []
+    assert len(writer.rows) == 1

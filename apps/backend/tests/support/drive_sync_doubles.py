@@ -341,6 +341,7 @@ class FakeSourceWriter(DriveSourceWriterPort):
         self.name_lookups: list[str] = []
         self.renames: list[tuple[str, str]] = []
         self.chunk_cuts: list[str] = []
+        self.failed: list[str] = []
         #: Cada intento de tocar `sources` que NO sea una de las cuatro
         #: escrituras legitimas. Existe para que 2.33 pueda asertar CERO
         #: invocaciones del borrado destructivo sin depender de que alguien se
@@ -463,6 +464,22 @@ class FakeSourceWriter(DriveSourceWriterPort):
         row.storage_key = storage_key
         row.config = config
         row.status = "queued"
+        return True
+
+    async def fail_drive_source(self, *, org_id: str, source_id: str, error: str) -> bool:
+        """Marca `failed` una fila que YA existe, y le mete el diagnostico.
+
+        El doble aplica las mismas dos guardas que el `UPDATE` real
+        (`source_type = 'google_drive'` y la existencia de la fila): un doble que
+        marcara cualquier cosa seria mas permisivo que la base y haria pasar en
+        verde un motor que ensucia una fuente manual.
+        """
+        self.failed.append(source_id)
+        row = self.rows.get(source_id)
+        if row is None or row.source_type != "google_drive":
+            return False
+        row.status = "failed"
+        row.config = {**row.config, "error": error}
         return True
 
     async def rename_drive_source(

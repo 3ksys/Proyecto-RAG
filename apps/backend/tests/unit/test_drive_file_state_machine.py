@@ -974,10 +974,18 @@ def test_the_sync_writer_port_cannot_express_a_destructive_delete() -> None:
     en rojo y obliga a la conversacion antes de que exista el primer llamador.
     `soft_delete_source_chunks` es el unico con forma de borrado y es el
     soft-delete de ADR-021 — nunca toca la fila de `sources` ni el objeto crudo.
+
+    `fail_drive_source` se sumo en la correccion del review (C-5) y esta guarda
+    hizo exactamente su trabajo: se puso en rojo y obligo a justificarlo aca. No
+    es destructivo — escribe `status = 'failed'` y `config['error']` sobre una
+    fila que ya existe, que es la misma escritura que `create_source(status=
+    'failed')` ya podia hacer para una fuente nueva. No borra filas, no toca
+    chunks y no toca el objeto crudo.
     """
     assert set(DriveSourceWriterPort.__abstractmethods__) == {
         "find_active_by_name",
         "create_source",
+        "fail_drive_source",
         "rename_drive_source",
         "repoint_drive_source",
         "soft_delete_source_chunks",
