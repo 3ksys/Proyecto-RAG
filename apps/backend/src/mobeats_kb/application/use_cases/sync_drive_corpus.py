@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import random
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
@@ -48,7 +49,11 @@ from mobeats_kb.application.services.upload_policy import (
     build_raw_storage_key,
     sanitize_filename,
 )
-from mobeats_kb.ports.drive_sync_repository_port import DriveFileState, DriveFolderMapping
+from mobeats_kb.ports.drive_sync_repository_port import (
+    CorpusLockUnavailable,
+    DriveFileState,
+    DriveFolderMapping,
+)
 
 if TYPE_CHECKING:
     from mobeats_kb.ports.drive_port import DriveFile, DrivePort
@@ -68,6 +73,27 @@ INGEST_TASK = "ingest_source"
 
 _SOURCE_TYPE = "google_drive"
 
+#: Base of D24's exponential backoff. Over 5 attempts the accumulated wait is
+#: around 31 s, which covers the BOUNDED lock of D21 (one `changes.list` call
+#: plus upserts) with room to spare.
+_BACKOFF_BASE_SECONDS = 2.0
+
+#: Jitter, so the folder's two triggers — the PUT and the cron — do not retry in
+#: phase against the same lock.
+_BACKOFF_JITTER = 0.25
+
+
+def _backoff_seconds(attempt: int) -> float:
+    """Wait before retry ``attempt`` (0-based), jittered.
+
+    ``random`` and not ``secrets``: this schedules a retry, it does not protect
+    anything. An attacker who could predict the jitter of a background sync
+    would learn when a job retries, which is not a secret — and ``secrets`` here
+    would only make the non-cryptographic intent harder to read.
+    """
+    jitter = 1.0 + random.random() * _BACKOFF_JITTER  # noqa: S311 - scheduling, not secrecy
+    return _BACKOFF_BASE_SECONDS**attempt * jitter
+
 
 @dataclass(frozen=True, slots=True)
 class SyncRunResult:
@@ -75,6 +101,20 @@ class SyncRunResult:
 
     drained: int = 0
     dispatched: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class InitialSyncResult:
+    """What the initial listing of ONE linked folder did.
+
+    ``deferred`` is not a failure: it means the corpus lock stayed held for the
+    whole retry budget, the folder was left ``pendiente``, and the cron is the
+    backstop that picks it up. The worst case is one tick of delay, not a folder
+    that never syncs (D24).
+    """
+
+    listed: int = 0
+    deferred: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +190,175 @@ class SyncDriveCorpusUseCase:
         drained = await self._drain(org_id, drive_id)
         dispatched = await self._dispatch(org_id, drive_id)
         return SyncRunResult(drained=drained, dispatched=dispatched)
+
+    async def run_initial_sync(self, org_id: str, collection_id: str) -> InitialSyncResult:
+        """List a freshly linked folder and write intention for what is in it.
+
+        THIS IS A VARIANT OF *DRAIN*, NOT OF *DISPATCH* (D23). It writes
+        ``pending`` rows and stops; the dispatcher — and its ceiling — is the
+        same one the cron uses, so there is no parallel path that could slip
+        past D16.
+
+        ``changes.list`` only reports what changed AFTER the cursor, so the
+        content that already sat in the folder when it was linked never appears
+        in the feed. A purely cursor-driven engine would leave every newly
+        linked folder empty forever.
+
+        ORDER IS THE REQUIREMENT, not an implementation detail: the start page
+        token is taken and the cursor inserted BEFORE the listing begins. Listing
+        first would lose every change that happens during the listing —
+        permanently: it is not in the listing (already passed that point) and not
+        in the feed (the token is later). The other way round the overlap is
+        harmless, because the hash dedupe and the state upsert are idempotent. An
+        overlap gets absorbed; a hole is never detected.
+        """
+        self._folder_cache.clear()
+        link = await self._repository.get_linked_folder_of_collection(org_id, collection_id)
+        if link is None:
+            # Not linked, or linked-legacy without resolved identity (D13).
+            # There is no folder id to list; re-saving the link is what fixes it.
+            return InitialSyncResult()
+        drive_id, folder_id = link
+
+        if not await self._take_start_token(org_id, drive_id, collection_id):
+            return InitialSyncResult(deferred=True)
+
+        await self._repository.set_folder_sync_state(org_id, collection_id, "listando")
+        listed = await self._list_folder_breadth_first(org_id, drive_id, collection_id, folder_id)
+        await self._repository.set_folder_sync_state(org_id, collection_id, "activa")
+        return InitialSyncResult(listed=listed)
+
+    async def _take_start_token(self, org_id: str, drive_id: str, collection_id: str) -> bool:
+        """Take the cursor token under the lock, and RELEASE IT BEFORE LISTING.
+
+        The lock covers only this (D21). Listing a large folder takes minutes;
+        a lock spanning it would turn D24's wait window from seconds into
+        minutes, and no reasonable retry budget covers that.
+
+        Returns ``False`` when the retry budget ran out — the folder is left
+        ``pendiente``, which is a state, not an error.
+        """
+        for attempt in range(self._lock_retries):
+            try:
+                await self._repository.acquire_corpus_lock(org_id, drive_id)
+            except CorpusLockUnavailable:
+                if attempt == self._lock_retries - 1:
+                    await self._repository.set_folder_sync_state(org_id, collection_id, "pendiente")
+                    logger.info(
+                        "drive_initial_sync_deferred: el lock del corpus siguio tomado tras %s "
+                        "intentos; la carpeta queda pendiente y la retoma el cron. "
+                        "collection_id=%s",
+                        self._lock_retries,
+                        collection_id,
+                    )
+                    return False
+                await self._sleep(_backoff_seconds(attempt))
+                continue
+
+            try:
+                token = await self._drive.get_start_page_token(drive_id)
+                await self._repository.create_cursor_if_absent(org_id, drive_id, token)
+            finally:
+                await self._repository.release_corpus_lock(org_id, drive_id)
+            return True
+        return False
+
+    async def _list_folder_breadth_first(
+        self, org_id: str, drive_id: str, collection_id: str, folder_id: str
+    ) -> int:
+        """Breadth-first listing of the linked folder (Q6).
+
+        Drive offers no recursive query: filtering by ``parents`` returns ONE
+        level, so the recursion is the caller's job. Depth is bounded by the same
+        hop ceiling the ancestor walk uses, for the same reason — a pathological
+        hierarchy must not hang a run.
+
+        THE REJECTED ALTERNATIVE GOES HERE, AND IT IS NOT BUILT: listing the
+        whole shared drive once and filtering by ancestor. It only wins when the
+        linked folder is most of the unit, and that cannot be asserted without
+        measuring the real size of the customer's folder. It is an optimization,
+        not a correctness fix; BFS is correct in every case.
+        """
+        root = await self._folder_info(folder_id)
+        # The linked folder maps to itself with NO edge upward: that is how the
+        # ancestor walk recognises the corpus boundary later, without asking
+        # `collections` again.
+        await self._repository.upsert_folder_mapping(
+            DriveFolderMapping(
+                org_id=org_id,
+                folder_id=folder_id,
+                collection_id=collection_id,
+                parent_folder_id=None,
+            )
+        )
+
+        frontier = [(folder_id, root.name)]
+        listed = 0
+        for _ in range(self._max_ancestor_hops):
+            if not frontier:
+                break
+            next_frontier: list[tuple[str, str]] = []
+            for current_id, prefix in frontier:
+                page_token: str | None = None
+                while True:
+                    page = await self._drive.list_folder_children(drive_id, current_id, page_token)
+                    for child in page.files:
+                        child_path = f"{prefix}/{child.name}"
+                        if child.mime_type == FOLDER_MIME:
+                            next_frontier.append((child.file_id, child_path))
+                            await self._repository.upsert_folder_mapping(
+                                DriveFolderMapping(
+                                    org_id=org_id,
+                                    folder_id=child.file_id,
+                                    collection_id=collection_id,
+                                    parent_folder_id=current_id,
+                                )
+                            )
+                            continue
+                        if await self._record_initial_intention(
+                            org_id, drive_id, collection_id, child, child_path
+                        ):
+                            listed += 1
+                    if page.next_page_token:
+                        page_token = page.next_page_token
+                        continue
+                    break
+            frontier = next_frontier
+        return listed
+
+    async def _record_initial_intention(
+        self,
+        org_id: str,
+        drive_id: str,
+        collection_id: str,
+        file: DriveFile,
+        relative_path: str,
+    ) -> bool:
+        """Write ``pending`` for one listed file, without stepping on live state.
+
+        The initial sync is re-entrant from two triggers (the PUT and the cron)
+        and can overlap a run that is already dispatching. A row that is no
+        longer ``pending`` is left ALONE: re-marking an ``ingested`` file as
+        pending here would re-materialize content nobody changed, and re-marking
+        a ``suspended`` or ``tombstoned`` one would resurrect it.
+        """
+        existing = await self._repository.get_file_state(org_id, drive_id, file.file_id)
+        if existing is not None and existing.state != "pending":
+            return False
+        await self._repository.upsert_file_state(
+            DriveFileState(
+                org_id=org_id,
+                drive_id=drive_id,
+                file_id=file.file_id,
+                collection_id=collection_id,
+                state="pending",
+                relative_path=relative_path,
+                source_id=None if existing is None else existing.source_id,
+                content_hash=None if existing is None else existing.content_hash,
+                export_mime=None if existing is None else existing.export_mime,
+            )
+        )
+        return True
 
     # -------------------------------------------------------------- drain -- #
 

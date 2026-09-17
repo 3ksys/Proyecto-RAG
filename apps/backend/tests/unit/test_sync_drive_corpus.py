@@ -817,3 +817,218 @@ async def test_drive_sync_folder_move_invalidates_the_cached_descendants() -> No
     assert (ORG, "folder-contratos") not in repository.folder_map
     assert (ORG, "folder-2026") not in repository.folder_map, "el descendiente tambien"
     assert (ORG, LINKED_FOLDER) in repository.folder_map, "el ancestro NO se toca"
+
+
+# --------------------------------------------------------------------------- #
+# 2.19 - 2.23 — sincronizacion inicial: BFS, token antes del listado, reintentos
+# --------------------------------------------------------------------------- #
+
+
+def _initial_drive(children: dict[str, list[DriveFile]]) -> _FakeDrive:
+    files: dict[str, DriveFile] = {LINKED_FOLDER: _folder(LINKED_FOLDER, "Confidencial")}
+    for hijos in children.values():
+        for hijo in hijos:
+            files[hijo.file_id] = hijo
+    return _FakeDrive(files=files, children=children, start_page_token="tok-inicial")
+
+
+@pytest.mark.asyncio
+async def test_initial_sync_ingests_content_that_predates_the_link() -> None:
+    """spec `drive-sync` §sincronizacion-inicial-de-una-carpeta-recien-vinculada.
+
+    `changes.list` solo informa lo POSTERIOR al cursor, asi que el contenido que
+    ya estaba en la carpeta cuando se la vinculo no aparece nunca en el feed. Un
+    motor puramente por cursor dejaria la carpeta vacia para siempre — y es el
+    caso de Tekiio, donde el contenido preexiste al vinculo.
+    """
+    repository = _FakeSyncRepository()
+    _seed_linked_folder(repository)
+    previos = [_doc(f"viejo{i}", f"previo{i}.docx") for i in range(3)]
+    drive = _initial_drive({LINKED_FOLDER: previos})
+    for archivo in previos:
+        drive.content[archivo.file_id] = f"contenido {archivo.file_id}".encode()
+    queue = _FakeQueue()
+    writer = _FakeSourceWriter()
+    caso = _use_case(drive=drive, repository=repository, queue=queue, writer=writer)
+
+    inicial = await caso.run_initial_sync(ORG, COLLECTION)
+
+    assert inicial.listed == 3
+    assert inicial.deferred is False
+    assert all(s.state == "pending" for s in repository.file_states.values())
+
+    # El despacho lo hace el cron, con el MISMO techo: no hay camino paralelo.
+    await caso.run(ORG, DRIVE)
+
+    assert len(queue.enqueued) == 3
+    assert len(writer.rows) == 3
+    assert repository.folder_states[(ORG, COLLECTION)] == "activa"
+
+
+@pytest.mark.asyncio
+async def test_initial_sync_does_not_touch_the_corpus_cursor() -> None:
+    """Pisar el cursor del corpus con el resultado de un listado PARCIAL haria
+    perder cambios de las otras carpetas vinculadas de la misma unidad."""
+    repository = _FakeSyncRepository()
+    _seed_linked_folder(repository)
+    _seed_cursor(repository, "t-corpus")
+    drive = _initial_drive({LINKED_FOLDER: [_doc("v1", "previo.docx")]})
+
+    await _use_case(drive=drive, repository=repository).run_initial_sync(ORG, COLLECTION)
+
+    assert repository.cursors[(ORG, DRIVE)].page_token == "t-corpus"
+
+
+@pytest.mark.asyncio
+async def test_initial_sync_takes_the_start_page_token_before_listing() -> None:
+    """D23, y el orden es TODO el requisito.
+
+    Si se lista primero y se toma el token despues, todo cambio ocurrido durante
+    el listado se pierde PARA SIEMPRE: no esta en el listado (ya paso por ahi) ni
+    en el feed (el token es posterior). Al reves el solapamiento es inofensivo,
+    porque el dedupe por hash y el upsert de estado son idempotentes. Un
+    solapamiento se absorbe; un hueco no se detecta.
+
+    Por eso el doble ORDENA las llamadas y el assert compara indices: que las dos
+    ocurran no alcanza.
+    """
+    repository = _FakeSyncRepository()
+    _seed_linked_folder(repository)
+    drive = _initial_drive({LINKED_FOLDER: [_doc("v1", "previo.docx")]})
+
+    await _use_case(drive=drive, repository=repository).run_initial_sync(ORG, COLLECTION)
+
+    nombres = drive.call_names()
+    assert "get_start_page_token" in nombres
+    assert "list_folder_children" in nombres
+    assert nombres.index("get_start_page_token") < nombres.index("list_folder_children")
+    assert repository.cursors[(ORG, DRIVE)].page_token == "tok-inicial"
+
+
+@pytest.mark.asyncio
+async def test_initial_sync_releases_the_corpus_lock_before_listing() -> None:
+    """El lock cubre SOLO la toma del token (D21).
+
+    El listado de una carpeta grande son minutos; un lock que lo cubriera dejaria
+    la ventana de espera de D24 en minutos en vez de segundos, y ningun
+    presupuesto de reintentos razonable la cubriria.
+    """
+    repository = _FakeSyncRepository()
+    _seed_linked_folder(repository)
+    drive = _initial_drive({LINKED_FOLDER: [_doc("v1", "previo.docx")]})
+    liberaciones: list[int] = []
+    original_release = repository.release_corpus_lock
+
+    async def _registrando_release(org_id: str, drive_id: str) -> None:
+        liberaciones.append(len([n for n in drive.call_names() if n == "list_folder_children"]))
+        await original_release(org_id, drive_id)
+
+    repository.release_corpus_lock = _registrando_release  # type: ignore[method-assign]
+
+    await _use_case(drive=drive, repository=repository).run_initial_sync(ORG, COLLECTION)
+
+    assert liberaciones == [0], "el lock se solto ANTES del primer listado"
+
+
+@pytest.mark.asyncio
+async def test_drive_initial_sync_lists_subfolders_breadth_first() -> None:
+    """Q6: el filtro por `parents` da UN SOLO NIVEL, asi que la recursion es del
+    llamante. Se hace BFS nivel por nivel.
+
+    El assert compara la SECUENCIA de carpetas listadas, que es lo unico que
+    distingue BFS de DFS: con DFS el orden seria R, S1, S3, S2.
+    """
+    repository = _FakeSyncRepository()
+    _seed_linked_folder(repository)
+    s1 = _folder("sub-1", "Contratos", parent=LINKED_FOLDER)
+    s2 = _folder("sub-2", "Actas", parent=LINKED_FOLDER)
+    s3 = _folder("sub-3", "2026", parent="sub-1")
+    drive = _initial_drive(
+        {
+            LINKED_FOLDER: [_doc("a", "a.docx"), s1, s2],
+            "sub-1": [s3, _doc("b", "b.docx", parent="sub-1")],
+            "sub-2": [_doc("c", "c.docx", parent="sub-2")],
+            "sub-3": [_doc("d", "d.docx", parent="sub-3")],
+        }
+    )
+
+    resultado = await _use_case(drive=drive, repository=repository).run_initial_sync(
+        ORG, COLLECTION
+    )
+
+    listadas = [fid for nombre, fid in drive.calls if nombre == "list_folder_children"]
+    assert listadas == [LINKED_FOLDER, "sub-1", "sub-2", "sub-3"]
+    assert resultado.listed == 4
+    assert (
+        repository.file_states[(ORG, DRIVE, "d")].relative_path
+        == "Confidencial/Contratos/2026/d.docx"
+    )
+
+
+@pytest.mark.asyncio
+async def test_initial_sync_retries_instead_of_skipping_when_the_corpus_lock_is_held() -> None:
+    """spec: "reintenta y termina ejecutandose"; descartarla en silencio devuelve
+    exactamente el problema que el encolado resuelve."""
+    repository = _FakeSyncRepository(lock_held_times=3)
+    _seed_linked_folder(repository)
+    drive = _initial_drive({LINKED_FOLDER: [_doc("v1", "previo.docx")]})
+
+    resultado = await _use_case(
+        drive=drive, repository=repository, lock_retries=5
+    ).run_initial_sync(ORG, COLLECTION)
+
+    assert repository.lock_attempts == 4
+    assert repository.lock_acquisitions == 1
+    assert resultado.deferred is False
+    assert resultado.listed == 1
+
+
+@pytest.mark.asyncio
+async def test_initial_sync_leaves_the_folder_pending_after_exhausting_retries() -> None:
+    """Agotados los intentos la carpeta queda **pendiente**, NO "error".
+
+    El numero de reintentos deja de ser load-bearing justamente porque no es la
+    unica red: con el cron como backstop el peor caso es un tick de demora, no
+    una carpeta sin sincronizar para siempre.
+    """
+    repository = _FakeSyncRepository(lock_held_times=99)
+    _seed_linked_folder(repository)
+    drive = _initial_drive({LINKED_FOLDER: [_doc("v1", "previo.docx")]})
+
+    resultado = await _use_case(
+        drive=drive, repository=repository, lock_retries=5
+    ).run_initial_sync(ORG, COLLECTION)
+
+    assert repository.lock_attempts == 5
+    assert resultado.deferred is True
+    assert resultado.listed == 0
+    assert repository.folder_states[(ORG, COLLECTION)] == "pendiente"
+    assert "list_folder_children" not in drive.call_names()
+
+
+@pytest.mark.asyncio
+async def test_initial_sync_and_cron_run_produce_a_single_source_for_the_same_file() -> None:
+    """La inicial y el cron pueden ver el MISMO archivo; el resultado es UNA sola
+    fuente, porque la correspondencia es por `file_id` y el upsert de estado es
+    idempotente."""
+    repository = _FakeSyncRepository()
+    _seed_linked_folder(repository)
+    compartido = _doc("compartido", "acta.docx")
+    drive = _initial_drive({LINKED_FOLDER: [compartido]})
+    drive.content["compartido"] = b"acta"
+    drive.pages = [
+        ChangePage(
+            changes=(DriveChange(file_id="compartido", removed=False, file=compartido),),
+            new_start_page_token="t1",
+        )
+    ]
+    queue = _FakeQueue()
+    writer = _FakeSourceWriter()
+    caso = _use_case(drive=drive, repository=repository, queue=queue, writer=writer)
+
+    await caso.run_initial_sync(ORG, COLLECTION)
+    await caso.run(ORG, DRIVE)
+
+    assert len(writer.rows) == 1
+    assert len(queue.enqueued) == 1
+    assert repository.file_states[(ORG, DRIVE, "compartido")].state == "ingested"

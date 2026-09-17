@@ -206,6 +206,31 @@ class DriveSyncRepositoryPort(abc.ABC):
         ...
 
     @abc.abstractmethod
+    async def get_linked_folder_of_collection(
+        self, org_id: str, collection_id: str
+    ) -> tuple[str, str] | None:
+        """``(drive_id, folder_id)`` of a linked collection, or None.
+
+        None covers BOTH "never linked" and D13's *linked legacy* state
+        (``drive_link IS NOT NULL AND drive_id IS NULL``), and collapsing them
+        here is deliberate: for the sync engine they are the same fact — there
+        is no resolved folder identity to list. Re-saving the link is what
+        resolves it, and that path already exists.
+        """
+        ...
+
+    @abc.abstractmethod
+    async def set_folder_sync_state(self, org_id: str, collection_id: str, state: str) -> None:
+        """Move a linked folder between ``pendiente`` / ``listando`` / ``activa``.
+
+        Folder-level state exists, file-level "initial in progress" does not: a
+        ``pending`` row written by the initial sync is INDISTINGUISHABLE from
+        one written by the feed, and keeping them distinguishable would be
+        redundant state free to desynchronize.
+        """
+        ...
+
+    @abc.abstractmethod
     async def upsert_file_state(self, state: DriveFileState) -> None:
         """Insert or update the state of one file, keyed by ``(org, drive, file)``."""
         ...

@@ -477,3 +477,79 @@ async def test_acquire_corpus_lock_is_refused_while_another_run_holds_it(
         await otro.release_corpus_lock(ORG_A, drive_lock)
     finally:
         await otro_engine.dispose()
+
+
+async def test_get_linked_folder_of_collection_refuses_the_legacy_linked_state(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str], app_engine: AsyncEngine
+) -> None:
+    """D13: `drive_link IS NOT NULL AND drive_id IS NULL` es *vinculado legacy*.
+
+    Para el motor eso es lo MISMO que "sin vincular": no hay identidad de carpeta
+    que listar. Devolverlo aca haria fallar la inicial sobre una carpeta cuyo
+    unico problema es que nadie volvio a guardar el link, y el arreglo de eso ya
+    existe (re-guardar el link).
+    """
+    collection_id = seeded["collection_a"]
+
+    async with app_engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A}
+        )
+        await conn.execute(
+            sa.text(
+                "UPDATE collections SET drive_link = :l, drive_id = NULL, "
+                "drive_folder_id = NULL WHERE id = CAST(:c AS uuid)"
+            ),
+            {"l": "https://drive.google.com/drive/folders/legacy", "c": collection_id},
+        )
+
+    assert await repo.get_linked_folder_of_collection(ORG_A, collection_id) is None
+
+    async with app_engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A}
+        )
+        await conn.execute(
+            sa.text(
+                "UPDATE collections SET drive_id = :d, drive_folder_id = :f "
+                "WHERE id = CAST(:c AS uuid)"
+            ),
+            {"d": DRIVE_A, "f": "folder-resuelta", "c": collection_id},
+        )
+
+    assert await repo.get_linked_folder_of_collection(ORG_A, collection_id) == (
+        DRIVE_A,
+        "folder-resuelta",
+    )
+    # RLS, no un WHERE que haya que acordarse: el otro org no la ve.
+    assert await repo.get_linked_folder_of_collection(ORG_B, collection_id) is None
+
+
+async def test_set_folder_sync_state_accepts_only_the_three_folder_states(
+    repo: PostgresDriveSyncRepository, seeded: dict[str, str], app_engine: AsyncEngine
+) -> None:
+    """El CHECK de la migracion es la ultima linea: un estado inventado NO entra.
+
+    Se verifica el rechazo ademas del camino feliz porque el conjunto cerrado es
+    lo unico que impide que un typo deje una carpeta en un estado que la UI no
+    sabe renderizar.
+    """
+    collection_id = seeded["collection_b"]
+
+    for estado in ("pendiente", "listando", "activa"):
+        await repo.set_folder_sync_state(ORG_B, collection_id, estado)
+        async with app_engine.begin() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_B}
+            )
+            row = (
+                await conn.execute(
+                    sa.text("SELECT drive_sync_state FROM collections WHERE id = CAST(:c AS uuid)"),
+                    {"c": collection_id},
+                )
+            ).fetchone()
+        assert row is not None
+        assert row.drive_sync_state == estado
+
+    with pytest.raises(sa.exc.DBAPIError):
+        await repo.set_folder_sync_state(ORG_B, collection_id, "sincronizando")

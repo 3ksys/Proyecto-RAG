@@ -147,6 +147,24 @@ _INVALIDATE_FOLDER_SUBTREE = sa.text(
     """
 )
 
+# `drive_id IS NOT NULL AND drive_folder_id IS NOT NULL` is the whole filter:
+# D13's "vinculado legacy" (link text without resolved identity) MUST NOT come
+# back from here, because there is no folder id to list and the engine would
+# otherwise fail on a folder whose only problem is that nobody re-saved its link.
+_SELECT_COLLECTION_LINK = sa.text(
+    """
+    SELECT drive_id, drive_folder_id
+      FROM collections
+     WHERE id = CAST(:collection_id AS uuid)
+       AND drive_id IS NOT NULL
+       AND drive_folder_id IS NOT NULL
+    """
+)
+
+_UPDATE_FOLDER_SYNC_STATE = sa.text(
+    "UPDATE collections SET drive_sync_state = :state WHERE id = CAST(:collection_id AS uuid)"
+)
+
 _FILE_STATE_COLUMNS = (
     "org_id::text AS org_id, drive_id, file_id, collection_id::text AS collection_id, "
     "state, relative_path, source_id::text AS source_id, content_hash, export_mime, "
@@ -342,6 +360,25 @@ class PostgresDriveSyncRepository(DriveSyncRepositoryPort):
                 await conn.execute(_SELECT_LINKED_COLLECTION, {"folder_id": folder_id})
             ).fetchone()
         return str(row.id) if row is not None else None
+
+    async def get_linked_folder_of_collection(
+        self, org_id: str, collection_id: str
+    ) -> tuple[str, str] | None:
+        async with self._engine.begin() as conn:
+            await self._tenant_connection(conn, org_id)
+            row = (
+                await conn.execute(_SELECT_COLLECTION_LINK, {"collection_id": collection_id})
+            ).fetchone()
+        if row is None:
+            return None
+        return (row.drive_id, row.drive_folder_id)
+
+    async def set_folder_sync_state(self, org_id: str, collection_id: str, state: str) -> None:
+        async with self._engine.begin() as conn:
+            await self._tenant_connection(conn, org_id)
+            await conn.execute(
+                _UPDATE_FOLDER_SYNC_STATE, {"collection_id": collection_id, "state": state}
+            )
 
     # ---- file state -------------------------------------------------------- #
 
