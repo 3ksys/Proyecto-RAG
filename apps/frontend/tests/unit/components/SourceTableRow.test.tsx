@@ -4,7 +4,8 @@
  * Figma migration ledger C.2 ("fuentes - row"), NORMALIZED by
  * `sources-table-column-normalization-and-sorting` to one fact per column.
  * See components/molecules/SourceTableRow.tsx for the current column mapping
- * and why the Switch is still always disabled.
+ * and, in `SyncIndicator`, why the sync cell shows state without offering any
+ * control over it.
  *
  * The old mapping packed TWO chips (source type + ingestion status) into the
  * "Sincronización" cell and let the "Estado" header label the Switch. This
