@@ -1,7 +1,9 @@
 # Apply progress: drive-shared-drive-sync
 
-**Batches 1–3 of N** — clusters **A**, **B** (tasks 1.1 – 1.14), **C** (tasks 2.1 – 2.9)
-and **D** (tasks 2.10 – 2.29). Clusters E–G pending. Batch 1's sections below are preserved verbatim; batch 2 appends its own.
+**Batches 1–5 of N** — clusters **A**, **B** (tasks 1.1 – 1.14), **C** (2.1 – 2.9),
+**D** (2.10 – 2.29), **E** (2.30 – 2.39 + 2.32b) and **F** (2.40 – 2.46). **61 / 82 units.**
+Cluster G (3.x) and phases 4 – 5 pending. Each batch APPENDS its own sections; nothing above is
+rewritten, so a header that contradicts a later section is the later section's to correct.
 **Mode**: Strict TDD (active, not degraded). **Delivery**: `single-pr` with `size:exception`
 registered before this phase. **Branch**: `feat/drive-shared-drive-sync`.
 **Runner**: `uv run pytest` from `apps/backend`. **Docker**: 28.1.1, verified with
@@ -17,9 +19,12 @@ registered before this phase. **Branch**: `feat/drive-shared-drive-sync`.
 | A — `DrivePort` + exceptions + WIF/httpx adapter + link parsing | 1.1 – 1.8 | **done** |
 | B — migration (3 tables + RLS FORCE + policies + composite FKs + `collections` columns + role) + sync repository | 1.9 – 1.14 | **done** |
 | C — `PUT .../link` validates before persisting, persists the resolved identity, enqueues the initial sync, and the four PUT tests of §0.5 are inverted/injected | 2.1 – 2.9 | **done** (batch 2) |
-| D – G | 2.10 – 5.8 | D done in batch 3 (see below); E – G not started |
+| D — the sync engine: drain, dispatch, ancestors, initial sync, dedupe, materialization | 2.10 – 2.29 | **done** (batch 3) |
+| E — the file state machine: `removed` verdict, suspension, lift, tombstone | 2.30 – 2.39 + 2.32b | **done** (batch 4) |
+| F — cron, composition root, corpus lock, settings, stale-error cleanup | 2.40 – 2.46 | **done** (batch 5) |
+| G + phases 4 – 5 | 3.1 – 5.9 | not started |
 
-23 / 82 units complete. No unit blocked.
+61 / 82 units complete. No unit blocked.
 
 ---
 
@@ -954,3 +959,301 @@ for cluster G, which is what renders it.
 - R3 stands: `files.export` has never been exercised against the real API.
 - `.claude/settings.local.json` and `openspec/metrics/sdd-cycle-times.jsonl` remain modified and OUT
   of scope for this agent — commit or stash them BEFORE `review-start`.
+---
+
+# Batch 5 — cluster F (tasks 2.40 – 2.46): the cron, the composition root and the lock
+
+**Mode**: Strict TDD. **ZERO undeclared breaches.** Two units could not have a real RED (both are
+guards over an absence); each is listed below with the mutation that replaced it.
+**Delivery**: `single-pr` with `size:exception`. **Branch**: `feat/drive-shared-drive-sync`. Nothing
+pushed, no PR.
+Runner: `uv run pytest` from `apps/backend`. Docker 28.1.1 (`docker version`).
+Every integration run used `KB_REQUIRE_INTEGRATION=1` — **0 skipped**.
+
+## Status — 61/82 units
+
+- A (1.1 – 1.8), B (1.9 – 1.14), C (2.1 – 2.9), D (2.10 – 2.29), E (2.30 – 2.39 + 2.32b) done in
+  batches 1 – 4.
+- **F (2.40 – 2.46) DONE.** G (3.x) and phases 4/5 not started.
+- Nothing blocked.
+
+## The three risks this cluster had to close — all three closed
+
+1. **`initial_sync` was enqueued and consumed by nobody.** `worker_settings.py` now registers an arq
+   function named exactly `initial_sync` that delegates to
+   `SyncDriveCorpusUseCase.run_initial_sync`. No second engine was written. The coupling is asserted
+   against `areas._INITIAL_SYNC_TASK` itself, not against a literal, so a rename on either side
+   fails the test instead of silently unplugging the feature.
+2. **The engine had no composition root.** `infrastructure/workers/sync_drive.py` builds the FIVE
+   adapters (drive, repository, source writer, queue, **search**) plus storage, one engine per corpus
+   and one per role. `grep` confirms `SyncDriveCorpusUseCase` and `PostgresDriveSourceWriter` now
+   have production consumers; `commit-guard`'s dead-code check no longer flags them.
+3. **The corpus lock was vacuous before the cursor row existed.** Closed, and the divergence cluster D
+   declared (NOWAIT vs `lock_timeout`) is resolved explicitly — see finding 41.
+
+## Commits (batch 5)
+
+| Commit | Units | What |
+|---|---|---|
+| `92dc77d` | 2.40, 2.41, 2.44 | the sync engine finally has something that runs it |
+| `03eccf6` | 2.42 | the corpus lock was letting both first runs through |
+| `49d6b5a` | 2.43 | with the sync off the link is saved and nothing is enqueued |
+| `5bb92f6` | 2.45, 2.46 | the previous run's error does not stick to a healthy source |
+| `28d5c31` | — | the two docstrings the cron left stale |
+
+## Files
+
+| File | Action | What |
+|---|---|---|
+| `infrastructure/workers/sync_drive.py` | **NEW** | `run_drive_sync` (cron) + `initial_sync` (job) + `_ProductionRuntime`, the five-adapter composition root and the two-role dance |
+| `infrastructure/adapters/queue/worker_settings.py` | MOD | registers `initial_sync` in `functions` and the second `cron(..., unique=True)` |
+| `api/settings.py` | MOD | `drive_sync_database_url` (2.44 — the ONLY one it adds; D-D1 stands) |
+| `.../postgres/drive_sync_repository.py` | MOD | the advisory stand-in for the empty-row window + `_LOCK_HOLD_TIMEOUT_MS` |
+| `.../postgres/chunk_repository.py` | MOD | D22 on BOTH routes |
+| `tests/unit/test_drive_sync_worker.py` | **NEW** | 10 tests: registration, the flag, the DSN, the held lock, the exception, the job |
+| `tests/integration/test_drive_sync_repository.py` | MOD | +3 tests for the lock |
+| `tests/integration/test_areas_write_surface.py` | MOD | +1 test (2.43) |
+| `tests/integration/test_reingestion.py` | MOD | +4 tests (2.45 + the `failed` guard) |
+
+## TDD cycle evidence (exact commands, exact results)
+
+| Unit | Test file | RED observed | GREEN |
+|---|---|---|---|
+| 2.40 / 2.41 / 2.44 | `tests/unit/test_drive_sync_worker.py` | `9 failed` — `ModuleNotFoundError: ...sync_drive` (exit 1) | `9 passed` |
+| 2.42 (ceiling invariant) | same | `1 failed` — `ImportError: cannot import name '_LOCK_HOLD_TIMEOUT_MS'` | `10 passed` |
+| 2.42 (vacuous lock) | `tests/integration/test_drive_sync_repository.py` | `2 failed` — `Failed: DID NOT RAISE CorpusLockUnavailable` and `AttributeError: _LOCK_HOLD_TIMEOUT_MS` | `17 passed, 0 skipped` |
+| 2.43 | `tests/integration/test_areas_write_surface.py` | no RED by construction → mutation, below | `5 passed` (`-k "disabled_sync_flag or enqueue"`) |
+| 2.45 / 2.46 | `tests/integration/test_reingestion.py` | `3 failed` — `assert 'error' not in {'error': 'boom', 'filename': 'informe.docx'}` | `13 passed` |
+
+Commands used:
+
+```
+uv run pytest tests/unit/test_drive_sync_worker.py --no-cov -q
+KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_drive_sync_repository.py --no-cov -q
+KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_reingestion.py --no-cov -q
+KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_areas_write_surface.py --no-cov -q
+```
+
+### Tests with no RED, listed honestly
+
+- **2.43** (`test_disabled_sync_flag_also_disables_the_enqueue_on_link`): the gate shipped with
+  cluster C, so the test passed the moment it was written. Falsifiability proven by mutation 2.
+- **`test_two_corpora_without_a_cursor_row_do_not_block_each_other`**: written together with 2.42 to
+  stop the fix from becoming a GLOBAL lock that would serialise every tenant's initial sync. Nothing
+  blocked before the fix either, so it could not be RED. Falsifiability proven by mutation 1.
+- **`test_a_failed_transition_keeps_the_error_it_already_has`**: documents behaviour that must
+  SURVIVE 2.46. It passed before and after on purpose; without it, "clear the error" simplifies to
+  "clear it always" and a `failed` with no new diagnostic would erase the only one the source had.
+
+### Mutation runs (reverted with `cp`, hash verified before and after)
+
+| # | Mutation | Result |
+|---|---|---|
+| 1 | advisory key `hashtext(:key)` → constant `0` (one global lock) | dies: `test_two_corpora_without_a_cursor_row_do_not_block_each_other` raises `CorpusLockUnavailable` |
+| 2 | `areas.py`: `if target is not None and settings.drive_sync_enabled:` → `if target is not None:` | dies: `assert [('initial_sy...')] == []` |
+
+Both mutants died **by assertion**, never by a collection or syntax error. `md5sum` compared before
+mutating and after reverting: `drive_sync_repository.py` `c7a1ed35…` and `areas.py` `d484a049…`,
+identical both times.
+
+## Work Unit Evidence
+
+### F1 — cron + composition root (`92dc77d`, 2.40 / 2.41 / 2.44)
+
+- Focused: `uv run pytest tests/unit/test_drive_sync_worker.py --no-cov -q` → **9 passed**.
+- Runtime: `worker_settings.py` is transversal, so the sweep ran everything that imports it —
+  `tests/unit/observability`, `test_arq_adapter.py`, `test_worker_memory_probe.py`,
+  `tests/test_imports.py` → **108 passed**, plus
+  `KB_REQUIRE_INTEGRATION=1 ... tests/integration/test_queue_arq.py` inside the final batch run.
+  **That sweep is what caught finding 39.**
+- Rollback: delete `sync_drive.py`, the three lines of `functions`/`cron_jobs`, and the setting.
+  Reverting leaves the engine exactly where cluster E left it — built and unreachable.
+
+### F2 — the corpus lock (`03eccf6`, 2.42)
+
+- Focused: `KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_drive_sync_repository.py
+  --no-cov -q` → **17 passed, 0 skipped**, against a real Postgres container with the migration and
+  RLS applied.
+- Runtime: the zombie-holder test IS the runtime harness — it takes the lock, leaves the connection
+  idle, and proves another run recovers it. `tests/integration/test_drive_sync_rls.py` → **9 passed**.
+- Rollback: the two SQL constants plus the branch inside `acquire_corpus_lock`. Reverting restores
+  the vacuous lock, nothing else.
+
+### F3 — the rollback lever (`49d6b5a`, 2.43)
+
+- Focused: `KB_REQUIRE_INTEGRATION=1 ... test_areas_write_surface.py -k "disabled_sync_flag or
+  enqueue"` → **5 passed**; whole file → **46 passed**.
+- Runtime: the test drives the real `PUT` through `TestClient` against a real Postgres, with a
+  recording queue. That IS the runtime boundary.
+- Rollback: test-only.
+
+### F4 — the stale error (`5bb92f6`, 2.45 / 2.46)
+
+- Focused: `KB_REQUIRE_INTEGRATION=1 ... test_reingestion.py --no-cov -q` → **13 passed**.
+- Runtime: `chunk_repository` is transversal, so every file that calls either method was run:
+  `test_ingest_delete_race.py`, `test_reconciler_role_policy.py`, `test_delete_source_endpoint.py`
+  → **28 passed**; `test_ingestion_pipeline.py`, `test_embedding_pipeline.py` → **33 passed**;
+  the three unit files → **13 passed**.
+- Rollback: the two SQL statements. Reverting restores the stale badge and nothing else.
+
+### Batch verification
+
+```
+uv run ruff check src/ tests/            → All checks passed!
+uv run ruff format --check src/ tests/   → 407 files already formatted
+uv run mypy src/                         → Success: no issues found in 193 source files
+uv run lint-imports                      → Contracts: 3 kept, 0 broken
+uv run pytest tests/unit --no-cov -q -p no:randomly \
+  --ignore=tests/unit/test_xlsx_memory_ceiling.py \
+  --ignore=tests/unit/test_json_memory_ceiling.py   → 1823 passed in 141.97s
+KB_REQUIRE_INTEGRATION=1 uv run pytest \
+  tests/integration/test_drive_sync_repository.py tests/integration/test_drive_sync_rls.py \
+  tests/integration/test_reingestion.py tests/integration/test_queue_arq.py --no-cov -q
+                                         → 45 passed, 0 skipped
+KB_REQUIRE_INTEGRATION=1 uv run pytest \
+  tests/integration/test_areas_write_surface.py --no-cov -q → 46 passed, 0 skipped
+commit-guard --change drive-shared-drive-sync --range eafaeb2..HEAD
+                                         → only the known out-of-scope pair (settings.local.json,
+                                           sdd-cycle-times.jsonl); dead-code check now clean
+```
+
+The two memory-ceiling files stay excluded per the repo's own rule; the full suite belongs to the
+gates phase.
+
+## New findings (39 – 48) — reported, never silently accommodated
+
+### 39. The arq boundary guard refused the composition root's first draft
+
+`sync_drive.py` annotated the pool it takes from `ctx` as `ArqRedis`, and
+`test_arq_not_imported_outside_adapter` failed: arq may only be imported under
+`infrastructure/adapters/queue/`, and `infrastructure/workers/` is NOT under it. The annotation was
+dropped — the adapter is the only thing in the process allowed to know what an arq pool is. **The
+guard was found by the transversal sweep, not by the focused set**, which is the third time in this
+cycle that the sweep is what caught the real failure.
+
+### 40. `tasks.md` says 5.9 belongs to THIS cluster; the brief says it does not
+
+Task 5.9 ends with *"Va en el clúster F, junto con 2.44"*. The launch brief says explicitly **"No la
+hagas acá"**. I followed the brief and did NOT touch the chart. Reporting it so the contradiction is
+resolved by a human and not by whoever reads `tasks.md` next.
+
+**And the gap got WIDER with 2.44.** `grep -rni drive charts/` returns two unrelated lines (a hosts
+file and a MinIO comment): nothing configures the sync. With `DRIVE_SYNC_DATABASE_URL` now gating the
+cron's capacity, a deploy of this chart produces a worker whose Drive cron self-disables at every
+tick, with every test green.
+
+### 41. D24's `lock_timeout` sentence is a category error, and 2.42 had to decide what it meant
+
+D24 says *"el `lock_timeout` de la transacción de drenado impide que alguien lo retenga sin techo"*.
+`lock_timeout` bounds how long a statement **waits for** a lock; it says nothing about how long a
+transaction **holds** one. The two halves were resolved separately:
+
+- **Waiting**: NOWAIT stays, and D21's `lock_timeout` is NOT implemented. Both callers are better off
+  learning immediately — the cron ticks again and the initial sync already owns a bounded retry
+  budget with backoff (D24), which IS the wait, expressed where it can be tuned and observed. A
+  `lock_timeout` would sit *underneath* those retries and turn a fast "busy" into a slow one while
+  pinning a connection. This closes cluster D's declared divergence (finding 27).
+- **Holding**: implemented, but it cannot be a `lock_timeout`. The lock transaction is IDLE for the
+  whole drain (the feed and the downloads travel on other connections), so the GUC that describes the
+  risk is `idle_in_transaction_session_timeout`, set LOCAL at 15 min. The case it covers is not the
+  one arq already covers: a SIGKILLed worker drops its TCP connection and Postgres rolls back by
+  itself, but a worker that loses the **network** leaves the backend `idle in transaction` holding
+  the cursor row until a keepalive reaps it. The value must stay ABOVE the cron's own timeout or it
+  would reap healthy runs mid-drain, and that relationship is pinned by
+  `test_the_corpus_lock_cannot_outlive_the_cron_that_holds_it`.
+
+### 42. The fix for the vacuous lock leaves ONE window open, and it is stated rather than implied
+
+The advisory stand-in only fires when the cursor row is missing. So a run that took it pre-row and a
+run that took the row lock after that same row appeared CAN overlap. It is reachable only through the
+initial sync, whose single write under the lock is an `ON CONFLICT DO NOTHING` insert, and a drain
+cannot even start without a cursor — so the cost is one wasted `getStartPageToken`. Closing it would
+mean making the advisory lock the primary mutex, which is the alternative D21 rejected.
+
+### 43. `consecutive_failures` and `last_dispatched_at` are columns nothing ever writes
+
+`drive_sync_cursor.consecutive_failures` is RESET to 0 by `advance_cursor` and read into the DTO, and
+**nothing increments it** — so it is permanently 0 and the "how many times in a row has this corpus
+failed?" signal does not exist. `last_dispatched_at` is never written at all. The spec's *"la corrida
+MUST terminar marcada como fallida"* is satisfied here by the run summary (`status: "failed"`, a
+`failed` counter) plus an ERROR log; the failure is NOT persisted on the cursor row. Declared, and
+flagged as the natural home for whoever wants the signal.
+
+### 44. Nothing said whether a queued `initial_sync` may run after the flag is pulled
+
+No task and no spec scenario covers it: the flag's scenarios are about the cron and about the `PUT`.
+I gated the job too, with a test. A lever that only stops NEW work leaves the backlog running against
+the engine it just turned off, which would make the rollback plan partly false the one time it is
+used. **Decision taken here, not something already normed.**
+
+### 45. The cron's schedule is not normed anywhere either
+
+The spec requires the cron to exist and not overlap; the design discusses "the 15 minutes between
+ticks" only inside R5's arithmetic. `minute={5,20,35,50}` was chosen here, deliberately offset from
+the janitor's `{0,15,30,45}`: with `max_jobs = 1` two crons on the same minute make one wait for the
+other, and it would always be the same one. Declared as a decision.
+
+### 46. `RECONCILER_DATABASE_URL` is not in the Helm chart EITHER
+
+While confirming finding 40 I grepped the chart for the precedent 2.44 cites. It is not there:
+neither `configmaps.yaml` nor `secrets.yaml` nor the worker deployment mentions it, so the orphan
+janitor is inert in any deployment of this chart too. **Out of this cycle's scope**, but it changes
+what 5.9 is: it has to ADD the pattern for cron DSNs, not copy an existing one.
+
+### 47. `test_reingestion.py`'s own helpers do not select `config`
+
+`_get_source_status` and `_get_source_version` exist; nothing read `config`, which is why the stale
+error had lived there undetected through a file explicitly about the re-ingestion path. Added
+`_get_source_config`, which returns the WHOLE jsonb so the tests can also assert what SURVIVED —
+`config - 'error'` must not become "wipe the config".
+
+### 48. The CRLF gotcha fired twice, and `git diff --stat` is what caught it
+
+`test_areas_write_surface.py` and `test_reingestion.py` are CRLF files; appending LF blocks left them
+mixed and `ruff format --check` wanted to rewrite the inserted region. Both were normalised in binary
+mode and re-verified with `git diff --stat` (49→51 and 158→160 insertions, 0 deletions — proportional
+to the change, not to the file).
+
+## Declared deviations (batch 5)
+
+- **D-F1 — 2.44 landed inside F1's commit**, not as its own unit. The cron does not exist without
+  `DRIVE_SYNC_DATABASE_URL`, and the test that drove the setting into existence
+  (`test_drive_sync_cron_is_a_noop_without_the_sweep_dsn`) is a 2.40 test. 2.44 adds **only** the
+  DSN: the other five settings shipped in clusters C and D (D-D1), and its own comment block in
+  `settings.py` now says so.
+- **D-F2 — the arq job `initial_sync` is gated by the policy flag.** See finding 44.
+- **D-F3 — the Drive adapter is built per RUN, not once per worker.** It owns an `httpx.AsyncClient`
+  and a cached token, and the cron ticks every 15 minutes: a client kept alive across that gap buys
+  one saved token mint and pays with idle sockets the other end may have closed. Cost: one extra
+  token mint per tick.
+- **D-F4 — the exception scenario's "el cursor no avanzó" clause is verified at the ENGINE level**
+  (`test_drive_sync_failed_run_does_not_advance_the_cursor`, cluster D), not in the cron test. At the
+  cron layer the engine is a double, so asserting it there would assert the double.
+- **D-F5 — three tests were written beyond the four 2.40 names**: the `initial_sync` registration
+  test (the whole point of risk 1), the DSN test (D25's capacity/policy split had no verifier), and
+  the three `initial_sync` job tests. Without the first one, the producer/consumer coupling that this
+  cluster exists to close would have had no verifier at all.
+- **D-F6 — 2.45 grew a fourth test** (`test_a_failed_transition_keeps_the_error_it_already_has`) that
+  no task names. See "Tests with no RED".
+
+## Risks carried into G and the remaining phases
+
+- **5.9 is now load-bearing, not housekeeping.** Three settings the sync cannot run without
+  (`DRIVE_SYNC_ENABLED`, `DRIVE_SYNC_DATABASE_URL`, the four `wif_*`) have no path into a deployed
+  pod. Today the chart is covered only NEGATIVELY (a test fails if Drive key material appears), so
+  the sync ships inconfigurable with the suite green — and finding 46 says there is no existing cron
+  DSN pattern to copy.
+- **The `mobeats_drive_sync` role ships NOLOGIN** (migration `a0b1c2d3e4f5`). Somebody has to
+  `ALTER ROLE ... LOGIN PASSWORD` from the secrets manager before the DSN means anything. That is
+  stated in the migration and in no runbook.
+- **The two-direction integration test of the lift (`P→C→P`, `C→P→C`) is still NOT written**
+  (batch 4's biggest gap, unchanged).
+- **R3 stands**: `files.export` has never been exercised against the real API.
+- **`DRIVE_SYNC_MAX_IN_FLIGHT` is still unmeasured** (task 4.6).
+- **No end-to-end test exercises `run_drive_sync` against a real Postgres + Valkey.** The cron's
+  policy is unit-tested against a fake runtime and every piece below it is covered, but the wiring
+  itself — does `_ProductionRuntime` actually build? — is only exercised by importing it. A smoke
+  test that builds the runtime with an unwired Drive credential and expects `DriveCredentialError`
+  would close it cheaply; no task names one.
+- `.claude/settings.local.json` and `openspec/metrics/sdd-cycle-times.jsonl` remain modified and OUT
+  of scope for this agent — **commit or stash them BEFORE `review-start`**.
