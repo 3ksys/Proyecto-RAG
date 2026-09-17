@@ -160,12 +160,36 @@ los chunks** de la fuente, de modo que dejen de responder consultas de inmediato
 la copia cruda en S3 (D8). Ninguna ruta automática de este ciclo MUST invocar el borrado destructivo
 de fuentes: la purga sigue siendo exclusivamente acción humana por el endpoint `DELETE` existente.
 
-Ante una pérdida de acceso (403) o un resultado indeterminado, el motor MUST NOT hacer soft-delete
-ni purgar nada; MUST registrar el estado del archivo como "acceso perdido" / "indeterminado" y
-dejar el contenido consultable.
+Ante una pérdida de acceso (403) el motor MUST NOT hacer soft-delete ni purgar nada; MUST registrar
+el estado del archivo como "acceso perdido" y dejar el contenido consultable.
 
-> **Declarado (R9):** R2 asume que no existe una obligación de eliminación a pedido. Si Tekiio
-> confirma que existe, R2 deja de ser válida y la política MUST revisarse antes de producción.
+Ante un resultado **indeterminado** (5xx, timeout, cuota) el motor MUST NOT hacer soft-delete,
+MUST NOT purgar, MUST dejar el contenido consultable y **MUST NOT escribir ningún estado**: un
+indeterminado no habilita ninguna acción, y escribir un veredicto que no se tiene es peor que no
+escribir nada. Lo que el motor MUST hacer es **no avanzar el cursor**, de modo que la corrida
+siguiente vuelva a ver la misma señal.
+
+> **Corregido en la tarea 5.5.** La versión previa pedía registrar el estado `"indeterminado"`, y
+> **ese estado no se puede escribir**: no existe en `FILE_STATES` ni en el `CHECK` de
+> `drive_file_state`, y agregarlo exigiría una segunda migración — exactamente lo que C2 resolvió
+> evitar. No se pierde el hecho: vive en el log y, sobre todo, en el cursor que no avanza. Sin esa
+> segunda mitad el veredicto `removed` se descartaría para siempre, porque la corrida siguiente lee
+> desde un cursor que ya lo pasó.
+
+> **R9 — PREGUNTA ABIERTA AL CIERRE DE ESTE CICLO, no un riesgo residual difuso (tarea 5.5).**
+>
+> R2 —soft-delete sin purga automática, la copia cruda en S3 sobrevive— **asume que NO existe una
+> obligación de eliminación a pedido**. Esa suposición es una **pregunta abierta de §8.1 del
+> documento de solicitud**, y al cerrar este ciclo **sigue sin respuesta de Tekiio**.
+>
+> **Si la respuesta es que la obligación existe, R2 deja de ser válida**: un borrado a pedido
+> tendría que alcanzar la copia cruda, y este requirement dice literalmente lo contrario
+> (*"MUST NOT purgar la copia cruda"*). La política **MUST revisarse antes de producción**, y la
+> revisión toca código —no sólo texto—: hoy ninguna ruta automática puede purgar, a propósito.
+>
+> **Esto NO se cierra con un test.** Lo que lo cierra es la respuesta de Tekiio a §8.1. Mientras no
+> llegue, el estado correcto es "declarado y abierto", no "resuelto en la negativa": nadie afirmó
+> que la obligación no exista, sólo que no se conoce.
 
 #### Scenario: un 404 hace soft-delete y no purga la copia cruda
 
