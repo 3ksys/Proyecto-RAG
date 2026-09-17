@@ -1,7 +1,7 @@
 # Apply progress: drive-shared-drive-sync
 
-**Batches 1–2 of N** — clusters **A**, **B** (tasks 1.1 – 1.14) and **C** (tasks 2.1 – 2.9).
-Clusters D–G pending. Batch 1's sections below are preserved verbatim; batch 2 appends its own.
+**Batches 1–3 of N** — clusters **A**, **B** (tasks 1.1 – 1.14), **C** (tasks 2.1 – 2.9)
+and **D** (tasks 2.10 – 2.29). Clusters E–G pending. Batch 1's sections below are preserved verbatim; batch 2 appends its own.
 **Mode**: Strict TDD (active, not degraded). **Delivery**: `single-pr` with `size:exception`
 registered before this phase. **Branch**: `feat/drive-shared-drive-sync`.
 **Runner**: `uv run pytest` from `apps/backend`. **Docker**: 28.1.1, verified with
@@ -17,7 +17,7 @@ registered before this phase. **Branch**: `feat/drive-shared-drive-sync`.
 | A — `DrivePort` + exceptions + WIF/httpx adapter + link parsing | 1.1 – 1.8 | **done** |
 | B — migration (3 tables + RLS FORCE + policies + composite FKs + `collections` columns + role) + sync repository | 1.9 – 1.14 | **done** |
 | C — `PUT .../link` validates before persisting, persists the resolved identity, enqueues the initial sync, and the four PUT tests of §0.5 are inverted/injected | 2.1 – 2.9 | **done** (batch 2) |
-| D – G | 2.10 – 5.8 | not started (later batches) |
+| D – G | 2.10 – 5.8 | D done in batch 3 (see below); E – G not started |
 
 23 / 82 units complete. No unit blocked.
 
@@ -458,3 +458,202 @@ sweep starts from a number rather than a memory.
   batch overrides the dependency instead, which side-steps it.
 - Findings 5 (chart wiring, now task 5.9) and 6 (resolved by §0.8) from batch 1 still stand as stated.
 - `DRIVE_SYNC_MAX_IN_FLIGHT` remains unmeasured (4.6); nothing in batch 2 reads it.
+---
+
+# Batch 3 — cluster D (tasks 2.10 – 2.29): the sync engine
+
+**Mode**: Strict TDD (active, not degraded — **zero breaches this batch**). **Delivery**: `single-pr`
+with `size:exception`. **Branch**: `feat/drive-shared-drive-sync`. **Runner**: `uv run pytest` from
+`apps/backend`. **Docker**: 28.1.1, verified with `docker version`. Every integration run used
+`KB_REQUIRE_INTEGRATION=1` — **0 skipped in every run below**.
+
+Batches 1–2 above are preserved verbatim. **43 / 82 units complete.** Nothing blocked.
+
+## Status
+
+| Cluster | Tasks | State |
+|---|---|---|
+| A — `DrivePort` + exceptions + WIF/httpx adapter + link parsing | 1.1 – 1.8 | **done** (batch 1) |
+| B — migration + sync repository | 1.9 – 1.14 | **done** (batch 1) |
+| C — `PUT .../link` validates, persists identity, enqueues the initial sync | 2.1 – 2.9 | **done** (batch 2) |
+| **D — sync engine: drain/dispatch, `QueuePort.depth()`, in-flight ceiling, ancestors, initial sync BFS, hash dedupe, reingestion, duplicates** | **2.10 – 2.29** | **done** (batch 3) |
+| E — state machine (404/403/indeterminate, suspension, lift) | 2.30 – 2.39 | not started |
+| F — cron, worker, settings, D22 | 2.40 – 2.46 | not started |
+| G — API surface and UI | 3.1 – 3.14 | not started |
+
+## Commits (batch 3)
+
+| SHA | Work unit | Rollback boundary |
+|---|---|---|
+| `7431fe4` | drain + dispatch + materialization (2.10, 2.11) | `application/use_cases/sync_drive_corpus.py` + `ports/drive_source_writer_port.py` + `infrastructure/persistence/postgres/drive_source_writer.py` — deleting the three leaves the system on manual ingestion |
+| `731f43d` | `QueuePort.depth()` + arq implementation (2.12, 2.13) | the `depth` method on the port and the adapter, plus one `depth` stub in each of six test doubles |
+| `92a19c5` | in-flight ceiling + D16 invariant + boto guard fix (2.14 – 2.16) | `_dispatch`'s budget line and the three ceilings in `api/settings.py` |
+| `4e0dfb0` | ancestor walk + subtree invalidation (2.17, 2.18) | `_attribute`/`_folder_info` + `invalidate_folder_subtree` |
+| `3586c3f` | initial sync: token before listing, BFS, lock retries (2.19 – 2.23) | `run_initial_sync` and its three helpers; removing them leaves the cron-only engine intact |
+| `1494fa0` | hash dedupe + native export (2.24 – 2.26) | `_fetch_content`/`_fail_unsupported` + the two MIME maps |
+| `638a3fc` | `file_id` correspondence, suffix without confirmation, manual untouched (2.27, 2.28) | `rename_drive_source` + `_free_name`; the `_NameLookup` Protocol in `source_naming.py` is reversible on its own |
+| `1c0bd3c` | manual upload guard in a linked collection (2.29) | one test, no production code |
+
+Nothing pushed, no PR (repo rule).
+
+## TDD cycle evidence (exact commands, exact results)
+
+| Unit(s) | RED | GREEN |
+|---|---|---|
+| 2.10 / 2.11 | `uv run pytest tests/unit/test_sync_drive_corpus.py --no-cov -q` → `ModuleNotFoundError: sync_drive_corpus`, **exit 2** (structural RED — declared as such) | same command → `4 passed in 12.33s`, exit 0 |
+| 2.12 / 2.13 | `uv run pytest tests/unit/test_queue_port_depth.py --no-cov -q` → `3 failed`, exit 1 (`AttributeError: 'ArqQueueAdapter' object has no attribute 'depth'`) | same → `3 passed in 9.99s`, exit 0 |
+| 2.14 / 2.15 | `uv run pytest tests/unit/test_sync_drive_corpus.py --no-cov -q` → `2 failed, 5 passed` (`assert 5 == 2`) | same → `7 passed in 10.79s` |
+| 2.16 | `uv run pytest tests/unit/test_drive_sync_ceiling_invariant.py --no-cov -q` → `2 failed` (`'Settings' object has no attribute 'drive_sync_max_in_flight'`) | same → `2 passed in 11.39s` |
+| 2.17 / 2.18 | `uv run pytest tests/unit/test_sync_drive_corpus.py --no-cov -q` → `4 failed, 8 passed` | same → `12 passed in 11.11s` |
+| 2.19 – 2.23 | same command → `8 failed, 12 passed` | same → `20 passed in 11.58s` |
+| 2.24 – 2.26 | same command → `5 failed, 20 passed` | same → `25 passed in 11.53s` |
+| 2.27 / 2.28 | same command → `2 failed, 30 passed` | same → `32 passed in 12.60s` |
+| 2.29 | `KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_upload_source_endpoint.py --no-cov -q` → `1 failed, 35 passed` (test-side defect: `_fetch_source_row` does not select `source_type`) | same → `36 passed in 61.15s`, 0 skipped |
+
+### Tests that had NO red, listed honestly
+
+Four tests pass by construction and never had a failing state. Each is a guard, not a driver:
+
+1. `test_drive_sync_run_respects_the_configured_item_ceiling` — written with queue depth = 0, the one
+   case where the per-run reading and the in-flight reading coincide (tasks §0.3). The test that
+   separates them is `..._dispatch_budget_is_the_remaining_in_flight_capacity`, and that one WAS red.
+2. `test_drive_sync_ancestor_walk_stops_at_the_configured_hop_ceiling` — the previous one-hop
+   attribution already returned `None` for a deep chain.
+3. `test_sync_never_overwrites_a_manual_source`, `test_manual_source_survives_a_full_drive_sync_run`,
+   `test_drive_sync_reingestion_performs_no_physical_delete`,
+   `test_sync_matches_by_file_id_and_skips_name_duplicate_detection` — absence guards over behaviour
+   the port cannot express. Proven falsifiable only insofar as the port has no delete/overwrite
+   method at all; a mutation would have to ADD one.
+4. `test_manual_upload_still_works_in_a_drive_linked_collection` — the engine lives upstream of that
+   endpoint. Declared in the test's own docstring.
+
+### Mutation run (2.18's recursive CTE)
+
+Backup re-taken immediately before, verified by hash both ways.
+
+- `md5sum` before mutating: `38e8acf30c81f9486d10924e3c90ba59`.
+- Mutation: `JOIN subtree s ON m.parent_folder_id = s.folder_id` → `... ON m.folder_id = s.folder_id`
+  (semantically wrong, **syntactically valid** — a mutation that dies of syntax proves nothing).
+- `KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_drive_sync_repository.py -k invalidate --no-cov -q`
+  → `1 failed`, killed by `assert ... "el descendiente tambien"` — an assertion, not a SQL error.
+- Reverted with `cp` (never `git checkout --`); `md5sum -c` → OK.
+
+### Final verification of the batch
+
+- `uv run mypy src/` → `Success: no issues found in 191 source files`.
+- `uv run lint-imports` → `Contracts: 3 kept, 0 broken`.
+- `uv run ruff check src/ tests/` → `All checks passed!`; `ruff format --check src/ tests/` → `402 files already formatted`.
+- `uv run pytest` over 10 targeted unit files → `124 passed`.
+- `KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/{test_drive_sync_repository,test_drive_sync_rls,test_areas_write_surface}.py --no-cov -q`
+  → `66 passed in 116.87s`, **0 skipped**.
+- Regression on everything that mocks a touched symbol: `test_api_endpoints.py`,
+  `test_ingest_delete_race.py`, `test_upload_source_endpoint.py`, `test_areas_write_surface.py`,
+  `test_upload_bounded_read.py`, `test_source_naming.py`, `test_s3_adapter.py`, `test_arq_adapter.py`
+  — all green.
+
+## New findings (17 – 28) — reported, never silently accommodated
+
+17. **The design cannot serve BOTH "cache the ancestor map" and "store the full relative path" from
+    the cache.** `drive_folder_map` has no name or path-prefix column, so the walk cannot stop at a
+    cache hit: the stored path must start at the LINKED folder's own name. What the cache buys is
+    the per-hop `collections` query, not the walk. Inside one run the names cost one `files.get` per
+    distinct folder (run-scoped memo); across runs they are fetched again. **Structural, and only a
+    migration would change it** — out of scope here.
+18. **A guard that cluster A left RED, fixed here**: `wif_credentials.py` imports `boto3` and
+    `test_boto_not_imported_outside_adapter` only allowed `storage`/`search`/`embedding`. The use is
+    decided in D12 (the native AWS provider of `google-auth` reads static env vars or the EC2 IMDS,
+    and an IRSA pod has neither), so `drive` joins the allow-list. **Without this the full-suite gate
+    of 4.7 would have failed**, and the failure predates this batch.
+19. **The first draft of the writer adapter COPIED `_TRIM_CHARS`, and the copy was corrupt before it
+    ever ran.** The set is built from U+00A0, U+2028 and friends; written as literal characters it is
+    a line of INVISIBLE code no reviewer can check. It is now imported from `source_repository`,
+    which also removes a second definition of "these two names collide" (design I-DUP-5).
+20. **The `_FakeSourceWriter` double was MORE PERMISSIVE than the database**, and that made
+    `test_drive_sync_reingests_when_exported_content_hash_changes` pass by accident: `create_source`
+    overwrote the row and left `len(rows) == 1`, while the same path in production would have
+    violated the primary key. The double now raises on a duplicate id and the test became a real RED.
+21. **`sources.name` and the storage filename were conflated, and the collision suffix was heading
+    into the S3 key.** `" (2)"` is a space and two parentheses; `build_raw_storage_key` must receive
+    the SANITIZED basename, and that contract is what keeps the DELETE purge and the ingest worker
+    pointing at the same object. Split into `_display_name` (label, carries the suffix) and
+    `_storage_filename` (sanitized, feeds the key and `config.filename`).
+22. **The internal state set has no terminal state for "the engine cannot process this file".** A
+    Google-native MIME with no export (a Form) is created as a `failed` source and its
+    `drive_file_state` goes to `ingested`. That is not a lie: `ingested` already means "the engine
+    handed this off", since the ordinary path writes it BEFORE the ingest job runs. Leaving it
+    `pending` would burn one ceiling slot per run retrying an export that does not exist. The
+    published value is `ingestion_error` either way, because the projection reads `sources.status`
+    (§0.1). **The CHECK is closed and the migration is shipped**, so this is the honest fit.
+23. **`suggest_available_name` was typed to `SourceRepositoryPort` and the engine cannot satisfy it**
+    (that port requires an open connection; the engine has no request). Widened to a `Protocol` in
+    `source_naming.py` rather than duplicating the loop — duplicating it would have been a second
+    definition of "free name". A Protocol and not a shared base class, because the two ports really
+    do differ in who owns the transaction.
+24. **A rename in Drive must NOT reingest.** The spec demands the existing source's name be updated;
+    doing that through `repoint` would change `storage_key` (the key embeds the filename), which
+    forces re-uploading the object and re-queuing — re-embedding a whole document for a label change,
+    the same waste D7 refuses for `modifiedTime`. Added `rename_drive_source`, which touches
+    `sources.name` and nothing else. **Declared consequence**: the raw object and the chunk citations
+    keep the name the bytes were ingested under.
+25. **`get_parents` on `DrivePort` has NO production consumer.** The ancestor walk uses `get_file`,
+    which carries the parents AND the name the relative path needs. Dead port surface; a later
+    cluster should either use it or drop it.
+26. **The corpus lock is VACUOUS when no cursor row exists yet.** `SELECT ... FOR UPDATE NOWAIT`
+    matching zero rows succeeds, so two concurrent initial syncs of a brand-new corpus can both
+    proceed. The outcome is still correct — `create_cursor_if_absent` is `ON CONFLICT DO NOTHING` and
+    every state upsert is idempotent — but the mutual exclusion is not there on the very first run.
+    **Flagged for 2.42** (cluster F), which owns the lock's final shape.
+27. **The `lock_timeout` of D21 is NOT implemented; `FOR UPDATE NOWAIT` is.** NOWAIT is defensible
+    (both callers are better off learning fast: the cron ticks again, the initial sync has its own
+    backoff budget) but it is a divergence from the written design and 2.42 owns the decision.
+28. **`_fetch_source_row` in `test_upload_source_endpoint.py` does not select `source_type`**, which
+    is why 2.29's first run failed. Minor, fixed inside the new test by asserting on the queue
+    payload instead.
+
+## Declared deviations (batch 3)
+
+- **D-D1 — the three engine ceilings were added to `api/settings.py` here**, not in 2.44:
+  `drive_sync_max_in_flight`, `drive_sync_max_ancestor_hops`, `drive_sync_lock_retries`. The engine
+  does not run without them. **2.44 must add only `DRIVE_SYNC_DATABASE_URL`** and must NOT re-declare
+  these five (the two of batch 2 plus these three). Same shape as finding 11 from batch 2.
+- **D-D2 — the corpus lock and its Postgres implementation landed here**, although 2.42 (cluster F)
+  names it. The drain cannot be written without deciding whether it locks. **What 2.42 still owns**:
+  the configurable `lock_timeout`, and the cron's skip-when-held behaviour.
+- **D-D3 — three integration tests for the new SQL were written AFTER the statements**
+  (`invalidate_folder_subtree`, `find_collection_for_linked_folder`, `acquire_corpus_lock`), plus two
+  more in batch 3's second half (`get_linked_folder_of_collection`, `set_folder_sync_state`). They
+  are regression coverage for infrastructure SQL, not RED→GREEN cycles. Falsifiability was PROVEN by
+  mutation for the recursive CTE, the only one where a fake could not substitute.
+- **D-D4 — two seams are deliberately inert**: `_on_removed_signal` (2.30 – 2.33) and
+  `_on_attribution_change` (2.34 – 2.36). They log and write nothing. An inert seam leaves the
+  document exactly where the pre-change system left it; guessing would either delete content over a
+  permission change (R1) or reclassify automatically (M2, out of scope). **Cluster E fills them in
+  without rewriting the drain.**
+- **D-D5 — a task-2.25 test was added that no task names**
+  (`test_drive_sync_materializes_to_the_canonical_storage_key_and_enqueues_ingest_source`). 2.25 is
+  marked GREEN-only in `tasks.md`, so without it the D14 boundary — canonical key, ordinary
+  `ingest_source` job — would have had no verifier at all.
+- **D-D6 — the Q6 optimization is NOT built**, per the task: the comment marking where it would go
+  sits inside `_list_folder_breadth_first`.
+
+## Risks carried into the next batches (updated by batch 3)
+
+- **`initial_sync` is STILL produced and consumed by nobody — and the engine now has the function it
+  needs.** `SyncDriveCorpusUseCase.run_initial_sync(org_id, collection_id)` matches the payload
+  `areas.py` enqueues (`org_id`, `project_ids`, `collection_id`). **Task 2.41 must register an arq
+  function named exactly `initial_sync` that calls it, and MUST NOT write a second engine.** arq
+  never warns about a job enqueued to an unknown name: it simply never runs, with every test green.
+- **The whole engine has NO composition root yet.** `SyncDriveCorpusUseCase` and
+  `PostgresDriveSourceWriter` have no production consumer — a dead-code alert that is expected and
+  that 2.41 closes. `PostgresDriveSourceWriter` takes `org_id` in its constructor, so the cron builds
+  one per tenant inside its loop (tasks §0.8: the application role, never `mobeats_drive_sync`).
+- **`DRIVE_SYNC_MAX_IN_FLIGHT` is still unmeasured (4.6).** The invariant test uses an ASSUMED p95 of
+  60 s taken from the design's own §R5 arithmetic; it is labelled as a supposition inside the test.
+  When 4.6 measures the real p95, that constant is what gets replaced.
+- **R3 stands**: `files.export` has never been exercised against the real API. 2.26 ships against a
+  contract double, and 4.4 must keep the label.
+- Batch-1 findings 5 (chart wiring → 5.9) and 6 (resolved by §0.8) still stand; batch-2 findings
+  9 – 16 unchanged.
+- `.claude/settings.local.json` and `openspec/metrics/sdd-cycle-times.jsonl` remain modified and OUT
+  of scope for this agent — **commit or stash them BEFORE `review-start`**, or the tracked half of
+  the target picks them up.
