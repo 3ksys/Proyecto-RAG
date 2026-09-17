@@ -3,7 +3,11 @@
 Design §6 is the source of truth. Each source type has its own model
 with EXACTLY the fields defined in §6:
 
-  - GoogleDriveConfig:  type=Literal["google_drive"], folder_id: str
+  - GoogleDriveConfig:  type=Literal["google_drive"], folder_id: str,
+                        file_id/drive_id/relative_path: str | None
+                        (drive-shared-drive-sync task 3.2 — the file identity
+                        the sync engine populates; optional so the manual
+                        create path keeps working)
   - OpenProjectConfig:  type=Literal["openproject"], project_identifier: str, api_url: str
   - TranscriptConfig:   type=Literal["transcript"], meeting_id: str
   - VideoConfig:        type=Literal["video"], video_url: str
@@ -35,15 +39,40 @@ from pydantic import BaseModel, Field
 
 
 class GoogleDriveConfig(BaseModel):
-    """Config for a Google Drive folder source.
+    """Config for a Google Drive source — folder identity plus file identity.
 
     Args:
         type: Discriminator literal — must be "google_drive".
-        folder_id: The ID of the Google Drive folder to ingest.
+        folder_id: The ID of the Google Drive folder to ingest. STAYS REQUIRED:
+            it is what the manual create path already asks for, and making it
+            optional would loosen a contract that ships today.
+        file_id: The Drive ID of the concrete file this source was built from —
+            the ID, never the link and never the name. Both of those change
+            without the file changing, which is precisely why the engine keys
+            on this one.
+        drive_id: The shared drive the file lives in. Needed alongside
+            ``file_id`` because ``drive_file_state`` is unique per
+            ``(org, drive, file)``: a file id alone does not locate the row.
+        relative_path: The path stored COMPLETE, first segment included
+            (drive-shared-drive-sync D19). The first segment IS the sensitivity
+            folder, and it is trimmed by the RESPONSE serializer
+            (``api/schemas/sources.py::strip_sensitivity_segment``), never here
+            and never in the client — trimming downstream of the wire does not
+            trim anything where it matters.
+
+    THE THREE NEW FIELDS ARE OPTIONAL, AND THAT IS NOT LAXITY. A `google_drive`
+    source created by hand has no file identity at all; requiring them would
+    422 a create path the product already ships. Every source the SYNC ENGINE
+    creates carries all three populated — see
+    ``application/use_cases/sync_drive_corpus.py::_build_config``, pinned by
+    ``test_sync_created_source_config_carries_file_identity``.
     """
 
     type: Literal["google_drive"]
     folder_id: str
+    file_id: str | None = None
+    drive_id: str | None = None
+    relative_path: str | None = None
 
 
 class OpenProjectConfig(BaseModel):

@@ -355,6 +355,34 @@ async def test_drive_sync_stores_the_full_relative_path_including_the_first_segm
 
 
 @pytest.mark.asyncio
+async def test_sync_created_source_config_carries_file_identity() -> None:
+    """spec `source-config-schema`: el sync puebla la identidad de archivo.
+
+    La asercion pasa por `GoogleDriveConfig`, no por las claves crudas del dict,
+    y esa eleccion es el test. `folder_id` solo identifica la CARPETA: sin
+    `file_id`/`drive_id`/`relative_path` en el schema publicado, el motor podria
+    seguir escribiendolos en el jsonb y el contrato no los describiria — el
+    modelo los descartaria en silencio al validar (Pydantic ignora los extras),
+    que es exactamente el modo de falla callado que este test cierra.
+    """
+    from mobeats_kb.api.schemas.source_config import GoogleDriveConfig
+
+    repository = _FakeSyncRepository()
+    _seed_cursor(repository)
+    _seed_linked_folder(repository)
+    drive = _nested_drive()
+    writer = _FakeSourceWriter()
+
+    await _use_case(drive=drive, repository=repository, writer=writer).run(ORG, DRIVE)
+
+    (row,) = writer.rows.values()
+    config = GoogleDriveConfig.model_validate(row.config)
+    assert config.file_id == "f7"
+    assert config.drive_id == DRIVE
+    assert config.relative_path == "Confidencial/Contratos/2026/acuerdo.docx"
+
+
+@pytest.mark.asyncio
 async def test_drive_sync_caches_every_folder_of_the_resolved_chain() -> None:
     """ "la resolucion de ancestros MUST ejecutarse solo para padres desconocidos".
 
