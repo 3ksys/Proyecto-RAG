@@ -1729,3 +1729,178 @@ poisoned the two round-trip tests go red the moment the guard is removed.
   remain modified and OUT of scope for this agent — **commit or stash them
   BEFORE `review-start`**. `commit-guard --change drive-shared-drive-sync
   --range dev..HEAD` reports exactly that pair and nothing else.
+
+---
+
+# Batch 8 — phase 5 (5.1 – 5.9): documentary close-out and dangling MUSTs
+
+**94 / 94 checkboxes.** Every phase of `tasks.md` is `[x]`. Nothing blocked.
+**Mode**: Strict TDD — the two units that produced code (5.9 and the checker fix inside 5.2) both
+had an observed RED before the fix. **Delivery**: `single-pr` with `size:exception`.
+**Branch**: `feat/drive-shared-drive-sync`, nothing pushed, no PR.
+
+## Commits
+
+| SHA | Unit | What | Rollback boundary |
+|---|---|---|---|
+| `6bbb9de` | 5.9 + 5.4 | the chart wires the sync; the runbook says how to turn it on | `test_drive_chart_wiring.py` + the four chart blocks + runbook §Fase 6 — nothing else reads them |
+| `30f7ec3` | 5.2 | the citation gate was narrower than the runner; 8 citations dangled | `scripts/check-spec-citations.py` + its test + the `sources-management` delta |
+| `37789a8` | 5.1 | the `areas-folders-levels` header excluded what the branch ships | the header blockquote + the delta's note |
+| `02bb0f1` | 5.5 | R9 stays OPEN; two MUSTs asked for the opposite of what shipped | `drive-sync` and `ingestion-pipeline` deltas |
+| `a61f365` | 5.8 | `getStatusConfig` needs no new entry, written down | one note in the `sources-management` delta |
+| `a9d2f6b` | 5.3 | 15 line-number citations this cycle shifted in silence | 7 spec files, citation text only |
+
+## Unit by unit
+
+| Unit | State | Evidence |
+|---|---|---|
+| 5.1 | done | header rewritten; both names it cites verified alive (`grep -c` = 2 each) |
+| 5.2 | done | **99 typed citations across the 11 deltas → 8 unresolved → 0**. Gate: `1136 / 48 / none new` |
+| 5.3 | done | detector over base-vs-HEAD line content: **36 suspects → 15**, all 15 classified |
+| 5.4 | done | runbook §Fase 6: the three D25 settings, the `ALTER ROLE`, and the rate as ARITHMETIC |
+| 5.5 | done | R9 relabelled as an OPEN question of §8.1; the unwritable `"indeterminado"` removed |
+| 5.6 | done | 22 files, **624 insertions / 75 deletions**, zero whole-file rewrites; EOL preserved per file |
+| 5.8 | done | note added, plus the half the brief did not name: `tsc` enforces the exhaustiveness |
+| 5.9 | done | RED `11 failed, 1 passed` → GREEN `17 passed`; `helm template` renders in 3 profiles |
+
+## 5.9 — the load-bearing one
+
+**RED, exact**: `11 failed, 1 passed in 10.74s`. The one that passed is
+`test_the_worker_receives_both_sources_of_drive_config`, a precondition guard that was already true
+— declared as a no-RED test, not claimed as a cycle.
+
+**GREEN, exact**: `tests/unit/test_drive_chart_wiring.py tests/unit/test_drive_port.py` → `17 passed in 8.11s`.
+
+**Runtime harness**: `helm template` renders the three profiles, not a mock:
+
+```
+helm template ... -s templates/configmaps.yaml                     -> DRIVE_SYNC_ENABLED: "false" ... (9 claves)
+helm template ... -f values-local.yaml -s templates/secrets.yaml   -> DRIVE_SYNC_DATABASE_URL: ""
+helm template ... -f values-dev.yaml   -s templates/configmaps.yaml -> renders (createDevSecrets=false)
+```
+
+**The partition and why**: the nine non-secret settings go to `mobeats-kb-app-config`; only
+`DRIVE_SYNC_DATABASE_URL` goes to `mobeats-kb-app-secret`. The four WIF fields are federation
+identity, **not key material**, which is exactly the property the negative test protects.
+
+**No scalar carries `default` in the template.** `AGGREGATE_GUARD_ENABLED` already documents why for
+booleans (sprig treats `false` as empty, so a kill switch with `default` cannot be turned off); this
+block extends it to integers, where `0 | default 5` renders `5`. The defaults live in `values.yaml`
+and a missing key renders `""`, which kills the pod loudly at boot instead of substituting a value
+nobody chose.
+
+## New findings (67–74)
+
+67. **THE NEGATIVE GUARD DID NOT SCAN THE FILE THE POSITIVE WIRING TOUCHES.**
+    `test_drive_credentials_never_accept_a_service_account_private_key` swept
+    `worker-deployment.yaml` + `secrets.yaml`, and 5.9 puts the WIF identity in `configmaps.yaml`.
+    A `DRIVE_PRIVATE_KEY` there would have passed green. Fixed in the same commit: the guard now
+    also reads `configmaps.yaml`. **The brief said "do not break the negative half"; the actual risk
+    was that the negative half stopped covering the new surface.**
+68. **The citation gate's vitest index misses `it.each<T>(...)`.** The generic type argument between
+    `.each` and the parenthesis broke `JS_TITLE_RE`. The victim is the test of the seven sync states
+    — a live test reported as a dangling citation. This is the SAME class the script's own docstring
+    celebrates having fixed (falso positivo #3).
+69. **The same index was rooted at `apps/frontend/tests` while `vitest.config.ts` is rooted at
+    `apps/frontend`.** 3 files and 51 titles invisible, including `types/api.test.ts`, which holds
+    the `SyncStatus` closed-set type test that cluster G wrote. The docstring's falso positivo #5
+    claims this was fixed; it was not. **Measured before touching anything: both fixes leave the
+    live specs at the same 48 unresolved**, so they widen without loosening.
+70. **Three citations of `ruta-relativa-mostrada-sin-su-primer-segmento` never existed because D19
+    moved the trim to the backend — and the requirement still said the trim MUST live in the
+    presentation layer.** The dangling citations and the contradicted MUST were the same defect seen
+    twice. Recutting them to the serializer tests forced fixing the MUST.
+71. **This batch broke six citations while running the task that exists to catch them.** Inserting
+    the Drive DSN into `values-local.yaml` shifted 8 lines and invalidated two citations in
+    `frontend-auth` and four in `signoz-helm-deploy`. Caught by the base-vs-HEAD detector, not by
+    memory.
+72. **Nine citations to `api/routers/sources.py` were ALREADY stale at the branch base and this
+    cycle shifted them into correctness.** `:145`, `:558`, `:686`, `:1184` and `:1196` now hold what
+    their specs claim, and did not at `merge-base`. Reported, not "fixed": a citation that is right
+    by luck is still a coordinate that will rot, and repointing three unrelated live specs is
+    another capability's work.
+73. **A base-vs-HEAD line comparison decoded git's output as cp1252 and the tree's as utf-8**, so
+    every line with an accent showed up as shifted. Confirmed false positive on
+    `configmaps.yaml:209`, byte-identical on both ends. 38 suspects → 36 after fixing the decode.
+    **An instrument built to catch silent drift can manufacture it.**
+74. **`scripts/` is outside the `ruff` gate.** `ruff check .` runs with cwd `apps/backend`, so the
+    two pre-existing `UP020` in `check-spec-citations.py` are invisible to CI. Not fixed — the
+    explicit `io.open(..., newline="")` is the repo's own EOL-preservation idiom — but the gap is
+    real: a script CI depends on is not linted by CI.
+
+## Declared deviations (batch 8)
+
+- **D-P5.1 — 5.1 was applied now, against the delta's own "al archivar este cambio".** A
+  contradiction of TIMING, not of content, resolved in favour of the task: the branch already ships
+  the implementation, so the old header was false **in this branch**. The delta now records it and
+  tells the archive to VERIFY rather than re-apply — a replacement that matches nothing looks exactly
+  like a successful one.
+- **D-P5.2 — the header names CAPABILITIES, not file paths.** `openspec/specs/drive-connector/` does
+  not exist until archive; pointing there would have manufactured the dangling reference the delta
+  exists to close.
+- **D-P5.3 — `scripts/check-spec-citations.py` was modified.** Tooling, outside the change's specs.
+  Justified because 5.2's instrument was blind in two ways, both of which would have failed
+  `task ci:validate` at archive time on this very change.
+- **D-P5.4 — three spec drifts were RESOLVED, not just annotated** (the brief allowed either):
+  `ingestion-pipeline`'s `failed`-for-everything (D-G2, ratified), the unwritable `"indeterminado"`,
+  and the presentation-layer trim of finding 70. All three are dangling MUSTs, which is phase 5's
+  own subject.
+- **D-P5.5 — the `sources-management` MODIFIED requirement now cites `npm run typecheck` instead of
+  three vitest names.** The instrument of a compile-time scenario is the compiler; the repo's own
+  checker documents this as falso positivo #1.
+- **D-P5.6 — `test_the_worker_receives_both_sources_of_drive_config` had no RED.** It asserts a
+  precondition that already held. Declared rather than dressed up as a cycle.
+
+## Gates (batch 8)
+
+```
+ruff check .              -> All checks passed!
+ruff format --check .     -> 422 files already formatted
+mypy src/                 -> Success (193 source files)
+lint-imports              -> Contracts: 3 kept, 0 broken
+task ci:validate          -> exit 0 (metrics health --strict OK;
+                             check-spec-citations: 1136 typed, 48 unresolved, NONE new)
+backend unit (minus the 2 ceiling files) -> 1878 passed, 15 deselected in 648.48s (0:10:48)
+five transversal guards   -> 5 files, 43 tests passed in 28.98s
+commit-guard --change drive-shared-drive-sync --range dev..HEAD -> exit 1, and the ONLY alert is
+                             the known out-of-scope pair
+```
+
+`1878 = 1863 (phase 4) + 15`, which is exactly the count of tests this batch added. **The wall clock
+is NOT comparable to phase 4's 157 s for the same selection**: 648 s here, 4x, with no new slow
+test. Machine load, reported as an anomaly and not as a measurement of anything.
+
+**No frontend source file changed in this batch**, so phase 4's `npm run typecheck` / `lint` results
+still hold; they were not re-run and that is declared, not silently assumed.
+
+## 5.6 — proportionality, file by file
+
+`git diff --stat 34b150d..HEAD` → **22 files, 624 insertions, 75 deletions**. No file shows a
+changed-line count near its total, so no EOL conversion happened. Verified byte-level on the working
+tree: `configmaps.yaml`, `secrets.yaml`, `values.yaml`, `values-local.yaml`,
+`areas-folders-levels/spec.md`, `api-endpoints/spec.md`, `frontend-auth/spec.md`,
+`rls-multitenancy/spec.md`, `signoz-helm-deploy/spec.md`, `source-duplicate-detection/spec.md` and
+`scripts/check-spec-citations.py` are **pure CRLF** before and after; the rest are pure LF.
+
+**`git show` is NOT evidence here**: it normalises CRLF to LF on output, so a before/after taken
+that way reports `LF` for every file. The proportional `--stat` and the byte counts on the working
+tree are what carry the claim.
+
+## What is still open at the end of phase 5
+
+- **R9 is an OPEN question**, not a resolved risk: §8.1 of the request document has no answer from
+  Tekiio. If the deletion-on-demand obligation exists, R2 is void and the policy MUST be revised
+  before production — and the revision touches code, because today no automatic path can purge.
+- **R3 stands as a definitive label and was NOT softened** (verified in the `drive-connector` delta):
+  `files.export` is delivered against a contract double. What closes it is a Google Doc in the test
+  unit, not code.
+- **`DRIVE_SYNC_MAX_IN_FLIGHT = 20` is still unmeasured.** Now also written in `values.yaml` and in
+  the runbook as an assumption, so nobody reads it as a calibrated number.
+- **`mobeats_drive_sync` ships NOLOGIN.** The `ALTER ROLE ... LOGIN PASSWORD` is now in the runbook
+  (§6.1) and in the Secret's own comment; it is still a manual step someone has to perform.
+- **No test builds `_ProductionRuntime` for real** (carried from batch 7).
+- **Findings 63, 65, 72 and 74 are reported, not fixed.**
+- `.claude/settings.local.json` and `openspec/metrics/sdd-cycle-times.jsonl` remain modified and OUT
+  of scope for this agent. `commit-guard` reports exactly that pair and nothing else. **They are the
+  only thing standing between this branch and `review-start`** — `review-start` fills the tracked
+  half of its target with ANY modified file, so they must be committed or stashed first.
