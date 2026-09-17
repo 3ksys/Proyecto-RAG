@@ -111,6 +111,11 @@ class FakeDrive(DrivePort):
         #: el contenido no se puede obtener.
         self.download_errors: dict[str, Exception] = {}
         self.export_errors: dict[str, Exception] = {}
+        #: Errores por CARPETA para el listado. Van aparte de `errors` porque
+        #: el listado inicial falla por su cuenta —un 5xx, un timeout, una
+        #: cuota agotada a mitad del BFS— y esa es la unica forma de observar
+        #: que estado deja la carpeta cuando el listado se corta.
+        self.children_errors: dict[str, Exception] = {}
 
     async def resolve_link(self, link: str) -> DriveTarget:  # pragma: no cover - sin uso
         raise NotImplementedError
@@ -132,6 +137,9 @@ class FakeDrive(DrivePort):
         self, drive_id: str, folder_id: str, page_token: str | None = None
     ) -> FilePage:
         self.calls.append(("list_folder_children", folder_id))
+        error = self.children_errors.get(folder_id)
+        if error is not None:
+            raise error
         return FilePage(files=tuple(self.children.get(folder_id, ())))
 
     async def get_file(self, file_id: str) -> DriveFile:

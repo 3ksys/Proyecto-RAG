@@ -350,8 +350,40 @@ class SyncDriveCorpusUseCase:
         if not await self._take_start_token(org_id, drive_id, collection_id):
             return InitialSyncResult(deferred=True)
 
+        # `listando` IS A DEAD END UNLESS SOMETHING WRITES THE WAY BACK. The
+        # listing takes minutes over the network, and the whole catalogue of
+        # ordinary failures lives inside it: a 5xx from Drive, a timeout, an
+        # exhausted quota, an OOM of the worker halfway through the BFS. Without
+        # this handler the folder stays `listando` FOREVER, because the rescue
+        # query selects `drive_sync_state = 'pendiente'` and nothing anywhere
+        # moves a folder out of `listando` — its content that predates the link
+        # would then never be listed, which is the one hole the initial sync
+        # exists to close.
+        #
+        # IT IS AN `except` WITH RE-`raise`, AND THE `activa` WRITE STAYS
+        # OUTSIDE THE BLOCK. Measured, because the obvious shortcut is nearly
+        # right: a `finally` around the listing ALONE behaves the same (it
+        # writes `pendiente`, and the `activa` below then lands on top), it
+        # only costs one redundant write per happy path. What is NOT the same
+        # is a `finally` that also wraps the `activa` write — that leaves the
+        # folder `pendiente` on success and the cron re-lists it on every tick
+        # forever. The listing is idempotent, so no count changes and a green
+        # suite would never show it; the guard is
+        # `test_a_successful_initial_sync_does_not_come_back_from_the_rescue_query`,
+        # verified red against exactly that shape.
+        #
+        # And the exception PROPAGATES. The cron already handles it per folder
+        # and does not abort the tick; what was missing was the state, not the
+        # handling — which is exactly what makes its "el tick siguiente la
+        # reintenta" true instead of aspirational.
         await self._repository.set_folder_sync_state(org_id, collection_id, "listando")
-        listed = await self._list_folder_breadth_first(org_id, drive_id, collection_id, folder_id)
+        try:
+            listed = await self._list_folder_breadth_first(
+                org_id, drive_id, collection_id, folder_id
+            )
+        except Exception:
+            await self._repository.set_folder_sync_state(org_id, collection_id, "pendiente")
+            raise
         await self._repository.set_folder_sync_state(org_id, collection_id, "activa")
         return InitialSyncResult(listed=listed)
 

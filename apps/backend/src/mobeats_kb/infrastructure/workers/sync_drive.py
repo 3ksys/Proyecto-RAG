@@ -317,9 +317,18 @@ async def run_drive_sync(
                 initial = await runtime.run_initial(org_id, collection_id)
             except Exception:
                 failed += 1
+                # El texto DICE lo que pasa, no lo que uno quisiera. Cuando
+                # este mensaje afirmaba "la carpeta sigue pendiente" era FALSO
+                # para el camino que mas lo dispara —una excepcion durante el
+                # listado dejaba la carpeta en `listando`, invisible para el
+                # rescate—, o sea una linea de log que juraba que el caso
+                # estaba contemplado. El motor ahora restituye `pendiente` al
+                # fallar el listado, y por eso el mensaje puede afirmarlo: son
+                # UNA sola promesa, y si alguna vez se separan, este comentario
+                # es donde se nota.
                 logger.exception(
                     "drive_sync: initial sync FAILED for org_id=%s collection_id=%s; "
-                    "la carpeta sigue pendiente y el tick siguiente la reintenta",
+                    "el motor devolvio la carpeta a pendiente y el tick siguiente la reintenta",
                     org_id,
                     collection_id,
                 )

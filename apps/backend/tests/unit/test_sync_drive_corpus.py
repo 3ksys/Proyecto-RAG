@@ -682,6 +682,83 @@ async def test_initial_sync_leaves_the_folder_pending_after_exhausting_retries()
 
 
 @pytest.mark.asyncio
+async def test_initial_sync_returns_the_folder_to_pending_when_the_listing_blows_up() -> None:
+    """Un listado cortado a la mitad NO puede dejar la carpeta en `listando`.
+
+    `listando` es un estado SIN RUTA DE VUELTA: las unicas tres escrituras de
+    estado de carpeta son `listando`, `activa` y el `pendiente` de la rama del
+    lock agotado, asi que nada lo mueve despues. Y el rescate del cron
+    selecciona por `drive_sync_state = 'pendiente'`, de modo que una carpeta
+    atascada ahi es INVISIBLE para el: su contenido preexistente no se lista
+    nunca. Lo dispara el camino normal de una carpeta grande — un 5xx de Drive,
+    un timeout, una cuota agotada, un OOM del worker a mitad del BFS.
+
+    La excepcion se PROPAGA: el cron ya la maneja por carpeta y no aborta el
+    tick. Lo que faltaba era el estado, no el manejo.
+    """
+    repository = _FakeSyncRepository()
+    _seed_linked_folder(repository)
+    repository.folder_states[(ORG, COLLECTION)] = "pendiente"
+    drive = _initial_drive({LINKED_FOLDER: [_doc("v1", "previo.docx")]})
+    drive.children_errors[LINKED_FOLDER] = DriveUnavailable("503 listando la carpeta")
+
+    with pytest.raises(DriveUnavailable):
+        await _use_case(drive=drive, repository=repository).run_initial_sync(ORG, COLLECTION)
+
+    assert repository.folder_states[(ORG, COLLECTION)] == "pendiente"
+
+
+@pytest.mark.asyncio
+async def test_a_folder_whose_listing_failed_comes_back_from_the_rescue_query() -> None:
+    """Cierra el circulo: no alcanza con ESCRIBIR `pendiente`, tiene que VOLVER.
+
+    Sin esta asercion el test de arriba prueba una escritura y no el rescate,
+    que es lo unico que hace que el reintento del tick siguiente sea cierto en
+    vez de aspiracional.
+    """
+    repository = _FakeSyncRepository()
+    _seed_linked_folder(repository)
+    repository.folder_states[(ORG, COLLECTION)] = "pendiente"
+    drive = _initial_drive({LINKED_FOLDER: [_doc("v1", "previo.docx")]})
+    drive.children_errors[LINKED_FOLDER] = DriveUnavailable("503 listando la carpeta")
+
+    with pytest.raises(DriveUnavailable):
+        await _use_case(drive=drive, repository=repository).run_initial_sync(ORG, COLLECTION)
+
+    assert await repository.list_pending_initial_syncs() == [(ORG, COLLECTION)]
+
+
+@pytest.mark.asyncio
+async def test_a_successful_initial_sync_does_not_come_back_from_the_rescue_query() -> None:
+    """El mutante obvio del fix es pisar el estado bueno.
+
+    Un `try/finally` que envuelva TAMBIEN la escritura de `activa` deja la
+    carpeta en `pendiente` en el camino feliz, y el cron la re-lista en cada
+    tick para siempre. La suite verde no lo veria: el listado es idempotente y
+    ningun conteo cambia. Verificado rojo contra esa forma exacta.
+
+    Precision deliberada, porque la version imprecisa de esta frase es falsa: un
+    `finally` que envuelva SOLO el listado sobrevive a este test, y con razon —
+    escribe `pendiente` y la linea siguiente escribe `activa` encima, asi que el
+    estado final es el mismo y lo unico que sobra es una escritura. La forma que
+    se elige no es mejor por lo que este test atrapa sino por esa escritura de
+    mas; lo que este test atrapa es la otra.
+    """
+    repository = _FakeSyncRepository()
+    _seed_linked_folder(repository)
+    repository.folder_states[(ORG, COLLECTION)] = "pendiente"
+    drive = _initial_drive({LINKED_FOLDER: [_doc("v1", "previo.docx")]})
+
+    resultado = await _use_case(drive=drive, repository=repository).run_initial_sync(
+        ORG, COLLECTION
+    )
+
+    assert resultado.listed == 1
+    assert repository.folder_states[(ORG, COLLECTION)] == "activa"
+    assert await repository.list_pending_initial_syncs() == []
+
+
+@pytest.mark.asyncio
 async def test_initial_sync_and_cron_run_produce_a_single_source_for_the_same_file() -> None:
     """La inicial y el cron pueden ver el MISMO archivo; el resultado es UNA sola
     fuente, porque la correspondencia es por `file_id` y el upsert de estado es
