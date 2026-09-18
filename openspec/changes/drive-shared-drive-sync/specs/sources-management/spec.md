@@ -123,12 +123,17 @@ había valor que el control pudiera leer ni escribir.)
 - **AND** no contiene ningún control interactivo (ni `switch`, ni `button`, ni `checkbox`)
 - _Verificación vitest:_ `test_sincronizacion_cell_shows_the_state_and_exposes_no_interactive_control`
 
-#### Scenario: los cinco estados de sync son visualmente distinguibles
+#### Scenario: los siete estados de sync son visualmente distinguibles
 
-- **GIVEN** cinco filas, una por cada estado normado del conjunto cerrado
+- **GIVEN** siete filas, una por cada estado normado del conjunto cerrado
 - **WHEN** se leen sus celdas de `Sincronización`
 - **THEN** cada una expone un texto accesible distinto
 - _Verificación vitest:_ `test_sincronizacion_cell_renders_a_distinct_accessible_label_per_state`
+- **NOTA de reconciliación (cinco → siete):** el spec original de `sources-management` normaba
+  **cinco** estados textualmente. El conjunto cerrado que el backend publica y que la UI implementa
+  tiene **siete**; los dos agregados son `removed_in_drive` y `not_synced`. Este delta unifica en
+  siete en todas sus menciones (`:29`, este escenario y el bloque de tipos del final), y hay un test
+  que prueba que las siete etiquetas son distintas entre sí.
 
 #### Scenario: el estado se refresca sin navegar ni depender de la fila montada
 

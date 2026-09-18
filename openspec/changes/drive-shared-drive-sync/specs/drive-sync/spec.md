@@ -25,8 +25,22 @@ fallo, el cursor MUST quedar en su valor anterior para que la corrida siguiente 
 cursor previo, el motor MUST tomar el token de arranque y comenzar desde "ahora", sin reprocesar
 histórico.
 
-Cada corrida MUST respetar un **techo configurable de ítems procesados**; el resto queda para la
-corrida siguiente y el cursor MUST reflejar exactamente lo procesado (R4, R5).
+Cada corrida MUST respetar un **techo configurable**, y el techo acota el **despacho**, no la
+lectura del feed. La distinción es normativa y va acá — no sólo en `tasks.md`, que no es
+normativo — porque el spec original decía "techo de ítems procesados" y eso describe algo que el
+código no hace:
+
+- El **despacho** a la cola de ingesta MUST acotarse a `max(0, TECHO − profundidad_de_cola_actual)`
+  con `DRIVE_SYNC_MAX_IN_FLIGHT` (`sync_drive_corpus.py`, `_dispatch`). El techo es sobre la
+  **profundidad de cola en vuelo**, no sobre lo despachado por corrida: un techo por corrida no
+  acota nada si las corridas se apilan — con `max_jobs = 1` el tick siguiente agrega sobre una cola
+  que no drenó, y R5 vuelve por la puerta de atrás.
+- El **drenado del feed** (`_drain`) MUST NOT acotarse por techo: recorre las páginas de la corrida
+  hasta el final y escribe intención. Acotarlo exigiría un cursor parcial, y el cursor avanza
+  **sólo al final** justamente para que un fallo a mitad no salte cambios. Lo que queda para la
+  corrida siguiente es el **despacho** de lo ya drenado, no la lectura.
+
+El cursor MUST reflejar exactamente lo **drenado** (R4, R5).
 
 #### Scenario: la segunda corrida no vuelve a ver lo ya procesado
 
