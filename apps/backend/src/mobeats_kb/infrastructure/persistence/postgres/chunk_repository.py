@@ -139,19 +139,46 @@ class SQLAChunkRepository(ChunkRepositoryPort):
 
         When status='failed' and error_message is given, also sets
         config = config || jsonb_build_object('error', :error_message).
+
+        EVERY TRANSITION AWAY FROM `failed` DROPS THE DIAGNOSTIC (D22), and not
+        only the one to `completed`. A source that recovers keeps the badge of
+        the run that failed otherwise: the UI reads `config->'error'`, not the
+        status, so `completed` and `error` coexist perfectly happily. It is a
+        preexisting defect that this cycle makes far more visible — the Drive
+        sync enqueues many at a time, so more sources fall into the janitor's
+        window and more healthy ones end up wearing a stale "failed". A user who
+        sees "failed" on something that worked re-uploads by hand and
+        manufactures exactly the duplicate `source-duplicate-detection` exists to
+        prevent.
+
+        Stopping at `completed` would leave an in-flight re-ingestion
+        (`processing`) still showing the previous run's error, which is the
+        LONGEST window of the three and the one a user is most likely to look at.
+
+        A `failed` transition with no new message keeps the error it has: a
+        failure with no cause is worse than an old cause.
         """
-        if status == "failed" and error_message is not None:
-            await self._conn.execute(
-                sa.text(
-                    "UPDATE sources SET status = :status, "
-                    "config = config || jsonb_build_object('error', CAST(:error_msg AS text)) "
-                    "WHERE id = :source_id"
-                ),
-                {"status": status, "error_msg": error_message, "source_id": source_id},
-            )
+        if status == "failed":
+            if error_message is not None:
+                await self._conn.execute(
+                    sa.text(
+                        "UPDATE sources SET status = :status, "
+                        "config = config || jsonb_build_object('error', CAST(:error_msg AS text)) "
+                        "WHERE id = :source_id"
+                    ),
+                    {"status": status, "error_msg": error_message, "source_id": source_id},
+                )
+            else:
+                await self._conn.execute(
+                    sa.text("UPDATE sources SET status = :status WHERE id = :source_id"),
+                    {"status": status, "source_id": source_id},
+                )
         else:
             await self._conn.execute(
-                sa.text("UPDATE sources SET status = :status WHERE id = :source_id"),
+                sa.text(
+                    "UPDATE sources SET status = :status, config = config - 'error' "
+                    "WHERE id = :source_id"
+                ),
                 {"status": status, "source_id": source_id},
             )
 
@@ -178,10 +205,17 @@ class SQLAChunkRepository(ChunkRepositoryPort):
 
         Design §8.1 re-ingestion step 3: atomic version bump inside the
         same transaction that soft-deletes old chunks and inserts new ones.
+
+        THE SECOND ROUTE OF D22, and the one that gets forgotten: this writes
+        `status='processing'` on its own, without going through
+        `update_source_status`. Fixing only the other route would leave the whole
+        defect sitting on the re-ingestion path — which is precisely the path the
+        Drive sync exercises, over and over.
         """
         await self._conn.execute(
             sa.text(
-                "UPDATE sources SET version = version + 1, status = 'processing' "
+                "UPDATE sources SET version = version + 1, status = 'processing', "
+                "config = config - 'error' "
                 "WHERE id = :source_id"
             ),
             {"source_id": source_id},

@@ -1010,3 +1010,163 @@ async def test_upload_overwrite_end_to_end_triggers_reingestion_soft_delete(
     assert deleted == 5, f"the 5 OLD chunks must be soft-deleted, got {deleted}"
     assert active > 0, "new active chunks must exist after re-ingestion"
     assert version == 2, f"sources.version must be bumped to 2, got {version}"
+
+
+# ---------------------------------------------------------------------------
+# D22 (tasks 2.45 / 2.46) — el `error` viejo pegado a una fuente que se recupero
+# ---------------------------------------------------------------------------
+#
+# ES UN DEFECTO PREEXISTENTE QUE ESTE CICLO VUELVE MUCHO MAS VISIBLE: el sync
+# encola de a muchas, mas fuentes caen en la ventana del janitor, y mas badges
+# de "fallo" quedan pegados a fuentes perfectamente sanas. Un usuario que ve
+# "fallo" en algo que funciono re-sube a mano y fabrica exactamente el duplicado
+# que `source-duplicate-detection` existe para evitar.
+#
+# LOS ASSERTS MIRAN EL JSONB, NO EL STATUS. Tras `failed -> completed` el status
+# ya dice `completed` con el error pegado al lado: un test que mirara el status
+# pasaria igual con el defecto puesto.
+
+_FAILED_CONFIG = '{"filename": "informe.docx", "error": "boom"}'
+
+
+async def _get_source_config(owner_engine_url: str, org_id: str, source_id: str) -> dict:
+    """Fetch the whole `config` jsonb, so the test can assert what SURVIVED too."""
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"),
+                {"o": org_id},
+            )
+            row = (
+                await conn.execute(
+                    sa.text("SELECT config FROM sources WHERE id = :id"),
+                    {"id": source_id},
+                )
+            ).fetchone()
+            return dict(row[0]) if row and row[0] else {}
+    finally:
+        await engine.dispose()
+
+
+async def _seed_failed_source(owner_engine_url: str, org_id: str, source_id: str) -> None:
+    """A source that failed once and carries both its diagnostic and real config."""
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"),
+                {"o": org_id},
+            )
+            await conn.execute(
+                sa.text(
+                    "UPDATE sources SET status = 'failed', "
+                    "config = CAST(:cfg AS jsonb) WHERE id = :id"
+                ),
+                {"cfg": _FAILED_CONFIG, "id": source_id},
+            )
+    finally:
+        await engine.dispose()
+
+
+async def _apply_repo_call(app_engine_url: str, org_id: str, call) -> None:
+    """Run one repository call inside its own committed transaction."""
+    from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import (
+        SQLAChunkRepository,
+    )
+
+    engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"),
+                {"o": org_id},
+            )
+            await call(SQLAChunkRepository(conn))
+    finally:
+        await engine.dispose()
+
+
+async def _seeded_failed_source(owner_engine_url: str) -> tuple[str, str]:
+    org_id, project_id, source_id = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id)
+    await _seed_failed_source(owner_engine_url, org_id, source_id)
+    return org_id, source_id
+
+
+async def test_update_source_status_clears_the_stale_error_on_recovery(
+    owner_engine_url: str, app_engine_url: str
+) -> None:
+    """`failed -> completed` MUST dejar `config` SIN la clave `error` (D22)."""
+    org_id, source_id = await _seeded_failed_source(owner_engine_url)
+
+    await _apply_repo_call(
+        app_engine_url, org_id, lambda r: r.update_source_status(source_id, "completed")
+    )
+
+    config = await _get_source_config(owner_engine_url, org_id, source_id)
+    assert "error" not in config, f"el error viejo quedo pegado a una fuente sana: {config!r}"
+    assert config.get("filename") == "informe.docx", (
+        "limpiar el error NO es borrar el config: el resto de la configuracion de la "
+        "fuente tiene que sobrevivir intacta"
+    )
+    assert await _get_source_status(owner_engine_url, org_id, source_id) == "completed"
+
+
+async def test_update_source_status_clears_the_error_on_every_non_failed_transition(
+    owner_engine_url: str, app_engine_url: str
+) -> None:
+    """No solo en `completed`: TODA transicion a un status distinto de `failed`.
+
+    Limpiar unicamente en `completed` dejaria una reingesta EN VUELO
+    (`processing`) mostrando el error de la corrida anterior, que es la ventana
+    mas larga y la que mas se va a ver ahora que el sync encola de a muchas.
+    """
+    for status in ("queued", "processing"):
+        org_id, source_id = await _seeded_failed_source(owner_engine_url)
+
+        await _apply_repo_call(
+            app_engine_url, org_id, lambda r, s=status: r.update_source_status(source_id, s)
+        )
+
+        config = await _get_source_config(owner_engine_url, org_id, source_id)
+        assert "error" not in config, f"status={status!r} dejo el error viejo: {config!r}"
+
+
+async def test_a_failed_transition_keeps_the_error_it_already_has(
+    owner_engine_url: str, app_engine_url: str
+) -> None:
+    """La guarda del otro lado: `failed` SIN mensaje nuevo NO borra el que hay.
+
+    Sin este test, "limpiar el error" se puede simplificar a limpiarlo siempre —
+    y entonces un `failed` sin diagnostico nuevo borraria el unico diagnostico
+    que la fuente tenia, dejando un fallo sin causa en la UI.
+    """
+    org_id, source_id = await _seeded_failed_source(owner_engine_url)
+
+    await _apply_repo_call(
+        app_engine_url, org_id, lambda r: r.update_source_status(source_id, "failed")
+    )
+
+    config = await _get_source_config(owner_engine_url, org_id, source_id)
+    assert config.get("error") == "boom", "un fallo sin causa es peor que una causa vieja"
+
+
+async def test_bump_source_version_clears_the_stale_error(
+    owner_engine_url: str, app_engine_url: str
+) -> None:
+    """La SEGUNDA ruta de D22, y la que se olvida.
+
+    `bump_source_version` escribe `status='processing'` por su cuenta, sin pasar
+    por `update_source_status`. Arreglar solo la otra ruta dejaria el defecto
+    entero en el camino de reingesta, que es justamente el que este ciclo usa.
+    """
+    org_id, source_id = await _seeded_failed_source(owner_engine_url)
+
+    await _apply_repo_call(app_engine_url, org_id, lambda r: r.bump_source_version(source_id))
+
+    config = await _get_source_config(owner_engine_url, org_id, source_id)
+    assert "error" not in config, f"la reingesta arranco mostrando el error viejo: {config!r}"
+    assert config.get("filename") == "informe.docx"
+    assert await _get_source_version(owner_engine_url, org_id, source_id) == 2
+    assert await _get_source_status(owner_engine_url, org_id, source_id) == "processing"

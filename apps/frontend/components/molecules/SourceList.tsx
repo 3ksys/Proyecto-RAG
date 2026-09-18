@@ -171,6 +171,31 @@ const FAILURE_REASON_COPY: Record<string, string> = {
   // tenía nada de malo es trabajo inútil basado en un diagnóstico equivocado.
   orphaned:
     "El procesamiento se interrumpió y no va a retomarse solo. No es un problema del archivo: probá subirlo de nuevo y elegí «Sobrescribir». Si vuelve a pasar, avisale al equipo con el identificador de abajo.",
+  // drive-shared-drive-sync (3.14). Producido por el MOTOR DE SYNC, no por
+  // el pipeline: para cuando el job de ingesta corre, el objeto crudo ya está
+  // en storage, así que esta clase de fallo no puede llegarle.
+  //
+  // Por qué NO reusa `storage_failed`: aquella dice que el problema es
+  // NUESTRO almacenamiento. Acá el objeto nunca existió porque DRIVE se negó a
+  // producirlo, y el camino de recuperación está del lado de Drive — no hay
+  // re-upload que arregle un export que el propio Drive rechaza.
+  //
+  // Y NO menciona la credencial ni el diagnóstico crudo: la respuesta del
+  // listado sólo trae la clasificación, nunca el texto del error (U1).
+  drive_fetch_failed:
+    "No pudimos obtener el contenido de este archivo desde Google Drive. Suele pasar con archivos demasiado grandes para exportar: revisalo en Drive o subilo a mano.",
+  // drive-shared-drive-sync, corrección del review C-2. Producido por
+  // `DRIVE_TOO_LARGE_FAILURE_PREFIX` en el motor de sync y clasificado por
+  // `_failure_code` en `api/routers/sources.py`.
+  //
+  // Por qué NO reusa `drive_fetch_failed`: aquella termina en "subilo a mano", y
+  // el camino manual aplica EL MISMO tope (`resolve_max_bytes`), así que el
+  // consejo no puede funcionar. Es el mismo defecto que RELI-001 cerró para
+  // `storage_failed`: una copy que instruye una recuperación imposible.
+  //
+  // El camino real es reducir el archivo o dividirlo, y eso es lo que dice.
+  drive_too_large:
+    "Este archivo supera el tamaño máximo que podemos ingerir. Reducilo o dividilo en partes más chicas: subirlo a mano tiene el mismo límite.",
 };
 
 const GENERIC_FAILURE_REASON =

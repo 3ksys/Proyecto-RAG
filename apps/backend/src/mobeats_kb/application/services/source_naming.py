@@ -21,10 +21,31 @@ kept in step with the SQL side's explicit trim character set on purpose.
 from __future__ import annotations
 
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
-    from mobeats_kb.ports.source_repository_port import ActiveSourceRef, SourceRepositoryPort
+    from mobeats_kb.ports.source_repository_port import ActiveSourceRef
+
+
+class _NameLookup(Protocol):
+    """Anything that can answer "is this name taken in this collection?".
+
+    Widened from ``SourceRepositoryPort`` when the Drive sync engine arrived
+    (drive-shared-drive-sync, task 2.28). The engine writes ``sources`` through
+    its OWN port — it has no request, so it cannot receive an open connection
+    the way ``SourceRepositoryPort`` requires — but the collision verdict MUST
+    be the same one the HTTP path gets, or the suffix the sync picks and the
+    suffix a later manual upload picks could disagree about what is free.
+
+    A Protocol rather than a shared base class: the two ports differ in
+    transaction ownership, which is a real difference and should not be erased
+    to share one method signature.
+    """
+
+    async def find_active_by_name(
+        self, collection_id: str, name: str
+    ) -> ActiveSourceRef | None: ...
+
 
 # design.md D5: bounded loop, " (2)".." (100)" — 99 candidates. Unbounded would
 # let a pathological collection (someone scripting collisions) turn one create
@@ -203,9 +224,7 @@ def resolve_overwrite_target(conflicting: ActiveSourceRef | None, overwrite_sour
     return conflicting.id
 
 
-async def suggest_available_name(
-    repo: SourceRepositoryPort, collection_id: str, base: str
-) -> str | None:
+async def suggest_available_name(repo: _NameLookup, collection_id: str, base: str) -> str | None:
     """Return the first free ``"<base> (N)"`` candidate, N in 2..100, else ``None``.
 
     Reuses the SAME ``find_active_by_name`` the original detection used

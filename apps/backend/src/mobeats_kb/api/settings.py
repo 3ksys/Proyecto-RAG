@@ -299,6 +299,109 @@ class Settings(BaseSettings):
     # barrido simplemente no corre. Produccion lo setea desde el secrets manager.
     reconciler_database_url: str = ""
 
+    # --- Sync de Google Drive (drive-shared-drive-sync, D25) ----------------- #
+    # TRES settings SEPARADAS, una por proposito. Conflacionarlas ya produjo un
+    # medio flag: la version previa del diseno usaba la ausencia del DSN del
+    # sync como palanca de rollback, y el `PUT` del link encola por Redis
+    # (`ArqQueueAdapter`), no por Postgres -- con el DSN vacio el cron quedaba
+    # inerte y el alta SEGUIA encolando.
+    #
+    # Las dos que el `PUT` necesita llegaron con el clúster C; los techos del
+    # motor con el D (desviacion D-D1); `DRIVE_SYNC_DATABASE_URL` -- la
+    # capacidad del cron -- con el F (2.44), que es lo unico que 2.44 agrega.
+
+    # POLITICA: gatea el cron Y el encolado del PUT. Nace APAGADO -- apagarlo
+    # devuelve el sistema a la ingesta manual sin revertir codigo ni migracion
+    # (`queue-arq` §cron-de-sync-de-drive-apagado-por-defecto-y-sin-solapamiento).
+    drive_sync_enabled: bool = False
+    # Degrada la verificacion del link a ADVERTENCIA sin bloquear el guardado.
+    # El default MUST ser bloquear (`api-endpoints`
+    # §put-carpetas-vincula-o-cambia-el-link-de-drive). Con `false`, una carpeta
+    # puede quedar `drive_link IS NOT NULL AND drive_id IS NULL`, que es el
+    # mismo estado "vinculado legacy, no sincronizable" que D13 ya define para
+    # los links preexistentes a esta migracion.
+    drive_link_validation_enforced: bool = True
+
+    # CAPACIDAD, y de UNA sola cosa: el barrido cross-tenant de cursores que el
+    # cron hace al empezar cada tick. Conecta como `mobeats_drive_sync`, el
+    # unico rol con la policy angosta de D20 (`drive_sync_read_cursors`).
+    #
+    # VACIO POR DEFECTO, mismo precedente que `reconciler_database_url`: el rol
+    # nace NOLOGIN, asi que un entorno sin cablear es el estado esperado y el
+    # cron se auto-deshabilita en vez de fallar cada quince minutos.
+    #
+    # NO GATEA LA SINCRONIZACION INICIAL, y la distincion es la razon de que
+    # esta setting exista separada de `drive_sync_enabled`: el job inicial
+    # recibe su `org_id` en el payload, asi que no lee cursores de nadie mas y
+    # no tiene nada que pedirle a este rol. Gatearlo aca apagaria el disparador
+    # de baja latencia en todo entorno donde solo la mitad de la API esta
+    # cableada, y la carpeta quedaria `pendiente` esperando a un cron que
+    # tampoco corre.
+    #
+    # CAPACIDAD NO ES POLITICA. Usar la ausencia de este DSN como palanca de
+    # rollback fue exactamente el medio flag de D20: el `PUT` encola por
+    # `ArqQueueAdapter` (Redis) y no consulta ningun DSN de Postgres, asi que
+    # con el DSN vacio el cron quedaba inerte y el alta SEGUIA encolando. La
+    # palanca es `drive_sync_enabled`, que apaga los dos disparadores.
+    drive_sync_database_url: str = ""
+
+    # Identidad de la federacion (WIF) que el adapter de Drive usa para
+    # impersonar la service account de solo lectura. NINGUNO de estos campos es
+    # material de clave: la federacion no monta ningun secreto nuevo, que es
+    # justamente la propiedad que el test negativo del chart protege. Por eso
+    # viven en el ConfigMap y no en un Secret.
+    #
+    # VACIOS POR DEFECTO A PROPOSITO, con el precedente de
+    # `reconciler_database_url`: un entorno sin cablear es el estado esperado.
+    # Un entorno asi falla como `DriveCredentialError` en la primera llamada
+    # --"nosotros estamos rotos", 503-- y NUNCA como `DriveNotFound`, que
+    # habria dicho "tu carpeta no existe" sobre una carpeta perfectamente sana.
+    drive_wif_project_number: str = ""
+    drive_wif_pool_id: str = ""
+    drive_wif_provider_id: str = ""
+    drive_service_account_email: str = ""
+
+    # --- Techos del motor de sync (D16 / D24 / resolucion de ancestros) ------ #
+    # Los agrega el cluster D porque el motor no corre sin ellos; 2.44 (cluster
+    # F) NO los vuelve a declarar, agrega solo `DRIVE_SYNC_DATABASE_URL`.
+    #
+    # TECHO SOBRE LA PROFUNDIDAD DE COLA EN VUELO, no sobre lo despachado por
+    # corrida: `max(0, DRIVE_SYNC_MAX_IN_FLIGHT - profundidad_actual)`. Un techo
+    # por corrida no acota nada si las corridas se apilan -- con `max_jobs = 1`
+    # el tick siguiente agrega mas sobre una cola que no drenó y R5 vuelve por
+    # la puerta de atras.
+    #
+    # EL 20 SIGUE SIN MEDICION, Y LA TAREA 4.6 CERRO SIN MEDIRLO.
+    #
+    # No es un olvido: el numero que hace falta es el p95 del tiempo POR
+    # DOCUMENTO de la cadena completa -- bajada real de Drive, parseo, chunking
+    # y EMBEDDING --, y el costo ahi lo domina el embedding, no el sync.
+    # Medirlo exige la unidad de prueba de Tekiio con un corpus representativo y
+    # el worker apuntando a un servicio de embeddings real; ninguna de las dos
+    # cosas existio en este ciclo (la unidad ni siquiera tenia nativos de
+    # Google, ver R3). Medirlo con `FakeDrive` y un embedding determinista daria
+    # un numero que no describe nada, y una autoestimacion es indistinguible de
+    # una medicion para quien lea este archivo despues.
+    #
+    # Lo que SI esta fijado por test es la INVARIANTE que el valor tiene que
+    # seguir cumpliendo contra `reconcile_stale_after_seconds`
+    # (`tests/unit/test_drive_sync_ceiling_invariant.py`), calculada sobre un
+    # p95 SUPUESTO de 60 s con margen 2x. Cuando exista la medicion, se
+    # reemplaza ahi el supuesto y el test dice si este 20 sigue siendo legal.
+    drive_sync_max_in_flight: int = 20
+
+    # Techo de saltos de la resolucion de ancestros, y tambien de profundidad
+    # del BFS del listado inicial (Q6). Existe para que un ciclo o una jerarquia
+    # patologica no cuelgue la corrida; no es una cota de correccion.
+    drive_sync_max_ancestor_hops: int = 10
+
+    # Intentos de la sincronizacion inicial contra el lock del corpus (D24),
+    # con backoff exponencial y jitter. El numero NO es load-bearing justamente
+    # porque no es la unica red: agotados los intentos la carpeta queda
+    # `pendiente` y el cron la retoma, asi que el peor caso es un tick de
+    # demora, no una carpeta sin sincronizar.
+    drive_sync_lock_retries: int = 5
+
     # --- Identidad pre-GUC (identity-authz-and-areas, design §4) ------------- #
     # Conecta como `mobeats_identity` — el rol que resuelve `email -> (user_id,
     # org_id, status)` ANTES de que exista un GUC de org que setear (huevo y

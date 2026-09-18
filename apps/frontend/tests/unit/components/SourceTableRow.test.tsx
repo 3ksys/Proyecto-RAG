@@ -4,13 +4,20 @@
  * Figma migration ledger C.2 ("fuentes - row"), NORMALIZED by
  * `sources-table-column-normalization-and-sorting` to one fact per column.
  * See components/molecules/SourceTableRow.tsx for the current column mapping
- * and why the Switch is still always disabled.
+ * and, in `SyncIndicator`, why the sync cell shows state without offering any
+ * control over it.
  *
  * The old mapping packed TWO chips (source type + ingestion status) into the
  * "Sincronización" cell and let the "Estado" header label the Switch. This
  * file's positional assertions pin the replacement: "Tipo" and "Estado" are
- * now separate cells carrying one chip each, and "Sincronización" is the
- * Switch — the header name and the data it labels finally agree.
+ * now separate cells carrying one chip each, and "Sincronización" carries the
+ * sync state — the header name and the data it labels finally agree.
+ *
+ * drive-shared-drive-sync (tasks 3.8-3.10): that cell used to hold a Switch
+ * that was ALWAYS disabled because no backend field existed. One exists now,
+ * so the cell became a READ-ONLY indicator rather than a live control: the
+ * unit of synchronisation is the linked FOLDER, not the document, so a
+ * per-row control would offer a per-document opt-out no requirement asks for.
  *
  * Spec requirement: tabla-de-fuentes-una-columna-un-hecho
  */
@@ -18,7 +25,18 @@
 import { describe, it, expect } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import { SourceTableRow } from "@/components/molecules/SourceTableRow";
-import type { SourceSummary, SourceStatus, SourceType } from "@/types/api";
+import type { SourceSummary, SourceStatus, SourceType, SyncStatus } from "@/types/api";
+
+/** The seven published values, in the order `types/api.ts` declares them. */
+const SYNC_STATUS_ORDER: SyncStatus[] = [
+  "not_synced",
+  "pending",
+  "synced",
+  "suspended_by_move",
+  "removed_in_drive",
+  "access_lost",
+  "ingestion_error",
+];
 
 function buildSource(overrides: Partial<SourceSummary> = {}): SourceSummary {
   return {
@@ -27,6 +45,7 @@ function buildSource(overrides: Partial<SourceSummary> = {}): SourceSummary {
     type: "manual",
     status: "completed",
     chunk_count: 8,
+    sync_status: "not_synced",
     ...overrides,
   };
 }
@@ -118,18 +137,22 @@ describe("SourceTableRow", () => {
     expect(screen.getByTestId("estado-cell")).not.toContainElement(typeBadge);
   });
 
-  it("test_source_table_row_estado_cell_holds_the_status_chip_and_sincronizacion_cell_holds_the_switch", () => {
-    renderRow(buildSource({ status: "processing" }));
+  // RENAMED from `..._sincronizacion_cell_holds_the_switch`
+  // (drive-shared-drive-sync task 3.10). There is no Switch any more, so that
+  // name was the first thing to become false — and a test name that lies is
+  // worse than a missing test, because it reads as coverage.
+  it("test_source_table_row_estado_cell_holds_the_status_chip_and_sincronizacion_cell_holds_the_sync_indicator", () => {
+    renderRow(buildSource({ status: "processing", sync_status: "synced" }));
 
     const statusBadge = screen.getByTestId("status-badge-processing");
-    const toggle = screen.getByTestId("sync-toggle");
+    const indicator = screen.getByTestId("sync-indicator");
 
     // "Estado" names the ingestion status — the field the status filter has
     // always filtered.
     expect(screen.getByTestId("estado-cell")).toContainElement(statusBadge);
-    // "Sincronización" names the Switch, which IS whether sync is active.
-    expect(screen.getByTestId("sincronizacion-cell")).toContainElement(toggle);
-    expect(screen.getByTestId("estado-cell")).not.toContainElement(toggle);
+    // "Sincronización" names the sync state, which now HAS a backing field.
+    expect(screen.getByTestId("sincronizacion-cell")).toContainElement(indicator);
+    expect(screen.getByTestId("estado-cell")).not.toContainElement(indicator);
   });
 
   it("test_source_table_row_renders_project_name_with_full_value_in_title", () => {
@@ -142,40 +165,77 @@ describe("SourceTableRow", () => {
   });
 
   // ---------------------------------------------------------------------------
-  // Scenario: el Switch de sincronización se renderiza siempre deshabilitado
-  // _Verificación vitest:_ test_source_table_row_switch_is_always_disabled_and_off
+  // Sincronización — a READ-ONLY indicator (drive-shared-drive-sync 3.8/3.9).
+  //
+  // RETIRED here, not renumbered: `..._switch_is_always_disabled_and_off`,
+  // `..._switch_aria_label_names_the_source` and `..._switch_click_has_no_effect`
+  // all asserted a `role="switch"` that no longer exists. Keeping a disabled
+  // Switch would still advertise a per-document opt-out no requirement asks for:
+  // THE UNIT OF SYNCHRONISATION IS THE FOLDER, not the document. The three are
+  // replaced by the two below, which assert the same underlying property — the
+  // cell cannot change anything — without pinning the control that used to
+  // carry it.
   // ---------------------------------------------------------------------------
 
-  it("test_source_table_row_switch_is_always_disabled_and_off", () => {
-    renderRow(buildSource({ name: "Fuente sin sync" }));
+  it("test_sincronizacion_cell_shows_the_state_and_exposes_no_interactive_control", () => {
+    renderRow(buildSource({ sync_status: "suspended_by_move" }));
 
-    const toggle = screen.getByRole("switch", {
-      name: /sincronización automática/i,
+    const cell = screen.getByTestId("sincronizacion-cell");
+
+    // It COMMUNICATES the state...
+    expect(cell).toHaveTextContent("Suspendida por movimiento");
+    // ...and offers nothing that could change it. All three roles, because a
+    // replacement built from a `<button>` or a `<input type=checkbox>` would
+    // pass a check that only looked for "switch".
+    expect(within(cell).queryByRole("switch")).toBeNull();
+    expect(within(cell).queryByRole("button")).toBeNull();
+    expect(within(cell).queryByRole("checkbox")).toBeNull();
+    expect(cell.querySelector("input, button, select, textarea")).toBeNull();
+  });
+
+  // Scenario: los estados de sync son visualmente distinguibles.
+  // ONE ROW PER VALUE, so the test scales to an eighth state without being
+  // renamed — the predecessor said "the five states" and this set has seven.
+  it.each<[SyncStatus, string]>([
+    ["not_synced", "No sincronizada"],
+    ["pending", "Pendiente"],
+    ["synced", "Sincronizada"],
+    ["suspended_by_move", "Suspendida por movimiento"],
+    ["removed_in_drive", "Eliminada en Drive"],
+    ["access_lost", "Acceso perdido"],
+    ["ingestion_error", "Error de ingesta"],
+  ])(
+    "test_sincronizacion_cell_renders_a_distinct_accessible_label_per_state: %s -> %s",
+    (syncStatus, label) => {
+      renderRow(buildSource({ sync_status: syncStatus }));
+
+      expect(screen.getByTestId("sincronizacion-cell")).toHaveTextContent(label);
+    }
+  );
+
+  it("test_sincronizacion_cell_labels_are_all_different_from_each_other", () => {
+    // The per-state rows above would ALL pass with seven identical labels if
+    // each expectation were written against the same string. This one proves
+    // the seven rendered texts are seven distinct texts.
+    const rendered = SYNC_STATUS_ORDER.map((syncStatus) => {
+      const { unmount } = renderRow(buildSource({ sync_status: syncStatus }));
+      const text = screen.getByTestId("sincronizacion-cell").textContent ?? "";
+      unmount();
+      return text.trim();
     });
-    expect(toggle).toBeDisabled();
-    expect(toggle).toHaveAttribute("aria-checked", "false");
+
+    expect(rendered).toHaveLength(7);
+    expect(new Set(rendered).size).toBe(7);
   });
 
-  it("test_source_table_row_switch_aria_label_names_the_source", () => {
-    renderRow(buildSource({ name: "Reporte Anual" }));
+  it("test_sincronizacion_cell_never_shows_not_synced_for_a_missing_value", () => {
+    // A response that predates the field must not be rendered as "No
+    // sincronizada": that is a claim about the source we do not have.
+    renderRow(buildSource({ sync_status: undefined }));
 
-    expect(
-      screen.getByRole("switch", { name: /reporte anual/i })
-    ).toBeInTheDocument();
-  });
-
-  it("test_source_table_row_switch_click_has_no_effect", async () => {
-    const { default: userEvent } = await import("@testing-library/user-event");
-    const user = userEvent.setup();
-    renderRow(buildSource());
-
-    const toggle = screen.getByTestId("sync-toggle");
-    await user.click(toggle);
-
-    // Still off — a disabled control cannot flip, and there is no handler
-    // that would flip it even if it could.
-    expect(toggle).toHaveAttribute("aria-checked", "false");
-    expect(toggle).toBeDisabled();
+    const cell = screen.getByTestId("sincronizacion-cell");
+    expect(cell).toHaveTextContent("Sin estado de sincronización");
+    expect(cell).not.toHaveTextContent("No sincronizada");
   });
 
   // Cell count history, so the number is never just bumped silently: 5 (the
@@ -242,7 +302,7 @@ describe("SourceTableRow", () => {
     expect(cells[3]).toHaveTextContent("42"); // Fragmentos
     expect(cells[4]).toHaveTextContent("Google Drive"); // Tipo
     expect(cells[5]).toHaveTextContent("Fallido"); // Estado
-    expect(within(cells[6]).getByTestId("sync-toggle")).toBeInTheDocument(); // Sincronización
+    expect(within(cells[6]).getByTestId("sync-indicator")).toBeInTheDocument(); // Sincronización
     expect(
       within(cells[7]).getByRole("button", { name: /eliminar contrato marco/i })
     ).toBeInTheDocument(); // Acciones

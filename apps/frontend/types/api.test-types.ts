@@ -30,6 +30,7 @@ import type {
   SourceSummary,
   ListSourcesResponse,
   SourceStatus,
+  SyncStatus,
   Conversation,
   ConversationDetail,
   ConversationTurn,
@@ -465,6 +466,61 @@ const listSourcesResponseEmpty: ListSourcesResponse = {
 };
 
 // ---------------------------------------------------------------------------
+// SyncStatus — the CLOSED set the backend publishes (drive-shared-drive-sync,
+// task 3.12). It MUST NOT be `string`: a `string` does not force the UI to
+// contemplate every case, which is exactly what is needed for
+// `removed_in_drive` not to end up rendered as something else.
+// ---------------------------------------------------------------------------
+const syncStatuses: SyncStatus[] = [
+  "not_synced",
+  "pending",
+  "synced",
+  "suspended_by_move",
+  "removed_in_drive",
+  "access_lost",
+  "ingestion_error",
+];
+
+// @ts-expect-error a value outside the closed set must not compile
+const _badSyncStatus: SyncStatus = "suspended";
+void _badSyncStatus;
+
+// The same guard one level up: the field on the wire type, not the alias.
+const _badSourceSummarySyncStatus: SourceSummary = {
+  name: "x",
+  type: "google_drive",
+  status: "completed",
+  chunk_count: 0,
+  id: "src-x",
+  // @ts-expect-error `sync_status` only accepts the published closed set
+  sync_status: "sincronizada",
+};
+
+// A source under Drive governance carries both new fields; `relative_path`
+// arrives ALREADY TRIMMED of its sensitivity segment (backend D19), so
+// "Confidencial" never appears in a value this type can hold.
+const sourceSummarySynced: SourceSummary = {
+  name: "Acuerdo marco",
+  type: "google_drive",
+  status: "completed",
+  chunk_count: 12,
+  id: "src-3",
+  sync_status: "suspended_by_move",
+  relative_path: "Contratos/acuerdo.docx",
+};
+
+// GoogleDriveConfig now mirrors the backend's file identity (task 3.2). The
+// three are OPTIONAL for the same reason they are optional there: a manually
+// created `google_drive` source has none.
+const googleDriveConfigWithFileIdentity: GoogleDriveConfig = {
+  type: "google_drive",
+  folder_id: "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgVE2upms",
+  file_id: "9zY",
+  drive_id: "0AF",
+  relative_path: "Confidencial/Contratos/acuerdo.docx",
+};
+
+// ---------------------------------------------------------------------------
 // NEGATIVE fixtures — SourceSummary (T2-04 @ts-expect-error guards)
 // ---------------------------------------------------------------------------
 
@@ -547,4 +603,10 @@ export {
   _badSourceSummaryExtraField,
   _badSourceSummaryInvalidStatus,
   _badSourceSummaryChunkCountString,
+  // drive-shared-drive-sync task 3.12
+  syncStatuses,
+  _badSyncStatus,
+  _badSourceSummarySyncStatus,
+  sourceSummarySynced,
+  googleDriveConfigWithFileIdentity,
 };

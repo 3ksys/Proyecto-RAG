@@ -73,9 +73,11 @@ ni adaptador para ``areas``: son tres SELECT sin ninguna logica de resolucion.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections import defaultdict
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -83,6 +85,7 @@ from sqlalchemy import Row, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from mobeats_kb.api.dependencies import get_drive_port, get_queue_port
 from mobeats_kb.api.dependencies.rbac import require_org
 from mobeats_kb.api.schemas.areas import (
     AreaDetailFolderOut,
@@ -105,14 +108,31 @@ from mobeats_kb.api.schemas.areas import (
     SubareaWriteOut,
 )
 from mobeats_kb.api.schemas.problem import ProblemDetail
+from mobeats_kb.api.settings import Settings, get_settings
+from mobeats_kb.application.use_cases.verify_drive_link import VerifyDriveLinkUseCase
 from mobeats_kb.domain.value_objects.access import (
     PLATFORM_PERMISSION_KEYS,
     SENSITIVITY_BY_MATRIX_CODE,
     Sensitivity,
 )
+from mobeats_kb.infrastructure.persistence.postgres.drive_sync_repository import (
+    INVALIDATE_FOLDER_SUBTREE_SQL,
+)
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
+from mobeats_kb.ports.drive_port import (
+    DriveAccessDenied,
+    DriveCredentialError,
+    DriveError,
+    DriveLinkNotParseable,
+    DriveNotFound,
+    DrivePort,
+    DriveUnavailable,
+)
+from mobeats_kb.ports.queue_port import QueuePort
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -316,7 +336,110 @@ _SELECT_FOLDER_SQL = text(
     "SELECT id, area_id, sensitivity, drive_link FROM collections "
     "WHERE area_id = :area_id AND sensitivity = :sensitivity"
 )
-_UPDATE_FOLDER_LINK_SQL = text("UPDATE collections SET drive_link = :drive_link WHERE id = :id")
+#: El UPDATE escribe el link Y la identidad resuelta JUNTOS, en una sola
+#: sentencia. Partirlo en dos dejaria una ventana en la que la fila tiene link
+#: sin identidad -- el estado intermedio que `areas-folders-levels`
+#: §una-carpeta-vinculada-tiene-identidad-de-drive-resuelta declara que MUST NOT
+#: existir.
+#:
+#: Cuando la verificacion se degrado (D25) el parametro de identidad viaja en
+#: NULL y LIMPIA la identidad anterior a proposito: el link cambio y no pudimos
+#: probar que el nuevo sirva, asi que la identidad vieja ya no describe a esta
+#: carpeta. Dejarla seria peor que no tenerla -- apuntaria al corpus equivocado.
+#: Devuelve la identidad ANTERIOR, y ese `RETURNING` es lo que hace posible
+#: invalidar el mapa de carpetas viejo (correccion del review C-3). El `FROM`
+#: sobre una subconsulta de la misma fila lee el valor de ANTES del UPDATE, asi
+#: que la sentencia sigue siendo una sola: leerlo en una consulta aparte abriria
+#: una ventana en la que otro `PUT` concurrente ya lo movio.
+_UPDATE_FOLDER_LINK_SQL = text(
+    "UPDATE collections AS c SET drive_link = :drive_link, drive_id = :drive_id, "
+    "drive_folder_id = :drive_folder_id, drive_link_verified_at = :verified_at, "
+    "drive_sync_state = :sync_state "
+    "FROM (SELECT drive_folder_id FROM collections WHERE id = :id) AS previous "
+    "WHERE c.id = :id "
+    "RETURNING previous.drive_folder_id AS previous_folder_id"
+)
+
+#: Estado de carpeta recien vinculada (tasks §0.2 / design D23). El vocabulario
+#: de ESTE campo es espanol porque lo nombra el spec, que es autoritativo sobre
+#: nombres de estado; el de `drive_file_state.state` es ingles porque el spec no
+#: lo nombra. La mezcla esta declarada, no es un descuido.
+_DRIVE_SYNC_STATE_PENDING = "pendiente"
+
+#: El indice parcial de `b1c2d3e4f5a6`. Se matchea por NOMBRE y no por texto del
+#: mensaje: un `except IntegrityError` a secas convertiria en 409 cualquier otra
+#: violacion de integridad de esta sentencia, que es como un 500 legitimo se
+#: disfraza de conflicto de negocio.
+_DRIVE_FOLDER_UNIQUE_INDEX = "ux_collections_drive_folder"
+
+#: RISK-004 hecho mensaje. El Admin necesita saber QUE hacer, y lo unico que
+#: puede hacer es desvincular la otra carpeta primero — por eso el detalle lo
+#: dice en vez de limitarse a rechazar. NO nombra cual es la otra carpeta:
+#: podria pertenecer a un Area que este llamante no tiene permiso de ver.
+_DUPLICATE_DRIVE_FOLDER_DETAIL = (
+    "That Drive folder is already linked to another folder of this organization. "
+    "Unlink it there first."
+)
+
+
+def _violated_constraint(exc: IntegrityError) -> str | None:
+    """El nombre de la restriccion que se violo, o None.
+
+    SE CAMINA LA CADENA DE CAUSAS, y no es defensa decorativa: SQLAlchemy envuelve
+    el error de asyncpg en su propio ``IntegrityError`` de DBAPI, asi que
+    ``exc.orig`` NO es el ``UniqueViolationError`` y no tiene ``constraint_name``
+    — el dato vive un nivel mas abajo. Leerlo directo de ``exc.orig`` devuelve
+    None siempre y la rama que lo consulta queda muerta en silencio (medido: la
+    primera version de esta correccion respondia 500).
+
+    Por el NOMBRE y no por el texto del mensaje: el nombre es un identificador que
+    este repo controla y que una migracion puede renombrar a la vista; el mensaje
+    es prosa de Postgres, traducible y versionada.
+    """
+    cause: BaseException | None = exc.orig
+    while cause is not None:
+        name = getattr(cause, "constraint_name", None)
+        if name:
+            return str(name)
+        cause = cause.__cause__
+    return None
+
+
+#: Nombre de la funcion arq que el clúster F registra en `worker_settings.py`.
+#: El clúster C es su UNICO productor; si el nombre cambia, cambia en los dos
+#: lados o el job se encola a una cola que nadie consume -- y arq no avisa.
+_INITIAL_SYNC_TASK = "initial_sync"
+
+#: Traduccion TIPO -> HTTP. La distincion no es cosmetica y por eso no colapsa a
+#: un solo codigo:
+#:
+#: - 422 = "el link que mandaste no sirve". El cliente puede arreglarlo.
+#: - 503 = "nosotros no pudimos averiguarlo". El cliente NO puede arreglarlo, y
+#:   decirle 422 lo mandaria a revisar un link que probablemente este perfecto.
+#:
+#: `DriveUnavailable` es INDETERMINADO (5xx/timeout/cuota): un indeterminado
+#: reportado como "link invalido" es una afirmacion que no tenemos.
+_DRIVE_ERROR_RESPONSES: dict[type[DriveError], tuple[int, str]] = {
+    DriveLinkNotParseable: (422, "El link no es un link de carpeta de Google Drive."),
+    DriveNotFound: (422, "La carpeta no existe o no es visible para la cuenta de servicio."),
+    DriveAccessDenied: (422, "La cuenta de servicio no tiene acceso de lectura a esa carpeta."),
+    DriveCredentialError: (503, "No se pudo verificar el link: la credencial de Drive falló."),
+    DriveUnavailable: (503, "No se pudo verificar el link: Drive no respondió. Reintentá."),
+}
+
+
+def _drive_error_response(exc: DriveError) -> tuple[int, str]:
+    """Return ``(status, detail)`` for a Drive failure, fail-CLOSED by default.
+
+    Lookup is by EXACT type, never by ``isinstance``: ninguna de las hojas de la
+    taxonomia hereda de otra hoja, asi que una cadena de ``isinstance`` solo
+    podria introducir el error que los tipos existen para impedir (tragarse un
+    403 dentro de un ``except DriveNotFound``). Un tipo desconocido cae en 503,
+    no en 422: afirmar "tu link esta mal" sobre una causa que no reconocemos
+    seria inventar un diagnostico.
+    """
+    return _DRIVE_ERROR_RESPONSES.get(type(exc), (503, "No se pudo verificar el link de Drive."))
+
 
 # A-FE.7 — GET /areas/{area_id} (api-endpoints §get-detalle-de-area).
 _SELECT_AREA_FOLDERS_SQL = text(
@@ -698,7 +821,14 @@ async def delete_subarea(
     responses={
         **_AUTH_RESPONSES,
         404: {"model": ProblemDetail, "description": "No such area/folder for this organization"},
-        422: {"model": ProblemDetail, "description": "sensitivity must be one of P, R, C"},
+        422: {
+            "model": ProblemDetail,
+            "description": "sensitivity outside P/R/C, or a link Drive refused",
+        },
+        503: {
+            "model": ProblemDetail,
+            "description": "Drive could not be reached — the verdict is unknown, not negative",
+        },
     },
 )
 async def put_folder_link(
@@ -707,18 +837,51 @@ async def put_folder_link(
     body: PutFolderLinkRequest,
     claims: Claims = Depends(require_org(_LINK_DRIVE_FOLDERS)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+    drive: DrivePort = Depends(get_drive_port),
+    queue: QueuePort = Depends(get_queue_port),
+    settings: Settings = Depends(get_settings),
 ) -> PutFolderLinkResponse:
     """spec api-endpoints §put-carpetas-vincula-o-cambia-el-link-de-drive.
 
-    MUST NOT validar que el link sea accesible en Drive -- declarado fuera de
-    alcance (`areas-folders-levels`). MUST poder invocarse sin restriccion
-    sobre una carpeta ya vinculada, para CAMBIAR el link (UC-A2): no hay
-    ninguna verificacion de estado previo antes del UPDATE.
+    MUST **validar que el link sea accesible en Drive antes de persistirlo**
+    (D5). Hasta este ciclo este endpoint declaraba lo CONTRARIO -- la
+    integracion real con Drive estaba fuera de alcance de
+    `areas-folders-levels` y cualquier string no vacio se guardaba sin ninguna
+    llamada de red. La consecuencia era un estado que el sistema no podia
+    nombrar: "tiene link pero no se sabe si sirve".
+
+    EL ORDEN DE LOS CUATRO PASOS ES NORMATIVO, NO UN DETALLE
+    --------------------------------------------------------
+    1. `sensitivity` y existencia de la carpeta se validan PRIMERO. La spec lo
+       pide textualmente ("esa validacion MUST ocurrir antes de cualquier
+       llamada a Drive"), y el motivo es concreto: un 422 que ya sabiamos
+       responder no debe costar una llamada a la API de un tercero.
+    2. La verificacion contra Drive corre con CERO transacciones abiertas. Hoy
+       la unica forma de equivocarse en esto es deliberada: el bloque `async
+       with sm() ... session.begin()` de abajo empieza DESPUES. Meter la
+       llamada adentro mantendria una transaccion con locks tomada durante un
+       round trip de red (design §Diagrama 1).
+    3. La persistencia es una sola sentencia: link + identidad juntos, y en la
+       MISMA transaccion se invalida el mapa de carpetas de la identidad vieja y
+       de la nueva (correccion del review C-3). Sin eso, re-apuntar un link mal
+       puesto dejaba ganando la entrada rancia: `_attribute` corta en el acierto
+       de cache y ni siquiera llega a preguntar que collection esta vinculada
+       hoy, asi que los archivos se seguian ingiriendo con la sensibilidad
+       vieja. `invalidate_folder_subtree` existia y tenia un solo llamador — el
+       evento de carpeta del feed— que este camino nunca dispara.
+    4. El encolado va DESPUES del commit, y su fallo no revierte nada.
+
+    MUST poder invocarse sin restriccion sobre una carpeta ya vinculada, para
+    CAMBIAR el link (UC-A2): no hay ninguna verificacion de estado previo.
     """
     sensitivity_enum = SENSITIVITY_BY_MATRIX_CODE.get(sensitivity)
     if sensitivity_enum is None:
         raise HTTPException(422, detail="sensitivity must be one of P, R, C")
 
+    # --- Paso 1: 404 ANTES de gastar una llamada a Drive --------------------- #
+    # Esta lectura es una transaccion propia y corta, y se cierra antes del
+    # round trip. Se vuelve a resolver la carpeta en el paso 3 -- releer es
+    # barato; sostener un lock durante una llamada de red no lo es.
     async with sm() as session, session.begin():
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
@@ -729,12 +892,113 @@ async def put_folder_link(
                 {"area_id": area_id, "sensitivity": sensitivity_enum.value},
             )
         ).first()
-        if folder is None:
-            raise HTTPException(404, detail="No such area/folder.")
+    if folder is None:
+        raise HTTPException(404, detail="No such area/folder.")
 
-        await conn.execute(
-            _UPDATE_FOLDER_LINK_SQL, {"id": folder.id, "drive_link": body.drive_link}
+    # --- Paso 2: la red, fuera de toda transaccion --------------------------- #
+    verify = VerifyDriveLinkUseCase(drive, enforced=settings.drive_link_validation_enforced)
+    try:
+        target = await verify.execute(body.drive_link)
+    except DriveError as exc:
+        status_code, detail = _drive_error_response(exc)
+        # El diagnostico crudo de Drive NUNCA viaja al cliente (design §RBAC /
+        # `api-endpoints`: la respuesta no expone diagnostico ni configuracion
+        # de la credencial). Va al log, donde lo lee quien opera.
+        logger.warning(
+            "put_folder_link_verification_failed: area_id=%s sensitivity=%s cause=%s: %s",
+            area_id,
+            sensitivity_enum.value,
+            type(exc).__name__,
+            exc,
         )
+        raise HTTPException(status_code, detail=detail) from exc
+
+    # --- Paso 3: link e identidad, en una sola sentencia --------------------- #
+    try:
+        async with sm() as session, session.begin():
+            conn = await session.connection()
+            await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+
+            updated = (
+                await conn.execute(
+                    _UPDATE_FOLDER_LINK_SQL,
+                    {
+                        "id": folder.id,
+                        "drive_link": body.drive_link,
+                        "drive_id": target.drive_id if target is not None else None,
+                        "drive_folder_id": target.folder_id if target is not None else None,
+                        "verified_at": datetime.now(UTC) if target is not None else None,
+                        # `pendiente` = vinculada y verificada, todavia sin listar
+                        # (tasks §0.2). Con la validacion degradada no hay
+                        # identidad, y una carpeta sin identidad no tiene listado
+                        # que esperar.
+                        "sync_state": _DRIVE_SYNC_STATE_PENDING if target is not None else None,
+                    },
+                )
+            ).first()
+            # La carpeta existia en el paso 1 y la red tardo lo suyo: si
+            # desaparecio en el medio, esto es un 404 honesto y no un 200 que no
+            # escribio nada.
+            if updated is None:
+                raise HTTPException(404, detail="No such area/folder.")
+
+            # LAS DOS CARPETAS, no solo la vieja (correccion del review C-3). La
+            # nueva tambien puede arrastrar entradas rancias —de un vinculo
+            # anterior de OTRA collection, o de una caminata que la resolvio
+            # antes de que este `PUT` existiera—, y una entrada rancia sobre la
+            # carpeta NUEVA atribuye sus archivos a la audiencia equivocada
+            # exactamente igual.
+            #
+            # Va DENTRO de la transaccion que persiste la identidad: si el commit
+            # se cae, el mapa tampoco tiene que haber cambiado.
+            for stale_folder_id in {
+                updated.previous_folder_id,
+                target.folder_id if target is not None else None,
+            }:
+                if stale_folder_id is not None:
+                    await conn.execute(
+                        INVALIDATE_FOLDER_SUBTREE_SQL, {"folder_id": stale_folder_id}
+                    )
+    except IntegrityError as exc:
+        # `ux_collections_drive_folder` — la MISMA carpeta de Drive ya esta
+        # vinculada a otra collection de este org (RISK-004). Sin esta rama el
+        # indice convierte una equivocacion corriente del Admin (pegar dos veces
+        # el mismo link) en un 500, y un 500 no dice que hacer.
+        #
+        # El rollback ya deshizo el UPDATE y las invalidaciones: el estado
+        # anterior queda intacto, que es lo correcto — no se vinculo nada.
+        if _violated_constraint(exc) != _DRIVE_FOLDER_UNIQUE_INDEX:
+            raise
+        raise HTTPException(409, detail=_DUPLICATE_DRIVE_FOLDER_DETAIL) from exc
+
+    # --- Paso 4: el atajo. Perderlo NO pierde el vinculo --------------------- #
+    # Gateado por DRIVE_SYNC_ENABLED (D25): el flag apaga los DOS disparadores,
+    # el cron y este. Un flag que apagara solo el cron seria media palanca de
+    # rollback -- el alta seguiria encolando contra un motor apagado.
+    if target is not None and settings.drive_sync_enabled:
+        try:
+            await queue.enqueue(
+                _INITIAL_SYNC_TASK,
+                {
+                    "org_id": claims.org_id,
+                    "project_ids": [str(folder.id)],
+                    "collection_id": str(folder.id),
+                },
+            )
+        except Exception:
+            # Excepcion ANCHA a proposito, y es el requisito, no una omision:
+            # "Un fallo del encolado MUST NOT revertir el vinculo ni convertir
+            # la respuesta en error". El vinculo ya esta verificado y
+            # commiteado; la carpeta queda `pendiente` y el cron la recoge en su
+            # siguiente corrida. Acotar el `except` a la excepcion de moda del
+            # broker convertiria cualquier otra en un 500 que borraria el
+            # trabajo util que YA se hizo.
+            logger.warning(
+                "put_folder_link_enqueue_failed: el vinculo quedo persistido y la carpeta "
+                "pendiente; el cron la recoge. collection_id=%s",
+                folder.id,
+                exc_info=True,
+            )
 
     return PutFolderLinkResponse(
         id=str(folder.id),

@@ -5,6 +5,7 @@ application use cases depend on them. The domain never touches this layer.
 """
 
 from mobeats_kb.ports.auth_port import AuthPort, Claims
+from mobeats_kb.ports.drive_port import DrivePort
 from mobeats_kb.ports.embedding_port import EmbeddingPort
 from mobeats_kb.ports.llm_port import LLMPort
 from mobeats_kb.ports.queue_port import QueuePort
@@ -15,6 +16,7 @@ __all__ = [
     "StoragePort",
     "AuthPort",
     "Claims",
+    "DrivePort",
     "LLMPort",
     "QueuePort",
     "SearchPort",

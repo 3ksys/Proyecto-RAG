@@ -36,6 +36,13 @@
  * cell) lives in `SourceTableRow.tsx`'s module docstring and is not
  * re-litigated here. None of it is a fidelity debt waiting to be closed.
  *
+ * drive-shared-drive-sync widened the gap again: "Sincronización" now carries
+ * a real backend field (`SourceSummary.sync_status`, a closed set of seven
+ * values) rendered as a READ-ONLY indicator, where the frame had a Switch.
+ * That is deliberate too, and for a product reason rather than a technical
+ * one: the unit of synchronisation is the linked FOLDER, so a per-row toggle
+ * would offer a per-document opt-out nothing asks for.
+ *
  * ANTI-REGRESSION "Acciones" column: see `SourceTableRow.tsx`'s module
  * docstring. Rendered ONLY when `onRequestDelete` is supplied — absent
  * otherwise, so the common (no DELETE permission) case renders 7 columns.
@@ -106,10 +113,17 @@ const COLUMNS: SourceColumnDef[] = [
   // be displayed under the "Sincronización" header and controlled from the
   // toolbar. Both halves now live here.
   { label: "Estado", sortKey: "status", filter: "status", className: `w-[150px] ${CENTERED}` },
-  // NOT sortable and NOT filterable: this column holds a Switch with no
-  // backing field anywhere in the backend (`sources.py` has exactly 5 routes,
-  // none of them a sync/resync). Sorting rows by a control that has no state
-  // is sorting by nothing.
+  // NOT sortable and NOT filterable — BY SCOPE, NOT FOR LACK OF A FIELD.
+  //
+  // The previous reason written here (a Switch with no backing field anywhere
+  // in the backend) stopped being true in drive-shared-drive-sync: the column
+  // renders `SourceSummary.sync_status`, a closed set of seven values. Sorting
+  // by it would now be perfectly possible; it is left out because NO
+  // requirement asks to order sources by sync state, and adding it would be
+  // inventing behaviour. Filtering is left out for the same reason, and that
+  // one is an inconsistency DECLARED in the spec delta rather than an
+  // oversight: `filtro-por-columna-conjuntos-cerrados-con-dropdown` says closed
+  // sets get a dropdown, and this one now qualifies.
   { label: "Sincronización", sortKey: null, filter: "none", className: `w-[150px] ${CENTERED}` },
 ];
 

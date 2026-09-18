@@ -27,6 +27,14 @@ secrets:
     password: postgres-dev-password
   valkey:
     password: redis-dev-password
+  # DSN del cron de Drive. VACIO = estado correcto, no un placeholder olvidado:
+  # `mobeats_drive_sync` nace NOLOGIN (la migracion no le pone password), asi
+  # que antes de setear esto hay que correr
+  # `ALTER ROLE mobeats_drive_sync LOGIN PASSWORD '<...>';` contra la base.
+  # Con el valor vacio el cron sale `{"status": "disabled"}` en vez de fallar.
+  # Ver docs/setup/service-account-drive-unidad-compartida.md.
+  driveSync:
+    databaseUrl: ""
   minio:
     rootUser: minio-admin
     rootPassword: minio-secret-dev

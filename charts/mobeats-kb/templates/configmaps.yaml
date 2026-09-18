@@ -262,3 +262,44 @@ data:
   # la base en CADA request (PRD :122). Settings lo acota por arriba a 24 h contra la
   # confusion segundos/milisegundos.
   SESSION_TOKEN_TTL_SECONDS: {{ (.Values.auth).sessionTokenTtlSeconds | default 28800 | quote }}
+  # --- Sync de Google Drive (drive-shared-drive-sync, D25 / task 5.9) -------
+  #
+  # ESTE BLOQUE ES LA MITAD POSITIVA DEL CABLEADO. Hasta que existio, el hueco
+  # estaba cubierto solo NEGATIVAMENTE (un test barre el chart y falla si
+  # aparece material de clave de Drive), y un deploy producia un worker cuyo
+  # cron de Drive salia `{"status": "disabled"}` en CADA tick con la suite
+  # entera en verde. `test_drive_chart_wiring.py` es lo que ahora lo delata.
+  #
+  # LOS CUATRO CAMPOS `DRIVE_WIF_*` / `DRIVE_SERVICE_ACCOUNT_EMAIL` VIVEN ACA Y
+  # NO EN EL SECRET A PROPOSITO: la federacion de identidad (WIF) no monta
+  # ningun secreto nuevo -- son el numero de proyecto, el pool, el provider y el
+  # email de la service account, todos identificadores publicos. Esa es
+  # justamente la propiedad que el test negativo de `test_drive_port.py`
+  # protege, y este bloque no la toca. El unico valor con credencial adentro es
+  # el DSN del cron, y ese va al Secret (`secrets.yaml`).
+  #
+  # SIN `default` EN NINGUNO, deliberadamente -- el mismo SCOPED-001 que ya
+  # obligo a sacarlo de AGGREGATE_GUARD_ENABLED, extendido a los enteros:
+  #   - `false | default true` renderiza "true", asi que un kill switch con
+  #     `default` NO SE PUEDE APAGAR. Es exacto para DRIVE_SYNC_ENABLED, que
+  #     nace apagado y es la palanca de rollback de toda la feature.
+  #   - sprig trata el entero 0 como VACIO igual que el booleano false, asi que
+  #     `0 | default 5` renderiza "5" y un `driveSyncLockRetries: 0` explicito
+  #     se convertiria en 5 en silencio.
+  # Los defaults viven en values.yaml; una clave ausente renderiza "" y el pod
+  # muere al arrancar con un error de parseo de pydantic, que es ruidoso y
+  # correcto. Un valor equivocado en silencio no lo es.
+  DRIVE_SYNC_ENABLED: {{ (.Values.appConfig).driveSyncEnabled | quote }}
+  DRIVE_LINK_VALIDATION_ENFORCED: {{ (.Values.appConfig).driveLinkValidationEnforced | quote }}
+  DRIVE_SYNC_MAX_IN_FLIGHT: {{ (.Values.appConfig).driveSyncMaxInFlight | quote }}
+  DRIVE_SYNC_MAX_ANCESTOR_HOPS: {{ (.Values.appConfig).driveSyncMaxAncestorHops | quote }}
+  DRIVE_SYNC_LOCK_RETRIES: {{ (.Values.appConfig).driveSyncLockRetries | quote }}
+  # Identidad de la federacion. Vacios son estado LEGAL y esperado (settings.py
+  # los declara ""): un entorno sin cablear falla como DriveCredentialError
+  # --"nosotros estamos rotos", 503-- en la primera llamada, y NUNCA como
+  # DriveNotFound sobre una carpeta sana. Aca si va `default ""` porque para un
+  # string "" es el valor legitimo, no una ausencia que haya que rellenar.
+  DRIVE_WIF_PROJECT_NUMBER: {{ ((.Values.appConfig).driveWif).projectNumber | default "" | quote }}
+  DRIVE_WIF_POOL_ID: {{ ((.Values.appConfig).driveWif).poolId | default "" | quote }}
+  DRIVE_WIF_PROVIDER_ID: {{ ((.Values.appConfig).driveWif).providerId | default "" | quote }}
+  DRIVE_SERVICE_ACCOUNT_EMAIL: {{ ((.Values.appConfig).driveWif).serviceAccountEmail | default "" | quote }}

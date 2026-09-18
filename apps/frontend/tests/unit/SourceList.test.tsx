@@ -277,6 +277,46 @@ describe("SourceList — failure reason + correlation id (sources-debt-paydown)"
     expect(reason).not.toHaveTextContent(/error inesperado/i);
   });
 
+  // La otra mitad del par `drive_fetch_failed` (drive-shared-drive-sync 3.14).
+  // Lo que se fija es que NO reuse el diagnóstico de `storage_failed`: aquella
+  // culpa a nuestro almacenamiento, y acá el objeto nunca existió porque Drive
+  // se negó a producirlo — un re-upload no arregla un export que Drive rechaza.
+  it("test_failure_reason_drive_fetch_failed_points_at_drive_and_not_at_our_storage", () => {
+    render(<SourceList sources={[failedSource("drive_fetch_failed")]} />);
+    const reason = screen.getByTestId("failure-reason");
+    // Nombra a Drive, que es donde está el problema y la solución.
+    expect(reason).toHaveTextContent(/google drive/i);
+    // No culpa al almacenamiento nuestro ni manda a avisarle al equipo.
+    expect(reason).not.toHaveTextContent(/archivo almacenado|problema del almacenamiento/i);
+    // Ni afirma que se leyó el archivo.
+    expect(reason).not.toHaveTextContent(/leímos el archivo/i);
+    // Ni filtra el diagnóstico crudo o la credencial (U1).
+    expect(reason).not.toHaveTextContent(/gserviceaccount|drive_fetch_failed:/i);
+    // Y no es el genérico — un código sin copy degrada a él EN SILENCIO, así que
+    // esta aserción es la única que prueba que el emparejamiento se completó.
+    expect(reason).not.toHaveTextContent(/error inesperado/i);
+  });
+
+  // La otra mitad del par `drive_too_large` (corrección del review C-2). Lo que
+  // se fija es que NO repita el consejo de `drive_fetch_failed`: aquella termina
+  // en "subilo a mano", y el camino manual aplica EL MISMO tope, así que sería
+  // una instrucción imposible — el defecto que RELI-001 cerró para
+  // `storage_failed`.
+  it("test_failure_reason_drive_too_large_never_sends_the_user_to_upload_by_hand", () => {
+    render(<SourceList sources={[failedSource("drive_too_large")]} />);
+    const reason = screen.getByTestId("failure-reason");
+    // Nombra el tamaño, que es la causa real.
+    expect(reason).toHaveTextContent(/tamaño máximo|reducilo|partes más chicas/i);
+    // Y dice explícitamente que subirlo a mano no lo arregla.
+    expect(reason).toHaveTextContent(/mismo límite/i);
+    // No manda a revisarlo en Drive como si el problema fuera de Drive.
+    expect(reason).not.toHaveTextContent(/revisalo en drive/i);
+    // Ni filtra el diagnóstico crudo.
+    expect(reason).not.toHaveTextContent(/drive_too_large:|bytes exceed/i);
+    // Y no es el genérico — un código sin copy degrada a él EN SILENCIO.
+    expect(reason).not.toHaveTextContent(/error inesperado/i);
+  });
+
   it("test_failure_reason_null_degrades_to_generic_never_raw", () => {
     // A legacy `failed` row with no failure_code MUST degrade to the SAME
     // generic copy as "unknown" — never nothing, never raw internals.

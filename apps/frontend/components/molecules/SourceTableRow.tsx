@@ -28,7 +28,7 @@
  *   Fragmentos (w-150)    chunk_count, "—" when 0             SourceSummary.chunk_count
  *   Tipo       (w-150)    ONE chip: the source type           SourceSummary.type
  *   Estado     (w-150)    ONE chip: the ingestion status      SourceSummary.status
- *   Sincronización(w-150) a Switch control                    NOTHING (no backend field)
+ *   Sincronización(w-150) read-only sync state indicator     SourceSummary.sync_status
  *   Acciones   (w-72)     delete button, role-gated           — (optional prop, see below)
  *
  * WHAT THIS REPLACED, and why the replacement is not cosmetic. The previous
@@ -40,8 +40,14 @@
  * "Sincronización" header, so the control's name and the column it visibly
  * affected disagreed. Splitting the cell fixes the names in both directions —
  * "Estado" now labels the ingestion status (the field the filter has always
- * filtered) and "Sincronización" now labels the Switch, which genuinely IS
- * "whether sync is active".
+ * filtered) and "Sincronización" labels the sync state.
+ *
+ * AND THE SECOND HALF OF THAT FIX LANDED IN drive-shared-drive-sync. Until
+ * that cycle "Sincronización" labelled a Switch that was ALWAYS disabled,
+ * because no backend field existed for it to read or write. There is one now
+ * (`SourceSummary.sync_status`, a closed set of seven values), so the cell
+ * renders the STATE instead of a dead control — see `SyncIndicator` below for
+ * why it is read-only rather than a live toggle.
  *
  * DEVIATION FROM THE FIGMA DESIGN — now LARGER and DELIBERATE. The Figma
  * frame for this page ("Gestion de fuentes - page", frame 932:22366,
@@ -76,10 +82,11 @@
  * hooks, no store reads, no HTTP) and simply renders whatever name it is
  * given — it does not know or care that every row happens to share one.
  *
- * The Switch — verified against `apps/backend/.../api/routers/sources.py`:
- * exactly 5 routes exist (create, upload, list, formats, delete); none
- * toggle or resync anything. Rendered ALWAYS disabled/unchecked — see
- * `SyncToggle` below — never wired to an `onClick` that would look live.
+ * NO SYNC/RESYNC ROUTE EXISTS, and that is still true after
+ * drive-shared-drive-sync: the engine runs on a cron and the cycle added no
+ * manual trigger endpoint (pinned by
+ * `test_openapi_exposes_no_manual_sync_trigger_endpoint`). But that is no
+ * longer WHY this cell is not actionable — see `SyncIndicator`.
  *
  * Renders as a `<tr>`/`<td>` set (no `<table>` wrapper — ledger C.1's
  * `SourcesTable` molecule supplies it via `components/ui/table`); tests wrap
@@ -107,38 +114,55 @@ import { Badge } from "@/components/ui/badge";
 import { getStatusConfig } from "@/components/molecules/SourceList";
 import { SOURCE_TYPE_LABELS } from "@/components/atoms/SourceTypeSelector";
 import { NO_FORMAT_LABEL } from "@/lib/sourcesFilter";
+import { syncStatusLabel } from "@/lib/syncStatus";
 import { cn } from "@/lib/utils";
-import type { SourceSummary } from "@/types/api";
+import type { SourceSummary, SyncStatus } from "@/types/api";
 
 // ---------------------------------------------------------------------------
-// SyncToggle — the "Sincronización" column's Switch, always disabled
+// SyncIndicator — the "Sincronización" column, READ-ONLY
 // ---------------------------------------------------------------------------
 
-interface SyncToggleProps {
-  sourceName: string;
+interface SyncIndicatorProps {
+  status: SyncStatus | undefined;
 }
 
 /**
- * SyncToggle — always disabled/unchecked. There is no sync/resync endpoint
- * anywhere in the backend (verified above), so there is no real value this
- * control could read or write. A disabled control must also LOOK and BEHAVE
- * disabled: native `disabled` blocks every activation path (pointer, Enter/
- * Space, and screen-reader "activate" commands), not just a dimmed style
- * sitting on top of a handler that still fires.
+ * SyncIndicator — shows the state, offers no way to change it.
+ *
+ * REPLACED the always-disabled `SyncToggle` (drive-shared-drive-sync 3.9).
+ * The old control's stated reason was that no backend field existed; one
+ * exists now, and the control STILL must not be actionable — for a different
+ * and more durable reason:
+ *
+ *   THE UNIT OF SYNCHRONISATION IS THE LINKED FOLDER, NOT THE DOCUMENT.
+ *
+ * A per-row control would imply a per-document opt-out that no requirement
+ * asks for, and any real "sincronizar ahora" belongs at folder level, on the
+ * Area screen. So this renders no `switch`, no `button` and no `checkbox` at
+ * all: a DISABLED control still advertises a capability, while plain text
+ * advertises nothing.
+ *
+ * THE VALUE COMES FROM THE SERVER, and the component being pure is what makes
+ * that enforceable — it has no way to read a mutation callback even by
+ * accident. That matters here specifically: TanStack's hook-level `onSuccess`
+ * SURVIVES UNMOUNT (a measured CRITICAL in this repo) and the sync is
+ * deferred, so the row that was showing when the job was queued is very often
+ * not the row that is showing when it resolves. Refresh comes from query
+ * invalidation or polling — never from navigating to the same URL either: a
+ * `<Link>` to the current route produces no state change at all.
+ *
+ * An ABSENT value renders "Sin estado de sincronización" and deliberately not
+ * "No sincronizada" — see `lib/syncStatus.ts`.
  */
-function SyncToggle({ sourceName }: SyncToggleProps) {
+function SyncIndicator({ status }: SyncIndicatorProps) {
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked="false"
-      aria-label={`Sincronización automática de "${sourceName}" (no disponible)`}
-      disabled
-      data-testid="sync-toggle"
-      className="relative inline-flex h-8 w-[52px] shrink-0 items-center rounded-full border-2 border-input bg-muted px-1.5 disabled:cursor-not-allowed"
+    <span
+      data-testid="sync-indicator"
+      data-sync-status={status ?? "unknown"}
+      className="inline-flex items-center rounded-full bg-muted px-3 py-1.5 text-sm font-medium text-muted-foreground"
     >
-      <span className="block size-3.5 rounded-full bg-input" />
-    </button>
+      {syncStatusLabel(status)}
+    </span>
   );
 }
 
@@ -167,8 +191,8 @@ export interface SourceTableRowProps {
 
 /**
  * SourceTableRow — pure molecule. Renders one row of the "Gestión de fuentes"
- * table. See module docstring for the normalized column mapping and the
- * Switch's always-disabled contract.
+ * table. See module docstring for the normalized column mapping, and
+ * `SyncIndicator` for why the sync cell shows state without offering control.
  */
 export function SourceTableRow({ source, collectionName, onRequestDelete }: SourceTableRowProps) {
   const statusConfig = getStatusConfig(source.status);
@@ -252,15 +276,15 @@ export function SourceTableRow({ source, collectionName, onRequestDelete }: Sour
         </div>
       </td>
 
-      {/* Sincronización — the Switch, which IS "whether sync is active", so
-          this header is now true. Still ALWAYS disabled: renaming a header
-          adds no backend field or endpoint (see module docstring). */}
+      {/* Sincronización — the sync state, read-only. The header finally names
+          a real backend field, and the cell offers nothing that could change
+          it: the unit of sync is the folder, not the document. */}
       <td
         className="w-[150px] border-b border-muted px-4 py-[18px] align-middle"
         data-testid="sincronizacion-cell"
       >
         <div className="flex items-center justify-center">
-          <SyncToggle sourceName={source.name} />
+          <SyncIndicator status={source.sync_status} />
         </div>
       </td>
 

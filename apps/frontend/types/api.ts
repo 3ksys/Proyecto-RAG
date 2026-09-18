@@ -272,9 +272,26 @@ export type SourceType =
 
 // SourceConfig discriminated union — mirrors source_config.py
 
+/**
+ * GoogleDriveConfig — mirrors `GoogleDriveConfig` in
+ * `api/schemas/source_config.py` (drive-shared-drive-sync, task 3.2).
+ *
+ * `folder_id` identifies the FOLDER and stays required. The three below are the
+ * FILE identity the sync engine populates on every source it creates; they are
+ * optional here for the same reason they are optional on the backend model — a
+ * `google_drive` source created by hand has none of them.
+ *
+ * `relative_path` here is the COMPLETE stored path, sensitivity segment
+ * included, because this type mirrors `sources.config`. The value the LISTING
+ * publishes (`SourceSummary.relative_path`) is the trimmed one — two different
+ * fields with two different contracts, on purpose.
+ */
 export interface GoogleDriveConfig {
   type: "google_drive";
   folder_id: string;
+  file_id?: string;
+  drive_id?: string;
+  relative_path?: string;
 }
 
 export interface OpenProjectConfig {
@@ -574,6 +591,33 @@ export type SourceStatus =
  * hardcodes this mapping — see `SourceTableRow.tsx`'s render for how the
  * `null` case gets an explained empty state, never a blank cell.
  */
+/**
+ * SyncStatus — the CLOSED set of synchronisation states the backend publishes
+ * (drive-shared-drive-sync, tasks 0.1 + 3.12). Mirrors `SyncStatus` in
+ * `api/schemas/sources.py`, which is where the projection from the internal
+ * `drive_file_state.state` happens.
+ *
+ * MUST NOT be `string`. A `string` does not force the UI to contemplate every
+ * case, and contemplating every case is exactly what keeps `removed_in_drive`
+ * from being rendered as something else. The enforcement is
+ * `Record<SyncStatus, string>` in `lib/syncStatus.ts`: with a union literal,
+ * omitting a state is a compile error; with `string` it is a blank cell.
+ *
+ * Seven values, not five. `not_synced` so a source outside Drive governance
+ * reports a member of this same set instead of an ambiguous `null`, and
+ * `removed_in_drive` because under the R2 retention policy the raw copy is kept
+ * for a 404 AND for a move — so without its own value, "deleted in Drive" would
+ * be indistinguishable from "moved between folders".
+ */
+export type SyncStatus =
+  | "not_synced"
+  | "pending"
+  | "synced"
+  | "suspended_by_move"
+  | "removed_in_drive"
+  | "access_lost"
+  | "ingestion_error";
+
 export interface SourceSummary {
   name: string;
   type: SourceType;
@@ -582,6 +626,26 @@ export interface SourceSummary {
   id: string;
   failure_code?: string | null;
   format_label?: string | null;
+  /**
+   * The source's SYNCHRONISATION state — a different fact from `status`, which
+   * is the INGESTION state. The table renders them under two separate headers
+   * for that reason. Never `null` from the backend: a source with no Drive row
+   * reports `not_synced`.
+   *
+   * Optional here and not required, matching `failure_code`/`format_label`: the
+   * field postdates every fixture and caller in this repo. The closed-set
+   * guarantee this task is about comes from the union literal above, not from
+   * requiredness — `sync_status: "sincronizada"` fails to compile either way.
+   */
+  sync_status?: SyncStatus;
+  /**
+   * The Drive path of this source, ALREADY TRIMMED of its first segment by the
+   * backend serializer (design D19). That first segment is the sensitivity
+   * folder, and the trim happens server-side precisely so it never travels
+   * inside this payload — the client must not re-trim, and must not expect to
+   * find it here. `null` for a source with no Drive row or no path.
+   */
+  relative_path?: string | null;
 }
 
 /**

@@ -90,6 +90,11 @@ from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 from mobeats_kb.infrastructure.adapters.auth.session_token_adapter import (
     RS256SessionTokenAdapter,
 )
+from mobeats_kb.infrastructure.adapters.drive.http_drive_adapter import HttpDriveAdapter
+from mobeats_kb.infrastructure.adapters.drive.wif_credentials import (
+    DriveWifConfig,
+    WifDriveCredentials,
+)
 from mobeats_kb.infrastructure.adapters.embedding.bedrock_embedding_adapter import (
     BedrockEmbeddingAdapter,
 )
@@ -120,6 +125,7 @@ from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionma
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import AuthPort, Claims
 from mobeats_kb.ports.code_exchange_port import CodeExchangePort
+from mobeats_kb.ports.drive_port import DrivePort
 from mobeats_kb.ports.embedding_port import EmbeddingPort
 from mobeats_kb.ports.identity_port import IdentityResolverPort
 from mobeats_kb.ports.llm_port import LLMPort
@@ -377,6 +383,40 @@ async def get_db_session(
 # ---------------------------------------------------------------------------
 # Storage port (B3.5)
 # ---------------------------------------------------------------------------
+
+
+@lru_cache(maxsize=1)
+def get_drive_port() -> DrivePort:
+    """Return the SINGLETON ``HttpDriveAdapter`` over Workload Identity Federation.
+
+    Memoized for the same reason ``get_storage_port`` is: the adapter owns an
+    ``httpx.AsyncClient`` and the credential provider caches one impersonated
+    access token. One per request would open a connection pool per request and
+    mint a token per request.
+
+    UNCONFIGURED IS NOT A SPECIAL CASE, ON PURPOSE
+    ----------------------------------------------
+    The WIF fields default to empty (same precedent as ``reconciler_database_url``:
+    an unwired environment is the expected state, not a startup error). An empty
+    configuration fails at the first call as ``DriveCredentialError`` -- "WE are
+    broken" -- and never as ``DriveNotFound``, which would have told an Admin
+    that a perfectly healthy folder does not exist. That is exactly the
+    distinction the exception taxonomy in ``ports/drive_port.py`` exists to keep,
+    so there is no ``is it configured?`` branch here to get it wrong.
+
+    Tests override this via ``app.dependency_overrides[get_drive_port]``.
+    """
+    settings = get_settings()
+    return HttpDriveAdapter(
+        WifDriveCredentials(
+            DriveWifConfig(
+                project_number=settings.drive_wif_project_number,
+                pool_id=settings.drive_wif_pool_id,
+                provider_id=settings.drive_wif_provider_id,
+                service_account_email=settings.drive_service_account_email,
+            )
+        )
+    )
 
 
 @lru_cache(maxsize=1)

@@ -3,9 +3,15 @@
 > **Capability nueva.** No existe spec previo, así que este archivo es un spec completo, no un
 > delta. Trazabilidad: `docs/requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md`
 > §1 (modelo y reglas), UC-A1/A2/A3, §3 (niveles fijos, alias), §6.3.4 y §6.5.6.
-> **Fuera de alcance declarado:** la integración real con Google Drive (adapter, validación del
-> link de UC-A2, detección de cambios, ruta relativa §7.1). Las 3 carpetas se crean **sin
-> vincular**, que §1 declara estado válido.
+> **Qué de Google Drive NO vive acá:** el adapter, la validación del link de UC-A2, la detección
+> de cambios y la ruta relativa §7.1. **Ya no son exclusiones de alcance del producto** — las
+> implementan las capabilities `drive-connector` y `drive-sync`, y el requirement
+> `put-carpetas-vincula-o-cambia-el-link-de-drive` de `api-endpoints`. Las tres llegan con el
+> cambio `drive-shared-drive-sync`, que además agrega acá el requirement
+> `una-carpeta-vinculada-tiene-identidad-de-drive-resuelta`. Dejar el texto anterior convertía en
+> falsa una declaración de alcance que el resto del repo cita.
+> Las 3 carpetas se crean **sin vincular**, que §1 declara estado válido: eso **sigue siendo
+> verdadero** y `carpeta-sin-vincular-no-es-estado-de-error` sigue vigente sin cambios.
 >
 > **Producido al archivar `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07).
 > Copia literal del delta de origen `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/areas-folders-levels/spec.md`:
@@ -203,3 +209,42 @@ y el estado por defecto de un Nivel recién creado MUST ser **explícito**: sin 
 - **THEN** el conjunto de accesos a otras áreas es vacío
 - **AND** no existe ninguna fila de grant para ese Nivel
 - _Verificación pytest:_ comparte propiedad con `test_get_level_config_returns_defaults_for_a_fresh_level` (`test_roles_permissions_write_surface.py`): `other_areas == []` para un Nivel recién creado es exactamente "sin acceso a ninguna otra área, ausencia de fila".
+
+---
+
+### Requirement: una-carpeta-vinculada-tiene-identidad-de-drive-resuelta
+
+Una carpeta MUST considerarse vinculada **sólo** si, además del link, tiene persistida la identidad
+resuelta de Drive (`driveId` y `folderId`) verificada con lectura efectiva de la service account. El
+link por sí solo MUST NOT bastar: es texto libre escrito por un humano y no es un identificador
+estable.
+
+En consecuencia, el estado de una carpeta MUST ser binario y sin zona gris: o está **sin vincular**
+(sin link y sin identidad) o está **vinculada y verificada** (link + identidad). MUST NOT existir el
+estado intermedio "tiene link pero no se sabe si sirve", que es lo que el sistema producía antes de
+este ciclo.
+
+Desvincular una carpeta MUST limpiar link e identidad juntos, y MUST NOT borrar ni purgar el
+contenido ya ingerido desde ella.
+
+#### Scenario: no existe carpeta con link pero sin identidad resuelta
+
+- **GIVEN** cualquier área del sistema tras aplicar el cambio
+- **WHEN** se enumeran sus carpetas
+- **THEN** ninguna tiene `drive_link` no nulo con `driveId` o `folderId` nulos
+- _Verificación pytest:_ `test_no_folder_has_a_link_without_resolved_drive_identity` — **a crear**
+
+#### Scenario: el conteo de carpetas vinculadas cuenta sólo las verificadas
+
+- **GIVEN** un área cuyo intento de vincular `C` fue rechazado por inaccesible
+- **WHEN** `GET /areas`
+- **THEN** `folders_linked_count` de esa área no incluye a `C`
+- _Verificación pytest:_ `test_folders_linked_count_counts_only_verified_links` — **a crear**
+
+#### Scenario: desvincular no destruye el contenido ya ingerido
+
+- **GIVEN** una carpeta vinculada con fuentes ya ingeridas desde Drive
+- **WHEN** se desvincula la carpeta
+- **THEN** link e identidad quedan nulos
+- **AND** las fuentes ingeridas y su copia cruda siguen existiendo
+- _Verificación pytest:_ `test_unlinking_a_folder_keeps_the_already_ingested_content` — **a crear**

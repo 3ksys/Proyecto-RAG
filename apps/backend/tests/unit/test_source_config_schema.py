@@ -70,6 +70,58 @@ def test_google_drive_config_valid_via_source_config_union() -> None:
 
 
 # ---------------------------------------------------------------------------
+# GoogleDriveConfig — file identity (drive-shared-drive-sync, task 3.1/3.2)
+#
+# `folder_id` alone identifies the FOLDER, never the concrete file a source was
+# built from. The sync engine needs the file identity to survive a rename, a
+# move and a re-ingestion, so the three fields below are what it writes into
+# `config` for every source it creates (`sync_drive_corpus.py::_build_config`).
+#
+# They are OPTIONAL on purpose: a manually created `google_drive` source has no
+# file identity at all, and making them required would break the manual create
+# path that ships today. `folder_id` stays REQUIRED for the same reason.
+# ---------------------------------------------------------------------------
+
+
+def test_google_drive_config_accepts_file_identity() -> None:
+    """The four fields survive validation, and the three new ones are readable."""
+    from pydantic import TypeAdapter
+
+    from mobeats_kb.api.schemas.source_config import GoogleDriveConfig, SourceConfig
+
+    ta = TypeAdapter(SourceConfig)
+    cfg = ta.validate_python(
+        {
+            "type": "google_drive",
+            "folder_id": "1aB",
+            "file_id": "9zY",
+            "drive_id": "0AF",
+            "relative_path": "Confidencial/x.docx",
+        }
+    )
+    assert isinstance(cfg, GoogleDriveConfig)
+    assert (cfg.folder_id, cfg.file_id, cfg.drive_id, cfg.relative_path) == (
+        "1aB",
+        "9zY",
+        "0AF",
+        "Confidencial/x.docx",
+    )
+
+
+def test_google_drive_config_file_identity_is_optional_for_a_manual_source() -> None:
+    """Triangulation: the SAME model accepts a config with no file identity.
+
+    Without this case the test above would also pass with the three fields
+    declared REQUIRED, which would 422 every manual `google_drive` create that
+    the product already ships.
+    """
+    from mobeats_kb.api.schemas.source_config import GoogleDriveConfig
+
+    cfg = GoogleDriveConfig(type="google_drive", folder_id="1aB")
+    assert (cfg.file_id, cfg.drive_id, cfg.relative_path) == (None, None, None)
+
+
+# ---------------------------------------------------------------------------
 # OpenProjectConfig — reconciliation: project_identifier + api_url (DESIGN §6)
 # ---------------------------------------------------------------------------
 

@@ -454,10 +454,18 @@ async def test_collections_table_schema(app_conn: AsyncConnection) -> None:
 # at ``collections``, so the name asserted a table that no longer existed. They
 # are now ``collection_id`` on both tables, which is why this tuple no longer
 # carries two different spellings of the same axis.
+# drive-shared-drive-sync adds THREE more, and this test is what found out:
+# it asserts an EXHAUSTIVE list, so a new composite FK to `collections` fails
+# here before it can land unreviewed. `drive_file_state` contributes two --
+# `collection_id` (where the document lives) and `suspended_from_collection_id`
+# (where it came from, so a lift has something to compare against).
 _COMPOSITE_FKS_TO_COLLECTIONS: tuple[tuple[str, str], ...] = (
     ("chunks", "collection_id"),
     ("sources", "collection_id"),
     ("conversations", "collection_id"),
+    ("drive_folder_map", "collection_id"),
+    ("drive_file_state", "collection_id"),
+    ("drive_file_state", "suspended_from_collection_id"),
     # `("role_grants", "collection_id")` salio con la tabla en PR2b (2b.4). Su
     # propiedad —toda FK hacia una tabla de tenant es COMPUESTA con `org_id`— la
     # cubre ahora `test_new_mvp1_foreign_keys_are_composite_with_org_id`
@@ -502,20 +510,22 @@ async def test_composite_fks_survive_rename(app_conn: AsyncConnection) -> None:
             )
         )
     ).fetchall()
-    by_table = {row[0]: " ".join(row[2].split()) for row in rows}
+    # Keyed by (table, definition), NOT by table alone: a dict keyed by table
+    # silently collapses two FKs on the same relation into one, and
+    # `drive_file_state` has exactly that shape. Under the old shape one of its
+    # two constraints would have gone unasserted while the count still matched.
+    found = {(row[0], " ".join(row[2].split())) for row in rows}
 
-    for table, column in _COMPOSITE_FKS_TO_COLLECTIONS:
-        assert table in by_table, (
-            f"{table} lost its foreign key to collections during the rename; "
-            f"surviving references: {sorted(by_table)!r}"
-        )
-        expected = f"FOREIGN KEY ({column}, org_id) REFERENCES collections(id, org_id)"
-        assert by_table[table] == expected, (
-            f"{table}'s FK must stay COMPOSITE with org_id on both sides. "
-            f"Expected {expected!r}, got {by_table[table]!r}"
-        )
-    assert len(by_table) == len(_COMPOSITE_FKS_TO_COLLECTIONS), (
-        f"unexpected extra reference to collections: {sorted(by_table)!r}"
+    expected_fks = {
+        (table, f"FOREIGN KEY ({column}, org_id) REFERENCES collections(id, org_id)")
+        for table, column in _COMPOSITE_FKS_TO_COLLECTIONS
+    }
+    missing = expected_fks - found
+    assert not missing, (
+        f"these composite FKs to collections are gone or no longer composite: {sorted(missing)!r}"
+    )
+    assert found == expected_fks, (
+        f"unexpected reference to collections: {sorted(found - expected_fks)!r}"
     )
 
     # --- 2. the renamed index and policy exist under the NEW names -------- #
@@ -527,16 +537,33 @@ async def test_composite_fks_survive_rename(app_conn: AsyncConnection) -> None:
     assert index is not None, "collections_area_idx not found (ALTER INDEX ... RENAME did not run)"
     assert "collections" in index[0].lower()
 
-    policies = {
-        row[0]
-        for row in (
-            await app_conn.execute(
-                sa.text("SELECT policyname FROM pg_policies WHERE tablename = 'collections'")
+    policy_rows = (
+        await app_conn.execute(
+            sa.text(
+                "SELECT policyname, cmd, roles::text FROM pg_policies "
+                "WHERE tablename = 'collections'"
             )
-        ).fetchall()
-    }
-    assert policies == {"tenant_isolation_collections"}, (
-        f"collections must carry exactly the renamed isolation policy; got {policies!r}"
+        )
+    ).fetchall()
+    policies = {row[0] for row in policy_rows}
+    # The sweep role's read of `pendiente` folders (drive-shared-drive-sync,
+    # review correction C-1) is the SECOND policy this table carries, and it was
+    # added deliberately — this guard fired on it, which is what it is for.
+    assert policies == {"tenant_isolation_collections", "drive_sync_read_pending_folders"}, (
+        f"collections must carry exactly the isolation policy and the sweep read; got {policies!r}"
+    )
+
+    # AND THE SHAPE OF THE SECOND ONE, which is where the danger actually is.
+    # Permissive policies combine with OR, so a policy on `collections` WITHOUT a
+    # `TO` clause would apply to `mobeats_app` as well and hand every tenant a
+    # read of every other org's linked folders — a cross-tenant leak introduced
+    # by a line that looks like it only adds a capability. Asserting the name
+    # alone cannot see that.
+    sweep_policy = next(row for row in policy_rows if row[0] == "drive_sync_read_pending_folders")
+    assert sweep_policy[1] == "SELECT", "the sweep role MUST NOT be able to write collections"
+    assert sweep_policy[2] == "{mobeats_drive_sync}", (
+        "a policy on collections without a TO clause applies to the app role too, and "
+        f"ORs away tenant isolation; got roles={sweep_policy[2]!r}"
     )
 
     # --- 3. nothing left under the old name ------------------------------- #

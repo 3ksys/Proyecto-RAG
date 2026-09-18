@@ -70,6 +70,36 @@ Queda SIN resolver, reportado por la auditoria y NO reproducido: que
 `JS_TITLE_RE` con DOTALL pueda fabricar titulos partidos por un salto de linea.
 Al medirlo dio cero. Se deja anotado por si reaparece.
 
+EL MODO DE FALSO NEGATIVO QUE ESTE CHECKER TIENE HOY, Y NO CIERRA (2026-09-17)
+-----------------------------------------------------------------------------
+Todo lo de arriba son modos de FALSO POSITIVO: citas vivas que el checker
+marcaba colgadas. Este es el contrario, y es peor, porque un falso negativo se
+ve exactamente igual que "OK: ninguna cita nueva sin resolver".
+
+`collect_citations()` corre `CITATION_RE` LINEA POR LINEA. Cuando el marcador
+`_Verificacion vitest:_` queda SOLO en su linea y los nombres van en la
+continuacion -- que es como el formateo de markdown parte las citas largas --
+el grupo capturado es la cadena VACIA, `NAME_RE` no encuentra nada, y la cita
+ENTERA queda fuera del corpus. No falla: desaparece. Por eso tampoco figura en
+`.citation-baseline.json`, que solo puede contener lo que el checker vio.
+
+Medido el 2026-09-17 sobre `openspec/specs`: de 1136 citas tipadas visibles,
+hay OTRAS **102** con el grupo vacio, o sea nombres que el gate nunca mira.
+El caso que lo destapo venia del ciclo `drive-shared-drive-sync`: un rename de
+test aterrizado dejaba el spec citando el nombre viejo, y el checker no lo vio
+porque el nombre estaba en la linea de abajo.
+
+NO se cierra en este commit A PROPOSITO. Consumir las continuaciones agrega
+~102 citas al corpus de golpe; las que no resuelvan hacen fallar el gate y
+obligan a regenerar el baseline, que es mezclar "arreglar el checker" con
+"perdonar deuda nueva sin triage". Cerrarlo es un cambio propio: extender el
+colector a parrafo, correr `--all`, triagear los nuevos no-resueltos UNO POR
+UNO, y recien ahi `--update-baseline`.
+
+Mientras tanto, la defensa barata es de ESCRITURA: poner el nombre del test en
+la MISMA linea que `_Verificacion <tool>:_`, aunque la linea quede larga.
+
+
 Uso:
     python scripts/check-spec-citations.py                  # gate (respeta baseline)
     python scripts/check-spec-citations.py --all            # reporta TODO, ignora baseline
@@ -83,6 +113,7 @@ import io
 import json
 import re
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -90,7 +121,23 @@ SPECS = REPO / "openspec" / "specs"
 BASELINE = REPO / "openspec" / "specs" / ".citation-baseline.json"
 
 BACKEND_TESTS = REPO / "apps" / "backend" / "tests"
-FRONTEND_TESTS = REPO / "apps" / "frontend" / "tests"
+FRONTEND_TESTS = REPO / "apps" / "frontend"
+#: Lo que NO es fuente. `FRONTEND_TESTS` es la raiz del RUNNER (`vitest.config.ts`
+#: incluye `**/*.test.{ts,tsx}` con raiz en `apps/frontend`), asi que sin podar
+#: esto el indice recorreria `node_modules` entero. Medido: apuntar a
+#: `apps/frontend/tests` dejaba fuera `types/`, `lib/chat/` y
+#: `components/atoms/` -- 3 archivos y 51 titulos, entre ellos el test de tipos
+#: de `SyncStatus`, que figuraba como cita colgada siendo un test vivo.
+_NOT_SOURCE = {
+    "node_modules",
+    ".next",
+    "coverage",
+    "playwright-report",
+    "test-results",
+    "dist",
+    "build",
+    "__pycache__",
+}
 
 # Citas TIPADAS unicamente. `_Verificacion:_` a secas suele citar un comando de
 # shell, no un test, y no es verificable por este medio.
@@ -109,6 +156,9 @@ PY_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)", re.MULTILINE)
 JS_TITLE_RE = re.compile(
     r"""\b(?:it|test|describe)                     # it | test
         (?:\.(?:each|skip|only|todo|fixme|concurrent|failing))*   # modificadores encadenados
+        (?:\s*<[^;{}()]*>)?              # el <T> de `it.each<[A, B]>` -- sin esto el
+                                          # titulo queda fuera del indice y su cita
+                                          # figura colgada siendo un test vivo
         (?:\s*\([^)]*\))?                 # el (...) de .each
         \s*\(\s*                          # apertura de la llamada
         (['"`])(.+?)\1                    # el titulo
@@ -136,7 +186,7 @@ def build_module_stems() -> set[str]:
         if not root.exists():
             continue
         for p in root.rglob("test_*.py"):
-            if "__pycache__" not in p.parts:
+            if not _NOT_SOURCE & set(p.parts):
                 stems.add(p.stem)
     return stems
 
@@ -150,16 +200,28 @@ def build_python_index() -> set[str]:
     return names
 
 
+def _source_files(root: Path) -> Iterator[Path]:
+    """Recorre PODANDO. Filtrar despues de recorrer no sirve: con la raiz del
+    runner, `node_modules` son cientos de miles de archivos."""
+    if not root.exists():
+        return
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        for p in current.iterdir():
+            if p.name in _NOT_SOURCE:
+                continue
+            if p.is_dir():
+                stack.append(p)
+            elif p.suffix in {".ts", ".tsx", ".js", ".jsx"}:
+                yield p
+
+
 def build_js_index() -> set[str]:
     names: set[str] = set()
-    for root in (FRONTEND_TESTS,):
-        if not root.exists():
-            continue
-        for p in root.rglob("*"):
-            if p.suffix not in {".ts", ".tsx", ".js", ".jsx"} or "node_modules" in p.parts:
-                continue
-            for _q, title in JS_TITLE_RE.findall(_read(p)):
-                names.add(title)
+    for p in _source_files(FRONTEND_TESTS):
+        for _q, title in JS_TITLE_RE.findall(_read(p)):
+            names.add(title)
     return names
 
 
