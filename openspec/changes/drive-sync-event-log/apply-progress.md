@@ -127,3 +127,157 @@ untracked.
 
 **7 de 7 unidades del clúster 1 completas.** Checkpoint del orquestador: el clúster 1 bloqueaba a
 los clústeres 2, 3 y 4, y queda desbloqueado.
+
+
+---
+
+# Clúster 2 — Migración, RLS, grants y retiro de columnas muertas
+
+**Alcance de este lote**: **Clúster 2** completo (2.1 – 2.11). Ningún otro clúster tocado.
+**Docker**: `docker version` ⇒ server **28.1.1**. Todo lo de abajo corrió con
+`KB_REQUIRE_INTEGRATION=1`, o sea que **un salteo habría sido un fallo**; ninguna corrida reportó
+skips.
+**Ninguna salida de runner fue pipeada**: todas se redirigieron a archivo y se leyó el exit code
+real.
+
+## Unidades y evidencia
+
+### 2.1 – 2.10 — La migración `d3e4f5a6b7c8` y sus verificadores
+
+| | |
+|---|---|
+| **Comando dirigido** | `KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_drive_sync_rls.py tests/integration/test_drive_sync_event_log_rls.py -p no:randomly --no-cov -q` |
+| **RED observado** | `EXIT=1` — `5 failed, 1 passed, 18 errors`. Las cuatro aserciones que fallaron, citadas: `test_new_drive_sync_tables_have_rls_enabled_and_forced` → `assert {'drive_file_..._sync_cursor'} == {'drive_file_...ve_sync_runs'}` (`test_drive_sync_rls.py:261`); `test_new_drive_sync_foreign_keys_are_composite_with_org_id` → `el catalogo devolvio ['drive_file_state', 'drive_folder_map']` (`:376`); `test_the_event_log_carries_exactly_the_three_declared_indexes` → `the log does not carry exactly the three indexes of D3: []`; `test_drive_sync_cursor_no_longer_carries_the_dead_health_columns` → `the dead health columns are still there: [('consecutive_failures',), ('last_dispatched_at',)]`. Los 18 `ERROR` son la fixture `seeded` contra tablas inexistentes (`UndefinedTableError: relation "drive_sync_runs" does not exist`) |
+| **GREEN** | `EXIT=0` — `24 passed`, y `25 passed` tras agregar el test del `NULLIF` (ver más abajo) |
+| **Runtime harness** | **La migración corrida en las dos direcciones contra base real**, dentro de `test_event_log_migration_downgrade_restores_the_cursor_columns`: `alembic downgrade c2d3e4f5a6b7` y `alembic upgrade head` como subprocesos, contra el testcontainer. Afirma que el downgrade **recrea** las dos columnas del cursor, **dropea** las dos tablas y **no** destruye la collection sembrada. Se suma `test_drive_sync_migration_downgrades_and_reupgrades_cleanly`, que baja hasta `f9a0b1c2d3e4` atravesando esta revisión |
+| **Frontera de rollback** | `alembic downgrade c2d3e4f5a6b7` + borrar `20260918_0001_d3e4f5a6b7c8_drive_sync_event_log.py` y `tests/integration/test_drive_sync_event_log_rls.py`, y revertir los tres bloques de `test_drive_sync_rls.py`. **Ningún código de producción escribe ni lee las dos tablas todavía** — el emisor es el clúster 3/4 |
+
+### 2.11 — Arrastre del retiro de `consecutive_failures` y `last_dispatched_at`
+
+| | |
+|---|---|
+| **Comando dirigido** | `KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_drive_sync_repository.py tests/integration/test_drive_sync_status_endpoint.py -p no:randomly --no-cov -q` |
+| **Resultado** | `EXIT=0` — `24 passed` |
+| **Qué se tocó** | el dataclass `DriveSyncCursor` (`ports/drive_sync_repository_port.py`), `_CURSOR_COLUMNS`, el `consecutive_failures = 0` de `_ADVANCE_CURSOR` y el mapeo de `_to_cursor` (`drive_sync_repository.py`), y **el assert vacuo** `assert cursor.consecutive_failures == 0` (`test_drive_sync_repository.py:179`) |
+| **Barrido de referencias, DESPUÉS del borrado y SIN `head`** | `grep -rn "consecutive_failures\|last_dispatched_at"` sobre `*.py/*.ts/*.tsx/*.sql/*.yaml/*.json`, excluyendo `node_modules`, `.venv` y `__pycache__`: **10 coincidencias, cero vivas**. Son la migración histórica que las creó (`20260916_0001:107-108`), la migración nueva (drop + recreación en el `downgrade`), tres docstrings que explican el retiro, y dos constantes de test. **Cero referencias de código que las lea o escriba** |
+| **Barrido normativo** | `grep -rn` sobre `openspec/specs/` y `docs/`: **0 coincidencias**. Ningún MUST vivo las nombra, así que el borrado no deja un MUST colgado |
+| **Frontera de rollback** | Revertir los tres archivos de `apps/backend`; el `downgrade` de la migración recrea las columnas con su tipo y default originales |
+
+## Ronda de mutación — siete mutantes, y **dos sobrevivientes que cambiaron el diseño de los tests**
+
+Backup re-tomado inmediatamente antes de cada ronda y verificado por hash las dos veces
+(`18c9732157308449575b17545b120373` antes de mutar y después de revertir, en las dos rondas).
+Revertido siempre con `cp` desde backup, nunca con `git checkout --`.
+
+| Mutante | Resultado | Test que lo mató, y **cómo** |
+|---|---|---|
+| **A** — agregar `TO mobeats_app` a la policy | **muerto** (`rc=1`) | `test_sweep_role_inserts_events_only_when_the_org_guc_is_set`: `InsufficientPrivilegeError: new row violates row-level security policy for table "drive_sync_file_events"` |
+| **B** — olvidar el `GRANT INSERT` | **muerto** (`rc=1`) | el mismo test: `InsufficientPrivilegeError: permission denied for table drive_sync_file_events`. Y además `test_event_log_tables_grant_no_update_or_delete_to_any_role` **por aserción**: `missing [('mobeats_drive_sync', 'drive_sync_file_events', 'INSERT'), …]` |
+| **C** — quitar el `WITH CHECK` entero | **SOBREVIVIÓ** (`rc=0`, `24 passed`) | **No es un agujero de cobertura: es un mutante equivalente.** Ver abajo |
+| **D** — quitar el `NULLIF` | **sobrevivió en la primera ronda**, **muerto en la segunda** | ver abajo |
+| **E** — quitar el `CHECK (code IN (…))` | **muerto** (`rc=1`) | `test_file_event_check_constraint_rejects_an_unknown_code`: `Failed: DID NOT RAISE <class 'sqlalchemy.exc.IntegrityError'>` |
+| **F** — agregar el `UNIQUE (id, org_id)` de la plantilla | **muerto** (`rc=1`) | `test_the_event_log_carries_exactly_the_three_declared_indexes`, **por aserción**: `the log does not carry exactly the three indexes of D3: ['…_file', '…_id_org', '…_listing', '…_run']` |
+| **G** — degradar el `WITH CHECK` a `true` | **muerto** (`rc=1`) | los **tres** tests de escritura: `test_sweep_role_inserts_events_only_when_the_org_guc_is_set`, `test_sweep_role_cannot_write_events_cross_tenant` y `test_event_log_insert_with_a_foreign_org_is_rejected`, los tres con `Failed: DID NOT RAISE <class 'sqlalchemy.exc.DBAPIError'>` |
+
+**Ningún mutante murió con `rc=2`.** La distinción importa: `rc=2` es error de colección y no prueba
+nada; los seis muertos salieron con `rc=1` y con `FAILED` nombrando el test.
+
+### Sobreviviente C — el `WITH CHECK` del spec **no tiene mutante**
+
+`spec.md` dice que `test_event_log_insert_with_a_foreign_org_is_rejected` "mata al mutante que quita
+el `WITH CHECK`". **Eso es falso, y no por un defecto del test.** En una policy `FOR ALL`, si se
+omite `WITH CHECK`, Postgres usa el `USING` **también** como check de las filas nuevas. Quitar la
+cláusula es por lo tanto un **no-op semántico**: no hay conducta que cambie, así que no hay nada que
+matar.
+
+Lo que sí se puede probar es que el predicado de escritura está vivo, y eso es el mutante **G**:
+degradarlo a `true` mata los tres tests de escritura. La cláusula se conserva **explícita** porque es
+la convención de las cinco policies anteriores del repo y porque deja de ser redundante en cuanto
+alguien parta la policy por comando (`FOR INSERT` sí exige `WITH CHECK` propio).
+
+### Sobreviviente D — **el `NULLIF` no lo estaba verificando nadie, en ninguna de las cinco tablas**
+
+Las cinco migraciones de este repo llevan el comentario "el `NULLIF` no es adorno: con pool el GUC
+vuelve cadena vacía y `''::uuid` da 500". **Medido: quitarlo dejaba el módulo entero en verde.**
+
+La razón es concreta y vale la pena dejarla escrita.
+`test_new_drive_sync_tables_fail_closed_without_guc` abre una conexión **nueva**, que nunca seteó el
+GUC, y ahí `current_setting('app.current_org_id', true)` devuelve **NULL**, no `''`. La cadena vacía
+sólo aparece en una conexión donde el GUC **sí** se seteó dentro de una transacción y el COMMIT lo
+revirtió — que es exactamente lo que hace un pool.
+
+Se agregó `test_the_empty_guc_left_by_a_pooled_connection_still_fails_closed`, que reproduce esa
+secuencia sobre **la misma** conexión: setea el GUC en una transacción, confirma que lee sus filas,
+commitea, **assertea que el GUC quedó en `''`** (no en NULL, que sería un test que no prueba lo que
+dice) y recién entonces cuenta filas. Con el `NULLIF` da 0; sin él,
+`InvalidTextRepresentationError: invalid input syntax for type uuid: ""` — el 500 que el diseño
+predice, ahora observado.
+
+## Gates de este lote
+
+| Gate | Resultado |
+|---|---|
+| `uv run ruff check .` | `All checks passed!` (hubo un `E501` en el `downgrade`, corregido) |
+| `uv run ruff format --check .` | `428 files already formatted` |
+| `uv run mypy src` | `Success: no issues found in 197 source files` |
+| `uv run lint-imports` | `Contracts: 3 kept, 0 broken.` |
+| Set dirigido backend (11 archivos: los dos RLS, repositorio, endpoint de estado, suspensión, worker, corpus, máquina de estados, puerto, adapter y el vocabulario) | `EXIT=0` — **176 passed**, 0 skipped |
+| Guards transversales del frontend (`token-ledger`, `text-field`, `contrast`, `no-light-mode`, `no-viewport-height-in-app-shell-pages`, + el contrato de wire del clúster 1) | `RC=0` — `Test Files 6 passed (6)`, `Tests 46 passed (46)` |
+
+La **suite completa NO se corrió**: va una sola vez por cambio, en el clúster 8.
+
+## Desviaciones del diseño, de las tareas y del brief, declaradas
+
+1. **El `WITH CHECK` no tiene mutante** (detalle arriba). El spec `rls-multitenancy` afirma que un
+   test lo mata y eso no es cierto contra la semántica de Postgres. **La propiedad sigue verificada**
+   —por el mutante G— pero la frase del spec habría que corregirla en el archivado.
+2. **El `NULLIF` exigía un test que las tareas no pedían** (detalle arriba). La tarea 2.7 decía
+   "mutante: quitar el `NULLIF` ⇒ 500" y con los tests prescritos el mutante **sobrevivía**. El test
+   nuevo es una unidad no planificada, y cubre un hueco que **las tres tablas anteriores también
+   tienen**.
+3. **La migración NO importa `EVENT_CODES`**, aunque el import sería legal (import-linter no pone a
+   `infrastructure` en la pila de capas). Una migración que importa código de aplicación vivo cambia
+   **retroactivamente** lo que significa una revisión ya aplicada: al agregarse un código 26, una
+   base recién creada tendría un `CHECK` distinto al de una base migrada **con el mismo
+   `version_num`**. La lista va congelada en la migración y
+   `test_the_event_log_check_lists_exactly_the_python_vocabulary` mantiene honesta la copia
+   comparando el `pg_get_constraintdef` contra `EVENT_CODES`.
+4. **`test_event_log_insert_with_a_foreign_org_is_rejected` apunta a `drive_sync_runs`**, no a
+   `drive_sync_file_events`. El spec no dice cuál, y con las dos sobre la misma tabla el segundo test
+   era una copia del primero. Separados, cubren **las dos** policies — que es donde un `WITH CHECK`
+   se pierde: en el segundo pegado.
+5. **Los tests de "nadie puede editar ni borrar" son dos**, no uno: el rol de app y el rol de barrido
+   fallan por razones distintas y el interesante es el segundo. El del catálogo compara el **acl
+   completo** contra un conjunto exacto en vez de filtrar `UPDATE`/`DELETE`, así que también delata
+   un `TRUNCATE` o un `REFERENCES` que el requirement no nombra.
+6. **El catálogo de privilegios se lee con el rol OWNER, no con el de app.**
+   `information_schema.role_table_grants` sólo muestra las filas en las que el usuario actual
+   participa: preguntándole a `mobeats_app` "¿quién tiene UPDATE?" la respuesta sólo puede hablar de
+   `mobeats_app`, y habría dado vacío con otro rol teniendo el grant. Se lee `pg_class.relacl` con
+   `aclexplode` desde el owner.
+7. **El clúster va en UN commit, no en dos.** Partirlo en "tablas nuevas" y "retiro de columnas"
+   dejaría al commit intermedio con `drive_sync_repository.py` haciendo `SELECT` de columnas ya
+   dropeadas — un árbol roto, que es justo lo que la regla de unidad de trabajo existe para evitar.
+   El drop y su arrastre son una sola unidad.
+8. **`test_the_empty_guc_left_by_a_pooled_connection_still_fails_closed` assertea `>= 1`, no `== 1`**
+   en su mitad de no-vacuidad: otros tests del módulo escriben eventos de ORG_A, y fijar el número
+   exacto ataría el test al orden de ejecución.
+
+## Lo que este lote **no** verifica, dicho explícitamente
+
+- **Nadie escribe todavía en las dos tablas**: el emisor, `record_run` y el truncado del mensaje son
+  los clústeres 3 y 4. Lo que está verificado es que **puede** escribir el rol correcto, atado a su
+  org, y que **no puede** ninguno de los otros caminos.
+- El `CHECK (length(message) <= 2000)` existe pero **no tiene test propio**: su verificador es
+  `test_event_message_is_truncated_to_the_declared_maximum`, unidad **3.3**.
+- `events_emitted`, `listed` y los contadores de `drive_sync_runs` son columnas con default `0` y
+  **ningún escritor**; su verificador es `test_run_row_reports_the_number_of_events_emitted` (3.x).
+- Las citas por número de línea de `design.md` (`test_drive_sync_repository.py:179`,
+  `drive_sync_repository.py:94/321-322`) describen el árbol **antes** de este cambio y quedan rancias
+  a propósito: son el registro de la verificación que llevó a D6. Corregirlas o anotarlas es trabajo
+  de archivado.
+
+## Estado
+
+**11 de 11 unidades del clúster 2 completas.** Checkpoint del orquestador: el clúster 2 bloqueaba a
+los clústeres 3 y 4, y queda desbloqueado.

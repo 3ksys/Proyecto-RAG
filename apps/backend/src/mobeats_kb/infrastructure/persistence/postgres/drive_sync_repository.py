@@ -61,10 +61,10 @@ if TYPE_CHECKING:
 
 _SET_ORG = sa.text("SELECT set_config('app.current_org_id', :org, true)")
 
-_CURSOR_COLUMNS = (
-    "org_id::text AS org_id, drive_id, page_token, last_drained_at, "
-    "last_dispatched_at, consecutive_failures"
-)
+# `last_dispatched_at` y `consecutive_failures` NO estan aca a proposito: la
+# migracion `d3e4f5a6b7c8` las dropeo (D6). Nombrarlas seria un `SELECT` de
+# columnas que ya no existen.
+_CURSOR_COLUMNS = "org_id::text AS org_id, drive_id, page_token, last_drained_at"
 
 # noqa S608 below: the ONLY interpolated value is `_CURSOR_COLUMNS`, a module
 # constant. Every runtime value travels as a bound parameter, never as text.
@@ -90,8 +90,7 @@ _ADVANCE_CURSOR = sa.text(
     """
     UPDATE drive_sync_cursor
        SET page_token = :page_token,
-           last_drained_at = now(),
-           consecutive_failures = 0
+           last_drained_at = now()
      WHERE drive_id = :drive_id
     """
 )
@@ -318,8 +317,6 @@ def _to_cursor(row: Any) -> DriveSyncCursor:
         drive_id=row.drive_id,
         page_token=row.page_token,
         last_drained_at=row.last_drained_at,
-        last_dispatched_at=row.last_dispatched_at,
-        consecutive_failures=row.consecutive_failures,
     )
 
 

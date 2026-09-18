@@ -74,7 +74,17 @@ _BACKEND_DIR = Path(__file__).resolve().parents[2]  # apps/backend/
 _REVISION = "a0b1c2d3e4f5"
 _DOWN_REVISION = "f9a0b1c2d3e4"
 
-_DRIVE_TABLES = ("drive_sync_cursor", "drive_folder_map", "drive_file_state")
+# Las dos ultimas las agrega `drive-sync-event-log` (D3). Entran a ESTA tupla
+# a proposito: los cuatro MUST de `rls-en-las-tablas-nuevas-del-sync-de-drive`
+# se afirman recorriendola, asi que una tabla nueva que no este aca es una
+# tabla que ningun test de este modulo alcanza.
+_DRIVE_TABLES = (
+    "drive_sync_cursor",
+    "drive_folder_map",
+    "drive_file_state",
+    "drive_sync_file_events",
+    "drive_sync_runs",
+)
 # The tenant tables a composite FK must point at with org_id in the tuple.
 _TENANT_TARGETS = ("collections", "sources", "area_folders")
 
@@ -191,6 +201,39 @@ async def seeded(owner_engine_url: str) -> dict[str, str]:
                     "path": f"Confidencial/{label}.docx",
                 },
             )
+            # Una corrida y UN evento por org. La bitacora entra al seed porque
+            # el test de fail-closed cuenta filas: sobre una tabla vacia, el
+            # cero que afirma no prueba nada.
+            run_id = str(uuid.uuid4())
+            created[f"run_{label}"] = run_id
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO drive_sync_runs "
+                    "(id, org_id, run_id, kind, drive_id, collection_id, started_at) "
+                    "VALUES (:id, :org, :run, 'corpus', :drive, :coll, now())"
+                ),
+                {
+                    "id": str(uuid.uuid4()),
+                    "org": org_id,
+                    "run": run_id,
+                    "drive": f"0AF{label}",
+                    "coll": collection_id,
+                },
+            )
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO drive_sync_file_events "
+                    "(id, org_id, run_id, collection_id, file_id, code, severity) "
+                    "VALUES (:id, :org, :run, :coll, :file, 'dispatched', 'info')"
+                ),
+                {
+                    "id": str(uuid.uuid4()),
+                    "org": org_id,
+                    "run": run_id,
+                    "coll": collection_id,
+                    "file": f"file-{label}",
+                },
+            )
     await engine.dispose()
     return created
 
@@ -261,6 +304,38 @@ async def test_rls_drive_file_state_filtered_by_org(
     assert [(ORG_B, "file-b")] == [(row[0], row[1]) for row in rows]
 
 
+async def test_rls_drive_sync_event_log_filtered_by_org(
+    app_conn: AsyncConnection, seeded: dict[str, str]
+) -> None:
+    """La bitacora no se lee cross-tenant.
+
+    Es la MISMA propiedad que el test de estado por archivo, y va en su propio
+    verificador por una razon concreta: son dos policies distintas, escritas en
+    dos `CREATE POLICY` distintos, y la segunda es una copia de la primera. El
+    lugar donde un predicado se degrada es justamente la copia.
+
+    Cada org tiene exactamente un evento, asi que "1" es la unica respuesta
+    correcta y "2" es la fuga.
+    """
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        rows = (
+            await app_conn.execute(
+                sa.text("SELECT org_id::text, file_id FROM drive_sync_file_events")
+            )
+        ).fetchall()
+    assert [(ORG_A, "file-a")] == [(row[0], row[1]) for row in rows]
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_B)
+        rows = (
+            await app_conn.execute(
+                sa.text("SELECT org_id::text, file_id FROM drive_sync_file_events")
+            )
+        ).fetchall()
+    assert [(ORG_B, "file-b")] == [(row[0], row[1]) for row in rows]
+
+
 async def test_new_drive_sync_foreign_keys_are_composite_with_org_id(
     app_conn: AsyncConnection,
 ) -> None:
@@ -293,9 +368,17 @@ async def test_new_drive_sync_foreign_keys_are_composite_with_org_id(
         )
     ).fetchall()
 
-    # Non-vacuity: at least the `collection_id` FK of each of the two tables
-    # that carry one must be present, or this test proves nothing.
-    assert len(rows) >= 3, f"expected the composite FKs, catalogue returned {rows}"
+    # No-vacuidad, y ahora por NOMBRE: la tabla que no aparezca aca es una
+    # tabla cuyas FKs este test no mira, y un piso numerico (`>= 3`) no lo
+    # delata — se cumple igual con la bitacora entera afuera. El cursor no
+    # figura porque es del corpus y deliberadamente no tiene FK de tenant.
+    with_tenant_fks = {row[1] for row in rows}
+    assert with_tenant_fks == {
+        "drive_folder_map",
+        "drive_file_state",
+        "drive_sync_file_events",
+        "drive_sync_runs",
+    }, f"el catalogo devolvio {sorted(with_tenant_fks)}"
     for name, source_table, target_table, cols in rows:
         assert "org_id" in cols, f"{source_table}.{name} -> {target_table} is not tenant-bound"
         assert len(cols) >= 2, f"{source_table}.{name} -> {target_table} is a simple FK"

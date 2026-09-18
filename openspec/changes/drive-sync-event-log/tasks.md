@@ -151,36 +151,36 @@ no es normativa en ningún artefacto.
 
 **Checkpoint del orquestador al cerrar el clúster.** Bloquea a 3 y 4.
 
-- [ ] 2.1 RED: `test_new_drive_sync_tables_have_rls_enabled_and_forced` **extendido** a
+- [x] 2.1 RED: `test_new_drive_sync_tables_have_rls_enabled_and_forced` **extendido** a
       `drive_sync_file_events` y `drive_sync_runs` (test EXISTENTE en
       `tests/integration/test_drive_sync_rls.py`). *Hecho*: rojo porque las tablas no existen.
-- [ ] 2.2 GREEN: migración `<rev>_drive_sync_event_log.py` — dos tablas del modelo de datos de
+- [x] 2.2 GREEN: migración `<rev>_drive_sync_event_log.py` — dos tablas del modelo de datos de
       `design.md`, `org_id NOT NULL REFERENCES orgs(id)`, FKs **compuestas** `MATCH SIMPLE`,
       `ENABLE` **y** `FORCE`, policy `tenant_isolation_*` `FOR ALL` **sin cláusula `TO`** con
       `USING` **y** `WITH CHECK` sobre `NULLIF(current_setting('app.current_org_id', true), '')::uuid`.
       **Sin `UNIQUE (id, org_id)`** (desviación declarada, D3). *Hecho*: 2.1 verde.
-- [ ] 2.3 Los 3 índices de D3 y sólo esos: `(org_id, collection_id, occurred_at DESC, seq DESC)`,
+- [x] 2.3 Los 3 índices de D3 y sólo esos: `(org_id, collection_id, occurred_at DESC, seq DESC)`,
       `(org_id, file_id, occurred_at DESC)`, `(run_id)`. *Hecho*: ninguno más en el `upgrade`.
-- [ ] 2.4 Grants asimétricos: `INSERT` (+`SELECT`) a `mobeats_drive_sync`, **sólo `SELECT`** a
+- [x] 2.4 Grants asimétricos: `INSERT` (+`SELECT`) a `mobeats_drive_sync`, **sólo `SELECT`** a
       `mobeats_app`, **`UPDATE`/`DELETE` a nadie**. *Hecho*:
       `test_event_log_tables_grant_no_update_or_delete_to_any_role` y
       `test_app_role_cannot_insert_into_the_event_log` verdes, rojos vistos antes.
-- [ ] 2.5 RED→GREEN: `test_sweep_role_inserts_events_only_when_the_org_guc_is_set` —
+- [x] 2.5 RED→GREEN: `test_sweep_role_inserts_events_only_when_the_org_guc_is_set` —
       **mata dos mutantes**: agregar `TO mobeats_app` a la policy, y olvidar el `GRANT INSERT`.
       *Hecho*: los dos mutantes verificados rojos por **aserción** (no por error de colección).
-- [ ] 2.6 RED→GREEN: `test_sweep_role_cannot_write_events_cross_tenant` y
+- [x] 2.6 RED→GREEN: `test_sweep_role_cannot_write_events_cross_tenant` y
       `test_event_log_insert_with_a_foreign_org_is_rejected` (mutante: quitar el `WITH CHECK`).
-- [ ] 2.7 RED→GREEN: `test_rls_drive_sync_event_log_filtered_by_org` y extensión de
+- [x] 2.7 RED→GREEN: `test_rls_drive_sync_event_log_filtered_by_org` y extensión de
       `test_new_drive_sync_tables_fail_closed_without_guc` (mutante: quitar el `NULLIF` ⇒ 500).
-- [ ] 2.8 Extender `test_new_drive_sync_foreign_keys_are_composite_with_org_id` a las dos tablas, y
+- [x] 2.8 Extender `test_new_drive_sync_foreign_keys_are_composite_with_org_id` a las dos tablas, y
       `test_unattributed_event_persists_without_a_collection` (FK compuesta con columna `NULL`).
-- [ ] 2.9 RED→GREEN: `test_file_event_check_constraint_rejects_an_unknown_code` — `CHECK (code IN
+- [x] 2.9 RED→GREEN: `test_file_event_check_constraint_rejects_an_unknown_code` — `CHECK (code IN
       (...))` con la lista del clúster 1.
-- [ ] 2.10 Drop de `drive_sync_cursor.consecutive_failures` y `.last_dispatched_at` en la misma
+- [x] 2.10 Drop de `drive_sync_cursor.consecutive_failures` y `.last_dispatched_at` en la misma
       migración; `downgrade` las recrea y dropea las dos tablas.
       *Hecho*: `test_drive_sync_cursor_no_longer_carries_the_dead_health_columns` y
       `test_event_log_migration_downgrade_restores_the_cursor_columns` verdes.
-- [ ] 2.11 Arrastre del retiro: `ports/drive_sync_repository_port.py`, el `SELECT`, el reset y el
+- [x] 2.11 Arrastre del retiro: `ports/drive_sync_repository_port.py`, el `SELECT`, el reset y el
       mapeo de `drive_sync_repository.py`, y **borrar** el assert vacuo de
       `tests/integration/test_drive_sync_repository.py:179`. *Hecho*: grep de referencias normativas
       **sin `head`** ejecutado DESPUÉS del borrado, en el mismo commit; el barrido del delta

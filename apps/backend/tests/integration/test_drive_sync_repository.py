@@ -176,7 +176,6 @@ async def test_create_cursor_if_absent_is_idempotent_and_keeps_the_first_token(
     cursor = await repo.get_cursor(ORG_A, DRIVE_A)
     assert cursor is not None
     assert cursor.page_token == "token-1"
-    assert cursor.consecutive_failures == 0
 
 
 async def test_advance_cursor_moves_only_the_org_it_names(

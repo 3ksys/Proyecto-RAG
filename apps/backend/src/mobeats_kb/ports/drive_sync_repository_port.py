@@ -65,14 +65,21 @@ class CorpusLockUnavailable(Exception):
 
 @dataclass(frozen=True, slots=True)
 class DriveSyncCursor:
-    """Where the change feed of one corpus stands, for one tenant."""
+    """Where the change feed of one corpus stands, for one tenant.
+
+    It used to carry ``last_dispatched_at`` and ``consecutive_failures`` too.
+    Both were RETIRED (design D6 of ``drive-sync-event-log``): they were
+    declared, read and reset to zero, and never written or incremented, so the
+    only value the "health" counter could ever report was "fine". The event log
+    answers both questions better and with history — consecutive failures is a
+    ``count(*)`` over ``drive_sync_runs`` since the last ``ok``, and the last
+    dispatch is a ``max(occurred_at)`` over ``code = 'dispatched'``.
+    """
 
     org_id: str
     drive_id: str
     page_token: str
     last_drained_at: datetime | None = None
-    last_dispatched_at: datetime | None = None
-    consecutive_failures: int = 0
 
 
 @dataclass(frozen=True, slots=True)
