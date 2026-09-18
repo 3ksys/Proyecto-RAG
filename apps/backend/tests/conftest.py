@@ -50,7 +50,7 @@ from tests.support.integration_gate import (
     strict_integration_enabled,
 )
 from tests.support.opensearch_endpoint import opensearch_endpoint
-from tests.support.s3_endpoint import s3_endpoint
+from tests.support.s3_endpoint import MINIO_IMAGE, s3_endpoint
 
 # ingest-xlsx-source-type (design.md D5 STANDING CONDITION): NO
 # `OPENPYXL_LXML` forcing needed here. `openpyxl/xml/functions.py` imports
@@ -597,7 +597,8 @@ def _default_identity_resolver_override_on_shared_app() -> Iterator[None]:
 # B3.5 MinIO fixture (ANDAMIAJE, NOT RED→GREEN)
 # =============================================================================
 
-_MINIO_IMAGE = "minio/minio"
+#: Re-exported from the support module so the image lives in ONE place.
+_MINIO_IMAGE = MINIO_IMAGE
 
 
 @pytest.fixture(scope="session")

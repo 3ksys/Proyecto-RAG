@@ -67,7 +67,12 @@ test:backend:
       alias: postgres
     - name: valkey/valkey:8.0
       alias: valkey
-    - name: minio/minio
+    # quay.io, NO Docker Hub: el repo `minio/minio` de Docker Hub DEJO DE EXISTIR
+    # (su API devuelve 404) y el pull rompio este job sin que nadie tocara CI.
+    # El tag va PINEADO: sin tag, Docker resuelve `:latest` y el pipeline queda
+    # atado a lo que upstream publique hoy. Digest verificado 2026-09-18:
+    # sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+    - name: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
       alias: minio
       command: ["server", "/data"]
     - name: opensearchproject/opensearch:2.13.0
