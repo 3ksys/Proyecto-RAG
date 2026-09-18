@@ -209,3 +209,42 @@ y el estado por defecto de un Nivel recién creado MUST ser **explícito**: sin 
 - **THEN** el conjunto de accesos a otras áreas es vacío
 - **AND** no existe ninguna fila de grant para ese Nivel
 - _Verificación pytest:_ comparte propiedad con `test_get_level_config_returns_defaults_for_a_fresh_level` (`test_roles_permissions_write_surface.py`): `other_areas == []` para un Nivel recién creado es exactamente "sin acceso a ninguna otra área, ausencia de fila".
+
+---
+
+### Requirement: una-carpeta-vinculada-tiene-identidad-de-drive-resuelta
+
+Una carpeta MUST considerarse vinculada **sólo** si, además del link, tiene persistida la identidad
+resuelta de Drive (`driveId` y `folderId`) verificada con lectura efectiva de la service account. El
+link por sí solo MUST NOT bastar: es texto libre escrito por un humano y no es un identificador
+estable.
+
+En consecuencia, el estado de una carpeta MUST ser binario y sin zona gris: o está **sin vincular**
+(sin link y sin identidad) o está **vinculada y verificada** (link + identidad). MUST NOT existir el
+estado intermedio "tiene link pero no se sabe si sirve", que es lo que el sistema producía antes de
+este ciclo.
+
+Desvincular una carpeta MUST limpiar link e identidad juntos, y MUST NOT borrar ni purgar el
+contenido ya ingerido desde ella.
+
+#### Scenario: no existe carpeta con link pero sin identidad resuelta
+
+- **GIVEN** cualquier área del sistema tras aplicar el cambio
+- **WHEN** se enumeran sus carpetas
+- **THEN** ninguna tiene `drive_link` no nulo con `driveId` o `folderId` nulos
+- _Verificación pytest:_ `test_no_folder_has_a_link_without_resolved_drive_identity` — **a crear**
+
+#### Scenario: el conteo de carpetas vinculadas cuenta sólo las verificadas
+
+- **GIVEN** un área cuyo intento de vincular `C` fue rechazado por inaccesible
+- **WHEN** `GET /areas`
+- **THEN** `folders_linked_count` de esa área no incluye a `C`
+- _Verificación pytest:_ `test_folders_linked_count_counts_only_verified_links` — **a crear**
+
+#### Scenario: desvincular no destruye el contenido ya ingerido
+
+- **GIVEN** una carpeta vinculada con fuentes ya ingeridas desde Drive
+- **WHEN** se desvincula la carpeta
+- **THEN** link e identidad quedan nulos
+- **AND** las fuentes ingeridas y su copia cruda siguen existiendo
+- _Verificación pytest:_ `test_unlinking_a_folder_keeps_the_already_ingested_content` — **a crear**

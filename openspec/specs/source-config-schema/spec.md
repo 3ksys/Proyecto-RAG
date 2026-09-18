@@ -73,11 +73,20 @@ Runner: `uv run pytest apps/backend/tests/unit/test_source_config_schema.py -v -
 MUST existir un schema Pydantic con discriminated union que valide el campo `config` según el `source_type` de la `Source`. Cada tipo MUST tener su propio modelo Pydantic con los campos requeridos y opcionales definidos. El discriminador MUST ser el campo `type` dentro del `config` dict (`Field(discriminator="type")`). **NO** existe `source_type` en el payload padre — solo `config.type` discrimina.
 
 Los 5 modelos con sus campos EXACTOS (design §6):
-- `GoogleDriveConfig`: `type=Literal["google_drive"]`, `folder_id: str`
+- `GoogleDriveConfig`: `type=Literal["google_drive"]`, `folder_id: str`, y la **identidad de archivo**
+  que el sync necesita: `file_id: str | None`, `drive_id: str | None`, `relative_path: str | None`
 - `OpenProjectConfig`: `type=Literal["openproject"]`, `project_identifier: str`, `api_url: str`
 - `TranscriptConfig`: `type=Literal["transcript"]`, `meeting_id: str`
 - `VideoConfig`: `type=Literal["video"]`, `video_url: str`
 - `ManualConfig`: `type=Literal["manual"]`, `filename: str`, `content_type: str`
+
+`folder_id` MUST seguir siendo requerido: es lo que el alta manual de una fuente `google_drive` ya
+pide y no se rompe. Los tres campos de identidad de archivo MUST ser opcionales en el schema —
+una fuente creada a mano no los tiene— pero toda fuente **creada por el motor de sync** MUST
+traerlos poblados. `file_id` MUST ser el identificador de Drive, no el link ni el nombre.
+
+(Previously: `GoogleDriveConfig` era `{type, folder_id}` — identidad de carpeta únicamente, sin
+ninguna forma de identificar el archivo concreto que originó la fuente.)
 
 #### Scenario: config válido para google_drive pasa la validación
 
@@ -93,6 +102,20 @@ Los 5 modelos con sus campos EXACTOS (design §6):
 - **WHEN** se valida con el schema Pydantic
 - **THEN** se lanza `ValidationError` con mensaje que menciona `folder_id`
 - _Verificación pytest:_ `test_google_drive_missing_folder_id_raises`
+
+#### Scenario: config de google_drive acepta identidad de archivo
+
+- **GIVEN** payload `{"config": {"type": "google_drive", "folder_id": "1aB", "file_id": "9zY", "drive_id": "0AF", "relative_path": "Confidencial/x.docx"}}`
+- **WHEN** se valida
+- **THEN** la validación pasa y los cuatro campos quedan accesibles en el objeto
+- _Verificación pytest:_ `test_google_drive_config_accepts_file_identity` — **a crear**
+
+#### Scenario: una fuente creada por el sync trae identidad de archivo poblada
+
+- **GIVEN** una corrida de sync que crea una fuente desde un archivo de Drive
+- **WHEN** se lee el `config` persistido de esa fuente
+- **THEN** `file_id`, `drive_id` y `relative_path` son no nulos
+- _Verificación pytest:_ `test_sync_created_source_config_carries_file_identity` — **a crear**
 
 #### Scenario: config válido para openproject pasa la validación
 
