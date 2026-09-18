@@ -432,3 +432,284 @@ La **suite completa NO se corrió**: va una sola vez por cambio, en el clúster 
 
 **7 de 7 unidades del clúster 3 completas.** Checkpoint del orquestador: el clúster 3 bloqueaba al
 clúster 4 (emisión desde el motor) y al 5 (endpoint), y los dos quedan desbloqueados.
+
+
+---
+
+# Clúster 4 — Emisión desde el motor, resumen de corrida y SFV-002
+
+**Alcance de este lote**: **Clúster 4** completo (4.1 – 4.10). Ningún otro clúster tocado.
+**Modo**: Strict TDD. **Docker**: server 28.1.1, verificado por el orquestador; la 4.7 corrió con
+`KB_REQUIRE_INTEGRATION=1` contra Postgres real.
+**Commits**: `40b19fa` (motor + cron + settings + tests de unidad), `39b13d7` (la integración del
+rollback). Este archivo va en el tercero.
+
+---
+
+## Unidades y evidencia
+
+### 4.1 + 4.2 + 4.3 — el doble verificador, los tres fallos terminales y `unattributed`
+
+| | |
+|---|---|
+| **Comando dirigido** | `uv run pytest tests/unit/test_drive_sync_event_emission.py -q --no-cov` |
+| **RED observado** | `EXIT=1` — `3 failed`. 4.2: `AssertionError: assert {} == {'f-big': 'too_large', 'f-fetch': 'fetch_failed', 'f-native': 'export_unsupported'}`. 4.3: `ValueError: not enough values to unpack (expected 1, got 0)` sobre `log.of("unattributed")`. Ninguno fue error de colección (`rc == 2`) |
+| **GREEN** | `EXIT=0` — `3 passed` |
+| **Runtime harness** | **N/A justificado**: las tres ramas son decisiones del motor y su frontera de runtime —el `CHECK` de la tabla— es la unidad 4.7, que sí corre contra Postgres |
+| **Frontera de rollback** | Borrar los cuatro `await self._emit(...)` de `_record_intention`, `_fail_drive_fetch`, `_fail_unsupported` y `_fail_too_large`; nada más los referencia |
+
+**4.1 vive en `tests/support/drive_sync_doubles.py`, no en un archivo propio.** Las tareas dicen
+"vive en `tests/unit/.../doubles`"; ese directorio no existe. La convención vigente del repo es
+`tests/support/drive_sync_doubles.py`, que es exactamente donde el clusterE extrajo los otros cinco
+dobles y por el mismo motivo declarado ahí: dos copias de un doble son dos definiciones de "así se
+comporta la base", libres de divergir sin que nada lo note.
+
+**El doble es un VERIFICADOR, no un grabador.** `FakeEventLog.emit` levanta si la severidad no es la
+que declara `EVENT_SEVERITY` o si el payload lleva una clave que `EVENT_PAYLOAD_KEYS` no declara
+para ese código. Es la respuesta al punto 1 del brief: en producción **nada** obliga a las 27 sedes
+a leer el mapa, y no puede obligarlas (ver desviación 2). El borde por donde pasan todos los eventos
+de todos los tests del motor, sí.
+
+**4.3 es la ganancia neta más barata y no se diluyó.** Tiene test propio y assertea las **dos**
+mitades: que emite `unattributed` con severidad `warning` y sin `collection_id`, **y** que sigue sin
+escribir fila de estado. Un emisor que de paso escribiera estado convertiría un archivo ajeno al
+corpus en uno pendiente de despacho, que es peor que el agujero que se está tapando.
+
+### 4.4 — las 25 sedes, por familia
+
+| | |
+|---|---|
+| **Comando dirigido** | mismo archivo; 18 tests nuevos |
+| **RED observado** | `EXIT=1` — `18 failed, 3 passed`, todos por aserción o por `ValueError` de desempaque sobre `log.of(...)` vacío |
+| **GREEN** | `EXIT=0` — `21 passed` |
+| **Runtime harness** | **N/A justificado**: son 25 decisiones del motor contra dobles; la mitad que necesita base real es 4.7 |
+| **Frontera de rollback** | `DRIVE_SYNC_EVENT_LOG_ENABLED=false` apaga las 27 sedes en caliente sin tocar el schema |
+
+**Sedes resueltas por nombre de símbolo, y ninguna cita por número de línea.** Se insertaron ~27
+bloques en un archivo de 1582 líneas, así que toda cita por línea que estuviera debajo quedó
+corrida. El re-grep posterior encontró **una** cita viva rancia (ver desviación 1) y las de
+`design.md`, que ya estaban declaradas como no normativas por el propio spec ("los puntos de emisión
+MUST resolverse por nombre de símbolo, MUST NOT por número de línea").
+
+**Las dos sedes dobles de §0.3, verificadas contra el árbol y con test propio cada una**:
+`test_discovered_feed_is_emitted_from_both_of_its_two_call_sites` y
+`test_a_trashed_file_emits_removed_in_drive_from_its_own_branch`.
+
+**Los tres veredictos salen de UNA función.** `_apply_removed_verdict` deriva el código del
+veredicto (`"removed_in_drive" if verdict.cuts_content else "access_lost"`, y `undetermined` en su
+rama propia) en vez de tener tres sedes: el docstring de esa función ya decía "act on the three-way
+verdict, and on exactly one of the three".
+
+### 4.5 + 4.6 — pureza del módulo de decisiones y correlación por corrida
+
+| | |
+|---|---|
+| **Comando dirigido** | mismo archivo |
+| **RED** | **No hubo RED por aserción**, y se declara: la instrumentación de 4.5/4.6 llegó después de que las sedes ya emitían, así que los tests pasaron al escribirse. El rojo se produjo **por mutación**, que en este repo es el estándar más fuerte (ver tabla de mutantes) |
+| **GREEN** | `EXIT=0` — `26 passed` |
+| **Runtime harness** | **N/A justificado**: 4.5 es una propiedad de AUSENCIA (el módulo puro no tiene efectos) y 4.6 cuenta escrituras contra eventos, las dos observables con dobles |
+| **Frontera de rollback** | borrar los cuatro tests; no tocan producción |
+
+**4.5 se verifica con un escaneo de fuente, y es a propósito.** "Estas funciones no tienen efectos"
+es una ausencia, y ninguna llamada en runtime la puede demostrar: un doble que quedara vacío después
+de invocarlas probaría que **esa** llamada no emitió, no que la función no puede. Lo que sí se
+verifica es que el módulo no menciona el vocabulario ni el puerto y no tiene una sola `async def`
+por donde un `await` pudiera entrar.
+
+**4.6 cuenta contra las escrituras REALES del repositorio, no contra un número escrito a mano.** Un
+literal sería mi creencia sobre cuántas transiciones hay, y lo que el test tiene que cazar es
+justamente una sede de la que me olvidé. Para eso `FakeSyncRepository` acumula ahora **cada**
+`upsert_file_state` en `self.upserts`: `file_states` es un dict, así que dos transiciones del mismo
+archivo en un tick dejaban una sola entrada y contar sobre él habría sido contar archivos.
+
+### 4.7 — el rollback, contra Postgres real
+
+| | |
+|---|---|
+| **Comando dirigido** | `KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_drive_sync_event_rollback.py -v --no-cov` |
+| **Resultado exacto** | `2 passed, 1 warning in 8.65s` — **0 skipped** |
+| **Runtime harness** | Postgres real por testcontainers (`pgvector/pgvector:pg16`), `alembic upgrade head`, y los **dos roles** reales: `mobeats_drive_sync` escribe la bitácora, `mobeats_app` escribe el estado y lee |
+| **Frontera de rollback** | borrar el archivo; no toca producción |
+
+**El primer intento pasaba por la razón equivocada, y lo delató un mutante que sobrevivió.** La
+versión inicial envenenaba **todos** los códigos. `run_initial_sync` emite `folder_listing` **antes**
+de listar, así que esa primera emisión reventaba, el listado nunca corría, y la fila de estado
+quedaba intacta **porque nadie la había tocado**: el test pasaba idéntico con el emisor puesto
+DESPUÉS de la escritura. El assert de anti-vacuidad que yo había escrito (`assert log.attempted`)
+también pasaba trivialmente, con `["folder_listing"]` adentro. Envenenando **sólo**
+`discovered_initial` el motor llega hasta la transición y la pregunta vuelve a ser la del spec; el
+assert pasó a ser `assert "discovered_initial" in log.attempted`.
+
+Va con su **control**: el mismo escenario sin veneno escribe la fila **y** el evento. Sin él, "la
+fila no cambió" sería compatible con un escenario que nunca podía cambiarla.
+
+### 4.8 — la palanca y las dos cotas de página
+
+| | |
+|---|---|
+| **Comando dirigido** | `uv run pytest tests/unit/test_settings_drive_sync_event_log.py -q --no-cov` |
+| **Resultado exacto** | `EXIT=0` — `3 passed` |
+| **Runtime harness** | **N/A justificado**: son settings; su frontera de runtime es el emisor, cubierto por `test_disabled_event_log_writes_no_rows_and_the_run_still_succeeds` |
+| **Frontera de rollback** | borrar las tres settings y el parámetro `event_log_enabled`; el emisor queda siempre prendido |
+
+Lo que el test fija **no** es el valor por defecto —eso sería copiar la línea de arriba— sino que el
+**nombre de la variable de entorno funciona** (un `DRIVE_SYNC_EVENTLOG_ENABLED` mal escrito en un
+manifiesto deja la palanca inerte para siempre, sin error de arranque) y que el default de página
+**no puede pasarse de su propio techo**, que son dos settings y nada las ata.
+
+### 4.9 + 4.10 — el resumen de corrida y SFV-002
+
+| | |
+|---|---|
+| **Comando dirigido** | `uv run pytest tests/unit/test_drive_sync_worker.py -q --no-cov` |
+| **RED observado** | `EXIT=1` — `15 failed, 6 passed`; entre ellos `TypeError: _FakeRuntime.run_initial() missing 1 required keyword-only argument: 'run_id'` y los seis tests nuevos fallando por `runtime.recorded` inexistente |
+| **GREEN** | `EXIT=0` — `21 passed` |
+| **Runtime harness** | **N/A justificado en esta capa**: `_FakeRuntime` es el doble del cron por diseño del archivo (el motor real se ejerce en `test_sync_drive_corpus.py`). La escritura real de `drive_sync_runs` con el rol de barrido la cubre el clúster 3 (`test_drive_sync_event_log_rls.py`) |
+| **Frontera de rollback** | quitar los cuatro `await _record(...)` de `run_drive_sync` y el de `initial_sync`; la bitácora de archivos no depende de ellos |
+
+**El `run_id` lo acuña el BARRIDO, no el motor**, y `run_corpus`/`run_initial` lo reciben como
+keyword obligatorio. Es la única forma de que la fila `failed` de una corrida que explotó nombre la
+misma corrida que sí emitió eventos: acuñarlo después del fallo daría un id que ningún evento lleva.
+
+**Los contadores de una corrida `failed` son cero, y eso es una semántica declarada, no una
+medición.** El motor levantó antes de devolverlos. Lo que la fila sí afirma es que la corrida ocurrió
+y cómo terminó — y como el `run_id` se acuñó en el barrido, los eventos que alcanzó a emitir están a
+una consulta.
+
+**SFV-002 con un `except` POR CONSULTA.** Un `except` único alrededor de las dos no cumple el
+requirement: dejaría de correr el barrido por un fallo que no lo toca. Y `corpora` queda ligada
+antes del `try` porque el `return` la lee: sin eso, degradar produce un `UnboundLocalError`, que es
+un fallo distinto disfrazado del mismo. El test que lo fija mata los dos mutantes.
+
+---
+
+## Ronda de mutación — 8 mutantes, 8 muertos **por aserción** (`rc == 1`)
+
+Backup re-tomado inmediatamente antes de cada ronda, revert con `cp` (nunca `git checkout --`), y
+hash verificado **las dos veces**: antes de mutar y después de revertir. Un mutante que muere por
+error de colección sale con `rc == 2` y no prueba nada; los ocho salieron con `rc == 1`.
+
+| # | Mutante | Test que lo mata | rc |
+|---|---|---|---|
+| M1 | se borra la **segunda** sede de `discovered_feed` | `test_every_state_transition_has_its_file_event` | 1 |
+| M2 | el emisor ignora `DRIVE_SYNC_EVENT_LOG_ENABLED` | `test_disabled_event_log_writes_no_rows_and_the_run_still_succeeds` | 1 |
+| M3 | el módulo puro menciona el vocabulario | `test_pure_transition_functions_emit_no_events` | 1 |
+| M4 | una sede escribe `severity="info"` a mano | `test_terminal_failure_events_carry_the_severity_the_vocabulary_declares` | 1 |
+| M5 | el `run_id` se acuña por evento y no por corrida | `test_all_events_of_a_tick_share_the_same_run_correlation` | 1 |
+| M6 | el descubrimiento inicial emite un evento por archivo | `test_initial_discovery_emits_events_in_batches` | 1 |
+| R1 | el emisor queda **después** del `upsert_file_state` | `test_file_event_failure_rolls_back_the_state_transition` | 1 |
+| R2 | el emisor se envuelve en `try/except` | idem | 1 |
+
+**R1 sobrevivió la primera vez.** Es el hallazgo más informativo del clúster y está explicado arriba
+en 4.7. La mutación se corrió **al final**, contra el código que se embarca.
+
+---
+
+## Desviaciones del diseño, del spec, de las tareas y del brief — declaradas
+
+1. **`_record_initial_intention` ya no existe, y el spec lo nombraba normativamente.** El pie 2 de
+   `retencion-sin-limite` exige un `INSERT` multi-fila por lote; decidir-y-escribir en la misma
+   función hacía imposible juntar la página antes de emitir. Quedó partido en
+   `_plan_initial_intention` (decide, no escribe) y `_write_initial_intentions` (emite el lote y
+   **después** escribe las filas). Se corrigió la cita en
+   `specs/drive-sync/spec.md` y en la tabla §0.2 de `tasks.md`, con nota declarada en el spec. Las
+   citas de `design.md` son por **número de línea** y el propio spec ya las declara no normativas.
+
+2. **El spec pide "la misma transacción" y EL ÁRBOL NO LA PUEDE DAR.** Esta es la contradicción
+   central del clúster y no se resolvió en silencio. Cada método de `PostgresDriveSyncRepository` y
+   de `PostgresDriveSyncEventLogRepository` abre su propia transacción con `engine.begin()`; no
+   existe ninguna unidad de trabajo compartida que el motor pueda sostener, y construirla es un
+   refactor de quince métodos que ninguna tarea de este ciclo pide. Lo implementado es la forma más
+   fuerte que el árbol admite: **cada sede emite ANTES de escribir su transición**, sin
+   `try/except`. Eso satisface **palabra por palabra** el escenario que el spec enuncia
+   (`la fila de estado queda exactamente como estaba`) y la propiedad "ninguna transición sin su
+   evento". La dirección que **no** queda cubierta es la contraria —un evento persistido cuya
+   transición después falla—, y es la mitad barata: ahí el log afirma de más, no de menos. D9 existe
+   contra la amnesia, no contra el exceso. **Decisión para el orquestador**: o se relaja el texto del
+   spec a "el evento se escribe antes que su transición, sin `except`", o se abre una unidad de
+   trabajo para una unidad de trabajo compartida.
+
+3. **El MUST bidireccional del spec contradice su propio vocabulario de 25 códigos.** "MUST NOT
+   existir ... ni un evento persistido sin su transición" es falso por construcción para al menos
+   nueve códigos que el mismo spec enumera: `unattributed` (cuyo requirement propio exige
+   explícitamente **no** escribir estado), `budget_starved` (no tiene ni archivo), `cursor_held`, los
+   cuatro de la familia Carpeta, `tombstoned_skipped` y `cut_deferred_in_flight`. `TRANSITION_CODES`
+   en el test nombra los doce códigos que **sí** acompañan una escritura, y el invariante se fija
+   sobre ese conjunto.
+
+4. **Los eventos de CARPETA se emiten DESPUÉS de su escritura de estado**, al revés que los de
+   archivo. `listando` es un callejón sin salida salvo que algo escriba la vuelta, así que un emisor
+   que corriera primero y fallara dejaría la carpeta ahí —el defecto de SFV-001, reintroducido para
+   proteger el log—. Los estados de carpeta no son transiciones de `drive_file_state`, así que nada
+   de D9 los cubre. La tabla §0.2 ya decía "tras `set_folder_sync_state`".
+
+5. **Ninguna sede necesitó una clave de payload que `EVENT_PAYLOAD_KEYS` no declare** (punto 2 del
+   brief). Una omisión sí: `discovered_feed` desde `_route_tracked_file` llevaría sólo `file_name` si
+   no se le pasara el `DriveFile`. Se resolvió cambiando la firma a
+   `_route_tracked_file(existing, attribution, file)` —el llamador ya lo tenía— en vez de emitir un
+   payload incompleto. Lo mismo con `_free_name(state, name)` en lugar de `(collection_id, name)`:
+   `name_collision` necesita `org_id` y `file_id`, que la firma vieja no tenía.
+
+6. **`event_log` es un parámetro REQUERIDO del caso de uso, sin default.** Un no-op por omisión sería
+   exactamente la vía de olvido silencioso que D9 existe para cerrar; la palanca es una decisión
+   configurada que alguien puede leer de un entorno, no una omisión en un call site que nadie mira.
+   Consecuencia: los cuatro sitios de integración que construyen el caso de uso a mano pasan un
+   `FakeEventLog()`.
+
+7. **El escritor de la bitácora corre con el motor de barrido, no con el de aplicación, y eso ACOPLA
+   dos cosas que D25 había separado.** `mobeats_app` sólo tiene `SELECT` sobre las dos tablas (D10),
+   así que el único rol capaz de escribir es `mobeats_drive_sync` — o sea que
+   `DRIVE_SYNC_DATABASE_URL`, que hasta hoy sólo condicionaba el **cron**, ahora condiciona también
+   la bitácora del job `initial_sync`. Sin ese DSN el log **se apaga a sí mismo, ruidosamente** (un
+   `logger.warning` por motor construido) en vez de fallar cada escritura con un error de permisos
+   que abortaría transiciones reales. **Esto merece decisión explícita del usuario.**
+
+8. **Los timestamps del resumen de corrida salen del reloj del PROCESO, no del servidor.** El
+   docstring del adapter prefiere `now()` del servidor para `started_at`, y esa preferencia es
+   correcta para una fila escrita al empezar; ésta se escribe al **terminar**, así que un `now()` de
+   servidor reportaría una corrida que empezó cuando terminó. Un solo reloj de proceso para los dos
+   extremos es internamente consistente, y la cronología autoritativa de la bitácora sigue siendo
+   `occurred_at` (D11).
+
+9. **`_record` (la escritura del resumen) es el ÚNICO `try/except` de este clúster**, y la asimetría
+   es el punto. D9 prohíbe tragarse el fallo de un evento de archivo porque ese evento es la
+   evidencia de una transición; esta fila no es evidencia de nada —resume una corrida cuyos eventos
+   ya son durables—, y dejar que aborte el tick significaría que un contador deshace trabajo que ya
+   salió bien.
+
+10. **Los tests de emisión viven en `tests/unit/test_drive_sync_event_emission.py`**, archivo nuevo,
+    y no dentro de `test_sync_drive_corpus.py` como sugiere el comando dirigido de la unidad B. Son
+    25 códigos en 27 sedes; meterlos en un archivo de 1579 líneas haría irrevisable tanto este diff
+    como el siguiente que toque cualquiera de los dos. Es el mismo criterio con el que el clusterE
+    extrajo `test_drive_file_state_machine.py`. **El comando dirigido de la unidad B hay que
+    ampliarlo** con este archivo, `test_settings_drive_sync_event_log.py` y
+    `tests/integration/test_drive_sync_event_rollback.py`.
+
+---
+
+## Riesgo residual, dicho explícitamente
+
+- **`source_id` en el evento y la FK compuesta a `sources`.** Los eventos llevan
+  `state.source_id`, y `drive_sync_file_events` tiene `FOREIGN KEY (source_id, org_id) REFERENCES
+  sources(id, org_id)`. Hoy es seguro porque ADR-021 es soft-delete-only y la fila nunca desaparece.
+  Si algún día un purgado físico borra filas de `sources`, un evento sobre esa fuente violaría la FK
+  y —por D9— abortaría la transición que lo acompaña. No es un defecto de este clúster; es una
+  dependencia que conviene que esté escrita.
+- **`_emit` no valida que el payload sean claves declaradas.** Lo valida el doble, en todos los
+  tests del motor. En producción no hay guarda, por la misma razón por la que no hay validación de
+  código: cualquier validación en Python dejaría inalcanzable el pie del `CHECK`. Lo que la base sí
+  acota es el ancho del `message` y el conjunto de códigos.
+
+## Lo que este lote **no** verifica
+
+- **El endpoint no existe todavía**: `drive_sync_event_page_size` / `_max` se declararon acá (tarea
+  4.8) pero quien los valida con Pydantic es el clúster 5.
+- **La suite completa NO se corrió**: va una sola vez por cambio, en el clúster 8.
+- **`_ProductionRuntime` no tiene test propio.** Su cableado —que el log use el motor de barrido— es
+  composición pura y el archivo lo declara como tal desde el clusterF; lo que sí está testeado es la
+  política (`run_drive_sync` / `initial_sync`) contra `_FakeRuntime`.
+
+## Estado
+
+**10 de 10 unidades del clúster 4 completas.** Checkpoint del orquestador: el clúster 4 dependía de
+1, 2 y 3, y bloquea al 5 (el endpoint ya tiene qué leer) y al 6.

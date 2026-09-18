@@ -75,7 +75,7 @@ claves de payload declaradas, y que los mapas no tengan claves sobrantes.
 
 | Código | Símbolo | Rama |
 |---|---|---|
-| `discovered_initial` | `_record_initial_intention` | escritura de intención del listado inicial |
+| `discovered_initial` | `_write_initial_intentions` | escritura de intención del listado inicial, **por lote** |
 | `discovered_feed` | `_record_intention` **y** `_route_tracked_file` | archivo nuevo del feed / camino ordinario de un archivo ya trackeado (**dos sedes**, ver 0.3) |
 | `unattributed` | `_record_intention` | `attribution is None` con `existing is None` |
 | `tombstoned_skipped` | `_route_tracked_file` | `existing.state not in LIVE_STATES` |
@@ -211,32 +211,32 @@ no es normativa en ningún artefacto.
 
 **Checkpoint del orquestador al cerrar el clúster.**
 
-- [ ] 4.1 RED: doble de `DriveSyncEventLogPort` que acumula `(code, payload keys)`, reusable por los
+- [x] 4.1 RED: doble de `DriveSyncEventLogPort` que acumula `(code, payload keys)`, reusable por los
       tests del motor. *Hecho*: vive en `tests/unit/.../doubles`, no duplicado por archivo.
-- [ ] 4.2 RED→GREEN: `test_each_terminal_failure_branch_emits_its_own_event_code` — `_fail_drive_fetch`,
+- [x] 4.2 RED→GREEN: `test_each_terminal_failure_branch_emits_its_own_event_code` — `_fail_drive_fetch`,
       `_fail_unsupported`, `_fail_too_large` con tres códigos distintos. *Hecho*: mutante que devuelve
       el mismo código en dos ramas, rojo por aserción.
-- [ ] 4.3 RED→GREEN: `test_unattributed_file_emits_its_own_event` — `_record_intention`, rama
+- [x] 4.3 RED→GREEN: `test_unattributed_file_emits_its_own_event` — `_record_intention`, rama
       `attribution is None`, severidad `warning`, **sin escribir fila de estado**. Es la ganancia neta
       más barata del ciclo: hoy ese caso no deja traza.
-- [ ] 4.4 GREEN: las 25 sedes de la tabla 0.2, **una unidad de edición por familia** (Descubrimiento,
+- [x] 4.4 GREEN: las 25 sedes de la tabla 0.2, **una unidad de edición por familia** (Descubrimiento,
       Carpeta, Despacho, Gobierno, Fallo terminal, Chunks). *Hecho*: cada familia con su assert de
       código y de claves de payload; las dos sedes dobles de 0.3 cubiertas por test propio.
-- [ ] 4.5 RED→GREEN: `test_pure_transition_functions_emit_no_events` — `drive_file_transitions.py`
+- [x] 4.5 RED→GREEN: `test_pure_transition_functions_emit_no_events` — `drive_file_transitions.py`
       sigue **sin cambios** y sin efectos; la emisión ocurre en el llamador.
-- [ ] 4.6 RED→GREEN: `test_every_state_transition_has_its_file_event` (N transiciones ⇒ N eventos) y
+- [x] 4.6 RED→GREEN: `test_every_state_transition_has_its_file_event` (N transiciones ⇒ N eventos) y
       `test_all_events_of_a_tick_share_the_same_run_correlation` (`run_id` único por tick).
-- [ ] 4.7 RED→GREEN (integración): `test_file_event_failure_rolls_back_the_state_transition` —
+- [x] 4.7 RED→GREEN (integración): `test_file_event_failure_rolls_back_the_state_transition` —
       código fuera del `CHECK` inyectado; la fila de estado queda **exactamente como estaba**.
       *Hecho*: mutante que mueve el `INSERT` a otra transacción **o** lo envuelve en `try/except`,
       rojo por aserción.
-- [ ] 4.8 RED→GREEN: `DRIVE_SYNC_EVENT_LOG_ENABLED` (default `true`) y
+- [x] 4.8 RED→GREEN: `DRIVE_SYNC_EVENT_LOG_ENABLED` (default `true`) y
       `drive_sync_event_page_size`/`_max` en `api/settings.py`;
       `test_disabled_event_log_writes_no_rows_and_the_run_still_succeeds`.
-- [ ] 4.9 RED→GREEN: `record_run` por corpus y por rescate inicial desde `sync_drive.py`, en su
+- [x] 4.9 RED→GREEN: `record_run` por corpus y por rescate inicial desde `sync_drive.py`, en su
       **propia** transacción al final; `test_run_row_reports_the_number_of_events_emitted`
       (columna `events_emitted`, la primera medición de volumen del repo).
-- [ ] 4.10 RED→GREEN (SFV-002): ligar `corpora: list[tuple[str, str]] = []` **antes** del `try` y un
+- [x] 4.10 RED→GREEN (SFV-002): ligar `corpora: list[tuple[str, str]] = []` **antes** del `try` y un
       `except` **por consulta**; `test_sweep_continues_when_listing_pending_initial_syncs_raises` y
       `test_sweep_returns_failed_without_propagating_when_listing_corpora_raises`. *Hecho*: el
       segundo mata **dos** mutantes (quitar el `except`, quitar la inicialización ⇒ `UnboundLocalError`).
