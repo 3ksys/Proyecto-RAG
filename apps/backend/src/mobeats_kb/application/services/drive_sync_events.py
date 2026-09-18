@@ -1,0 +1,204 @@
+"""The CLOSED vocabulary of Drive sync events, and the guard that keeps it closed.
+
+drive-sync-event-log, design D2 / D13. Spec requirement:
+`vocabulario-cerrado-de-eventos-verificado-en-tres-capas`.
+
+This module is the SINGLE OWNER of the code set. Three other mechanisms mirror it
+and each one is independent by design (D2):
+
+  1. this module's import-time guard (below) — a code with no severity or no
+     declared payload keys makes the process fail to start;
+  2. `CHECK (code IN (...))` in `drive_sync_file_events` — adding a code demands
+     a migration, which is a virtue for a vocabulary that wants to be stable;
+  3. `tests/unit/lib/driveSyncEventsWireContract.test.ts` — reads THIS file and
+     asserts exact set equality against the `DriveSyncEventCode` union of
+     `types/api.ts`, the same instrument as `usersWireContract.test.ts`;
+  4. `Record<DriveSyncEventCode, string>` in `lib/driveSyncEventCopy.ts` —
+     omitting one copy key is a compile error.
+
+IDENTIFIERS ARE ENGLISH snake_case, COPY IS SPANISH
+---------------------------------------------------
+Same rule `lib/syncStatus.ts` already states: the wire identifier is English and
+the Spanish is the ACCESSIBLE LABEL, never the serialized value. The Spanish copy
+lives in the frontend, not here. `collections.drive_sync_state` uses Spanish
+values and that is DECLARED DRIFT (spec, Q4) — it MUST NOT be cited as precedent.
+
+THE GUARD COMPARES AGAINST THE LIST, NEVER AGAINST AN INTEGER
+--------------------------------------------------------------
+There is deliberately no `len(EVENT_CODES) == 25` anywhere. D13's own heading
+said "24 codes" while its table enumerated 25, and a guard wired to that integer
+would have failed against CORRECT code: the natural reaction to that red is to
+delete a code rather than fix the number. What the guard checks instead is
+COHERENCE BETWEEN THE MAPS — every code declared on both sides, no leftover keys,
+no duplicates. That property stays true when a legitimate 26th code is added and
+false exactly when the vocabulary degrades.
+"""
+
+from __future__ import annotations
+
+from typing import Final, Literal
+
+Severity = Literal["info", "warning", "error"]
+
+#: The closed set, in the family order of the spec table. The tuple (not a set)
+#: is what makes the order reviewable in a diff and reusable verbatim by the
+#: migration's `CHECK` and by the cross-language contract test.
+EVENT_CODES: tuple[str, ...] = (
+    # Descubrimiento
+    "discovered_initial",
+    "discovered_feed",
+    "unattributed",
+    "tombstoned_skipped",
+    # Carpeta
+    "folder_listing",
+    "folder_active",
+    "folder_listing_failed",
+    "folder_deferred_lock",
+    # Despacho
+    "dispatched",
+    "skipped_same_hash",
+    "repoint_failed",
+    "name_collision",
+    "budget_starved",
+    # Gobierno
+    "suspended",
+    "lifted",
+    "removed_in_drive",
+    "access_lost",
+    "undetermined",
+    "cursor_held",
+    "cut_deferred_in_flight",
+    # Fallo terminal
+    "fetch_failed",
+    "export_unsupported",
+    "too_large",
+    # Chunks
+    "chunks_archived",
+    "chunks_purged",
+)
+
+#: Row width is bounded BY DECLARATION because retention is unlimited (D3): with
+#: no purge what hurts is `bytes x rows`, not rows. The emitter truncates to this
+#: length and the table repeats it as a `CHECK` — belt and braces, because the
+#: emitter is the one that can be bypassed by a future call site.
+MESSAGE_MAX_LENGTH: Final[int] = 2000
+
+#: How loud each code is. `unattributed` is a WARNING and `access_lost` an ERROR
+#: on purpose: the first one is today's silent hole (a file under no linked
+#: folder leaves no trace at all) and the second one is the operator's cue that a
+#: document stopped being reachable, not a routine transition.
+EVENT_SEVERITY: dict[str, Severity] = {
+    # Descubrimiento
+    "discovered_initial": "info",
+    "discovered_feed": "info",
+    "unattributed": "warning",
+    "tombstoned_skipped": "info",
+    # Carpeta
+    "folder_listing": "info",
+    "folder_active": "info",
+    "folder_listing_failed": "error",
+    "folder_deferred_lock": "info",
+    # Despacho
+    "dispatched": "info",
+    "skipped_same_hash": "info",
+    "repoint_failed": "warning",
+    "name_collision": "warning",
+    "budget_starved": "warning",
+    # Gobierno
+    "suspended": "warning",
+    "lifted": "info",
+    "removed_in_drive": "warning",
+    "access_lost": "error",
+    "undetermined": "warning",
+    "cursor_held": "info",
+    "cut_deferred_in_flight": "info",
+    # Fallo terminal
+    "fetch_failed": "error",
+    "export_unsupported": "error",
+    "too_large": "error",
+    # Chunks
+    "chunks_archived": "info",
+    "chunks_purged": "info",
+}
+
+#: The payload keys each code MAY carry, and NOTHING ELSE (spec:
+#: "el payload MUST limitarse a claves declaradas por código").
+#:
+#: These are the EXTRA facts only. `org_id`, `run_id`, `collection_id`,
+#: `file_id`, `source_id`, `code`, `severity` and `occurred_at` are COLUMNS of
+#: `drive_sync_file_events`, so repeating them in the jsonb would pay for the
+#: same fact twice on every row of a table with unlimited retention.
+#:
+#: An EMPTY frozenset is a real declaration, not an omission: it says "the
+#: columns and the message already carry everything this code knows". The guard
+#: below distinguishes the two cases because it tests key PRESENCE in the map.
+#:
+#: File content and full exception tracebacks are forbidden by the same spec
+#: clause; what survives of an error is the truncated `message`.
+EVENT_PAYLOAD_KEYS: dict[str, frozenset[str]] = {
+    # Descubrimiento
+    "discovered_initial": frozenset({"file_name", "mime_type"}),
+    "discovered_feed": frozenset({"file_name", "mime_type"}),
+    "unattributed": frozenset({"file_name", "parents"}),
+    "tombstoned_skipped": frozenset({"state"}),
+    # Carpeta
+    "folder_listing": frozenset({"folder_id"}),
+    "folder_active": frozenset({"folder_id", "listed"}),
+    "folder_listing_failed": frozenset({"folder_id"}),
+    "folder_deferred_lock": frozenset({"attempts"}),
+    # Despacho
+    "dispatched": frozenset({"file_name", "content_hash"}),
+    "skipped_same_hash": frozenset({"content_hash"}),
+    "repoint_failed": frozenset(),
+    "name_collision": frozenset({"requested_name", "final_name"}),
+    "budget_starved": frozenset({"corpora_in_tick"}),
+    # Gobierno
+    "suspended": frozenset({"from_collection_id", "to_collection_id"}),
+    "lifted": frozenset({"to_collection_id"}),
+    "removed_in_drive": frozenset(),
+    "access_lost": frozenset(),
+    "undetermined": frozenset(),
+    "cursor_held": frozenset({"drive_id"}),
+    "cut_deferred_in_flight": frozenset({"reason"}),
+    # Fallo terminal
+    "fetch_failed": frozenset(),
+    "export_unsupported": frozenset({"mime_type"}),
+    "too_large": frozenset({"size", "limit"}),
+    # Chunks
+    "chunks_archived": frozenset({"archived"}),
+    "chunks_purged": frozenset({"purged"}),
+}
+
+
+# ---------------------------------------------------------------------------
+# Import-time guard (D2, foot 1) — fail LOUDLY, at import, naming the code.
+#
+# Modelled on `api/schemas/sources.py`, whose guard raises when the state machine
+# grows a live state nobody projected. The alternative there was a `.get()`
+# quietly publishing a lie; the alternative HERE is an event row whose severity
+# defaults to something nobody chose, or a copy key dangling off an identifier no
+# branch emits.
+#
+# Three checks, none of them a count:
+#   - duplicates, because `set()` swallows them and would make the next two pass;
+#   - codes with no declaration, in either map;
+#   - keys in either map that the code list does not have.
+# ---------------------------------------------------------------------------
+
+_DUPLICATED = sorted({code for code in EVENT_CODES if EVENT_CODES.count(code) > 1})
+if _DUPLICATED:  # pragma: no cover - guarded by a unit test
+    raise RuntimeError(f"drive sync event codes listed more than once: {_DUPLICATED}")
+
+_UNDECLARED = sorted(
+    (set(EVENT_CODES) - set(EVENT_SEVERITY)) | (set(EVENT_CODES) - set(EVENT_PAYLOAD_KEYS))
+)
+if _UNDECLARED:  # pragma: no cover - guarded by a unit test
+    raise RuntimeError(
+        f"drive sync event codes with no severity/payload declaration: {_UNDECLARED}"
+    )
+
+_UNKNOWN = sorted(
+    (set(EVENT_SEVERITY) - set(EVENT_CODES)) | (set(EVENT_PAYLOAD_KEYS) - set(EVENT_CODES))
+)
+if _UNKNOWN:  # pragma: no cover - guarded by a unit test
+    raise RuntimeError(f"drive sync event declarations for codes that do not exist: {_UNKNOWN}")

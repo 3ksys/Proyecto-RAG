@@ -125,14 +125,14 @@ no es normativa en ningún artefacto.
 
 **Checkpoint del orquestador al cerrar el clúster.** Bloquea a los clústeres 2, 3 y 4.
 
-- [ ] 1.1 RED: `test_event_vocabulary_import_guard_rejects_a_code_without_severity` — `monkeypatch`
+- [x] 1.1 RED: `test_event_vocabulary_import_guard_rejects_a_code_without_severity` — `monkeypatch`
       sobre `EVENT_SEVERITY` + `importlib.reload`, espera `RuntimeError` nombrando el código.
       *Hecho*: el test falla porque el módulo no existe.
-- [ ] 1.2 GREEN: crear `application/services/drive_sync_events.py` con `EVENT_CODES` (25),
+- [x] 1.2 GREEN: crear `application/services/drive_sync_events.py` con `EVENT_CODES` (25),
       `EVENT_SEVERITY`, `EVENT_PAYLOAD_KEYS` y el guard de import-time calcado de
       `api/schemas/sources.py:97-102`. *Hecho*: 1.1 verde; el guard compara **contra la lista**, no
       contra un entero literal.
-- [ ] 1.3 RED→GREEN: test que el guard también rechaza un código sin claves de payload declaradas y
+- [x] 1.3 RED→GREEN: test que el guard también rechaza un código sin claves de payload declaradas y
       una clave sobrante en cualquiera de los dos mapas. *Hecho*: dos aserciones, dos rojos vistos.
 - [ ] 1.4 Agregar `DriveSyncEventCode`, `DriveSyncEvent` y `DriveSyncEventPage` a
       `apps/frontend/types/api.ts` (espejo manual declarado). *Hecho*: `npm run typecheck` verde.
