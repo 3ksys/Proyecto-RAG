@@ -281,3 +281,154 @@ La **suite completa NO se corrió**: va una sola vez por cambio, en el clúster 
 
 **11 de 11 unidades del clúster 2 completas.** Checkpoint del orquestador: el clúster 2 bloqueaba a
 los clústeres 3 y 4, y queda desbloqueado.
+
+---
+
+# Clúster 3 — Puerto, repositorio y lectura keyset
+
+**Alcance de este lote**: **Clúster 3** completo (3.1 – 3.7). Ningún otro clúster tocado.
+**Docker**: server **28.1.1** (verificado por el orquestador). Todo lo de integración corrió con
+`KB_REQUIRE_INTEGRATION=1`, o sea que **un salteo habría sido un fallo**; ninguna corrida reportó
+skips.
+**Ninguna salida de runner fue pipeada**: todas se redirigieron a archivo y se leyó el exit code
+real.
+**Tres unidades de trabajo, tres commits**: `9e4c0c2` (puerto + cursor), `5b442fe` (emisor),
+`3eb16bb` (lectura keyset).
+
+## Unidades y evidencia
+
+### 3.1 + 3.4 — El puerto y el cursor opaco · commit `9e4c0c2`
+
+| | |
+|---|---|
+| **Comando dirigido** | `uv run pytest tests/unit/test_drive_sync_event_log_port.py --no-cov -q` |
+| **RED observado** | `EXIT=2` — `ModuleNotFoundError: No module named 'mobeats_kb.ports.drive_sync_event_log_port'`. Es el rojo de "el módulo todavía no existe", el único caso en que un `rc=2` es la señal buscada; los mutantes de abajo murieron con `rc=1` |
+| **GREEN** | `EXIT=0` — `24 passed in 4.18s` |
+| **Runtime harness** | **N/A justificado**: el módulo es un contrato abstracto más dos funciones puras (`encode_cursor`/`decode_cursor`). No abre conexión, no toca red y no tiene frontera de runtime propia. Su frontera real —que el cursor decodificado navegue el índice— se ejerce en 3.5 contra Postgres real |
+| **Frontera de rollback** | Borrar `apps/backend/src/mobeats_kb/ports/drive_sync_event_log_port.py` y `apps/backend/tests/unit/test_drive_sync_event_log_port.py`. Al momento del commit nada del árbol los importaba |
+
+### 3.2 + 3.3 — El emisor: un `INSERT` por lote y el truncado · commit `5b442fe`
+
+| | |
+|---|---|
+| **Comando dirigido** | `uv run pytest tests/unit/adapters/test_drive_sync_event_log_repository.py --no-cov -q` |
+| **RED observado** | `EXIT=2` — `ModuleNotFoundError: No module named 'mobeats_kb.infrastructure.persistence.postgres.drive_sync_event_log_repository'` |
+| **GREEN** | `EXIT=0` — `7 passed in 2.87s` |
+| **Runtime harness** | Sí, y en el mismo clúster: `test_the_emitted_batch_and_its_run_summary_persist_under_the_real_roles` escribe con el rol `mobeats_drive_sync` real contra Postgres real y lee con el rol de app. Cubre que el lote persiste bajo la policy y que el truncado del emisor es lo que impide que el `CHECK (length(message) <= 2000)` voltee la transacción entera |
+| **Frontera de rollback** | Borrar el adapter y su test de unidad. `list_events` quedó como `NotImplementedError` hasta el commit siguiente, a propósito: escribir la lectura sin su rojo previo habría sido TDD de mentira |
+
+### 3.5 + 3.6 + 3.7 — La lectura keyset · commit `3eb16bb`
+
+| | |
+|---|---|
+| **Comando dirigido** | `KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_drive_sync_event_log_listing.py --no-cov -q` |
+| **RED observado** | `EXIT=1` — `7 failed`, todos con `NotImplementedError` en `drive_sync_event_log_repository.py:230`. **0 skipped**: el contenedor arrancó (12,84 s) |
+| **GREEN** | `EXIT=0` — `8 passed, 0 skipped` en 11,87 s (7 al momento del GREEN, más el test que agregó la ronda de mutación) |
+| **Runtime harness** | Es el harness: dos roles reales (`mobeats_drive_sync` escribe, `mobeats_app` lee), RLS activa, los tres índices reales y `touch_file_state` moviendo una columna de OTRA tabla |
+| **Frontera de rollback** | Revertir `3eb16bb` deja el adapter con `emit`/`record_run` vivos y `list_events` sin implementar. No toca ningún otro archivo |
+
+## Ronda de mutación — cinco mutantes muertos, y **el prescrito por 3.5 sobrevivió**
+
+Backup re-tomado **inmediatamente antes de cada ronda** y verificado por `md5sum` antes de mutar y
+después de revertir; revertido siempre con `cp`, nunca con `git checkout --`. Cada reemplazo llevó
+`assert` sobre el match (un `.replace()` que no matchea se ve igual que uno exitoso).
+
+| Mutante | Test que murió | Cómo murió |
+|---|---|---|
+| A — `decode_cursor` degrada: el `except` del base64 devuelve un cursor por defecto | `test_a_malformed_cursor_raises_instead_of_restarting_the_listing[not-base64]`, `[not-utf8]` y `test_the_decoder_has_no_branch_that_swallows_a_failure` | `rc=1`, `3 failed, 21 passed`, `assert not True` |
+| B1 — `emit` hace una ida y vuelta por archivo | `test_initial_discovery_emits_events_in_batches` | `rc=1`, `AssertionError: the batch produced 200 INSERTs instead of one` |
+| B2 — se saca el truncado del emisor | `test_event_message_is_truncated_to_the_declared_maximum` | `rc=1`, `assert 2500 == 2000` |
+| C2 — `seq` fuera del **predicado** (`occurred_at < :before_at`) | `test_keyset_page_boundary_...`, `test_the_page_is_ordered_newest_first_across_the_boundary` y el test nuevo | `rc=1`, `3 failed, 5 passed`, `Right contains one more item: 'orden-0'` — la tercera fila se pierde |
+| D — `ORDER BY` por `last_seen_at` (el mutante que nombra el design) | `test_event_log_order_does_not_follow_last_seen_at` | `rc=1`, `assert ['viejo', 'nuevo', 'medio'] == ['nuevo', 'medio', 'viejo']` |
+| E — se cae el filtro por `file_id` | `test_drive_sync_events_can_be_filtered_by_file_id` | `rc=1`, `assert ['otro', 'mirado', ...] == ['mirado'] * 3` |
+
+### Sobreviviente C1 — `seq` fuera del `ORDER BY`, y **el código estaba bien por accidente del plan**
+
+La tarea 3.5 pedía dos mutantes y **el primero sobrevivió** a los siete tests originales: `rc=0`,
+`7 passed`. Medido con `EXPLAIN`, no razonado:
+
+    Limit
+      ->  Index Scan using ix_drive_sync_file_events_listing on drive_sync_file_events
+            Index Cond: ((org_id = (NULLIF(current_setting('app.current_org_id', true), ''))::uuid)
+                         AND (collection_id = '...'::uuid))
+
+El listado sin filtro lo contesta `ix_drive_sync_file_events_listing`, **cuya cuarta clave es
+`seq DESC`**, así que las filas empatadas vuelven ordenadas por el desempate aunque la consulta no
+lo pida. Verificado también el orden devuelto bajo el mutante: `[('p-2', 3), ('p-1', 2), ('p-0', 1)]`.
+
+O sea: la propiedad se cumplía **por el plan, no por el código**, y Postgres no garantiza nada sobre
+el orden de filas empatadas. Cualquier plan que no camine ese índice —un `Sort` después de un seq
+scan cuando la tabla crezca, un filtro distinto, un índice que alguien cambie— vuelve el borde
+arbitrario **en silencio**.
+
+El test que lo mata es nuevo y no estaba en las tareas:
+`test_the_page_boundary_holds_when_the_filter_changes_the_plan`. Lee el mismo lote empatado **a
+través del filtro por archivo**, que lo contesta el OTRO índice —`(org_id, file_id,
+occurred_at DESC)`, **sin `seq`**—. Ahí el mutante muere por aserción con el síntoma exacto que D4
+le atribuye al `OFFSET`:
+
+    AssertionError: the tied batch did not survive the boundary under this plan:
+    ['discovered_feed', 'dispatched', 'discovered_feed']
+
+Una fila duplicada y otra perdida. **Un mutante que sobrevive es más informativo que uno que
+muere**: destapó que el verificador prescrito medía el índice, no la consulta.
+
+## Gates de este lote
+
+| Gate | Resultado |
+|---|---|
+| `uv run ruff check src tests` | `All checks passed!` (`RC=0`) |
+| `uv run ruff format --check src tests` | `RC=0` — `422 files already formatted` |
+| `uv run mypy src` | `Success: no issues found in 199 source files` |
+| `uv run lint-imports` | `Contracts: 3 kept, 0 broken` |
+| Set dirigido backend (10 módulos: los dos nuevos, los dos RLS de sync, repositorio de sync, worker, vocabulario, cabeza de alembic y el guard de imports), con `KB_REQUIRE_INTEGRATION=1` | `EXIT=0` — **114 passed**, **0 skipped** |
+| Guards transversales del frontend (`token-ledger`, `text-field`, `no-hardcoded-colors`, `no-light-mode-tokens`, `no-viewport-height-in-app-shell-pages`, `native-control-themed-background`, + el contrato de wire del clúster 1) | `EXIT=0` — `Test Files 7 passed (7)`, `Tests 35 passed (35)` |
+
+La **suite completa NO se corrió**: va una sola vez por cambio, en el clúster 8.
+
+## Desviaciones del diseño, de las tareas y del brief, declaradas
+
+1. **`list_events` lleva `org_id`, que la firma de `design.md` no tiene.** El sketch del design es
+   `list_events(*, collection_id, limit, before)`. El adapter **es dueño de su transacción** y tiene
+   que nombrar el tenant con `set_config('app.current_org_id', ..., true)`, igual que los quince
+   métodos de `DriveSyncRepositoryPort`. Sin `org_id` en la firma, "¿alguien seteó el GUC?" vuelve a
+   ser una convención que cada llamador tiene que recordar.
+2. **`list_events` lleva `file_id`**, que el design dejaba fuera del alcance mínimo (Q3) y el spec
+   exige. **Gana el spec**, como indicó el brief. Beneficio colateral no previsto: es el filtro el
+   que expuso al sobreviviente C1, porque cambia el plan.
+3. **La severidad viaja en `DriveSyncEvent` en vez de derivarse de `EVENT_SEVERITY` en el emisor.**
+   Considerado y descartado: `ports/` está **debajo** de `application/` en el contrato de capas y no
+   puede importar el vocabulario, y —más importante— un emisor que buscara la severidad por código
+   levantaría `KeyError` ante un código desconocido, dejando **inalcanzable** el `CHECK` de la tabla
+   que es el mecanismo del rollback de la transición (tarea 4.7). El adapter tampoco valida el
+   código, por la misma razón. **Consecuencia para el clúster 4**: las 25 sedes deben construir el
+   evento con `severity=EVENT_SEVERITY[code]`, y no hay guarda que lo obligue.
+4. **`DriveSyncEventPage.events` es una tupla, no una lista.** El puerto entrega proyecciones
+   inmutables como el resto del repo; el serializador de la API la recorre igual.
+5. **`test_initial_discovery_emits_events_in_batches` vive en unidad, no en integración.** La
+   propiedad es "UNA sentencia con N tuplas": una base real no la puede mostrar —200 filas llegan
+   igual desde una sentencia o desde doscientas— así que un contenedor contestaría "las filas están"
+   a una pregunta sobre **cómo** llegaron. La otra mitad (que el motor llame a `emit` por lote y no
+   por archivo) es del clúster 4.
+6. **Se agregaron cuatro tests que las tareas no pedían**, cada uno con mutante propio o con una
+   propiedad que ningún otro test cubría: el borde bajo el plan del filtro (mata a C1), el alcance
+   por colección (mata al mutante que borra el `WHERE`), `next_cursor is None` al agotar la página, y
+   la persistencia bajo los roles reales (que es el harness de runtime de 3.2/3.3).
+
+## Lo que este lote **no** verifica, dicho explícitamente
+
+- **Nadie llama todavía a este puerto.** La emisión desde el motor y `record_run` por corrida son el
+  clúster 4; el endpoint que traduce `InvalidEventCursor` a **422** y valida el techo de `limit` es
+  el clúster 5. Lo verificado acá es que el adapter **puede** escribir y leer con los roles reales.
+- **`InvalidEventCursor` ⇒ 422 no está probado**: no hay endpoint todavía. Lo que sí está probado es
+  que `decode_cursor` **levanta** y no degrada, que es la mitad que el clúster 5 no podría arreglar.
+- **El techo de `limit` no vive acá**: lo valida Pydantic en el endpoint (D4). `list_events` pide
+  `limit + 1` y confía en el schema, igual que el resto de los repositorios del repo.
+- **`drive_sync_runs` sólo se ejerce con `kind='initial'` y `outcome='ok'`.** El resto de los
+  `CHECK` de esa tabla los cubre el clúster 4, que es quien produce corridas `failed`,
+  `skipped_locked` y `deferred`.
+
+## Estado
+
+**7 de 7 unidades del clúster 3 completas.** Checkpoint del orquestador: el clúster 3 bloqueaba al
+clúster 4 (emisión desde el motor) y al 5 (endpoint), y los dos quedan desbloqueados.

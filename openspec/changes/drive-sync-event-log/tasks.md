@@ -190,20 +190,20 @@ no es normativa en ningún artefacto.
 
 **Checkpoint del orquestador al cerrar el clúster.**
 
-- [ ] 3.1 RED→GREEN: `ports/drive_sync_event_log_port.py` con `emit(Sequence[...])`, `record_run` y
+- [x] 3.1 RED→GREEN: `ports/drive_sync_event_log_port.py` con `emit(Sequence[...])`, `record_run` y
       `list_events(collection_id, limit, before)`. *Hecho*: firma tal cual el contrato de `design.md`.
-- [ ] 3.2 RED→GREEN: `test_initial_discovery_emits_events_in_batches` — `emit` escribe **un `INSERT`
+- [x] 3.2 RED→GREEN: `test_initial_discovery_emits_events_in_batches` — `emit` escribe **un `INSERT`
       multi-fila por lote**, nunca un round-trip por archivo.
-- [ ] 3.3 RED→GREEN: `test_event_message_is_truncated_to_the_declared_maximum` — truncado a 2000 en
+- [x] 3.3 RED→GREEN: `test_event_message_is_truncated_to_the_declared_maximum` — truncado a 2000 en
       el emisor, con `CHECK` en la base como segunda línea.
-- [ ] 3.4 RED→GREEN: codificación/decodificación del cursor opaco `(occurred_at, seq)`; cursor
+- [x] 3.4 RED→GREEN: codificación/decodificación del cursor opaco `(occurred_at, seq)`; cursor
       malformado **levanta**, nunca degrada a "desde el principio".
-- [ ] 3.5 RED→GREEN: `test_keyset_page_boundary_neither_duplicates_nor_drops_rows_sharing_a_timestamp`
+- [x] 3.5 RED→GREEN: `test_keyset_page_boundary_neither_duplicates_nor_drops_rows_sharing_a_timestamp`
       — 3 filas del mismo lote (mismo `occurred_at`), `limit=2`. *Hecho*: mutante que saca `seq` del
       `ORDER BY` **y** el que lo saca del predicado, los dos rojos por aserción.
-- [ ] 3.6 RED→GREEN: `test_event_log_order_does_not_follow_last_seen_at` — `touch_file_state` sobre
+- [x] 3.6 RED→GREEN: `test_event_log_order_does_not_follow_last_seen_at` — `touch_file_state` sobre
       la fila más vieja **no** reordena el listado (integración; con un doble no se vería).
-- [ ] 3.7 RED→GREEN: filtro opcional por `file_id` en `list_events`
+- [x] 3.7 RED→GREEN: filtro opcional por `file_id` en `list_events`
       (`test_drive_sync_events_can_be_filtered_by_file_id`). **Nota**: el spec lo exige; `design.md`
       lo dejaba fuera de alcance mínimo (Q3). Gana el spec.
 
