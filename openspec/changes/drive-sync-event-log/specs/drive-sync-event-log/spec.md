@@ -1,0 +1,430 @@
+# Spec: drive-sync-event-log
+
+> **Capability nueva.** No existe spec previo, así que este archivo es un **spec completo**, no un
+> delta. Base: `openspec/changes/drive-sync-event-log/proposal.md` y `design.md` (D1..D16).
+>
+> **Nota de tamaño — desviación declarada.** El skill `sdd-spec` fija un techo de 650 palabras.
+> Se excede a propósito: `openspec/config.yaml` §rules.specs exige Given/When/Then y que cada spec
+> mapee a al menos un caso de prueba, y el carril es Grande. La convención del repo gana sobre el
+> techo genérico del skill. Mismo criterio que `design.md` declaró para su propio techo.
+
+## Purpose
+
+Define la **bitácora de sincronización de Drive**: un log **append-only dentro de la aplicación**
+—historia y diagnóstico a la vez, no una vista derivada del estado actual— con vocabulario cerrado,
+emisión desde el motor de sync, lectura paginada por keyset y pantalla de administración.
+
+Encuadre cerrado por el usuario y **no reabrible**: retención **sin límite**, las dos filas de un
+archivo que falla y después se recupera, y **cero claves de permiso nuevas**.
+
+## Requirements
+
+### Requirement: vocabulario-cerrado-de-eventos-verificado-en-tres-capas
+
+El conjunto de códigos de evento MUST ser **cerrado** y vivir en un solo módulo dueño
+(`application/services/drive_sync_events.py`). Los identificadores MUST ir en **inglés
+snake_case** —regla vigente del repo: el identificador de cable va en inglés y el español es la
+etiqueta accesible (`lib/syncStatus.ts`)—, y el copy en español MUST vivir en el frontend.
+
+El conjunto v1 MUST tener **exactamente 25 códigos**, agrupados por familia con su severidad:
+
+| Familia | Códigos (severidad) |
+|---|---|
+| Descubrimiento | `discovered_initial` (info), `discovered_feed` (info), `unattributed` (**warning**), `tombstoned_skipped` (info) |
+| Carpeta | `folder_listing` (info), `folder_active` (info), `folder_listing_failed` (error), `folder_deferred_lock` (info) |
+| Despacho | `dispatched` (info), `skipped_same_hash` (info), `repoint_failed` (warning), `name_collision` (warning), `budget_starved` (warning) |
+| Gobierno | `suspended` (warning), `lifted` (info), `removed_in_drive` (warning), `access_lost` (**error**), `undetermined` (warning), `cursor_held` (info), `cut_deferred_in_flight` (info) |
+| Fallo terminal | `fetch_failed` (error), `export_unsupported` (error), `too_large` (error) |
+| Chunks | `chunks_archived` (info), `chunks_purged` (info) |
+
+Una pareja código↔copy **MUST NOT poder degradar en silencio**. Los cuatro mecanismos son
+independientes y cada uno MUST existir por separado:
+
+1. **Guard de import-time en Python**: un código sin severidad declarada o sin sus claves de payload
+   declaradas MUST hacer que el módulo **no importe** (`RuntimeError`), o sea que el proceso no
+   arranca.
+2. **`CHECK (code IN (...))` en Postgres**: un `INSERT` con un código fuera del conjunto MUST fallar.
+   Agregar un código MUST exigir una migración.
+3. **Test de contrato cruzado**: un test de vitest MUST leer el módulo Python, extraer los códigos y
+   assertear **igualdad exacta de conjuntos** contra la unión TypeScript. Agregar un código sólo en
+   Python MUST poner el test en rojo. El test MUST incluir además una aserción **anti-vacuidad** —
+   que su parser reconoce códigos reales y descarta la prosa—, siguiendo
+   `usersWireContract.test.ts:test_the_parser_is_not_vacuous`.
+4. **`Record<DriveSyncEventCode, string>` en TypeScript**: omitir una clave de copy MUST ser error de
+   compilación.
+
+Un `Record<>` solo **MUST NOT** considerarse suficiente: protege únicamente que ningún valor ya
+presente en la unión TS quede sin copy, y no la mitad que ya falló en este repo —que un código
+agregado en Python llegue a la unión—, porque `types/api.ts` se mantiene a mano.
+
+#### Scenario: un código sin severidad declarada impide importar el módulo
+
+- **GIVEN** el módulo del vocabulario con un código presente en la lista y ausente del mapa de severidad
+- **WHEN** se importa el módulo
+- **THEN** levanta `RuntimeError` nombrando el código indeclarado
+- _Verificación pytest:_ `test_event_vocabulary_import_guard_rejects_a_code_without_severity` — **a crear**
+
+#### Scenario: un código fuera del conjunto no se puede insertar
+
+- **GIVEN** la migración aplicada
+- **WHEN** se intenta insertar una fila de evento con `code = 'not_a_real_code'`
+- **THEN** Postgres rechaza el `INSERT` por violación del `CHECK`
+- _Verificación pytest:_ `test_file_event_check_constraint_rejects_an_unknown_code` — **a crear**
+
+#### Scenario: la unión TypeScript es exactamente igual al conjunto de Python
+
+- **GIVEN** el módulo Python del vocabulario y la unión `DriveSyncEventCode` de `types/api.ts`
+- **WHEN** el test de contrato compara los dos conjuntos
+- **THEN** son exactamente iguales, sin sobrantes de ningún lado
+- **AND** el test falla si se agrega un código sólo en Python
+- _Verificación vitest:_ `test_drive_sync_event_codes_match_the_python_vocabulary_exactly` — **a crear**
+
+#### Scenario: el parser del test de contrato no es vacuo
+
+- **GIVEN** un fragmento con códigos reales y prosa que los menciona
+- **WHEN** el parser del test de contrato lo procesa
+- **THEN** reconoce los códigos reales y descarta la prosa
+- _Verificación vitest:_ `test_drive_sync_event_contract_parser_is_not_vacuous` — **a crear**
+  (espeja `test_the_parser_is_not_vacuous`, vivo en `usersWireContract.test.ts`)
+
+#### Scenario: omitir una clave del copy no compila
+
+- **GIVEN** el `Record<DriveSyncEventCode, string>` con una clave borrada
+- **WHEN** corre el typecheck del frontend
+- **THEN** falla
+- _Verificación:_ **el typecheck es el verificador**, no un test de vitest — un `Record` incompleto es
+  un error de compilación y un test de runtime no lo vería porque los tipos se borran al compilar
+
+---
+
+### Requirement: el-evento-y-la-transicion-se-escriben-en-la-misma-transaccion
+
+El `INSERT` de un evento de archivo MUST ocurrir **dentro de la misma transacción** que escribe la
+transición de estado que ese evento describe, con el **mismo rol** y el **mismo GUC de org**.
+
+La consecuencia es la propiedad normativa y se enuncia en las dos direcciones: **MUST NOT** existir
+una transición de estado persistida sin su evento, ni un evento persistido sin su transición.
+
+El emisor **MUST NOT** envolverse en `try/except` que trague el fallo: un log que pierde eventos
+justo cuando algo anda mal reintroduce el mecanismo de olvido que esta capability existe para quitar,
+y lo hace de la forma más cara —silenciosa—. Si el `INSERT` del evento falla, la transición MUST
+abortar con él.
+
+El emisor **MUST NOT** usar una conexión o transacción distinta de la del motor: dos transacciones
+significan que el log y el estado **pueden discrepar**.
+
+La palanca de disponibilidad MUST ser un **flag de configuración** (`DRIVE_SYNC_EVENT_LOG_ENABLED`,
+default habilitado) que convierte al emisor en no-op, no un `except`. Con el flag apagado la corrida
+MUST terminar normalmente y MUST NOT escribir ninguna fila de bitácora.
+
+La fila de **resumen de corrida** MUST ir en su propia transacción, al final de la corrida: resume,
+no forma parte de ninguna transición.
+
+#### Scenario: si el evento no se puede escribir, la transición tampoco persiste
+
+- **GIVEN** un emisor al que se le inyecta un código fuera del `CHECK`
+- **WHEN** el motor procesa un archivo que cambiaría de estado
+- **THEN** la transacción aborta y la fila de estado queda **exactamente como estaba**
+- **AND** no queda ninguna fila de evento para ese archivo
+- _Verificación pytest:_ `test_file_event_failure_rolls_back_the_state_transition` — **a crear**
+
+#### Scenario: ninguna transición queda sin su evento
+
+- **GIVEN** una corrida que produce N transiciones de estado
+- **WHEN** termina la corrida
+- **THEN** existen exactamente N eventos de archivo correlacionados con esas transiciones
+- _Verificación pytest:_ `test_every_state_transition_has_its_file_event` — **a crear**
+
+#### Scenario: con el flag apagado la corrida termina bien y no escribe nada
+
+- **GIVEN** `DRIVE_SYNC_EVENT_LOG_ENABLED=false`
+- **WHEN** corre una sincronización que normalmente emitiría eventos
+- **THEN** la corrida termina con resultado `ok` y las tablas de bitácora quedan en cero filas
+- _Verificación pytest:_ `test_disabled_event_log_writes_no_rows_and_the_run_still_succeeds` — **a crear**
+
+---
+
+### Requirement: la-bitacora-es-append-only-por-privilegio-no-por-convencion
+
+Que la bitácora sea append-only MUST estar garantizado por **privilegios de base de datos**, no por
+convención de código: **a ningún rol** se le MUST otorgar `UPDATE` ni `DELETE` sobre las tablas de
+bitácora.
+
+Los grants MUST ser **asimétricos**: el rol de barrido recibe `INSERT` (y el `SELECT` que necesitan
+sus propios contadores), y el rol de aplicación recibe **sólo** `SELECT`. La API **MUST NOT** escribir
+nunca en la bitácora: la bitácora es la voz del motor.
+
+Aflojar esto MUST exigir una migración explícita y auditable.
+
+#### Scenario: nadie puede editar ni borrar una fila de bitácora
+
+- **GIVEN** las migraciones aplicadas y una fila de evento sembrada
+- **WHEN** se intenta `UPDATE` y `DELETE` sobre ella con el rol de aplicación y con el rol de barrido
+- **THEN** las cuatro operaciones fallan por privilegios insuficientes
+- _Verificación pytest:_ `test_event_log_tables_grant_no_update_or_delete_to_any_role` — **a crear**
+
+#### Scenario: el rol de aplicación no puede insertar
+
+- **GIVEN** una conexión con el rol de aplicación y el GUC de org puesto
+- **WHEN** intenta `INSERT` en la tabla de eventos de archivo
+- **THEN** falla por privilegios insuficientes
+- _Verificación pytest:_ `test_app_role_cannot_insert_into_the_event_log` — **a crear**
+
+---
+
+### Requirement: el-eje-cronologico-es-el-timestamp-propio-del-evento
+
+El orden de la bitácora MUST ser el **timestamp propio del evento**, escrito por la base al
+insertar, con un desempate monótono por fila.
+
+`last_seen_at` de la tabla de estado por archivo **MUST NOT** usarse como eje cronológico ni como
+criterio de orden del listado: además de "cuándo lo vimos" es la **clave de justicia del despacho**
+(`ORDER BY last_seen_at`) y el motor la mueve *sin que pase nada*, así que ordenar por ella
+produciría una cronología que miente.
+
+#### Scenario: tocar last_seen_at no reordena la bitácora
+
+- **GIVEN** tres eventos de archivo escritos en un orden conocido
+- **WHEN** el motor mueve `last_seen_at` de la fila de estado del evento más viejo
+- **THEN** el listado devuelve exactamente el mismo orden que antes
+- _Verificación pytest:_ `test_event_log_order_does_not_follow_last_seen_at` — **a crear**
+  (mata al mutante que cambia el `ORDER BY`; con un doble no se vería)
+
+---
+
+### Requirement: un-archivo-sin-atribucion-deja-traza
+
+Un archivo que vive en la unidad de Drive pero **fuera de toda carpeta vinculada** MUST emitir un
+evento `unattributed`, con severidad **warning**.
+
+Hoy ese caso **no deja ninguna traza**: `sync_drive_corpus.py:_record_intention` retorna sin escribir
+estado, sin loggear y sin fallar, así que el archivo desaparece sin que nadie pueda saberlo. Que el
+caso "no es un error" **MUST NOT** seguir significando "no es observable".
+
+El evento `unattributed` MUST poder existir **sin `collection_id`** —justamente porque no hay
+colección a la que atribuirlo— y eso MUST NOT romper ninguna FK ni ninguna política de aislamiento.
+
+#### Scenario: un archivo fuera de toda carpeta vinculada emite unattributed
+
+- **GIVEN** un feed con un archivo que no cae bajo ninguna carpeta vinculada
+- **WHEN** el motor lo procesa
+- **THEN** emite exactamente un evento `unattributed` con severidad `warning`
+- **AND** sigue sin escribir fila de estado para ese archivo
+- _Verificación pytest:_ `test_unattributed_file_emits_its_own_event` — **a crear**
+  (mata al mutante que quita la emisión en `_record_intention`)
+
+#### Scenario: el evento sin colección persiste igual
+
+- **GIVEN** un evento `unattributed` sin `collection_id`
+- **WHEN** se inserta bajo el GUC de su org
+- **THEN** persiste y es legible por el listado de esa org
+- _Verificación pytest:_ `test_unattributed_event_persists_without_a_collection` — **a crear**
+
+---
+
+### Requirement: retencion-sin-limite-con-ancho-acotado-y-senal-de-deterioro
+
+La retención MUST ser **sin límite**: la bitácora conserva todo el historial y **MUST NOT** existir
+purga automática, TTL ni borrado programado. Es decisión del usuario y no se reabre acá.
+
+Lo que la hace sostenible es normativo:
+
+1. El **ancho de fila** MUST estar acotado: el mensaje MUST truncarse a un máximo declarado y el
+   payload MUST limitarse a claves declaradas por código. **MUST NOT** guardarse contenido de
+   archivo ni trazas de excepción completas. Con retención infinita lo que importa no es la cantidad
+   de filas sino **bytes × filas**.
+2. La escritura del descubrimiento inicial MUST ser **por lote** —un `INSERT` multi-fila— y
+   **MUST NOT** hacer un round-trip por archivo: el listado inicial emite N eventos con N = tamaño de
+   la carpeta.
+3. La corrida MUST registrar **cuántos eventos emitió**, porque hoy nadie midió una carpeta real y esa
+   es la primera medición de volumen que este repo va a tener.
+4. La tabla MUST quedar **particionable después** (todo índice de listado incluye el eje cronológico),
+   y **MUST NOT** particionarse en este ciclo.
+
+#### Scenario: un mensaje largo se guarda truncado, no completo
+
+- **GIVEN** un fallo cuyo mensaje excede el máximo declarado
+- **WHEN** se emite su evento
+- **THEN** el mensaje persistido tiene exactamente la longitud máxima
+- _Verificación pytest:_ `test_event_message_is_truncated_to_the_declared_maximum` — **a crear**
+
+#### Scenario: el descubrimiento inicial escribe en un solo round-trip por lote
+
+- **GIVEN** un listado inicial con 200 archivos
+- **WHEN** el motor emite sus eventos
+- **THEN** el puerto de emisión se invoca por lotes, no una vez por archivo
+- _Verificación pytest:_ `test_initial_discovery_emits_events_in_batches` — **a crear**
+
+#### Scenario: la corrida reporta cuántos eventos emitió
+
+- **GIVEN** una corrida que emitió N eventos
+- **WHEN** termina y escribe su fila de resumen
+- **THEN** esa fila reporta N
+- _Verificación pytest:_ `test_run_row_reports_the_number_of_events_emitted` — **a crear**
+
+---
+
+### Requirement: la-pantalla-es-una-sola-tabla-de-eventos-de-archivo
+
+La pantalla de bitácora MUST ser **una sola tabla de eventos de archivo**, con un **encabezado de
+"última corrida"** como contexto. El usuario pidió ver qué archivos se sincronizaron OK y cuáles
+fallaron: pidió **archivos**, no corridas. El resumen de corrida es contexto, **MUST NOT** ser el
+contenido de la tabla ni una segunda tabla de igual jerarquía.
+
+La tabla MUST mostrar, por evento: momento, archivo, colección, código traducido a español,
+severidad y mensaje cuando exista. La severidad MUST distinguirse por algo más que el color.
+
+Cuando un archivo falla y después se recupera, la tabla MUST mostrar **las dos filas**: es un log, no
+una lista de problemas abiertos.
+
+La pantalla MUST ser de **lectura pura**: **MUST NOT** tener mutaciones.
+
+El contenido de mensaje y payload MUST renderizarse como texto por React; **MUST NOT** usarse
+`dangerouslySetInnerHTML` en esta pantalla, porque incluye nombres de archivo de Drive, que son
+entrada de un tercero.
+
+#### Scenario: un archivo que falló y se recuperó muestra sus dos filas
+
+- **GIVEN** un archivo con un evento de fallo y otro posterior de éxito
+- **WHEN** se renderiza la tabla
+- **THEN** existen las dos filas, la de fallo y la de éxito, en orden cronológico descendente
+- _Verificación vitest:_ `test_drive_sync_log_shows_both_the_failure_and_the_recovery_rows` — **a crear**
+
+#### Scenario: el encabezado de última corrida es contexto, no la tabla
+
+- **GIVEN** una respuesta con eventos y con el resumen de la última corrida
+- **WHEN** se renderiza la pantalla
+- **THEN** existe exactamente **una** `table` y el resumen de corrida se renderiza fuera de ella
+- _Verificación vitest:_ `test_drive_sync_log_renders_a_single_events_table_with_a_run_header` — **a crear**
+
+#### Scenario: la severidad no se comunica sólo por color
+
+- **GIVEN** eventos de severidad `info`, `warning` y `error`
+- **WHEN** se renderiza la tabla
+- **THEN** cada fila expone su severidad como texto accesible, no sólo como clase de color
+- _Verificación vitest:_ `test_drive_sync_log_severity_is_readable_without_colour` — **a crear**
+
+---
+
+### Requirement: la-frescura-es-por-polling-o-boton-nunca-por-navegacion-ni-onSuccess
+
+La actualización de la pantalla MUST provenir de **polling en intervalo** y de un **botón explícito**
+de actualizar. **MUST NOT** depender de navegar a la ruta ni de un `onSuccess` de nivel hook.
+
+Los dos modos de falla están medidos en este repo y por eso la prohibición es normativa: un `<Link>`
+a la URL en la que ya se está **no produce cambio de estado** (bug de "Nueva consulta", reportado dos
+veces), y el `onSuccess` de nivel hook de TanStack **sobrevive al desmontaje** (costó un CRITICAL).
+
+#### Scenario: estando en la pantalla, el paso del tiempo la refresca
+
+- **GIVEN** la pantalla montada con timers falsos
+- **WHEN** transcurre el intervalo de polling
+- **THEN** se dispara una request nueva de eventos
+- _Verificación vitest:_ `test_drive_sync_log_refetches_on_the_polling_interval` — **a crear**
+  (mata al mutante que quita el intervalo; un test sin timers falsos pasaría con y sin él)
+
+#### Scenario: el botón actualizar vuelve a pedir la primera página
+
+- **GIVEN** la pantalla mostrando una página
+- **WHEN** se hace click en "Actualizar"
+- **THEN** se dispara una request nueva
+- _Verificación vitest:_ `test_drive_sync_log_refresh_button_refetches` — **a crear**
+
+---
+
+### Requirement: la-pantalla-cumple-los-guards-transversales-del-frontend
+
+La pantalla nueva MUST cumplir los guards vigentes, y dos de ellos MUST tratarse explícitamente
+porque su modo de falla no es obvio:
+
+- **`native-control-themed-background`**: su escaneo es **textual**, así que cada `<input>`,
+  `<select>` o `<textarea>` MUST llevar una clase `bg-*` **incondicional en su propio tag**. Un `bg-*`
+  que venga de una constante compartida **es invisible para el guard**, y la pantalla lleva filtros.
+- **`no-viewport-height-in-app-shell-pages`**: la página MUST usar altura relativa al padre
+  (`min-h-full`) y **MUST NOT** declarar `min-h-screen`, `h-screen` ni altura derivada de `100vh`.
+
+Además: cero literales de color (`no-hardcoded-colors`, allowlist vacía), cero tokens de modo claro
+(`no-light-mode-tokens`), y todo token nuevo declarado (`token-ledger`).
+
+**Frontera de imports, dura**: `components/` y `app/` **MUST NOT** importar `lib/api/client.ts`,
+**ni siquiera type-only**. La llamada HTTP vive en el hook de `lib/api/`.
+
+#### Scenario: cada control nativo de la pantalla resuelve a un fondo temático explícito
+
+- **GIVEN** la pantalla con sus filtros
+- **WHEN** corre el guard de fondos de controles nativos
+- **THEN** pasa, y pasaría también si se borrara la constante compartida de estilos
+- _Verificación vitest:_ `test_every_native_form_control_resolves_to_an_explicit_themed_background`
+  (`native-control-themed-background.test.ts`) — test **EXISTENTE**, cubre la pantalla nueva sin
+  cambios
+
+#### Scenario: la página no declara su propia altura de viewport
+
+- **GIVEN** la página nueva bajo `app/(app)/`
+- **WHEN** corre el guard de altura de viewport
+- **THEN** pasa
+- _Verificación vitest:_ `test_no_app_shell_page_declares_its_own_viewport_height`
+  (`no-viewport-height-in-app-shell-pages.test.ts`) — test **EXISTENTE**
+
+#### Scenario: la pantalla no importa el cliente HTTP
+
+- **GIVEN** los archivos de la pantalla y sus componentes
+- **WHEN** se enumeran sus imports, incluidos los `import type`
+- **THEN** ninguno referencia `lib/api/client`
+- _Verificación vitest:_ `test_drive_sync_log_screen_does_not_import_the_http_client` — **a crear**
+
+---
+
+### Requirement: la-deuda-de-cobertura-de-useLinkFolder-se-paga-sin-mockear-el-hook
+
+`useLinkFolder` MUST tener test propio que **no mockee el hook**: MUST mockear el cliente HTTP y usar
+un `QueryClient` real con `invalidateQueries` observado.
+
+El test MUST assertear la URL, el método, el cuerpo y **las dos** invalidaciones con sus claves
+exactas. Mockear el hook hace que el test pase con la implementación correcta **y** con una que
+invierta las claves — que es exactamente la forma "el nombre del test es lo que miente" que este repo
+ya cazó tres veces.
+
+#### Scenario: el test falla si se invierten las dos claves de invalidación
+
+- **GIVEN** el hook con sus dos invalidaciones intercambiadas
+- **WHEN** corre el test
+- **THEN** falla
+- _Verificación vitest:_ `test_use_link_folder_invalidates_both_areas_and_area_detail_with_exact_keys` — **a crear**
+
+#### Scenario: el test assertea URL, método y cuerpo contra el cliente HTTP
+
+- **GIVEN** un cliente HTTP observado
+- **WHEN** se ejecuta la mutación
+- **THEN** se llamó a la ruta de vínculo de carpeta con método `PUT` y el cuerpo del link
+- _Verificación vitest:_ `test_use_link_folder_calls_the_link_route_with_put_and_the_drive_link` — **a crear**
+
+---
+
+## Bloque de reconciliación de vocabulario (para `sdd-tasks`)
+
+Cierra la **Q1** que `design.md` dejó abierta. El spec es autoritativo sobre los nombres.
+
+**Renombres: cero.** Los 25 identificadores de D13 se adoptan **tal cual**, sin cambios de forma ni
+de familia ni de severidad. `sdd-tasks` **MUST NOT** reconciliar ningún nombre.
+
+**Dos discrepancias del propio D13 contra su propia tabla**, reportadas en vez de acomodadas en
+silencio, y las dos load-bearing para el pie 1 del vocabulario (el guard de import-time cuenta y
+compara):
+
+| # | Discrepancia | Evidencia | Resolución del spec |
+|---|---|---|---|
+| **R1** | D13 se titula *"24 códigos"* y su tabla enumera **25** | Conteo por familia: 4 + 4 + 5 + 7 + 3 + 2 = 25 | El spec fija **25**. El título de D13 es el que está mal, no la tabla. Un guard que assertee `len(EVENT_CODES) == 24` fallaría |
+| **R2** | `undetermined` no tiene punto de emisión asignado | La familia Gobierno lista **7 códigos** y **6 puntos** (`_suspend`, `_lift_suspension`, `_apply_removed_verdict`, `_on_removed_signal`, `_drain`, `_defer_for_in_flight_job`) | Queda **sin resolver a propósito**. `sdd-tasks` MUST resolver su punto de emisión por **nombre de símbolo** contra el árbol y declararlo; adivinarlo produciría un código que nunca se emite, o sea un valor del conjunto cerrado sin ninguna rama que lo produzca |
+
+**Recordatorio de citación, heredado de D13**: los puntos de emisión de D13 están citados por
+**número de línea** y `sync_drive_corpus.py` crece al agregar las emisiones. `sdd-tasks` MUST
+re-resolverlos por nombre de símbolo.
+
+## Deriva declarada (Q4) — no se arregla en este ciclo
+
+`collections.drive_sync_state` usa valores en **español** (`pendiente`/`listando`/`activa`) mientras
+el resto del cable usa inglés snake_case. Es **deriva declarada**, no precedente: el vocabulario
+nuevo de esta capability va en inglés, y esa inconsistencia **MUST NOT** citarse como justificación
+para nombrar códigos en español. Arreglarla sería un cambio de datos sin beneficio para este ciclo y
+queda **fuera de alcance**.
