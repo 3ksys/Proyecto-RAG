@@ -1913,3 +1913,74 @@ tree are what carry the claim.
   of scope for this agent. `commit-guard` reports exactly that pair and nothing else. **They are the
   only thing standing between this branch and `review-start`** — `review-start` fills the tracked
   half of its target with ANY modified file, so they must be committed or stashed first.
+
+## 4.5-bis — la evidencia de mutacion de 4.5 CADUCO, y se re-corrio contra HEAD (2026-09-17)
+
+**La tabla de 4.5 de arriba queda como HISTORIA, no como evidencia vigente.** Corrio
+en `da932e3`, "al final, contra el codigo que se embarca", y despues la
+transaccion de correccion toco esos mismos archivos en **8 commits**. Los md5 ya
+no coinciden, asi que la falsabilidad que 4.5 probaba no era falsabilidad de lo
+que hoy se embarca. Es exactamente el modo de falla que la propia regla del repo
+nombra — *la evidencia de mutacion caduca* — y lo caro es que una tabla caducada
+se ve IGUAL que una vigente.
+
+Las rondas afectadas son 1, 2 y 3. **Las rondas 4 y 5 siguen vigentes sin
+repetirse**, y eso no es una suposicion: sus archivos tienen HOY el mismo md5 que
+la tabla de 4.5 registro — `api/schemas/sources.py` `ea615b45…` y
+`http_drive_adapter.py` `cc03b274…`. Mismo byte, misma evidencia.
+
+Las rondas 1 y 2 son las DOS fronteras de seguridad que 4.5 nombra: la guarda
+403/404 (2.31) y la decision de suspender (2.35).
+
+### Protocolo (identico al de 4.5, porque sus modos de falla son reales)
+
+- Backup **re-tomado inmediatamente antes de cada ronda** (`u3-r{n}.bak`), nunca
+  uno viejo: un `.bak` rancio destruye en silencio las ediciones intermedias.
+- Revert con `cp`, **jamas** `git checkout --`.
+- `md5sum` comparado **las dos veces**, antes de mutar y despues de revertir.
+- La mutacion se aplica **por indice de linea con `assert` sobre el match**: un
+  `.replace()` que no matchea se ve identico a uno exitoso.
+- Cada mutante se confirma muerto **POR ASERCION**. `pytest` sale con 2 en un
+  error de coleccion y con 1 en un fallo real, y `rc != 0` no los distingue; por
+  eso se cita el `AssertionError` de cada ronda, no el exit code.
+
+**Verde de partida** (mismo set, sin mutar): `94 passed` en 126,44 s, exit 0, con
+`KB_REQUIRE_INTEGRATION=1` y Docker 28.1.1 — o sea la integracion **corrio**, no
+se auto-salteo.
+
+### Resultado
+
+| # | Archivo (md5 HOY, antes = despues) | Mutacion | Set dirigido | Resultado |
+|---|---|---|---|---|
+| 1 | `drive_file_transitions.py` `d8e9f4b18c64fba3fa3ac0fcbc465390` | un 403 devuelve `GONE` en vez de `ACCESS_LOST` (`:127`) | `test_drive_file_state_machine.py` + `test_sync_status_projection.py` + `test_drive_suspension_lift_retrieval.py` | **muerto**, `3 failed, 46 passed`, exit 1 |
+| 2 | `drive_file_transitions.py` `d8e9f4b18c64fba3fa3ac0fcbc465390` | `should_suspend` devuelve siempre `False` | idem ronda 1 | **muerto**, `12 failed, 37 passed`, exit 1 |
+| 3 | `sync_drive_corpus.py` `cfc0cfbc0454855ba5bcf112966a35d5` | el levantado resuelve **con** el cache (`use_cache=True` en `:606`) | `test_sync_drive_corpus.py` + `test_drive_suspension_lift_retrieval.py` (+ `test_drive_file_state_machine.py`) | **muerto**, `2 failed, 46 passed` + `1 failed, 28 passed`, exit 1 |
+
+Cada uno murio por asercion, citada textual:
+
+1. `AssertionError: assert RemovedVerdict(name='gone', …) is RemovedVerdict(name='access_lost', …)`,
+   matando entre otros `test_drive_sync_403_deletes_nothing`.
+2. `AssertionError: el movimiento tiene que suspender, quedo 'ingested'`, y las
+   **tres** de `test_drive_suspension_lift_retrieval.py`, que son las de 4.2 contra
+   Postgres real.
+3. `AssertionError: el levantado se reingesta por el camino de siempre:
+   SyncRunResult(drained=0, dispatched=0)` en las dos integraciones, y
+   `AssertionError: assert 'ingested' == 'suspended'` en
+   `test_suspension_lift_re_resolves_ancestors_against_the_api_not_the_cache`, que
+   es el unit de 2.37.
+
+**Ningun mutante sobrevivio.** Las dos fronteras de seguridad vuelven a tener
+prueba de falsabilidad vigente contra el codigo que se embarca.
+
+Nota metodologica de la ronda 3: la primera corrida dio `2 failed` y no `3`, y
+por un momento parecio una perdida de cobertura respecto de 4.5. No lo era: el
+unit de 2.37 vive en `test_drive_file_state_machine.py`, que no estaba en el set
+de esa corrida. Se corrio ese archivo **con el mutante todavia puesto** (md5
+`931ff29b…` verificado en el momento) y murio. El hallazgo real es sobre el
+registro, no sobre el codigo: **una tabla de mutacion que no anota QUE SET
+corrio no es reproducible**, y la de 4.5 no lo anotaba. Esta si.
+
+**Limite de rollback**: esta seccion es solo registro. Ningun archivo de
+`src/` quedo modificado — `git status` vuelve limpio salvo los dos archivos
+declarados fuera de alcance (`openspec/metrics/sdd-cycle-times.jsonl` y el
+`verify-report.md` sin trackear).
