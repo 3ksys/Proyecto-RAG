@@ -46,8 +46,8 @@ transacción, una migración ni un contrato cruzado por la mitad.
 
 | Unit | Goal | Likely PR | Focused test command | Runtime harness | Rollback boundary |
 |---|---|---|---|---|---|
-| A | Vocabulario cerrado (py+ts+contrato) y migración con RLS/grants/drop | PR 1 | `uv run pytest tests/unit/application/test_drive_sync_events.py tests/integration/test_drive_sync_rls.py tests/integration/test_drive_sync_event_log_rls.py -m "not memory"` + `npm run test -- driveSyncEventsWireContract` + `npm run typecheck` | `docker version` ⇒ testcontainers con `KB_REQUIRE_INTEGRATION=1`; `alembic upgrade head` y `downgrade` sobre base real | `alembic downgrade` + borrar 3 archivos nuevos; nada los referencia todavía |
-| B | Puerto, repositorio y **todas** las emisiones del motor + SFV-002 | PR 2 | `uv run pytest tests/unit/application/test_sync_drive_corpus*.py tests/unit/infrastructure/test_sync_drive_worker.py tests/integration/test_drive_sync_event_log_repository.py -m "not memory"` | Corrida real del worker contra testcontainers, con `DRIVE_SYNC_EVENT_LOG_ENABLED` en `true` y en `false` | `DRIVE_SYNC_EVENT_LOG_ENABLED=false` apaga en caliente; revertir el adaptador no toca el schema |
+| A | Vocabulario cerrado (py+ts+contrato) y migración con RLS/grants/drop | PR 1 | `uv run pytest tests/unit/services/test_drive_sync_events.py tests/integration/test_drive_sync_rls.py tests/integration/test_drive_sync_event_log_rls.py -m "not memory"` + `npm run test -- driveSyncEventsWireContract` + `npm run typecheck` | `docker version` ⇒ testcontainers con `KB_REQUIRE_INTEGRATION=1`; `alembic upgrade head` y `downgrade` sobre base real | `alembic downgrade` + borrar 3 archivos nuevos; nada los referencia todavía |
+| B | Puerto, repositorio y **todas** las emisiones del motor + SFV-002 | PR 2 | `uv run pytest tests/unit/test_sync_drive_corpus.py tests/unit/test_drive_sync_worker.py tests/integration/test_drive_sync_event_log_repository.py -m "not memory"` | Corrida real del worker contra testcontainers, con `DRIVE_SYNC_EVENT_LOG_ENABLED` en `true` y en `false` | `DRIVE_SYNC_EVENT_LOG_ENABLED=false` apaga en caliente; revertir el adaptador no toca el schema |
 | C | Endpoint keyset + tipos y hook del frontend | PR 3 | `uv run pytest tests/integration/test_drive_sync_events_api.py -m "not memory"` + `npm run test -- useDriveSyncEvents` | `httpx` contra la app con dos orgs sembradas | Quitar el router de `api/main.py`; el hook queda sin consumidor |
 | D | Pantalla + entrada de menú + deuda de `useLinkFolder` + docstrings rancios | PR 4 | `npm run test -- DriveSyncEvents UserMenuClient useLinkFolder pagination native-control-themed-background no-viewport-height-in-app-shell-pages no-hardcoded-colors no-light-mode token-ledger` | Render de la pantalla con timers falsos (polling) y click real en el botón | Quitar el `<Link>` de `UserMenuClient.tsx` oculta la pantalla sin tocar backend |
 
@@ -336,7 +336,7 @@ piso de ~4 unidades, estas son las que lo completan.
       agregar `DELETE` al loop de grants. *Hecho*: cada mutante muere **por aserción** (`rc == 1`, no
       `rc == 2`), con la aserción citada.
 - [ ] 8.5 Mutación ronda B — **atomicidad log↔estado y guard del vocabulario**. Set dirigido
-      anotado: `tests/unit/application/test_drive_sync_events.py` +
+      anotado: `tests/unit/services/test_drive_sync_events.py` +
       `tests/integration/test_drive_sync_event_log_atomicity.py`. Mutantes: borrar el
       `raise RuntimeError`; envolver el emisor en `try/except`; mover el `INSERT` a otra transacción.
 - [ ] 8.6 Mutación ronda C — **borde del keyset y selección de código por rama**. Set dirigido
