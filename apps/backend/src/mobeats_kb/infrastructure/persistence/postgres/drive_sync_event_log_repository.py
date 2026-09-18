@@ -58,8 +58,10 @@ from mobeats_kb.ports.drive_sync_event_log_port import (
     DriveSyncEvent,
     DriveSyncEventLogPort,
     DriveSyncEventPage,
+    DriveSyncEventRecord,
     DriveSyncRun,
     EventCursor,
+    encode_cursor,
 )
 
 if TYPE_CHECKING:
@@ -107,6 +109,58 @@ _INSERT_RUN = sa.text(
          :error_code)
     """
 )
+
+
+#: The listing, written as four constants that are concatenated by
+#: ``list_events``. The composition is of MODULE CONSTANTS only — no caller
+#: value ever reaches the SQL text — and it exists because the two optional
+#: clauses would otherwise have to be expressed as
+#: ``(:param IS NULL OR ...)``, which hides the boundary from the planner and
+#: gives up ``ix_drive_sync_file_events_listing`` on the one query that must
+#: never degrade.
+_SELECT_EVENTS = (
+    "SELECT id::text AS id, seq, org_id::text AS org_id, run_id::text AS run_id, "
+    "collection_id::text AS collection_id, file_id, source_id::text AS source_id, "
+    "code, severity, occurred_at, message, payload "
+    "FROM drive_sync_file_events "
+    "WHERE collection_id = CAST(:collection_id AS uuid)"
+)
+
+_AND_FILE = " AND file_id = :file_id"
+
+#: The keyset boundary. A ROW comparison, not ``occurred_at < :before_at``: a
+#: whole batch shares the instant, so comparing the instant alone drops every
+#: sibling of the cursor row — the second page silently loses them.
+_AND_BEFORE = " AND (occurred_at, seq) < (:before_at, :before_seq)"
+
+#: ``seq`` is in the ORDER BY for the same reason it is in the predicate, and
+#: dropping it here is the subtler mutant: with tied instants the server is then
+#: free to return any order, so the row the cursor names is not the row the
+#: reader believes it named.
+_ORDER_BY_KEYSET = " ORDER BY occurred_at DESC, seq DESC LIMIT :limit"
+
+
+def _to_record(row: Any) -> DriveSyncEventRecord:
+    """One row of the listing as the port's projection.
+
+    ``payload`` arrives as JSON TEXT from asyncpg for an untyped ``jsonb``
+    column, so it is parsed here rather than handed to the caller as a string
+    that looks like a dict in a log line and is not one.
+    """
+    return DriveSyncEventRecord(
+        id=row.id,
+        seq=row.seq,
+        org_id=row.org_id,
+        run_id=row.run_id,
+        collection_id=row.collection_id,
+        file_id=row.file_id,
+        source_id=row.source_id,
+        code=row.code,
+        severity=row.severity,
+        occurred_at=row.occurred_at,
+        message=row.message,
+        payload=json.loads(row.payload) if isinstance(row.payload, str) else dict(row.payload),
+    )
 
 
 def _placeholder(column: str, index: int) -> str:
@@ -226,5 +280,43 @@ class PostgresDriveSyncEventLogRepository(DriveSyncEventLogPort):
         before: EventCursor | None = None,
         file_id: str | None = None,
     ) -> DriveSyncEventPage:
-        """The keyset page. Lands with units 3.5 / 3.6 / 3.7."""
-        raise NotImplementedError
+        """One keyset page, newest first.
+
+        ``limit + 1`` rows are asked for and the extra one is thrown away: it is
+        the ONLY cheap way to know whether a continuation exists. The
+        alternative is a ``COUNT(*)`` over the largest table of the system —
+        exactly the query D4 refuses to write — and the alternative to THAT is a
+        cursor that is never null, which makes "no more" indistinguishable from
+        "broken" for the reader.
+
+        The org is scoped by RLS through the GUC, like every other statement in
+        this package; the collection is scoped by the ``WHERE``, and nothing
+        else scopes it, which is why it has a test of its own.
+        """
+        clauses = [_SELECT_EVENTS]
+        parameters: dict[str, Any] = {"collection_id": collection_id, "limit": limit + 1}
+        if file_id is not None:
+            clauses.append(_AND_FILE)
+            parameters["file_id"] = file_id
+        if before is not None:
+            # The cursor travels DECODED and as a bound parameter, never
+            # interpolated: it is caller input, and a row comparison against two
+            # typed parameters is also what lets the planner walk
+            # `ix_drive_sync_file_events_listing` straight to the boundary.
+            clauses.append(_AND_BEFORE)
+            parameters["before_at"] = before.occurred_at
+            parameters["before_seq"] = before.seq
+        clauses.append(_ORDER_BY_KEYSET)
+
+        async with self._engine.begin() as conn:
+            await self._tenant_connection(conn, org_id)
+            rows = (await conn.execute(sa.text("".join(clauses)), parameters)).fetchall()
+
+        page = rows[:limit]
+        events = tuple(_to_record(row) for row in page)
+        next_cursor = (
+            encode_cursor(EventCursor(occurred_at=page[-1].occurred_at, seq=page[-1].seq))
+            if len(rows) > limit and page
+            else None
+        )
+        return DriveSyncEventPage(events=events, next_cursor=next_cursor)
