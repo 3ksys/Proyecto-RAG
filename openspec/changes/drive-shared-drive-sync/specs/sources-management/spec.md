@@ -111,10 +111,9 @@ había valor que el control pudiera leer ni escribir.)
   (más `Acciones` cuando el rol lo habilita)
 - **AND** la celda bajo `Estado` contiene el chip de estado de ingesta
 - **AND** la celda bajo `Sincronización` contiene el indicador de sincronización
-- _Verificación vitest:_
-  `test_sources_table_renders_the_seven_headers_in_document_order_with_tipo_and_estado_split`,
-  `test_source_table_row_estado_cell_holds_the_status_chip_and_sincronizacion_cell_holds_the_switch`
-  (**MUST renombrarse** al dejar de haber Switch: el nombre del test es lo que miente primero)
+- _Verificación vitest:_ `test_sources_table_renders_the_seven_headers_in_document_order_with_tipo_and_estado_split`
+- _Verificación vitest:_ `test_source_table_row_estado_cell_holds_the_status_chip_and_sincronizacion_cell_holds_the_sync_indicator`
+  (renombrado por la tarea 3.10 al dejar de haber Switch; antes citaba el mismo test terminado en `_holds_the_switch`)
 
 #### Scenario: la celda de sincronización muestra el estado y no es accionable
 
@@ -122,14 +121,14 @@ había valor que el control pudiera leer ni escribir.)
 - **WHEN** se renderiza la fila
 - **THEN** la celda `Sincronización` comunica ese estado
 - **AND** no contiene ningún control interactivo (ni `switch`, ni `button`, ni `checkbox`)
-- _Verificación vitest:_ `test_sincronizacion_cell_shows_the_state_and_exposes_no_interactive_control` — **a crear**
+- _Verificación vitest:_ `test_sincronizacion_cell_shows_the_state_and_exposes_no_interactive_control`
 
 #### Scenario: los cinco estados de sync son visualmente distinguibles
 
 - **GIVEN** cinco filas, una por cada estado normado del conjunto cerrado
 - **WHEN** se leen sus celdas de `Sincronización`
 - **THEN** cada una expone un texto accesible distinto
-- _Verificación vitest:_ `test_sincronizacion_cell_renders_a_distinct_accessible_label_per_state` — **a crear**
+- _Verificación vitest:_ `test_sincronizacion_cell_renders_a_distinct_accessible_label_per_state`
 
 #### Scenario: el estado se refresca sin navegar ni depender de la fila montada
 

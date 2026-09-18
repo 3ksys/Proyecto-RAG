@@ -70,6 +70,36 @@ Queda SIN resolver, reportado por la auditoria y NO reproducido: que
 `JS_TITLE_RE` con DOTALL pueda fabricar titulos partidos por un salto de linea.
 Al medirlo dio cero. Se deja anotado por si reaparece.
 
+EL MODO DE FALSO NEGATIVO QUE ESTE CHECKER TIENE HOY, Y NO CIERRA (2026-09-17)
+-----------------------------------------------------------------------------
+Todo lo de arriba son modos de FALSO POSITIVO: citas vivas que el checker
+marcaba colgadas. Este es el contrario, y es peor, porque un falso negativo se
+ve exactamente igual que "OK: ninguna cita nueva sin resolver".
+
+`collect_citations()` corre `CITATION_RE` LINEA POR LINEA. Cuando el marcador
+`_Verificacion vitest:_` queda SOLO en su linea y los nombres van en la
+continuacion -- que es como el formateo de markdown parte las citas largas --
+el grupo capturado es la cadena VACIA, `NAME_RE` no encuentra nada, y la cita
+ENTERA queda fuera del corpus. No falla: desaparece. Por eso tampoco figura en
+`.citation-baseline.json`, que solo puede contener lo que el checker vio.
+
+Medido el 2026-09-17 sobre `openspec/specs`: de 1136 citas tipadas visibles,
+hay OTRAS **102** con el grupo vacio, o sea nombres que el gate nunca mira.
+El caso que lo destapo venia del ciclo `drive-shared-drive-sync`: un rename de
+test aterrizado dejaba el spec citando el nombre viejo, y el checker no lo vio
+porque el nombre estaba en la linea de abajo.
+
+NO se cierra en este commit A PROPOSITO. Consumir las continuaciones agrega
+~102 citas al corpus de golpe; las que no resuelvan hacen fallar el gate y
+obligan a regenerar el baseline, que es mezclar "arreglar el checker" con
+"perdonar deuda nueva sin triage". Cerrarlo es un cambio propio: extender el
+colector a parrafo, correr `--all`, triagear los nuevos no-resueltos UNO POR
+UNO, y recien ahi `--update-baseline`.
+
+Mientras tanto, la defensa barata es de ESCRITURA: poner el nombre del test en
+la MISMA linea que `_Verificacion <tool>:_`, aunque la linea quede larga.
+
+
 Uso:
     python scripts/check-spec-citations.py                  # gate (respeta baseline)
     python scripts/check-spec-citations.py --all            # reporta TODO, ignora baseline
