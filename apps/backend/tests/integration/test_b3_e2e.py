@@ -63,7 +63,7 @@ from tests.support.postgres_endpoint import (
     postgres_endpoint,
     run_alembic_upgrade,
 )
-from tests.support.s3_endpoint import TEST_BUCKET, s3_endpoint
+from tests.support.s3_endpoint import MINIO_IMAGE, TEST_BUCKET, s3_endpoint
 
 pytestmark = [
     pytest.mark.integration,
@@ -81,7 +81,9 @@ _PG_APP_USER = "mobeats_app"
 _PG_APP_PASSWORD = "mobeats_app_local"  # noqa: S105 — throwaway test container credential
 _PG_DB = "mobeats_kb"
 
-_MINIO_IMAGE = "minio/minio"
+#: Same shared constant as the fixture, for the reason stated below about
+#: ``_BUCKET``: a redeclared copy drifts from what actually starts.
+_MINIO_IMAGE = MINIO_IMAGE
 _MINIO_USER = "minioadmin"
 _MINIO_PASSWORD = "minioadmin"  # noqa: S105 — throwaway test container credential
 _MINIO_PORT = 9000

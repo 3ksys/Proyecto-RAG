@@ -64,6 +64,14 @@ ALLOW_NON_EMPTY_ENV_VAR = "KB_TEST_S3_ALLOW_NON_EMPTY_BUCKET"
 #: Pinned, NOT configurable — see the module docstring.
 TEST_BUCKET = "mobeats-kb-raw"
 
+#: Pinned image, and pinned REGISTRY. Docker Hub's ``minio/minio`` repository no
+#: longer exists (its API returns 404), so the old value broke every fresh machine
+#: while passing on any box that still had the layer cached — a green local run
+#: that no clean checkout could reproduce. The tag is explicit on purpose: without
+#: one, Docker resolves ``:latest`` and the test suite depends on what upstream
+#: publishes today. Both callers read THIS constant so there is one place to move.
+MINIO_IMAGE = "quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z"
+
 _DEFAULT_ACCESS_KEY = "minioadmin"
 _DEFAULT_SECRET_KEY = "minioadmin"  # throwaway test credential
 
