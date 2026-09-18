@@ -134,16 +134,16 @@ no es normativa en ningún artefacto.
       contra un entero literal.
 - [x] 1.3 RED→GREEN: test que el guard también rechaza un código sin claves de payload declaradas y
       una clave sobrante en cualquiera de los dos mapas. *Hecho*: dos aserciones, dos rojos vistos.
-- [ ] 1.4 Agregar `DriveSyncEventCode`, `DriveSyncEvent` y `DriveSyncEventPage` a
+- [x] 1.4 Agregar `DriveSyncEventCode`, `DriveSyncEvent` y `DriveSyncEventPage` a
       `apps/frontend/types/api.ts` (espejo manual declarado). *Hecho*: `npm run typecheck` verde.
-- [ ] 1.5 Crear `apps/frontend/lib/driveSyncEventCopy.ts` con
+- [x] 1.5 Crear `apps/frontend/lib/driveSyncEventCopy.ts` con
       `export const EVENT_COPY: Record<DriveSyncEventCode, string>` (copy en **español**). *Hecho*:
       borrar una clave rompe `npm run typecheck` — verificado a mano una vez.
-- [ ] 1.6 RED: `tests/unit/lib/driveSyncEventsWireContract.test.ts` —
+- [x] 1.6 RED: `tests/unit/lib/driveSyncEventsWireContract.test.ts` —
       `test_drive_sync_event_codes_match_the_python_vocabulary_exactly`, patrón
       `usersWireContract.test.ts` (`readFileSync` del módulo Python, igualdad **exacta de
       conjuntos**). *Hecho*: rojo con un código sólo en Python.
-- [ ] 1.7 RED→GREEN: `test_drive_sync_event_contract_parser_is_not_vacuous` — el parser reconoce
+- [x] 1.7 RED→GREEN: `test_drive_sync_event_contract_parser_is_not_vacuous` — el parser reconoce
       códigos reales y descarta prosa que los menciona. *Hecho*: espeja
       `test_the_parser_is_not_vacuous`, vivo en `usersWireContract.test.ts`.
 

@@ -1183,3 +1183,107 @@ export interface PersonalProject {
 export interface ListPersonalProjectsResponse {
   projects: PersonalProject[];
 }
+
+// ---------------------------------------------------------------------------
+// GET /collections/{collection_id}/drive-sync-events — la bitacora de sync
+// ---------------------------------------------------------------------------
+
+/**
+ * The CLOSED set of Drive sync event codes, mirrored BY HAND from
+ * `apps/backend/src/mobeats_kb/application/services/drive_sync_events.py`.
+ *
+ * WHY A HAND-WRITTEN MIRROR IS SAFE HERE AND NOWHERE ELSE. It is not safe by
+ * itself — the header of this file says these types are maintained manually, so
+ * this union and the Python tuple can go stale TOGETHER and the typecheck stays
+ * green. What makes it safe is
+ * `tests/unit/lib/driveSyncEventsWireContract.test.ts`, which reads the Python
+ * module and asserts EXACT SET EQUALITY against this union. Adding a code only
+ * on the Python side turns that test red; there is no arrangement of these two
+ * files that drifts quietly.
+ *
+ * The identifiers stay English snake_case (same rule as `SyncStatus`); the
+ * Spanish copy lives in `lib/driveSyncEventCopy.ts` and is the ACCESSIBLE LABEL,
+ * never the serialized value.
+ *
+ * The order below is the family order of the spec table — discovery, folder,
+ * dispatch, governance, terminal failure, chunks — kept identical to the Python
+ * tuple so a reviewer can diff the two side by side.
+ */
+export type DriveSyncEventCode =
+  | "discovered_initial"
+  | "discovered_feed"
+  | "unattributed"
+  | "tombstoned_skipped"
+  | "folder_listing"
+  | "folder_active"
+  | "folder_listing_failed"
+  | "folder_deferred_lock"
+  | "dispatched"
+  | "skipped_same_hash"
+  | "repoint_failed"
+  | "name_collision"
+  | "budget_starved"
+  | "suspended"
+  | "lifted"
+  | "removed_in_drive"
+  | "access_lost"
+  | "undetermined"
+  | "cursor_held"
+  | "cut_deferred_in_flight"
+  | "fetch_failed"
+  | "export_unsupported"
+  | "too_large"
+  | "chunks_archived"
+  | "chunks_purged";
+
+/** How loud one event is. Mirrors the Python `Severity` literal. */
+export type DriveSyncEventSeverity = "info" | "warning" | "error";
+
+/**
+ * One row of the append-only log.
+ *
+ * `org_id` is DELIBERATELY ABSENT: the tenant is resolved server-side from the
+ * session and the rows are already filtered by RLS, so publishing it would add a
+ * tenant identifier to a payload that never needs one.
+ *
+ * `collection_id`, `file_id` and `source_id` are nullable BY DESIGN and each
+ * null means something specific: `collection_id` is null exactly for
+ * `unattributed` (a file under no linked folder — the case that today leaves no
+ * trace at all), `file_id` is null for folder-level events, and `source_id` is
+ * null while the file has not been materialized as a source yet.
+ *
+ * `seq` is the keyset tie-breaker, not a display field: a batch insert shares
+ * one `occurred_at` (it is the transaction's `now()`), so without a monotonic
+ * tie-break the page boundary would be ambiguous and rows would be dropped or
+ * duplicated between pages.
+ */
+export interface DriveSyncEvent {
+  id: string;
+  seq: number;
+  run_id: string;
+  collection_id: string | null;
+  file_id: string | null;
+  source_id: string | null;
+  code: DriveSyncEventCode;
+  severity: DriveSyncEventSeverity;
+  /** ISO-8601 timestamp. The chronological axis IS this field, never `last_seen_at`. */
+  occurred_at: string;
+  /** Truncated server-side to the declared maximum; never a full traceback. */
+  message: string | null;
+  /** Only the keys the code declares. Opaque to the UI, rendered as text. */
+  payload: Record<string, unknown>;
+}
+
+/**
+ * One keyset page of the log.
+ *
+ * THERE IS NO TOTAL, AND THAT IS THE POINT. `COUNT(*)` over a table with
+ * unlimited retention is exactly the query that degrades, and an estimate would
+ * be a number that lies. `next_cursor` is an OPAQUE encoding of
+ * `(occurred_at, seq)`; the client passes it back untouched and never parses it.
+ * A null `next_cursor` means there is no older page.
+ */
+export interface DriveSyncEventPage {
+  events: DriveSyncEvent[];
+  next_cursor: string | null;
+}
