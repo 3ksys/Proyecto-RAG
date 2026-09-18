@@ -50,7 +50,9 @@ enqueueing.
 from __future__ import annotations
 
 import logging
+import uuid
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
 from mobeats_kb.api.settings import get_settings
@@ -58,12 +60,14 @@ from mobeats_kb.application.use_cases.sync_drive_corpus import (
     InitialSyncResult,
     SyncDriveCorpusUseCase,
 )
+from mobeats_kb.ports.drive_sync_event_log_port import DriveSyncRun
 from mobeats_kb.ports.drive_sync_repository_port import CorpusLockUnavailable
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
 
     from mobeats_kb.application.use_cases.sync_drive_corpus import SyncRunResult
+    from mobeats_kb.ports.drive_sync_event_log_port import DriveSyncEventLogPort
     from mobeats_kb.ports.drive_sync_repository_port import DriveSyncRepositoryPort
 
 logger = logging.getLogger("mobeats_kb.worker.drive_sync")
@@ -92,18 +96,34 @@ class DriveSyncRuntime(Protocol):
         ...
 
     async def run_corpus(
-        self, org_id: str, drive_id: str, *, corpora_in_tick: int = 1
+        self, org_id: str, drive_id: str, *, corpora_in_tick: int = 1, run_id: str
     ) -> SyncRunResult:
         """One drain+dispatch pass over one corpus, tenant-scoped.
 
         ``corpora_in_tick`` travels from the sweep into the engine because the
         dispatch ceiling is read off the SHARED default queue and the engine
         only ever sees one corpus (C-8).
+
+        ``run_id`` is minted by the SWEEP and not by the engine, and it is
+        required rather than optional: the summary row is written out here,
+        including when the engine raised, and an id minted after the fact would
+        name a run no event carries.
         """
         ...
 
-    async def run_initial(self, org_id: str, collection_id: str) -> InitialSyncResult:
+    async def run_initial(
+        self, org_id: str, collection_id: str, *, run_id: str
+    ) -> InitialSyncResult:
         """The initial listing of one freshly linked folder, tenant-scoped."""
+        ...
+
+    async def record_run(self, run: DriveSyncRun) -> None:
+        """Append the summary row of one run, in its OWN transaction (D1/D9).
+
+        Its own transaction because it SUMMARISES: it is not part of any state
+        transition, so binding it to one would make a run that finished its work
+        fail over a counter.
+        """
         ...
 
     async def aclose(self) -> None:
@@ -183,6 +203,17 @@ class _ProductionRuntime:
             queue=self._queue,
             search=self._search,
             storage=self._storage,
+            # THE LOG WRITER IS NOT ON THE APP ENGINE, AND THAT IS D10 BITING.
+            # `mobeats_app` holds only `SELECT` on the two log tables: append-only
+            # is a PRIVILEGE, so the only role that can write the log is the sweep
+            # role. The consequence is worth naming because it couples two things
+            # D25 deliberately separated: `DRIVE_SYNC_DATABASE_URL` used to gate
+            # only the cron, and now the log of the `initial_sync` job depends on
+            # it too. Without the DSN the log turns itself off — LOUDLY, one line
+            # per engine built — instead of failing every write with a permission
+            # error that would abort real transitions.
+            event_log=self._event_log_repository(),
+            event_log_enabled=self._event_log_enabled(),
             raw_bucket=self._settings.storage_bucket_raw,
             # THE SAME function the upload endpoint enforces (C-2). Bound here
             # and injected because `api/schemas/formats` sits ABOVE the
@@ -194,6 +225,47 @@ class _ProductionRuntime:
             max_ancestor_hops=self._settings.drive_sync_max_ancestor_hops,
             lock_retries=self._settings.drive_sync_lock_retries,
         )
+
+    def _event_log_enabled(self) -> bool:
+        """Whether this process can write the log at all, and say why if it cannot."""
+        if not self._settings.drive_sync_event_log_enabled:
+            return False
+        if not self._settings.drive_sync_database_url:
+            logger.warning(
+                "drive_sync_event_log: apagado porque DRIVE_SYNC_DATABASE_URL no esta "
+                "configurada. El rol de aplicacion solo tiene SELECT sobre la bitacora "
+                "(D10), asi que sin ese DSN no hay ningun rol capaz de escribirla."
+            )
+            return False
+        return True
+
+    def _event_log_repository(self) -> DriveSyncEventLogPort:
+        """The log adapter on the SWEEP engine, or an unusable one when there is none.
+
+        It is built per engine rather than kept alive, exactly like
+        ``_sweep_repository``: the cron ticks every fifteen minutes and a pool
+        held across that gap buys nothing. When the DSN is absent the adapter is
+        still constructed — with the app engine it can never write, which is
+        precisely why ``_event_log_enabled`` has already returned ``False`` and
+        the emitter never calls it.
+        """
+        import sqlalchemy as sa
+        from sqlalchemy.ext.asyncio import create_async_engine
+
+        from mobeats_kb.infrastructure.persistence.postgres.drive_sync_event_log_repository import (  # noqa: E501
+            PostgresDriveSyncEventLogRepository,
+        )
+        from mobeats_kb.infrastructure.persistence.postgres.session import get_engine
+
+        dsn = self._settings.drive_sync_database_url
+        engine = create_async_engine(dsn, poolclass=sa.pool.NullPool) if dsn else get_engine()
+        return PostgresDriveSyncEventLogRepository(engine)
+
+    async def record_run(self, run: DriveSyncRun) -> None:
+        """Write the summary row with the sweep role, in its own transaction."""
+        if not self._event_log_enabled():
+            return
+        await self._event_log_repository().record_run(run)
 
     @asynccontextmanager
     async def _sweep_repository(self) -> AsyncIterator[DriveSyncRepositoryPort]:
@@ -237,12 +309,16 @@ class _ProductionRuntime:
             return await repository.list_pending_initial_syncs()
 
     async def run_corpus(
-        self, org_id: str, drive_id: str, *, corpora_in_tick: int = 1
+        self, org_id: str, drive_id: str, *, corpora_in_tick: int = 1, run_id: str
     ) -> SyncRunResult:
-        return await self._use_case(org_id).run(org_id, drive_id, corpora_in_tick=corpora_in_tick)
+        return await self._use_case(org_id).run(
+            org_id, drive_id, corpora_in_tick=corpora_in_tick, run_id=run_id
+        )
 
-    async def run_initial(self, org_id: str, collection_id: str) -> InitialSyncResult:
-        return await self._use_case(org_id).run_initial_sync(org_id, collection_id)
+    async def run_initial(
+        self, org_id: str, collection_id: str, *, run_id: str
+    ) -> InitialSyncResult:
+        return await self._use_case(org_id).run_initial_sync(org_id, collection_id, run_id=run_id)
 
     async def aclose(self) -> None:
         await self._drive.aclose()
@@ -250,6 +326,33 @@ class _ProductionRuntime:
 
 def _build_runtime(ctx: dict[str, Any]) -> DriveSyncRuntime:
     return _ProductionRuntime(ctx)
+
+
+async def _record(runtime: DriveSyncRuntime, run: DriveSyncRun) -> None:
+    """Write one summary row, and let a failure of the SUMMARY stay a summary.
+
+    THE ONE PLACE IN THIS CHANGE WITH A `try/except`, and the asymmetry is the
+    point. D9 forbids swallowing the failure of a FILE event because that event
+    is the evidence of a transition, and losing it silently is the forgetting
+    the whole capability exists to remove. This row is not evidence of anything:
+    it summarises a run whose events are already durable. Letting it abort the
+    tick would mean a counter can undo work that already succeeded.
+
+    The timestamps come from THIS process for both ends of the run, not from the
+    server. The adapter prefers the server clock for ``started_at`` and that
+    preference is right for a row written at the start; this one is written at
+    the END, so a server ``now()`` would report a run that started when it
+    finished. One process clock for both ends is internally consistent, and the
+    authoritative chronology of the log remains ``occurred_at`` (D11).
+    """
+    try:
+        await runtime.record_run(run)
+    except Exception:
+        logger.exception(
+            "drive_sync: no se pudo escribir el resumen de la corrida run_id=%s; "
+            "los eventos de esa corrida ya estan persistidos y se consultan por run_id",
+            run.run_id,
+        )
 
 
 async def run_drive_sync(
@@ -292,6 +395,12 @@ async def run_drive_sync(
     drained = dispatched = skipped = failed = 0
     rescued = listed = 0
     per_corpus: list[dict[str, Any]] = []
+    # BOUND BEFORE THE `try`, AND THE BINDING IS LOAD-BEARING (SFV-002). The
+    # `return` below reads `len(corpora)`, so a `list_corpora()` that raises
+    # after the `except` was added would leave this name unbound and turn a
+    # degraded tick into an `UnboundLocalError` — a different failure wearing
+    # the same clothes.
+    corpora: list[tuple[str, str]] = []
     try:
         # THE RESCUE RUNS FIRST, AND THE ORDER IS THE REQUIREMENT (review C-1).
         #
@@ -312,11 +421,44 @@ async def run_drive_sync(
         # The dispatch ceiling is untouched by this: `run_initial_sync` only
         # writes `pending` rows (D23) and the dispatcher every file goes through
         # is the same one, with the same D16 budget.
-        for org_id, collection_id in await runtime.list_pending_initial_syncs():
+        #
+        # SFV-002: THE TWO STARTUP QUERIES DEGRADE SEPARATELY, AND THEREFORE
+        # EACH CARRIES ITS OWN `except`. They used to sit inside a `try` that
+        # had only a `finally`, so either of them raising aborted the WHOLE
+        # tick: no rescue, no sweep, not a single corpus run. The obvious case
+        # is code deployed before `alembic upgrade head`. A single `except`
+        # around both would not close it either — it would stop the sweep for a
+        # failure that has nothing to do with it, which is the same defect one
+        # size smaller.
+        try:
+            pending_initial = await runtime.list_pending_initial_syncs()
+        except Exception:
+            failed += 1
+            pending_initial = []
+            logger.exception(
+                "drive_sync: no se pudo listar las carpetas pendientes de sync inicial; "
+                "el rescate se saltea y el barrido de corpus sigue igual"
+            )
+        for org_id, collection_id in pending_initial:
+            initial_run_id = str(uuid.uuid4())
+            started_at = datetime.now(UTC)
             try:
-                initial = await runtime.run_initial(org_id, collection_id)
-            except Exception:
+                initial = await runtime.run_initial(org_id, collection_id, run_id=initial_run_id)
+            except Exception as exc:
                 failed += 1
+                await _record(
+                    runtime,
+                    DriveSyncRun(
+                        org_id=org_id,
+                        run_id=initial_run_id,
+                        kind="initial",
+                        collection_id=collection_id,
+                        started_at=started_at,
+                        finished_at=datetime.now(UTC),
+                        outcome="failed",
+                        error_code=type(exc).__name__,
+                    ),
+                )
                 # El texto DICE lo que pasa, no lo que uno quisiera. Cuando
                 # este mensaje afirmaba "la carpeta sigue pendiente" era FALSO
                 # para el camino que mas lo dispara —una excepcion durante el
@@ -335,6 +477,20 @@ async def run_drive_sync(
                 continue
             rescued += 1
             listed += initial.listed
+            await _record(
+                runtime,
+                DriveSyncRun(
+                    org_id=org_id,
+                    run_id=initial_run_id,
+                    kind="initial",
+                    collection_id=collection_id,
+                    started_at=started_at,
+                    finished_at=datetime.now(UTC),
+                    outcome="deferred" if initial.deferred else "ok",
+                    listed=initial.listed,
+                    events_emitted=initial.events_emitted,
+                ),
+            )
             if initial.deferred:
                 logger.info(
                     "drive_sync: initial sync deferred, el lock del corpus siguio tomado. "
@@ -342,14 +498,25 @@ async def run_drive_sync(
                     collection_id,
                 )
 
-        corpora = await runtime.list_corpora()
+        try:
+            corpora = await runtime.list_corpora()
+        except Exception:
+            failed += 1
+            logger.exception(
+                "drive_sync: no se pudo listar los corpus con cursor; el barrido se "
+                "saltea y el tick termina reportando el fallo en vez de propagarlo"
+            )
         # The dispatch ceiling is read off the SHARED default queue, so the
         # engine cannot know how many ways it has to be split. This is the one
         # place that does (C-8).
         corpora_in_tick = max(1, len(corpora))
         for org_id, drive_id in corpora:
+            corpus_run_id = str(uuid.uuid4())
+            started_at = datetime.now(UTC)
             try:
-                result = await runtime.run_corpus(org_id, drive_id, corpora_in_tick=corpora_in_tick)
+                result = await runtime.run_corpus(
+                    org_id, drive_id, corpora_in_tick=corpora_in_tick, run_id=corpus_run_id
+                )
             except CorpusLockUnavailable:
                 skipped += 1
                 logger.info(
@@ -358,8 +525,23 @@ async def run_drive_sync(
                     org_id,
                     drive_id,
                 )
+                # `skipped_locked` and NOT `failed`: the cursor IS the mutex
+                # (D21), so another run holding it is the system behaving. A row
+                # that called this a failure would make a healthy tick look sick.
+                await _record(
+                    runtime,
+                    DriveSyncRun(
+                        org_id=org_id,
+                        run_id=corpus_run_id,
+                        kind="corpus",
+                        drive_id=drive_id,
+                        started_at=started_at,
+                        finished_at=datetime.now(UTC),
+                        outcome="skipped_locked",
+                    ),
+                )
                 continue
-            except Exception:
+            except Exception as exc:
                 failed += 1
                 logger.exception(
                     "drive_sync: run FAILED for org_id=%s drive_id=%s; the cursor did not "
@@ -367,9 +549,43 @@ async def run_drive_sync(
                     org_id,
                     drive_id,
                 )
+                # THE COUNTERS OF A FAILED RUN ARE ZERO, AND THAT IS A DECLARED
+                # SEMANTIC RATHER THAN A MEASUREMENT: the engine raised before
+                # returning them, so this layer does not have them. What the row
+                # does assert is that the run happened and how it ended — and
+                # since the `run_id` was minted HERE, the events it did emit are
+                # one query away.
+                await _record(
+                    runtime,
+                    DriveSyncRun(
+                        org_id=org_id,
+                        run_id=corpus_run_id,
+                        kind="corpus",
+                        drive_id=drive_id,
+                        started_at=started_at,
+                        finished_at=datetime.now(UTC),
+                        outcome="failed",
+                        error_code=type(exc).__name__,
+                    ),
+                )
                 continue
             drained += result.drained
             dispatched += result.dispatched
+            await _record(
+                runtime,
+                DriveSyncRun(
+                    org_id=org_id,
+                    run_id=corpus_run_id,
+                    kind="corpus",
+                    drive_id=drive_id,
+                    started_at=started_at,
+                    finished_at=datetime.now(UTC),
+                    outcome="ok",
+                    drained=result.drained,
+                    dispatched=result.dispatched,
+                    events_emitted=result.events_emitted,
+                ),
+            )
             per_corpus.append(
                 {
                     "org_id": org_id,
@@ -436,10 +652,42 @@ async def initial_sync(
         return {"status": "disabled", "listed": 0, "deferred": False}
 
     runtime = runtime_factory(ctx)
+    run_id = str(uuid.uuid4())
+    started_at = datetime.now(UTC)
     try:
-        result = await runtime.run_initial(org_id, collection_id)
+        result = await runtime.run_initial(org_id, collection_id, run_id=run_id)
+    except Exception as exc:
+        await _record(
+            runtime,
+            DriveSyncRun(
+                org_id=org_id,
+                run_id=run_id,
+                kind="initial",
+                collection_id=collection_id,
+                started_at=started_at,
+                finished_at=datetime.now(UTC),
+                outcome="failed",
+                error_code=type(exc).__name__,
+            ),
+        )
+        raise
     finally:
         await runtime.aclose()
+
+    await _record(
+        runtime,
+        DriveSyncRun(
+            org_id=org_id,
+            run_id=run_id,
+            kind="initial",
+            collection_id=collection_id,
+            started_at=started_at,
+            finished_at=datetime.now(UTC),
+            outcome="deferred" if result.deferred else "ok",
+            listed=result.listed,
+            events_emitted=result.events_emitted,
+        ),
+    )
 
     if result.deferred:
         # NOT an error: the corpus lock stayed held for the whole retry budget,

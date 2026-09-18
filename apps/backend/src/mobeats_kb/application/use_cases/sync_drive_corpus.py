@@ -54,12 +54,14 @@ from mobeats_kb.application.services.drive_file_transitions import (
     should_lift,
     should_suspend,
 )
+from mobeats_kb.application.services.drive_sync_events import EVENT_SEVERITY
 from mobeats_kb.application.services.source_naming import suggest_available_name
 from mobeats_kb.application.services.upload_policy import (
     build_raw_storage_key,
     sanitize_filename,
 )
 from mobeats_kb.ports.drive_port import DriveError, DriveExportTooLarge
+from mobeats_kb.ports.drive_sync_event_log_port import DriveSyncEvent
 from mobeats_kb.ports.drive_sync_repository_port import (
     CorpusLockUnavailable,
     DriveFileState,
@@ -70,6 +72,7 @@ from mobeats_kb.ports.search_port import DEFAULT_INDEX
 if TYPE_CHECKING:
     from mobeats_kb.ports.drive_port import DriveFile, DrivePort
     from mobeats_kb.ports.drive_source_writer_port import DriveSourceWriterPort
+    from mobeats_kb.ports.drive_sync_event_log_port import DriveSyncEventLogPort
     from mobeats_kb.ports.drive_sync_repository_port import DriveSyncRepositoryPort
     from mobeats_kb.ports.queue_port import QueuePort
     from mobeats_kb.ports.search_port import SearchPort
@@ -186,10 +189,20 @@ def _backoff_seconds(attempt: int) -> float:
 
 @dataclass(frozen=True, slots=True)
 class SyncRunResult:
-    """What one run did, in the two units that matter separately (D15)."""
+    """What one run did, in the two units that matter separately (D15).
+
+    ``run_id`` and ``events_emitted`` travel OUT of the engine because the
+    summary row of the run (D1) is written by the caller, in its own
+    transaction, after the run has finished. The id is the correlation every
+    event of this tick carries, so the summary and the events it summarises can
+    be joined; ``events_emitted`` is D3's volume signal — nobody has measured a
+    real folder yet, and the first run measures itself.
+    """
 
     drained: int = 0
     dispatched: int = 0
+    run_id: str = ""
+    events_emitted: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,6 +217,8 @@ class InitialSyncResult:
 
     listed: int = 0
     deferred: bool = False
+    run_id: str = ""
+    events_emitted: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,6 +251,18 @@ class SyncDriveCorpusUseCase:
             answering BM25 queries after the document was supposed to leave
             retrieval. The two directions are not symmetric.
         storage: raw bucket.
+        event_log: the Drive sync log (D9/D10). REQUIRED and not defaulted to a
+            no-op, for the same reason ``max_bytes_for`` is required: a default
+            here would be a silent forgetting path, and forgetting exactly when
+            something goes wrong is the defect this log exists to remove. The
+            availability lever is ``event_log_enabled``, which is a CONFIGURED
+            decision somebody can read off an environment, not an omission at a
+            call site nobody notices.
+        event_log_enabled: ``DRIVE_SYNC_EVENT_LOG_ENABLED``. The ONLY rollback
+            lever of the log, and deliberately not a ``try/except`` around the
+            emitter (D9): "off means zero rows and the run still finishes" is
+            testable, while an ``except`` can only be tested by injecting the
+            failure the design argues cannot happen.
         raw_bucket: the bucket name the raw copy lands in.
         max_bytes_for: the ingestion ceiling for a destination content type.
             REQUIRED rather than defaulted, because a default here would be a
@@ -272,6 +299,8 @@ class SyncDriveCorpusUseCase:
         queue: QueuePort,
         search: SearchPort,
         storage: StoragePort,
+        event_log: DriveSyncEventLogPort,
+        event_log_enabled: bool = True,
         raw_bucket: str,
         max_bytes_for: Callable[[str], int],
         max_in_flight: int = 20,
@@ -286,6 +315,8 @@ class SyncDriveCorpusUseCase:
         self._queue = queue
         self._search = search
         self._storage = storage
+        self._event_log = event_log
+        self._event_log_enabled = event_log_enabled
         self._raw_bucket = raw_bucket
         self._max_bytes_for = max_bytes_for
         self._max_in_flight = max_in_flight
@@ -300,10 +331,94 @@ class SyncDriveCorpusUseCase:
         #: would never be reported again and the postponed decision would never
         #: be taken.
         self._cursor_deferred = False
+        #: Correlation of the CURRENT run. Every event this object emits carries
+        #: it, and the summary row the caller writes at the end carries the same
+        #: one, which is what lets "what did that tick do?" be one query instead
+        #: of a timestamp range somebody eyeballs.
+        self._run_id = str(uuid.uuid4())
+        #: How many events THIS run emitted. D3's volume signal, and the number
+        #: that decides whether unlimited retention ever needs reopening.
+        self._events_emitted = 0
+
+    # ------------------------------------------------------------ log ------ #
+
+    def _open_run(self, run_id: str | None) -> None:
+        """Adopt the caller's correlation id, or mint one, and reset the counter.
+
+        The caller may name the run because it is the caller that writes the
+        summary row, INCLUDING when the engine raised: a run that failed still
+        emitted events, and a summary minted after the fact would carry an id no
+        event has. Minting here when nothing was handed in keeps every direct
+        engine test correlated without making them say so.
+        """
+        self._run_id = run_id or str(uuid.uuid4())
+        self._events_emitted = 0
+
+    def _event(
+        self,
+        code: str,
+        org_id: str,
+        *,
+        collection_id: str | None = None,
+        file_id: str | None = None,
+        source_id: str | None = None,
+        message: str | None = None,
+        **payload: Any,
+    ) -> DriveSyncEvent:
+        """Build one event, with the severity the VOCABULARY declares for its code.
+
+        ``EVENT_SEVERITY[code]`` and never a literal at the call site: with 25
+        codes and 27 sites, a hand-written severity is a divergence nobody sees
+        until somebody filters by it and the row is not there. ``ports/`` sits
+        below ``application/`` in the layer contract and cannot do this lookup
+        itself, so this is where the single owner of the vocabulary is read.
+
+        The lookup is by a code that is a LITERAL at every call site, so it can
+        never raise on an unknown one — which matters: an emitter that rejected
+        an unknown code would make the table's own ``CHECK`` unreachable, and
+        that ``CHECK`` is the mechanism the rollback test uses.
+        """
+        return DriveSyncEvent(
+            org_id=org_id,
+            run_id=self._run_id,
+            code=code,
+            severity=EVENT_SEVERITY[code],
+            collection_id=collection_id,
+            file_id=file_id,
+            source_id=source_id,
+            message=message,
+            payload=payload,
+        )
+
+    async def _emit(self, *events: DriveSyncEvent) -> None:
+        """Append these events, or do nothing at all because the log is OFF.
+
+        THERE IS NO ``try/except`` HERE, AND THAT IS THE DECISION (D9). A log
+        that drops events when the write fails drops them exactly when somebody
+        is reading it, which reintroduces — silently, and therefore in the most
+        expensive way — the forgetting this capability exists to remove. A
+        failure propagates, and the state transition this event describes does
+        not get written, because every call site emits BEFORE it writes.
+
+        The events of one call go in ONE batch: the adapter turns a batch into a
+        single multi-row ``INSERT``, and the initial listing of a folder emits
+        one event per file.
+        """
+        if not self._event_log_enabled or not events:
+            return
+        await self._event_log.emit(events)
+        self._events_emitted += len(events)
 
     # ---------------------------------------------------------------- run -- #
 
-    async def run(self, org_id: str, drive_id: str, *, corpora_in_tick: int = 1) -> SyncRunResult:
+    async def run(
+        self,
+        org_id: str,
+        drive_id: str,
+        *,
+        corpora_in_tick: int = 1,
+        run_id: str | None = None,
+    ) -> SyncRunResult:
         """One cron tick over one corpus: drain, then dispatch.
 
         ``corpora_in_tick`` is how many corpora this tick has to serve, and it
@@ -313,12 +428,20 @@ class SyncDriveCorpusUseCase:
         The default of 1 is the single-corpus case, where dividing by anything
         else would be wrong.
         """
+        self._open_run(run_id)
         self._folder_cache.clear()
         drained = await self._drain(org_id, drive_id)
         dispatched = await self._dispatch(org_id, drive_id, corpora_in_tick=corpora_in_tick)
-        return SyncRunResult(drained=drained, dispatched=dispatched)
+        return SyncRunResult(
+            drained=drained,
+            dispatched=dispatched,
+            run_id=self._run_id,
+            events_emitted=self._events_emitted,
+        )
 
-    async def run_initial_sync(self, org_id: str, collection_id: str) -> InitialSyncResult:
+    async def run_initial_sync(
+        self, org_id: str, collection_id: str, *, run_id: str | None = None
+    ) -> InitialSyncResult:
         """List a freshly linked folder and write intention for what is in it.
 
         CALLER INVARIANT: THE FOLDER MUST ALREADY BE ``pendiente`` ON ENTRY.
@@ -349,16 +472,17 @@ class SyncDriveCorpusUseCase:
         harmless, because the hash dedupe and the state upsert are idempotent. An
         overlap gets absorbed; a hole is never detected.
         """
+        self._open_run(run_id)
         self._folder_cache.clear()
         link = await self._repository.get_linked_folder_of_collection(org_id, collection_id)
         if link is None:
             # Not linked, or linked-legacy without resolved identity (D13).
             # There is no folder id to list; re-saving the link is what fixes it.
-            return InitialSyncResult()
+            return self._initial_result()
         drive_id, folder_id = link
 
         if not await self._take_start_token(org_id, drive_id, collection_id):
-            return InitialSyncResult(deferred=True)
+            return self._initial_result(deferred=True)
 
         # `listando` IS A DEAD END UNLESS SOMETHING WRITES THE WAY BACK. The
         # listing takes minutes over the network, and the whole catalogue of
@@ -386,16 +510,59 @@ class SyncDriveCorpusUseCase:
         # and does not abort the tick; what was missing was the state, not the
         # handling — which is exactly what makes its "el tick siguiente la
         # reintenta" true instead of aspirational.
+        #
+        # THE THREE FOLDER EVENTS ARE EMITTED **AFTER** THEIR FOLDER-STATE
+        # WRITE, and that is the one place this file departs from the
+        # emit-then-write order every FILE event follows (D9). The reason is
+        # `listando`: it is a dead end unless something writes the way back, so
+        # an emitter that ran first and failed would strand the folder there --
+        # SFV-001's defect, reintroduced to protect the log. Folder states are
+        # not `drive_file_state` transitions, so nothing in D9's invariant
+        # covers them.
         await self._repository.set_folder_sync_state(org_id, collection_id, "listando")
+        await self._emit(
+            self._event("folder_listing", org_id, collection_id=collection_id, folder_id=folder_id)
+        )
         try:
             listed = await self._list_folder_breadth_first(
                 org_id, drive_id, collection_id, folder_id
             )
         except Exception:
             await self._repository.set_folder_sync_state(org_id, collection_id, "pendiente")
+            await self._emit(
+                self._event(
+                    "folder_listing_failed",
+                    org_id,
+                    collection_id=collection_id,
+                    folder_id=folder_id,
+                )
+            )
             raise
         await self._repository.set_folder_sync_state(org_id, collection_id, "activa")
-        return InitialSyncResult(listed=listed)
+        await self._emit(
+            self._event(
+                "folder_active",
+                org_id,
+                collection_id=collection_id,
+                folder_id=folder_id,
+                listed=listed,
+            )
+        )
+        return self._initial_result(listed=listed)
+
+    def _initial_result(self, *, listed: int = 0, deferred: bool = False) -> InitialSyncResult:
+        """The initial-sync result, with the run correlation filled in once.
+
+        Written once because ``run_initial_sync`` has three exits and the two
+        fields that correlate it with its events are the ones an added exit
+        would forget — silently, because an empty ``run_id`` still serialises.
+        """
+        return InitialSyncResult(
+            listed=listed,
+            deferred=deferred,
+            run_id=self._run_id,
+            events_emitted=self._events_emitted,
+        )
 
     async def _take_start_token(self, org_id: str, drive_id: str, collection_id: str) -> bool:
         """Take the cursor token under the lock, and RELEASE IT BEFORE LISTING.
@@ -419,6 +586,14 @@ class SyncDriveCorpusUseCase:
                         "collection_id=%s",
                         self._lock_retries,
                         collection_id,
+                    )
+                    await self._emit(
+                        self._event(
+                            "folder_deferred_lock",
+                            org_id,
+                            collection_id=collection_id,
+                            attempts=self._lock_retries,
+                        )
                     )
                     return False
                 await self._sleep(_backoff_seconds(attempt))
@@ -471,6 +646,13 @@ class SyncDriveCorpusUseCase:
                 page_token: str | None = None
                 while True:
                     page = await self._drive.list_folder_children(drive_id, current_id, page_token)
+                    # THE PAGE IS PLANNED FIRST AND WRITTEN AFTERWARDS, so the
+                    # whole page's events travel in ONE batch and the adapter
+                    # can turn them into a single multi-row INSERT (spec, foot 2
+                    # of the retention requirement). A folder with thousands of
+                    # files is exactly the path that must not pay a round trip
+                    # per file just to describe itself.
+                    planned: list[tuple[DriveFile, DriveFileState]] = []
                     for child in page.files:
                         child_path = f"{prefix}/{child.name}"
                         if child.mime_type == FOLDER_MIME:
@@ -484,10 +666,12 @@ class SyncDriveCorpusUseCase:
                                 )
                             )
                             continue
-                        if await self._record_initial_intention(
+                        row = await self._plan_initial_intention(
                             org_id, drive_id, collection_id, child, child_path
-                        ):
-                            listed += 1
+                        )
+                        if row is not None:
+                            planned.append((child, row))
+                    listed += await self._write_initial_intentions(org_id, planned)
                     if page.next_page_token:
                         page_token = page.next_page_token
                         continue
@@ -495,39 +679,71 @@ class SyncDriveCorpusUseCase:
             frontier = next_frontier
         return listed
 
-    async def _record_initial_intention(
+    async def _plan_initial_intention(
         self,
         org_id: str,
         drive_id: str,
         collection_id: str,
         file: DriveFile,
         relative_path: str,
-    ) -> bool:
-        """Write ``pending`` for one listed file, without stepping on live state.
+    ) -> DriveFileState | None:
+        """The ``pending`` row this listed file needs, or ``None`` to leave it alone.
 
         The initial sync is re-entrant from two triggers (the PUT and the cron)
         and can overlap a run that is already dispatching. A row that is no
         longer ``pending`` is left ALONE: re-marking an ``ingested`` file as
         pending here would re-materialize content nobody changed, and re-marking
         a ``suspended`` or ``tombstoned`` one would resurrect it.
+
+        IT DECIDES AND DOES NOT WRITE. The write moved to
+        ``_write_initial_intentions`` so a whole Drive page can be emitted in
+        one batch; splitting the decision from the write is what makes that
+        possible without asking the feed twice.
         """
         existing = await self._repository.get_file_state(org_id, drive_id, file.file_id)
         if existing is not None and existing.state != "pending":
-            return False
-        await self._repository.upsert_file_state(
-            DriveFileState(
-                org_id=org_id,
-                drive_id=drive_id,
-                file_id=file.file_id,
-                collection_id=collection_id,
-                state="pending",
-                relative_path=relative_path,
-                source_id=None if existing is None else existing.source_id,
-                content_hash=None if existing is None else existing.content_hash,
-                export_mime=None if existing is None else existing.export_mime,
-            )
+            return None
+        return DriveFileState(
+            org_id=org_id,
+            drive_id=drive_id,
+            file_id=file.file_id,
+            collection_id=collection_id,
+            state="pending",
+            relative_path=relative_path,
+            source_id=None if existing is None else existing.source_id,
+            content_hash=None if existing is None else existing.content_hash,
+            export_mime=None if existing is None else existing.export_mime,
         )
-        return True
+
+    async def _write_initial_intentions(
+        self, org_id: str, planned: list[tuple[DriveFile, DriveFileState]]
+    ) -> int:
+        """Emit the page discovery events in ONE batch, then write its rows.
+
+        The order is the invariant of D9 at page granularity: the emitter has
+        no ``try/except``, so a failed event write propagates and NONE of these
+        rows is written. The page is then re-listed by the next run -- the
+        listing is idempotent and the upserts absorb the overlap, which is the
+        same trade ``run_initial_sync`` already makes for its token ordering.
+        """
+        if not planned:
+            return 0
+        await self._emit(
+            *[
+                self._event(
+                    "discovered_initial",
+                    org_id,
+                    collection_id=row.collection_id,
+                    file_id=row.file_id,
+                    file_name=file.name,
+                    mime_type=file.mime_type,
+                )
+                for file, row in planned
+            ]
+        )
+        for _file, row in planned:
+            await self._repository.upsert_file_state(row)
+        return len(planned)
 
     # -------------------------------------------------------------- drain -- #
 
@@ -574,6 +790,7 @@ class SyncDriveCorpusUseCase:
                     org_id,
                     drive_id,
                 )
+                await self._emit(self._event("cursor_held", org_id, drive_id=drive_id))
                 return drained
             await self._repository.advance_cursor(org_id, drive_id, final_token)
             return drained
@@ -606,15 +823,44 @@ class SyncDriveCorpusUseCase:
         attribution = await self._attribute(org_id, file, use_cache=not is_suspended)
 
         if existing is not None:
-            return await self._route_tracked_file(existing, attribution)
+            return await self._route_tracked_file(existing, attribution, file)
 
         if attribution is None:
             # "se ignora sin error y sin dejar estado" — a file living in the
             # unit but outside every linked corpus is not a failure. This holds
             # ONLY for a file nobody ever tracked; one that LOSES its attribution
             # suspends, and that branch is in `_route_tracked_file`.
+            #
+            # IT IS NOT A FAILURE AND IT IS NOT INVISIBLE EITHER. Until this
+            # event existed the branch wrote nothing, logged nothing and raised
+            # nothing: the file simply was not in the corpus and no one could
+            # find out. `warning` and not `info` because the ordinary reason to
+            # land here is a folder somebody forgot to link.
+            #
+            # NO STATE ROW IS WRITTEN, and that half is as normative as the
+            # event: writing one would turn a file outside every linked corpus
+            # into a row the dispatcher materializes.
+            await self._emit(
+                self._event(
+                    "unattributed",
+                    org_id,
+                    file_id=file.file_id,
+                    file_name=file.name,
+                    parents=list(file.parents),
+                )
+            )
             return False
 
+        await self._emit(
+            self._event(
+                "discovered_feed",
+                org_id,
+                collection_id=attribution.collection_id,
+                file_id=file.file_id,
+                file_name=file.name,
+                mime_type=file.mime_type,
+            )
+        )
         await self._repository.upsert_file_state(
             DriveFileState(
                 org_id=org_id,
@@ -628,7 +874,7 @@ class SyncDriveCorpusUseCase:
         return True
 
     async def _route_tracked_file(
-        self, existing: DriveFileState, attribution: _Attribution | None
+        self, existing: DriveFileState, attribution: _Attribution | None, file: DriveFile
     ) -> bool:
         """Where a file the engine ALREADY tracks goes, given its fresh attribution.
 
@@ -652,6 +898,16 @@ class SyncDriveCorpusUseCase:
                 "drive_sync_tombstoned_file_ignored: file_id=%s — la borro un humano",
                 existing.file_id,
             )
+            await self._emit(
+                self._event(
+                    "tombstoned_skipped",
+                    existing.org_id,
+                    collection_id=existing.collection_id,
+                    file_id=existing.file_id,
+                    source_id=existing.source_id,
+                    state=existing.state,
+                )
+            )
             return False
 
         if existing.state == "suspended":
@@ -674,6 +930,23 @@ class SyncDriveCorpusUseCase:
         # Every "lost attribution" case was already routed to the suspension
         # above, so a tracked file that reaches here always has one.
         assert attribution is not None  # noqa: S101 - `should_suspend` is True for None
+        # THE SECOND CALL SITE OF `discovered_feed` (tasks 0.3). The upsert
+        # below is a state transition like any other, and the design's "one
+        # code, one def" was an assumption no artifact made normative: two
+        # branches produce the same fact, so both emit it. Without this one,
+        # `test_every_state_transition_has_its_file_event` fails by
+        # construction.
+        await self._emit(
+            self._event(
+                "discovered_feed",
+                existing.org_id,
+                collection_id=attribution.collection_id,
+                file_id=existing.file_id,
+                source_id=existing.source_id,
+                file_name=file.name,
+                mime_type=file.mime_type,
+            )
+        )
         await self._repository.upsert_file_state(
             replace(
                 existing,
@@ -727,6 +1000,17 @@ class SyncDriveCorpusUseCase:
         if not await self._cut_chunks(existing):
             await self._defer_for_in_flight_job(existing, "la suspension por movimiento")
             return
+        await self._emit(
+            self._event(
+                "suspended",
+                existing.org_id,
+                collection_id=existing.collection_id,
+                file_id=existing.file_id,
+                source_id=existing.source_id,
+                from_collection_id=existing.collection_id,
+                to_collection_id=resolved,
+            )
+        )
         await self._repository.upsert_file_state(
             replace(
                 existing,
@@ -763,6 +1047,16 @@ class SyncDriveCorpusUseCase:
         document out of retrieval with every state claiming it is fine.
         """
         assert attribution is not None  # noqa: S101 - `should_lift` is False without one
+        await self._emit(
+            self._event(
+                "lifted",
+                existing.org_id,
+                collection_id=attribution.collection_id,
+                file_id=existing.file_id,
+                source_id=existing.source_id,
+                to_collection_id=attribution.collection_id,
+            )
+        )
         await self._repository.upsert_file_state(
             replace(
                 existing,
@@ -829,6 +1123,7 @@ class SyncDriveCorpusUseCase:
                 drive_id,
                 corpora_in_tick,
             )
+            await self._emit(self._event("budget_starved", org_id, corpora_in_tick=corpora_in_tick))
             return 0
         pending = await self._repository.list_pending_file_states(org_id, drive_id, budget)
         dispatched = 0
@@ -881,6 +1176,16 @@ class SyncDriveCorpusUseCase:
                 collection_id=state.collection_id,
                 name=self._display_name(file, export_mime),
             )
+            await self._emit(
+                self._event(
+                    "skipped_same_hash",
+                    state.org_id,
+                    collection_id=state.collection_id,
+                    file_id=state.file_id,
+                    source_id=state.source_id,
+                    content_hash=content_hash,
+                )
+            )
             await self._repository.upsert_file_state(
                 replace(state, state="ingested", export_mime=export_mime)
             )
@@ -888,7 +1193,7 @@ class SyncDriveCorpusUseCase:
 
         display_name = self._display_name(file, export_mime)
         if state.source_id is None:
-            display_name = await self._free_name(state.collection_id, display_name)
+            display_name = await self._free_name(state, display_name)
         filename = self._storage_filename(file, export_mime)
         source_id = state.source_id or self._new_source_id()
         storage_key = build_raw_storage_key(state.org_id, source_id, filename)
@@ -933,6 +1238,15 @@ class SyncDriveCorpusUseCase:
                     source_id,
                     state.file_id,
                 )
+                await self._emit(
+                    self._event(
+                        "repoint_failed",
+                        state.org_id,
+                        collection_id=state.collection_id,
+                        file_id=state.file_id,
+                        source_id=state.source_id,
+                    )
+                )
                 await self._repository.upsert_file_state(replace(state, state="tombstoned"))
                 return False
             await self._storage.put_object(self._raw_bucket, storage_key, data, content_type)
@@ -948,6 +1262,17 @@ class SyncDriveCorpusUseCase:
                 "storage_key": storage_key,
             },
         )
+        await self._emit(
+            self._event(
+                "dispatched",
+                state.org_id,
+                collection_id=state.collection_id,
+                file_id=state.file_id,
+                source_id=source_id,
+                file_name=display_name,
+                content_hash=content_hash,
+            )
+        )
         await self._repository.upsert_file_state(
             replace(
                 state,
@@ -959,7 +1284,7 @@ class SyncDriveCorpusUseCase:
         )
         return True
 
-    async def _free_name(self, collection_id: str, name: str) -> str:
+    async def _free_name(self, state: DriveFileState, name: str) -> str:
         """Resolve a name collision by SUFFIX, with no confirmation trip.
 
         Only asked for a file the engine has never seen: for a known ``file_id``
@@ -981,6 +1306,7 @@ class SyncDriveCorpusUseCase:
         un-ingested, and two similarly named sources are a far smaller problem
         than a document silently missing from the corpus.
         """
+        collection_id = state.collection_id
         existing = await self._source_writer.find_active_by_name(collection_id, name)
         if existing is None:
             return name
@@ -991,8 +1317,23 @@ class SyncDriveCorpusUseCase:
                 "collection_id=%s; la fuente se crea con el nombre colisionado",
                 collection_id,
             )
-            return name
-        return suggested
+        final_name = name if suggested is None else suggested
+        # The event carries BOTH names because the whole point of it is the
+        # DIFFERENCE: an operator who only learns that there was a collision
+        # still does not know what the source they are looking for is called.
+        # It is emitted even when the 99 suffixes are taken and the name stays
+        # the same, because that case is the one worth finding.
+        await self._emit(
+            self._event(
+                "name_collision",
+                state.org_id,
+                collection_id=collection_id,
+                file_id=state.file_id,
+                requested_name=name,
+                final_name=final_name,
+            )
+        )
+        return final_name
 
     async def _handle_fetch_failure(self, state: DriveFileState, exc: DriveError) -> None:
         """Route a Drive failure at DISPATCH time into one of three outcomes.
@@ -1080,6 +1421,19 @@ class SyncDriveCorpusUseCase:
             "drive_sync_fetch_failed: %s (file_id=%s) — la fuente queda failed",
             exc,
             state.file_id,
+        )
+        # BEFORE the state write, which is what makes "no transition without its
+        # event" hold: the emitter has no `try/except`, so a failed event write
+        # propagates and the row below is never reached (D9).
+        await self._emit(
+            self._event(
+                "fetch_failed",
+                state.org_id,
+                collection_id=state.collection_id,
+                file_id=state.file_id,
+                source_id=source_id,
+                message=diagnostic,
+            )
         )
         await self._repository.upsert_file_state(
             replace(state, state="ingested", source_id=source_id, export_mime=None)
@@ -1210,6 +1564,17 @@ class SyncDriveCorpusUseCase:
             exc,
             file.file_id,
         )
+        await self._emit(
+            self._event(
+                "export_unsupported",
+                state.org_id,
+                collection_id=state.collection_id,
+                file_id=state.file_id,
+                source_id=source_id,
+                message=str(exc),
+                mime_type=file.mime_type,
+            )
+        )
         await self._repository.upsert_file_state(
             replace(state, state="ingested", source_id=source_id, export_mime=None)
         )
@@ -1249,6 +1614,18 @@ class SyncDriveCorpusUseCase:
             "drive_sync_content_too_large: %s (file_id=%s) — la fuente queda failed",
             exc,
             file.file_id,
+        )
+        await self._emit(
+            self._event(
+                "too_large",
+                state.org_id,
+                collection_id=state.collection_id,
+                file_id=state.file_id,
+                source_id=source_id,
+                message=config["error"],
+                size=exc.size,
+                limit=exc.limit,
+            )
         )
         await self._repository.upsert_file_state(
             replace(state, state="ingested", source_id=source_id, export_mime=None)
@@ -1460,6 +1837,20 @@ class SyncDriveCorpusUseCase:
             if not await self._cut_chunks(existing):
                 await self._defer_for_in_flight_job(existing, "la salida del corpus por papelera")
                 return
+            # THE SECOND CALL SITE OF `removed_in_drive` (tasks 0.3). This
+            # branch writes `REMOVED_STATE` on its own, without going through
+            # the verdict, so without its own emission that transition would
+            # have no event at all.
+            await self._emit(
+                self._event(
+                    "removed_in_drive",
+                    existing.org_id,
+                    collection_id=existing.collection_id,
+                    file_id=existing.file_id,
+                    source_id=existing.source_id,
+                    message="el archivo esta en la papelera de Drive",
+                )
+            )
             await self._repository.upsert_file_state(replace(existing, state=REMOVED_STATE))
             logger.info(
                 "drive_sync_file_trashed: file_id=%s sale del corpus; la copia cruda se conserva",
@@ -1483,6 +1874,16 @@ class SyncDriveCorpusUseCase:
             # sends it to the back on its own — the file is still retried, just
             # when its turn comes round, and no attempt counter or migration is
             # needed to get there.
+            await self._emit(
+                self._event(
+                    "undetermined",
+                    existing.org_id,
+                    collection_id=existing.collection_id,
+                    file_id=existing.file_id,
+                    source_id=existing.source_id,
+                    message=str(error),
+                )
+            )
             await self._repository.touch_file_state(
                 existing.org_id, existing.drive_id, existing.file_id
             )
@@ -1502,6 +1903,21 @@ class SyncDriveCorpusUseCase:
             await self._defer_for_in_flight_job(existing, "el corte por desaparicion")
             return
         if verdict.next_state is not None:
+            # ONE function, THREE verdicts, and exactly one of the three is
+            # acted on -- which is why the code is derived from the verdict here
+            # instead of being emitted by three separate call sites. The design
+            # table lined 7 codes up against 6 symbols and was off by one row;
+            # the tree says the removal family lives in this `def`.
+            await self._emit(
+                self._event(
+                    "removed_in_drive" if verdict.cuts_content else "access_lost",
+                    existing.org_id,
+                    collection_id=existing.collection_id,
+                    file_id=existing.file_id,
+                    source_id=existing.source_id,
+                    message=str(error),
+                )
+            )
             await self._repository.upsert_file_state(replace(existing, state=verdict.next_state))
 
     async def _defer_for_in_flight_job(self, state: DriveFileState, reason: str) -> None:
@@ -1514,6 +1930,16 @@ class SyncDriveCorpusUseCase:
         fixed. The timestamp is refreshed for the same fairness reason as C-4.
         """
         self._cursor_deferred = True
+        await self._emit(
+            self._event(
+                "cut_deferred_in_flight",
+                state.org_id,
+                collection_id=state.collection_id,
+                file_id=state.file_id,
+                source_id=state.source_id,
+                reason=reason,
+            )
+        )
         await self._repository.touch_file_state(state.org_id, state.drive_id, state.file_id)
         logger.info(
             "drive_sync_cut_deferred: el job de ingesta todavia no aterrizo, %s se pospone "
@@ -1565,6 +1991,28 @@ class SyncDriveCorpusUseCase:
             state.source_id,
             archived,
             purged,
+        )
+        # TWO events and not one with two numbers. Equal counts are the normal
+        # case; UNEQUAL counts are the RISK-001 family -- content out of one
+        # store and alive in the other -- and a single aggregated code could not
+        # express the asymmetry it exists to reveal.
+        await self._emit(
+            self._event(
+                "chunks_archived",
+                state.org_id,
+                collection_id=state.collection_id,
+                file_id=state.file_id,
+                source_id=state.source_id,
+                archived=archived,
+            ),
+            self._event(
+                "chunks_purged",
+                state.org_id,
+                collection_id=state.collection_id,
+                file_id=state.file_id,
+                source_id=state.source_id,
+                purged=purged,
+            ),
         )
         return True
 

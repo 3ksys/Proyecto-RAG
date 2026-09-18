@@ -63,6 +63,7 @@ from tests.conftest import make_auth_override, make_claims
 from tests.support.drive_sync_doubles import (
     NO_SIZE_CEILING,
     FakeDrive,
+    FakeEventLog,
     FakeQueue,
     FakeSearch,
     FakeStorage,
@@ -336,6 +337,9 @@ async def test_drive_sync_status_is_readable_from_the_backend_after_the_client_d
         queue=queue,
         search=FakeSearch(),
         storage=FakeStorage(),
+        # La bitacora NO es lo que este test fija, pero el motor la exige sin
+        # default: un no-op por omision seria una via de olvido silencioso (D9).
+        event_log=FakeEventLog(),
         raw_bucket=_RAW_BUCKET,
         max_bytes_for=lambda _ct: NO_SIZE_CEILING,
     )
@@ -538,6 +542,9 @@ async def test_content_linked_while_the_sync_was_off_is_dispatched_once_it_is_re
         queue=queue,
         search=FakeSearch(),
         storage=FakeStorage(),
+        # La bitacora NO es lo que este test fija, pero el motor la exige sin
+        # default: un no-op por omision seria una via de olvido silencioso (D9).
+        event_log=FakeEventLog(),
         raw_bucket=_RAW_BUCKET,
         max_bytes_for=lambda _ct: NO_SIZE_CEILING,
     )

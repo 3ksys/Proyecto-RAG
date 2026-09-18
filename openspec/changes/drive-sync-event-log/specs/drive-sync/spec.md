@@ -30,9 +30,15 @@ este requirement: la bitácora existe para diagnosticar, y un código que sirve 
 nada.
 
 Los puntos de emisión MUST resolverse **por nombre de símbolo** (`_record_intention`,
-`_record_initial_intention`, `_fail_too_large`, `_fail_drive_fetch`, `_suspend`, `_lift_suspension`,
+`_write_initial_intentions`, `_fail_too_large`, `_fail_drive_fetch`, `_suspend`, `_lift_suspension`,
 …), **MUST NOT** por número de línea: el archivo crece al agregar las emisiones y un corrimiento de
 líneas no deja nada que grepear.
+
+> **Corrección del clúster 4, declarada.** Este párrafo nombraba `_record_initial_intention`. Ese
+> símbolo **ya no existe**: el pie 2 de `retencion-sin-limite` exige un `INSERT` multi-fila por lote,
+> y decidir-y-escribir en la misma función hacía imposible juntar la página antes de emitir. Quedó
+> partido en `_plan_initial_intention` (decide, no escribe) y `_write_initial_intentions` (emite el
+> lote y después escribe las filas), y la sede de emisión es la segunda.
 
 Cada evento MUST llevar la correlación de su corrida, para que "qué pasó en la corrida de las 14:15"
 sea contestable sin una tabla padre.

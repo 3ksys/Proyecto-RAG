@@ -18,10 +18,14 @@ un unico archivo.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from mobeats_kb.application.services.drive_sync_events import (
+    EVENT_PAYLOAD_KEYS,
+    EVENT_SEVERITY,
+)
 from mobeats_kb.application.use_cases.sync_drive_corpus import SyncDriveCorpusUseCase
 from mobeats_kb.ports.drive_port import (
     ChangePage,
@@ -31,6 +35,12 @@ from mobeats_kb.ports.drive_port import (
     FilePage,
 )
 from mobeats_kb.ports.drive_source_writer_port import DriveSourceWriterPort
+from mobeats_kb.ports.drive_sync_event_log_port import (
+    DriveSyncEvent,
+    DriveSyncEventLogPort,
+    DriveSyncEventPage,
+    DriveSyncRun,
+)
 from mobeats_kb.ports.drive_sync_repository_port import (
     CorpusLockUnavailable,
     DriveFileState,
@@ -194,6 +204,12 @@ class FakeSyncRepository(DriveSyncRepositoryPort):
         #: que la base y dejaria pasar en verde la inanicion.
         self._seen_clock = 0
         self.last_seen: dict[tuple[str, str, str], int] = {}
+        #: CADA escritura de estado, en orden, y no solo la ultima por clave.
+        #: `file_states` es un dict: dos transiciones del mismo archivo en un
+        #: tick dejan una sola entrada, asi que contar transiciones sobre el
+        #: seria contar archivos. El invariante "N transiciones ⇒ N eventos"
+        #: necesita las N.
+        self.upserts: list[DriveFileState] = []
 
     # -- cursor ------------------------------------------------------------- #
 
@@ -277,6 +293,7 @@ class FakeSyncRepository(DriveSyncRepositoryPort):
 
     async def upsert_file_state(self, state: DriveFileState) -> None:
         key = (state.org_id, state.drive_id, state.file_id)
+        self.upserts.append(state)
         self.file_states[key] = state
         # El upsert real escribe `last_seen_at = now()` en su DO UPDATE.
         self._touch(key)
@@ -303,6 +320,78 @@ class FakeSyncRepository(DriveSyncRepositoryPort):
         # que dos filas sembradas en el mismo instante logico sean estables.
         pending.sort(key=lambda entry: (entry[0], entry[1]))
         return [state for _, _, state in pending[:limit]]
+
+
+class FakeEventLog(DriveSyncEventLogPort):
+    """Acumula lo que el motor emitio, y VERIFICA el vocabulario al recibirlo.
+
+    No es solo un grabador. Dos invariantes que ninguna guarda de produccion
+    puede sostener se chequean aca, en el borde por donde pasa TODO evento de
+    TODOS los tests del motor:
+
+    1. **la severidad es la que declara `EVENT_SEVERITY`**. `ports/` esta debajo
+       de `application/` en el contrato de capas, asi que el puerto no puede
+       derivarla, y el emisor no debe rechazar un codigo desconocido porque eso
+       dejaria inalcanzable el `CHECK` de la tabla (tarea 4.7). O sea que a mano
+       en 27 sedes no hay nada que lo obligue: la primera divergencia seria
+       silenciosa. Aca no.
+    2. **el payload solo lleva claves declaradas para ese codigo**
+       (`EVENT_PAYLOAD_KEYS`). Es un subconjunto, no una igualdad: una sede que
+       no conoce uno de los hechos declarados omite la clave, y eso es legal;
+       inventar una que nadie declaro no lo es.
+
+    Levanta, no acumula errores: un doble que tragara la divergencia haria pasar
+    el test por accidente, que es el defecto que este archivo ya midio una vez
+    con `FakeSourceWriter`.
+
+    `emit` guarda los LOTES ademas de los eventos, porque "un round-trip por
+    lote y no uno por archivo" es una propiedad sobre COMO llegaron las filas y
+    la lista plana no la puede mostrar.
+    """
+
+    def __init__(self) -> None:
+        self.batches: list[list[DriveSyncEvent]] = []
+        self.events: list[DriveSyncEvent] = []
+        self.runs: list[DriveSyncRun] = []
+
+    async def emit(self, events: Sequence[DriveSyncEvent]) -> None:
+        for event in events:
+            declared = EVENT_SEVERITY.get(event.code)
+            if declared is None:
+                raise AssertionError(f"codigo fuera del vocabulario cerrado: {event.code!r}")
+            if event.severity != declared:
+                raise AssertionError(
+                    f"{event.code!r} se emitio con severidad {event.severity!r}; "
+                    f"EVENT_SEVERITY declara {declared!r}"
+                )
+            extra = set(event.payload) - EVENT_PAYLOAD_KEYS[event.code]
+            if extra:
+                raise AssertionError(
+                    f"{event.code!r} llevo claves de payload no declaradas: {sorted(extra)}"
+                )
+        self.batches.append(list(events))
+        self.events.extend(events)
+
+    async def record_run(self, run: DriveSyncRun) -> None:
+        self.runs.append(run)
+
+    async def list_events(
+        self,
+        *,
+        org_id: str,
+        collection_id: str,
+        limit: int,
+        before: Any = None,
+        file_id: str | None = None,
+    ) -> DriveSyncEventPage:  # pragma: no cover - el motor nunca lee
+        raise NotImplementedError("el motor escribe la bitacora; leerla es del endpoint")
+
+    @property
+    def codes(self) -> list[str]:
+        return [event.code for event in self.events]
+
+    def of(self, code: str) -> list[DriveSyncEvent]:
+        return [event for event in self.events if event.code == code]
 
 
 class FakeQueue(QueuePort):
@@ -555,6 +644,11 @@ class FakeSearch(SearchPort):
     def __init__(self) -> None:
         self.deleted_terms: list[tuple[str, str, Any]] = []
         self.indexed: list[tuple[str, str]] = []
+        #: Cuantos documentos dice haber purgado. Configurable porque
+        #: `chunks_archived` y `chunks_purged` son DOS eventos del mismo
+        #: retorno, y con el doble devolviendo siempre lo mismo que archivo
+        #: Postgres, un emisor que mandara el mismo numero en los dos pasaria.
+        self.delete_result = 1
 
     async def index(self, index_name: str, doc_id: str, document: dict[str, Any]) -> None:
         self.indexed.append((index_name, doc_id))
@@ -573,7 +667,7 @@ class FakeSearch(SearchPort):
 
     async def delete_by_term(self, index_name: str, field: str, value: Any) -> int:
         self.deleted_terms.append((index_name, field, value))
-        return 1
+        return self.delete_result
 
 
 async def no_sleep(_seconds: float) -> None:
@@ -594,6 +688,8 @@ def build_use_case(
     storage: FakeStorage | None = None,
     writer: FakeSourceWriter | None = None,
     search: FakeSearch | None = None,
+    event_log: FakeEventLog | None = None,
+    event_log_enabled: bool = True,
     max_in_flight: int = 20,
     max_ancestor_hops: int = 10,
     lock_retries: int = 5,
@@ -606,6 +702,8 @@ def build_use_case(
         queue=queue or FakeQueue(),
         storage=storage or FakeStorage(),
         search=search or FakeSearch(),
+        event_log=event_log or FakeEventLog(),
+        event_log_enabled=event_log_enabled,
         raw_bucket=RAW_BUCKET,
         max_bytes_for=max_bytes_for or (lambda _ct: NO_SIZE_CEILING),
         max_in_flight=max_in_flight,

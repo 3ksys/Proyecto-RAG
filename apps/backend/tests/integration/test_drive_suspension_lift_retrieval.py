@@ -78,7 +78,12 @@ from mobeats_kb.ports.drive_sync_repository_port import DriveFolderMapping
 from mobeats_kb.ports.embedding_port import EmbeddingPort
 from mobeats_kb.ports.search_port import COLLECTION_FILTER_FIELD, DEFAULT_INDEX
 from tests.conftest import make_claims
-from tests.support.drive_sync_doubles import NO_SIZE_CEILING, FakeQueue, FakeStorage
+from tests.support.drive_sync_doubles import (
+    NO_SIZE_CEILING,
+    FakeEventLog,
+    FakeQueue,
+    FakeStorage,
+)
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
     postgres_endpoint,
@@ -435,6 +440,9 @@ async def _round_trip(
         queue=queue,
         search=search,
         storage=storage,
+        # La bitacora NO es lo que este test fija, pero el motor la exige sin
+        # default: un no-op por omision seria una via de olvido silencioso (D9).
+        event_log=FakeEventLog(),
         raw_bucket=_RAW_BUCKET,
         max_bytes_for=lambda _ct: NO_SIZE_CEILING,
     )
@@ -662,6 +670,9 @@ async def test_a_suspension_that_races_the_ingest_job_never_leaves_it_retrievabl
         queue=queue,
         search=search,
         storage=storage,
+        # La bitacora NO es lo que este test fija, pero el motor la exige sin
+        # default: un no-op por omision seria una via de olvido silencioso (D9).
+        event_log=FakeEventLog(),
         raw_bucket=_RAW_BUCKET,
         max_bytes_for=lambda _ct: NO_SIZE_CEILING,
     )

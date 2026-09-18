@@ -402,6 +402,29 @@ class Settings(BaseSettings):
     # demora, no una carpeta sin sincronizar.
     drive_sync_lock_retries: int = 5
 
+    # --- bitacora de sync de Drive (drive-sync-event-log, D9/D4) ------------ #
+    # La UNICA palanca de rollback del log, y deliberadamente no un
+    # `try/except` alrededor del emisor (D9): un `except` pierde eventos
+    # exactamente cuando algo anda mal, que es cuando alguien los lee, y ademas
+    # solo se podria testear inyectando el fallo que el propio diseno sostiene
+    # que no puede ocurrir. Apagado ⇒ cero filas y la corrida termina igual, que
+    # es una afirmacion que SI se puede escribir como test.
+    #
+    # Default `True` y no `False`: a diferencia de `drive_sync_enabled`, esto no
+    # habilita ninguna capacidad nueva ni hace una sola llamada de red — apaga
+    # la observabilidad de una capacidad que ya corre. Un default apagado
+    # dejaria la bitacora inerte en produccion con todos los tests en verde, que
+    # es el defecto D25 ya corrigio una vez con la palanca a medias.
+    drive_sync_event_log_enabled: bool = True
+
+    # El tamano de pagina del listado por keyset (D4) y su TECHO. Son dos
+    # settings y no una porque contestan preguntas distintas: la primera es lo
+    # que la pantalla pide cuando el cliente no dice nada, la segunda es lo que
+    # un cliente no puede pasarse por mas que lo pida. Sin el techo, un `limit`
+    # grande convierte la tabla mas grande del sistema en una sola respuesta.
+    drive_sync_event_page_size: int = 50
+    drive_sync_event_page_max: int = 200
+
     # --- Identidad pre-GUC (identity-authz-and-areas, design §4) ------------- #
     # Conecta como `mobeats_identity` — el rol que resuelve `email -> (user_id,
     # org_id, status)` ANTES de que exista un GUC de org que setear (huevo y

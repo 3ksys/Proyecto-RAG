@@ -35,6 +35,8 @@ from mobeats_kb.ports.drive_sync_repository_port import CorpusLockUnavailable
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
+    from mobeats_kb.ports.drive_sync_event_log_port import DriveSyncRun
+
 _ORG_A = "11111111-1111-1111-1111-111111111111"
 _ORG_B = "22222222-2222-2222-2222-222222222222"
 _DRIVE_A = "0AAcorpusA"
@@ -86,10 +88,20 @@ class _FakeRuntime:
         *,
         raises: dict[str, Exception] | None = None,
         pending_initial: Sequence[tuple[str, str]] = (),
+        events_emitted: int = 0,
     ) -> None:
         self._corpora = list(corpora)
+        #: Las claves son un `drive_id`, un `collection_id`, o el NOMBRE de una
+        #: de las dos consultas de arranque. SFV-002 necesita esas dos ultimas:
+        #: el rescate y el barrido degradan distinto, y sin poder romper una
+        #: sola de las dos no hay forma de mostrar la diferencia.
         self._raises = raises or {}
         self._pending_initial = list(pending_initial)
+        self._events_emitted = events_emitted
+        #: Los `run_id` que el BARRIDO acuno, en orden. Que el resumen lleve el
+        #: mismo que el motor recibio es lo unico que hace joineable la tabla.
+        self.run_ids: list[str] = []
+        self.recorded: list[DriveSyncRun] = []
         #: El ORDEN en que el barrido pregunta cada cosa. El rescate tiene que
         #: correr ANTES del listado de corpus (C-1), y un doble que solo contara
         #: llamadas no podria distinguirlo.
@@ -103,28 +115,43 @@ class _FakeRuntime:
 
     async def list_corpora(self) -> list[tuple[str, str]]:
         self.order.append("corpora")
+        error = self._raises.get("list_corpora")
+        if error is not None:
+            raise error
         return list(self._corpora)
 
     async def list_pending_initial_syncs(self) -> list[tuple[str, str]]:
         self.order.append("initial")
+        error = self._raises.get("list_pending_initial_syncs")
+        if error is not None:
+            raise error
         return list(self._pending_initial)
 
     async def run_corpus(
-        self, org_id: str, drive_id: str, *, corpora_in_tick: int = 1
+        self, org_id: str, drive_id: str, *, corpora_in_tick: int = 1, run_id: str
     ) -> SyncRunResult:
         self.ran.append((org_id, drive_id))
         self.shares.append(corpora_in_tick)
+        self.run_ids.append(run_id)
         error = self._raises.get(drive_id)
         if error is not None:
             raise error
-        return SyncRunResult(drained=2, dispatched=1)
+        return SyncRunResult(
+            drained=2, dispatched=1, run_id=run_id, events_emitted=self._events_emitted
+        )
 
-    async def run_initial(self, org_id: str, collection_id: str) -> InitialSyncResult:
+    async def run_initial(
+        self, org_id: str, collection_id: str, *, run_id: str
+    ) -> InitialSyncResult:
         self.initial.append((org_id, collection_id))
+        self.run_ids.append(run_id)
         error = self._raises.get(collection_id)
         if error is not None:
             raise error
-        return InitialSyncResult(listed=3)
+        return InitialSyncResult(listed=3, run_id=run_id, events_emitted=self._events_emitted)
+
+    async def record_run(self, run: DriveSyncRun) -> None:
+        self.recorded.append(run)
 
     async def aclose(self) -> None:
         self.closed = True
@@ -529,4 +556,175 @@ async def test_one_failing_initial_sync_does_not_take_the_rest_of_the_tick_down(
     assert runtime.ran == [(_ORG_A, _DRIVE_A)], "el barrido de corpus corre igual"
     assert result["status"] == "failed"
     assert result["failed"] == 1
+    assert runtime.closed is True
+
+
+# --------------------------------------------------------------------------- #
+# 4.9 — el resumen de corrida, en su PROPIA transaccion y al final
+# --------------------------------------------------------------------------- #
+
+
+async def test_run_row_reports_the_number_of_events_emitted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """spec §retencion-sin-limite, pie 3: la corrida registra cuantos eventos emitio.
+
+    Es la PRIMERA medicion de volumen que este repo va a tener: nadie midio
+    todavia una carpeta real, y la discusion de retencion se reabre con ese
+    numero o no se reabre con ninguno.
+
+    Y el `run_id` de la fila es el MISMO que el barrido le paso al motor. Sin
+    esa igualdad, el resumen y los eventos que resume no se pueden joinear, que
+    es la unica razon por la que la columna existe.
+    """
+    _configure(monkeypatch)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime([(_ORG_A, _DRIVE_A)], events_emitted=7)
+
+    resumen = await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert resumen["status"] == "ok"
+    (fila,) = runtime.recorded
+    assert fila.kind == "corpus"
+    assert fila.outcome == "ok"
+    assert fila.org_id == _ORG_A
+    assert fila.drive_id == _DRIVE_A
+    assert fila.events_emitted == 7
+    assert fila.drained == 2
+    assert fila.dispatched == 1
+    assert fila.run_id == runtime.run_ids[0], (
+        "el resumen tiene que nombrar la MISMA corrida que emitio los eventos"
+    )
+    assert fila.finished_at is not None
+
+
+async def test_a_locked_corpus_records_a_run_that_is_not_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`skipped_locked` y `failed` son dos cosas distintas, y la fila lo dice.
+
+    Meter el lock tomado dentro de `failed` haria que un tick sano contara como
+    una falla (D21: el cursor ES el mutex). Es ademas el unico test que ejerce
+    ese valor del `CHECK` de `outcome`.
+    """
+    _configure(monkeypatch)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime(
+        [(_ORG_A, _DRIVE_A)],
+        raises={_DRIVE_A: CorpusLockUnavailable("otro corre")},
+    )
+
+    resumen = await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert resumen["status"] == "ok", "un lock tomado no es un tick fallido"
+    (fila,) = runtime.recorded
+    assert fila.outcome == "skipped_locked"
+    assert fila.error_code is None
+
+
+async def test_a_failed_corpus_records_its_run_with_the_error_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Una corrida que exploto igual emitio eventos, y su resumen los correlaciona.
+
+    Por eso el `run_id` lo acuna el BARRIDO y no el motor: uno acunado despues
+    del fallo apuntaria a ningun evento, y la fila `failed` seria un registro de
+    que algo paso sin ninguna forma de ver que.
+    """
+    _configure(monkeypatch)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime([(_ORG_A, _DRIVE_A)], raises={_DRIVE_A: RuntimeError("boom")})
+
+    resumen = await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert resumen["status"] == "failed"
+    (fila,) = runtime.recorded
+    assert fila.outcome == "failed"
+    assert fila.error_code == "RuntimeError"
+    assert fila.run_id == runtime.run_ids[0]
+
+
+async def test_the_initial_rescue_records_a_run_of_its_own_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """El listado inicial y el tick de corpus son DOS corridas con contadores distintos.
+
+    `listed` solo tiene sentido en una; `drained`/`dispatched` solo en la otra.
+    Promediarlas en una sola clase de fila haria ilegible la unica tabla donde
+    se puede ver cuanto cuesta vincular una carpeta.
+    """
+    _configure(monkeypatch)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime(pending_initial=[(_ORG_A, _COLLECTION_A)], events_emitted=5)
+
+    await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    (fila,) = runtime.recorded
+    assert fila.kind == "initial"
+    assert fila.collection_id == _COLLECTION_A
+    assert fila.listed == 3
+    assert fila.events_emitted == 5
+    assert fila.outcome == "ok"
+
+
+# --------------------------------------------------------------------------- #
+# 4.10 (SFV-002) — cada consulta de arranque degrada POR SEPARADO
+# --------------------------------------------------------------------------- #
+
+
+async def test_sweep_continues_when_listing_pending_initial_syncs_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SFV-002: el rescate y el barrido degradan distinto, asi que van por separado.
+
+    El caso obvio es codigo desplegado antes de `alembic upgrade head`: la
+    consulta del rescate revienta, y hoy eso aborta el tick ENTERO — ningun
+    corpus corre, con el sync aparentemente sano. Un `except` unico alrededor de
+    las dos consultas tampoco sirve: dejaria de correr el barrido por un fallo
+    que no lo toca.
+    """
+    _configure(monkeypatch)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime(
+        [(_ORG_A, _DRIVE_A)],
+        raises={"list_pending_initial_syncs": RuntimeError("relation does not exist")},
+    )
+
+    resumen = await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert runtime.ran == [(_ORG_A, _DRIVE_A)], "el barrido tiene que correr igual"
+    assert resumen["status"] == "failed", "degradar no es fingir que salio bien"
+    assert resumen["dispatched"] == 1
+    assert runtime.closed is True
+
+
+async def test_sweep_returns_failed_without_propagating_when_listing_corpora_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """La otra mitad, y la que ademas mata DOS mutantes.
+
+    Quitar el `except` propaga y arq ve un cron fallido; quitar la inicializacion
+    de `corpora` ANTES del `try` deja un `UnboundLocalError` en el `return`, que
+    es un fallo distinto disfrazado del mismo. Los dos mueren por esta asercion.
+    """
+    _configure(monkeypatch)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime(
+        [(_ORG_A, _DRIVE_A)],
+        pending_initial=[(_ORG_A, _COLLECTION_A)],
+        raises={"list_corpora": RuntimeError("relation does not exist")},
+    )
+
+    resumen = await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert resumen["status"] == "failed"
+    assert resumen["corpora"] == 0, "sin la ligadura previa esto es un UnboundLocalError"
+    assert resumen["initial_rescued"] == 1, "el rescate SI corrio, y se cuenta"
+    assert runtime.ran == []
     assert runtime.closed is True
