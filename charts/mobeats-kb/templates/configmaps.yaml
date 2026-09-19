@@ -294,6 +294,12 @@ data:
   DRIVE_SYNC_MAX_IN_FLIGHT: {{ (.Values.appConfig).driveSyncMaxInFlight | quote }}
   DRIVE_SYNC_MAX_ANCESTOR_HOPS: {{ (.Values.appConfig).driveSyncMaxAncestorHops | quote }}
   DRIVE_SYNC_LOCK_RETRIES: {{ (.Values.appConfig).driveSyncLockRetries | quote }}
+  # Bitacora del sync (drive-sync-event-log). Mismo SCOPED-001 que el bloque de
+  # arriba: SIN `default`. `driveSyncEventLogEnabled: false` es el kill switch
+  # del log y con `| default true` NO SE PODRIA APAGAR.
+  DRIVE_SYNC_EVENT_LOG_ENABLED: {{ (.Values.appConfig).driveSyncEventLogEnabled | quote }}
+  DRIVE_SYNC_EVENT_PAGE_SIZE: {{ (.Values.appConfig).driveSyncEventPageSize | quote }}
+  DRIVE_SYNC_EVENT_PAGE_MAX: {{ (.Values.appConfig).driveSyncEventPageMax | quote }}
   # Identidad de la federacion. Vacios son estado LEGAL y esperado (settings.py
   # los declara ""): un entorno sin cablear falla como DriveCredentialError
   # --"nosotros estamos rotos", 503-- en la primera llamada, y NUNCA como

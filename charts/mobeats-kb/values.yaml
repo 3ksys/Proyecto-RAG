@@ -410,6 +410,16 @@ appConfig:
   driveSyncMaxInFlight: 20
   driveSyncMaxAncestorHops: 10
   driveSyncLockRetries: 5
+  # La bitacora nace PRENDIDA, al reves que `driveSyncEnabled`: no habilita
+  # ninguna capacidad ni hace una llamada de red, solo observa una capacidad que
+  # ya corre. Un default apagado la dejaria inerte en produccion con la suite
+  # entera en verde. Espeja `settings.py:drive_sync_event_log_enabled = True`.
+  driveSyncEventLogEnabled: true
+  # Pagina por defecto y TECHO del listado por keyset. El techo es lo que un
+  # cliente no puede pasarse: sin el, un `limit` grande convierte la tabla mas
+  # grande del sistema en una sola respuesta.
+  driveSyncEventPageSize: 50
+  driveSyncEventPageMax: 200
   # Identidad de la federacion (WIF). NO es material de clave -- por eso va en
   # values/ConfigMap y no en un Secret. Vacios = entorno sin cablear, que es un
   # estado legal: la primera llamada a Drive falla como DriveCredentialError.
