@@ -38,6 +38,7 @@ without anybody deciding it (M2, out of scope).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import random
@@ -541,6 +542,42 @@ class SyncDriveCorpusUseCase:
             listed = await self._list_folder_breadth_first(
                 org_id, drive_id, collection_id, folder_id
             )
+        except asyncio.CancelledError:
+            # MUST stay ABOVE the generic branch and MUST be its own, because
+            # `CancelledError` inherits from `BaseException`: `except Exception`
+            # below cannot see it no matter where it sits. The comment above
+            # claimed to cover "a timeout" and "an OOM of the worker halfway
+            # through the BFS" and covered NEITHER — the job `initial_sync`
+            # carries `job_timeout = 1800` and the cron rescue runs inside
+            # `cron(..., timeout=600)`, so both triggers are real.
+            #
+            # Same mould as `infrastructure/workers/ingest.py`, whose dedicated
+            # branch exists because a job cancelled after 8 h 29 m left a Source
+            # `queued` forever. Here the stranded state is `listando`, which is
+            # worse: the rescue query selects `pendiente` and nothing ever moves
+            # a folder out of `listando`.
+            #
+            # BEST-EFFORT BY CONSTRUCTION. We are already inside a cancellation,
+            # so this write gets the unwind window and no more; `suppress`
+            # covers the case where the write is itself cancelled, because a
+            # failed cleanup must never REPLACE the `CancelledError` with a
+            # different exception.
+            #
+            # NO EVENT IS EMITTED HERE, and that is deliberate rather than an
+            # omission: the state is what the rescue reads, and a second round
+            # trip inside an unwind window buys a log line at the risk of losing
+            # the write that actually frees the folder. The cancellation is
+            # visible in the worker log and `folder_listing` already recorded
+            # that the listing started.
+            logger.error(
+                "drive_sync_initial CANCELLED: la carpeta vuelve a `pendiente` para que "
+                "el rescate la vea. org_id=%s collection_id=%s",
+                org_id,
+                collection_id,
+            )
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await self._repository.set_folder_sync_state(org_id, collection_id, "pendiente")
+            raise
         except Exception:
             await self._repository.set_folder_sync_state(org_id, collection_id, "pendiente")
             await self._emit(

@@ -18,6 +18,8 @@ Lo que NO se cubre acá, declarado para que no se lea como omisión:
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from mobeats_kb.application.services.upload_policy import build_raw_storage_key
@@ -756,6 +758,42 @@ async def test_a_successful_initial_sync_does_not_come_back_from_the_rescue_quer
     assert resultado.listed == 1
     assert repository.folder_states[(ORG, COLLECTION)] == "activa"
     assert await repository.list_pending_initial_syncs() == []
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_listing_still_returns_the_folder_to_pendiente() -> None:
+    """`except Exception` NO atrapa la cancelacion, y el comentario decia que si.
+
+    `asyncio.CancelledError` hereda de `BaseException`, asi que un
+    `except Exception` no la ve NUNCA, sin importar donde este. El job
+    `initial_sync` corre con `job_timeout = 1800` y el rescate del cron dentro
+    de `cron(..., timeout=600)`: los dos disparadores que el comentario de este
+    bloque decia cubrir —"un timeout" y "un OOM del worker a mitad del BFS"— son
+    exactamente los que se colaban.
+
+    Y el estado en el que se colaban es el peor: `listando`, que es un callejon
+    sin salida porque la consulta de rescate filtra solo `pendiente`.
+
+    El precedente esta en este repo: `infrastructure/workers/ingest.py` tiene su
+    `except asyncio.CancelledError` dedicado desde que un job cancelado tras
+    8 h 29 min dejo una Source en `queued` para siempre.
+
+    La excepcion PROPAGA: la semantica de cancelacion de arq y de asyncio se
+    apoya en eso, y tragarla convertiria un tick cancelado en uno exitoso.
+    """
+    repository = _FakeSyncRepository()
+    _seed_linked_folder(repository)
+    drive = _initial_drive({LINKED_FOLDER: [_doc("v1", "previo.docx")]})
+    drive.children_errors[LINKED_FOLDER] = asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await _use_case(drive=drive, repository=repository).run_initial_sync(ORG, COLLECTION)
+
+    assert repository.folder_states[(ORG, COLLECTION)] == "pendiente", (
+        "una cancelacion dejo la carpeta en `listando`: el rescate filtra solo "
+        f"`pendiente`, asi que es invisible para siempre. Quedo: "
+        f"{repository.folder_states.get((ORG, COLLECTION))!r}"
+    )
 
 
 @pytest.mark.asyncio

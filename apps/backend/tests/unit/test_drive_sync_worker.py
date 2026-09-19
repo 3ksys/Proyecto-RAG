@@ -22,6 +22,7 @@ engine is a double, so asserting it here would assert the double.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -727,4 +728,102 @@ async def test_sweep_returns_failed_without_propagating_when_listing_corpora_rai
     assert resumen["corpora"] == 0, "sin la ligadura previa esto es un UnboundLocalError"
     assert resumen["initial_rescued"] == 1, "el rescate SI corrio, y se cuenta"
     assert runtime.ran == []
+    assert runtime.closed is True
+
+
+# --------------------------------------------------------------------------- #
+# Correccion del review, U3 — `except Exception` NO atrapa la cancelacion
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_cancelled_initial_rescue_still_records_its_run_and_reraises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`asyncio.CancelledError` hereda de `BaseException`.
+
+    O sea que `except Exception` no la ve NUNCA, este donde este. El rescate del
+    cron corre dentro de `cron(..., timeout=600)`, asi que el disparador es real
+    y no hipotetico: hoy una cancelacion ahi se lleva puesto el resto del
+    barrido del tick y no deja ni la fila que diga que paso.
+
+    La fila se escribe BEST-EFFORT y la excepcion PROPAGA: tragarla convertiria
+    un tick cancelado en uno exitoso, y la contabilidad de cancelacion de arq y
+    de asyncio se apoya en que vuelva a subir.
+    """
+    _configure(monkeypatch)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime(
+        pending_initial=[(_ORG_A, _COLLECTION_A)],
+        raises={_COLLECTION_A: asyncio.CancelledError()},
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert len(runtime.recorded) == 1, (
+        "una cancelacion no dejo ninguna fila de resumen: `except Exception` no la ve, "
+        f"asi que la corrida desaparece sin rastro. Filas: {runtime.recorded!r}"
+    )
+    (fila,) = runtime.recorded
+    assert fila.kind == "initial"
+    assert fila.outcome == "failed"
+    assert fila.error_code == "CancelledError"
+    assert fila.run_id == runtime.run_ids[0], (
+        "sin el `run_id` que el barrido acuno, la fila no correlaciona con los "
+        "eventos que esa corrida SI alcanzo a emitir"
+    )
+    assert runtime.closed is True, "los adaptadores se cierran igual"
+
+
+async def test_a_cancelled_corpus_still_records_its_run_and_reraises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Misma forma, el otro lazo. Un delta parcial dejaria el corpus tapado."""
+    _configure(monkeypatch)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime([(_ORG_A, _DRIVE_A)], raises={_DRIVE_A: asyncio.CancelledError()})
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert len(runtime.recorded) == 1, (
+        "una cancelacion no dejo ninguna fila de resumen: `except Exception` no la ve, "
+        f"asi que la corrida desaparece sin rastro. Filas: {runtime.recorded!r}"
+    )
+    (fila,) = runtime.recorded
+    assert fila.kind == "corpus"
+    assert fila.outcome == "failed"
+    assert fila.error_code == "CancelledError"
+    assert runtime.closed is True
+
+
+async def test_a_cancelled_initial_sync_job_still_records_its_run_and_reraises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """El job `initial_sync` corre con `job_timeout = 1800`, asi que su
+    cancelacion es la mas probable de las tres."""
+    _configure(monkeypatch)
+    from mobeats_kb.infrastructure.workers.sync_drive import initial_sync
+
+    runtime = _FakeRuntime(raises={_COLLECTION_A: asyncio.CancelledError()})
+
+    with pytest.raises(asyncio.CancelledError):
+        await initial_sync(
+            {},
+            org_id=_ORG_A,
+            project_ids=[_COLLECTION_A],
+            collection_id=_COLLECTION_A,
+            runtime_factory=lambda _ctx: runtime,
+        )
+
+    assert len(runtime.recorded) == 1, (
+        "una cancelacion no dejo ninguna fila de resumen: `except Exception` no la ve, "
+        f"asi que la corrida desaparece sin rastro. Filas: {runtime.recorded!r}"
+    )
+    (fila,) = runtime.recorded
+    assert fila.kind == "initial"
+    assert fila.outcome == "failed"
+    assert fila.error_code == "CancelledError"
     assert runtime.closed is True

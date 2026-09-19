@@ -1756,3 +1756,93 @@ restituye el orden anterior sin tocar nada de U1 ni de las unidades siguientes.
 El requirement `ninguna-transicion-se-persiste-sin-su-evento` excluía a la familia Carpeta de la
 formulación bidireccional, pero no decía nada del **orden** de cada una. Ahora lo dice, con el
 criterio explícito (qué estado es seguro quedarse) y los dos scenarios verificados.
+## U3 — `except Exception` no atrapa la cancelación, y el comentario juraba que sí
+
+**Qué estaba mal.** `asyncio.CancelledError` hereda de `BaseException`, así que **ningún**
+`except Exception` la ve, esté donde esté. El manejador que devuelve la carpeta a `pendiente` era
+`except Exception`, de modo que un timeout de job o de cron dejaba la carpeta en `listando` —
+invisible para el rescate, que filtra sólo `pendiente`. El comentario de ese bloque afirmaba cubrir
+"un timeout" y "un OOM del worker a mitad del BFS" y **no cubría ninguno de los dos**.
+
+Los presupuestos que lo disparan no son hipotéticos: `initial_sync` corre con `job_timeout = 1800` y
+el cron dentro de `cron(..., timeout=600)`.
+
+**El precedente está en el repo**: `infrastructure/workers/ingest.py` tiene su
+`except asyncio.CancelledError` dedicado desde que un job cancelado tras **8 h 29 min** dejó una
+Source en `queued` para siempre. Se siguió ese molde: rama propia **por encima** de la genérica,
+limpieza best-effort con `contextlib.suppress(Exception, asyncio.CancelledError)` —para que una
+limpieza fallida no **reemplace** la `CancelledError` por otra excepción— y `raise`.
+
+### Cuatro sedes, no dos — y por qué
+
+El brief nombraba dos: el manejador del motor y el de carpeta del cron (`sync_drive.py:447`). Al
+leer el archivo aparecieron **las mismas dos líneas** en otras dos sedes: el manejador de corpus del
+mismo tick y el del job `initial_sync`. Arreglar dos de cuatro es el delta parcial que el
+`commit-guard` desaconseja — deja el corpus igual de inconsistente con la firma de estar arreglado.
+Se arreglaron las cuatro.
+
+La gravedad no es la misma y se dice: **sólo la del motor deja un estado varado sin salida**
+(`listando`). Las otras tres pierden la fila de resumen y, en el caso del tick, se llevan puesto el
+resto del barrido; el cursor no avanzó, así que el tick siguiente ve los mismos cambios.
+
+### RED observado
+
+```
+uv run pytest tests/unit/test_sync_drive_corpus.py -q --no-cov -k cancelled_listing
+```
+
+`RC=1` — `AssertionError: una cancelacion dejo la carpeta en 'listando' ... Quedo: 'listando'`.
+
+```
+uv run pytest tests/unit/test_drive_sync_worker.py -q --no-cov -k cancelled
+```
+
+`RC=1` — **3 failed**. La primera versión moría con
+`ValueError: not enough values to unpack (expected 1, got 0)`, que **no dice qué se rompió**: es el
+defecto que el clúster 8 ya había declarado como deuda. Se antepuso una aserción de conteo, y el
+RED pasa a decir *"una cancelacion no dejo ninguna fila de resumen ... Filas: []"*.
+
+### GREEN — comando dirigido y resultado exacto
+
+```
+uv run pytest tests/unit/test_drive_sync_worker.py tests/unit/test_sync_drive_corpus.py \
+  tests/unit/test_drive_sync_event_emission.py -q --no-cov
+```
+
+`RC=0` — **98 passed**. Gates: `ruff check` 0 (hubo que ordenar un bloque de imports), `ruff
+format --check` 0, `mypy` 0 (201 archivos).
+
+### Evidencia de runtime
+
+```
+KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_drive_sync_event_rollback.py \
+  tests/integration/test_drive_sync_repository.py -q --no-cov
+```
+
+`RC=0` — **24 passed, 0 skipped**, contra Postgres real: el camino de `run_initial_sync` cuyo
+manejador se modificó sigue vivo end-to-end.
+
+**Lo que NO se hizo, dicho explícitamente**: no hay un test que cancele una tarea real a mitad del
+BFS. La propiedad que falla es estructural —`BaseException` contra `Exception`— y los tests inyectan
+la clase **real** `asyncio.CancelledError`, no un sustituto; un `task.cancel()` de verdad agregaría
+sincronización frágil sin cambiar lo que se observa.
+
+### Mutación
+
+| # | Mutante | Resultado |
+|---|---|---|
+| M1 | La rama del motor vuelve a ser `except Exception` | **muere** — `Quedo: 'listando'` |
+| M2 | El motor se traga la cancelación (`return` en vez de `raise`) | **muere** — `DID NOT RAISE` |
+| M3 | Las dos ramas de `run_drive_sync` vuelven a `except Exception` | **muere** — 2 failed / 1 passed |
+| M4 | La rama del job `initial_sync` vuelve a `except Exception` | **muere** — 1 failed / 2 passed |
+
+Un quinto intento **abortó por `MISS`**: el patrón `except asyncio.CancelledError:` aparecía 3 veces
+y el harness esperaba 1. Es el `assert` sobre el conteo de matches haciendo su trabajo — sin él, el
+reemplazo habría tocado las tres sedes y el resultado se habría leído como un mutante distinto del
+que se quería medir.
+
+### Frontera de rollback
+
+Cuatro bloques `except` nuevos, cada uno encima de su genérico, en dos archivos. Ninguna línea
+existente cambió (el diff es **136 inserciones, 0 borrados**), así que revertir el commit devuelve
+exactamente el comportamiento anterior y no toca ni U1 ni U2.

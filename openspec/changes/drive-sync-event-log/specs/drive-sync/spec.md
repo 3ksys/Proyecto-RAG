@@ -103,6 +103,47 @@ valor.
 
 ---
 
+### Requirement: una-cancelacion-no-puede-ser-indistinguible-de-que-no-paso-nada
+
+`asyncio.CancelledError` hereda de `BaseException`, así que **ningún** `except Exception` la atrapa,
+esté donde esté. Todo manejador de este cambio cuyo trabajo sea **dejar el mundo en un estado que
+alguien pueda retomar** MUST llevar su propia rama `except asyncio.CancelledError`, **por encima**
+de la genérica. Los disparadores son reales y están presupuestados: el job `initial_sync` corre con
+`job_timeout = 1800` y el cron dentro de `cron(..., timeout=600)`.
+
+Las cuatro sedes: el manejador del listado en `run_initial_sync` —el único cuyo estado varado es el
+callejón `listando`—, el de rescate por carpeta y el de corpus en `run_drive_sync`, y el del job
+`initial_sync`.
+
+Cada rama MUST ser **best-effort** (`contextlib.suppress`, para que una limpieza fallida no
+**reemplace** la `CancelledError` por otra excepción) y MUST **re-levantar**: tragarla convertiría un
+tick cancelado en uno exitoso, y la contabilidad de cancelación de arq y de asyncio se apoya en que
+vuelva a subir.
+
+> El precedente es de este repo: `infrastructure/workers/ingest.py` tiene su rama dedicada desde que
+> un job cancelado tras **8 h 29 min** dejó una Source en `queued` para siempre.
+
+#### Scenario: una cancelación durante el listado devuelve la carpeta a pendiente
+
+- **GIVEN** un listado que levanta `asyncio.CancelledError`
+- **WHEN** corre el sync inicial de una carpeta vinculada
+- **THEN** la carpeta queda en `pendiente`, visible para el rescate
+- **AND** la excepción propaga
+- _Verificación pytest:_ `test_a_cancelled_listing_still_returns_the_folder_to_pendiente`
+
+#### Scenario: una corrida cancelada deja igual su fila de resumen
+
+- **GIVEN** un runtime que levanta `asyncio.CancelledError` en el rescate, en el barrido de corpus o
+  en el job `initial_sync`
+- **WHEN** corre la sede correspondiente
+- **THEN** persiste una fila `failed` con `error_code = "CancelledError"` y el `run_id` que esa sede
+  acuñó, y la excepción propaga
+- _Verificación pytest:_ `test_a_cancelled_initial_rescue_still_records_its_run_and_reraises`,
+  `test_a_cancelled_corpus_still_records_its_run_and_reraises`,
+  `test_a_cancelled_initial_sync_job_still_records_its_run_and_reraises`
+
+---
+
 ### Requirement: las-senales-de-salud-del-cursor-se-responden-desde-la-bitacora
 
 `drive_sync_cursor` **MUST NOT** conservar columnas de salud que nada escribe. Las dos vigentes

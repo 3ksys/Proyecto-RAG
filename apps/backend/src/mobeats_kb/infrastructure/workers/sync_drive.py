@@ -49,6 +49,8 @@ enqueueing.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import uuid
 from contextlib import asynccontextmanager
@@ -444,6 +446,42 @@ async def run_drive_sync(
             started_at = datetime.now(UTC)
             try:
                 initial = await runtime.run_initial(org_id, collection_id, run_id=initial_run_id)
+            except asyncio.CancelledError:
+                # ABOVE the generic branch and its own, because
+                # `CancelledError` inherits from `BaseException` and
+                # `except Exception` cannot see it wherever it sits. The trigger
+                # is real: the rescue runs inside `cron(..., timeout=600)`.
+                #
+                # Same mould as `infrastructure/workers/ingest.py`, whose
+                # dedicated branch exists because a job cancelled after 8 h 29 m
+                # left a Source `queued` forever.
+                #
+                # The row is BEST-EFFORT and the exception PROPAGATES: swallowing
+                # it would turn a cancelled tick into a successful one, and both
+                # arq's and asyncio's cancellation accounting key off it. The
+                # `suppress` is there so a failed cleanup never REPLACES the
+                # `CancelledError` with a different exception.
+                logger.error(
+                    "drive_sync: initial sync CANCELLED for org_id=%s collection_id=%s; "
+                    "el motor devolvio la carpeta a pendiente y el tick siguiente la reintenta",
+                    org_id,
+                    collection_id,
+                )
+                with contextlib.suppress(Exception, asyncio.CancelledError):
+                    await _record(
+                        runtime,
+                        DriveSyncRun(
+                            org_id=org_id,
+                            run_id=initial_run_id,
+                            kind="initial",
+                            collection_id=collection_id,
+                            started_at=started_at,
+                            finished_at=datetime.now(UTC),
+                            outcome="failed",
+                            error_code="CancelledError",
+                        ),
+                    )
+                raise
             except Exception as exc:
                 failed += 1
                 await _record(
@@ -541,6 +579,42 @@ async def run_drive_sync(
                     ),
                 )
                 continue
+            except asyncio.CancelledError:
+                # ABOVE the generic branch and its own, because
+                # `CancelledError` inherits from `BaseException` and
+                # `except Exception` cannot see it wherever it sits. The trigger
+                # is real: the whole tick runs inside `cron(..., timeout=600)`.
+                #
+                # Same mould as `infrastructure/workers/ingest.py`, whose
+                # dedicated branch exists because a job cancelled after 8 h 29 m
+                # left a Source `queued` forever.
+                #
+                # The row is BEST-EFFORT and the exception PROPAGATES: swallowing
+                # it would turn a cancelled tick into a successful one, and both
+                # arq's and asyncio's cancellation accounting key off it. The
+                # `suppress` is there so a failed cleanup never REPLACES the
+                # `CancelledError` with a different exception.
+                logger.error(
+                    "drive_sync: run CANCELLED for org_id=%s drive_id=%s; el cursor no "
+                    "avanzo y el tick siguiente ve los mismos cambios",
+                    org_id,
+                    drive_id,
+                )
+                with contextlib.suppress(Exception, asyncio.CancelledError):
+                    await _record(
+                        runtime,
+                        DriveSyncRun(
+                            org_id=org_id,
+                            run_id=corpus_run_id,
+                            kind="corpus",
+                            drive_id=drive_id,
+                            started_at=started_at,
+                            finished_at=datetime.now(UTC),
+                            outcome="failed",
+                            error_code="CancelledError",
+                        ),
+                    )
+                raise
             except Exception as exc:
                 failed += 1
                 logger.exception(
@@ -656,6 +730,31 @@ async def initial_sync(
     started_at = datetime.now(UTC)
     try:
         result = await runtime.run_initial(org_id, collection_id, run_id=run_id)
+    except asyncio.CancelledError:
+        # Same reasoning as the two branches of `run_drive_sync`, and the most
+        # likely of the three to fire: this job carries `job_timeout = 1800`.
+        # `CancelledError` inherits from `BaseException`, so the generic branch
+        # below never sees it and the run used to vanish without a row.
+        logger.error(
+            "initial_sync CANCELLED by job_timeout: org_id=%s collection_id=%s",
+            org_id,
+            collection_id,
+        )
+        with contextlib.suppress(Exception, asyncio.CancelledError):
+            await _record(
+                runtime,
+                DriveSyncRun(
+                    org_id=org_id,
+                    run_id=run_id,
+                    kind="initial",
+                    collection_id=collection_id,
+                    started_at=started_at,
+                    finished_at=datetime.now(UTC),
+                    outcome="failed",
+                    error_code="CancelledError",
+                ),
+            )
+        raise
     except Exception as exc:
         await _record(
             runtime,
