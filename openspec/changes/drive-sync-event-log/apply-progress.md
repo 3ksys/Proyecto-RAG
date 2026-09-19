@@ -901,3 +901,189 @@ aparece como ofensora, aparece como ausente. Verde más membresía impresa es lo
 
 **6 de 6 unidades del clúster 5 completas.** Checkpoint del orquestador: el clúster 5 dependía de 3
 y de 4, y desbloquea al 6 (la pantalla ya tiene qué consumir).
+
+
+---
+
+# Clúster 6 — Pantalla, hook y entrada de menú (6.1 – 6.11)
+
+**Modo**: Strict TDD. **Rama**: `feat/drive-sync-event-log`, clústeres 1–5 cerrados.
+**Alcance de este lote**: sólo el clúster 6, y es el único que toca frontend: todo bajo
+`apps/frontend/`. **Docker**: N/A — no hay ningún test de integración en este lote; la frontera
+HTTP está mockeada en `lib/api/client` y no hay base de datos involucrada.
+**Líneas autoradas**: 1.526 adiciones / 1 borrado sobre `apps/` (10 archivos, 6 nuevos), dentro de
+la `size:exception` ya declarada.
+
+**Conteo de archivos de vitest, no sólo el exit code** (el repo ya midió una corrida con exit 0 y
+archivos enteros que nunca arrancaron): el set dirigido final corrió **19 archivos / 156 tests**,
+exit 0. Cada unidad de abajo reporta además su propia corrida.
+
+## Unidades y evidencia
+
+### 6.1 — `lib/api/useDriveSyncEvents.ts` · commit `3b23438`
+
+- **RED observado**: contra un stub que compilaba y no armaba query string ni intervalo.
+  5 fallos, entre ellos `AssertionError: expected '/collections/col-1/drive-sync-events' to be
+  '/collections/col-1/drive-sync-events?limit=50'` y —el que importa—
+  `AssertionError: expected "vi.fn()" to be called 2 times, but got 1 times` en
+  `test_use_drive_sync_events_refetches_on_the_polling_interval`.
+- **GREEN**: `npx vitest run tests/unit/lib/api/useDriveSyncEvents.test.ts` → **1 archivo,
+  8 tests, exit 0**.
+- **Runtime**: N/A justificado. No hay frontera de runtime: el módulo no habla con ningún proceso
+  real, y su único borde —el cliente HTTP— está mockeado a propósito, porque el test que importa es
+  el de la URL construida y el del intervalo.
+- **Rollback**: borrar `lib/api/useDriveSyncEvents.ts` y su test. Nada más lo importaba al momento
+  del commit.
+
+El test del intervalo usa **timers falsos** y esa es la única razón por la que puede fallar: con
+timers reales, 30 s nunca vencen dentro de la corrida y el test pasaría con `refetchInterval` y sin
+él. El rojo citado arriba es la prueba de que distingue las dos implementaciones.
+
+### 6.3 + 6.5 + 6.7 + 6.10 + 6.11 — la tabla y su sección · commit `d3a4a9a`
+
+- **RED observado**: contra un stub que renderizaba una sola fila, la severidad en `aria-label` y
+  la fila de filtros con `<th>`. 7 fallos, los tres que cierran el riesgo de este clúster:
+  - `expected [ <tr …> ] to have a length of 2 but got 1` — un test de "las dos filas" que
+    asserteara por substring sobre el documento habría pasado igual.
+  - `expected [ '' ] to deeply equal [ 'Información', 'Advertencia', 'Error' ]` — la severidad se
+    lee por `textContent` de la celda, así que una etiqueta que sólo viva en `aria-label` deja las
+    tres cadenas vacías.
+  - `expected [ 'Momento', 'Archivo', …(10) ] to deeply equal [ …(4) ]` — 12 `columnheader` contra
+    6: el mutante que pone la fila de filtros en `<th>` muere ahí.
+  Y para la sección: `expected document not to contain element, found <p>1 - 1 de 120</p>`.
+- **GREEN**: `npx vitest run tests/unit/components/DriveSyncEventsTableSection.test.tsx
+  tests/unit/components/DriveSyncEventsTable.test.tsx` → **2 archivos, 15 tests, exit 0**.
+- **Mutación de 6.7, que era el punto explícito de la tarea**: borrado el `bg-background` del tag
+  del `<input>` y del `<select>`, `native-control-themed-background` se pone **rojo nombrando las
+  dos líneas exactas** (`DriveSyncEventsTable.tsx:193`, `DriveSyncEventsTableSection.tsx:84`).
+  O sea que el fondo está donde el guard textual lo puede ver, y no en `CONTROL_CLASSES` —que se
+  verificó por grep que no contiene ningún `bg-`—. Revertido con `cp` desde backup y verificado por
+  `md5sum` antes y después.
+- **Runtime**: N/A justificado. Son moléculas puras: sin hooks, sin store, sin HTTP.
+- **Rollback**: borrar los dos componentes y sus dos tests. La página llegó en el commit siguiente.
+
+### 6.2 + 6.4 + 6.6 + 6.8 — la pantalla · commit `8dfadbf`
+
+- **RED observado**: contra una página sin encabezado de corrida, sin botón y sin pila de cursores.
+  4 fallos: `Unable to find an element by: [data-testid="drive-sync-run-header"]`,
+  `expected "vi.fn()" to be called 2 times, but got 1 times` (el "más antiguos" que no mandaba el
+  cursor), `expected false to be true` (el `file_id` que no viajaba) y
+  `Unable to find an accessible element with the role "button" and name /^Actualizar$/i`.
+- **GREEN**: `npx vitest run tests/unit/app/drive-sync-log-page.test.tsx` → **1 archivo, 8 tests,
+  exit 0**.
+- **Mutación de 6.6**: borrado `refetchInterval` del hook, el test de polling **de la página** se
+  pone rojo (`expected … 2 times, but got 1 times`) y los otros 7 siguen verdes. El mutante muere
+  por aserción, no por error de tipo ni de colección. Revertido con `cp` y verificado por `md5sum`.
+- **Mutación de 6.2**: cambiado `min-h-full` por `min-h-screen`, el guard EXISTENTE
+  `test_no_app_shell_page_declares_its_own_viewport_height` se pone rojo nombrando
+  `app/(app)/drive-sync-log/page.tsx:130 (min-h-screen)`. O sea que el guard **ve** la página nueva;
+  sin esta mutación, "el guard pasa" sería indistinguible de "el guard no la mira".
+- **Runtime**: N/A justificado. La única frontera real de esta pantalla es HTTP, y el contrato de
+  esa frontera lo verifican los tests de integración del clúster 5 contra Postgres real. Un
+  navegador de verdad sería un E2E, que ninguna tarea de este clúster pide.
+- **Rollback**: borrar `app/(app)/drive-sync-log/` y su test. La entrada de menú llegó después, así
+  que revertir sólo esto dejaría un enlace a un 404 — por eso van en commits consecutivos y el
+  rollback real de la pantalla es "los dos últimos commits", no uno solo.
+
+### 6.9 — la entrada del menú · commit `c471a52`
+
+- **RED observado**: `Unable to find an accessible element with the role "menuitem" and name
+  /Bitácora de sincronización/i`, dos veces (los dos tests nuevos), con los 20 tests preexistentes
+  del menú verdes.
+- **GREEN**: `npx vitest run tests/unit/components/UserMenuClient.test.tsx` → **1 archivo,
+  22 tests, exit 0**.
+- **Mutación**: borrado el `onClick={() => setOpen(false)}` de la entrada nueva, muere
+  **exactamente un** test (`test_user_menu_closes_when_navigating_to_the_drive_sync_log`) y los
+  otros 21 siguen verdes. Revertido con `cp` y verificado por `md5sum`.
+- **Runtime**: N/A justificado — es un componente de shell; su frontera es la navegación de Next,
+  que estos tests no montan y que ningún test de este repo monta para el menú.
+- **Rollback**: revertir el commit; toca un solo archivo de producción y su test.
+
+El primer test usa un sujeto **sin ningún permiso de administración**, que es lo que hace que un
+`canDo` agregado "por las dudas" salga rojo. Y assertea el **orden** de los dos primeros
+`menuitem` (`/sources`, `/drive-sync-log`), que es la forma de fijar el "junto a Gestión de
+fuentes" del spec.
+
+## Gates de este lote (dirigidos, no la suite completa)
+
+| Gate | Resultado |
+|---|---|
+| `npm run typecheck` | exit 0 |
+| `npm run lint` | exit 0 (`✔ No ESLint warnings or errors`) |
+| Set dirigido de vitest (19 archivos) | **19 archivos / 156 tests, exit 0** |
+
+El set dirigido incluye los guards transversales —`token-ledger`, `token-contrast`, `text-field`,
+`no-light-mode-tokens`, `no-hardcoded-colors`, `native-control-themed-background`,
+`no-viewport-height-in-app-shell-pages`— más **todos** los tests que nombran `UserMenuClient`
+(`AppTopBar`, `AppSidebarClient`, `ConversationListItemClient`, `ConversationRowMenu`,
+`roles-permissions-area-page`, `displayName`, `token-ledger`), porque el set dirigido es ciego
+exactamente donde está el cambio y ese archivo lo tocaron seis tests ajenos.
+
+**Ningún comando de test se pipeó**: la salida va a archivo y el exit code se lee del proceso.
+La suite completa va **una vez**, en el clúster 8.
+
+## Desviaciones del diseño, de las tareas y del brief, declaradas
+
+1. **`TablePagination` NO se reusa, contra el brief y contra D14.** El brief pedía reusarlo "tal
+   cual, sin una línea nueva" y a la vez prohibía `lib/pagination.ts`. Las dos cosas juntas son
+   imposibles: `TablePagination` **importa** `paginationRangeLabel()` de ese módulo y exige
+   `pageCount` y `totalItems`. El endpoint **no devuelve total** —y el propio diseño lo declara
+   normativo (D4: "la pantalla dice más viejos / más nuevos con el cursor, nunca 1 - 50 de
+   12.480")—, así que reusarlo obligaba a inventar el número que la otra mitad del brief prohibía.
+   Se resolvió a favor del diseño. El paginador es keyset, con "Más recientes"/"Más antiguos", y
+   `test_drive_sync_log_pager_never_shows_an_invented_total` busca la forma `de <número>` para que
+   nadie lo cablee de vuelta sin que algo se ponga rojo.
+
+2. **No hay control de orden, o sea que la "forma de `SortControl`" de la tarea 6.3 no se copió.**
+   `GET /collections/{id}/drive-sync-events` **no acepta ningún parámetro de orden** (sus query
+   params son `limit`, `before` y `file_id`, verificado en `drive_sync_events.py`) y el orden lo
+   fija el índice keyset en `(occurred_at DESC, seq DESC)`. Un botón de orden anunciaría una
+   capacidad que no existe, que es exactamente el criterio con el que las columnas "Proyecto" y
+   "Sincronización" de `SourcesTable` no llevan control. Lo que **sí** queda de la forma: `COLUMNS`
+   como tabla de datos que genera las dos filas de encabezado, la fila de filtros con `<td>`, y un
+   `aria-sort="descending"` en "Momento" que declara un hecho verdadero y estable.
+
+3. **El único filtro es "Archivo", y no hay filtro de severidad ni de código.** Por la misma razón:
+   el servidor sólo sabe filtrar por `file_id`. Un filtro de severidad correría sobre la página ya
+   cortada y diría "3 errores" cuando el servidor tiene 300 — un control que miente sin fallar
+   nunca. El valor del filtro es el **ID de Drive**, que es lo que el endpoint acepta; no hay
+   búsqueda por nombre de archivo porque el endpoint no la tiene.
+
+4. **El encabezado de "última corrida" se DERIVA, no viene del servidor.** El spec dice "una
+   respuesta con eventos **y** con el resumen de la última corrida", y ese resumen **no existe en
+   la respuesta**: el endpoint devuelve `{events, next_cursor}` y no hay endpoint de corridas.
+   Se deriva del evento más nuevo de la primera página (momento, `run_id` y cuántos eventos de esa
+   corrida hay **en esta página**, dicho así). Al paginar hacia atrás el encabezado **se oculta**,
+   porque el evento más nuevo de una página vieja ya no es la última corrida. Es la alternativa
+   honesta a inventar un endpoint o a mostrar un número que no se sostiene.
+
+5. **La columna "Colección" muestra `Fuera de toda carpeta vinculada` cuando `collection_id` es
+   `null`.** No estaba pedido explícitamente: sale de que `collection_id: null` significa una sola
+   cosa (`unattributed`), y pintar ahí el nombre de la colección activa afirmaría lo contrario del
+   evento. Tiene test propio.
+
+6. **La sección importa una constante del módulo del hook.** `DRIVE_SYNC_EVENTS_PAGE_SIZE_OPTIONS`
+   vive con el endpoint, que es donde está el techo duro. Es un `import` de `lib/api/` desde
+   `components/`, igual que cualquier componente que usa un hook, y **no** viola la frontera: lo
+   prohibido es importar `lib/api/client`, y el test de frontera lo fija sobre los tres archivos de
+   la pantalla.
+
+## Lo que este lote **no** verifica, dicho explícitamente
+
+- **No hay E2E ni corrida en navegador.** Ningún test de este clúster prueba que la pantalla se vea
+  bien; prueban estructura, accesibilidad y cableado. Los guards de color y de fondo son estáticos.
+- **No se probó el 403 ni el 422 desde la pantalla.** El hook relaya el error y la página muestra
+  un `role="alert"`, pero no hay test de ese camino: ninguna tarea del clúster lo pide y el
+  comportamiento del endpoint ante esos casos ya está cubierto en el clúster 5.
+- **`refetchOnWindowFocus` está declarado y NO tiene test propio.** El requirement nombra el
+  polling y el botón, que sí los tienen; un test de foco en jsdom verificaría el mock de un evento,
+  no la conducta.
+- **El docstring rancio de `lib/pagination.ts`** —que afirma que ningún endpoint está paginado—
+  sigue vivo y falso: es la tarea **7.3**, no ésta. Este lote no lo tocó, y ahora hay una pantalla
+  más que lo contradice.
+
+## Estado
+
+**11 de 11 unidades del clúster 6 completas.** Checkpoint del orquestador: el clúster 6 dependía
+de 1 y de 5, y es el último que toca frontend. Quedan el 7 (deuda de cobertura) y el 8 (suite
+completa y gates).

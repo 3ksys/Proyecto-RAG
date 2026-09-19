@@ -266,35 +266,35 @@ no es normativa en ningún artefacto.
 
 **Checkpoint del orquestador al cerrar el clúster.**
 
-- [ ] 6.1 RED→GREEN: `lib/api/useDriveSyncEvents.ts` — query keyset, `refetchInterval: 30_000`,
+- [x] 6.1 RED→GREEN: `lib/api/useDriveSyncEvents.ts` — query keyset, `refetchInterval: 30_000`,
       `refetchOnWindowFocus`. **Sin mutaciones.** La llamada HTTP vive acá, no en `components/`.
-- [ ] 6.2 RED→GREEN: `app/(app)/drive-sync-log/page.tsx` — colección activa de `collectionStore`
+- [x] 6.2 RED→GREEN: `app/(app)/drive-sync-log/page.tsx` — colección activa de `collectionStore`
       (`useActiveCollectionId`), **`min-h-full`**, nunca `min-h-screen`.
       *Hecho*: `test_no_app_shell_page_declares_its_own_viewport_height` (EXISTENTE) verde.
-- [ ] 6.3 RED→GREEN: `components/molecules/DriveSyncEvents{TableSection,Table}.tsx` — copian la
+- [x] 6.3 RED→GREEN: `components/molecules/DriveSyncEvents{TableSection,Table}.tsx` — copian la
       **forma** de `Sources*` (botón real dentro del `<th>`, `aria-sort` en el `<th>`, fila de
       filtros con `<td>`). Se reusan `TablePagination`, `components/ui/table.tsx` y `Badge`;
       **no** se reusa `lib/pagination.ts` (el corte lo hace el servidor).
-- [ ] 6.4 RED→GREEN: `test_drive_sync_log_renders_a_single_events_table_with_a_run_header` — **una**
+- [x] 6.4 RED→GREEN: `test_drive_sync_log_renders_a_single_events_table_with_a_run_header` — **una**
       `table`; el resumen de corrida se renderiza **fuera** de ella.
-- [ ] 6.5 RED→GREEN: `test_drive_sync_log_shows_both_the_failure_and_the_recovery_rows` (las dos
+- [x] 6.5 RED→GREEN: `test_drive_sync_log_shows_both_the_failure_and_the_recovery_rows` (las dos
       filas, orden cronológico descendente) y
       `test_drive_sync_log_severity_is_readable_without_colour`.
-- [ ] 6.6 RED→GREEN: `test_drive_sync_log_refetches_on_the_polling_interval` (**timers falsos**;
+- [x] 6.6 RED→GREEN: `test_drive_sync_log_refetches_on_the_polling_interval` (**timers falsos**;
       sin ellos el test pasa con y sin `refetchInterval`) y `test_drive_sync_log_refresh_button_refetches`.
-- [ ] 6.7 Cada `<select>`/`<input>` de los filtros con clase `bg-*` **incondicional en su propio
+- [x] 6.7 Cada `<select>`/`<input>` de los filtros con clase `bg-*` **incondicional en su propio
       tag** — el escaneo de `native-control-themed-background` es **textual** y un `bg-*` en una
       constante compartida es invisible. *Hecho*: el guard EXISTENTE pasa, y pasaría también si se
       borrara la constante compartida.
-- [ ] 6.8 RED→GREEN: `test_drive_sync_log_screen_does_not_import_the_http_client` — ni siquiera
+- [x] 6.8 RED→GREEN: `test_drive_sync_log_screen_does_not_import_the_http_client` — ni siquiera
       `import type` de `lib/api/client`.
-- [ ] 6.9 RED→GREEN: entrada "Bitácora de sincronización" en `components/organisms/UserMenuClient.tsx`,
+- [x] 6.9 RED→GREEN: entrada "Bitácora de sincronización" en `components/organisms/UserMenuClient.tsx`,
       junto a "Gestión de fuentes", **sin `canDo`** y con `onClick={() => setOpen(false)}`.
       *Hecho*: `test_user_menu_renders_the_drive_sync_log_link_for_any_authenticated_user` y
       `test_user_menu_closes_when_navigating_to_the_drive_sync_log` (mata al mutante que borra el `onClick`).
-- [ ] 6.10 Cero literales de color, cero tokens de modo claro, todo token nuevo declarado.
+- [x] 6.10 Cero literales de color, cero tokens de modo claro, todo token nuevo declarado.
       *Hecho*: `no-hardcoded-colors`, `no-light-mode`, `token-ledger` verdes en el set dirigido.
-- [ ] 6.11 Sin `dangerouslySetInnerHTML` en la pantalla: `message` y `payload` son entrada de un
+- [x] 6.11 Sin `dangerouslySetInnerHTML` en la pantalla: `message` y `payload` son entrada de un
       tercero (nombres de archivo de Drive) y se renderizan como texto por React.
 
 ## Clúster 7 — Deuda de cobertura y comentarios rancios  *(independiente; puede adelantarse)*
