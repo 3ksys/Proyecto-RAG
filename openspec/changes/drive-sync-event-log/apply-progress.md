@@ -2039,3 +2039,98 @@ publicación verbatim y nada más; no toca U1–U4.
 
 El literal de la rama de papelera cambió de lugar. `grep -rn "papelera de Drive"` sobre `apps/`,
 `openspec/` y `docs/` devuelve **una sola** línea: la definición nueva. Ninguna cita colgada.
+## U6 — Cuatro artefactos afirmaban una atomicidad que el código no da. Eran NUEVE
+
+El requisito fue reformulado a "emitir ANTES de la transición", con su porqué, pero la corrección no
+alcanzó a sus hermanos. El brief nombraba cuatro sitios. **El barrido encontró nueve**, y el
+`commit-guard` es explícito en que un delta parcial es peor que ninguno cuando el MUST colgado
+abarca varios sitios: deja el corpus igual de contradictorio, con la firma de haberlo arreglado.
+
+| # | Sitio | Qué afirmaba | ¿Estaba en el brief? |
+|---|---|---|---|
+| 1 | `specs/drive-sync-event-log/spec.md` | `MUST NOT` normativo: no usar "una conexión o transacción distinta de la del motor" | sí |
+| 2 | `design.md`, D9 (título) | "van en **la misma transacción**" | sí |
+| 3 | `design.md`, diagrama de secuencia | Note "MISMA transacción", **y la dirección inversa** | sí |
+| 4 | `ports/drive_sync_event_log_port.py` | "the event travels in the transition's own transaction" | sí |
+| 5 | `design.md`, "Enfoque técnico en una frase" | "dentro de la misma transacción que escribe la transición" | **no** |
+| 6 | `design.md`, fila **V1** | "en la misma transacción por org que ya abre el motor" | **no** |
+| 7 | `design.md`, D9 (cuerpo) | "ocurre dentro de la **misma transacción por org**" | **no** |
+| 8 | `drive_sync_event_log_repository.py`, `_truncate` | "the file transition that shares it (D9)" | **no** |
+| 9 | `tests/unit/adapters/test_..._repository.py` (encabezado y un docstring) | lo mismo, dos veces | **no** |
+
+Y un décimo, de otra clase: `tests/integration/test_drive_sync_event_rollback.py` explicaba como
+**carencia** ("el spec pide la misma transacción y el árbol no la puede dar") algo que el spec ya no
+pide. Prosa que se puso rancia al cambiar el spec; reescrita.
+
+**Por qué el #1 es el grave.** Era **normativo y el árbol lo violaba**, y el propio requirement
+**contiene su propia refutación**: veinte líneas más arriba explica —medido contra el árbol— por qué
+no puede ser la misma transacción, y abajo lo prohibía.
+
+**Por qué los del código importan tanto como los del spec.** Varios comentarios del motor **citan D9
+como autoridad**. Quien siguiera la cita leía una garantía bidireccional que no existe, y podía
+"arreglar" el adapter hacia un refactor de 16 métodos que ningún artefacto pide.
+
+También se corrigió la **dirección** del diagrama, que era la otra mitad del error: dibujaba el
+`UPSERT drive_file_state` **antes** del `INSERT` de eventos, o sea el orden opuesto al que el spec
+exige y al que el código hace.
+
+### RED observado
+
+Esta unidad es de documentación: su RED es el **barrido**, no una suite. `grep -rn` sobre
+`apps/backend/src`, `apps/backend/tests` y `openspec/changes/drive-sync-event-log` por
+`misma transacción|same transaction|transition's own transaction|shares it` devolvió los nueve
+sitios de la tabla. El barrido se corrió **después** de la acción y **sin `head`** —el gotcha que
+este repo ya se comió dos veces el mismo día— y hoy devuelve **cero** afirmaciones colgadas: lo que
+queda son menciones de otras capabilities y las tres que **nombran** la frase para explicar por qué
+NO se exige.
+
+### El guard, y que puede fallar
+
+`test_no_artifact_claims_the_event_shares_the_transitions_transaction` fija los cuatro artefactos
+que un futuro puede volver a desalinear. **Dos aserciones por archivo**, y las dos hacen falta: la
+de AUSENCIA sola pasa si alguien borra el párrafo entero, y la de PRESENCIA sola pasa si alguien
+agrega el texto nuevo sin sacar el viejo.
+
+La lista de archivos es **explícita y no un barrido** a propósito: un barrido por la frase daría
+falsos positivos, porque el spec y el diseño la nombran justamente para explicar por qué no se
+exige.
+
+**Declarado sin adorno**: el guard se escribió **después** de la corrección, no antes. Su capacidad
+de fallar no se afirma, se midió con mutación.
+
+### GREEN — comando dirigido y resultado exacto
+
+```
+KB_REQUIRE_INTEGRATION=1 uv run pytest tests/unit/test_drive_sync_event_log_port.py \
+  tests/unit/adapters/test_drive_sync_event_log_repository.py \
+  tests/integration/test_drive_sync_event_rollback.py -q --no-cov
+```
+
+`RC=0` — **36 passed, 0 skipped**. Gates: `ruff check` 0, `ruff format --check` 0 (un archivo hubo
+que formatear), `mypy` 0, `lint-imports` *"Contracts: 3 kept, 0 broken"*.
+
+### Evidencia de runtime
+
+`N/A justificado`: esta unidad **no cambia una sola línea ejecutable**. Son docstrings, comentarios
+y artefactos de OpenSpec, más un guard que lee archivos. El runtime que la rodea corre igual en la
+suite de integración de arriba, que quedó verde.
+
+### Mutación
+
+| # | Mutante | Resultado |
+|---|---|---|
+| M1 | El título de D9 vuelve a "la misma transacción" | **muere** — *"design.md sigue afirmando que el evento comparte la transaccion"* |
+| M2 | El docstring del puerto vuelve a la formulación vieja | **muere** — mismo mensaje, otro archivo |
+| M3 | Se **borra** la formulación corregida del puerto en vez de romperla | **muere** — *"perdio la formulacion corregida"*; es el mutante que la aserción de ausencia sola dejaría vivo |
+
+### Frontera de rollback
+
+Prosa en cinco archivos más un test nuevo. Revertir el commit reintroduce los nueve MUSTs colgados y
+no toca una línea ejecutable de U1–U5.
+
+### Un contrato declarado del clúster 4 queda CERRADO
+
+`apply-progress.md` traía como desviación abierta *"el spec pide la misma transacción y el árbol no
+la puede dar"*. Queda cerrada acá, y **no se reescribe el registro histórico**: aquella entrada
+describía lo que era cierto cuando se escribió. Es la misma disciplina que el `CLAUDE.md` del repo
+pide para las mediciones en prosa — se anota el cierre, no se edita el pasado.

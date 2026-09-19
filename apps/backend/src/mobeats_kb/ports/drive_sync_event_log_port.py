@@ -1,8 +1,9 @@
 """DriveSyncEventLogPort — the write and read contract of the sync event log.
 
-``drive-sync-event-log``, design **D4** (keyset pagination), **D9** (the event
-travels in the transition's own transaction) and **D10** (the log is the voice of
-the engine; the API only reads). Specs: ``api-endpoints``
+``drive-sync-event-log``, design **D4** (keyset pagination), **D9** (the event is
+emitted BEFORE its transition, with the same role and the same GUC -- NOT in the
+same transaction: no shared unit of work exists) and **D10** (the log is the
+voice of the engine; the API only reads). Specs: ``api-endpoints``
 §``get-bitacora-de-sincronizacion-por-coleccion-paginada-por-keyset`` and
 ``drive-sync-event-log`` §``retencion-sin-limite-con-ancho-acotado-y-senal-de-deterioro``.
 

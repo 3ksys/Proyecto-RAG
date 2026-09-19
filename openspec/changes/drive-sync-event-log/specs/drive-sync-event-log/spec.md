@@ -129,8 +129,18 @@ justo cuando algo anda mal reintroduce el mecanismo de olvido que esta capabilit
 y lo hace de la forma más cara —silenciosa—. Si el `INSERT` del evento falla, la transición MUST
 abortar con él.
 
-El emisor **MUST NOT** usar una conexión o transacción distinta de la del motor: dos transacciones
-significan que el log y el estado **pueden discrepar**.
+El emisor **MUST** usar el **mismo rol** (`mobeats_drive_sync`) y el **mismo GUC de org** que el
+motor.
+
+**MUST NOT** exigirse que use la misma *transacción*, y este requirement contenía su propia
+refutación: veinte líneas más arriba explica —medido contra el árbol— por qué no puede ser la misma,
+y acá abajo lo prohibía. Era un **MUST colgado**: normativo, y violado por el árbol desde el primer
+commit.
+
+Lo que la formulación vieja quería proteger —que el log y el estado no discrepen— lo da el **orden**,
+que sí es normativo y sí se cumple: emitir **antes** de la transición, con un emisor sin
+`try/except`. La dirección cara queda cubierta; la barata —un evento cuya transición después falla—
+queda descubierta y está declarada arriba.
 
 La palanca de disponibilidad MUST ser un **flag de configuración** (`DRIVE_SYNC_EVENT_LOG_ENABLED`,
 default habilitado) que convierte al emisor en no-op, no un `except`. Con el flag apagado la corrida

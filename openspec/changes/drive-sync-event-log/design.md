@@ -13,8 +13,8 @@ proposal, no otras) y agrega **D8..D16**, que aparecieron al diseñar.
 
 ## Enfoque técnico en una frase
 
-La bitácora es un **log append-only escrito por el motor de sync dentro de la misma transacción
-que escribe la transición**, con vocabulario cerrado verificado en tres capas (import-time en
+La bitácora es un **log append-only escrito por el motor de sync, con el mismo rol y el mismo GUC
+que la transición y SIEMPRE ANTES que ella**, con vocabulario cerrado verificado en tres capas (import-time en
 Python, `CHECK` en Postgres, test de contrato cruzado contra TypeScript), leído por un endpoint
 **colección-scopeado y paginado por keyset**, y renderizado en una ruta hermana de `/sources` que
 comparte su selector de colección.
@@ -25,7 +25,7 @@ Leídas en el árbol, no asumidas. **Dos correcciones**, las dos load-bearing.
 
 | # | Afirmación del brief | Veredicto |
 |---|---|---|
-| **V1** | "El rol de barrido `mobeats_drive_sync` … **no puede escribir** (porque `tenant_isolation_*` no lleva `TO`). La bitácora se escribe con el **rol de aplicación y el GUC puesto**." | **FALSA, y al revés.** La migración `20260916_0001:262-268` dice textualmente lo contrario y lo implementa: *porque* `tenant_isolation_*` no lleva `TO`, la policy **también aplica** al rol de barrido, y sus escrituras quedan **atadas al GUC**; el `GRANT SELECT, INSERT, UPDATE ... TO mobeats_drive_sync` de `:268` es explícito. Lo que el rol no puede es escribir **cross-tenant**. Consecuencia de diseño, grande: la bitácora **se escribe con el rol de barrido, en la misma transacción por org que ya abre el motor** (`sync_drive.py:215` conecta con `drive_sync_database_url`). No hace falta una segunda conexión con el rol de aplicación, que habría sido una transacción separada y por lo tanto un log capaz de discrepar del estado. Ver **D9**. |
+| **V1** | "El rol de barrido `mobeats_drive_sync` … **no puede escribir** (porque `tenant_isolation_*` no lleva `TO`). La bitácora se escribe con el **rol de aplicación y el GUC puesto**." | **FALSA, y al revés.** La migración `20260916_0001:262-268` dice textualmente lo contrario y lo implementa: *porque* `tenant_isolation_*` no lleva `TO`, la policy **también aplica** al rol de barrido, y sus escrituras quedan **atadas al GUC**; el `GRANT SELECT, INSERT, UPDATE ... TO mobeats_drive_sync` de `:268` es explícito. Lo que el rol no puede es escribir **cross-tenant**. Consecuencia de diseño, grande: la bitácora **se escribe con el rol de barrido y bajo el mismo GUC por org que ya usa el motor** (`sync_drive.py` conecta con `drive_sync_database_url`). No hace falta una segunda conexión con el rol de aplicación. **Corrección del review (U6)**: eso NO significa la misma *transacción* — `PostgresDriveSyncRepository` abre la suya con `engine.begin()` en 16 de sus 17 métodos públicos y no existe ninguna unidad de trabajo compartida. Ver **D9**, reformulado. |
 | **V2** | "las cuatro pantallas admin son `<Link>` … **gateados con `canDo(...)`**" | **Verdadera para 3 de 4.** `UserMenuClient.tsx:174-191` — la entrada **"Gestión de fuentes" NO tiene `canDo`**; es un `<Link>` sin gate. Las de `/users`, `/areas` y `/roles-permissions` sí (`:199`, `:240-242`, `:263`). Importa porque la respuesta de producto es "el mismo permiso que ya gatea la gestión de fuentes", y ese permiso **no existe**: el endpoint de fuentes usa `require()` **sin permiso nombrado**, con alcance por colección (`sources.py:468`, `:579`). Ver **D7** y **D12**. |
 | V3 | "`lib/pagination.ts:5-10` … hay un test que lo verifica contra el router" | **Matizada.** `:5-13` es un **docstring** que declara la verificación ("verified against … exactly 5 routes … none paginated"), no un test que la ejecute. No existe `lib/pagination.test.ts`. O sea: agregar un endpoint paginado **no rompe ningún gate**, pero **sí deja rancio ese comentario**, que hay que corregir en el mismo commit (es la forma exacta del defecto "MUST colgado" que el repo ya documenta cinco veces). |
 | V4 | "`consecutive_failures` … no se escribe jamás; hay un test que assertea `== 0` y no puede fallar" | **Confirmada con barrido completo.** Un solo `assert` (`test_drive_sync_repository.py:179`), un solo reset a 0 (`drive_sync_repository.py:94`), cero `+ 1`. `last_dispatched_at` se declara (`:107`), se mapea (`:321`) y nunca se escribe. **Nada ramifica sobre ninguna de las dos.** Ver **D6**. |
@@ -214,11 +214,25 @@ tiene cursor; la segunda no sincroniza nada. El contador `failed` ya existe y ya
 que la degradación es **observable** sin inventar campo nuevo. El caso disparador es obvio y real:
 código desplegado antes de `alembic upgrade head`.
 
-### D9 — Los eventos de archivo van en **la misma transacción** que la transición; el rollback es un flag, no un `try/except`
+### D9 — Los eventos de archivo se emiten **ANTES** de la transición, con el mismo rol y el mismo GUC; el rollback es un flag, no un `try/except`
 
-**Qué se decide.** El `INSERT` de `drive_sync_file_events` ocurre dentro de la **misma transacción
-por org** que escribe la transición de estado, con el mismo rol (`mobeats_drive_sync`) y el mismo
-GUC (ver **V1**). Un fallo al escribir el evento **aborta esa transición**. La palanca de rollback
+> **REFORMULADO EN LA CORRECCIÓN DEL REVIEW (U6).** El título y el cuerpo decían "la misma
+> transacción" y **el árbol no la da ni la puede dar**: `PostgresDriveSyncRepository` abre la suya
+> con `engine.begin()` en **16 de sus 17 métodos públicos** y no existe ninguna unidad de trabajo
+> compartida; sostenerla a través del motor sería refactorizar quince métodos que ningún artefacto
+> de este ciclo pide. El spec ya se había corregido a "emitir ANTES de la transición" y esta
+> decisión se quedó atrás — y varios comentarios del motor **citan D9 como autoridad**, así que
+> quien siguiera la cita leía una garantía bidireccional inexistente y podía "arreglar" el adapter
+> hacia ese refactor de 16 métodos que nadie pidió.
+
+**Qué se decide.** El `INSERT` de `drive_sync_file_events` ocurre **antes** de la escritura de la
+transición que describe, con el mismo rol (`mobeats_drive_sync`) y el mismo GUC por org (ver **V1**),
+y en su propia transacción. El emisor no tiene `try/except`, así que un fallo al escribir el evento
+**propaga y la transición nunca llega a escribirse**.
+
+La propiedad queda enunciada **en una sola dirección**: no existe transición persistida sin su
+evento. La contraria —un evento cuya transición después falla— queda descubierta, y es la barata:
+ahí el log afirma de más, que para un registro de intentos es defendible. La palanca de rollback
 es `DRIVE_SYNC_EVENT_LOG_ENABLED` (default `true`), que convierte el emisor en un no-op.
 La fila de `drive_sync_runs` va en su **propia** transacción, al final de la corrida del corpus:
 resume, no forma parte de ninguna transición.
@@ -415,9 +429,9 @@ sequenceDiagram
     loop por archivo del lote
         W->>W: decidir transición (drive_file_transitions, puro)
     end
-    W->>DB: UPSERT drive_file_state  (N filas)
     W->>DB: INSERT drive_sync_file_events (N filas, UN round-trip)
-    Note over W,DB: MISMA transacción: el log no puede afirmar<br/>una transición que no persistió, ni al revés
+    W->>DB: UPSERT drive_file_state  (N filas)
+    Note over W,DB: El evento va ANTES, y el emisor no atrapa nada:<br/>no hay transición persistida sin su evento.<br/>NO es la misma transacción — ver D9
     W->>DB: COMMIT
     W->>DB: BEGIN; INSERT drive_sync_runs (resumen del corpus); COMMIT
 ```

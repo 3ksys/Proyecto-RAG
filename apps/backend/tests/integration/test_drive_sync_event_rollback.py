@@ -18,17 +18,18 @@ ANTES de la base y dejaria este pie inalcanzable para siempre.
 
 LO QUE ESTE TEST PRUEBA, Y LO QUE NO --- LEER ANTES DE CITARLO
 ---------------------------------------------------------------
-El spec pide "la misma transaccion". **El arbol no puede darla hoy, y este test
-no la demuestra.** Cada metodo de ``PostgresDriveSyncRepository`` y de
-``PostgresDriveSyncEventLogRepository`` abre su propia transaccion con
-``engine.begin()``; no existe ninguna unidad de trabajo compartida que el motor
-pueda sostener, y construirla seria un refactor de quince metodos que ninguna
-tarea de este ciclo pide. Esta declarado en ``apply-progress.md`` del cluster 4.
+Prueba el ORDEN, que es lo que el spec pide hoy: **cada sede emite ANTES de
+escribir su transicion**, y el emisor no tiene ``try/except``. Un ``INSERT`` de
+evento que falla propaga, la escritura de estado nunca se ejecuta, y la fila
+queda EXACTAMENTE como estaba.
 
-Lo que SI se sostiene, y es lo que el escenario del spec assertea palabra por
-palabra, es el ORDEN: **cada sede emite ANTES de escribir su transicion**, y el
-emisor no tiene ``try/except``. Un ``INSERT`` de evento que falla propaga, la
-escritura de estado nunca se ejecuta, y la fila queda EXACTAMENTE como estaba.
+NO prueba "la misma transaccion", y ya no hace falta que lo diga como una
+carencia: el spec dejo de pedirla. Cada metodo de ``PostgresDriveSyncRepository``
+y de ``PostgresDriveSyncEventLogRepository`` abre la suya con ``engine.begin()``
+y no existe ninguna unidad de trabajo compartida que el motor pueda sostener;
+construirla seria un refactor de quince metodos que ningun artefacto pide. La
+correccion del review (U6) alineo el spec, D9, el diagrama, el puerto, el
+adapter y este archivo con lo que el arbol hace.
 
 La direccion que no queda cubierta es la contraria —un evento persistido cuya
 transicion despues falla—, y es la mitad barata: ahi el log afirma de mas, no de

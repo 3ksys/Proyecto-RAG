@@ -322,3 +322,74 @@ def test_the_decoder_has_no_branch_that_swallows_a_failure() -> None:
         assert not any(isinstance(inner, ast.Return) for inner in ast.walk(handler)), (
             "an except handler in decode_cursor returns a value: that is the silent degradation"
         )
+
+
+# ---------------------------------------------------------------------------
+# Correccion del review, U6 — el MUST colgado de "la misma transaccion"
+# ---------------------------------------------------------------------------
+
+#: Los artefactos que afirmaban una atomicidad que el codigo no da, con lo que
+#: cada uno tiene que decir hoy. La lista es EXPLICITA y no un barrido: un
+#: barrido por la frase daria falsos positivos, porque el spec y el diseno la
+#: NOMBRAN para explicar por que NO se exige.
+_D9_ARTIFACTS: dict[str, tuple[str, str]] = {
+    "openspec/changes/drive-sync-event-log/specs/drive-sync-event-log/spec.md": (
+        "El emisor **MUST NOT** usar una conexion o transaccion distinta de la del motor",
+        "El emisor **MUST** usar el **mismo rol**",
+    ),
+    "openspec/changes/drive-sync-event-log/design.md": (
+        "### D9 — Los eventos de archivo van en **la misma transaccion**",
+        "### D9 — Los eventos de archivo se emiten **ANTES** de la transicion",
+    ),
+    "apps/backend/src/mobeats_kb/ports/drive_sync_event_log_port.py": (
+        "the event\ntravels in the transition's own transaction",
+        "the event is\nemitted BEFORE its transition",
+    ),
+    "apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/"
+    "drive_sync_event_log_repository.py": (
+        "the file transition that shares it (D9)",
+        "The transaction is NOT shared with the transition",
+    ),
+}
+
+
+def test_no_artifact_claims_the_event_shares_the_transitions_transaction() -> None:
+    """Un MUST colgado no lo atrapa ningun typecheck ni ninguna suite.
+
+    El requirement normativo contenia SU PROPIA REFUTACION: veinte lineas mas
+    arriba explicaba, medido contra el arbol, por que la transaccion no puede
+    ser la misma, y despues lo prohibia. Y varios comentarios del motor citan D9
+    como autoridad, asi que quien siguiera la cita leia una garantia
+    bidireccional inexistente y podia "arreglar" el adapter hacia un refactor de
+    16 metodos que ningun artefacto pide.
+
+    Dos aserciones por archivo, y las dos hacen falta: la de AUSENCIA sola pasa
+    si alguien borra el parrafo entero, y la de PRESENCIA sola pasa si alguien
+    agrega el texto nuevo sin sacar el viejo.
+
+    Los acentos se comparan sin tilde a proposito: el defecto que se persigue es
+    la afirmacion, no la ortografia, y una comparacion con tildes se rompe por
+    un motivo que no le importa a nadie.
+    """
+    # `tests/unit/x.py` -> `apps/backend` -> `apps` -> raiz del repo.
+    root = pathlib.Path(__file__).resolve().parents[4]
+    for relative, (forbidden, required) in _D9_ARTIFACTS.items():
+        contents = _sin_tildes((root / relative).read_text(encoding="utf-8"))
+        assert _sin_tildes(forbidden) not in contents, (
+            f"{relative} sigue afirmando que el evento comparte la transaccion de "
+            "la transicion; el arbol no la comparte y no la puede compartir"
+        )
+        assert _sin_tildes(required) in contents, (
+            f"{relative} perdio la formulacion corregida: sin ella, la ausencia "
+            "de la vieja tambien la cumple un borrado"
+        )
+
+
+def _sin_tildes(texto: str) -> str:
+    return (
+        texto.replace("\u00e1", "a")
+        .replace("\u00e9", "e")
+        .replace("\u00ed", "i")
+        .replace("\u00f3", "o")
+        .replace("\u00fa", "u")
+    )

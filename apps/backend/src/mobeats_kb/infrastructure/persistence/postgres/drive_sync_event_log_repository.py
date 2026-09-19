@@ -231,10 +231,13 @@ def _truncate(message: str | None) -> str | None:
     """Cut a message to the declared maximum, keeping the PREFIX.
 
     The database repeats the bound as a ``CHECK``, but that is the second line
-    of defence and it is a harsh one: it would reject the whole transaction, and
-    with it the file transition that shares it (D9), over a diagnostic string.
-    Cutting here means a long message costs a truncation, never a lost
-    transition.
+    of defence and it is a harsh one: it would reject this ``INSERT``, and since
+    every call site emits BEFORE writing its transition and the emitter has no
+    ``try/except`` (D9), the transition that follows is never reached. Cutting
+    here means a long message costs a truncation, never a lost transition.
+
+    The transaction is NOT shared with the transition -- see D9. Saying that it
+    was is the claim this docstring used to make.
     """
     if message is None:
         return None

@@ -1,8 +1,8 @@
 """Unit tests: the emitter half of ``PostgresDriveSyncEventLogRepository``.
 
 ``drive-sync-event-log``, cluster 3 (units **3.2** and **3.3**). Design **D3**
-(bounded row width) and **D9** (the event travels in the transition's own
-transaction). Spec: ``drive-sync-event-log``
+(bounded row width) and **D9** (the event is emitted BEFORE its transition, with
+the same role and the same GUC -- NOT in the same transaction). Spec: ``drive-sync-event-log``
 §``retencion-sin-limite-con-ancho-acotado-y-senal-de-deterioro``, feet 1 and 2.
 
 WHY A RECORDING ENGINE AND NOT A CONTAINER
@@ -205,9 +205,10 @@ async def test_event_message_is_truncated_to_the_declared_maximum() -> None:
 
     With no purge, what hurts is ``bytes x rows``, not rows. The database
     repeats the bound as a ``CHECK``, but that is the second line: it would
-    reject the whole transaction — and with it the file transition that shares
-    it (D9) — over a diagnostic message. Truncating here means a long message
-    costs the log a truncation, never a lost transition.
+    reject this ``INSERT``, and since every call site emits BEFORE writing its
+    transition and the emitter has no ``try/except`` (D9), the transition is
+    never reached. Truncating here means a long message costs the log a
+    truncation, never a lost transition.
 
     ``MESSAGE_MAX_LENGTH`` is imported rather than written as ``2000``: a test
     that repeats the number stays green when the constant changes and the
