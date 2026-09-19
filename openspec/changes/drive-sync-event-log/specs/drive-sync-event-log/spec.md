@@ -139,6 +139,35 @@ MUST terminar normalmente y MUST NOT escribir ninguna fila de bitácora.
 La fila de **resumen de corrida** MUST ir en su propia transacción, al final de la corrida: resume,
 no forma parte de ninguna transición.
 
+**LOS EVENTOS DE CARPETA SE ORDENAN UNO POR UNO, POR QUÉ ESTADO ES SEGURO QUEDARSE.** No hay una
+regla única para los cuatro, y el criterio es cuál es el estado que queda escrito si el emisor falla:
+
+- `folder_listing` MUST emitirse **antes** de escribir `listando`. `listando` es un **callejón sin
+  salida**: la única escritura que restituye `pendiente` es el `except` del listado, y la consulta
+  de rescate filtra **sólo** `pendiente`. Con el estado escrito primero, un fallo del log deja la
+  carpeta ahí **para siempre**, invisible para el backstop — que es SFV-001 mismo, no una defensa
+  contra él.
+- `folder_active` y `folder_listing_failed` MUST emitirse **después** de su escritura. El estado que
+  escriben es seguro, así que un fallo del log cuesta un evento y no una carpeta.
+
+#### Scenario: un fallo del log al emitir folder_listing no deja la carpeta varada
+
+- **GIVEN** un emisor que falla al escribir `folder_listing`
+- **WHEN** el motor arranca el sync inicial de una carpeta vinculada
+- **THEN** la carpeta **no** queda en `listando`: la escritura de estado nunca llega a ocurrir
+- _Verificación pytest:_ `test_a_failing_folder_listing_event_never_leaves_the_folder_in_listando`
+  (unidad) y `test_a_failing_folder_listing_event_never_strands_the_folder_in_listando`
+  (integración, contra el `CHECK` real)
+
+#### Scenario: un fallo del log al emitir folder_active cuesta un evento, no una carpeta
+
+- **GIVEN** un emisor que falla al escribir `folder_active`
+- **WHEN** el listado ya terminó
+- **THEN** la carpeta queda en `activa`
+- _Verificación pytest:_ `test_a_failing_folder_active_event_still_leaves_the_folder_activa`
+  (mata al refactor "por consistencia" que uniformaría las tres sedes a emitir-primero y volvería a
+  esconder la carpeta en `listando`)
+
 #### Scenario: si el evento no se puede escribir, la transición tampoco persiste
 
 - **GIVEN** un emisor al que se le inyecta un código fuera del `CHECK`

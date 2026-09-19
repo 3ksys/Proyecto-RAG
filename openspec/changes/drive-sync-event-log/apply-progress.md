@@ -1682,3 +1682,77 @@ drops). Ninguna otra unidad de esta transacción toca
 satisface igual de bien la letra del scenario ("es legible por el listado de esa org") y es peor en
 producción: inunda la primera página de toda colección. El costo asumido es de descubrimiento, y se
 paga con el control visible en la pantalla.
+## U2 — `folder_listing` reintroducía SFV-001, y el comentario lo nombraba
+
+**Qué estaba mal.** `set_folder_sync_state(..., "listando")` se escribía **antes** de emitir
+`folder_listing`, y el emisor quedaba **fuera** del `try` que abre a continuación. `_emit` no tiene
+`try/except` por diseño (D9), así que un fallo de escritura del log propagaba con la carpeta ya en
+`listando`. La única escritura que restituye `pendiente` es el `except` de ese `try`, y la consulta
+de rescate filtra **sólo** `pendiente`: la carpeta quedaba invisible para el backstop **para
+siempre**, y su contenido anterior al vínculo no se listaría nunca — el único agujero que el sync
+inicial existe para cerrar.
+
+**La ironía, que es la clave.** El comentario que estaba ahí decía textualmente que emitir primero
+dejaría la carpeta varada, *"el defecto de SFV-001 reintroducido para proteger el log"*. Ese
+razonamiento es **correcto** para `folder_active` y `folder_listing_failed`, donde el estado escrito
+es seguro, y estaba **invertido** justo para `folder_listing`, que es el único de los tres cuyo
+estado es el callejón. Un comentario que nombra el defecto que está cometiendo es peor que ninguno.
+
+### Lo que se hizo
+
+- `folder_listing` emite **antes** de la escritura. Falla seguro: la escritura nunca se ejecuta y la
+  carpeta se queda `pendiente`.
+- `folder_active` y `folder_listing_failed` **conservan** el orden escribir-después-emitir, que para
+  ellos es el correcto.
+- El comentario se reescribió: ya no enuncia una regla única para las tres sedes, sino el criterio
+  real —**qué estado es seguro quedarse**— y nombra su guard.
+
+### RED observado
+
+```
+uv run pytest tests/unit/test_drive_sync_event_emission.py -q --no-cov \
+  -k never_leaves_the_folder_in_listando
+```
+
+`RC=1` — `AssertionError: ... Quedo: 'listando'`. La aserción es que **no queda estado**, no que
+quede `pendiente`: emitir primero significa que la escritura no llegó a ocurrir.
+
+### GREEN — comando dirigido y resultado exacto
+
+```
+uv run pytest tests/unit/test_drive_sync_event_emission.py \
+  tests/unit/test_sync_drive_corpus.py tests/unit/test_drive_sync_worker.py -q --no-cov
+```
+
+`RC=0` — **93 passed** (y 28 passed en el archivo de emisión con el segundo guard agregado).
+
+### Evidencia de runtime
+
+```
+KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_drive_sync_event_rollback.py \
+  -q --no-cov
+```
+
+`RC=0` — **3 passed, 0 skipped**, contra Postgres real. El test nuevo
+(`test_a_failing_folder_listing_event_never_strands_the_folder_in_listando`) envenena
+`folder_listing` con un código fuera del `CHECK` y asevera sobre la **columna**
+`collections.drive_sync_state`, que es lo que la consulta de rescate lee. No es un doble: el rechazo
+lo produce la migración, no yo.
+
+### Mutación
+
+| # | Mutante | Resultado |
+|---|---|---|
+| M1 | Se restituye el orden viejo (escribir `listando` y después emitir) | **muere** — 2 failed: el de unidad y el de integración |
+| M2 | `folder_active` pasa a emitir ANTES de su escritura (el refactor "por consistencia") | **muere** — 1 failed; sin ese segundo guard el refactor pasaba verde y volvía a esconder la carpeta en `listando` |
+
+### Frontera de rollback
+
+Un único bloque de `run_initial_sync` en `sync_drive_corpus.py`, más dos tests. Revertir el commit
+restituye el orden anterior sin tocar nada de U1 ni de las unidades siguientes.
+
+### Lo que se agregó al spec
+
+El requirement `ninguna-transicion-se-persiste-sin-su-evento` excluía a la familia Carpeta de la
+formulación bidireccional, pero no decía nada del **orden** de cada una. Ahora lo dice, con el
+criterio explícito (qué estado es seguro quedarse) y los dos scenarios verificados.

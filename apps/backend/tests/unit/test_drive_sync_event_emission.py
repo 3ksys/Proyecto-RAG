@@ -478,6 +478,91 @@ async def test_a_failed_listing_emits_folder_listing_failed_and_still_raises() -
     assert log.of("folder_active") == [], "no llego a activa: afirmarlo seria mentir"
 
 
+class _EventLogThatFailsOn(FakeEventLog):
+    """Un emisor que LEVANTA al ver un codigo. Un doble que nunca falla no puede
+    mostrar de que lado de la escritura de estado quedo el emisor."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__()
+        self._code = code
+
+    async def emit(self, events):  # type: ignore[no-untyped-def]
+        if any(event.code == self._code for event in events):
+            raise RuntimeError(f"el log no pudo escribir {self._code}")
+        await super().emit(events)
+
+
+@pytest.mark.asyncio
+async def test_a_failing_folder_listing_event_never_leaves_the_folder_in_listando() -> None:
+    """SFV-001, reintroducido y cerrado de vuelta: `folder_listing` emite ANTES.
+
+    `listando` es un callejon sin salida: la unica escritura que restituye
+    `pendiente` es el `except` del listado, y la consulta de rescate filtra
+    SOLO `pendiente`. Con el emisor despues de la escritura de estado —y `_emit`
+    no tiene `try/except` por diseño— un fallo del log dejaba la carpeta en
+    `listando` para siempre, invisible para el backstop: su contenido anterior
+    al vinculo no se listaria nunca, que es el unico agujero que el sync inicial
+    existe para cerrar.
+
+    La asercion es que NO QUEDA ESTADO, no que quede `pendiente`: emitir primero
+    significa que la escritura no llego a ocurrir.
+
+    El razonamiento del comentario que estaba —emitir primero dejaria la carpeta
+    varada— es CORRECTO para `folder_active` y `folder_listing_failed`, donde el
+    estado escrito es seguro, y estaba INVERTIDO justo para `folder_listing`,
+    que es el unico de los tres cuyo estado es el callejon.
+    """
+    repository = FakeSyncRepository()
+    seed_linked_folder(repository)
+    drive = FakeDrive(
+        files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")},
+        children={LINKED_FOLDER: [doc("i0", "doc0.docx")]},
+    )
+
+    log = _EventLogThatFailsOn("folder_listing")
+    with pytest.raises(RuntimeError):
+        await build_use_case(drive=drive, repository=repository, event_log=log).run_initial_sync(
+            ORG, COLLECTION
+        )
+
+    assert (ORG, COLLECTION) not in repository.folder_states, (
+        "un fallo del log no puede dejar la carpeta en `listando`: la consulta "
+        "de rescate filtra solo `pendiente`, asi que quedaria invisible para "
+        f"siempre. Quedo: {repository.folder_states.get((ORG, COLLECTION))!r}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_failing_folder_active_event_still_leaves_the_folder_activa() -> None:
+    """La otra mitad de la decision, y la que un refactor "por consistencia"
+    rompe sin que nada lo diga.
+
+    `folder_active` emite DESPUES de escribir `activa`, y eso es correcto: el
+    estado escrito es seguro, asi que un fallo del log cuesta un evento y no una
+    carpeta. Si alguien uniformara las tres sedes a emitir-primero, un fallo
+    aca dejaria la carpeta en `listando` —escrito paginas arriba, fuera del
+    `try`— y volveria a ser invisible para el rescate. Sin este test, ese
+    refactor pasa verde.
+    """
+    repository = FakeSyncRepository()
+    seed_linked_folder(repository)
+    drive = FakeDrive(
+        files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")},
+        children={LINKED_FOLDER: [doc("i0", "doc0.docx")]},
+    )
+
+    log = _EventLogThatFailsOn("folder_active")
+    with pytest.raises(RuntimeError):
+        await build_use_case(drive=drive, repository=repository, event_log=log).run_initial_sync(
+            ORG, COLLECTION
+        )
+
+    assert repository.folder_states[(ORG, COLLECTION)] == "activa", (
+        "el listado TERMINO; dejar la carpeta en `listando` por un fallo del log "
+        "la esconde del rescate, que filtra solo `pendiente`"
+    )
+
+
 @pytest.mark.asyncio
 async def test_an_exhausted_lock_budget_emits_folder_deferred_lock() -> None:
     """Diferir por lock no es un fallo, pero hoy no es consultable tampoco."""

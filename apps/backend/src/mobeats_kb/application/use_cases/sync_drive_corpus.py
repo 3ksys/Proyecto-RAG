@@ -511,18 +511,32 @@ class SyncDriveCorpusUseCase:
         # handling — which is exactly what makes its "el tick siguiente la
         # reintenta" true instead of aspirational.
         #
-        # THE THREE FOLDER EVENTS ARE EMITTED **AFTER** THEIR FOLDER-STATE
-        # WRITE, and that is the one place this file departs from the
-        # emit-then-write order every FILE event follows (D9). The reason is
-        # `listando`: it is a dead end unless something writes the way back, so
-        # an emitter that ran first and failed would strand the folder there --
-        # SFV-001's defect, reintroduced to protect the log. Folder states are
-        # not `drive_file_state` transitions, so nothing in D9's invariant
-        # covers them.
-        await self._repository.set_folder_sync_state(org_id, collection_id, "listando")
+        # THE ORDER OF EACH FOLDER EVENT AGAINST ITS STATE WRITE IS DECIDED ONE
+        # BY ONE, BY WHICH STATE IS SAFE TO BE LEFT IN. It is not a single rule
+        # for the three, and the previous comment here got exactly one of them
+        # backwards -- while NAMING the defect it was committing.
+        #
+        # `folder_listing` EMITS FIRST, and it is the only one that does.
+        # `listando` is a DEAD END: the one write that restores `pendiente` is
+        # the `except` below, and the rescue query selects `pendiente` and
+        # nothing else. `_emit` has no `try/except` by design (D9), so with the
+        # state written first a failing log left the folder in `listando`
+        # FOREVER, invisible to the backstop -- which is SFV-001 itself, not a
+        # defence against it. Emitting first fails safe: the state write is
+        # simply never reached and the folder stays `pendiente`.
+        #
+        # `folder_active` and `folder_listing_failed` KEEP the write-then-emit
+        # order, and for them the old reasoning is right: the state they write
+        # is safe to be stranded in, so a failing log there costs an event, not
+        # a folder.
+        #
+        # Folder states are not `drive_file_state` transitions, so nothing in
+        # D9's invariant covers any of the three either way.
+        # Guard: `test_a_failing_folder_listing_event_never_leaves_the_folder_in_listando`.
         await self._emit(
             self._event("folder_listing", org_id, collection_id=collection_id, folder_id=folder_id)
         )
+        await self._repository.set_folder_sync_state(org_id, collection_id, "listando")
         try:
             listed = await self._list_folder_breadth_first(
                 org_id, drive_id, collection_id, folder_id

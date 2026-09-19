@@ -370,3 +370,58 @@ async def test_the_same_run_writes_both_when_the_code_is_a_real_one(
     assert despues is not None
     assert despues.relative_path != PATH_BEFORE, "el escenario SI puede mover la fila"
     assert await _count_events(app_engine, collection) >= 1
+
+
+# ---------------------------------------------------------------------------
+# Correccion del review, U2 — `folder_listing` emite ANTES, contra Postgres real
+# ---------------------------------------------------------------------------
+
+
+async def test_a_failing_folder_listing_event_never_strands_the_folder_in_listando(
+    app_engine: AsyncEngine, sweep_engine: AsyncEngine, collection: str
+) -> None:
+    """El mismo mecanismo del test de arriba, aplicado al evento de CARPETA.
+
+    `listando` es un callejon sin salida: la unica escritura que restituye
+    `pendiente` es el `except` del listado, y `list_pending_initial_syncs`
+    filtra SOLO `pendiente`. Con el emisor despues de la escritura de estado un
+    fallo del log dejaba la carpeta ahi para siempre, invisible para el rescate.
+
+    Contra Postgres real y no con un doble porque el rechazo lo tiene que
+    producir el `CHECK` de la migracion, no yo: una validacion en Python seria
+    yo escribiendo el rechazo que quiero observar.
+
+    La asercion es sobre la COLUMNA, que es lo que la consulta de rescate lee.
+    """
+    state_repository = PostgresDriveSyncRepository(app_engine)
+    await _seed_existing_state(state_repository, collection)
+    log = _PoisonedEventLog(
+        PostgresDriveSyncEventLogRepository(sweep_engine), poison="folder_listing"
+    )
+
+    caso = build_use_case(
+        drive=_listing_drive(collection),
+        repository=state_repository,
+        event_log=log,
+    )
+
+    with pytest.raises(IntegrityError) as excinfo:
+        await caso.run_initial_sync(ORG, collection)
+
+    assert "drive_sync_file_events" in str(excinfo.value), (
+        "el fallo tiene que venir del CHECK de la bitacora, no del setup"
+    )
+    assert "folder_listing" in log.attempted, (
+        "el motor tiene que haber intentado emitir el evento de carpeta"
+    )
+
+    async with app_engine.begin() as conn:
+        await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG})
+        estado = await conn.scalar(
+            sa.text("SELECT drive_sync_state FROM collections WHERE id = CAST(:c AS uuid)"),
+            {"c": collection},
+        )
+    assert estado != "listando", (
+        "la carpeta quedo en `listando` con su evento sin escribir: el rescate "
+        "filtra solo `pendiente`, asi que es invisible para siempre"
+    )
