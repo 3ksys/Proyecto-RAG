@@ -466,6 +466,14 @@ _COMPOSITE_FKS_TO_COLLECTIONS: tuple[tuple[str, str], ...] = (
     ("drive_folder_map", "collection_id"),
     ("drive_file_state", "collection_id"),
     ("drive_file_state", "suspended_from_collection_id"),
+    # La bitacora del sync (drive-sync-event-log). Las dos entran al inventario
+    # porque este assert es EXHAUSTIVO a proposito: una FK hacia `collections`
+    # que nadie declaro aca es, hasta que se declare, una FK que nadie reviso
+    # como compuesta. `collection_id` es NULLABLE en las dos (el caso
+    # `unattributed` y la corrida de corpus), y con MATCH SIMPLE una FK con una
+    # columna NULL no se valida -- que es el comportamiento buscado.
+    ("drive_sync_file_events", "collection_id"),
+    ("drive_sync_runs", "collection_id"),
     # `("role_grants", "collection_id")` salio con la tabla en PR2b (2b.4). Su
     # propiedad —toda FK hacia una tabla de tenant es COMPUESTA con `org_id`— la
     # cubre ahora `test_new_mvp1_foreign_keys_are_composite_with_org_id`
