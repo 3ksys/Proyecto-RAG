@@ -54,7 +54,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { Users, FileSearch, LogOut, Building2, ShieldCheck } from "lucide-react";
+import { Users, FileSearch, LogOut, Building2, ShieldCheck, ScrollText } from "lucide-react";
 import { useAuth } from "@/lib/auth/useAuth";
 import { getDisplayName } from "@/lib/auth/displayName";
 import { canDo } from "@/lib/auth/useCan";
@@ -188,6 +188,38 @@ export function UserMenuClient() {
                 data-testid="user-menu-sources-icon"
               />
               Gestión de fuentes
+            </Link>
+
+            {/* Bitácora de sincronización — drive-sync-event-log, D7/D12.
+                SIN `canDo`, igual que "Gestión de fuentes" y a diferencia de las
+                tres entradas de abajo. No es un olvido: el endpoint de la
+                bitácora usa el MISMO alcance que el listado de fuentes —alcance
+                por colección, sin permiso nombrado—, así que gatear esta entrada
+                exigiría inventar una clave de permiso y dejaría la bitácora más
+                estricta que la pantalla que ya muestra los mismos nombres de
+                archivo de Drive.
+                El `onClick` que cierra el menú NO es opcional, por el mismo
+                motivo que el de arriba: `(app)` es un grupo de rutas compartido,
+                la transición no remonta este componente, y un `open === true`
+                sobreviviente deja el dropdown tapando la pantalla destino.
+                Guardado por `test_user_menu_closes_when_navigating_to_the_drive_sync_log`. */}
+            <Link
+              href="/drive-sync-log"
+              role="menuitem"
+              onClick={() => setOpen(false)}
+              className={[
+                "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
+                "text-popover-foreground hover:bg-accent/10",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "cursor-pointer",
+              ].join(" ")}
+            >
+              <ScrollText
+                className="h-4 w-4"
+                aria-hidden="true"
+                data-testid="user-menu-drive-sync-log-icon"
+              />
+              Bitácora de sincronización
             </Link>
 
             {/* Usuarios — PR6-C closes the debt this same comment used to declare

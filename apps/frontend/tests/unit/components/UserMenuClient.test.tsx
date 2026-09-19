@@ -399,6 +399,65 @@ describe("UserMenuClient — Gestión de fuentes (D1, relocated C2)", () => {
 });
 
 // ---------------------------------------------------------------------------
+// drive-sync-event-log 6.9: "Bitácora de sincronización"
+//
+// SIN `canDo`, Y ESO ES DELIBERADO. Es la única entrada del menú, junto a
+// "Gestión de fuentes", que no lleva gate de permiso: el endpoint de la
+// bitácora tiene el MISMO alcance que el listado de fuentes —alcance por
+// colección sin permiso nombrado (D12)—, así que gatear la entrada con una
+// clave inventada la dejaría más estricta que la pantalla que muestra los
+// mismos nombres de archivo de Drive. El primer test usa un sujeto SIN ningún
+// permiso de administración justamente para que un `canDo` agregado "por las
+// dudas" lo ponga rojo.
+// ---------------------------------------------------------------------------
+
+describe("UserMenuClient — Bitácora de sincronización (drive-sync-event-log)", () => {
+  it("test_user_menu_renders_the_drive_sync_log_link_for_any_authenticated_user", async () => {
+    // Sin `is_admin` y sin `admin_permissions`: el caso más pobre que existe.
+    mockUseAuth.mockReturnValue(
+      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+    );
+    render(<UserMenuClient />);
+    await userEvent.click(
+      screen.getByRole("button", { name: /abrir menú de usuario/i })
+    );
+
+    const menu = screen.getByRole("menu");
+    const logLink = within(menu).getByRole("menuitem", {
+      name: /Bitácora de sincronización/i,
+    });
+    expect(logLink).toHaveAttribute("href", "/drive-sync-log");
+
+    // "junto a Gestión de fuentes", y en ese orden: las dos entradas sin gate
+    // van juntas, antes de las tres gateadas.
+    const items = within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.getAttribute("href"));
+    expect(items.slice(0, 2)).toEqual(["/sources", "/drive-sync-log"]);
+  });
+
+  it("test_user_menu_closes_when_navigating_to_the_drive_sync_log", async () => {
+    // Mata al mutante que borra el `onClick`: una transición dentro del grupo
+    // `(app)` NO remonta `AppTopBarClient` -> `UserMenuClient`, así que un
+    // `open === true` sobreviviente deja el dropdown tapando la bitácora.
+    mockUseAuth.mockReturnValue(
+      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+    );
+    render(<UserMenuClient />);
+    await userEvent.click(
+      screen.getByRole("button", { name: /abrir menú de usuario/i })
+    );
+
+    const logLink = within(screen.getByRole("menu")).getByRole("menuitem", {
+      name: /Bitácora de sincronización/i,
+    });
+    await userEvent.click(logLink);
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Scenario: click-outside closes the dropdown
 // ---------------------------------------------------------------------------
 
