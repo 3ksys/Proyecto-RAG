@@ -1,0 +1,218 @@
+/**
+ * DriveSyncEventsTable.test.tsx — Strict TDD (RED first).
+ * drive-sync-event-log, unidades 6.3, 6.5, 6.11.
+ *
+ * POR QUÉ CADA ASERCIÓN ESTÁ ESCRITA SOBRE **FILAS** Y NO SOBRE EL DOCUMENTO.
+ * Un test de "muestra las dos filas" que assertara por substring sobre todo el
+ * documento pasa con UNA sola fila renderizada —el texto de la otra puede venir
+ * del encabezado, del filtro o de un `title`—. Este ciclo lleva cinco hallazgos
+ * de la misma familia (tests que no podían fallar), así que acá se cuenta la
+ * cantidad de filas y se assertea el contenido DE CADA UNA en su posición.
+ *
+ * SEVERIDAD SIN COLOR. La aserción mira el **texto visible** de la celda de
+ * severidad, no un `aria-label`: una etiqueta accesible invisible dejaría al
+ * color como único canal para quien ve la pantalla, que es exactamente lo que
+ * el requirement prohíbe. Un test que aceptara el `aria-label` pasaría con la
+ * implementación incorrecta.
+ *
+ * LA FILA DE FILTROS USA `<td>`. Si usara `<th>`, cada columna aportaría DOS
+ * `columnheader` al árbol de accesibilidad. La aserción compara la cantidad de
+ * `columnheader` contra la cantidad de columnas, así que el mutante que cambia
+ * `td` por `th` la duplica y el test se pone rojo.
+ */
+
+import { describe, it, expect, vi } from "vitest";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import { DriveSyncEventsTable } from "@/components/molecules/DriveSyncEventsTable";
+import { EVENT_COPY } from "@/lib/driveSyncEventCopy";
+import type { DriveSyncEvent } from "@/types/api";
+
+function buildEvent(overrides: Partial<DriveSyncEvent> = {}): DriveSyncEvent {
+  return {
+    id: "ev-1",
+    seq: 1,
+    run_id: "run-1",
+    collection_id: "col-1",
+    file_id: "drive-file-1",
+    source_id: null,
+    code: "dispatched",
+    severity: "info",
+    occurred_at: "2026-09-18T10:00:00Z",
+    message: null,
+    payload: {},
+    ...overrides,
+  };
+}
+
+const NOOP = () => {};
+
+function renderTable(events: DriveSyncEvent[], onFileFilterChange = NOOP) {
+  return render(
+    <DriveSyncEventsTable
+      events={events}
+      collectionName="Tienda Nube"
+      fileFilter=""
+      onFileFilterChange={onFileFilterChange}
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 6.5 — las dos filas, en orden cronológico descendente
+// ---------------------------------------------------------------------------
+
+describe("DriveSyncEventsTable — el log muestra la historia entera", () => {
+  it("test_drive_sync_log_shows_both_the_failure_and_the_recovery_rows", () => {
+    const failure = buildEvent({
+      id: "ev-fail",
+      seq: 7,
+      code: "fetch_failed",
+      severity: "error",
+      occurred_at: "2026-09-18T09:00:00Z",
+      message: "Drive respondió 500",
+    });
+    const recovery = buildEvent({
+      id: "ev-ok",
+      seq: 9,
+      code: "dispatched",
+      severity: "info",
+      occurred_at: "2026-09-18T11:30:00Z",
+    });
+
+    // El servidor entrega más recientes primero; la tabla renderiza lo que recibe.
+    renderTable([recovery, failure]);
+
+    const rows = screen.getAllByTestId("drive-sync-event-row");
+    // Las DOS: es un log, no una lista de problemas abiertos.
+    expect(rows).toHaveLength(2);
+    // Y en ese orden: la recuperación arriba, el fallo abajo.
+    expect(within(rows[0]).getByText(EVENT_COPY.dispatched)).toBeInTheDocument();
+    expect(within(rows[1]).getByText(EVENT_COPY.fetch_failed)).toBeInTheDocument();
+    expect(within(rows[1]).getByText("Drive respondió 500")).toBeInTheDocument();
+  });
+
+  it("test_drive_sync_log_renders_the_moment_in_utc_and_the_file_of_each_row", () => {
+    renderTable([
+      buildEvent({ occurred_at: "2026-09-18T09:05:00Z", file_id: "drive-file-42" }),
+    ]);
+
+    const [row] = screen.getAllByTestId("drive-sync-event-row");
+    expect(within(row).getByText("18/09/2026 09:05")).toBeInTheDocument();
+    expect(within(row).getByText("drive-file-42")).toBeInTheDocument();
+    expect(within(row).getByText("Tienda Nube")).toBeInTheDocument();
+  });
+
+  it("test_drive_sync_log_marks_an_unattributed_event_as_outside_every_linked_folder", () => {
+    // `collection_id: null` significa UNA cosa y sólo una: el archivo no cae bajo
+    // ninguna carpeta vinculada. Pintar ahí el nombre de la colección activa
+    // sería afirmar lo contrario de lo que el evento dice.
+    renderTable([
+      buildEvent({ code: "unattributed", severity: "warning", collection_id: null }),
+    ]);
+    const [row] = screen.getAllByTestId("drive-sync-event-row");
+    expect(within(row).queryByText("Tienda Nube")).not.toBeInTheDocument();
+    expect(within(row).getByText("Fuera de toda carpeta vinculada")).toBeInTheDocument();
+  });
+
+  it("test_drive_sync_log_renders_an_empty_state_row_without_losing_the_filters", () => {
+    renderTable([]);
+    expect(screen.queryAllByTestId("drive-sync-event-row")).toHaveLength(0);
+    expect(screen.getByTestId("drive-sync-events-empty-row")).toBeInTheDocument();
+    // El control de filtro sigue montado: es la única salida de un filtro que no matcheó.
+    expect(screen.getByLabelText(/Filtrar por Archivo/i)).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6.5 — la severidad se lee sin color
+// ---------------------------------------------------------------------------
+
+describe("DriveSyncEventsTable — severidad", () => {
+  it("test_drive_sync_log_severity_is_readable_without_colour", () => {
+    renderTable([
+      buildEvent({ id: "a", code: "dispatched", severity: "info" }),
+      buildEvent({ id: "b", code: "name_collision", severity: "warning" }),
+      buildEvent({ id: "c", code: "access_lost", severity: "error" }),
+    ]);
+
+    const rows = screen.getAllByTestId("drive-sync-event-row");
+    const labels = rows.map((row) =>
+      within(row).getByTestId("drive-sync-event-severity").textContent?.trim()
+    );
+
+    // TEXTO VISIBLE, no `aria-label`: `textContent` sólo ve lo que se renderiza
+    // como contenido, así que un mutante que moviera la etiqueta a un atributo
+    // accesible dejaría estas tres cadenas vacías.
+    expect(labels).toEqual(["Información", "Advertencia", "Error"]);
+    expect(new Set(labels).size).toBe(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6.3 — la forma copiada de `Sources*`
+// ---------------------------------------------------------------------------
+
+describe("DriveSyncEventsTable — la forma de la tabla", () => {
+  it("test_drive_sync_log_filter_row_does_not_duplicate_the_column_headers", () => {
+    renderTable([buildEvent()]);
+
+    const table = screen.getByRole("table");
+    const headers = within(table).getAllByRole("columnheader");
+    // Una sola fila de `columnheader`: la de filtros va con `<td>`.
+    expect(headers.map((h) => h.textContent?.trim())).toEqual([
+      "Momento",
+      "Archivo",
+      "Colección",
+      "Evento",
+      "Severidad",
+      "Mensaje",
+    ]);
+  });
+
+  it("test_drive_sync_log_declares_the_fixed_chronological_order_on_the_moment_column", () => {
+    renderTable([buildEvent()]);
+    const table = screen.getByRole("table");
+    const headers = within(table).getAllByRole("columnheader");
+
+    // El orden lo fija el índice keyset del servidor `(occurred_at DESC, seq
+    // DESC)` y el endpoint NO acepta parámetro de orden: `aria-sort` declara el
+    // hecho, y no hay botón porque no hay nada que alternar.
+    expect(headers[0]).toHaveAttribute("aria-sort", "descending");
+    for (const header of headers.slice(1)) {
+      expect(header).not.toHaveAttribute("aria-sort");
+    }
+  });
+
+  it("test_drive_sync_log_file_filter_reports_upward", async () => {
+    const onFileFilterChange = vi.fn();
+    renderTable([buildEvent()], onFileFilterChange);
+
+    await userEvent.type(screen.getByLabelText(/Filtrar por Archivo/i), "x");
+    expect(onFileFilterChange).toHaveBeenCalledWith("x");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6.11 — `message` y `payload` son entrada de un tercero
+// ---------------------------------------------------------------------------
+
+describe("DriveSyncEventsTable — seguridad de render", () => {
+  it("test_drive_sync_log_renders_third_party_text_as_text_not_as_markup", () => {
+    // Un nombre de archivo de Drive puede ser cualquier cosa; acá es markup.
+    const hostile = '<img src=x onerror="alert(1)">';
+    renderTable([
+      buildEvent({ message: hostile, payload: { file_name: '<script>alert(2)</script>' } }),
+    ]);
+
+    const [row] = screen.getAllByTestId("drive-sync-event-row");
+    expect(within(row).getByText(hostile)).toBeInTheDocument();
+    // El payload también: es el mismo nombre de archivo de un tercero.
+    expect(
+      within(row).getByText('file_name: <script>alert(2)</script>')
+    ).toBeInTheDocument();
+    expect(row.querySelector("img")).toBeNull();
+    expect(row.querySelector("script")).toBeNull();
+  });
+});
