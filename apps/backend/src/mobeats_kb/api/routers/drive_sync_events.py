@@ -138,6 +138,13 @@ async def list_drive_sync_events(
         else, which is why it has an integration test of its own
         (``test_drive_sync_events_are_scoped_to_the_callers_collection``).
 
+    ``unattributed=true`` answers with THE OTHER BUCKET — the events whose
+    ``collection_id`` is NULL, which is the only way to reach ``unattributed``,
+    ``cursor_held`` and ``budget_starved``. The collection in the path is not
+    read by that query; it stays the authorization scope, which is what keeps
+    this route collection-scoped and therefore covered by
+    ``test_no_protected_endpoint_allows_optional_project_id``.
+
     Response shape (D4): ``{events: [...], next_cursor: str | null}`` and NO
     total. A ``COUNT(*)`` over the largest table of the system is exactly the
     query that degrades, and an estimate would be a number that lies; the screen
@@ -149,6 +156,7 @@ async def list_drive_sync_events(
         limit=query.limit,
         before=_decoded(query.before),
         file_id=query.file_id,
+        unattributed=query.unattributed,
     )
     return DriveSyncEventPageResponse(
         events=[DriveSyncEventOut.from_record(record) for record in page.events],

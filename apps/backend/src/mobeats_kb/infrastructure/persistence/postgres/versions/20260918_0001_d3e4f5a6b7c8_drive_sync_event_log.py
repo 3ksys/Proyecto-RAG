@@ -231,8 +231,8 @@ def upgrade() -> None:
         """
     )
 
-    # ---- 3. los TRES indices de D3, y ninguno mas --------------------------- #
-    # Son las tres preguntas que alguien hace de verdad. Todos llevan
+    # ---- 3. los indices de D3 ------------------------------------------------ #
+    # Son las preguntas que alguien hace de verdad. Todos llevan
     # `occurred_at`, lo que deja la tabla PARTICIONABLE despues por
     # `RANGE (occurred_at)` sin rehacerlos — pero hoy no se particiona.
     op.execute(
@@ -244,6 +244,32 @@ def upgrade() -> None:
         "(org_id, file_id, occurred_at DESC)"
     )
     op.execute("CREATE INDEX ix_drive_sync_file_events_run ON drive_sync_file_events (run_id)")
+
+    # EL CUARTO INDICE, Y ES PARCIAL. D3 decia "tres indices y ninguno mas", y
+    # ese conteo daba por supuesto que toda fila tiene coleccion. TRES de los
+    # 25 codigos no la tienen — `unattributed`, `cursor_held` y
+    # `budget_starved` —, y una igualdad contra NULL nunca es verdadera, asi
+    # que esas filas eran PERMANENTEMENTE ilegibles para el listado.
+    #
+    # NO ALCANZA CON EL INDICE DE ARRIBA, Y ESO ESTA MEDIDO, no deducido.
+    # `collection_id IS NULL` no es una igualdad, asi que el planificador no
+    # puede tratar esa columna como constante: las pathkeys de
+    # `ix_drive_sync_file_events_listing` arrancan en `collection_id` y no
+    # matchean el `ORDER BY occurred_at DESC, seq DESC`. Con 10.000 filas del
+    # bucket y `enable_bitmapscan=off` para forzarlo, el plan SIGUE agregando
+    # un `Sort`: 1146 buffers, 11,9 ms. Con este indice parcial es un Index
+    # Scan ordenado: 8 buffers, 0,08 ms.
+    #
+    # UN `Sort` AHI NO ES UNA INEFICIENCIA: es el `COUNT(*)` de D4 con otro
+    # nombre. La retencion es infinita, asi que ese costo crece para siempre.
+    #
+    # Y ES PARCIAL JUSTAMENTE PARA NO CONTRADECIR A D3: indexa solo el
+    # subconjunto sin coleccion, asi que el costo de escritura que D3 acota no
+    # lo paga ninguna de las filas de los otros 22 codigos.
+    op.execute(
+        "CREATE INDEX ix_drive_sync_file_events_unattributed ON drive_sync_file_events "
+        "(org_id, occurred_at DESC, seq DESC) WHERE collection_id IS NULL"
+    )
 
     # ---- 4. GRANTs asimetricos (D10) --------------------------------------- #
     # A NADIE se le da `UPDATE` ni `DELETE`: no existe camino de codigo capaz de
@@ -292,6 +318,7 @@ def downgrade() -> None:
     # forma explicita porque un `DROP INDEX` que sobra es inocuo y un indice
     # huerfano por un rename futuro no lo seria.
     for index in (
+        "ix_drive_sync_file_events_unattributed",
         "ix_drive_sync_file_events_run",
         "ix_drive_sync_file_events_file",
         "ix_drive_sync_file_events_listing",

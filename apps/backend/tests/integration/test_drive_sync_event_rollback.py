@@ -229,6 +229,7 @@ class _PoisonedEventLog(DriveSyncEventLogPort):
         limit: int,
         before: EventCursor | None = None,
         file_id: str | None = None,
+        unattributed: bool = False,
     ) -> DriveSyncEventPage:  # pragma: no cover - sin uso
         raise NotImplementedError
 

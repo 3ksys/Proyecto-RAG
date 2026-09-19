@@ -63,6 +63,20 @@ export interface UseDriveSyncEventsArgs {
   /** Filtro por identificador de archivo de Drive; lo resuelve el servidor. */
   fileId?: string | null;
   limit?: number;
+  /**
+   * Pide EL OTRO BUCKET: los eventos sin colección. Tres de los 25 códigos se
+   * emiten con `collection_id` nulo porque no tienen colección a la que
+   * pertenecer —`unattributed` (un archivo fuera de toda carpeta vinculada),
+   * `cursor_held` y `budget_starved` (los dos por unidad de Drive)— y en SQL
+   * una igualdad contra NULL NUNCA es verdadera: sin este parámetro el listado
+   * de la colección no puede devolver ninguno de los tres, jamás.
+   *
+   * Es un bucket APARTE y no un `OR` en el servidor por dos motivos medidos:
+   * el `OR` resigna el índice del listado (1116 buffers contra 5) y pondría
+   * eventos de archivos que no son de ninguna colección en la primera página
+   * de TODAS.
+   */
+  unattributed?: boolean;
 }
 
 /**
@@ -77,6 +91,7 @@ export function driveSyncEventsQueryKey(args: UseDriveSyncEventsArgs) {
     args.cursor ?? null,
     args.fileId ?? null,
     args.limit ?? DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE,
+    args.unattributed ?? false,
   ] as const;
 }
 
@@ -85,6 +100,10 @@ function buildPath(args: UseDriveSyncEventsArgs): string {
   params.set("limit", String(args.limit ?? DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE));
   if (args.cursor) params.set("before", args.cursor);
   if (args.fileId) params.set("file_id", args.fileId);
+  // Sólo cuando se pide: el default del endpoint ya es el listado de la
+  // colección, y un `unattributed=false` explícito sería una URL distinta para
+  // exactamente la misma consulta.
+  if (args.unattributed) params.set("unattributed", "true");
   return `/collections/${args.collectionId}/drive-sync-events?${params.toString()}`;
 }
 

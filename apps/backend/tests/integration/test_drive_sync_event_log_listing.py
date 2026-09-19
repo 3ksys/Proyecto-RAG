@@ -52,6 +52,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from mobeats_kb.application.services.drive_sync_events import MESSAGE_MAX_LENGTH
 from mobeats_kb.infrastructure.persistence.postgres.drive_sync_event_log_repository import (
     PostgresDriveSyncEventLogRepository,
+    _compose_listing,
 )
 from mobeats_kb.infrastructure.persistence.postgres.drive_sync_repository import (
     PostgresDriveSyncRepository,
@@ -86,6 +87,11 @@ _SWEEP_PASSWORD = "drive_sync_dev"  # noqa: S105 - throwaway test container cred
 
 ORG = str(uuid.uuid4())
 DRIVE_ID = "0AFbitacora"
+
+#: El separador de lineas del plan de `EXPLAIN`, escrito una vez: un literal
+#: con barra invertida dentro de un f-string es la clase de cosa que un
+#: heredoc colapsa sin avisar.
+LINE_JOIN = "\n"
 
 
 @pytest.fixture(scope="module")
@@ -580,3 +586,133 @@ async def test_the_emitted_batch_and_its_run_summary_persist_under_the_real_role
         ).one()
     assert (row.kind, row.outcome, row.listed, row.events_emitted) == ("initial", "ok", 1, 1)
     assert row.started_at is not None, "the server clock must fill started_at"
+
+
+# ---------------------------------------------------------------------------
+# Correccion del review, U1 — los tres codigos sin coleccion eran ILEGIBLES
+# ---------------------------------------------------------------------------
+
+
+async def test_the_listing_can_read_the_events_that_have_no_collection(
+    writer: PostgresDriveSyncEventLogRepository,
+    reader: PostgresDriveSyncEventLogRepository,
+    collection: str,
+) -> None:
+    """``unattributed``, ``cursor_held`` y ``budget_starved`` son LEGIBLES.
+
+    Los tres se emiten con ``collection_id`` nulo, y en SQL una igualdad contra
+    ``NULL`` nunca es verdadera: mientras el listado fue un unico
+    ``WHERE collection_id = :collection_id`` esas filas se escribian, se
+    cobraban la retencion infinita y NINGUNA consulta del producto podia
+    devolverlas. El test que existia las leia por ``id`` con SQL crudo, asi que
+    pasaba con y sin el defecto — el defecto vive en el camino del LISTADO.
+
+    Las dos mitades son normativas y van juntas:
+
+    - el bucket sin coleccion NO se mezcla con el de la coleccion. Mezclarlos
+      —un ``OR collection_id IS NULL``— ademas de inundar la primera pagina de
+      toda coleccion con eventos de archivos que no son de ninguna, resigna el
+      indice: medido, 1116 buffers y Parallel Seq Scan contra 5 buffers y un
+      Index Scan;
+    - con ``unattributed=True`` el listado devuelve exactamente ese bucket.
+    """
+    run_id = str(uuid.uuid4())
+    await writer.emit(
+        [
+            _event(collection, run_id, "atribuido"),
+            DriveSyncEvent(
+                org_id=ORG,
+                run_id=run_id,
+                code="unattributed",
+                severity="warning",
+                collection_id=None,
+                file_id=f"huerfano-{run_id[:8]}",
+                payload={"file_name": "suelto.docx"},
+            ),
+        ]
+    )
+
+    attributed = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    assert [event.code for event in attributed.events] == ["dispatched"], (
+        "el bucket sin coleccion no se mezcla con el de la coleccion"
+    )
+
+    orphans = await reader.list_events(
+        org_id=ORG, collection_id=collection, limit=50, unattributed=True
+    )
+    assert [event.code for event in orphans.events] == ["unattributed"], (
+        "el evento sin coleccion tiene que ser legible por el listado de esa org"
+    )
+    assert orphans.events[0].collection_id is None
+    assert orphans.events[0].payload == {"file_name": "suelto.docx"}
+
+
+async def test_the_unattributed_bucket_walks_the_index_and_never_sorts(
+    pg_container: PostgresEndpoint,
+    seeded_org: str,
+) -> None:
+    """El plan se MIDE con ``EXPLAIN``, no se deduce.
+
+    En este ciclo un test de borde de pagina paso porque media el INDICE y no la
+    CONSULTA, asi que este ``EXPLAIN`` corre sobre el MISMO string que
+    ``list_events`` ejecuta (``_compose_listing``) y con los MISMOS parametros.
+
+    Dos hechos medidos que este test fija:
+
+    1. ``collection_id IS NULL`` NO puede caminar ordenado por
+       ``ix_drive_sync_file_events_listing``: un ``IS NULL`` no es una igualdad,
+       asi que el planificador no puede tratar ``collection_id`` como constante
+       y las pathkeys del indice no matchean el ``ORDER BY``. Medido: incluso
+       con ``enable_bitmapscan=off`` el plan SIGUE agregando un ``Sort`` sobre
+       las 10.000 filas del bucket (1146 buffers, 11,9 ms). Por eso existe el
+       cuarto indice, y por eso es PARCIAL.
+    2. Con el indice parcial el plan es un ``Index Scan`` ordenado, sin ``Sort``
+       y sin ``Seq Scan``: 8 buffers, 0,08 ms.
+
+    Un ``Sort`` aca no es una ineficiencia: es el ``COUNT(*)`` de D4 con otro
+    nombre — un costo que crece con la retencion, que es infinita.
+
+    ORG PROPIA Y VOLUMEN PROPIO. Un plan medido sobre una tabla vacia no dice
+    nada: con pocas filas el planificador elige ``Seq Scan`` y tiene razon. Las
+    filas viven bajo una org que ningun otro test de este modulo nombra, asi que
+    no se cruzan con los conteos exactos que el resto asevera.
+    """
+    assert seeded_org
+    plan_org = str(uuid.uuid4())
+    owner = create_async_engine(pg_container.owner_url(), poolclass=sa.pool.NullPool)
+    async with owner.begin() as conn:
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, 'org del plan')"), {"id": plan_org}
+        )
+        await conn.execute(
+            sa.text(
+                "INSERT INTO drive_sync_file_events "
+                "(org_id, run_id, collection_id, file_id, code, severity, occurred_at) "
+                "SELECT CAST(:org AS uuid), gen_random_uuid(), NULL, 'f' || g, "
+                "'unattributed', 'warning', now() - (g || ' seconds')::interval "
+                "FROM generate_series(1, 20000) g"
+            ),
+            {"org": plan_org},
+        )
+        await conn.execute(sa.text("ANALYZE drive_sync_file_events"))
+    await owner.dispose()
+
+    app = create_async_engine(
+        pg_container.async_url(_APP_USER, _APP_PASSWORD), poolclass=sa.pool.NullPool
+    )
+    sql, parameters = _compose_listing(
+        collection_id=str(uuid.uuid4()), limit=51, file_id=None, before=None, unattributed=True
+    )
+    async with app.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": plan_org}
+        )
+        plan = LINE_JOIN.join(
+            str(row[0])
+            for row in (await conn.execute(sa.text(f"EXPLAIN {sql}"), parameters)).fetchall()
+        )
+    await app.dispose()
+
+    assert "ix_drive_sync_file_events_unattributed" in plan, plan
+    assert "Sort" not in plan, plan
+    assert "Seq Scan" not in plan, plan

@@ -47,6 +47,8 @@ interface Overrides {
   onOlderPage?: () => void;
   onNewerPage?: () => void;
   onPageSizeChange?: (size: number) => void;
+  unattributed?: boolean;
+  onUnattributedChange?: (value: boolean) => void;
 }
 
 function renderSection(overrides: Overrides = {}) {
@@ -62,6 +64,8 @@ function renderSection(overrides: Overrides = {}) {
       hasNewerPage={overrides.hasNewerPage ?? false}
       onOlderPage={overrides.onOlderPage ?? (() => {})}
       onNewerPage={overrides.onNewerPage ?? (() => {})}
+      unattributed={overrides.unattributed ?? false}
+      onUnattributedChange={overrides.onUnattributedChange ?? (() => {})}
     />
   );
 }
@@ -103,6 +107,8 @@ describe("DriveSyncEventsTableSection — paginación keyset", () => {
         hasNewerPage
         onOlderPage={() => {}}
         onNewerPage={onNewerPage}
+        unattributed={false}
+        onUnattributedChange={() => {}}
       />
     );
     await userEvent.click(screen.getByRole("button", { name: /más recientes/i }));
@@ -124,5 +130,35 @@ describe("DriveSyncEventsTableSection — paginación keyset", () => {
   it("test_drive_sync_log_section_renders_exactly_one_table", () => {
     renderSection({ events: [buildEvent(), buildEvent({ id: "ev-2" })] });
     expect(screen.getAllByRole("table")).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Corrección del review, U1 — el bucket sin colección tiene que ser alcanzable
+// ---------------------------------------------------------------------------
+
+describe("DriveSyncEventsTableSection — el bucket fuera de toda carpeta vinculada", () => {
+  it("test_drive_sync_log_offers_the_bucket_outside_every_linked_folder", async () => {
+    // `unattributed`, `cursor_held` y `budget_starved` se emiten SIN colección,
+    // así que el listado de la colección no puede devolverlos nunca. Sin este
+    // control, la rama de la tabla que pinta "Fuera de toda carpeta vinculada"
+    // es código muerto: su test fabrica el evento y por eso pasa igual.
+    const onUnattributedChange = vi.fn();
+    renderSection({ onUnattributedChange });
+
+    const toggle = screen.getByLabelText(/Fuera de toda carpeta vinculada/i);
+    expect(toggle).not.toBeChecked();
+
+    await userEvent.click(toggle);
+    expect(onUnattributedChange).toHaveBeenCalledWith(true);
+  });
+
+  it("test_drive_sync_log_bucket_toggle_reflects_the_requested_bucket", () => {
+    // El control refleja lo que se PIDIÓ, no lo que el usuario tocó: la
+    // pantalla es la dueña del estado y reinicia la pila de cursores al
+    // cambiarlo, porque un cursor tomado en un bucket apunta a una posición de
+    // otra secuencia.
+    renderSection({ unattributed: true });
+    expect(screen.getByLabelText(/Fuera de toda carpeta vinculada/i)).toBeChecked();
   });
 });

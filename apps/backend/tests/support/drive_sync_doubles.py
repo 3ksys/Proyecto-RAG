@@ -383,6 +383,7 @@ class FakeEventLog(DriveSyncEventLogPort):
         limit: int,
         before: Any = None,
         file_id: str | None = None,
+        unattributed: bool = False,
     ) -> DriveSyncEventPage:  # pragma: no cover - el motor nunca lee
         raise NotImplementedError("el motor escribe la bitacora; leerla es del endpoint")
 

@@ -1544,3 +1544,141 @@ igual que uno exitoso; el `assert` es lo único que los distingue. Todas las edi
    es evidencia de lo que se embarca.
 7. **`test:e2e` (Playwright) no se corrió en local.** Es un job del CI que ninguna unidad de este
    clúster pide y cuesta un `npm run build` en frío.
+---
+
+# Transacción de corrección del review 4R (2026-09-19)
+
+Seis unidades de trabajo atómicas, una transacción, un commit por unidad. Cada una con su RED
+observado, su evidencia ejecutada y su frontera de rollback independiente.
+
+## U1 — Tres códigos del conjunto cerrado eran PERMANENTEMENTE ILEGIBLES
+
+**Qué estaba mal.** `_SELECT_EVENTS` filtraba `WHERE collection_id = CAST(:collection_id AS uuid)`.
+En SQL una igualdad contra `NULL` nunca es verdadera, y tres de los 25 códigos se emiten con
+`collection_id` nulo porque no tienen colección a la que pertenecer: `unattributed`, `cursor_held` y
+`budget_starved`. Se escribían, se cobraban la retención infinita, y **ninguna consulta del producto
+podía devolverlos**. La rama de `DriveSyncEventsTable` que pinta "Fuera de toda carpeta vinculada"
+era código muerto, y su test fabrica el evento, así que pasaba con y sin el defecto.
+
+### La solución NO es la obvia, y el propio archivo decía por qué
+
+`OR collection_id IS NULL` reintroduce el defecto que el comentario de `repository:118-120`
+documenta. **Medido, no deducido** (60k filas, rol `mobeats_app`, RLS activa, `EXPLAIN (ANALYZE,
+BUFFERS)`):
+
+| Forma | Plan | Buffers | Tiempo |
+|---|---|---|---|
+| `collection_id = :c` (línea base) | `Index Scan` sobre `ix_..._listing` | **5** | 0,119 ms |
+| `... OR collection_id IS NULL` | `Parallel Seq Scan` + `Sort` | **1116** | 38,4 ms |
+| `UNION ALL` sin `LIMIT` por rama | `Parallel Append` + `Sort` | 2249 | 27,3 ms |
+| `UNION ALL` con `LIMIT` por rama | `Merge Append` de dos `Index Scan` | 1151 | 11,6 ms |
+| `collection_id IS NULL` sola | `Bitmap Heap Scan` + `Sort` | 1146 | 11,9 ms |
+
+**Primer hallazgo de la medición, y no estaba en el brief**: la línea base **sólo** usa el índice
+bajo RLS. El SQL del listado no nombra `org_id`; lo pone la política, y sin la política el plan es
+un `Seq Scan`. Medirlo como `postgres` habría dado una conclusión invertida.
+
+**Segundo hallazgo, el que decidió el diseño**: `collection_id IS NULL` **no puede caminar ordenado**
+por `ix_drive_sync_file_events_listing`. Un `IS NULL` no es una igualdad, así que el planificador no
+puede tratar la columna como constante y las pathkeys del índice no matchean el `ORDER BY`. Forzado
+con `enable_bitmapscan=off` + `enable_seqscan=off`, el plan **sigue** agregando un `Sort` sobre las
+10.000 filas del bucket. Un `Sort` ahí no es una ineficiencia: es el `COUNT(*)` de D4 con otro
+nombre, y la retención es infinita.
+
+### Lo que se hizo
+
+1. **Un cuarto índice, PARCIAL**, en la migración `d3e4f5a6b7c8` (no mergeada a ningún lado, así que
+   se amplía en lugar de encadenar una migración cuyo único motivo sería un bug de su hermana):
+   `(org_id, occurred_at DESC, seq DESC) WHERE collection_id IS NULL`. Con él, el bucket es un
+   `Index Scan` ordenado: **8 buffers, 0,081 ms**, sin `Sort`. Es compatible con el techo de D3
+   justamente por ser parcial: las filas de los otros 22 códigos no pagan su escritura.
+2. **Bucket APARTE, no mezclado.** `list_events(..., unattributed: bool = False)` cambia el
+   predicado; `_compose_listing()` es una función de módulo para que un test pueda hacer `EXPLAIN`
+   **del mismo string** que ejecuta el adaptador. No se mezcla por dos razones: el `OR` resigna el
+   índice (arriba) y además pondría eventos de archivos que no son de **ninguna** colección en la
+   primera página de **todas** — `unattributed` se emite una vez por archivo por cambio de feed, o
+   sea que es el código de mayor volumen que hay.
+3. **Alcanzable de verdad**: parámetro `unattributed` en el endpoint (la colección del path sigue
+   siendo el alcance de autorización, que es lo que mantiene la ruta cubierta por
+   `test_no_protected_endpoint_allows_optional_project_id`), en el hook y como control en la
+   pantalla. Sin esto la rama de la tabla seguía siendo código muerto.
+
+### RED observado
+
+```
+KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_corr_red_u1.py -q --no-cov
+```
+
+`RC=1` — `assert [] == ['unattributed']`, *"Right contains one more item: 'unattributed'"*. El RED
+va **por el camino del listado**, no por `id`: es la única forma de que el defecto aparezca. Ese
+archivo era temporal y se borró; su aserción vive hoy en
+`test_the_listing_can_read_the_events_that_have_no_collection`.
+
+La primera corrida dio `RC=2` por error de colección (`ImportError` de `_compose_listing`) y **no se
+cuenta como RED** — pytest sale con 2 en error de colección y con 1 en fallo real.
+
+### GREEN — comando dirigido y resultado exacto
+
+```
+KB_REQUIRE_INTEGRATION=1 uv run pytest \
+  tests/integration/test_drive_sync_event_log_listing.py \
+  tests/integration/test_drive_sync_event_log_rls.py \
+  tests/integration/test_drive_sync_events_api.py \
+  tests/integration/test_drive_sync_event_rollback.py \
+  tests/unit/test_drive_sync_events_endpoint.py \
+  tests/unit/test_drive_sync_event_log_port.py \
+  tests/unit/test_drive_sync_event_emission.py \
+  tests/unit/test_sync_drive_corpus.py -q --no-cov
+```
+
+`RC=0` — **132 passed, 0 skipped**, 15,3 s.
+
+Frontend, con los guards transversales incluidos porque son los que cruzan archivos
+(`useDriveSyncEvents`, `DriveSyncEventsTableSection`, `DriveSyncEventsTable`, la página,
+el contrato de wire, `token-ledger`, `token-contrast`, `no-light-mode-tokens`,
+`no-viewport-height-in-app-shell-pages`, `text-field`, `native-control-themed-background`,
+`no-hardcoded-colors`): `RC=0` — **12 files, 85 passed**.
+
+Gates estáticos: `ruff check` 0, `ruff format --check` 0 (dos archivos hubo que formatear: el gate
+volvió a atrapar una aserción escrita a mano), `mypy` 0 (201 archivos), `lint-imports` 0,
+`tsc --noEmit` 0, `next lint` 0.
+
+**Evidencia de runtime**: los tests que importan son de **integración contra Postgres real**
+(testcontainers, `KB_REQUIRE_INTEGRATION=1`), incluyendo los dos `EXPLAIN`. No hay `N/A`.
+
+### Dos guards de igualdad se rompieron, y eso es lo que tenían que hacer
+
+- `test_the_event_log_carries_exactly_the_three_declared_indexes` compara por IGUALDAD. Renombrado
+  a `..._the_declared_indexes`, ahora asevera cuatro **y** que el cuarto lleva su `WHERE` —sin el
+  `WHERE` sería el cuarto costo de escritura que D3 rechaza—.
+- `test_list_events_is_keyword_only_and_carries_the_keyset_cursor` fija la firma del puerto.
+  Actualizado, incluyendo que el default es `False`.
+
+### Mutación (tomada contra el código que se embarca)
+
+| # | Mutante | Resultado |
+|---|---|---|
+| M1 | El router deja de reenviar `unattributed` al puerto | **muere** — 1 failed / 10 passed |
+| M2 | `_WHERE_NO_COLLECTION` vuelve a la igualdad (el defecto) | **muere** — 2 failed, por contenido |
+| M3 | `_WHERE_NO_COLLECTION` pasa a ser el `OR` | **muere** — el plan trae `Seq Scan` |
+| M4 | El índice parcial cambia a `(org_id, collection_id, occurred_at DESC)` | **muere** — vuelve el `Sort`; el ORDEN de las columnas es lo que carga, no la existencia del índice |
+| M5 | El hook deja de mandar `unattributed=true` | **muere** — 1 failed / 9 passed |
+| M6 | El checkbox llama al handler con `false` fijo | **muere** — 1 failed / 7 passed |
+
+Backup re-tomado inmediatamente antes de cada ronda y hash verificado las dos veces (antes de mutar
+y después de revertir); `assert` sobre el conteo de matches, así que un reemplazo que no matchea no
+puede imprimir éxito.
+
+### Frontera de rollback
+
+Revertir el commit de U1 deja el árbol exactamente como estaba: el bucket vuelve a ser inalcanzable
+y nada más cambia. El índice parcial se va con el `downgrade` de la migración (está en su lista de
+drops). Ninguna otra unidad de esta transacción toca
+`drive_sync_event_log_repository.py`, `useDriveSyncEvents.ts` ni `DriveSyncEventsTableSection.tsx`.
+
+### Lo que hay que saber que se decidió
+
+**El bucket es opt-in, y fue una decisión, no una omisión.** La alternativa —incluirlo siempre—
+satisface igual de bien la letra del scenario ("es legible por el listado de esa org") y es peor en
+producción: inunda la primera página de toda colección. El costo asumido es de descubrimiento, y se
+paga con el control visible en la pantalla.

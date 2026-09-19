@@ -89,6 +89,16 @@ service account, con el mismo criterio que el listado de fuentes.
 - **THEN** todos los eventos devueltos son de ese archivo, en orden cronológico descendente
 - _Verificación pytest:_ `test_drive_sync_events_can_be_filtered_by_file_id` — **a crear**
 
+#### Scenario: el bucket sin colección se pide explícitamente y no viene por default
+
+- **GIVEN** la misma ruta de colección
+- **WHEN** se llama con `unattributed=true`
+- **THEN** el listado responde con los eventos **sin colección** de esa org, y la colección del path
+  sigue siendo el alcance de autorización
+- **AND** sin el parámetro la respuesta es la de la colección, exactamente como antes
+- _Verificación pytest:_ `test_the_unattributed_bucket_reaches_the_port_and_is_off_by_default`
+  (mata al mutante que deja de reenviar el parámetro al puerto)
+
 #### Scenario: la respuesta no trae total
 
 - **GIVEN** una colección con eventos

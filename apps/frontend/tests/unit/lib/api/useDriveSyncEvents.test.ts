@@ -40,6 +40,7 @@ import {
   useDriveSyncEvents,
   DRIVE_SYNC_EVENTS_POLL_INTERVAL_MS,
   DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE,
+  driveSyncEventsQueryKey,
 } from "@/lib/api/useDriveSyncEvents";
 
 const mockApiClient = vi.mocked(apiClient);
@@ -188,5 +189,46 @@ describe("useDriveSyncEvents — frontera de lectura pura", () => {
       .join("\n");
     expect(code).not.toMatch(/useMutation/);
     expect(code).not.toMatch(/onSuccess/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Corrección del review, U1 — el bucket sin colección
+// ---------------------------------------------------------------------------
+
+describe("useDriveSyncEvents — el bucket fuera de toda carpeta vinculada", () => {
+  it("test_use_drive_sync_events_asks_for_the_unattributed_bucket_only_when_requested", async () => {
+    const wrapper = makeWrapper();
+    // Tres de los 25 códigos se emiten sin `collection_id` — `unattributed`,
+    // `cursor_held` y `budget_starved` —, y en SQL una igualdad contra NULL
+    // nunca es verdadera, así que el listado de la colección no puede
+    // devolverlos NUNCA. Sin este parámetro la rama de la tabla que dice
+    // "Fuera de toda carpeta vinculada" es código muerto.
+    const asked = renderHook(
+      () => useDriveSyncEvents({ collectionId: "col-1", unattributed: true }),
+      { wrapper }
+    );
+    await waitFor(() => expect(asked.result.current.isSuccess).toBe(true));
+    expect(mockApiClient.mock.calls[0][0]).toContain("unattributed=true");
+
+    mockApiClient.mockClear();
+    const notAsked = renderHook(
+      () => useDriveSyncEvents({ collectionId: "col-1" }),
+      { wrapper }
+    );
+    await waitFor(() => expect(notAsked.result.current.isSuccess).toBe(true));
+    // NO se manda cuando no se pide: el default del endpoint es el listado de
+    // la colección, y un `unattributed=false` explícito en la URL sería una
+    // clave de caché distinta para la misma consulta.
+    expect(mockApiClient.mock.calls[0][0]).not.toContain("unattributed");
+  });
+
+  it("test_use_drive_sync_events_keys_the_two_buckets_apart", () => {
+    // La clave de caché las separa o la pantalla pinta el bucket anterior
+    // mientras la request nueva viaja — el mismo motivo por el que la clave
+    // lleva el cursor y el filtro.
+    expect(driveSyncEventsQueryKey({ collectionId: "col-1" })).not.toEqual(
+      driveSyncEventsQueryKey({ collectionId: "col-1", unattributed: true })
+    );
   });
 });

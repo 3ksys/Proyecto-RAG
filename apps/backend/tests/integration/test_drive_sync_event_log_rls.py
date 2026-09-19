@@ -635,10 +635,10 @@ async def test_the_event_log_check_lists_exactly_the_python_vocabulary(
 # ---------------------------------------------------------------------------
 
 
-async def test_the_event_log_carries_exactly_the_three_declared_indexes(
+async def test_the_event_log_carries_exactly_the_declared_indexes(
     app_conn: AsyncConnection,
 ) -> None:
-    """D3: three indexes, not one more, on a table with unlimited retention.
+    """D3: these indexes and not one more, on a table with unlimited retention.
 
     With no purge the cost that hurts is ``bytes x rows``, and every extra index
     is paid on every single write forever. The template's ``UNIQUE (id, org_id)``
@@ -647,6 +647,14 @@ async def test_the_event_log_carries_exactly_the_three_declared_indexes(
 
     Primary keys are excluded from the count because they are the identity of
     the row, not a lookup path somebody chose.
+
+    THE FOURTH INDEX IS PARTIAL, AND ESO ES LO QUE LO HACE COMPATIBLE CON D3.
+    D3 decia "tres y ninguno mas" dando por supuesto que toda fila tiene
+    coleccion; tres de los 25 codigos no la tienen. Este solo indexa el
+    subconjunto ``collection_id IS NULL``, asi que el costo de escritura que D3
+    acota no lo paga ninguna fila de los otros 22 codigos. La asercion es por
+    IGUALDAD y no por inclusion a proposito: un indice agregado sin pensar tiene
+    que romper este test, que es justo lo que acaba de pasar.
     """
     rows = (
         await app_conn.execute(
@@ -663,12 +671,19 @@ async def test_the_event_log_carries_exactly_the_three_declared_indexes(
         "ix_drive_sync_file_events_listing",
         "ix_drive_sync_file_events_file",
         "ix_drive_sync_file_events_run",
-    }, f"the log does not carry exactly the three indexes of D3: {sorted(chosen)}"
+        "ix_drive_sync_file_events_unattributed",
+    }, f"the log does not carry exactly the indexes of D3: {sorted(chosen)}"
 
     listing = chosen["ix_drive_sync_file_events_listing"]
     assert "(org_id, collection_id, occurred_at DESC, seq DESC)" in listing, listing
     assert "(org_id, file_id, occurred_at DESC)" in chosen["ix_drive_sync_file_events_file"]
     assert "(run_id)" in chosen["ix_drive_sync_file_events_run"]
+
+    # PARCIAL, y el `WHERE` es la mitad que importa: sin el, el indice cubriria
+    # toda la tabla y seria el cuarto costo de escritura que D3 rechaza.
+    unattributed = chosen["ix_drive_sync_file_events_unattributed"]
+    assert "(org_id, occurred_at DESC, seq DESC)" in unattributed, unattributed
+    assert "WHERE (collection_id IS NULL)" in unattributed, unattributed
 
 
 # ---------------------------------------------------------------------------

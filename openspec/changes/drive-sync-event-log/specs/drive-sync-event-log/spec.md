@@ -223,6 +223,28 @@ caso "no es un error" **MUST NOT** seguir significando "no es observable".
 El evento `unattributed` MUST poder existir **sin `collection_id`** —justamente porque no hay
 colección a la que atribuirlo— y eso MUST NOT romper ninguna FK ni ninguna política de aislamiento.
 
+**Y MUST ser LEGIBLE.** Los tres códigos que se emiten sin colección —`unattributed`, `cursor_held`
+y `budget_starved`— MUST ser alcanzables por el listado, porque en SQL una igualdad contra `NULL`
+nunca es verdadera y un listado con sólo `WHERE collection_id = :collection_id` **no puede
+devolverlos jamás**: se escriben, se cobran la retención infinita y ninguna consulta del producto
+los ve.
+
+El listado MUST exponerlos como un **bucket aparte** (parámetro `unattributed`), y **MUST NOT**
+mezclarlos con los de la colección mediante un `OR collection_id IS NULL`. Las dos razones están
+**medidas**, no razonadas:
+
+1. el `OR` resigna `ix_drive_sync_file_events_listing` en la única consulta que no puede degradarse
+   —1116 buffers y `Parallel Seq Scan` contra 5 buffers y un `Index Scan`—;
+2. pondría eventos de archivos que no son de **ninguna** colección en la primera página de
+   **todas**, y `unattributed` se emite una vez por archivo por cambio de feed.
+
+La consulta del bucket MUST caminar un índice **ordenado**, sin `Sort`. `collection_id IS NULL` no
+es una igualdad, así que el planificador no puede tratar esa columna como constante y las pathkeys
+de `ix_drive_sync_file_events_listing` no matchean el `ORDER BY`: medido, el plan agrega un `Sort`
+sobre todo el bucket incluso forzando el índice. Por eso existe `ix_drive_sync_file_events_unattributed`,
+**parcial** sobre `collection_id IS NULL`, que es lo que lo deja compatible con el techo de costo de
+escritura de D3.
+
 #### Scenario: un archivo fuera de toda carpeta vinculada emite unattributed
 
 - **GIVEN** un feed con un archivo que no cae bajo ninguna carpeta vinculada
@@ -236,8 +258,27 @@ colección a la que atribuirlo— y eso MUST NOT romper ninguna FK ni ninguna po
 
 - **GIVEN** un evento `unattributed` sin `collection_id`
 - **WHEN** se inserta bajo el GUC de su org
-- **THEN** persiste y es legible por el listado de esa org
-- _Verificación pytest:_ `test_unattributed_event_persists_without_a_collection` — **a crear**
+- **THEN** persiste, sin romper la FK compuesta ni la política de aislamiento
+- _Verificación pytest:_ `test_unattributed_event_persists_without_a_collection`
+
+#### Scenario: el evento sin colección es legible por el listado de esa org
+
+- **GIVEN** un evento `unattributed` sin `collection_id` y un evento de la colección
+- **WHEN** el listado se pide con `unattributed`
+- **THEN** devuelve el evento sin colección, y sin `unattributed` devuelve **sólo** el de la colección
+- _Verificación pytest:_ `test_the_listing_can_read_the_events_that_have_no_collection`
+  (el test de persistencia NO verifica esto: lee la fila por `id` con SQL crudo, así que pasa con y
+  sin el defecto — el defecto vive en el camino del **listado**)
+
+#### Scenario: el bucket sin colección no resigna el índice
+
+- **GIVEN** el mismo string SQL que ejecuta `list_events`
+- **WHEN** se lo mide con `EXPLAIN` sobre un volumen que justifique un índice
+- **THEN** el plan es un `Index Scan` sobre `ix_drive_sync_file_events_unattributed`, sin `Sort` y
+  sin `Seq Scan`
+- _Verificación pytest:_ `test_the_unattributed_bucket_walks_the_index_and_never_sorts`
+  (el plan se **mide**, no se deduce: en este ciclo un test de borde de página pasó porque medía el
+  índice y no la consulta)
 
 ---
 

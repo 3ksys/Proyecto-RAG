@@ -49,6 +49,9 @@ export interface DriveSyncEventsTableSectionProps {
   hasNewerPage: boolean;
   onOlderPage: () => void;
   onNewerPage: () => void;
+  /** `true` = se está mirando el bucket de eventos SIN colección. */
+  unattributed: boolean;
+  onUnattributedChange: (value: boolean) => void;
 }
 
 const PAGER_BUTTON_CLASSES =
@@ -67,9 +70,36 @@ export function DriveSyncEventsTableSection({
   hasNewerPage,
   onOlderPage,
   onNewerPage,
+  unattributed,
+  onUnattributedChange,
 }: DriveSyncEventsTableSectionProps) {
   return (
     <div className="flex flex-col gap-4">
+      {/*
+        EL BUCKET SIN COLECCION, Y POR QUE ES UN CONTROL Y NO UNA MEZCLA.
+        Tres de los 25 codigos se emiten con `collection_id` nulo —
+        `unattributed`, `cursor_held` y `budget_starved` — y en SQL una igualdad
+        contra NULL nunca es verdadera, asi que el listado de la coleccion no
+        puede devolverlos jamas. Mezclarlos en la misma consulta resigna el
+        indice del listado (medido: 1116 buffers contra 5) y ademas pondria
+        eventos de archivos que no son de ninguna coleccion en la primera pagina
+        de todas. El control lo hace ALCANZABLE sin pagar ninguna de las dos.
+      */}
+      <div className="flex items-center gap-2">
+        <input
+          id="drive-sync-events-unattributed"
+          type="checkbox"
+          checked={unattributed}
+          onChange={(e) => onUnattributedChange(e.target.checked)}
+          className="size-4 rounded border-input bg-background text-accent focus:outline-none focus:ring-2 focus:ring-ring"
+        />
+        <label
+          htmlFor="drive-sync-events-unattributed"
+          className="text-sm text-foreground"
+        >
+          Fuera de toda carpeta vinculada
+        </label>
+      </div>
       <DriveSyncEventsTable
         events={events}
         collectionName={collectionName}

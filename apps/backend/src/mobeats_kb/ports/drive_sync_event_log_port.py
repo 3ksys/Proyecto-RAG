@@ -261,6 +261,7 @@ class DriveSyncEventLogPort(abc.ABC):
         limit: int,
         before: EventCursor | None = None,
         file_id: str | None = None,
+        unattributed: bool = False,
     ) -> DriveSyncEventPage:
         """One page of the log, newest first, by KEYSET (D4).
 
@@ -277,6 +278,22 @@ class DriveSyncEventLogPort(abc.ABC):
         ``file_id`` narrows the page to the history of ONE file, with the same
         response shape and the same pagination. It is the natural question from
         the sources screen and ``ix_drive_sync_file_events_file`` makes it cheap.
+
+        ``unattributed`` asks for THE OTHER BUCKET: the events whose
+        ``collection_id`` is NULL. Three of the 25 codes are emitted that way
+        because they have no collection to belong to — ``unattributed`` (a file
+        outside every linked folder), ``cursor_held`` and ``budget_starved``
+        (both per drive) — and in SQL an equality against ``NULL`` is never
+        true, so a listing with only the collection predicate cannot return a
+        single one of them, ever. It MUST be a separate scope and never an
+        ``OR``: measured, the ``OR`` gives up the listing index (1116 buffers
+        against 5), and it would put events about files that belong to NO
+        collection on page one of EVERY collection.
+
+        ``collection_id`` stays REQUIRED in that mode. It is not read by the
+        predicate; it is the caller's RBAC scope, and the route it arrives on is
+        collection-scoped on purpose so the guardrail over protected endpoints
+        covers this one for free.
 
         Keyword-only on purpose: four scalars in a row is how a caller swaps two
         of them and the listing quietly answers a different question.

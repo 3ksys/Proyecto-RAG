@@ -109,6 +109,7 @@ def test_list_events_is_keyword_only_and_carries_the_keyset_cursor() -> None:
         "limit",
         "before",
         "file_id",
+        "unattributed",
     ]
     for name, parameter in signature.parameters.items():
         if name == "self":
@@ -119,6 +120,12 @@ def test_list_events_is_keyword_only_and_carries_the_keyset_cursor() -> None:
         )
     assert signature.parameters["before"].default is None
     assert signature.parameters["file_id"].default is None
+    # `unattributed` pide EL OTRO BUCKET: los eventos sin coleccion, que son los
+    # unicos que llevan `unattributed`, `cursor_held` y `budget_starved`. El
+    # default es `False` porque el listado de la coleccion es la pregunta
+    # ordinaria; invertirlo haria que todo llamante existente cambiara de
+    # respuesta sin cambiar una linea.
+    assert signature.parameters["unattributed"].default is False
 
 
 @pytest.mark.parametrize(

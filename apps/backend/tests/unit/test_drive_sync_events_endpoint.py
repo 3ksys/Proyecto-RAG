@@ -169,6 +169,7 @@ class _RecordingEventLog(DriveSyncEventLogPort):
         limit: int,
         before: EventCursor | None = None,
         file_id: str | None = None,
+        unattributed: bool = False,
     ) -> DriveSyncEventPage:
         self.calls.append(
             {
@@ -177,6 +178,7 @@ class _RecordingEventLog(DriveSyncEventLogPort):
                 "limit": limit,
                 "before": before,
                 "file_id": file_id,
+                "unattributed": unattributed,
             }
         )
         return self.page
@@ -456,3 +458,35 @@ def test_the_listing_route_is_collection_scoped_and_not_bare() -> None:
     )
     assert route is not None, "the listing route is not registered in api/main.py"
     assert route.methods == {"GET"}, "the log is read-only over HTTP (D10)"
+
+
+# ---------------------------------------------------------------------------
+# Correccion del review, U1 — el bucket sin coleccion cruza el endpoint
+# ---------------------------------------------------------------------------
+
+
+def test_the_unattributed_bucket_reaches_the_port_and_is_off_by_default() -> None:
+    """``unattributed`` es la UNICA forma de llegar a tres de los 25 codigos.
+
+    ``unattributed``, ``cursor_held`` y ``budget_starved`` se emiten con
+    ``collection_id`` nulo, y en SQL una igualdad contra NULL nunca es
+    verdadera: sin este parametro ninguna consulta del producto puede
+    devolverlos. La mitad "por default no" es tan normativa como la otra —
+    invertirlo cambiaria la respuesta de todo llamante existente sin que nadie
+    tocara una linea.
+    """
+    log = _RecordingEventLog(_page(_record()))
+    client = _make_client(log)
+    try:
+        assert client.get(_url(), headers=_BEARER).status_code == 200
+        assert log.calls[-1]["unattributed"] is False
+
+        response = client.get(_url(unattributed="true"), headers=_BEARER)
+        assert response.status_code == 200, response.text
+        assert log.calls[-1]["unattributed"] is True
+        # La coleccion del path SIGUE viajando: es el alcance de autorizacion,
+        # y es la condicion bajo la cual el guardrail de endpoints protegidos
+        # cubre esta ruta.
+        assert log.calls[-1]["collection_id"] == _COLLECTION_ID
+    finally:
+        _cleanup()

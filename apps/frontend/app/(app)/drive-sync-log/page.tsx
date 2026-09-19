@@ -75,6 +75,8 @@ function DriveSyncLogPageContent() {
 
   const [fileFilter, setFileFilter] = useState("");
   const [pageSize, setPageSize] = useState(DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE);
+  /** `true` = se mira el bucket de eventos SIN colección. Ver el hook. */
+  const [unattributed, setUnattributed] = useState(false);
   /** El camino recorrido hacia atrás en el tiempo. Vacío = primera página. */
   const [cursorStack, setCursorStack] = useState<string[]>([]);
 
@@ -84,6 +86,7 @@ function DriveSyncLogPageContent() {
     cursor,
     fileId: fileFilter.trim() === "" ? null : fileFilter.trim(),
     limit: pageSize,
+    unattributed,
   });
 
   const events = query.data?.events ?? [];
@@ -107,6 +110,17 @@ function DriveSyncLogPageContent() {
 
   function handlePageSizeChange(size: number) {
     setPageSize(size);
+    setCursorStack([]);
+  }
+
+  /**
+   * Cambiar de bucket vacía la pila por la MISMA razón que cambiar el filtro:
+   * un cursor tomado sobre los eventos de la colección apunta a una posición de
+   * otra secuencia, y devolverlo sobre el bucket sin colección pediría una
+   * página que no existe.
+   */
+  function handleUnattributedChange(value: boolean) {
+    setUnattributed(value);
     setCursorStack([]);
   }
 
@@ -180,6 +194,8 @@ function DriveSyncLogPageContent() {
         hasNewerPage={cursorStack.length > 0}
         onOlderPage={handleOlderPage}
         onNewerPage={handleNewerPage}
+        unattributed={unattributed}
+        onUnattributedChange={handleUnattributedChange}
       />
     </main>
   );

@@ -111,20 +111,40 @@ _INSERT_RUN = sa.text(
 )
 
 
-#: The listing, written as four constants that are concatenated by
-#: ``list_events``. The composition is of MODULE CONSTANTS only — no caller
-#: value ever reaches the SQL text — and it exists because the two optional
-#: clauses would otherwise have to be expressed as
-#: ``(:param IS NULL OR ...)``, which hides the boundary from the planner and
-#: gives up ``ix_drive_sync_file_events_listing`` on the one query that must
-#: never degrade.
+#: The listing, written as constants that ``_compose_listing`` concatenates. The
+#: composition is of MODULE CONSTANTS only — no caller value ever reaches the
+#: SQL text — and it exists because the optional clauses would otherwise have to
+#: be expressed as ``(:param IS NULL OR ...)``, which hides the boundary from
+#: the planner and gives up the index on the one query that must never degrade.
 _SELECT_EVENTS = (
     "SELECT id::text AS id, seq, org_id::text AS org_id, run_id::text AS run_id, "
     "collection_id::text AS collection_id, file_id, source_id::text AS source_id, "
     "code, severity, occurred_at, message, payload "
     "FROM drive_sync_file_events "
-    "WHERE collection_id = CAST(:collection_id AS uuid)"
 )
+
+#: The ordinary scope: the events of ONE collection.
+_WHERE_COLLECTION = "WHERE collection_id = CAST(:collection_id AS uuid)"
+
+#: THE BUCKET WITH NO COLLECTION, AND WHY IT IS A SEPARATE PREDICATE.
+#: Three of the 25 codes are emitted with a NULL ``collection_id`` because they
+#: have no collection to belong to: ``unattributed`` (a file outside every
+#: linked folder), ``cursor_held`` and ``budget_starved`` (both per drive). In
+#: SQL an equality against ``NULL`` is NEVER true, so while the listing was a
+#: single ``WHERE collection_id = :collection_id`` those three were written,
+#: charged the unlimited retention, and returned by NO query of the product.
+#:
+#: IT IS A SEPARATE SCOPE AND NOT AN ``OR``, for two measured reasons:
+#:
+#: - ``OR collection_id IS NULL`` costs the index. Measured on 60k rows:
+#:   1116 buffers / 38,4 ms (Parallel Seq Scan) against 5 buffers / 0,12 ms
+#:   (Index Scan). That is exactly the degradation the comment above refuses;
+#: - mixing them would flood page one of EVERY collection with events about
+#:   files that belong to none. ``unattributed`` fires once per file per feed
+#:   change, so on a shared drive with unlinked content it is the highest
+#:   volume code there is. A log whose first page is somebody else's noise is
+#:   the log nobody reads.
+_WHERE_NO_COLLECTION = "WHERE collection_id IS NULL"
 
 _AND_FILE = " AND file_id = :file_id"
 
@@ -138,6 +158,44 @@ _AND_BEFORE = " AND (occurred_at, seq) < (:before_at, :before_seq)"
 #: free to return any order, so the row the cursor names is not the row the
 #: reader believes it named.
 _ORDER_BY_KEYSET = " ORDER BY occurred_at DESC, seq DESC LIMIT :limit"
+
+
+def _compose_listing(
+    *,
+    collection_id: str,
+    limit: int,
+    unattributed: bool,
+    file_id: str | None,
+    before: EventCursor | None,
+) -> tuple[str, dict[str, Any]]:
+    """The listing SQL and its parameters, built from module constants only.
+
+    It is a MODULE FUNCTION rather than a method so a test can ``EXPLAIN`` the
+    very string ``list_events`` executes. Measuring the index instead of the
+    query is a mistake this cycle already made once: a page-boundary test passed
+    because it asserted against the index and not against the statement.
+
+    ``collection_id`` is still bound when ``unattributed`` is true even though
+    that branch does not read it — the caller's scope decision travels
+    regardless, and a parameter that appears in the dict but not in the text is
+    ignored by the driver.
+    """
+    where = _WHERE_NO_COLLECTION if unattributed else _WHERE_COLLECTION
+    clauses = [_SELECT_EVENTS, where]
+    parameters: dict[str, Any] = {"collection_id": collection_id, "limit": limit}
+    if file_id is not None:
+        clauses.append(_AND_FILE)
+        parameters["file_id"] = file_id
+    if before is not None:
+        # The cursor travels DECODED and as a bound parameter, never
+        # interpolated: it is caller input, and a row comparison against two
+        # typed parameters is also what lets the planner walk the listing index
+        # straight to the boundary.
+        clauses.append(_AND_BEFORE)
+        parameters["before_at"] = before.occurred_at
+        parameters["before_seq"] = before.seq
+    clauses.append(_ORDER_BY_KEYSET)
+    return "".join(clauses), parameters
 
 
 def _to_record(row: Any) -> DriveSyncEventRecord:
@@ -279,6 +337,7 @@ class PostgresDriveSyncEventLogRepository(DriveSyncEventLogPort):
         limit: int,
         before: EventCursor | None = None,
         file_id: str | None = None,
+        unattributed: bool = False,
     ) -> DriveSyncEventPage:
         """One keyset page, newest first.
 
@@ -292,25 +351,24 @@ class PostgresDriveSyncEventLogRepository(DriveSyncEventLogPort):
         The org is scoped by RLS through the GUC, like every other statement in
         this package; the collection is scoped by the ``WHERE``, and nothing
         else scopes it, which is why it has a test of its own.
+
+        ``unattributed`` swaps the collection predicate for ``IS NULL`` — see
+        ``_WHERE_NO_COLLECTION`` for why the two scopes do not share one query.
+        ``collection_id`` is still required in that mode: it is the caller's
+        RBAC scope, and the route it arrives on is collection-scoped precisely
+        so the guardrail over protected endpoints covers this one for free.
         """
-        clauses = [_SELECT_EVENTS]
-        parameters: dict[str, Any] = {"collection_id": collection_id, "limit": limit + 1}
-        if file_id is not None:
-            clauses.append(_AND_FILE)
-            parameters["file_id"] = file_id
-        if before is not None:
-            # The cursor travels DECODED and as a bound parameter, never
-            # interpolated: it is caller input, and a row comparison against two
-            # typed parameters is also what lets the planner walk
-            # `ix_drive_sync_file_events_listing` straight to the boundary.
-            clauses.append(_AND_BEFORE)
-            parameters["before_at"] = before.occurred_at
-            parameters["before_seq"] = before.seq
-        clauses.append(_ORDER_BY_KEYSET)
+        statement, parameters = _compose_listing(
+            collection_id=collection_id,
+            limit=limit + 1,
+            unattributed=unattributed,
+            file_id=file_id,
+            before=before,
+        )
 
         async with self._engine.begin() as conn:
             await self._tenant_connection(conn, org_id)
-            rows = (await conn.execute(sa.text("".join(clauses)), parameters)).fetchall()
+            rows = (await conn.execute(sa.text(statement), parameters)).fetchall()
 
         page = rows[:limit]
         events = tuple(_to_record(row) for row in page)

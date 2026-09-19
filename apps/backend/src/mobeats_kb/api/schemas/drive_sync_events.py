@@ -95,6 +95,14 @@ class DriveSyncEventsQuery(BaseModel):
         default=None,
         description="Drive file identifier: narrows the page to that file's history.",
     )
+    unattributed: bool = Field(
+        default=False,
+        description=(
+            "Ask for the events with NO collection instead of the collection's own: "
+            "`unattributed`, `cursor_held` and `budget_starved`. The collection in the "
+            "path stays the authorization scope."
+        ),
+    )
 
 
 class DriveSyncEventOut(BaseModel):
