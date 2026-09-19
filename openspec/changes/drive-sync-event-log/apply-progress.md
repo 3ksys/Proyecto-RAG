@@ -1275,3 +1275,272 @@ Ninguna salida de runner fue pipeada: todas redirigidas a archivo y leído el ex
 **5 de 5 unidades del clúster 7 completas.** Dos commits: `755b545` (test del hook) y `8a43661`
 (los dos docstrings). Checkpoint del orquestador: queda sólo el clúster 8 — gates, suite completa
 y mutación.
+
+---
+
+# Clúster 8 — Gates, suite completa y las tres rondas de mutación
+
+**Alcance de este lote**: **Clúster 8** completo (8.1 – 8.8). Último clúster del ciclo.
+**Ninguna salida de runner fue pipeada**: todas se redirigieron a archivo y se leyó el exit code
+real. Donde hubo que mirar progreso se contó sobre el archivo, nunca con un pipe al runner.
+**Tres commits de código**: `739a1a4` (chart), `a5a4ec8` (inventario de FKs), `79b0f48` (la
+aserción de la rama `trashed`).
+
+## 8.1 — Docker, antes de cualquier corrida de integración
+
+| | |
+|---|---|
+| **Comando** | `docker version` (NUNCA los puertos) |
+| **Resultado** | `RC=0`, con bloque **Server** presente: Docker Desktop 4.41.2, Engine 28.1.1, containerd 1.7.27, runc 1.2.5 |
+| **Gate** | todo lo de integración corrió con `KB_REQUIRE_INTEGRATION=1`, o sea que un salteo por infraestructura habría sido un fallo |
+
+## 8.2 — Gates estáticos, verbatim del CI
+
+Leídos de `.gitlab/ci/lint.yml` y `.gitlab/ci/test.yml` y corridos tal cual. **Ninguno salteado.**
+
+| Gate (verbatim) | Resultado final |
+|---|---|
+| `uv run ruff check .` | `RC=0` — `All checks passed!` |
+| `uv run ruff format --check .` | `RC=0` — `440 files already formatted` |
+| `uv run mypy src` | `RC=0` — `Success: no issues found in 201 source files` |
+| `uv run lint-imports` | `RC=0` — `Contracts: 3 kept, 0 broken.` |
+| `npm run lint` | `RC=0` — `No ESLint warnings or errors` |
+| `npm run typecheck` | `RC=0` — `tsc --noEmit` sin salida |
+| `python scripts/check-spec-citations.py` | `RC=0` — `citas tipadas: 1212, no resueltas: 45`; `OK: ninguna cita nueva sin resolver` |
+
+**`ruff format --check` se puso en rojo una vez, y por eso está el gate.** Al agregar la aserción de
+`79b0f48` quedó `1 file would be reformatted`; corregido con `uv run ruff format` sobre ese archivo,
+y `git diff --stat` verificado proporcional (9 inserciones, 0 borrados — sin reescritura de finales
+de línea).
+
+**Dos gates del CI que el brief no listaba y que sí corren en el pipeline**: `lint:spec-citations`
+(job propio, Python de stdlib pura) y `test:e2e` (Playwright). El primero se corrió y está arriba. El
+**segundo NO se corrió**: levanta un `npm run build` de ~229 s más chromium, y ninguna unidad de este
+clúster lo pide. Queda declarado como no ejercitado en local.
+
+## 8.3 — Suite completa, UNA vez, y lo que encontró
+
+Partida por **lista ordenada de archivos** obtenida de `pytest --collect-only`, que es
+determinístico y reproducible. **Frontend y backend NUNCA en paralelo**: las tres corridas fueron
+secuenciales.
+
+### La primera pasada, que es la que justifica la regla
+
+Comando: `KB_REQUIRE_INTEGRATION=1 uv run pytest -v --no-cov --durations=15 -m "not memory"` sobre
+la lista ordenada de 200 archivos, redirigido a archivo.
+
+**`RC=1` — `2 failed, 2769 passed, 1 skipped in 564.26s (0:09:24)`.** Los dos fallos están en
+archivos que **ningún set dirigido del ciclo tocó**:
+
+1. `tests/unit/test_drive_chart_wiring.py::test_every_drive_setting_of_settings_py_is_wired_somewhere_in_the_chart`
+   `AssertionError: settings de Drive declaradas en Settings y NO cableadas en el chart:
+   ['DRIVE_SYNC_EVENT_LOG_ENABLED', 'DRIVE_SYNC_EVENT_PAGE_MAX', 'DRIVE_SYNC_EVENT_PAGE_SIZE']`
+   Es un **agujero de producción**: la única palanca de rollback de la bitácora era inalcanzable en
+   un entorno desplegado. Corregido en `739a1a4`.
+2. `tests/integration/test_rls_multitenancy.py::test_composite_fks_survive_rename`
+   `AssertionError: unexpected reference to collections: [('drive_sync_file_events', 'FOREIGN KEY
+   (collection_id, org_id) REFERENCES collections(id, org_id)'), ('drive_sync_runs', ...)]`
+   El assert compara por **igualdad**, no por inclusión: una FK hacia una tabla de tenant que nadie
+   declaró es una FK que nadie revisó como compuesta. Corregido en `a5a4ec8`.
+
+### La corrida autoritativa, contra el árbol que se embarca
+
+Como los dos gates obligaron a tocar el árbol, la suite se volvió a correr entera. Es la evidencia
+que vale.
+
+| Corrida | Comando | Resultado |
+|---|---|---|
+| backend, `not memory` | `KB_REQUIRE_INTEGRATION=1 uv run pytest -v --no-cov -m "not memory" <lista de 200 archivos>` | `RC=0` — `2771 passed, 1 skipped in 486.46s (0:08:06)`; **200 de 200 archivos reportaron aserciones**. Corrida **después** de `79b0f48`, o sea contra el árbol final; una corrida intermedia idéntica (`484.60s`, mismo conteo) precede a ese commit y no se cita como autoritativa |
+| backend, `memory` | `uv run pytest -v -o addopts="" -m memory --durations=20` | `RC=0` — `16 passed, 2772 deselected in 972.21s (0:16:12)`; **3 de 3 archivos** (`test_json_memory_ceiling`, `test_json_time_ceiling`, `test_xlsx_memory_ceiling`) |
+| frontend, con coverage | `npm run test:coverage` | `RC=0` — `Test Files 170 passed (170)`, `Tests 1660 passed, 2 skipped (1662)`, `Duration 496.57s` |
+
+**La partición es exacta**: `2772 (not memory) + 16 (memory) = 2788 colectados`. No hay tests que no
+corra nadie.
+
+**El único `SKIPPED` del backend es el EXENTO declarado**:
+`tests/integration/observability/test_e2e_auto_instrumentation.py::test_opensearch_span_appears_for_lexical_search`,
+marcado con `@pytest.mark.skip` (no un `pytest.skip` de runtime) justamente para que
+`KB_REQUIRE_INTEGRATION=1` no lo confunda con un salteo por falta de infraestructura.
+
+**Conteo de archivos, no exit code** — la defensa contra el vitest que sale 0 con archivos que nunca
+arrancaron: en disco hay **170** archivos `*.test.ts`/`*.test.tsx` fuera de `tests/e2e/` y de
+`node_modules/`, y vitest reportó **170 passed (170)**. Coinciden.
+
+**Coverage del frontend, gate global de 80 en las cuatro métricas**: `Statements 91.78%
+(2212/2410)`, `Branches 86.15% (1568/1820)`, `Functions 90.74% (696/767)`, `Lines 93.4%
+(2054/2199)`. Las cuatro por encima.
+
+### Costo medido en ESTA máquina, en ESTE momento
+
+La suite del backend sin coverage **no tardó ~37 min**: tardó **8:04** (`not memory`) más **16:12**
+(los dos archivos de techos de memoria). El par de memoria volvió a medir distinto de las tres
+mediciones anteriores (26,7 / 40,5 / 15,8 min), lo que **confirma que ese número no es
+reproducible** y no debe citarse; lo robusto sigue siendo la conclusión estructural: dominan el
+tiempo de unit, y se aíslan. El frontend con coverage tardó **8:16**, no ~15 min.
+
+## 8.4 — Mutación ronda A · policy RLS y grants (frontera de seguridad)
+
+**Set dirigido anotado**: `tests/integration/test_drive_sync_rls.py` +
+`tests/integration/test_drive_sync_event_log_rls.py`, con `KB_REQUIRE_INTEGRATION=1`.
+**Baseline**: `RC=0` — `25 passed`.
+**Archivo mutado**: `versions/20260918_0001_d3e4f5a6b7c8_drive_sync_event_log.py`, backup re-tomado
+inmediatamente antes de la ronda, `md5=5a798752edc7d86af004203522fd4850` **antes de mutar y después
+de cada revert** (cinco verificaciones, todas `OK`). Revert siempre con `cp`, nunca
+`git checkout --`.
+
+| # | Mutante | rc | Test que lo mató | Cómo murió |
+|---|---|---|---|---|
+| A1 | quitar el `FORCE ROW LEVEL SECURITY` | **1** | `test_new_drive_sync_tables_have_rls_enabled_and_forced` | **aserción**: `AssertionError: drive_sync_file_events does not FORCE RLS` / `assert False is True` |
+| A2 | agregar `TO mobeats_app` a la policy | **1** | `test_sweep_role_inserts_events_only_when_the_org_guc_is_set`, `test_unattributed_event_persists_without_a_collection`, `test_file_event_check_constraint_rejects_an_unknown_code` | **excepción del driver**, no aserción: `asyncpg.exceptions.InsufficientPrivilegeError: new row violates row-level security policy for table "drive_sync_file_events"` |
+| A3 | quitar el `WITH CHECK` entero | **0** | — | **SOBREVIVIÓ**. Equivalente, ver abajo |
+| A4 | quitar el `NULLIF` del predicado | **1** | `test_the_empty_guc_left_by_a_pooled_connection_still_fails_closed` | **excepción del driver**: `asyncpg.exceptions.InvalidTextRepresentationError: invalid input syntax for type uuid: ""` — el 500 exacto que el diseño predice |
+| A5 | agregar `DELETE` al loop de grants | **1** | `test_event_log_tables_grant_no_update_or_delete_to_any_role` y `test_the_sweep_role_cannot_edit_or_delete_the_log_either` | **aserción**: `AssertionError: the log grants are not the asymmetric ones D10 declares - extra [('mobeats_drive_sync', 'drive_sync_file_events', 'DELETE'), ('mobeats_drive_sync', 'drive_sync_runs', 'DELETE')], missing []`, y `Failed: DID NOT RAISE <class 'sqlalchemy.exc.ProgrammingError'>` |
+
+**Ninguno salió con `rc == 2`**: ningún mutante murió por error de colección.
+
+**A3 sobrevivió, y es el mismo equivalente que el clúster 2 ya había documentado, reconfirmado
+ahora contra el código que se embarca.** En una policy `FOR ALL`, omitir `WITH CHECK` hace que
+Postgres use el `USING` **también** como check de las filas nuevas: quitar la cláusula es un no-op
+semántico, así que no hay conducta que matar. Lo que sí está verificado es que el predicado de
+escritura está vivo — el mutante **G** del clúster 2 (degradarlo a `true`) mata los tres tests de
+escritura. La cláusula se conserva explícita por convención con las cinco policies anteriores y
+porque deja de ser redundante en cuanto alguien parta la policy por comando.
+
+**A2 y A4 mueren por excepción del driver, no por aserción, y hay que decirlo así.** El criterio del
+brief es citar la aserción de cada muerte; en estos dos no existe: el test revienta en el paso de
+escritura o de lectura, antes de assertear. La señal es real —`rc == 1`, y el síntoma es exactamente
+el que el diseño predice para cada uno— pero es más débil que una aserción con mensaje. Es la misma
+forma que el clúster 2 ya había registrado para su mutante A.
+
+## 8.5 — Mutación ronda B · atomicidad log-estado y guard del vocabulario
+
+**Set dirigido anotado** (con las dos correcciones de ruta del orquestador ya aplicadas):
+`tests/unit/services/test_drive_sync_events.py` +
+`tests/integration/test_drive_sync_event_rollback.py` +
+`tests/unit/test_drive_sync_event_emission.py`, con `KB_REQUIRE_INTEGRATION=1`.
+**Baseline**: `RC=0` — `36 passed`.
+**Archivos mutados**: `application/services/drive_sync_events.py`
+(`md5=4a09b6f3ecb6b83ea9eae5e712f5fd1d`) y `application/use_cases/sync_drive_corpus.py`
+(`md5=6cbd6db889e18afc1e988a13ae44f30d`), con backup re-tomado inmediatamente antes de la ronda y
+hash verificado antes de mutar y después de cada revert.
+
+| # | Mutante | rc | Test que lo mató | Aserción citada |
+|---|---|---|---|---|
+| B1 | borrar el `raise RuntimeError` del guard de códigos duplicados | **1** | `test_event_vocabulary_import_guard_rejects_a_duplicated_code` | `Failed: DID NOT RAISE <class 'RuntimeError'>` |
+| B2 | envolver el emisor en `try/except` | **1** | `test_file_event_failure_rolls_back_the_state_transition` | `Failed: DID NOT RAISE <class 'sqlalchemy.exc.IntegrityError'>` |
+| B3 | el emisor del lote inicial pasa **después** de escribir las filas de estado | **1** | `test_file_event_failure_rolls_back_the_state_transition` | `AssertionError: la transicion persistio pese a que su evento no: el emisor quedo despues de la escritura, o alguien lo envolvio en try/except` / `assert 'Confidencial/version-nueva.docx' == 'Confidencial/version-vieja.docx'` |
+
+**El tercer mutante que la tarea 8.5 pedía —"mover el `INSERT` a otra transacción"— NO EXISTE en
+este árbol, y se sustituyó.** `PostgresDriveSyncEventLogRepository.emit` ya abre su **propia**
+transacción con `engine.begin()`, igual que cada uno de los quince métodos del repositorio de sync:
+no hay ninguna unidad de trabajo compartida de la cual sacar el `INSERT`. "Moverlo a otra
+transacción" es literalmente el estado actual, así que el mutante sería un no-op y su supervivencia
+no probaría nada. Es la misma contradicción que el clúster 4 ya declaró (desviación 2: el spec pide
+"la misma transacción" y el árbol no la puede dar). Lo que sí es la propiedad real —cada sede emite
+**antes** de escribir su transición, sin `except`— es lo que miden B2 y B3, y los dos mueren.
+
+## 8.6 — Mutación ronda C · borde del keyset y selección de código por rama
+
+**Set dirigido anotado, AMPLIADO respecto de lo que la tarea decía** (ver el hallazgo abajo):
+`tests/unit/adapters/test_drive_sync_event_log_repository.py` +
+`tests/integration/test_drive_sync_event_log_listing.py` +
+`tests/unit/test_drive_sync_event_emission.py` + `tests/unit/test_sync_drive_corpus.py`, con
+`KB_REQUIRE_INTEGRATION=1`.
+**Baseline**: `RC=0` — `86 passed`.
+**Archivos mutados**: `postgres/drive_sync_event_log_repository.py`
+(`md5=69a24c1c8bd3eb4b5f8186875009ca52`) y `application/use_cases/sync_drive_corpus.py`
+(`md5=6cbd6db889e18afc1e988a13ae44f30d`), backup re-tomado inmediatamente antes de la ronda y hash
+verificado las dos veces en cada mutante.
+
+| # | Mutante | rc | Test que lo mató | Aserción citada |
+|---|---|---|---|---|
+| C1 | `seq` fuera del `ORDER BY` del keyset | **1** | `test_the_page_boundary_holds_when_the_filter_changes_the_plan` (y **sólo** ése) | `AssertionError: the tied batch did not survive the boundary under this plan: ['discovered_feed', 'dispatched', 'discovered_feed']` — una fila duplicada y otra perdida |
+| C2 | `seq` fuera del **predicado** (`occurred_at < :before_at`) | **1** | `test_keyset_page_boundary_neither_duplicates_nor_drops_rows_sharing_a_timestamp`, `test_the_page_boundary_holds_when_the_filter_changes_the_plan`, `test_the_page_is_ordered_newest_first_across_the_boundary` | `AssertionError: the batch has exactly one row left` / `assert 0 == 1` — el lote empatado desaparece entero |
+| C3 | la rama `trashed` emite `access_lost` en vez de `removed_in_drive` | **1** | `test_a_trashed_file_emits_removed_in_drive_from_its_own_branch` | `AssertionError: la rama 'trashed' no emitio 'removed_in_drive'; la bitacora del tick fue ['chunks_archived', 'chunks_purged', 'access_lost']` |
+
+**C1 lo mata UN solo test, y es el que el clúster 3 tuvo que inventar.** La propiedad se cumple por
+el plan y no por el código si se lee por el índice de listado, cuya cuarta clave ya es `seq DESC`;
+sólo leyendo a través del **otro** índice (el filtro por archivo, `(org_id, file_id, occurred_at
+DESC)`, sin `seq`) el mutante queda expuesto. Reconfirmado acá contra el código que se embarca.
+
+## Los dos hallazgos propios del clúster 8
+
+### 1. El set dirigido que la tarea 8.6 prescribía era CIEGO al mutante de rama, y está medido
+
+La tarea decía `test_drive_sync_event_log_repository.py` + `test_sync_drive_corpus*.py`. Con el
+mutante C3 vivo, ese set exacto da:
+
+```
+uv run pytest tests/unit/adapters/test_drive_sync_event_log_repository.py \
+              tests/unit/test_sync_drive_corpus.py -q --no-cov
+RC=0 — 52 passed
+```
+
+**Verde con el bug adentro.** La razón es concreta: `tests/unit/test_sync_drive_corpus.py` **no
+nombra `removed_in_drive` ni una vez** (`grep -c` = 0); toda la cobertura de emisión por rama vive
+en `tests/unit/test_drive_sync_event_emission.py`, que el set no incluía. Y el borde del keyset vive
+en `tests/integration/test_drive_sync_event_log_listing.py`, que tampoco estaba. `tasks.md` quedó
+corregido con el set que sí puede matar los tres mutantes.
+
+### 2. Un mutante que muere por `ValueError` de desempaquetado no dice qué se rompió
+
+En la primera pasada, C3 murió con
+`ValueError: not enough values to unpack (expected 1, got 0)`, porque el test extraía el evento con
+`(evento,) = log.of("removed_in_drive")`. Detecta, pero no **nombra**: no dice que la rama dejó de
+emitir su código ni cuál emitió en su lugar, que es el dato con el que se diagnostica. Es primo del
+mutante que muere por error de tipo que el clúster 5 ya rechazó como evidencia.
+
+Corregido en `79b0f48` con la cuenta como aserción previa. El mismo mutante ahora muere citando la
+propiedad y el código intruso.
+
+**Deuda declarada, no corregida**: ese archivo tiene **18** extracciones con la misma forma
+`(x,) = log.of(...)`. Se tocó sólo la que un mutante expuso — cambiar las otras diecisiete sin un
+mutante que lo justifique sería churn. Queda para el archivado.
+
+## 8.7 — Higiene de mutación, las tres reglas
+
+1. **Ninguna ronda antes de 8.2 y 8.3.** Se respetó, y **fue determinante**: la suite obligó a tocar
+   el chart y dos tests, así que una ronda anterior habría quedado caduca. Más aún, después de la
+   corrección de `79b0f48` —que toca un archivo de los sets B y C— **las rondas B y C se volvieron a
+   correr enteras** contra el árbol final, con idénticos resultados. La ronda A no comparte ningún
+   archivo con esa corrección.
+2. **Backup re-tomado inmediatamente antes de cada ronda**, con `md5` verificado **antes de mutar y
+   después de cada revert**. Todos los reverts reportaron `OK` (hash idéntico al de partida); ningún
+   `MISMATCH`. Los `.c8bak` se borraron al cerrar cada ronda y `git status` quedó limpio.
+3. **Revert siempre con `cp`**, jamás `git checkout --`.
+
+**Además, cada reemplazo llevó `assert` sobre el match.** No es decorativo: el harness abortó **dos
+veces** con `MISS` en vez de imprimir éxito — una porque el patrón multilínea pasado por argv
+llevaba saltos LF y el archivo es CRLF, y otra porque el literal `"removed_in_drive",` aparece
+**una** vez y no dos (la otra sede pasa por el veredicto). Un `.replace()` que no matchea se ve
+igual que uno exitoso; el `assert` es lo único que los distingue. Todas las ediciones usaron
+`io.open(..., newline="")` para no convertir CRLF a LF, y todas se verificaron con
+`git diff --stat` proporcional.
+
+## 8.8 — Cierre
+
+| | |
+|---|---|
+| Commits | convencionales, subjects en español, **sin** `Co-Authored-By` ni atribución de IA |
+| Push / PR / merge | **no ejecutados** — son del usuario |
+
+## Desviaciones y contradicciones declaradas
+
+1. **`tasks.md` traía una ruta corrupta en la fila B de la tabla de unidades**:
+   `tests/integration/tests/unit/adapters/test_drive_sync_event_log_repository.py`, que es la
+   concatenación de dos prefijos y no existe. Corregida.
+2. **La corrección de rutas del orquestador se aplicó sólo a 8.5, no a 8.6.** El brief afirmaba que
+   `test_drive_sync_event_log_listing.py` ya estaba agregado a la ronda C y en el archivo no estaba.
+   Corregido, junto con el resto del set (hallazgo 1).
+3. **El tercer mutante de 8.5 no existe en este árbol** (detalle en 8.5). Sustituido por B3, que mide
+   la propiedad real.
+4. **Dos mutantes de la ronda A mueren por excepción del driver y no por aserción** (A2 y A4). Se
+   declara explícitamente en vez de presentarlos como muertes por aserción.
+5. **A3 sobrevive y es equivalente**, reconfirmando lo que el clúster 2 documentó.
+6. **La suite completa del backend se corrió TRES veces**, no una. La primera encontró los dos
+   fallos; la segunda precede a la corrección de la aserción de `79b0f48`; la **tercera** es la que
+   vale, contra el árbol que se embarca. La regla "una vez por cambio" se entiende como
+   "una corrida autoritativa", y una corrida verde que precede a una corrección forzada por gate no
+   es evidencia de lo que se embarca.
+7. **`test:e2e` (Playwright) no se corrió en local.** Es un job del CI que ninguna unidad de este
+   clúster pide y cuesta un `npm run build` en frío.

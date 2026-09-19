@@ -47,7 +47,7 @@ transacción, una migración ni un contrato cruzado por la mitad.
 | Unit | Goal | Likely PR | Focused test command | Runtime harness | Rollback boundary |
 |---|---|---|---|---|---|
 | A | Vocabulario cerrado (py+ts+contrato) y migración con RLS/grants/drop | PR 1 | `uv run pytest tests/unit/services/test_drive_sync_events.py tests/integration/test_drive_sync_rls.py tests/integration/test_drive_sync_event_log_rls.py -m "not memory"` + `npm run test -- driveSyncEventsWireContract` + `npm run typecheck` | `docker version` ⇒ testcontainers con `KB_REQUIRE_INTEGRATION=1`; `alembic upgrade head` y `downgrade` sobre base real | `alembic downgrade` + borrar 3 archivos nuevos; nada los referencia todavía |
-| B | Puerto, repositorio y **todas** las emisiones del motor + SFV-002 | PR 2 | `uv run pytest tests/unit/test_sync_drive_corpus.py tests/unit/test_drive_sync_worker.py tests/integration/test_drive_sync_event_log_repository.py -m "not memory"` | Corrida real del worker contra testcontainers, con `DRIVE_SYNC_EVENT_LOG_ENABLED` en `true` y en `false` | `DRIVE_SYNC_EVENT_LOG_ENABLED=false` apaga en caliente; revertir el adaptador no toca el schema |
+| B | Puerto, repositorio y **todas** las emisiones del motor + SFV-002 | PR 2 | `uv run pytest tests/unit/test_sync_drive_corpus.py tests/unit/test_drive_sync_worker.py tests/unit/adapters/test_drive_sync_event_log_repository.py tests/integration/test_drive_sync_event_log_listing.py -m "not memory"` | Corrida real del worker contra testcontainers, con `DRIVE_SYNC_EVENT_LOG_ENABLED` en `true` y en `false` | `DRIVE_SYNC_EVENT_LOG_ENABLED=false` apaga en caliente; revertir el adaptador no toca el schema |
 | C | Endpoint keyset + tipos y hook del frontend | PR 3 | `uv run pytest tests/integration/test_drive_sync_events_api.py -m "not memory"` + `npm run test -- useDriveSyncEvents` | `httpx` contra la app con dos orgs sembradas | Quitar el router de `api/main.py`; el hook queda sin consumidor |
 | D | Pantalla + entrada de menú + deuda de `useLinkFolder` + docstrings rancios | PR 4 | `npm run test -- DriveSyncEvents UserMenuClient useLinkFolder pagination native-control-themed-background no-viewport-height-in-app-shell-pages no-hardcoded-colors no-light-mode token-ledger` | Render de la pantalla con timers falsos (polling) y click real en el botón | Quitar el `<Link>` de `UserMenuClient.tsx` oculta la pantalla sin tocar backend |
 
@@ -331,31 +331,33 @@ piso de ~4 unidades, estas son las que lo completan.
 
 ## Clúster 8 — Gates, suite completa y mutación  *(último, contra el código que se embarca)*
 
-- [ ] 8.1 `docker version` **antes** de cualquier corrida de integración (nunca los puertos), con
+- [x] 8.1 `docker version` **antes** de cualquier corrida de integración (nunca los puertos), con
       `KB_REQUIRE_INTEGRATION=1` para que un salteo cuente como fallo.
-- [ ] 8.2 Gates estáticos verbatim del CI: `ruff check`, `ruff format --check`, `mypy`,
+- [x] 8.2 Gates estáticos verbatim del CI: `ruff check`, `ruff format --check`, `mypy`,
       import-linter, `npm run lint`, `npm run typecheck`. *Hecho*: ninguno salteado — `ruff format
       --check` ya puso el pipeline en rojo una vez.
-- [ ] 8.3 **Suite completa UNA vez**, partida por lista ordenada de archivos, con los dos archivos de
+- [x] 8.3 **Suite completa UNA vez**, partida por lista ordenada de archivos, con los dos archivos de
       techos de memoria aislados (`-m "not memory"` para el resto). Sin pipear el runner: leer
       `${PIPESTATUS[0]}` o redirigir a archivo. Frontend y backend **no en paralelo**.
       *Hecho*: se cuenta el **número de archivos que reportaron aserciones**, no sólo el exit code.
-- [ ] 8.4 Mutación ronda A — **policy RLS y grants** (frontera de seguridad). Set dirigido anotado:
+- [x] 8.4 Mutación ronda A — **policy RLS y grants** (frontera de seguridad). Set dirigido anotado:
       `tests/integration/test_drive_sync_rls.py` + `test_drive_sync_event_log_rls.py`.
       Mutantes: quitar `FORCE`; agregar `TO mobeats_app`; quitar el `WITH CHECK`; quitar el `NULLIF`;
       agregar `DELETE` al loop de grants. *Hecho*: cada mutante muere **por aserción** (`rc == 1`, no
       `rc == 2`), con la aserción citada.
-- [ ] 8.5 Mutación ronda B — **atomicidad log↔estado y guard del vocabulario**. Set dirigido
+- [x] 8.5 Mutación ronda B — **atomicidad log↔estado y guard del vocabulario**. Set dirigido
       anotado: `tests/unit/services/test_drive_sync_events.py` +
-      `tests/integration/test_drive_sync_event_log_atomicity.py`. Mutantes: borrar el
+      `tests/integration/test_drive_sync_event_rollback.py` + `tests/unit/test_drive_sync_event_emission.py`. Mutantes: borrar el
       `raise RuntimeError`; envolver el emisor en `try/except`; mover el `INSERT` a otra transacción.
-- [ ] 8.6 Mutación ronda C — **borde del keyset y selección de código por rama**. Set dirigido
-      anotado: `test_drive_sync_event_log_repository.py` + `test_sync_drive_corpus*.py`.
-- [ ] 8.7 Higiene de mutación, las tres reglas: backup **re-tomado inmediatamente antes de cada
+- [x] 8.6 Mutación ronda C — **borde del keyset y selección de código por rama**. Set dirigido
+      anotado: `tests/unit/adapters/test_drive_sync_event_log_repository.py` +
+      `tests/integration/test_drive_sync_event_log_listing.py` (donde vive el borde del
+      keyset) + `tests/unit/test_drive_sync_event_emission.py` + `tests/unit/test_sync_drive_corpus.py`.
+- [x] 8.7 Higiene de mutación, las tres reglas: backup **re-tomado inmediatamente antes de cada
       ronda** y verificado por hash antes de mutar y después de revertir; revertir con `cp`, **jamás**
       `git checkout --`; ninguna ronda antes de 8.2/8.3, porque la evidencia de mutación caduca si un
       gate obliga a tocar el código después.
-- [ ] 8.8 `task ci:validate` antes de push. Commits convencionales en español, **sin** atribución de
+- [x] 8.8 `task ci:validate` antes de push. Commits convencionales en español, **sin** atribución de
       IA. Push, PR y merge son del usuario.
 
 ---
