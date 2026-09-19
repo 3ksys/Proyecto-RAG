@@ -2011,7 +2011,10 @@ control de "sincronizar ahora" pertenece al nivel de carpeta y queda fuera de al
 - **GIVEN** el esquema OpenAPI generado
 - **WHEN** se buscan rutas de disparo de sincronización bajo `sources` o `collections`
 - **THEN** no existe ninguna
-- _Verificación pytest:_ `test_openapi_exposes_no_manual_sync_trigger_endpoint` — **a crear**
+- _Verificación pytest:_ `test_openapi_exposes_no_manual_sync_trigger_endpoint` — **EXISTENTE**
+  (`tests/unit/test_list_sources_endpoint.py`). Barre por **métodos de escritura**, no por
+  substring de la ruta: el requirement habla de *disparar*, y un `GET` de solo lectura bajo
+  una ruta que dice `sync` no dispara nada.
 
 ## RESTAURADO AL ARCHIVAR
 

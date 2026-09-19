@@ -275,6 +275,16 @@ no es normativa en ningún artefacto.
       **forma** de `Sources*` (botón real dentro del `<th>`, `aria-sort` en el `<th>`, fila de
       filtros con `<td>`). Se reusan `TablePagination`, `components/ui/table.tsx` y `Badge`;
       **no** se reusa `lib/pagination.ts` (el corte lo hace el servidor).
+      > **DESVIACION verificada por el orquestador (2026-09-18).** Esta tarea pedia dos cosas
+      > incompatibles entre si, y el error es del brief, no de la implementacion.
+      > (a) **`TablePagination` NO se reusa**: importa `paginationRangeLabel` de `lib/pagination`
+      > y exige `pageCount` y `totalItems`, o sea el total que D4 declara normativo NO devolver.
+      > Reusarlo obligaba a inventar el numero que la misma tarea prohibe. Se hizo un paginador
+      > keyset, con un test que busca la forma `de <numero>` para que nadie lo reintroduzca.
+      > (b) **No hay boton de orden dentro del `<th>`**: el endpoint acepta solo `limit`, `before`
+      > y `file_id`, y el orden lo fija el keyset. Un control de orden anunciaria una capacidad
+      > que no existe. Se conservo el resto de la forma y un `aria-sort` que declara un hecho
+      > verdadero.
 - [x] 6.4 RED→GREEN: `test_drive_sync_log_renders_a_single_events_table_with_a_run_header` — **una**
       `table`; el resumen de corrida se renderiza **fuera** de ella.
 - [x] 6.5 RED→GREEN: `test_drive_sync_log_shows_both_the_failure_and_the_recovery_rows` (las dos
@@ -302,21 +312,21 @@ no es normativa en ningún artefacto.
 Este clúster **no depende de ninguno de los anteriores**. Si algún clúster quedara por debajo del
 piso de ~4 unidades, estas son las que lo completan.
 
-- [ ] 7.1 RED: `tests/unit/lib/api/useLinkFolder.test.ts` —
+- [x] 7.1 RED: `tests/unit/lib/api/useLinkFolder.test.ts` —
       `test_use_link_folder_calls_the_link_route_with_put_and_the_drive_link`: mockea
       `@/lib/api/client`, **no el hook**; assertea URL `/areas/{id}/folders/{s}/link`, `PUT` y cuerpo
       `{drive_link}`.
-- [ ] 7.2 RED→GREEN: `test_use_link_folder_invalidates_both_areas_and_area_detail_with_exact_keys`
+- [x] 7.2 RED→GREEN: `test_use_link_folder_invalidates_both_areas_and_area_detail_with_exact_keys`
       con `QueryClient` real e `invalidateQueries` espiado. *Hecho*: mutante que **invierte**
       `["areas"]` ↔ `["areaDetail", areaId]` y mutante que borra la segunda invalidación, los dos
       rojos por aserción. Mockear el hook hace que el test pase con las dos implementaciones.
-- [ ] 7.3 Corregir el docstring de `apps/frontend/lib/pagination.ts:5-13`: deja de ser cierto que
+- [x] 7.3 Corregir el docstring de `apps/frontend/lib/pagination.ts:5-13`: deja de ser cierto que
       ningún endpoint del repo está paginado.
-- [ ] 7.4 Corregir la **misma afirmación** en el docstring de
+- [x] 7.4 Corregir la **misma afirmación** en el docstring de
       `apps/frontend/tests/unit/lib/pagination.test.ts`. **Corrección al design (V3)**: ese archivo
       **existe** (12 tests vivos), contra lo que V3 afirma; arreglar sólo `lib/pagination.ts` dejaría
       la otra mitad mintiendo.
-- [ ] 7.5 Grep de verificación **después** de 7.3 y 7.4, sin `head` y con `| wc -l` previo: ninguna
+- [x] 7.5 Grep de verificación **después** de 7.3 y 7.4, sin `head` y con `| wc -l` previo: ninguna
       ocurrencia bajo `apps/frontend/` afirma la propiedad global "none paginated".
 
 ## Clúster 8 — Gates, suite completa y mutación  *(último, contra el código que se embarca)*

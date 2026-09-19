@@ -97,13 +97,32 @@ agregado en Python llegue a la unión—, porque `types/api.ts` se mantiene a ma
 
 ---
 
-### Requirement: el-evento-y-la-transicion-se-escriben-en-la-misma-transaccion
+### Requirement: ninguna-transicion-se-persiste-sin-su-evento
 
-El `INSERT` de un evento de archivo MUST ocurrir **dentro de la misma transacción** que escribe la
-transición de estado que ese evento describe, con el **mismo rol** y el **mismo GUC de org**.
+El `INSERT` de un evento de archivo MUST ocurrir **antes** de la escritura de la transición de
+estado que ese evento describe, con el **mismo rol** y el **mismo GUC de org**. Si el `INSERT` del
+evento falla, la transición **MUST NOT** ocurrir.
 
-La consecuencia es la propiedad normativa y se enuncia en las dos direcciones: **MUST NOT** existir
-una transición de estado persistida sin su evento, ni un evento persistido sin su transición.
+La propiedad normativa se enuncia en **una sola dirección**: **MUST NOT** existir una transición de
+estado persistida sin su evento.
+
+> **Por qué NO se exige "la misma transacción", y por qué la otra dirección NO es normativa.**
+> Medido el 2026-09-18 contra el árbol: `PostgresDriveSyncRepository` abre su propia transacción con
+> `engine.begin()` en **16 de sus 17 métodos públicos**, y **no existe ninguna unidad de trabajo
+> compartida** en el repositorio. Sostener una transacción a través del motor exigiría refactorizar
+> los quince métodos, que es alcance que ningún artefacto de este ciclo pide.
+>
+> Emitir **antes** de la transición da la dirección **cara**, que es la que motiva esta capability:
+> una transición que se persiste sin dejar rastro es el mecanismo de olvido. La dirección que queda
+> descubierta es la **barata**: un evento cuya transición después falla. Ahí el log **afirma de
+> más**, no de menos, y para un registro de intentos eso es defendible — dice "se intentó X", que
+> es verdad.
+>
+> **Y la formulación bidireccional anterior era falsa por construcción** para **nueve** de los 25
+> códigos que esta misma capability enumera: `unattributed` —cuyo requirement propio exige
+> explícitamente NO escribir estado—, `budget_starved` —que ni siquiera tiene archivo—,
+> `cursor_held`, los cuatro de la familia Carpeta, `tombstoned_skipped` y `cut_deferred_in_flight`.
+> El invariante se fija sobre los doce códigos que **sí** acompañan una escritura de estado.
 
 El emisor **MUST NOT** envolverse en `try/except` que trague el fallo: un log que pierde eventos
 justo cuando algo anda mal reintroduce el mecanismo de olvido que esta capability existe para quitar,
