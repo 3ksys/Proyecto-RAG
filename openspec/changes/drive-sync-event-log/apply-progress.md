@@ -2134,3 +2134,80 @@ no toca una línea ejecutable de U1–U5.
 la puede dar"*. Queda cerrada acá, y **no se reescribe el registro histórico**: aquella entrada
 describía lo que era cierto cuando se escribió. Es la misma disciplina que el `CLAUDE.md` del repo
 pide para las mediciones en prosa — se anota el cierre, no se edita el pasado.
+## Gates de la transacción de corrección — una vez, contra el código que se embarca
+
+Los comandos son los del CI **verbatim** (`.gitlab/ci/lint.yml`, `.gitlab/ci/test.yml`), no un
+subconjunto armado a mano — que es cómo un `lint:backend` rojo llegó al pipeline una vez.
+
+| Gate | Comando | Resultado |
+|---|---|---|
+| ruff check | `uv run ruff check .` | RC=0 |
+| ruff format | `uv run ruff format --check .` | RC=0 · 440 archivos |
+| mypy | `uv run mypy src` | RC=0 · 201 archivos |
+| import-linter | `uv run lint-imports` | RC=0 · *Contracts: 3 kept, 0 broken* |
+| eslint | `npm run lint` | RC=0 |
+| tsc | `npm run typecheck` | RC=0 |
+| citas de spec | `python scripts/check-spec-citations.py` | RC=0 · *ninguna cita nueva sin resolver* |
+| **suite backend** | `KB_REQUIRE_INTEGRATION=1 uv run pytest -v -m "not memory"` | RC=0 · **2788 passed, 1 skipped**, 5:38 |
+| **suite memoria** | `KB_REQUIRE_INTEGRATION=1 uv run pytest -v -o addopts="" -m memory` | RC=0 · **16 passed**, 9:16 |
+| **suite frontend** | `npm run test:coverage` | RC=0 · **170/170 archivos**, 1664 passed / 2 skipped, 7:39 |
+| ci:validate | `task ci:validate` | RC=0 |
+| commit-guard | `--change drive-sync-event-log --range 6c147ba..HEAD` | 1 alerta, declarada abajo |
+
+**Docker**: server 28.1.1, verificado con `docker version` y no con puertos. La integración corrió con
+`KB_REQUIRE_INTEGRATION=1`, así que **un salteo habría sido un fallo**. Los skips son los dos
+exentos ya declarados (1 backend por OTel, 2 frontend).
+
+**Conteo de archivos, que es lo que delata una corrida ciega y no el exit code.** Backend: 200
+archivos reportaron y hay 203 en disco; los 3 que faltan son exactamente los `memory`
+(`test_json_memory_ceiling.py`, `test_json_time_ceiling.py`, `test_xlsx_memory_ceiling.py`).
+Partición exacta: 2788 + 1 skipped = 2789, y la corrida de memoria deseleccionó **2789** y ejecutó
+16. Frontend: **170 reportaron y hay 170 en disco**.
+
+**No se paralelizaron las suites pesadas entre sí** — la del frontend concurrente con la del backend
+ya mató un worker de vitest por contención y dejó un archivo entero sin arrancar. Corrieron en
+serie.
+
+### Las suites completas no encontraron nada, y eso también es un dato
+
+A diferencia del clúster 8 —donde la suite completa encontró dos fallos que ningún set dirigido
+tocaba— acá los sets dirigidos por unidad ya cubrían el borde. Lo que sí atraparon los gates fue
+**formato** tres veces (`ruff format --check` sobre aserciones escritas a mano) y, sobre todo,
+**dos guards de igualdad** que hicieron exactamente su trabajo:
+`test_the_event_log_carries_exactly_the_three_declared_indexes` (U1) y
+`test_the_sweep_summary_reports_what_each_corpus_dispatched` (U4).
+
+### La mutación se re-corrió AL FINAL, contra HEAD
+
+La evidencia de mutación **caduca**: si un gate obliga a tocar el código después de tomarla, ya no
+cubre lo que se embarca — y acá `ruff format` corrió tres veces después de rondas de mutación. Se
+re-ejecutó **un mutante decisivo por unidad** contra el árbol commiteado:
+
+| Unidad | Mutante | Resultado contra HEAD |
+|---|---|---|
+| U1 | `_WHERE_NO_COLLECTION` vuelve a la igualdad | **muere** — 2 failed |
+| U2 | Se restituye el orden escribir-`listando`-y-después-emitir | **muere** — 1 failed |
+| U3 | La rama de cancelación vuelve a `except Exception` | **muere** — 1 failed |
+| U4 | Las seis filas de fallo vuelven a `events_emitted=0` | **muere** — 2 failed |
+| U5 | La familia de baja vuelve a `message=str(error)` | **muere** — 1 failed |
+| U6 | El título de D9 vuelve a "la misma transacción" | **muere** — 1 failed |
+
+Backup re-tomado inmediatamente antes de cada ronda, hash verificado antes de mutar y después de
+revertir, y `assert` sobre el conteo de matches. El árbol quedó idéntico: `git status` muestra
+únicamente el archivo de métricas del orquestador.
+
+### La única alerta del commit-guard, y por qué no se tocó
+
+`openspec/metrics/sdd-cycle-times.jsonl` figura modificado y **fuera del alcance** del cambio. Ya
+estaba modificado **antes** de que esta transacción empezara: es del orquestador, no de ninguna
+unidad. No se staged en ninguno de los seis commits, deliberadamente — la mitad trackeada del target
+de `review-start` se llena con CUALQUIER archivo modificado, así que hay que commitearlo o guardarlo
+aparte **antes** de arrancar cualquier review.
+
+### Lo que NO se corrió, dicho
+
+- **`npm run test:e2e` (Playwright)**: job del CI que ninguna unidad de esta transacción pide y que
+  cuesta un `npm run build` en frío.
+- **`alembic upgrade head` contra una base de desarrollo**: la migración se ejerció por
+  testcontainers en cada archivo de integración (que corre `run_alembic_upgrade`), incluido el
+  índice parcial nuevo de U1.
