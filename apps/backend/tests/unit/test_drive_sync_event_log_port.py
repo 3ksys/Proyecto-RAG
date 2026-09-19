@@ -332,12 +332,16 @@ def test_the_decoder_has_no_branch_that_swallows_a_failure() -> None:
 #: cada uno tiene que decir hoy. La lista es EXPLICITA y no un barrido: un
 #: barrido por la frase daria falsos positivos, porque el spec y el diseno la
 #: NOMBRAN para explicar por que NO se exige.
+#: Al archivar el cambio, el spec delta se fusiono en el spec VIVO y el resto
+#: del cambio se movio a `openspec/changes/archive/`. Por eso el spec se guarda
+#: por su ruta viva —que es la normativa, y la unica que alguien puede volver a
+#: romper— y el diseno por su ruta archivada.
 _D9_ARTIFACTS: dict[str, tuple[str, str]] = {
-    "openspec/changes/drive-sync-event-log/specs/drive-sync-event-log/spec.md": (
+    "openspec/specs/drive-sync-event-log/spec.md": (
         "El emisor **MUST NOT** usar una conexion o transaccion distinta de la del motor",
         "El emisor **MUST** usar el **mismo rol**",
     ),
-    "openspec/changes/drive-sync-event-log/design.md": (
+    "openspec/changes/archive/2026-09-19-drive-sync-event-log/design.md": (
         "### D9 — Los eventos de archivo van en **la misma transaccion**",
         "### D9 — Los eventos de archivo se emiten **ANTES** de la transicion",
     ),
