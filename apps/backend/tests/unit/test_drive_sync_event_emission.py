@@ -775,6 +775,15 @@ async def test_a_trashed_file_emits_removed_in_drive_from_its_own_branch() -> No
         ORG, DRIVE
     )
 
+    # La CUENTA va como asercion y no como desempaquetado. Medido en el cluster 8:
+    # con `(evento,) = log.of(...)` sobre una lista vacia, el mutante que cambia el
+    # codigo de esta rama mata el test con
+    # `ValueError: not enough values to unpack (expected 1, got 0)` -- un error de
+    # forma que no nombra la propiedad ni dice que codigo se emitio en su lugar.
+    # Un mutante tiene que morir diciendo QUE se rompio.
+    assert log.of("removed_in_drive"), (
+        f"la rama `trashed` no emitio `removed_in_drive`; la bitacora del tick fue {log.codes}"
+    )
     (evento,) = log.of("removed_in_drive")
     assert evento.file_id == "f1"
     assert repository.file_states[(ORG, DRIVE, "f1")].state == "removed"
