@@ -425,3 +425,46 @@ async def test_a_failing_folder_listing_event_never_strands_the_folder_in_listan
         "la carpeta quedo en `listando` con su evento sin escribir: el rescate "
         "filtra solo `pendiente`, asi que es invisible para siempre"
     )
+
+
+# ---------------------------------------------------------------------------
+# Correccion del review, U4 — el contador de una corrida fallida es MEDIDO
+# ---------------------------------------------------------------------------
+
+
+async def test_the_counter_of_a_failed_run_matches_the_rows_it_actually_wrote(
+    app_engine: AsyncEngine, sweep_engine: AsyncEngine, collection: str
+) -> None:
+    """`events_emitted` de una corrida que levanto tiene que ser una MEDICION.
+
+    D3 apoya en esa columna su disparador de reapertura de la retencion —"una
+    sola corrida con `events_emitted > 50.000`"— y el caso alcanzable y mas caro
+    es justo el que la ponia en cero: un listado que revienta a mitad **despues**
+    de emitir. La tabla es append-only y sin purga, asi que la fila falsa no la
+    puede corregir nadie.
+
+    Contra Postgres real porque lo que se compara es el contador del motor con
+    las FILAS que quedaron escritas. Con un doble, las dos mitades de la
+    igualdad las escribiria yo.
+    """
+    state_repository = PostgresDriveSyncRepository(app_engine)
+    await _seed_existing_state(state_repository, collection)
+    log = _PoisonedEventLog(
+        PostgresDriveSyncEventLogRepository(sweep_engine), poison="discovered_initial"
+    )
+
+    caso = build_use_case(
+        drive=_listing_drive(collection),
+        repository=state_repository,
+        event_log=log,
+    )
+
+    with pytest.raises(IntegrityError):
+        await caso.run_initial_sync(ORG, collection)
+
+    filas = await _count_events(app_engine, collection)
+    assert filas > 0, "el escenario TIENE que haber escrito algo antes de reventar"
+    assert caso.events_emitted == filas, (
+        f"el motor dice {caso.events_emitted} y la tabla tiene {filas}: el numero "
+        "que la fila de resumen persiste no seria una medicion"
+    )

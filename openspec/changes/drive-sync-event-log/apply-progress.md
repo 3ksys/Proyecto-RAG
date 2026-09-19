@@ -1846,3 +1846,100 @@ que se quería medir.
 Cuatro bloques `except` nuevos, cada uno encima de su genérico, en dos archivos. Ninguna línea
 existente cambió (el diff es **136 inserciones, 0 borrados**), así que revertir el commit devuelve
 exactamente el comportamiento anterior y no toca ni U1 ni U2.
+## U4 — La señal que justifica la retención infinita era de sólo escritura, y mentía
+
+Son dos hallazgos que **juntos** desarman un argumento de diseño, y por eso van en una sola unidad:
+arreglar uno solo deja el disparador de D3 igual de inalcanzable.
+
+1. **`events_emitted` no tenía ningún consumidor.** Un barrido de `drive_sync_runs` devolvía sólo la
+   migración, el adaptador que escribe, el docstring del puerto, tests y documentos. Ni un endpoint,
+   ni una consulta, ni un lector. Y el resumen que devuelve el cron la **omitía**, así que tampoco
+   llegaba al log del worker.
+2. **Valía cero justo cuando importa.** Una corrida fallida persistía `events_emitted = 0` por el
+   default del dataclass. El caso alcanzable y más caro es precisamente ése: un listado inicial
+   grande que revienta a mitad **después** de emitir un evento por archivo — **la ráfaga que la
+   señal existe para detectar**.
+
+D3 apoya en esa columna su disparador de reapertura de la retención: *"una sola corrida con
+`events_emitted > 50.000`"*. Como estaba, ese disparador **no podía dispararse nunca**. Y no es un
+contador faltante: es un **valor falso persistido en una tabla append-only sin purga**, que nadie
+puede corregir después.
+
+### Lo que se hizo
+
+- `SyncDriveCorpusUseCase.events_emitted` pasa a ser una propiedad pública. El contador vive en el
+  **motor**, así que sobrevive a que el motor levante — que es exactamente el caso para el que
+  existe. `_open_run` lo resetea al abrir cada corrida, así que un valor leído después de un fallo
+  pertenece a la corrida que falló, no a la anterior.
+- `DriveSyncRuntime.events_emitted_so_far()` (no es corutina: lee un contador ya en memoria) y su
+  implementación de producción, que retiene el motor de la última corrida **sólo** para leerle el
+  número. `_use_case` sigue construyendo uno nuevo por corpus a propósito —compartir el repositorio
+  haría fallar la segunda toma del lock de corpus—; lo que se guarda es el objeto que ya corrió.
+- Las **seis** filas de resumen de fallo (rescate, barrido y job, cada una con su rama ordinaria y
+  su rama de cancelación de U3) escriben el contador real.
+- El resumen del tick publica `events_emitted` (barrido), `initial_events_emitted` (rescate, **por
+  separado**, mismo motivo que `initial_listed`: el listado inicial emite uno por archivo, así que
+  sumarlos escondería justo la ráfaga) y `events_emitted` **por corpus** (mismo motivo que C-8: un
+  corpus que emite todo y el resto nada da el mismo total que un tick parejo).
+
+**Lo que NO cambió, y se dice**: `drained` y `dispatched` siguen en cero en una corrida fallida. Eso
+sí es semántica declarada — el motor levantó antes de devolverlos y esta capa no los tiene. El
+comentario que agrupaba a los tres bajo esa declaración era verdadero para dos y falso para uno;
+está reescrito.
+
+### RED observado
+
+```
+uv run pytest tests/unit/test_drive_sync_worker.py -q --no-cov \
+  -k "did_emit or tick_summary_reports"
+```
+
+`RC=1` — **3 failed**: dos por contenido (*"la corrida emitio 137 eventos antes de levantar y la
+fila dice 0: el disparador de D3 no se puede disparar nunca"*) y una por `KeyError:
+'events_emitted'`, que es literalmente la ausencia del consumidor.
+
+### GREEN — comando dirigido y resultado exacto
+
+```
+KB_REQUIRE_INTEGRATION=1 uv run pytest tests/unit/test_drive_sync_worker.py \
+  tests/unit/test_sync_drive_corpus.py tests/unit/test_drive_sync_event_emission.py \
+  tests/integration/test_drive_sync_event_log_listing.py -q --no-cov
+```
+
+`RC=0` — **111 passed, 0 skipped**. Gates: `ruff check` 0, `ruff format --check` 0, `mypy` 0.
+
+### Evidencia de runtime
+
+```
+KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_drive_sync_event_rollback.py \
+  -q --no-cov
+```
+
+`RC=0` — **4 passed, 0 skipped**. El test nuevo compara el contador del motor contra las **filas que
+quedaron escritas** en Postgres después de que la corrida levantara. Contra un doble, las dos
+mitades de esa igualdad las escribiría yo; contra la base, una de las dos es un hecho.
+
+### Un guard de igualdad se rompió, y eso es lo que tenía que hacer
+
+`test_the_sweep_summary_reports_what_each_corpus_dispatched` compara `per_corpus` por **igualdad**.
+Agregar una clave lo puso rojo, que es exactamente para lo que está escrito así. Actualizado, con la
+razón anotada en el propio test.
+
+### Mutación
+
+| # | Mutante | Resultado |
+|---|---|---|
+| M1 | Las seis filas de fallo vuelven a `events_emitted=0` | **muere** — 2 failed / 25 passed |
+| M2 | El resumen del tick publica `0` | **muere** — 1 failed / 26 passed |
+| M3 | La propiedad del motor devuelve `0` | **muere** — *"el motor dice 0 y la tabla tiene 2"* (integración) |
+
+Un primer intento de M1 **abortó por `MISS`** (esperaba 2 matches y había 4, por la diferencia de
+indentación entre las ramas ordinarias y las que están dentro del `suppress`). Es el `assert` sobre
+el conteo haciendo su trabajo: sin él, el mutante habría tocado la mitad de las sedes y el resultado
+se habría leído como si midiera otra cosa.
+
+### Frontera de rollback
+
+Una propiedad pública en el motor, un método en el protocolo del runtime más su implementación, seis
+líneas en las filas de fallo y tres claves en el resumen. Revertir el commit devuelve el contador a
+cero y la señal a no tener consumidor, sin tocar U1–U3.

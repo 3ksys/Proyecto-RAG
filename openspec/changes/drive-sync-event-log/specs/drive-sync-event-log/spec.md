@@ -344,12 +344,52 @@ Lo que la hace sostenible es normativo:
 - **THEN** el puerto de emisión se invoca por lotes, no una vez por archivo
 - _Verificación pytest:_ `test_initial_discovery_emits_events_in_batches` — **a crear**
 
+`events_emitted` MUST ser una **medición también cuando la corrida falla**, y MUST tener al menos un
+**consumidor**.
+
+Las dos mitades son correcciones de review y van juntas porque solas no sirven:
+
+- una corrida fallida persistía `events_emitted = 0` por el default del dataclass aunque hubiera
+  emitido N eventos antes de levantar. El caso alcanzable y **más caro** es justo ése: un listado
+  inicial grande que revienta a mitad después de emitir un evento por archivo — que es **la ráfaga
+  que la señal existe para detectar**. La tabla es append-only y sin purga, así que esa fila falsa
+  no la puede corregir nadie después;
+- un barrido de `drive_sync_runs` devolvía sólo la migración, el adaptador que escribe, el docstring
+  del puerto, tests y documentos: **ni un endpoint, ni una consulta, ni un lector**. Una columna que
+  nadie lee no sostiene la decisión de retención que se apoya en ella.
+
+`drained` y `dispatched` **sí** siguen siendo cero en una corrida fallida, y eso es semántica
+declarada y no un descuido: el motor levantó antes de devolverlos y la capa que escribe la fila no
+los tiene. `events_emitted` es distinto porque el contador vive **en el motor** y sobrevive a que el
+motor levante.
+
 #### Scenario: la corrida reporta cuántos eventos emitió
 
 - **GIVEN** una corrida que emitió N eventos
 - **WHEN** termina y escribe su fila de resumen
 - **THEN** esa fila reporta N
-- _Verificación pytest:_ `test_run_row_reports_the_number_of_events_emitted` — **a crear**
+- _Verificación pytest:_ `test_run_row_reports_the_number_of_events_emitted`
+
+#### Scenario: una corrida fallida reporta los eventos que SÍ emitió
+
+- **GIVEN** una corrida que emitió N eventos y después levantó
+- **WHEN** su llamante escribe la fila `failed`
+- **THEN** esa fila reporta N, no cero
+- **AND** `drained` y `dispatched` sí quedan en cero, por semántica declarada
+- _Verificación pytest:_ `test_a_failed_corpus_records_the_events_it_did_emit`,
+  `test_a_failed_initial_rescue_records_the_events_it_did_emit`, y
+  `test_the_counter_of_a_failed_run_matches_the_rows_it_actually_wrote` (integración: compara el
+  contador del motor contra las **filas** que quedaron escritas, que es lo que lo hace una medición
+  y no una declaración)
+
+#### Scenario: la señal llega al resumen del tick
+
+- **GIVEN** un tick que rescató una carpeta y barrió un corpus
+- **WHEN** devuelve su resumen
+- **THEN** el resumen reporta los eventos del barrido, los del rescate **por separado** (mismo
+  motivo que `initial_listed`: el listado inicial emite uno por archivo, así que sumarlos escondería
+  la ráfaga) y los de **cada corpus**
+- _Verificación pytest:_ `test_the_tick_summary_reports_the_events_it_emitted`
 
 ---
 

@@ -107,11 +107,19 @@ Cualquiera de las tres, la que ocurra primero:
 |---|---|---|
 | Tamaño de la tabla | `pg_total_relation_size('drive_sync_file_events') > 2 GB` **o** > 5 M filas | consulta de ops, una línea |
 | Latencia de lectura | p95 de la página keyset (`limit 50`) > 200 ms | span OTel del endpoint |
-| Ráfaga de descubrimiento | una sola corrida con `events_emitted > 50.000` | columna `events_emitted` de `drive_sync_runs` |
+| Ráfaga de descubrimiento | una sola corrida con `events_emitted > 50.000` | columna `events_emitted` de `drive_sync_runs`, **y el resumen del tick del cron** |
 
 Esa columna existe **por esto**: hoy nadie midió una carpeta de Tekiio, y la primera corrida
 inicial la mide sola. Si alguna señal se dispara, lo que vuelve a la mesa es retención, no el
 diseño.
+
+> **Corrección del review 4R (U4).** Este disparador **no podía dispararse**. La columna no tenía
+> ningún consumidor —ni endpoint, ni consulta, ni siquiera el resumen del cron— y valía **cero justo
+> cuando importa**: una corrida fallida persistía el default del dataclass aunque hubiera emitido N
+> eventos antes de levantar, y el caso alcanzable y más caro es exactamente ése —un listado inicial
+> grande que revienta a mitad, que es la ráfaga que la señal existe para detectar—. Cerrado en las
+> dos mitades: el llamante lee el contador del motor (que sobrevive a que el motor levante) y el
+> resumen del tick publica el total del barrido, el del rescate por separado y el de cada corpus.
 
 ### D4 — El endpoint nace paginado, y por **keyset**, no por `OFFSET`
 

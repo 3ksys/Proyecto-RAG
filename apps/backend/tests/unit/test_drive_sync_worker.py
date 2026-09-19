@@ -151,6 +151,12 @@ class _FakeRuntime:
             raise error
         return InitialSyncResult(listed=3, run_id=run_id, events_emitted=self._events_emitted)
 
+    def events_emitted_so_far(self) -> int:
+        """Lo que el motor lleva emitido. El doble lo devuelve siempre porque
+        la propiedad que se mide es que el LLAMANTE lo lea, no que el motor lo
+        cuente bien: eso ya lo fija `test_drive_sync_event_emission.py`."""
+        return self._events_emitted
+
     async def record_run(self, run: DriveSyncRun) -> None:
         self.recorded.append(run)
 
@@ -461,9 +467,24 @@ async def test_the_sweep_summary_reports_what_each_corpus_dispatched(
 
     result = await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
 
+    # La comparacion es por IGUALDAD y no por inclusion a proposito: una clave
+    # agregada sin pensar tiene que romper este test. `events_emitted` se sumo
+    # en la correccion del review (U4), y este assert fue lo que lo dijo.
     assert result["per_corpus"] == [
-        {"org_id": _ORG_A, "drive_id": _DRIVE_A, "drained": 2, "dispatched": 1},
-        {"org_id": _ORG_B, "drive_id": _DRIVE_B, "drained": 2, "dispatched": 1},
+        {
+            "org_id": _ORG_A,
+            "drive_id": _DRIVE_A,
+            "drained": 2,
+            "dispatched": 1,
+            "events_emitted": 0,
+        },
+        {
+            "org_id": _ORG_B,
+            "drive_id": _DRIVE_B,
+            "drained": 2,
+            "dispatched": 1,
+            "events_emitted": 0,
+        },
     ]
 
 
@@ -827,3 +848,100 @@ async def test_a_cancelled_initial_sync_job_still_records_its_run_and_reraises(
     assert fila.outcome == "failed"
     assert fila.error_code == "CancelledError"
     assert runtime.closed is True
+
+
+# --------------------------------------------------------------------------- #
+# Correccion del review, U4 — `events_emitted` tenia cero consumidores y mentia
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_failed_corpus_records_the_events_it_did_emit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`events_emitted = 0` en una corrida fallida es un valor FALSO persistido.
+
+    D3 apoya en esa columna su disparador de reapertura de la retencion —"una
+    sola corrida con `events_emitted > 50.000"— y el caso alcanzable y mas caro
+    es justo el que lo ponia en cero: un listado inicial grande que revienta a
+    mitad **despues** de emitir un evento por archivo. Esa es la rafaga que la
+    señal existe para detectar, y la tabla es append-only sin purga, asi que
+    nadie puede corregir la fila despues.
+
+    `drained` y `dispatched` SI quedan en cero, y eso sigue siendo una semantica
+    declarada: el motor levanto antes de devolverlos y esta capa no los tiene.
+    `events_emitted` es distinto porque el contador vive en el motor y se puede
+    leer aunque haya levantado.
+    """
+    _configure(monkeypatch)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime(
+        [(_ORG_A, _DRIVE_A)], raises={_DRIVE_A: RuntimeError("boom")}, events_emitted=137
+    )
+
+    await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    (fila,) = runtime.recorded
+    assert fila.outcome == "failed"
+    assert fila.events_emitted == 137, (
+        "la corrida emitio 137 eventos antes de levantar y la fila dice "
+        f"{fila.events_emitted}: el disparador de D3 no se puede disparar nunca"
+    )
+    assert (fila.drained, fila.dispatched) == (0, 0), (
+        "esos dos SI son cero por semantica declarada: el motor levanto antes de devolverlos"
+    )
+
+
+async def test_a_failed_initial_rescue_records_the_events_it_did_emit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """La misma propiedad en el otro lazo, que es el que mas eventos emite:
+    el listado inicial emite UN evento por archivo."""
+    _configure(monkeypatch)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime(
+        pending_initial=[(_ORG_A, _COLLECTION_A)],
+        raises={_COLLECTION_A: RuntimeError("boom")},
+        events_emitted=9,
+    )
+
+    await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    (fila,) = runtime.recorded
+    assert fila.outcome == "failed"
+    assert fila.events_emitted == 9
+
+
+async def test_the_tick_summary_reports_the_events_it_emitted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """La señal tiene que tener UN consumidor, y el resumen del cron es el unico
+    que llega al log del worker sin abrir una consulta.
+
+    Un barrido de `drive_sync_runs` devolvia solo la migracion, el adaptador que
+    escribe, el docstring del puerto, tests y documentos: ni un endpoint, ni una
+    consulta, ni un lector. Una columna que nadie lee no sostiene la decision de
+    retencion que se apoya en ella.
+
+    Va tambien POR CORPUS, por el mismo motivo que `drained`/`dispatched` (C-8):
+    un corpus que emite la rafaga entera y el resto nada da el mismo total que
+    un tick parejo.
+    """
+    _configure(monkeypatch)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime(
+        [(_ORG_A, _DRIVE_A)], pending_initial=[(_ORG_A, _COLLECTION_A)], events_emitted=4
+    )
+
+    resumen = await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert resumen["events_emitted"] == 4
+    assert resumen["initial_events_emitted"] == 4, (
+        "el rescate va por separado, mismo motivo que `initial_listed` (C-1): "
+        "el listado inicial emite un evento por archivo, asi que sumarlo al "
+        "barrido esconderia justo la rafaga que D3 quiere ver"
+    )
+    (corpus,) = resumen["per_corpus"]
+    assert corpus["events_emitted"] == 4

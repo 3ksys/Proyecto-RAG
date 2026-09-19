@@ -119,6 +119,25 @@ class DriveSyncRuntime(Protocol):
         """The initial listing of one freshly linked folder, tenant-scoped."""
         ...
 
+    def events_emitted_so_far(self) -> int:
+        """How many events the LAST run this runtime started has emitted.
+
+        It exists for ONE case: the summary row of a run whose engine RAISED.
+        `SyncRunResult`/`InitialSyncResult` only exist on the happy path, so
+        reading the count off them meant every failed run persisted
+        `events_emitted = 0` — a FALSE value, in an append-only table with no
+        purge, that nobody can correct afterwards. D3 reopens the unlimited
+        retention on "a single run with `events_emitted` > 50,000", and the
+        reachable, most expensive way to produce that burst is precisely a large
+        initial listing that blows up halfway, after emitting one event per
+        file. As it was, that trigger could never fire.
+
+        NOT a coroutine: it reads a counter the engine already holds in memory.
+
+        Returns 0 when no run was started, which is the honest answer.
+        """
+        ...
+
     async def record_run(self, run: DriveSyncRun) -> None:
         """Append the summary row of one run, in its OWN transaction (D1/D9).
 
@@ -153,6 +172,9 @@ class _ProductionRuntime:
         from mobeats_kb.infrastructure.adapters.queue.arq_adapter import ArqQueueAdapter
 
         self._settings = get_settings()
+        #: El motor de la ULTIMA corrida, guardado solo para poder leerle el
+        #: contador de eventos cuando levanto. Ver `events_emitted_so_far`.
+        self._last_engine: SyncDriveCorpusUseCase | None = None
         self._drive = HttpDriveAdapter(
             WifDriveCredentials(
                 DriveWifConfig(
@@ -313,14 +335,28 @@ class _ProductionRuntime:
     async def run_corpus(
         self, org_id: str, drive_id: str, *, corpora_in_tick: int = 1, run_id: str
     ) -> SyncRunResult:
-        return await self._use_case(org_id).run(
-            org_id, drive_id, corpora_in_tick=corpora_in_tick, run_id=run_id
-        )
+        engine = self._use_case(org_id)
+        self._last_engine = engine
+        return await engine.run(org_id, drive_id, corpora_in_tick=corpora_in_tick, run_id=run_id)
 
     async def run_initial(
         self, org_id: str, collection_id: str, *, run_id: str
     ) -> InitialSyncResult:
-        return await self._use_case(org_id).run_initial_sync(org_id, collection_id, run_id=run_id)
+        engine = self._use_case(org_id)
+        self._last_engine = engine
+        return await engine.run_initial_sync(org_id, collection_id, run_id=run_id)
+
+    def events_emitted_so_far(self) -> int:
+        """The counter of the engine built for the LAST run, or 0 if none was.
+
+        The reference is kept ON PURPOSE even though `_use_case` deliberately
+        builds a fresh engine per corpus (a shared repository would deadlock on
+        the corpus lock): what is retained is the object that already ran, only
+        to read a number off it after it raised. It is replaced on the next run,
+        and `_open_run` resets the counter, so it can never report a previous
+        run's total as this one's.
+        """
+        return self._last_engine.events_emitted if self._last_engine is not None else 0
 
     async def aclose(self) -> None:
         await self._drive.aclose()
@@ -395,7 +431,7 @@ async def run_drive_sync(
 
     runtime = runtime_factory(ctx)
     drained = dispatched = skipped = failed = 0
-    rescued = listed = 0
+    rescued = listed = emitted = initial_emitted = 0
     per_corpus: list[dict[str, Any]] = []
     # BOUND BEFORE THE `try`, AND THE BINDING IS LOAD-BEARING (SFV-002). The
     # `return` below reads `len(corpora)`, so a `list_corpora()` that raises
@@ -479,6 +515,7 @@ async def run_drive_sync(
                             finished_at=datetime.now(UTC),
                             outcome="failed",
                             error_code="CancelledError",
+                            events_emitted=runtime.events_emitted_so_far(),
                         ),
                     )
                 raise
@@ -495,6 +532,7 @@ async def run_drive_sync(
                         finished_at=datetime.now(UTC),
                         outcome="failed",
                         error_code=type(exc).__name__,
+                        events_emitted=runtime.events_emitted_so_far(),
                     ),
                 )
                 # El texto DICE lo que pasa, no lo que uno quisiera. Cuando
@@ -515,6 +553,7 @@ async def run_drive_sync(
                 continue
             rescued += 1
             listed += initial.listed
+            initial_emitted += initial.events_emitted
             await _record(
                 runtime,
                 DriveSyncRun(
@@ -612,6 +651,7 @@ async def run_drive_sync(
                             finished_at=datetime.now(UTC),
                             outcome="failed",
                             error_code="CancelledError",
+                            events_emitted=runtime.events_emitted_so_far(),
                         ),
                     )
                 raise
@@ -623,12 +663,23 @@ async def run_drive_sync(
                     org_id,
                     drive_id,
                 )
-                # THE COUNTERS OF A FAILED RUN ARE ZERO, AND THAT IS A DECLARED
-                # SEMANTIC RATHER THAN A MEASUREMENT: the engine raised before
-                # returning them, so this layer does not have them. What the row
-                # does assert is that the run happened and how it ended — and
-                # since the `run_id` was minted HERE, the events it did emit are
-                # one query away.
+                # `drained` AND `dispatched` OF A FAILED RUN ARE ZERO, AND THAT
+                # IS A DECLARED SEMANTIC RATHER THAN A MEASUREMENT: the engine
+                # raised before returning them, so this layer does not have
+                # them. What the row does assert is that the run happened and
+                # how it ended — and since the `run_id` was minted HERE, the
+                # events it did emit are one query away.
+                #
+                # `events_emitted` IS NO LONGER IN THAT GROUP, and the
+                # difference is not cosmetic. It used to be zero for the same
+                # reason, and that zero was a FALSE value persisted into an
+                # append-only table with no purge: D3 reopens the unlimited
+                # retention on "a single run with `events_emitted` > 50,000",
+                # and the reachable, most expensive way to produce that burst is
+                # a large initial listing that blows up halfway, AFTER emitting
+                # one event per file. The trigger could not fire on the very
+                # case it exists for. The counter lives in the ENGINE, so it
+                # survives the engine raising.
                 await _record(
                     runtime,
                     DriveSyncRun(
@@ -640,11 +691,13 @@ async def run_drive_sync(
                         finished_at=datetime.now(UTC),
                         outcome="failed",
                         error_code=type(exc).__name__,
+                        events_emitted=runtime.events_emitted_so_far(),
                     ),
                 )
                 continue
             drained += result.drained
             dispatched += result.dispatched
+            emitted += result.events_emitted
             await _record(
                 runtime,
                 DriveSyncRun(
@@ -666,6 +719,10 @@ async def run_drive_sync(
                     "drive_id": drive_id,
                     "drained": result.drained,
                     "dispatched": result.dispatched,
+                    # POR CORPUS por el mismo motivo que los dos de arriba
+                    # (C-8): un corpus que emite la rafaga entera y el resto
+                    # nada da EXACTAMENTE el mismo total que un tick parejo.
+                    "events_emitted": result.events_emitted,
                 }
             )
     finally:
@@ -683,6 +740,19 @@ async def run_drive_sync(
         # the backstop is unobservable again.
         "initial_rescued": rescued,
         "initial_listed": listed,
+        # LA SEÑAL DE D3, Y SU UNICO CONSUMIDOR. Un barrido de
+        # `drive_sync_runs` devolvia solo la migracion, el adaptador que
+        # escribe, el docstring del puerto, tests y documentos: ni un endpoint,
+        # ni una consulta, ni un lector. Una columna que nadie lee no puede
+        # sostener la decision de retencion que se apoya en ella, y el resumen
+        # del cron es lo unico que llega al log del worker sin abrir una
+        # consulta.
+        "events_emitted": emitted,
+        # El rescate va POR SEPARADO, mismo motivo que `initial_listed` (C-1):
+        # el listado inicial emite UN evento por archivo, asi que es el mayor
+        # emisor que hay, y sumarlo al barrido esconderia exactamente la rafaga
+        # que D3 quiere ver.
+        "initial_events_emitted": initial_emitted,
         # PER CORPUS, not only the totals (C-8). One corpus taking the whole
         # budget and the rest taking nothing produces exactly the same totals as
         # a fair tick, so aggregated counters cannot tell starvation from health.
@@ -752,6 +822,7 @@ async def initial_sync(
                     finished_at=datetime.now(UTC),
                     outcome="failed",
                     error_code="CancelledError",
+                    events_emitted=runtime.events_emitted_so_far(),
                 ),
             )
         raise
@@ -767,6 +838,7 @@ async def initial_sync(
                 finished_at=datetime.now(UTC),
                 outcome="failed",
                 error_code=type(exc).__name__,
+                events_emitted=runtime.events_emitted_so_far(),
             ),
         )
         raise

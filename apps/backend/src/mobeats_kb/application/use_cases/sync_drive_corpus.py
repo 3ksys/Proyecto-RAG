@@ -343,6 +343,24 @@ class SyncDriveCorpusUseCase:
 
     # ------------------------------------------------------------ log ------ #
 
+    @property
+    def events_emitted(self) -> int:
+        """How many events the CURRENT run has emitted so far.
+
+        Public because the caller that writes the summary row needs it WHEN THE
+        ENGINE RAISED, and that is the case the number exists for: D3 reopens
+        the unlimited retention on "a single run with `events_emitted` > 50,000",
+        and the reachable, most expensive way to produce that burst is a large
+        initial listing that blows up halfway -- after emitting one event per
+        file. Read off the result object alone, that run persisted a FALSE zero
+        into an append-only table with no purge, so nobody could ever correct it
+        and the trigger could never fire.
+
+        It is the counter of the run `_open_run` last opened: that method resets
+        it, so a value read after a failure belongs to the run that failed.
+        """
+        return self._events_emitted
+
     def _open_run(self, run_id: str | None) -> None:
         """Adopt the caller's correlation id, or mint one, and reset the counter.
 
