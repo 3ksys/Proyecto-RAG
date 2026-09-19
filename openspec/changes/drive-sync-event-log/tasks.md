@@ -246,20 +246,20 @@ no es normativa en ningún artefacto.
 
 **Checkpoint del orquestador al cerrar el clúster.**
 
-- [ ] 5.1 RED→GREEN: `api/schemas/drive_sync_events.py` — response models, `limit` con default 50 y
+- [x] 5.1 RED→GREEN: `api/schemas/drive_sync_events.py` — response models, `limit` con default 50 y
       techo 200 validados por Pydantic, `Literal` re-exportado del servicio.
       *Hecho*: `test_drive_sync_events_page_size_is_capped` (422).
-- [ ] 5.2 RED→GREEN: `api/routers/drive_sync_events.py` +
+- [x] 5.2 RED→GREEN: `api/routers/drive_sync_events.py` +
       registro en `api/main.py` — `GET /collections/{collection_id}/drive-sync-events`, `require()`
       **sin permiso nombrado**, colección-scopeado, **no bare**.
       *Hecho*: `test_list_drive_sync_events_returns_the_first_keyset_page`.
-- [ ] 5.3 RED→GREEN: `test_drive_sync_events_are_scoped_to_the_callers_collection` — mata al mutante
+- [x] 5.3 RED→GREEN: `test_drive_sync_events_are_scoped_to_the_callers_collection` — mata al mutante
       que quita el filtro por colección **y** al que quita la dependencia de autorización.
-- [ ] 5.4 RED→GREEN: `test_malformed_cursor_returns_422_instead_of_restarting_the_listing`; el cursor
+- [x] 5.4 RED→GREEN: `test_malformed_cursor_returns_422_instead_of_restarting_the_listing`; el cursor
       viaja a SQL como **parámetro decodificado**, nunca interpolado.
-- [ ] 5.5 RED→GREEN: `test_drive_sync_events_response_carries_no_total_count` (sin total ni estimado)
+- [x] 5.5 RED→GREEN: `test_drive_sync_events_response_carries_no_total_count` (sin total ni estimado)
       y `test_drive_sync_events_never_leak_credential_config`.
-- [ ] 5.6 Verificar que `test_no_protected_endpoint_allows_optional_project_id` cubre la ruta nueva
+- [x] 5.6 Verificar que `test_no_protected_endpoint_allows_optional_project_id` cubre la ruta nueva
       sin cambios. *Hecho*: corrido, no asumido.
 
 ## Clúster 6 — Pantalla, hook y entrada de menú  *(depende de 1 y 5)*

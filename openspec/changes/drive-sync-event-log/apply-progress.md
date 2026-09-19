@@ -713,3 +713,191 @@ en 4.7. La mutación se corrió **al final**, contra el código que se embarca.
 
 **10 de 10 unidades del clúster 4 completas.** Checkpoint del orquestador: el clúster 4 dependía de
 1, 2 y 3, y bloquea al 5 (el endpoint ya tiene qué leer) y al 6.
+
+
+---
+
+# Clúster 5 — Endpoint de lectura (5.1 – 5.6)
+
+**Modo**: Strict TDD. **Rama**: `feat/drive-sync-event-log`, clústeres 1–4 cerrados.
+**Alcance de este lote**: sólo el clúster 5. **Docker**: server 28.1.1, integración corrida con
+`KB_REQUIRE_INTEGRATION=1`. **Líneas autoradas**: 1.184 adiciones / 2 borrados sobre `apps/`
+(7 archivos, 4 nuevos), dentro de la `size:exception` ya declarada.
+
+## Unidades y evidencia
+
+### 5.1 — Schemas: default 50, techo 200, y el `Literal` del servicio
+
+| | |
+|---|---|
+| **Comando dirigido** | `uv run pytest tests/unit/test_drive_sync_events_endpoint.py -q --no-cov` |
+| **RED observado** | `EXIT=1` — `3 failed`, `ModuleNotFoundError` / `ImportError: cannot import name 'drive_sync_events' from 'mobeats_kb.api.schemas'` |
+| **GREEN** | `EXIT=0` — `3 passed in 9.45s` |
+| **RED sobre HTTP (cae en 5.2)** | `test_drive_sync_events_page_size_is_capped` quedó rojo hasta que el router existió; se declara acá porque el test es de 5.1 y el verde lo aporta 5.2 |
+| **Runtime harness** | **N/A justificado**: un modelo Pydantic no tiene frontera de runtime propia. La que sí tiene —el 422 sobre el cable— está abajo, en 5.2/5.4 |
+| **Frontera de rollback** | Borrar `api/schemas/drive_sync_events.py`. Sólo lo importa el router del mismo commit |
+
+**Los dos topes salen de `Settings.model_fields[...].default`, no de un literal.** Una restricción de
+Pydantic se fija al definir la clase, así que no puede seguir a una variable de entorno de ninguna
+manera; leerla del *default* del campo al menos hace imposible que el esquema y la configuración
+deriven en código. **Consecuencia declarada, y es una deuda honesta**: bajar
+`DRIVE_SYNC_EVENT_PAGE_MAX` por entorno **no** aprieta el techo duro. Si algún despliegue lo
+necesita, hay que agregar un chequeo en el handler; está escrito en el docstring del módulo.
+
+### 5.2 — Router, registro y provider
+
+| | |
+|---|---|
+| **Comando dirigido** | `KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_drive_sync_events_api.py -v --no-cov` |
+| **RED observado** | `EXIT=1` — `7 failed, 3 passed`; `ImportError: cannot import name 'get_drive_sync_event_log' from 'mobeats_kb.api.dependencies'`, y `AssertionError: the listing route is not registered in api/main.py` |
+| **GREEN (unit)** | `EXIT=0` — `10 passed in 3.48s` |
+| **GREEN (integración)** | `EXIT=0` — `2 passed, 0 skipped in 12.60s`, con `KB_REQUIRE_INTEGRATION=1` |
+| **Runtime harness** | `TestClient` contra la app real + Postgres real (testcontainer + `alembic upgrade`), rol `mobeats_app` leyendo y rol `mobeats_drive_sync` escribiendo. El cursor de continuación viaja **de vuelta por el cable** y la segunda página lo consume |
+| **Frontera de rollback** | Quitar el `include_router` de `api/main.py` deja la ruta sin publicar sin tocar nada más; borrar los 2 archivos nuevos de `api/` y el provider de `dependencies/__init__.py` la quita entera |
+
+**El 422 del cursor NO es `HTTPException(422)`, y esto es un hallazgo del árbol, no una preferencia.**
+`_http_exception_handler` suprime a propósito el `detail` (puede llevar rutas internas, ids o nombres
+de tabla) y 422 **no está** en su whitelist, así que un `HTTPException(422, detail="…cursor…")` llega
+al cliente como un `"HTTP Error"` pelado. Con eso, el cuerpo de un cursor roto es indistinguible del
+de un `limit` fuera de techo — o sea que el test que el brief pide ("assertá el cuerpo, no el
+estado") **no se podía escribir**. Se levanta `RequestValidationError`, que enruta a
+`_validation_error_handler`, cuyo detalle es específico POR DISEÑO porque le dice al cliente qué
+corregir.
+
+### 5.3 — Alcance por colección, con los dos mutantes
+
+| | |
+|---|---|
+| **Comando dirigido** | `KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_drive_sync_events_api.py::test_drive_sync_events_are_scoped_to_the_callers_collection -q --no-cov` |
+| **GREEN** | `RC=0`, incluido en los `2 passed` de arriba |
+| **RED** | por **mutación**, abajo: la conducta ya existía en el commit anterior de este mismo lote, así que el rojo honesto es el del mutante, no un módulo faltante |
+| **Runtime harness** | dos colecciones del **MISMO org**, eventos escritos con el rol de barrido, leídos por HTTP |
+| **Frontera de rollback** | Borrar el archivo de test; no toca producción |
+
+**Dos colecciones del mismo org, que es lo que hace al test capaz de fallar.** Con dos orgs filtra RLS
+y el `WHERE collection_id` se podría borrar con todo en verde.
+
+**Mutantes (backup por `cp`, hash verificado antes y después — `69a24c1c…` el repositorio,
+`fc31e03a…` el router, idénticos al revertir):**
+
+| # | Mutante | Cómo murió | rc |
+|---|---|---|---|
+| M1 | el filtro por colección se neutraliza (`WHERE (collection_id = … OR TRUE)`) | `AssertionError: the two events of this collection must be there`, `assert 3 == 2` — vino `ajeno-1`, el evento del vecino | 1 |
+| M2 | `Depends(require())` → `Depends(get_current_claims)` (autenticación sin RBAC) | `AssertionError: assert 200 == 403`, y el cuerpo trae `ajeno-1` | 1 |
+
+**M1 murió primero por el motivo equivocado y hubo que rehacerlo.** La primera versión borraba el
+predicado entero (`WHERE TRUE`), y asyncpg reventó con `IndeterminateDatatypeError: could not
+determine data type of parameter $1` ⇒ **500**, no la fuga que el test persigue. Un mutante que muere
+por un error de tipo prueba exactamente nada; la versión final **conserva el parámetro tipado** y
+sólo neutraliza el filtro.
+
+### 5.4 — Cursor malformado: 422, nunca la página 1
+
+| | |
+|---|---|
+| **Comando dirigido** | `uv run pytest tests/unit/test_drive_sync_events_endpoint.py -q --no-cov` |
+| **RED observado** | `EXIT=1` — `ImportError: cannot import name 'get_drive_sync_event_log'` (el test no podía ni construir el cliente) |
+| **GREEN** | `EXIT=0` — `10 passed` |
+| **Runtime harness** | **N/A justificado**: la decisión es del handler y el doble del puerto es lo que permite afirmar que **no hubo consulta**. La ruta real con cursor válido está cubierta en 5.2 (integración) |
+| **Frontera de rollback** | `_decoded` en el router es la única función involucrada |
+
+**Tres aserciones, y la del medio es la que importa**: (1) 422 **y el cuerpo nombra el cursor**, no
+`limit`; (2) `log.calls == []` — no se produjo ningún listado, que es lo que distingue "422" de
+"degradó a la primera página y algo más falló"; (3) el **mismo** pedido con un cursor bien formado
+contesta 200. El cursor llega al puerto como `EventCursor` tipado
+(`test_the_cursor_reaches_the_port_decoded_and_never_as_text`), así que no queda cadena que
+interpolar.
+
+### 5.5 — Sin total y sin configuración de credencial
+
+| | |
+|---|---|
+| **Comando dirigido** | `uv run pytest tests/unit/test_drive_sync_events_endpoint.py -q --no-cov` |
+| **GREEN** | `EXIT=0` — `10 passed` |
+| **Runtime harness** | **N/A justificado**: es la **forma** del cuerpo, y el doble permite inyectar un evento de fallo con diagnóstico. El cuerpo real está asertado igual en 5.2/5.3 (integración) |
+| **Frontera de rollback** | `DriveSyncEventPageResponse` / `DriveSyncEventOut` en `api/schemas/` |
+
+**Por qué no es vacuo**: el conjunto de claves está asertado **cerrado** (top-level exactamente
+`{events, next_cursor}`; evento exactamente 10 campos), así que agregar `total`, `estimated_total` o
+cualquier otro campo lo pone rojo. Además hay un barrido **recursivo** por nombre de clave contra
+`total|count|estimate|rows`, para que un estimado con otro nombre tampoco pase.
+
+### 5.6 — El guardrail cubre la ruta, corrido y no asumido
+
+| | |
+|---|---|
+| **Comando dirigido** | `uv run pytest "tests/unit/test_require_dependency.py::test_no_protected_endpoint_allows_optional_project_id" -v --no-cov` |
+| **Resultado** | `RC=0` — `1 passed in 4.75s`, sin ningún cambio en el guardrail |
+| **Verificación extra** | un script leyó el conjunto que el guardrail escanea: `routes total: 45`, `protected (scanned set): 39`, y sobre la ruta nueva `_is_protected=True`, `_uses_require=True`, `_requires_collection_id=True`, `in the scanned set: True` |
+| **Frontera de rollback** | ninguna: no se tocó el guardrail |
+
+**Por qué la verificación extra**: un guardrail verde es compatible con que la ruta nueva le sea
+**invisible** — el conjunto escaneado se deriva de `_is_protected`, así que una ruta que no ve no
+aparece como ofensora, aparece como ausente. Verde más membresía impresa es lo que cierra esa puerta.
+
+## Gates de este lote
+
+| Gate | Resultado |
+|---|---|
+| `uv run ruff check .` | `0` — All checks passed |
+| `uv run ruff format --check .` | `0` — 440 files already formatted |
+| `uv run mypy src` | `0` — no issues found in 201 source files |
+| `uv run lint-imports` | `0` — 3 contracts kept, 0 broken |
+| Set dirigido unit | `RC=0` — `113 passed` (`test_drive_sync_events_endpoint`, `test_require_dependency`, `test_destructive_route_authorization`, `test_endpoint_schemas`, `test_list_sources_endpoint`, `test_claims_are_not_an_authorization_input`) |
+| Set dirigido integración | `RC=0` — `40 passed, 0 skipped` (`test_drive_sync_events_api`, `test_openapi_contract`, `test_api_endpoints`, `test_drive_sync_event_log_listing`) con `KB_REQUIRE_INTEGRATION=1` |
+| Guards transversales del frontend | **N/A declarado**: este lote no toca un solo archivo de `apps/frontend` (verificado en `git status`). Van en el clúster 6, que es el que escribe pantalla |
+| Suite completa | **NO corrida**: va una sola vez por cambio, en el clúster 8 |
+
+## Desviaciones y contradicciones — declaradas, no resueltas en silencio
+
+1. **`test_openapi_exposes_no_manual_sync_trigger_endpoint` se volvió rojo con la ruta nueva, y hubo
+   que acotarlo.** Barría por **substring de la ruta** cualquier path bajo `sources`/`collections`
+   que contuviera `sync`, **sin mirar el método**, así que
+   `GET /collections/{id}/drive-sync-events` —solo lectura, exigida normativamente por el mismo
+   corpus de specs— lo ponía rojo **sin disparar nada**. El requirement que verifica
+   (`openspec/specs/api-endpoints`, escenario "no existe endpoint de disparo de sync") habla de
+   **disparar**. Se acotó a métodos mutantes (`POST/PUT/PATCH/DELETE`) con la razón escrita en el
+   docstring, y se le agregó una aserción de **no vacuidad** (el barrido tiene que seguir alcanzando
+   la ruta). Contraprueba: agregar `get` al conjunto de métodos lo devuelve a rojo con el mensaje
+   original, o sea que sigue detectando por método. **Es un test de otro ciclo tocado por éste, y el
+   orquestador debería mirarlo.**
+
+2. **El techo de página no sigue al entorno.** `PAGE_SIZE_MAX` sale del *default* declarado en
+   `Settings`, no de `get_settings()`. Bajar `DRIVE_SYNC_EVENT_PAGE_MAX` por variable de entorno no
+   aprieta el 422. Tres razones y una consecuencia, escritas en el docstring del módulo: una
+   restricción de Pydantic se fija al definir la clase; leer el entorno al importar haría que la
+   **forma de la API** dependa de quién importó primero; y el default del campo es la única fuente
+   que no puede derivar en código. Si el techo tiene que ser configurable de verdad, es un chequeo
+   en el handler y una unidad de trabajo aparte.
+
+3. **`DriveSyncEventsQuery` usa `Query()` model de FastAPI (0.136), que es la primera del repo.**
+   Ningún otro router declara sus query params como modelo Pydantic. Se eligió así porque el techo y
+   el default quedan **en el módulo de schemas**, que es lo que pide la tarea 5.1, y porque
+   `extra="forbid"` hace que un parámetro mal escrito sea 422 en vez de ignorado en silencio.
+
+4. **El filtro por `file_id` está cableado en el endpoint pero su test vive en el clúster 3.**
+   `test_drive_sync_events_can_be_filtered_by_file_id` ya existe a nivel repositorio
+   (`test_drive_sync_event_log_listing.py:465`). Sobre el cable, lo único que se asserta acá es que
+   el parámetro **llega al puerto** (`test_the_cursor_reaches_the_port_decoded_and_never_as_text`).
+   El escenario del spec queda cubierto por los dos juntos; no hay test de integración del filtro
+   **por HTTP**, y se dice para que no se lea de más.
+
+5. **`test_the_listing_route_is_collection_scoped_and_not_bare` duplica a propósito lo que el
+   guardrail ya mira.** Es el mismo criterio con el que `test_list_sources_endpoint.py` tiene su
+   propia copia: si alguien aplana la ruta, el rojo aparece **donde está el cambio** y no sólo en el
+   archivo del guardrail.
+
+## Lo que este lote no verifica
+
+- **La pantalla no existe todavía**: el hook, la tabla y la entrada de menú son el clúster 6.
+- **El docstring rancio de `lib/pagination.ts`** —que afirma que ningún endpoint está paginado, y
+  que este endpoint vuelve falso— es la tarea **7.3**, no ésta. Queda **vivo y falso** hasta que el
+  clúster 7 lo toque; el spec ya lo declara como MUST del mismo ciclo.
+- **`drive_sync_event_log_enabled` no apaga la LECTURA.** La palanca del clúster 4 apaga la
+  escritura; un despliegue con la bitácora apagada sirve una lista vacía, no un 404. No lo pide
+  ninguna tarea, se dice porque es la pregunta natural.
+
+## Estado
+
+**6 de 6 unidades del clúster 5 completas.** Checkpoint del orquestador: el clúster 5 dependía de 3
+y de 4, y desbloquea al 6 (la pantalla ya tiene qué consumir).
