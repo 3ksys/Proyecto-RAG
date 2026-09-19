@@ -55,7 +55,11 @@ from mobeats_kb.application.services.drive_file_transitions import (
     should_lift,
     should_suspend,
 )
-from mobeats_kb.application.services.drive_sync_events import EVENT_SEVERITY
+from mobeats_kb.application.services.drive_sync_events import (
+    EVENT_SEVERITY,
+    REMOVAL_DIAGNOSTICS,
+    TRASHED_DIAGNOSTIC,
+)
 from mobeats_kb.application.services.source_naming import suggest_available_name
 from mobeats_kb.application.services.upload_policy import (
     build_raw_storage_key,
@@ -1917,7 +1921,10 @@ class SyncDriveCorpusUseCase:
                     collection_id=existing.collection_id,
                     file_id=existing.file_id,
                     source_id=existing.source_id,
-                    message="el archivo esta en la papelera de Drive",
+                    # Copy fija y declarada en el mismo modulo que la de los tres
+                    # veredictos: esta rama NUNCA publico texto de Drive, pero
+                    # dejarla suelta dejaba la copia publicada en dos lugares.
+                    message=TRASHED_DIAGNOSTIC,
                 )
             )
             await self._repository.upsert_file_state(replace(existing, state=REMOVED_STATE))
@@ -1943,6 +1950,14 @@ class SyncDriveCorpusUseCase:
             # sends it to the back on its own — the file is still retried, just
             # when its turn comes round, and no attempt counter or migration is
             # needed to get there.
+            # THE MESSAGE IS THE CLOSED-SET DIAGNOSTIC, NEVER `str(error)`. The
+            # typed Drive error carries up to 300 bytes VERBATIM of Google's
+            # response body (`HttpDriveAdapter._translate`), and this field is
+            # published with no transformation to any caller that has the
+            # collection in its resolved set -- no named permission, no admin
+            # role. `REMOVAL_DIAGNOSTICS` carries the full reasoning; the raw
+            # error goes to the `logger.warning` below, which is where an
+            # operator debugging one file already looks.
             await self._emit(
                 self._event(
                     "undetermined",
@@ -1950,7 +1965,7 @@ class SyncDriveCorpusUseCase:
                     collection_id=existing.collection_id,
                     file_id=existing.file_id,
                     source_id=existing.source_id,
-                    message=str(error),
+                    message=REMOVAL_DIAGNOSTICS["undetermined"],
                 )
             )
             await self._repository.touch_file_state(
@@ -1977,14 +1992,24 @@ class SyncDriveCorpusUseCase:
             # instead of being emitted by three separate call sites. The design
             # table lined 7 codes up against 6 symbols and was off by one row;
             # the tree says the removal family lives in this `def`.
+            code = "removed_in_drive" if verdict.cuts_content else "access_lost"
+            # LOGGED, NOT PUBLISHED, same as the branch above: `str(error)`
+            # carries Google's response body verbatim and `message` reaches
+            # every caller scoped to the collection.
+            logger.warning(
+                "drive_sync_removed_verdict: %s para file_id=%s — %s",
+                code,
+                existing.file_id,
+                error,
+            )
             await self._emit(
                 self._event(
-                    "removed_in_drive" if verdict.cuts_content else "access_lost",
+                    code,
                     existing.org_id,
                     collection_id=existing.collection_id,
                     file_id=existing.file_id,
                     source_id=existing.source_id,
-                    message=str(error),
+                    message=REMOVAL_DIAGNOSTICS[code],
                 )
             )
             await self._repository.upsert_file_state(replace(existing, state=verdict.next_state))

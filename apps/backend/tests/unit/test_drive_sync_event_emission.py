@@ -39,6 +39,7 @@ from mobeats_kb.application.services import drive_file_transitions
 from mobeats_kb.application.services.drive_sync_events import (
     EVENT_PAYLOAD_KEYS,
     EVENT_SEVERITY,
+    REMOVAL_DIAGNOSTICS,
 )
 from mobeats_kb.ports.drive_port import (
     ChangePage,
@@ -1184,3 +1185,81 @@ async def test_disabled_event_log_writes_no_rows_and_the_run_still_succeeds() ->
 
     assert (apagado.drained, apagado.dispatched) == (prendido.drained, prendido.dispatched)
     assert prendido.events_emitted > 0
+
+
+# --------------------------------------------------------------------------- #
+# Correccion del review, U5 — el cuerpo de error de Google NO se publica
+# --------------------------------------------------------------------------- #
+
+#: Lo que `HttpDriveAdapter._translate` mete en el mensaje del error tipado:
+#: `body = response.text[:300]`, o sea hasta 300 bytes VERBATIM del cuerpo que
+#: contesto Google. Lo unico que carga el hallazgo es ese cuerpo — el `path` es
+#: `/files/{file_id}` y `file_id` YA es una columna publicada del evento.
+_CUERPO_DE_GOOGLE = '{"error":{"code":403,"message":"The user does not have sufficient permissions for file X. Ask the domain admin sre-interno@cliente.example to grant access","errors":[{"reason":"insufficientFilePermissions"}]}}'
+
+
+@pytest.mark.asyncio
+async def test_the_removal_family_publishes_a_closed_set_and_never_googles_body() -> None:
+    """El endpoint publicaba `message` sin transformacion ninguna.
+
+    Alcance del hallazgo, ya acotado por el refutador: cualquier llamante con la
+    coleccion en su set resuelto, sin permiso nombrado ni rol de administrador.
+    El unico truncado en el camino es a 2000 caracteres, SIETE veces mayor que
+    los 300 que ya vienen, asi que no recorta nada.
+
+    El molde correcto esta en el repo: el listado de fuentes hermano mapea el
+    diagnostico crudo a un CONJUNTO CERRADO y nunca publica el texto. No hace
+    falta saber que trae el cuerpo de Google para arreglarlo: clasificar en vez
+    de publicar es correcto en los dos casos.
+
+    Los tres veredictos se corren juntos —y no uno por test— por el mismo motivo
+    que el test de arriba: separados dejarian vivo al mutante que publica el
+    cuerpo en una sola de las tres ramas.
+    """
+    casos = [
+        (
+            DriveNotFound(f"Drive returned 404 for /files/f1: {_CUERPO_DE_GOOGLE}"),
+            "removed_in_drive",
+        ),
+        (
+            DriveAccessDenied(f"Drive returned 403 for /files/f1: {_CUERPO_DE_GOOGLE}"),
+            "access_lost",
+        ),
+        (
+            DriveUnavailable(f"Drive returned 503 for /files/f1: {_CUERPO_DE_GOOGLE}"),
+            "undetermined",
+        ),
+    ]
+    for error, esperado in casos:
+        repository = FakeSyncRepository()
+        seed_cursor(repository)
+        seed_linked_folder(repository)
+        writer = FakeSourceWriter()
+        _ingested(repository, writer)
+        drive = FakeDrive(pages=_removed_feed())
+        drive.errors["f1"] = error
+
+        log = FakeEventLog()
+        await build_use_case(drive=drive, repository=repository, writer=writer, event_log=log).run(
+            ORG, DRIVE
+        )
+
+        (evento,) = log.of(esperado)
+        assert evento.message is not None
+        assert evento.message in set(REMOVAL_DIAGNOSTICS.values()), (
+            f"{esperado} publico un mensaje fuera del conjunto cerrado: {evento.message!r}"
+        )
+        # Las dos mitades: ni el cuerpo entero ni ningun pedazo reconocible de el.
+        assert _CUERPO_DE_GOOGLE not in evento.message
+        assert "sre-interno@cliente.example" not in evento.message
+        assert "insufficientFilePermissions" not in evento.message
+
+
+def test_the_removal_diagnostics_cover_exactly_their_three_codes() -> None:
+    """El conjunto es CERRADO, y por igualdad: un codigo agregado sin su
+    diagnostico levantaria `KeyError` en produccion, y uno de mas seria copy
+    muerto."""
+    assert set(REMOVAL_DIAGNOSTICS) == {"removed_in_drive", "access_lost", "undetermined"}
+    for code, texto in REMOVAL_DIAGNOSTICS.items():
+        assert code in EVENT_SEVERITY, code
+        assert texto and len(texto) <= 200, (code, len(texto))

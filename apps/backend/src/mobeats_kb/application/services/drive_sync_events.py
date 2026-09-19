@@ -121,6 +121,46 @@ EVENT_SEVERITY: dict[str, Severity] = {
     "chunks_purged": "info",
 }
 
+#: THE CLOSED SET OF DIAGNOSTICS OF THE REMOVAL FAMILY, and why the message of
+#: those three codes is NOT `str(error)`.
+#:
+#: `HttpDriveAdapter._translate` builds every typed Drive error as
+#: `f"... {body}"` with `body = response.text[:300]` -- up to 300 bytes
+#: VERBATIM of whatever Google answered. Those three codes are the only ones
+#: whose message came from a Drive error, and the endpoint publishes `message`
+#: with NO transformation whatsoever to any caller that has the collection in
+#: its resolved set: no named permission, no admin role. The only truncation
+#: anywhere in that path is to 2000 characters, seven times larger than the 300
+#: that already arrive, so it cuts nothing.
+#:
+#: The mould is `api/routers/sources.py`, which maps a raw diagnostic onto a
+#: CLOSED set (`orphaned`, `drive_fetch_failed`, ..., `unknown`) and never
+#: publishes the text. Note that KNOWING what Google's body contains is not
+#: required to make this call: classifying instead of publishing is right
+#: whether or not it happens to carry anything sensitive today -- and nothing
+#: stops Google from putting a mailbox, an internal group or a quota detail in
+#: it tomorrow.
+#:
+#: The full error is NOT lost: it goes to the server log at the emission site,
+#: which is where an operator debugging one file already looks.
+#:
+#: Keyed by CODE and not by exception type, because the code is already derived
+#: from the verdict in `_apply_removed_verdict`: one derivation, not two that
+#: can drift.
+REMOVAL_DIAGNOSTICS: dict[str, str] = {
+    "removed_in_drive": "Drive ya no encuentra el archivo.",
+    "access_lost": "Drive nego el acceso al archivo.",
+    "undetermined": (
+        "Drive no contesto de forma concluyente; la decision queda para la corrida siguiente."
+    ),
+}
+
+#: The OTHER published diagnostic of `removed_in_drive`: the trashed branch,
+#: which writes `REMOVED_STATE` on its own without going through the verdict.
+#: It never carried Drive text, so it is not part of the finding -- it lives
+#: here so that ALL published copy of this family has one home.
+TRASHED_DIAGNOSTIC: str = "El archivo esta en la papelera de Drive."
+
 #: The payload keys each code MAY carry, and NOTHING ELSE (spec:
 #: "el payload MUST limitarse a claves declaradas por código").
 #:

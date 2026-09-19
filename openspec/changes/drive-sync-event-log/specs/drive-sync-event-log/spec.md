@@ -330,6 +330,37 @@ Lo que la hace sostenible es normativo:
 4. La tabla MUST quedar **particionable después** (todo índice de listado incluye el eje cronológico),
    y **MUST NOT** particionarse en este ciclo.
 
+**EL `message` DE LA FAMILIA DE BAJA MUST SALIR DE UN CONJUNTO CERRADO**, nunca de `str(error)`.
+
+`HttpDriveAdapter._translate` arma cada error tipado de Drive con `body = response.text[:300]`, o
+sea hasta **300 bytes verbatim del cuerpo que contestó Google**, y el endpoint publica `message`
+**sin transformación ninguna** —verificado: `DriveSyncEventOut.from_record` hace
+`message=record.message`— a cualquier llamante que tenga la colección en su set resuelto: **sin
+permiso nombrado y sin rol de administrador**. El único recorte del camino es a 2000 caracteres,
+siete veces mayor que los 300 que ya vienen, así que no recorta nada.
+
+Alcanza a los tres códigos cuyo mensaje venía de un error de Drive: `removed_in_drive` (sólo por la
+vía del veredicto; la rama de papelera siempre publicó copy fija), `access_lost` y `undetermined`.
+
+El molde es el listado de fuentes hermano, que mapea el diagnóstico crudo a un conjunto cerrado y
+**nunca** publica el texto. **No hace falta saber qué trae el cuerpo de Google para exigir esto**:
+clasificar en vez de publicar es correcto en los dos casos, y nada impide que mañana traiga una
+casilla, un grupo interno o un detalle de cuota.
+
+El error completo **MUST** seguir yendo al log del servidor, que es donde mira un operador que
+depura un archivo.
+
+#### Scenario: la familia de baja publica un conjunto cerrado y nunca el cuerpo de Google
+
+- **GIVEN** un error de Drive cuyo mensaje lleva el cuerpo de respuesta de Google
+- **WHEN** el motor resuelve el veredicto de baja
+- **THEN** el `message` del evento es uno del conjunto cerrado, y no contiene ningún fragmento del
+  cuerpo
+- _Verificación pytest:_ `test_the_removal_family_publishes_a_closed_set_and_never_googles_body`
+  (los tres veredictos en un solo test, porque separados dejarían vivo al mutante que publica el
+  cuerpo en una sola de las tres ramas) y
+  `test_the_removal_diagnostics_cover_exactly_their_three_codes`
+
 #### Scenario: un mensaje largo se guarda truncado, no completo
 
 - **GIVEN** un fallo cuyo mensaje excede el máximo declarado

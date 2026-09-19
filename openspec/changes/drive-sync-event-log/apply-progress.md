@@ -1943,3 +1943,99 @@ se habría leído como si midiera otra cosa.
 Una propiedad pública en el motor, un método en el protocolo del runtime más su implementación, seis
 líneas en las filas de fallo y tres claves en el resumen. Revertir el commit devuelve el contador a
 cero y la señal a no tener consumidor, sin tocar U1–U3.
+## U5 — El cuerpo de error de Google se publicaba verbatim
+
+**El enunciado que sobrevivió a la refutación.** El endpoint publica, en `message` y sin
+transformación, hasta **300 bytes verbatim del cuerpo de error de Google** para tres caminos: 404
+(`removed_in_drive`, **sólo** vía `_apply_removed_verdict`), 403 (`access_lost`) y todo lo demás
+incluido 401 y 5xx (`undetermined`). Alcance: cualquier llamante con la colección en su set
+resuelto, **sin permiso nombrado y sin rol de administrador**.
+
+Lo único que carga el hallazgo es `body = response.text[:300]` (`http_drive_adapter.py:198`). La
+mención de "ruta interna de la API de Drive" está **acotada a la baja por el refutador y no se
+vuelve a agrandar**: el `path` es `/files/{file_id}` y `file_id` **ya es una columna publicada del
+evento**.
+
+**Se re-verificó lo que el refutador afirmó**, porque de eso dependía el alcance: no hay
+transformación entre el emisor y la respuesta — `DriveSyncEventOut.from_record` hace
+`message=record.message`, línea por línea. El único truncado es a 2000 caracteres, siete veces mayor
+que los 300 que ya vienen, así que no recorta nada.
+
+### Lo que se hizo
+
+Se siguió el molde del listado de fuentes hermano (`api/routers/sources.py`), que mapea el
+diagnóstico crudo a un **conjunto cerrado** y nunca publica el texto:
+
+- `REMOVAL_DIAGNOSTICS` en `application/services/drive_sync_events.py` —el módulo que ya es dueño
+  del vocabulario cerrado—, con una entrada por código. Va **keyed por código y no por tipo de
+  excepción** porque el código ya se deriva del veredicto en `_apply_removed_verdict`: una
+  derivación, no dos que puedan divergir.
+- El error completo **no se pierde**: va al `logger.warning` de la sede, que es donde mira un
+  operador que depura un archivo. La rama `undetermined` ya lo hacía; se agregó la del veredicto,
+  que no tenía ninguna línea de log.
+- `TRASHED_DIAGNOSTIC` mudó al mismo módulo la única copy publicada que quedaba suelta. Esa rama
+  **nunca** publicó texto de Drive —no es parte del hallazgo— pero dejarla en el archivo del motor
+  dejaba la copy publicada de esta familia en dos lugares.
+
+**No hizo falta saber qué trae el cuerpo de Google**, y se dice a propósito: clasificar en vez de
+publicar es correcto en los dos casos, y nada impide que mañana traiga una casilla, un grupo interno
+o un detalle de cuota.
+
+### RED observado
+
+```
+uv run pytest tests/unit/test_drive_sync_event_emission.py -q --no-cov \
+  -k "googles_body or diagnostics_cover"
+```
+
+`RC=1` — y el propio mensaje de fallo muestra la fuga:
+
+```
+AssertionError: removed_in_drive publico un mensaje fuera del conjunto cerrado:
+'Drive returned 404 for /files/f1: {"error":{"code":403,"message":"The user does not have
+sufficient permissions for file X. Ask the domain admin sre-interno@cliente.example to grant
+access","errors":[{"reason":"insufficientFilePermissions"}]}}'
+```
+
+Una corrida previa dio `RC=2` (`ImportError` del conjunto todavía inexistente) y **no se cuenta**:
+un error de colección no prueba nada. Se definió primero el dato —el conjunto cerrado— y recién ahí
+el RED es de contenido, contra la sede de emisión sin tocar.
+
+### GREEN — comando dirigido y resultado exacto
+
+```
+KB_REQUIRE_INTEGRATION=1 uv run pytest tests/unit/test_drive_sync_event_emission.py \
+  tests/unit/test_sync_drive_corpus.py tests/unit/test_drive_file_state_machine.py \
+  tests/integration/test_drive_sync_events_api.py \
+  tests/integration/test_drive_sync_event_rollback.py -q --no-cov
+```
+
+`RC=0` — **111 passed, 0 skipped**. Gates: `ruff check` 0, `ruff format --check` 0, `mypy` 0.
+
+### Evidencia de runtime
+
+Las dos suites de integración de arriba (endpoint y rollback, contra Postgres real) corren el camino
+completo del evento: emisión, `INSERT`, lectura por el rol de aplicación y proyección al wire.
+
+**La frontera publicada es el emisor, y eso está verificado y no supuesto**: la proyección al wire
+es `message=record.message`, un pase directo sin una sola transformación. Por eso una aserción en la
+sede de emisión es una aserción sobre lo que ve el llamante.
+
+### Mutación
+
+| # | Mutante | Resultado |
+|---|---|---|
+| M1 | La rama del veredicto vuelve a `message=str(error)` | **muere** — 1 failed |
+| M2 | La rama `undetermined` vuelve a `message=str(error)` | **muere** — 1 failed |
+| M3 | El código se fija en `access_lost` (se pierde la derivación del veredicto) | **muere** — 2 failed, incluido el test de los tres veredictos |
+
+### Frontera de rollback
+
+Un `dict` y una constante nuevos en el módulo de vocabulario, tres literales cambiados en
+`_apply_removed_verdict` más una línea de log, y un test. Revertir el commit reintroduce la
+publicación verbatim y nada más; no toca U1–U4.
+
+### Barrido de referencias después de la acción, sin `head`
+
+El literal de la rama de papelera cambió de lugar. `grep -rn "papelera de Drive"` sobre `apps/`,
+`openspec/` y `docs/` devuelve **una sola** línea: la definición nueva. Ninguna cita colgada.
