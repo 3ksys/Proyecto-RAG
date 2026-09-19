@@ -170,6 +170,7 @@ from mobeats_kb.api.routers import (  # noqa: E402
     areas,
     auth,
     conversations,
+    drive_sync_events,
     generate,
     identity,
     personal_projects,
@@ -207,6 +208,18 @@ app.include_router(
 app.include_router(
     query.router,
     tags=["query"],
+)
+# drive-sync-event-log, D4/D10/D12: GET /collections/{id}/drive-sync-events — la
+# bitacora de sincronizacion de Drive, SOLO LECTURA. Anidada bajo la coleccion y
+# NO bare, que es la condicion bajo la cual el guardrail
+# `test_no_protected_endpoint_allows_optional_project_id` la cubre; gateada con
+# `require()` sin permiso nombrado, el mismo alcance que el listado de fuentes
+# (D12: la gestion de fuentes no tiene clave de permiso, y pedirle mas a la
+# bitacora seria mas estricto que la pantalla que ya muestra los mismos nombres
+# de archivo). Escribe el MOTOR, nunca la API.
+app.include_router(
+    drive_sync_events.router,
+    tags=["drive-sync-events"],
 )
 # conversation-domain-backend + conversation-hard-delete + A3: the five
 # per-person conversation routes. FLAT, not nested under any collection

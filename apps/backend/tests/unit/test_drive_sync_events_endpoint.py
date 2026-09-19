@@ -1,0 +1,458 @@
+"""Unit tests: the read endpoint of the Drive sync log and its schemas.
+
+``drive-sync-event-log``, cluster 5 (units **5.1**, **5.2**, **5.4** and **5.5**).
+Design **D4** (keyset pagination, opaque cursor, no total) and **D12** (RBAC:
+collection scope with NO named permission). Spec: ``api-endpoints``
+§``get-bitacora-de-sincronizacion-por-coleccion-paginada-por-keyset``.
+
+WHAT IS A UNIT TEST HERE AND WHAT IS NOT
+-----------------------------------------
+Everything the ROUTER decides lives here, behind a fake
+``DriveSyncEventLogPort``: the page-size ceiling, the 422 of a malformed cursor,
+the shape of the body, and the fact that the cursor reaches the port DECODED.
+None of those needs a server.
+
+What does need one is in ``tests/integration/test_drive_sync_events_api.py``:
+the first real keyset page and the collection scope, because the ``WHERE`` that
+scopes it lives in SQL and a double would answer whatever it was told to.
+
+THE TRAP THIS FILE IS WRITTEN AGAINST
+--------------------------------------
+A "malformed cursor returns 422" test passes for at least three reasons that
+have nothing to do with the cursor: a Pydantic 422 over ``limit``, a 404 for a
+collection that does not exist, a 403 from authorization. So every 422 assertion
+below ALSO asserts the body, and the malformed-cursor test asserts that the very
+same request with a WELL-FORMED cursor answers 200 — which is what makes the
+red attributable to the cursor and to nothing else.
+
+Strict TDD: written BEFORE ``api/schemas/drive_sync_events.py`` and
+``api/routers/drive_sync_events.py`` existed (RED -> GREEN).
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from mobeats_kb.api.dependencies.rbac import get_rbac_service
+from mobeats_kb.api.schemas.drive_sync_events import PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX
+from mobeats_kb.api.settings import get_settings
+from mobeats_kb.application.services.rbac import RbacService
+from mobeats_kb.ports.drive_sync_event_log_port import (
+    DriveSyncEventLogPort,
+    DriveSyncEventPage,
+    DriveSyncEventRecord,
+    EventCursor,
+    encode_cursor,
+)
+from tests.conftest import make_auth_override, make_claims
+
+_ORG_ID = str(uuid.uuid4())
+_COLLECTION_ID = str(uuid.uuid4())
+_BEARER = {"Authorization": "Bearer test-token"}
+
+#: Anything whose NAME claims to count rows. Deliberately broader than the
+#: literal "total" the spec forbids: an estimate published as ``approx_rows`` is
+#: the same lie under another name.
+_COUNTING_NAME = re.compile(r"total|count|estimate|estimated|rows", re.IGNORECASE)
+
+
+def _looks_like_a_count(key: str) -> bool:
+    return bool(_COUNTING_NAME.search(key))
+
+
+def _all_keys(node: Any) -> list[str]:
+    """Every key of a nested JSON body, so a count cannot hide one level down."""
+    if isinstance(node, dict):
+        keys: list[str] = []
+        for key, value in node.items():
+            keys.append(key)
+            keys.extend(_all_keys(value))
+        return keys
+    if isinstance(node, list):
+        return [key for item in node for key in _all_keys(item)]
+    return []
+
+
+# ---------------------------------------------------------------------------
+# 5.1 — the schemas: default 50, hard ceiling 200, both validated by Pydantic
+# ---------------------------------------------------------------------------
+
+
+def test_drive_sync_events_query_defaults_to_the_configured_page_size() -> None:
+    """An absent ``limit`` is the configured default, not an arbitrary literal.
+
+    The bound is read from ``Settings``' own field default rather than written
+    again here: two copies of "50" is how the schema and the configuration drift
+    apart with every test still green.
+    """
+    from mobeats_kb.api.schemas.drive_sync_events import (
+        PAGE_SIZE_DEFAULT,
+        DriveSyncEventsQuery,
+    )
+    from mobeats_kb.api.settings import Settings
+
+    assert PAGE_SIZE_DEFAULT == Settings.model_fields["drive_sync_event_page_size"].default
+    assert DriveSyncEventsQuery().limit == PAGE_SIZE_DEFAULT
+
+
+def test_drive_sync_events_query_rejects_a_page_over_the_ceiling() -> None:
+    """The ceiling is REFUSED, never silently clamped.
+
+    Clamping would answer a request nobody made and report success, which is the
+    same family of defect as degrading a malformed cursor to "from the
+    beginning" (D4).
+    """
+    from mobeats_kb.api.schemas.drive_sync_events import (
+        PAGE_SIZE_MAX,
+        DriveSyncEventsQuery,
+    )
+    from mobeats_kb.api.settings import Settings
+
+    assert PAGE_SIZE_MAX == Settings.model_fields["drive_sync_event_page_max"].default
+
+    DriveSyncEventsQuery(limit=PAGE_SIZE_MAX)  # the ceiling itself is legal
+
+    with pytest.raises(ValidationError):
+        DriveSyncEventsQuery(limit=PAGE_SIZE_MAX + 1)
+    with pytest.raises(ValidationError):
+        DriveSyncEventsQuery(limit=0)
+
+
+def test_drive_sync_event_severity_is_the_literal_the_service_owns() -> None:
+    """The schema RE-EXPORTS the vocabulary's ``Severity``; it does not restate it.
+
+    A second hand-written literal would be a fifth foot of the closed vocabulary
+    that nothing keeps in step with the other four (D2).
+    """
+    from mobeats_kb.api.schemas import drive_sync_events as schemas
+    from mobeats_kb.application.services.drive_sync_events import Severity
+
+    assert schemas.Severity is Severity
+
+
+# ---------------------------------------------------------------------------
+# The fake port: the API READS and nothing else (D10)
+# ---------------------------------------------------------------------------
+
+
+class _RecordingEventLog(DriveSyncEventLogPort):
+    """Records every ``list_events`` call and REFUSES to write.
+
+    ``emit`` and ``record_run`` raise instead of returning: the log is the voice
+    of the engine and the API never writes to it (D10). A double that silently
+    accepted a write would let that invariant break without a red.
+    """
+
+    def __init__(self, page: DriveSyncEventPage) -> None:
+        self.page = page
+        self.calls: list[dict[str, Any]] = []
+
+    async def emit(self, events: Sequence[Any]) -> None:  # pragma: no cover - must never run
+        raise AssertionError("the API MUST NOT write to the log (D10)")
+
+    async def record_run(self, run: Any) -> None:  # pragma: no cover - must never run
+        raise AssertionError("the API MUST NOT write to the log (D10)")
+
+    async def list_events(
+        self,
+        *,
+        org_id: str,
+        collection_id: str,
+        limit: int,
+        before: EventCursor | None = None,
+        file_id: str | None = None,
+    ) -> DriveSyncEventPage:
+        self.calls.append(
+            {
+                "org_id": org_id,
+                "collection_id": collection_id,
+                "limit": limit,
+                "before": before,
+                "file_id": file_id,
+            }
+        )
+        return self.page
+
+
+def _record(**overrides: Any) -> DriveSyncEventRecord:
+    base: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "seq": 41,
+        "org_id": _ORG_ID,
+        "run_id": str(uuid.uuid4()),
+        "collection_id": _COLLECTION_ID,
+        "file_id": "file-acta",
+        "source_id": str(uuid.uuid4()),
+        "code": "ingested",
+        "severity": "info",
+        "occurred_at": datetime(2026, 9, 18, 12, 0, tzinfo=UTC),
+        "message": None,
+        "payload": {},
+    }
+    base.update(overrides)
+    return DriveSyncEventRecord(**base)
+
+
+def _page(*records: DriveSyncEventRecord, next_cursor: str | None = None) -> DriveSyncEventPage:
+    return DriveSyncEventPage(events=tuple(records), next_cursor=next_cursor)
+
+
+def _make_client(log: _RecordingEventLog) -> TestClient:
+    from mobeats_kb.api.dependencies import get_auth_port, get_drive_sync_event_log
+    from mobeats_kb.api.main import app
+
+    claims = make_claims(_ORG_ID, (_COLLECTION_ID,))
+    app.dependency_overrides[get_auth_port] = lambda: make_auth_override(claims)
+    app.dependency_overrides[get_rbac_service] = lambda: RbacService()
+    app.dependency_overrides[get_drive_sync_event_log] = lambda: log
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def _cleanup() -> None:
+    from mobeats_kb.api.main import app
+
+    app.dependency_overrides.clear()
+
+
+def _url(**query: Any) -> str:
+    suffix = "&".join(f"{k}={v}" for k, v in query.items())
+    base = f"/collections/{_COLLECTION_ID}/drive-sync-events"
+    return f"{base}?{suffix}" if suffix else base
+
+
+# ---------------------------------------------------------------------------
+# 5.1 over HTTP — the ceiling answers 422, and says which field
+# ---------------------------------------------------------------------------
+
+
+def test_drive_sync_events_page_size_is_capped() -> None:
+    """spec api-endpoints, scenario "el tamano de pagina tiene techo duro".
+
+    The body is asserted and not only the status: a 422 here is reachable from
+    the cursor, from an unknown query parameter and from the collection segment,
+    so a status-only assertion would pass for a reason this test does not name.
+    The same request at exactly the ceiling MUST answer 200, which is what makes
+    the red attributable to the ceiling.
+    """
+    log = _RecordingEventLog(_page(_record()))
+    client = _make_client(log)
+    try:
+        refused = client.get(_url(limit=PAGE_SIZE_MAX + 1), headers=_BEARER)
+        assert refused.status_code == 422, refused.text
+        assert "limit" in refused.text
+
+        # The listing was NOT attempted: refusing must happen before the query.
+        assert log.calls == []
+
+        allowed = client.get(_url(limit=PAGE_SIZE_MAX), headers=_BEARER)
+        assert allowed.status_code == 200, allowed.text
+        assert log.calls[-1]["limit"] == PAGE_SIZE_MAX
+    finally:
+        _cleanup()
+
+
+def test_drive_sync_events_default_page_size_reaches_the_port() -> None:
+    """An absent ``limit`` is the configured default, end to end."""
+    log = _RecordingEventLog(_page(_record()))
+    client = _make_client(log)
+    try:
+        response = client.get(_url(), headers=_BEARER)
+        assert response.status_code == 200, response.text
+        assert log.calls[-1]["limit"] == PAGE_SIZE_DEFAULT
+        assert log.calls[-1]["org_id"] == _ORG_ID
+        assert log.calls[-1]["collection_id"] == _COLLECTION_ID
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# 5.4 — a malformed cursor is 422, and the listing NEVER restarts
+# ---------------------------------------------------------------------------
+
+
+def test_malformed_cursor_returns_422_instead_of_restarting_the_listing() -> None:
+    """spec api-endpoints, scenario "un cursor malformado es 422".
+
+    THREE assertions, and the second is the one that matters. Degrading to "from
+    the beginning" answers page 40 with page 1 and reports success, so a test
+    that only checked the status would still pass if the handler swallowed the
+    error and returned the first page with some OTHER 422 in the way. Here:
+
+    1. the status is 422 AND the body names the cursor (not ``limit``, not a
+       collection, not authorization);
+    2. the port was never called, so no listing was produced at all;
+    3. the SAME request with a well-formed cursor answers 200 — which is what
+       proves the 422 came from the cursor value and not from the request shape.
+    """
+    log = _RecordingEventLog(_page(_record()))
+    client = _make_client(log)
+    try:
+        refused = client.get(_url(before="not-a-cursor!!"), headers=_BEARER)
+        assert refused.status_code == 422, refused.text
+        body = refused.json()
+        assert "cursor" in (str(body.get("detail", "")) + str(body.get("title", ""))).lower(), body
+        assert "limit" not in refused.text
+
+        assert log.calls == [], "a malformed cursor MUST NOT produce any listing"
+
+        well_formed = encode_cursor(
+            EventCursor(occurred_at=datetime(2026, 9, 18, 11, 0, tzinfo=UTC), seq=17)
+        )
+        accepted = client.get(_url(before=well_formed), headers=_BEARER)
+        assert accepted.status_code == 200, accepted.text
+        assert len(log.calls) == 1
+    finally:
+        _cleanup()
+
+
+def test_the_cursor_reaches_the_port_decoded_and_never_as_text() -> None:
+    """The cursor travels DECODED to the query layer, never as the raw string.
+
+    The opaque token is user input that ends in a ``WHERE``. What crosses the
+    port is the typed pair, so there is no string left for anybody downstream to
+    interpolate even by accident.
+    """
+    log = _RecordingEventLog(_page(_record()))
+    client = _make_client(log)
+    try:
+        instant = datetime(2026, 9, 18, 10, 30, tzinfo=UTC)
+        cursor = encode_cursor(EventCursor(occurred_at=instant, seq=99))
+        response = client.get(_url(before=cursor, file_id="file-acta"), headers=_BEARER)
+        assert response.status_code == 200, response.text
+
+        passed = log.calls[-1]["before"]
+        assert isinstance(passed, EventCursor)
+        assert passed.occurred_at == instant
+        assert passed.seq == 99
+        assert log.calls[-1]["file_id"] == "file-acta"
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# 5.5 — no total, and no credential configuration
+# ---------------------------------------------------------------------------
+
+
+def test_drive_sync_events_response_carries_no_total_count() -> None:
+    """spec api-endpoints, scenario "la respuesta no trae total".
+
+    Asserted as a CLOSED key set plus a recursive sweep for anything that smells
+    like a count. The closed set is what makes this able to fail: adding
+    ``total`` (or ``estimated_total``, or ``count``) to the response model turns
+    it red, which a "no key named total" check alone would not do for a
+    differently-named estimate.
+    """
+    log = _RecordingEventLog(_page(_record(), _record(), next_cursor="Y3Vyc29y"))
+    client = _make_client(log)
+    try:
+        response = client.get(_url(), headers=_BEARER)
+        assert response.status_code == 200, response.text
+        body = response.json()
+
+        assert set(body) == {"events", "next_cursor"}
+        assert body["next_cursor"] == "Y3Vyc29y"
+        assert len(body["events"]) == 2
+
+        offenders = [key for key in _all_keys(body) if _looks_like_a_count(key)]
+        assert offenders == [], f"the response MUST NOT carry a total: {offenders}"
+    finally:
+        _cleanup()
+
+
+def test_drive_sync_events_never_leak_credential_config() -> None:
+    """spec api-endpoints, scenario "el endpoint no filtra configuracion de la credencial".
+
+    The row handed to the endpoint carries a realistic failure diagnostic, and
+    the service-account configuration is read from the live settings. Two
+    assertions, for two different leaks:
+
+    - no credential configuration value appears anywhere in the body — nothing
+      pulls it into the response;
+    - the published field set of an event is exactly the closed set of
+      ``DriveSyncEventOut`` — so publishing one more fact is an edit to the
+      schema, never a value that arrived with the row.
+    """
+    log = _RecordingEventLog(
+        _page(
+            _record(
+                code="drive_fetch_failed",
+                severity="error",
+                message="drive refused the download for this file",
+                payload={"reason": "forbidden", "http_status": 403},
+            )
+        )
+    )
+    client = _make_client(log)
+    try:
+        response = client.get(_url(), headers=_BEARER)
+        assert response.status_code == 200, response.text
+        body = response.json()
+
+        settings = get_settings()
+        for configured in (
+            settings.drive_service_account_email,
+            settings.drive_wif_project_number,
+            settings.drive_wif_pool_id,
+            settings.drive_wif_provider_id,
+        ):
+            if configured:
+                assert configured not in response.text
+
+        for secret in ("client_secret", "private_key", "credential", "service_account"):
+            assert secret not in response.text.lower()
+
+        assert set(body["events"][0]) == {
+            "id",
+            "run_id",
+            "code",
+            "severity",
+            "occurred_at",
+            "collection_id",
+            "file_id",
+            "source_id",
+            "message",
+            "payload",
+        }
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# 5.2 — the route is collection-scoped, which is what the guardrail reads
+# ---------------------------------------------------------------------------
+
+
+def test_the_listing_route_is_collection_scoped_and_not_bare() -> None:
+    """D12: collection-scoped and NOT bare, guarded by ``require()``.
+
+    The condition the repo documents for
+    ``test_no_protected_endpoint_allows_optional_project_id`` to cover a route
+    for free is that ``{collection_id}`` is in its path. Asserted here
+    independently so a future refactor that flattened the route would go red
+    where the change is, not only in the guardrail file.
+    """
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.main import app
+
+    route = next(
+        (
+            r
+            for r in app.routes
+            if isinstance(r, APIRoute)
+            and r.path == "/collections/{collection_id}/drive-sync-events"
+            and "GET" in r.methods
+        ),
+        None,
+    )
+    assert route is not None, "the listing route is not registered in api/main.py"
+    assert route.methods == {"GET"}, "the log is read-only over HTTP (D10)"

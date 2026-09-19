@@ -848,12 +848,28 @@ def test_list_sources_sql_selects_no_credential_or_drive_config_key() -> None:
         assert forbidden not in sql, f"la query selecciona {forbidden!r}"
 
 
+#: Los verbos con los que se DISPARA algo. Un `GET` no dispara una sincronizacion
+#: por mas que su ruta diga `sync`: lee. La distincion importa desde
+#: drive-sync-event-log, que agrega `GET /collections/{id}/drive-sync-events`.
+_TRIGGERING_METHODS = frozenset({"post", "put", "patch", "delete"})
+
+
 def test_openapi_exposes_no_manual_sync_trigger_endpoint() -> None:
     """Este ciclo NO agrega ningun endpoint de disparo manual de sync.
 
     Decision del usuario, y el motor corre por cron. Un control de "sincronizar
     ahora" pertenece al nivel de CARPETA y queda fuera de alcance, asi que el
     barrido cubre `sources` y `collections` por igual.
+
+    ACOTADO A METODOS MUTANTES (drive-sync-event-log, clúster 5), y dicho aca
+    porque cambia lo que este test puede encontrar. El requirement que verifica
+    —spec api-endpoints, escenario "no existe endpoint de disparo de sync"—
+    habla de DISPARAR, y la version anterior barria por substring de la RUTA sin
+    mirar el metodo: `GET /collections/{id}/drive-sync-events`, que es la
+    bitacora de SOLO LECTURA que el mismo corpus de specs exige
+    (§get-bitacora-de-sincronizacion-por-coleccion-paginada-por-keyset), la hacia
+    roja sin disparar absolutamente nada. Un `POST .../sync` sigue siendo
+    ofensor, que es lo unico que el requirement prohibe.
     """
     from mobeats_kb.api.main import app
 
@@ -862,7 +878,21 @@ def test_openapi_exposes_no_manual_sync_trigger_endpoint() -> None:
         f"{method.upper()} {path}"
         for path, methods in paths.items()
         for method in methods
-        if ("sources" in path or "collections" in path)
+        if method.lower() in _TRIGGERING_METHODS
+        and ("sources" in path or "collections" in path)
         and any(word in path.lower() for word in ("sync", "resync", "refresh", "reingest"))
     ]
     assert triggers == [], f"aparecio un endpoint de disparo de sync: {triggers}"
+
+    # NO VACUIDAD: el barrido tiene que seguir ALCANZANDO rutas de sync bajo
+    # `collections`. Si un rename dejara cero rutas candidatas, la asercion de
+    # arriba pasaria por vacio y nadie se enteraria.
+    scanned = [
+        f"{method.upper()} {path}"
+        for path, methods in paths.items()
+        for method in methods
+        if ("sources" in path or "collections" in path) and "sync" in path.lower()
+    ]
+    assert "GET /collections/{collection_id}/drive-sync-events" in scanned, (
+        f"el barrido dejo de alcanzar la bitacora de sync; candidatas: {scanned}"
+    )

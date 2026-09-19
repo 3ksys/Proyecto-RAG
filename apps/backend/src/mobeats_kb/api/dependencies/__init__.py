@@ -115,17 +115,21 @@ from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import (
 )
 from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
 from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+from mobeats_kb.infrastructure.persistence.postgres.drive_sync_event_log_repository import (
+    PostgresDriveSyncEventLogRepository,
+)
 from mobeats_kb.infrastructure.persistence.postgres.identity_adapter import (
     PostgresIdentityAdapter,
 )
 from mobeats_kb.infrastructure.persistence.postgres.identity_session import (
     get_identity_sessionmaker,
 )
-from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+from mobeats_kb.infrastructure.persistence.postgres.session import get_engine, get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import AuthPort, Claims
 from mobeats_kb.ports.code_exchange_port import CodeExchangePort
 from mobeats_kb.ports.drive_port import DrivePort
+from mobeats_kb.ports.drive_sync_event_log_port import DriveSyncEventLogPort
 from mobeats_kb.ports.embedding_port import EmbeddingPort
 from mobeats_kb.ports.identity_port import IdentityResolverPort
 from mobeats_kb.ports.llm_port import LLMPort
@@ -627,3 +631,25 @@ def get_search_adapter() -> SearchPort:
         auth_mode=settings.opensearch_auth_mode,
         aws_region=settings.opensearch_aws_region,
     )
+
+
+@lru_cache(maxsize=1)
+def get_drive_sync_event_log() -> DriveSyncEventLogPort:
+    """Return the SINGLETON reader of the Drive sync log (drive-sync-event-log, D4/D10).
+
+    BUILT ON THE APP ENGINE, AND THAT IS THE AUTHORIZATION BOUNDARY
+    ----------------------------------------------------------------
+    ``mobeats_app`` holds only ``SELECT`` on the two log tables (migration
+    ``d3e4f5a6b7c8``): ``UPDATE``/``DELETE`` belong to nobody and ``INSERT``
+    only to ``mobeats_drive_sync``. So the object this returns CANNOT write
+    even if a future handler asked it to — append-only is a privilege, not a
+    convention (D10). The writer side of the same class lives in the worker,
+    constructed with the sweep engine.
+
+    Memoized for the same reason every other adapter here is: the engine owns a
+    connection pool, and one per request would open a pool per request.
+
+    Tests override this via
+    ``app.dependency_overrides[get_drive_sync_event_log]``.
+    """
+    return PostgresDriveSyncEventLogRepository(get_engine())

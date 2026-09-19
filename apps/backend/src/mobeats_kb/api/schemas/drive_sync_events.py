@@ -1,0 +1,145 @@
+"""Wire schemas of the Drive sync log listing.
+
+``drive-sync-event-log``, design **D4** (keyset pagination, opaque cursor, NO
+total) and **D2** (the vocabulary has ONE owner). Spec: ``api-endpoints``
+§``get-bitacora-de-sincronizacion-por-coleccion-paginada-por-keyset``.
+
+THE BOUNDS ARE READ FROM ``Settings``, NOT WRITTEN AGAIN HERE
+--------------------------------------------------------------
+``PAGE_SIZE_DEFAULT`` and ``PAGE_SIZE_MAX`` come from the DEFAULTS declared on
+:class:`Settings` (``drive_sync_event_page_size`` / ``_page_max``, cluster 4),
+read off the model field rather than off a live ``get_settings()`` instance.
+Two reasons, and they pull the same way:
+
+- A Pydantic constraint is fixed when the class is defined, so it cannot follow
+  an environment variable anyway. Sourcing it from the field default at least
+  makes the schema and the configuration IMPOSSIBLE to drift apart in code.
+- Reading ``get_settings()`` at import time would make the shape of the API
+  depend on the environment of whoever imported it first — including the test
+  process, where ``get_settings`` is cached and overridden.
+
+DECLARED CONSEQUENCE: lowering ``DRIVE_SYNC_EVENT_PAGE_MAX`` in the environment
+does NOT tighten this ceiling. The environment knob still decides what the
+screen asks for; the schema decides what a client cannot exceed. If a deployment
+ever needs a smaller HARD ceiling, it needs a check in the handler, not a
+narrower literal here.
+
+THE CEILING IS REFUSED, NEVER CLAMPED
+--------------------------------------
+``le=PAGE_SIZE_MAX`` answers 422. Clamping ``limit=10_000`` down to 200 would
+return a page nobody asked for and report success — the same shape of lie D4
+refuses for a malformed cursor.
+
+WHAT THE RESPONSE DELIBERATELY DOES NOT CARRY
+-----------------------------------------------
+No total and no estimate (D4): a ``COUNT(*)`` over the largest table of the
+system is exactly the query that degrades, and an estimate is a number that
+lies. The page plus ``next_cursor`` is the whole contract, and ``next_cursor``
+is ``None`` when the log is exhausted.
+
+No credential identifier and no service-account configuration either, with the
+same criterion as the sources listing: the field set below is CLOSED, so
+publishing one more fact has to be an edit to this file rather than a value that
+leaked in with a row.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Final
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from mobeats_kb.api.settings import Settings
+from mobeats_kb.application.services.drive_sync_events import Severity
+from mobeats_kb.ports.drive_sync_event_log_port import DriveSyncEventRecord
+
+__all__ = [
+    "PAGE_SIZE_DEFAULT",
+    "PAGE_SIZE_MAX",
+    "DriveSyncEventOut",
+    "DriveSyncEventPageResponse",
+    "DriveSyncEventsQuery",
+    "Severity",
+]
+
+#: What the screen gets when it asks for nothing.
+PAGE_SIZE_DEFAULT: Final[int] = int(Settings.model_fields["drive_sync_event_page_size"].default)
+
+#: What a client cannot exceed no matter what it asks for.
+PAGE_SIZE_MAX: Final[int] = int(Settings.model_fields["drive_sync_event_page_max"].default)
+
+
+class DriveSyncEventsQuery(BaseModel):
+    """The query string of the listing, validated before anything reaches SQL.
+
+    ``before`` is the OPAQUE cursor and is typed ``str`` on purpose: decoding it
+    is not a schema concern, because a decode failure has to answer 422 with a
+    message that names the cursor, and a Pydantic validator would report it as a
+    generic field error indistinguishable from the ceiling being exceeded.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    limit: int = Field(
+        default=PAGE_SIZE_DEFAULT,
+        ge=1,
+        le=PAGE_SIZE_MAX,
+        description="Page size. Refused above the hard ceiling, never clamped.",
+    )
+    before: str | None = Field(
+        default=None,
+        description="Opaque continuation cursor returned by a previous page.",
+    )
+    file_id: str | None = Field(
+        default=None,
+        description="Drive file identifier: narrows the page to that file's history.",
+    )
+
+
+class DriveSyncEventOut(BaseModel):
+    """One published event. A CLOSED field set (see the module docstring)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    run_id: str
+    code: str
+    severity: Severity
+    occurred_at: datetime
+    collection_id: str | None
+    file_id: str | None
+    source_id: str | None
+    message: str | None
+    payload: dict[str, Any]
+
+    @classmethod
+    def from_record(cls, record: DriveSyncEventRecord) -> DriveSyncEventOut:
+        """Project the stored row onto the wire.
+
+        ``seq`` is NOT projected. It exists as the monotonic tie-break of the
+        keyset and travels only inside the opaque cursor: a client that could
+        read it would start depending on it, and then the page boundary would
+        stop being ours to change.
+        """
+        return cls(
+            id=record.id,
+            run_id=record.run_id,
+            code=record.code,
+            severity=record.severity,
+            occurred_at=record.occurred_at,
+            collection_id=record.collection_id,
+            file_id=record.file_id,
+            source_id=record.source_id,
+            message=record.message,
+            payload=dict(record.payload),
+        )
+
+
+class DriveSyncEventPageResponse(BaseModel):
+    """One page and its continuation cursor. NO total, by decision (D4)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    events: list[DriveSyncEventOut]
+    next_cursor: str | None
