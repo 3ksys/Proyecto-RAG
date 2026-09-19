@@ -2,11 +2,19 @@
  * pagination.test.ts — Strict TDD (RED first).
  *
  * Figma migration ledger C.1 ("Gestion de fuentes - page"). `GET
- * /collections/{collection_id}/sources` has no `limit`/`offset` (verified against
- * `apps/backend/.../api/routers/sources.py` — 5 routes, none paginated), so
- * pagination for the Figma table happens CLIENT-SIDE over the real,
- * already-fetched list. These are the pure slicing/labelling helpers behind
- * that — no React, no hooks, directly unit-testable.
+ * /collections/{collection_id}/sources` has no `limit`/`offset` (verified
+ * against `apps/backend/.../api/routers/sources.py` — 5 routes, not one of
+ * them takes a page argument), so pagination for the Figma table happens
+ * CLIENT-SIDE over the real, already-fetched list. These are the pure
+ * slicing/labelling helpers behind that — no React, no hooks, directly
+ * unit-testable.
+ *
+ * That claim is about the SOURCES router only (drive-sync-event-log, unit
+ * 7.4). It must not be read as "no endpoint of this repo is paginated":
+ * `GET /collections/{collection_id}/drive-sync-events` is keyset-paginated on
+ * the server and does not use this module at all. Same correction as the
+ * module's own docstring; the two are kept in step on purpose, because fixing
+ * only one leaves the other half of the statement lying.
  */
 
 import { describe, it, expect } from "vitest";

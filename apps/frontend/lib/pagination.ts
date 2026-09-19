@@ -3,13 +3,27 @@
  *
  * Figma migration ledger C.1 ("Gestion de fuentes - page",
  * openspec/metrics/figma-migration-ledger.json batch C). `GET
- * /collections/{collection_id}/sources` has no `limit`/`offset` — verified against
- * `apps/backend/.../api/routers/sources.py` (exactly 5 routes: create,
- * upload, list, formats, delete; none paginated) — so the Figma table's
- * pagination happens entirely CLIENT-SIDE over the real, already-fetched
- * list. Every function here is pure and total: no input (including an empty
- * array, a zero/negative page size, or a page far past the end) throws or
- * returns `undefined`.
+ * /collections/{collection_id}/sources` has no `limit`/`offset` — verified
+ * against `apps/backend/.../api/routers/sources.py` (exactly 5 routes: create,
+ * upload, list, formats, delete; not one of them takes a page argument) — so
+ * the Figma table's pagination happens entirely CLIENT-SIDE over the real,
+ * already-fetched list.
+ *
+ * WHAT THAT CLAIM DOES *NOT* SAY, narrowed on purpose (drive-sync-event-log,
+ * unit 7.3): it is about the SOURCES router and nothing else. It must not be
+ * read as "this repo paginates nowhere on the server", which is what it used
+ * to suggest and which is now false:
+ * `GET /collections/{collection_id}/drive-sync-events`
+ * (`apps/backend/.../api/routers/drive_sync_events.py`) IS server-paginated —
+ * by KEYSET, with an opaque cursor and a hard page-size ceiling — and its
+ * screen deliberately does NOT reuse this module, because the server does the
+ * cutting and there is no total to slice nor a page number to label. Slicing
+ * in the browser is a property of ONE unpaginated endpoint, not a house
+ * pattern to copy into the next table.
+ *
+ * Every function here is pure and total: no input (including an empty array, a
+ * zero/negative page size, or a page far past the end) throws or returns
+ * `undefined`.
  */
 
 /** Default page size — matches the Figma mock's own "Rows por pagina" value. */
