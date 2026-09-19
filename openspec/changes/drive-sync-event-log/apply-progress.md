@@ -1087,3 +1087,191 @@ La suite completa va **una vez**, en el clúster 8.
 **11 de 11 unidades del clúster 6 completas.** Checkpoint del orquestador: el clúster 6 dependía
 de 1 y de 5, y es el último que toca frontend. Quedan el 7 (deuda de cobertura) y el 8 (suite
 completa y gates).
+
+---
+
+# Clúster 7 — Deuda de cobertura y comentarios rancios (7.1 – 7.5)
+
+**Independiente**: no comparte un solo archivo de producción con los clústeres 1 a 6. Todo bajo
+`apps/frontend/`. Dos commits, dos fronteras de rollback separadas.
+
+## Sobre el "RED antes del GREEN" de este clúster, dicho de frente
+
+`lib/api/useLinkFolder.ts` **ya existía y ya era correcto**. No hay implementación que escribir, así
+que **no existe un RED honesto por ausencia de código**: el test nuevo pasa la primera vez que corre,
+y reportarlo como "RED→GREEN" sería inventar una secuencia que no ocurrió.
+
+El RED de estas dos unidades es **por mutación**, que es además el estándar escrito de este repo
+("antes de dar por cubierto un contrato, mutar lo que la aserción lee y confirmar el rojo"). Los
+cinco mutantes se aplicaron **por índice de línea** —el archivo tiene acentos en su docstring y un
+`replace` por texto que no matchea se ve igual que uno exitoso—, con `assert` sobre una subcadena
+testigo de cada línea antes de tocarla, y se revirtieron con `cp` desde un backup tomado
+inmediatamente antes, verificando `md5sum` las dos veces (`c24e1414…` idéntico en las cinco vueltas).
+
+**Ninguno murió por sintaxis, tipo ni error de colección**: las cinco corridas reportaron
+`1 failed | 1 passed`, o sea que el archivo colectó y el otro test del archivo siguió pasando. Un
+mutante que muere de sintaxis no prueba nada, y este clúster no tiene ninguno.
+
+## Unidades y evidencia
+
+### 7.1 — `test_use_link_folder_calls_the_link_route_with_put_and_the_drive_link`
+
+**Archivo**: `apps/frontend/tests/unit/lib/api/useLinkFolder.test.ts` (nuevo, 151 líneas).
+
+Mockea **`@/lib/api/client`, nunca el hook**. `renderHook` con un `QueryClientProvider` real y
+`defaultOptions: { mutations: { retry: false } }`, copiando el patrón vivo de
+`tests/unit/useRenameConversation.test.ts`.
+
+| | |
+|---|---|
+| Test dirigido | `npx vitest run tests/unit/lib/api/useLinkFolder.test.ts` |
+| Resultado exacto | `Test Files 1 passed (1)` / `Tests 2 passed (2)`, exit 0 |
+| Runtime | **N/A justificado**: el hook no cruza ninguna frontera de proceso en este test — el cliente HTTP está mockeado a propósito, y el runtime real del endpoint (`PUT /areas/{id}/folders/{s}/link`) ya está cubierto por el backend, fuera del alcance de este ciclo |
+| Rollback | Borrar el archivo de test. No toca una sola línea de producción |
+
+**Mutantes, los tres rojos por aserción:**
+
+| Mutante | Línea | Resultado |
+|---|---|---|
+| URL sin `/link` | `useLinkFolder.ts:48` | `AssertionError: expected "vi.fn()" to be called with arguments: [ '/areas/a-1/folders/R/link', …(1) ]` — `1 failed \| 1 passed` |
+| `method: "PUT"` → `"POST"` | `:49` | misma aserción, `1 failed \| 1 passed` |
+| cuerpo `{drive_link: driveLink}` → otro valor | `:46` | misma aserción, `1 failed \| 1 passed` |
+
+### 7.2 — `test_use_link_folder_invalidates_both_areas_and_area_detail_with_exact_keys`
+
+`QueryClient` propio con `invalidateQueries` espiado. Assertea las dos claves exactas —`["areas"]` y
+`["areaDetail", areaId]`—, `toHaveBeenCalledTimes(2)`, y **el orden**.
+
+| | |
+|---|---|
+| Test dirigido | `npx vitest run tests/unit/lib/api/useLinkFolder.test.ts` |
+| Resultado exacto | incluido en el `2 passed (2)` de arriba, exit 0 |
+| Runtime | **N/A justificado**: `invalidateQueries` se observa sobre un `QueryClient` real; no hay proceso externo que ejercitar |
+| Rollback | El mismo archivo de test |
+
+**Los dos mutantes que pedía la tarea, los dos rojos por aserción:**
+
+| Mutante | Resultado |
+|---|---|
+| **Invierte** `["areas"]` ↔ `["areaDetail", areaId]` | `AssertionError: expected [ { queryKey: [ …(2) ] }, …(1) ] to deeply equal [ { queryKey: [ 'areas' ] }, …(1) ]` — `1 failed \| 1 passed` |
+| **Borra** la segunda invalidación | `AssertionError: expected "invalidateQueries" to be called with arguments: [ Array(1) ]` — `1 failed \| 1 passed` |
+
+> **Hallazgo que hay que decir en voz alta: el mutante que invierte las dos claves es
+> BEHAVIORALMENTE EQUIVALENTE.** Intercambiar las dos sentencias deja las dos invalidaciones
+> ocurriendo con las dos claves correctas; sólo cambia el orden, y el orden no cambia lo que el
+> usuario ve. **Ninguna aserción sobre el efecto puede matarlo.** Lo mata únicamente la aserción de
+> orden (`invalidateSpy.mock.calls.map(...)` contra el arreglo esperado), que por eso está puesta a
+> propósito y explicada en el propio test. Si mañana alguien la borra por "sobre-especificada", ese
+> mutante vuelve a sobrevivir. La segunda lectura de "invertir" —mover el `areaId` a la clave
+> equivocada, `["areas", areaId]` / `["areaDetail"]`— sí es observable, y la matan los dos
+> `toHaveBeenCalledWith`.
+
+### 7.3 y 7.4 — los dos docstrings, corregidos en el mismo commit
+
+`apps/frontend/lib/pagination.ts` y `apps/frontend/tests/unit/lib/pagination.test.ts`.
+
+| | |
+|---|---|
+| Test dirigido | `npx vitest run tests/unit/lib/pagination.test.ts` (dentro del set dirigido) |
+| Resultado exacto | 12 tests verdes, sin cambio de conducta: **sólo se tocaron comentarios** |
+| Runtime | **N/A justificado**: es prosa, no hay conducta que ejercitar |
+| Rollback | `git revert` del commit `docs(pagination)`; no toca código ejecutable |
+
+Escritos con `io.open(..., newline="")` y verificados con `git diff --stat`: **28 y 18 líneas**, es
+decir proporcional al cambio y no el archivo entero. (Los dos archivos están en **CRLF**; una
+herramienta que no preserve el EOL habría reescrito los dos completos y dejado el diff irrevisable.)
+
+### 7.5 — barrido de verificación, después de las dos correcciones
+
+Corrido **después** de 7.3 y 7.4, **sin `head`**, con `| wc -l` previo:
+
+```
+git grep -n -i -e "none paginated" -e "not paginated" -e "no paginat" -- apps/frontend | wc -l
+  → 4 antes, 1 después
+git grep -n "none paginated" -- apps/frontend
+  → CERO ocurrencias
+```
+
+La única ocurrencia que queda es `apps/frontend/lib/sourcesSort.ts:9`, y **se clasificó en vez de
+ignorarse**: acota su afirmación a `list_sources` nombrando archivo y línea del backend, y ya
+declara su propia frontera de escalado ("if a project ever reaches thousands of sources, pagination
+has to move server-side"). Es verdadera y no afirma la propiedad global, así que no se toca.
+
+## Gates de este lote (dirigidos, no la suite completa)
+
+```
+npx vitest run \
+  tests/unit/lib/api/useLinkFolder.test.ts \
+  tests/unit/lib/pagination.test.ts \
+  tests/unit/components/AreaDetail.test.tsx \
+  tests/unit/components/text-field.test.tsx \
+  tests/unit/token-ledger.test.ts \
+  tests/unit/token-contrast.test.ts \
+  tests/unit/no-light-mode-tokens.test.ts \
+  tests/unit/no-hardcoded-colors.test.ts \
+  tests/unit/native-control-themed-background.test.ts \
+  tests/unit/no-viewport-height-in-app-shell-pages.test.ts
+```
+
+**`Test Files 10 passed (10)` / `Tests 79 passed (79)`, exit 0.** Se reporta el **conteo de
+archivos** y no sólo el exit code, porque en este repo una corrida de vitest puede salir con exit 0
+y archivos enteros que nunca arrancaron: **los 10 pedidos arrancaron y reportaron**.
+
+`AreaDetail.test.tsx` entró al set a propósito: es el consumidor que mockea el hook, y es el único
+lugar donde una ruptura de este clúster podría aparecer recién en el clúster 8. Sigue verde, y
+**sigue mockeando el hook** — no se lo tocó: su trabajo es probar el componente, no el hook, y
+ahora el hook tiene su propio test.
+
+- `npm run typecheck` → exit 0
+- `npm run lint` → exit 0, `✔ No ESLint warnings or errors`
+
+Ninguna salida de runner fue pipeada: todas redirigidas a archivo y leído el exit code directo.
+
+## Desviaciones y contradicciones — declaradas, no resueltas en silencio
+
+1. **El enunciado de 7.3 (y del brief) no describe con precisión lo que los docstrings decían.** La
+   tarea dice que afirmaban que "ningún endpoint del repo está paginado". **Textualmente no lo
+   decían**: decían, acotado, *"`GET /collections/{collection_id}/sources` has no `limit`/`offset`
+   — verified against `sources.py` (exactly 5 routes … none paginated)"*. Verificado en el árbol:
+   `sources.py` sigue teniendo **exactamente 5 rutas** (`grep -n "@router\."` → 5) y ninguna toma
+   argumento de página; el endpoint nuevo vive en **`drive_sync_events.py`**, otro router. **La
+   afirmación literal seguía siendo verdadera.**
+
+   Lo falso era la **lectura global que el texto invitaba a hacer**, que es exactamente el riesgo
+   que el brief nombra: es la justificación escrita de por qué toda la paginación de este frontend
+   es del lado del cliente. Por eso **no se reemplazó una afirmación verdadera por otra**: se
+   conservó la verificación acotada y se agregó explícitamente *lo que no dice*, nombrando el
+   endpoint keyset y por qué su pantalla no reusa el módulo. Sobrescribirla con "esto ya no es
+   cierto" habría metido una afirmación falsa para tapar una ambigua.
+
+2. **El mutante de inversión de claves es equivalente** (ver 7.2). Se mata sólo por orden. Dicho
+   arriba con detalle porque condiciona si la aserción de orden se puede borrar en el futuro.
+
+3. **La corrección al design V3 ya estaba levantada en el spec**, y se confirma en el árbol:
+   `tests/unit/lib/pagination.test.ts` **existe**, con 12 tests vivos. Se corrigieron los dos
+   archivos.
+
+4. **`tasks.md` quedó con los cinco checkboxes marcados pero NO se commiteó en este lote.** El
+   archivo ya traía, antes de que este clúster empezara, una nota de desviación del clúster 6
+   escrita por el orquestador y todavía sin commitear (10 líneas). Commitear `tasks.md` desde acá
+   habría arrastrado trabajo ajeno adentro de un commit de este clúster, que es justo lo que
+   `commit-guard` marca. Queda en el árbol para el checkpoint del orquestador. Lo mismo vale para
+   `specs/`, `openspec/specs/api-endpoints/spec.md` y la fila de métricas, que ya estaban
+   modificados y no se tocaron.
+
+## Lo que este lote **no** verifica, dicho explícitamente
+
+- **No se midió el coverage.** La afirmación "0% de statements / 0% de funciones" viene del brief y
+  no se re-midió acá: correr el coverage del frontend cuesta ~15 min y es material del clúster 8.
+  Lo que sí se verificó en el árbol es el **mecanismo**: `AreaDetail.test.tsx:24` mockea el módulo
+  entero, y no existía ningún otro test que importara el hook.
+- **No hay E2E ni corrida en navegador** del flujo de vincular carpeta.
+- **No se probó el camino de error del hook** (4xx del endpoint): ninguna unidad del clúster lo
+  pide y el hook no tiene `onError` propio — relaya.
+- **No se corrió la suite completa.** Es el clúster 8, contra el código que se embarca.
+
+## Estado
+
+**5 de 5 unidades del clúster 7 completas.** Dos commits: `755b545` (test del hook) y `8a43661`
+(los dos docstrings). Checkpoint del orquestador: queda sólo el clúster 8 — gates, suite completa
+y mutación.
