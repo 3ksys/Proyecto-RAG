@@ -19,6 +19,20 @@ gatearse con un requisito más estricto que la pantalla de fuentes, que ya muest
 de archivo bajo el mismo alcance. La ruta MUST ser colección-scopeada y **MUST NOT** ser bare, que es
 la condición bajo la cual el guardrail de rutas protegidas del repo la cubre.
 
+> **Y una calificación que el requirement MUST llevar, porque sin ella la prosa dice menos de lo que
+> el endpoint hace.** Con `unattributed=true` la respuesta incluye los eventos cuyo `collection_id`
+> es nulo, y esos son de **alcance ORGANIZACIÓN**, no de la colección del path: quedan acotados sólo
+> por RLS. La consecuencia es que alguien con acceso a **una** colección lee nombres de archivo de
+> toda la unidad de Drive de su organización, más el `drive_id` de los eventos de cursor retenido.
+>
+> **No es un agujero de autorización y está medido**: `require()` devuelve 403 si la colección del
+> path no está en el conjunto resuelto del llamante, y los archivos del bucket **no pertenecen a
+> ninguna colección**, así que no cruzan ningún control de acceso existente. Pero es un
+> ensanchamiento real, es la única forma de cumplir el scenario que pide que el evento sin colección
+> sea *legible por el listado de esa org*, y **tiene que ser una decisión visible en el requirement y
+> no un efecto colateral que solo viva en un docstring**. Lo levantó el validador acotado del review
+> como reserva; ver `reviews/ledger.md`.
+
 **Paginación.** MUST nacer paginada, y la paginación MUST ser **por keyset**, no por `OFFSET`. El
 motivo es normativo porque distingue dos implementaciones que se ven iguales: bajo inserciones
 concurrentes —que es el estado normal de esta tabla— `OFFSET` **saltea y duplica filas entre
@@ -49,14 +63,14 @@ service account, con el mismo criterio que el listado de fuentes.
 - **GIVEN** una colección con más eventos que el tamaño de página pedido
 - **WHEN** `GET /collections/{id}/drive-sync-events?limit=50`
 - **THEN** devuelve 50 eventos, más recientes primero, y un cursor de continuación no nulo
-- _Verificación pytest:_ `test_list_drive_sync_events_returns_the_first_keyset_page` — **a crear**
+- _Verificación pytest:_ `test_list_drive_sync_events_returns_the_first_keyset_page` — **EXISTENTE**
 
 #### Scenario: el borde de página no duplica ni pierde filas con el mismo instante
 
 - **GIVEN** tres eventos escritos en un mismo lote, con idéntico instante
 - **WHEN** se piden dos páginas de a dos usando el cursor devuelto
 - **THEN** las dos páginas contienen los tres eventos, cada uno exactamente una vez
-- _Verificación pytest:_ `test_keyset_page_boundary_neither_duplicates_nor_drops_rows_sharing_a_timestamp` — **a crear**
+- _Verificación pytest:_ `test_keyset_page_boundary_neither_duplicates_nor_drops_rows_sharing_a_timestamp` — **EXISTENTE**
   (mata al mutante que saca el desempate del `ORDER BY` o del predicado)
 
 #### Scenario: un cursor malformado es 422, nunca "desde el principio"
@@ -65,21 +79,21 @@ service account, con el mismo criterio que el listado de fuentes.
 - **WHEN** se pide la bitácora con él
 - **THEN** responde 422
 - **AND** no devuelve la primera página
-- _Verificación pytest:_ `test_malformed_cursor_returns_422_instead_of_restarting_the_listing` — **a crear**
+- _Verificación pytest:_ `test_malformed_cursor_returns_422_instead_of_restarting_the_listing` — **EXISTENTE**
 
 #### Scenario: el tamaño de página tiene techo duro
 
 - **GIVEN** una petición con un tamaño de página por encima del máximo
 - **WHEN** se llama al endpoint
 - **THEN** responde 422
-- _Verificación pytest:_ `test_drive_sync_events_page_size_is_capped` — **a crear**
+- _Verificación pytest:_ `test_drive_sync_events_page_size_is_capped` — **EXISTENTE**
 
 #### Scenario: una colección fuera del alcance del sujeto no devuelve eventos
 
 - **GIVEN** un sujeto sin alcance sobre la colección pedida
 - **WHEN** llama al endpoint para esa colección
 - **THEN** no recibe ningún evento de esa colección
-- _Verificación pytest:_ `test_drive_sync_events_are_scoped_to_the_callers_collection` — **a crear**
+- _Verificación pytest:_ `test_drive_sync_events_are_scoped_to_the_callers_collection` — **EXISTENTE**
   (mata al mutante que quita el filtro por colección y al que quita la dependencia de autorización)
 
 #### Scenario: el filtro por archivo devuelve sólo la historia de ese archivo
@@ -87,7 +101,7 @@ service account, con el mismo criterio que el listado de fuentes.
 - **GIVEN** eventos de dos archivos distintos en la misma colección
 - **WHEN** se pide la bitácora filtrando por el identificador de uno de ellos
 - **THEN** todos los eventos devueltos son de ese archivo, en orden cronológico descendente
-- _Verificación pytest:_ `test_drive_sync_events_can_be_filtered_by_file_id` — **a crear**
+- _Verificación pytest:_ `test_drive_sync_events_can_be_filtered_by_file_id` — **EXISTENTE**
 
 #### Scenario: el bucket sin colección se pide explícitamente y no viene por default
 
@@ -104,14 +118,14 @@ service account, con el mismo criterio que el listado de fuentes.
 - **GIVEN** una colección con eventos
 - **WHEN** se pide cualquier página
 - **THEN** el cuerpo no contiene ningún campo de conteo total ni estimado
-- _Verificación pytest:_ `test_drive_sync_events_response_carries_no_total_count` — **a crear**
+- _Verificación pytest:_ `test_drive_sync_events_response_carries_no_total_count` — **EXISTENTE**
 
 #### Scenario: el endpoint no filtra configuración de la credencial
 
 - **GIVEN** eventos de fallo con diagnóstico almacenado
 - **WHEN** se pide la bitácora
 - **THEN** el cuerpo no contiene el email de la service account ni ningún valor de configuración de la credencial
-- _Verificación pytest:_ `test_drive_sync_events_never_leak_credential_config` — **a crear**
+- _Verificación pytest:_ `test_drive_sync_events_never_leak_credential_config` — **EXISTENTE**
 
 ---
 

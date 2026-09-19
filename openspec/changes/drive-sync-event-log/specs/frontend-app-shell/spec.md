@@ -31,12 +31,12 @@ frescura de la pantalla: navegar a la URL actual no produce cambio de estado. La
 - **GIVEN** un usuario autenticado sin ningún permiso de administración
 - **WHEN** abre el menú de usuario
 - **THEN** existe un `menuitem` "Bitácora de sincronización" apuntando a la ruta de la bitácora
-- _Verificación vitest:_ `test_user_menu_renders_the_drive_sync_log_link_for_any_authenticated_user` — **a crear**
+- _Verificación vitest:_ `test_user_menu_renders_the_drive_sync_log_link_for_any_authenticated_user` — **EXISTENTE**
 
 #### Scenario: navegar desde el menú cierra el menú
 
 - **GIVEN** el menú de usuario abierto
 - **WHEN** se hace click en "Bitácora de sincronización"
 - **THEN** el menú queda cerrado
-- _Verificación vitest:_ `test_user_menu_closes_when_navigating_to_the_drive_sync_log` — **a crear**
+- _Verificación vitest:_ `test_user_menu_closes_when_navigating_to_the_drive_sync_log` — **EXISTENTE**
   (mata al mutante que borra el `onClick`; sin él el menú sigue abierto)

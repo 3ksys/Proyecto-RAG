@@ -79,15 +79,21 @@ mencionaba la tolerancia del predicado a la cadena vacía del GUC ni el caso de 
 - **AND** sesión con `SET app.current_org_id = 'org-1'`
 - **WHEN** se lista la bitácora con el rol de app
 - **THEN** retorna SOLO los eventos de `org-1`
-- _Verificación pytest:_ `test_rls_drive_sync_event_log_filtered_by_org` — **a crear**
+- _Verificación pytest:_ `test_rls_drive_sync_event_log_filtered_by_org` — **EXISTENTE**
 
 #### Scenario: un INSERT con org ajena es rechazado por el WITH CHECK
 
 - **GIVEN** sesión con `SET app.current_org_id = 'org-1'`
 - **WHEN** se intenta insertar un evento con `org_id = 'org-2'`
 - **THEN** el `INSERT` falla
-- _Verificación pytest:_ `test_event_log_insert_with_a_foreign_org_is_rejected` — **a crear**
-  (mata al mutante que quita el `WITH CHECK`; un test que sólo lea no lo vería)
+- _Verificación pytest:_ `test_event_log_insert_with_a_foreign_org_is_rejected` — **EXISTENTE**
+  (mata al mutante `WITH CHECK (true)`; un test que sólo lea no lo vería).
+  **NO mata al mutante que QUITA el `WITH CHECK`, y eso está medido**: la policy es
+  `FOR ALL USING (P) WITH CHECK (P)`, y en una policy `FOR ALL` Postgres usa el `USING`
+  también como control de filas nuevas cuando falta el `WITH CHECK`, así que quitarlo es un
+  no-op semántico. El mutante sobrevivió con `rc=0` / `24 passed`. La propiedad SÍ queda
+  verificada — por `WITH CHECK (true)` —; lo que era falso es la afirmación sobre cuál
+  mutante la verifica.
 
 #### Scenario: ninguna FK nueva hacia una tabla de tenant es simple
 
@@ -121,7 +127,7 @@ agrega `TO`, y el que olvida el `GRANT INSERT` sobre la tabla nueva. Una adverte
 - **WHEN** inserta un evento de bitácora para `org-1`
 - **THEN** la fila persiste
 - **AND** la misma operación **sin** el GUC seteado falla o no persiste ninguna fila
-- _Verificación pytest:_ `test_sweep_role_inserts_events_only_when_the_org_guc_is_set` — **a crear**
+- _Verificación pytest:_ `test_sweep_role_inserts_events_only_when_the_org_guc_is_set` — **EXISTENTE**
   (falla si la política recibe `TO`, y falla si falta el `GRANT INSERT`)
 
 #### Scenario: el rol de barrido no puede escribir en otra org
@@ -129,4 +135,4 @@ agrega `TO`, y el que olvida el `GRANT INSERT` sobre la tabla nueva. Una adverte
 - **GIVEN** una conexión con el rol de barrido y `app.current_org_id = 'org-1'`
 - **WHEN** intenta insertar un evento con `org_id = 'org-2'`
 - **THEN** el `INSERT` falla
-- _Verificación pytest:_ `test_sweep_role_cannot_write_events_cross_tenant` — **a crear**
+- _Verificación pytest:_ `test_sweep_role_cannot_write_events_cross_tenant` — **EXISTENTE**

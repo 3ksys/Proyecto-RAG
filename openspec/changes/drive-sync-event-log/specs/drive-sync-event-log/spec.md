@@ -62,14 +62,14 @@ agregado en Python llegue a la unión—, porque `types/api.ts` se mantiene a ma
 - **GIVEN** el módulo del vocabulario con un código presente en la lista y ausente del mapa de severidad
 - **WHEN** se importa el módulo
 - **THEN** levanta `RuntimeError` nombrando el código indeclarado
-- _Verificación pytest:_ `test_event_vocabulary_import_guard_rejects_a_code_without_severity` — **a crear**
+- _Verificación pytest:_ `test_event_vocabulary_import_guard_rejects_a_code_without_severity` — **EXISTENTE**
 
 #### Scenario: un código fuera del conjunto no se puede insertar
 
 - **GIVEN** la migración aplicada
 - **WHEN** se intenta insertar una fila de evento con `code = 'not_a_real_code'`
 - **THEN** Postgres rechaza el `INSERT` por violación del `CHECK`
-- _Verificación pytest:_ `test_file_event_check_constraint_rejects_an_unknown_code` — **a crear**
+- _Verificación pytest:_ `test_file_event_check_constraint_rejects_an_unknown_code` — **EXISTENTE**
 
 #### Scenario: la unión TypeScript es exactamente igual al conjunto de Python
 
@@ -77,14 +77,14 @@ agregado en Python llegue a la unión—, porque `types/api.ts` se mantiene a ma
 - **WHEN** el test de contrato compara los dos conjuntos
 - **THEN** son exactamente iguales, sin sobrantes de ningún lado
 - **AND** el test falla si se agrega un código sólo en Python
-- _Verificación vitest:_ `test_drive_sync_event_codes_match_the_python_vocabulary_exactly` — **a crear**
+- _Verificación vitest:_ `test_drive_sync_event_codes_match_the_python_vocabulary_exactly` — **EXISTENTE**
 
 #### Scenario: el parser del test de contrato no es vacuo
 
 - **GIVEN** un fragmento con códigos reales y prosa que los menciona
 - **WHEN** el parser del test de contrato lo procesa
 - **THEN** reconoce los códigos reales y descarta la prosa
-- _Verificación vitest:_ `test_drive_sync_event_contract_parser_is_not_vacuous` — **a crear**
+- _Verificación vitest:_ `test_drive_sync_event_contract_parser_is_not_vacuous` — **EXISTENTE**
   (espeja `test_the_parser_is_not_vacuous`, vivo en `usersWireContract.test.ts`)
 
 #### Scenario: omitir una clave del copy no compila
@@ -184,21 +184,21 @@ regla única para los cuatro, y el criterio es cuál es el estado que queda escr
 - **WHEN** el motor procesa un archivo que cambiaría de estado
 - **THEN** la transacción aborta y la fila de estado queda **exactamente como estaba**
 - **AND** no queda ninguna fila de evento para ese archivo
-- _Verificación pytest:_ `test_file_event_failure_rolls_back_the_state_transition` — **a crear**
+- _Verificación pytest:_ `test_file_event_failure_rolls_back_the_state_transition` — **EXISTENTE**
 
 #### Scenario: ninguna transición queda sin su evento
 
 - **GIVEN** una corrida que produce N transiciones de estado
 - **WHEN** termina la corrida
 - **THEN** existen exactamente N eventos de archivo correlacionados con esas transiciones
-- _Verificación pytest:_ `test_every_state_transition_has_its_file_event` — **a crear**
+- _Verificación pytest:_ `test_every_state_transition_has_its_file_event` — **EXISTENTE**
 
 #### Scenario: con el flag apagado la corrida termina bien y no escribe nada
 
 - **GIVEN** `DRIVE_SYNC_EVENT_LOG_ENABLED=false`
 - **WHEN** corre una sincronización que normalmente emitiría eventos
 - **THEN** la corrida termina con resultado `ok` y las tablas de bitácora quedan en cero filas
-- _Verificación pytest:_ `test_disabled_event_log_writes_no_rows_and_the_run_still_succeeds` — **a crear**
+- _Verificación pytest:_ `test_disabled_event_log_writes_no_rows_and_the_run_still_succeeds` — **EXISTENTE**
 
 ---
 
@@ -219,14 +219,14 @@ Aflojar esto MUST exigir una migración explícita y auditable.
 - **GIVEN** las migraciones aplicadas y una fila de evento sembrada
 - **WHEN** se intenta `UPDATE` y `DELETE` sobre ella con el rol de aplicación y con el rol de barrido
 - **THEN** las cuatro operaciones fallan por privilegios insuficientes
-- _Verificación pytest:_ `test_event_log_tables_grant_no_update_or_delete_to_any_role` — **a crear**
+- _Verificación pytest:_ `test_event_log_tables_grant_no_update_or_delete_to_any_role` — **EXISTENTE**
 
 #### Scenario: el rol de aplicación no puede insertar
 
 - **GIVEN** una conexión con el rol de aplicación y el GUC de org puesto
 - **WHEN** intenta `INSERT` en la tabla de eventos de archivo
 - **THEN** falla por privilegios insuficientes
-- _Verificación pytest:_ `test_app_role_cannot_insert_into_the_event_log` — **a crear**
+- _Verificación pytest:_ `test_app_role_cannot_insert_into_the_event_log` — **EXISTENTE**
 
 ---
 
@@ -245,7 +245,7 @@ produciría una cronología que miente.
 - **GIVEN** tres eventos de archivo escritos en un orden conocido
 - **WHEN** el motor mueve `last_seen_at` de la fila de estado del evento más viejo
 - **THEN** el listado devuelve exactamente el mismo orden que antes
-- _Verificación pytest:_ `test_event_log_order_does_not_follow_last_seen_at` — **a crear**
+- _Verificación pytest:_ `test_event_log_order_does_not_follow_last_seen_at` — **EXISTENTE**
   (mata al mutante que cambia el `ORDER BY`; con un doble no se vería)
 
 ---
@@ -290,7 +290,7 @@ escritura de D3.
 - **WHEN** el motor lo procesa
 - **THEN** emite exactamente un evento `unattributed` con severidad `warning`
 - **AND** sigue sin escribir fila de estado para ese archivo
-- _Verificación pytest:_ `test_unattributed_file_emits_its_own_event` — **a crear**
+- _Verificación pytest:_ `test_unattributed_file_emits_its_own_event` — **EXISTENTE**
   (mata al mutante que quita la emisión en `_record_intention`)
 
 #### Scenario: el evento sin colección persiste igual
@@ -376,14 +376,14 @@ depura un archivo.
 - **GIVEN** un fallo cuyo mensaje excede el máximo declarado
 - **WHEN** se emite su evento
 - **THEN** el mensaje persistido tiene exactamente la longitud máxima
-- _Verificación pytest:_ `test_event_message_is_truncated_to_the_declared_maximum` — **a crear**
+- _Verificación pytest:_ `test_event_message_is_truncated_to_the_declared_maximum` — **EXISTENTE**
 
 #### Scenario: el descubrimiento inicial escribe en un solo round-trip por lote
 
 - **GIVEN** un listado inicial con 200 archivos
 - **WHEN** el motor emite sus eventos
 - **THEN** el puerto de emisión se invoca por lotes, no una vez por archivo
-- _Verificación pytest:_ `test_initial_discovery_emits_events_in_batches` — **a crear**
+- _Verificación pytest:_ `test_initial_discovery_emits_events_in_batches` — **EXISTENTE**
 
 `events_emitted` MUST ser una **medición también cuando la corrida falla**, y MUST tener al menos un
 **consumidor**.
@@ -458,21 +458,21 @@ entrada de un tercero.
 - **GIVEN** un archivo con un evento de fallo y otro posterior de éxito
 - **WHEN** se renderiza la tabla
 - **THEN** existen las dos filas, la de fallo y la de éxito, en orden cronológico descendente
-- _Verificación vitest:_ `test_drive_sync_log_shows_both_the_failure_and_the_recovery_rows` — **a crear**
+- _Verificación vitest:_ `test_drive_sync_log_shows_both_the_failure_and_the_recovery_rows` — **EXISTENTE**
 
 #### Scenario: el encabezado de última corrida es contexto, no la tabla
 
 - **GIVEN** una respuesta con eventos y con el resumen de la última corrida
 - **WHEN** se renderiza la pantalla
 - **THEN** existe exactamente **una** `table` y el resumen de corrida se renderiza fuera de ella
-- _Verificación vitest:_ `test_drive_sync_log_renders_a_single_events_table_with_a_run_header` — **a crear**
+- _Verificación vitest:_ `test_drive_sync_log_renders_a_single_events_table_with_a_run_header` — **EXISTENTE**
 
 #### Scenario: la severidad no se comunica sólo por color
 
 - **GIVEN** eventos de severidad `info`, `warning` y `error`
 - **WHEN** se renderiza la tabla
 - **THEN** cada fila expone su severidad como texto accesible, no sólo como clase de color
-- _Verificación vitest:_ `test_drive_sync_log_severity_is_readable_without_colour` — **a crear**
+- _Verificación vitest:_ `test_drive_sync_log_severity_is_readable_without_colour` — **EXISTENTE**
 
 ---
 
@@ -490,7 +490,7 @@ veces), y el `onSuccess` de nivel hook de TanStack **sobrevive al desmontaje** (
 - **GIVEN** la pantalla montada con timers falsos
 - **WHEN** transcurre el intervalo de polling
 - **THEN** se dispara una request nueva de eventos
-- _Verificación vitest:_ `test_drive_sync_log_refetches_on_the_polling_interval` — **a crear**
+- _Verificación vitest:_ `test_drive_sync_log_refetches_on_the_polling_interval` — **EXISTENTE**
   (mata al mutante que quita el intervalo; un test sin timers falsos pasaría con y sin él)
 
 #### Scenario: el botón actualizar vuelve a pedir la primera página
@@ -498,7 +498,7 @@ veces), y el `onSuccess` de nivel hook de TanStack **sobrevive al desmontaje** (
 - **GIVEN** la pantalla mostrando una página
 - **WHEN** se hace click en "Actualizar"
 - **THEN** se dispara una request nueva
-- _Verificación vitest:_ `test_drive_sync_log_refresh_button_refetches` — **a crear**
+- _Verificación vitest:_ `test_drive_sync_log_refresh_button_refetches` — **EXISTENTE**
 
 ---
 
@@ -541,7 +541,7 @@ Además: cero literales de color (`no-hardcoded-colors`, allowlist vacía), cero
 - **GIVEN** los archivos de la pantalla y sus componentes
 - **WHEN** se enumeran sus imports, incluidos los `import type`
 - **THEN** ninguno referencia `lib/api/client`
-- _Verificación vitest:_ `test_drive_sync_log_screen_does_not_import_the_http_client` — **a crear**
+- _Verificación vitest:_ `test_drive_sync_log_screen_does_not_import_the_http_client` — **EXISTENTE**
 
 ---
 
@@ -560,14 +560,14 @@ ya cazó tres veces.
 - **GIVEN** el hook con sus dos invalidaciones intercambiadas
 - **WHEN** corre el test
 - **THEN** falla
-- _Verificación vitest:_ `test_use_link_folder_invalidates_both_areas_and_area_detail_with_exact_keys` — **a crear**
+- _Verificación vitest:_ `test_use_link_folder_invalidates_both_areas_and_area_detail_with_exact_keys` — **EXISTENTE**
 
 #### Scenario: el test assertea URL, método y cuerpo contra el cliente HTTP
 
 - **GIVEN** un cliente HTTP observado
 - **WHEN** se ejecuta la mutación
 - **THEN** se llamó a la ruta de vínculo de carpeta con método `PUT` y el cuerpo del link
-- _Verificación vitest:_ `test_use_link_folder_calls_the_link_route_with_put_and_the_drive_link` — **a crear**
+- _Verificación vitest:_ `test_use_link_folder_calls_the_link_route_with_put_and_the_drive_link` — **EXISTENTE**
 
 ---
 

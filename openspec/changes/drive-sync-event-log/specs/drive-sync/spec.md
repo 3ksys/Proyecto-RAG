@@ -48,7 +48,7 @@ sea contestable sin una tabla padre.
 - **GIVEN** tres archivos que fallan por causas distintas: descarga, formato no exportable y tamaño
 - **WHEN** el motor los procesa con un doble del puerto de bitácora que acumula
 - **THEN** los tres eventos llevan tres códigos distintos, cada uno el de su rama
-- _Verificación pytest:_ `test_each_terminal_failure_branch_emits_its_own_event_code` — **a crear**
+- _Verificación pytest:_ `test_each_terminal_failure_branch_emits_its_own_event_code` — **EXISTENTE**
   (mata al mutante que devuelve el mismo código en dos ramas)
 
 #### Scenario: las funciones de decisión puras siguen sin emitir
@@ -56,14 +56,14 @@ sea contestable sin una tabla padre.
 - **GIVEN** las funciones de transición puras invocadas directamente
 - **WHEN** se ejecutan con un doble del puerto de bitácora
 - **THEN** el puerto no se invoca ni una vez
-- _Verificación pytest:_ `test_pure_transition_functions_emit_no_events` — **a crear**
+- _Verificación pytest:_ `test_pure_transition_functions_emit_no_events` — **EXISTENTE**
 
 #### Scenario: todos los eventos de una corrida comparten su correlación
 
 - **GIVEN** una corrida que toca varios corpus
 - **WHEN** termina
 - **THEN** todos sus eventos comparten el mismo identificador de corrida
-- _Verificación pytest:_ `test_all_events_of_a_tick_share_the_same_run_correlation` — **a crear**
+- _Verificación pytest:_ `test_all_events_of_a_tick_share_the_same_run_correlation` — **EXISTENTE**
 
 ---
 
@@ -90,7 +90,7 @@ valor.
 - **GIVEN** un runtime cuyo listado de rescates iniciales levanta una excepción
 - **WHEN** corre el tick
 - **THEN** el tick no propaga la excepción, cuenta un fallo y **sí** procesa los corpus
-- _Verificación pytest:_ `test_sweep_continues_when_listing_pending_initial_syncs_raises` — **a crear**
+- _Verificación pytest:_ `test_sweep_continues_when_listing_pending_initial_syncs_raises` — **EXISTENTE**
 
 #### Scenario: si falla el listado de corpus, el tick retorna fallo sin propagar
 
@@ -98,7 +98,7 @@ valor.
 - **WHEN** corre el tick
 - **THEN** retorna su resumen con resultado de fallo y sus contadores, sin propagar
 - **AND** no levanta `UnboundLocalError` al armar el resumen
-- _Verificación pytest:_ `test_sweep_returns_failed_without_propagating_when_listing_corpora_raises` — **a crear**
+- _Verificación pytest:_ `test_sweep_returns_failed_without_propagating_when_listing_corpora_raises` — **EXISTENTE**
   (mata **dos** mutantes: quitar el `except`, y quitar la inicialización previa de la lista de corpus)
 
 ---
@@ -167,14 +167,14 @@ Ninguna columna nueva de estado MUST introducirse para responder estas preguntas
 - **GIVEN** las migraciones aplicadas
 - **WHEN** se inspeccionan las columnas de la tabla de cursor
 - **THEN** no existen ni el contador de fallos consecutivos ni el timestamp del último despacho
-- _Verificación pytest:_ `test_drive_sync_cursor_no_longer_carries_the_dead_health_columns` — **a crear**
+- _Verificación pytest:_ `test_drive_sync_cursor_no_longer_carries_the_dead_health_columns` — **EXISTENTE**
 
 #### Scenario: el downgrade las recrea
 
 - **GIVEN** la migración aplicada y luego revertida
 - **WHEN** se inspeccionan las columnas de la tabla de cursor
 - **THEN** las dos vuelven a existir
-- _Verificación pytest:_ `test_event_log_migration_downgrade_restores_the_cursor_columns` — **a crear**
+- _Verificación pytest:_ `test_event_log_migration_downgrade_restores_the_cursor_columns` — **EXISTENTE**
 
 #### Scenario: la aserción vacua desaparece del árbol
 
