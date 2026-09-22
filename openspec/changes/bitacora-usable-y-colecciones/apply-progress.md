@@ -324,3 +324,134 @@ matches no es el esperado**. `git diff --stat` verificado **proporcional en cada
   `d9d68f8` (F3).
 - Líneas autoradas del batch 2: ~250 additions + ~60 deletions sobre dos archivos de producción y
   dos de test, o sea **por debajo** del presupuesto de 400 de una PR.
+
+---
+
+# Transaccion de correccion (review) — seis unidades atomicas
+
+**Transaccion unica.** Rama `feat/bitacora-usable-y-colecciones`, arbol limpio al arrancar, un
+commit por unidad, sin push y sin PR. El delta es de frontend: no hay ninguna unidad que toque
+persistencia, asi que `KB_REQUIRE_INTEGRATION=1` no aplica a ninguna de las seis y se declara por
+unidad en vez de correrse por inercia.
+
+## Evidencia por unidad de trabajo
+
+### U1 — el fallo de `GET /collections` deja de ser mudo (CRITICAL) · commit `26260ae`
+
+| | |
+|---|---|
+| **Comando dirigido** | `npx vitest run tests/unit/app/drive-sync-log-page.test.tsx` |
+| **Resultado exacto** | **1 archivo, 18 passed**, exit 0 |
+| **RED observado** | **2 failed / 16 passed (18), exit 1**, y por las dos razones correctas: `TestingLibraryElementError: Unable to find an accessible element with the role "alert"` —la pantalla era muda— y `AssertionError: expected 2 to be 3`, o sea carga y fallo renderizando el MISMO parrafo |
+| **Gates transversales** | `drive-sync-log-page` + `token-ledger` + `token-contrast` + `no-light-mode-tokens` + `no-viewport-height-in-app-shell-pages` + `text-field`: **6 archivos, 61 passed**, exit 0. `tsc --noEmit` exit 0, `next lint` sin warnings |
+| **Runtime** | Render real de la composicion (jsdom) con el `QueryClient` propio de la pagina y el `collectionStore` real. **`N/A` para HTTP**: el fallo que se corrige vive en el hook `useCollections`, que es la frontera mockeada, y la query de eventos queda deshabilitada — se assertea `mockApiClient` sin llamadas |
+| **Rollback** | revertir la rama `collectionsFailed` del JSX y volver a desestructurar `useCollections()` sin `isError`, mas los dos tests del `describe` "cuando `GET /collections` falla" |
+
+**Frontera declarada**: el estado de CARGA conserva la copy que decidio el batch 2 ("Elegi una
+coleccion"), que es una decision con spec propio. U1 solo exige que los tres estados no colapsen, y
+el test lo fija comparando los tres textos: si vuelven a ser dos, se pone rojo.
+
+### U2 — "Ultima corrida" deja de afirmarse sobre un subconjunto (CRITICAL) · commit `5d8a4fa`
+
+| | |
+|---|---|
+| **Comando dirigido** | `npx vitest run tests/unit/app/drive-sync-log-page.test.tsx` |
+| **Resultado exacto** | **1 archivo, 21 passed**, exit 0 |
+| **RED observado** | **2 failed / 19 passed (21), exit 1**. Asercion citada: `expect(element).not.toBeInTheDocument()` -> `expected document not to contain element, found <section` — el encabezado de corrida montado con un filtro activo |
+| **Gates transversales** | 6 archivos, **64 passed**, exit 0. `tsc --noEmit` exit 0, `next lint` limpio |
+| **Runtime** | Render real; el filtro se escribe con `userEvent.type` y el bucket con `userEvent.click`, o sea por los controles, no por props. **`N/A` para HTTP** por el mismo motivo que U1 |
+| **Rollback** | volver `newestEvent` a mirar solo `cursorStack`, quitar `queryIsNarrowed`, y revertir el bloque del docstring |
+
+**CORRECCION A LA PRESCRIPCION.** El brief nombra los **tres** handlers que vacian la pila. Solo
+**dos** producen la mentira: filtro por archivo y bucket sin coleccion **recortan** el conjunto, asi
+que `events[0]` pasa a ser el mas nuevo de un subconjunto. El **tamano de pagina no recorta nada**:
+vuelve a la primera pagina de la MISMA secuencia, asi que `events[0]` sigue siendo el evento mas
+nuevo de verdad y ocultar el encabezado ahi esconderia un dato correcto. La guarda quedo sobre el
+FILTRO, no sobre el reseteo de la pila, y va un tercer test
+(`test_drive_sync_log_keeps_the_run_header_when_only_the_page_size_changes`) que fija esa frontera.
+
+### U3 — no se afirma el vinculo de una coleccion desconocida (WARNING) · commit `3841228`
+
+| | |
+|---|---|
+| **Comando dirigido** | `npx vitest run tests/unit/app/drive-sync-log-page.test.tsx` |
+| **Resultado exacto** | **1 archivo, 23 passed**, exit 0 |
+| **RED observado** | **1 failed / 22 passed (23), exit 1**. Asercion citada: `expect(element).not.toBeInTheDocument()` -> `expected document not to contain element, found <p` — con la activa en `col-que-ya-no-existe` la pantalla afirmaba que esa coleccion no tiene carpeta vinculada |
+| **Gates transversales** | 5 archivos de guards, **43 passed**, exit 0. `tsc --noEmit` exit 0, `next lint` limpio |
+| **Runtime** | Render real con el store poblado con un id ausente del conjunto resuelto — el caso de acceso revocado / coleccion borrada / id persistido. **`N/A` para HTTP**: se assertea que no se pide nada |
+| **Rollback** | quitar `activeCollectionIsKnown` y volver la condicion a `activeCollectionId !== null`, mas los dos tests del `describe` correspondiente |
+
+La mitad anti-regresion (`..._still_explains_a_known_active_collection_without_a_folder`) existe
+porque borrar la explicacion entera tambien pasaria el primer test.
+
+### U4 — el mutante vivo de la guarda del refresco (WARNING) · commit `ef9cad8`
+
+| | |
+|---|---|
+| **Comando dirigido** | `npx vitest run tests/unit/app/drive-sync-log-page.test.tsx` |
+| **Resultado exacto** | **1 archivo, 25 passed**, exit 0 |
+| **RED observado** | Es una unidad de MUTACION: el codigo de produccion ya era correcto, asi que el rojo se produce con el mutante. `disabled={!queryCollectionId}` -> `disabled={!activeCollectionId}` (un token) con `tsc --noEmit` **exit 0** —no muere por tipo ni por sintaxis— da **1 failed / 24 passed (25), exit 1**, y el que falla es exactamente `test_drive_sync_log_refresh_is_disabled_when_the_active_collection_is_not_linked`. **Los 24 restantes pasan**, o sea que antes de esta unidad el mutante sobrevivia la suite entera |
+| **Reversion de la mutacion** | `cp` desde backup, jamas `git checkout --`. md5 verificado las **dos** veces: `f7d8f3f44a3152ab1b8c127db23bd77b` antes de mutar y despues de revertir, con `git status` mostrando solo el archivo de tests modificado |
+| **Runtime** | Render real; el boton se acciona con `userEvent.click`. **`N/A` para HTTP**: la conducta que se fija es justamente que NO se emita la peticion |
+| **Rollback** | quitar el `describe` "la guarda del refresco con una activa no vinculada" y revertir el parrafo del docstring |
+
+### U5 — `/sources` verificado por conducta, no por barrido sintactico (WARNING) · commit `4e8244e`
+
+| | |
+|---|---|
+| **Comando dirigido** | `npx vitest run tests/unit/app/sources-page.test.tsx tests/unit/app/drive-sync-log-page.test.tsx` |
+| **Resultado exacto** | **2 archivos, 44 passed**, exit 0 |
+| **RED observado** | Tambien por mutacion, y la mutacion esta DISENADA para evadir el barrido: `/sources` filtrando por `["has","linked","drive","folder"].join("_")`, o sea sin la cadena literal en ningun lado (`grep -c has_linked_drive_folder` sobre el archivo mutado = **0**). `tsc --noEmit` **exit 0**. Resultado: **`drive-sync-log-page.test.tsx` PASA** —el barrido sintactico sobrevive el mutante entero— y `sources-page.test.tsx` da **3 failed / 41 passed (44)**, los dos tests nuevos mas `test_sources_page_selecting_a_different_project_updates_the_store`, que solo cae porque el fixture ahora es honesto |
+| **Reversion de la mutacion** | `cp` desde backup; md5 `118a44599b0bcc942c20b2b14be95ec5` verificado antes y despues, con `git status` mostrando solo el archivo de tests |
+| **Runtime** | Render real de `/sources` con el conjunto mixto, y cambio de coleccion por `userEvent.selectOptions` verificando que el store recibe `proj-2`. **`N/A` para HTTP**: los hooks de datos estan mockeados en la frontera del modulo, que es la convencion de ese archivo |
+| **Rollback** | quitar el `describe` "el selector conserva el conjunto resuelto completo" y devolver `COLLECTIONS` al literal sin tipar |
+
+El fixture compartido pasa a estar **tipado** como `CollectionInfo[]` en vez de forzado con
+`as unknown as`, y queda **mixto a proposito**: con una coleccion sin carpeta en el conjunto por
+defecto, cualquier filtrado en `/sources` rompe tambien tests que ya existian. El escenario del spec
+queda con las dos verificaciones nombradas por separado.
+
+### U6 — el stub de extremo a extremo vuelve al contrato vigente (SUGGESTION) · commit `6887196`
+
+| | |
+|---|---|
+| **Comando dirigido** | `npx tsc --noEmit -p tsconfig.e2e-check.json` (tsconfig acotado, temporal) |
+| **Resultado exacto** | **0 errores** en todo el arbol `tests/e2e` |
+| **RED observado** | Con el parametro ya tipado como `CollectionInfo[]` y el campo todavia ausente: **2 errores**, `tests/e2e/fixtures/mock-backend.ts(425,5)` y `(426,5)`, los dos `error TS2741: Property 'has_linked_drive_folder' is missing in type '{ id: string; name: string; }' but required in type 'CollectionInfo'`. Que el conteo total del arbol sea exactamente 2 prueba ademas que el tipo nuevo no arrastra dano colateral |
+| **Runtime** | **Suite Playwright real**: `npx playwright test` sobre un `next build` + `next start` de verdad, con Chromium. **18 passed / 1 skipped (19)**, exit 0, 2,4 min. Es la unica unidad de la transaccion con frontera de runtime, y esta es su evidencia ejecutada: el stub nuevo viaja por las rutas de `auth.ts` que casi todos los specs usan |
+| **Rollback** | devolver el parametro al literal `Array<{ id: string; name: string }>` y quitar el campo de las dos colecciones por defecto |
+
+**DESCUBRIMIENTO, y corrige un supuesto del brief.** El brief dice que el campo "en los tipos no es
+opcional", sugiriendo que el typecheck cubriria la deriva. **No la cubre**: `tsconfig.json` tiene
+`"exclude": ["node_modules", "tests/e2e"]`, asi que `npm run typecheck` **no mira un solo archivo de
+e2e** y el tipo nuevo no lo sostiene ningun gate del repo. Por eso el RED hubo que producirlo con un
+tsconfig acotado creado para la ocasion y borrado despues, y por eso la limitacion queda escrita en
+el propio archivo, donde la va a leer el proximo que lo toque. **Extender el gate a `tests/e2e` es
+una decision de proceso y queda fuera de esta transaccion.**
+
+## Suite completa del frontend — una vez, al final
+
+`npx vitest run` desde `apps/frontend`, sin coverage:
+
+- **171 Test Files passed (171)**, **1696 passed | 2 skipped (1698)**, exit 0, 219,80 s.
+- **Conteo de archivos verificado, no asumido**: `npx vitest list` colecta **171** archivos unicos, y
+  la suite reporta **171** — o sea que ninguno se quedo sin arrancar. Es el chequeo que existe porque
+  una corrida de vitest puede salir verde con archivos enteros que nunca empezaron.
+- `node -p "process.cwd()"` devolvio la ruta con la letra de unidad en **mayuscula**, que es la
+  condicion que en este repo ya produjo cero workers con exit 0.
+
+`tsc --noEmit` y `next lint` quedan en exit 0 y sin warnings despues de la ultima unidad.
+
+## Suite de extremo a extremo — una vez, por U6
+
+`npx playwright test` desde `apps/frontend`, con el `webServer` haciendo `npm run build && npm run
+start` de verdad: **18 passed / 1 skipped (19)**, exit 0, 2,4 min. Los 19 tests aparecen numerados en
+la salida (`[1/19]` a `[19/19]`), asi que ninguno se quedo sin arrancar. Es la unica evidencia de
+runtime de la transaccion, y corresponde a U6: las otras cinco unidades no tienen frontera de
+runtime, por eso su `N/A` va con el motivo en la fila.
+
+## Lo que NO se cerro
+
+Nada de lo prescrito quedo sin aplicar. Las dos desviaciones respecto del brief estan arriba, en la
+unidad que las produce: el tamano de pagina fuera de la guarda de U2, y el gate de typecheck que no
+alcanza a `tests/e2e` en U6.
