@@ -132,9 +132,15 @@ Dos bordes MUST estar cubiertos, porque los dos son alcanzables el primer día:
 - **WHEN** se abre el selector de la bitácora
 - **THEN** ofrece exactamente la colección vinculada
 - **AND** el mismo conjunto en `/sources` sigue ofreciendo las dos
-- _Verificación vitest:_ `test_drive_sync_log_selector_offers_only_collections_with_a_linked_folder` — **a crear**
-  (las dos mitades en un solo test: sin la segunda, el mutante que filtra en el componente
-  compartido —y rompe `/sources`— sobrevive)
+- _Verificación vitest:_ `test_drive_sync_log_selector_offers_only_collections_with_a_linked_folder`
+  (la mitad de la bitácora, más el barrido que exige que el filtro no viva en el componente
+  compartido)
+- _Verificación vitest:_ `test_sources_selector_offers_collections_without_a_linked_drive_folder` y
+  `test_sources_can_switch_to_a_collection_without_a_linked_drive_folder` (la mitad de `/sources`,
+  por CONDUCTA: el barrido textual sólo exige que cuatro archivos no contengan cierta cadena, así
+  que un filtrado equivalente escrito sin esa cadena literal lo pasa entero mientras `/sources`
+  pierde colecciones legítimas. Verificado mutando `/sources` con un filtro que arma el nombre del
+  campo en tiempo de ejecución: el barrido queda verde y estos dos se ponen rojos)
 
 #### Scenario: una colección activa sin carpeta vinculada se explica, no se muestra vacía
 
