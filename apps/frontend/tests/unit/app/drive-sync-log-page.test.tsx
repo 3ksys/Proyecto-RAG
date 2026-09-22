@@ -448,3 +448,78 @@ describe("drive-sync-log - mientras `GET /collections` no resolvio", () => {
     ).not.toBeInTheDocument();
   });
 });
+// ---------------------------------------------------------------------------
+// U1 - el fallo de `GET /collections` se anuncia como tal
+// ---------------------------------------------------------------------------
+
+/**
+ * El mensaje de estado de la pantalla: el parrafo que explica POR QUE no hay
+ * tabla. Se lo toma como el ultimo `<p>` del `<main>` -el primero es la bajada
+ * del encabezado- y el anclaje de longitud existe para que un cambio de forma
+ * rompa el test en vez de hacerlo leer otra cosa en silencio.
+ */
+function statusText(): string {
+  const paragraphs = Array.from(screen.getByRole("main").querySelectorAll("p"));
+  expect(paragraphs).toHaveLength(2);
+  return paragraphs[paragraphs.length - 1].textContent ?? "";
+}
+
+/** `useCollections` fallando: `data` queda en `undefined` PARA SIEMPRE. */
+function mockCollectionsFailure(): void {
+  mockUseCollections.mockReturnValue({
+    data: undefined,
+    isError: true,
+  } as unknown as ReturnType<typeof useCollections>);
+}
+
+describe("drive-sync-log - cuando `GET /collections` falla", () => {
+  it("test_drive_sync_log_announces_the_failure_to_read_the_collection_list", async () => {
+    // Con `isError` sin leer, `data` queda `undefined` para siempre: la lista
+    // de vinculadas queda vacia, el selector NO se monta, y la pantalla pedia
+    // "elegi una coleccion" nombrando un control que no existe, sin decir en
+    // ningun lado que la peticion fallo. El `query.isError` que si se muestra
+    // es el de EVENTOS, y esa query esta deshabilitada.
+    mockCollectionsFailure();
+    collectionStore.getState().setActiveCollectionId("col-1");
+
+    render(<DriveSyncLogPage />);
+
+    expect(screen.getByRole("alert").textContent).toMatch(
+      /no se pudo leer (la lista de )?(tus )?colecciones/i
+    );
+    // Y NO pide elegir: no hay selector montado que pueda atender el pedido.
+    expect(screen.queryByText(/elegí una colección/i)).not.toBeInTheDocument();
+    // Ninguna peticion de eventos: sin coleccion consultable no se pide nada.
+    expect(mockApiClient).not.toHaveBeenCalled();
+  });
+
+  it("test_drive_sync_log_keeps_loading_failed_and_unlinked_as_three_distinct_states", async () => {
+    // El test que se pone rojo si los tres vuelven a colapsar en el mismo DOM.
+    // Antes de U1, "cargando" y "fallo" renderizaban EXACTAMENTE el mismo
+    // parrafo, asi que el test del estado de carga assertaba el DOM del fallo
+    // sin distinguirlos.
+    collectionStore.getState().setActiveCollectionId("col-1");
+
+    mockCollections({ data: undefined });
+    const loading = render(<DriveSyncLogPage />);
+    const loadingText = statusText();
+    loading.unmount();
+
+    mockCollectionsFailure();
+    const failed = render(<DriveSyncLogPage />);
+    const failedText = statusText();
+    failed.unmount();
+
+    mockCollections([UNLINKED]);
+    collectionStore.getState().setActiveCollectionId(UNLINKED.id);
+    const empty = render(<DriveSyncLogPage />);
+    const emptyText = statusText();
+    empty.unmount();
+
+    for (const text of [loadingText, failedText, emptyText]) {
+      expect(text.trim().length).toBeGreaterThan(0);
+    }
+    expect(new Set([loadingText, failedText, emptyText]).size).toBe(3);
+  });
+});
+

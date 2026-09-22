@@ -44,6 +44,12 @@ import { formatEventMoment } from "@/components/molecules/DriveSyncEventsTable";
  * encabezado no rellena el nombre con un `—`: un guión donde va un nombre se
  * lee como "esta colección no tiene nombre".
  *
+ * Y EL FALLO DE `GET /collections` SE ANUNCIA COMO TAL. `isError` del listado
+ * se lee y tiene su propio mensaje, porque si no `data` queda `undefined`
+ * para siempre, el selector no se monta y la pantalla pide elegir en un
+ * control que no existe. Carga, fallo y "cero vinculadas" son tres estados
+ * con tres causas distintas y MUST renderizar tres DOM distintos.
+ *
  * UNA SOLA TABLA, Y EL RESUMEN DE CORRIDA FUERA (spec
  * `la-pantalla-es-una-sola-tabla-de-eventos-de-archivo`). El usuario pidió ver
  * qué archivos se sincronizaron y cuáles fallaron: pidió ARCHIVOS. La corrida
@@ -104,7 +110,7 @@ export default function DriveSyncLogPage() {
 
 function DriveSyncLogPageContent() {
   const activeCollectionId = useActiveCollectionId();
-  const { data: collections } = useCollections();
+  const { data: collections, isError: collectionsFailed } = useCollections();
 
   /**
    * EL FILTRO DE VINCULADAS ES EXCLUSIVO DE ESTA PANTALLA, y por eso vive acá y
@@ -307,6 +313,21 @@ function DriveSyncLogPageContent() {
           unattributed={unattributed}
           onUnattributedChange={handleUnattributedChange}
         />
+      ) : collectionsFailed ? (
+        /*
+          EL FALLO DEL LISTADO SE ANUNCIA COMO TAL, Y NO SE PARECE A NINGUNO DE
+          LOS OTROS DOS ESTADOS. Sin leer `isError`, `data` se queda en
+          `undefined` para siempre: la lista de vinculadas queda vacía, el
+          selector no se monta, y la pantalla pedía "elegí una colección"
+          nombrando un control que no existe. El `query.isError` de abajo es el
+          de EVENTOS, y esa query está deshabilitada sin colección, así que no
+          dice una palabra de este fallo. Carga, fallo y "cero vinculadas"
+          tienen causas distintas —y sólo una se arregla reintentando—, así que
+          colapsarlos en el mismo párrafo es volver a mentir.
+        */
+        <p role="alert" className="text-base text-destructive">
+          No se pudo leer tus colecciones, así que no hay ninguna para elegir.
+        </p>
       ) : (
         /*
           NO se renderiza la tabla vacía: su estado vacío dice "No hay eventos de
