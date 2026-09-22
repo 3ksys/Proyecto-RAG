@@ -87,22 +87,22 @@ el hijo muestra el diff del padre, la base está mal y hay que retargetear antes
 
 ### Fase 1. Backend: el listado declara el vínculo (unidad A)
 
-- [ ] 1.1 **RED** — crear `apps/backend/tests/integration/test_list_collections_endpoint.py` con
+- [x] 1.1 **RED** — crear `apps/backend/tests/integration/test_list_collections_endpoint.py` con
   `test_list_collections_flags_a_collection_with_a_resolved_drive_link` y
   `test_list_collections_does_not_flag_an_unlinked_or_legacy_collection` (los **dos** casos no
   vinculados en un solo test: separados, el mutante que chequea una sola columna sobrevive).
   Sembrar filas de `collections` con `drive_id`/`drive_folder_id` en las tres combinaciones.
   Observar el rojo y **confirmar que es un fallo (exit 1), no un error de colección (exit 2)**.
-- [ ] 1.2 **RED** — en el mismo archivo, `test_list_collections_keeps_id_and_name_unchanged` y
+- [x] 1.2 **RED** — en el mismo archivo, `test_list_collections_keeps_id_and_name_unchanged` y
   `test_list_collections_never_leaks_drive_identifiers` (el cuerpo no trae `drive_id`,
   `drive_folder_id` ni configuración de credencial).
-- [ ] 1.3 **GREEN** — `apps/backend/src/mobeats_kb/api/routers/projects.py`: agregar el campo
+- [x] 1.3 **GREEN** — `apps/backend/src/mobeats_kb/api/routers/projects.py`: agregar el campo
   booleano a `CollectionInfo` y derivarlo en la **misma** consulta
   (`SELECT id, name, (drive_id IS NOT NULL AND drive_folder_id IS NOT NULL) ...`). Criterio idéntico
   al de `_SELECT_COLLECTION_LINK` en
   `apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/drive_sync_repository.py:222`.
   **Sin migración, sin endpoint nuevo, sin N+1.** Hecho = 1.1 y 1.2 en verde.
-- [ ] 1.4 Contrato de cable: agregar el campo a `CollectionInfo` en `apps/frontend/types/api.ts:705`
+- [x] 1.4 Contrato de cable: agregar el campo a `CollectionInfo` en `apps/frontend/types/api.ts:705`
   y actualizar el docstring de `apps/frontend/lib/api/useCollections.ts` (hoy dice "{id, name}").
   Hecho = `npm run typecheck` verde.
 

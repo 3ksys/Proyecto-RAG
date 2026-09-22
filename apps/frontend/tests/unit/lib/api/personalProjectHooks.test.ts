@@ -22,8 +22,10 @@
  * `["collections"]` (renamed from `["projects"]`) is `useCollections`' key —
  * collections, with five product call sites. Sharing the root key would make
  * a personal-project mutation refetch the collection list and vice versa,
- * and `CollectionInfo {id, name}` and a personal project `{id, name}` have
- * the SAME SHAPE, so the mix-up compiles.
+ * and `CollectionInfo` and a personal project `{id, name}` shared the SAME
+ * SHAPE until `has_linked_drive_folder` was added, so the mix-up compiled. The
+ * cache-key separation is what this test guards; the type difference is a
+ * by-product of another change and could disappear again.
  *
  * WHY `onSuccess` OF THE HOOK CARRIES ONLY `invalidateQueries`
  * -------------------------------------------------------------

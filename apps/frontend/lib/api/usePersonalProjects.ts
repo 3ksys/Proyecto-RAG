@@ -8,11 +8,13 @@
  * `useCollections` serves `GET /collections`, which returns COLLECTIONS, and it
  * has five product call sites (`sources/page.tsx`, `CreateSourceModal`,
  * `ProjectTitleClient`, `chat/page.tsx`, `chat/[conversationId]/page.tsx`).
- * `CollectionInfo {id, name}` and a personal project `{id, name}` have the SAME
- * SHAPE, so re-pointing any of them COMPILES CLEAN and leaves the sources
- * screen offering personal projects as an upload destination — each of which
- * 403s on upload. The typecheck cannot see that class of defect; a separate
- * hook, a separate type and a separate cache key can.
+ * `CollectionInfo` and a personal project `{id, name}` shared the SAME SHAPE
+ * until `has_linked_drive_folder` was added, so re-pointing any of them COMPILED
+ * CLEAN and left the sources screen offering personal projects as an upload
+ * destination — each of which 403s on upload. That extra field now catches ONE
+ * direction of the swap by accident, which is not a guarantee to lean on: a
+ * separate hook, a separate type and a separate cache key are what actually
+ * hold, and the ones this hook keeps.
  *
  * THE ROOT KEY IS `["personal-projects"]`
  * -----------------------------------------

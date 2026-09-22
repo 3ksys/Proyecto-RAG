@@ -39,6 +39,17 @@ router = APIRouter()
 class CollectionInfo(BaseModel):
     id: str
     name: str
+    #: True cuando la coleccion tiene carpeta de Drive vinculada y por lo tanto
+    #: es sincronizable. EL CRITERIO ES EL DEL MOTOR, no uno propio: identidad de
+    #: unidad Y carpeta resueltas, las dos no nulas — el mismo predicado de
+    #: ``_SELECT_COLLECTION_LINK`` en ``drive_sync_repository``. El "vinculado
+    #: legacy" (``drive_link`` guardado sin identidad resuelta) NO cuenta: no hay
+    #: carpeta que listar, asi que una pantalla que lo ofreciera mostraria una
+    #: coleccion que nunca va a tener un solo evento.
+    #:
+    #: Es el UNICO dato de Drive que sale de aca: ni el id de unidad, ni el de
+    #: carpeta, ni nada de la credencial.
+    has_linked_drive_folder: bool
 
 
 @router.get(
@@ -52,7 +63,12 @@ async def list_collections(
     access: AccessProfile = Depends(get_current_access_profile),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> list[CollectionInfo]:
-    """Return id + name for each collection in the caller's RESOLVED access set.
+    """Return id + name + Drive-link flag for each collection in the RESOLVED set.
+
+    EL BOOLEANO SE DERIVA EN ESTA MISMA CONSULTA, no en una por coleccion: las
+    tres columnas viven en ``collections``, asi que pedirlo aparte seria N+1
+    peticiones para dibujar un desplegable. No hay columna nueva ni migracion:
+    es una proyeccion.
 
     PR2b: leia ``claims.project_ids``, o sea el conjunto que el token cargaba.
     Ahora lee ``AccessProfile.collection_ids``, resuelto en Postgres por request
@@ -75,9 +91,16 @@ async def list_collections(
             conn = await session.connection()
             await set_tenant_guc(conn, claims)
             result = await conn.execute(
-                text("SELECT id, name FROM collections WHERE id = ANY(:ids)"),
+                text(
+                    "SELECT id, name, "
+                    "(drive_id IS NOT NULL AND drive_folder_id IS NOT NULL) "
+                    "FROM collections WHERE id = ANY(:ids)"
+                ),
                 {"ids": ids},
             )
             rows = result.fetchall()
 
-    return [CollectionInfo(id=str(row[0]), name=str(row[1])) for row in rows]
+    return [
+        CollectionInfo(id=str(row[0]), name=str(row[1]), has_linked_drive_folder=bool(row[2]))
+        for row in rows
+    ]
