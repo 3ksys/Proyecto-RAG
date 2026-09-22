@@ -523,3 +523,65 @@ describe("drive-sync-log - cuando `GET /collections` falla", () => {
   });
 });
 
+
+// ---------------------------------------------------------------------------
+// U2 - "Ultima corrida" no se afirma sobre un subconjunto filtrado
+// ---------------------------------------------------------------------------
+
+describe("drive-sync-log - el encabezado de corrida con un filtro activo", () => {
+  it("test_drive_sync_log_hides_the_run_header_when_a_file_filter_narrows_the_page", async () => {
+    // El encabezado se ocultaba SOLO al paginar hacia atras. Pero el handler
+    // del filtro vacia la pila, asi que con un filtro activo volvia a montarse
+    // presentando `events[0]` -el mas nuevo DEL SUBCONJUNTO- rotulado "Ultima
+    // corrida", con su fecha y su identificador. Si el archivo filtrado no
+    // participo de la corrida mas reciente, la pantalla afirma que una corrida
+    // vieja es la ultima.
+    render(<DriveSyncLogPage />);
+    await waitFor(() =>
+      expect(screen.getByTestId("drive-sync-run-header")).toBeInTheDocument()
+    );
+
+    await userEvent.type(screen.getByLabelText(/Filtrar por Archivo/i), "abc");
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("drive-sync-run-header")).not.toBeInTheDocument()
+    );
+  });
+
+  it("test_drive_sync_log_hides_the_run_header_in_the_unattributed_bucket", async () => {
+    // El bucket sin coleccion es OTRA secuencia: su evento mas nuevo no es la
+    // ultima corrida de la coleccion, y puede no ser la ultima de nada.
+    render(<DriveSyncLogPage />);
+    await waitFor(() =>
+      expect(screen.getByTestId("drive-sync-run-header")).toBeInTheDocument()
+    );
+
+    await userEvent.click(
+      screen.getByLabelText(/Fuera de toda carpeta vinculada/i)
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("drive-sync-run-header")).not.toBeInTheDocument()
+    );
+  });
+
+  it("test_drive_sync_log_keeps_the_run_header_when_only_the_page_size_changes", async () => {
+    // FRONTERA DELIBERADA, y es la mitad anti-regresion de las dos de arriba.
+    // Cambiar el tamano de pagina tambien vacia la pila, pero NO recorta el
+    // conjunto: la secuencia es la misma y `events[0]` sigue siendo el evento
+    // mas nuevo de verdad. Ocultar el encabezado ahi seria esconder un dato
+    // correcto, asi que la guarda mira el FILTRO, no el reseteo de la pila.
+    render(<DriveSyncLogPage />);
+    await waitFor(() =>
+      expect(screen.getByTestId("drive-sync-run-header")).toBeInTheDocument()
+    );
+
+    await userEvent.selectOptions(
+      screen.getByLabelText(/Eventos por página/i),
+      "100"
+    );
+
+    await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId("drive-sync-run-header")).toBeInTheDocument();
+  });
+});

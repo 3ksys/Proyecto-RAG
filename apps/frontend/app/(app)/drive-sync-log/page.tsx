@@ -57,14 +57,22 @@ import { formatEventMoment } from "@/components/molecules/DriveSyncEventsTable";
  * igual jerarquía.
  *
  * EL ENCABEZADO DE CORRIDA SE DERIVA DEL EVENTO MÁS NUEVO DE LA PRIMERA PÁGINA,
- * y desaparece al paginar hacia atrás. Es una desviación declarada del spec,
- * que asume "una respuesta con eventos **y** con el resumen de la última
- * corrida": ese resumen NO viaja en la respuesta —el endpoint devuelve
- * `{events, next_cursor}` y nada más— y no existe endpoint de corridas. Las
- * alternativas eran inventar un endpoint (fuera del alcance del clúster) o
- * mostrar un resumen derivado; se eligió lo segundo, diciendo sólo lo que los
- * datos sostienen. Al pedir una página más vieja, su evento más nuevo ya no es
- * la última corrida, así que el encabezado se oculta en vez de mentir.
+ * y desaparece en cuanto la página deja de ser la primera de la secuencia
+ * COMPLETA. Es una desviación declarada del spec, que asume "una respuesta
+ * con eventos **y** con el resumen de la última corrida": ese resumen NO viaja
+ * en la respuesta —el endpoint devuelve `{events, next_cursor}` y nada más— y
+ * no existe endpoint de corridas. Las alternativas eran inventar un endpoint
+ * (fuera del alcance del clúster) o mostrar un resumen derivado; se eligió lo
+ * segundo, diciendo sólo lo que los datos sostienen.
+ *
+ * DOS EJES LO INVALIDAN, NO UNO. Al pedir una página más vieja su evento más
+ * nuevo ya no es la última corrida; y con un filtro activo —por archivo, o el
+ * bucket de eventos fuera de toda carpeta— `events[0]` es el más nuevo DEL
+ * SUBCONJUNTO, que si ese archivo no participó de la corrida más reciente es
+ * una corrida vieja rotulada "Última corrida". Los tres handlers de cambio de
+ * consulta vacían la pila, así que mirar sólo la pila volvía a montar el
+ * encabezado. El tamaño de página queda AFUERA a propósito: vacía la pila pero
+ * no recorta el conjunto, así que `events[0]` sigue siendo el más nuevo real.
  *
  * LA GUARDA DEL REFRESCO VIVE EN EL CONTROL, NO EN EL `enabled` DEL HOOK.
  * `useDriveSyncEvents` declara `enabled: !!collectionId`, pero un `refetch()`
@@ -230,9 +238,16 @@ function DriveSyncLogPageContent() {
     setCursorStack((stack) => stack.slice(0, -1));
   }
 
-  // El evento más nuevo de la página. Sólo describe la ÚLTIMA corrida cuando
-  // estamos en la primera página; ver el docstring del módulo.
-  const newestEvent = cursorStack.length === 0 ? events[0] : undefined;
+  /**
+   * El evento más nuevo de la página sólo describe la ÚLTIMA corrida cuando la
+   * página es la primera de la secuencia COMPLETA: primera página Y sin filtro.
+   * Un filtro recorta el conjunto, así que su evento más nuevo puede ser de una
+   * corrida vieja, y rotularlo "Última corrida" es exactamente la mentira que
+   * el ocultamiento existe para evitar. Ver el docstring del módulo.
+   */
+  const queryIsNarrowed = fileFilter.trim() !== "" || unattributed;
+  const newestEvent =
+    cursorStack.length === 0 && !queryIsNarrowed ? events[0] : undefined;
   const eventsOfNewestRun = newestEvent
     ? events.filter((event) => event.run_id === newestEvent.run_id).length
     : 0;
