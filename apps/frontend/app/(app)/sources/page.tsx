@@ -160,7 +160,7 @@ function SourcesPageContent() {
   // `100vh - 70px` unconditionally, so `main` painted a scrollbar even when empty.
   // Guarded by `tests/unit/no-viewport-height-in-app-shell-pages.test.ts`.
   return (
-    <main className="flex min-h-full flex-col gap-6 p-8">
+    <main className="flex min-h-full flex-col gap-6 py-8">
       <div>
         <h1 className="text-2xl font-medium text-foreground">Gestión de fuentes</h1>
         <p className="text-base text-foreground">

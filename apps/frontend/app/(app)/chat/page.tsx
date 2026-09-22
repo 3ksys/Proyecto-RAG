@@ -352,7 +352,7 @@ function ChatPageContent() {
   // `overflow-y-auto` transcript container below — the reported two scrollbars.
   // Guarded by `tests/unit/no-viewport-height-in-app-shell-pages.test.ts`.
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 p-4 md:p-6">
+    <div className="flex h-full min-h-0 flex-col gap-4 py-4 md:py-6">
       {/* Header row: project selector */}
       <div className="flex items-center gap-4 shrink-0">
         <h1 className="text-lg font-bold text-foreground hidden md:block">Chat</h1>

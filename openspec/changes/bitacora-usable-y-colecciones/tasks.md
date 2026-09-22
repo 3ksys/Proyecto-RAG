@@ -154,24 +154,24 @@ el hijo muestra el diff del padre, la base está mal y hay que retargetear antes
 
 ### Fase 4. Gutter lateral declarado una sola vez (unidad D)
 
-- [ ] 4.1 **RED** — crear `apps/frontend/tests/unit/no-app-shell-page-gutter.test.ts` con
+- [x] 4.1 **RED** — crear `apps/frontend/tests/unit/no-app-shell-page-gutter.test.ts` con
   `test_no_app_shell_page_declares_its_own_horizontal_gutter`: guard **textual**, hermano de
   `no-viewport-height-in-app-shell-pages.test.ts`. **MUST llevar aserción anti-vacuidad** — que el
   escáner encuentra el caso positivo si se le inyecta uno; un guard que no reconoce nada pasa
   siempre. Observar el rojo con las 7 páginas todavía sin tocar.
-- [ ] 4.2 **GREEN** — quitar el padding horizontal propio en las **7** páginas, conservando el
+- [x] 4.2 **GREEN** — quitar el padding horizontal propio en las **7** páginas, conservando el
   vertical (`p-8` → `py-8`): `app/(app)/drive-sync-log/page.tsx:144`, `users/page.tsx:209`,
   `projects/page.tsx:38`, `sources/page.tsx:163`, `roles-permissions/admin/page.tsx:25`,
   `projects/[projectId]/page.tsx:38`, `roles-permissions/area/[areaId]/page.tsx:35`. **El margen
   horizontal queda en el shell** (`app/(app)/layout.tsx:51`, `px-6` = 24px), que es lo que ya fija
   el spec vigente. **Van las 7**: arreglar una sola convierte un defecto uniforme en intermitente.
-- [ ] 4.3 **Contar las ocurrencias y afirmar el número antes de editar**: `p-8` bajo `app/(app)/`
+- [x] 4.3 **Contar las ocurrencias y afirmar el número antes de editar**: `p-8` bajo `app/(app)/`
   debe dar exactamente 7 matches. Un reemplazo que no matchea se ve igual que uno exitoso, y uno
   que matchea en el lugar equivocado es peor. Después de editar, re-grepear **sin `head`**: 0.
-- [ ] 4.4 Verificar que `no-viewport-height-in-app-shell-pages` sigue verde. **No introducir
+- [x] 4.4 Verificar que `no-viewport-height-in-app-shell-pages` sigue verde. **No introducir
   `min-h-screen`, `h-screen` ni ninguna unidad derivada de `100vh`**: el modelo de scroll no se toca
   y el `<main>` del shell sigue siendo el único scroller.
-- [ ] 4.5 Inspección de diff: confirmar que el gutter lateral queda declarado en un solo lugar y que
+- [x] 4.5 Inspección de diff: confirmar que el gutter lateral queda declarado en un solo lugar y que
   el scroller no cambió. `jsdom` no calcula layout, así que la geometría no es asertable — mismo
   instrumento y mismo motivo que el scenario de geometría de `navbar-topbar-presentation`.
 

@@ -141,7 +141,7 @@ function DriveSyncLogPageContent() {
     : 0;
 
   return (
-    <main className="flex min-h-full flex-col gap-6 p-8">
+    <main className="flex min-h-full flex-col gap-6 py-8">
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-medium text-foreground">
