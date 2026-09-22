@@ -133,19 +133,19 @@ el hijo muestra el diff del padre, la base está mal y hay que retargetear antes
 
 ### Fase 3. Menú de usuario: orden y rótulo (unidad C)
 
-- [ ] 3.1 **RED** — en `apps/frontend/tests/unit/components/UserMenuClient.test.tsx`:
+- [x] 3.1 **RED** — en `apps/frontend/tests/unit/components/UserMenuClient.test.tsx`:
   `test_user_menu_entries_follow_the_declared_order` (assertea la lista **completa** de `href` en
   orden; una aserción de pertenencia pasa con cualquier permutación) y
   `test_user_menu_order_is_stable_when_gated_entries_are_hidden`.
-- [ ] 3.2 **RED** — `test_every_user_menu_entry_closes_the_menu_on_navigation` con `it.each` sobre
+- [x] 3.2 **RED** — `test_every_user_menu_entry_closes_the_menu_on_navigation` con `it.each` sobre
   las cinco entradas. Mata al mutante que pierde un `onClick` al mover el bloque, que es el modo de
   falla propio de un reordenamiento.
-- [ ] 3.3 **GREEN** — `apps/frontend/components/organisms/UserMenuClient.tsx`: rótulo de la línea
+- [x] 3.3 **GREEN** — `apps/frontend/components/organisms/UserMenuClient.tsx`: rótulo de la línea
   222 pasa a "Sincronización de documentos" y la entrada va **al final**; orden final `/areas`,
   `/users`, `/roles-permissions`, `/sources`, `/drive-sync-log`. **La ruta, el directorio de la
   página y las claves de query NO cambian.** Los gates NO cambian. Actualizar el comentario de la
   línea 193.
-- [ ] 3.4 Actualizar los dos tests existentes que este cambio pone en rojo:
+- [x] 3.4 Actualizar los dos tests existentes que este cambio pone en rojo:
   `test_user_menu_renders_the_drive_sync_log_link_for_any_authenticated_user`
   (`UserMenuClient.test.tsx:427` busca el rótulo viejo por regex; la línea 436 assertea
   `items.slice(0, 2) === ["/sources", "/drive-sync-log"]` — **las dos mitades quedan falsas**) y

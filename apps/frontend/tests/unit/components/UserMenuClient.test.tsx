@@ -399,7 +399,10 @@ describe("UserMenuClient — Gestión de fuentes (D1, relocated C2)", () => {
 });
 
 // ---------------------------------------------------------------------------
-// drive-sync-event-log 6.9: "Bitácora de sincronización"
+// drive-sync-event-log 6.9: "Sincronización de documentos"
+// (RENOMBRADA desde "Bitácora de sincronización" y movida al final de la lista
+//  por `frontend-app-shell §entrada-de-menu-a-la-bitacora-de-sincronizacion`.
+//  La RUTA no cambió: sigue siendo `/drive-sync-log`.)
 //
 // SIN `canDo`, Y ESO ES DELIBERADO. Es la única entrada del menú, junto a
 // "Gestión de fuentes", que no lleva gate de permiso: el endpoint de la
@@ -411,7 +414,7 @@ describe("UserMenuClient — Gestión de fuentes (D1, relocated C2)", () => {
 // dudas" lo ponga rojo.
 // ---------------------------------------------------------------------------
 
-describe("UserMenuClient — Bitácora de sincronización (drive-sync-event-log)", () => {
+describe("UserMenuClient — Sincronización de documentos (drive-sync-event-log)", () => {
   it("test_user_menu_renders_the_drive_sync_log_link_for_any_authenticated_user", async () => {
     // Sin `is_admin` y sin `admin_permissions`: el caso más pobre que existe.
     mockUseAuth.mockReturnValue(
@@ -424,16 +427,23 @@ describe("UserMenuClient — Bitácora de sincronización (drive-sync-event-log)
 
     const menu = screen.getByRole("menu");
     const logLink = within(menu).getByRole("menuitem", {
-      name: /Bitácora de sincronización/i,
+      name: /Sincronización de documentos/i,
     });
     expect(logLink).toHaveAttribute("href", "/drive-sync-log");
 
-    // "junto a Gestión de fuentes", y en ese orden: las dos entradas sin gate
-    // van juntas, antes de las tres gateadas.
-    const items = within(menu)
-      .getAllByRole("menuitem")
-      .map((item) => item.getAttribute("href"));
-    expect(items.slice(0, 2)).toEqual(["/sources", "/drive-sync-log"]);
+    // Y NO QUEDA NINGUNA ENTRADA CON EL RÓTULO VIEJO. La mitad que importa del
+    // renombre: cambiar el rótulo y dejar la entrada vieja en otro lado pasa la
+    // asercion de arriba.
+    expect(
+      within(menu).queryByRole("menuitem", { name: /Bitácora de sincronización/i })
+    ).not.toBeInTheDocument();
+
+    // La asercion de ORDEN que vivía aca —`items.slice(0, 2) === ["/sources",
+    // "/drive-sync-log"]`— se RETIRÓ: las dos entradas sin gate ya no van al
+    // principio sino al final, asi que era falsa, y ademas contradecia el
+    // requirement de orden. El orden lo norman ahora
+    // `test_user_menu_entries_follow_the_declared_order` y su hermano de gates,
+    // que assertean la lista COMPLETA en vez de un prefijo.
   });
 
   it("test_user_menu_closes_when_navigating_to_the_drive_sync_log", async () => {
@@ -449,12 +459,119 @@ describe("UserMenuClient — Bitácora de sincronización (drive-sync-event-log)
     );
 
     const logLink = within(screen.getByRole("menu")).getByRole("menuitem", {
-      name: /Bitácora de sincronización/i,
+      name: /Sincronización de documentos/i,
     });
     await userEvent.click(logLink);
 
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
+});
+
+// ---------------------------------------------------------------------------
+// frontend-app-shell §el-orden-de-las-entradas-del-menu-de-usuario-es-normativo
+//
+// EL ORDEN ES UNA PROPIEDAD DE LA LISTA, NO DEL SUBCONJUNTO QUE LE TOCO A UN
+// ROL. Por eso hay dos tests y no uno: el segundo es el que distingue "el orden
+// esta escrito asi" de "el orden sobrevive a los gates".
+//
+// Los gates NO cambian con este requirement. Que las dos entradas sin gate
+// hayan pasado del principio al final es jerarquia visual, no alcance.
+// ---------------------------------------------------------------------------
+
+const NAV_ORDER = [
+  "/areas",
+  "/users",
+  "/roles-permissions",
+  "/sources",
+  "/drive-sync-log",
+] as const;
+
+const ALL_ADMIN_PERMISSIONS = [
+  "crear_editar_eliminar_areas",
+  "crear_editar_subareas",
+  "vincular_carpetas_drive",
+  "crear_editar_desactivar_usuarios",
+  "configurar_roles_y_permisos",
+];
+
+/** The menu's NAVIGATION entries, in DOM order. "Cerrar sesión" is a
+ *  `menuitem` too but carries no `href`, so it is excluded by construction
+ *  rather than by a slice that would silently drift if an entry were added. */
+function navHrefs(menu: HTMLElement): (string | null)[] {
+  return within(menu)
+    .getAllByRole("menuitem")
+    .map((item) => item.getAttribute("href"))
+    .filter((href): href is string => href !== null);
+}
+
+async function openMenu() {
+  await userEvent.click(
+    screen.getByRole("button", { name: /abrir menú de usuario/i })
+  );
+  return screen.getByRole("menu");
+}
+
+describe("UserMenuClient — el orden de las entradas es normativo", () => {
+  it("test_user_menu_entries_follow_the_declared_order", async () => {
+    // LA LISTA COMPLETA Y EN ORDEN, no una asercion de pertenencia: `toContain`
+    // por entrada pasa con CUALQUIER permutacion, que es exactamente el defecto
+    // que este requirement previene.
+    mockUseAuth.mockReturnValue(
+      makeAuthState({
+        name: "Ana García",
+        email: "ana@tekiio.com",
+        isAdmin: true,
+        adminPermissions: ALL_ADMIN_PERMISSIONS,
+      })
+    );
+    render(<UserMenuClient />);
+    const menu = await openMenu();
+
+    expect(navHrefs(menu)).toEqual([...NAV_ORDER]);
+  });
+
+  it("test_user_menu_order_is_stable_when_gated_entries_are_hidden", async () => {
+    // Un sujeto sin ningun permiso de administracion. Las tres gateadas
+    // desaparecen y las dos restantes MUST conservar su orden RELATIVO.
+    mockUseAuth.mockReturnValue(
+      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+    );
+    render(<UserMenuClient />);
+    const menu = await openMenu();
+
+    expect(navHrefs(menu)).toEqual(["/sources", "/drive-sync-log"]);
+  });
+
+  it.each(NAV_ORDER.map((href) => [href]))(
+    "test_every_user_menu_entry_closes_the_menu_on_navigation: %s",
+    async (href) => {
+      // Reordenar es MOVER BLOQUES, y el modo de falla propio de ese movimiento
+      // es perder un `onClick` en el camino. `(app)` es un grupo de rutas
+      // compartido: la transicion no remonta este componente, asi que un
+      // `open === true` sobreviviente deja el dropdown tapando la pantalla
+      // destino. Los dos tests puntuales que ya existian —fuentes y bitacora—
+      // no cubren las tres gateadas.
+      mockUseAuth.mockReturnValue(
+        makeAuthState({
+          name: "Ana García",
+          email: "ana@tekiio.com",
+          isAdmin: true,
+          adminPermissions: ALL_ADMIN_PERMISSIONS,
+        })
+      );
+      render(<UserMenuClient />);
+      const menu = await openMenu();
+
+      const entry = within(menu)
+        .getAllByRole("menuitem")
+        .find((item) => item.getAttribute("href") === href);
+      expect(entry, `no menuitem for ${href}`).toBeDefined();
+
+      await userEvent.click(entry as HTMLElement);
+
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    }
+  );
 });
 
 // ---------------------------------------------------------------------------

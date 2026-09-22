@@ -7,6 +7,15 @@
  * avatar "MR" per Figma's render). Clicking toggles a dropdown (align-right) showing
  * display name, email, a "Gestión de fuentes" navigation entry, and logout.
  *
+ * EL ORDEN DE LAS CINCO ENTRADAS ES NORMATIVO
+ * (`frontend-app-shell §el-orden-de-las-entradas-del-menu-de-usuario-es-normativo`):
+ * `/areas`, `/users`, `/roles-permissions`, `/sources`, `/drive-sync-log`. Las dos
+ * sin gate van AL FINAL —antes iban al principio—, y el orden MUST sobrevivir a
+ * los gates: un sujeto que no ve una entrada gateada ve las restantes en el mismo
+ * orden relativo. Mover un bloque de acá sin mover su `onClick` deja el dropdown
+ * tapando la pantalla destino; eso lo guarda
+ * `test_every_user_menu_entry_closes_the_menu_on_navigation`.
+ *
  * Design constraints:
  *  - Self-contained: useState + useRef + useEffect (no external dropdown lib)
  *  - No new dependencies (no shadcn add, no new radix pkg)
@@ -169,86 +178,7 @@ export function UserMenuClient() {
             )}
           </div>
 
-          {/* Gestión de fuentes — D1, relocated C2 guard (see file header) */}
           <div className="px-2 pt-2">
-            <Link
-              href="/sources"
-              role="menuitem"
-              onClick={() => setOpen(false)}
-              className={[
-                "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
-                "text-popover-foreground hover:bg-accent/10",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                "cursor-pointer",
-              ].join(" ")}
-            >
-              <FileSearch
-                className="h-4 w-4"
-                aria-hidden="true"
-                data-testid="user-menu-sources-icon"
-              />
-              Gestión de fuentes
-            </Link>
-
-            {/* Bitácora de sincronización — drive-sync-event-log, D7/D12.
-                SIN `canDo`, igual que "Gestión de fuentes" y a diferencia de las
-                tres entradas de abajo. No es un olvido: el endpoint de la
-                bitácora usa el MISMO alcance que el listado de fuentes —alcance
-                por colección, sin permiso nombrado—, así que gatear esta entrada
-                exigiría inventar una clave de permiso y dejaría la bitácora más
-                estricta que la pantalla que ya muestra los mismos nombres de
-                archivo de Drive.
-                El `onClick` que cierra el menú NO es opcional, por el mismo
-                motivo que el de arriba: `(app)` es un grupo de rutas compartido,
-                la transición no remonta este componente, y un `open === true`
-                sobreviviente deja el dropdown tapando la pantalla destino.
-                Guardado por `test_user_menu_closes_when_navigating_to_the_drive_sync_log`. */}
-            <Link
-              href="/drive-sync-log"
-              role="menuitem"
-              onClick={() => setOpen(false)}
-              className={[
-                "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
-                "text-popover-foreground hover:bg-accent/10",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                "cursor-pointer",
-              ].join(" ")}
-            >
-              <ScrollText
-                className="h-4 w-4"
-                aria-hidden="true"
-                data-testid="user-menu-drive-sync-log-icon"
-              />
-              Bitácora de sincronización
-            </Link>
-
-            {/* Usuarios — PR6-C closes the debt this same comment used to declare
-                pending: "MUST be gated before a real users endpoint lands". The
-                endpoint landed in PR2b (`PATCH/POST /users`), gated with
-                `crear_editar_desactivar_usuarios` — the same permission gates the
-                menu entry now, closing the fail-open window the screen's mock-data
-                era made harmless but that a real endpoint does not. */}
-            {canDo("crear_editar_desactivar_usuarios", claims) && (
-              <Link
-                href="/users"
-                role="menuitem"
-                onClick={() => setOpen(false)}
-                className={[
-                  "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
-                  "text-popover-foreground hover:bg-accent/10",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  "cursor-pointer",
-                ].join(" ")}
-              >
-                <Users
-                  className="h-4 w-4"
-                  aria-hidden="true"
-                  data-testid="user-menu-users-icon"
-                />
-                Usuarios
-              </Link>
-            )}
-
             {/* Áreas / Roles y permisos — PR6-C (Bloque C). Their routes existed
                 since `ff92cbd`/`9f899ae`; this closes the LAST navigation-surface
                 debt `figma-conversation-chrome` deferred. Gated per
@@ -292,6 +222,33 @@ export function UserMenuClient() {
               </Link>
             )}
 
+            {/* Usuarios — PR6-C closes the debt this same comment used to declare
+                pending: "MUST be gated before a real users endpoint lands". The
+                endpoint landed in PR2b (`PATCH/POST /users`), gated with
+                `crear_editar_desactivar_usuarios` — the same permission gates the
+                menu entry now, closing the fail-open window the screen's mock-data
+                era made harmless but that a real endpoint does not. */}
+            {canDo("crear_editar_desactivar_usuarios", claims) && (
+              <Link
+                href="/users"
+                role="menuitem"
+                onClick={() => setOpen(false)}
+                className={[
+                  "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
+                  "text-popover-foreground hover:bg-accent/10",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "cursor-pointer",
+                ].join(" ")}
+              >
+                <Users
+                  className="h-4 w-4"
+                  aria-hidden="true"
+                  data-testid="user-menu-users-icon"
+                />
+                Usuarios
+              </Link>
+            )}
+
             {canDo("configurar_roles_y_permisos", claims) && (
               <Link
                 href="/roles-permissions"
@@ -312,6 +269,63 @@ export function UserMenuClient() {
                 Roles y permisos
               </Link>
             )}
+
+          {/* Gestión de fuentes — D1, relocated C2 guard (see file header) */}
+            <Link
+              href="/sources"
+              role="menuitem"
+              onClick={() => setOpen(false)}
+              className={[
+                "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
+                "text-popover-foreground hover:bg-accent/10",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "cursor-pointer",
+              ].join(" ")}
+            >
+              <FileSearch
+                className="h-4 w-4"
+                aria-hidden="true"
+                data-testid="user-menu-sources-icon"
+              />
+              Gestión de fuentes
+            </Link>
+
+            {/* Sincronización de documentos — drive-sync-event-log, D7/D12.
+                RENOMBRADA desde "Bitácora de sincronización" y movida AL FINAL por
+                `frontend-app-shell §entrada-de-menu-a-la-bitacora-de-sincronizacion`.
+                LA RUTA NO CAMBIA: sigue siendo `/drive-sync-log`, y tampoco cambian
+                el directorio de la página ni ninguna clave de query. El gate
+                tampoco: renombrar un rótulo no mueve alcance.
+                SIN `canDo`, igual que "Gestión de fuentes" y a diferencia de las
+                tres entradas de ARRIBA. No es un olvido: el endpoint de la
+                bitácora usa el MISMO alcance que el listado de fuentes —alcance
+                por colección, sin permiso nombrado—, así que gatear esta entrada
+                exigiría inventar una clave de permiso y dejaría la bitácora más
+                estricta que la pantalla que ya muestra los mismos nombres de
+                archivo de Drive.
+                El `onClick` que cierra el menú NO es opcional, por el mismo
+                motivo que el de arriba: `(app)` es un grupo de rutas compartido,
+                la transición no remonta este componente, y un `open === true`
+                sobreviviente deja el dropdown tapando la pantalla destino.
+                Guardado por `test_user_menu_closes_when_navigating_to_the_drive_sync_log`. */}
+            <Link
+              href="/drive-sync-log"
+              role="menuitem"
+              onClick={() => setOpen(false)}
+              className={[
+                "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
+                "text-popover-foreground hover:bg-accent/10",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "cursor-pointer",
+              ].join(" ")}
+            >
+              <ScrollText
+                className="h-4 w-4"
+                aria-hidden="true"
+                data-testid="user-menu-drive-sync-log-icon"
+              />
+              Sincronización de documentos
+            </Link>
           </div>
 
           {/* Separator — D1: matches the Figma menu's divider above "Cerrar sesión" */}
