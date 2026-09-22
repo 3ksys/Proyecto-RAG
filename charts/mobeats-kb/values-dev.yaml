@@ -50,6 +50,22 @@ appConfig:
   # La bitacora (`driveSyncEventLogEnabled`) queda en su default `true`: no habilita
   # conducta nueva, solo registra la que ya ocurre.
   driveSyncEnabled: true
+  # Federacion de identidad para hablar con Drive. SIN ESTOS CUATRO CAMPOS el
+  # entorno esta "sin cablear", que es un estado legal y declarado: la primera
+  # llamada falla como DriveCredentialError -o sea 503, "nosotros estamos rotos"-
+  # y NUNCA como DriveNotFound, que habria culpado a una carpeta sana.
+  # Medido el 2026-09-22: con los cuatro vacios, el PUT del link devuelve 503 y el
+  # log dice "Unable to determine target principal from service account
+  # impersonation URL" -- el correo de la SA ausente.
+  # El projectNumber va en NUMERO, no el PROJECT_ID de texto: el binding de
+  # `roles/iam.workloadIdentityUser` se hace con el numero y el runbook lo advierte
+  # como uno de los dos detalles que hacen fallar ese comando en silencio.
+  # El proyecto es de TEKIIO, no nuestro: ellos son duenos de la unidad compartida.
+  driveWif:
+    projectNumber: "645833847673"
+    poolId: "mobeats-kb"
+    providerId: "mobeats-aws"
+    serviceAccountEmail: "kb-drive-reader@account-unidad-compartida.iam.gserviceaccount.com"
   # Claude 4.x en Bedrock = inference profile regional. Requiere model access habilitado (consola).
   bedrockModelId: "us.anthropic.claude-sonnet-4-6"
   # Optimización de costo: los nodos de alto volumen (query_analyzer + generator) corren en
