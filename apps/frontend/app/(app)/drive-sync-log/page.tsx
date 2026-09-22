@@ -147,9 +147,11 @@ function DriveSyncLogPageContent() {
   }
 
   /**
-   * La colección que esta pantalla puede consultar: la activa, sólo si está
-   * vinculada. La activa puede venir de `/sources`, donde el conjunto es el
-   * completo, así que "activa" y "consultable" no son lo mismo.
+   * La colección que esta pantalla puede consultar: la activa, sólo si el
+   * conjunto resuelto la trae Y la trae vinculada. La activa puede venir de
+   * `/sources`, donde el conjunto es el completo, así que "activa" y
+   * "consultable" no son lo mismo — y "ausente del conjunto resuelto" es un
+   * TERCER caso, distinto de los dos: no se sabe nada de ella.
    */
   const queryCollectionId =
     activeCollectionId && collectionIds.includes(activeCollectionId)
@@ -166,10 +168,22 @@ function DriveSyncLogPageContent() {
    */
   const collectionsResolved = collections !== undefined;
   const noCollectionIsLinked = collectionsResolved && collectionIds.length === 0;
+  /**
+   * "No tiene carpeta vinculada" es una afirmación sobre el ESTADO DE VÍNCULO
+   * de una colección concreta, así que sólo se puede hacer sobre una colección
+   * que el conjunto resuelto trae. Una activa ausente de ese conjunto —acceso
+   * revocado, colección borrada, o un id persistido que ya no es del usuario—
+   * no habilita ninguna afirmación sobre su carpeta: de ella no se sabe nada.
+   * Sin esta distinción la pantalla afirmaba lo que no podía saber, que es la
+   * misma familia de mentira que este cambio entero viene a cerrar.
+   */
+  const activeCollectionIsKnown =
+    activeCollectionId !== null &&
+    collectionList.some((collection) => collection.id === activeCollectionId);
   const activeCollectionIsUnlinked =
     collectionsResolved &&
     !noCollectionIsLinked &&
-    activeCollectionId !== null &&
+    activeCollectionIsKnown &&
     queryCollectionId === null;
 
   const [fileFilter, setFileFilter] = useState("");

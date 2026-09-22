@@ -585,3 +585,44 @@ describe("drive-sync-log - el encabezado de corrida con un filtro activo", () =>
     expect(screen.getByTestId("drive-sync-run-header")).toBeInTheDocument();
   });
 });
+
+// ---------------------------------------------------------------------------
+// U3 - no se afirma nada del vinculo de una coleccion que el cliente no conoce
+// ---------------------------------------------------------------------------
+
+describe("drive-sync-log - una coleccion activa que no esta en el conjunto resuelto", () => {
+  it("test_drive_sync_log_says_nothing_about_the_link_of_a_collection_it_does_not_know", async () => {
+    // `activeCollectionIsUnlinked` era verdadero para CUALQUIER activa ausente
+    // del conjunto de vinculadas, incluido el caso en que no esta en el
+    // conjunto resuelto en absoluto: acceso revocado, coleccion borrada, o un
+    // identificador persistido en `sessionStorage` que ya no es del usuario.
+    // Ahi la pantalla afirmaba que NO TIENE CARPETA VINCULADA, que es una
+    // afirmacion sobre el estado de vinculo de una coleccion de la que el
+    // cliente no sabe nada. Es la misma familia que el cambio entero cierra.
+    mockCollections([LINKED, UNLINKED]);
+    collectionStore.getState().setActiveCollectionId("col-que-ya-no-existe");
+
+    render(<DriveSyncLogPage />);
+
+    expect(
+      screen.queryByText(/no tiene una carpeta de Drive vinculada/i)
+    ).not.toBeInTheDocument();
+    // Lo unico que se puede decir con verdad: hay vinculadas, elegi una.
+    expect(screen.getByText(/elegí una colección/i)).toBeInTheDocument();
+    expect(mockApiClient).not.toHaveBeenCalled();
+  });
+
+  it("test_drive_sync_log_still_explains_a_known_active_collection_without_a_folder", async () => {
+    // Mitad anti-regresion: cuando la activa SI esta en el conjunto resuelto,
+    // el cliente sabe que no tiene carpeta y lo dice. Sin esta mitad, borrar la
+    // explicacion entera pasaria el test de arriba.
+    mockCollections([LINKED, UNLINKED]);
+    collectionStore.getState().setActiveCollectionId(UNLINKED.id);
+
+    render(<DriveSyncLogPage />);
+
+    expect(
+      screen.getByText(/no tiene una carpeta de Drive vinculada/i)
+    ).toBeInTheDocument();
+  });
+});
