@@ -12,7 +12,7 @@
 // Req: e2e-mock-backend-stubs-conversation-routes
 
 import { Page } from "@playwright/test";
-import type { MeResponse } from "@/types/api";
+import type { CollectionInfo, MeResponse } from "@/types/api";
 
 export interface QueryMockOptions {
   answer?: string;
@@ -418,12 +418,22 @@ const ME_RESPONSES: Record<MockRole, MeResponse> = {
  *
  * Devuelve DOS colecciones a proposito: con una sola el selector tampoco aparece, y el
  * test pasaria o fallaria por una razon distinta de la que dice verificar.
+ *
+ * Y LAS DOS VIENEN CON CARPETA VINCULADA. `has_linked_drive_folder` no es
+ * opcional en `CollectionInfo`, y la bitacora ofrece SOLO las vinculadas: con
+ * el campo ausente el stub dejaba de representar la respuesta real y el primer
+ * test que visitara la bitacora iba a ver 'ninguna coleccion vinculada' y a
+ * leerlo como un defecto de producto. El parametro esta tipado como
+ * `CollectionInfo[]` para que la proxima deriva del contrato no compile...
+ * salvo que se la mire: `tests/e2e` esta EXCLUIDO de `tsconfig.json`, asi que
+ * ningun gate del repo typechequea este archivo. Verificado con un tsconfig
+ * acotado: el campo faltante da TS2741 en las dos lineas de abajo.
  */
 export async function mockCollectionsEndpoint(
   page: Page,
-  collections: Array<{ id: string; name: string }> = [
-    { id: "proj-1", name: "Proyecto Uno" },
-    { id: "proj-2", name: "Proyecto Dos" },
+  collections: CollectionInfo[] = [
+    { id: "proj-1", name: "Proyecto Uno", has_linked_drive_folder: true },
+    { id: "proj-2", name: "Proyecto Dos", has_linked_drive_folder: true },
   ]
 ): Promise<void> {
   await page.route("**/collections", async (route, request) => {
