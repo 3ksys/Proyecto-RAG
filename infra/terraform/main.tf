@@ -145,6 +145,14 @@ data "aws_secretsmanager_secret" "session_token" {
   name = "${var.project}/${var.environment}/session-token"
 }
 
+# drive-sync-event-log: la password del rol de barrido `mobeats_drive_sync`, que el
+# ExternalSecret `mobeats-kb-app` usa para armar DRIVE_SYNC_DATABASE_URL. El rol nace
+# NOLOGIN y quien despliega le pone password con un ALTER ROLE; este secret es donde
+# vive esa password.
+data "aws_secretsmanager_secret" "drive_sync" {
+  name = "${var.project}/${var.environment}/drive-sync"
+}
+
 module "iam" {
   source = "./modules/iam"
 
@@ -174,5 +182,10 @@ module "iam" {
     # advierte, apuntando al ExternalSecret y no al IAM.
     data.aws_secretsmanager_secret.google_oauth.arn,
     data.aws_secretsmanager_secret.session_token.arn,
+    # drive-sync-event-log. MEDIDO, no supuesto: sin esta linea el secret EXISTE y se lee
+    # perfecto con credenciales de administrador, pero el operador de External Secrets usa
+    # OTRA identidad y queda en `SecretSyncedError: could not get secret data from provider`.
+    # Es el tercer caso del mismo sintoma en este archivo.
+    data.aws_secretsmanager_secret.drive_sync.arn,
   ]
 }
