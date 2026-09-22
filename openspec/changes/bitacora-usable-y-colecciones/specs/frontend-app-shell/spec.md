@@ -24,6 +24,26 @@ fuentes", o sea segunda de la lista.)
 **La ruta NO cambia**: sigue siendo `/drive-sync-log`. Renombrar el rótulo **MUST NOT** tocar la
 ruta, el nombre del directorio de la página ni ninguna clave de query.
 
+**Y el título de la pantalla destino MUST decir lo mismo que la entrada.** El `<h1>` de
+`app/(app)/drive-sync-log/page.tsx` decía "Bitácora de sincronización" mientras el menú pasaba a
+decir otra cosa: un menú que nombra una cosa y lleva a una página que se llama distinto es la misma
+clase de contradicción que este cambio viene a cerrar, sólo que entre dos superficies en vez de
+entre el texto y los datos.
+
+> **Por qué este párrafo existe.** El verificador del título se implementó desde una adenda de
+> `tasks.md` y **ningún requirement lo respaldaba**: al archivar habría quedado un test sin contrato,
+> que es el inverso exacto del MUST colgado que este repo documenta cinco veces. Lo levantó `apply`
+> y lo absorbe acá el orquestador, antes de archivar.
+
+- **GIVEN** el menú de usuario y la pantalla de sincronización
+- **WHEN** se compara el rótulo de la entrada con el `<h1>` de su destino
+- **THEN** los dos dicen "Sincronización de documentos"
+- **AND** no queda ninguna superficie visible rotulada "Bitácora de sincronización"
+- _Verificación vitest:_ `test_user_menu_renders_the_drive_sync_log_link_for_any_authenticated_user`
+  — **EXISTENTE, se modifica**: el mismo test cubre las dos superficies a propósito, para que no
+  puedan volver a divergir sin ponerse rojo. Mutación que lo mata: revertir el `<h1>` al rótulo
+  viejo dejando el menú como está.
+
 La entrada **MUST NOT** gatearse por un permiso nombrado, y **MUST** replicar exactamente el
 tratamiento de "Gestión de fuentes", que hoy no lleva gate. Esto es deliberado y contraintuitivo:
 las otras tres entradas de administración sí van gateadas, pero el endpoint de la bitácora tiene el
