@@ -72,6 +72,28 @@ def test_the_index_sees_a_vitest_test_declared_with_it_each_and_a_generic(
     )
 
 
+def test_the_index_sees_an_it_each_whose_argument_has_nested_parentheses(
+    checker: ModuleType,
+) -> None:
+    """`it.each(XS.map((x) => [x]))("test_...")` es un test VIVO.
+
+    Es la misma familia que el `it.each<...>` de arriba, con otra raiz: el
+    grupo que consumia el argumento de `.each` era `[^)]*`, que NO puede
+    cruzar un parentesis anidado. `NAV_ORDER.map((href) => [href])` tiene
+    dos niveles, asi que el titulo quedaba fuera del indice y su cita
+    figuraba colgada -- el gate FALLO con ella siendo un test que corre.
+
+    Se afirma sobre el INDICE y no sobre el archivo, por el mismo motivo
+    que el test de arriba: un grep del archivo pasa igual con el regex roto.
+    """
+    titles = checker.build_js_index()
+    prefix = "test_every_user_menu_entry_closes_the_menu_on_navigation"
+    assert any(t.startswith(prefix) for t in titles), (
+        "el indice no ve los titulos de `it.each(...)` cuyo argumento lleva "
+        "parentesis anidados; un test vivo va a figurar como cita colgada"
+    )
+
+
 def test_the_index_covers_every_vitest_file_the_runner_covers(checker: ModuleType) -> None:
     """Paridad de cobertura con `vitest.config.ts`, cuya raiz es `apps/frontend`.
 
