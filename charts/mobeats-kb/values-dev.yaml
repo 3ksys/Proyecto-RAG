@@ -43,6 +43,13 @@ appConfig:
   # este api — si hace falta, se extiende a lista separada por comas en el backend.
   frontendOrigin: "https://rag-kb-dev.tekiio.mobeats.io"
   bedrockRegion: "us-east-1"
+  # drive-shared-drive-sync + drive-sync-event-log. `driveSyncEnabled` es LA PALANCA
+  # DE ROLLBACK de toda la feature: apaga los DOS disparadores (el cron y el encolado
+  # del PUT del link). Vaciar `DRIVE_SYNC_DATABASE_URL` NO alcanza -- deja el cron
+  # inerte y el alta SIGUE encolando, que es el medio flag que D25 cerro.
+  # La bitacora (`driveSyncEventLogEnabled`) queda en su default `true`: no habilita
+  # conducta nueva, solo registra la que ya ocurre.
+  driveSyncEnabled: true
   # Claude 4.x en Bedrock = inference profile regional. Requiere model access habilitado (consola).
   bedrockModelId: "us.anthropic.claude-sonnet-4-6"
   # Optimización de costo: los nodos de alto volumen (query_analyzer + generator) corren en
