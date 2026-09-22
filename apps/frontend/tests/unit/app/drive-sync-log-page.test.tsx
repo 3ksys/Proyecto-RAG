@@ -20,19 +20,22 @@ import userEvent from "@testing-library/user-event";
 
 vi.mock("@/lib/api/client", () => ({ apiClient: vi.fn() }));
 vi.mock("@/lib/api/useCollections", () => ({ useCollections: vi.fn() }));
-vi.mock("@/stores/collectionStore", () => ({ useActiveCollectionId: vi.fn() }));
 
+// EL STORE VA REAL, NO MOCKEADO. La pantalla monta su PROPIO selector, y el
+// selector ESCRIBE el store: con un doble sin reactividad, elegir una coleccion
+// no cambia nada y `test_..._fetches_on_select` no podria fallar. El store es
+// estado cliente puro -sin HTTP y sin token-, asi que usarlo de verdad no
+// agrega ninguna frontera al test.
 import DriveSyncLogPage from "@/app/(app)/drive-sync-log/page";
 import { apiClient } from "@/lib/api/client";
 import { useCollections } from "@/lib/api/useCollections";
-import { useActiveCollectionId } from "@/stores/collectionStore";
+import { collectionStore } from "@/stores/collectionStore";
 import { EVENT_COPY } from "@/lib/driveSyncEventCopy";
 import { DRIVE_SYNC_EVENTS_POLL_INTERVAL_MS } from "@/lib/api/useDriveSyncEvents";
 import type { DriveSyncEvent, DriveSyncEventPage } from "@/types/api";
 
 const mockApiClient = vi.mocked(apiClient);
 const mockUseCollections = vi.mocked(useCollections);
-const mockUseActiveCollectionId = vi.mocked(useActiveCollectionId);
 
 function buildEvent(overrides: Partial<DriveSyncEvent> = {}): DriveSyncEvent {
   return {
@@ -66,12 +69,22 @@ const PAGE: DriveSyncEventPage = {
   next_cursor: "Y3Vyc29yLTE=",
 };
 
+const COLLECTIONS = [
+  { id: "col-1", name: "Tienda Nube", has_linked_drive_folder: true },
+  { id: "col-2", name: "Manuales", has_linked_drive_folder: true },
+];
+
+function mockCollections(collections = COLLECTIONS) {
+  mockUseCollections.mockReturnValue({ data: collections } as unknown as ReturnType<
+    typeof useCollections
+  >);
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
-  mockUseActiveCollectionId.mockReturnValue("col-1");
-  mockUseCollections.mockReturnValue({
-    data: [{ id: "col-1", name: "Tienda Nube" }],
-  } as unknown as ReturnType<typeof useCollections>);
+  // `clearAllMocks` no toca un store real: la seleccion se restituye a mano.
+  collectionStore.getState().setActiveCollectionId("col-1");
+  mockCollections();
   mockApiClient.mockResolvedValue(PAGE);
 });
 
@@ -227,7 +240,7 @@ describe("drive-sync-log - la guarda del refresco", () => {
     // `enabled: !!collectionId` NO es la guarda: un `refetch()` manual de
     // TanStack Query corre igual con `enabled` en falso, y eso es exactamente
     // lo que producia `GET /collections/null/drive-sync-events` -> 403 en dev.
-    mockUseActiveCollectionId.mockReturnValue(null);
+    collectionStore.getState().clear();
 
     render(<DriveSyncLogPage />);
 
@@ -242,5 +255,80 @@ describe("drive-sync-log - la guarda del refresco", () => {
 
     expect(mockApiClient).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5.1 / 5.2 / 5.4 - selector propio y estados honestos
+// ---------------------------------------------------------------------------
+
+/** El encabezado: el `<h1>` y su bajada. Es donde iba el `—` de relleno. */
+function headerBlock(): HTMLElement {
+  const heading = screen.getByRole("heading", { level: 1 });
+  return heading.parentElement as HTMLElement;
+}
+
+describe("drive-sync-log - el selector propio y los estados honestos", () => {
+  it("test_drive_sync_log_without_a_collection_asks_for_one_instead_of_claiming_there_are_no_events", async () => {
+    collectionStore.getState().clear();
+
+    render(<DriveSyncLogPage />);
+
+    // La mitad POSITIVA: dice que hay que elegir.
+    expect(
+      screen.getByText(/elegí una colección/i)
+    ).toBeInTheDocument();
+
+    // La mitad que importa: NO afirma que no hay eventos. Es una afirmacion
+    // sobre los datos, y es FALSA cuando lo que pasa es que no se pidio nada
+    // -medido en dev con 22 eventos escritos-. Renderizar los dos mensajes
+    // tambien es el defecto, asi que la ausencia se assertea aparte.
+    expect(
+      screen.queryByText(/No hay eventos de sincronización para mostrar/i)
+    ).not.toBeInTheDocument();
+
+    // Y ningun guion de relleno donde va el nombre: un `—` donde va un nombre
+    // se lee como "esta coleccion no tiene nombre".
+    expect(headerBlock().textContent).not.toContain("—");
+  });
+
+  it("test_drive_sync_log_renders_its_own_collection_selector_and_fetches_on_select", async () => {
+    // Compartir el `collectionStore` NO alcanza: el unico control que lo
+    // escribe vive en `SourcesFilterBar`, dentro de `/sources`. Un usuario que
+    // entra directo a la bitacora no tiene forma de elegir nada.
+    collectionStore.getState().clear();
+
+    render(<DriveSyncLogPage />);
+
+    expect(mockApiClient).not.toHaveBeenCalled();
+
+    const selector = screen.getByLabelText(/seleccionar colección/i);
+    await userEvent.selectOptions(selector, "col-2");
+
+    await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(1));
+    expect(mockApiClient.mock.calls[0][0] as string).toContain(
+      "/collections/col-2/drive-sync-events"
+    );
+  });
+
+  it("test_drive_sync_log_resets_the_cursor_stack_when_the_collection_changes", async () => {
+    // Correccion del keyset, no usabilidad: un cursor tomado sobre una
+    // secuencia apunta a una posicion que en otra secuencia no existe.
+    render(<DriveSyncLogPage />);
+    await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(1));
+
+    await userEvent.click(screen.getByRole("button", { name: /más antiguos/i }));
+    await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(2));
+    expect(mockApiClient.mock.calls[1][0] as string).toContain("before=");
+
+    await userEvent.selectOptions(
+      screen.getByLabelText(/seleccionar colección/i),
+      "col-2"
+    );
+
+    await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(3));
+    const thirdUrl = mockApiClient.mock.calls[2][0] as string;
+    expect(thirdUrl).toContain("/collections/col-2/drive-sync-events");
+    expect(thirdUrl).not.toContain("before=");
   });
 });

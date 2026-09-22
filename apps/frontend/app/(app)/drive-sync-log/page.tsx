@@ -3,12 +3,13 @@
 import { useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
-import { useActiveCollectionId } from "@/stores/collectionStore";
+import { collectionStore, useActiveCollectionId } from "@/stores/collectionStore";
 import { useCollections } from "@/lib/api/useCollections";
 import {
   useDriveSyncEvents,
   DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE,
 } from "@/lib/api/useDriveSyncEvents";
+import { CollectionSelector } from "@/components/molecules/CollectionSelector";
 import { DriveSyncEventsTableSection } from "@/components/molecules/DriveSyncEventsTableSection";
 import { formatEventMoment } from "@/components/molecules/DriveSyncEventsTable";
 
@@ -27,6 +28,21 @@ import { formatEventMoment } from "@/components/molecules/DriveSyncEventsTable";
  * `collectionStore` con `useActiveCollectionId`, exactamente como `/sources`.
  * Anidar la ruta bajo la colección fabricaría una jerarquía que la URL no
  * lleva y la pantalla seguiría dependiendo del mismo store igual.
+ *
+ * PERO LA PANTALLA MONTA SU PROPIO SELECTOR, Y COMPARTIR EL STORE NO ALCANZA.
+ * Es la corrección de una lectura de D7 —"ruta hermana con el selector de
+ * colección compartido"— que se implementó compartiendo EL STORE y no EL
+ * SELECTOR: el único control que lo escribe vive en `SourcesFilterBar`, dentro
+ * de `/sources`, así que un usuario que entra directo acá —el estado inicial de
+ * CUALQUIER usuario nuevo— no tenía forma de elegir nada y veía una pantalla
+ * permanentemente vacía. Medido en dev: 22 eventos escritos y la pantalla
+ * diciendo que no había ninguno.
+ *
+ * SIN COLECCIÓN, LA PANTALLA PIDE UNA Y NO AFIRMA QUE NO HAY EVENTOS. "No hay
+ * eventos de sincronización para mostrar" es una afirmación sobre los datos, y
+ * es falsa cuando lo que pasó es que no se pidió nada. Por el mismo motivo el
+ * encabezado no rellena el nombre con un `—`: un guión donde va un nombre se
+ * lee como "esta colección no tiene nombre".
  *
  * UNA SOLA TABLA, Y EL RESUMEN DE CORRIDA FUERA (spec
  * `la-pantalla-es-una-sola-tabla-de-eventos-de-archivo`). El usuario pidió ver
@@ -109,9 +125,16 @@ function DriveSyncLogPageContent() {
   const events = query.data?.events ?? [];
   const nextCursor = query.data?.next_cursor ?? null;
 
-  const collectionName =
-    (collections ?? []).find((collection) => collection.id === activeCollectionId)?.name ??
-    "—";
+  const collectionList = collections ?? [];
+  const collectionIds = collectionList.map((collection) => collection.id);
+  const collectionNames: Record<string, string> = {};
+  for (const collection of collectionList) {
+    collectionNames[collection.id] = collection.name;
+  }
+  /** `null` cuando no hay colección: el encabezado NO rellena con un guión. */
+  const collectionName = activeCollectionId
+    ? collectionNames[activeCollectionId] ?? activeCollectionId
+    : null;
 
   /**
    * Un cursor tomado con otro filtro o con otro tamaño de página apunta a una
@@ -141,6 +164,16 @@ function DriveSyncLogPageContent() {
     setCursorStack([]);
   }
 
+  /**
+   * Cambiar de colección vacía la pila por la MISMA razon que los tres de
+   * arriba: el cursor de keyset se tomó sobre la secuencia de OTRA colección y
+   * apunta a una posición que en ésta no existe. Es corrección, no usabilidad.
+   */
+  function handleCollectionSelect(id: string) {
+    collectionStore.getState().setActiveCollectionId(id);
+    setCursorStack([]);
+  }
+
   function handleOlderPage() {
     if (!nextCursor) return;
     setCursorStack((stack) => [...stack, nextCursor]);
@@ -165,19 +198,28 @@ function DriveSyncLogPageContent() {
             Sincronización de documentos
           </h1>
           <p className="text-base text-foreground">
-            Qué pasó con cada archivo de Drive en {collectionName}, del más reciente al
-            más antiguo.
+            {collectionName
+              ? `Qué pasó con cada archivo de Drive en ${collectionName}, del más reciente al más antiguo.`
+              : "Qué pasó con cada archivo de Drive de una colección, del más reciente al más antiguo."}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void query.refetch()}
-          disabled={!activeCollectionId}
-          className="inline-flex items-center gap-2 rounded-md border border-input px-3 py-2 text-sm text-foreground disabled:cursor-not-allowed disabled:opacity-40 hover:enabled:bg-muted/50 focus:outline-none focus:ring-2 focus:ring-ring"
-        >
-          <RefreshCw className="size-4" aria-hidden="true" />
-          Actualizar
-        </button>
+        <div className="flex items-center gap-3">
+          <CollectionSelector
+            collectionIds={collectionIds}
+            activeCollectionId={activeCollectionId}
+            onSelect={handleCollectionSelect}
+            collectionNames={collectionNames}
+          />
+          <button
+            type="button"
+            onClick={() => void query.refetch()}
+            disabled={!activeCollectionId}
+            className="inline-flex items-center gap-2 rounded-md border border-input px-3 py-2 text-sm text-foreground disabled:cursor-not-allowed disabled:opacity-40 hover:enabled:bg-muted/50 focus:outline-none focus:ring-2 focus:ring-ring"
+          >
+            <RefreshCw className="size-4" aria-hidden="true" />
+            Actualizar
+          </button>
+        </div>
       </div>
 
       {newestEvent ? (
@@ -201,20 +243,31 @@ function DriveSyncLogPageContent() {
         </p>
       ) : null}
 
-      <DriveSyncEventsTableSection
-        events={events}
-        collectionName={collectionName}
-        fileFilter={fileFilter}
-        onFileFilterChange={handleFileFilterChange}
-        pageSize={pageSize}
-        onPageSizeChange={handlePageSizeChange}
-        hasOlderPage={nextCursor !== null}
-        hasNewerPage={cursorStack.length > 0}
-        onOlderPage={handleOlderPage}
-        onNewerPage={handleNewerPage}
-        unattributed={unattributed}
-        onUnattributedChange={handleUnattributedChange}
-      />
+      {activeCollectionId && collectionName ? (
+        <DriveSyncEventsTableSection
+          events={events}
+          collectionName={collectionName}
+          fileFilter={fileFilter}
+          onFileFilterChange={handleFileFilterChange}
+          pageSize={pageSize}
+          onPageSizeChange={handlePageSizeChange}
+          hasOlderPage={nextCursor !== null}
+          hasNewerPage={cursorStack.length > 0}
+          onOlderPage={handleOlderPage}
+          onNewerPage={handleNewerPage}
+          unattributed={unattributed}
+          onUnattributedChange={handleUnattributedChange}
+        />
+      ) : (
+        /*
+          NO se renderiza la tabla vacía: su estado vacío dice "No hay eventos de
+          sincronización para mostrar", que es una afirmación sobre los datos y es
+          FALSA cuando lo que pasó es que no se pidió nada.
+        */
+        <p className="text-base text-muted-foreground">
+          Elegí una colección para ver sus eventos de sincronización.
+        </p>
+      )}
     </main>
   );
 }

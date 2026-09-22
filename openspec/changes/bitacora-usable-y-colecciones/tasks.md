@@ -181,18 +181,18 @@ el hijo muestra el diff del padre, la base está mal y hay que retargetear antes
 
 ### Fase 5. Selector propio y estados honestos (unidad E)
 
-- [ ] 5.1 **RED** —
+- [x] 5.1 **RED** —
   `test_drive_sync_log_without_a_collection_asks_for_one_instead_of_claiming_there_are_no_events`
   en `apps/frontend/tests/unit/app/drive-sync-log-page.test.tsx`. **Debe afirmar la AUSENCIA del
   texto falso** ("No hay eventos de sincronización para mostrar"), no sólo la presencia del
   correcto: renderizar los dos también es el defecto. Y que no hay ningún `—` en el lugar del nombre.
-- [ ] 5.2 **RED** — `test_drive_sync_log_renders_its_own_collection_selector_and_fetches_on_select`
+- [x] 5.2 **RED** — `test_drive_sync_log_renders_its_own_collection_selector_and_fetches_on_select`
   con dos colecciones en `GET /collections`.
-- [ ] 5.3 **GREEN** — `app/(app)/drive-sync-log/page.tsx`: montar `CollectionSelector` en la propia
+- [x] 5.3 **GREEN** — `app/(app)/drive-sync-log/page.tsx`: montar `CollectionSelector` en la propia
   pantalla (compartir el `collectionStore` **no alcanza**: el único control que lo escribe vive en
   `SourcesFilterBar`, dentro de `/sources`). Reemplazar el `"—"` de relleno de las líneas 95-97 y el
   estado vacío genérico por el mensaje que pide elegir colección.
-- [ ] 5.4 **RED → GREEN** — `test_drive_sync_log_resets_the_cursor_stack_when_the_collection_changes`:
+- [x] 5.4 **RED → GREEN** — `test_drive_sync_log_resets_the_cursor_stack_when_the_collection_changes`:
   cambiar de colección deja la petición siguiente **sin cursor**. Mismo `setCursorStack([])` que ya
   hacen `handleFileFilterChange` (línea 106), `handlePageSizeChange` (111) y
   `handleUnattributedChange` (122). Es corrección del keyset, no usabilidad.
