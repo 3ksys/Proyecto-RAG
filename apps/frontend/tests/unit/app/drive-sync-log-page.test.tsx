@@ -626,3 +626,44 @@ describe("drive-sync-log - una coleccion activa que no esta en el conjunto resue
     ).toBeInTheDocument();
   });
 });
+
+// ---------------------------------------------------------------------------
+// U4 - la guarda del refresco mira la coleccion CONSULTABLE, no la activa
+// ---------------------------------------------------------------------------
+
+describe("drive-sync-log - la guarda del refresco con una activa no vinculada", () => {
+  it("test_drive_sync_log_refresh_is_disabled_when_the_active_collection_is_not_linked", async () => {
+    // EL UNICO TEST DE LA GUARDA LIMPIABA EL STORE, y con el store vacio
+    // `activeCollectionId` y `queryCollectionId` son los dos nulos: las dos
+    // variantes se comportan igual, asi que volver a `disabled={!activeCollectionId}`
+    // -un solo token- no ponia rojo nada. La divergencia entre "coleccion
+    // activa" y "coleccion consultable" la introdujo este mismo cambio, y sin
+    // este test su mutante sobrevive reproduciendo literalmente el 403 de dev:
+    // `refetch()` corriendo con coleccion nula.
+    mockCollections([LINKED, UNLINKED]);
+    collectionStore.getState().setActiveCollectionId(UNLINKED.id);
+
+    render(<DriveSyncLogPage />);
+
+    const refresh = screen.getByRole("button", { name: /^Actualizar$/i });
+    expect(refresh).toBeDisabled();
+
+    await userEvent.click(refresh);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mockApiClient).not.toHaveBeenCalled();
+  });
+
+  it("test_drive_sync_log_refresh_stays_enabled_when_the_active_collection_is_linked", async () => {
+    // Mitad anti-regresion: la guarda nueva MUST NOT apagar el boton en el caso
+    // normal. Sin ella, `disabled` en duro tambien pasaria el test de arriba.
+    mockCollections([LINKED, UNLINKED]);
+    collectionStore.getState().setActiveCollectionId(LINKED.id);
+
+    render(<DriveSyncLogPage />);
+
+    expect(screen.getByRole("button", { name: /^Actualizar$/i })).toBeEnabled();
+  });
+});

@@ -79,9 +79,12 @@ import { formatEventMoment } from "@/components/molecules/DriveSyncEventsTable";
  * manual de TanStack Query CORRE IGUAL con `enabled` en falso: medido en dev
  * como `GET /collections/null/drive-sync-events` -> 403 -> "No se pudo leer la
  * bitácora", o sea la pantalla mandando a buscar un problema de permisos que no
- * existe. Por eso el botón se deshabilita sin colección
- * (`ningun-control-de-la-bitacora-dispara-una-peticion-sin-coleccion`), y con
- * colección sigue refrescando exactamente como antes.
+ * existe. Por eso el botón mira `queryCollectionId` —la colección
+ * CONSULTABLE— y no `activeCollectionId`: con una activa que no está
+ * vinculada las dos divergen, y mirar la activa deja el botón habilitado y
+ * reproduce el mismo 403
+ * (`ningun-control-de-la-bitacora-dispara-una-peticion-sin-coleccion`). Con
+ * una colección consultable sigue refrescando exactamente como antes.
  *
  * FRESCURA: polling de 30 s + botón "Actualizar" (D15). NUNCA por navegación
  * —un `<Link>` a la URL actual no produce cambio de estado, el bug de "Nueva
