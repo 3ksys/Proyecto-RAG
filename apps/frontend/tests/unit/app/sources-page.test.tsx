@@ -206,11 +206,43 @@ describe("SourcesPage — table renders real fetched data", () => {
     expect(screen.getByTitle("Tienda Nube")).toBeInTheDocument();
   });
 
-  it("test_sources_page_empty_project_variant_renders_sourcespanels_own_prompt: no active project -> inherited SourcesPanel message, not a broken table", () => {
+  it("test_sources_page_empty_project_variant_renders_sourcespanels_own_prompt: no active collection -> inherited SourcesPanel message, not a broken table", () => {
+    // KEPT UNDER ITS OLD NAME ON PURPOSE. `chat-query`
+    // §las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada names this
+    // test by name as the POSITIVE control of its scope ("/sources sigue pidiendo
+    // un proyecto"), and that requirement is NOT modified by this change. Renaming
+    // it would leave that MUST citing a test that does not exist -- the exact
+    // defect class this repo has logged five times. Its property is that the
+    // prompt EXISTS, not what its string is, so only the string moves.
     setupMocks({ activeCollectionId: null });
     render(<SourcesPage />);
 
-    expect(screen.getByText("Seleccioná un proyecto para ver sus fuentes.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Seleccioná una colección para ver sus fuentes.")
+    ).toBeInTheDocument();
+  });
+
+  it("test_sources_page_prompt_says_collection_and_still_skips_the_request", () => {
+    // sources-management §la-copy-de-estados-vacios-de-fuentes-dice-coleccion.
+    // Replaces the LITERAL assertion of the sibling above (the old copy), which is
+    // what the delta asks for; the sibling itself stays because a spec cites it.
+    //
+    // The second half is the anti-vacuity control the delta asks for: with no
+    // collection the page MUST NOT ask the server for sources. Asserted at the
+    // only seam this test owns — `useSources` is never handed a collection id,
+    // so no query key can ever be enabled. Without it, deleting the whole prompt
+    // passes.
+    setupMocks({ activeCollectionId: null });
+    render(<SourcesPage />);
+
+    const prompt = screen.getByText(/Seleccioná una colección para ver sus fuentes\./);
+    expect(prompt).toBeInTheDocument();
+    expect(prompt.textContent ?? "").not.toMatch(/proyectos?/i);
+
+    expect(mockUseSources).toHaveBeenCalled();
+    for (const call of mockUseSources.mock.calls) {
+      expect(call[0]).toBeFalsy();
+    }
   });
 });
 
@@ -219,7 +251,7 @@ describe("SourcesPage — Proyecto switches the active project", () => {
     const user = userEvent.setup();
     render(<SourcesPage />);
 
-    await user.selectOptions(screen.getByLabelText("Seleccionar proyecto"), "proj-2");
+    await user.selectOptions(screen.getByLabelText("Seleccionar colección"), "proj-2");
 
     expect(mockSetActiveCollectionId).toHaveBeenCalledWith("proj-2");
   });

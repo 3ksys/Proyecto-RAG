@@ -123,9 +123,9 @@ export function SourcesFilterBar({
           />
         </div>
 
-        {/* Proyecto — real project switcher, see module docstring. */}
+        {/* Colección — real collection switcher, see module docstring. */}
         <div className="flex flex-col gap-1">
-          <span className="text-xs text-muted-foreground">Proyecto</span>
+          <span className="text-xs text-muted-foreground">Colección</span>
           <CollectionSelector
             collectionIds={collectionIds}
             activeCollectionId={activeCollectionId}

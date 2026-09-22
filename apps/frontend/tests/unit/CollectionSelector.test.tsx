@@ -12,6 +12,7 @@
  *   test_collection_selector_renders_the_resolved_collection_ids
  *   test_collection_selector_calls_on_select_with_new_id
  *   test_collection_selector_empty_informs_without_disabling_submit
+ *   test_collection_selector_copy_says_collection_not_project
  */
 
 import { describe, it, expect, vi } from "vitest";
@@ -74,11 +75,44 @@ describe("CollectionSelector", () => {
     );
     // Informs...
     expect(
-      screen.getByText(/No hay proyectos asignados/i)
+      screen.getByText(/No hay colecciones asignadas/i)
     ).toBeInTheDocument();
     // ...and disables/hides nothing that is not its own.
     const submit = screen.getByRole("button", { name: "Enviar" });
     expect(submit).toBeInTheDocument();
     expect(submit).toBeEnabled();
+  });
+
+  it("test_collection_selector_copy_says_collection_not_project", () => {
+    // BOTH HALVES IN ONE TEST, ON PURPOSE. A test that only asserts the absence
+    // of "proyecto" passes with the control BROKEN: deleting the `aria-label`
+    // outright would make it green. The second half — the control is still
+    // reachable by an `aria-label` that names a collection — is what makes the
+    // first half mean something.
+    const { unmount } = render(
+      <CollectionSelector
+        collectionIds={["c1", "c2"]}
+        activeCollectionId="c1"
+        onSelect={vi.fn()}
+      />
+    );
+    const select = screen.getByRole("combobox");
+    const label = select.getAttribute("aria-label") ?? "";
+    expect(label).not.toMatch(/proyectos?/i);
+    expect(label).toMatch(/colecci[oó]n/i);
+    // Reachable BY that label, not merely carrying it.
+    expect(screen.getByLabelText(label)).toBe(select);
+    unmount();
+
+    render(
+      <CollectionSelector
+        collectionIds={[]}
+        activeCollectionId={null}
+        onSelect={vi.fn()}
+      />
+    );
+    const empty = screen.getByText(/colecciones/i);
+    expect(empty).toBeInTheDocument();
+    expect(empty.textContent ?? "").not.toMatch(/proyectos?/i);
   });
 });

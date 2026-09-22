@@ -775,9 +775,19 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     // NEGATIVE CONTROL of the scope. Without it, mounting the panel AND leaving the
     // banner somewhere else on the page passes every positive scenario while the user
     // still reads an instruction they cannot carry out.
+    //
+    // THE REGEX COVERS BOTH FORMS BECAUSE THIS CYCLE RENAMED THE COPY
+    // (chat-query §los-controles-negativos-de-copy-cubren-tambien-el-texto-renombrado).
+    // A negative control written against a LITERAL goes blind the moment that
+    // literal is renamed: matching only "Seleccioná un proyecto" would have stayed
+    // green while a chat route rendered "Seleccioná una colección", i.e. it would
+    // protect a dead string. Widening it was proven falsifiable by INJECTION --
+    // a banner with the NEW copy added to chat/page.tsx turns this red -- because
+    // widening a regex against a page that renders neither form is otherwise
+    // indistinguishable from doing nothing.
     projects = [];
     activeCollectionId = null;
-    const PROMPT = /Seleccioná un proyecto/i;
+    const PROMPT = /Seleccioná (un proyecto|una colección)/i;
 
     const bare = render(<ChatPage />);
     expect(screen.queryByText(PROMPT)).not.toBeInTheDocument();

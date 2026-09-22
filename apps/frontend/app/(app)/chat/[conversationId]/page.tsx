@@ -88,9 +88,9 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
         <h1 className="text-lg font-bold text-foreground hidden md:block">Chat</h1>
 
         {collectionIds.length > 1 && (
-          <section aria-label="Selección de proyecto" className="flex items-center gap-2">
+          <section aria-label="Selección de colección" className="flex items-center gap-2">
             <label className="text-sm font-medium text-muted-foreground whitespace-nowrap">
-              Proyecto:
+              Colección:
             </label>
             <CollectionSelector
               collectionIds={collectionIds}
@@ -103,7 +103,7 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
 
         {activeCollectionId && collectionIds.length === 1 && (
           <p className="text-sm text-muted-foreground">
-            Proyecto:{" "}
+            Colección:{" "}
             <span className="font-medium text-foreground">
               {collectionNames[activeCollectionId] ?? activeCollectionId}
             </span>

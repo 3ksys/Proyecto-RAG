@@ -1917,16 +1917,19 @@ describe("CreateSourceForm — RBAC", () => {
     expect(screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i })).toBeInTheDocument();
   });
 
-  // Scenario: sin proyecto activo muestra el prompt "seleccioná un proyecto" (NOT "sin permisos")
-  // _Verificación vitest:_ test_no_active_project_shows_select_project_prompt
-  it("test_no_active_project_shows_select_project_prompt", () => {
+  // Scenario: sin colección activa muestra el prompt "seleccioná una colección" (NOT "sin permisos")
+  // _Verificación vitest:_ test_no_active_collection_shows_select_collection_prompt
+  // RENAMED with its copy (adenda A.2): no spec cites either name -- checked by
+  // grep over openspec/specs and openspec/changes -- and a test name that still
+  // said "project" would be the lie this repo keeps catching.
+  it("test_no_active_collection_shows_select_collection_prompt", () => {
     // Override the collectionStore mock to return null
     mockUseActiveCollectionId.mockReturnValueOnce(null);
     setupMocks({ canWrite: false }); // canWrite=false is irrelevant when no project
     render(<CreateSourceForm />);
 
     // Must show the "select a project" prompt
-    expect(screen.getByText(/seleccioná un proyecto/i)).toBeInTheDocument();
+    expect(screen.getByText(/seleccioná una colección/i)).toBeInTheDocument();
     // Must NOT show the "no permissions" message
     expect(screen.queryByText(/permisos/i)).toBeNull();
     // No form elements
@@ -1934,8 +1937,8 @@ describe("CreateSourceForm — RBAC", () => {
   });
 
   // Scenario: proyecto seleccionado + analyst => formulario visible (happy path end-to-end)
-  // _Verificación vitest:_ test_select_project_then_form_visible_for_analyst
-  it("test_select_project_then_form_visible_for_analyst", () => {
+  // _Verificación vitest:_ test_select_collection_then_form_visible_for_analyst
+  it("test_select_collection_then_form_visible_for_analyst", () => {
     // The default mock already returns "proj-test-1" and canWrite=true
     setupMocks({ canWrite: true });
     render(<CreateSourceForm />);
@@ -1944,7 +1947,7 @@ describe("CreateSourceForm — RBAC", () => {
     expect(screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: /name|nombre/i })).toBeInTheDocument();
     // The "no project" prompt must NOT appear
-    expect(screen.queryByText(/seleccioná un proyecto/i)).toBeNull();
+    expect(screen.queryByText(/seleccioná una colección/i)).toBeNull();
     // The "no permissions" message must NOT appear
     expect(screen.queryByText(/permisos/i)).toBeNull();
   });

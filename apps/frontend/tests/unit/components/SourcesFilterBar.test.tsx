@@ -103,10 +103,10 @@ describe("SourcesFilterBar — global search box", () => {
   });
 });
 
-describe("SourcesFilterBar — Proyecto dropdown (reuses CollectionSelector, switches active project)", () => {
+describe("SourcesFilterBar — Colección dropdown (reuses CollectionSelector, switches active collection)", () => {
   it("test_filter_bar_renders_the_project_selector_with_the_active_project_selected", () => {
     renderBar();
-    expect(screen.getByLabelText("Seleccionar proyecto")).toHaveValue("proj-1");
+    expect(screen.getByLabelText("Seleccionar colección")).toHaveValue("proj-1");
   });
 
   it("test_filter_bar_selecting_a_project_calls_onCollectionSelect", async () => {
@@ -114,14 +114,14 @@ describe("SourcesFilterBar — Proyecto dropdown (reuses CollectionSelector, swi
     const onCollectionSelect = vi.fn();
     renderBar({ onCollectionSelect });
 
-    await user.selectOptions(screen.getByLabelText("Seleccionar proyecto"), "proj-2");
+    await user.selectOptions(screen.getByLabelText("Seleccionar colección"), "proj-2");
 
     expect(onCollectionSelect).toHaveBeenCalledWith("proj-2");
   });
 
   it("test_filter_bar_renders_the_project_selectors_own_empty_state_when_there_are_no_projects: inherited, not re-implemented", () => {
     renderBar({ collectionIds: [] });
-    expect(screen.getByText("No hay proyectos asignados")).toBeInTheDocument();
+    expect(screen.getByText("No hay colecciones asignadas")).toBeInTheDocument();
   });
 });
 

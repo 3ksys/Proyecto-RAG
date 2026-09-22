@@ -27,7 +27,7 @@ contra el árbol antes de decidir.
       rótulo nuevo **también** cubre el título de la pantalla destino, para que no vuelvan a
       divergir.
 
-- [ ] A.2 `components/organisms/CreateSourceForm.tsx:372` dice **"Seleccioná un proyecto para
+- [x] A.2 `components/organisms/CreateSourceForm.tsx:372` dice **"Seleccioná un proyecto para
       continuar."** El delta de `sources-management` declara que las cadenas son dos y las dos en
       `SourcesPanel`; ésta es una **tercera** y sobreviviría al renombre.
       *Hecho*: dice "colección"; el barrido posterior **sin `head`** sobre `components/` devuelve
@@ -108,24 +108,24 @@ el hijo muestra el diff del padre, la base está mal y hay que retargetear antes
 
 ### Fase 2. Copy: colección, no proyecto (unidad B)
 
-- [ ] 2.1 **RED** — `test_collection_selector_copy_says_collection_not_project` en
+- [x] 2.1 **RED** — `test_collection_selector_copy_says_collection_not_project` en
   `apps/frontend/tests/unit/CollectionSelector.test.tsx`: assertea la **ausencia** de "proyecto" en
   `aria-label`, rótulo y mensaje de vacío **y** que el control sigue alcanzable por un `aria-label`
   que nombra colección. Sin la segunda mitad, borrar el `aria-label` haría pasar el test.
-- [ ] 2.2 **GREEN** — `apps/frontend/components/molecules/CollectionSelector.tsx`: línea 50
+- [x] 2.2 **GREEN** — `apps/frontend/components/molecules/CollectionSelector.tsx`: línea 50
   ("No hay proyectos asignados") y línea 60 (`aria-label="Seleccionar proyecto"`). **NO tocar la
   clase `bg-*` del `<select>`**: el escaneo de `native-control-themed-background` es textual y un
   `bg-*` movido a constante o condición es invisible para el guard. Actualizar también
   `test_collection_selector_calls_on_select_with_new_id`, que busca por `aria-label`.
-- [ ] 2.3 **RED** — `test_sources_page_prompt_says_collection_and_still_skips_the_request` y
+- [x] 2.3 **RED** — `test_sources_page_prompt_says_collection_and_still_skips_the_request` y
   `test_sources_panel_empty_message_says_collection`. El primero reemplaza la aserción literal de
   `apps/frontend/tests/unit/app/sources-page.test.tsx:213` y lleva la segunda mitad anti-vacuidad
   (no se emite ninguna petición). Ojo: `SourcesPanel.test.tsx:152` usa
   `/no hay fuentes ingresadas/i`, que matchea con la copy vieja **y** con la nueva —
   **ese test no puede fallar por este cambio y no cuenta como cobertura**.
-- [ ] 2.4 **GREEN** — `apps/frontend/components/organisms/SourcesPanel.tsx:146` y el mensaje de
+- [x] 2.4 **GREEN** — `apps/frontend/components/organisms/SourcesPanel.tsx:146` y el mensaje de
   "sin fuentes"; actualizar el comentario de `SourcesPanel.tsx:10` que cita la cadena vieja.
-- [ ] 2.5 Ampliar `test_neither_chat_route_asks_the_user_to_select_a_project`
+- [x] 2.5 Ampliar `test_neither_chat_route_asks_the_user_to_select_a_project`
   (`apps/frontend/tests/unit/ChatPage.test.tsx:774`, constante `PROMPT` en la línea 780) para que
   cubra **las dos formas**: la vieja y "Seleccioná una colección". **RED primero**: verificar que
   con la regex ampliada y un cartel inyectado con la copy nueva el test se pone rojo. Hoy quedaría
