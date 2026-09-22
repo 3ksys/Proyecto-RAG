@@ -1,11 +1,15 @@
 # apply-progress — bitacora-usable-y-colecciones
 
-**Batch 1 (PR 1)** — fases 1 a 4 + adenda A.2. **Carril Medio. Modo TDD estricto.**
-Rama `feat/bitacora-usable-y-colecciones`, desde `dev` actualizado (`b3b1222`). Sin push, sin PR.
+**Carril Medio. Modo TDD estricto.** Rama `feat/bitacora-usable-y-colecciones`, desde `dev`
+actualizado (`b3b1222`). Sin push, sin PR.
 
-Fases 5 y 6 (batch 2) **NO** entran acá y siguen en `[ ]`.
+- **Batch 1 (PR 1)** — fases 1 a 4 + adenda A.2. **Cerrado.**
+- **Batch 2 (PR 2)** — fases 5, 6 y 7 + adenda A.1. **Cerrado.** Con esto el cambio queda
+  completo: todas las tareas del archivo están en `[x]`.
 
 ---
+
+# Batch 1 — habilitador y transversales (PR 1)
 
 ## Evidencia por unidad de trabajo
 
@@ -145,3 +149,178 @@ La suite completa **no** corre acá: es la tarea 7.3, de la fase de gates, que n
 - Commits: `3347ad4` (planificación) · `62873b1` (A) · `6e4b7a4` (B) · `4fb7cea` (C) · `5b16b55` (D).
 - Líneas autoradas del batch: por encima del presupuesto de 400, como la previsión anticipaba;
   la estrategia de cadena la resuelve el orquestador.
+
+
+---
+
+# Batch 2 — la bitácora usable (PR 2)
+
+Fases 5, 6 y 7 más la adenda A.1. Depende de 1.3 y 1.4 del batch 1: consume
+`has_linked_drive_folder`, que sin PR 1 no existe.
+
+## Evidencia por unidad de trabajo
+
+### Unidad F1 — la guarda del refresco (6.1 / 6.2 / 6.3) · commit `4ccc213`
+
+| | |
+|---|---|
+| **Comando dirigido** | `npm run test -- drive-sync-log-page` |
+| **Resultado exacto** | **1 test file, 9 passed**, exit 0 |
+| **RED observado contra el árbol PRISTINO** | exit 1, **1 failed / 8 passed**. Aserción citada: `expected "vi.fn()" to not be called at all, but actually been called 1 times` — y la llamada recibida es **`"/collections/null/drive-sync-events?limit=50"`**, o sea el defecto de dev reproducido literal. Se corrió **antes de tocar la página**, con la guarda viviendo sólo en `enabled`, que es lo que la tarea pedía observar |
+| **Mutación** | borrado el `disabled={!activeCollectionId}`: **muere con exit 1** (1 failed / 8 passed), misma aserción. Restituido por `cp` y verificado por md5 (`4c5d345…`) |
+| **Anti-regresión (6.3)** | `test_drive_sync_log_refresh_button_refetches` — EXISTENTE — verde en la misma corrida: con colección el botón sigue refrescando |
+| **Runtime** | render real en jsdom con el cliente HTTP observado en su frontera (`lib/api/client` mockeado). No hay `N/A`: el escenario del requirement ES el click |
+| **Rollback** | quitar `disabled` del botón de `drive-sync-log/page.tsx`. Una línea, sin nada más atado |
+
+### Unidad A.1 — la pantalla se titula igual que su entrada (adenda) · commit `7eeb5af`
+
+| | |
+|---|---|
+| **Comando dirigido** | `npm run test -- UserMenuClient drive-sync-log-page` |
+| **Resultado exacto** | **2 test files, 38 passed**, exit 0 |
+| **RED observado** | exit 1, 1 failed / 28 passed. Aserción citada: `expected 'Bitácora de sincronización' to be 'Sincronización de documentos'` |
+| **Cómo no vuelven a divergir** | el rótulo se escribe **una vez** (`DRIVE_SYNC_LOG_LABEL`) y el mismo test assertea las dos mitades: el `menuitem` del menú y el `<h1>` de la pantalla destino, leído del fuente. Con anclaje anti-vacuidad (`source.length > 500`) y con la aserción de que el `<h1>` existe, porque un barrido que no encuentra nada pasa siempre |
+| **Runtime** | `N/A` justificado para la mitad del `<h1>`: es una propiedad del fuente, no del render — montar la pantalla destino dentro del test del menú agregaría cuatro mocks para verificar una cadena. La mitad del menú sí es render real con el menú abierto |
+| **Rollback** | revertir el `<h1>` y las dos aserciones nuevas. No toca la ruta, ni el directorio, ni claves de query |
+
+### Unidad E — selector propio y estados honestos (5.1 / 5.2 / 5.3 / 5.4) · commit `dfd4e49`
+
+| | |
+|---|---|
+| **Comando dirigido** | `npm run test -- drive-sync-log-page` |
+| **Resultado exacto** | **1 test file, 12 passed**, exit 0 |
+| **RED observado** | exit 1, **3 failed / 9 passed**. Aserciones citadas: `Unable to find an element with the text: /elegí una colección/i` y, dos veces, `Unable to find a label with the text of: /seleccionar colección/i` |
+| **Mutación** | **tres mutantes, los tres mueren con exit 1 y cada uno mata EXACTAMENTE su test**: (a) devolver el `"—"` de relleno → muere 5.1; (b) sacar `setCursorStack([])` de `handleCollectionSelect` → muere 5.4; (c) renderizar siempre la tabla —el mutante que el spec nombra, "devuelve el estado vacío genérico"— → muere 5.1. Restituidos por `cp` y verificados por md5 (`25e64b6…`) las tres veces |
+| **Runtime** | render real: sin colección, elegir una en el selector propio, paginar y cambiar de colección. El `collectionStore` va **real**, no mockeado |
+| **Rollback** | revertir `drive-sync-log/page.tsx`. El backend queda intacto y `CollectionSelector` no se tocó |
+
+### Unidad F2 — sólo colecciones vinculadas (6.4 / 6.5 / 6.6) · commit `ab03754`
+
+| | |
+|---|---|
+| **Comando dirigido** | `npm run test -- drive-sync-log-page sources-page ChatPage ChatConversationPage SourcesFilterBar CollectionSelector SourcesPanel UserMenuClient` + los 7 guards |
+| **Resultado exacto** | **15 test files, 157 passed**, exit 0. **15 archivos para 15 patrones**: ninguno dejó de arrancar |
+| **RED observado** | exit 1, **3 failed / 12 passed**. Aserciones citadas: `expected [ 'col-1', 'col-2' ] to deeply equal [ 'col-1' ]`, `Unable to find an element with the text: /no tiene una carpeta de Drive vinculada/i` y `… /ninguna de tus colecciones tiene una carpeta de Drive vinculada/i` |
+| **Mutación de la mitad 1** | sacar el filtro (`linkedCollections = collectionList`): **exit 1**, mueren los **tres** tests de la unidad |
+| **Mutación de la mitad 2 — la que el spec nombra** | mudar el filtro **adentro del componente compartido** (`has_linked_drive_folder` agregado a `CollectionSelector`): **exit 1**, muere `test_drive_sync_log_selector_offers_only_collections_with_a_linked_folder` con `expected '…CollectionSelector.tsx…' not to contain 'has_linked_drive_folder'`. **Las dos mitades viven en UN solo test**, que es lo que el spec pedía; sin la segunda ese mutante sobrevivía |
+| **Runtime** | render real de los tres estados. `/sources` y las rutas de chat quedaron verdes en el mismo comando, con el conjunto resuelto completo |
+| **Rollback** | el filtro y los dos mensajes de borde son bloques independientes dentro de `drive-sync-log/page.tsx`; `CollectionSelector`, `/sources` y el chat no se tocaron |
+
+### Unidad F3 — nada se afirma mientras `GET /collections` carga · commit `d9d68f8`
+
+**No sale de ninguna tarea: sale de leer el GREEN de F2.**
+
+| | |
+|---|---|
+| **Comando dirigido** | `npm run test -- drive-sync-log-page` |
+| **Resultado exacto** | **1 test file, 16 passed**, exit 0 |
+| **RED observado** | exit 1, 1 failed / 15 passed: `expected document not to contain element, found <p…>La colección activa no tiene una carpeta de Drive vinculada…` |
+| **El test nació VERDE, y eso es el hallazgo** | la primera versión llamaba a `mockUseCollections(…)` —el doble— en vez de al helper que lo configura: no cambiaba nada y pasaba **con el defecto puesto**. Indistinguible de un GREEN legítimo. Se lo cazó **volcando el DOM con una aserción forzada**, no leyendo el test; un `console.log` no sirvió porque el reporter lo silencia |
+| **Runtime** | render real con `data: undefined`, que es el primer frame de cualquier carga |
+| **Rollback** | quitar `collectionsResolved` de las dos derivadas |
+
+## Fase 7 — gates
+
+**7.1 set dirigido de guards** (`native-control-themed-background`, `no-hardcoded-colors`,
+`no-light-mode-tokens`, `token-ledger`, `token-contrast`,
+`no-viewport-height-in-app-shell-pages`, `no-app-shell-page-gutter`): **7 test files, 37 passed**,
+exit 0 — corrido en cada unidad. `CollectionSelector` es un `<select>` y su `bg-background`
+sigue escrito **incondicional en su propio tag**: no se movió a constante ni a condición.
+
+**7.2** `test_drive_sync_log_screen_does_not_import_the_http_client` verde en todas las corridas:
+`components/` y `app/` siguen sin importar `lib/api/client.ts`, ni type-only.
+
+**7.3 suite completa, UNA vez.** `docker version` da **server 28.1.1** antes de empezar.
+**Las dos suites NO corrieron en paralelo**, y ninguna se pipeó: todas redirigen a archivo, así
+que el exit code es el del runner.
+
+| Tramo | Resultado | Wall clock |
+|---|---|---|
+| Backend unit + smoke, `-m "not memory"`, `--no-cov` | **2001 passed, 16 deselected**, exit 0 | 4:09 |
+| Backend techos de memoria, `-m "memory"`, `--no-cov` | **16 passed**, exit 0 | 17:44 |
+| Backend integración + e2e, `KB_REQUIRE_INTEGRATION=1`, `--no-cov` | **791 passed, 1 skipped**, exit 0 | 6:12 |
+| Frontend completa, `npm run test:coverage` | **171 test files passed, 1685 passed / 2 skipped**, exit 0 | 9:07 |
+
+- **El único `skipped` del backend es una exclusión declarada por autor**, no un auto-salteo:
+  `@pytest.mark.skip` en `tests/integration/observability/test_e2e_auto_instrumentation.py:495`
+  (OpenSearch no tiene instrumentador OTel en PyPI). Con `KB_REQUIRE_INTEGRATION=1` un salteo por
+  infraestructura faltante hubiera sido un fallo, y no lo hubo.
+- **Los archivos que reportaron aserciones se contaron, no se asumieron**: **171 archivos de test
+  en disco** (`find` por `*.test.ts`/`*.test.tsx`, sin `node_modules`) contra **171 reportados por
+  vitest**. Ninguno dejó de arrancar. El conteo hace falta porque vitest sale 0 con archivos
+  enteros que nunca corrieron.
+- **Coverage del frontend, gate global de 80 en las cuatro métricas**: statements **91,91%**
+  (2218/2413), branches **86,18%** (1572/1824), functions **91,14%** (700/768), lines **93,54%**
+  (2059/2201). Las cuatro por encima.
+
+**Gates estáticos**: `ruff check` → 0 · `ruff format --check` → 0 (441 archivos) · `mypy src` → 0
+(201 archivos) · `lint-imports` → 0 (3 contratos) · `npm run typecheck` → 0 · `npm run lint` → 0.
+
+**`commit-guard`** sobre `dev..HEAD`: sin alertas — ningún MUST colgado, sin código muerto nuevo,
+árbol sin modificaciones ajenas, sin atribución de IA, métricas registradas.
+
+**7.4 finales de línea.** Los archivos tocados son CRLF y siguen CRLF: toda edición pasó por un
+helper que lee con `newline=""`, detecta el EOL, traduce el patrón y **aborta si el conteo de
+matches no es el esperado**. `git diff --stat` verificado **proporcional en cada commit**
+(12/27, 10/32, 111/104, 85/88, 16/36 líneas), o sea sin reescrituras de archivo entero.
+
+## Desviaciones y contradicciones encontradas — batch 2
+
+1. **El `<h1>` de A.1 no lo norma ningún requirement, y ahora hay un test que lo fija.** El delta
+   de `frontend-app-shell` norma el rótulo de la **entrada de menú**; el delta de
+   `drive-sync-event-log` no dice nada del título de la pantalla. A.1 vive sólo como adenda del
+   orquestador en `tasks.md`. Se implementó porque la adenda lo decide y porque la inconsistencia
+   era real, pero **queda un verificador sin requirement que lo respalde**: o el delta de
+   `frontend-app-shell` lo absorbe antes de archivar, o al archivar nadie va a saber por qué ese
+   test existe.
+
+2. **La tarea 5.3 dice "reemplazar el estado vacío genérico" y lo correcto era NO MONTAR la
+   tabla.** El texto falso ("No hay eventos de sincronización para mostrar") no vive en la
+   página: vive en `DriveSyncEventsTable.tsx:213`, que es un componente compartido y **puro**.
+   Editarlo hubiera cambiado el vacío legítimo —una colección vinculada que de verdad no tiene
+   eventos—, que es un estado honesto y no hay que tocar. La página decide **no montar** la tabla
+   cuando no hay colección consultable.
+
+3. **Dos consecuencias del filtro que las tareas no anticipaban**, las dos resueltas dentro del
+   alcance: (a) "colección activa" y "colección consultable" dejan de ser lo mismo —la activa
+   puede venir de `/sources`, donde el conjunto es el completo— y por eso el hook, el botón y la
+   tabla pasan a mirar `queryCollectionId`, no `activeCollectionId`; (b) con cero vinculadas, el
+   vacío del componente compartido dice "No hay colecciones asignadas", que es **otra afirmación
+   falsa** —colecciones hay, vinculadas no—, así que con la lista vacía el selector no se monta.
+
+4. **El fixture de `useCollections` del test no tenía `has_linked_drive_folder`.** Los tests
+   existentes mockeaban `{id, name}`, que era el contrato viejo. Con el filtro puesto, `undefined`
+   es falsy y la colección desaparecía: los tests preexistentes se hubieran puesto rojos por el
+   **fixture**, no por la conducta. Se actualizó el fixture al contrato que el batch 1 embarcó.
+
+5. **El `collectionStore` estaba mockeado y eso volvía infalsificable el escenario del spec.** El
+   doble no tenía reactividad, así que "elegir una colección trae sus eventos" no podía fallar.
+   Se pasó al store real —estado cliente puro, sin HTTP ni token— y se verificó **aparte** que el
+   cambio de arnés era neutro: 9 passed antes y después, sin tocar producción.
+
+6. **Un test nació verde con el defecto puesto** (unidad F3): llamaba al doble en vez de al helper.
+   Ver la fila de esa unidad. Es la advertencia del brief materializada, y lo que la cerró no fue
+   releer el test sino **volcar el DOM**.
+
+## Trampas de herramienta del batch 2
+
+- **Mover un bloque por índice de línea con un centinela flojo aborta, y eso está bien.** El
+  primer intento afirmó el centinela contra la línea del `/**` en vez de la del texto y **el
+  helper cortó sin escribir**, que es exactamente para lo que está el `assert`. La corrección fue
+  imprimir los bytes reales de las líneas frontera antes de reintentar.
+- **`tsc` no ve una TDZ.** Mover la derivación de colecciones **debajo** de `useDriveSyncEvents`
+  compila limpio y explota en runtime con `Cannot access 'queryCollectionId' before
+  initialization`: 13 tests rojos con **un solo** error real. Lo atrapó la suite dirigida, no el
+  typecheck.
+- **El reporter de vitest silencia `console.log` en la salida redirigida.** Para ver el DOM hay que
+  **forzar una aserción que falle** e imprimirlo en el mensaje; un `console.log` desaparece y deja
+  creyendo que el probe no corrió.
+
+## Frontera de PR
+
+- Modo: **slice de PR encadenada** (PR 2 de 2). PR 2 consume el booleano de 1.3/1.4 y sin PR 1 no
+  puede existir; la estrategia de cadena la resuelve el orquestador.
+- Commits del batch 2: `4ccc213` (F1) · `7eeb5af` (A.1) · `dfd4e49` (E) · `ab03754` (F2) ·
+  `d9d68f8` (F3).
+- Líneas autoradas del batch 2: ~250 additions + ~60 deletions sobre dos archivos de producción y
+  dos de test, o sea **por debajo** del presupuesto de 400 de una PR.

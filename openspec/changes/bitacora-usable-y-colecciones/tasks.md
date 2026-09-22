@@ -223,17 +223,17 @@ el hijo muestra el diff del padre, la base está mal y hay que retargetear antes
 
 ### Fase 7. Guards transversales y cierre
 
-- [ ] 7.1 Set dirigido de guards, **obligatorio en los dos batches**:
+- [x] 7.1 Set dirigido de guards, **obligatorio en los dos batches**:
   `npm run test -- native-control-themed-background no-hardcoded-colors no-light-mode-tokens
   token-ledger token-contrast no-viewport-height-in-app-shell-pages no-app-shell-page-gutter`.
   `CollectionSelector` **es un `<select>`** y el escaneo es textual: su `bg-*` incondicional en su
   propio tag no se mueve.
-- [ ] 7.2 `test_drive_sync_log_screen_does_not_import_the_http_client` (**EXISTENTE**) sigue verde:
+- [x] 7.2 `test_drive_sync_log_screen_does_not_import_the_http_client` (**EXISTENTE**) sigue verde:
   `components/` y `app/` no importan `lib/api/client.ts`, **ni type-only**.
-- [ ] 7.3 **Suite completa UNA vez**, en gates: `docker version` primero (sin daemon los tests de
+- [x] 7.3 **Suite completa UNA vez**, en gates: `docker version` primero (sin daemon los tests de
   integración se auto-saltean y la suite reporta éxito igual); backend con `--no-cov` y
   `${PIPESTATUS[0]}` o redirección a archivo — **pipear le roba el exit code al runner**; frontend
   **no en paralelo con el backend** y **contando los archivos que reportaron aserciones**, porque
   vitest sale 0 con archivos enteros que nunca arrancaron.
-- [ ] 7.4 Al escribir: los finales de línea se mezclan **por archivo**. Usar una herramienta que
+- [x] 7.4 Al escribir: los finales de línea se mezclan **por archivo**. Usar una herramienta que
   preserve el EOL y verificar con `git diff --stat` que el conteo sea **proporcional** al cambio.
