@@ -217,3 +217,30 @@ describe("drive-sync-log — fronteras arquitecturales", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// 6.1 / 6.2 / 6.3 - ningun control de la bitacora pide sin coleccion
+// ---------------------------------------------------------------------------
+
+describe("drive-sync-log - la guarda del refresco", () => {
+  it("test_drive_sync_log_refresh_never_requests_without_a_collection", async () => {
+    // `enabled: !!collectionId` NO es la guarda: un `refetch()` manual de
+    // TanStack Query corre igual con `enabled` en falso, y eso es exactamente
+    // lo que producia `GET /collections/null/drive-sync-events` -> 403 en dev.
+    mockUseActiveCollectionId.mockReturnValue(null);
+
+    render(<DriveSyncLogPage />);
+
+    // Anclaje: sin coleccion la query esta deshabilitada, asi que la unica
+    // peticion posible es la que dispare el control.
+    expect(mockApiClient).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: /^Actualizar$/i }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mockApiClient).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});

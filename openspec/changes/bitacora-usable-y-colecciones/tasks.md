@@ -199,15 +199,15 @@ el hijo muestra el diff del padre, la base está mal y hay que retargetear antes
 
 ### Fase 6. Guarda del refresco y filtro de vinculadas (unidad F)
 
-- [ ] 6.1 **RED — ésta es la mutación que importa de todo el cambio.**
+- [x] 6.1 **RED — ésta es la mutación que importa de todo el cambio.**
   `test_drive_sync_log_refresh_never_requests_without_a_collection`: sin colección, el control no
   emite ninguna petición y no aparece el error de lectura. **Con la guarda viviendo sólo en
   `enabled` —que es el estado actual del árbol— el test tiene que quedar ROJO.** Observarlo rojo
   antes de tocar la página; si queda verde, el test no prueba nada.
-- [ ] 6.2 **GREEN** — la guarda va **en el control**: `onClick={() => void query.refetch()}`
+- [x] 6.2 **GREEN** — la guarda va **en el control**: `onClick={() => void query.refetch()}`
   (`drive-sync-log/page.tsx:157`) pasa a estar deshabilitado o a retornar sin llamar al servidor
   cuando no hay colección. `refetch()` manual de TanStack corre igual con `enabled` en falso.
-- [ ] 6.3 Anti-regresión: `test_drive_sync_log_refresh_button_refetches` (**EXISTENTE**) sigue
+- [x] 6.3 Anti-regresión: `test_drive_sync_log_refresh_button_refetches` (**EXISTENTE**) sigue
   verde. La guarda nueva **no debe apagar el botón en el caso normal**.
 - [ ] 6.4 **RED** — `test_drive_sync_log_selector_offers_only_collections_with_a_linked_folder`:
   las **dos mitades en un solo test** — la bitácora ofrece sólo la vinculada **y** `/sources` sigue

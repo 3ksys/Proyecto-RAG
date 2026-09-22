@@ -36,6 +36,15 @@ import { formatEventMoment } from "@/components/molecules/DriveSyncEventsTable";
  * datos sostienen. Al pedir una página más vieja, su evento más nuevo ya no es
  * la última corrida, así que el encabezado se oculta en vez de mentir.
  *
+ * LA GUARDA DEL REFRESCO VIVE EN EL CONTROL, NO EN EL `enabled` DEL HOOK.
+ * `useDriveSyncEvents` declara `enabled: !!collectionId`, pero un `refetch()`
+ * manual de TanStack Query CORRE IGUAL con `enabled` en falso: medido en dev
+ * como `GET /collections/null/drive-sync-events` -> 403 -> "No se pudo leer la
+ * bitácora", o sea la pantalla mandando a buscar un problema de permisos que no
+ * existe. Por eso el botón se deshabilita sin colección
+ * (`ningun-control-de-la-bitacora-dispara-una-peticion-sin-coleccion`), y con
+ * colección sigue refrescando exactamente como antes.
+ *
  * FRESCURA: polling de 30 s + botón "Actualizar" (D15). NUNCA por navegación
  * —un `<Link>` a la URL actual no produce cambio de estado, el bug de "Nueva
  * consulta" reportado dos veces— y nunca por `onSuccess` de nivel hook, que
@@ -155,7 +164,8 @@ function DriveSyncLogPageContent() {
         <button
           type="button"
           onClick={() => void query.refetch()}
-          className="inline-flex items-center gap-2 rounded-md border border-input px-3 py-2 text-sm text-foreground hover:bg-muted/50 focus:outline-none focus:ring-2 focus:ring-ring"
+          disabled={!activeCollectionId}
+          className="inline-flex items-center gap-2 rounded-md border border-input px-3 py-2 text-sm text-foreground disabled:cursor-not-allowed disabled:opacity-40 hover:enabled:bg-muted/50 focus:outline-none focus:ring-2 focus:ring-ring"
         >
           <RefreshCw className="size-4" aria-hidden="true" />
           Actualizar
