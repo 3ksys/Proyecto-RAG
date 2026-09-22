@@ -332,3 +332,91 @@ describe("drive-sync-log - el selector propio y los estados honestos", () => {
     expect(thirdUrl).not.toContain("before=");
   });
 });
+
+// ---------------------------------------------------------------------------
+// 6.4 / 6.5 / 6.6 - el selector de la bitacora ofrece solo lo vinculado
+// ---------------------------------------------------------------------------
+
+const LINKED = { id: "col-1", name: "Tienda Nube", has_linked_drive_folder: true };
+const UNLINKED = { id: "col-2", name: "Manuales", has_linked_drive_folder: false };
+
+/**
+ * Los tres contenedores que montan el selector COMPARTIDO. Si alguno filtrara
+ * por el booleano de vinculo, el filtro habria dejado de ser exclusivo de la
+ * bitacora y `/sources` perderia colecciones legitimas.
+ */
+const SHARED_SELECTOR_PAGES = [
+  "app/(app)/sources/page.tsx",
+  "app/(app)/chat/page.tsx",
+  "app/(app)/chat/[conversationId]/page.tsx",
+  "components/molecules/CollectionSelector.tsx",
+];
+
+describe("drive-sync-log - solo colecciones con carpeta vinculada", () => {
+  it("test_drive_sync_log_selector_offers_only_collections_with_a_linked_folder", async () => {
+    mockCollections([LINKED, UNLINKED]);
+    collectionStore.getState().setActiveCollectionId(LINKED.id);
+
+    render(<DriveSyncLogPage />);
+
+    // MITAD 1 - la bitacora ofrece exactamente la vinculada. Una coleccion sin
+    // carpeta nunca va a tener eventos: ofrecerla es ofrecer un callejon sin
+    // salida indistinguible de una carpeta rota.
+    const options = within(
+      screen.getByLabelText(/seleccionar colección/i)
+    ).getAllByRole("option");
+    expect(options.map((option) => (option as HTMLOptionElement).value)).toEqual([
+      LINKED.id,
+    ]);
+
+    // MITAD 2 - y el filtro es EXCLUSIVO de esta pantalla. Sin esta mitad, el
+    // mutante que filtra dentro del componente compartido -y rompe `/sources`,
+    // donde una coleccion sin carpeta es una coleccion legitima a la que se le
+    // van a cargar fuentes- sobrevive. Va en el MISMO test a proposito.
+    const { readFileSync } = await import("fs");
+    const { resolve } = await import("path");
+    const shared = SHARED_SELECTOR_PAGES.map(
+      (rel) => [rel, readFileSync(resolve(process.cwd(), rel), "utf-8")] as const
+    );
+    // Anclaje anti-vacuidad: un barrido que no leyo nada pasa siempre.
+    expect(shared).toHaveLength(4);
+    for (const [rel, source] of shared) {
+      expect(source.length, rel).toBeGreaterThan(500);
+      expect(source, rel).not.toContain("has_linked_drive_folder");
+    }
+  });
+
+  it("test_drive_sync_log_explains_an_active_collection_without_a_linked_folder", async () => {
+    mockCollections([LINKED, UNLINKED]);
+    collectionStore.getState().setActiveCollectionId(UNLINKED.id);
+
+    render(<DriveSyncLogPage />);
+
+    expect(
+      screen.getByText(/no tiene una carpeta de Drive vinculada/i)
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/No hay eventos de sincronización para mostrar/i)
+    ).not.toBeInTheDocument();
+    // Y no se pide nada: la bitacora de una coleccion sin carpeta no existe.
+    expect(mockApiClient).not.toHaveBeenCalled();
+  });
+
+  it("test_drive_sync_log_states_that_no_collection_has_a_linked_folder", async () => {
+    mockCollections([UNLINKED]);
+    collectionStore.getState().setActiveCollectionId(UNLINKED.id);
+
+    render(<DriveSyncLogPage />);
+
+    expect(
+      screen.getByText(/ninguna de tus colecciones tiene una carpeta de Drive vinculada/i)
+    ).toBeInTheDocument();
+    // Ni un desplegable vacio sin explicacion...
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    // ...ni el vacio del componente compartido, que dice "No hay colecciones
+    // asignadas" y seria OTRA afirmacion falsa: colecciones hay, vinculadas no.
+    expect(
+      screen.queryByText(/No hay colecciones asignadas/i)
+    ).not.toBeInTheDocument();
+  });
+});

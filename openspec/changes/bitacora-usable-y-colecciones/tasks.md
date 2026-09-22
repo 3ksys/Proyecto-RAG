@@ -209,14 +209,14 @@ el hijo muestra el diff del padre, la base está mal y hay que retargetear antes
   cuando no hay colección. `refetch()` manual de TanStack corre igual con `enabled` en falso.
 - [x] 6.3 Anti-regresión: `test_drive_sync_log_refresh_button_refetches` (**EXISTENTE**) sigue
   verde. La guarda nueva **no debe apagar el botón en el caso normal**.
-- [ ] 6.4 **RED** — `test_drive_sync_log_selector_offers_only_collections_with_a_linked_folder`:
+- [x] 6.4 **RED** — `test_drive_sync_log_selector_offers_only_collections_with_a_linked_folder`:
   las **dos mitades en un solo test** — la bitácora ofrece sólo la vinculada **y** `/sources` sigue
   ofreciendo las dos. Sin la segunda, el mutante que filtra dentro del componente compartido (y
   rompe `/sources`) sobrevive.
-- [ ] 6.5 **RED** — `test_drive_sync_log_explains_an_active_collection_without_a_linked_folder` y
+- [x] 6.5 **RED** — `test_drive_sync_log_explains_an_active_collection_without_a_linked_folder` y
   `test_drive_sync_log_states_that_no_collection_has_a_linked_folder`. Los dos bordes son
   alcanzables el primer día.
-- [ ] 6.6 **GREEN** — filtrar por el booleano de 1.3 **en la página de bitácora**, pasándole a
+- [x] 6.6 **GREEN** — filtrar por el booleano de 1.3 **en la página de bitácora**, pasándole a
   `CollectionSelector` la lista ya filtrada. El componente sigue **puro** (props: `collectionIds`,
   `activeCollectionId`, `onSelect`; no lee el store ni hace fetch). `/sources` y las rutas de chat
   siguen con el conjunto resuelto **completo**.

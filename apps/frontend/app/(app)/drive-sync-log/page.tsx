@@ -106,6 +106,48 @@ function DriveSyncLogPageContent() {
   const activeCollectionId = useActiveCollectionId();
   const { data: collections } = useCollections();
 
+  /**
+   * EL FILTRO DE VINCULADAS ES EXCLUSIVO DE ESTA PANTALLA, y por eso vive acá y
+   * no dentro de `CollectionSelector`. En `/sources` y en las rutas de chat una
+   * colección sin carpeta es una colección LEGÍTIMA —se le van a cargar fuentes
+   * a mano— y esconderla sería una regresión de
+   * `selector-de-coleccion-se-puebla-del-conjunto-resuelto-y-no-gatea-el-chat`.
+   * Acá es al revés: una colección sin carpeta NUNCA va a tener un evento, así
+   * que ofrecerla es ofrecer un callejón sin salida indistinguible de una
+   * carpeta rota. El componente compartido sigue PURO y sin saber nada de esto.
+   *
+   * El criterio de "vinculada" lo trae el servidor —`has_linked_drive_folder`,
+   * derivado con el MISMO predicado que usa el motor de sincronización— y no se
+   * inventa acá: el "vinculado legacy" (texto de link sin identidad resuelta)
+   * que el motor excluye a propósito produce exactamente la pantalla vacía que
+   * este filtro existe para quitar.
+   */
+  const collectionList = collections ?? [];
+  const linkedCollections = collectionList.filter(
+    (collection) => collection.has_linked_drive_folder
+  );
+  const collectionIds = linkedCollections.map((collection) => collection.id);
+  const collectionNames: Record<string, string> = {};
+  for (const collection of linkedCollections) {
+    collectionNames[collection.id] = collection.name;
+  }
+
+  /**
+   * La colección que esta pantalla puede consultar: la activa, sólo si está
+   * vinculada. La activa puede venir de `/sources`, donde el conjunto es el
+   * completo, así que "activa" y "consultable" no son lo mismo.
+   */
+  const queryCollectionId =
+    activeCollectionId && collectionIds.includes(activeCollectionId)
+      ? activeCollectionId
+      : null;
+  /** `null` cuando no hay colección: el encabezado NO rellena con un guión. */
+  const collectionName = queryCollectionId ? collectionNames[queryCollectionId] : null;
+  /** `undefined` mientras `GET /collections` no resolvió: todavía no se sabe. */
+  const noCollectionIsLinked = collections !== undefined && collectionIds.length === 0;
+  const activeCollectionIsUnlinked =
+    !noCollectionIsLinked && activeCollectionId !== null && queryCollectionId === null;
+
   const [fileFilter, setFileFilter] = useState("");
   const [pageSize, setPageSize] = useState(DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE);
   /** `true` = se mira el bucket de eventos SIN colección. Ver el hook. */
@@ -115,7 +157,7 @@ function DriveSyncLogPageContent() {
 
   const cursor = cursorStack.length > 0 ? cursorStack[cursorStack.length - 1] : null;
   const query = useDriveSyncEvents({
-    collectionId: activeCollectionId,
+    collectionId: queryCollectionId,
     cursor,
     fileId: fileFilter.trim() === "" ? null : fileFilter.trim(),
     limit: pageSize,
@@ -124,17 +166,6 @@ function DriveSyncLogPageContent() {
 
   const events = query.data?.events ?? [];
   const nextCursor = query.data?.next_cursor ?? null;
-
-  const collectionList = collections ?? [];
-  const collectionIds = collectionList.map((collection) => collection.id);
-  const collectionNames: Record<string, string> = {};
-  for (const collection of collectionList) {
-    collectionNames[collection.id] = collection.name;
-  }
-  /** `null` cuando no hay colección: el encabezado NO rellena con un guión. */
-  const collectionName = activeCollectionId
-    ? collectionNames[activeCollectionId] ?? activeCollectionId
-    : null;
 
   /**
    * Un cursor tomado con otro filtro o con otro tamaño de página apunta a una
@@ -204,16 +235,24 @@ function DriveSyncLogPageContent() {
           </p>
         </div>
         <div className="flex items-center gap-3">
-          <CollectionSelector
-            collectionIds={collectionIds}
-            activeCollectionId={activeCollectionId}
-            onSelect={handleCollectionSelect}
-            collectionNames={collectionNames}
-          />
+          {/*
+            Con CERO vinculadas no se monta: el vacío del componente compartido
+            dice "No hay colecciones asignadas", que sería otra afirmación falsa
+            —colecciones hay, vinculadas no— y el requirement pide un mensaje que
+            lo explique, no un desplegable vacío.
+          */}
+          {collectionIds.length > 0 ? (
+            <CollectionSelector
+              collectionIds={collectionIds}
+              activeCollectionId={queryCollectionId}
+              onSelect={handleCollectionSelect}
+              collectionNames={collectionNames}
+            />
+          ) : null}
           <button
             type="button"
             onClick={() => void query.refetch()}
-            disabled={!activeCollectionId}
+            disabled={!queryCollectionId}
             className="inline-flex items-center gap-2 rounded-md border border-input px-3 py-2 text-sm text-foreground disabled:cursor-not-allowed disabled:opacity-40 hover:enabled:bg-muted/50 focus:outline-none focus:ring-2 focus:ring-ring"
           >
             <RefreshCw className="size-4" aria-hidden="true" />
@@ -243,7 +282,7 @@ function DriveSyncLogPageContent() {
         </p>
       ) : null}
 
-      {activeCollectionId && collectionName ? (
+      {queryCollectionId && collectionName ? (
         <DriveSyncEventsTableSection
           events={events}
           collectionName={collectionName}
@@ -265,7 +304,11 @@ function DriveSyncLogPageContent() {
           FALSA cuando lo que pasó es que no se pidió nada.
         */
         <p className="text-base text-muted-foreground">
-          Elegí una colección para ver sus eventos de sincronización.
+          {noCollectionIsLinked
+            ? "Ninguna de tus colecciones tiene una carpeta de Drive vinculada, así que todavía no hay nada que sincronizar."
+            : activeCollectionIsUnlinked
+              ? "La colección activa no tiene una carpeta de Drive vinculada, así que no puede tener eventos de sincronización. Elegí una de las vinculadas."
+              : "Elegí una colección para ver sus eventos de sincronización."}
         </p>
       )}
     </main>
