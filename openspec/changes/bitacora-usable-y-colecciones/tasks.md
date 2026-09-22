@@ -19,7 +19,7 @@ Runner backend: `uv run pytest` desde `apps/backend`. Frontend: `npm run test --
 Las levantó `sdd-tasks` como decisiones para el orquestador, y las dos **entran**. Verificadas
 contra el árbol antes de decidir.
 
-- [ ] A.1 El `<h1>` de `app/(app)/drive-sync-log/page.tsx` dice **"Bitácora de sincronización"**
+- [x] A.1 El `<h1>` de `app/(app)/drive-sync-log/page.tsx` dice **"Bitácora de sincronización"**
       mientras la entrada de menú pasa a decir "Sincronización de documentos". El usuario pidió
       renombrar **la cosa**, no la entrada: un menú que dice una cosa y lleva a una página que dice
       otra es la inconsistencia que este cambio viene a cerrar.

@@ -15,6 +15,14 @@ import { formatEventMoment } from "@/components/molecules/DriveSyncEventsTable";
 /**
  * Bitácora de sincronización de Drive — pantalla hermana de `/sources` (D7).
  *
+ * SE TITULA "SINCRONIZACIÓN DE DOCUMENTOS", IGUAL QUE SU ENTRADA DE MENú. El
+ * usuario renombró LA COSA, no la entrada: un menú que dice una cosa y lleva a
+ * una pantalla que dice otra es la inconsistencia que este cambio cierra.
+ * `test_user_menu_renders_the_drive_sync_log_link_for_any_authenticated_user`
+ * assertea las DOS mitades contra la misma constante, así que no pueden volver
+ * a divergir. "Bitácora" sigue siendo la palabra del dominio —la capability es
+ * `drive-sync-event-log`— y por eso sobrevive en la prosa y en los mensajes.
+ *
  * LA COLECCIÓN NO ESTÁ EN LA URL, y eso es deliberado: sale de
  * `collectionStore` con `useActiveCollectionId`, exactamente como `/sources`.
  * Anidar la ruta bajo la colección fabricaría una jerarquía que la URL no
@@ -154,7 +162,7 @@ function DriveSyncLogPageContent() {
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-medium text-foreground">
-            Bitácora de sincronización
+            Sincronización de documentos
           </h1>
           <p className="text-base text-foreground">
             Qué pasó con cada archivo de Drive en {collectionName}, del más reciente al

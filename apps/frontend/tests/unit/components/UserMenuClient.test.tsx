@@ -414,6 +414,32 @@ describe("UserMenuClient — Gestión de fuentes (D1, relocated C2)", () => {
 // dudas" lo ponga rojo.
 // ---------------------------------------------------------------------------
 
+/**
+ * El rótulo, UNA sola vez. La entrada del menú y el `<h1>` de la pantalla
+ * destino nombran LA MISMA COSA, y el defecto que esta constante cierra es que
+ * diverjan: el menú ya decía "Sincronización de documentos" mientras la pantalla
+ * seguía titulando "Bitácora de sincronización", o sea un menú que dice una cosa
+ * y lleva a una pantalla que dice otra.
+ */
+const DRIVE_SYNC_LOG_LABEL = "Sincronización de documentos";
+
+/** El `<h1>` de la pantalla destino, leído del fuente. */
+async function readDriveSyncLogHeading(): Promise<string> {
+  const { readFileSync } = await import("fs");
+  const { resolve } = await import("path");
+  const source = readFileSync(
+    resolve(process.cwd(), "app/(app)/drive-sync-log/page.tsx"),
+    "utf-8"
+  );
+  // Anclaje anti-vacuidad: si el archivo se moviera o quedara vacío, la
+  // asercion de abajo estaría mirando una cadena vacía y pasaría por no haber
+  // mirado nada.
+  expect(source.length).toBeGreaterThan(500);
+  const match = source.match(/<h1[^>]*>([\s\S]*?)<\/h1>/);
+  expect(match, "la pantalla destino debe declarar un <h1>").not.toBeNull();
+  return (match as RegExpMatchArray)[1].replace(/\s+/g, " ").trim();
+}
+
 describe("UserMenuClient — Sincronización de documentos (drive-sync-event-log)", () => {
   it("test_user_menu_renders_the_drive_sync_log_link_for_any_authenticated_user", async () => {
     // Sin `is_admin` y sin `admin_permissions`: el caso más pobre que existe.
@@ -437,6 +463,12 @@ describe("UserMenuClient — Sincronización de documentos (drive-sync-event-log
     expect(
       within(menu).queryByRole("menuitem", { name: /Bitácora de sincronización/i })
     ).not.toBeInTheDocument();
+
+    // Y LA PANTALLA DESTINO SE TITULA IGUAL QUE LA ENTRADA. Sin esta mitad, el
+    // menú y la pantalla pueden volver a divergir sin que nada se ponga rojo:
+    // el rotulo se renombro en un batch y el `<h1>` quedo con el nombre viejo.
+    expect(logLink.textContent).toContain(DRIVE_SYNC_LOG_LABEL);
+    expect(await readDriveSyncLogHeading()).toBe(DRIVE_SYNC_LOG_LABEL);
 
     // La asercion de ORDEN que vivía aca —`items.slice(0, 2) === ["/sources",
     // "/drive-sync-log"]`— se RETIRÓ: las dos entradas sin gate ya no van al
