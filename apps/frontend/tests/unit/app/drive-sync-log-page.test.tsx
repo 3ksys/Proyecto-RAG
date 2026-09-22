@@ -74,10 +74,17 @@ const COLLECTIONS = [
   { id: "col-2", name: "Manuales", has_linked_drive_folder: true },
 ];
 
-function mockCollections(collections = COLLECTIONS) {
-  mockUseCollections.mockReturnValue({ data: collections } as unknown as ReturnType<
-    typeof useCollections
-  >);
+function mockCollections(
+  collections: unknown = COLLECTIONS
+): void {
+  const result =
+    collections !== null &&
+    typeof collections === "object" &&
+    !Array.isArray(collections) &&
+    "data" in (collections as object)
+      ? collections
+      : { data: collections };
+  mockUseCollections.mockReturnValue(result as ReturnType<typeof useCollections>);
 }
 
 beforeEach(() => {
@@ -417,6 +424,27 @@ describe("drive-sync-log - solo colecciones con carpeta vinculada", () => {
     // asignadas" y seria OTRA afirmacion falsa: colecciones hay, vinculadas no.
     expect(
       screen.queryByText(/No hay colecciones asignadas/i)
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe("drive-sync-log - mientras `GET /collections` no resolvio", () => {
+  it("test_drive_sync_log_does_not_claim_anything_about_the_link_while_collections_load", async () => {
+    // Encontrado leyendo el GREEN de 6.6, no por una tarea: con `data`
+    // todavia en `undefined` no se sabe NADA del vinculo, asi que las dos
+    // explicaciones son afirmaciones sin respaldo. Es la misma familia de
+    // defecto que el cambio entero viene a cerrar -afirmar sobre datos que no
+    // se pidieron- solo que dura un frame.
+    mockCollections({ data: undefined });
+    collectionStore.getState().setActiveCollectionId("col-1");
+
+    render(<DriveSyncLogPage />);
+
+    expect(
+      screen.queryByText(/no tiene una carpeta de Drive vinculada/i)
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/ninguna de tus colecciones tiene una carpeta/i)
     ).not.toBeInTheDocument();
   });
 });

@@ -143,10 +143,20 @@ function DriveSyncLogPageContent() {
       : null;
   /** `null` cuando no hay colección: el encabezado NO rellena con un guión. */
   const collectionName = queryCollectionId ? collectionNames[queryCollectionId] : null;
-  /** `undefined` mientras `GET /collections` no resolvió: todavía no se sabe. */
-  const noCollectionIsLinked = collections !== undefined && collectionIds.length === 0;
+  /**
+   * LAS DOS EXPLICACIONES EXIGEN QUE `GET /collections` HAYA RESUELTO. Con
+   * `data` todavía en `undefined` no se sabe NADA del vínculo, y afirmar
+   * cualquiera de las dos sería la misma clase de mentira que esta pantalla
+   * viene a sacar —una afirmación sobre datos que no se pidieron— sólo que
+   * durando un frame. Mientras carga, la pantalla pide elegir y nada más.
+   */
+  const collectionsResolved = collections !== undefined;
+  const noCollectionIsLinked = collectionsResolved && collectionIds.length === 0;
   const activeCollectionIsUnlinked =
-    !noCollectionIsLinked && activeCollectionId !== null && queryCollectionId === null;
+    collectionsResolved &&
+    !noCollectionIsLinked &&
+    activeCollectionId !== null &&
+    queryCollectionId === null;
 
   const [fileFilter, setFileFilter] = useState("");
   const [pageSize, setPageSize] = useState(DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE);
