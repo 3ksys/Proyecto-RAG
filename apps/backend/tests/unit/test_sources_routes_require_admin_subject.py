@@ -113,3 +113,24 @@ def test_the_guard_reports_a_surface_route_gated_by_require() -> None:
 
     offenders = {(method, path) for method, path, _f in find_offenders(fixture)}
     assert offenders == {("GET", "/collections/{collection_id}/sources/leak")}
+
+
+def test_the_guard_reports_a_surface_route_that_carries_require_next_to_the_admin_subject() -> None:
+    """La segunda mitad de la regla: "ninguna con ``require()``". Una ruta que suma
+    ``require()`` al lado de ``require_admin_subject()`` tambien es infractora, aunque
+    el sujeto Admin este presente. Sin este caso, quitar la clausula ``"require" in
+    factories`` de ``find_offenders`` deja el guard verde (mutante del cluster 4)."""
+    from mobeats_kb.api.dependencies.rbac import require, require_admin_subject
+
+    fixture = FastAPI()
+
+    @fixture.get("/collections/{collection_id}/drive-sync-events/both")
+    async def _both(
+        collection_id: str,
+        admin: Any = Depends(require_admin_subject()),
+        member: Any = Depends(require()),
+    ) -> None:
+        del collection_id, admin, member
+
+    offenders = {(method, path) for method, path, _f in find_offenders(fixture)}
+    assert offenders == {("GET", "/collections/{collection_id}/drive-sync-events/both")}
