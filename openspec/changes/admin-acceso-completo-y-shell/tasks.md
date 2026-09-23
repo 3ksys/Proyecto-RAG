@@ -62,31 +62,31 @@ rama de PR 2. Si un hijo muestra el diff del padre, retargetear antes de revisar
 Spec: `level-access-grants §el-completado-…`, `§el-alta-de-un-area-siembra-…`,
 `areas-folders-levels §area-con-tres-carpetas-…`, `api-endpoints §post-areas-…`.
 
-- [ ] 1A.1 Fixture de dueño sin bypass: mover `rls_owner_url` (`test_reset_dev_wipe.py:123-158`,
+- [x] 1A.1 Fixture de dueño sin bypass: mover `rls_owner_url` (`test_reset_dev_wipe.py:123-158`,
       hoy `scope="module"`) a `tests/integration/conftest.py`, o reusarlo por import. Verificar que
       el traspaso de propiedad no altere a otros módulos del contenedor compartido.
-- [ ] 1A.2 RED: `tests/integration/test_admin_grants_backfill_migration.py` con **dos orgs**, un área
+- [x] 1A.2 RED: `tests/integration/test_admin_grants_backfill_migration.py` con **dos orgs**, un área
       sin filas Admin y otra con sólo `P`, corrida con `_run_alembic(target, url, verb=...)` (patrón
       de `test_drive_sync_event_log_rls.py:169`, uso en `:753-790`) **como `rls_owner_url`**:
       `test_admin_grants_backfill_inserts_every_missing_admin_row` (verificado con el superusuario).
-- [ ] 1A.3 RED: `test_admin_grants_backfill_is_idempotent` (fila por fila),
+- [x] 1A.3 RED: `test_admin_grants_backfill_is_idempotent` (fila por fila),
       `test_admin_grants_backfill_never_touches_level_rows`,
       `test_admin_grants_backfill_revert_removes_only_the_rows_it_inserted` (sobrevive la `P`
       preexistente) y `FORCE` restaurado sobre `pg_class.relforcerowsecurity` en las dos tablas.
-- [ ] 1A.4 RED: import del módulo de la migración — `_insert_missing` **sin** `_without_rls` levanta
+- [x] 1A.4 RED: import del módulo de la migración — `_insert_missing` **sin** `_without_rls` levanta
       error (no inserta cero); `_assert_no_missing` levanta con un faltante sembrado.
-- [ ] 1A.5 GREEN: `versions/20260923_0001_e4f5a6b7c8d9_backfill_admin_area_grants.py`,
+- [x] 1A.5 GREEN: `versions/20260923_0001_e4f5a6b7c8d9_backfill_admin_area_grants.py`,
       `down_revision = "d3e4f5a6b7c8"` (cabeza verificada), con `_BACKFILL_NS`, `_backfill_id`,
       `_without_rls`, `_insert_missing`, `_assert_no_missing` y `downgrade` por ids (D8). Sin
       importar código de la app. **Mismo commit que sus tests.**
       *Commit*: `feat(migraciones): completar los grants del Admin en las áreas existentes`
-- [ ] 1A.6 RED: en `test_areas_write_surface.py` —
+- [x] 1A.6 RED: en `test_areas_write_surface.py` —
       `test_post_areas_seeds_the_admin_grants_in_the_three_sensitivities` (3 filas y el área en
       `GET /collections` del Admin); renombrar-y-recrear da 201 (D9); un área recién creada se
       borra sin dejar filas Admin (V11).
-- [ ] 1A.7 GREEN: `_INSERT_ADMIN_GRANT_SQL` propia en `api/routers/areas.py` y loop `uuid4` dentro
+- [x] 1A.7 GREEN: `_INSERT_ADMIN_GRANT_SQL` propia en `api/routers/areas.py` y loop `uuid4` dentro
       de la transacción de `create_area`, después de las carpetas.
-- [ ] 1A.8 Ampliar `test_post_areas_creates_area_with_three_folders_and_three_levels` (filtrar por
+- [x] 1A.8 Ampliar `test_post_areas_creates_area_with_three_folders_and_three_levels` (filtrar por
       sujeto Nivel) y `test_post_areas_duplicate_name_returns_409_without_orphan_rows` (conteo Admin;
       pin de regresión, V8). Crear `test_admin_can_query_an_area_created_by_post_areas`
       (`test_query_endpoint.py`, con chunks).
@@ -99,25 +99,25 @@ y los MODIFIED de `post-collections-sources`, `multipart-upload-manual-source`,
 `supported-formats-endpoint`, `markdown-uploads-accepted`, `get-bitacora-…`;
 `source-duplicate-detection §overwrite-…`.
 
-- [ ] 1B.1 RED: `tests/integration/test_sources_admin_subject_gate.py` —
+- [x] 1B.1 RED: `tests/integration/test_sources_admin_subject_gate.py` —
       `test_a_member_is_refused_on_every_sources_and_drive_sync_route` (parametrizado sobre las
       seis, Miembro **con** los 5 permisos), `test_the_admin_subject_reaches_every_sources_and_drive_sync_route`,
       `test_the_admin_subject_is_refused_on_a_collection_outside_its_resolved_set`,
       `test_the_unattributed_bucket_is_refused_to_a_member`.
-- [ ] 1B.2 RED: `tests/unit/test_sources_routes_require_admin_subject.py` —
+- [x] 1B.2 RED: `tests/unit/test_sources_routes_require_admin_subject.py` —
       `test_every_sources_and_drive_sync_route_requires_the_admin_subject` (`app.routes` +
       `dependant` recursivo, patrón `test_destructive_route_authorization.py:216`; anti-vacuidad ≥ 6).
-- [ ] 1B.3 GREEN: `require_admin_subject()` en las cuatro rutas de `sources.py` y en
+- [x] 1B.3 GREEN: `require_admin_subject()` en las cuatro rutas de `sources.py` y en
       `drive_sync_events.py`. `GET /collections` **no** se toca.
       *Commit*: `fix(fuentes): la superficie de fuentes y la bitácora exigen el sujeto Admin`
-- [ ] 1B.4 Tests que cambian de sujeto: `test_post_sources_analyst_returns_201` →
+- [x] 1B.4 Tests que cambian de sujeto: `test_post_sources_analyst_returns_201` →
       `test_post_sources_admin_returns_201`; `test_post_sources_viewer_returns_403` e
       `..._invalid_config_returns_422` según el delta; los de `test_upload_source_endpoint.py` al
       Admin; `test_a_member_with_gestionar_fuentes_propias_overwrites_but_cannot_delete` →
       `..._can_neither_overwrite_nor_delete`; `test_drive_sync_events_are_scoped_to_the_callers_collection`
       a sujetos Admin; clasificación de `test_destructive_route_authorization.py`. Grep de cada
       nombre viejo en `openspec/specs/` y `tests/` **sin `head`**, después del cambio.
-- [ ] 1B.5 Docstrings que quedan falsos: `rbac.py:10`, `:175`, `:462-474`;
+- [x] 1B.5 Docstrings que quedan falsos: `rbac.py:10`, `:175`, `:462-474`;
       `RbacService.authorize_admin_subject`; `sources.py:5`, `:248`, `:759`, `:812`; el de RBAC de
       `drive_sync_events.py`. *Commit*: `docs(rbac): los docstrings nombran seis rutas de sujeto Admin`
 
