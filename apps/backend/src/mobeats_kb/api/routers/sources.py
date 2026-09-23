@@ -55,7 +55,7 @@ from mobeats_kb.api.dependencies import (
     get_search_adapter,
     get_storage_port,
 )
-from mobeats_kb.api.dependencies.rbac import require, require_admin_subject
+from mobeats_kb.api.dependencies.rbac import require_admin_subject
 from mobeats_kb.api.schemas.formats import (
     _FORMAT_META,
     SupportedFormat,
@@ -145,7 +145,7 @@ router = APIRouter()
 async def create_source(
     collection_id: str,
     body: CreateSourceRequest,
-    claims: Claims = Depends(require("gestionar_fuentes_propias")),
+    claims: Claims = Depends(require_admin_subject()),
     queue: QueuePort = Depends(get_queue_port),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> CreateSourceResponse:
@@ -459,7 +459,7 @@ def _failure_code(status: str, raw: str | None) -> str | None:
 )
 async def list_sources(
     collection_id: str,
-    claims: Claims = Depends(require()),
+    claims: Claims = Depends(require_admin_subject()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> ListSourcesResponse:
     """Return a read-only list of sources for a project with their chunk counts (R-GS-01..07).
@@ -571,7 +571,7 @@ def _build_supported_formats(parsers: ParserFactory, settings: Settings) -> list
 )
 async def get_supported_formats(
     collection_id: str,
-    claims: Claims = Depends(require()),
+    claims: Claims = Depends(require_admin_subject()),
     parsers: ParserFactory = Depends(get_parser_factory),
 ) -> SupportedFormatsResponse:
     """Return the currently supported upload formats plus the size cap (D3).
@@ -699,7 +699,7 @@ async def _put_raw_object(
 async def upload_source(
     collection_id: str,
     request: Request,
-    claims: Claims = Depends(require("gestionar_fuentes_propias")),
+    claims: Claims = Depends(require_admin_subject()),
     queue: QueuePort = Depends(get_queue_port),
     storage: StoragePort = Depends(get_storage_port),
     parsers: ParserFactory = Depends(get_parser_factory),

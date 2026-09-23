@@ -44,7 +44,9 @@ def _make_claims(
     *,
     roles: dict[str, str] | None = None,
 ) -> Claims:
-    r = roles if roles is not None else {_PROJECT_ID: "analyst"}
+    # Default: the Admin subject (`org_admin`, tests/conftest.py). /formats is
+    # Admin-only (api-endpoints §supported-formats-endpoint).
+    r = roles if roles is not None else {_PROJECT_ID: "org_admin"}
     return Claims(
         sub="user-1",
         org_id=_ORG_ID,
@@ -105,13 +107,20 @@ def test_get_formats_no_auth_returns_401() -> None:
         _cleanup()
 
 
-def test_get_formats_viewer_returns_200() -> None:
-    """READ (viewer) is sufficient — design.md D3: require(Action.READ)."""
-    claims = _make_claims(roles={_PROJECT_ID: "viewer"})
+def test_get_formats_non_admin_subject_returns_403() -> None:
+    """A Member with the collection AND the 5 platform permissions is refused.
+
+    Replaces ``test_get_formats_viewer_returns_200`` (admin-acceso-completo-y-shell,
+    api-endpoints §supported-formats-endpoint): /formats left plain ``require()``
+    for the Admin subject. ``analyst`` maps to a Member holding all five
+    platform permissions, so the 403 cannot come from a missing permission.
+    """
+    claims = _make_claims(roles={_PROJECT_ID: "analyst"})
     client = _make_client(claims)
     try:
         resp = client.get(f"/collections/{_PROJECT_ID}/sources/formats", headers=_BEARER)
-        assert resp.status_code == 200, resp.text
+        assert resp.status_code == 403, resp.text
+        assert "application/problem+json" in resp.headers.get("content-type", "")
     finally:
         _cleanup()
 

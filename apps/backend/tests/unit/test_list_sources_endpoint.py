@@ -125,9 +125,12 @@ def _make_mock_sessionmaker(rows: list[tuple[Any, ...]] | None = None) -> Any:
 
 
 def _make_rbac_mock(*, raise_forbidden: bool = False) -> MagicMock:
+    # The route authorizes with `require_admin_subject()`, which calls
+    # `authorize_admin_subject` -- not `authorize`. A side effect left on the
+    # method nobody calls makes "refused" tests pass for nobody.
     mock = MagicMock(spec=RbacService)
     if raise_forbidden:
-        mock.authorize.side_effect = ForbiddenError("Forbidden")
+        mock.authorize_admin_subject.side_effect = ForbiddenError("Forbidden")
     return mock
 
 
@@ -136,11 +139,14 @@ def _make_client(
     *,
     raise_forbidden: bool = False,
     rows: list[tuple[Any, ...]] | None = None,
+    real_rbac: bool = False,
 ) -> TestClient:
+    """``real_rbac=True`` wires the REAL ``RbacService``: the subject-shape tests
+    below need the actual decision, not a mock told what to answer."""
     from mobeats_kb.api.main import app
 
     auth_mock = _make_auth_mock(claims)
-    rbac_mock = _make_rbac_mock(raise_forbidden=raise_forbidden)
+    rbac_mock = RbacService() if real_rbac else _make_rbac_mock(raise_forbidden=raise_forbidden)
     sm_mock = _make_mock_sessionmaker(rows=rows)
 
     app.dependency_overrides[get_auth_port] = lambda: auth_mock
@@ -234,14 +240,20 @@ def test_get_sources_non_member_returns_403() -> None:
 
 
 # ---------------------------------------------------------------------------
-# R-GS-03: 200 for viewer
+# R-GS-03, admin-acceso-completo-y-shell: the listing is Admin-only
 # ---------------------------------------------------------------------------
 
 
-def test_get_sources_viewer_returns_200() -> None:
-    """Role.VIEWER → GET /sources → 200 (viewer has READ) (R-GS-03)."""
-    claims = _make_claims(roles={_PROJECT_ID: "viewer"})
-    client = _make_client(claims, raise_forbidden=False)
+def test_get_sources_admin_subject_returns_200() -> None:
+    """The Admin subject with the collection in its set → 200.
+
+    Replaces ``test_get_sources_viewer_returns_200``: under the mocked RBAC that
+    test could not fail, and a viewer is refused now
+    (api-endpoints §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin).
+    Real ``RbacService``; ``org_admin`` maps to the Admin subject.
+    """
+    claims = _make_claims(roles={_PROJECT_ID: "org_admin"})
+    client = _make_client(claims, real_rbac=True)
     try:
         resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
@@ -249,18 +261,17 @@ def test_get_sources_viewer_returns_200() -> None:
         _cleanup()
 
 
-# ---------------------------------------------------------------------------
-# R-GS-03: 200 for analyst
-# ---------------------------------------------------------------------------
+def test_get_sources_member_with_every_platform_permission_returns_403() -> None:
+    """A Member with the collection AND the 5 platform permissions → 403.
 
-
-def test_get_sources_analyst_returns_200() -> None:
-    """Role.ANALYST → GET /sources → 200 (analyst has READ) (R-GS-03)."""
+    Replaces ``test_get_sources_analyst_returns_200``. ``analyst`` maps to that
+    Member, so the 403 comes from the subject shape and nothing else.
+    """
     claims = _make_claims(roles={_PROJECT_ID: "analyst"})
-    client = _make_client(claims, raise_forbidden=False)
+    client = _make_client(claims, real_rbac=True)
     try:
         resp = client.get(f"/collections/{_PROJECT_ID}/sources", headers=_BEARER)
-        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        _assert_problem_json(resp, 403)
     finally:
         _cleanup()
 

@@ -948,7 +948,9 @@ async def test_upload_overwrite_end_to_end_triggers_reingestion_soft_delete(
         sub="user-1",
         org_id=org_id,
         project_ids=(project_id,),
-        roles={project_id: "analyst"},
+        # `org_admin` -> the Admin subject: the upload (and the overwrite inside
+        # it) is Admin-only (admin-acceso-completo-y-shell).
+        roles={project_id: "org_admin"},
         jti="jti-1",
         exp=9_999_999_999,
     )

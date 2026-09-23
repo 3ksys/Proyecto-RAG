@@ -242,7 +242,10 @@ class _ScopedReader:
             status="active",
             email="drive-sync-status@test.invalid",
             display_name="Drive Sync Status Reader",
-            access=AccessProfile(collection_ids=(self._collection_id,)),
+            # The Admin subject: the sources listing and the sync log are
+            # Admin-only (admin-acceso-completo-y-shell, api-endpoints
+            # §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin).
+            access=AccessProfile(is_admin=True, collection_ids=(self._collection_id,)),
         )
 
     async def resolve(

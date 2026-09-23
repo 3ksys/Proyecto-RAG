@@ -211,7 +211,10 @@ def _make_client(log: _RecordingEventLog) -> TestClient:
     from mobeats_kb.api.dependencies import get_auth_port, get_drive_sync_event_log
     from mobeats_kb.api.main import app
 
-    claims = make_claims(_ORG_ID, (_COLLECTION_ID,))
+    # `org_admin` -> the Admin subject: the log is Admin-only
+    # (api-endpoints §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin),
+    # and these tests pin the listing contract, not the gate.
+    claims = make_claims(_ORG_ID, (_COLLECTION_ID,), roles={_COLLECTION_ID: "org_admin"})
     app.dependency_overrides[get_auth_port] = lambda: make_auth_override(claims)
     app.dependency_overrides[get_rbac_service] = lambda: RbacService()
     app.dependency_overrides[get_drive_sync_event_log] = lambda: log

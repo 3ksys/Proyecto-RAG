@@ -497,12 +497,17 @@ def _assert_problem_json(resp: Any, expected_status: int) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def test_post_sources_analyst_returns_201(client: TestClient) -> None:
-    """Analyst role → POST /sources → 201 with {source_id, job_id, status='queued'}.
+def test_post_sources_admin_returns_201(admin_subject_client: TestClient) -> None:
+    """Admin subject → POST /sources → 201 with {source_id, job_id, status='queued'}.
+
+    Renamed from ``test_post_sources_analyst_returns_201`` (admin-acceso-completo-y-shell,
+    api-endpoints §post-collections-sources): the route demands the Admin subject,
+    and the analyst -- a Member with the 5 platform permissions -- gets 403 now.
 
     RECONCILIATION: response is 201 + body with source_id, job_id, status="queued"
     (NOT 202+status_url — design §2.1 is the source of truth).
     """
+    client = admin_subject_client
     resp = client.post(
         f"/collections/{_PROJECT_ID}/sources",
         json={
@@ -557,16 +562,19 @@ def test_post_sources_without_header_returns_401(client: TestClient) -> None:
     assert _PROBLEM_CONTENT_TYPE in ct
 
 
-def test_post_sources_viewer_returns_403(viewer_client: TestClient) -> None:
-    """Viewer role → POST /sources (WRITE) → 403 problem+json.
+def test_post_sources_viewer_returns_403(member_with_write_capability_client: TestClient) -> None:
+    """A Member WITH ``gestionar_fuentes_propias`` → POST /sources → 403 problem+json.
+
+    admin-acceso-completo-y-shell (api-endpoints §post-collections-sources): the
+    subject MUST hold the permission, or the 403 does not tell the new gate (Admin
+    subject) from the old one (the named permission). ``project_manager`` maps to
+    a Member with all 5 platform permissions. The name is kept because the spec
+    cites it.
 
     The 'instance' field intentionally contains the request URL (RFC 7807 §3.1).
     The security constraint is that 'detail' and 'title' MUST NOT leak role/action.
-
-    B3.6 update: config must be a valid SourceConfig. Body validation runs
-    before RBAC — use a valid config so the request reaches the RBAC layer.
     """
-    resp = viewer_client.post(
+    resp = member_with_write_capability_client.post(
         f"/collections/{_PROJECT_ID}/sources",
         json={
             "name": "Test Source",
@@ -585,8 +593,13 @@ def test_post_sources_viewer_returns_403(viewer_client: TestClient) -> None:
     assert "write" not in title, f"403 title must not leak action: {title}"
 
 
-def test_post_sources_invalid_body_returns_422(client: TestClient) -> None:
-    """Missing required 'name' field → 422 problem+json."""
+def test_post_sources_invalid_body_returns_422(admin_subject_client: TestClient) -> None:
+    """Missing required 'name' field → 422 problem+json.
+
+    Admin subject: the authorization dependency resolves BEFORE the body is
+    validated, so a non-Admin would get 403 and never reach the 422.
+    """
+    client = admin_subject_client
     resp = client.post(
         f"/collections/{_PROJECT_ID}/sources",
         json={
@@ -597,13 +610,17 @@ def test_post_sources_invalid_body_returns_422(client: TestClient) -> None:
     _assert_problem_json(resp, 422)
 
 
-def test_post_sources_invalid_config_returns_422(client: TestClient) -> None:
+def test_post_sources_invalid_config_returns_422(admin_subject_client: TestClient) -> None:
     """Invalid SourceConfig (google_drive missing folder_id) → 422 application/problem+json.
+
+    Admin subject (api-endpoints §post-collections-sources): with any other subject
+    the 403 arrives before the validation.
 
     B3.6 / AD-003: the SourceConfig discriminated union validates config fields.
     An invalid config raises RequestValidationError → RFC 7807 handler returns
     422 application/problem+json (design §6, spec requirement config-invalido-retorna-422-via-http).
     """
+    client = admin_subject_client
     resp = client.post(
         f"/collections/{_PROJECT_ID}/sources",
         json={
@@ -617,11 +634,13 @@ def test_post_sources_invalid_config_returns_422(client: TestClient) -> None:
     assert body["detail"] is not None, "422 must include detail describing the validation error"
 
 
-def test_post_sources_unknown_type_returns_422(client: TestClient) -> None:
+def test_post_sources_unknown_type_returns_422(admin_subject_client: TestClient) -> None:
     """Unknown source type in config → 422 application/problem+json.
 
     B3.6: an unknown 'type' value is rejected by the discriminated union discriminator.
+    Admin subject, for the same reason as the two 422 tests above.
     """
+    client = admin_subject_client
     resp = client.post(
         f"/collections/{_PROJECT_ID}/sources",
         json={
@@ -911,21 +930,23 @@ def test_post_sources_upload_viewer_returns_403(viewer_client: TestClient) -> No
 
 
 def test_post_sources_upload_unsupported_content_type_returns_415(
-    client: TestClient,
+    admin_subject_client: TestClient,
 ) -> None:
     """A content_type not in the parser registry → 415, not the 500 catch-all.
 
-    Analyst role holds Action.WRITE — reaches the content_type check (5b in
+    The Admin subject passes the gate and reaches the content_type check (5b in
     the handler) against the REAL injected `get_parser_factory()` registry
-    (never overridden by this suite's `client` fixture).
+    (never overridden by this suite's client fixtures).
     """
-    resp = _multipart_upload(client, content_type="application/x-totally-bogus")
+    resp = _multipart_upload(admin_subject_client, content_type="application/x-totally-bogus")
     _assert_problem_json(resp, 415)
 
 
-def test_post_sources_upload_missing_file_part_returns_422(client: TestClient) -> None:
-    """A well-formed multipart body missing the 'file' part → 422, not 500."""
-    resp = _multipart_upload(client, include_file=False)
+def test_post_sources_upload_missing_file_part_returns_422(
+    admin_subject_client: TestClient,
+) -> None:
+    """A well-formed multipart body missing the 'file' part → 422, not 500 (Admin subject)."""
+    resp = _multipart_upload(admin_subject_client, include_file=False)
     _assert_problem_json(resp, 422)
 
 
@@ -1087,7 +1108,11 @@ async def _fetch_dup_source_name(conn: AsyncConnection, source_id: str) -> str:
 
 @pytest.fixture
 def dup_client(dup_app_engine_url: str) -> Iterator[tuple[TestClient, _MockQueuePort]]:
-    """TestClient wired to a REAL sessionmaker + analyst claims scoped to `_DUP_PROJECT_ID`."""
+    """TestClient wired to a REAL sessionmaker + Admin-subject claims scoped to `_DUP_PROJECT_ID`.
+
+    ``org_admin`` (the Admin subject): creating a source is Admin-only
+    (api-endpoints §post-collections-sources).
+    """
     from mobeats_kb.api.main import app
 
     engine = create_async_engine(dup_app_engine_url, poolclass=sa.pool.NullPool)
@@ -1095,7 +1120,7 @@ def dup_client(dup_app_engine_url: str) -> Iterator[tuple[TestClient, _MockQueue
 
     queue = _MockQueuePort()
     claims = _make_claims(
-        project_ids=(_DUP_PROJECT_ID,), roles={_DUP_PROJECT_ID: "analyst"}, org_id=_DUP_ORG_ID
+        project_ids=(_DUP_PROJECT_ID,), roles={_DUP_PROJECT_ID: "org_admin"}, org_id=_DUP_ORG_ID
     )
     mock_auth = _make_auth_mock(claims)
 

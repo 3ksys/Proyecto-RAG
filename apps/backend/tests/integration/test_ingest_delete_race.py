@@ -1118,7 +1118,9 @@ async def test_overwrite_same_key_racing_committed_delete_does_not_resurrect_obj
         sub="user-1",
         org_id=_ORG_ID,
         project_ids=(_PROJECT_ID,),
-        roles={_PROJECT_ID: "analyst"},
+        # `org_admin` -> the Admin subject: the upload (and the overwrite inside
+        # it) is Admin-only (admin-acceso-completo-y-shell).
+        roles={_PROJECT_ID: "org_admin"},
         jti="jti-1",
         exp=9_999_999_999,
     )

@@ -228,7 +228,11 @@ class _FakeParserFactory:
 
 
 def _make_claims(*, roles: dict[str, str] | None = None) -> Claims:
-    r = roles if roles is not None else {_PROJECT_ID: "analyst"}
+    # Default: the Admin subject (`org_admin`, tests/conftest.py). The upload is
+    # Admin-only (api-endpoints §multipart-upload-manual-source): every contract
+    # this file pins -- 201, 413, 415, 409, overwrite -- sits behind that gate, and
+    # a Member would stop at 403 and prove the gate instead of the contract.
+    r = roles if roles is not None else {_PROJECT_ID: "org_admin"}
     return Claims(
         sub="user-1",
         org_id=_ORG_ID,
@@ -556,14 +560,23 @@ def test_malformed_multipart_no_boundary_returns_4xx_not_500(upload_client: Any)
 
 
 def test_viewer_returns_403(upload_client: Any) -> None:
+    """A subject that is not the Admin -> 403, even holding every platform permission.
+
+    ``analyst`` maps to a Member with the 5 platform permissions
+    (``tests/conftest.py``), which passed the old gate
+    (``require("gestionar_fuentes_propias")``). A ``viewer`` was refused by both
+    gates, so it could not tell them apart.
+    """
     from mobeats_kb.api.main import app
 
-    client, _storage, _queue = upload_client
+    client, storage, queue = upload_client
     app.dependency_overrides[get_auth_port] = lambda: _make_auth_mock(
-        _make_claims(roles={_PROJECT_ID: "viewer"})
+        _make_claims(roles={_PROJECT_ID: "analyst"})
     )
     resp = _upload(client)
     assert resp.status_code == 403, resp.text
+    assert storage.put_calls == []
+    assert queue.calls == []
 
 
 def test_no_auth_returns_401(upload_client: Any) -> None:
@@ -735,11 +748,22 @@ async def test_cross_source_type_conflict_offers_suffix_only(
     assert queue.calls == []
 
 
-async def test_a_member_with_gestionar_fuentes_propias_overwrites_but_cannot_delete(
+async def test_a_member_with_gestionar_fuentes_propias_can_neither_overwrite_nor_delete(
     upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A non-Admin Member holding ONLY ``gestionar_fuentes_propias`` gets 201 on
-    the overwrite and 403 on ``DELETE /sources/{id}``.
+    """A non-Admin Member holding ``gestionar_fuentes_propias`` gets 403 on the
+    overwrite AND on ``DELETE /sources/{id}``, and the source stays intact.
+
+    RENAMED AND INVERTED (admin-acceso-completo-y-shell, source-duplicate-detection
+    §overwrite-mismo-tipo-y-tier-write): was
+    ``test_a_member_with_gestionar_fuentes_propias_overwrites_but_cannot_delete``,
+    which asserted 201 on the overwrite. The overwrite runs inside
+    ``upload_source``, and the upload now demands the Admin subject, so upload,
+    overwrite and delete are all the Admin's. The subject still HOLDS the key:
+    without it, the 403 would not tell the new gate from the old one.
+
+    What follows is the history of the previous version, kept because the
+    reasoning about the shim still applies.
 
     REWRITTEN (was ``test_analyst_write_tier_can_confirm_overwrite``). THE OLD
     TEST PROVED THE TEST SHIM, NOT THE PRODUCT, on two independent counts:
@@ -798,14 +822,16 @@ async def test_a_member_with_gestionar_fuentes_propias_overwrites_but_cannot_del
         overwrite_source_id=existing_id,
         content=b"brand new bytes",
     )
-    assert resp.status_code == 201, resp.text
-    body = resp.json()
-    assert body["source_id"] == existing_id
-    assert len(queue.calls) == 1
+    assert resp.status_code == 403, (
+        "a Member holding gestionar_fuentes_propias must NOT be able to overwrite a "
+        f"source; got {resp.status_code}: {resp.text}"
+    )
+    assert storage.put_calls == [], "no byte may be written for a refused overwrite"
+    assert queue.calls == [], "no reingestion may be enqueued for a refused overwrite"
+    assert await _fetch_source_name(app_conn, existing_id) == "Member Overwrite"
 
-    # THE OTHER HALF OF THE CONTRAST: the SAME subject, the SAME collection, the
-    # SAME source row - refused, because deletion asks for the Admin subject and
-    # no platform permission can supply it.
+    # The SAME subject, the SAME collection, the SAME source row - refused too:
+    # deletion asks for the Admin subject and no platform permission supplies it.
     delete_resp = client.delete(
         f"/collections/{_PROJECT_ID}/sources/{existing_id}",
         headers={"Authorization": "Bearer test-token"},

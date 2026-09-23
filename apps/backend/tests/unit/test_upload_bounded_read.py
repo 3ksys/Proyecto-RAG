@@ -124,11 +124,15 @@ def _chunks_of(total_bytes: int, chunk_size: int = _ONE_MIB) -> list[bytes]:
 
 
 def _make_claims() -> Claims:
+    # `org_admin` -> the Admin subject (tests/conftest.py::_legacy_access_profile).
+    # The upload is Admin-only (api-endpoints §multipart-upload-manual-source); a
+    # Member would get 403 before a single byte is read and the cap would never
+    # be exercised.
     return Claims(
         sub="user-1",
         org_id=_ORG_ID,
         project_ids=(_PROJECT_ID,),
-        roles={_PROJECT_ID: "analyst"},
+        roles={_PROJECT_ID: "org_admin"},
         jti="jti-1",
         exp=9_999_999_999,
     )

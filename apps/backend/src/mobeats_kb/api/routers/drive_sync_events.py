@@ -62,7 +62,7 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.exceptions import RequestValidationError
 
 from mobeats_kb.api.dependencies import get_drive_sync_event_log
-from mobeats_kb.api.dependencies.rbac import require
+from mobeats_kb.api.dependencies.rbac import require_admin_subject
 from mobeats_kb.api.schemas.drive_sync_events import (
     DriveSyncEventOut,
     DriveSyncEventPageResponse,
@@ -122,7 +122,7 @@ def _decoded(before: str | None) -> EventCursor | None:
 async def list_drive_sync_events(
     collection_id: str,
     query: Annotated[DriveSyncEventsQuery, Query()],
-    claims: Annotated[Claims, Depends(require())],
+    claims: Annotated[Claims, Depends(require_admin_subject())],
     log: Annotated[DriveSyncEventLogPort, Depends(get_drive_sync_event_log)],
 ) -> DriveSyncEventPageResponse:
     """Return one keyset page of the collection's sync log, newest first.

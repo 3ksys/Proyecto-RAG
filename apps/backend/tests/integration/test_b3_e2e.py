@@ -452,8 +452,9 @@ def _subject_token(
 def _member_subject_token(make_jwt: Callable[..., str], org_id: str, project_id: str) -> str:
     """Un MIEMBRO de area: tiene los 5 permisos de plataforma.
 
-    Entre ellos ``gestionar_fuentes_propias``, que es lo que exige el alta de
-    fuentes. Se llamaba ``_analyst_token``.
+    Entre ellos ``gestionar_fuentes_propias``, que ya NO habilita el alta de
+    fuentes: la superficie de fuentes es del sujeto Admin
+    (admin-acceso-completo-y-shell). Se llamaba ``_analyst_token``.
 
     NO sirve para ``/documents/generate`` ni ``/validate/test-case``: esos exigen
     el sujeto Admin, y los dos ejes son DISJUNTOS — un Miembro con los 5
@@ -708,9 +709,9 @@ async def test_e2e_post_sources_pdf_produces_chunks_in_db(
     fake_jwks: dict[str, Any],
     make_jwt_token: Callable[..., str],
 ) -> None:
-    """E2E: JWT org-A/analyst/proj-1 + POST /sources (PDF) -> chunks in DB.
+    """E2E: JWT org-A/Admin subject/proj-1 + POST /sources (PDF) -> chunks in DB.
 
-    GIVEN a valid RS256 analyst token (org-A, proj-1) and a PDF file
+    GIVEN a valid RS256 Admin-subject token (org-A, proj-1) and a PDF file
     WHEN POST /collections/{_PROJECT_1_ID}/sources is called
     THEN:
       - HTTP 201 with source_id, job_id, status="queued"
@@ -758,7 +759,7 @@ async def test_e2e_post_sources_pdf_produces_chunks_in_db(
 
     try:
         client = TestClient(app, raise_server_exceptions=False)
-        token = _member_subject_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
+        token = _admin_subject_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
 
         resp = client.post(
             f"/collections/{_PROJECT_1_ID}/sources",
@@ -871,7 +872,7 @@ async def test_e2e_ingested_chunks_isolated_by_rls(
 
     try:
         client = TestClient(app, raise_server_exceptions=False)
-        token = _member_subject_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
+        token = _admin_subject_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
 
         resp = client.post(
             f"/collections/{_PROJECT_1_ID}/sources",
@@ -995,8 +996,9 @@ def test_e2e_invalid_config_returns_422(
 ) -> None:
     """E2E: config.type=unknown -> 422 application/problem+json.
 
-    The discriminated union raises ValidationError before auth runs.
-    Even a valid analyst token gets 422 when the body is invalid.
+    Signed as the Admin subject: the authorization dependency resolves BEFORE
+    the body is validated, so any other subject gets 403 from the Admin-only
+    sources surface and never reaches the 422 (admin-acceso-completo-y-shell).
     """
     from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver, get_queue_port
     from mobeats_kb.api.main import app
@@ -1015,7 +1017,7 @@ def test_e2e_invalid_config_returns_422(
 
     try:
         client = TestClient(app, raise_server_exceptions=False)
-        token = _member_subject_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
+        token = _admin_subject_token(make_jwt_token, _ORG_A_ID, _PROJECT_1_ID)
 
         resp = client.post(
             f"/collections/{_PROJECT_1_ID}/sources",
