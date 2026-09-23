@@ -55,6 +55,7 @@ import type { Claims } from "@/types/api";
 export type PlatformPermission =
   | "crear_proyectos"
   | "compartir_conversaciones"
+  // Reserved, no effect (admin-acceso-completo-y-shell D7): sources are Admin-only.
   | "gestionar_fuentes_propias"
   | "marcar_no_relevante"
   | "ver_consumo";

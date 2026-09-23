@@ -20,9 +20,16 @@ import { AccessDeniedNotice } from "@/components/molecules/AccessDeniedNotice";
  * request, no polling, no refresh button. An `enabled: isAdmin` per query would leave
  * every new query at the mercy of someone remembering to add it.
  *
- * The criterion is the SUBJECT SHAPE resolved by `/me` (`isAdminSubject`), never a
- * named permission: no admin key names these screens, and the Admin never holds the
- * platform keys, so a named-permission gate would lock the Admin out too.
+ * The criterion is the SUBJECT SHAPE resolved by `/me` (`isAdminSubject`): ONE rule for
+ * the five admin screens, instead of one named permission per screen. Where a screen
+ * does have an admin key (`/areas`, `/users`, `/roles-permissions`), the two rules agree
+ * for every Member (admin keys are never granted to one) and for an Admin holding the
+ * key. They differ only for an Admin who unchecked that key via `PUT /admin/permissions`:
+ * this gate lets them in and the page's `require_org` 403 handling takes over (the
+ * backend still decides the data). The strict reason (a named-permission gate is not
+ * possible at all) holds only for `/sources` and `/drive-sync-log`: no admin key names
+ * them, and the Admin never holds the platform keys, so such a gate would lock the
+ * Admin out too.
  *
  * `claims === null` renders nothing. Inside the shell that state is unreachable —
  * `AuthGuard` only renders it once `status === 'authed'`, and `claims` and `status`

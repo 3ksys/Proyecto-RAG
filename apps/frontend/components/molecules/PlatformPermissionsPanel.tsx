@@ -17,6 +17,8 @@ import type { PlatformPermissionsState } from "@/types/api";
 const PERMISSION_LABELS: Array<{ key: keyof PlatformPermissionsState; label: string }> = [
   { key: "crear_proyectos", label: "Crear proyectos" },
   { key: "compartir_conversaciones", label: "Compartir conversaciones" },
+  // Reserved, no effect (admin-acceso-completo-y-shell D7): sources are Admin-only, so no
+  // route reads this key. The visible copy is an open product question; do not change it here.
   { key: "gestionar_fuentes_propias", label: "Gestionar fuentes propias" },
   { key: "marcar_no_relevante", label: "Marcar no relevante" },
   { key: "ver_consumo", label: "Ver consumo" },

@@ -59,6 +59,9 @@ SENSITIVITY_BY_MATRIX_CODE: dict[str, Sensitivity] = {
 PLATFORM_PERMISSION_KEYS: tuple[str, ...] = (
     "crear_proyectos",
     "compartir_conversaciones",
+    # Reservada sin efecto (admin-acceso-completo-y-shell D7): las fuentes son solo
+    # del Admin y ninguna ruta la lee. Queda en el catalogo porque la semilla y la UI
+    # la nombran.
     "gestionar_fuentes_propias",
     "marcar_no_relevante",
     "ver_consumo",
