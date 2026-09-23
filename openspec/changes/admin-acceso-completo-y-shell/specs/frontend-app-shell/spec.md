@@ -1,0 +1,478 @@
+# Delta for frontend-app-shell
+
+Base: `openspec/specs/frontend-app-shell/spec.md`.
+
+- **MODIFIED** `user-menu-navigation-surface`: la invariante 4R C2 (*"cualquier rol"* ve "Gestión
+  de fuentes", `:247-257`) se reescribe: la ruta viva a `/sources` es **del Admin**.
+- **MODIFIED** `entrada-de-menu-a-la-bitacora-de-sincronizacion`: la entrada pasa a ser sólo del
+  Admin; su justificación de "sin gate" (`:648-653`) queda falsa.
+- **MODIFIED** `el-orden-de-las-entradas-del-menu-de-usuario-es-normativo`: cambian los gates de las
+  entradas 4 y 5, y el scenario `:719-724` (un usuario sin permisos ve `/sources` y
+  `/drive-sync-log`) se reescribe.
+- **RENAMED + MODIFIED** `la-barra-de-scroll-del-area-de-contenido-queda-junto-al-contenido` →
+  `la-barra-de-scroll-del-area-de-contenido-queda-en-el-borde-de-la-ventana`: la intención cambia, y
+  el guard de gutter se amplía a los componentes que hacen de raíz de página.
+- **ADDED** `las-pantallas-de-administracion-son-solo-del-admin` (ampliación de alcance de la fase
+  `tasks`, decisión del usuario): las **cinco** pantallas de administración —ocho rutas de página—
+  quedan detrás de un único gate de ruta por forma del sujeto.
+
+Los cuatro bloques se copian **enteros**: el archivado reemplaza cada requirement completo.
+
+> **Texto normativo fuera de un requirement que este delta no puede alcanzar:** la *"Nota de
+> testing"* de la base (`:54`) dice *"Verificar la invariante C2 (el shell MUST mantener siempre una
+> ruta viva a `/sources`…)"*. Al archivar, esa línea MUST decir "para el sujeto Admin", o queda un
+> MUST colgado fuera de cualquier bloque que el archivado reemplace.
+
+## RENAMED Requirements
+
+### Requirement: la-barra-de-scroll-del-area-de-contenido-queda-junto-al-contenido → la-barra-de-scroll-del-area-de-contenido-queda-en-el-borde-de-la-ventana
+
+(Reason: el requirement viejo nació de una **descripción equivocada** del orquestador —que la barra
+estaba pegada a la ventana, cuando flotaba 24px adentro porque el scroller vive dentro del contenedor
+con `px-6`—. El pedido original del usuario fue *"¿no puede usarse el scroll del navegador?"*, o sea
+la barra en el borde de la ventana. El slug viejo nombra la intención equivocada.)
+(Migration: la única referencia viva fuera de `openspec/` es el encabezado de
+`apps/frontend/tests/unit/no-app-shell-page-gutter.test.ts:13`, que MUST actualizarse en el mismo
+commit. El archivado aplica primero el renombre y después el bloque `MODIFIED` de abajo, que ya usa
+el slug nuevo.)
+
+## MODIFIED Requirements
+
+### Requirement: user-menu-navigation-surface (ampliado por Bloque C de `areas-niveles-proyectos-mvp1`)
+
+> **Cumple la deuda que `figma-conversation-chrome` dejó pendiente a propósito** (base:
+> *"'Usuarios' y 'Roles y permisos' aparecen en el frame de Figma del menú, pero sus rutas llegan
+> con el lote #5"*). Este cambio agrega los endpoints y las pantallas de Áreas y de Roles y
+> permisos, así que las rutas ya existen.
+
+El menú de usuario MUST agregar dos entradas más, con los mismos iconos ya verificados
+(`lucide-react`): "Áreas" → `/areas`, y "Roles y permisos" → `/roles-permissions`. Las dos MUST
+gatearse por el permiso de administración que sus pantallas exigen —"Áreas" requiere alguno de
+`crear_editar_eliminar_areas`/`crear_editar_subareas`/`vincular_carpetas_drive`; "Roles y permisos"
+requiere `configurar_roles_y_permisos`—. Un usuario sin ninguno de los permisos relevantes MUST NOT
+ver la entrada correspondiente.
+
+"Gestión de fuentes" → `/sources` MUST mostrarse **únicamente al sujeto Admin**. El gate MUST ser
+la **forma del sujeto** —el mismo criterio que el servidor aplica a esas rutas,
+`api-endpoints §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin`—, y **MUST NOT**
+expresarse con un permiso nombrado: no existe ninguna clave de administración que la nombre, y
+**MUST NOT** crearse una.
+(Previously: *"consistente con que el menú YA deja de mostrar 'Gestión de fuentes' sin importar el
+rol (base, decisión de producto temporal) — esa laxitud NUNCA se extendió a estas dos"*, y la
+invariante 4R C2 mantenía una ruta viva a `/sources` para **cualquier** rol. La decisión temporal
+se cierra: **un Miembro de área deja de ver Gestión de fuentes, y eso es deliberado**.)
+
+**Ocultar la entrada no es autorizar.** La ruta del frontend y los endpoints llevan el mismo gate
+por separado (`sources-management §la-pantalla-de-gestion-de-fuentes-es-solo-del-admin` y el
+requirement de `api-endpoints` citado arriba).
+
+> **Ruta corregida el 2026-09-06.** Este requirement decia `/roles-y-permisos`, que **no existe**:
+> la ruta real es `/roles-permissions` (`apps/frontend/app/(app)/roles-permissions/`, commit
+> `9f899ae`). Lo detecto el agente de `PR6-C` al implementar el menu, y lo reporto en vez de
+> ajustar el codigo al spec — que habria dejado una entrada de menu apuntando al vacio. Una ruta
+> colgada en un requirement es la misma clase de defecto que un test colgado, y este spec la
+> introdujo en la misma fase que existe para prevenirla.
+
+#### Scenario: un administrador con el permiso ve las dos entradas nuevas
+
+- GIVEN un administrador con `crear_editar_eliminar_areas` y `configurar_roles_y_permisos`
+- WHEN abre el menú de usuario
+- THEN existen los `menuitem` "Áreas" (`href="/areas"`) y "Roles y permisos"
+  (`href="/roles-permissions"`)
+- _Verificacion vitest:_ `test_user_menu_renders_areas_and_roles_links_for_a_permitted_admin`
+
+#### Scenario: un Miembro de área sin ninguno de los dos permisos no ve ninguna de las dos entradas
+
+- GIVEN un sujeto Área+Nivel sin permisos de administración
+- WHEN abre el menú de usuario
+- THEN ninguno de los dos `menuitem` existe
+- _Verificacion vitest:_ `test_user_menu_hides_areas_and_roles_links_without_the_permission`
+
+#### Scenario: el menú del Admin mantiene una ruta viva a gestión de fuentes (invariante C2, acotada al Admin)
+
+- GIVEN el sujeto Admin autenticado
+- WHEN abre el menú de usuario
+- THEN existe un `menuitem` "Gestión de fuentes" con `href="/sources"`
+- _Verificacion vitest:_ `test_user_menu_renders_gestion_de_fuentes_link` (`UserMenuClient.test.tsx`) —
+  **EXISTENTE, cambia de conducta**: MUST renderizar con claims de sujeto Admin, y su descripción
+  (*"the shell always keeps a live route to /sources"*) MUST decir "for the Admin subject"
+  (Previously: GIVEN *"un usuario autenticado, cualquier rol"*.)
+
+#### Scenario: un Miembro de área no ve Gestión de fuentes
+
+- GIVEN un sujeto Área+Nivel con los 5 permisos de plataforma concedidos
+- WHEN abre el menú de usuario
+- THEN no existe ningún `menuitem` con `href="/sources"`
+- _Verificacion vitest:_ `test_user_menu_hides_sources_and_sync_entries_for_a_member` — **a crear**
+  (con los 5 permisos concedidos: sin ellos, un gate por `gestionar_fuentes_propias` pasaría el test)
+
+#### Scenario: cerrar sesión es neutral, no destructivo
+
+> **Restaurado del requirement base** (`openspec/specs/frontend-app-shell/spec.md:230`), por la misma
+> razon. Verificador vivo en `apps/frontend/tests/unit/components/UserMenuClient.test.tsx:240`.
+
+- GIVEN el menú de usuario abierto
+- WHEN se inspecciona el botón "Cerrar sesión"
+- THEN su clase no contiene `text-destructive` y lleva un icono de salida al final
+- _Verificacion vitest:_ `test_cerrar_sesion_is_neutral_not_destructive (D4): logging out is not a destructive action — neutral colour, trailing exit icon` (`UserMenuClient.test.tsx`)
+
+> **Scenario RETIRADO a proposito, no perdido:** `el menu no enlaza todavia a rutas que no existen`
+> (base `openspec/specs/frontend-app-shell/spec.md:223`) queda **superado** por los dos scenarios
+> de Áreas y Roles de este bloque. Su verificador
+> `test_user_menu_does_not_render_usuarios_or_roles_entries_yet` ya no existe en
+> `UserMenuClient.test.tsx`, y lo reemplazan
+> `test_user_menu_renders_areas_and_roles_links_for_a_permitted_admin` y
+> `test_user_menu_hides_areas_and_roles_links_without_the_permission`.
+
+---
+
+### Requirement: entrada-de-menu-a-la-bitacora-de-sincronizacion
+
+El menú de usuario MUST tener una entrada **"Sincronización de documentos"** que navegue a la ruta
+de la bitácora, ubicada **al final** de la lista de destinos, y visible **únicamente para el sujeto
+Admin**.
+
+**La ruta NO cambia**: sigue siendo `/drive-sync-log`. Renombrar el rótulo **MUST NOT** tocar la
+ruta, el nombre del directorio de la página ni ninguna clave de query.
+
+**Y el título de la pantalla destino MUST decir lo mismo que la entrada.** El `<h1>` de
+`app/(app)/drive-sync-log/page.tsx` decía "Bitácora de sincronización" mientras el menú pasaba a
+decir otra cosa: un menú que nombra una cosa y lleva a una página que se llama distinto es la misma
+clase de contradicción que este cambio viene a cerrar, sólo que entre dos superficies en vez de
+entre el texto y los datos.
+
+- **GIVEN** el menú de usuario del sujeto Admin y la pantalla de sincronización
+- **WHEN** se compara el rótulo de la entrada con el `<h1>` de su destino
+- **THEN** los dos dicen "Sincronización de documentos"
+- **AND** no queda ninguna superficie visible rotulada "Bitácora de sincronización"
+- _Verificación vitest:_ `test_user_menu_renders_the_drive_sync_log_link_for_the_admin_subject`
+  — **renombrado** desde `test_user_menu_renders_the_drive_sync_log_link_for_any_authenticated_user`:
+  con este cambio el nombre viejo mentiría. El mismo test cubre las dos superficies a propósito.
+  Mutación que lo mata: revertir el `<h1>` al rótulo viejo dejando el menú como está.
+
+La entrada MUST replicar exactamente el tratamiento de "Gestión de fuentes": gate por **forma del
+sujeto** (Admin), **MUST NOT** gatearse por un permiso nombrado y **MUST NOT** requerir una clave
+nueva. El endpoint de la bitácora y el de fuentes siguen teniendo el mismo alcance —ahora, el del
+sujeto Admin—, así que las dos entradas siguen yendo juntas.
+(Previously: *"La entrada MUST NOT gatearse por un permiso nombrado, y MUST replicar exactamente el
+tratamiento de 'Gestión de fuentes', que hoy no lleva gate"*, con la justificación de que el endpoint
+era de alcance por colección sin permiso nombrado. La justificación desaparece con el cambio de
+alcance del endpoint; el paralelismo con "Gestión de fuentes" se conserva. El comentario de
+`UserMenuClient.tsx:293-310` que reproduce la justificación vieja MUST reescribirse en el mismo
+commit.)
+
+El `onClick` que **cierra el menú** al navegar **no es opcional**: una transición dentro del shell no
+remonta el menú, así que sin él el dropdown queda abierto tapando la página destino.
+
+Hacer click en la entrada **estando ya en la ruta de la bitácora** **MUST NOT** ser el mecanismo de
+frescura de la pantalla: navegar a la URL actual no produce cambio de estado. La frescura la norma
+`drive-sync-event-log`, por polling y botón.
+
+#### Scenario: el sujeto Admin ve la entrada
+
+- **GIVEN** el sujeto Admin autenticado
+- **WHEN** abre el menú de usuario
+- **THEN** existe un `menuitem` "Sincronización de documentos" apuntando a `/drive-sync-log`
+- **AND** no queda ningún `menuitem` rotulado "Bitácora de sincronización"
+- _Verificación vitest:_ `test_user_menu_renders_the_drive_sync_log_link_for_the_admin_subject` — **renombrado, cambia de conducta**
+  (Previously: *"cualquier usuario autenticado ve la entrada"*, GIVEN un usuario sin permisos de
+  administración.)
+
+#### Scenario: un Miembro de área no ve la entrada
+
+- **GIVEN** un sujeto Área+Nivel con los 5 permisos de plataforma concedidos
+- **WHEN** abre el menú de usuario
+- **THEN** no existe ningún `menuitem` con `href="/drive-sync-log"`
+- _Verificación vitest:_ `test_user_menu_hides_sources_and_sync_entries_for_a_member` — **a crear**
+
+#### Scenario: navegar desde el menú cierra el menú
+
+- **GIVEN** el menú de usuario abierto, para el sujeto Admin
+- **WHEN** se hace click en "Sincronización de documentos"
+- **THEN** el menú queda cerrado
+- _Verificación vitest:_ `test_user_menu_closes_when_navigating_to_the_drive_sync_log` — **EXISTENTE**
+  (mata al mutante que borra el `onClick`; MUST renderizar como Admin, o la entrada no existe)
+
+---
+
+### Requirement: el-orden-de-las-entradas-del-menu-de-usuario-es-normativo
+
+Las entradas de navegación del menú de usuario MUST aparecer **exactamente en este orden**, de
+arriba a abajo:
+
+| # | Entrada | Ruta | Gate |
+|---|---|---|---|
+| 1 | Áreas | `/areas` | `crear_editar_eliminar_areas` OR `crear_editar_subareas` OR `vincular_carpetas_drive` |
+| 2 | Usuarios | `/users` | `crear_editar_desactivar_usuarios` |
+| 3 | Roles y permisos | `/roles-permissions` | `configurar_roles_y_permisos` |
+| 4 | Gestión de fuentes | `/sources` | **sujeto Admin** |
+| 5 | Sincronización de documentos | `/drive-sync-log` | **sujeto Admin** |
+
+(Previously: las entradas 4 y 5 iban **sin gate**.)
+
+El orden MUST ser **estable ante los gates**: un sujeto que no ve una entrada gateada MUST ver las
+restantes en el mismo orden relativo. O sea, el orden es una propiedad de la lista, no del subconjunto
+que le tocó a un rol.
+
+**Consecuencia declarada:** los permisos de administración son concedibles sólo al sujeto Admin
+(`rbac-authorization §autorizacion-por-sujeto-y-permiso-nombrado`, punto 3), así que un sujeto
+Área+Nivel **no ve ninguna entrada de navegación** en el menú: sólo "Cerrar sesión". Es deliberado.
+
+Cada entrada MUST conservar su `onClick` que cierra el menú. Reordenar es mover bloques, y el modo de
+falla de ese movimiento es perder un handler en el camino: `(app)` es un grupo de rutas compartido,
+la transición no remonta el menú, y un `open === true` sobreviviente deja el dropdown tapando la
+pantalla destino.
+
+#### Scenario: un administrador con todos los permisos ve las cinco entradas en orden
+
+- **GIVEN** el sujeto Admin con los seis permisos de administración
+- **WHEN** abre el menú de usuario
+- **THEN** los `menuitem` de navegación aparecen en el orden `/areas`, `/users`, `/roles-permissions`,
+  `/sources`, `/drive-sync-log`
+- _Verificación vitest:_ `test_user_menu_entries_follow_the_declared_order` — **EXISTENTE**
+  (assertea la lista **completa** de `href` en orden: una aserción de pertenencia pasaría con
+  cualquier permutación, que es justo el defecto que este requirement previene)
+
+#### Scenario: un Admin sin algunos permisos de administración conserva el orden relativo
+
+- **GIVEN** el sujeto Admin sin los tres permisos que gatean "Áreas" ni `crear_editar_desactivar_usuarios`
+  (`configurar_roles_y_permisos` es el mínimo no destildable del Admin, `domain/value_objects/access.py:83`)
+- **WHEN** abre el menú de usuario
+- **THEN** los `menuitem` de navegación son exactamente `/roles-permissions`, `/sources` y `/drive-sync-log`, en ese orden
+- _Verificación vitest:_ `test_user_menu_order_is_stable_when_gated_entries_are_hidden` — **EXISTENTE, cambia de conducta**
+  (Previously: *"un usuario sin permisos ve las dos entradas sin gate en el mismo orden relativo"*,
+  con `/sources` y `/drive-sync-log` como resultado para un usuario sin permisos. Ese resultado es
+  ahora falso.)
+
+#### Scenario: un Miembro de área no ve ninguna entrada de navegación
+
+- **GIVEN** un sujeto Área+Nivel con los 5 permisos de plataforma concedidos
+- **WHEN** abre el menú de usuario
+- **THEN** no existe ningún `menuitem` de navegación, y "Cerrar sesión" sigue presente
+- _Verificación vitest:_ `test_user_menu_hides_sources_and_sync_entries_for_a_member` — **a crear**
+
+#### Scenario: todas las entradas siguen cerrando el menú al navegar
+
+- **GIVEN** el menú abierto, para un sujeto que ve las cinco entradas
+- **WHEN** se hace click en cada una de ellas
+- **THEN** en los cinco casos el menú queda cerrado
+- _Verificación vitest:_ `test_every_user_menu_entry_closes_the_menu_on_navigation` — **EXISTENTE**
+  (`it.each` sobre las cinco entradas; mata al mutante que pierde un `onClick` al mover el bloque)
+
+---
+
+### Requirement: la-barra-de-scroll-del-area-de-contenido-queda-en-el-borde-de-la-ventana
+
+La barra de scroll vertical del área de contenido MUST quedar **en el borde derecho de la ventana**,
+sin gutter entre la barra y ese borde.
+(Previously: *"MUST quedar **adyacente al borde derecho del contenido**, no separada de él por un
+segundo gutter"*.)
+
+Para eso el gutter lateral de 24px del contenido MUST vivir **dentro** del scroller y no en su
+contenedor, y el encabezado (`AppTopBar`) MUST recibir **su propio** margen horizontal de 24px. Las
+dos medidas de `navbar-topbar-presentation` MUST seguir cumpliéndose: contenido con gutters laterales
+de 24px, e inset superior de 16px.
+
+**El modelo de scroll MUST NOT cambiar.** El shell sigue siendo dueño del alto y el `<main>` del
+shell sigue siendo **el único scroller**; la barra lateral y el encabezado siguen fijos. En
+particular **MUST NOT** introducirse `min-h-screen`, `h-screen` ni ninguna unidad derivada de `100vh`
+en una pantalla bajo `app/(app)/`, y el guard `no-viewport-height-in-app-shell-pages` MUST seguir
+verde.
+
+El gutter lateral del **contenido** MUST declararse **exactamente una vez**, en el shell. Ni una
+página bajo `app/(app)/` **ni un componente que hace de raíz de página** MUST declarar su propio
+padding lateral en su elemento raíz.
+
+Un **componente que hace de raíz de página** es el que una página del shell devuelve como su único
+contenido, de modo que su elemento raíz es el hijo directo del scroller. Hoy son `HomeClient`,
+`AreasList`, `AreaDetail` (sus cuatro ramas), `RolesList`, `RoleAdminDetail` y `RoleAreaDetail`, y
+los siete declaran `p-8` (`HomeClient.tsx:66`, `AreasList.tsx:72`, `AreaDetail.tsx:95,111,122,139`,
+`RolesList.tsx:33`, `RoleAdminDetail.tsx:108`, `RoleAreaDetail.tsx:159`): 24px del shell más 32px
+propios. El guard existente sólo escanea `app/(app)/`, y por eso el defecto pasó verde.
+(Previously: el guard y el requirement alcanzaban sólo a las páginas bajo `app/(app)/`.)
+
+El padding **de un control o de una celda** interna (por ejemplo, el `p-8` del estado vacío de
+`SourcesTable`, `DriveSyncEventsTable` y `UsersTable`) **no** es un gutter de página y MUST NOT
+contarse.
+
+#### Scenario: ninguna página ni componente raíz de página declara su propio gutter lateral
+
+- **GIVEN** las páginas bajo `apps/frontend/app/(app)/` y los componentes que hacen de raíz de página
+- **WHEN** corre el guard de gutters del área de contenido
+- **THEN** ninguno declara padding horizontal propio en su elemento raíz
+- _Verificación vitest:_ `test_no_app_shell_page_declares_its_own_horizontal_gutter` — **EXISTENTE, se amplía**
+  a los componentes raíz de página
+
+#### Scenario: el guard reconoce el gutter reintroducido en un componente raíz de página
+
+- **GIVEN** cada uno de los siete componentes raíz de página con `p-8` reintroducido en su raíz
+- **WHEN** corre el detector del guard
+- **THEN** lo reporta en los siete casos
+- **AND** no reporta el `p-8` de una celda de estado vacío de tabla
+- _Verificación vitest:_ `test_gutter_detector_catches_a_page_root_component_that_redeclares_the_gutter` — **a crear**
+  (anti-vacuidad: sin él, un guard que no encuentra los componentes pasa siempre. Evidencia de
+  mutación exigida: reintroducir `p-8` en cada uno y confirmar el rojo)
+
+#### Scenario: el gutter del contenido vive en el scroller, no en su contenedor
+
+- **GIVEN** el layout del shell renderizado
+- **WHEN** se inspecciona qué elemento declara el gutter lateral de 24px
+- **THEN** lo declara el `<main>` scroller, su contenedor no declara padding lateral, y el
+  encabezado declara su propio margen horizontal de 24px
+- _Verificación vitest:_ `test_the_content_gutter_lives_on_the_scroller_not_on_its_container` — **a crear**
+  (mata al mutante que devuelve el `px-6` al contenedor, que es exactamente el defecto)
+- _Y verificación vitest:_ `test_the_shell_still_owns_the_single_side_gutter` — **EXISTENTE**; MUST
+  seguir verde con el gutter movido dentro de `layout.tsx`
+
+#### Scenario: el guard de altura de viewport sigue verde
+
+- **GIVEN** las páginas del shell después del cambio
+- **WHEN** corre el guard de altura de viewport
+- **THEN** pasa
+- _Verificación vitest:_ `test_no_app_shell_page_declares_its_own_viewport_height`
+  (`no-viewport-height-in-app-shell-pages.test.ts`) — **EXISTENTE**
+
+#### Scenario: la geometría resultante se verifica por inspección de diff
+
+- **GIVEN** que `jsdom` no calcula layout real —la posición de una barra de scroll no es asertable—
+- **WHEN** se revisa el diff del layout del shell y de los componentes tocados
+- **THEN** se confirma que la barra queda contra el borde de la ventana, que contenido y encabezado
+  conservan 24px, y que el scroller no cambió
+- _Verificación:_ **inspección de diff**, mismo instrumento que el scenario de geometría de
+  `navbar-topbar-presentation`
+
+## ADDED Requirements
+
+### Requirement: las-pantallas-de-administracion-son-solo-del-admin
+
+> **Ampliación de alcance agregada en la fase `tasks`** (decisión del usuario: *"sólo el
+> administrador ve las cinco pantallas de administración"*). Verificado contra el árbol antes de
+> escribirlo: `/areas`, `/areas/[areaId]` y la lista `/roles-permissions` **no tienen gate de
+> ruta** —sólo se esconde la entrada del menú—; `/users` sólo muestra un aviso **después** de que
+> `GET /users` respondió 403 (la consulta ya salió, y el encabezado, el filtro y el botón
+> "Nuevo usuario" se ven); y las dos subpáginas de roles-permissions gatean por
+> `canDo("configurar_roles_y_permisos")`. El backend de las cinco pantallas **ya** exige el sujeto
+> Admin (`require_org(...)` en `GET /areas`, `GET /areas/{id}`, `GET /areas/{id}/levels/{n}` y
+> `GET /users`; chequeo explícito de `is_admin` en `GET /admin/permissions`), así que este
+> requirement cierra la capa de **ruta**, no una fuga de datos.
+
+Las **cinco pantallas de administración** —Áreas, Usuarios, Roles y permisos, Gestión de fuentes y
+Sincronización de documentos— MUST mostrar su contenido **únicamente al sujeto Admin**. Son ocho
+rutas de página:
+
+| Pantalla | Rutas |
+|---|---|
+| Áreas | `/areas`, `/areas/[areaId]` |
+| Usuarios | `/users` |
+| Roles y permisos | `/roles-permissions`, `/roles-permissions/admin`, `/roles-permissions/area/[areaId]` |
+| Gestión de fuentes | `/sources` (normada en `sources-management §la-pantalla-de-gestion-de-fuentes-es-solo-del-admin`) |
+| Sincronización de documentos | `/drive-sync-log` (normada en `drive-sync-event-log §la-pantalla-de-sincronizacion-es-solo-del-admin`) |
+
+Las ocho MUST usar **un único mecanismo**: el organismo `AdminSubjectGate`
+(`components/organisms/AdminSubjectGate.tsx`), que envuelve **todo** el contenido de la página, con
+tres estados:
+
+| `claims` | Render |
+|---|---|
+| sin resolver (`null`) | nada |
+| resuelto, sujeto no Admin | `AccessDeniedNotice`, dentro del shell |
+| resuelto, sujeto Admin | el contenido de la página |
+
+El criterio MUST ser la **forma del sujeto** ya resuelta por el backend (`isAdminSubject(claims)` /
+`useIsAdminSubject`) y **MUST NOT** expresarse con un permiso nombrado. Todo hook de datos de la
+página MUST vivir **debajo** del gate: para un sujeto que no es Admin la página **MUST NOT** emitir
+ninguna petición, ni mientras la identidad no resolvió. La ruta **MUST NOT** redirigir fuera del
+shell ni romperse.
+
+**Una sola regla, declarada.** Las dos subpáginas de roles-permissions dejan de gatear por
+`canDo("configurar_roles_y_permisos")` y pasan al gate de sujeto. No se pierde ningún caso
+alcanzable: los permisos de administración son concedibles sólo al sujeto Admin
+(`rbac-authorization §autorizacion-por-sujeto-y-permiso-nombrado`, punto 3) y
+`configurar_roles_y_permisos` es el mínimo no destildable del Admin
+(`domain/value_objects/access.py:83`), así que las dos condiciones coinciden en todo estado real.
+Dos mecanismos para la misma regla divergen con el tiempo; uno no.
+(Previously: `/roles-permissions/admin` y `/roles-permissions/area/[areaId]` con
+`canDo("configurar_roles_y_permisos")` y JSX de denegación duplicado; `/areas`, `/areas/[areaId]`
+y `/roles-permissions` sin gate; `/users` con un aviso reactivo al 403.)
+
+**El gate de sujeto no reemplaza la autorización por permiso dentro del Admin.** Un Admin al que le
+falta un permiso de administración sigue recibiendo el 403 del backend (`require_org`) y la pantalla
+lo muestra con su manejo existente —por ejemplo, el aviso de `/users` ante un 403 de `GET /users`—.
+El gate decide *quién puede entrar a la pantalla*; el permiso, *qué puede hacer adentro*.
+
+#### Scenario: el gate no renderiza nada mientras la identidad no resolvió
+
+- **GIVEN** `claims === null`
+- **WHEN** se renderiza `AdminSubjectGate` con un hijo
+- **THEN** no se ve ni el hijo ni el mensaje de acceso denegado
+- _Verificación vitest:_ `test_admin_subject_gate_renders_nothing_while_claims_are_unresolved` — **a crear**
+  (`AdminSubjectGate.test.tsx`)
+
+#### Scenario: el gate deniega a un Miembro aunque tenga todos los permisos de plataforma
+
+- **GIVEN** un sujeto Área+Nivel con los 5 permisos de plataforma concedidos
+- **WHEN** se renderiza `AdminSubjectGate` con un hijo
+- **THEN** se ve `AccessDeniedNotice` (`role="alert"`) y el hijo **no** se monta
+- _Verificación vitest:_ `test_admin_subject_gate_denies_a_member_with_every_platform_permission` — **a crear**
+  (el hijo es un componente que registra su montaje: afirmar sólo el texto pasaría con un gate que
+  monta el hijo oculto)
+
+#### Scenario: el gate monta el contenido para el sujeto Admin
+
+- **GIVEN** el sujeto Admin **sin** ningún permiso de plataforma
+- **WHEN** se renderiza `AdminSubjectGate` con un hijo
+- **THEN** el hijo se ve y el mensaje de acceso denegado no
+- _Verificación vitest:_ `test_admin_subject_gate_renders_children_for_the_admin_subject` — **a crear**
+
+#### Scenario: un Miembro que entra por URL a Áreas ve acceso denegado y no se pide nada
+
+- **GIVEN** un sujeto Área+Nivel con los 5 permisos de plataforma concedidos
+- **WHEN** navega directo a `/areas` y, por separado, a `/areas/[areaId]`
+- **THEN** en los dos casos ve el mensaje de acceso denegado, sin lista ni detalle
+- **AND** no se emite ninguna petición a `/areas` ni a `/areas/{id}`
+- _Verificación vitest:_ `test_areas_pages_deny_a_member_without_requesting_areas` — **a crear**
+  (`tests/unit/app/areas-pages.test.tsx`, `it.each` sobre las dos rutas)
+
+#### Scenario: un Miembro que entra por URL a Usuarios ve acceso denegado y no se pide nada
+
+- **GIVEN** un sujeto Área+Nivel con los 5 permisos de plataforma concedidos
+- **WHEN** navega directo a `/users`
+- **THEN** ve el mensaje de acceso denegado, sin encabezado de tabla, sin filtro y sin "Nuevo usuario"
+- **AND** no se emite ninguna petición a `/users` ni a `/areas`
+- _Verificación vitest:_ `test_users_page_denies_a_member_without_requesting_users` — **a crear**
+  (`users-page.test.tsx`; hoy la página dispara `useUsers` y `useAreas` y recién después muestra el aviso)
+
+#### Scenario: un Admin sin el permiso de usuarios sigue viendo el aviso de permiso
+
+- **GIVEN** el sujeto Admin sin `crear_editar_desactivar_usuarios`, y `GET /users` que responde 403
+- **WHEN** abre `/users`
+- **THEN** ve el aviso de permiso y ninguna tabla
+- _Verificación vitest:_ `test_users_page_403_renders_a_forbidden_message_and_no_table` — **EXISTENTE,
+  cambia de conducta**: MUST renderizar con claims de sujeto Admin (con claims de Miembro mediría el
+  gate, no el manejo del 403). Todo test vigente de `users-page.test.tsx` MUST renderizar como Admin.
+
+#### Scenario: un Miembro que entra por URL a Roles y permisos ve acceso denegado en las tres rutas
+
+- **GIVEN** un sujeto Área+Nivel con los 5 permisos de plataforma concedidos
+- **WHEN** navega directo a `/roles-permissions`, `/roles-permissions/admin` y
+  `/roles-permissions/area/[areaId]`
+- **THEN** en los tres casos ve el mensaje de acceso denegado y no se emite ninguna petición
+- _Verificación vitest:_ `test_roles_permissions_list_page_denies_a_member_without_requesting_areas` —
+  **a crear** (`tests/unit/app/roles-permissions-page.test.tsx`)
+- _Y verificación vitest:_ `test_role_admin_detail_page_shows_access_denied_to_a_non_admin_subject` y
+  `test_role_area_detail_page_shows_access_denied_to_a_non_admin_subject` — **reemplazan** a
+  `test_role_admin_detail_page_shows_a_permission_message_instead_of_crashing_without_the_permission`
+  y `test_role_area_detail_page_shows_a_permission_message_instead_of_crashing_without_the_permission`,
+  cuyo nombre afirma un gate por permiso que deja de existir. Los positivos
+  (`test_role_*_detail_page_renders_the_screen_when_permitted`) siguen, con claims de sujeto Admin.
+
+#### Scenario: ninguna de las ocho páginas de administración queda sin el gate
+
+- **GIVEN** las ocho páginas de la tabla bajo `apps/frontend/app/(app)/`
+- **WHEN** corre el guard textual de gate de administración
+- **THEN** cada una importa `AdminSubjectGate` desde `@/components/organisms/AdminSubjectGate` y lo
+  renderiza, y ninguna usa `canDo(` como gate de ruta
+- _Verificación vitest:_ `test_every_admin_screen_page_is_wrapped_in_the_admin_subject_gate` — **a crear**
+  (`tests/unit/admin-screens-subject-gate.test.ts`; anti-vacuidad: la lista es **exacta** y cada
+  archivo MUST existir, porque un glob que no matchea nada pasa siempre. Evidencia de mutación
+  exigida: quitar el gate de cada página y confirmar el rojo)
