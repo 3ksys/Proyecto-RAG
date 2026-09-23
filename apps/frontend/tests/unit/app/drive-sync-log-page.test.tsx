@@ -336,9 +336,10 @@ describe("drive-sync-log - el selector propio y los estados honestos", () => {
 
     render(<DriveSyncLogPage />);
 
-    // La mitad POSITIVA: dice que hay que elegir.
+    // La mitad POSITIVA: dice que hay que elegir. Se ancla en la copy de la
+    // pantalla: el placeholder del selector tambien dice "Elegí una colección".
     expect(
-      screen.getByText(/elegí una colección/i)
+      screen.getByText(/elegí una colección para ver sus eventos/i)
     ).toBeInTheDocument();
 
     // La mitad que importa: NO afirma que no hay eventos. Es una afirmacion
@@ -663,7 +664,13 @@ describe("drive-sync-log - una coleccion activa que no esta en el conjunto resue
       screen.queryByText(/no tiene una carpeta de Drive vinculada/i)
     ).not.toBeInTheDocument();
     // Lo unico que se puede decir con verdad: hay vinculadas, elegi una.
-    expect(screen.getByText(/elegí una colección/i)).toBeInTheDocument();
+    expect(screen.getByText(/elegí una colección para ver sus eventos/i)).toBeInTheDocument();
+    // Y el selector tampoco muestra como elegida a una coleccion que no lo esta:
+    // el id persistido no esta en la lista, asi que se ve el placeholder
+    // (chat-query §selector-de-coleccion-…, el caso del id ausente).
+    const selector = screen.getByLabelText(/seleccionar colección/i) as HTMLSelectElement;
+    expect(selector.value).toBe("");
+    expect(selector.selectedOptions[0]?.textContent).toBe("Elegí una colección");
     expect(mockApiClient).not.toHaveBeenCalled();
   });
 

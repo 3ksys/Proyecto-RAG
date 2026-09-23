@@ -13,12 +13,23 @@
  *   test_collection_selector_calls_on_select_with_new_id
  *   test_collection_selector_empty_informs_without_disabling_submit
  *   test_collection_selector_copy_says_collection_not_project
+ *   test_collection_selector_without_a_selection_shows_the_placeholder
+ *   test_collection_selector_selecting_the_first_collection_calls_on_select
+ *   test_collection_selector_placeholder_never_calls_on_select
  */
 
 import { describe, it, expect, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { CollectionSelector } from "@/components/molecules/CollectionSelector";
+
+/** The placeholder copy the spec fixes (chat-query §selector-de-coleccion-…). */
+const PLACEHOLDER = "Elegí una colección";
+
+/** The option labels of the rendered `<select>`, in order. */
+function optionLabels(select: HTMLElement): string[] {
+  return Array.from((select as HTMLSelectElement).options).map((o) => o.textContent ?? "");
+}
 
 describe("CollectionSelector", () => {
   it("test_collection_selector_renders_the_resolved_collection_ids", () => {
@@ -35,6 +46,9 @@ describe("CollectionSelector", () => {
     // Selected option
     const select = screen.getByRole("combobox");
     expect((select as HTMLSelectElement).value).toBe("proj-1");
+    // With a selection that is in the list, the options are exactly the collections:
+    // the placeholder is not offered.
+    expect(optionLabels(select)).toEqual(["proj-1", "proj-2"]);
   });
 
   it("test_collection_selector_calls_on_select_with_new_id", async () => {
@@ -104,7 +118,7 @@ describe("CollectionSelector", () => {
     expect(screen.getByLabelText(label)).toBe(select);
     unmount();
 
-    render(
+    const { unmount: unmountEmpty } = render(
       <CollectionSelector
         collectionIds={[]}
         activeCollectionId={null}
@@ -114,5 +128,81 @@ describe("CollectionSelector", () => {
     const empty = screen.getByText(/colecciones/i);
     expect(empty).toBeInTheDocument();
     expect(empty.textContent ?? "").not.toMatch(/proyectos?/i);
+    unmountEmpty();
+
+    render(
+      <CollectionSelector collectionIds={["c1", "c2"]} activeCollectionId={null} onSelect={vi.fn()} />
+    );
+    // The placeholder is visible copy too.
+    const placeholder = screen.getByRole("option", { name: PLACEHOLDER });
+    expect(placeholder.textContent ?? "").not.toMatch(/proyectos?/i);
+    expect(placeholder.textContent ?? "").toMatch(/colecci[oó]n/i);
+  });
+
+  // Scenario: sin colección elegida, el selector muestra el placeholder y ninguna colección.
+  // Both GIVENs in one test: a null id, and an id absent from the list — the second is
+  // the one the drive-sync log reaches, because it filters the list it passes.
+  it("test_collection_selector_without_a_selection_shows_the_placeholder", () => {
+    for (const activeCollectionId of [null, "p9"]) {
+      const { unmount } = render(
+        <CollectionSelector
+          collectionIds={["p1", "p2"]}
+          activeCollectionId={activeCollectionId}
+          onSelect={vi.fn()}
+        />
+      );
+      const select = screen.getByRole("combobox") as HTMLSelectElement;
+      const label = String(activeCollectionId);
+      expect(select.value, label).toBe("");
+      expect(select.selectedOptions[0]?.textContent, label).toBe(PLACEHOLDER);
+      expect((screen.getByRole("option", { name: "p1" }) as HTMLOptionElement).selected, label).toBe(false);
+      expect((screen.getByRole("option", { name: "p2" }) as HTMLOptionElement).selected, label).toBe(false);
+      expect(optionLabels(select), label).toEqual([PLACEHOLDER, "p1", "p2"]);
+      // `disabled`: the mouse cannot choose it.
+      expect((screen.getByRole("option", { name: PLACEHOLDER }) as HTMLOptionElement).disabled, label).toBe(true);
+      unmount();
+    }
+  });
+
+  // Scenario: sin colección elegida, elegir la primera colección dispara onSelect.
+  // THE MEASURED DEFECT. With no option matching `value`, the `<select>` displays its
+  // first collection as if chosen, and a real browser fires NO `change` when the user
+  // picks the option already displayed — so the first collection could not be chosen.
+  // user-event dispatches `change` unconditionally, so it cannot reproduce the browser
+  // by itself: the precondition below is what encodes it. "p1" MUST NOT already be the
+  // displayed selection, or in a browser this pick is a no-op.
+  it("test_collection_selector_selecting_the_first_collection_calls_on_select", async () => {
+    const spy = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <CollectionSelector collectionIds={["p1", "p2"]} activeCollectionId={null} onSelect={spy} />
+    );
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+    expect(select.value).not.toBe("p1");
+
+    await user.selectOptions(select, "p1");
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith("p1");
+  });
+
+  // Scenario: el placeholder no se puede elegir como colección.
+  // Two paths, because `disabled` covers only one: the mouse (user-event skips a
+  // disabled option), and the keyboard or an altered DOM, simulated by a raw `change`
+  // to the empty value — which only the `onChange` guard stops.
+  it("test_collection_selector_placeholder_never_calls_on_select", async () => {
+    const spy = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <CollectionSelector collectionIds={["p1", "p2"]} activeCollectionId={null} onSelect={spy} />
+    );
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+
+    await user.selectOptions(select, PLACEHOLDER);
+    fireEvent.change(select, { target: { value: "" } });
+    // The raw change really reached the empty value — otherwise the guard is untested.
+    expect(select.value).toBe("");
+
+    expect(spy).not.toHaveBeenCalled();
   });
 });

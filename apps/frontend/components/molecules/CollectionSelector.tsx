@@ -52,13 +52,30 @@ export function CollectionSelector({
     );
   }
 
+  // NO SELECTION MUST LOOK LIKE NO SELECTION. A native `<select>` whose `value` matches
+  // no option displays its FIRST option, and picking the option already displayed fires
+  // no `change` — so the user saw a collection that was not chosen and could not choose
+  // it. "No selection" is a null id OR an id absent from the list (a persisted id the
+  // screen filters out). Then an empty, `disabled` placeholder is the displayed option;
+  // `disabled` stops the mouse, and the `onChange` guard stops the keyboard and an
+  // altered DOM. With a selection, the options are exactly the collections.
+  const hasSelection =
+    activeCollectionId !== null && collectionIds.includes(activeCollectionId);
+
   return (
     <select
       className="rounded-md border border-input bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
-      value={activeCollectionId ?? ""}
-      onChange={(e) => onSelect(e.target.value)}
+      value={hasSelection ? (activeCollectionId as string) : ""}
+      onChange={(e) => {
+        if (e.target.value !== "") onSelect(e.target.value);
+      }}
       aria-label="Seleccionar colección"
     >
+      {!hasSelection && (
+        <option value="" disabled>
+          Elegí una colección
+        </option>
+      )}
       {collectionIds.map((id) => (
         <option key={id} value={id}>
           {collectionNames[id] ?? id}
