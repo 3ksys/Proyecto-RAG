@@ -173,18 +173,18 @@ y los MODIFIED de `post-collections-sources`, `multipart-upload-manual-source`,
 **Checkpoint del orquestador al cerrar.** Spec: `frontend-app-shell §la-barra-de-scroll-…-en-el-borde-de-la-ventana`
 (RENAMED + MODIFIED); `chat-query §selector-de-coleccion-…`.
 
-- [ ] 3.1 RED→GREEN A: `test_the_content_gutter_lives_on_the_scroller_not_on_its_container`
+- [x] 3.1 RED→GREEN A: `test_the_content_gutter_lives_on_the_scroller_not_on_its_container`
       (`app-layout.test.tsx`); `layout.tsx` según D12 A; `test_the_shell_still_owns_the_single_side_gutter`
       sigue verde. *Commit*: `fix(shell): la barra de scroll queda en el borde de la ventana`
-- [ ] 3.2 RED: `test_gutter_detector_catches_a_page_root_component_that_redeclares_the_gutter` y
+- [x] 3.2 RED: `test_gutter_detector_catches_a_page_root_component_that_redeclares_the_gutter` y
       ampliar `test_no_app_shell_page_declares_its_own_horizontal_gutter`: derivación desde
       `app/(app)/**/page.tsx` que **mira a través de `AdminSubjectGate`** (toma su hijo);
       anti-vacuidad = los seis componentes; la celda de estado vacío no se reporta. Encabezado
       `no-app-shell-page-gutter.test.ts:13` al slug nuevo (`…-en-el-borde-de-la-ventana`).
-- [ ] 3.3 GREEN B: `p-8` → `py-8` en `HomeClient.tsx:66`, `AreasList.tsx:72`,
+- [x] 3.3 GREEN B: `p-8` → `py-8` en `HomeClient.tsx:66`, `AreasList.tsx:72`,
       `AreaDetail.tsx:95,111,122,139`, `RolesList.tsx:33`, `RoleAdminDetail.tsx:108`,
       `RoleAreaDetail.tsx:159`. *Commit*: `fix(shell): quitar el gutter duplicado de las raíces de página`
-- [ ] 3.4 RED→GREEN C: `test_collection_selector_without_a_selection_shows_the_placeholder`,
+- [x] 3.4 RED→GREEN C: `test_collection_selector_without_a_selection_shows_the_placeholder`,
       `..._selecting_the_first_collection_calls_on_select`, `..._placeholder_never_calls_on_select`;
       ampliar `..._copy_says_collection_not_project`. `CollectionSelector.tsx` según D12 C, sin tocar
       el `bg-background` del `<select>`. *Commit*: `fix(chat): el selector de colección sin elegida`

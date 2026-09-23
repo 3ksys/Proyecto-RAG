@@ -1,6 +1,6 @@
 # Apply progress: admin-acceso-completo-y-shell
 
-**Modo**: Strict TDD. **Clústeres hechos**: 1A y 1B (backend, 13/13) y 2 (frontend, 8/8). **Pendientes**: 3, 4.
+**Modo**: Strict TDD. **Clústeres hechos**: 1A y 1B (backend, 13/13), 2 (frontend, 8/8) y 3 (shell, 4/4). **Pendiente**: 4.
 Docker verificado con `docker version` (server 28.1.1) antes de empezar. Todas las corridas desde
 `apps/backend`, con `KB_REQUIRE_INTEGRATION=1`, `-m "not memory" --no-cov`, salida redirigida a
 archivo (sin pipe) y exit code leído del proceso. Ningún archivo de techos de memoria en las
@@ -224,3 +224,110 @@ que reportaron tests** además del exit code. Suite completa del frontend NO cor
   no lleva gutter lateral, así que no debería ser ofensor si el guard llega a escanear moléculas.
 - `users/page.tsx` está en **LF** (el resto de los archivos tocados, CRLF); `tasks.md` y este
   archivo, LF.
+
+---
+
+# Clúster 3 — Shell: scroll, gutter y selector
+
+Corridas desde `apps/frontend` (cwd `C:/...`, verificado con `pwd -W`), `npx vitest run ...` con
+salida redirigida a archivo (sin pipe), exit code del proceso y **conteo de archivos que
+reportaron tests**. Suite completa NO corrida (va en 4.2). Mutación NO corrida (va en 4.4).
+
+## Commits
+
+| Commit | Unidad | Subject |
+|---|---|---|
+| `c4ddf64` | 3.1 (A) | `fix(shell): la barra de scroll queda en el borde de la ventana` |
+| `55e974e` | 3.2 + 3.3 (B) | `fix(shell): quitar el gutter duplicado de las raíces de página` |
+| `2dd4e78` | 3.4 (C) | `fix(chat): el selector de colección sin elegida` |
+
+3.2 va en el commit de 3.3: el guard ampliado es rojo contra las siete raíces hasta el
+reemplazo, así que separarlos dejaba un commit rojo (mismo criterio que 1B.4).
+
+## TDD Cycle Evidence
+
+| Tarea | RED (observado) | GREEN | REFACTOR |
+|---|---|---|---|
+| 3.1 | `app-layout`: **1 failed / 3 passed** por aserción (`Expected the element to have class`). Con `layout.tsx` de HEAD restaurado temporalmente: `test_the_shell_still_owns_the_single_side_gutter` ampliado también rojo (2 failed / 5 passed entre los dos archivos) | `app-layout` + gutter + viewport-height: **3 archivos / 10 tests passed** | Diagrama del docstring de `layout.tsx` y del encabezado del guard actualizados |
+| 3.2 | `no-app-shell-page-gutter`: **2 failed / 2 passed**. El principal reporta exactamente las **9 líneas** del spec (`AreaDetail.tsx:95,111,122,139`, `AreasList.tsx:72`, `HomeClient.tsx:66`, `RoleAdminDetail.tsx:108`, `RoleAreaDetail.tsx:159`, `RolesList.tsx:33`); la derivación ya daba el conjunto exacto de 7 (la aserción de anclaje pasó y falló la de ofensas). El detector falla por conteo (`AreaDetail` 8 en vez de 4: el `p-8` vivo más el inyectado) | ver 3.3 | `Array.from(...)` en vez de iterar `matchAll`/`Set` (TS2802 de `tsc`; commit enmendado antes de 3.4) |
+| 3.3 | (mismo RED) | gutter **4 passed**; con los organismos: **8 archivos / 52 tests passed** | — |
+| 3.4 | `CollectionSelector`: **4 failed / 3 passed**, todos por aserción o query: placeholder inexistente; `expected 'p1' to be ''`; **`expected 'p1' not to be 'p1'`** (el defecto: sin selección el `<select>` ya muestra la primera); `Value "Elegí una colección" not found` | **7 passed**. Consumidor: `drive-sync-log-page` quedó **2 failed** por query ambigua (`/elegí una colección/i` ahora matchea también el placeholder); anclada a la copy de la pantalla → **26 passed** | — |
+
+## Work Unit Evidence
+
+| Unidad | Comando dirigido | Resultado exacto | Runtime | Rollback |
+|---|---|---|---|---|
+| 3 (set final) | `npx vitest run tests/unit/token-ledger.test.ts tests/unit/token-contrast.test.ts tests/unit/components/text-field.test.tsx tests/unit/no-light-mode-tokens.test.ts tests/unit/no-viewport-height-in-app-shell-pages.test.ts tests/unit/no-app-shell-page-gutter.test.ts tests/unit/native-control-themed-background.test.ts tests/unit/admin-screens-subject-gate.test.ts tests/unit/no-hardcoded-colors.test.ts tests/unit/CollectionSelector.test.tsx tests/unit/app/drive-sync-log-page.test.tsx tests/unit/app/sources-page.test.tsx tests/unit/ChatPage.test.tsx tests/unit/ChatPanel.test.tsx tests/unit/components/SourcesFilterBar.test.tsx tests/unit/AppTopBar.test.tsx tests/unit/app/app-layout.test.tsx tests/unit/app/home-page.test.tsx tests/unit/app/areas-pages.test.tsx tests/unit/app/roles-permissions-page.test.tsx tests/unit/app/roles-permissions-admin-page.test.tsx tests/unit/app/roles-permissions-area-page.test.tsx HomeClient AreasList AreaDetail RolesList RoleAdminDetail RoleAreaDetail --reporter=verbose` | **28 archivos / 260 passed + 2 skipped** (262), rc=0; 28 archivos distintos listados en la salida verbose. Los 2 skipped son `it.skip` preexistentes de `ChatPanel.test.tsx` | jsdom; geometría por **inspección de diff** (scenario normativo) | Cada unidad es un commit revertible: `c4ddf64`, `55e974e`, `2dd4e78` |
+| gates | `npm run lint` y `npm run typecheck` (verbatim de `.gitlab/ci/lint.yml`, `lint:frontend`) | `No ESLint warnings or errors`; `tsc --noEmit` rc=0 (tras corregir TS2802) | — | — |
+
+**Inspección de diff de la geometría (A)**: el contenedor queda `flex flex-1 flex-col pt-4` (sin
+padding lateral); `AppTopBarClient` envuelto en `<div className="px-6">`; `<main>` pasa a
+`flex-1 overflow-y-auto px-6` y sigue siendo el único scroller (sin `h-screen`/`min-h-screen`
+nuevos, guard de viewport verde). La barra del `<main>` queda en el borde derecho de la ventana;
+contenido y encabezado conservan 24px; el inset superior de 16px sigue en el contenedor.
+
+## Decisiones y desvíos
+
+- **Derivación del guard** (`derivePageRootComponent`): toma el `return` del `export default
+  function` de cada `page.tsx`, lo desenvuelve de `<AdminSubjectGate>` si lo tiene, y exige un
+  único `<X … />` autocerrado importado de `@/components/`. Un hijo local del gate
+  (`SourcesPageProviders`, `DriveSyncLogPageProviders`, `UsersPageContent`) no se deriva; una
+  página con `<main>` propio (`projects`, `projects/[projectId]`) tampoco; `chat` devuelve
+  componentes locales. Anclaje **exacto**, no "contiene".
+- **Detector con archivos reales**: `test_gutter_detector_…` inyecta `p-8` en cada línea raíz de
+  cada componente derivado (leído del disco) y exige que se reporten todas; y exige que los tres
+  archivos con celda de estado vacío **contengan** `className="p-8 text-center` (control
+  positivo) y no se reporten.
+- **`test_the_shell_still_owns_the_single_side_gutter` ampliado, no borrado**: además de
+  `px-6`, fija `<main className="…overflow-y-auto…px-6…">`, `<div className="px-6"><AppTopBarClient /></div>`,
+  el contenedor `flex flex-1 flex-col pt-4` y la ausencia de `px-6` en un `flex-col`. Rojo
+  observado contra el `layout.tsx` de HEAD.
+- **Encabezado del guard al slug nuevo** en el commit de A (el RENAMED pide "el mismo commit"
+  que el cambio de la barra; la tarea lo ponía en 3.2). Grep sin `head` del slug viejo después:
+  sólo quedan `openspec/specs/frontend-app-shell/spec.md:736` (lo cambia el archive) y los
+  artefactos del cambio.
+- **Test del primer elemento (C)**: user-event despacha `change` incondicionalmente, así que no
+  reproduce solo el comportamiento del navegador (no hay `change` al elegir la opción ya
+  mostrada). El test lo codifica con la precondición `select.value !== "p1"` antes de elegir; es
+  esa precondición la que se puso roja contra el código viejo.
+- **Placeholder por dos caminos**: `user.selectOptions` sobre la opción `disabled` (no despacha
+  nada) **y** `fireEvent.change` a `""` con aserción de que el valor efectivamente llegó a `""`
+  (sólo la guarda de `onChange` lo frena).
+- **Test que la tarea no listaba y hubo que tocar**: `drive-sync-log-page.test.tsx` (`:341` y
+  `:666`, query anclada a "…para ver sus eventos"). En `:666` (id persistido ausente de la lista)
+  se agregó la aserción de que el selector muestra el placeholder: es el caso que el spec dice que
+  alcanza la bitácora. `:546` (`queryByText(...).not`) se dejó amplio a propósito: más fuerte así.
+- Las aserciones de opciones exactas (`drive-sync-log-page.test.tsx:~427`, `sources-page.test.tsx:~553`)
+  pasan sin cambios: montan el selector **con** colección elegida y en la lista, donde no hay
+  placeholder.
+
+## Contradicciones y hallazgos para el orquestador
+
+1. **Siete componentes raíz, no seis.** Design D12 B y tasks 3.2 fijan la anti-vacuidad en "los
+   seis"; la derivación, tal como D12 la define, encuentra **siete**: suma
+   `ProjectAssistantPanel` (`app/(app)/project-assistant/page.tsx` devuelve
+   `<ProjectAssistantPanel />`). Su raíz es `flex h-full flex-col gap-4`, sin gutter, así que no
+   es ofensor; queda en el anclaje exacto. El brief ("las 7 raíces derivadas") coincide con el
+   árbol.
+2. **"Siete" en el spec es un conteo incoherente.** El requirement dice "los siete declaran `p-8`"
+   listando **seis** componentes y **nueve** líneas (`AreaDetail` tiene cuatro). El scenario del
+   detector dice "cada uno de los siete componentes". Lo normativo verificado: 6 componentes con
+   `p-8` en 9 líneas raíz, 7 componentes derivados.
+3. **Brief: "que se ponga rojo con un `p-8` reintroducido"** — observado en el RED de 3.2: las 9
+   líneas reportadas una por una. La mutación formal por archivo queda para 4.4.
+
+## Para el clúster 4 (mutación B, parte shell)
+
+- `p-8` reintroducido en cada una de las **9 líneas raíz** (no sólo 7 archivos: `AreaDetail`
+  tiene cuatro ramas, `:95,111,122,139`) → `test_no_app_shell_page_declares_its_own_horizontal_gutter` rojo.
+- Guard: hacer que `derivePageRootComponent` no atraviese `<AdminSubjectGate>` (el anclaje
+  exacto se pone rojo: faltan 5); que devuelva `null` siempre.
+- Layout: devolver `px-6` al contenedor; quitar el wrapper del encabezado; quitar `px-6` del
+  `<main>` → `test_the_content_gutter_lives_on_the_scroller_not_on_its_container` y
+  `test_the_shell_still_owns_the_single_side_gutter` rojos.
+- Selector: quitar el placeholder; quitar `disabled` (debe matarlo
+  `..._without_a_selection_shows_the_placeholder`); quitar la guarda de `onChange` (debe matarlo
+  `..._placeholder_never_calls_on_select` vía `fireEvent.change`); `hasSelection` sin el
+  `includes` (debe matarlo el GIVEN `"p9"`).
+- `tests/unit/no-app-shell-page-gutter.test.ts` está en **LF**; el resto de lo tocado en el
+  clúster 3, **CRLF**.
