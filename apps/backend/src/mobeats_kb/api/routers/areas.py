@@ -275,6 +275,27 @@ _INSERT_LEVEL_PLATFORM_PERMISSION_SQL = text(
     "(id, org_id, subject_kind, subject_level_id, permission_key) "
     "VALUES (:id, :org_id, 'level', :level_id, :key)"
 )
+# admin-acceso-completo-y-shell (design D9; level-access-grants
+# §el-alta-de-un-area-siembra-los-grants-del-admin-en-las-tres-sensibilidades):
+# el Area nueva MUST entrar en el conjunto resuelto del Admin, y el acceso sale
+# de FILAS de sujeto Admin, nunca de un atajo `if is_admin`. Misma forma que
+# `_INSERT_ADMIN_ACCESS_SQL` de `roles_permissions.py`, declarada aca como
+# constante propia: no se importa la privada de otro router.
+#
+# Los ids son `uuid4`, como toda fila que `create_area` escribe, y NO el
+# generador de la semilla (`access_matrix.py`): ese esta indexado por NOMBRE,
+# asi que renombrar un Area y crear otra con el nombre viejo repetiria el id; el
+# `ON CONFLICT` apunta al indice parcial y no a la PK, la PK revienta y el
+# `except IntegrityError` de abajo lo traduciria a 409 "nombre repetido". Y el
+# namespace del completado (`e4f5a6b7c8d9`) tampoco: su `downgrade` borraria
+# filas que no inserto.
+_INSERT_ADMIN_GRANT_SQL = text(
+    "INSERT INTO level_area_access "
+    "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+    "VALUES (:id, :org_id, 'admin', NULL, :area_id, :sensitivity) "
+    "ON CONFLICT (org_id, area_id, sensitivity) WHERE subject_kind = 'admin' "
+    "DO NOTHING"
+)
 _SELECT_AREA_SQL = text("SELECT id, name FROM areas WHERE id = :id")
 _UPDATE_AREA_NAME_SQL = text("UPDATE areas SET name = :name WHERE id = :id")
 # areas-folders-levels §nivel-con-nombre-fijo-y-alias-editable: SOLO el alias
@@ -469,7 +490,8 @@ async def create_area(
 ) -> CreateAreaResponse:
     """spec api-endpoints §post-areas-crea-area-con-tres-carpetas-y-tres-niveles.
 
-    Las 3 carpetas y los 3 Niveles nacen en la MISMA transaccion que el Area:
+    Las 3 carpetas, los 3 Niveles y los 3 grants de contenido del sujeto Admin
+    (uno por sensibilidad) nacen en la MISMA transaccion que el Area:
     un fallo a mitad de camino (p. ej. el nombre repetido) MUST NOT dejar
     ninguna fila huerfana, por eso todo el alta vive en un solo
     ``session.begin()``.
@@ -528,6 +550,20 @@ async def create_area(
                 )
                 folders.append(
                     AreaFolderOut(id=folder_id, sensitivity=sensitivity.value, drive_link=None)
+                )
+
+            # Los grants del Admin, DESPUES de las carpetas y en la MISMA
+            # transaccion: un alta rechazada no deja ninguno, y el `WITH CHECK`
+            # de la RLS valida la org de cada fila bajo el GUC ya puesto.
+            for sensitivity in Sensitivity:
+                await conn.execute(
+                    _INSERT_ADMIN_GRANT_SQL,
+                    {
+                        "id": str(uuid.uuid4()),
+                        "org_id": claims.org_id,
+                        "area_id": area_id,
+                        "sensitivity": sensitivity.value,
+                    },
                 )
     except IntegrityError as exc:
         # `areas_org_id_name_key` — nombre repetido dentro de la organizacion.

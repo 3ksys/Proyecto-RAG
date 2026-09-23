@@ -1056,3 +1056,132 @@ def _run_sync(coro: Any) -> Any:
     import asyncio
 
     return asyncio.run(coro)
+
+
+# ---------------------------------------------------------------------------
+# admin-acceso-completo-y-shell — el Admin consulta un area creada por la UI
+# ---------------------------------------------------------------------------
+
+
+def test_admin_can_query_an_area_created_by_post_areas(
+    owner_engine_url_query: str,
+    app_engine_url_query: str,
+) -> None:
+    """level-access-grants §el-alta-de-un-area-siembra-los-grants-del-admin-en-las-tres-sensibilidades.
+
+    Scenario "el Admin consulta en el chat un area creada por la UI". El area
+    nace por ``POST /areas`` (no sembrada a mano), la carpeta recibe un chunk, y
+    el Admin consulta con ``scope_kind="area"``. El perfil del Admin sale de
+    ``PostgresIdentityAdapter._access_profile`` contra la base
+    (``tests/support/admin_subject.py``): si ``POST /areas`` no sembrara sus
+    filas —o la resolucion las ignorara— el area no estaria en su
+    ``area_collection_ids`` y la consulta daria 403.
+    """
+    from unittest.mock import AsyncMock
+
+    from mobeats_kb.api.dependencies import (
+        get_auth_port,
+        get_embedding_adapter,
+        get_fast_llm_adapter,
+        get_identity_resolver,
+        get_llm_adapter,
+        get_search_adapter,
+    )
+    from mobeats_kb.api.main import app
+    from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+    from mobeats_kb.ports.auth_port import Claims
+    from tests.support.admin_subject import DbBackedAdminResolver, insert_admin_user
+
+    org_id = str(uuid.uuid4())
+    owner_engine = create_async_engine(owner_engine_url_query, poolclass=sa.pool.NullPool)
+    app_engine = create_async_engine(app_engine_url_query, poolclass=sa.pool.NullPool)
+    app_sm = async_sessionmaker(app_engine, expire_on_commit=False)
+
+    async def _seed_org() -> str:
+        async with owner_engine.begin() as conn:
+            await conn.execute(
+                sa.text("INSERT INTO orgs (id, name) VALUES (:id, 'Org Admin Query')"),
+                {"id": org_id},
+            )
+        return await insert_admin_user(owner_engine, org_id=org_id)
+
+    admin_id = _run_sync(_seed_org())
+
+    mock_auth = AsyncMock()
+    mock_auth.verify_token.return_value = Claims(
+        sub=admin_id,
+        org_id=org_id,
+        project_ids=(),
+        roles={},
+        jti=f"jti-{admin_id}",
+        exp=9_999_999_999,
+    )
+    llm, emb, search = _FakeLLM(), _FakeEmbedding(), _FakeSearch()
+    get_auth_port.cache_clear()
+    app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    app.dependency_overrides[get_identity_resolver] = lambda: DbBackedAdminResolver(
+        app_sessionmaker=app_sm,
+        user_id=admin_id,
+        org_id=org_id,
+        admin_permissions=("crear_editar_eliminar_areas",),
+    )
+    app.dependency_overrides[get_sessionmaker] = lambda: app_sm
+    app.dependency_overrides[get_llm_adapter] = lambda: llm
+    app.dependency_overrides[get_fast_llm_adapter] = lambda: llm
+    app.dependency_overrides[get_embedding_adapter] = lambda: emb
+    app.dependency_overrides[get_search_adapter] = lambda: search
+    client = TestClient(app, raise_server_exceptions=False)
+    bearer = {"Authorization": "Bearer some.valid.token"}
+
+    try:
+        created = client.post("/areas", json={"name": "Operaciones"}, headers=bearer)
+        assert created.status_code == 201, created.text
+        area = created.json()
+        folder_id = next(f["id"] for f in area["folders"] if f["sensitivity"] == "restringido")
+
+        source_id = str(uuid.uuid4())
+        source_url = f"https://example.com/admin-query/{source_id}/doc.pdf"
+
+        async def _seed_chunk() -> None:
+            async with owner_engine.begin() as conn:
+                await conn.execute(
+                    sa.text(
+                        "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
+                        "VALUES (:id, :org, :col, 'Admin query source', 'manual')"
+                    ),
+                    {"id": source_id, "org": org_id, "col": folder_id},
+                )
+                await _insert_chunk(
+                    conn,
+                    chunk_id=str(uuid.uuid4()),
+                    org_id=org_id,
+                    project_id=folder_id,
+                    source_id=source_id,
+                    text="Operaciones: el procedimiento de cierre mensual.",
+                    source_url=source_url,
+                    chunk_index=0,
+                    embedding=_unit_vector(1024, 0),
+                )
+
+        _run_sync(_seed_chunk())
+
+        resp = client.post(
+            "/query",
+            json={
+                "scope_kind": "area",
+                "area_id": area["id"],
+                "question": "Como es el cierre mensual?",
+            },
+            headers=bearer,
+        )
+    finally:
+        app.dependency_overrides.clear()
+        get_auth_port.cache_clear()
+        _run_sync(owner_engine.dispose())
+        _run_sync(app_engine.dispose())
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    source_urls = [s.get("source_url", "") for s in resp.json().get("sources", [])]
+    assert source_url in source_urls, (
+        f"the Admin's query did not retrieve the chunk of the new area: {source_urls}"
+    )

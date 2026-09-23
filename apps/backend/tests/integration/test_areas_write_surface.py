@@ -67,6 +67,7 @@ from mobeats_kb.ports.drive_port import (
 )
 from mobeats_kb.ports.identity_port import AccessProfile, ResolvedIdentity
 from mobeats_kb.ports.queue_port import QueuePort
+from tests.support.admin_subject import DbBackedAdminResolver, insert_admin_user
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
     postgres_endpoint,
@@ -277,7 +278,7 @@ class _RecordingQueue(QueuePort):
 
 
 @pytest.fixture
-def make_client(write_app_engine_url: str, seeded_org: str) -> Iterator[Any]:
+def make_client(write_app_engine_url: str, write_owner_url: str, seeded_org: str) -> Iterator[Any]:
     engines: list[Any] = []
 
     def _make(
@@ -287,14 +288,24 @@ def make_client(write_app_engine_url: str, seeded_org: str) -> Iterator[Any]:
         queue: QueuePort | None = None,
         sync_enabled: bool = False,
         validation_enforced: bool = True,
+        db_backed_admin: bool = False,
     ) -> TestClient:
+        """``db_backed_admin=True``: el Admin es una fila ``users`` real y su acceso
+        de CONTENIDO (``collection_ids``) sale de ``level_area_access``, como en
+        produccion (``tests/support/admin_subject.py``). Sin el, el perfil es a
+        mano y ``GET /collections`` devuelve siempre vacio."""
         from mobeats_kb.api.main import app
 
         engine = create_async_engine(write_app_engine_url, poolclass=sa.pool.NullPool)
         engines.append(engine)
         sm = async_sessionmaker(engine, expire_on_commit=False)
 
-        admin_id = str(uuid.uuid4())
+        if db_backed_admin:
+            owner = create_async_engine(write_owner_url, poolclass=sa.pool.NullPool)
+            engines.append(owner)
+            admin_id = asyncio.run(insert_admin_user(owner, org_id=seeded_org))
+        else:
+            admin_id = str(uuid.uuid4())
         mock_auth = AsyncMock()
         mock_auth.verify_token.return_value = Claims(
             sub=admin_id,
@@ -305,9 +316,17 @@ def make_client(write_app_engine_url: str, seeded_org: str) -> Iterator[Any]:
             exp=9_999_999_999,
         )
         app.dependency_overrides[get_auth_port] = lambda: mock_auth
-        app.dependency_overrides[get_identity_resolver] = lambda: _ScopedAdminResolver(
-            user_id=admin_id, org_id=seeded_org, admin_permissions=admin_permissions
-        )
+        if db_backed_admin:
+            app.dependency_overrides[get_identity_resolver] = lambda: DbBackedAdminResolver(
+                app_sessionmaker=sm,
+                user_id=admin_id,
+                org_id=seeded_org,
+                admin_permissions=admin_permissions,
+            )
+        else:
+            app.dependency_overrides[get_identity_resolver] = lambda: _ScopedAdminResolver(
+                user_id=admin_id, org_id=seeded_org, admin_permissions=admin_permissions
+            )
         app.dependency_overrides[get_sessionmaker] = lambda: sm
         # Los dobles se resuelven UNA vez y la lambda cierra sobre la instancia:
         # construirlos dentro de la lambda daria un doble nuevo por request y el
@@ -426,8 +445,14 @@ async def _count(owner_engine: AsyncEngine, sql: str, params: dict[str, Any]) ->
 
 
 def test_post_areas_creates_area_with_three_folders_and_three_levels(
-    make_client: Any,
+    make_client: Any, owner_engine: AsyncEngine
 ) -> None:
+    """areas-folders-levels §area-con-tres-carpetas-y-tres-niveles-creados-automaticamente.
+
+    Los grants se cuentan POR SUJETO: las 3 filas del Admin que el alta siembra
+    ahora (level-access-grants) no son grants de ningun Nivel, y contar todas las
+    filas de ``level_area_access`` del area confundiria las dos cosas.
+    """
     client = make_client((_MANAGE_AREAS, _ASSIGN_SUBJECT))
     resp = client.post("/areas", json={"name": "Tecnologia"}, headers=_BEARER)
     assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
@@ -442,6 +467,25 @@ def test_post_areas_creates_area_with_three_folders_and_three_levels(
     assert all(f["drive_link"] is None for f in body["folders"]), "folders MUST be born unlinked"
     assert len(body["levels"]) == 3, "MUST create exactly 3 levels"
     assert sorted(lv["level_number"] for lv in body["levels"]) == [1, 2, 3]
+
+    level_grants = asyncio.run(
+        _count(
+            owner_engine,
+            "SELECT COUNT(*) FROM level_area_access laa "
+            "JOIN area_levels lv ON lv.id = laa.subject_level_id "
+            "WHERE lv.area_id = :a AND laa.subject_kind = 'level'",
+            {"a": body["id"]},
+        )
+    )
+    assert level_grants == 0, "levels MUST be born without content-access grants"
+    admin_grants = asyncio.run(
+        _count(
+            owner_engine,
+            "SELECT COUNT(*) FROM level_area_access WHERE area_id = :a AND subject_kind = 'admin'",
+            {"a": body["id"]},
+        )
+    )
+    assert admin_grants == 3, "MUST seed exactly 3 Admin-subject grants, one per sensitivity"
 
 
 def test_post_areas_without_permission_returns_403(make_client: Any) -> None:
@@ -478,6 +522,18 @@ def test_post_areas_duplicate_name_returns_409_without_orphan_rows(
             {"o": seeded_org},
         )
     )
+    # Pin de regresion, no matador de mutantes (design V8): el INSERT del Area es
+    # la primera sentencia y el nombre repetido aborta antes de cualquier fila
+    # Admin, y la FK `(area_id, org_id) -> areas` hace imposible una fila Admin
+    # sin su Area. Se cuenta igual porque el spec lo norma.
+    admin_grants_before = asyncio.run(
+        _count(
+            owner_engine,
+            "SELECT COUNT(*) FROM level_area_access WHERE org_id = :o AND subject_kind = 'admin'",
+            {"o": seeded_org},
+        )
+    )
+    assert admin_grants_before == 3, "the first POST /areas MUST have seeded 3 Admin grants"
 
     dup = client.post("/areas", json={"name": "Tecnologia"}, headers=_BEARER)
     assert dup.status_code == 409, f"Expected 409, got {dup.status_code}: {dup.text}"
@@ -508,6 +564,101 @@ def test_post_areas_duplicate_name_returns_409_without_orphan_rows(
         )
         == folders_before
     )
+    assert (
+        asyncio.run(
+            _count(
+                owner_engine,
+                "SELECT COUNT(*) FROM level_area_access "
+                "WHERE org_id = :o AND subject_kind = 'admin'",
+                {"o": seeded_org},
+            )
+        )
+        == admin_grants_before
+    )
+
+
+async def _admin_grants(owner_engine: AsyncEngine, area_id: str) -> list[str]:
+    """Las sensibilidades de las filas de sujeto Admin del area, leidas con el dueno."""
+    async with owner_engine.begin() as conn:
+        rows = await conn.execute(
+            sa.text(
+                "SELECT sensitivity FROM level_area_access "
+                "WHERE subject_kind = 'admin' AND subject_level_id IS NULL AND area_id = :a"
+            ),
+            {"a": area_id},
+        )
+        return sorted(str(r[0]) for r in rows)
+
+
+_ALL_SENSITIVITIES = sorted(["publico_interno", "restringido", "confidencial"])
+
+
+def test_post_areas_seeds_the_admin_grants_in_the_three_sensitivities(
+    make_client: Any, owner_engine: AsyncEngine
+) -> None:
+    """level-access-grants §el-alta-de-un-area-siembra-los-grants-del-admin-en-las-tres-sensibilidades.
+
+    Exactamente 3 filas de sujeto Admin, una por sensibilidad, y el area entra
+    en el conjunto resuelto del Admin: ``GET /collections`` —resuelto contra la
+    base, no a mano— lista sus 3 carpetas.
+    """
+    client = make_client((_MANAGE_AREAS, _ASSIGN_SUBJECT), db_backed_admin=True)
+
+    resp = client.post("/areas", json={"name": "Operaciones"}, headers=_BEARER)
+    assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
+    body = resp.json()
+
+    assert asyncio.run(_admin_grants(owner_engine, body["id"])) == _ALL_SENSITIVITIES
+
+    listed = client.get("/collections", headers=_BEARER)
+    assert listed.status_code == 200, listed.text
+    listed_ids = {c["id"] for c in listed.json()}
+    folder_ids = {f["id"] for f in body["folders"]}
+    assert len(folder_ids) == 3
+    assert folder_ids <= listed_ids, (
+        f"the Admin does not resolve the new area's folders: {folder_ids - listed_ids}"
+    )
+
+
+def test_post_areas_rename_then_recreate_with_the_old_name_returns_201(
+    make_client: Any, owner_engine: AsyncEngine
+) -> None:
+    """design D9: los ids de las filas Admin NO salen del generador de la semilla.
+
+    Ese generador esta indexado por NOMBRE: renombrar "Tecnologia" y crear otra
+    "Tecnologia" repetiria el id, la PK reventaria y el ``except IntegrityError``
+    lo traduciria a 409 "nombre repetido" — una mentira. Test de diseno, sin
+    scenario de spec.
+    """
+    client = make_client((_MANAGE_AREAS, _ASSIGN_SUBJECT))
+    first = client.post("/areas", json={"name": "Tecnologia"}, headers=_BEARER)
+    assert first.status_code == 201, first.text
+    renamed = client.patch(f"/areas/{first.json()['id']}", json={"name": "Tech"}, headers=_BEARER)
+    assert renamed.status_code == 200, renamed.text
+
+    again = client.post("/areas", json={"name": "Tecnologia"}, headers=_BEARER)
+    assert again.status_code == 201, f"Expected 201, got {again.status_code}: {again.text}"
+    assert asyncio.run(_admin_grants(owner_engine, again.json()["id"])) == _ALL_SENSITIVITIES
+    assert asyncio.run(_admin_grants(owner_engine, first.json()["id"])) == _ALL_SENSITIVITIES
+
+
+def test_a_freshly_created_area_is_deleted_without_leaving_admin_grants(
+    make_client: Any, owner_engine: AsyncEngine
+) -> None:
+    """design V11: sembrar filas Admin NO vuelve inborrable el area.
+
+    El chequeo "en uso" une por ``subject_level_id`` (NULL en la fila Admin) y
+    filtra ``subject_kind = 'level'``; el borrado arrastra tambien las filas
+    Admin. Si alguien contara las filas Admin como uso, toda area quedaria
+    inborrable.
+    """
+    client = make_client((_MANAGE_AREAS, _ASSIGN_SUBJECT))
+    created = client.post("/areas", json={"name": "Efimera"}, headers=_BEARER).json()
+    assert asyncio.run(_admin_grants(owner_engine, created["id"])) == _ALL_SENSITIVITIES
+
+    resp = client.delete(f"/areas/{created['id']}", headers=_BEARER)
+    assert resp.status_code == 204, f"Expected 204, got {resp.status_code}: {resp.text}"
+    assert asyncio.run(_admin_grants(owner_engine, created["id"])) == []
 
 
 # ---------------------------------------------------------------------------
