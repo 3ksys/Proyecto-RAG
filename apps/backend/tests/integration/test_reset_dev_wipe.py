@@ -57,11 +57,6 @@ _PG_IMAGE = "pgvector/pgvector:pg16"
 _OWNER_USER = "postgres"
 _OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
 
-#: Rol que reproduce al master de RDS: dueno de las tablas, SIN superusuario y
-#: SIN BYPASSRLS. Es el unico shape en el que `FORCE ROW LEVEL SECURITY` muerde.
-_RLS_OWNER = "kb_reset_rls_owner"
-_RLS_OWNER_PASSWORD = "kb_reset_rls_owner"  # noqa: S105 - throwaway test container credential
-
 
 # --------------------------------------------------------------------------- #
 # Andamiaje
@@ -118,44 +113,6 @@ async def _wipe(url: str) -> int:
             return len(tables)
     finally:
         await engine.dispose()
-
-
-@pytest.fixture(scope="module")
-async def rls_owner_url(pg_container: PostgresEndpoint) -> str:
-    """Crear el rol NOSUPERUSER y transferirle la propiedad de todo `public`.
-
-    Sin la transferencia de propiedad el rol no es dueno: la RLS lo filtraria
-    igual, pero `ANALYZE` y `TRUNCATE` fallarian por permisos y el test estaria
-    midiendo otra cosa.
-    """
-    owner_url = pg_container.owner_url()
-    engine = create_async_engine(
-        owner_url, poolclass=sa.pool.NullPool, isolation_level="AUTOCOMMIT"
-    )
-    try:
-        async with engine.connect() as conn:
-            await conn.execute(
-                sa.text(
-                    "DO $$ BEGIN "
-                    f"IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{_RLS_OWNER}') THEN "
-                    f"CREATE ROLE {_RLS_OWNER} LOGIN NOSUPERUSER NOBYPASSRLS "
-                    f"PASSWORD '{_RLS_OWNER_PASSWORD}'; END IF; END $$"
-                )
-            )
-            await conn.execute(sa.text(f"GRANT ALL ON SCHEMA public TO {_RLS_OWNER}"))
-            tables = (
-                await conn.execute(
-                    sa.text(
-                        "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1"
-                    )
-                )
-            ).scalars()
-            for table in list(tables):
-                await conn.execute(sa.text(f'ALTER TABLE public."{table}" OWNER TO {_RLS_OWNER}'))
-    finally:
-        await engine.dispose()
-
-    return pg_container.async_url(_RLS_OWNER, _RLS_OWNER_PASSWORD)
 
 
 async def _seed_one_org_with_content(url: str) -> str:

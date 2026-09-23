@@ -742,6 +742,14 @@ async def test_event_log_migration_downgrade_restores_the_cursor_columns(
     Runs last in the file on purpose.
     """
     assert seeded
+    # A later revision (e4f5a6b7c8d9, the admin-grants backfill) now sits on top
+    # of this one, so `head` is no longer this module's revision. Step down to it
+    # FIRST and only then pin it: the guard below keeps meaning "this module is
+    # testing d3e4f5a6b7c8", instead of breaking every time the chain grows.
+    to_revision = _run_alembic(_REVISION, owner_engine_url, verb="downgrade")
+    assert to_revision.returncode == 0, (
+        f"downgrade to {_REVISION} failed:\n{to_revision.stdout}\n{to_revision.stderr}"
+    )
     engine = create_async_engine(owner_engine_url)
     async with engine.begin() as conn:
         before = (
