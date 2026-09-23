@@ -159,7 +159,10 @@ JS_TITLE_RE = re.compile(
         (?:\s*<[^;{}()]*>)?              # el <T> de `it.each<[A, B]>` -- sin esto el
                                           # titulo queda fuera del indice y su cita
                                           # figura colgada siendo un test vivo
-        (?:\s*\([^)]*\))?                 # el (...) de .each
+        (?:\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?  # el (...) de .each, con hasta
+                                          # DOS niveles de parentesis anidados: sin eso,
+                                          # `it.each(XS.map((x) => [x]))` no entra al indice
+                                          # y su cita figura colgada siendo un test VIVO
         \s*\(\s*                          # apertura de la llamada
         (['"`])(.+?)\1                    # el titulo
     """,

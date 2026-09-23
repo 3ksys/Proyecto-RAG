@@ -64,7 +64,7 @@ import { useUploadSource } from "@/lib/api/useUploadSource";
 import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
 import { useAreas } from "@/lib/api/useAreas";
 import { useAreaDetail } from "@/lib/api/useAreaDetail";
-import type { SourceSummary } from "@/types/api";
+import type { CollectionInfo, SourceSummary } from "@/types/api";
 
 const mockUseAuth = vi.mocked(useAuth);
 const mockUseActiveCollectionId = vi.mocked(useActiveCollectionId);
@@ -78,6 +78,18 @@ const mockUseUploadSource = vi.mocked(useUploadSource);
 const mockUseSupportedFormats = vi.mocked(useSupportedFormats);
 const mockUseAreas = vi.mocked(useAreas);
 const mockUseAreaDetail = vi.mocked(useAreaDetail);
+
+/**
+ * El conjunto resuelto de `/sources`, con el contrato REAL de
+ * `GET /collections`. Va MIXTO a proposito: `has_linked_drive_folder: false`
+ * es una coleccion LEGITIMA en esta pantalla —se le van a cargar fuentes a
+ * mano— y el tipo, no un cast, es lo que impide que el fixture vuelva a la
+ * forma vieja y deje de representar lo que el servidor manda.
+ */
+const COLLECTIONS: CollectionInfo[] = [
+  { id: "proj-1", name: "Tienda Nube", has_linked_drive_folder: true },
+  { id: "proj-2", name: "Otro Proyecto", has_linked_drive_folder: false },
+];
 
 function buildSource(overrides: Partial<SourceSummary> = {}): SourceSummary {
   return {
@@ -94,6 +106,7 @@ function setupMocks(overrides?: {
   sources?: SourceSummary[];
   canDelete?: boolean;
   activeCollectionId?: string | null;
+  collections?: CollectionInfo[];
 }) {
   mockUseAuth.mockReturnValue({
     claims: {
@@ -111,10 +124,7 @@ function setupMocks(overrides?: {
     overrides?.activeCollectionId === undefined ? "proj-1" : overrides.activeCollectionId
   );
   mockUseCollections.mockReturnValue({
-    data: [
-      { id: "proj-1", name: "Tienda Nube" },
-      { id: "proj-2", name: "Otro Proyecto" },
-    ],
+    data: overrides?.collections ?? COLLECTIONS,
     isLoading: false,
     isSuccess: true,
     isError: false,
@@ -206,11 +216,43 @@ describe("SourcesPage — table renders real fetched data", () => {
     expect(screen.getByTitle("Tienda Nube")).toBeInTheDocument();
   });
 
-  it("test_sources_page_empty_project_variant_renders_sourcespanels_own_prompt: no active project -> inherited SourcesPanel message, not a broken table", () => {
+  it("test_sources_page_empty_project_variant_renders_sourcespanels_own_prompt: no active collection -> inherited SourcesPanel message, not a broken table", () => {
+    // KEPT UNDER ITS OLD NAME ON PURPOSE. `chat-query`
+    // §las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada names this
+    // test by name as the POSITIVE control of its scope ("/sources sigue pidiendo
+    // un proyecto"), and that requirement is NOT modified by this change. Renaming
+    // it would leave that MUST citing a test that does not exist -- the exact
+    // defect class this repo has logged five times. Its property is that the
+    // prompt EXISTS, not what its string is, so only the string moves.
     setupMocks({ activeCollectionId: null });
     render(<SourcesPage />);
 
-    expect(screen.getByText("Seleccioná un proyecto para ver sus fuentes.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Seleccioná una colección para ver sus fuentes.")
+    ).toBeInTheDocument();
+  });
+
+  it("test_sources_page_prompt_says_collection_and_still_skips_the_request", () => {
+    // sources-management §la-copy-de-estados-vacios-de-fuentes-dice-coleccion.
+    // Replaces the LITERAL assertion of the sibling above (the old copy), which is
+    // what the delta asks for; the sibling itself stays because a spec cites it.
+    //
+    // The second half is the anti-vacuity control the delta asks for: with no
+    // collection the page MUST NOT ask the server for sources. Asserted at the
+    // only seam this test owns — `useSources` is never handed a collection id,
+    // so no query key can ever be enabled. Without it, deleting the whole prompt
+    // passes.
+    setupMocks({ activeCollectionId: null });
+    render(<SourcesPage />);
+
+    const prompt = screen.getByText(/Seleccioná una colección para ver sus fuentes\./);
+    expect(prompt).toBeInTheDocument();
+    expect(prompt.textContent ?? "").not.toMatch(/proyectos?/i);
+
+    expect(mockUseSources).toHaveBeenCalled();
+    for (const call of mockUseSources.mock.calls) {
+      expect(call[0]).toBeFalsy();
+    }
   });
 });
 
@@ -219,7 +261,7 @@ describe("SourcesPage — Proyecto switches the active project", () => {
     const user = userEvent.setup();
     render(<SourcesPage />);
 
-    await user.selectOptions(screen.getByLabelText("Seleccionar proyecto"), "proj-2");
+    await user.selectOptions(screen.getByLabelText("Seleccionar colección"), "proj-2");
 
     expect(mockSetActiveCollectionId).toHaveBeenCalledWith("proj-2");
   });
@@ -392,5 +434,60 @@ describe("SourcesPage — pagination readout (client-side, real counts)", () => 
 
     expect(screen.getByText("1 - 2 de 2")).toBeInTheDocument();
     expect(screen.queryByText("1 - 4 de 100")).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// U5 - `/sources` conserva el conjunto RESUELTO completo (verificacion de
+// conducta, no sintactica)
+// ---------------------------------------------------------------------------
+
+describe("sources - el selector conserva el conjunto resuelto completo", () => {
+  it("test_sources_selector_offers_collections_without_a_linked_drive_folder", async () => {
+    // La mitad "`/sources` sigue ofreciendo las dos" del escenario de
+    // `en-la-bitacora-el-selector-ofrece-solo-colecciones-con-carpeta-vinculada`
+    // estaba verificada por un BARRIDO TEXTUAL: cuatro archivos que no
+    // contienen cierta cadena. Cualquier filtrado equivalente escrito sin esa
+    // cadena literal -un helper importado, el nombre del campo armado- pasa el
+    // barrido mientras `/sources` pierde colecciones legitimas. Aca se
+    // verifica la CONDUCTA: con una vinculada y una sin vincular, el selector
+    // de `/sources` ofrece las DOS.
+    setupMocks({
+      collections: [
+        { id: "proj-1", name: "Tienda Nube", has_linked_drive_folder: true },
+        { id: "proj-2", name: "Sin Carpeta", has_linked_drive_folder: false },
+      ],
+    });
+
+    render(<SourcesPage />);
+
+    const selector = screen.getByLabelText(/seleccionar colección/i);
+    const values = within(selector)
+      .getAllByRole("option")
+      .map((option) => (option as HTMLOptionElement).value);
+    expect(values).toEqual(["proj-1", "proj-2"]);
+    // Y el nombre de la no vinculada se resuelve: si se cayera del mapa de
+    // nombres, el selector la ofreceria con el id crudo.
+    expect(within(selector).getByText("Sin Carpeta")).toBeInTheDocument();
+  });
+
+  it("test_sources_can_switch_to_a_collection_without_a_linked_drive_folder", async () => {
+    // Ofrecerla y no poder elegirla seria el mismo callejon sin salida con
+    // otra forma: el escenario pide que el conjunto SIRVA, no que se dibuje.
+    setupMocks({
+      collections: [
+        { id: "proj-1", name: "Tienda Nube", has_linked_drive_folder: true },
+        { id: "proj-2", name: "Sin Carpeta", has_linked_drive_folder: false },
+      ],
+    });
+
+    render(<SourcesPage />);
+
+    await userEvent.selectOptions(
+      screen.getByLabelText(/seleccionar colección/i),
+      "proj-2"
+    );
+
+    expect(mockSetActiveCollectionId).toHaveBeenCalledWith("proj-2");
   });
 });

@@ -705,6 +705,18 @@ export interface SupportedFormatsResponse {
 export interface CollectionInfo {
   id: string;
   name: string;
+  /**
+   * True when the collection has a Drive folder linked, i.e. it is syncable.
+   *
+   * The criterion is THE SYNC ENGINE'S, not one the frontend invents: drive id
+   * AND folder id both resolved. A "legacy" link — a folder URL saved without
+   * resolved identity — is NOT linked, because there is no folder to list and a
+   * screen offering it would show a collection that can never have one event.
+   *
+   * It is the only Drive datum this endpoint publishes: no drive id, no folder
+   * id, nothing about the credential.
+   */
+  has_linked_drive_folder: boolean;
 }
 
 // ---------------------------------------------------------------------------

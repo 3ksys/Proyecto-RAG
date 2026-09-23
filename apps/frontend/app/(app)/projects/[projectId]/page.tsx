@@ -35,7 +35,7 @@ interface ProjectDetailPageProps {
 
 export default function ProjectDetailPage({ params }: ProjectDetailPageProps) {
   return (
-    <main className="flex min-h-full flex-col gap-6 p-8">
+    <main className="flex min-h-full flex-col gap-6 py-8">
       <PersonalProjectDetailPanel projectId={params.projectId} />
     </main>
   );

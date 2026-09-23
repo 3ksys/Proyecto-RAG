@@ -1608,3 +1608,48 @@ no a esta. Su restauración está documentada en `openspec/specs/frontend-auth/s
 > como campo, sino un input de archivo nativo más un select de `content_type`. La primera mitad
 > —que `source_config.py` define `filename + content_type` y que `text` fue descartado— **sigue
 > vigente** y es la que sostiene el requirement #5. Los puntos 1, 3, 4 y 5 se mantienen íntegros.
+
+### Requirement: la-copy-de-estados-vacios-de-fuentes-dice-coleccion
+
+Los textos de estado vacío de la pantalla de fuentes MUST decir **colección**, no **proyecto**. Son
+dos, los dos en `SourcesPanel`:
+
+| Estado | Hoy | Debe decir |
+|---|---|---|
+| sin colección seleccionada | "Seleccioná un proyecto para ver sus fuentes." | colección |
+| colección sin fuentes | "No hay fuentes ingresadas aún para este proyecto." | colección |
+
+Es la misma deriva de nomenclatura del renombre ADR-040 que el delta de `chat-query` corrige en el
+selector: el componente, el hook, el store, el endpoint y el modelo de respuesta ya dicen colección,
+y sólo la copy visible quedó atrás.
+
+**La conducta MUST NOT cambiar.** `/sources` sigue pidiendo una colección antes de llamar a la API
+—el endpoint está anidado bajo `/collections/{collection_id}/sources` y exige membresía, así que ahí
+la colección seleccionada sí decide qué se pide—, y `/sources` **MUST** seguir ofreciendo el conjunto
+resuelto **completo**, sin el filtro por carpeta vinculada que norma la bitácora: una colección sin
+carpeta de Drive es una colección legítima a la que se le van a cargar fuentes.
+
+El control positivo de alcance que ya vive en `chat-query`
+—`§las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada`, scenario *"`/sources` sigue
+pidiendo un proyecto"*— MUST seguir verde con la copy nueva: su propiedad es que el prompt **existe**,
+no cuál es su cadena.
+
+#### Scenario: sin colección seleccionada, fuentes pide elegir una colección
+
+- **GIVEN** la pantalla de fuentes sin colección activa
+- **WHEN** se renderiza
+- **THEN** el prompt nombra colección y no contiene "proyecto"
+- **AND** no se emite ninguna petición de fuentes
+- _Verificación vitest:_ `test_sources_page_prompt_says_collection_and_still_skips_the_request` — **EXISTENTE**
+  (reemplaza la aserción literal de `sources-page.test.tsx:213`, que busca la cadena vieja exacta y
+  quedaría roja. La segunda mitad es el control anti-vacuidad: sin ella, borrar el prompt entero
+  haría pasar el test)
+
+#### Scenario: una colección sin fuentes lo dice nombrando colección
+
+- **GIVEN** una colección activa cuyo listado devuelve cero fuentes
+- **WHEN** se renderiza el panel
+- **THEN** el mensaje nombra colección y no contiene "proyecto"
+- _Verificación vitest:_ `test_sources_panel_empty_message_says_collection` — **EXISTENTE**
+  (hoy `SourcesPanel.test.tsx:152` afirma `/no hay fuentes ingresadas/i`, que matchea con la copy
+  vieja y con la nueva: ese test **no puede fallar** por este cambio, así que hace falta uno que sí)

@@ -1,6 +1,8 @@
 /**
  * useCollections — TanStack Query hook for GET /collections.
- * Returns {id, name} for each collection the current user has access to.
+ * Returns {id, name, has_linked_drive_folder} for each collection the current
+ * user has access to. The flag is derived server-side in the same query, so no
+ * caller needs a request per collection to know which ones sync with Drive.
  */
 
 import { useQuery } from "@tanstack/react-query";

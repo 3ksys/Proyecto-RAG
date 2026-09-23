@@ -82,15 +82,15 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
   // top of the inner transcript scroller. Guarded by
   // `tests/unit/no-viewport-height-in-app-shell-pages.test.ts`.
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 p-4 md:p-6">
+    <div className="flex h-full min-h-0 flex-col gap-4 py-4 md:py-6">
       {/* Header row: project selector — same shell as chat/page.tsx */}
       <div className="flex items-center gap-4 shrink-0">
         <h1 className="text-lg font-bold text-foreground hidden md:block">Chat</h1>
 
         {collectionIds.length > 1 && (
-          <section aria-label="Selección de proyecto" className="flex items-center gap-2">
+          <section aria-label="Selección de colección" className="flex items-center gap-2">
             <label className="text-sm font-medium text-muted-foreground whitespace-nowrap">
-              Proyecto:
+              Colección:
             </label>
             <CollectionSelector
               collectionIds={collectionIds}
@@ -103,7 +103,7 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
 
         {activeCollectionId && collectionIds.length === 1 && (
           <p className="text-sm text-muted-foreground">
-            Proyecto:{" "}
+            Colección:{" "}
             <span className="font-medium text-foreground">
               {collectionNames[activeCollectionId] ?? activeCollectionId}
             </span>

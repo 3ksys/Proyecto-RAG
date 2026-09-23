@@ -7,7 +7,7 @@
  *
  * Renders the Documents panel for the /sources page.
  * Four fetch states:
- *   - no collectionId    → "Seleccioná un proyecto" prompt (R-DP-04) — does NOT call API
+ *   - no collectionId    → "Seleccioná una colección" prompt (R-DP-04) — does NOT call API
  *   - loading            → Skeleton rows (R-DP-05) [T2-13: shadcn Skeleton]
  *   - error              → "Error al cargar las fuentes" (R-DP-06)
  *   - empty []           → "No hay fuentes ingresadas aún" (R-DP-03)
@@ -139,11 +139,11 @@ export function SourcesPanel({ collectionId, renderList }: SourcesPanelProps) {
     );
   }
 
-  // R-DP-04 — no project selected
+  // R-DP-04 — no collection selected
   if (!collectionId) {
     return (
       <div className="flex items-center justify-center rounded-lg border border-dashed border-border py-12 text-sm text-muted-foreground">
-        Seleccioná un proyecto para ver sus fuentes.
+        Seleccioná una colección para ver sus fuentes.
       </div>
     );
   }
@@ -181,7 +181,7 @@ export function SourcesPanel({ collectionId, renderList }: SourcesPanelProps) {
         data-testid="sources-empty"
         className="flex items-center justify-center rounded-lg border border-dashed border-border py-12 text-sm text-muted-foreground"
       >
-        No hay fuentes ingresadas aún para este proyecto.
+        No hay fuentes ingresadas aún para esta colección.
       </div>
     );
   }

@@ -22,7 +22,7 @@ export default function RoleAdminDetailPage() {
 
   if (!canDo("configurar_roles_y_permisos", claims)) {
     return (
-      <main className="flex min-h-full flex-col gap-4 p-8">
+      <main className="flex min-h-full flex-col gap-4 py-8">
         <p
           role="alert"
           className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive"

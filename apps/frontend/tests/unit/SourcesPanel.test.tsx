@@ -152,6 +152,19 @@ mockUseIsAdminSubject.mockReturnValue(false); // default: no DELETE tier (analys
     expect(screen.getByText(/no hay fuentes ingresadas/i)).toBeInTheDocument();
   });
 
+  // sources-management §la-copy-de-estados-vacios-de-fuentes-dice-coleccion
+  it("test_sources_panel_empty_message_says_collection", () => {
+    // THE SIBLING ABOVE CANNOT FAIL FOR THIS CHANGE. `/no hay fuentes
+    // ingresadas/i` matches the old copy AND the new one, so it is not coverage
+    // of the rename — it is coverage of the empty state existing. This test is
+    // the one that can go red.
+    mockHook({ isLoading: false, isPending: false, isSuccess: true, data: [] });
+    render(<SourcesPanel collectionId="proj-1" />);
+    const empty = screen.getByTestId("sources-empty");
+    expect(empty.textContent ?? "").toMatch(/colecci[oó]n/i);
+    expect(empty.textContent ?? "").not.toMatch(/proyectos?/i);
+  });
+
   // R-DP-06 — error state
   it("test_renders_error_state_on_failure", () => {
     mockHook({
@@ -169,7 +182,7 @@ mockUseIsAdminSubject.mockReturnValue(false); // default: no DELETE tier (analys
     // When no collectionId, SourcesPanel must show a prompt — NOT call useSources with a real id
     mockHook({ isLoading: false, isPending: true });
     render(<SourcesPanel collectionId={null} />);
-    expect(screen.getByText(/seleccioná un proyecto/i)).toBeInTheDocument();
+    expect(screen.getByText(/seleccioná una colección/i)).toBeInTheDocument();
   });
 
   // R-DP-04 — API must NOT be called when no project

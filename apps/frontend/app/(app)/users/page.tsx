@@ -206,7 +206,7 @@ export default function UsersPage() {
   // the single scroller. Guarded by
   // `tests/unit/no-viewport-height-in-app-shell-pages.test.ts`.
   return (
-    <main className="flex min-h-full flex-col gap-6 p-8">
+    <main className="flex min-h-full flex-col gap-6 py-8">
       <div>
         <h1 className="text-2xl font-medium text-foreground">Usuarios</h1>
         <p className="text-base text-foreground">

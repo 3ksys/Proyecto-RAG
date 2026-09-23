@@ -365,20 +365,20 @@ export function CreateSourceForm({
     : null;
   const duplicateDialogOpen = duplicateDialogData !== null;
 
-  // No project selected yet — prompt the user to select one first
+  // No collection selected yet — prompt the user to select one first
   if (!activeCollectionId) {
     return (
       <p className="text-sm text-muted-foreground italic">
-        Seleccioná un proyecto para continuar.
+        Seleccioná una colección para continuar.
       </p>
     );
   }
 
-  // RBAC: viewer cannot see the form at all (only shown when a project IS selected)
+  // RBAC: viewer cannot see the form at all (only shown when a collection IS selected)
   if (!canWrite) {
     return (
       <p className="text-sm text-muted-foreground">
-        No tenés permisos para crear fuentes en este proyecto.
+        No tenés permisos para crear fuentes en esta colección.
       </p>
     );
   }

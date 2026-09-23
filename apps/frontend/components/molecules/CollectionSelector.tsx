@@ -47,7 +47,7 @@ export function CollectionSelector({
   if (collectionIds.length === 0) {
     return (
       <p className="text-sm text-muted-foreground italic">
-        No hay proyectos asignados
+        No hay colecciones asignadas
       </p>
     );
   }
@@ -57,7 +57,7 @@ export function CollectionSelector({
       className="rounded-md border border-input bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
       value={activeCollectionId ?? ""}
       onChange={(e) => onSelect(e.target.value)}
-      aria-label="Seleccionar proyecto"
+      aria-label="Seleccionar colección"
     >
       {collectionIds.map((id) => (
         <option key={id} value={id}>

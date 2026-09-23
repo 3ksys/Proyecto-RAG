@@ -3,22 +3,52 @@
 import { useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
-import { useActiveCollectionId } from "@/stores/collectionStore";
+import { collectionStore, useActiveCollectionId } from "@/stores/collectionStore";
 import { useCollections } from "@/lib/api/useCollections";
 import {
   useDriveSyncEvents,
   DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE,
 } from "@/lib/api/useDriveSyncEvents";
+import { CollectionSelector } from "@/components/molecules/CollectionSelector";
 import { DriveSyncEventsTableSection } from "@/components/molecules/DriveSyncEventsTableSection";
 import { formatEventMoment } from "@/components/molecules/DriveSyncEventsTable";
 
 /**
  * Bitácora de sincronización de Drive — pantalla hermana de `/sources` (D7).
  *
+ * SE TITULA "SINCRONIZACIÓN DE DOCUMENTOS", IGUAL QUE SU ENTRADA DE MENú. El
+ * usuario renombró LA COSA, no la entrada: un menú que dice una cosa y lleva a
+ * una pantalla que dice otra es la inconsistencia que este cambio cierra.
+ * `test_user_menu_renders_the_drive_sync_log_link_for_any_authenticated_user`
+ * assertea las DOS mitades contra la misma constante, así que no pueden volver
+ * a divergir. "Bitácora" sigue siendo la palabra del dominio —la capability es
+ * `drive-sync-event-log`— y por eso sobrevive en la prosa y en los mensajes.
+ *
  * LA COLECCIÓN NO ESTÁ EN LA URL, y eso es deliberado: sale de
  * `collectionStore` con `useActiveCollectionId`, exactamente como `/sources`.
  * Anidar la ruta bajo la colección fabricaría una jerarquía que la URL no
  * lleva y la pantalla seguiría dependiendo del mismo store igual.
+ *
+ * PERO LA PANTALLA MONTA SU PROPIO SELECTOR, Y COMPARTIR EL STORE NO ALCANZA.
+ * Es la corrección de una lectura de D7 —"ruta hermana con el selector de
+ * colección compartido"— que se implementó compartiendo EL STORE y no EL
+ * SELECTOR: el único control que lo escribe vive en `SourcesFilterBar`, dentro
+ * de `/sources`, así que un usuario que entra directo acá —el estado inicial de
+ * CUALQUIER usuario nuevo— no tenía forma de elegir nada y veía una pantalla
+ * permanentemente vacía. Medido en dev: 22 eventos escritos y la pantalla
+ * diciendo que no había ninguno.
+ *
+ * SIN COLECCIÓN, LA PANTALLA PIDE UNA Y NO AFIRMA QUE NO HAY EVENTOS. "No hay
+ * eventos de sincronización para mostrar" es una afirmación sobre los datos, y
+ * es falsa cuando lo que pasó es que no se pidió nada. Por el mismo motivo el
+ * encabezado no rellena el nombre con un `—`: un guión donde va un nombre se
+ * lee como "esta colección no tiene nombre".
+ *
+ * Y EL FALLO DE `GET /collections` SE ANUNCIA COMO TAL. `isError` del listado
+ * se lee y tiene su propio mensaje, porque si no `data` queda `undefined`
+ * para siempre, el selector no se monta y la pantalla pide elegir en un
+ * control que no existe. Carga, fallo y "cero vinculadas" son tres estados
+ * con tres causas distintas y MUST renderizar tres DOM distintos.
  *
  * UNA SOLA TABLA, Y EL RESUMEN DE CORRIDA FUERA (spec
  * `la-pantalla-es-una-sola-tabla-de-eventos-de-archivo`). El usuario pidió ver
@@ -27,14 +57,34 @@ import { formatEventMoment } from "@/components/molecules/DriveSyncEventsTable";
  * igual jerarquía.
  *
  * EL ENCABEZADO DE CORRIDA SE DERIVA DEL EVENTO MÁS NUEVO DE LA PRIMERA PÁGINA,
- * y desaparece al paginar hacia atrás. Es una desviación declarada del spec,
- * que asume "una respuesta con eventos **y** con el resumen de la última
- * corrida": ese resumen NO viaja en la respuesta —el endpoint devuelve
- * `{events, next_cursor}` y nada más— y no existe endpoint de corridas. Las
- * alternativas eran inventar un endpoint (fuera del alcance del clúster) o
- * mostrar un resumen derivado; se eligió lo segundo, diciendo sólo lo que los
- * datos sostienen. Al pedir una página más vieja, su evento más nuevo ya no es
- * la última corrida, así que el encabezado se oculta en vez de mentir.
+ * y desaparece en cuanto la página deja de ser la primera de la secuencia
+ * COMPLETA. Es una desviación declarada del spec, que asume "una respuesta
+ * con eventos **y** con el resumen de la última corrida": ese resumen NO viaja
+ * en la respuesta —el endpoint devuelve `{events, next_cursor}` y nada más— y
+ * no existe endpoint de corridas. Las alternativas eran inventar un endpoint
+ * (fuera del alcance del clúster) o mostrar un resumen derivado; se eligió lo
+ * segundo, diciendo sólo lo que los datos sostienen.
+ *
+ * DOS EJES LO INVALIDAN, NO UNO. Al pedir una página más vieja su evento más
+ * nuevo ya no es la última corrida; y con un filtro activo —por archivo, o el
+ * bucket de eventos fuera de toda carpeta— `events[0]` es el más nuevo DEL
+ * SUBCONJUNTO, que si ese archivo no participó de la corrida más reciente es
+ * una corrida vieja rotulada "Última corrida". Los tres handlers de cambio de
+ * consulta vacían la pila, así que mirar sólo la pila volvía a montar el
+ * encabezado. El tamaño de página queda AFUERA a propósito: vacía la pila pero
+ * no recorta el conjunto, así que `events[0]` sigue siendo el más nuevo real.
+ *
+ * LA GUARDA DEL REFRESCO VIVE EN EL CONTROL, NO EN EL `enabled` DEL HOOK.
+ * `useDriveSyncEvents` declara `enabled: !!collectionId`, pero un `refetch()`
+ * manual de TanStack Query CORRE IGUAL con `enabled` en falso: medido en dev
+ * como `GET /collections/null/drive-sync-events` -> 403 -> "No se pudo leer la
+ * bitácora", o sea la pantalla mandando a buscar un problema de permisos que no
+ * existe. Por eso el botón mira `queryCollectionId` —la colección
+ * CONSULTABLE— y no `activeCollectionId`: con una activa que no está
+ * vinculada las dos divergen, y mirar la activa deja el botón habilitado y
+ * reproduce el mismo 403
+ * (`ningun-control-de-la-bitacora-dispara-una-peticion-sin-coleccion`). Con
+ * una colección consultable sigue refrescando exactamente como antes.
  *
  * FRESCURA: polling de 30 s + botón "Actualizar" (D15). NUNCA por navegación
  * —un `<Link>` a la URL actual no produce cambio de estado, el bug de "Nueva
@@ -71,7 +121,73 @@ export default function DriveSyncLogPage() {
 
 function DriveSyncLogPageContent() {
   const activeCollectionId = useActiveCollectionId();
-  const { data: collections } = useCollections();
+  const { data: collections, isError: collectionsFailed } = useCollections();
+
+  /**
+   * EL FILTRO DE VINCULADAS ES EXCLUSIVO DE ESTA PANTALLA, y por eso vive acá y
+   * no dentro de `CollectionSelector`. En `/sources` y en las rutas de chat una
+   * colección sin carpeta es una colección LEGÍTIMA —se le van a cargar fuentes
+   * a mano— y esconderla sería una regresión de
+   * `selector-de-coleccion-se-puebla-del-conjunto-resuelto-y-no-gatea-el-chat`.
+   * Acá es al revés: una colección sin carpeta NUNCA va a tener un evento, así
+   * que ofrecerla es ofrecer un callejón sin salida indistinguible de una
+   * carpeta rota. El componente compartido sigue PURO y sin saber nada de esto.
+   *
+   * El criterio de "vinculada" lo trae el servidor —`has_linked_drive_folder`,
+   * derivado con el MISMO predicado que usa el motor de sincronización— y no se
+   * inventa acá: el "vinculado legacy" (texto de link sin identidad resuelta)
+   * que el motor excluye a propósito produce exactamente la pantalla vacía que
+   * este filtro existe para quitar.
+   */
+  const collectionList = collections ?? [];
+  const linkedCollections = collectionList.filter(
+    (collection) => collection.has_linked_drive_folder
+  );
+  const collectionIds = linkedCollections.map((collection) => collection.id);
+  const collectionNames: Record<string, string> = {};
+  for (const collection of linkedCollections) {
+    collectionNames[collection.id] = collection.name;
+  }
+
+  /**
+   * La colección que esta pantalla puede consultar: la activa, sólo si el
+   * conjunto resuelto la trae Y la trae vinculada. La activa puede venir de
+   * `/sources`, donde el conjunto es el completo, así que "activa" y
+   * "consultable" no son lo mismo — y "ausente del conjunto resuelto" es un
+   * TERCER caso, distinto de los dos: no se sabe nada de ella.
+   */
+  const queryCollectionId =
+    activeCollectionId && collectionIds.includes(activeCollectionId)
+      ? activeCollectionId
+      : null;
+  /** `null` cuando no hay colección: el encabezado NO rellena con un guión. */
+  const collectionName = queryCollectionId ? collectionNames[queryCollectionId] : null;
+  /**
+   * LAS DOS EXPLICACIONES EXIGEN QUE `GET /collections` HAYA RESUELTO. Con
+   * `data` todavía en `undefined` no se sabe NADA del vínculo, y afirmar
+   * cualquiera de las dos sería la misma clase de mentira que esta pantalla
+   * viene a sacar —una afirmación sobre datos que no se pidieron— sólo que
+   * durando un frame. Mientras carga, la pantalla pide elegir y nada más.
+   */
+  const collectionsResolved = collections !== undefined;
+  const noCollectionIsLinked = collectionsResolved && collectionIds.length === 0;
+  /**
+   * "No tiene carpeta vinculada" es una afirmación sobre el ESTADO DE VÍNCULO
+   * de una colección concreta, así que sólo se puede hacer sobre una colección
+   * que el conjunto resuelto trae. Una activa ausente de ese conjunto —acceso
+   * revocado, colección borrada, o un id persistido que ya no es del usuario—
+   * no habilita ninguna afirmación sobre su carpeta: de ella no se sabe nada.
+   * Sin esta distinción la pantalla afirmaba lo que no podía saber, que es la
+   * misma familia de mentira que este cambio entero viene a cerrar.
+   */
+  const activeCollectionIsKnown =
+    activeCollectionId !== null &&
+    collectionList.some((collection) => collection.id === activeCollectionId);
+  const activeCollectionIsUnlinked =
+    collectionsResolved &&
+    !noCollectionIsLinked &&
+    activeCollectionIsKnown &&
+    queryCollectionId === null;
 
   const [fileFilter, setFileFilter] = useState("");
   const [pageSize, setPageSize] = useState(DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE);
@@ -82,7 +198,7 @@ function DriveSyncLogPageContent() {
 
   const cursor = cursorStack.length > 0 ? cursorStack[cursorStack.length - 1] : null;
   const query = useDriveSyncEvents({
-    collectionId: activeCollectionId,
+    collectionId: queryCollectionId,
     cursor,
     fileId: fileFilter.trim() === "" ? null : fileFilter.trim(),
     limit: pageSize,
@@ -91,10 +207,6 @@ function DriveSyncLogPageContent() {
 
   const events = query.data?.events ?? [];
   const nextCursor = query.data?.next_cursor ?? null;
-
-  const collectionName =
-    (collections ?? []).find((collection) => collection.id === activeCollectionId)?.name ??
-    "—";
 
   /**
    * Un cursor tomado con otro filtro o con otro tamaño de página apunta a una
@@ -124,6 +236,16 @@ function DriveSyncLogPageContent() {
     setCursorStack([]);
   }
 
+  /**
+   * Cambiar de colección vacía la pila por la MISMA razon que los tres de
+   * arriba: el cursor de keyset se tomó sobre la secuencia de OTRA colección y
+   * apunta a una posición que en ésta no existe. Es corrección, no usabilidad.
+   */
+  function handleCollectionSelect(id: string) {
+    collectionStore.getState().setActiveCollectionId(id);
+    setCursorStack([]);
+  }
+
   function handleOlderPage() {
     if (!nextCursor) return;
     setCursorStack((stack) => [...stack, nextCursor]);
@@ -133,33 +255,58 @@ function DriveSyncLogPageContent() {
     setCursorStack((stack) => stack.slice(0, -1));
   }
 
-  // El evento más nuevo de la página. Sólo describe la ÚLTIMA corrida cuando
-  // estamos en la primera página; ver el docstring del módulo.
-  const newestEvent = cursorStack.length === 0 ? events[0] : undefined;
+  /**
+   * El evento más nuevo de la página sólo describe la ÚLTIMA corrida cuando la
+   * página es la primera de la secuencia COMPLETA: primera página Y sin filtro.
+   * Un filtro recorta el conjunto, así que su evento más nuevo puede ser de una
+   * corrida vieja, y rotularlo "Última corrida" es exactamente la mentira que
+   * el ocultamiento existe para evitar. Ver el docstring del módulo.
+   */
+  const queryIsNarrowed = fileFilter.trim() !== "" || unattributed;
+  const newestEvent =
+    cursorStack.length === 0 && !queryIsNarrowed ? events[0] : undefined;
   const eventsOfNewestRun = newestEvent
     ? events.filter((event) => event.run_id === newestEvent.run_id).length
     : 0;
 
   return (
-    <main className="flex min-h-full flex-col gap-6 p-8">
+    <main className="flex min-h-full flex-col gap-6 py-8">
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-medium text-foreground">
-            Bitácora de sincronización
+            Sincronización de documentos
           </h1>
           <p className="text-base text-foreground">
-            Qué pasó con cada archivo de Drive en {collectionName}, del más reciente al
-            más antiguo.
+            {collectionName
+              ? `Qué pasó con cada archivo de Drive en ${collectionName}, del más reciente al más antiguo.`
+              : "Qué pasó con cada archivo de Drive de una colección, del más reciente al más antiguo."}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void query.refetch()}
-          className="inline-flex items-center gap-2 rounded-md border border-input px-3 py-2 text-sm text-foreground hover:bg-muted/50 focus:outline-none focus:ring-2 focus:ring-ring"
-        >
-          <RefreshCw className="size-4" aria-hidden="true" />
-          Actualizar
-        </button>
+        <div className="flex items-center gap-3">
+          {/*
+            Con CERO vinculadas no se monta: el vacío del componente compartido
+            dice "No hay colecciones asignadas", que sería otra afirmación falsa
+            —colecciones hay, vinculadas no— y el requirement pide un mensaje que
+            lo explique, no un desplegable vacío.
+          */}
+          {collectionIds.length > 0 ? (
+            <CollectionSelector
+              collectionIds={collectionIds}
+              activeCollectionId={queryCollectionId}
+              onSelect={handleCollectionSelect}
+              collectionNames={collectionNames}
+            />
+          ) : null}
+          <button
+            type="button"
+            onClick={() => void query.refetch()}
+            disabled={!queryCollectionId}
+            className="inline-flex items-center gap-2 rounded-md border border-input px-3 py-2 text-sm text-foreground disabled:cursor-not-allowed disabled:opacity-40 hover:enabled:bg-muted/50 focus:outline-none focus:ring-2 focus:ring-ring"
+          >
+            <RefreshCw className="size-4" aria-hidden="true" />
+            Actualizar
+          </button>
+        </div>
       </div>
 
       {newestEvent ? (
@@ -183,20 +330,50 @@ function DriveSyncLogPageContent() {
         </p>
       ) : null}
 
-      <DriveSyncEventsTableSection
-        events={events}
-        collectionName={collectionName}
-        fileFilter={fileFilter}
-        onFileFilterChange={handleFileFilterChange}
-        pageSize={pageSize}
-        onPageSizeChange={handlePageSizeChange}
-        hasOlderPage={nextCursor !== null}
-        hasNewerPage={cursorStack.length > 0}
-        onOlderPage={handleOlderPage}
-        onNewerPage={handleNewerPage}
-        unattributed={unattributed}
-        onUnattributedChange={handleUnattributedChange}
-      />
+      {queryCollectionId && collectionName ? (
+        <DriveSyncEventsTableSection
+          events={events}
+          collectionName={collectionName}
+          fileFilter={fileFilter}
+          onFileFilterChange={handleFileFilterChange}
+          pageSize={pageSize}
+          onPageSizeChange={handlePageSizeChange}
+          hasOlderPage={nextCursor !== null}
+          hasNewerPage={cursorStack.length > 0}
+          onOlderPage={handleOlderPage}
+          onNewerPage={handleNewerPage}
+          unattributed={unattributed}
+          onUnattributedChange={handleUnattributedChange}
+        />
+      ) : collectionsFailed ? (
+        /*
+          EL FALLO DEL LISTADO SE ANUNCIA COMO TAL, Y NO SE PARECE A NINGUNO DE
+          LOS OTROS DOS ESTADOS. Sin leer `isError`, `data` se queda en
+          `undefined` para siempre: la lista de vinculadas queda vacía, el
+          selector no se monta, y la pantalla pedía "elegí una colección"
+          nombrando un control que no existe. El `query.isError` de abajo es el
+          de EVENTOS, y esa query está deshabilitada sin colección, así que no
+          dice una palabra de este fallo. Carga, fallo y "cero vinculadas"
+          tienen causas distintas —y sólo una se arregla reintentando—, así que
+          colapsarlos en el mismo párrafo es volver a mentir.
+        */
+        <p role="alert" className="text-base text-destructive">
+          No se pudo leer tus colecciones, así que no hay ninguna para elegir.
+        </p>
+      ) : (
+        /*
+          NO se renderiza la tabla vacía: su estado vacío dice "No hay eventos de
+          sincronización para mostrar", que es una afirmación sobre los datos y es
+          FALSA cuando lo que pasó es que no se pidió nada.
+        */
+        <p className="text-base text-muted-foreground">
+          {noCollectionIsLinked
+            ? "Ninguna de tus colecciones tiene una carpeta de Drive vinculada, así que todavía no hay nada que sincronizar."
+            : activeCollectionIsUnlinked
+              ? "La colección activa no tiene una carpeta de Drive vinculada, así que no puede tener eventos de sincronización. Elegí una de las vinculadas."
+              : "Elegí una colección para ver sus eventos de sincronización."}
+        </p>
+      )}
     </main>
   );
 }
