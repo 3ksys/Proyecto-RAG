@@ -213,10 +213,9 @@ app.include_router(
 # bitacora de sincronizacion de Drive, SOLO LECTURA. Anidada bajo la coleccion y
 # NO bare, que es la condicion bajo la cual el guardrail
 # `test_no_protected_endpoint_allows_optional_project_id` la cubre; gateada con
-# `require()` sin permiso nombrado, el mismo alcance que el listado de fuentes
-# (D12: la gestion de fuentes no tiene clave de permiso, y pedirle mas a la
-# bitacora seria mas estricto que la pantalla que ya muestra los mismos nombres
-# de archivo). Escribe el MOTOR, nunca la API.
+# `require_admin_subject()`: la coleccion en el conjunto resuelto Y el sujeto
+# Admin, el mismo gate que la pantalla de fuentes (admin-acceso-completo-y-shell
+# D2/D6). Sin permiso nombrado. Escribe el MOTOR, nunca la API.
 app.include_router(
     drive_sync_events.router,
     tags=["drive-sync-events"],

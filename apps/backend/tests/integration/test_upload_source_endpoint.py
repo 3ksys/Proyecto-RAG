@@ -779,16 +779,14 @@ async def test_a_member_with_gestionar_fuentes_propias_can_neither_overwrite_nor
        tiers left to order, so "not escalated to the DELETE tier" asserts a
        relation between two things that no longer exist.
 
-    WHAT REPLACES IT, and why it is a contrast rather than a single call: the
-    axis that survived the ladder is **named permission vs. Admin subject**.
-    Overwrite runs inside ``upload_source`` behind
-    ``require("gestionar_fuentes_propias")`` (``api/routers/sources.py:634``,
-    ``is_overwrite`` branch), while deleting a source demands
-    ``require_admin_subject()`` (``:1132``, the declared reversible hole). One
-    subject exercising BOTH is what makes the two gates distinguishable: a
-    201-only assertion stays green if deletion is silently opened to the same
-    permission, and a 403-only assertion stays green if the overwrite gate is
-    tightened to Admin.
+    WHAT IT ASSERTS NOW, and why it is still two calls: both routes are behind
+    the same gate. The overwrite runs inside ``sources.upload_source`` (its
+    ``is_overwrite`` branch) and deleting runs in ``sources.delete_source``, and
+    both declare ``require_admin_subject()``. A non-Admin subject gets 403 on
+    each, even holding ``gestionar_fuentes_propias``, which is reserved and has
+    no effect (design D7). The two calls stay because each one pins its own
+    route: asserting only one would stay green if the OTHER were reopened to
+    the platform permission.
 
     The subject is DECLARED via ``kb_access`` rather than inherited from the
     role translation - ``_legacy_access_profile`` gives an explicit profile
