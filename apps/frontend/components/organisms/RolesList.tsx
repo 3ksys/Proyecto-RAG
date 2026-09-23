@@ -30,7 +30,7 @@ export function RolesList() {
   const { data: areas, isLoading, isError } = useAreas();
 
   return (
-    <main className="flex min-h-full flex-col gap-6 p-8">
+    <main className="flex min-h-full flex-col gap-6 py-8">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-medium text-foreground">Roles y permisos</h1>

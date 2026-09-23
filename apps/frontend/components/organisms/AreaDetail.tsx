@@ -92,7 +92,7 @@ export function AreaDetail({ areaId }: AreaDetailProps) {
 
   if (isLoading) {
     return (
-      <main className="flex min-h-full flex-col gap-6 p-8">
+      <main className="flex min-h-full flex-col gap-6 py-8">
         <div className="flex items-center gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
           <Spinner label="Cargando área..." />
           <span className="text-xs text-muted-foreground">Cargando…</span>
@@ -108,7 +108,7 @@ export function AreaDetail({ areaId }: AreaDetailProps) {
   if (isError || !detail) {
     if (errorStatus === 404) {
       return (
-        <main className="flex min-h-full flex-col gap-6 p-8">
+        <main className="flex min-h-full flex-col gap-6 py-8">
           <Link href="/areas" className="text-sm text-foreground hover:underline">
             ← Volver a áreas
           </Link>
@@ -119,7 +119,7 @@ export function AreaDetail({ areaId }: AreaDetailProps) {
       );
     }
     return (
-      <main className="flex min-h-full flex-col gap-6 p-8">
+      <main className="flex min-h-full flex-col gap-6 py-8">
         <Link href="/areas" className="text-sm text-foreground hover:underline">
           ← Volver a áreas
         </Link>
@@ -136,7 +136,7 @@ export function AreaDetail({ areaId }: AreaDetailProps) {
     : null;
 
   return (
-    <main className="flex min-h-full flex-col gap-6 p-8">
+    <main className="flex min-h-full flex-col gap-6 py-8">
       <Link
         href="/areas"
         className="flex w-fit items-center gap-1 text-sm text-foreground hover:underline"

@@ -63,7 +63,7 @@ export function HomeClient() {
   ];
 
   return (
-    <div className="flex min-h-full flex-col items-center justify-center gap-10 p-8">
+    <div className="flex min-h-full flex-col items-center justify-center gap-10 py-8">
       <GreetingHeader name={name} />
       <ScopeCardList cards={cards} />
     </div>

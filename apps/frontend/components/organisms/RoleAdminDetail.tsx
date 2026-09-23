@@ -105,7 +105,7 @@ export function RoleAdminDetail() {
   const displayPermissions = pendingBodyRef.current ?? permissions ?? null;
 
   return (
-    <main className="flex min-h-full flex-col gap-6 p-8">
+    <main className="flex min-h-full flex-col gap-6 py-8">
       <Link
         href="/roles-permissions"
         className="flex w-fit items-center gap-1 text-sm text-foreground hover:underline"

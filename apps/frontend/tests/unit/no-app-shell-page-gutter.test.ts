@@ -46,6 +46,21 @@
  * reported — a guard that flagged every horizontal padding in the route group would be
  * noise, and noise gets suppressed.
  *
+ * PAGE-ROOT COMPONENTS ARE SCANNED TOO, BY DERIVATION. A page that only returns
+ * `<HomeClient />` hands its root element to a component under `components/`, so its
+ * `p-8` is invisible to a scan of `app/(app)/` — which is how the page roots of six
+ * components carried a second gutter while this guard stayed green. The set is DERIVED
+ * from the pages, not listed by hand and not taken as "all of `components/`": every
+ * `page.tsx` under `app/(app)/` whose default export returns a single `<X … />`
+ * imported from `@/components/`, looking THROUGH `<AdminSubjectGate>` (the five admin
+ * screens wrap their root in it). Scanning all of `components/` is a false positive
+ * (`SourcesFilterBar`'s search `<input>` is `h-full pl-10`, a control, not a page root).
+ * A gate child declared in the page file itself (`SourcesPageProviders`,
+ * `DriveSyncLogPageProviders`, `UsersPageContent`) is not derived: its `<main>` lives in
+ * that page file, which the route-group scan already reads. The empty-state cells of
+ * `SourcesTable`, `DriveSyncEventsTable` and `UsersTable` (`p-8` on a `<td>`) are a
+ * cell's own padding and stay unreported.
+ *
  * THE ANTI-VACUITY TEST IS NOT OPTIONAL. A scanner that recognises nothing passes
  * forever: `expect([]).toEqual([])` cannot fail. So the detector is fed the positive
  * case explicitly, and the scan is anchored on a non-zero file count and a known page
@@ -71,6 +86,36 @@ const SHELL_EXCLUSIONS = [SHELL_PATH];
 
 /** A known page in the group, used as a scope anchor. */
 const ANCHOR_PAGE = "app/(app)/sources/page.tsx";
+
+/**
+ * The page-root components the derivation MUST find — the anti-vacuity anchor of the
+ * derived half. EXACT, not "contains": a derivation that silently loses one (a page
+ * reshaped, the gate no longer seen through) leaves that component unscanned, and a
+ * new page-root component is a new surface that should be named here on purpose.
+ */
+const EXPECTED_PAGE_ROOT_COMPONENTS = [
+  "components/organisms/AreaDetail.tsx",
+  "components/organisms/AreasList.tsx",
+  "components/organisms/HomeClient.tsx",
+  "components/organisms/ProjectAssistantPanel.tsx",
+  "components/organisms/RoleAdminDetail.tsx",
+  "components/organisms/RoleAreaDetail.tsx",
+  "components/organisms/RolesList.tsx",
+];
+
+/**
+ * Empty-state cells that DO carry `p-8` and MUST NOT be reported: the negative control
+ * of the detector, and a positive control that the files still contain the token (or
+ * the "not reported" half would pass for a cell that no longer exists).
+ */
+const EMPTY_STATE_CELL_FILES = [
+  "components/molecules/SourcesTable.tsx",
+  "components/molecules/DriveSyncEventsTable.tsx",
+  "components/molecules/UsersTable.tsx",
+];
+
+/** The wrapper the admin screens put around their root (seen through by the derivation). */
+const GATE_TAG = "AdminSubjectGate";
 
 /**
  * Horizontal padding: `p-*` (all four sides), `px-*`, `pl-*`, `pr-*`, with optional
@@ -118,9 +163,13 @@ function offendingTokensInLine(line: string): string[] {
 
 /** Every `file:line (token)` horizontal gutter a page declares for itself. */
 function findOffenders(absPath: string): string[] {
-  const rel = relPath(absPath);
+  return findOffendersInSource(relPath(absPath), readFileSync(absPath, "utf-8"));
+}
+
+/** Same as `findOffenders`, over source text — so the detector test can feed it a mutant. */
+function findOffendersInSource(rel: string, source: string): string[] {
   const offenders: string[] = [];
-  const lines = scrubCommentsPreservingLines(readFileSync(absPath, "utf-8")).split("\n");
+  const lines = scrubCommentsPreservingLines(source).split("\n");
 
   lines.forEach((line, idx) => {
     for (const token of offendingTokensInLine(line)) {
@@ -131,27 +180,123 @@ function findOffenders(absPath: string): string[] {
   return offenders;
 }
 
+/** `Name -> "@/components/..."` for every named or default import from `@/components/`. */
+function componentImports(code: string): Map<string, string> {
+  const imports = new Map<string, string>();
+  for (const m of Array.from(code.matchAll(/import\s*\{([^}]*)\}\s*from\s*"(@\/components\/[^"]+)"/g))) {
+    for (const spec of m[1].split(",")) {
+      const local = spec.trim().split(/\s+as\s+/).pop();
+      if (local) imports.set(local, m[2]);
+    }
+  }
+  for (const m of Array.from(code.matchAll(/import\s+([A-Za-z_]\w*)\s+from\s*"(@\/components\/[^"]+)"/g))) {
+    imports.set(m[1], m[2]);
+  }
+  return imports;
+}
+
+const GATED_JSX_RE = new RegExp(`^<${GATE_TAG}>([\\s\\S]*)</${GATE_TAG}>$`);
+
+/**
+ * The JSX the page's default export returns, seen through `<AdminSubjectGate>`, or
+ * `null`. Covers the two shapes pages use here: `return <X … />;` and a parenthesised
+ * `return ( … );` — the first `);` closes it, which holds for page wrappers (no calls
+ * inside their returned JSX).
+ */
+function returnedJsxOfDefaultExport(code: string): string | null {
+  const start = code.search(/export default function\b/);
+  if (start < 0) return null;
+  const rest = code.slice(start);
+  const m = /\breturn\s*(?:\(([\s\S]*?)\);|(<[^;]*?);)/.exec(rest);
+  if (m === null) return null;
+  let jsx = (m[1] ?? m[2]).trim();
+  const gated = GATED_JSX_RE.exec(jsx);
+  if (gated !== null) jsx = gated[1].trim();
+  return jsx;
+}
+
+/**
+ * The component file a page hands its root element to, as a path relative to `ROOT`,
+ * or `null` when the page owns its root (a `<main>` of its own, a local component).
+ */
+function derivePageRootComponent(pageAbsPath: string): string | null {
+  const code = scrubCommentsPreservingLines(readFileSync(pageAbsPath, "utf-8"));
+  const jsx = returnedJsxOfDefaultExport(code);
+  if (jsx === null) return null;
+  const single = /^<([A-Z]\w*)\b[^<>]*\/>$/.exec(jsx);
+  if (single === null) return null;
+  const spec = componentImports(code).get(single[1]);
+  if (spec === undefined) return null;
+  return `${spec.replace(/^@\//, "")}.tsx`;
+}
+
+/** Inserts `p-8` into every page-root line of `source` — the gutter reintroduced. */
+function reintroduceGutter(source: string): { mutant: string; injected: number } {
+  let injected = 0;
+  const mutant = source
+    .split("\n")
+    .map((line) => {
+      const isPageRoot = line.includes("<main") || ROOT_SHAPE_RE.test(line);
+      if (!isPageRoot || !line.includes('className="')) return line;
+      injected += 1;
+      return line.replace('className="', 'className="p-8 ');
+    })
+    .join("\n");
+  return { mutant, injected };
+}
+
 describe("no-app-shell-page-gutter — the content gutter is declared exactly once", () => {
   let scannedFiles: string[];
   let scannedRelPaths: string[];
+  let pageRootComponents: string[];
 
   beforeAll(() => {
     scannedFiles = collectFilesByExtensions(APP_GROUP_DIR, [".tsx"]).filter(
       (absPath) => !SHELL_EXCLUSIONS.includes(relPath(absPath))
     );
     scannedRelPaths = scannedFiles.map(relPath);
+    const derived = scannedFiles
+      .filter((absPath) => absPath.endsWith("page.tsx"))
+      .map(derivePageRootComponent)
+      .filter((rel): rel is string => rel !== null);
+    pageRootComponents = Array.from(new Set(derived)).sort();
   });
 
-  it("test_no_app_shell_page_declares_its_own_horizontal_gutter: no page root under app/(app)/ declares p-* / px-* / pl-* / pr-*; the shell owns the 24px side gutter", () => {
-    const offenders = scannedFiles.flatMap(findOffenders);
+  it("test_no_app_shell_page_declares_its_own_horizontal_gutter: no page root under app/(app)/ and no page-root component derived from those pages declares p-* / px-* / pl-* / pr-*; the shell owns the 24px side gutter", () => {
+    const offenders = [
+      ...scannedFiles.flatMap(findOffenders),
+      ...pageRootComponents.map((rel) => resolve(ROOT, rel)).flatMap(findOffenders),
+    ];
 
     // Anchors. Without them a scan root that silently resolved to nothing (a renamed
     // route group, an `EXCLUDED_DIRS` regression) would leave `offenders` permanently
     // empty and reduce this to an un-failable `expect([]).toEqual([])`.
     expect(scannedFiles.length).toBeGreaterThan(0);
     expect(scannedRelPaths).toContain(ANCHOR_PAGE);
+    // The derived half has its own anchor: the derivation MUST find exactly these,
+    // including the five seen through `<AdminSubjectGate>`.
+    expect(pageRootComponents).toEqual(EXPECTED_PAGE_ROOT_COMPONENTS);
 
     expect(offenders).toEqual([]);
+  });
+
+  it("test_gutter_detector_catches_a_page_root_component_that_redeclares_the_gutter: p-8 reintroduced in the root of each derived page-root component is reported, and the p-8 of an empty-state table cell is not", () => {
+    expect(pageRootComponents).toEqual(EXPECTED_PAGE_ROOT_COMPONENTS);
+
+    for (const rel of pageRootComponents) {
+      const { mutant, injected } = reintroduceGutter(readFileSync(resolve(ROOT, rel), "utf-8"));
+      // Each component MUST have a recognisable root, or the injection proves nothing.
+      expect(injected, rel).toBeGreaterThan(0);
+      const reported = findOffendersInSource(rel, mutant).filter((o) => o.endsWith("(p-8)"));
+      expect(reported, rel).toHaveLength(injected);
+    }
+
+    for (const rel of EMPTY_STATE_CELL_FILES) {
+      const source = readFileSync(resolve(ROOT, rel), "utf-8");
+      // Positive control: the cell still carries the token this asserts is ignored.
+      expect(source, rel).toMatch(/className="p-8 text-center/);
+      expect(findOffendersInSource(rel, source), rel).toEqual([]);
+    }
   });
 
   it("test_gutter_detector_catches_the_positive_case: the scanner recognises a page root that re-declares the gutter, and stays silent on vertical-only padding and on a control's own padding", () => {
