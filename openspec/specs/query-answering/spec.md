@@ -250,7 +250,7 @@ case, invocar el grafo o ejecutar cualquier SQL de negocio. El orden MUST ser:
    armar ningún GUC derivado del eje de colecciones del token: ese tercer GUC se retiró en PR2b
    (unidad 2b.4) por decorativo —ninguna política lo leía— y dos guards vigentes fallan si vuelve
    (`test_set_tenant_guc_sets_current_user_id_as_set_local`,
-   `tests/unit/test_require_dependency.py:1130`;
+   `tests/unit/test_require_dependency.py:1314`;
    `test_conversation_handlers_set_guc_before_any_conversation_sql`,
    `tests/unit/test_conversations_endpoint.py:1023`).
 5. Instanciar los adaptadores por-request sobre esa conexión: `PgVectorRetrievalAdapter(conn)`, el
@@ -391,7 +391,7 @@ lo impide.
   como parámetro ligado
 - **AND** (negativo) ninguna de las dos nombra el GUC de colecciones retirado en PR2b
 - _Verificación pytest:_ `test_set_tenant_guc_sets_current_user_id_as_set_local`
-  (`tests/unit/test_require_dependency.py:1130`) y
+  (`tests/unit/test_require_dependency.py:1314`) y
   `test_conversation_handlers_set_guc_before_any_conversation_sql`
   (`tests/unit/test_conversations_endpoint.py:1023`) — los dos EXISTENTES y verdes; MUST NOT
   relajarse ni borrarse
@@ -521,7 +521,7 @@ así que MUST escribirse en el mismo commit.
 - **WHEN** corre el guardrail
 - **THEN** recorre un conjunto **no vacío** (al menos `POST /query`)
 - **AND** cada una declara su scope en el request o está en una lista razonada de excepciones
-- _Verificación pytest:_ `test_require_scope_routes_declare_a_scope_or_are_allowlisted` (`tests/unit/test_require_dependency.py:1908`) — test EXISTENTE
+- _Verificación pytest:_ `test_require_scope_routes_declare_a_scope_or_are_allowlisted` (`tests/unit/test_require_dependency.py:2092`) — test EXISTENTE
 
 #### Scenario: el guardrail de require() sigue verde sin modificarse
 

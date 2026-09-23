@@ -865,8 +865,10 @@ def _is_protected(route: Any) -> bool:
     REAL es 'una de las CUATRO decisiones de autorizacion', ninguna obligatoria
     por si sola.
 
-    PR2b agrego la tercera, ``require_admin_subject()``, para los 3 endpoints
-    que ningun ``permission_key`` del requerimiento cubre. PR3c agrega la
+    PR2b agrego la tercera, ``require_admin_subject()``, para los endpoints
+    que ningun ``permission_key`` del requerimiento cubre;
+    admin-acceso-completo-y-shell la extendio a las superficies de fuentes y
+    de bitacora, y hoy la usan 8 (ver su docstring en ``rbac.py``). PR3c agrega la
     cuarta, ``require_scope()``, para los endpoints cuyo eje es el SCOPE de
     consulta (un area, o General) y no una coleccion escalar. El invariante NO
     se debilita —sigue prohibiendo que un endpoint protegido no use NINGUNA— y
@@ -965,74 +967,73 @@ def _requires_collection_id(route: Any) -> bool:
 
 def test_no_protected_endpoint_allows_optional_project_id() -> None:
     """GUARDRAIL (design §3, §7 S3 + B3.2/S3 review): TODO endpoint protegido
-    por ``require()`` **o** ``require_org()`` DEBE tener una decisión de
-    autorización real. Los protegidos por ``require()`` además DEBEN exigir
-    collection_id — como path param (/collections/{collection_id}/...) o como campo
-    REQUERIDO de su body model. Los protegidos por ``require_org()`` NUNCA
-    necesitan collection_id — es exactamente lo que los distingue.
+    por una factory que autoriza sobre UNA coleccion --``require()`` o
+    ``require_admin_subject()``-- DEBE exigir collection_id, como path param
+    (/collections/{collection_id}/...) o como campo REQUERIDO de su body
+    model. ``require_org()`` y ``require_scope()`` NUNCA necesitan
+    collection_id: su eje es la organizacion o el scope de consulta, y eso es
+    exactamente lo que los distingue.
 
     POR QUÉ existe este guardrail (decisión B del review B3.2, generalizada
     en S3): require()._dep autorizaba SÓLO cuando _resolve_collection_id
     devolvía un valor; si devolvía None, retornaba claims SIN llamar
     rbac.authorize (el handler correría sin RBAC = fail-open). S3 cerró esa
-    rama en la propia función (5.1/5.2) — este guardrail sigue existiendo
-    como defensa en profundidad.
+    rama en ``require()``, y ``require_admin_subject()`` la cierra igual
+    (``collection_id is None`` -> 403). Este guardrail es la defensa en
+    profundidad: una ruta de coleccion sin collection_id obligatorio vive de
+    que esa rama siga cerrada.
 
-    LO QUE ESTE TEST **NO** VERIFICA, dicho explícitamente porque su versión
-    anterior afirmaba lo contrario: NO verifica el invariante más amplio de
-    "todo endpoint protegido usa require() o require_org()". No puede.
-    Deriva ``protected`` de ``_is_protected``, o sea de la propiedad misma
-    que después chequea, así que un endpoint que no use ninguno de los dos
-    queda FUERA del conjunto escaneado en vez de aparecer como ofensor. Ese
-    invariante lo verifica ``test_every_route_carries_an_authorization_decision``,
-    que recorre en la dirección opuesta: todas las rutas menos una lista de
-    excepciones razonada.
+    POR QUÉ CUBRE ``require_admin_subject()`` (corrección post-4R de
+    admin-acceso-completo-y-shell, READABILITY-002): ``require()`` se quedó sin
+    llamadores de producción cuando las rutas de fuentes y la bitácora pasaron
+    a ``require_admin_subject()``. Escaneando solo ``require()``, este test
+    corría sobre CERO rutas y pasaba igual. Por eso el conteo mínimo se ancla
+    sobre el SUBCONJUNTO que se verifica, no sobre el total de protegidas: un
+    total grande con un subconjunto vacío es exactamente la forma en que este
+    test ya estuvo verde sin verificar nada.
 
-    Traza a: design §3 ("422 antes que RBAC"), design §7 S3 (generalización
-    del guardrail), review adversarial B3.2 (fail-open latente de require
-    cuando collection_id is None).
+    LO QUE ESTE TEST **NO** VERIFICA: el invariante más amplio de "todo
+    endpoint protegido usa alguna de las cuatro factories". No puede: deriva
+    ``protected`` de ``_is_protected``, o sea de la propiedad misma, así que
+    un endpoint que no use ninguna queda FUERA del conjunto escaneado en vez
+    de aparecer como ofensor. Ese invariante lo verifica
+    ``test_every_route_carries_an_authorization_decision``.
 
-    POR QUÉ ESTO NO QUEDÓ VACUO TRAS EL RENAME (ADR-040 rename-restante,
-    task 3.7): ``_requires_collection_id`` (antes ``_requires_project_id``)
-    busca literalmente el segmento ``{collection_id}`` y el campo de body
-    ``collection_id``. Si solo se hubiera renombrado la ruta/el campo real
-    dejando esta función buscando el string viejo ``project_id``, CADA
-    endpoint protegido por ``require()`` habria empezado a aparecer en
-    ``offenders`` — no vacuidad silenciosa, sino un rojo masivo y espurio que
-    habria escondido el fallo real detras de ruido. Lo que sí seria vacuo es
-    que la funcion buscara el string CORRECTO pero contra un conjunto de rutas
-    vacio; la aserción de no-vacuidad de arriba (``len(protected) >= 14``)
-    es la que cierra esa puerta.
+    ``_requires_collection_id`` busca literalmente el segmento
+    ``{collection_id}`` y el campo de body ``collection_id`` (ADR-040
+    rename-restante, task 3.7).
+
+    Traza a: design §7 S3 (generalización del guardrail), review adversarial
+    B3.2 (fail-open latente de require cuando collection_id is None).
     """
     from fastapi.routing import APIRoute
 
     from mobeats_kb.api.main import app
 
     protected = [r for r in app.routes if isinstance(r, APIRoute) and _is_protected(r)]
+    collection_scoped = [r for r in protected if _uses_require(r) or _uses_require_admin_subject(r)]
 
-    # Sanity: the introspection MUST find the protected endpoints, otherwise the
-    # guardrail would pass vacuously (false green) if require()/require_org()
-    # detection broke. 14 = the 12 pre-S3 require()-protected endpoints
-    # (sources x4, query, conversations x4, generate, validate) plus the 2
-    # require_org()-protected endpoints S3 adds (GET /users, POST /users).
-    # GET /users/directory and GET /me are deliberately NOT in this count —
-    # both authorize with plain Depends(get_current_claims), by design (§7 S3b).
-    assert len(protected) >= 14, (
-        f"Guardrail introspection found only {len(protected)} protected routes; "
-        "expected >= 14 (sources, query, conversations, generate, validate, "
-        "GET /users, POST /users). The require()/require_org() detection is "
-        "broken — fix the guardrail before trusting it."
+    # No-vacuidad, anclada en el SUBCONJUNTO verificado. 8 = las rutas de
+    # ``require_admin_subject()``: las seis de fuentes y bitácora (GET/POST
+    # /sources, POST /sources/upload, GET /sources/formats, DELETE
+    # /sources/{id}, GET /drive-sync-events) y las dos del hueco declarado
+    # (POST /documents/generate, POST /validate/test-case). ``require()`` no
+    # tiene llamadores hoy y no aporta ninguna.
+    assert len(collection_scoped) >= 8, (
+        f"Guardrail found only {len(collection_scoped)} collection-scoped protected routes "
+        "(require() or require_admin_subject()); expected >= 8 (the sources surface, the "
+        "drive-sync log, /documents/generate, /validate/test-case). Either the detection "
+        "is broken or routes moved to another factory — fix the guardrail before trusting it."
     )
 
-    require_protected = [r for r in protected if _uses_require(r)]
-    offenders = [r.path for r in require_protected if not _requires_collection_id(r)]
+    offenders = [r.path for r in collection_scoped if not _requires_collection_id(r)]
     assert not offenders, (
-        "FAIL-OPEN RISK (design §3): these endpoints are protected by require(permission) "
-        f"but do NOT require a collection_id (path param or required body field): {offenders}. "
-        "require() would previously return claims WITHOUT authorizing when collection_id "
-        "resolved to None (now closed, 5.1/5.2) — but an endpoint like this still needs "
-        "either a real collection_id or require_org() instead. Make collection_id mandatory "
-        "(path param or required body field), or switch to require_org()."
+        "FAIL-OPEN RISK (design §3): these endpoints authorize against ONE collection "
+        "(require() or require_admin_subject()) but do NOT require a collection_id "
+        f"(path param or required body field): {offenders}. Both factories reject a "
+        "missing collection_id today, but a route like this lives on that branch staying "
+        "closed. Make collection_id mandatory (path param or required body field), or "
+        "switch to require_org()/require_scope() if the route's axis is not a collection."
     )
 
 
@@ -1105,9 +1106,10 @@ def test_guard_accepts_require_org_as_valid_authorization_decision() -> None:
     An ad hoc endpoint protected ONLY by ``require_org()`` — no
     ``{collection_id}`` path param, no ``collection_id`` body field, nothing —
     MUST be recognized by the guardrail's introspection as PROTECTED, and
-    MUST NOT be flagged as a fail-open offender: require() and require_org()
-    are the two valid authorization decisions, and only require()-protected
-    routes are held to the collection_id requirement.
+    MUST NOT be flagged as a fail-open offender: require_org() is one of the
+    four valid authorization decisions, and only the collection-scoped ones
+    (require() and require_admin_subject()) are held to the collection_id
+    requirement.
     """
     from fastapi.routing import APIRoute
 
@@ -1130,10 +1132,12 @@ def test_guard_accepts_require_org_as_valid_authorization_decision() -> None:
     assert _is_protected(route), (
         "the guardian must recognize require_org() as protected, not flag it as a bypass"
     )
-    # And the collection_id requirement — which DOES apply to require()-protected
-    # routes — must never be evaluated against a require_org() route.
+    # And the collection_id requirement — which DOES apply to require() and
+    # require_admin_subject() routes — must never be evaluated against a
+    # require_org() route. Same filter as the guardrail above.
+    collection_scoped = _uses_require(route) or _uses_require_admin_subject(route)
     require_protected_offenders = (
-        [route.path] if _uses_require(route) and not _requires_collection_id(route) else []
+        [route.path] if collection_scoped and not _requires_collection_id(route) else []
     )
     assert require_protected_offenders == [], (
         "a require_org()-protected route must never be flagged as a collection_id offender"
