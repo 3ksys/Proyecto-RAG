@@ -9,6 +9,7 @@ import { SourcesFilterBar } from "@/components/molecules/SourcesFilterBar";
 import { SourcesTableSection } from "@/components/molecules/SourcesTableSection";
 import { SourcesPanel } from "@/components/organisms/SourcesPanel";
 import { NewAreaSourceModal } from "@/components/organisms/NewAreaSourceModal";
+import { AdminSubjectGate } from "@/components/organisms/AdminSubjectGate";
 import { DEFAULT_PAGE_SIZE } from "@/lib/pagination";
 import { DEFAULT_SOURCES_VIEW, type SourcesViewState } from "@/lib/sourcesView";
 
@@ -83,8 +84,23 @@ import { DEFAULT_SOURCES_VIEW, type SourcesViewState } from "@/lib/sourcesView";
  * `SourceType` quedan RETENIDOS en el codigo (los nombran ocho
  * capabilities vivas) pero SIN PUNTO DE ENTRADA en ninguna pantalla
  * durante este ciclo — ver el delta de `sources-management`.
+ *
+ * SOLO EL SUJETO ADMIN (admin-acceso-completo-y-shell, D10): la página envuelve
+ * TODO su contenido en `AdminSubjectGate`, incluido el `QueryClientProvider`.
+ * Para un sujeto que no es Admin no existe ningún observer —ni `useCollections`,
+ * ni `SourcesPanel`, ni `/formats`—, así que no sale ninguna petición, tampoco
+ * mientras la identidad no resolvió
+ * (`sources-management §la-pantalla-de-gestion-de-fuentes-es-solo-del-admin`).
  */
 export default function SourcesPage() {
+  return (
+    <AdminSubjectGate>
+      <SourcesPageProviders />
+    </AdminSubjectGate>
+  );
+}
+
+function SourcesPageProviders() {
   const queryClientRef = useRef<QueryClient | null>(null);
   if (!queryClientRef.current) {
     queryClientRef.current = new QueryClient({

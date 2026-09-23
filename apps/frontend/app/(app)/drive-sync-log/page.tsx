@@ -12,6 +12,7 @@ import {
 import { CollectionSelector } from "@/components/molecules/CollectionSelector";
 import { DriveSyncEventsTableSection } from "@/components/molecules/DriveSyncEventsTableSection";
 import { formatEventMoment } from "@/components/molecules/DriveSyncEventsTable";
+import { AdminSubjectGate } from "@/components/organisms/AdminSubjectGate";
 
 /**
  * Bitácora de sincronización de Drive — pantalla hermana de `/sources` (D7).
@@ -104,9 +105,23 @@ import { formatEventMoment } from "@/components/molecules/DriveSyncEventsTable";
  *
  * Spec: `la-pantalla-es-una-sola-tabla-de-eventos-de-archivo`,
  *       `la-frescura-es-por-polling-o-boton-nunca-por-navegacion-ni-onSuccess`,
- *       `la-pantalla-cumple-los-guards-transversales-del-frontend`.
+ *       `la-pantalla-cumple-los-guards-transversales-del-frontend`,
+ *       `la-pantalla-de-sincronizacion-es-solo-del-admin`.
+ *
+ * SOLO EL SUJETO ADMIN (admin-acceso-completo-y-shell, D10): `AdminSubjectGate`
+ * envuelve el `QueryClientProvider` entero. Para un sujeto que no es Admin no se
+ * monta `useDriveSyncEvents`: ni consulta inicial, ni polling, ni botón
+ * "Actualizar". Suma a la guarda "hay colección", no la reemplaza.
  */
 export default function DriveSyncLogPage() {
+  return (
+    <AdminSubjectGate>
+      <DriveSyncLogPageProviders />
+    </AdminSubjectGate>
+  );
+}
+
+function DriveSyncLogPageProviders() {
   const queryClientRef = useRef<QueryClient | null>(null);
   if (!queryClientRef.current) {
     queryClientRef.current = new QueryClient();

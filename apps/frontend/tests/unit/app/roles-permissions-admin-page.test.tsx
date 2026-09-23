@@ -5,7 +5,11 @@
  * Same risk and same fix as `roles-permissions-area-page.test.tsx`: the
  * backend already authorizes writes with `configurar_roles_y_permisos`
  * (`roles_permissions.py`), but a non-Admin who navigates here directly hit an
- * unhandled crash rather than a message. Gated with the same permission.
+ * unhandled crash rather than a message.
+ *
+ * admin-acceso-completo-y-shell (D10): gated by `AdminSubjectGate` (subject shape)
+ * instead of `canDo("configurar_roles_y_permisos")` — see the header of
+ * `roles-permissions-area-page.test.tsx` for why no reachable case is lost.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -42,7 +46,7 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-describe("RoleAdminDetailPage — client-side navigation gate", () => {
+describe("RoleAdminDetailPage — client-side navigation gate (Admin subject)", () => {
   it("test_role_admin_detail_page_renders_the_screen_when_permitted", () => {
     mockClaims({ admin_permissions: ["configurar_roles_y_permisos"] });
 
@@ -51,12 +55,23 @@ describe("RoleAdminDetailPage — client-side navigation gate", () => {
     expect(screen.getByTestId("role-admin-detail")).toBeInTheDocument();
   });
 
-  it("test_role_admin_detail_page_shows_a_permission_message_instead_of_crashing_without_the_permission", () => {
-    mockClaims({ admin_permissions: [] });
+  it("test_role_admin_detail_page_shows_access_denied_to_a_non_admin_subject", () => {
+    // A member with EVERY platform permission: the gate is the subject shape.
+    mockClaims({
+      is_admin: false,
+      admin_permissions: [],
+      platform_permissions: [
+        "crear_proyectos",
+        "compartir_conversaciones",
+        "gestionar_fuentes_propias",
+        "marcar_no_relevante",
+        "ver_consumo",
+      ],
+    });
 
     render(<RoleAdminDetailPage />);
 
     expect(screen.queryByTestId("role-admin-detail")).not.toBeInTheDocument();
-    expect(screen.getByText(/no tenés permisos/i)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/no tenés permisos/i);
   });
 });

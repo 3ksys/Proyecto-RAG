@@ -10,6 +10,7 @@ import { UsersFilterBar } from "@/components/molecules/UsersFilterBar";
 import { NewUserModal } from "@/components/organisms/NewUserModal";
 import { EditUserModal } from "@/components/organisms/EditUserModal";
 import { UsersTableSection } from "@/components/molecules/UsersTableSection";
+import { AdminSubjectGate } from "@/components/organisms/AdminSubjectGate";
 import { subjectFilterOptions } from "@/lib/users/userSubject";
 import { toSubjectPayload } from "@/lib/users/memberSubjectDraft";
 import type { SubjectFilterValue } from "@/lib/users/userSubject";
@@ -59,10 +60,14 @@ import type { CreateUserFormInput, UserRecord, AssignSubjectTarget } from "@/typ
  *   - loading: `useUsers().isLoading` -> a `Spinner` (role="status"), no
  *     table, no empty-state row (avoids a false "no hay usuarios" flash
  *     before the real answer arrives).
- *   - 403 (a non-admin caller): `GET /me` (`types/api.ts`'s `MeResponse`)
- *     exposes only PROJECT-scoped roles today, never an org-scoped one, so
- *     this page has NO client-side signal to hide itself in advance — the
- *     403 is relayed by `useUsers` and rendered here as an explicit
+ *   - non-Admin subject: never reaches this body. `UsersPage` wraps it in
+ *     `AdminSubjectGate` (admin-acceso-completo-y-shell, D10), keyed on
+ *     `claims.is_admin` from `GET /me`, so a member sees the access-denied
+ *     notice and `useUsers`/`useAreas` are never called. (This header used to
+ *     say `/me` offered no client-side signal; `is_admin` is that signal.)
+ *   - 403 (an Admin WITHOUT `crear_editar_desactivar_usuarios`): the gate
+ *     decides who enters, the permission what they can do inside, so this
+ *     is still relayed by `useUsers` and rendered here as an explicit
  *     "no tenés permisos" message instead of a broken/empty table.
  *   - any other fetch error (network, 500, timeout): a generic retry
  *     message — distinct copy from the 403 case, because "you don't have
@@ -89,9 +94,18 @@ import type { CreateUserFormInput, UserRecord, AssignSubjectTarget } from "@/typ
  * "batch #5 (routes do not exist yet)" — wiring `/users` into the
  * menu/sidebar remains a follow-up decision left to the maintainer.
  *
- * Spec requirement: design.md §7 S3/S3b (identity-authz-and-areas).
+ * Spec requirement: design.md §7 S3/S3b (identity-authz-and-areas);
+ * `frontend-app-shell §las-pantallas-de-administracion-son-solo-del-admin`.
  */
 export default function UsersPage() {
+  return (
+    <AdminSubjectGate>
+      <UsersPageContent />
+    </AdminSubjectGate>
+  );
+}
+
+function UsersPageContent() {
   const { data: users, isLoading, isError, error } = useUsers();
   const areasQuery = useAreas();
   const createUserMutation = useCreateUser();

@@ -16,6 +16,13 @@
  * 403 from `GET /users` (no client-side pre-check exists — `GET /me` does not
  * expose an org-scoped role) and must see a message, not a broken table or a
  * silent empty list.
+ *
+ * admin-acceso-completo-y-shell (D10): the page is now wrapped in `AdminSubjectGate`,
+ * so EVERY test here renders as the Admin subject — with member claims they would
+ * measure the gate, not the page (`frontend-app-shell
+ * §las-pantallas-de-administracion-son-solo-del-admin`). The 403 test keeps its
+ * meaning: an Admin WITHOUT `crear_editar_desactivar_usuarios` still takes the
+ * backend's 403 and sees the page's own notice.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -32,7 +39,8 @@ import { useUsers } from "@/lib/api/useUsers";
 import { useCreateUser } from "@/lib/api/useCreateUser";
 import { useAreas } from "@/lib/api/useAreas";
 import { useAssignUserSubject } from "@/lib/api/useAssignUserSubject";
-import type { Area, UserSubject } from "@/types/api";
+import { authStore } from "@/stores/authStore";
+import type { Area, Claims, UserSubject } from "@/types/api";
 import type { UserRecord } from "@/types/users";
 
 const EMPTY_SUBJECT: UserSubject = {
@@ -148,9 +156,48 @@ function setupMocks(overrides?: {
   } as unknown as ReturnType<typeof useAssignUserSubject>);
 }
 
+const BASE_CLAIMS: Claims = { sub: "u-1", org_id: "org-1", jti: "jti-1", exp: 9999999999 };
+
+function signInAs(claims: Claims) {
+  authStore.setState({ accessToken: "tok", status: "authed", claims });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   setupMocks();
+  signInAs({
+    ...BASE_CLAIMS,
+    is_admin: true,
+    admin_permissions: ["crear_editar_desactivar_usuarios", "asignar_area_subarea_nivel"],
+  });
+});
+
+describe("UsersPage — only the Admin subject enters", () => {
+  it("test_users_page_denies_a_member_without_requesting_users", () => {
+    signInAs({
+      ...BASE_CLAIMS,
+      is_admin: false,
+      platform_permissions: [
+        "crear_proyectos",
+        "compartir_conversaciones",
+        "gestionar_fuentes_propias",
+        "marcar_no_relevante",
+        "ver_consumo",
+      ],
+    });
+    render(<UsersPage />);
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/No tenés permisos para ver esta sección/);
+    expect(screen.queryByRole("heading", { name: "Usuarios" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Nuevo usuario" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("columnheader")).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    // Today the page fired `useUsers` and `useAreas` and only THEN showed the notice.
+    expect(mockUseUsers).not.toHaveBeenCalled();
+    expect(mockUseAreas).not.toHaveBeenCalled();
+    expect(mockUseCreateUser).not.toHaveBeenCalled();
+    expect(mockUseAssignUserSubject).not.toHaveBeenCalled();
+  });
 });
 
 describe("UsersPage — composition", () => {
@@ -265,6 +312,10 @@ describe("UsersPage — loading state", () => {
 
 describe("UsersPage — 403 (non-admin) renders a permission message, not a broken table", () => {
   it("test_users_page_403_renders_a_forbidden_message_and_no_table", () => {
+    // The Admin subject WITHOUT `crear_editar_desactivar_usuarios`: the gate lets it
+    // in, and `GET /users` (`require_org`) answers 403. With member claims this test
+    // would measure the gate instead of the 403 handling.
+    signInAs({ ...BASE_CLAIMS, is_admin: true, admin_permissions: ["configurar_roles_y_permisos"] });
     setupMocks({ isError: true, errorStatus: 403 });
     render(<UsersPage />);
 

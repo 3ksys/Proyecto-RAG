@@ -30,7 +30,11 @@ vi.mock("@/lib/auth/useAuth", () => ({ useAuth: vi.fn() }));
 vi.mock("@/lib/api/useCollections", () => ({ useCollections: vi.fn() }));
 vi.mock("@/lib/api/useSources", () => ({ useSources: vi.fn() }));
 vi.mock("@/lib/api/useDeleteSource", () => ({ useDeleteSource: vi.fn() }));
-vi.mock("@/lib/auth/useCan", () => ({
+vi.mock("@/lib/auth/useCan", async () => ({
+  // The pure functions stay REAL: `AdminSubjectGate` (admin-acceso-completo-y-shell,
+  // D10) decides with `isAdminSubject(claims)` over the claims `useAuth` returns, so a
+  // doubled `isAdminSubject` would test the double, not the gate.
+  ...(await vi.importActual<typeof import("@/lib/auth/useCan")>("@/lib/auth/useCan")),
   useCan: vi.fn(),
   // PR2b: `SourcesPanel` (montado por esta pagina) lee
   // `useIsAdminSubject` para el borrado. Sin exportarlo, vitest falla al
@@ -64,7 +68,7 @@ import { useUploadSource } from "@/lib/api/useUploadSource";
 import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
 import { useAreas } from "@/lib/api/useAreas";
 import { useAreaDetail } from "@/lib/api/useAreaDetail";
-import type { CollectionInfo, SourceSummary } from "@/types/api";
+import type { Claims, CollectionInfo, SourceSummary } from "@/types/api";
 
 const mockUseAuth = vi.mocked(useAuth);
 const mockUseActiveCollectionId = vi.mocked(useActiveCollectionId);
@@ -102,19 +106,40 @@ function buildSource(overrides: Partial<SourceSummary> = {}): SourceSummary {
   };
 }
 
+const BASE_CLAIMS: Claims = { sub: "u-1", org_id: "org-1", jti: "jti-1", exp: 9999999999 };
+
+/** The Admin subject: it never holds platform permissions (`access_resolution.py`). */
+const ADMIN_CLAIMS: Claims = { ...BASE_CLAIMS, is_admin: true, admin_permissions: [] };
+
+/**
+ * A Área+Nivel member with EVERY platform permission granted: a gate keyed on
+ * `gestionar_fuentes_propias` would let this subject through, the subject gate MUST NOT.
+ */
+const MEMBER_WITH_EVERY_PLATFORM_PERMISSION: Claims = {
+  ...BASE_CLAIMS,
+  is_admin: false,
+  platform_permissions: [
+    "crear_proyectos",
+    "compartir_conversaciones",
+    "gestionar_fuentes_propias",
+    "marcar_no_relevante",
+    "ver_consumo",
+  ],
+};
+
 function setupMocks(overrides?: {
   sources?: SourceSummary[];
   canDelete?: boolean;
   activeCollectionId?: string | null;
   collections?: CollectionInfo[];
+  claims?: Claims | null;
 }) {
   mockUseAuth.mockReturnValue({
-    claims: {
-      sub: "u-1",
-      org_id: "org-1",
-      jti: "jti-1",
-      exp: 9999999999,
-    },
+    // admin-acceso-completo-y-shell: every scenario that renders `/sources` runs as the
+    // ADMIN SUBJECT (`sources-management §la-pantalla-de-gestion-de-fuentes-es-solo-del-admin`,
+    // "precedencia"). With member claims these tests would measure the access-denied
+    // notice instead of their own contract.
+    claims: overrides?.claims === undefined ? ADMIN_CLAIMS : overrides.claims,
     isAuthed: true,
     status: "authed",
     login: vi.fn(),
@@ -199,6 +224,51 @@ describe("SourcesPage — title and layout", () => {
     expect(
       screen.getByText("Consultá qué documentos están disponibles y agregá nuevos.")
     ).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// admin-acceso-completo-y-shell — `/sources` is only the Admin's
+// (`sources-management §la-pantalla-de-gestion-de-fuentes-es-solo-del-admin`).
+//
+// "No request" is asserted at the only seam this test owns: the data hooks are never
+// CALLED, so no observer exists and no query key can be enabled. The positive control
+// (the Admin DOES call them) keeps the negative from passing on a page that never
+// fetches anything.
+// ---------------------------------------------------------------------------
+
+describe("SourcesPage — only the Admin subject reaches the sources surface", () => {
+  it("test_sources_page_denies_a_member_without_requesting_the_sources_surface", () => {
+    setupMocks({ claims: MEMBER_WITH_EVERY_PLATFORM_PERMISSION });
+    render(<SourcesPage />);
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/No tenés permisos para ver esta sección/);
+    expect(screen.queryByRole("heading", { name: "Gestión de fuentes" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/seleccionar colección/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Nueva fuente" })).not.toBeInTheDocument();
+
+    expect(mockUseCollections).not.toHaveBeenCalled();
+    expect(mockUseSources).not.toHaveBeenCalled();
+    expect(mockUseSupportedFormats).not.toHaveBeenCalled();
+  });
+
+  it("test_sources_page_requests_nothing_before_the_subject_resolves", () => {
+    setupMocks({ claims: null });
+    const { container } = render(<SourcesPage />);
+
+    expect(container).toBeEmptyDOMElement();
+    expect(mockUseCollections).not.toHaveBeenCalled();
+    expect(mockUseSources).not.toHaveBeenCalled();
+    expect(mockUseSupportedFormats).not.toHaveBeenCalled();
+  });
+
+  it("test_sources_page_admin_subject_reaches_the_sources_surface: positive control of the two above", () => {
+    render(<SourcesPage />);
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(mockUseCollections).toHaveBeenCalled();
+    expect(mockUseSources).toHaveBeenCalled();
   });
 });
 

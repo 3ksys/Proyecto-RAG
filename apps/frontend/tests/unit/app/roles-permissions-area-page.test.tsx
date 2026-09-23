@@ -10,9 +10,12 @@
  * gate is the client-side navigation half UserMenuClient's own gate does not
  * cover (the menu entry can be hidden and this route reached anyway, by URL).
  *
- * Gated with `configurar_roles_y_permisos` — the exact permission the backend
- * endpoint requires, so the client gate can never be stricter or looser than
- * the authority it mirrors.
+ * admin-acceso-completo-y-shell (D10): the gate is now `AdminSubjectGate`, keyed on
+ * the SUBJECT SHAPE, not `canDo("configurar_roles_y_permisos")`. No reachable case is
+ * lost: admin permissions are grantable only to the Admin subject and
+ * `configurar_roles_y_permisos` is the Admin's non-removable minimum, so both
+ * conditions coincide in every real state — and one mechanism cannot diverge from
+ * itself (`frontend-app-shell §las-pantallas-de-administracion-son-solo-del-admin`).
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -49,7 +52,7 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-describe("RoleAreaDetailPage — client-side navigation gate", () => {
+describe("RoleAreaDetailPage — client-side navigation gate (Admin subject)", () => {
   it("test_role_area_detail_page_renders_the_screen_when_permitted", () => {
     mockClaims({ admin_permissions: ["configurar_roles_y_permisos"] });
 
@@ -58,12 +61,23 @@ describe("RoleAreaDetailPage — client-side navigation gate", () => {
     expect(screen.getByTestId("role-area-detail")).toBeInTheDocument();
   });
 
-  it("test_role_area_detail_page_shows_a_permission_message_instead_of_crashing_without_the_permission", () => {
-    mockClaims({ admin_permissions: [] });
+  it("test_role_area_detail_page_shows_access_denied_to_a_non_admin_subject", () => {
+    // A member with EVERY platform permission: the gate is the subject shape.
+    mockClaims({
+      is_admin: false,
+      admin_permissions: [],
+      platform_permissions: [
+        "crear_proyectos",
+        "compartir_conversaciones",
+        "gestionar_fuentes_propias",
+        "marcar_no_relevante",
+        "ver_consumo",
+      ],
+    });
 
     render(<RoleAreaDetailPage params={{ areaId: "a-1" }} />);
 
     expect(screen.queryByTestId("role-area-detail")).not.toBeInTheDocument();
-    expect(screen.getByText(/no tenés permisos/i)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/no tenés permisos/i);
   });
 });

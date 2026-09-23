@@ -1,8 +1,7 @@
 "use client";
 
 import { RoleAreaDetail } from "@/components/organisms/RoleAreaDetail";
-import { useAuth } from "@/lib/auth/useAuth";
-import { canDo } from "@/lib/auth/useCan";
+import { AdminSubjectGate } from "@/components/organisms/AdminSubjectGate";
 
 /**
  * roles-permissions/area/[areaId]/page.tsx — el detalle rol-área (PR6-B-FE,
@@ -17,9 +16,16 @@ import { canDo } from "@/lib/auth/useCan";
  * `roles_permissions.py`), así que no hay fuga de datos — pero
  * `RoleAreaDetail.tsx` no tenía ningún manejo de ese error, y un sujeto sin el
  * permiso que navegara acá directamente (sin pasar por el menú, que ya gatea
- * la entrada) caía en una pantalla que revienta. Mismo permiso que el backend
- * exige, para que el gate de cliente nunca sea más estricto ni más laxo que la
- * autoridad que refleja.
+ * la entrada) caía en una pantalla que revienta.
+ *
+ * admin-acceso-completo-y-shell (D10): el gate pasó de
+ * `canDo("configurar_roles_y_permisos")` a `AdminSubjectGate` (forma del sujeto).
+ * No se pierde ningún caso alcanzable: los permisos de administración sólo se
+ * conceden al sujeto Admin y `configurar_roles_y_permisos` es su mínimo no
+ * destildable (`domain/value_objects/access.py`), así que las dos condiciones
+ * coinciden en todo estado real. Dos mecanismos para la misma regla divergen con
+ * el tiempo; uno no. El permiso sigue decidiendo qué puede hacer el Admin adentro
+ * (el backend responde 403 con `require_org`).
  */
 interface RoleAreaDetailPageProps {
   params: {
@@ -28,21 +34,9 @@ interface RoleAreaDetailPageProps {
 }
 
 export default function RoleAreaDetailPage({ params }: RoleAreaDetailPageProps) {
-  const { claims } = useAuth();
-
-  if (!canDo("configurar_roles_y_permisos", claims)) {
-    return (
-      <main className="flex min-h-full flex-col gap-4 py-8">
-        <p
-          role="alert"
-          className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive"
-        >
-          No tenés permisos para ver esta sección. Pedile a un administrador que
-          te otorgue acceso.
-        </p>
-      </main>
-    );
-  }
-
-  return <RoleAreaDetail areaId={params.areaId} />;
+  return (
+    <AdminSubjectGate>
+      <RoleAreaDetail areaId={params.areaId} />
+    </AdminSubjectGate>
+  );
 }

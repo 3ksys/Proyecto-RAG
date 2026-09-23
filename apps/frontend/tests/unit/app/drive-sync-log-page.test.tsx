@@ -30,6 +30,7 @@ import DriveSyncLogPage from "@/app/(app)/drive-sync-log/page";
 import { apiClient } from "@/lib/api/client";
 import { useCollections } from "@/lib/api/useCollections";
 import { collectionStore } from "@/stores/collectionStore";
+import { authStore } from "@/stores/authStore";
 import { EVENT_COPY } from "@/lib/driveSyncEventCopy";
 import { DRIVE_SYNC_EVENTS_POLL_INTERVAL_MS } from "@/lib/api/useDriveSyncEvents";
 import type { DriveSyncEvent, DriveSyncEventPage } from "@/types/api";
@@ -87,12 +88,66 @@ function mockCollections(
   mockUseCollections.mockReturnValue(result as ReturnType<typeof useCollections>);
 }
 
+const BASE_CLAIMS = { sub: "u-1", org_id: "org-1", jti: "jti-1", exp: 9999999999 };
+
 beforeEach(() => {
   vi.clearAllMocks();
   // `clearAllMocks` no toca un store real: la seleccion se restituye a mano.
   collectionStore.getState().setActiveCollectionId("col-1");
+  // admin-acceso-completo-y-shell: todo scenario que renderiza la pantalla corre
+  // como SUJETO ADMIN (`drive-sync-event-log §la-pantalla-de-sincronizacion-es-solo-del-admin`,
+  // "precedencia"). Con claims de Miembro estos tests medirian el aviso de acceso
+  // denegado en vez de su propio contrato. Store REAL, el mismo que escribe `AuthGuard`.
+  authStore.setState({
+    accessToken: "tok",
+    status: "authed",
+    claims: { ...BASE_CLAIMS, is_admin: true, admin_permissions: [] },
+  });
   mockCollections();
   mockApiClient.mockResolvedValue(PAGE);
+});
+
+// ---------------------------------------------------------------------------
+// admin-acceso-completo-y-shell — la pantalla es solo del Admin
+// ---------------------------------------------------------------------------
+
+describe("drive-sync-log — solo el sujeto Admin", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("test_drive_sync_log_denies_a_member_without_requesting_events", async () => {
+    authStore.setState({
+      accessToken: "tok",
+      status: "authed",
+      claims: {
+        ...BASE_CLAIMS,
+        is_admin: false,
+        platform_permissions: [
+          "crear_proyectos",
+          "compartir_conversaciones",
+          "gestionar_fuentes_propias",
+          "marcar_no_relevante",
+          "ver_consumo",
+        ],
+      },
+    });
+    vi.useFakeTimers();
+    render(<DriveSyncLogPage />);
+
+    // CON el intervalo de polling avanzado: sin esto, un `refetchInterval` activo
+    // detras del aviso pasaria el test.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DRIVE_SYNC_EVENTS_POLL_INTERVAL_MS * 2 + 1);
+    });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/No tenés permisos para ver esta sección/);
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/seleccionar colección/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /actualizar/i })).not.toBeInTheDocument();
+    expect(mockApiClient).not.toHaveBeenCalled();
+    expect(mockUseCollections).not.toHaveBeenCalled();
+  });
 });
 
 // ---------------------------------------------------------------------------
