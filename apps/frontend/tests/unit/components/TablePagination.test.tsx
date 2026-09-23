@@ -12,7 +12,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TablePagination } from "@/components/molecules/TablePagination";
 
-describe("TablePagination — the 'Rows por pagina' size select", () => {
+describe("TablePagination — the 'Filas por página' size select", () => {
   it("test_table_pagination_renders_the_rows_por_pagina_label_and_current_size", () => {
     render(
       <TablePagination
@@ -25,8 +25,8 @@ describe("TablePagination — the 'Rows por pagina' size select", () => {
       />
     );
 
-    expect(screen.getByText("Rows por página")).toBeInTheDocument();
-    expect(screen.getByLabelText(/rows por página/i)).toHaveValue("4");
+    expect(screen.getByText("Filas por página")).toBeInTheDocument();
+    expect(screen.getByLabelText(/filas por página/i)).toHaveValue("4");
   });
 
   it("test_table_pagination_size_select_calls_onPageSizeChange_with_a_number", async () => {
@@ -43,7 +43,7 @@ describe("TablePagination — the 'Rows por pagina' size select", () => {
       />
     );
 
-    await user.selectOptions(screen.getByLabelText(/rows por página/i), "10");
+    await user.selectOptions(screen.getByLabelText(/filas por página/i), "10");
 
     expect(onPageSizeChange).toHaveBeenCalledWith(10);
   });

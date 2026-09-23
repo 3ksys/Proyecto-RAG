@@ -2,7 +2,7 @@
  * TablePagination.tsx — Pure presentation molecule.
  *
  * Figma migration ledger C.1 ("Gestion de fuentes - page"). Mirrors the
- * Figma "Paginador" component (node 1115:19159): a "Rows por pagina" size
+ * Figma "Paginador" component (node 1115:19159): a "Rows por pagina" (rendered as "Filas por página") size
  * select, the "N - M de TOTAL" readout, and 4 icon buttons — first/prev/
  * next/last — verified against the design context (at page 1, the first two
  * icons carry `opacity-38`/no handler; the last two do not).
@@ -52,7 +52,7 @@ export function TablePagination({
     <div className="flex items-center justify-end gap-9 py-2">
       <div className="flex items-center gap-[15px]">
         <label htmlFor="table-pagination-page-size" className="text-sm text-foreground">
-          Rows por página
+          Filas por página
         </label>
         <select
           id="table-pagination-page-size"

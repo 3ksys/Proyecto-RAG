@@ -959,7 +959,7 @@ Cada columna MUST llevar **un solo hecho**:
 |---|---|---|
 | `Documento` | el nombre de la fuente | `SourceSummary.name` |
 | `Formato` | el label del formato de archivo, o "Sin formato" | `SourceSummary.format_label` |
-| `Proyecto` | el nombre del ÚNICO proyecto de la respuesta | prop del caller |
+| `Colección` | el nombre de la ÚNICA colección de la respuesta | prop del caller |
 | `Fragmentos` | la cantidad de chunks, "—" cuando es 0 | `SourceSummary.chunk_count` |
 | `Tipo` | el chip de tipo de fuente | `SourceSummary.type` |
 | `Estado` | el chip de estado de ingesta | `SourceSummary.status` |
@@ -1014,7 +1014,7 @@ había valor que el control pudiera leer ni escribir.)
 
 - **GIVEN** la tabla renderizada
 - **WHEN** se leen los headers en orden de documento
-- **THEN** son `Documento`, `Formato`, `Proyecto`, `Fragmentos`, `Tipo`, `Estado`, `Sincronización`
+- **THEN** son `Documento`, `Formato`, `Colección`, `Fragmentos`, `Tipo`, `Estado`, `Sincronización`
   (más `Acciones` cuando el rol lo habilita)
 - **AND** la celda bajo `Estado` contiene el chip de estado de ingesta
 - **AND** la celda bajo `Sincronización` contiene el indicador de sincronización
@@ -1055,10 +1055,10 @@ había valor que el control pudiera leer ni escribir.)
 ### Requirement: orden-de-columna-solo-donde-ordenar-significa-algo (agregado por `sources-table-column-normalization-and-sorting`)
 
 Las columnas ordenables MUST ser exactamente **`Documento`, `Formato`, `Fragmentos`, `Tipo` y
-`Estado`**. `Proyecto`, `Sincronización` y `Acciones` MUST NOT exponer ningún control de orden, y el
+`Estado`**. `Colección`, `Sincronización` y `Acciones` MUST NOT exponer ningún control de orden, y el
 motivo MUST quedar escrito en un comentario en cada una:
 
-- `Proyecto` — el endpoint es per-project por path, así que **todas las filas llevan el mismo
+- `Colección` — el endpoint es por colección en el path, así que **todas las filas llevan el mismo
   valor**. Un control de orden acá es un no-op que publicita una capacidad que no tiene.
 - `Sincronización` — ya tiene dato de backing, pero ordenar por él no es una necesidad declarada por
   ningún requerimiento, y agregarlo sería inventar comportamiento. Se mantiene sin control de orden
@@ -1114,7 +1114,7 @@ columna está ordenada, así que todos los encabezados leyendo "inactiva" es exa
 #### Scenario: las columnas no ordenables no exponen control de orden
 
 - **GIVEN** la tabla renderizada con filas
-- **WHEN** se buscan controles de orden en `Proyecto`, `Sincronización` y `Acciones`
+- **WHEN** se buscan controles de orden en `Colección`, `Sincronización` y `Acciones`
 - **THEN** no hay ninguno
 - _Verificación vitest:_ `test_sources_table_exposes_no_sort_control_on_project_sync_or_actions`
 
@@ -1204,7 +1204,7 @@ Los filtros de columna MUST repartirse por la forma del dominio, no uniformement
   de texto invita a escribir "PDF" y no matchear nada porque el label es "PDF Document".
 - `Fragmentos` — **sin filtro**, sólo orden. Un rango numérico son dos inputs más para una necesidad
   que nadie declaró; el orden ya responde "cuáles son las más grandes".
-- `Proyecto` — **sin filtro**. Valor único en todas las filas.
+- `Colección` — **sin filtro**. Valor único en todas las filas.
 - `Sincronización`, `Acciones` — **sin filtro**.
 
 Las opciones de cada dropdown MUST derivarse del conjunto de filas **SIN filtrar**, no del filtrado
@@ -1227,7 +1227,7 @@ El dropdown de `Formato` MUST ofrecer su propia opción **"Sin formato"** para l
 #### Scenario: Fragmentos y Proyecto no exponen filtro
 
 - **GIVEN** la tabla renderizada
-- **WHEN** se buscan controles de filtro en `Fragmentos` y `Proyecto`
+- **WHEN** se buscan controles de filtro en `Fragmentos` y `Colección`
 - **THEN** no hay ninguno
 - _Verificación vitest:_ `test_sources_table_exposes_no_filter_control_on_fragmentos_or_proyecto`
 

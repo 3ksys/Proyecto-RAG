@@ -26,10 +26,10 @@
  * `undefined`.
  */
 
-/** Default page size — matches the Figma mock's own "Rows por pagina" value. */
+/** Default page size — matches the Figma mock's own page-size value ("Rows por pagina" in Figma, "Filas por página" in the UI). */
 export const DEFAULT_PAGE_SIZE = 4;
 
-/** Ascending page-size choices offered by the "Rows por pagina" control. */
+/** Ascending page-size choices offered by the "Filas por página" control. */
 export const PAGE_SIZE_OPTIONS = [4, 10, 25, 50] as const;
 
 /**

@@ -75,7 +75,7 @@ describe("DriveSyncEventsTableSection — paginación keyset", () => {
     renderSection({ hasOlderPage: true });
     // La forma de `paginationRangeLabel`: "1 - 50 de 120".
     expect(screen.queryByText(/\bde\s+\d+/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Rows por página/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Filas por página/i)).not.toBeInTheDocument();
   });
 
   it("test_drive_sync_log_older_page_button_is_disabled_without_a_continuation_cursor", () => {

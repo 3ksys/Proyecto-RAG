@@ -93,7 +93,7 @@ describe("SourcesTable — header (normalized: one fact per column)", () => {
     expect(headerLabels()).toEqual([
       "Documento",
       "Formato",
-      "Proyecto",
+      "Colección",
       "Fragmentos",
       "Tipo",
       "Estado",
@@ -107,7 +107,7 @@ describe("SourcesTable — header (normalized: one fact per column)", () => {
     expect(headerLabels()).toEqual([
       "Documento",
       "Formato",
-      "Proyecto",
+      "Colección",
       "Fragmentos",
       "Tipo",
       "Estado",
@@ -174,7 +174,7 @@ describe("SourcesTable — sort controls only where a sort means something", () 
     // Acciones is not data.
     renderTable({ sources: [buildSource()], onRequestDelete: vi.fn() });
 
-    for (const label of ["Proyecto", "Sincronización", "Acciones"]) {
+    for (const label of ["Colección", "Sincronización", "Acciones"]) {
       expect(within(headerCell(label)).queryByRole("button")).not.toBeInTheDocument();
     }
   });
@@ -211,7 +211,7 @@ describe("SourcesTable — sort controls only where a sort means something", () 
     // that merely is not active — the opposite of the truth.
     renderTable({ sources: [buildSource()], onRequestDelete: vi.fn() });
 
-    for (const label of ["Proyecto", "Sincronización", "Acciones"]) {
+    for (const label of ["Colección", "Sincronización", "Acciones"]) {
       expect(headerCell(label)).not.toHaveAttribute("aria-sort");
     }
   });
@@ -243,7 +243,7 @@ describe("SourcesTable — per-column filters: closed sets get dropdowns", () =>
     renderTable({ sources: [buildSource()] });
 
     expect(screen.queryByLabelText("Filtrar por Fragmentos")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Filtrar por Proyecto")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Filtrar por Colección")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Filtrar por Sincronización")).not.toBeInTheDocument();
   });
 

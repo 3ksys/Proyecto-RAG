@@ -103,7 +103,7 @@ const COLUMNS: SourceColumnDef[] = [
   // NOT sortable and NOT filterable: `GET /collections/{collection_id}/sources` is
   // scoped to ONE project by path, so this cell holds the SAME value in every
   // row. A control here would advertise capability it does not have.
-  { label: "Proyecto", sortKey: null, filter: "none", className: `w-[300px] ${CENTERED}` },
+  { label: "Colección", sortKey: null, filter: "none", className: `w-[300px] ${CENTERED}` },
   // Sortable, but deliberately NOT filterable: a numeric range is two more
   // inputs for a need nobody stated, and sorting already answers "which are
   // the biggest".
