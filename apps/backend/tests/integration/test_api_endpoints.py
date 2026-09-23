@@ -529,9 +529,11 @@ def test_post_sources_admin_returns_201(admin_subject_client: TestClient) -> Non
 def test_post_sources_no_auth_returns_401(no_auth_client: TestClient) -> None:
     """No Authorization header → POST /sources → 401 problem+json.
 
-    B3.6 update: config must be a valid SourceConfig to avoid early 422.
-    Auth dependency runs after body validation — use a valid config so the
-    request reaches the auth layer (where the mock raises AuthError → 401).
+    The auth dependency resolves BEFORE the body is validated (module docstring
+    of ``api/dependencies/rbac.py``, "corrected ordering note"), so the 401 would
+    arrive even with an invalid body. The config is kept valid on purpose: if
+    the auth layer stopped rejecting, the request would fall through to a 2xx
+    instead of hiding behind a 422 (the mock raises AuthError → 401).
     """
     resp = no_auth_client.post(
         f"/collections/{_PROJECT_ID}/sources",
@@ -547,7 +549,9 @@ def test_post_sources_no_auth_returns_401(no_auth_client: TestClient) -> None:
 def test_post_sources_without_header_returns_401(client: TestClient) -> None:
     """Missing Authorization header entirely → 401 problem+json.
 
-    B3.6 update: config must be a valid SourceConfig to avoid early 422.
+    Auth resolves before body validation, so the config is not what lets the
+    401 through; it is kept valid so a broken auth layer shows up as a 2xx
+    rather than a 422.
     """
     resp = client.post(
         f"/collections/{_PROJECT_ID}/sources",
@@ -653,7 +657,15 @@ def test_post_sources_unknown_type_returns_422(admin_subject_client: TestClient)
 
 
 def test_post_sources_invisible_project_returns_403(mock_queue: _MockQueuePort) -> None:
-    """project_id not in user's project_ids → 403 problem+json (NOT 404).
+    """Collection outside the caller's resolved set → 403 problem+json (NOT 404).
+
+    THE CALLER IS THE ADMIN SUBJECT, ON PURPOSE (post-4R correction of
+    admin-acceso-completo-y-shell, RELIABILITY-001): ``require_admin_subject()``
+    checks membership in the set AND the Admin subject. With a non-Admin caller
+    the 403 comes from the subject check, so this test stayed green with the
+    membership check deleted. With the Admin subject, the ONLY thing that can
+    produce this 403 is ``RbacService._require_collection_in_set``: being Admin
+    does not bypass membership (``RbacService.authorize_admin_subject``).
 
     Security decision (RECONCILIATION from spec §proyecto-inexistente-retorna-404):
     RbacService gives ForbiddenError (not NotFoundError) for non-member projects.
@@ -665,19 +677,25 @@ def test_post_sources_invisible_project_returns_403(mock_queue: _MockQueuePort) 
     """
     from mobeats_kb.api.main import app
 
-    # User is only a member of _PROJECT_ID, NOT _OTHER_PROJECT_ID
-    claims = _make_claims(project_ids=(_PROJECT_ID,), roles={_PROJECT_ID: "analyst"})
+    # Admin subject whose resolved set holds _PROJECT_ID only, NOT _OTHER_PROJECT_ID.
+    claims = _make_claims(project_ids=(_PROJECT_ID,), roles={_PROJECT_ID: "org_admin"})
     mock_auth = _make_auth_mock(claims)
+    mock_sm = _make_mock_sessionmaker()
 
     app.dependency_overrides[get_auth_port] = lambda: mock_auth
     app.dependency_overrides[get_queue_port] = lambda: mock_queue
+    # Same wiring as ``admin_subject_client``: if membership stopped being
+    # checked, the handler would run to a 201 instead of failing on a missing
+    # dependency, so the red is the 403 going away and nothing else.
+    app.dependency_overrides[get_sessionmaker] = lambda: mock_sm
     tc = TestClient(app, raise_server_exceptions=False)
 
     try:
         resp = tc.post(
             f"/collections/{_OTHER_PROJECT_ID}/sources",
-            # B3.6 update: config must be valid SourceConfig so body validation
-            # passes and the request reaches the RBAC layer (non-member → 403).
+            # A valid config, so that a missing membership check would show up
+            # as a 201 and not as a 422. (RBAC resolves before body validation
+            # anyway: see the corrected ordering note in rbac.py.)
             json={
                 "name": "Invisible",
                 "config": {
@@ -909,16 +927,20 @@ def _multipart_upload(
 def test_post_sources_upload_no_auth_returns_401(no_auth_client: TestClient) -> None:
     """No valid JWT → POST .../sources/upload → 401 problem+json.
 
-    The auth dependency (``require(Action.WRITE)``) is declared before
-    ``queue``/``storage``/``parsers``/``sm`` in the handler signature, so a
-    401 short-circuits before any multipart body is ever read.
+    The auth dependency (``require_admin_subject()``) resolves before the
+    handler body runs, and the handler takes a bare ``Request`` and parses the
+    multipart itself, so a 401 short-circuits before any multipart body is
+    ever read.
     """
     resp = _multipart_upload(no_auth_client)
     _assert_problem_json(resp, 401)
 
 
 def test_post_sources_upload_viewer_returns_403(viewer_client: TestClient) -> None:
-    """Viewer role (READ only) → POST .../sources/upload (Action.WRITE) → 403."""
+    """A Member without permissions (``viewer``) → POST .../sources/upload → 403.
+
+    The route demands the Admin subject (``require_admin_subject()``).
+    """
     resp = _multipart_upload(viewer_client)
     body = _assert_problem_json(resp, 403)
     detail = str(body.get("detail", "")).lower()
