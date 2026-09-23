@@ -390,9 +390,11 @@ const ME_RESPONSES: Record<MockRole, MeResponse> = {
         is_own_area: true,
       },
     ],
-    // Viewer is READ-only: no gestionar_fuentes_propias (analyst-flow.spec.ts's
-    // suspended twin, `viewer_accede_sources_page_pero_no_ve_form`, documents this
-    // named permission as the one that should gate source creation).
+    // Viewer is READ-only: no gestionar_fuentes_propias. Since
+    // admin-acceso-completo-y-shell that key no longer gates source creation —
+    // the Admin SUBJECT does (`org_admin` above) — and `/sources` is the Admin's
+    // only: `viewer_en_sources_ve_acceso_denegado_sin_alta` (viewer-flow.spec.ts)
+    // asserts the viewer sees the access-denied notice there.
     platform_permissions: [],
     admin_permissions: [],
   },

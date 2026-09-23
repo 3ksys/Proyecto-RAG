@@ -7,7 +7,7 @@
  * Tests:
  *   - analyst_login_oidc_pregunta_ve_respuesta_con_fuentes_y_confidence
  *   - confidence_badge_verde_para_confidence_alto
- *   - analyst_ve_control_alta_source  (test.fixme — see the comment above it)
+ *   - admin_ve_control_alta_source  (own describe: the Admin subject, not the analyst)
  *   - post_query_envia_authorization_bearer
  *
  * Strategy: programmatic login via page.addInitScript (sessionStorage injection)
@@ -137,47 +137,17 @@ test.describe("analyst flow", () => {
     await expect(badge).toContainText("0.82", { timeout: 10000 });
   });
 
-  // SUSPENDED (`test.fixme`) — PERMANENTLY RED, NOT FLAKY.
-  //
-  // It asserts `toBeVisible()`/`toBeEnabled()` on `add-source-btn`. That testid
-  // exists in exactly ONE place, `components/organisms/CreateSourceForm.tsx:769`,
-  // and that component is rendered only by `CreateSourceModal`, which NO production
-  // call site mounts: `app/(app)/sources/page.tsx:189` mounts `NewAreaSourceModal`
-  // instead (a product decision taken in PR6). The element is absent for every user,
-  // so this test cannot pass — it is not a timing problem and no timeout fixes it.
-  //
-  // IT IS THE TWIN OF `viewer_accede_sources_page_pero_no_ve_form`
-  // (`viewer-flow.spec.ts:79`), and that is the reusable part. Both assert on the
-  // same dead testid; the viewer half asserted its ABSENCE and therefore passed
-  // unconditionally, this half asserts its PRESENCE and therefore fails
-  // unconditionally. The viewer half was reviewed and suspended and this one was
-  // not — the second occurrence in the same pair of files of reviewing one side of
-  // a symmetric pair. When a no-op turns up, look for its mirror image.
-  //
-  // Nobody was watching this red: ZERO CI jobs invoke Playwright (`test:e2e` exists
-  // in `apps/frontend/package.json:13` and nothing calls it).
-  //
-  // Suite-level context — the login helper, the retired role axis, and why redoing
-  // the E2E surface is its own batch — is NOT repeated here: see
-  // `openspec/specs/frontend-e2e/spec.md` § "Declaración de estado de la suite E2E".
-  //
-  // The body below is kept VERBATIM on purpose (same treatment as the twin): those
-  // two assertions are the evidence of the defect, and a rewritten body would hide
-  // what the next reader needs to see.
-  test.fixme("analyst_ve_control_alta_source", async ({ page }) => {
-    await page.goto("/chat");
-    await expect(page).toHaveURL("/chat");
-
-    // Navigate to sources page where the add-source-btn lives
-    await page.goto("/sources");
-
-    // Select the project first (CreateSourceForm requires an active project)
-    await page.getByRole("combobox").selectOption("proj-1");
-
-    // The add-source-btn should be visible and enabled for analyst (WRITE allowed)
-    await expect(page.getByTestId("add-source-btn")).toBeVisible();
-    await expect(page.getByTestId("add-source-btn")).toBeEnabled();
-  });
+  // `analyst_ve_control_alta_source` (a `test.fixme`, permanently red) was RETIRED by
+  // admin-acceso-completo-y-shell and replaced by `admin_ve_control_alta_source`, in
+  // its own describe below. Two defects, both closed by the replacement:
+  //   1. It asserted the control for an ANALYST — a Área+Nivel member. Upload by
+  //      hand is now only the Admin subject's
+  //      (`sources-management §alta-de-fuente-gateada-por-permiso-nombrado`).
+  //   2. It looked for `add-source-btn`, a testid that lives only in
+  //      `CreateSourceForm`, which no production screen mounts. It was the mirror
+  //      image of the viewer's old `viewer_accede_sources_page_pero_no_ve_form`, which
+  //      asserted the same dead testid's ABSENCE and so passed unconditionally. The
+  //      replacement asserts, by role and name, on the control the page really mounts.
 
   test("post_query_envia_authorization_bearer", async ({ page }) => {
     let capturedAuthHeader: string | null = null;
@@ -270,5 +240,39 @@ test.describe("analyst flow", () => {
       /\/conversations\/conv-mock-001/.test(r.url)
     );
     expect(detailResponse?.status).toBe(200);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// admin-acceso-completo-y-shell — the Admin subject is the only one with the
+// "+ Nueva fuente" control (`frontend-e2e §flujo-oidc-completo-analyst`, scenario
+// "el sujeto Admin ve el control de alta de source"). Own describe so the analyst
+// `beforeEach` above does not log in the wrong subject first.
+//
+// `org_admin` IS the Admin subject fixture: `ME_RESPONSES.org_admin` in
+// `fixtures/mock-backend.ts` answers `GET /me` with `is_admin: true`, which is all
+// `AdminSubjectGate` and `useIsAdminSubject` read. No new role was needed.
+// ---------------------------------------------------------------------------
+
+test.describe("admin subject — sources", () => {
+  test.beforeEach(async ({ page }) => {
+    await loginAs(page, { role: "org_admin", projectId: "proj-1" });
+  });
+
+  test("admin_ve_control_alta_source", async ({ page }) => {
+    await page.goto("/sources");
+    await expect(page).toHaveURL("/sources");
+
+    // The page itself, not the access-denied notice.
+    await expect(page.getByRole("heading", { name: "Gestión de fuentes" })).toBeVisible();
+    await expect(page.getByText("No tenés permisos para ver esta sección")).toHaveCount(0);
+
+    await page.getByRole("combobox").first().selectOption("proj-1");
+
+    // Asserted by ROLE AND NAME on the control the page really mounts
+    // (`SourcesFilterBar`), never on a testid of an unmounted component.
+    const nuevaFuente = page.getByRole("button", { name: "Nueva fuente" });
+    await expect(nuevaFuente).toBeVisible();
+    await expect(nuevaFuente).toBeEnabled();
   });
 });
