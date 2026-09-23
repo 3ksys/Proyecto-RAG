@@ -210,6 +210,7 @@ rolling update. Ventanas, todas **fail-closed**:
 |---|---|---|
 | Migración aplicada, pods viejos | El código viejo lee las filas nuevas: el Admin ve más áreas **antes** del deploy | Ninguno; es lo que el spec manda |
 | Migración aplicada, `POST /areas` viejo | Un área creada en esos segundos **queda sin filas Admin** y el completado ya corrió | **Real, acotado**: runbook post-deploy con la consulta de faltantes; se repara con `PUT /admin/content-access/{area}/{sens}`, que existe |
+| Migración commiteada, `helm upgrade --atomic` revierte | La imagen vieja queda sirviendo contra la base migrada (`deploy.yml`, paso 10/10): cada área que cree **queda sin filas Admin**, y el completado no vuelve a correr | **Real, sin límite**: la ventana dura hasta el próximo deploy exitoso. Detección y reparación después de ese deploy: `docs/setup/admin-content-grants-runbook.md` (post-4R, RESILIENCE-001/002) |
 | Frontend viejo, backend nuevo | Un Miembro ve las entradas y recibe 403 en las pantallas; el Admin no ve "Nueva fuente" | Ninguno: el backend manda |
 | Frontend nuevo, backend viejo | El Admin ve "Nueva fuente" y la subida da 403; el Miembro ve acceso denegado donde el backend todavía serviría | Ninguno: más restrictivo |
 | Pestañas con el bundle viejo | Igual que "frontend viejo" hasta recargar | Ninguno |
@@ -402,9 +403,13 @@ archivos ejecutables. El cambio sí toca una frontera de **autorización**, y se
    persistencia.
 2. Un solo PR con migración + backend + frontend; el CI aplica la migración antes del `helm upgrade`
    (D11).
-3. **Runbook post-deploy**: consulta de áreas con menos de 3 filas Admin, corrida como dueño con
-   `row_security = off`. Esperado: cero. Si aparece alguna (ventana de D11), se repara con
-   `PUT /admin/content-access`.
+3. **Runbook post-deploy** (`docs/setup/admin-content-grants-runbook.md`): consulta de áreas con
+   menos de 3 filas Admin, corrida como dueño con `NO FORCE` + `row_security = off` dentro de una
+   transacción que se revierte. **Corrección post-4R, medida**: `row_security = off` solo, con
+   `FORCE` puesto, levanta `query would be affected by row-level security policy`; no alcanza.
+   Esperado: cero. Si aparece alguna (ventanas de D11), se repara con `PUT /admin/content-access`
+   por celda, o re-corriendo el completado (`downgrade d3e4f5a6b7c8` + `upgrade e4f5a6b7c8d9`)
+   mientras `e4f5a6b7c8d9` sea el head.
 4. **Rollback**: revertir el commit de la app deja las filas, que son inocuas y son lo que el spec
    manda. `alembic downgrade -1` borra **sólo** lo que el completado insertó y reabre el defecto;
    no se recomienda salvo que la migración misma sea el problema. El frontend (A, B, C y el gate) es

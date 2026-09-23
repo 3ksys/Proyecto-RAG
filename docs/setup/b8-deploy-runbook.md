@@ -119,6 +119,14 @@ Add-ons (Helm), en este orden:
    > y la tasa de error no se mueve. El deploy queda verde y lo único que pasa es que el
    > corpus previo dejó de existir.
 
+6. **Áreas sin filas del Admin — después del deploy que incluya `e4f5a6b7c8d9`.** Esa
+   revisión completa una sola vez los grants de contenido del Admin; un área creada por la
+   imagen vieja después de migrar queda fuera de su conjunto y el completado no vuelve a
+   correr. Es **obligatorio si `helm upgrade --atomic` hizo rollback** después de que la
+   migración commiteó: la imagen vieja sigue creando áreas sin esas filas hasta el próximo
+   deploy exitoso. Detección y reparación (un Job derivado del de migración) en
+   [admin-content-grants-runbook.md](admin-content-grants-runbook.md).
+
 ## 🅔 Fase E — Deploy de la app (Helm)
 
 Crear **`values-dev.yaml`** con los outputs de la Fase A:
