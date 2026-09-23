@@ -10,9 +10,17 @@
  *
  * so the content stopped 56px from the edge while the scrollbar stayed at 24px. Which
  * of the two gutters survives is a design decision; what is normative
- * (`frontend-app-shell §la-barra-de-scroll-del-area-de-contenido-queda-junto-al-contenido`)
+ * (`frontend-app-shell §la-barra-de-scroll-del-area-de-contenido-queda-en-el-borde-de-la-ventana`)
  * is that exactly one of them exists. The shell keeps it, because
  * `navbar-topbar-presentation` already fixes the content area's side gutter at 24px.
+ *
+ * And the shell declares it INSIDE the scroller, not on its container:
+ *
+ *   div.flex-1.flex-col.pt-4             <- no side padding
+ *   ├── div.px-6 > AppTopBarClient       <- the topbar's own 24px
+ *   └── main.flex-1.overflow-y-auto.px-6 <- the gutter scrolls with the content
+ *
+ * so the scrollbar sits at the window's right edge instead of floating 24px inside it.
  *
  * THIS IS A GUTTER FIX, NOT A SCROLL-MODEL CHANGE. The shell still owns the height and
  * the shell's `<main>` is still the only scroller; `no-viewport-height-in-app-shell-pages`
@@ -190,5 +198,14 @@ describe("no-app-shell-page-gutter — the content gutter is declared exactly on
       readFileSync(resolve(ROOT, "app", "(app)", "layout.tsx"), "utf-8")
     );
     expect(shellCode).toContain("px-6");
+
+    // WHERE the shell declares it (frontend-app-shell
+    // §la-barra-de-scroll-del-area-de-contenido-queda-en-el-borde-de-la-ventana): on the
+    // `<main>` scroller and on the topbar's own wrapper, never on their container — a
+    // `px-6` on the container pushes the scroller, and its scrollbar, 24px off the edge.
+    expect(shellCode).toMatch(/<main className="[^"]*\boverflow-y-auto\b[^"]*\bpx-6\b[^"]*">/);
+    expect(shellCode).toMatch(/<div className="px-6">\s*<AppTopBarClient \/>\s*<\/div>/);
+    expect(shellCode).toMatch(/<div className="flex flex-1 flex-col pt-4">/);
+    expect(shellCode).not.toMatch(/<div className="[^"]*\bflex-col\b[^"]*\bpx-6\b[^"]*">/);
   });
 });

@@ -162,4 +162,50 @@ describe("app/(app)/layout — shell", () => {
 
     toastStore.getState().dismiss();
   });
+
+  // Scenario: el gutter del contenido vive en el scroller, no en su contenedor
+  // (frontend-app-shell §la-barra-de-scroll-del-area-de-contenido-queda-en-el-borde-de-la-ventana).
+  // jsdom has no layout engine, so the scrollbar position itself is verified by diff
+  // inspection; what this pins is WHO declares the 24px side gutter. Moving `px-6` back
+  // onto the container is exactly the defect: the scroller then sits 24px inside the
+  // window and its scrollbar floats away from the edge.
+  it("test_the_content_gutter_lives_on_the_scroller_not_on_its_container: the <main> scroller declares px-6, its container declares no side padding, and the topbar gets its own px-6 wrapper", () => {
+    authStore.setState({
+      accessToken: VALID_JWT,
+      status: "authed",
+      claims: {
+        sub: "u-1",
+        org_id: "org-1",
+        jti: "jti-xyz",
+        exp: 9999999999,
+        name: "Ana García",
+      },
+    });
+
+    render(
+      <AppLayout>
+        <div data-testid="protected-content">secret</div>
+      </AppLayout>
+    );
+
+    const scroller = screen.getByTestId("protected-content").parentElement as HTMLElement;
+    expect(scroller.tagName).toBe("MAIN");
+    // Still the single scroller: the scroll model MUST NOT change.
+    expect(scroller).toHaveClass("flex-1", "overflow-y-auto", "px-6");
+
+    const container = scroller.parentElement as HTMLElement;
+    expect(container).toHaveClass("flex", "flex-1", "flex-col", "pt-4");
+    const containerSidePadding = Array.from(container.classList).filter((c) =>
+      /^(?:[a-z]+:)?p[xlr]?-/.test(c)
+    );
+    expect(containerSidePadding).toEqual([]);
+
+    // The topbar keeps its own 24px: it is wrapped, not left edge to edge.
+    const header = container.querySelector("header") as HTMLElement;
+    expect(header).not.toBeNull();
+    const headerWrapper = header.parentElement as HTMLElement;
+    expect(headerWrapper).not.toBe(container);
+    expect(headerWrapper.parentElement).toBe(container);
+    expect(headerWrapper).toHaveClass("px-6");
+  });
 });

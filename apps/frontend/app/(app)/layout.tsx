@@ -8,9 +8,9 @@
  *   AuthGuard                              <- MOVED: now wraps chrome + content
  *   └── div.flex.h-screen
  *       ├── AppSidebarClient   w-[309px]   <- claims -> visibleModules
- *       └── div.flex-1.flex-col
- *           ├── AppTopBarClient  h-[54px]  <- identity (UserIdentityBlock + UserMenuClient)
- *           └── main.flex-1.overflow-y-auto -> {children}
+ *       └── div.flex-1.flex-col.pt-4
+ *           ├── div.px-6 > AppTopBarClient  h-[54px]  <- identity (UserIdentityBlock + UserMenuClient)
+ *           └── main.flex-1.overflow-y-auto.px-6 -> {children}
  *
  * `AuthGuard` wrapping the WHOLE shell (not just `<main>`) is a deliberate threat-matrix
  * fix, not a style choice: the chrome itself renders the authenticated user's module
@@ -47,10 +47,20 @@ export default function AppLayout({
           symmetric at 24/24. That 8px asymmetry reads as a drift in the design file, not
           an intention, so both are aligned to 24px here. Revisit if a Figma measurement
           says otherwise.
+
+          WHERE THE 24px LIVES. The side gutter is declared on the `<main>` scroller and,
+          separately, on the topbar's wrapper — NOT on this container. On the container it
+          pushed the scroller itself 24px inside the window, so its scrollbar floated away
+          from the edge (frontend-app-shell
+          §la-barra-de-scroll-del-area-de-contenido-queda-en-el-borde-de-la-ventana). Inside
+          the scroller, the padding scrolls with the content and the scrollbar sits at the
+          window's right edge. `<main>` is still the only scroller.
         */}
-        <div className="flex flex-1 flex-col px-6 pt-4">
-          <AppTopBarClient />
-          <main className="flex-1 overflow-y-auto">{children}</main>
+        <div className="flex flex-1 flex-col pt-4">
+          <div className="px-6">
+            <AppTopBarClient />
+          </div>
+          <main className="flex-1 overflow-y-auto px-6">{children}</main>
         </div>
       </div>
       {/* Mounted exactly ONCE, at the shell level — identity-authz-and-areas, task
