@@ -127,43 +127,43 @@ y los MODIFIED de `post-collections-sources`, `multipart-upload-manual-source`,
 `§user-menu-navigation-surface`, `§entrada-de-menu-a-la-bitacora-…`, `§el-orden-de-las-entradas-…`;
 `sources-management` (ADDED + `alta-de-fuente-…`); `drive-sync-event-log` (ADDED); `frontend-e2e`.
 
-- [ ] 2.1 RED→GREEN: `components/molecules/AccessDeniedNotice.tsx` (copy y clases exactas de
+- [x] 2.1 RED→GREEN: `components/molecules/AccessDeniedNotice.tsx` (copy y clases exactas de
       `roles-permissions/admin/page.tsx:25-33`) y `components/organisms/AdminSubjectGate.tsx`
       (tres estados, D10): `test_admin_subject_gate_renders_nothing_while_claims_are_unresolved`,
       `..._denies_a_member_with_every_platform_permission` (hijo que registra montaje),
       `..._renders_children_for_the_admin_subject`.
       *Commit*: `feat(frontend): AdminSubjectGate y AccessDeniedNotice`
-- [ ] 2.2 RED: `tests/unit/admin-screens-subject-gate.test.ts` —
+- [x] 2.2 RED: `tests/unit/admin-screens-subject-gate.test.ts` —
       `test_every_admin_screen_page_is_wrapped_in_the_admin_subject_gate` (lista **exacta** de ocho
       páginas, cada una MUST existir).
-- [ ] 2.3 RED→GREEN `/sources` y `/drive-sync-log`: `SourcesPage` y `DriveSyncLogPage` envuelven su
+- [x] 2.3 RED→GREEN `/sources` y `/drive-sync-log`: `SourcesPage` y `DriveSyncLogPage` envuelven su
       provider entero. `test_sources_page_denies_a_member_without_requesting_the_sources_surface`,
       `test_sources_page_requests_nothing_before_the_subject_resolves`,
       `test_drive_sync_log_denies_a_member_without_requesting_events` (timers falsos, intervalo
       avanzado). Los tests vigentes de las dos páginas pasan a claims Admin.
-- [ ] 2.4 RED→GREEN Áreas y Roles: envolver `areas/page.tsx`, `areas/[areaId]/page.tsx`,
+- [x] 2.4 RED→GREEN Áreas y Roles: envolver `areas/page.tsx`, `areas/[areaId]/page.tsx`,
       `roles-permissions/page.tsx`; reemplazar el `canDo` y el JSX duplicado de las dos subpáginas.
       `test_areas_pages_deny_a_member_without_requesting_areas`,
       `test_roles_permissions_list_page_denies_a_member_without_requesting_areas`,
       `test_role_{admin,area}_detail_page_shows_access_denied_to_a_non_admin_subject` (reemplazan a
       los `..._without_the_permission`).
-- [ ] 2.5 RED→GREEN `/users`: extraer el cuerpo a `UsersPageContent` y exportar la página envuelta.
+- [x] 2.5 RED→GREEN `/users`: extraer el cuerpo a `UsersPageContent` y exportar la página envuelta.
       `test_users_page_denies_a_member_without_requesting_users`; todo `users-page.test.tsx` a
       claims Admin, incluido `test_users_page_403_renders_a_forbidden_message_and_no_table`.
       2.2 queda verde. *Commit*: `feat(frontend): sólo el Admin ve las cinco pantallas de administración`
-- [ ] 2.6 RED→GREEN menú: entradas 4 y 5 con `isAdminSubject(claims) && (…)`, conservando cada
+- [x] 2.6 RED→GREEN menú: entradas 4 y 5 con `isAdminSubject(claims) && (…)`, conservando cada
       `onClick`. `test_user_menu_hides_sources_and_sync_entries_for_a_member`; renombrar a
       `test_user_menu_renders_the_drive_sync_log_link_for_the_admin_subject`; claims Admin en
       `test_user_menu_renders_gestion_de_fuentes_link`, `..._order_is_stable_when_gated_entries_are_hidden`,
       `..._closes_when_navigating_to_the_drive_sync_log`. Reescribir comentarios de
       `UserMenuClient.tsx:8,12-14,40-42,273,293-310` y `AppSidebarClient.tsx:11-23`.
       *Commit*: `fix(menu): Gestión de fuentes y Sincronización sólo para el Admin`
-- [ ] 2.7 RED→GREEN "Nueva fuente": `useIsAdminSubject()` en `sources/page.tsx:110` y
+- [x] 2.7 RED→GREEN "Nueva fuente": `useIsAdminSubject()` en `sources/page.tsx:110` y
       `CreateSourceForm.tsx:272`; `test_sources_page_shows_nueva_fuente_to_the_admin_subject`;
       `test_source_form_absent_without_permission` (Miembro **con** la clave) y
       `test_source_form_present_with_permission` (Admin **sin** la clave); docstrings de
       `SourcesFilterBar.tsx:54-58,87`. *Commit*: `feat(fuentes): el Admin es el único que sube a mano`
-- [ ] 2.8 e2e: sujeto Admin en `fixtures/mock-backend.ts` y `loginAs('admin', …)` en
+- [x] 2.8 e2e: sujeto Admin en `fixtures/mock-backend.ts` y `loginAs('admin', …)` en
       `helpers/auth.ts`; `viewer_en_sources_ve_acceso_denegado_sin_alta` reemplaza a
       `viewer_accede_sources_page_pero_no_ve_form`; `admin_ve_control_alta_source` en `analyst-flow`.
       *Commit*: `test(e2e): los no-Admin ya no recorren /sources`

@@ -1,6 +1,6 @@
 # Apply progress: admin-acceso-completo-y-shell
 
-**Modo**: Strict TDD. **Clústeres hechos**: 1A y 1B (backend), 13/13 tareas. **Pendientes**: 2, 3, 4.
+**Modo**: Strict TDD. **Clústeres hechos**: 1A y 1B (backend, 13/13) y 2 (frontend, 8/8). **Pendientes**: 3, 4.
 Docker verificado con `docker version` (server 28.1.1) antes de empezar. Todas las corridas desde
 `apps/backend`, con `KB_REQUIRE_INTEGRATION=1`, `-m "not memory" --no-cov`, salida redirigida a
 archivo (sin pipe) y exit code leído del proceso. Ningún archivo de techos de memoria en las
@@ -105,3 +105,122 @@ in 202 files; `lint-imports` → 3 kept, 0 broken.
 - Mutación (clúster 4): la migración quedó separada en `_without_rls`, `_insert_missing`,
   `_assert_no_missing` + `_require_rls_guard`; el guard estructural expone `find_offenders` y
   `surface_routes` para mutar el filtro.
+
+---
+
+# Clúster 2 — Gate de las cinco pantallas, menú, "Nueva fuente" y e2e
+
+Corridas desde `apps/frontend`, `npx vitest run ...` con salida redirigida a archivo (sin pipe),
+cwd con letra de unidad en mayúscula (`C:/...`, verificado con `pwd -W`), y **conteo de archivos
+que reportaron tests** además del exit code. Suite completa del frontend NO corrida (va en 4.2).
+
+## Commits
+
+| Commit | Unidad | Subject |
+|---|---|---|
+| `f0c4716` | 2.1 | `feat(frontend): AdminSubjectGate y AccessDeniedNotice` |
+| `0e64245` | 2.2–2.5 | `feat(frontend): sólo el Admin ve las cinco pantallas de administración` |
+| `3c26a29` | 2.6 | `fix(menu): Gestión de fuentes y Sincronización sólo para el Admin` |
+| `535792f` | 2.7 | `feat(fuentes): el Admin es el único que sube a mano` |
+| `8cd5177` | 2.8 | `test(e2e): los no-Admin ya no recorren /sources` |
+
+## TDD Cycle Evidence
+
+| Tarea | RED (observado) | GREEN | REFACTOR |
+|---|---|---|---|
+| 2.1 | Primero `Failed to resolve import` (error de colección, no cuenta); con stubs mínimos (gate que siempre renderiza `children`, aviso `null`): **3 failed / 1 passed** por aserción. El caso Admin pasa contra el stub, como corresponde | 4 passed | Docstring del gate con la verificación de `onSuccess` (ver decisiones) |
+| 2.2 | 1 failed: 18 ofensas (8 páginas sin import ni JSX del gate, 2 con `canDo(`) | verde al cerrar 2.5 | — |
+| 2.3 | `sources-page`: 2 failed / 20 passed; `drive-sync-log-page`: 1 failed / 25 passed (`Unable to find role "alert"`) | 48 passed (los dos archivos) | — |
+| 2.4 | `areas-pages` 2 failed (it.each ×2), `roles-permissions-page` 1 failed; los controles positivos Admin pasan desde el principio (instrumento real). Los dos `test_role_*_detail_page_shows_access_denied_to_a_non_admin_subject` **pasan contra el código viejo**: el gate `canDo(configurar_roles_y_permisos)` es equivalente al de sujeto en todo estado real (lo que afirma el delta); su RED es el de 2.2 (`canDo(`) | 10 passed (4 archivos) | — |
+| 2.5 | `users-page`: 1 failed / 23 passed | 25 passed (+ guard 2.2 verde) | — |
+| 2.6 | `UserMenuClient`: 1 failed / 29 passed (`hides_sources_and_sync_entries_for_a_member`). `order_is_stable` con Admin+`configurar` pasa contra el viejo (el viejo mostraba las 5 a todos, así que ese Admin ya veía las tres) | 42 passed (UserMenuClient + AppSidebarClient) | — |
+| 2.7 | `CreateSourceForm` + `sources-page`: **58 failed / 35 passed** — con los mocks atados a un sujeto real, el Admin (sin la clave) pierde el form y el botón | 117 passed (4 archivos, incluye `CreateSourceModal`) | Comentario rancio de `sources-page.test.tsx` sobre `useCan` reescrito |
+| 2.8 | **NO observado**: observar el rojo exigía un segundo `next build` (~2 min) contra el código previo. Declarado, no inventado | Playwright 7 passed | — |
+
+## Work Unit Evidence
+
+| Unidad | Comando dirigido | Resultado exacto | Runtime | Rollback |
+|---|---|---|---|---|
+| 2 (set final) | `npx vitest run AdminSubjectGate admin-screens-subject-gate areas-pages users-page roles-permissions sources-page drive-sync-log-page CreateSourceForm CreateSourceModal SourcesFilterBar UserMenuClient AppSidebarClient token-ledger token-contrast text-field no-light-mode-tokens no-viewport-height-in-app-shell-pages no-app-shell-page-gutter native-control-themed-background` | **21 archivos / 272 tests passed**, rc=0; los 21 archivos listados en la salida verbose (incluidos los 7 guards transversales) | jsdom | Revertir `f0c4716`..`535792f`; backend intacto |
+| 2.8 | `npx playwright test viewer-flow analyst-flow --reporter=list` (webServer `npm run build && npm run start`, API `http://e2e-mock.invalid`) | **7 passed** (2.0 min), rc=0, incluidos `viewer_en_sources_ve_acceso_denegado_sin_alta` y `admin_ve_control_alta_source` | Chromium real contra el mock | Revertir `8cd5177` |
+| e2e typecheck | `tsconfig` temporal (`extends` + `include: tests/e2e/**`), `npx tsc --noEmit -p` | rc=0; `--listFiles` confirma **8 archivos de `tests/e2e`** chequeados. Archivo temporal borrado | — | — |
+| gates | `npm run lint` y `npm run typecheck` (verbatim de `.gitlab/ci/lint.yml`, `lint:frontend`) | `No ESLint warnings or errors`; `tsc --noEmit` rc=0 | — | — |
+
+## Decisiones y desvíos
+
+- **El gate lee `claims` con `useAuth()`**, no `useStore(authStore)` directo: necesita el tercer
+  estado (`null`) que `useIsAdminSubject()` (booleano) no distingue, y `useAuth` es lo que ya
+  mockean los tests de página existentes. Decide con `isAdminSubject(claims)`.
+- **Pregunta del repo (async con el componente desmontado)**: verificado en el árbol que todos los
+  hooks de mutación que montan las ocho páginas (`useCreateUser`, `useAssignUserSubject`,
+  `useCreateArea`, `useCreateSubarea`, `useLinkFolder`, `usePutContentAccess`,
+  `usePutLevelPlatformPermissions`, `useAdminPermissions`, `useUploadSource`, `useDeleteSource`)
+  tienen `onSuccess`/`onError` de nivel hook que **sólo invalidan query keys**; ningún componente
+  llama `useMutation` directo. El gate sólo conmuta cuando cambian los `claims`. En `/sources` y
+  `/drive-sync-log` el `QueryClient` vive debajo del gate. Documentado en el docstring del gate.
+- **`/sources` y `/drive-sync-log`**: `SourcesPage`/`DriveSyncLogPage` devuelven
+  `<AdminSubjectGate><SourcesPageProviders /></AdminSubjectGate>` (idem `DriveSyncLogPageProviders`),
+  que es el nombre del diseño; el `QueryClientProvider` quedó en el `...Providers`.
+- **"Sin petición" se mide en la costura real de cada test**: en `areas-pages` y
+  `roles-permissions-page` (nuevos) la página y los hooks son reales y sólo se dobla
+  `lib/api/client`, con control positivo Admin; en `sources-page`/`users-page`, que ya mockeaban
+  los hooks, se afirma que los hooks nunca se llamaron (sin observer).
+- **Mocks de `useCan` atados a un sujeto real** en `CreateSourceForm.test.tsx`,
+  `CreateSourceModal.test.tsx` y `sources-page.test.tsx`: `canWrite: true` = Admin sin la clave,
+  `false` = Miembro con la clave. Un booleano libre por hook dejaba pasar un gate por la clave.
+- **Tests que la tarea no listaba y hubo que tocar**: `CreateSourceModal.test.tsx` (monta
+  `CreateSourceForm` y sólo mockeaba `useCan`: 10 rojos), y en `UserMenuClient.test.tsx`
+  `test_user_menu_closes_after_clicking_gestion_de_fuentes` (ahora como Admin).
+- **Test extra**: `test_sources_page_admin_subject_reaches_the_sources_surface` y los dos
+  controles positivos `..._for_the_admin_subject` de áreas/roles — sin ellos los "no pide nada"
+  pasan con una página que nunca pide nada.
+
+## Contradicciones y hallazgos para el orquestador
+
+1. **El fixture Admin ya existía.** `tests/e2e/fixtures/mock-backend.ts` tiene `ME_RESPONSES.org_admin`
+   con `is_admin: true`, y `loginAs` acepta los cinco roles (`org_admin | project_manager | analyst |
+   qa | viewer`). El delta de `frontend-e2e` dice que `loginAs` "sólo conoce `'analyst' | 'viewer'`"
+   y la tarea 2.8 pide `loginAs('admin', …)`: las dos cosas son falsas contra el árbol. Usé
+   `loginAs(page, { role: "org_admin" })` y no agregué un rol duplicado. Aparte: los
+   `admin_permissions` de ese fixture (`gestionar_usuarios`, `gestionar_areas`, `gestionar_niveles`)
+   no son claves del catálogo; no afectan al gate de sujeto, no los toqué.
+2. **`lint:spec-citations` suma una cita colgada nueva**:
+   `openspec/specs/frontend-app-shell/spec.md:643` y `:668` citan
+   `test_user_menu_renders_the_drive_sync_log_link_for_any_authenticated_user`, renombrado por el
+   delta. Mismo caso que las dos del clúster 1: el spec vivo cambia al archivar. Corrida actual:
+   3 nombres nuevos sin resolver (los 2 del clúster 1 + éste), rc=1.
+3. **Citas colgadas que el checker NO ve**: `openspec/specs/frontend-e2e/spec.md:240`
+   (`analyst_ve_control_alta_source`) y `:264` (`viewer_accede_sources_page_pero_no_ve_form`) y
+   `openspec/specs/sources-management/spec.md:671` nombran tests de Playwright retirados. El checker
+   descarta todo nombre que no empiece con `test_`, así que no los reporta. Los reemplaza el
+   archivado de los deltas; el archive tiene que grepearlos a mano.
+4. **La cita de `test_user_menu_renders_gestion_de_fuentes_link`** en el spec vivo (`:257`) incluye
+   la descripción vieja completa; el checker corta en `:` y resuelve por prefijo, así que el cambio
+   de descripción ("for the Admin subject", que exige el delta) no la rompe.
+5. `CreateSourceForm.tsx` declara en su encabezado "MUST NOT import lib/auth/* directly" e importa
+   `useCan` desde antes de este cambio; ahora importa `useIsAdminSubject` del mismo módulo. Deuda
+   preexistente de prosa, no la toqué.
+
+## Lo que el clúster 3 necesita saber
+
+- **Forma del `return` de las ocho páginas envueltas** (la derivación del guard de gutter tiene que
+  atravesarla):
+  - `areas/page.tsx`, `areas/[areaId]/page.tsx`, `roles-permissions/page.tsx`,
+    `roles-permissions/admin/page.tsx`, `roles-permissions/area/[areaId]/page.tsx`: el `default
+    export` es una función con **un único** `return (` multilínea:
+    `<AdminSubjectGate>` / `  <Componente ... />` / `</AdminSubjectGate>`. El hijo es exactamente
+    uno de `AreasList`, `AreaDetail areaId={params.areaId}`, `RolesList`, `RoleAdminDetail`,
+    `RoleAreaDetail areaId={params.areaId}`, importados de `@/components/organisms/<Nombre>`. Las dos
+    subpáginas de roles ya no tienen `canDo` ni JSX de denegación propio.
+  - `sources/page.tsx` y `drive-sync-log/page.tsx`: el hijo del gate es un componente **local del
+    mismo archivo** (`SourcesPageProviders` / `DriveSyncLogPageProviders`), que a su vez devuelve el
+    `QueryClientProvider` con `...PageContent`. Su raíz `<main>` sigue en el mismo archivo, que el
+    guard actual ya escanea.
+  - `users/page.tsx`: hijo local `UsersPageContent`, raíz `<main className="flex min-h-full flex-col
+    gap-6 py-8">` en el mismo archivo.
+  - Si la derivación toma "el hijo JSX de `<AdminSubjectGate>`", en tres páginas ese hijo es un
+    componente local, no un organismo: no tiene que buscarlo en `components/`.
+- `AccessDeniedNotice` declara `<main className="flex min-h-full flex-col gap-4 py-8">` (sólo `py`):
+  no lleva gutter lateral, así que no debería ser ofensor si el guard llega a escanear moléculas.
+- `users/page.tsx` está en **LF** (el resto de los archivos tocados, CRLF); `tasks.md` y este
+  archivo, LF.
