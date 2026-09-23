@@ -1,8 +1,9 @@
 """Router for POST /collections/{collection_id}/sources (B3.2 + B3.11, design §2.2).
 
 Entrypoint for source ingestion:
-  1. Authorize the named permission on the collection
-     (require("gestionar_fuentes_propias")).
+  1. Authorize the Admin subject on the collection (require_admin_subject();
+     admin-acceso-completo-y-shell, api-endpoints
+     §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin).
   2. Generate a source_id (UUID) and build the Source domain entity.
   3. Persist the Source row via SourceRepositoryPort (status='queued').
   4. Enqueue the ingest_source job via QueuePort.
@@ -151,7 +152,7 @@ async def create_source(
 ) -> CreateSourceResponse:
     """Create a new ingestion source for a project (B3.11).
 
-    1. Validate body + RBAC (WRITE on collection_id via claims).
+    1. Validate body + RBAC (the Admin subject, with collection_id in its set).
     2. Build the Source domain entity (source_id generated here).
     3. Persist it via SourceRepositoryPort in an immediately-committed atomic
        transaction with the tenant GUC set (design §0.1 invariant).
@@ -245,7 +246,7 @@ async def create_source(
             "org_id": claims.org_id,
             # PR2b: LA coleccion en la que se ingesta, no el conjunto entero
             # del llamante. La ingesta de una fuente scopea a una coleccion --la
-            # que `require("gestionar_fuentes_propias")` acaba de autorizar-- y
+            # que `require_admin_subject()` acaba de autorizar-- y
             # el resto del conjunto nunca tuvo nada que hacer en este payload.
             # Tras 2b.4 `claims.project_ids` queda en () para todo el mundo, y
             # esto habria mandado un contexto de tenant VACIO al worker.
@@ -465,8 +466,8 @@ async def list_sources(
     """Return a read-only list of sources for a project with their chunk counts (R-GS-01..07).
 
     Security:
-      - RBAC: require() — no named permission; the collection being in the
-        caller's resolved set IS the decision.
+      - RBAC: require_admin_subject() — the collection in the caller's resolved
+        set AND the Admin subject (admin-acceso-completo-y-shell).
       - RLS: tenant GUC (app.current_org_id) set via SET LOCAL inside the transaction.
         After COMMIT on a pooled connection the GUC resets to '' → RLS sees NULLIF('',
         '')::uuid = NULL → 0 rows (fail-safe). Cross-tenant queries return [].
@@ -576,7 +577,8 @@ async def get_supported_formats(
 ) -> SupportedFormatsResponse:
     """Return the currently supported upload formats plus the size cap (D3).
 
-    Security: require() — no named permission. Collection-scoped (rather
+    Security: require_admin_subject() — its only consumer is the upload flow,
+    which is Admin-only (admin-acceso-completo-y-shell). Collection-scoped (rather
     than a bare, unscoped route) so the guardrail
     ``test_no_protected_endpoint_allows_optional_project_id`` covers it for
     free — an unscoped route would either be public (leaking the ingestion
@@ -756,11 +758,13 @@ async def upload_source(
        worker's ALREADY-TESTED re-ingestion branch (``ingest_document.py``,
        behind Fence A/B) does the soft-delete-old-chunks + bump-version work;
        this router NEVER writes ``chunks`` or ``sources.version`` (I-DUP-1).
-    e. RBAC: ``gestionar_fuentes_propias`` — the same named permission as
-       create (design.md D10, decision 8), deliberately NOT escalated to the
-       Admin-subject guard despite retiring
-       old chunk content (the old chunks are soft-deleted, not physically
-       removed, and the raw S3 object survives per D9).
+    e. RBAC: the Admin subject — the same gate as the upload it runs inside
+       (admin-acceso-completo-y-shell; source-duplicate-detection
+       §overwrite-mismo-tipo-y-tier-write). Before that change it was
+       ``gestionar_fuentes_propias``, deliberately NOT escalated; now upload,
+       overwrite and delete are all the Admin's. Retiring old chunk content stays
+       mitigated: the old chunks are soft-deleted, not physically removed, and
+       the raw S3 object survives per D9.
 
     1. Pre-reject on a DECLARED Content-Length (non-authoritative — a lying
        header must never bypass the bounded drain below).
@@ -809,7 +813,7 @@ async def upload_source(
     Security: ``org_id`` ALWAYS from claims (never the request body); the
     storage key prefix is ``{org_id}/...`` and ``sanitize_filename`` rejects
     path segments, so no cross-org key is reachable (threat matrix: path
-    traversal). RBAC: ``gestionar_fuentes_propias``.
+    traversal). RBAC: ``require_admin_subject()``.
     """
     settings = get_settings()
     limit = settings.upload_max_bytes

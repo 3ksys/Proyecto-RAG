@@ -126,19 +126,25 @@ class RbacService:
     def authorize_admin_subject(self, *, profile: AccessProfile, collection_id: str) -> None:
         """Autorizar una operacion sobre una coleccion que exige el sujeto ADMIN.
 
-        EL HUECO DECLARADO, FAIL-CLOSED Y REVERSIBLE
-        ---------------------------------------------
-        Tres endpoints existentes no tienen NINGUN permiso nombrado al que
-        migrar, porque ninguno de los 11 del requerimiento los cubre:
+        QUIEN LA USA: SEIS RUTAS POR DECISION DE PRODUCTO Y DOS POR HUECO
+        -----------------------------------------------------------------
+        **La superficie de fuentes y la bitacora** (admin-acceso-completo-y-shell,
+        design D2): ``GET``/``POST /collections/{id}/sources``,
+        ``POST .../sources/upload``, ``GET .../sources/formats``,
+        ``DELETE .../sources/{id}`` y ``GET .../drive-sync-events``. Las dos
+        pantallas son solo del Admin por decision del usuario; subir,
+        sobrescribir y borrar quedan bajo el mismo sujeto, y
+        ``gestionar_fuentes_propias`` queda en el catalogo como clave reservada
+        sin efecto (D7). El borrado ya estaba aca antes de ese cambio: los 5 de
+        plataforma llegan a "agregar/desactivar fuentes **propias**" —
+        "desactivar" no es "borrar" y "propias" no es "ajenas"— y
+        ``api-endpoints §delete-source-action-delete-tier`` lo resolvio
+        restringido al sujeto Admin, **no concedible a un sujeto Area+Nivel**.
 
-        - ``DELETE /collections/{id}/sources/{id}``: los 5 de plataforma llegan a
-          "agregar/desactivar fuentes **propias**" — "desactivar" no es "borrar"
-          y "propias" no es "ajenas"; los 6 de administracion no mencionan
-          fuentes. `api-endpoints §delete-source-action-delete-tier` resuelve el
-          caso con un supuesto explicito: restringido al sujeto Admin y
-          **MUST NOT ser concedible a un sujeto Area+Nivel**.
-        - ``POST /documents/generate`` y ``POST /validate/test-case``: ningun
-          permiso del requerimiento los nombra.
+        **El hueco declarado, fail-closed y reversible**: ``POST
+        /documents/generate`` y ``POST /validate/test-case`` no tienen NINGUN
+        permiso nombrado al que migrar, porque ninguno de los 11 del
+        requerimiento los nombra.
 
         Se MIDIO que ninguno de los dos ultimos tiene llamador de producto: cero
         referencias a ``/documents/generate`` en ``apps/frontend/``, y de
@@ -154,9 +160,9 @@ class RbacService:
         ``test_level_exposes_exactly_five_platform_permissions`` se pusiera rojo
         era el sintoma correcto, no el problema.
 
-        **REVERSIBLE**: si el cliente los quiere abiertos a Miembros, es un
-        permiso mas y un grant, no un rediseno. Abrirlo despues es barato;
-        cerrarlo despues seria una fuga.
+        **REVERSIBLE** (los dos del hueco): si el cliente los quiere abiertos a
+        Miembros, es un permiso mas y un grant, no un rediseno. Abrirlo despues
+        es barato; cerrarlo despues seria una fuga.
 
         Ser Admin NO saltea la puerta de pertenencia. El punto 1 del requirement
         prohibe explicitamente "un atajo por condicion de administrador", asi que

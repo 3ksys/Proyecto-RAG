@@ -5,26 +5,23 @@ total), **D10** (the log is the voice of the ENGINE; the API only reads) and
 **D12** (RBAC). Spec: ``api-endpoints``
 §``get-bitacora-de-sincronizacion-por-coleccion-paginada-por-keyset``.
 
-RBAC: ``require()`` WITHOUT A NAMED PERMISSION, AND THAT IS NOT AN OVERSIGHT
------------------------------------------------------------------------------
-The same scope as the sources listing (``sources.py:468``, ``:579``): the
-collection being in the caller's resolved set IS the whole decision. Two
-alternatives were considered and rejected in D12:
-
-- inventing ``ver_bitacora_de_sincronizacion`` contradicts the product answer
-  ("the same permission that gates managing sources") — and that permission
-  turns out not to exist: managing sources is the one menu entry with no gate,
-  and its listing authorizes by collection with no named key at all. What is
-  implemented is what the tree DOES, not what the brief believed it did;
-- ``require_admin_subject()`` would be STRICTER than the sources screen, which
-  already shows the same Drive file names under the same scope. An
-  inconsistency with no benefit.
+RBAC: ``require_admin_subject()``, THE SAME GATE AS THE SOURCES SCREEN
+----------------------------------------------------------------------
+The collection in the caller's resolved set AND the Admin subject
+(admin-acceso-completo-y-shell, design D2/D6; api-endpoints
+§la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin). D12 of
+drive-sync-event-log chose "the same scope as the sources listing" and rejected
+``require_admin_subject()`` as STRICTER than that screen; the rule still holds,
+the premise changed: both screens are Admin-only now, by decision of the user.
+No named permission was invented (``ver_bitacora_de_sincronizacion`` stays
+rejected). It also closes the unattributed bucket: ``unattributed=true``
+returns ORG-scoped events, which any subject with ONE collection used to read.
 
 THE ROUTE IS COLLECTION-SCOPED AND NOT BARE, ON PURPOSE
 --------------------------------------------------------
 ``{collection_id}`` in the path is the condition under which the guardrail
 ``test_no_protected_endpoint_allows_optional_project_id`` covers this route for
-free (same argument written at ``sources.py:579-583``). A bare route would
+free (same argument as the docstring of ``sources.get_supported_formats``). A bare route would
 either be public — leaking Drive file names — or the app's first
 auth-without-RBAC route.
 
@@ -128,9 +125,8 @@ async def list_drive_sync_events(
     """Return one keyset page of the collection's sync log, newest first.
 
     Security:
-      - RBAC: ``require()`` — no named permission; the collection being in the
-        caller's resolved set IS the decision (D12), same as the sources
-        listing.
+      - RBAC: ``require_admin_subject()`` — the collection in the caller's
+        resolved set AND the Admin subject, same as the sources listing.
       - RLS: the adapter names the tenant with ``set_config('app.current_org_id',
         ..., true)`` inside its own transaction. Without the GUC the policy sees
         ``NULLIF('', '')::uuid = NULL`` and returns 0 rows — fail-closed.

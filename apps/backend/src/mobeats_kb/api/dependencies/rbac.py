@@ -7,7 +7,14 @@ and returns a FastAPI dependency that composes authentication
 (B2 get_current_claims) with authorization (RbacService over the request's
 ``AccessProfile``) in a single declarative line per endpoint::
 
-    claims: Claims = Depends(require("gestionar_fuentes_propias"))
+    claims: Claims = Depends(require("<permission_key>"))
+
+It has NO production caller today (admin-acceso-completo-y-shell): its last
+users, the sources and drive-sync-events routes, moved to
+``require_admin_subject()``. It stays because ``api-endpoints
+§dependency-require-action`` norms it and ``tests/unit/test_require_dependency.py``
+exercises it; removing it "because nobody uses it" would leave those scenarios
+dangling.
 
 ``require_org(permission)`` (identity-authz-and-areas, design 7 S3) is the same
 shape for endpoints scoped to the ORGANIZATION rather than a collection --
@@ -18,9 +25,10 @@ authorizes against an ADMIN named permission and never resolves a
 
 ``require_admin_subject()`` is the third form: collection-scoped like
 ``require()``, but it demands the ADMIN subject instead of a named permission.
-It exists only for the three endpoints none of the 11 keys of the requirement
-covers -- the declared, reversible hole, documented on
-``RbacService.authorize_admin_subject``.
+It protects EIGHT endpoints: the six routes of the sources and sync-log surfaces
+(``api-endpoints §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin``)
+and the two of the declared, reversible hole (``POST /documents/generate``,
+``POST /validate/test-case``) -- see ``RbacService.authorize_admin_subject``.
 
 ``require_scope(permission)`` (general-query-scope, PR3c unidad 3.4) is the
 FOURTH form, and the only one that hands the handler a VALUE rather than just
@@ -169,12 +177,14 @@ def require(permission: str | None = None) -> Callable[..., Awaitable[Claims]]:
 
     Uso::
 
-        @router.post("/collections/{collection_id}/sources", status_code=201)
-        async def create_source(
+        @router.get("/collections/{collection_id}/things")
+        async def list_things(
             collection_id: str,
-            claims: Claims = Depends(require("gestionar_fuentes_propias")),
+            claims: Claims = Depends(require("<permission_key>")),
         ) -> ...:
             ...
+
+    Sin llamador de produccion hoy: ver el docstring del modulo.
 
     PR2b: el parametro paso de ``action`` (un tier del enum ``Role``) a
     ``permission`` (un ``permission_key`` nombrado del catalogo de
@@ -459,19 +469,26 @@ def require_scope(permission: str | None = None) -> Callable[..., Awaitable[Auth
 def require_admin_subject() -> Callable[..., Awaitable[Claims]]:
     """Dependency factory: coleccion en el conjunto resuelto **y** sujeto ADMIN.
 
-    EL HUECO DECLARADO DEL MODELO NUEVO, FAIL-CLOSED Y REVERSIBLE
-    --------------------------------------------------------------
-    Existe para los TRES endpoints que ninguno de los 11 ``permission_key`` del
-    requerimiento nombra: ``DELETE /collections/{id}/sources/{id}``,
-    ``POST /documents/generate`` y ``POST /validate/test-case``. La razon
-    completa --incluida la medicion de que los dos ultimos no tienen llamador de
-    producto, y por que no se invento un 12.o permiso-- esta en el docstring de
-    ``RbacService.authorize_admin_subject``.
+    LOS OCHO ENDPOINTS QUE LA USAN
+    ------------------------------
+    - Las SEIS rutas de las superficies de Gestion de fuentes y de
+      Sincronizacion (admin-acceso-completo-y-shell, design D2):
+      ``GET``/``POST /collections/{id}/sources``, ``POST .../sources/upload``,
+      ``GET .../sources/formats``, ``DELETE .../sources/{id}`` y
+      ``GET .../drive-sync-events``. Las dos pantallas son solo del Admin por
+      decision del usuario (``api-endpoints
+      §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin``), y
+      ``tests/unit/test_sources_routes_require_admin_subject.py`` lo fija sobre
+      ``app.routes``.
+    - Los DOS del hueco declarado, fail-closed y reversible:
+      ``POST /documents/generate`` y ``POST /validate/test-case``, que ninguno
+      de los 11 ``permission_key`` del requerimiento nombra. La razon completa
+      esta en el docstring de ``RbacService.authorize_admin_subject``.
 
     Es una TERCERA forma de decision de autorizacion, no un ``require()`` con un
-    flag. Escrita asi, ``grep require_admin_subject`` devuelve exactamente los
-    tres endpoints del hueco: un booleano en la firma de ``require()`` los
-    volveria indistinguibles del resto en una auditoria.
+    flag. Escrita asi, ``grep require_admin_subject`` devuelve exactamente esos
+    ocho endpoints: un booleano en la firma de ``require()`` los volveria
+    indistinguibles del resto en una auditoria.
 
     El guardrail generalizado (``tests/unit/test_require_dependency.py``) acepta
     las CUATRO --``require()``, ``require_org()``, ``require_admin_subject()`` y
