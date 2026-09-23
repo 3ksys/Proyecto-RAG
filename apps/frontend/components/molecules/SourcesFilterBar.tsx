@@ -49,15 +49,15 @@
  * `--accent-foreground` here, NOT `--secondary` despite the token's name.
  *
  * `canCreateSource` GATES the "Nueva fuente" button (fix/e2e-mock-me-endpoint,
- * closes a real gap: this component rendered the button UNCONDITIONALLY —
- * `POST /collections/{id}/sources` requires the named permission
- * `gestionar_fuentes_propias` (`api/routers/sources.py`), so a viewer without it
- * saw an affordance the backend would refuse). REQUIRED, no default: this stays
- * a PURE presentational molecule (no hooks, no `useCan` here), so the decision
- * is the caller's — `sources/page.tsx`'s `SourcesPageContent` calls
- * `useCan("gestionar_fuentes_propias")` and passes the result down, the same
- * container/presentational split `CreateSourceForm.tsx` already follows for the
- * same permission.
+ * closed a real gap: this component rendered the button UNCONDITIONALLY, so a
+ * subject the backend would refuse still saw the affordance). Since
+ * admin-acceso-completo-y-shell the backend requires the ADMIN SUBJECT on
+ * `POST /collections/{id}/sources` and on the upload (`require_admin_subject()`,
+ * `api/routers/sources.py`). REQUIRED, no default: this stays a PURE
+ * presentational molecule (no hooks here), so the decision is the caller's —
+ * `sources/page.tsx`'s `SourcesPageContent` calls `useIsAdminSubject()` and
+ * passes the result down, the same container/presentational split
+ * `CreateSourceForm.tsx` follows for the same gate.
  *
  * PURE: no hooks, no store reads, no HTTP calls. `onCollectionSelect` /
  * `onSearchChange` / `onNewSourceClick` are all caller-supplied callbacks —
@@ -84,10 +84,11 @@ export interface SourcesFilterBarProps {
   onCollectionSelect: (id: string) => void;
   onNewSourceClick: () => void;
   /**
-   * Whether the subject holds `gestionar_fuentes_propias` — gates the
-   * "Nueva fuente" button. No default on purpose: the caller (a container,
-   * per this component's own PURE contract below) must resolve it via
-   * `useCan` and pass it explicitly.
+   * Whether the subject is the Admin — the only one who uploads by hand
+   * (admin-acceso-completo-y-shell) — gates the "Nueva fuente" button. No
+   * default on purpose: the caller (a container, per this component's own PURE
+   * contract below) must resolve it via `useIsAdminSubject` and pass it
+   * explicitly.
    */
   canCreateSource: boolean;
 }

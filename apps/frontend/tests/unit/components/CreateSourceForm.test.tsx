@@ -48,9 +48,13 @@ vi.mock("@/lib/api/useSources", () => ({
   useSources: vi.fn(),
 }));
 
-// useCan mock
+// useCan mock. BOTH hooks are doubled and driven TOGETHER from one subject by
+// `setupMocks` (admin-acceso-completo-y-shell): the Admin never holds
+// `gestionar_fuentes_propias`, and a member may hold it. Doubling only one of them
+// would let a gate on the other pass every test.
 vi.mock("@/lib/auth/useCan", () => ({
   useCan: vi.fn(),
+  useIsAdminSubject: vi.fn(),
 }));
 
 // collectionStore mock
@@ -72,7 +76,7 @@ import { useCreateSource } from "@/lib/api/useCreateSource";
 import { useUploadSource } from "@/lib/api/useUploadSource";
 import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
 import { useSources } from "@/lib/api/useSources";
-import { useCan } from "@/lib/auth/useCan";
+import { useCan, useIsAdminSubject } from "@/lib/auth/useCan";
 import { useActiveCollectionId } from "@/stores/collectionStore";
 
 const mockUseCreateSource = vi.mocked(useCreateSource);
@@ -80,6 +84,7 @@ const mockUseUploadSource = vi.mocked(useUploadSource);
 const mockUseSupportedFormats = vi.mocked(useSupportedFormats);
 const mockUseSources = vi.mocked(useSources);
 const mockUseCan = vi.mocked(useCan);
+const mockUseIsAdminSubject = vi.mocked(useIsAdminSubject);
 const mockUseActiveCollectionId = vi.mocked(useActiveCollectionId);
 
 // source-duplicate-detection (design.md D3) — the SAME stable `type` URI the
@@ -155,7 +160,18 @@ function setupMocks(overrides?: {
    */
   sourcesData?: unknown[];
 }) {
-  mockUseCan.mockReturnValue(overrides?.canWrite ?? true);
+  // `canWrite` = "the subject may upload by hand", which since
+  // admin-acceso-completo-y-shell means THE ADMIN SUBJECT. Each value is a REAL
+  // subject, not a free boolean per hook:
+  //   true  -> the Admin, who does NOT hold `gestionar_fuentes_propias`;
+  //   false -> a Área+Nivel member who DOES hold it.
+  // So a form still gated on the named key renders for the member and hides for
+  // the Admin — the exact inversion the RBAC tests below catch.
+  const isAdmin = overrides?.canWrite ?? true;
+  mockUseIsAdminSubject.mockReturnValue(isAdmin);
+  mockUseCan.mockImplementation((permission) =>
+    permission === "gestionar_fuentes_propias" ? !isAdmin : false
+  );
   mockUseCreateSource.mockReturnValue({
     mutate: mockMutate,
     isPending: overrides?.isPending ?? false,
@@ -1893,14 +1909,18 @@ describe("CreateSourceForm — clean state across submits (D11, FCD-2)", () => {
 });
 
 // ---------------------------------------------------------------------------
-// RBAC: gated by the named permission `gestionar_fuentes_propias`
+// RBAC: gated by the ADMIN SUBJECT, not by `gestionar_fuentes_propias`
+// (sources-management §alta-de-fuente-gateada-por-permiso-nombrado, MODIFIED by
+// admin-acceso-completo-y-shell; the slug keeps its old name on purpose)
 // ---------------------------------------------------------------------------
 
 describe("CreateSourceForm — RBAC", () => {
-  // Scenario: sin el permiso, el formulario no está en el DOM
+  // Scenario: un sujeto que no es Admin no tiene el control de alta en el DOM
   // _Verificación vitest:_ test_source_form_absent_without_permission
   it("test_source_form_absent_without_permission", () => {
-    setupMocks({ canWrite: false }); // gestionar_fuentes_propias: false
+    // A member WITH `gestionar_fuentes_propias` granted: with the key in `false`
+    // this test could not tell the new gate from the old one.
+    setupMocks({ canWrite: false });
     render(<CreateSourceForm />);
 
     // The form and submit button must NOT be present
@@ -1908,10 +1928,11 @@ describe("CreateSourceForm — RBAC", () => {
     expect(screen.queryByRole("textbox", { name: /name|nombre/i })).toBeNull();
   });
 
-  // Scenario: con el permiso, el formulario se renderiza
+  // Scenario: el Admin tiene el control de alta
   // _Verificación vitest:_ test_source_form_present_with_permission
   it("test_source_form_present_with_permission", () => {
-    setupMocks({ canWrite: true }); // gestionar_fuentes_propias: true
+    // The Admin WITHOUT `gestionar_fuentes_propias`: a gate on the key hides it.
+    setupMocks({ canWrite: true });
     render(<CreateSourceForm />);
 
     expect(screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i })).toBeInTheDocument();

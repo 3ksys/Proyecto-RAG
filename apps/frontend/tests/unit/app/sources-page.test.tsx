@@ -162,11 +162,18 @@ function setupMocks(overrides?: {
     isError: false,
   } as unknown as ReturnType<typeof useSources>);
   // PR2b: el borrado ya no es un `action` de `useCan` — lo gatea el SUJETO
-  // Admin, en su propio hook. `useCan` queda para los permisos NOMBRADOS (el
-  // alta de fuentes), y por eso los dos mocks se configuran por separado: un
-  // solo mock gobernando las dos decisiones fue lo que el modelo viejo tenia, y
-  // es justo lo que dejo de ser cierto.
-  mockUseCan.mockReturnValue(true);
+  // Admin, en su propio hook. Desde admin-acceso-completo-y-shell el alta de
+  // fuentes TAMBIEN (`useIsAdminSubject`), asi que `canDelete: false` esconde
+  // los dos controles; `useCan` se sigue configurando como el sujeto real para
+  // que un gate por `gestionar_fuentes_propias` no pase por un `true` en bloque.
+  // admin-acceso-completo-y-shell: `useCan` answers like the REAL subject of the
+  // claims (the Admin never holds a platform key), so a "Nueva fuente" still gated on
+  // `gestionar_fuentes_propias` disappears for the Admin here instead of passing on
+  // a blanket `true`.
+  const claimsInForce = overrides?.claims === undefined ? ADMIN_CLAIMS : overrides.claims;
+  mockUseCan.mockImplementation((permission) =>
+    Boolean(claimsInForce && !claimsInForce.is_admin && claimsInForce.platform_permissions?.includes(permission))
+  );
   mockUseIsAdminSubject.mockReturnValue(overrides?.canDelete ?? true);
   mockUseDeleteSource.mockReturnValue({
     mutate: vi.fn(),
@@ -459,6 +466,16 @@ describe("SourcesPage — page resets to 1 on every view change", () => {
     await user.type(screen.getByPlaceholderText("Buscar en todas las columnas"), "Doc 1");
 
     expect(screen.getByText("1 - 1 de 1")).toBeInTheDocument();
+  });
+});
+
+describe("SourcesPage — Nueva fuente is the Admin subject's", () => {
+  it("test_sources_page_shows_nueva_fuente_to_the_admin_subject", () => {
+    // The Admin, who holds NO platform permission: the case that used to leave the
+    // button out of the DOM for everyone who could actually upload.
+    render(<SourcesPage />);
+
+    expect(screen.getByRole("button", { name: "Nueva fuente" })).toBeInTheDocument();
   });
 });
 

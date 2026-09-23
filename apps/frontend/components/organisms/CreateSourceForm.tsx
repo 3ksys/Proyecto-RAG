@@ -8,7 +8,9 @@
  * instead (design.md D5/D11 — manual is upload-only; the JSON manual path is a
  * knowingly retained, separate failing path this change does not touch).
  * DOES NOT poll /jobs.
- * Hidden entirely when useCan('gestionar_fuentes_propias') returns false.
+ * Hidden entirely for every subject that is not the Admin (`useIsAdminSubject()`,
+ * admin-acceso-completo-y-shell D3 — it used to be `useCan('gestionar_fuentes_propias')`,
+ * a key the Admin never holds).
  *
  * Design §5, §0 (AD-B6-4, AD-B6-5); web-source-upload-and-delete D5/D10/D11
  * Spec requirements: create-source-form-*, rbac-viewer-no-ve-el-form,
@@ -29,7 +31,7 @@ import { DuplicateNameDialog } from "@/components/molecules/DuplicateNameDialog"
 import { useCreateSource } from "@/lib/api/useCreateSource";
 import { useUploadSource } from "@/lib/api/useUploadSource";
 import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
-import { useCan } from "@/lib/auth/useCan";
+import { useIsAdminSubject } from "@/lib/auth/useCan";
 import { useActiveCollectionId } from "@/stores/collectionStore";
 import type { SourceType, SourceConfig, SupportedFormat } from "@/types/api";
 
@@ -264,12 +266,14 @@ export function CreateSourceForm({
   renderActions,
 }: CreateSourceFormProps = {}) {
   const activeCollectionId = useActiveCollectionId();
-  // PR2b: el permiso NOMBRADO que el backend exige en
-  // `POST /collections/{id}/sources` (`require("gestionar_fuentes_propias")`).
-  // Ya no lleva `projectId`: la pertenencia de la coleccion al conjunto del
-  // sujeto no es decidible en el frontend (el conjunto no viaja, design D7),
-  // asi que el backend la decide y este gate solo mira la CAPACIDAD.
-  const canWrite = useCan("gestionar_fuentes_propias");
+  // admin-acceso-completo-y-shell (D3): el Admin es el UNICO que sube a mano. El
+  // backend exige el SUJETO Admin en `POST /collections/{id}/sources` y en la
+  // subida (`require_admin_subject()`), asi que este gate mira la forma del sujeto
+  // y NO `gestionar_fuentes_propias`: el Admin nunca tiene esa clave, y un gate por
+  // ella dejaba el alta inalcanzable para todos. La pertenencia de la coleccion al
+  // conjunto del sujeto sigue sin ser decidible en el frontend (design D7 de PR2b):
+  // la decide el backend.
+  const canWrite = useIsAdminSubject();
   const { mutate, isPending, isSuccess, isError, error, data, reset } = useCreateSource();
   const {
     mutate: uploadMutate,

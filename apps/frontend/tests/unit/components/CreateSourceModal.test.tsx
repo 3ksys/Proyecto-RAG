@@ -18,7 +18,9 @@ vi.mock("@/lib/api/useCreateSource", () => ({ useCreateSource: vi.fn() }));
 vi.mock("@/lib/api/useUploadSource", () => ({ useUploadSource: vi.fn() }));
 vi.mock("@/lib/api/useSupportedFormats", () => ({ useSupportedFormats: vi.fn() }));
 vi.mock("@/lib/api/useSources", () => ({ useSources: vi.fn() }));
-vi.mock("@/lib/auth/useCan", () => ({ useCan: vi.fn() }));
+// Both hooks, driven together from one real subject (see `setupMocks`): since
+// admin-acceso-completo-y-shell `CreateSourceForm` gates on `useIsAdminSubject`.
+vi.mock("@/lib/auth/useCan", () => ({ useCan: vi.fn(), useIsAdminSubject: vi.fn() }));
 vi.mock("@/lib/api/useCollections", () => ({ useCollections: vi.fn() }));
 vi.mock("@/stores/collectionStore", () => ({
   useActiveCollectionId: vi.fn(() => "proj-test-1"),
@@ -30,7 +32,7 @@ import { useCreateSource } from "@/lib/api/useCreateSource";
 import { useUploadSource } from "@/lib/api/useUploadSource";
 import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
 import { useSources } from "@/lib/api/useSources";
-import { useCan } from "@/lib/auth/useCan";
+import { useCan, useIsAdminSubject } from "@/lib/auth/useCan";
 import { useCollections } from "@/lib/api/useCollections";
 import { useActiveCollectionId } from "@/stores/collectionStore";
 
@@ -39,6 +41,7 @@ const mockUseUploadSource = vi.mocked(useUploadSource);
 const mockUseSupportedFormats = vi.mocked(useSupportedFormats);
 const mockUseSources = vi.mocked(useSources);
 const mockUseCan = vi.mocked(useCan);
+const mockUseIsAdminSubject = vi.mocked(useIsAdminSubject);
 const mockUseProjects = vi.mocked(useCollections);
 const mockUseActiveCollectionId = vi.mocked(useActiveCollectionId);
 
@@ -56,7 +59,13 @@ function setupMocks(overrides?: {
   mockUseActiveCollectionId.mockReturnValue(
     overrides?.activeCollectionId === undefined ? "proj-test-1" : overrides.activeCollectionId
   );
-  mockUseCan.mockReturnValue(overrides?.canWrite ?? true);
+  // `canWrite` true = the Admin (who does NOT hold `gestionar_fuentes_propias`);
+  // false = a member who DOES hold it. Same convention as CreateSourceForm.test.tsx.
+  const isAdmin = overrides?.canWrite ?? true;
+  mockUseIsAdminSubject.mockReturnValue(isAdmin);
+  mockUseCan.mockImplementation((permission) =>
+    permission === "gestionar_fuentes_propias" ? !isAdmin : false
+  );
   mockUseCreateSource.mockReturnValue({
     mutate: mockMutate,
     isPending: overrides?.isPending ?? false,
