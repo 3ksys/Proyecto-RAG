@@ -331,3 +331,114 @@ contenido y encabezado conservan 24px; el inset superior de 16px sigue en el con
   `includes` (debe matarlo el GIVEN `"p9"`).
 - `tests/unit/no-app-shell-page-gutter.test.ts` está en **LF**; el resto de lo tocado en el
   clúster 3, **CRLF**.
+
+
+# Lote de limpieza post-4R
+
+Las 10 filas `info` del ledger (`reviews/ledger.md`), por decisión del usuario, antes de la suite
+completa y la mutación. No es una transacción de corrección: no hubo severos.
+
+## Commits
+
+| commit | filas |
+|---|---|
+| `768cbcc` docs(runbook): detección y reparación de áreas sin filas del Admin tras el deploy | RESILIENCE-001, RESILIENCE-002 |
+| `19089b6` test(rbac): el guardrail de collection_id cubre require_admin_subject y no puede pasar vacío | READABILITY-002 |
+| `d436551` test(sources): el 403 por colección fuera del conjunto se prueba con un sujeto Admin | RELIABILITY-001, READABILITY-003, RELIABILITY-002 |
+| `7905dd6` docs(sources): comentarios del gate de bitácora y del overwrite alineados con require_admin_subject | READABILITY-001, READABILITY-004 |
+| `a58ae20` docs(auth): gestionar_fuentes_propias marcada como reservada sin efecto y la razón real del gate por sujeto | READABILITY-005, READABILITY-006 |
+
+## Arreglo por fila
+
+- **RESILIENCE-001/002**: `docs/setup/admin-content-grants-runbook.md` (nuevo) + ítem 6 de la
+  Fase D en `docs/setup/b8-deploy-runbook.md`, con la misma forma que el de colecciones sin
+  clasificar (los runbooks viven en `docs/setup/`; no hay `docs/runbooks/`). Cuándo aplica
+  (cada deploy con `e4f5a6b7c8d9`, obligatorio tras un rollback de `helm --atomic`), la consulta
+  de detección derivada de `_COUNT_MISSING_SQL`, y la reparación (`PUT` por celda, o `downgrade
+  d3e4f5a6b7c8` + `upgrade e4f5a6b7c8d9` como Job derivado del de migración). `design.md` D11 suma
+  la fila del rollback de Helm, y el paso 3 de "Migración, despliegue y rollback" se corrige.
+- **READABILITY-001**: comentario de `api/main.py` sobre la bitácora; dice `require_admin_subject()`
+  y ya no argumenta a favor de aflojar.
+- **READABILITY-002**: `test_no_protected_endpoint_allows_optional_project_id` verifica
+  `require()` + `require_admin_subject()` y ancla `>= 8` sobre ESE subconjunto. Docstrings de
+  `_is_protected` ("3 endpoints" -> 8) y de `test_guard_accepts_require_org_as_valid_authorization_decision`
+  (mismo filtro que el guardrail).
+- **READABILITY-003 / RELIABILITY-002**: docstrings de `test_api_endpoints.py` alineadas con el
+  orden real (auth/RBAC antes de validar el body) y con `require_admin_subject()`. Barrido en
+  `apps/backend/tests/`: apareció una copia más ("to avoid early 422" en
+  `test_post_sources_without_header_returns_401`), corregida.
+- **READABILITY-004**: el párrafo del test de overwrite describe la conducta actual (403 en las
+  dos llamadas) y cita por símbolo (`sources.upload_source`, `sources.delete_source`).
+- **READABILITY-005**: comentario de reservada sin efecto (D7) en `access.py`, `useCan.ts` y
+  `PlatformPermissionsPanel.tsx`. Sin cambio de copy visible.
+- **READABILITY-006**: razón del gate en `AdminSubjectGate.tsx` (ver contradicción 2).
+- **RELIABILITY-001**: `test_post_sources_invisible_project_returns_403` usa un sujeto Admin
+  (`org_admin`) cuyo conjunto no contiene la colección, con el sessionmaker falso cableado para
+  que la ausencia del chequeo termine en 201 y no en un error de dependencia.
+
+## Rojos vistos (mutante -> test), revertidos con `cp` y sha256 igual antes y después
+
+| mutante | test | resultado |
+|---|---|---|
+| `_requires_collection_id` -> `return False` | `test_no_protected_endpoint_allows_optional_project_id` | rojo: las 8 rutas como ofensoras |
+| `_uses_require_admin_subject` -> `return False` | mismo | rojo: "found only 0 collection-scoped protected routes" |
+| `RbacService.authorize_admin_subject` sin `_require_collection_in_set` | `test_post_sources_invisible_project_returns_403` (nuevo) | rojo: `Expected 403, got 201` |
+| mismo | la versión de HEAD del mismo test (no-Admin) | **verde**: confirma el hallazgo |
+
+## Verificación del runbook, ejecutada
+
+Postgres `pgvector:pg16` descartable, `alembic upgrade head`, rol `LOGIN NOSUPERUSER NOBYPASSRLS`
+dueño de todas las tablas (la forma del master de RDS), dos orgs sembradas con 5 filas Admin
+faltantes:
+
+- como ese dueño, sin GUC: 0 áreas, sin error (la falla silenciosa);
+- `SET LOCAL row_security = off` solo: `ERROR: query would be affected by row-level security policy`;
+- GUC por org: correcto para esa org (3 filas), ciego a las demás;
+- `NO FORCE` + `row_security = off` + `ROLLBACK`: las 5 filas; `relforcerowsecurity` vuelve a `t`.
+
+Los Jobs se renderizaron con `helm template` sobre `values-dev.yaml`, pasaron `kubectl apply
+--dry-run=client`, y el script de cada contenedor se corrió localmente con las variables `PG_*`
+del Job: detección (exit 1, 3 filas) -> reparación (`total=5`) -> detección (exit 0); la guarda de
+revisión aborta con exit 1 si la base no está en `e4f5a6b7c8d9`; dos reparaciones seguidas dejan
+el mismo `md5` de filas. El bloque `TRANSFORM` del runbook se comparó byte a byte contra el
+probado. **No se ejecutó** el `kubectl apply` real contra el EKS privado.
+
+## Tests y gates
+
+- Backend dirigido (`--no-cov`, `KB_REQUIRE_INTEGRATION=1`): `test_upload_source_endpoint`,
+  `test_sources_admin_subject_gate`, `test_access_resolution`, `test_access_matrix_seed`,
+  `test_require_dependency`, `test_api_endpoints` -> **196 passed**, rc 0.
+- Frontend dirigido (vitest, cwd con `C:/`): AdminSubjectGate, PlatformPermissionsPanel,
+  RoleAreaDetail, useCan x2 + guards transversales (token-ledger, text-field, token-contrast,
+  no-light-mode-tokens, no-viewport-height-in-app-shell-pages) -> **10 archivos / 74 tests**.
+- `ruff check .`, `ruff format --check .`, `mypy src`, `lint-imports` (3 kept); `npm run lint`,
+  `npm run typecheck`: limpios.
+
+## Contradicciones y hallazgos para el orquestador
+
+1. **`design.md` decía "corrida como dueño con `row_security = off`"**: medido, esa forma sola
+   levanta error con `FORCE` puesto. Hace falta `NO FORCE` dentro de una transacción revertida
+   (toma `ACCESS EXCLUSIVE` por lo que dura la consulta). Corregido en el design y dicho en el runbook.
+2. **"Equivalente al gate por permiso en todo estado real" (brief de READABILITY-006) es falso en
+   un estado alcanzable**: un Admin puede destildar su propia clave de `/areas` o `/users` con
+   `PUT /admin/permissions`; ahí un gate por permiso lo dejaría afuera y el de sujeto lo deja
+   entrar (y el `require_org` de la página responde 403). El comentario dice eso, no la
+   equivalencia total. Para `/roles-permissions` sí es equivalente: su clave es el mínimo constante.
+3. **No existe `docs/runbooks/`**: los runbooks están en `docs/setup/`. Se siguió el patrón del de
+   colecciones sin clasificar: archivo propio + ítem en la Fase D de `b8-deploy-runbook.md`.
+4. **La reparación en `dev` no tiene un camino de un comando**: el Job de migración solo corre
+   `alembic upgrade head`, y un Job completado no se re-aplica con otro comando (el pod template
+   es inmutable y el nombre lleva el tag). El runbook deriva un Job con nombre propio desde el
+   mismo template. La reparación por `downgrade`+`upgrade` **deja de ser segura cuando haya una
+   revisión posterior**; el script lo chequea con `alembic current`.
+5. **Citas colgadas preexistentes**: `openspec/specs/query-answering/spec.md` citaba
+   `test_require_dependency.py:1130` y `:1908`, que ya estaban corridas en HEAD; se actualizaron
+   a las líneas actuales porque el archivo se tocó. Quedan sin tocar: `tests/conftest.py:231-233`
+   (cita `test_api_endpoints.py:72/222` y `test_upload_source_endpoint.py:190/202`, ya corridas
+   antes de este lote) y `useCan.ts:52`, que nombra
+   `test_use_can_permission_keys_match_the_backend_catalog`, un test que no existe en el árbol.
+6. **Finales de línea**: el Edit tool dejó en LF algunos archivos que el árbol tenía en CRLF
+   (`access.py`, `useCan.ts`, `AdminSubjectGate.tsx`); se volvieron a CRLF antes de commitear. El
+   índice es LF en todos (`git ls-files --eol`) y `git diff --stat` quedó proporcional. Ojo:
+   `grep -c $'$'` desde Git Bash reportó CRLF en archivos que son LF (`ledger.md`,
+   `apply-progress.md`); la fuente confiable es `git ls-files --eol`.
