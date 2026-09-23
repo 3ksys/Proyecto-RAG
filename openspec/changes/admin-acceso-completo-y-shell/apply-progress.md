@@ -1,6 +1,6 @@
 # Apply progress: admin-acceso-completo-y-shell
 
-**Modo**: Strict TDD. **Clústeres hechos**: 1A y 1B (backend, 13/13), 2 (frontend, 8/8) y 3 (shell, 4/4). **Pendiente**: 4.
+**Modo**: Strict TDD. **Clústeres hechos**: 1A y 1B (backend, 13/13), 2 (frontend, 8/8), 3 (shell, 4/4) y 4 (gates y mutación, 6/6). **Pendiente**: nada (sigue verify/archive).
 Docker verificado con `docker version` (server 28.1.1) antes de empezar. Todas las corridas desde
 `apps/backend`, con `KB_REQUIRE_INTEGRATION=1`, `-m "not memory" --no-cov`, salida redirigida a
 archivo (sin pipe) y exit code leído del proceso. Ningún archivo de techos de memoria en las
@@ -442,3 +442,139 @@ probado. **No se ejecutó** el `kubectl apply` real contra el EKS privado.
    índice es LF en todos (`git ls-files --eol`) y `git diff --stat` quedó proporcional. Ojo:
    `grep -c $'$'` desde Git Bash reportó CRLF en archivos que son LF (`ledger.md`,
    `apply-progress.md`); la fuente confiable es `git ls-files --eol`.
+
+
+---
+
+# Clúster 4 — Gates y mutación
+
+Contra el código que se embarca (HEAD `e7c62bb` para la suite; la mutación corrió sobre ese mismo
+código de producción, más el test nuevo de `7c4f373`). Docker server 28.1.1, `KB_REQUIRE_INTEGRATION=1`.
+
+## Commits
+
+| Commit | Qué |
+|---|---|
+| `7c4f373` | `test(rbac): el guard de fuentes reporta una ruta con require() junto al sujeto Admin` — mata al único sobreviviente (GU2) |
+| (este) | `docs(openspec): gates y mutación del clúster 4 de admin-acceso-completo-y-shell` |
+
+## Gates estáticos (4.1)
+
+Verbatim de `.gitlab/ci/lint.yml`: `ruff check .`, `ruff format --check .`, `mypy src`,
+`lint-imports` (3 kept) verdes; `npm run lint` y `npm run typecheck` verdes. `task ci:validate`
+rojo **solo** por las 3 citas esperadas que resuelve el archive
+(`api-endpoints/spec.md:189`, `source-duplicate-detection/spec.md:143`,
+`frontend-app-shell/spec.md:643,668`). El test nuevo de `7c4f373` pasó `ruff check` y
+`ruff format --check`.
+
+## Suite completa (4.2) — una vez, sin pipear el runner
+
+Backend (`--no-cov`, partido por lista ordenada de archivos, los de techos aislados):
+
+| tramo | resultado |
+|---|---|
+| unit (`-m "not memory"`) | **2004 passed**, 16 deselected (los de marca `memory`), rc=0 |
+| integración, tramo 0 | **300 passed + 1 skip** deliberado (OpenSearch sin auto-instrumentor), rc=0 |
+| integración, tramo 1 | **219 passed**, rc=0 |
+| integración, tramo 2 | **292 passed**, rc=0 |
+| `test_xlsx_memory_ceiling.py` + `test_json_memory_ceiling.py` | **15 passed** en 26,3 min, rc=0 (aislados) |
+| `test_json_time_ceiling.py` (el 16.º con marca `memory`) | **1 passed**, rc=0 |
+| **total** | **2831 passed, 1 skip deliberado, 0 failed** |
+
+Frontend, `npm run test:coverage` (= `vitest run --coverage --no-file-parallelism`, lo que corre
+CI), UNA vez, después de que terminara la corrida de memoria y sin otra suite concurrente; cwd
+`C:/…/apps/frontend` (la línea `RUN` lo confirma con `C:` mayúscula):
+
+- **Test Files 175 passed (175)** — igual a los 175 archivos `*.test.{ts,tsx}` que matchea el
+  `include` de `vitest.config.ts` fuera de `tests/e2e/` (contados con `find`). rc=0, 649,5 s.
+- **Tests 1719 passed | 2 skipped (1721)**; los 2 skipped son los `it.skip` preexistentes de
+  `ChatPanel.test.tsx`.
+- Coverage: statements **92,19%**, branches **86,34%**, functions **91,68%**, lines **93,84%**
+  (umbrales 80).
+
+## Mutación (4.3–4.5)
+
+Arnés en el scratchpad (`gates2_harness.py` + `gates2_mutants.py`). Por mutante: backup con copia
+**inmediatamente antes**, sha256 del archivo igual al backup y blob igual a `HEAD:<ruta>` antes de
+mutar; cada reemplazo con `assert` sobre el conteo de matches (corrida en seco: 66/66 OK, 0 MISS)
+y sha distinto después de mutar; **solo el test dirigido**; revertir copiando el backup (nunca
+`git checkout --`) y verificar sha256 == el de antes y blob == HEAD. Muerte válida: pytest
+`rc == 1` con `AssertionError` (o el error propio del guard de la migración, ver abajo); vitest
+`rc == 1` con un `expect(…)` fallido, sin `SyntaxError`/`Transform failed`.
+
+### Backend
+
+| id | mutante | test que lo mata | falla |
+|---|---|---|---|
+| R1 | `create_source`: `require_admin_subject()` → `require("gestionar_fuentes_propias")` | `test_every_sources_and_drive_sync_route_requires_the_admin_subject` + `test_a_member_is_refused_…[create_source]` | aserción (201 ≠ 403) |
+| R2 | `list_sources` → `require()` | ídem + `[list_sources]` | aserción |
+| R3 | `get_supported_formats` → `require()` | ídem + `[formats]` | aserción |
+| R4 | `upload_source` → `require("gestionar_fuentes_propias")` | ídem + `[upload_source]` | aserción |
+| R5 | `delete_source` → `require()` | ídem + `[delete_source]` | aserción |
+| R6 | `drive_sync_events` → `require()` | ídem + `[drive_sync_events]` + `test_the_unattributed_bucket_is_refused_to_a_member` | aserción |
+| AU1 | `authorize_admin_subject` sin `_require_collection_in_set` | `test_the_admin_subject_is_refused_on_a_collection_outside_its_resolved_set` + `test_post_sources_invisible_project_returns_403` | aserción |
+| AU2 | `authorize_admin_subject` sin el raise por no-Admin | `test_a_member_is_refused_…[list_sources]` | aserción (la primera versión del mutante murió por `SyntaxError`, rc=4: **descartada** y rehecha como AU2b) |
+| GU1 | `find_offenders`: filtro que nunca matchea | `test_the_guard_reports_a_surface_route_gated_by_require` | aserción |
+| **GU2** | `find_offenders` sin la cláusula `"require" in factories` | **SOBREVIVIÓ** en HEAD → test nuevo `test_the_guard_reports_a_surface_route_that_carries_require_next_to_the_admin_subject` (`7c4f373`) | re-mutado: aserción |
+| GU3 | `surface_routes`: prefijo que no matchea | `test_every_sources_…` (anti-vacuidad) + `test_the_guard_reports_…` | aserción |
+| A1 | `POST /areas` sin el INSERT de grants Admin | `test_post_areas_seeds_the_admin_grants_in_the_three_sensitivities` | aserción |
+| A2 | `POST /areas` siembra 2 de 3 sensibilidades | ídem | aserción |
+| M1 | `_without_rls` sin `NO FORCE` | `test_admin_grants_backfill_inserts_every_missing_admin_row` | ERROR de setup: Postgres levanta `query would be affected by row-level security policy for table "areas"` al bajar la migración en el fixture |
+| M2 | `_without_rls` sin `row_security = off` | ídem | ERROR de setup: `RuntimeError: row_security is 'on'` de `_require_rls_guard` |
+| M3 | `_insert_missing` completa una sola org | ídem | ERROR de setup: `RuntimeError: 5 admin area grant(s) still missing` de `_assert_no_missing` |
+| M34 | M3 **y** `_assert_no_missing` anulado (el test de inserción solo, sin la red) | ídem | aserción |
+| M4 | `_assert_no_missing` no verifica | `test_assert_no_missing_raises_when_an_admin_grant_is_still_missing` | aserción |
+| M5 | `_require_rls_guard` no levanta | `test_insert_missing_without_the_rls_guard_raises_instead_of_completing_zero` | aserción |
+| M6 | `_without_rls` no restaura `FORCE` | `test_admin_grants_backfill_restores_force_rls_on_both_tables` | aserción |
+| M7 | `downgrade` borra toda fila Admin | `test_admin_grants_backfill_revert_removes_only_the_rows_it_inserted` | aserción |
+
+M1–M3 no mueren por sintaxis ni colección (rc=1, `1 error`): mueren porque la migración falla
+**ruidosamente** por su propia red (Postgres, `_require_rls_guard`, `_assert_no_missing`), que es
+la conducta que D8 exige. Para no depender de esa red, M34 anula `_assert_no_missing` junto con
+M3 y el test de inserción lo mata por sí solo.
+
+### Frontend
+
+| id | mutante | test que lo mata | falla |
+|---|---|---|---|
+| G1 | gate: `children` con `claims === null` | `test_admin_subject_gate_renders_nothing_while_claims_are_unresolved` | aserción (`toBeEmptyDOMElement`) |
+| G2 | gate: el no-Admin ve el contenido | `test_admin_subject_gate_denies_a_member_with_every_platform_permission` | aserción |
+| G3 | gate: siempre renderiza `children` | los dos anteriores | aserción |
+| G4b | gate por `canDo("gestionar_fuentes_propias", claims)` | `…_denies_a_member_…` + `…_renders_children_for_the_admin_subject` | aserción |
+| G5 | denegado con `claims === null` | `…_renders_nothing_while_claims_are_unresolved` | aserción |
+| P1–P8 (s) | cada una de las 8 páginas sin `<AdminSubjectGate>` | `test_every_admin_screen_page_is_wrapped_in_the_admin_subject_gate` | aserción, 8/8 |
+| P1–P8 (b) | ídem, test **conductual** de cada página | `test_areas_pages_deny_a_member_without_requesting_areas` (`/areas`, `/areas/[areaId]`), `test_users_page_denies_a_member_without_requesting_users`, `test_roles_permissions_list_page_denies_a_member_without_requesting_areas`, `test_role_admin_detail_page_shows_access_denied_to_a_non_admin_subject`, `test_role_area_detail_page_shows_access_denied_to_a_non_admin_subject`, `test_sources_page_denies_a_member_without_requesting_the_sources_surface` (+ `…_requests_nothing_before_the_subject_resolves`), `test_drive_sync_log_denies_a_member_without_requesting_events` | aserción, 8/8 |
+| N4, N5 | entradas 4 (`/sources`) y 5 (`/drive-sync-log`) del menú sin gate | `test_user_menu_hides_sources_and_sync_entries_for_a_member` | aserción |
+| PX1–PX14 | `p-8` en cada raíz: las 9 de componentes (`AreaDetail` ×4, `AreasList`, `HomeClient`, `RoleAdminDetail`, `RoleAreaDetail`, `RolesList`) y las 5 `<main>` propias de página (`drive-sync-log`, `projects`, `projects/[projectId]`, `sources`, `users`) | `test_no_app_shell_page_declares_its_own_horizontal_gutter` (las 14) y además `test_gutter_detector_catches_a_page_root_component_that_redeclares_the_gutter` (las 9 de componentes) | aserción, 14/14 |
+| GD1 | la derivación no atraviesa `<AdminSubjectGate>` | `test_no_app_shell_page_declares_…` + `test_gutter_detector_catches_…` (anclaje exacto) | aserción |
+| GD2 | `derivePageRootComponent` devuelve `null` | ídem | aserción |
+| L1 | `px-6` de vuelta al contenedor | `test_the_content_gutter_lives_on_the_scroller_not_on_its_container` + `test_the_shell_still_owns_the_single_side_gutter` | aserción |
+| L2 | sin el wrapper `px-6` del topbar | ídem | aserción |
+| L3 | sin `px-6` en `<main>` | ídem | aserción |
+| S1 | selector sin placeholder | `…_without_a_selection_shows_the_placeholder` (y 3 más) | aserción |
+| S2 | sin `disabled` | `test_collection_selector_without_a_selection_shows_the_placeholder` | aserción |
+| S3 | sin la guarda de `onChange` | `test_collection_selector_placeholder_never_calls_on_select` | aserción |
+| S4 | `hasSelection` sin `includes` | `test_collection_selector_without_a_selection_shows_the_placeholder` (GIVEN `"p9"`) | aserción |
+
+**Totales**: 70 corridas (23 backend, 47 frontend), una fila por corrida en el scratchpad
+(`gates2-progress.md`). **1 sobreviviente** en HEAD (GU2), cerrado con un test nuevo y re-mutado
+hasta verlo morir. Reclasificadas a mano, con la salida leída: AU2 (murió por `SyntaxError`,
+rc=4: no prueba nada, rehecho como AU2b), G1 (el clasificador no reconocía el `expect(…)` con
+color ANSI; es aserción) y M1–M3 (sin la palabra `failed` porque son `1 error` de setup, ver
+arriba). G4 también murió, pero leía un campo `claims.permissions` que no es la forma real; G4b
+es la forma fiel (`canDo`). Todo archivo mutado quedó con sha256 igual al de antes y blob igual
+a HEAD (verificado por mutante y otra vez al final).
+
+## Contradicciones y hallazgos para el orquestador
+
+1. **"9 líneas raíz" y la tarea 4.4 ("siete raíces") se quedan cortas**: hay **14** líneas raíz
+   con el gutter quitado — las 9 de componentes derivados más 5 `<main>` que son de la propia
+   página (`drive-sync-log`, `projects`, `projects/[projectId]`, `sources`, `users`). Se mutaron
+   las 14. Las 5 de página las mata sólo el test del barrido, no el de inyección (que recorre
+   únicamente los componentes derivados): es por diseño, no un hueco.
+2. **GU2 sobrevivía en HEAD**: el guard estructural no probaba la mitad "ninguna con `require()`"
+   de su propia regla para una ruta que suma `require()` al lado de `require_admin_subject()`.
+   Sólo test; sin cambio de producción.
+3. **M1–M3 mueren en el setup (`1 error`), no en una aserción del cuerpo del test**. Es la red
+   de la migración funcionando, no una falla de colección; M34 prueba que el test de inserción
+   también lo atrapa sin la red.

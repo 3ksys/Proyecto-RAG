@@ -191,24 +191,24 @@ y los MODIFIED de `post-collections-sources`, `multipart-upload-manual-source`,
 
 ## Clúster 4 — Gates, suite completa y mutación  *(último, contra el código que se embarca)*
 
-- [ ] 4.1 `docker version` y `KB_REQUIRE_INTEGRATION=1`. Gates estáticos verbatim del CI: `ruff check`,
+- [x] 4.1 `docker version` y `KB_REQUIRE_INTEGRATION=1`. Gates estáticos verbatim del CI: `ruff check`,
       `ruff format --check`, `mypy`, import-linter, `npm run lint`, `npm run typecheck`.
-- [ ] 4.2 **Suite completa UNA vez**, backend partido por lista ordenada de archivos con los dos de
+- [x] 4.2 **Suite completa UNA vez**, backend partido por lista ordenada de archivos con los dos de
       techos de memoria aislados, `--no-cov`; sin pipear el runner. Frontend y backend **no en
       paralelo**; contar archivos que reportaron aserciones, no sólo el exit code.
-- [ ] 4.3 Mutación A (backend): `require_admin_subject` → `require()` en **cada** una de las seis
+- [x] 4.3 Mutación A (backend): `require_admin_subject` → `require()` en **cada** una de las seis
       rutas; guard estructural con filtro que no matchea; borrar el loop de `POST /areas` e iterar
       2 de 3 sensibilidades; migración: quitar `NO FORCE`, `row_security = off` (`_without_rls`),
       completar una sola org (`_insert_missing`), borrar la verificación (`_assert_no_missing`), el
       `FORCE` final, y `downgrade` que borra toda fila Admin.
-- [ ] 4.4 Mutación B (frontend): `AdminSubjectGate` que siempre renderiza `children`, que gatea por
+- [x] 4.4 Mutación B (frontend): `AdminSubjectGate` que siempre renderiza `children`, que gatea por
       `useCan("gestionar_fuentes_propias")`, y que muestra el denegado con `claims === null`; quitar
       el gate de cada una de las ocho páginas; quitar el gate del menú; reintroducir `p-8` en cada
       una de las siete raíces; quitar placeholder, `disabled` y guarda de `onChange`.
-- [ ] 4.5 Higiene: backup re-tomado **inmediatamente antes** de cada ronda y verificado por hash
+- [x] 4.5 Higiene: backup re-tomado **inmediatamente antes** de cada ronda y verificado por hash
       antes de mutar y después de revertir; revertir con `cp`, jamás `git checkout --`; muerte por
       **aserción** (pytest `rc == 1`, no `rc == 2`).
-- [ ] 4.6 `task ci:validate`. Commits convencionales en español, sin atribución de IA. Push, PR y
+- [x] 4.6 `task ci:validate`. Commits convencionales en español, sin atribución de IA. Push, PR y
       merge son del usuario.
 
 ---
