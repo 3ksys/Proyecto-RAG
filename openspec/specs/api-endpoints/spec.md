@@ -131,6 +131,13 @@ antes de este cambio, así que cerrarla no altera el comportamiento de ningún e
 La dependency MUST ser fail-closed: cualquier excepción interna también resulta en 401 (nunca 200
 por defecto).
 
+> **Nota del archivado de `admin-acceso-completo-y-shell` (2026-09-23).** Los escenarios de abajo
+> usan `gestionar_fuentes_propias` sólo como **ejemplo** de permiso nombrado y verifican la
+> dependency en aislamiento. Hoy `require()` **no tiene llamadores de producción** —la superficie
+> de fuentes y de bitácora pasó a `require_admin_subject()`
+> (`la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin`)— y esa clave está **reservada
+> sin efecto** (`level-access-grants §cinco-permisos-de-plataforma-por-area-mas-nivel`).
+
 #### Scenario: dependency `require("permiso")` con el permiso concedido retorna claims
 
 - **GIVEN** un sujeto con `gestionar_fuentes_propias` concedido y `proj-1` en su conjunto resuelto
@@ -175,18 +182,26 @@ por defecto).
 (Renamed from `post-projects-sources` — ADR-040 rename-restante, task 3.5. Reason and migration:
 see `openspec/changes/adr-040-rename-restante/specs/api-endpoints/spec.md`.)
 
-`POST /collections/{collection_id}/sources` MUST validar el payload (nombre, `config`), autorizar con `require("gestionar_fuentes_propias")` (`api/routers/sources.py:145`; previamente `Action.WRITE`), persistir la `Source`, encolar el job de ingesta, y retornar HTTP 201 con `{"source_id": "...", "job_id": "...", "status": "queued"}`. El endpoint es el **entregable central de B3**.
+`POST /collections/{collection_id}/sources` MUST validar el payload (nombre, `config`), autorizar con
+el control de **sujeto Admin** (`la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin`),
+persistir la `Source`, encolar el job de ingesta, y retornar HTTP 201 con
+`{"source_id": "...", "job_id": "...", "status": "queued"}`. El endpoint es el **entregable central
+de B3**.
+(Previously: autorizaba con `require("gestionar_fuentes_propias")` (`api/routers/sources.py:148`),
+un permiso de plataforma que el Admin nunca ejerce; previamente `Action.WRITE`.)
 
 > **Reconciliado con design §2.1 (B3.2):** el código devuelve **201** (no 202) con `{source_id, job_id, status}` (no `status_url`). El planning original decía 202/status_url; la decisión-gate G materializada en el design fija 201/status. La persistencia real de la `Source` y el encolado real se cablean en Fase 6 (cola) y Fase 9/10 (tabla); en B3.2 el endpoint fija el contrato con `QueuePort` (stub) inyectado.
 
 #### Scenario: POST /collections/{id}/sources con payload válido retorna 201
 
-- **GIVEN** un JWT válido de un sujeto que tiene `gestionar_fuentes_propias` y `proj-1` en su conjunto resuelto
+- **GIVEN** un JWT válido del **sujeto Admin** con `proj-1` en su conjunto resuelto
 - **AND** body `{"name": "Test Doc", "config": {...}}`
 - **WHEN** se hace `POST /collections/proj-1/sources`
 - **THEN** la response es HTTP 201
 - **AND** el body contiene `source_id` (UUID), `job_id` (str), `status` (str)
-- _Verificación pytest:_ `test_post_sources_analyst_returns_201` (`tests/integration/test_api_endpoints.py`) — assert `status_code == 201`; assert `"source_id" in body`. (Previously: citaba `test_post_sources_valid_returns_201`, que no existe.)
+- _Verificación pytest:_ `test_post_sources_admin_returns_201` (`tests/integration/test_api_endpoints.py`) —
+  **renombrado** desde `test_post_sources_analyst_returns_201`, que con este cambio cambia de conducta:
+  su sujeto no es Admin y pasa a recibir 403. Assert `status_code == 201`; assert `"source_id" in body`.
 
 #### Scenario: POST /collections/{id}/sources sin auth retorna 401
 
@@ -195,19 +210,24 @@ see `openspec/changes/adr-040-rename-restante/specs/api-endpoints/spec.md`.)
 - **THEN** la response es HTTP 401 en formato `application/problem+json`
 - _Verificación pytest:_ `test_post_sources_no_auth_returns_401`
 
-#### Scenario: POST /collections/{id}/sources con viewer retorna 403
+#### Scenario: POST /collections/{id}/sources con un sujeto que no es Admin retorna 403
 
-- **GIVEN** un JWT con rol `viewer` en `proj-1`
+- **GIVEN** un JWT de un sujeto Área+Nivel con `proj-1` en su conjunto resuelto y
+  `gestionar_fuentes_propias` concedido
 - **WHEN** se hace `POST /collections/proj-1/sources`
 - **THEN** la response es HTTP 403 en formato `application/problem+json`
-- _Verificación pytest:_ `test_post_sources_viewer_returns_403`
+- _Verificación pytest:_ `test_post_sources_viewer_returns_403` — **EXISTENTE**; sigue en 403, y
+  MUST declarar un sujeto **con** el permiso concedido, o no distingue el gate nuevo del viejo
+  (Previously: el GIVEN era *"un JWT con rol `viewer` en `proj-1`"*.)
 
 #### Scenario: POST /collections/{id}/sources con config inválida retorna 422
 
-- **GIVEN** un JWT con rol `analyst` y body con `config` inválido para el `source_type` (ver spec `source-config-schema`)
+- **GIVEN** un JWT del sujeto Admin y body con `config` inválido para el `source_type` (ver spec `source-config-schema`)
 - **WHEN** se hace el POST
 - **THEN** la response es HTTP 422 en formato `application/problem+json`
-- _Verificación pytest:_ `test_post_sources_invalid_config_returns_422`
+- _Verificación pytest:_ `test_post_sources_invalid_config_returns_422` — **EXISTENTE**; MUST usar
+  el sujeto Admin, o el 403 llega antes que la validación
+  (Previously: el GIVEN era *"un JWT con rol `analyst`"*.)
 
 ---
 
@@ -515,24 +535,30 @@ Un `collection_id` que no corresponde a ninguna colección de la que el usuario 
 
 #### Scenario: POST /collections/{id}/sources con collection_id no visible retorna 403
 
-- **GIVEN** un JWT con rol `analyst` en `proj-1`
+- **GIVEN** el sujeto Admin, con `proj-1` en su conjunto resuelto y `proj-2` fuera de él
 - **AND** `proj-2` existe pero pertenece a otra org
 - **WHEN** se hace `POST /collections/proj-2/sources`
 - **THEN** la response es HTTP 403 en formato problem+json (sin revelar si `proj-2` existe)
 - _Verificación pytest:_ `test_post_sources_invisible_project_returns_403` (nombre sin cambio —
   decisión de renombrarlo opcionalmente diferida a PR4, tasks.md Fase 5)
+  (Previously: GIVEN *"un JWT con rol `analyst` en `proj-1`"*. Ajuste del archivado de
+  `admin-acceso-completo-y-shell`: con un llamante que no es el Admin el 403 lo produce el control
+  de sujeto y el test quedaba verde sin el chequeo de pertenencia; con el Admin, el único origen
+  posible del 403 es la pertenencia al conjunto resuelto —ser Admin no la saltea—.)
 
 ---
 
 ### Requirement: multipart-upload-manual-source
 
-`POST /collections/{collection_id}/sources/upload` MUST accept a `multipart/form-data` body (`name`, `content_type`, `file`) for the `manual` source type, authorizing with `require("gestionar_fuentes_propias")` (`api/routers/sources.py:686`; previously `Action.WRITE`). Body size MUST be capped at `upload_max_bytes` (env-configurable, default 26,214,400 bytes), enforced by bounded reading of the request body — a declared `Content-Length` MUST NOT be trusted as authority over the bytes actually consumed. On success it MUST store the file, create the source (`status: "queued"`), enqueue ingestion, and return HTTP 201 `{source_id, job_id, status}`. `content_type` MUST be validated against the parser registry, never a hardcoded list.
+`POST /collections/{collection_id}/sources/upload` MUST accept a `multipart/form-data` body (`name`, `content_type`, `file`) for the `manual` source type, authorizing with the **Admin subject** check (`la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin`). The Admin subject is the **only** caller that can upload a document by hand. Body size MUST be capped at `upload_max_bytes` (env-configurable, default 26,214,400 bytes), enforced by bounded reading of the request body — a declared `Content-Length` MUST NOT be trusted as authority over the bytes actually consumed. On success it MUST store the file, create the source (`status: "queued"`), enqueue ingestion, and return HTTP 201 `{source_id, job_id, status}`. `content_type` MUST be validated against the parser registry, never a hardcoded list.
+(Previously: authorized with `require("gestionar_fuentes_propias")` (`api/routers/sources.py:702`), a platform permission the Admin subject never exercises, so nobody but a Member could upload; previously `Action.WRITE`.)
 
 #### Scenario: supported file type uploads and enqueues successfully
 
-- GIVEN a request from a caller holding `gestionar_fuentes_propias` on the collection, with a PDF/DOCX/TXT part and a matching `content_type`
+- GIVEN a request from the **Admin subject** with the collection in its resolved set, with a PDF/DOCX/TXT part and a matching `content_type`
 - WHEN `POST .../sources/upload` is called
 - THEN the response is 201 with `source_id`, `job_id`, `status: "queued"`
+- _Verificación pytest:_ `test_the_admin_subject_reaches_every_sources_and_drive_sync_route` (see the ADDED requirement)
 
 #### Scenario: oversize body is rejected without buffering it whole
 
@@ -546,11 +572,12 @@ Un `collection_id` que no corresponde a ninguna colección de la que el usuario 
 - WHEN the upload is submitted
 - THEN the response is 415
 
-#### Scenario: no auth returns 401, WRITE-insufficient role returns 403
+#### Scenario: no auth returns 401, a caller that is not the Admin subject returns 403
 
-- GIVEN a request without a token, or with a `viewer` role
+- GIVEN a request without a token, or from an Área+Nivel subject holding `gestionar_fuentes_propias`
 - WHEN the upload is submitted
-- THEN the response is 401 (no token) or 403 (viewer)
+- THEN the response is 401 (no token) or 403 (not the Admin subject)
+- (Previously: *"or with a `viewer` role … 403 (viewer)"*.)
 
 #### Scenario: storage failure leaves no partial source
 
@@ -567,7 +594,7 @@ Un `collection_id` que no corresponde a ninguna colección de la que el usuario 
 #### Scenario: the 4 JSON source types and JSON manual remain unaffected
 
 - GIVEN `POST /collections/{collection_id}/sources` with a JSON body for `google_drive`, `openproject`, `transcript`, `video`, or `manual`
-- WHEN the request is submitted exactly as before this change
+- WHEN the request is submitted exactly as before this change, by the Admin subject
 - THEN behavior is unchanged, including that a JSON `manual` source still predictably ends `failed` (knowingly retained, not addressed by this change)
 
 #### Scenario: a name conflict is detected before any file byte is read
@@ -590,6 +617,11 @@ Un `collection_id` que no corresponde a ninguna colección de la que el usuario 
 - WHEN the upload is resubmitted
 - THEN the file is uploaded and the source is created with the suffixed name
 - _Verificación pytest:_ `test_upload_source_suffix_confirmation_creates_with_transformed_name`
+
+> **Los verificadores de este bloque que hoy usan un sujeto Miembro con permisos de plataforma
+> MUST pasar al sujeto Admin** (`tests/integration/test_upload_source_endpoint.py`): con el gate
+> nuevo, un Miembro recibe 403 antes de llegar a la conducta que el test afirma, y el test pasaría a
+> probar el gate en vez de su propio contrato.
 
 ---
 
@@ -622,7 +654,7 @@ fuente ya borrada MUST devolver 204 también y MUST re-ejecutar ambas purgas (ca
 de recuperación). Un id de fuente no visible para el llamante MUST devolver 404. Una falla de
 purga posterior al commit de base MUST aflorar como error no-2xx, nunca como un 204 silencioso.
 (Previously: el cuerpo de este requirement exigía *"un permiso nombrado de borrado de fuentes"*,
-contradiciendo a su propia nota de abajo y al código — `api/routers/sources.py:1184` usa
+contradiciendo a su propia nota de abajo y al código — `api/routers/sources.py` (`delete_source`) usa
 `require_admin_subject()`. Se resolvió 2026-09-08 a favor de la nota y del código.)
 (Previously: exigía `Action.DELETE`, *"held only by `org_admin` and `project_manager`"*, y
 rechazaba explícitamente a los roles con solo `Action.WRITE` — `analyst`, `qa`.)
@@ -630,11 +662,12 @@ rechazaba explícitamente a los roles con solo `Action.WRITE` — `analyst`, `qa
 > **Nombre del requirement desactualizado — deuda declarada (2026-09-08).** La clave
 > `delete-source-action-delete-tier` nombra un eje (`Action.DELETE`) que ya no existe. NO se
 > renombra en este lote —que es sólo markdown— porque la clave está citada desde ocho lugares
-> vivos fuera de él: `api/routers/sources.py:1196`, `application/services/rbac.py:137`,
+> vivos fuera de él: `api/routers/sources.py` (docstring de `delete_source`),
+> `application/services/rbac.py` (`RbacService.authorize_admin_subject`),
 > `tests/integration/test_delete_source_endpoint.py:13,376`,
 > `tests/unit/test_destructive_route_authorization.py:119`, `lib/api/useDeleteSource.ts:36`,
 > `tests/unit/lib/api/useDeleteSource.test.ts:11`, `conversation-endpoints/spec.md:982` y
-> `sources-management/spec.md:724`. Renombrar aquí fabricaría ocho referencias colgadas.
+> `sources-management §delete-affordance-gated-by-delete-tier`. Renombrar aquí fabricaría ocho referencias colgadas.
 
 > **Decisión registrada (2026-09-08)**: **ninguno** de los 11 permisos del requerimiento autoriza
 > borrar una fuente ajena, y el producto CONFIRMÓ que el borrado lo hace el Admin. El borrado MUST
@@ -687,26 +720,28 @@ Once `text/markdown` is registered in the parser registry, `POST /collections/{c
 
 #### Scenario: a markdown upload is now accepted instead of rejected
 
-- GIVEN an analyst-authorized request with a `.md` file and `content_type: text/markdown`
+- GIVEN a request from the Admin subject with a `.md` file and `content_type: text/markdown`
 - WHEN `POST .../sources/upload` is called
 - THEN the response is 201 with `source_id`, `job_id`, `status: "queued"` (previously 415)
+- (Previously: the GIVEN was *"an analyst-authorized request"*.)
 
 #### Scenario: /formats lists the new entry
 
-- GIVEN a caller whose resolved set contains the collection (plain `require()`, no named permission)
+- GIVEN the Admin subject with the collection in its resolved set
 - WHEN `GET .../sources/formats` is called
 - THEN the response includes an entry for `text/markdown`, with a label and extensions
+- (Previously: the GIVEN was *"a caller whose resolved set contains the collection (plain `require()`, no named permission)"*.)
 
 ---
 
 ### Requirement: supported-formats-endpoint
 
-`GET /collections/{collection_id}/sources/formats` MUST authorize with plain `require()` — authentication plus membership of the collection in the caller's resolved set, and NO named permission — and return `200 {formats: [{content_type, label, extensions}], max_bytes}`. The `formats` list MUST be derived from the parser registry — it MUST NOT be hardcoded in this endpoint or duplicated from any other list, so adding a supported format elsewhere requires no change here.
-(Previously: exigía `Action.READ`; el gate real nunca fue un tier de acción sino la pertenencia de la colección — `api/routers/sources.py:558`.)
+`GET /collections/{collection_id}/sources/formats` MUST authorize with the **Admin subject** check (`la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin`) and return `200 {formats: [{content_type, label, extensions}], max_bytes}`. The `formats` list MUST be derived from the parser registry — it MUST NOT be hardcoded in this endpoint or duplicated from any other list, so adding a supported format elsewhere requires no change here.
+(Previously: authorized with plain `require()` — collection membership and no named permission. The endpoint reveals no collection content, but its only consumer is the upload flow, which is Admin-only now, and one uniform rule for the whole surface is what makes the structural guard of the ADDED requirement possible. Earlier: `Action.READ`.)
 
-#### Scenario: authenticated read returns the current registry-backed list
+#### Scenario: an Admin read returns the current registry-backed list
 
-- GIVEN a caller whose resolved set contains the collection (plain `require()`, no named permission)
+- GIVEN the Admin subject with the collection in its resolved set
 - WHEN `GET .../sources/formats` is called
 - THEN the response is 200 with one entry per currently supported registry format, plus `max_bytes`
 
@@ -715,6 +750,13 @@ Once `text/markdown` is registered in the parser registry, `POST /collections/{c
 - GIVEN a request without a token
 - WHEN `GET .../sources/formats` is called
 - THEN the response is 401
+
+#### Scenario: a caller that is not the Admin subject is rejected
+
+- GIVEN an Área+Nivel subject with the collection in its resolved set
+- WHEN `GET .../sources/formats` is called
+- THEN the response is 403
+- _Verificación pytest:_ `test_a_member_is_refused_on_every_sources_and_drive_sync_route`
 
 ---
 
@@ -1275,9 +1317,14 @@ columna del Figma pinta `0 de 3`, `1 de 3`, etc. — no un simple sí/no.
 
 `POST /areas` MUST autorizar con `require_org(crear_editar_eliminar_areas)`, aceptar únicamente
 `{name: string}`, y en éxito crear el Área más sus 3 carpetas sin vincular y sus 3 Niveles sin
-permisos configurados, en una sola transacción, tal como `areas-folders-levels` lo define. Un
-nombre repetido dentro de la organización MUST responder 409, no 500, y no dejar ninguna fila
-huérfana del intento.
+grants de contenido, **más los 3 grants de contenido del sujeto Admin** sobre el área nueva, en una
+sola transacción, tal como `areas-folders-levels` y
+`level-access-grants §el-alta-de-un-area-siembra-los-grants-del-admin-en-las-tres-sensibilidades` lo
+definen. Un nombre repetido dentro de la organización MUST responder 409, no 500, y no dejar ninguna
+fila huérfana del intento, incluidas las de sujeto Admin.
+(Previously: no sembraba ningún grant del Admin, así que toda área creada por la UI quedaba fuera del
+conjunto resuelto de los administradores —de `GET /collections`, de la bitácora y del chat—,
+violando `level-access-grants:98`.)
 
 #### Scenario: crear un Área devuelve 201 con sus 3 carpetas y 3 niveles
 
@@ -1287,6 +1334,13 @@ huérfana del intento.
 - _Verificación pytest:_ `test_post_areas_creates_area_with_three_folders_and_three_levels` —
   comparte propiedad con `test_create_area_creates_three_folders_and_three_levels` de
   `areas-folders-levels`, que verifica el modelo; éste verifica el contrato HTTP
+
+#### Scenario: el Área creada entra en el conjunto resuelto del Admin
+
+- **GIVEN** un Área recién creada por `POST /areas`
+- **WHEN** un administrador llama a `GET /collections`
+- **THEN** el listado incluye sus 3 carpetas
+- _Verificación pytest:_ `test_post_areas_seeds_the_admin_grants_in_the_three_sensitivities` — **a crear**
 
 #### Scenario: sin el permiso, 403
 
@@ -1299,9 +1353,9 @@ huérfana del intento.
 
 - **GIVEN** una organización con el Área `Tecnología` ya creada
 - **WHEN** `POST /areas` con `{"name": "Tecnología"}`
-- **THEN** HTTP 409, y el conteo de Áreas, carpetas y Niveles de la organización no cambió
+- **THEN** HTTP 409, y el conteo de Áreas, carpetas, Niveles y grants de sujeto Admin de la organización no cambió
 - _Verificación pytest:_ `test_post_areas_duplicate_name_returns_409_without_orphan_rows` —
-  comparte propiedad con `test_duplicate_area_name_rejected_without_partial_rows`
+  **EXISTENTE, se amplía**; comparte propiedad con `test_duplicate_area_name_rejected_without_partial_rows`
 
 ### Requirement: patch-areas-edita-el-nombre
 
@@ -2021,25 +2075,26 @@ control de "sincronizar ahora" pertenece al nivel de carpeta y queda fuera de al
 MUST existir `GET /collections/{collection_id}/drive-sync-events`, de **sólo lectura**, que devuelva
 la bitácora de sincronización de Drive de esa colección, más recientes primero.
 
-**Autorización.** MUST usar el **mismo alcance que el listado de fuentes**: alcance por colección
-**sin permiso nombrado**. **MUST NOT** introducirse ninguna clave de permiso nueva, y **MUST NOT**
-gatearse con un requisito más estricto que la pantalla de fuentes, que ya muestra los mismos nombres
-de archivo bajo el mismo alcance. La ruta MUST ser colección-scopeada y **MUST NOT** ser bare, que es
-la condición bajo la cual el guardrail de rutas protegidas del repo la cubre.
+**Autorización.** MUST autorizar con el control de **sujeto Admin**
+(`la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin`), igual que el listado de fuentes.
+**MUST NOT** introducirse ninguna clave de permiso nueva. La ruta MUST ser colección-scopeada y
+**MUST NOT** ser bare, que es la condición bajo la cual el guardrail de rutas protegidas del repo la
+cubre.
+(Previously: *"MUST usar el **mismo alcance que el listado de fuentes**: alcance por colección **sin
+permiso nombrado** … **MUST NOT** gatearse con un requisito más estricto que la pantalla de
+fuentes"*. La premisa —que la pantalla de fuentes era de cualquier rol— dejó de ser cierta: las dos
+pantallas son ahora sólo del Admin, por decisión del usuario, y el requisito sigue siendo "el mismo
+que fuentes".)
 
-> **Y una calificación que el requirement MUST llevar, porque sin ella la prosa dice menos de lo que
-> el endpoint hace.** Con `unattributed=true` la respuesta incluye los eventos cuyo `collection_id`
-> es nulo, y esos son de **alcance ORGANIZACIÓN**, no de la colección del path: quedan acotados sólo
-> por RLS. La consecuencia es que alguien con acceso a **una** colección lee nombres de archivo de
-> toda la unidad de Drive de su organización, más el `drive_id` de los eventos de cursor retenido.
->
-> **No es un agujero de autorización y está medido**: `require()` devuelve 403 si la colección del
-> path no está en el conjunto resuelto del llamante, y los archivos del bucket **no pertenecen a
-> ninguna colección**, así que no cruzan ningún control de acceso existente. Pero es un
-> ensanchamiento real, es la única forma de cumplir el scenario que pide que el evento sin colección
-> sea *legible por el listado de esa org*, y **tiene que ser una decisión visible en el requirement y
-> no un efecto colateral que solo viva en un docstring**. Lo levantó el validador acotado del review
-> como reserva; ver `reviews/ledger.md`.
+> **El bucket sin colección.** Con `unattributed=true` la respuesta incluye los eventos cuyo
+> `collection_id` es nulo, y esos son de **alcance ORGANIZACIÓN**, no de la colección del path:
+> quedan acotados sólo por RLS. Hasta este cambio, cualquiera con acceso a **una** colección leía
+> nombres de archivo de toda la unidad de Drive de su organización, más el `drive_id` de los eventos
+> de cursor retenido. **Con el control de sujeto Admin esa exposición queda cerrada**: el
+> ensanchamiento sigue existiendo, pero sólo lo ve el Admin, que ya alcanza toda la organización por
+> sus grants.
+> (Previously: la nota declaraba el ensanchamiento como aceptado para cualquier sujeto con una
+> colección en su alcance.)
 
 **Paginación.** MUST nacer paginada, y la paginación MUST ser **por keyset**, no por `OFFSET`. El
 motivo es normativo porque distingue dos implementaciones que se ven iguales: bajo inserciones
@@ -2102,7 +2157,15 @@ service account, con el mismo criterio que el listado de fuentes.
 - **WHEN** llama al endpoint para esa colección
 - **THEN** no recibe ningún evento de esa colección
 - _Verificación pytest:_ `test_drive_sync_events_are_scoped_to_the_callers_collection` — **EXISTENTE**
-  (mata al mutante que quita el filtro por colección y al que quita la dependencia de autorización)
+  (mata al mutante que quita el filtro por colección y al que quita la dependencia de autorización;
+  sus sujetos MUST ser Admin, o el 403 del gate nuevo tapa el filtro por colección que el test mide)
+
+#### Scenario: un sujeto que no es Admin no recibe eventos
+
+- **GIVEN** un sujeto Área+Nivel con la colección pedida en su conjunto resuelto
+- **WHEN** llama al endpoint, con y sin `unattributed=true`
+- **THEN** responde 403 las dos veces
+- _Verificación pytest:_ `test_the_unattributed_bucket_is_refused_to_a_member` — **a crear**
 
 #### Scenario: el filtro por archivo devuelve sólo la historia de ese archivo
 
@@ -2113,7 +2176,7 @@ service account, con el mismo criterio que el listado de fuentes.
 
 #### Scenario: el bucket sin colección se pide explícitamente y no viene por default
 
-- **GIVEN** la misma ruta de colección
+- **GIVEN** la misma ruta de colección, pedida por el sujeto Admin
 - **WHEN** se llama con `unattributed=true`
 - **THEN** el listado responde con los eventos **sin colección** de esa org, y la colección del path
   sigue siendo el alcance de autorización
@@ -2162,6 +2225,85 @@ colgado" que este repo ya documenta cinco veces, sólo que en un comentario.
 - **THEN** no queda ninguna ocurrencia que afirme la propiedad global
 - _Verificación:_ **grep en el mismo commit**, sin `head` — no lleva test propio; un guard textual
   sobre prosa de comentarios sería más frágil que el defecto que previene
+
+---
+
+### Requirement: la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin
+
+Toda ruta de la superficie de **Gestión de fuentes** y de **Sincronización de documentos** MUST
+autorizar con el control de **sujeto Admin** que ya existe (`require_admin_subject()`,
+`api/dependencies/rbac.py:459`):
+
+| Ruta | Antes |
+|---|---|
+| `GET /collections/{collection_id}/sources` | `require()` sin permiso |
+| `POST /collections/{collection_id}/sources` | `require("gestionar_fuentes_propias")` |
+| `POST /collections/{collection_id}/sources/upload` | `require("gestionar_fuentes_propias")` |
+| `GET /collections/{collection_id}/sources/formats` | `require()` sin permiso |
+| `DELETE /collections/{collection_id}/sources/{source_id}` | ya era sujeto Admin, sin cambio |
+| `GET /collections/{collection_id}/drive-sync-events` | `require()` sin permiso |
+
+El control es **conjuntivo**: la colección del path MUST estar en el conjunto resuelto del llamante
+**y** el llamante MUST ser el sujeto Admin. **No es un atajo por condición de administrador** en el
+sentido que prohíbe `rbac-authorization §autorizacion-por-sujeto-y-permiso-nombrado`: no concede
+nada por ser Admin, sólo restringe. Un Admin sin la colección en su conjunto resuelto recibe 403
+igual que cualquiera.
+
+**MUST NOT** introducirse ninguna clave de permiso nueva, ni reusarse una de las 6 de
+administración. **Tener `gestionar_fuentes_propias` MUST NOT habilitar a un sujeto Área+Nivel en
+ninguna de estas rutas.** Qué pasa con esa clave en el catálogo —retirarla o dejarla sin efecto—
+lo decide `design`; los dos mecanismos cumplen este requirement.
+
+Esto **cierra la exposición del bucket sin colección** de la bitácora: `unattributed=true` devuelve
+eventos de alcance organización, y hasta este cambio los leía cualquiera con **una** colección en su
+alcance. Ahora los lee sólo el Admin.
+
+Las rutas MUST seguir siendo colección-scopeadas, que es lo que mantiene su cobertura por el
+guardrail de rutas protegidas.
+
+#### Scenario: un Miembro con los 5 permisos de plataforma es rechazado en cada ruta
+
+- **GIVEN** un sujeto Área+Nivel con la colección en su conjunto resuelto y los 5 permisos de
+  plataforma concedidos, incluido `gestionar_fuentes_propias`
+- **WHEN** llama a cada una de las seis rutas de la tabla
+- **THEN** las seis responden 403 en `application/problem+json`
+- _Verificación pytest:_ `test_a_member_is_refused_on_every_sources_and_drive_sync_route` — **a crear**
+  (parametrizado sobre las seis; con los 5 permisos concedidos, porque sin ellos el test no distingue
+  el gate de sujeto del gate de permiso)
+
+#### Scenario: el Admin llega a cada ruta, incluida la subida manual
+
+- **GIVEN** el sujeto Admin con la colección en su conjunto resuelto
+- **WHEN** lista fuentes, pide `/formats`, sube un archivo `manual` y pide la bitácora
+- **THEN** responde 200, 200, 201 y 200
+- _Verificación pytest:_ `test_the_admin_subject_reaches_every_sources_and_drive_sync_route` — **a crear**
+  (la subida es el caso que hoy da 403 al Admin: nunca ejerce claves de plataforma,
+  `access_resolution.py:295-296`)
+
+#### Scenario: el Admin fuera de su conjunto resuelto es rechazado
+
+- **GIVEN** el sujeto Admin y una colección que **no** está en su conjunto resuelto (por ejemplo,
+  una sin sensibilidad)
+- **WHEN** llama a `GET /collections/{id}/sources`
+- **THEN** responde 403
+- _Verificación pytest:_ `test_the_admin_subject_is_refused_on_a_collection_outside_its_resolved_set` — **a crear**
+
+#### Scenario: el bucket sin colección ya no se le entrega a un Miembro
+
+- **GIVEN** un sujeto Área+Nivel con una colección en su alcance, y eventos sin colección en su org
+- **WHEN** pide la bitácora con `unattributed=true`
+- **THEN** responde 403 y no recibe ningún evento
+- _Verificación pytest:_ `test_the_unattributed_bucket_is_refused_to_a_member` — **a crear**
+
+#### Scenario: ninguna ruta de las dos superficies queda sin el control de sujeto Admin
+
+- **GIVEN** las rutas registradas en la app bajo `/collections/{collection_id}/sources` y
+  `/collections/{collection_id}/drive-sync-events`
+- **WHEN** se inspecciona su dependencia de autorización
+- **THEN** todas usan el control de sujeto Admin, y ninguna usa `require()`
+- _Verificación pytest:_ `test_every_sources_and_drive_sync_route_requires_the_admin_subject` — **a crear**
+  (guard estructural; MUST llevar aserción anti-vacuidad —que encuentra al menos las seis rutas—,
+  porque un filtro de ruta que no matchea nada pasa siempre)
 
 ## RESTAURADO AL ARCHIVAR
 

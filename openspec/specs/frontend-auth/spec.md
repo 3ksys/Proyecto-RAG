@@ -1231,7 +1231,7 @@ simplemente omitió.
 > mención de este barrido que apuntaba hacia AFUERA del archivo, y sus tres piezas están muertas:
 > la firma de dos argumentos (hoy `useCan(permission: PermissionKey)` — `lib/auth/useCan.ts:133`),
 > la clave `"DELETE"` (no es un `PermissionKey`), y el requirement destino, que ya se corrigió en
-> el sentido contrario — `sources-management/spec.md:702-704` lo registra como `(Previously: …)` y
+> el sentido contrario — `sources-management §delete-affordance-gated-by-delete-tier` lo registra como `(Previously: …)` y
 > `components/organisms/SourcesPanel.tsx:40` usa `useIsAdminSubject`. También citaba
 > `use-can-mapea-rol-a-permisos-espejando-el-backend`, requirement retirado con la tabla de tiers.
 > Se deja esta lápida en vez de borrar a secas para no perder el porqué.

@@ -212,14 +212,25 @@ lista de ids y la de nombres discrepen.
 
 El `collectionStore` MUST persistir el `activeCollectionId` entre renders (Zustand).
 
+**SIN COLECCIÓN ELEGIDA, EL SELECTOR MUST MOSTRAR UNA OPCIÓN VACÍA DE PLACEHOLDER** con el texto
+**"Elegí una colección"**, y **MUST NOT** mostrar como elegida a ninguna colección. "Sin colección
+elegida" incluye dos casos: `activeCollectionId` nulo, y un `activeCollectionId` que **no está** en
+la lista recibida (por ejemplo, una colección persistida en el store que la pantalla filtra).
+(Previously: el requirement no normaba ese estado, y el componente pasaba `value=""` a un `<select>`
+nativo sin ninguna opción vacía, `CollectionSelector.tsx:58`. Un `<select>` cuyo valor no coincide con
+ninguna opción **muestra la primera**, y elegir esa primera **no dispara `onChange`**: el usuario veía
+una colección que no estaba elegida y no podía elegirla.)
+
+El placeholder **MUST NOT** poder elegirse como colección: elegirlo **MUST NOT** invocar `onSelect`,
+y en particular **MUST NOT** invocarlo con la cadena vacía. **Con una colección elegida** que está en
+la lista, el placeholder **MUST NOT** ofrecerse y las opciones son exactamente las colecciones.
+
+**Elegir la primera colección de la lista MUST invocar `onSelect` con su id**, igual que cualquier
+otra.
+
 **LA COPY VISIBLE DEL SELECTOR MUST DECIR "COLECCIÓN", NO "PROYECTO".** Alcanza a su rótulo, a su
-`aria-label` y a su mensaje de lista vacía. Hoy el `aria-label` dice "Seleccionar proyecto" y el
-vacío dice "No hay proyectos asignados", mientras el componente, el hook, el store, el endpoint y el
-modelo de respuesta ya dicen colección: es deriva de nomenclatura del renombre ADR-040, no una
-decisión.
-(Previously: el mensaje de lista vacía se normaba como *"No hay proyectos asignados" o equivalente
-i18n*, y el `aria-label` no estaba normado, con lo que la copy de "proyecto" quedaba amparada por el
-propio requirement.)
+`aria-label`, a su mensaje de lista vacía y a su placeholder. Es deriva de nomenclatura del renombre
+ADR-040, no una decisión.
 
 **Y "proyecto" NO se borra del producto.** `personal-projects` es una capability distinta y viva —el
 agrupador **estrictamente personal** de conversaciones—, con su propia pantalla, su propio endpoint y
@@ -242,14 +253,14 @@ está en `§las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada`.
 
 El selector **es un `<select>` nativo**, así que MUST conservar su clase `bg-*` **incondicional en su
 propio tag**: el escaneo de `native-control-themed-background` es textual y un `bg-*` movido a una
-constante o a una condición es invisible para el guard. Tocar la copy no es excusa para tocar la
-clase.
+constante o a una condición es invisible para el guard. Agregar el placeholder no es excusa para
+tocar la clase.
 
 #### Scenario: CollectionSelector renderiza las colecciones del conjunto resuelto
 
 - **GIVEN** `<CollectionSelector collectionIds={['proj-1', 'proj-2']} activeCollectionId="proj-1" onSelect={vi.fn()} />`
 - **WHEN** se renderiza el componente
-- **THEN** aparecen exactamente dos opciones: "proj-1" y "proj-2"
+- **THEN** aparecen exactamente dos opciones: "proj-1" y "proj-2", sin placeholder
 - **AND** "proj-1" está marcado como seleccionado (aria-selected o valor del select)
 - _Verificación vitest:_ `test_collection_selector_renders_the_resolved_collection_ids` — **EXISTENTE**
 
@@ -259,7 +270,30 @@ clase.
 - **WHEN** el usuario selecciona "p2"
 - **THEN** `spy` es llamado con `"p2"`
 - _Verificación vitest:_ `test_collection_selector_calls_on_select_with_new_id` — **EXISTENTE**
-  (este test busca el control por su `aria-label`, así que el cambio de copy lo toca)
+
+#### Scenario: sin colección elegida, el selector muestra el placeholder y ninguna colección
+
+- **GIVEN** `<CollectionSelector collectionIds={['p1', 'p2']} activeCollectionId={null} onSelect={spy} />`,
+  y por separado el mismo con `activeCollectionId="p9"` (ausente de la lista)
+- **WHEN** se renderiza
+- **THEN** la opción mostrada es "Elegí una colección", y ni "p1" ni "p2" figura como seleccionada
+- _Verificación vitest:_ `test_collection_selector_without_a_selection_shows_the_placeholder` — **a crear**
+  (los dos GIVEN en un solo test: el caso del id ausente es el que alcanza la bitácora, que filtra la lista)
+
+#### Scenario: sin colección elegida, elegir la primera colección dispara onSelect
+
+- **GIVEN** `<CollectionSelector collectionIds={['p1', 'p2']} activeCollectionId={null} onSelect={spy} />`
+- **WHEN** el usuario selecciona "p1"
+- **THEN** `spy` es llamado exactamente una vez con `"p1"`
+- _Verificación vitest:_ `test_collection_selector_selecting_the_first_collection_calls_on_select` — **a crear**
+  (es el defecto medido: con el `<select>` mostrando la primera, este cambio no disparaba `onChange`)
+
+#### Scenario: el placeholder no se puede elegir como colección
+
+- **GIVEN** el selector sin colección elegida
+- **WHEN** se intenta elegir el placeholder
+- **THEN** `onSelect` no es llamado, ni con `""` ni con ningún otro valor
+- _Verificación vitest:_ `test_collection_selector_placeholder_never_calls_on_select` — **a crear**
 
 #### Scenario: CollectionSelector con lista vacía informa, y NO deshabilita nada (A5)
 
@@ -271,28 +305,12 @@ clase.
 
 #### Scenario: la copy visible del selector no dice "proyecto"
 
-- **GIVEN** el selector renderizado con lista poblada y con lista vacía
-- **WHEN** se inspeccionan su `aria-label`, su rótulo y su mensaje de vacío
+- **GIVEN** el selector renderizado con lista poblada, con lista vacía y sin colección elegida
+- **WHEN** se inspeccionan su `aria-label`, su rótulo, su mensaje de vacío y su placeholder
 - **THEN** ninguno contiene "proyecto" ni "proyectos"
 - **AND** el control sigue siendo alcanzable por un `aria-label` que nombra colección
-- _Verificación vitest:_ `test_collection_selector_copy_says_collection_not_project` — **EXISTENTE**
-  (las dos mitades juntas: sin la segunda, borrar el `aria-label` haría pasar el test — un test que
-  sólo afirma una ausencia pasa con el control roto)
-
-#### Scenario: la página no lee ningún claim de proyectos (A5)
-
-Control negativo de la fuente. Sin él, leer `claims.project_ids` —que hoy es `undefined`— y caer a
-`[]` produce una pantalla que se ve idéntica a la correcta cuando el catálogo real también está
-vacío.
-
-- **GIVEN** las dos rutas de chat con un `authStore` cuyos claims no tienen `project_ids` y un
-  `GET /collections` que devuelve dos colecciones
-- **WHEN** la página renderiza
-- **THEN** el selector ofrece las **dos** colecciones del servidor
-- _Verificación vitest:_ `test_chat_pages_populate_the_selector_from_the_projects_endpoint` — **EXISTENTE**
-  (vive en `ChatPage.test.tsx`. El spec base lo marcaba **"a crear"** y era falso: es la quinta marca
-  rancia de esta familia que este repo documenta, y se corrige acá porque este bloque reemplaza el
-  requirement entero)
+- _Verificación vitest:_ `test_collection_selector_copy_says_collection_not_project` — **EXISTENTE, se amplía**
+  al placeholder
 
 ### Requirement: use-query-knowledge-mutation-solo-en-lib-api
 
@@ -1887,7 +1905,8 @@ pasa los dos escenarios de arriba, y el usuario sigue viendo una instrucción qu
 Sin él, el arreglo más barato es borrar la cadena de todo el árbol, y `/sources` quedaría
 renderizando una tabla vacía sin explicar por qué.
 
-- **GIVEN** un usuario sin proyecto activo
+- **GIVEN** el sujeto Admin sin proyecto activo —el único que llega a `/sources`
+  (`sources-management §la-pantalla-de-gestion-de-fuentes-es-solo-del-admin`)—
 - **WHEN** navega a `/sources`
 - **THEN** sigue apareciendo el prompt propio de `SourcesPanel`
 - _Verificación vitest:_ `test_sources_page_empty_project_variant_renders_sourcespanels_own_prompt` —

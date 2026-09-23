@@ -211,6 +211,12 @@ El frontend MUST renderizar el `answer` textualmente, cada `source_url` como enl
 o texto citado con el `chunk_index`, y el `confidence` como numero visible (PRD §5.3).
 MUST NOT requerir intervencion manual del usuario (el test es completamente automatizado).
 
+El control de alta de source es **sólo del sujeto Admin**
+(`sources-management §alta-de-fuente-gateada-por-permiso-nombrado`), así que el scenario de alta de
+este bloque MUST ejecutarse con un sujeto Admin, no con el analyst.
+(Previously: el scenario de alta lo ejecutaba un sujeto *"con el permiso nombrado de alta de fuentes
+concedido (`useCan("gestionar_fuentes_propias")` → `true`)"*.)
+
 #### Scenario: analyst loguea via OIDC y ve la respuesta con fuentes y confidence
 
 - **GIVEN** el mock OIDC configurado con claims `{ sub: "u-analyst", org_id: "org-test", project_ids: ["proj-1"], roles: { "proj-1": "analyst" } }`
@@ -223,6 +229,8 @@ MUST NOT requerir intervencion manual del usuario (el test es completamente auto
 - **AND** muestra al menos un elemento que contiene `"s3://mobeats-kb/teoria-musical.pdf"` (source_url) y el numero `2` (chunk_index)
 - **AND** muestra el numero `0.82` o su representacion porcentual visible (el `ConfidenceBadge` renderiza el valor de `confidence`)
 - _Verificacion playwright:_ `analyst_login_oidc_pregunta_ve_respuesta_con_fuentes_y_confidence`
+  (con una sola colección, el paso "selecciona `proj-1`" es justamente el caso que el `<select>` sin
+  placeholder no disparaba; ver `chat-query §selector-de-coleccion-se-puebla-del-conjunto-resuelto-y-no-gatea-el-chat`)
 
 #### Scenario: el ConfidenceBadge muestra color verde para confidence >= 0.7
 
@@ -232,19 +240,36 @@ MUST NOT requerir intervencion manual del usuario (el test es completamente auto
 - **AND** muestra el valor `0.82` legible
 - _Verificacion playwright:_ `confidence_badge_verde_para_confidence_alto`
 
-#### Scenario: un sujeto con el permiso de alta ve el control de alta de source
+#### Scenario: el sujeto Admin ve el control de alta de source
 
-- **GIVEN** el usuario autenticado en `proj-1` **con el permiso nombrado de alta de fuentes** concedido (`useCan("gestionar_fuentes_propias")` → `true`)
-- **WHEN** navega a `/chat` o a la ruta de sources
-- **THEN** el control de alta de source (boton o link con `data-testid="add-source-btn"` o texto equivalente) esta VISIBLE y HABILITADO
-- _Verificacion playwright:_ `analyst_ve_control_alta_source` (`tests/e2e/analyst-flow.spec.ts:168`) — **SUSPENDIDO**. La cita se conserva a propósito: es el verificador nombrado. El test **no puede pasar** hoy porque afirma `toBeVisible` sobre un `data-testid` que vive únicamente en un componente que ningún call site de producción monta; quedo en `test.fixme` el 2026-09-08, con el motivo escrito en el propio archivo. Un `test.fixme` sigue siendo el verificador nombrado aunque no corra — por eso no se borra la cita.
+- **GIVEN** el sujeto Admin autenticado, con `proj-1` en su conjunto resuelto
+- **WHEN** navega a `/sources`
+- **THEN** el control de alta de source ("+ Nueva fuente") esta VISIBLE y HABILITADO
+- _Verificacion playwright:_ `admin_ve_control_alta_source` — **a crear**, **reemplaza** a
+  `analyst_ve_control_alta_source` (`tests/e2e/analyst-flow.spec.ts:167`, en `test.fixme`), que
+  afirmaba el control para un analyst y buscaba un `data-testid` que vive sólo en un componente sin
+  punto de entrada. MUST afirmar sobre el control vivo de la página
+  (Previously: GIVEN *"el usuario autenticado en `proj-1` con el permiso nombrado de alta de fuentes
+  concedido"*, WHEN *"navega a `/chat` o a la ruta de sources"*.)
 
 ---
 
 ### Requirement: rbac-viewer-no-ve-control-alta-source
 
-Un usuario **sin el permiso nombrado de alta de fuentes** MUST NOT ver el control de alta de source (`data-testid="add-source-btn"` o equivalente) ni ningún otro control cuya acción exija ese permiso. El ocultamiento MUST implementarse con la firma vigente de un solo argumento, `useCan(permission: PermissionKey)` (`lib/auth/useCan.ts:133`), que lee los permisos ya resueltos de `authStore.claims` (AD-B6-4: doble defensa — el backend sigue siendo la autoridad vía 403, la UI no muestra el control). Si el usuario entra directamente a `/sources`, MUST ver la página con el formulario de alta oculto o deshabilitado, y MUST NOT ser redirigido (la ruta es protegida por autenticación, no por permiso). El backend sigue siendo la autoridad: `POST /collections/{id}/sources` responde 403.
-(Previously: *"Un usuario con rol `viewer`… El ocultamiento MUST ser implementado por `useCan('WRITE', projectId)` retornando `false` para el rol `viewer`"*. **Doble muerto**: la firma de dos argumentos —el `projectId` se retiró porque la pertenencia de una colección al conjunto del sujeto NO es decidible en el frontend, `useCan.ts:127-131`— y la clave `'WRITE'`, que no es un `PermissionKey`.)
+Un usuario que **no es el sujeto Admin** MUST NOT ver el control de alta de source ni ningún otro
+control cuya acción exija ser el Admin. Si entra directamente a `/sources`, MUST ver, **dentro del
+shell**, el mensaje de acceso denegado de
+`sources-management §la-pantalla-de-gestion-de-fuentes-es-solo-del-admin`, sin tabla ni control de
+alta, y **MUST NOT** ser redirigido fuera del shell. El backend sigue siendo la autoridad: toda la
+superficie de fuentes responde 403 a quien no es el Admin.
+(Previously: *"Un usuario sin el permiso nombrado de alta de fuentes MUST NOT ver el control … El
+ocultamiento MUST implementarse con … `useCan(permission: PermissionKey)` … Si el usuario entra
+directamente a `/sources`, MUST ver la página con el formulario de alta oculto o deshabilitado, y
+MUST NOT ser redirigido (la ruta es protegida por autenticación, no por permiso)"*. La ruta pasa a
+estar protegida por **sujeto**, y el gate deja de ser un permiso nombrado.)
+
+El slug conserva `viewer` aunque el eje ya no es un rol: lo cita el encabezado de
+`tests/e2e/viewer-flow.spec.ts:4`, y renombrarlo fabricaría la referencia colgada.
 
 #### Scenario: viewer no ve el boton de alta de source en la UI
 
@@ -252,25 +277,36 @@ Un usuario **sin el permiso nombrado de alta de fuentes** MUST NOT ver el contro
 - **WHEN** el browser navega a `/chat`
 - **THEN** el elemento con `data-testid="add-source-btn"` NO existe en el DOM (o tiene `display:none`)
 - **AND** ningun elemento con texto "Agregar fuente" o "Add source" es visible
-- _Verificacion playwright:_ `viewer_no_ve_control_alta_source`
+- _Verificacion playwright:_ `viewer_en_sources_ve_acceso_denegado_sin_alta` —
+  (ajuste del archivado de `admin-acceso-completo-y-shell`: el test que este scenario citaba navegaba
+  a `/chat`, que nunca monta el control de alta para ningún rol, así que era un no-op y se retiró;
+  ver el encabezado de `tests/e2e/viewer-flow.spec.ts`. La ausencia del alta se verifica en
+  `/sources`, la única página que monta el control)
 
-#### Scenario: viewer puede ver la pagina de chat pero no el formulario de alta
+#### Scenario: viewer que entra a /sources ve acceso denegado, sin alta
 
 - **GIVEN** `auth.loginAs('viewer', 'proj-1')` ejecutado
 - **WHEN** el browser navega a `/sources`
-- **THEN** la pagina carga sin error (no 403, no redirect)
-- **AND** el formulario de alta de source (`data-testid="create-source-form"`) NO es visible
-- **AND** el usuario ve un mensaje de "sin permisos suficientes" o simplemente no ve el form (segun decision de UX del apply)
-- _Verificacion playwright:_ `viewer_accede_sources_page_pero_no_ve_form`
+- **THEN** la pagina carga dentro del shell, sin redirect
+- **AND** muestra el mensaje de acceso denegado
+- **AND** no hay tabla de fuentes ni control de alta
+- _Verificacion playwright:_ `viewer_en_sources_ve_acceso_denegado_sin_alta` — **a crear**, **reemplaza**
+  a `viewer_accede_sources_page_pero_no_ve_form` (`tests/e2e/viewer-flow.spec.ts:69`), cuyo nombre
+  afirma que el viewer accede a la página. Las citas del nombre viejo en
+  `tests/e2e/viewer-flow.spec.ts:7,19`, `tests/e2e/analyst-flow.spec.ts:149` y
+  `tests/e2e/fixtures/mock-backend.ts:394` MUST actualizarse en el mismo commit
+  (Previously: *"viewer puede ver la pagina de chat pero no el formulario de alta — la pagina carga
+  sin error (no 403, no redirect) … el formulario de alta NO es visible"*.)
 
-#### Scenario: un sujeto sin el permiso de alta puede igualmente preguntar y ver la respuesta
+#### Scenario: un sujeto que no es Admin puede igualmente preguntar y ver la respuesta
 
 - **GIVEN** `auth.loginAs('viewer', 'proj-1')` ejecutado
 - **AND** el backend de test responde a `POST /query` con `{ answer: "Respuesta de prueba", sources: [], confidence: 0.0, status: "ok" }`
 - **WHEN** el viewer escribe `"pregunta de prueba"` y hace submit en el `ChatComposer`
-- **THEN** el `ChatPanel` muestra `"Respuesta de prueba"` — preguntar no exige permiso nombrado; lo concede la pertenencia de la colección (`require_scope()`, `api/routers/query.py:245`). (Previously: *"READ permitido para viewer"*.)
+- **THEN** el `ChatPanel` muestra `"Respuesta de prueba"` — preguntar no exige ser Admin ni un permiso nombrado; lo concede la pertenencia de la colección (`require_scope()`, `api/routers/query.py:245`)
 - **AND** el `ConfidenceBadge` esta visible (aunque sea en gris para confidence 0.0)
 - _Verificacion playwright:_ `viewer_puede_preguntar_y_ver_respuesta`
+  (es el control positivo de la decisión del usuario: los demás roles **siguen consultando** según su alcance)
 
 ---
 

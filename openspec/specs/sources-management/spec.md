@@ -145,19 +145,29 @@ Esta capability es puramente de UI: formulario de alta de fuente contra el endpo
 - Existir y fallar (RED) antes de que `CreateSourceForm`, `SourceTypeSelector`, `SourceConfigFields` y `useCreateSource` existan; la implementación los hace pasar (GREEN). Esto aplica a cada componente y hook por separado.
 - **Unit (Vitest + RTL)**: los componentes DEBEN recibir todo por props y emitir eventos — NUNCA hacer `fetch` directo ni leer el token crudo. Mockear `useCreateSource` con `vi.mock` en los tests de componentes. Para `useCreateSource`, mockear `lib/api/client.ts` y verificar que se llama con el body correcto y el header `Authorization: Bearer`. Para `useCan`, mockear el `authStore` de Zustand.
 - **Validación client-side**: testear que cada tipo activa los campos correctos y que los campos requeridos por el discriminador producen error antes del submit (sin necesidad de llamada HTTP). El backend con 422 RFC 7807 es la autoridad — la validación cliente es defensiva, no exhaustiva.
-- **RBAC**: testear con `useCan("gestionar_fuentes_propias")` mockeado a `false` que el form no se
-  renderiza. **NO** `useCan('WRITE')`: esa clave no existe y esa firma tampoco — `useCan` toma un
-  solo `PermissionKey` (`lib/auth/useCan.ts:133`), y el eje de roles se retiró. Tampoco alcanza con
-  deshabilitar: el requirement `alta-de-fuente-gateada-por-permiso-nombrado` exige que el form **no
-  esté en el DOM**. No depender de un Keycloak real en tests unit.
-- **E2E (Playwright)**: flujo de analyst completo (login → /sources → seleccionar tipo → completar campos → submit → ver estado "queued"); flujo de viewer (login → /sources → form ausente/deshabilitado). Tests contra un backend de test con mock OIDC.
+- **RBAC**: el gate del alta es la **forma del sujeto** (`useIsAdminSubject`), no un permiso
+  nombrado. Testear, mockeando el `authStore`, que el form **no** se renderiza para un sujeto
+  Área+Nivel **con** `gestionar_fuentes_propias` concedido, y que **sí** se renderiza para el sujeto
+  Admin sin esa clave. Tampoco alcanza con deshabilitar: el requirement
+  `alta-de-fuente-gateada-por-permiso-nombrado` exige que el form **no esté en el DOM**. No depender
+  de un Keycloak real en tests unit. (Previously: *"testear con `useCan("gestionar_fuentes_propias")`
+  mockeado a `false`"*; antes, `useCan('WRITE')`. Cambió en el archivado de
+  `admin-acceso-completo-y-shell`.)
+- **E2E (Playwright)**: el sujeto Admin llega a `/sources` y ve el control de alta
+  (`admin_ve_control_alta_source`, `tests/e2e/analyst-flow.spec.ts`); un sujeto que no es el Admin
+  que entra a `/sources` ve el acceso denegado, sin tabla ni control de alta
+  (`viewer_en_sources_ve_acceso_denegado_sin_alta`, `tests/e2e/viewer-flow.spec.ts`). Tests contra
+  un backend de test con mock OIDC. (Previously: *"flujo de analyst completo (login → /sources →
+  seleccionar tipo → completar campos → submit → ver estado "queued"); flujo de viewer (login →
+  /sources → form ausente/deshabilitado)"*: desde `admin-acceso-completo-y-shell` sólo el Admin
+  llega a `/sources`, así que ese flujo de analyst ya no es posible.)
 - MUST NOT llamar a Keycloak real ni al backend real en los tests unit.
 
 Runner:
 ```
 npx vitest run apps/frontend/tests/unit/components/CreateSourceForm.test.tsx
 npx vitest run apps/frontend/tests/unit/lib/api/useCreateSource.test.ts
-npx playwright test apps/frontend/tests/e2e/sources.spec.ts
+npx playwright test apps/frontend/tests/e2e/analyst-flow.spec.ts apps/frontend/tests/e2e/viewer-flow.spec.ts
 ```
 
 ---
@@ -613,62 +623,59 @@ retornado por el backend.
 
 ### Requirement: alta-de-fuente-gateada-por-permiso-nombrado
 
-El formulario de alta de fuente MUST estar **ausente del DOM** cuando el usuario no tiene el
-permiso nombrado que habilita gestionar fuentes propias. MUST NOT bastar con deshabilitarlo ni
-ocultarlo por CSS: el requerimiento exige que la acción *"no esté disponible en la UI"* (§3, gating
-transversal). El botón de submit MUST NOT ser accesible aunque se altere el DOM manualmente —
-defensa adicional: el backend retorna 403 si se intenta el POST sin el permiso.
+El control de alta de fuente —el botón "+ Nueva fuente" de `/sources` y el formulario de alta por
+conector— MUST estar **ausente del DOM** para todo sujeto que **no sea el Admin**, y **presente**
+para el sujeto Admin. MUST NOT bastar con deshabilitarlo ni ocultarlo por CSS: el requerimiento
+exige que la acción *"no esté disponible en la UI"* (§3, gating transversal). El botón de submit
+MUST NOT ser accesible aunque se altere el DOM manualmente — defensa adicional: el backend retorna
+403 a todo sujeto que no sea el Admin.
 
-La visibilidad MUST determinarse consultando el permiso nombrado ya resuelto por el backend
-(`use-can-consulta-permisos-nombrados-resueltos-por-el-backend`, `frontend-auth`). MUST NOT
-derivarse de un rol, de un Nivel ni de ninguna tabla local de permisos.
-(Previously: se gateaba con `useCan('WRITE')` y el texto enumeraba qué valores del enum tenían
-WRITE — `org_admin`, `project_manager`, `analyst`, `qa` — y cuál no — `viewer`.)
+**El Admin es el único que puede subir documentos a mano.** La visibilidad MUST determinarse por la
+**forma del sujeto** ya resuelta por el backend (`useIsAdminSubject`), y **MUST NOT** depender de
+`gestionar_fuentes_propias` ni de ningún otro permiso de plataforma: el Admin nunca los ejerce
+(`access_resolution.py:295-296`), así que un gate por esa clave deja el alta **inalcanzable para
+todos**. Qué pasa con la clave en el catálogo lo decide `design`; los dos mecanismos cumplen este
+requirement.
+(Previously: la visibilidad se determinaba con `useCan("gestionar_fuentes_propias")`
+—`app/(app)/sources/page.tsx:110` y `components/organisms/CreateSourceForm.tsx:272`—, y el
+*"supuesto explícito"* fijaba que el permiso que gatea el alta era esa clave. Antes, `useCan('WRITE')`.)
 
-> **Supuesto explícito**: el permiso que gatea el alta es `gestionar_fuentes_propias`, el 5º de los
-> permisos de plataforma (§3, agregado por §6.2 contradicción 2). Es el único de los 5 que habla de
-> fuentes. `sdd-design` puede corregirlo; lo normativo es que **haya** un permiso nombrado y que su
-> ausencia deje el form fuera del DOM.
+#### Scenario: un sujeto que no es Admin no tiene el control de alta en el DOM
 
-#### Scenario: sin el permiso, el formulario no está en el DOM
-
-- **GIVEN** un usuario cuyo permiso de gestionar fuentes propias está en `false`
-- **WHEN** se renderiza la página de sources
+- **GIVEN** un sujeto Área+Nivel con `gestionar_fuentes_propias` concedido
+- **WHEN** se renderiza el formulario de alta por conector (`CreateSourceForm`)
 - **THEN** el form y el botón de submit NO están presentes en el DOM
 - **AND** no están meramente deshabilitados ni ocultos por CSS
-- _Verificación vitest:_ `test_source_form_absent_without_permission` — test EXISTENTE, renombrado (antes `test_viewer_cannot_see_create_source_form`). No hizo falta reescribir el cuerpo: el componente productivo ya gatea con `useCan("gestionar_fuentes_propias")` (`components/organisms/CreateSourceForm.tsx:272`), y el mock de `useCan` es genérico — solo el nombre y los comentarios nombraban roles retirados
+- _Verificación vitest:_ `test_source_form_absent_without_permission` — **EXISTENTE, cambia de
+  conducta**: MUST declarar un sujeto Miembro **con** la clave concedida y afirmar la ausencia; con
+  la clave en `false` el test no distingue el gate nuevo del viejo
+  (Previously: GIVEN *"un usuario cuyo permiso de gestionar fuentes propias está en `false`"*.)
 
-#### Scenario: con el permiso, el formulario se renderiza
+#### Scenario: el Admin tiene el control de alta
 
-- **GIVEN** un usuario con ese permiso en `true`
-- **WHEN** se renderiza la página de sources
-- **THEN** el form de alta está presente y su submit es accesible
-- _Verificación vitest:_ `test_source_form_present_with_permission` — **contradicción con el brief**: no era "a crear". Ya existía como `test_analyst_can_see_create_source_form`, verificando exactamente esta propiedad (permiso=true ⇒ botón presente); se renombró en vez de duplicarlo
+- **GIVEN** el sujeto Admin, que no tiene `gestionar_fuentes_propias`
+- **WHEN** se renderiza la página de sources, y por separado el formulario de alta por conector
+- **THEN** el botón "+ Nueva fuente" está presente en la página, y el form con su submit está
+  presente en el componente
+- _Verificación vitest:_ `test_sources_page_shows_nueva_fuente_to_the_admin_subject` — **a crear**
+  (`sources-page.test.tsx`; es el caso que hoy deja el botón fuera del DOM)
+- _Y verificación vitest:_ `test_source_form_present_with_permission` (`CreateSourceForm.test.tsx`) —
+  **EXISTENTE, cambia de conducta**: MUST renderizar como sujeto Admin **sin** la clave
+- _Y verificación vitest:_ `test_sources_page_nueva_fuente_button_opens_the_new_area_source_modal` —
+  **EXISTENTE**; MUST renderizar como sujeto Admin
 
-#### Scenario: E2E — sin el permiso no hay botón de alta
+#### Scenario: E2E — un Miembro no llega al alta
 
-- **GIVEN** un usuario autenticado contra el mock OIDC cuyo Nivel no tiene el permiso
+- **GIVEN** un usuario autenticado contra el mock OIDC que no es el sujeto Admin
 - **WHEN** navega a `/sources`
-- **THEN** la página carga
+- **THEN** ve el mensaje de acceso denegado
 - **AND** NO existe un botón o formulario para crear una nueva fuente
-- _Verificación playwright:_ **SUSPENDIDA (lote 7). El requirement NO se cumple en el camino
-  vivo, y esto es un hallazgo de producción, no una cita rota.** Auditando por qué el E2E era
-  vacuo apareció lo de fondo: cuando PR6 cambió el punto de entrada de `CreateSourceModal` a
-  `NewAreaSourceModal`, **el gate quedó debajo del componente que se dejó de montar**.
-  `CreateSourceForm.tsx:272` sigue llamando `useCan("gestionar_fuentes_propias")` —por eso sus
-  tests unitarios están verdes— pero ese componente **no tiene punto de entrada de producción**.
-  El control vivo es el botón "+ Nueva fuente" de `SourcesFilterBar.tsx:124`, y se renderiza
-  **incondicionalmente**: ni la página, ni la barra de filtros, ni `NewAreaSourceModal` consultan
-  `useCan`. O sea que este requirement hoy lo satisface **únicamente código muerto**.
-  **No es un agujero de seguridad**: el backend exige el mismo permiso nombrado en `POST /sources`
-  (`api/routers/sources.py:145` y `:686`), así que un usuario sin él recibe 403. Pero el cuerpo
-  normativo de arriba llama a ese 403 *"defensa adicional"* — el gate de UI es el contrato
-  primario. El síntoma vivido es que el usuario ve el botón, llena el formulario y recién ahí se
-  come el 403. **Diferido por decisión del usuario (2026-09-07)**: implementar el gate es un
-  cambio de permisos, que este repo clasifica como carril Grande con 4R completo sin importar el
-  tamaño del diff, y el módulo de ingesta de Google Drive va a tocar este mismo flujo de alta.
-  Registrado en `tasks.md`. El E2E queda en `test.fixme` con la cadena completa escrita.
-- _Nota del lote 6 (por qué no se renombró):_ **paro-y-reporto, no renombrado**. El nombre citado no existe; el test real es `viewer_accede_sources_page_pero_no_ve_form` (`tests/e2e/viewer-flow.spec.ts`). No lo renombré: `tests/e2e/helpers/auth.ts` (comentario en `buildMockJwt`) ya deja documentado que este helper sigue mockeando el JWT por **rol** (`role: "viewer"`) y que el `GET /me` que resuelve permisos nombrados NO está mockeado para el E2E — es deuda pre-existente, no de este lote. Renombrarlo a `test_user_without_permission_cannot_see_create_source_button` prometería por nombre una verificación por permiso que el mecanismo debajo no hace. Además, el E2E no corrió en este ciclo (sin Playwright/servidor levantado), así que cualquier cambio acá quedaría **verificado por nombre y no por ejecución** — no se lo declara como evidencia ejecutada
+- _Verificación playwright:_ `viewer_en_sources_ve_acceso_denegado_sin_alta` —
+  **reemplaza** a `viewer_accede_sources_page_pero_no_ve_form` (`tests/e2e/viewer-flow.spec.ts:69`),
+  cuyo nombre y cuerpo afirman que el viewer *accede* a la página; ver `frontend-e2e
+  §rbac-viewer-no-ve-control-alta-source`
+  (Previously: el scenario estaba **SUSPENDIDO** porque el gate vivía en un componente sin punto de
+  entrada. Con la página gateada por sujeto, la cadena completa vuelve a ser verificable.)
 
 ### Requirement: frontera-arquitectonica-componentes-puros
 
@@ -1360,7 +1367,8 @@ no un barrido de código muerto oportunista.
 
 #### Scenario: el botón "+ Nueva fuente" abre el modal V2, no el flujo por conector
 
-- **GIVEN** la página `/sources` renderizada con permiso de alta concedido
+- **GIVEN** la página `/sources` renderizada para el sujeto Admin, el único que tiene el control de alta
+  (`alta-de-fuente-gateada-por-permiso-nombrado`)
 - **WHEN** el usuario hace click en "Nueva fuente"
 - **THEN** se abre `NewAreaSourceModal` (selects de Área y Tipo de carpeta, dropzone de `.csv`)
 - **AND** NO se abre `CreateSourceModal` ni se renderiza `SourceTypeSelector`
@@ -1426,6 +1434,64 @@ con ese único segmento.
 - **WHEN** el backend serializa la fuente
 - **THEN** la ruta publicada es vacía, nunca ese único segmento
 - _Verificación pytest:_ `test_relative_path_response_shows_nothing_for_a_single_segment_path`
+
+---
+
+### Requirement: la-pantalla-de-gestion-de-fuentes-es-solo-del-admin
+
+La ruta `/sources` MUST mostrar su contenido **únicamente al sujeto Admin**. Es la capa de ruta de
+la decisión del usuario; las otras dos son la entrada de menú
+(`frontend-app-shell §user-menu-navigation-surface`) y los endpoints
+(`api-endpoints §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin`). **Ocultar la
+entrada no es autorizar**, y un Miembro llega igual por URL directa o por un marcador guardado.
+
+Un sujeto que no es Admin y entra a `/sources` MUST ver, dentro del shell, un **mensaje de acceso
+denegado** —el mismo tratamiento que ya dan las rutas de Roles y permisos a quien no tiene el
+permiso—, y **MUST NOT** ver la tabla, el selector de colección ni el botón "Nueva fuente". La ruta
+**MUST NOT** redirigir fuera del shell ni romperse.
+
+La página **MUST NOT** emitir ninguna petición a la superficie de fuentes (listado, `/formats`,
+subida) **mientras el sujeto no esté resuelto como Admin**: ni para un Miembro, ni durante la ventana
+en que la identidad todavía no resolvió. Un 403 del servidor es la defensa, no el camino normal.
+
+El criterio de "es Admin" MUST ser la forma del sujeto ya resuelta por el backend
+(`useIsAdminSubject`, `lib/auth/useCan.ts:139`), y **MUST NOT** derivarse de un permiso nombrado.
+
+**Precedencia sobre los scenarios existentes:** todo scenario vigente que renderiza la página
+`/sources` —en esta capability y en `chat-query §las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada`
+(su control positivo `/sources` sigue pidiendo un proyecto)— se entiende ejecutado por el **sujeto
+Admin**, y sus verificadores MUST renderizar con claims de sujeto Admin. Con claims de Miembro, esos
+tests medirían el mensaje de acceso denegado en vez de su propio contrato.
+
+**Qué pierde el usuario, dicho acá porque es deliberado:** un Miembro de área pierde ver sus
+fuentes y subirlas. Sigue consultando en el chat según su alcance.
+
+#### Scenario: un Miembro que entra por URL ve acceso denegado y la página no pide nada
+
+- **GIVEN** un sujeto Área+Nivel con los 5 permisos de plataforma concedidos y colecciones en su alcance
+- **WHEN** navega directo a `/sources`
+- **THEN** ve el mensaje de acceso denegado, sin tabla, sin selector y sin "Nueva fuente"
+- **AND** no se emite ninguna petición al listado de fuentes ni a `/formats`
+- _Verificación vitest:_ `test_sources_page_denies_a_member_without_requesting_the_sources_surface` — **a crear**
+  (con los 5 permisos: un gate por `gestionar_fuentes_propias` pasaría sin ellos)
+
+#### Scenario: mientras la identidad no resolvió, la página no pide fuentes
+
+- **GIVEN** la página montada con la identidad todavía sin resolver
+- **WHEN** se renderiza
+- **THEN** no se emite ninguna petición a la superficie de fuentes
+- _Verificación vitest:_ `test_sources_page_requests_nothing_before_the_subject_resolves` — **a crear**
+
+#### Scenario: el Admin ve todas las colecciones de su conjunto, vinculadas o no
+
+- **GIVEN** el sujeto Admin con un conjunto resuelto que incluye una colección con carpeta de Drive
+  vinculada y otra sin
+- **WHEN** abre `/sources`
+- **THEN** el selector ofrece las dos
+- _Verificación vitest:_ `test_sources_selector_offers_collections_without_a_linked_drive_folder` —
+  **EXISTENTE** (`sources-page.test.tsx`); MUST renderizar con claims de sujeto Admin. La UI ya
+  cumple esta conducta; lo que el cambio agrega es que el Admin **tenga** todas las colecciones
+  (`level-access-grants §el-completado-inserta-todo-grant-del-admin-faltante-de-forma-idempotente`)
 
 ## RESTAURADO AL ARCHIVAR
 

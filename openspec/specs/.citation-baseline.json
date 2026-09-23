@@ -43,9 +43,6 @@
     "openspec/specs/rag-graph/spec.md::test_ragstate_accepts_partial_update",
     "openspec/specs/rag-graph/spec.md::test_ragstate_has_all_required_fields",
     "openspec/specs/rag-graph/spec.md::test_validator_returns_is_valid_false_with_issues",
-    "openspec/specs/sources-management/spec.md::test_api_types_typecheck_clean",
-    "openspec/specs/sources-management/spec.md::test_openproject_config_type_accepts_correct_fields",
-    "openspec/specs/sources-management/spec.md::test_source_config_rejects_unknown_fields",
     "openspec/specs/test-case-validation/spec.md::test_lint_imports_validate_use_case_no_infrastructure",
     "openspec/specs/test-case-validation/spec.md::test_lint_imports_validator_node_no_infrastructure",
     "openspec/specs/test-case-validation/spec.md::test_rag_state_accepts_test_case_field"

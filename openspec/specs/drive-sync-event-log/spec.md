@@ -337,8 +337,12 @@ Lo que la hace sostenible es normativo:
 `HttpDriveAdapter._translate` arma cada error tipado de Drive con `body = response.text[:300]`, o
 sea hasta **300 bytes verbatim del cuerpo que contestó Google**, y el endpoint publica `message`
 **sin transformación ninguna** —verificado: `DriveSyncEventOut.from_record` hace
-`message=record.message`— a cualquier llamante que tenga la colección en su set resuelto: **sin
-permiso nombrado y sin rol de administrador**. El único recorte del camino es a 2000 caracteres,
+`message=record.message`— a quien tenga la colección en su set resuelto. Cuando se escribió esta
+regla ese llamante no necesitaba permiso nombrado ni rol de administrador; desde
+`admin-acceso-completo-y-shell` es **sólo el sujeto Admin**
+(`api-endpoints §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin`). La regla del
+conjunto cerrado **no depende de quién llama**: estrechar el gate no la vuelve opcional, porque el
+cuerpo de Google no es algo que haya que mostrarle a nadie. El único recorte del camino es a 2000 caracteres,
 siete veces mayor que los 300 que ya vienen, así que no recorta nada.
 
 Alcanza a los tres códigos cuyo mensaje venía de un error de Drive: `removed_in_drive` (sólo por la
@@ -560,6 +564,45 @@ ya cazó tres veces.
 - **WHEN** se ejecuta la mutación
 - **THEN** se llamó a la ruta de vínculo de carpeta con método `PUT` y el cuerpo del link
 - _Verificación vitest:_ `test_use_link_folder_calls_the_link_route_with_put_and_the_drive_link` — **EXISTENTE**
+
+---
+
+### Requirement: la-pantalla-de-sincronizacion-es-solo-del-admin
+
+La ruta `/drive-sync-log` MUST mostrar su contenido **únicamente al sujeto Admin**, con el mismo
+tratamiento que `/sources` (`sources-management §la-pantalla-de-gestion-de-fuentes-es-solo-del-admin`):
+un sujeto que no es Admin MUST ver, dentro del shell, el mensaje de acceso denegado, y **MUST NOT**
+ver la tabla, el selector ni el control de refresco. La ruta **MUST NOT** redirigir fuera del shell.
+
+La página **MUST NOT** pedir la bitácora —ni por la consulta inicial, ni por polling, ni por el botón
+"Actualizar"— **mientras el sujeto no esté resuelto como Admin**. Esto suma a
+`ningun-control-de-la-bitacora-dispara-una-peticion-sin-coleccion`, no la reemplaza: allí la guarda
+es "hay colección"; acá es "es Admin", y las dos MUST cumplirse.
+
+El criterio de "es Admin" MUST ser la forma del sujeto ya resuelta por el backend
+(`useIsAdminSubject`), y **MUST NOT** derivarse de un permiso nombrado.
+
+**Precedencia sobre los scenarios existentes:** todo scenario vigente de esta capability que
+renderiza la pantalla se entiende ejecutado por el **sujeto Admin**, y sus verificadores
+(`drive-sync-log-page.test.tsx`) MUST renderizar con claims de sujeto Admin.
+
+#### Scenario: un Miembro que entra por URL ve acceso denegado y no se pide la bitácora
+
+- **GIVEN** un sujeto Área+Nivel con colecciones vinculadas en su alcance
+- **WHEN** navega directo a `/drive-sync-log` y pasa un intervalo de polling
+- **THEN** ve el mensaje de acceso denegado, sin tabla ni selector
+- **AND** no se emite ninguna petición a `drive-sync-events`
+- _Verificación vitest:_ `test_drive_sync_log_denies_a_member_without_requesting_events` — **a crear**
+  (con el intervalo de polling avanzado: sin él, un `refetchInterval` activo detrás del mensaje
+  pasaría el test)
+
+#### Scenario: el Admin ve su carpeta vinculada en el selector
+
+- **GIVEN** el sujeto Admin con una colección con carpeta de Drive vinculada en su conjunto resuelto
+- **WHEN** abre `/drive-sync-log`
+- **THEN** el selector la ofrece, y la pantalla no afirma que ninguna colección tiene carpeta vinculada
+- _Verificación vitest:_ `test_drive_sync_log_selector_offers_only_collections_with_a_linked_folder` —
+  **EXISTENTE**; MUST renderizar como sujeto Admin
 
 ## Deriva declarada (Q4) — no se arregla en este ciclo
 

@@ -31,8 +31,23 @@ resuelve el acceso y sobre la que `general-query-scope` computa el scope de cons
 Dar de alta un Área MUST requerir únicamente su nombre. La creación MUST generar automáticamente,
 en la misma transacción, **exactamente 3 carpetas** con sensibilidad `Público interno`,
 `Restringido` y `Confidencial`, y **exactamente 3 Niveles** numerados 1, 2 y 3. Las carpetas MUST
-nacer **sin vincular** a Drive y los Niveles MUST nacer **sin permisos configurados**. El nombre
-del Área MUST ser único dentro de la organización.
+nacer **sin vincular** a Drive y los Niveles MUST nacer **sin grants de acceso de contenido**. El
+nombre del Área MUST ser único dentro de la organización.
+
+En la misma transacción, la creación MUST sembrar los grants de contenido del **sujeto Admin** sobre
+el área nueva en las 3 sensibilidades, como lo norma
+`el-alta-de-un-area-siembra-los-grants-del-admin-en-las-tres-sensibilidades` (`level-access-grants`).
+Esas filas son de sujeto Admin y **MUST NOT** contarse como grants de ningún Nivel.
+(Previously: el alta no sembraba ningún grant del Admin, contradiciendo
+`level-access-grants §el-admin-es-un-sujeto-de-la-misma-tabla-de-grants`, que manda el acceso por
+default del Admin a todas las áreas; y los Niveles se describían como *"sin permisos
+configurados"*.)
+
+> **Deriva preexistente, declarada y no resuelta acá:** el texto base decía que los Niveles nacen
+> *"sin permisos configurados"*, pero `POST /areas` ya siembra los 5 permisos de plataforma de cada
+> Nivel en `true` (`api/routers/areas.py:265-277`), porque así lo exige
+> `cinco-permisos-de-plataforma-por-area-mas-nivel`. Lo que el scenario siempre verificó es la
+> ausencia de **grants de contenido** de Nivel, que es lo que este bloque dice ahora.
 
 #### Scenario: el alta de un área crea 3 carpetas y 3 niveles
 
@@ -41,11 +56,13 @@ del Área MUST ser único dentro de la organización.
 - **THEN** la respuesta es exitosa y el área queda creada
 - **AND** existen exactamente 3 carpetas asociadas, una por cada sensibilidad `P`, `R` y `C`
 - **AND** existen exactamente 3 niveles asociados, numerados 1, 2 y 3
-- **AND** ninguna carpeta tiene vínculo de Drive y ningún nivel tiene grants de acceso
+- **AND** ninguna carpeta tiene vínculo de Drive y ningún nivel tiene grants de acceso de contenido
+- **AND** existen exactamente 3 grants de sujeto Admin sobre el área, uno por sensibilidad
 - _Verificación pytest:_ `test_post_areas_creates_area_with_three_folders_and_three_levels`
-  (`test_areas_write_surface.py`) — comparte propiedad con
-  `test_create_area_creates_three_folders_and_three_levels`: mismo escenario (3 carpetas P/R/C sin
-  vincular, 3 niveles 1-2-3 sin grants), verificado ahí contra el contrato HTTP
+  (`test_areas_write_surface.py`) — **EXISTENTE; si cuenta todas las filas de `level_area_access`
+  del área, MUST filtrar por sujeto Nivel**. Comparte propiedad con
+  `test_create_area_creates_three_folders_and_three_levels`, y la mitad Admin con
+  `test_post_areas_seeds_the_admin_grants_in_the_three_sensitivities` (`level-access-grants`)
 
 #### Scenario: las carpetas de un área no se agregan, quitan ni renombran
 
@@ -60,11 +77,10 @@ del Área MUST ser único dentro de la organización.
 - **GIVEN** una organización que ya tiene el área `Tecnología`
 - **WHEN** un Admin intenta crear otra área con el mismo nombre
 - **THEN** la operación es rechazada
-- **AND** no queda ninguna carpeta ni nivel huérfano de ese intento
+- **AND** no queda ninguna carpeta, nivel ni grant de sujeto Admin huérfano de ese intento
 - _Verificación pytest:_ `test_post_areas_duplicate_name_returns_409_without_orphan_rows`
-  (`test_areas_write_surface.py`) — comparte propiedad con
-  `test_duplicate_area_name_rejected_without_partial_rows`: verifica el 409 y que el conteo de
-  áreas, niveles y carpetas no cambió
+  (`test_areas_write_surface.py`) — **EXISTENTE, se amplía** con el conteo de grants de sujeto
+  Admin. Comparte propiedad con `test_duplicate_area_name_rejected_without_partial_rows`
 
 ---
 
