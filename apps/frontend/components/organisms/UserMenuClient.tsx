@@ -5,14 +5,15 @@
  * Shows a circular avatar button with the two-character INITIALS of
  * (name ?? email local part ?? sub) (Fase 6 task 6.12 — `getInitial` -> `getInitials`,
  * avatar "MR" per Figma's render). Clicking toggles a dropdown (align-right) showing
- * display name, email, a "Gestión de fuentes" navigation entry, and logout.
+ * display name, email, the navigation entries the subject may use, and logout.
  *
  * EL ORDEN DE LAS CINCO ENTRADAS ES NORMATIVO
  * (`frontend-app-shell §el-orden-de-las-entradas-del-menu-de-usuario-es-normativo`):
  * `/areas`, `/users`, `/roles-permissions`, `/sources`, `/drive-sync-log`. Las dos
- * sin gate van AL FINAL —antes iban al principio—, y el orden MUST sobrevivir a
- * los gates: un sujeto que no ve una entrada gateada ve las restantes en el mismo
- * orden relativo. Mover un bloque de acá sin mover su `onClick` deja el dropdown
+ * gateadas por el SUJETO ADMIN van AL FINAL, y el orden MUST sobrevivir a los
+ * gates: un sujeto que no ve una entrada gateada ve las restantes en el mismo
+ * orden relativo. Un Miembro de área no ve ninguna entrada de navegación, sólo
+ * "Cerrar sesión" (admin-acceso-completo-y-shell). Mover un bloque de acá sin mover su `onClick` deja el dropdown
  * tapando la pantalla destino; eso lo guarda
  * `test_every_user_menu_entry_closes_the_menu_on_navigation`.
  *
@@ -37,9 +38,10 @@
  * Figma frame also shows `Usuarios` and `Roles y permisos` in this same menu, but their
  * routes do not exist yet (they land with batches #4/#5) — DELIBERATELY NOT ADDED here;
  * a menu item pointing at a 404 is worse than an absent one.
- * D3 — role gating of this menu is explicitly NOT done in this batch (product
- * decision): every authenticated user sees "Gestión de fuentes" regardless of role,
- * pending batches #4/#5. Known, temporary, documented — not an oversight.
+ * D3 — role gating of this menu was explicitly NOT done in this batch (product
+ * decision, temporary). CLOSED by admin-acceso-completo-y-shell: "Gestión de fuentes"
+ * and "Sincronización de documentos" are shown ONLY to the Admin subject
+ * (`isAdminSubject(claims)`), and a Área+Nivel member deliberately stops seeing them.
  * D4 — "Cerrar sesión" is neutral (`text-destructive` removed) with a trailing `LogOut`
  * icon — logging out is not a destructive action.
  * D5 — the avatar reuses the SAME M3 container pair the module-card icon chip already
@@ -66,7 +68,7 @@ import Link from "next/link";
 import { Users, FileSearch, LogOut, Building2, ShieldCheck, ScrollText } from "lucide-react";
 import { useAuth } from "@/lib/auth/useAuth";
 import { getDisplayName } from "@/lib/auth/displayName";
-import { canDo } from "@/lib/auth/useCan";
+import { canDo, isAdminSubject } from "@/lib/auth/useCan";
 
 /**
  * Derive the two-character avatar initials from a display string.
@@ -270,62 +272,70 @@ export function UserMenuClient() {
               </Link>
             )}
 
-          {/* Gestión de fuentes — D1, relocated C2 guard (see file header) */}
-            <Link
-              href="/sources"
-              role="menuitem"
-              onClick={() => setOpen(false)}
-              className={[
-                "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
-                "text-popover-foreground hover:bg-accent/10",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                "cursor-pointer",
-              ].join(" ")}
-            >
-              <FileSearch
-                className="h-4 w-4"
-                aria-hidden="true"
-                data-testid="user-menu-sources-icon"
-              />
-              Gestión de fuentes
-            </Link>
+            {/* Gestión de fuentes — D1, relocated C2 guard (see file header), scoped
+                to the ADMIN SUBJECT by admin-acceso-completo-y-shell. Gated by the
+                SUBJECT SHAPE, the same criterion the server applies to the sources
+                routes (`require_admin_subject()`), and NOT by a named permission: no
+                admin key names this screen and one MUST NOT be invented. Hiding the
+                entry is not authorizing: `/sources` carries `AdminSubjectGate` and the
+                endpoints their own gate. */}
+            {isAdminSubject(claims) && (
+              <Link
+                href="/sources"
+                role="menuitem"
+                onClick={() => setOpen(false)}
+                className={[
+                  "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
+                  "text-popover-foreground hover:bg-accent/10",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "cursor-pointer",
+                ].join(" ")}
+              >
+                <FileSearch
+                  className="h-4 w-4"
+                  aria-hidden="true"
+                  data-testid="user-menu-sources-icon"
+                />
+                Gestión de fuentes
+              </Link>
+            )}
 
             {/* Sincronización de documentos — drive-sync-event-log, D7/D12.
                 RENOMBRADA desde "Bitácora de sincronización" y movida AL FINAL por
                 `frontend-app-shell §entrada-de-menu-a-la-bitacora-de-sincronizacion`.
                 LA RUTA NO CAMBIA: sigue siendo `/drive-sync-log`, y tampoco cambian
-                el directorio de la página ni ninguna clave de query. El gate
-                tampoco: renombrar un rótulo no mueve alcance.
-                SIN `canDo`, igual que "Gestión de fuentes" y a diferencia de las
-                tres entradas de ARRIBA. No es un olvido: el endpoint de la
-                bitácora usa el MISMO alcance que el listado de fuentes —alcance
-                por colección, sin permiso nombrado—, así que gatear esta entrada
-                exigiría inventar una clave de permiso y dejaría la bitácora más
-                estricta que la pantalla que ya muestra los mismos nombres de
-                archivo de Drive.
+                el directorio de la página ni ninguna clave de query.
+                Gate por la FORMA DEL SUJETO (`isAdminSubject`), exactamente igual
+                que "Gestión de fuentes", y SIN `canDo`: el endpoint de la bitácora
+                y el de fuentes tienen el mismo alcance —ahora, el del sujeto
+                Admin—, ninguna clave de administración nombra esta pantalla y
+                MUST NOT inventarse una. Las dos entradas siguen yendo juntas
+                (admin-acceso-completo-y-shell).
                 El `onClick` que cierra el menú NO es opcional, por el mismo
                 motivo que el de arriba: `(app)` es un grupo de rutas compartido,
                 la transición no remonta este componente, y un `open === true`
                 sobreviviente deja el dropdown tapando la pantalla destino.
                 Guardado por `test_user_menu_closes_when_navigating_to_the_drive_sync_log`. */}
-            <Link
-              href="/drive-sync-log"
-              role="menuitem"
-              onClick={() => setOpen(false)}
-              className={[
-                "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
-                "text-popover-foreground hover:bg-accent/10",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                "cursor-pointer",
-              ].join(" ")}
-            >
-              <ScrollText
-                className="h-4 w-4"
-                aria-hidden="true"
-                data-testid="user-menu-drive-sync-log-icon"
-              />
-              Sincronización de documentos
-            </Link>
+            {isAdminSubject(claims) && (
+              <Link
+                href="/drive-sync-log"
+                role="menuitem"
+                onClick={() => setOpen(false)}
+                className={[
+                  "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
+                  "text-popover-foreground hover:bg-accent/10",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "cursor-pointer",
+                ].join(" ")}
+              >
+                <ScrollText
+                  className="h-4 w-4"
+                  aria-hidden="true"
+                  data-testid="user-menu-drive-sync-log-icon"
+                />
+                Sincronización de documentos
+              </Link>
+            )}
           </div>
 
           {/* Separator — D1: matches the Figma menu's divider above "Cerrar sesión" */}

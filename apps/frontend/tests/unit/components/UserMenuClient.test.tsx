@@ -12,7 +12,10 @@
  * D1 — the menu is a NAVIGATION surface, not just an identity card. It gains a
  * "Gestión de fuentes" entry (`/sources`). This is the RELOCATED C2 guard: the
  * `AppSidebarClient.tsx` unconditional `/sources` link (4R finding C2) moved here — the
- * shell must never lose its only route to `/sources` again. `Usuarios` / `Roles y
+ * shell must never lose its only route to `/sources` again. Since
+ * admin-acceso-completo-y-shell the invariant is scoped to the ADMIN SUBJECT: "Gestión
+ * de fuentes" and "Sincronización de documentos" are gated by `isAdminSubject(claims)`,
+ * and a Área+Nivel member sees no navigation entry at all. `Usuarios` / `Roles y
  * permisos` are Figma-visible but DELIBERATELY DEFERRED to batch #5 (routes don't exist
  * yet); NOT added here.
  * D2 — `getDisplayName` now falls back to the email's local part, not the full address
@@ -59,6 +62,7 @@ function makeAuthState(overrides: {
   name?: string;
   isAdmin?: boolean;
   adminPermissions?: string[];
+  platformPermissions?: string[];
 }) {
   const {
     isAuthed = true,
@@ -67,6 +71,7 @@ function makeAuthState(overrides: {
     name,
     isAdmin,
     adminPermissions,
+    platformPermissions,
   } = overrides;
   return {
     isAuthed,
@@ -80,6 +85,9 @@ function makeAuthState(overrides: {
           ...(name !== undefined ? { name } : {}),
           ...(isAdmin !== undefined ? { is_admin: isAdmin } : {}),
           ...(adminPermissions !== undefined ? { admin_permissions: adminPermissions } : {}),
+          ...(platformPermissions !== undefined
+            ? { platform_permissions: platformPermissions }
+            : {}),
         }
       : null,
     logout: mockLogout,
@@ -259,9 +267,16 @@ describe("UserMenuClient — logout", () => {
 // ---------------------------------------------------------------------------
 
 describe("UserMenuClient — Gestión de fuentes (D1, relocated C2)", () => {
-  it("test_user_menu_renders_gestion_de_fuentes_link: the shell always keeps a live route to /sources — relocated from AppSidebarClient", async () => {
+  it("test_user_menu_renders_gestion_de_fuentes_link: the shell always keeps a live route to /sources for the Admin subject — relocated from AppSidebarClient", async () => {
+    // The Admin WITHOUT any admin permission: the entry is gated by the subject shape,
+    // not by a named key.
     mockUseAuth.mockReturnValue(
-      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+      makeAuthState({
+        name: "Ana García",
+        email: "ana@tekiio.com",
+        isAdmin: true,
+        adminPermissions: [],
+      })
     );
     render(<UserMenuClient />);
     await userEvent.click(
@@ -380,8 +395,14 @@ describe("UserMenuClient — Gestión de fuentes (D1, relocated C2)", () => {
   });
 
   it("test_user_menu_closes_after_clicking_gestion_de_fuentes (F1, review lote 12): the panel must not survive the client-side navigation to /sources — (app) is a shared route group, so app/(app)/layout.tsx -> AppTopBarClient -> UserMenuClient is NOT remounted by the transition, and a stale open===true would overlay the destination page", async () => {
+    // As the Admin subject: for anyone else the entry does not exist.
     mockUseAuth.mockReturnValue(
-      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+      makeAuthState({
+        name: "Ana García",
+        email: "ana@tekiio.com",
+        isAdmin: true,
+        adminPermissions: [],
+      })
     );
     render(<UserMenuClient />);
     await userEvent.click(
@@ -404,12 +425,12 @@ describe("UserMenuClient — Gestión de fuentes (D1, relocated C2)", () => {
 //  por `frontend-app-shell §entrada-de-menu-a-la-bitacora-de-sincronizacion`.
 //  La RUTA no cambió: sigue siendo `/drive-sync-log`.)
 //
-// SIN `canDo`, Y ESO ES DELIBERADO. Es la única entrada del menú, junto a
-// "Gestión de fuentes", que no lleva gate de permiso: el endpoint de la
-// bitácora tiene el MISMO alcance que el listado de fuentes —alcance por
-// colección sin permiso nombrado (D12)—, así que gatear la entrada con una
-// clave inventada la dejaría más estricta que la pantalla que muestra los
-// mismos nombres de archivo de Drive. El primer test usa un sujeto SIN ningún
+// SIN `canDo`, Y ESO ES DELIBERADO: igual que "Gestión de fuentes", la entrada
+// se gatea por la FORMA DEL SUJETO (`isAdminSubject`), no por un permiso
+// nombrado — ninguna clave de administración nombra la bitácora, y MUST NOT
+// inventarse una (admin-acceso-completo-y-shell). El endpoint de la bitácora
+// y el de fuentes tienen el mismo alcance, ahora el del sujeto Admin, así que
+// las dos entradas siguen yendo juntas. El primer test usa al Admin SIN ningún
 // permiso de administración justamente para que un `canDo` agregado "por las
 // dudas" lo ponga rojo.
 // ---------------------------------------------------------------------------
@@ -441,10 +462,15 @@ async function readDriveSyncLogHeading(): Promise<string> {
 }
 
 describe("UserMenuClient — Sincronización de documentos (drive-sync-event-log)", () => {
-  it("test_user_menu_renders_the_drive_sync_log_link_for_any_authenticated_user", async () => {
-    // Sin `is_admin` y sin `admin_permissions`: el caso más pobre que existe.
+  it("test_user_menu_renders_the_drive_sync_log_link_for_the_admin_subject", async () => {
+    // El Admin SIN `admin_permissions`: el gate es la forma del sujeto, no una clave.
     mockUseAuth.mockReturnValue(
-      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+      makeAuthState({
+        name: "Ana García",
+        email: "ana@tekiio.com",
+        isAdmin: true,
+        adminPermissions: [],
+      })
     );
     render(<UserMenuClient />);
     await userEvent.click(
@@ -482,8 +508,14 @@ describe("UserMenuClient — Sincronización de documentos (drive-sync-event-log
     // Mata al mutante que borra el `onClick`: una transición dentro del grupo
     // `(app)` NO remonta `AppTopBarClient` -> `UserMenuClient`, así que un
     // `open === true` sobreviviente deja el dropdown tapando la bitácora.
+    // Como sujeto Admin: para cualquier otro la entrada no existe.
     mockUseAuth.mockReturnValue(
-      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+      makeAuthState({
+        name: "Ana García",
+        email: "ana@tekiio.com",
+        isAdmin: true,
+        adminPermissions: [],
+      })
     );
     render(<UserMenuClient />);
     await userEvent.click(
@@ -506,8 +538,10 @@ describe("UserMenuClient — Sincronización de documentos (drive-sync-event-log
 // ROL. Por eso hay dos tests y no uno: el segundo es el que distingue "el orden
 // esta escrito asi" de "el orden sobrevive a los gates".
 //
-// Los gates NO cambian con este requirement. Que las dos entradas sin gate
-// hayan pasado del principio al final es jerarquia visual, no alcance.
+// Que "Gestión de fuentes" y "Sincronización de documentos" vayan al final es
+// jerarquia visual, no alcance. Su gate es el SUJETO ADMIN
+// (admin-acceso-completo-y-shell): un Miembro de área no ve ninguna entrada de
+// navegacion, solo "Cerrar sesión".
 // ---------------------------------------------------------------------------
 
 const NAV_ORDER = [
@@ -563,15 +597,52 @@ describe("UserMenuClient — el orden de las entradas es normativo", () => {
   });
 
   it("test_user_menu_order_is_stable_when_gated_entries_are_hidden", async () => {
-    // Un sujeto sin ningun permiso de administracion. Las tres gateadas
-    // desaparecen y las dos restantes MUST conservar su orden RELATIVO.
+    // El Admin sin los tres permisos que gatean "Áreas" ni
+    // `crear_editar_desactivar_usuarios` (`configurar_roles_y_permisos` es su minimo
+    // no destildable). Dos gateadas desaparecen y las tres restantes MUST conservar
+    // su orden RELATIVO.
     mockUseAuth.mockReturnValue(
-      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+      makeAuthState({
+        name: "Ana García",
+        email: "ana@tekiio.com",
+        isAdmin: true,
+        adminPermissions: ["configurar_roles_y_permisos"],
+      })
     );
     render(<UserMenuClient />);
     const menu = await openMenu();
 
-    expect(navHrefs(menu)).toEqual(["/sources", "/drive-sync-log"]);
+    expect(navHrefs(menu)).toEqual(["/roles-permissions", "/sources", "/drive-sync-log"]);
+  });
+
+  it("test_user_menu_hides_sources_and_sync_entries_for_a_member", async () => {
+    // Un Miembro de área CON los 5 permisos de plataforma: sin ellos, un gate por
+    // `gestionar_fuentes_propias` pasaria este test.
+    mockUseAuth.mockReturnValue(
+      makeAuthState({
+        name: "Ana García",
+        email: "ana@tekiio.com",
+        isAdmin: false,
+        platformPermissions: [
+          "crear_proyectos",
+          "compartir_conversaciones",
+          "gestionar_fuentes_propias",
+          "marcar_no_relevante",
+          "ver_consumo",
+        ],
+      })
+    );
+    render(<UserMenuClient />);
+    const menu = await openMenu();
+
+    expect(navHrefs(menu)).toEqual([]);
+    expect(
+      within(menu).queryByRole("menuitem", { name: /Gestión de fuentes/i })
+    ).not.toBeInTheDocument();
+    expect(
+      within(menu).queryByRole("menuitem", { name: /Sincronización de documentos/i })
+    ).not.toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /Cerrar sesión/i })).toBeInTheDocument();
   });
 
   it.each(NAV_ORDER.map((href) => [href]))(

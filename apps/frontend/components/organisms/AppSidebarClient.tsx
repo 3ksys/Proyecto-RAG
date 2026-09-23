@@ -18,9 +18,11 @@
  * "Gestion de fuentes" as a MENU entry (`UserMenuClient.tsx`), not a sidebar entry —
  * the sidebar in Figma contains ONLY the two modules. The unconditional `/sources`
  * link is REMOVED from here; the sidebar now renders exclusively `visibleModules(...)`.
- * The C2 invariant ("the shell always has a live route to `/sources`") is NOT deleted
- * with it — it is RELOCATED to `UserMenuClient.tsx`
- * (`test_user_menu_renders_gestion_de_fuentes_link`, `UserMenuClient.test.tsx`).
+ * The C2 invariant is NOT deleted with it — it is RELOCATED to `UserMenuClient.tsx`
+ * (`test_user_menu_renders_gestion_de_fuentes_link`, `UserMenuClient.test.tsx`), and
+ * since admin-acceso-completo-y-shell it reads "the shell always has a live route to
+ * `/sources` FOR THE ADMIN SUBJECT": a Área+Nivel member no longer sees that entry,
+ * deliberately, because `/sources` is only the Admin's.
  *
  * Dedicated test file: `tests/unit/components/AppSidebarClient.test.tsx` (see that
  * file's header for the relocation note).

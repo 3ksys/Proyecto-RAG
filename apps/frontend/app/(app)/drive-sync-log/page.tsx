@@ -20,7 +20,7 @@ import { AdminSubjectGate } from "@/components/organisms/AdminSubjectGate";
  * SE TITULA "SINCRONIZACIÓN DE DOCUMENTOS", IGUAL QUE SU ENTRADA DE MENú. El
  * usuario renombró LA COSA, no la entrada: un menú que dice una cosa y lleva a
  * una pantalla que dice otra es la inconsistencia que este cambio cierra.
- * `test_user_menu_renders_the_drive_sync_log_link_for_any_authenticated_user`
+ * `test_user_menu_renders_the_drive_sync_log_link_for_the_admin_subject`
  * assertea las DOS mitades contra la misma constante, así que no pueden volver
  * a divergir. "Bitácora" sigue siendo la palabra del dominio —la capability es
  * `drive-sync-event-log`— y por eso sobrevive en la prosa y en los mensajes.
