@@ -21,7 +21,8 @@
  *
  * `is_admin` NO viaja, y no es un olvido: el endpoint declara `extra="forbid"`,
  * así que un cuerpo que lo traiga es 422. Admin y Miembro son tipos mutuamente
- * excluyentes y cambiar de tipo necesita su propio requirement.
+ * excluyentes y cambiar de tipo va por `PUT /users/{user_id}/admin`
+ * (`useSetAdminRole`).
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";

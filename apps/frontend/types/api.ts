@@ -881,8 +881,8 @@ export interface CreateUserResponse {
  * `SubjectAssignmentMixin` (`api/schemas/users.py`) — SIN `is_admin`, y no es
  * un olvido: el endpoint declara `extra="forbid"`, así que el CHECK
  * `users_subject_shape` rechazaría un cuerpo que trajera el tipo de sujeto en
- * vez de sólo escribirlo. Admin y Miembro son mutuamente excluyentes y cambiar
- * de tipo necesita su propio requirement, todavía sin backend.
+ * vez de sólo escribirlo. Admin y Miembro son mutuamente excluyentes: cambiar
+ * de tipo tiene su propia ruta (`SetAdminRoleRequest`, abajo).
  *
  * El par `(area_id, level_id)` va completo o ausente — el mismo predicado que
  * `CreateUserRequest`, escrito una vez en `lib/users/memberSubjectDraft.ts`
@@ -894,6 +894,18 @@ export interface AssignUserSubjectRequest {
   area_id: string | null;
   subarea_id: string | null;
   level_id: string | null;
+}
+
+/**
+ * Body for `PUT /users/{user_id}/admin` — cambiar el tipo de sujeto. Mirrors
+ * `SetAdminRoleRequest` (`api/schemas/users.py`): `is_admin` es un booleano
+ * JSON **obligatorio y sin default** (`{}` sería una degradación silenciosa) y
+ * el endpoint declara `extra="forbid"`, así que ningún otro campo viaja. La
+ * respuesta 200 es una `UserManagementRow`, la misma forma que una fila de
+ * `GET /users` (`api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`).
+ */
+export interface SetAdminRoleRequest {
+  is_admin: boolean;
 }
 
 /**

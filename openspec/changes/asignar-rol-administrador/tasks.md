@@ -128,11 +128,11 @@ Spec: `api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`, `§post-users-
 **Checkpoint del orquestador al cerrar.** Spec: `frontend-app-shell §el-modal-de-usuario-cambia-…`
 (ADDED), `§las-pantallas-de-administracion-…` (MODIFIED); `frontend-auth §el-gate-de-acceso-…`.
 
-- [ ] 2.1 RED→GREEN `lib/users/adminRoleChange.ts` (pura) + `SetAdminRoleRequest` en `types/api.ts`:
+- [x] 2.1 RED→GREEN `lib/users/adminRoleChange.ts` (pura) + `SetAdminRoleRequest` en `types/api.ts`:
       `test_admin_role_change_text_differs_for_promote_demote_and_self_demote`
       (`tests/unit/lib/users/adminRoleChange.test.ts`; los dos de quitar dicen que no se entra hasta
       tener Área y Nivel, N2).
-- [ ] 2.2 RED→GREEN `lib/api/useSetAdminRole.ts`: `test_use_set_admin_role_puts_is_admin_to_the_admin_route`,
+- [x] 2.2 RED→GREEN `lib/api/useSetAdminRole.ts`: `test_use_set_admin_role_puts_is_admin_to_the_admin_route`,
       `..._self_demotion_clears_the_session_even_after_unmount` (`unmount()` antes de resolver),
       `..._demoting_another_user_does_not_clear_the_session` (invalida `["users"]`). `onSuccess`
       **a nivel hook**, nunca por llamada. Comentario de `useAssignUserSubject.test.ts:22`.
