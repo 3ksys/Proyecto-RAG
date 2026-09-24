@@ -412,7 +412,8 @@ reconstruir qué cambió. Un piso de revocación ya subido no se revierte (solo 
 - **Carrera `PATCH` contra promoción**: `PATCH` lee `is_admin` sin lock. Si una promoción hace commit
   en medio, su `UPDATE level_id` viola `users_subject_shape` → 500. Falla cerrado, sin estado
   inválido. Cerrarlo exige `FOR UPDATE` en `_SELECT_USER_SQL` de `PATCH`: queda fuera de alcance y
-  declarado.
+  declarado. **Cerrado en la limpieza post-4R** (RESILIENCE-001): el `PATCH` es el único lector de esa
+  consulta, así que el `FOR UPDATE` se agregó ahí; el `PATCH` espera, re-lee y responde 422.
 - **Auditoría solo por log**: se pierde si el proceso muere entre el commit y el log, o si el nivel
   raíz sube a `WARNING`. La tabla persistente es un no-goal.
 - **Re-login forzado del promovido** (D3): decisión de diseño, sujeta a veto.

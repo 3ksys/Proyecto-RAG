@@ -903,6 +903,115 @@ async def test_put_admin_role_concurrent_cross_demotions_leave_exactly_one_activ
     assert await _count_active_admins(owner_url, org) == 1
 
 
+async def _wait_until_some_other_app_backend_waits_on_a_lock(
+    owner_url: str, *, not_pid: int, timeout_s: float = 15.0
+) -> None:
+    """Like ``_wait_until_waiting_on_a_lock``, for a request whose pid is unknown.
+
+    The ``PATCH`` runs through the app's own sessionmaker inside a TestClient,
+    so its backend pid is not observable from here. Any ``mobeats_app`` backend
+    other than T1 that waits on a lock is the request: nothing else runs.
+    """
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                waiting = (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT count(*) FROM pg_stat_activity "
+                            "WHERE usename = :app AND pid <> :pid AND wait_event_type = 'Lock'"
+                        ),
+                        {"app": _APP_USER, "pid": not_pid},
+                    )
+                ).scalar_one()
+                if int(waiting) > 0:
+                    return
+                await asyncio.sleep(0.05)
+    finally:
+        await engine.dispose()
+    raise AssertionError(f"the PATCH never waited on a lock within {timeout_s}s")
+
+
+async def test_patch_users_concurrent_with_a_promotion_answers_422_not_500(
+    owner_url: str, app_url: str, make_client: _ClientFactory
+) -> None:
+    """A ``PATCH`` racing a promotion of the same user waits, re-reads, and answers 422.
+
+    RESILIENCE-001 of the 4R. T1 promotes an unassigned Member and stays OPEN.
+    The ``PATCH`` (real route, real sessionmaker as ``mobeats_app``) assigns an
+    Area+Level to that same user. Without a lock on the target read, the PATCH
+    sees ``is_admin = false`` (T1 has not committed), passes the 422 check, and
+    its ``UPDATE`` blocks on the row; when T1 commits, READ COMMITTED re-applies
+    the ``UPDATE`` on the new version and ``users_subject_shape`` rejects a
+    Level on an Admin: a 500. With ``FOR UPDATE`` on the target read the PATCH
+    waits THERE, re-reads an Admin, and gives the 422 the handler promises.
+
+    The test waits until Postgres reports the request waiting on a lock before
+    T1 commits, so it reads an outcome, not a timing.
+    """
+    from mobeats_kb.api.routers.users import apply_admin_role_change
+
+    org = await _new_org(owner_url)
+    caller = await _add_user(owner_url, org, is_admin=True)
+    target = await _add_user(owner_url, org, is_admin=False)
+    client = make_client(org, caller, _FULL_ADMIN)
+    body = {"area_id": org.area_id, "level_id": org.level_id}
+
+    # Control: the SAME body on an uncontended Member is a 200. The route masks
+    # the detail of a 422 ("HTTP Error"), so this is what ties the 422 below to
+    # the "target is an administrator" branch and not to an incoherent body.
+    control = client.patch(
+        f"/users/{await _add_user(owner_url, org, is_admin=False)}", json=body, headers=_BEARER
+    )
+    assert control.status_code == 200, f"control: {control.status_code}: {control.text}"
+
+    engine_1 = create_async_engine(app_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine_1.connect() as conn_1:
+            await _assert_is_the_app_role_under_rls(conn_1)
+            pid_1 = int((await conn_1.execute(sa.text("SELECT pg_backend_pid()"))).scalar_one())
+            await conn_1.commit()
+
+            trans_1 = await conn_1.begin()
+            await set_tenant_guc(
+                conn_1,
+                Claims(
+                    sub=caller,
+                    org_id=org.org_id,
+                    project_ids=(),
+                    roles={},
+                    jti="jti-patch-race",
+                    exp=9_999_999_999,
+                ),
+            )
+            promoted = await apply_admin_role_change(conn_1, target_id=target, make_admin=True)
+            assert promoted.changed is True
+
+            patch = asyncio.create_task(
+                asyncio.to_thread(
+                    client.patch,
+                    f"/users/{target}",
+                    json=body,
+                    headers=_BEARER,
+                )
+            )
+            await _wait_until_some_other_app_backend_waits_on_a_lock(owner_url, not_pid=pid_1)
+            await trans_1.commit()
+            resp = await asyncio.wait_for(patch, timeout=15)
+    finally:
+        await engine_1.dispose()
+
+    assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+    assert "application/problem+json" in resp.headers.get("content-type", "")
+    row = await _read_user(owner_url, target)
+    assert row.is_admin is True
+    assert row.level_id is None and row.subarea_id is None, (
+        "the promotion MUST stand untouched: the PATCH wrote nothing"
+    )
+
+
 # ---------------------------------------------------------------------------
 # B2 — the revocation floor (app clock, ceiling to the next second)
 # ---------------------------------------------------------------------------

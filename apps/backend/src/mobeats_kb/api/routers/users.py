@@ -213,8 +213,17 @@ _INSERT_USER_SQL = text(
 # RLS hace el trabajo del `WHERE org_id`: sin la GUC del tenant la consulta
 # devuelve 0 filas, que es el mismo 404 que un id inexistente — y eso es
 # deliberado, porque distinguirlos seria un oraculo de existencia cross-tenant.
+#
+# `FOR UPDATE` (RESILIENCE-001 del 4R de asignar-rol-administrador). Sin lock,
+# una promocion concurrente (`PUT /users/{user_id}/admin`) que confirma entre
+# esta lectura y el UPDATE deja al PATCH escribiendo un Nivel sobre un Admin:
+# `users_subject_shape` lo rechaza y la respuesta es 500. Con el lock el PATCH
+# espera aca, re-lee la version confirmada y da el 422 de "es administrador".
+# El unico lector de esta consulta es el PATCH; si aparece otro que no escriba,
+# que use una variante sin lock. Sin riesgo de deadlock: el PATCH bloquea UNA
+# sola fila de `users` y no espera ninguna otra.
 _SELECT_USER_SQL = text(
-    "SELECT id, email, display_name, status, is_admin FROM users WHERE id = :id"
+    "SELECT id, email, display_name, status, is_admin FROM users WHERE id = :id FOR UPDATE"
 )
 # La escritura nombra EXACTAMENTE las dos columnas del sujeto de Miembro.
 #

@@ -185,8 +185,9 @@ Spec: `api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`, `§post-users-
 
 ## Deuda declarada, fuera de alcance
 
-- Carrera `PATCH` contra promoción (500 por `users_subject_shape`, falla cerrado): `FOR UPDATE` en
-  `_SELECT_USER_SQL` del `PATCH` queda para otro cambio (design, Riesgos).
+- ~~Carrera `PATCH` contra promoción (500 por `users_subject_shape`, falla cerrado): `FOR UPDATE` en
+  `_SELECT_USER_SQL` del `PATCH` queda para otro cambio (design, Riesgos).~~ Cerrada en la limpieza
+  post-4R (RESILIENCE-001, ver `apply-progress.md`).
 
 ## Advertencias de escritura que aplican a todo apply
 

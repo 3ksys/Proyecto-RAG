@@ -8,7 +8,8 @@ Base: `openspec/specs/api-endpoints/spec.md`.
   (clave de creación ∧ sujeto Admin) y el alta con `is_admin=true` deja una línea de auditoría
   (`design.md` D5, D8). Se copia entero.
 - **MODIFIED** `patch-users-asigna-el-sujeto-de-un-usuario-existente` (`:1033`), agregado en la limpieza
-  post-4R: un `user_id` que no es UUID es 422 en el borde (RESILIENCE-002 / RELIABILITY-002). Su
+  post-4R: un `user_id` que no es UUID es 422 en el borde (RESILIENCE-002 / RELIABILITY-002), y un
+  `PATCH` concurrente con una promoción del mismo usuario responde 422 y no 500 (RESILIENCE-001). Su
   cláusula *"MUST NOT cambiar el tipo de sujeto"* sigue vigente sin cambios. Se copia entero.
 
 **Sin cambios, a propósito:**
@@ -433,6 +434,9 @@ El endpoint MUST NOT cambiar el tipo de sujeto ni el `status`:
   en silencio, que dejaría al cliente creyendo que convirtió a alguien en administrador.
 - Un `user_id` que sea administrador MUST responder 422: Admin y Miembro son tipos mutuamente
   excluyentes y el CHECK `NOT (is_admin AND level_id IS NOT NULL)` haría de la escritura un 500.
+  Esto MUST valer también cuando la promoción es **concurrente**: la lectura del objetivo MUST
+  bloquear su fila (`FOR UPDATE`), de modo que un `PATCH` que llega mientras `PUT /users/{user_id}/admin`
+  tiene la fila tomada espere, lea la versión confirmada y responda 422, nunca 500.
 - La escritura MUST nombrar sólo las columnas del sujeto de Miembro, de modo que la exclusión de
   tipos se sostenga **por construcción** y no por disciplina.
 
@@ -525,6 +529,13 @@ la pantalla que asigna y la que lista no lean dos formas del mismo hecho.
 - **WHEN** `PATCH /users/{user_id}` donde ese usuario es administrador
 - **THEN** 422 con la causa nombrada, y ningún `UPDATE`
 - _Verificación pytest:_ `test_patch_users_refuses_to_assign_a_subject_to_an_administrator`
+
+#### Scenario: un PATCH concurrente con una promoción del mismo usuario es 422, no 500
+
+- **GIVEN** una promoción del objetivo en curso (transacción abierta, fila bloqueada)
+- **WHEN** `PATCH /users/{user_id}` con un Área y un Nivel coherentes, y la promoción confirma mientras el `PATCH` espera
+- **THEN** 422 en `application/problem+json`, y la fila queda Admin con Nivel y Sub-área en `NULL`
+- _Verificación pytest:_ `test_patch_users_concurrent_with_a_promotion_answers_422_not_500` (integración, dos conexiones `mobeats_app`: el test espera a que Postgres reporte al `PATCH` esperando un lock antes de confirmar la promoción)
 
 #### Scenario: un cuerpo que intenta cambiar el tipo de sujeto es 422
 
