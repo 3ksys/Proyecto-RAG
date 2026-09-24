@@ -942,6 +942,20 @@ _NO_AUTHORIZATION_DECISION: dict[tuple[str, str], str] = {
         "open `profile.is_admin` check (ForbiddenError -> 403 for any non-Admin "
         "subject), verified by test_get_admin_permissions_rejects_a_non_admin_subject."
     ),
+    ("PUT", "/users/{user_id}/admin"): (
+        "asignar-rol-administrador D1 (spec api-endpoints §put-users-admin-cambia-el-tipo-"
+        "de-sujeto). Giving or removing the Admin role depends ONLY on being the Admin "
+        "subject, never on one of the 6 admin keys, the minimum included. "
+        "require_org(configurar_roles_y_permisos) is behaviourally equivalent today, but "
+        "only because the minimum key is unconditional; if it ever became uncheckable, a "
+        "factory gate would become uncheckable with it, silently. Same shape as GET "
+        "/admin/permissions: the real guard is inline in the handler, an authenticated, "
+        "non-fail-open `profile.is_admin` check (ForbiddenError -> 403) that runs BEFORE "
+        "any session opens, verified by "
+        "test_put_admin_role_non_admin_gets_403_before_touching_the_database and "
+        "test_put_admin_role_member_with_every_platform_permission_gets_403_and_row_unchanged; "
+        "the absence of require_org is pinned by test_put_admin_role_route_depends_on_no_require_org."
+    ),
 }
 
 

@@ -55,7 +55,7 @@ la fila sin un segundo request.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, StrictBool, field_validator, model_validator
 
 
 class UserSubjectOut(BaseModel):
@@ -267,8 +267,11 @@ class AssignUserSubjectRequest(SubjectAssignmentMixin):
     el cambio de tipo por esta via obligaria a limpiar el eje que sale
     (``level_id``/``subarea_id`` al volverse Admin) y ese "limpiar" es
     exactamente el tipo de escritura correlacionada que se olvida. Este endpoint
-    hace UNA cosa: el sujeto de Miembro. El cambio de tipo, si hace falta,
-    necesita su propia decision y su propio requirement.
+    hace UNA cosa: el sujeto de Miembro. El cambio de tipo tiene su propia ruta
+    y su propio requirement: ``PUT /users/{user_id}/admin``
+    (``api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto``, cuerpo
+    ``SetAdminRoleRequest``), que escribe ``is_admin`` y limpia Nivel y Sub-area
+    en UNA sentencia.
 
     ``status`` tampoco: activar es del primer login (D6, la constraint
     ``users_active_requires_idp_subject``), no de la pantalla de gestion.
@@ -284,6 +287,29 @@ class AssignUserSubjectRequest(SubjectAssignmentMixin):
     def _subject_shape(self) -> AssignUserSubjectRequest:
         self._validate_member_subject_shape()
         return self
+
+
+class SetAdminRoleRequest(BaseModel):
+    """Body for ``PUT /users/{user_id}/admin`` — change the subject TYPE of a user.
+
+    Spec: api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto (design D7).
+
+    ``is_admin`` IS REQUIRED AND HAS NO DEFAULT. With ``False`` as default, ``{}``
+    would DEMOTE the target: a silent loss triggered by an empty body. Without a
+    default, ``{}`` is 422.
+
+    ``StrictBool`` AND NOT ``bool``: plain ``bool`` coerces ``"true"``, ``1`` and
+    ``"yes"``, so a client sending the wrong JSON type would change a user's type
+    by accident. Only a JSON boolean is accepted.
+
+    ``extra="forbid"``: same reason as ``AssignUserSubjectRequest`` — an unknown
+    field (a ``level_id`` sent along, say) is a 422, not a field silently dropped
+    while the client believes it was applied.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    is_admin: StrictBool
 
 
 class CreateUserResponse(BaseModel):

@@ -1,9 +1,20 @@
-"""Router for the four ``/users`` routes (design §7 S3/S3b, spec api-endpoints).
+"""Router for the five ``/users`` routes (design §7 S3/S3b, spec api-endpoints).
 
-    GET   /users              — admin management listing (require_org)
-    POST  /users              — create a pending user with its subject (require_org)
-    PATCH /users/{user_id}    — assign/clear the subject of an existing row (require_org)
-    GET   /users/directory    — recipient picker (authenticated only, R10)
+    GET   /users                  — admin management listing (require_org)
+    POST  /users                  — create a pending user with its subject (require_org)
+    PATCH /users/{user_id}        — assign/clear the subject of an existing row (require_org)
+    PUT   /users/{user_id}/admin  — promote to / demote from Admin (inline Admin-subject gate)
+    GET   /users/directory        — recipient picker (authenticated only, R10)
+
+``PUT /users/{user_id}/admin`` NO USA ``require_org``, Y TAMPOCO ES UN DESCUIDO
+------------------------------------------------------------------------------
+Dar o quitar el rol de administrador depende SOLO de ser el sujeto Admin, sin
+ninguna de las 6 claves de administracion (``asignar-rol-administrador`` D1).
+``require_org("configurar_roles_y_permisos")`` es hoy equivalente, pero esa
+equivalencia depende de que la clave minima siga siendo incondicional; si se
+volviera destildable, el gate se volveria destildable en silencio. Por eso el
+chequeo es inline (mismo molde que ``GET /admin/permissions``) y la ruta figura
+razonada en ``_NO_AUTHORIZATION_DECISION``.
 
 ``PATCH`` GATEA CON OTRO PERMISO QUE ``POST``, Y NO ES UN DESCUIDO
 ------------------------------------------------------------------
@@ -65,7 +76,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
 from mobeats_kb.api.dependencies.rbac import require_org
-from mobeats_kb.api.middleware.auth import get_current_claims
+from mobeats_kb.api.middleware.auth import get_current_access_profile, get_current_claims
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.schemas.users import (
     AssignUserSubjectRequest,
@@ -73,13 +84,16 @@ from mobeats_kb.api.schemas.users import (
     CreateUserResponse,
     ListUsersDirectoryResponse,
     ListUsersResponse,
+    SetAdminRoleRequest,
     UserDirectoryItem,
     UserManagementItem,
     UserSubjectOut,
 )
+from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
+from mobeats_kb.ports.identity_port import AccessProfile
 
 router = APIRouter()
 
@@ -614,6 +628,42 @@ async def assign_user_subject(
         status=str(target.status),
         subject=subject,
     )
+
+
+@router.put(
+    "/users/{user_id}/admin",
+    response_model=UserManagementItem,
+    summary="Promote a user to administrator or remove the role (Admin subject only)",
+    tags=["users"],
+    responses={
+        401: {"model": ProblemDetail, "description": "Not authenticated"},
+        403: {"model": ProblemDetail, "description": "Forbidden — el llamante no es Admin"},
+        404: {"model": ProblemDetail, "description": "No such user for this organization"},
+        409: {
+            "model": ProblemDetail,
+            "description": "Removing the role would leave the organization without an active Admin",
+        },
+        422: {"model": ProblemDetail, "description": "Invalid body"},
+    },
+)
+async def set_admin_role(
+    user_id: str,
+    body: SetAdminRoleRequest,
+    claims: Claims = Depends(get_current_claims),
+    profile: AccessProfile = Depends(get_current_access_profile),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> UserManagementItem:
+    """spec api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto.
+
+    EL GATE VA ANTES DE ABRIR LA SESION. Un sujeto no Admin recibe 403 sin que
+    se lea ni se escriba nada: el spec lo pide "antes de cualquier lectura o
+    escritura de la base", y ``test_put_admin_role_non_admin_gets_403_before_touching_the_database``
+    lo fija con un sessionmaker que falla al abrirse.
+    """
+    if not profile.is_admin:
+        raise ForbiddenError("Forbidden")
+    del user_id, body, claims, sm
+    raise HTTPException(501, detail="not implemented yet")
 
 
 @router.get(
