@@ -83,6 +83,7 @@ function target(overrides: Partial<AssignSubjectTarget> = {}): AssignSubjectTarg
     id: "user-1",
     display_name: "Sofía Ramírez",
     email: "sofia.ramirez@tekiio.com",
+    status: "active",
     subject: ASSIGNED_SUBJECT,
     ...overrides,
   };
@@ -433,6 +434,22 @@ describe("EditUserModal — tipo de usuario (PUT /users/{id}/admin)", () => {
     renderModal({ areas: [], areasNotice: "No tenés permiso para asignar Área y Nivel." });
     expect(screen.getByText("No tenés permiso para asignar Área y Nivel.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Convertir en administrador" })).toBeInTheDocument();
+  });
+
+  it("test_edit_user_modal_promote_confirmation_depends_on_the_target", async () => {
+    // READABILITY-004: un `pending` Sin asignar no pierde nada y no tiene
+    // sesión que cerrar. El modal le pasa al texto el `status` y el Nivel del
+    // objetivo; sin eso diría las pérdidas y el cierre de sesión del Miembro.
+    const user = userEvent.setup();
+    renderModal({ user: target({ status: "pending", subject: EMPTY_SUBJECT }) });
+
+    await user.click(screen.getByRole("button", { name: "Convertir en administrador" }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(/no pierde ninguna asignación/i);
+    expect(dialog).toHaveTextContent(/nunca inició sesión/i);
+    expect(dialog).not.toHaveTextContent(/se cierra/i);
+    expect(dialog).not.toHaveTextContent(/permisos de plataforma/i);
   });
 
   it("test_edit_user_modal_confirmation_lists_losses_and_cancel_does_not_call", async () => {

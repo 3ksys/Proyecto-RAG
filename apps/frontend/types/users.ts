@@ -133,11 +133,17 @@ export interface CreateUserFormInput {
  * LECTURA (`display_name`/`email`, deshabilitados) y el `subject` ACTUAL, del
  * que `draftFromSubject` (`lib/users/memberSubjectDraft.ts`) deriva los
  * valores originales del formulario.
+ *
+ * `status` viaja en lectura para el texto de la confirmación de cambio de tipo
+ * (`adminRoleChangeText`): un `pending` nunca inició sesión, así que no hay
+ * sesión que anunciar como cerrada (READABILITY-004 del 4R de
+ * asignar-rol-administrador). No es editable.
  */
 export interface AssignSubjectTarget {
   id: string;
   display_name: string;
   email: string;
+  status: UserStatus;
   subject: UserSubject;
 }
 

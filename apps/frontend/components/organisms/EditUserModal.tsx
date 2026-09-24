@@ -177,7 +177,12 @@ export function EditUserModal({
   // `users_subject_shape`, el segundo no tiene de dónde salir un id válido.
   // Quitarle el rol a un administrador es otra acción, con su propio botón.
   const canSubmit = !isAdmin && !catalogUnavailable && dirty && complete;
-  const confirmText = adminRoleChangeText({ makeAdmin: !isAdmin, isSelf });
+  const confirmText = adminRoleChangeText({
+    makeAdmin: !isAdmin,
+    isSelf,
+    targetStatus: user.status,
+    targetHasLevel: user.subject.level_id !== null,
+  });
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();

@@ -37,12 +37,18 @@ asignación.
 **Confirmación obligatoria.** Elegir la acción MUST NOT llamar al endpoint: MUST mostrar antes un
 paso de confirmación dentro del mismo modal, que diga lo que pasa:
 
-- **Promover**: el usuario pierde su Área, Sub-área y Nivel, los permisos de plataforma de su Nivel
-  y la capacidad de compartir conversaciones; deja de figurar como destinatario; gana toda la
-  administración; y **se cierra su sesión**.
+- **Promover**: gana toda la administración. Lo que pierde y lo que pasa con su sesión MUST depender
+  del objetivo, sin afirmar pérdidas ni cierres que no ocurren:
+  - **Miembro con Área y Nivel**: pierde su Área, Sub-área y Nivel, los permisos de plataforma de su
+    Nivel y la capacidad de compartir conversaciones; deja de figurar como destinatario; y **se
+    cierra su sesión**.
+  - **Sin asignar**: no pierde ninguna asignación; si tiene una sesión abierta, se cierra (sin áreas,
+    el gate de acceso lo deja afuera, así que puede no tener ninguna).
+  - **`pending`**: nunca inició sesión, así que no hay sesión que cerrar; si tiene Área y Nivel, los
+    pierde igual.
 - **Quitar el rol a otro**: queda "Sin asignar" y **no va a poder entrar a la aplicación** hasta que
   se le asigne Área y Nivel (el gate de acceso del frontend deniega a un sujeto sin áreas); y se
-  cierra su sesión.
+  cierra su sesión, salvo que sea un administrador `pending`, que nunca inició sesión.
 - **Quitarse el rol a uno mismo**: se cierra **tu** sesión, no vas a poder volver a entrar hasta que
   otro administrador te asigne Área y Nivel, y no vas a volver a ver esta pantalla.
 
@@ -105,6 +111,19 @@ criterio que la asignación de Área y Nivel. Tras un error, el modal MUST queda
 - **THEN** los tres textos difieren, y solo el último habla de la sesión propia
 - **AND** los dos de quitar el rol dicen que no se podrá entrar hasta tener Área y Nivel
 - _Verificación vitest:_ `test_admin_role_change_text_differs_for_promote_demote_and_self_demote` — **a crear** (`tests/unit/lib/users/adminRoleChange.test.ts`)
+
+#### Scenario: el texto de promover depende del objetivo
+
+- **GIVEN** la función pura que arma el texto de la confirmación
+- **WHEN** se pide promover a un Miembro `active` con Área y Nivel, a uno `active` Sin asignar y a uno `pending`
+- **THEN** el primero nombra las pérdidas y el cierre de sesión; el Sin asignar dice que no pierde ninguna asignación y que la sesión se cierra solo si tiene una; el `pending` dice que nunca inició sesión y no anuncia ningún cierre
+- **AND** quitarle el rol a un administrador `pending` tampoco anuncia un cierre de sesión
+- **AND** el modal le pasa al texto el `status` y el Nivel del usuario abierto
+- _Verificación vitest:_ `test_admin_role_change_text_promote_member_with_level_names_every_loss_and_closes_the_session`
+- _Y verificación vitest:_ `test_admin_role_change_text_promote_unassigned_names_no_losses_and_a_conditional_session_close`
+- _Y verificación vitest:_ `test_admin_role_change_text_promote_pending_says_there_is_no_session_to_close`
+- _Y verificación vitest:_ `test_admin_role_change_text_demote_pending_admin_says_there_is_no_session_to_close`
+- _Y verificación vitest:_ `test_edit_user_modal_promote_confirmation_depends_on_the_target` (`EditUserModal.test.tsx`)
 
 #### Scenario: autodegradarse cierra la sesión aunque el modal ya no esté
 
