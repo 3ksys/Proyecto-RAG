@@ -162,7 +162,7 @@ Spec: `api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`, `§post-users-
       quitar `FOR UPDATE`; piso sin `+ 1` y piso con `now()` de Postgres; borrar cada llamada de log,
       `.info`→`.debug` en cada una, loguear dentro de la transacción, loguear siempre en el alta;
       filtro del test estructural que no matchea nada.
-- [ ] 3.4 Mutación frontend: `clear()` movido a callback por llamada; comparar contra el id
+- [x] 3.4 Mutación frontend: `clear()` movido a callback por llamada; comparar contra el id
       equivocado; sección anidada bajo la rama del catálogo; valor no invertido; confundir
       autodegradación con degradación en `adminRoleChange`.
 - [ ] 3.5 Higiene: backup re-tomado **inmediatamente antes** de cada ronda, verificado por hash antes

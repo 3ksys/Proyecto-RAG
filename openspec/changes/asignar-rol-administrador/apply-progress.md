@@ -257,3 +257,53 @@ transaction). Branch `feat/asignar-rol-administrador`, from `83acc3e`. One commi
    su sesión"; the same session rule now applies there (own test + delta line).
 7. **Bootstrap does not bump `tokens_valid_from`** nor emit the audit line when promoting an existing
    Member. Not asked; documented in `auth-access.md` ("no emite esta línea").
+
+## Mutación frontend
+
+Tarea 3.4, contra HEAD `3c512a5` (el código que se embarca). Harness de scratchpad (`rolfe-harness.py`):
+por mutante, backup `cp` tomado inmediatamente antes, sha256 antes de mutar / mutado / revertido,
+conteo exacto de matches por reemplazo (un MISS aborta el mutante), revertido desde ese backup. Vitest
+lanzado con `cwd` `C:\...` en mayúscula, `--coverage.enabled=false`, reporter JSON; se corrió SOLO el
+archivo de test dirigido y se verificó que reportó aserciones. Una falla cuenta solo si es de
+aserción y el archivo no tuvo error de suite (compilación/import).
+
+Línea base sin mutar: `useSetAdminRole` 5/5, `EditUserModal` 36/36, `users-page` 31/31,
+`adminRoleChange` 6/6; los cuatro archivos con aserciones, rc=0.
+
+| Id | Mutante | Test que lo mata | Falla |
+|---|---|---|---|
+| H1 | hook: sin `authStore.clear()` en autodegradación | `test_use_set_admin_role_self_demotion_clears_the_session_even_after_unmount` | aserción: `expected 'authed' to be 'anon'` |
+| H2 | hook: sin `!isAdmin &&` | `test_use_set_admin_role_a_no_op_promotion_of_oneself_does_not_clear_the_session` | aserción: `expected 'anon' to be 'authed'` |
+| H3 | hook: efectos en `onSettled` | `test_use_set_admin_role_a_rejected_self_demotion_does_not_clear_the_session` | aserción: `expected 'anon' to be 'authed'` |
+| H4 | hook: efectos en `onError` | `..._self_demotion_clears_the_session_even_after_unmount`, `..._demoting_another_user_does_not_clear_the_session`, `..._a_rejected_self_demotion_...` | aserción (3 tests) |
+| H5 | hook: no invalida `["users"]` | `test_use_set_admin_role_demoting_another_user_does_not_clear_the_session` | aserción: `invalidateQueries` no llamado con `{ queryKey: ['users'] }` |
+| H6 | hook: compara contra el id equivocado (`claims.jti`) | `test_use_set_admin_role_self_demotion_clears_the_session_even_after_unmount` | aserción: `expected 'authed' to be 'anon'` |
+| M1 | modal: sin `mountedRef` (las dos guardas) | `test_edit_user_modal_role_change_resolving_after_unmount_touches_nothing` | aserción: `onOpenChange` llamado 1 vez |
+| M2 | modal: el propio actor sin la regla (`isSelf: false` al texto) | `test_edit_user_modal_self_demotion_confirmation_speaks_of_your_own_session` | aserción: `toHaveTextContent` |
+| M3 | modal: salta la confirmación (el botón de rol llama directo) | `test_edit_user_modal_confirmation_lists_losses_and_cancel_does_not_call` (+9) | aserción: `onSetAdminRole` llamado sin confirmar |
+| M4 | modal: testid `edit-user-modal-submit-btn` en el botón de rol | `test_edit_user_modal_has_no_submit_for_an_administrator_target` (+14) | aserción: `not.toBeInTheDocument` / `Found multiple elements` |
+| M5 | modal: testid `edit-user-modal-submit-btn` en el botón de confirmar | `test_edit_user_modal_confirm_calls_on_set_admin_role_with_the_opposite_value` (+5) | aserción: `Unable to find ... role-confirm-btn` |
+| M6 | modal: valor no invertido | `test_edit_user_modal_confirm_calls_on_set_admin_role_with_the_opposite_value`, `..._confirm_promotes_a_member_with_true` | aserción: `toHaveBeenCalledWith('user-1', false/true)` |
+| M7 | modal: sección de rol anidada bajo la rama del catálogo | `test_edit_user_modal_role_section_shows_even_with_areas_notice` | aserción: `Unable to find ... "Convertir en administrador"` |
+| P1 | page: 409 mapeado por `detail` | `test_users_page_maps_409_on_admin_role_to_the_last_admin_message` | aserción: `toHaveTextContent` |
+| P2 | page: `isSelf` siempre `true` | `test_users_page_another_admin_row_is_not_self` | aserción: `not.toHaveTextContent` |
+| P3 | page: `isSelf` siempre `false` | `test_users_page_marks_the_signed_in_admin_row_as_self_from_claims_sub` | aserción: `toHaveTextContent` |
+| T1 | texto: Miembro con Nivel devuelve la sesión de Sin asignar | `test_admin_role_change_text_promote_member_with_level_names_every_loss_and_closes_the_session` (+1) | aserción: `toMatch(/se cierra su sesión: va a tener que.../)` |
+| T2 | texto: Sin asignar devuelve la sesión de Miembro con Nivel | `test_admin_role_change_text_promote_unassigned_names_no_losses_and_a_conditional_session_close` | aserción: `toMatch(/si tiene una sesión abierta, se cierra/)` |
+| T3 | texto: `pending` devuelve la sesión de `active` (sin la rama) | `test_admin_role_change_text_promote_pending_says_there_is_no_session_to_close` | aserción: `toMatch(/nunca inició sesión/)` |
+| T4 | texto: `pending` devuelve la sesión de Sin asignar | `test_admin_role_change_text_promote_pending_says_there_is_no_session_to_close` | aserción: `toMatch(/nunca inició sesión/)` |
+| T5 | texto: Sin asignar con las pérdidas de Miembro con Nivel | `..._promote_unassigned_names_no_losses_...`, `..._promote_pending_...` | aserción: `toMatch(/no pierde ninguna asignación/)` |
+| T6 | texto: Miembro con Nivel sin pérdidas | `..._promote_member_with_level_...` (+2) | aserción: `toMatch(/pierde su Área, Sub-área y Nivel/)` |
+| T7 | texto: degradar a otro sin la advertencia Área+Nivel | `test_admin_role_change_text_differs_for_promote_demote_and_self_demote` (+1) | aserción: `toMatch(/no va(s)? a poder .../)` |
+| T8 | texto: autodegradar sin la advertencia Área+Nivel | `test_admin_role_change_text_differs_for_promote_demote_and_self_demote` | aserción: `toMatch(/no va(s)? a poder .../)` |
+| T9 | texto: autodegradación confundida con degradación | `..._differs_for_promote_demote_and_self_demote`, `..._self_flag_only_matters_when_removing_the_role` | aserción: `expected 2 to be 3` |
+| T10 | texto: degradar a un Admin `pending` afirma cerrar sesión | `test_admin_role_change_text_demote_pending_admin_says_there_is_no_session_to_close` | aserción: `toMatch(/nunca inició sesión/)` |
+
+**26 mutantes, 26 muertos por aserción, 0 sobrevivientes, 0 errores de suite.** Ningún test nuevo.
+Al terminar: `git status` limpio y `git hash-object` de los cuatro archivos mutados igual al blob de
+HEAD (`useSetAdminRole.ts` `fa41067`, `EditUserModal.tsx` `b3ca044`, `users/page.tsx` `e4968f1`
+(CRLF, reemplazos con `\r\n` literales), `adminRoleChange.ts` `d699aa7`).
+
+Observación, no hallazgo: T8 lo mata una sola aserción (la regex `no va(s)? a poder` dentro del test
+combinado); no hay un test propio de la autodegradación con su advertencia. Suficiente para matar el
+mutante; se deja anotado.
