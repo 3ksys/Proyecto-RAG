@@ -67,12 +67,16 @@ test:backend:
       alias: postgres
     - name: valkey/valkey:8.0
       alias: valkey
-    # quay.io, NO Docker Hub: el repo `minio/minio` de Docker Hub DEJO DE EXISTIR
-    # (su API devuelve 404) y el pull rompio este job sin que nadie tocara CI.
-    # El tag va PINEADO: sin tag, Docker resuelve `:latest` y el pipeline queda
-    # atado a lo que upstream publique hoy. Digest verificado 2026-09-18:
-    # sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
-    - name: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+    # MinIO dejo de publicar su imagen oficial: primero desaparecio `minio/minio`
+    # de Docker Hub (404, 2026-09-18) y despues `quay.io/minio/minio` (401,
+    # 2026-09-24), y las dos veces el pull rompio este job sin que nadie tocara CI.
+    # `pgsty/minio` es el build de MinIO desde el codigo fuente que publica el
+    # proyecto Pigsty: mismo binario, mismo `server /data`. Es un TERCERO, asi que
+    # va pineado por tag Y por digest (multi-arch, incluye el arm64 del runner):
+    # si el tag se reescribe, el pull falla en vez de traer otra cosa. Solo corre
+    # en tests, nunca en produccion. La misma referencia vive en
+    # `tests/support/s3_endpoint.py::MINIO_IMAGE` y en `probe.yml`.
+    - name: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
       alias: minio
       command: ["server", "/data"]
     - name: opensearchproject/opensearch:2.13.0

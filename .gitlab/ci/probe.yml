@@ -109,8 +109,8 @@ probe:services:
       alias: postgres
     - name: valkey/valkey:8.0
       alias: valkey
-    # Ver el comentario en test.yml: Docker Hub ya no sirve esta imagen.
-    - name: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+    # Ver el comentario en test.yml: MinIO ya no publica imagen oficial.
+    - name: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
       alias: minio
       command: ["server", "/data"]
     - name: opensearchproject/opensearch:2.13.0

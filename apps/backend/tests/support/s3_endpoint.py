@@ -64,13 +64,18 @@ ALLOW_NON_EMPTY_ENV_VAR = "KB_TEST_S3_ALLOW_NON_EMPTY_BUCKET"
 #: Pinned, NOT configurable — see the module docstring.
 TEST_BUCKET = "mobeats-kb-raw"
 
-#: Pinned image, and pinned REGISTRY. Docker Hub's ``minio/minio`` repository no
-#: longer exists (its API returns 404), so the old value broke every fresh machine
-#: while passing on any box that still had the layer cached — a green local run
-#: that no clean checkout could reproduce. The tag is explicit on purpose: without
-#: one, Docker resolves ``:latest`` and the test suite depends on what upstream
-#: publishes today. Both callers read THIS constant so there is one place to move.
-MINIO_IMAGE = "quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z"
+#: Pinned image, pinned REGISTRY and pinned DIGEST. MinIO stopped publishing an
+#: official image: Docker Hub's ``minio/minio`` went away first (404) and then
+#: ``quay.io/minio/minio`` (401), each time breaking every fresh machine while
+#: passing on any box that still had the layer cached. ``pgsty/minio`` is the
+#: Pigsty project's build of MinIO from source (same binary, same ``server /data``).
+#: It is a third party, so it is pinned by digest too: a rewritten tag fails the
+#: pull instead of silently running something else. Test-only, never production.
+#: Both callers read THIS constant, and CI mirrors it in ``.gitlab/ci/test.yml``.
+MINIO_IMAGE = (
+    "pgsty/minio:RELEASE.2026-08-04T00-00-00Z"
+    "@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372"
+)
 
 _DEFAULT_ACCESS_KEY = "minioadmin"
 _DEFAULT_SECRET_KEY = "minioadmin"  # throwaway test credential
