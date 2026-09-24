@@ -297,8 +297,8 @@ _INSERT_PROVISIONED_USER_SQL = sa.text(
 # implementar el modelo: ya no hay un default que expanda. Un usuario recien
 # aprovisionado consulta en modo General sobre un conjunto vacio y recibe 0
 # chunks sin error. La friccion es deliberada — alguien tiene que asignarle
-# Area y Nivel, y esa asignacion es una accion AUDITADA de un Admin (UC-R1), no
-# un efecto colateral de loguearse.
+# Area y Nivel (UC-R1), no un efecto de loguearse. Esa asignacion (`PATCH`) NO se
+# audita: `mobeats_kb.audit` cubre solo el cambio de TIPO de sujeto (D8).
 #
 # `granted_via='self_service'` NO desaparece del esquema: sigue siendo la unica
 # forma de distinguir el origen de los grants que un Admin le asigne despues,

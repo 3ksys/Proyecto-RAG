@@ -1276,8 +1276,8 @@ async def test_login_unknown_email_provisions_active_user_without_any_grant(
 
     # Y sin sujeto asignado en la propia fila de `users`: ni Area, ni Nivel, ni
     # marca de administrador. La friccion es deliberada — alguien tiene que
-    # asignarle Area y Nivel, y esa asignacion es una accion AUDITADA de un
-    # Admin (UC-R1), no un efecto colateral de loguearse.
+    # asignarle Area y Nivel (UC-R1), no un efecto de loguearse. Esa asignacion
+    # NO se audita: `mobeats_kb.audit` cubre solo el cambio de TIPO (D8).
     subject = (
         await owner_conn.execute(
             sa.text("SELECT is_admin, level_id, subarea_id FROM users WHERE id = :uid"),
