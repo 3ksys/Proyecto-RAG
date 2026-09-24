@@ -1,7 +1,7 @@
 # Apply progress: asignar-rol-administrador
 
 **Cluster 1 (backend): done, 12/12 tasks (1.1–1.12). Cluster 2 (frontend): done, 4/4 tasks
-(2.1–2.4).** Cluster 3 (gates, full suite, mutation) is pending.
+(2.1–2.4).** Cluster 3 (gates, full suite, mutation): done (see "Gates y suites completas", "Mutación frontend" and "Mutación backend").
 
 Mode: **Strict TDD**. Docker up (`docker version` → server 28.1.1). All focused runs used
 `KB_REQUIRE_INTEGRATION=1`, `--no-cov`, `-m "not memory"` where it applies, output redirected to a

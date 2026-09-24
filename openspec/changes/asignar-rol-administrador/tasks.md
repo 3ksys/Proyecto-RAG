@@ -150,9 +150,9 @@ Spec: `api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`, `§post-users-
 
 ## Clúster 3 — Gates, suite completa y mutación  *(último, contra el código que se embarca)*
 
-- [ ] 3.1 `docker version` y `KB_REQUIRE_INTEGRATION=1`. Gates estáticos verbatim del CI: `ruff check`,
+- [x] 3.1 `docker version` y `KB_REQUIRE_INTEGRATION=1`. Gates estáticos verbatim del CI: `ruff check`,
       `ruff format --check`, `mypy`, import-linter, `npm run lint`, `npm run typecheck`.
-- [ ] 3.2 **Suite completa UNA vez**: backend partido por lista ordenada de archivos, `--no-cov`, con
+- [x] 3.2 **Suite completa UNA vez**: backend partido por lista ordenada de archivos, `--no-cov`, con
       `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py` y `test_json_time_ceiling.py`
       aparte; sin pipear el runner. Frontend con coverage en background. **Nunca en paralelo entre
       sí**; contar archivos que reportaron aserciones, no solo el exit code.
@@ -168,7 +168,7 @@ Spec: `api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`, `§post-users-
 - [x] 3.5 Higiene: backup re-tomado **inmediatamente antes** de cada ronda, verificado por hash antes
       de mutar y después de revertir; revertir con `cp`, jamás `git checkout --`; muerte por
       **aserción** (pytest `rc == 1`, no `rc == 2`).
-- [ ] 3.6 `task ci:validate`. Commits convencionales en español, sin atribución de IA. Push, PR y
+- [x] 3.6 `task ci:validate`. Commits convencionales en español, sin atribución de IA. Push, PR y
       merge son del usuario.
 
 ---
