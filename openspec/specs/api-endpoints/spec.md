@@ -850,7 +850,7 @@ campo `role` con un valor del enum retirado.
 - **WHEN** `GET /users`
 - **THEN** HTTP 200 y cada item incluye su Área/Sub-área/Nivel o la marca de administrador, más `status`
 - **AND** ningún item contiene un campo `role` con un valor del enum retirado
-- _Verificación pytest:_ `test_get_users_management_returns_subject_and_status` (`test_users_router.py:242`) — test EXISTENTE, reapuntado desde `test_get_users_management_admin_returns_role_and_status`
+- _Verificación pytest:_ `test_get_users_management_returns_subject_and_status` (`test_users_router.py:243`) — test EXISTENTE, reapuntado desde `test_get_users_management_admin_returns_role_and_status`
 
 ### Requirement: get-users-directory-solo-autenticado-sin-datos-sensibles
 

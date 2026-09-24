@@ -79,7 +79,7 @@ criterio que la asignación de Área y Nivel. Tras un error, el modal MUST queda
 - **WHEN** se renderiza
 - **THEN** se ve "Quitar rol de administrador", no están los selectores de Área, Sub-área y Nivel, ni el envío de asignación
 - _Verificación vitest:_ `test_edit_user_modal_offers_remove_admin_for_an_admin` — **a crear**
-- _Y verificación vitest:_ `test_edit_user_modal_explains_why_instead_of_offering_the_three_fields` — **EXISTENTE, cambia** (`EditUserModal.test.tsx:228-235`): `getByText(/administrador/i)` en `:234` va a encontrar varios nodos cuando exista el botón; la consulta MUST acotarse al texto explicativo, y la propiedad (sin selectores) se conserva
+- _Y verificación vitest:_ `test_edit_user_modal_explains_why_instead_of_offering_the_three_fields` — **EXISTENTE, cambia** (`EditUserModal.test.tsx:229`): la consulta original `getByText(/administrador/i)` iba a encontrar varios nodos cuando exista el botón; la consulta MUST acotarse al texto explicativo, y la propiedad (sin selectores) se conserva
 - _Y verificación vitest:_ `test_edit_user_modal_has_no_submit_for_an_administrator_target` — EXISTENTE, sin cambios (el botón nuevo MUST NOT usar el `data-testid` `edit-user-modal-submit-btn`)
 
 #### Scenario: la sección de tipo se ve aunque el catálogo no esté disponible

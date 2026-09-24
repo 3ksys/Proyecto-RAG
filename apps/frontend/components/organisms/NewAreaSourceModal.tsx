@@ -37,7 +37,7 @@
  * SOLO .CSV, Y EL TOPE DE TAMAÑO ES UNA DIVERGENCIA DECLARADA
  * --------------------------------------------------------------
  * El Figma dice "Máximo 5 MB", pero el backend real acepta hasta 6 MiB
- * (`apps/backend/.../api/settings.py:765`, `csv_max_upload_bytes =
+ * (`apps/backend/.../api/settings.py:896`, `csv_max_upload_bytes =
  * 6_291_456`). Se valida en el cliente contra 5 MB (el número que el
  * copy MUESTRA), no contra el tope real del backend: así el copy nunca
  * miente sobre lo que este formulario acepta, y nunca se rechaza acá algo
