@@ -4,16 +4,16 @@
  *
  * PR3b, unidad 3b.4 — EL MODAL PASA A SER "ASIGNAR ACCESO"
  * -----------------------------------------------------------
- * Tenía "Nombre", "Rol" y un switch "Activo". `PATCH /users/{id}` —el único
- * endpoint que escribe una fila existente— acepta **sólo** Área, Sub-área y
- * Nivel:
+ * Tenía "Nombre", "Rol" y un switch "Activo". `PATCH /users/{id}` —el endpoint
+ * que asigna el sujeto de una fila existente— acepta **sólo** Área, Sub-área y
+ * Nivel (el tipo de sujeto lo cambia `PUT /users/{id}/admin`, más abajo):
  *
  * - `display_name` no viaja en el cuerpo: se muestra en LECTURA, igual que el
  *   email.
  * - `role` no existe: el enum se retiró.
  * - `status` tampoco: activar es del primer login, y el `UPDATE` nombra
  *   exactamente las dos columnas del sujeto de Miembro, así que el tipo de
- *   sujeto y la activación no pueden cambiar por esta vía ni por accidente.
+ *   sujeto y la activación no pueden cambiar por el `PATCH` ni por accidente.
  *
  * O sea que los tres controles anteriores eran editables en pantalla y CERO de
  * ellos era persistible. Se reemplazan por los mismos tres selectores del alta
