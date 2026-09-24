@@ -156,7 +156,7 @@ Spec: `api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`, `§post-users-
       `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py` y `test_json_time_ceiling.py`
       aparte; sin pipear el runner. Frontend con coverage en background. **Nunca en paralelo entre
       sí**; contar archivos que reportaron aserciones, no solo el exit code.
-- [ ] 3.3 Mutación backend: borrar el chequeo inline del `PUT`; moverlo después de abrir la sesión;
+- [x] 3.3 Mutación backend: borrar el chequeo inline del `PUT`; moverlo después de abrir la sesión;
       gate por `require_org("configurar_roles_y_permisos")` (lo mata solo el estructural); relajar
       el gate del alta; borrar la guarda, `>= 2`, contar al objetivo, quitar `status='active'`;
       quitar `FOR UPDATE`; piso sin `+ 1` y piso con `now()` de Postgres; borrar cada llamada de log,
@@ -165,7 +165,7 @@ Spec: `api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`, `§post-users-
 - [x] 3.4 Mutación frontend: `clear()` movido a callback por llamada; comparar contra el id
       equivocado; sección anidada bajo la rama del catálogo; valor no invertido; confundir
       autodegradación con degradación en `adminRoleChange`.
-- [ ] 3.5 Higiene: backup re-tomado **inmediatamente antes** de cada ronda, verificado por hash antes
+- [x] 3.5 Higiene: backup re-tomado **inmediatamente antes** de cada ronda, verificado por hash antes
       de mutar y después de revertir; revertir con `cp`, jamás `git checkout --`; muerte por
       **aserción** (pytest `rc == 1`, no `rc == 2`).
 - [ ] 3.6 `task ci:validate`. Commits convencionales en español, sin atribución de IA. Push, PR y

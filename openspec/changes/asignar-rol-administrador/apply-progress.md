@@ -307,3 +307,65 @@ HEAD (`useSetAdminRole.ts` `fa41067`, `EditUserModal.tsx` `b3ca044`, `users/page
 Observación, no hallazgo: T8 lo mata una sola aserción (la regex `no va(s)? a poder` dentro del test
 combinado); no hay un test propio de la autodegradación con su advertencia. Suficiente para matar el
 mutante; se deja anotado.
+
+## Mutación backend
+
+Tarea 3.3, contra HEAD `9f4a514` (el código que se embarca). Harness de scratchpad (`rolbe-harness.py`):
+por mutante, backup `cp` tomado inmediatamente antes, sha256 antes de mutar / mutado / revertido
+(igual antes y después en los 30), conteo exacto de matches por reemplazo con el EOL real del archivo
+(`users.py`, `bootstrap_admin.py` y `test_require_dependency.py` son CRLF; un MISS aborta el mutante:
+0 abortados), revertido desde ese backup. Pytest desde `apps/backend` con `KB_REQUIRE_INTEGRATION=1`,
+`--no-cov`, `PYTHONDONTWRITEBYTECODE=1`, salida a archivo y rc real (sin pipe), SOLO el test dirigido.
+Una muerte cuenta si `rc == 1` y la falla es una aserción del test (no colección, no error de fixture).
+
+Línea base sin mutar: los 22 nodos dirigidos (26 ítems con parámetros) → 26 passed, rc=0.
+
+| Id | Mutante | Test que lo mata | Falla |
+|---|---|---|---|
+| G1 | PUT: gate inline `profile.is_admin` quitado | `test_put_admin_role_non_admin_gets_403_before_touching_the_database`, `test_put_admin_role_member_with_every_platform_permission_gets_403_and_row_unchanged` | aserción: `Expected 403, got 500` (sessionmaker que no debe abrirse) / `Expected 403, got 409` |
+| G2 | PUT: gate movido adentro de `sm()` | `test_put_admin_role_non_admin_gets_403_before_touching_the_database` | aserción: `Expected 403, got 500` |
+| G3 | PUT: gate reemplazado por `require_org("configurar_roles_y_permisos")` | `test_put_admin_role_route_depends_on_no_require_org` | aserción: `depends on ['require_org.<locals>._dep']` |
+| P1 | POST: log de auditoría ausente | `test_post_users_admin_emits_the_audit_line_and_member_does_not` | aserción: `0 == 1` líneas |
+| P2 | POST: log en `finally:` | `test_post_users_admin_rejected_with_409_or_422_emits_no_audit_line` | aserción: `a rejected alta MUST NOT leave an admin_role_changed line` |
+| P3 | `_audit_logger.info` → `.debug` (helper compartido por POST y PUT) | `test_post_users_admin_emits_the_audit_line_and_member_does_not`, `test_admin_role_change_emits_one_audit_line_after_commit` | aserción: `0 == 1` (los dos) |
+| P4 | POST: `require_org` reemplazado por `get_current_claims` | `test_post_users_admin_by_admin_without_the_creation_key_returns_403`, `test_post_users_admin_by_a_member_returns_403` | aserción: `Expected 403, got 201` (los dos pines de 1.10) |
+| P5 | POST: log siempre (también el alta de Miembro) | `test_post_users_admin_emits_the_audit_line_and_member_does_not` | aserción: `2 == 1` |
+| R1 | guarda: sin `FOR UPDATE` en el set de Admins | `test_put_admin_role_concurrent_cross_demotions_leave_exactly_one_active_admin` | aserción: `T2 never waited on a lock within 15.0s` (corrida de 73 s, sin cuelgue) |
+| R2 | guarda: `pending` cuenta como activo | `test_put_admin_role_pending_admin_does_not_count_for_the_guard` | aserción: `Expected 409, got 200` |
+| R3 | guarda: sin `is_admin` en el filtro | `test_put_admin_role_demoting_the_last_active_admin_returns_409_and_changes_nothing` | aserción: `Expected 409, got 200` |
+| R4 | guarda: sin `!= current.id` (cuenta al objetivo) | ídem | aserción: `Expected 409, got 200` |
+| R5 | guarda: 409 → 200 | ídem | aserción: `Expected 409, got 200` |
+| R6 | guarda borrada (`if not others` → `if False`) | ídem | aserción: `Expected 409, got 200` |
+| F1 | piso: `now()` de Postgres | `test_put_admin_role_floor_is_the_next_whole_second` | aserción: piso `2026-09-24 …` != `2027-01-15 08:00:01` |
+| F2 | piso: sin `+ 1` | ídem | aserción: `08:00:00` != `08:00:01` |
+| F3 | piso: no sube al promover (`tokens_valid_from = tokens_valid_from`) | `test_put_admin_role_revokes_older_tokens_on_promote_and_on_demote` | aserción: `promote MUST revoke` |
+| F4 | piso: no sube al degradar | ídem | aserción: `demote MUST revoke` |
+| U1 | `UPDATE`: no pone `subarea_id` en NULL | `test_put_admin_role_promote_clears_level_and_subarea_and_returns_the_listing_shape`, `test_put_admin_role_demote_clears_a_residual_subarea` | aserción: `subarea_id … is None` / `the residual Sub-area MUST be cleared on demotion too` |
+| U2 | `UPDATE`: no pone `level_id` en NULL | `test_put_admin_role_promote_clears_level_and_subarea_and_returns_the_listing_shape` | aserción: `Expected 200, got 500` (lo rechaza `users_subject_shape`) |
+| L1 | PUT: log ausente | `test_admin_role_change_emits_one_audit_line_after_commit` | aserción: `0 == 2` |
+| L3 | PUT: log dentro de la transacción (antes del commit) | ídem | aserción: `each line MUST be emitted after the commit` (la sonda ve el tipo viejo) |
+| L4 | PUT: log también en el no-op | `test_admin_role_change_rejected_or_noop_emits_no_audit_line`, `test_put_admin_role_noop_does_not_write_raise_the_floor_or_log` | aserción: lista de líneas `!= []` (los dos) |
+| PA1 | PATCH: `_SELECT_USER_SQL` sin `FOR UPDATE` | `test_patch_users_concurrent_with_a_promotion_answers_422_not_500` | aserción: `Expected 422, got 500` |
+| PA2 | PATCH: `user_id: str` | `test_patch_users_malformed_user_id_returns_422_without_touching_the_database` (3 params) | aserción: `Expected 422, got 500` x3 |
+| PA3 | PUT: `user_id: str` | `test_put_admin_role_malformed_user_id_returns_422_without_touching_the_database` (3 params) | aserción: `Expected 422, got 500` x3 |
+| B1 | `bootstrap_admin.py`: sin `level_id = NULL` | `test_bootstrap_cli_promotes_an_existing_member_with_a_level_clearing_the_subject` | aserción sobre el `returncode` del CLI (stderr: violación de `users_subject_shape`) |
+| B2 | `bootstrap_admin.py`: sin `subarea_id = NULL` | ídem | aserción: `la Sub-area no la cubre el CHECK: la limpia el script` |
+| A1 | allowlist: entrada del PUT borrada de `_NO_AUTHORIZATION_DECISION` | `test_put_admin_role_route_depends_on_no_require_org`, `test_every_route_carries_an_authorization_decision` | aserción: `MUST be declared …` / `These routes carry NO authorization decision … ['PUT /users/{user_id}/admin']` |
+| T1 | test estructural: filtro `"require_org."` que no matchea nada | `test_put_admin_role_route_depends_on_no_require_org` | aserción de control: `The walker found no require_org dependency on PATCH …` |
+
+**30 mutantes, 30 muertos por aserción (todos `rc == 1`), 0 sobrevivientes, 0 errores de colección.**
+Ningún test nuevo, ningún cambio de producción. Al terminar: `git status` limpio salvo el jsonl de
+métricas y `git hash-object` de los cuatro archivos mutados igual al blob de HEAD (`users.py`
+`20b4487`, `bootstrap_admin.py` `9fe6880`, `test_require_dependency.py` `82e6dc4`,
+`test_admin_role_route.py` `a86a898`).
+
+Notas, no hallazgos:
+- **Log a DEBUG es un solo mutante**: `_log_admin_role_change` es el único punto de emisión para POST y
+  PUT, así que "DEBUG en el alta" y "DEBUG en el PUT" son el mismo cambio; lo matan un test de cada
+  camino.
+- **`>= 2` de 3.3 no tiene donde aplicarse**: la guarda no cuenta con un umbral, filtra al objetivo y
+  pregunta si queda alguno (`if not others`). Sus equivalentes son R4 (contar al objetivo) y R6
+  (guarda borrada).
+- U2, PA1, PA2, PA3, G1/G2 y B1 mueren por la aserción de status/returncode ante un 500 o un crash:
+  es el mecanismo que esos tests fijan (el CHECK o el `DataError` es exactamente lo que el cambio
+  evita), no una falla de colección.
