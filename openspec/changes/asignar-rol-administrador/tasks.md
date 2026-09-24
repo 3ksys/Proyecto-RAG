@@ -60,19 +60,19 @@ dos orgs y alta (~700); hook, texto puro, tipo (~120); modal y página (~200); t
 Spec: `api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`, `§post-users-crea-usuario-pending-…`
 (MODIFIED); `identity-provisioning` (dos MODIFIED); `level-access-grants` (dos MODIFIED).
 
-- [ ] 1.1 Reconciliar el delta con N1: en `specs/api-endpoints/spec.md`, el escenario *"el piso no
+- [x] 1.1 Reconciliar el delta con N1: en `specs/api-endpoints/spec.md`, el escenario *"el piso no
       deja vivo un token del mismo segundo"* (`:165-170`) dice "posterior a `now()`"; reescribir
       GIVEN/THEN con el reloj de la app congelado (mismo segundo → 401, segundo siguiente → pasa),
       conservando el nombre del verificador. *Commit*: `docs(openspec): el piso de revocación sale del reloj de la app`
 
 **Unidad B1 — cuerpo, gate y allowlist**
-- [ ] 1.2 RED `tests/unit/test_admin_role_route.py`: `test_put_admin_role_rejects_an_invalid_body_with_422`
+- [x] 1.2 RED `tests/unit/test_admin_role_route.py`: `test_put_admin_role_rejects_an_invalid_body_with_422`
       (parametrizado `{}`, `{"is_admin":"true"}`, `{"is_admin":1}`, campo extra; sessionmaker que
       falla si se abre), `test_put_admin_role_route_depends_on_no_require_org` (dependant recursivo,
       patrón `test_destructive_route_authorization.py`; anti-vacuidad: la ruta MUST existir) y
       `test_put_admin_role_non_admin_gets_403_before_touching_the_database` (refuerzo del "antes de
       cualquier lectura"; no lo nombra el spec).
-- [ ] 1.3 GREEN: `SetAdminRoleRequest` (`StrictBool`, sin default, `extra="forbid"`) en
+- [x] 1.3 GREEN: `SetAdminRoleRequest` (`StrictBool`, sin default, `extra="forbid"`) en
       `api/schemas/users.py` y su docstring `:263-271` apuntando al requirement nuevo; ruta
       `PUT /users/{user_id}/admin` en `api/routers/users.py` con `if not profile.is_admin: raise
       ForbiddenError` **antes** del sessionmaker; entrada razonada en `_NO_AUTHORIZATION_DECISION`
@@ -81,24 +81,24 @@ Spec: `api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`, `§post-users-
       *Commit*: `feat(usuarios): ruta PUT /users/{id}/admin con gate de sujeto Admin`
 
 **Unidad B2 — núcleo transaccional**  (fixtures como `mobeats_app`, patrón `test_users_subject_assignment.py`)
-- [ ] 1.4 RED `tests/integration/test_users_admin_role.py`: `test_put_admin_role_promote_clears_level_and_subarea_and_returns_the_listing_shape`,
+- [x] 1.4 RED `tests/integration/test_users_admin_role.py`: `test_put_admin_role_promote_clears_level_and_subarea_and_returns_the_listing_shape`,
       `..._demote_clears_a_residual_subarea`, `..._member_with_every_platform_permission_gets_403_and_row_unchanged`,
       `..._admin_with_every_toggleable_admin_key_off_can_promote_and_demote`, `..._unknown_or_foreign_user_returns_404`,
       `..._noop_does_not_write_raise_the_floor_or_log` (parte de escritura y piso).
-- [ ] 1.5 RED guarda: `test_put_admin_role_demoting_the_last_active_admin_returns_409_and_changes_nothing`,
+- [x] 1.5 RED guarda: `test_put_admin_role_demoting_the_last_active_admin_returns_409_and_changes_nothing`,
       `..._self_demotion_succeeds_when_another_active_admin_exists`, `..._pending_admin_does_not_count_for_the_guard`,
       `..._admins_of_another_org_do_not_count_for_the_guard` (dos orgs);
       `test_promoted_user_reaches_the_admin_areas_without_seeding_any_row` (conteos de `level_area_access`
       y `platform_permission_grants` iguales).
-- [ ] 1.6 RED concurrencia: `test_put_admin_role_concurrent_cross_demotions_leave_exactly_one_active_admin`
+- [x] 1.6 RED concurrencia: `test_put_admin_role_concurrent_cross_demotions_leave_exactly_one_active_admin`
       — T1 llama `apply_admin_role_change` sin commit; T2 en una tarea; esperar con timeout a que el
       pid de T2 figure con `pg_stat_activity.wait_event_type='Lock'`; commit de T1; exactamente un
       200 y un 409, un Admin activo. La aserción final no depende del tiempo.
-- [ ] 1.7 RED piso: `test_put_admin_role_revokes_older_tokens_on_promote_and_on_demote` (`iat` 60 s
+- [x] 1.7 RED piso: `test_put_admin_role_revokes_older_tokens_on_promote_and_on_demote` (`iat` 60 s
       atrás → 401 en los dos sentidos; `iat` ≥ piso pasa) y `test_put_admin_role_floor_is_the_next_whole_second`
       (reloj de la app congelado en `1_800_000_000.4` por monkeypatch del punto de inyección; `iat`
       `1_800_000_000` → 401, `1_800_000_001` → pasa; piso guardado con fracción cero).
-- [ ] 1.8 GREEN en `users.py`: `_revocation_floor(now=time.time) -> datetime` (UTC, `floor + 1`);
+- [x] 1.8 GREEN en `users.py`: `_revocation_floor(now=time.time) -> datetime` (UTC, `floor + 1`);
       `_LOCK_ACTIVE_ADMINS_SQL` (`SELECT id … WHERE is_admin AND status='active' ORDER BY id FOR UPDATE`,
       cuenta en Python, V4), `_SELECT_USER_FOR_UPDATE_SQL`, `_UPDATE_ADMIN_ROLE_SQL` (solo
       `is_admin`, `level_id`, `subarea_id`, `tokens_valid_from = :floor`); `LastActiveAdminError`,
@@ -106,20 +106,20 @@ Spec: `api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`, `§post-users-
       handler con 409; docstring del módulo (cinco rutas). *Commit*: `feat(usuarios): promover y quitar el rol con guarda del último Admin activo`
 
 **Unidad B3 — auditoría**
-- [ ] 1.9 RED (logger raíz real: `configure_logging` con reset + `capsys`, precedente
+- [x] 1.9 RED (logger raíz real: `configure_logging` con reset + `capsys`, precedente
       `tests/unit/observability/test_logging_bootstrap.py`; **nunca `caplog`**):
       `test_admin_role_change_emits_one_audit_line_after_commit` (dos líneas, `INFO`, sin email),
       `test_admin_role_change_rejected_or_noop_emits_no_audit_line`, `test_post_users_admin_emits_the_audit_line_and_member_does_not`.
-- [ ] 1.10 Pines del gate del alta: `test_post_users_admin_by_admin_without_the_creation_key_returns_403`,
+- [x] 1.10 Pines del gate del alta: `test_post_users_admin_by_admin_without_the_creation_key_returns_403`,
       `test_post_users_admin_by_a_member_returns_403`. **Nacen verdes** (V2: el gate ya existe); su
       rojo se prueba por mutación en 3.3, no en RED.
-- [ ] 1.11 GREEN: `_log_admin_role_change(...)` sobre `logging.getLogger("mobeats_kb.audit")`,
+- [x] 1.11 GREEN: `_log_admin_role_change(...)` sobre `logging.getLogger("mobeats_kb.audit")`,
       formato `key=value` de D8, llamado **después** de salir de `session.begin()` en el `PUT` (solo
       si `changed`) y en `create_user` cuando `body.is_admin` (`via=post_users`, `before_is_admin=absent`).
       *Commit*: `feat(usuarios): auditar el cambio de rol y el alta de administradores`
 
 **Unidad B4 — comentarios**
-- [ ] 1.12 `identity_adapter.py:300` y `test_identity_provisioning.py:1279`: la auditoría cubre el
+- [x] 1.12 `identity_adapter.py:300` y `test_identity_provisioning.py:1279`: la auditoría cubre el
       cambio de **tipo**, no la asignación por `PATCH`. `test_users_router.py:905, :1056, :1080` **sin
       tocar**, en el set dirigido. *Commit*: `docs(identidad): la asignación de Área y Nivel no se audita`
 
