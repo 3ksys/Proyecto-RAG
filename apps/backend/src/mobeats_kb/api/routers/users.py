@@ -67,6 +67,7 @@ this module no longer touches it at all.)
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 import uuid
@@ -101,6 +102,11 @@ from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.identity_port import AccessProfile
 
 router = APIRouter()
+
+#: Auditoria del cambio de TIPO de sujeto (asignar-rol-administrador D8). Un
+#: logger propio y no el del modulo: ``mobeats_kb.audit`` se puede filtrar o
+#: enrutar aparte sin tocar el resto del arbol ``mobeats_kb``.
+_audit_logger = logging.getLogger("mobeats_kb.audit")
 
 _DUPLICATE_EMAIL_DETAIL = "A user with this email already exists."
 
@@ -296,6 +302,47 @@ def _revocation_floor() -> datetime:
     menos de un segundo recibiria 401; pasando por el IdP, no ocurre.
     """
     return datetime.fromtimestamp(math.floor(_app_clock()) + 1, tz=UTC)
+
+
+def _log_admin_role_change(
+    *,
+    org_id: str,
+    actor_id: str,
+    target_id: str,
+    before_is_admin: bool | None,
+    after_is_admin: bool,
+    before_level_id: str | None,
+    before_subarea_id: str | None,
+    via: Literal["put_admin_role", "post_users"],
+) -> None:
+    """Emitir la UNICA linea de auditoria de un cambio de tipo. Design D8.
+
+    SE LLAMA DESPUES DEL COMMIT, nunca adentro de la transaccion: una linea por
+    un cambio que despues se revierte seria un registro de auditoria falso. Por
+    eso ni el 409, ni el no-op, ni el alta de un Miembro la emiten.
+
+    Solo identificadores, nunca email ni nombre: el log no se vuelve un deposito
+    de PII. Formato ``key=value`` en una linea, el del repo (``sources.py``),
+    sobre el handler raiz de ``logging_config.py``. Los booleanos van en
+    minuscula; ``before_is_admin=absent`` en el alta (no habia "antes"), y un id
+    ausente es ``none``.
+
+    Nivel ``INFO``: depende de que el nivel raiz siga en ``INFO`` (el default de
+    ``configure_logging``). Si sube a ``WARNING``, la auditoria se pierde; la
+    tabla persistente es un no-goal declarado.
+    """
+    _audit_logger.info(
+        "admin_role_changed: org_id=%s actor_id=%s target_id=%s before_is_admin=%s "
+        "after_is_admin=%s before_level_id=%s before_subarea_id=%s via=%s",
+        org_id,
+        actor_id,
+        target_id,
+        "absent" if before_is_admin is None else str(before_is_admin).lower(),
+        str(after_is_admin).lower(),
+        before_level_id or "none",
+        before_subarea_id or "none",
+        via,
+    )
 
 
 class LastActiveAdminError(Exception):
@@ -620,6 +667,21 @@ async def create_user(
         # 500 leaking a raw constraint-violation traceback.
         raise HTTPException(409, detail=_DUPLICATE_EMAIL_DETAIL) from exc
 
+    if body.is_admin:
+        # Dar el rol en el alta deja el mismo rastro que darlo despues por
+        # `PUT /users/{id}/admin` (D8). Fuera del `try`: la transaccion ya
+        # confirmo, y un alta de Miembro no se audita.
+        _log_admin_role_change(
+            org_id=claims.org_id,
+            actor_id=claims.sub,
+            target_id=user_id,
+            before_is_admin=None,
+            after_is_admin=True,
+            before_level_id=None,
+            before_subarea_id=None,
+            via="post_users",
+        )
+
     return CreateUserResponse(
         id=user_id,
         email=body.email,
@@ -840,6 +902,18 @@ async def set_admin_role(
             409, detail="removing the role would leave the organization without an active Admin"
         ) from exc
 
+    if outcome.changed:
+        # Ya fuera de `session.begin()`: la transaccion confirmo.
+        _log_admin_role_change(
+            org_id=claims.org_id,
+            actor_id=claims.sub,
+            target_id=outcome.row.id,
+            before_is_admin=outcome.before_is_admin,
+            after_is_admin=body.is_admin,
+            before_level_id=outcome.before_level_id,
+            before_subarea_id=outcome.before_subarea_id,
+            via="put_admin_role",
+        )
     return outcome.row
 
 

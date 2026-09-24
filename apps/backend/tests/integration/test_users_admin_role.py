@@ -31,6 +31,8 @@ and a shared organization would make the guard's count depend on test order.
 from __future__ import annotations
 
 import asyncio
+import logging
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -357,6 +359,118 @@ def _put_role(client: TestClient, target_id: str, *, is_admin: bool) -> Any:
 
 
 # ---------------------------------------------------------------------------
+# Audit capture: the REAL root logger, never caplog
+# ---------------------------------------------------------------------------
+#
+# `caplog` installs its own handler at level 0, so a `.info` -> `.debug` mutant
+# would still be captured and survive. Here the production `configure_logging`
+# builds the root handler on `sys.stdout` (swapped by `capsys`), and the line
+# counts only if the root logger, at its real INFO level, lets it through.
+# Precedent: `tests/unit/observability/test_logging_bootstrap.py`.
+
+_AUDIT_MARKER = "admin_role_changed:"
+
+
+async def _committed_is_admin(owner_url: str, user_id: str) -> bool | None:
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            value = (
+                await conn.execute(
+                    sa.text("SELECT is_admin FROM users WHERE id = :id"), {"id": user_id}
+                )
+            ).scalar_one_or_none()
+    finally:
+        await engine.dispose()
+    return None if value is None else bool(value)
+
+
+def _audit_fields(line: str) -> dict[str, str]:
+    payload = line.split(_AUDIT_MARKER, 1)[1]
+    return dict(pair.split("=", 1) for pair in payload.split())
+
+
+class _CommittedStateProbe(logging.Handler):
+    """At the instant the audit line is emitted, read the target from ANOTHER connection.
+
+    If the line is emitted inside the transaction, the other connection still
+    sees the old ``is_admin`` (or no row, for an ``INSERT``): that is how "after
+    the commit" is verified rather than assumed. The read runs in its own thread
+    and event loop because ``emit`` is called from inside the app's loop.
+    """
+
+    def __init__(self, owner_url: str) -> None:
+        super().__init__(level=logging.INFO)
+        self._owner_url = owner_url
+        self.seen: list[tuple[str, bool | None | str]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        message = record.getMessage()
+        if _AUDIT_MARKER not in message:
+            return
+        target = _audit_fields(message)["target_id"]
+        box: list[bool | None] = []
+        reader = threading.Thread(
+            target=lambda: box.append(asyncio.run(_committed_is_admin(self._owner_url, target)))
+        )
+        reader.start()
+        reader.join(timeout=15)
+        self.seen.append((target, box[0] if box else "timeout"))
+
+
+class _Audit:
+    """Real logging, configured INSIDE the test body by ``start()``.
+
+    Not in the fixture, and it is not cosmetic: ``configure_logging`` binds its
+    handler to the ``sys.stdout`` of the moment, and pytest swaps a DIFFERENT
+    capture stream in for the call phase than the one active during fixture
+    setup. Configured in the fixture, every line went to a stream ``capsys`` no
+    longer reads, and ``lines()`` returned ``[]`` for a line that WAS emitted —
+    which would have made the negative tests pass for the wrong reason.
+    """
+
+    def __init__(self, owner_url: str, capsys: pytest.CaptureFixture[str]) -> None:
+        self._owner_url = owner_url
+        self._capsys = capsys
+        self.probe = _CommittedStateProbe(owner_url)
+
+    def start(self) -> None:
+        from mobeats_kb.api.logging_config import (
+            _reset_log_configured_for_tests,
+            configure_logging,
+        )
+
+        root = logging.getLogger()
+        root.handlers.clear()
+        root.setLevel(logging.WARNING)
+        _reset_log_configured_for_tests()
+        configure_logging("INFO")
+        root.addHandler(self.probe)
+        # Positive control: the capture path MUST work, or an empty result
+        # would prove nothing about the code.
+        logging.getLogger("mobeats_kb.audit").info("audit-capture-control")
+        assert "audit-capture-control" in self._capsys.readouterr().out, (
+            "the audit capture is blind: configure_logging's handler does not reach capsys"
+        )
+
+    def lines(self) -> list[str]:
+        return [
+            line for line in self._capsys.readouterr().out.splitlines() if _AUDIT_MARKER in line
+        ]
+
+
+@pytest.fixture
+def audit(owner_url: str, capsys: pytest.CaptureFixture[str]) -> Iterator[_Audit]:
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    try:
+        yield _Audit(owner_url, capsys)
+    finally:
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+
+
+# ---------------------------------------------------------------------------
 # Real identity adapter — the one that turns the floor into a 401
 # ---------------------------------------------------------------------------
 
@@ -505,13 +619,14 @@ async def test_put_admin_role_unknown_or_foreign_user_returns_404(
 
 
 async def test_put_admin_role_noop_does_not_write_raise_the_floor_or_log(
-    owner_url: str, make_client: _ClientFactory
+    owner_url: str, make_client: _ClientFactory, audit: _Audit
 ) -> None:
-    """Asking for the current type: 200 with the current row, and the floor untouched.
+    """Asking for the current type: 200 with the current row, floor and log untouched.
 
     Both directions: promoting an Admin, and demoting a Member (who keeps their
     Area and Level — a no-op MUST NOT run the clearing write).
     """
+    audit.start()
     org = await _new_org(owner_url)
     admin = await _add_user(owner_url, org, is_admin=True)
     other_admin = await _add_user(owner_url, org, is_admin=True)
@@ -529,6 +644,7 @@ async def test_put_admin_role_noop_does_not_write_raise_the_floor_or_log(
     assert demote_member.json()["subject"]["level_id"] == org.level_id
     assert await _read_user(owner_url, other_admin) == admin_before
     assert await _read_user(owner_url, member) == member_before
+    assert audit.lines() == [], "a no-op MUST NOT emit the audit line"
 
 
 # ---------------------------------------------------------------------------
@@ -537,9 +653,10 @@ async def test_put_admin_role_noop_does_not_write_raise_the_floor_or_log(
 
 
 async def test_put_admin_role_demoting_the_last_active_admin_returns_409_and_changes_nothing(
-    owner_url: str, make_client: _ClientFactory
+    owner_url: str, make_client: _ClientFactory, audit: _Audit
 ) -> None:
-    """The only active Admin demotes themselves: 409, and row and floor stay put."""
+    """The only active Admin demotes themselves: 409, and row, floor and log stay put."""
+    audit.start()
     org = await _new_org(owner_url)
     admin = await _add_user(owner_url, org, is_admin=True)
     await _add_user(owner_url, org, is_admin=False, member_subject=True)
@@ -551,6 +668,7 @@ async def test_put_admin_role_demoting_the_last_active_admin_returns_409_and_cha
     assert resp.status_code == 409, f"Expected 409, got {resp.status_code}: {resp.text}"
     assert "application/problem+json" in resp.headers.get("content-type", "")
     assert await _read_user(owner_url, admin) == before
+    assert audit.lines() == [], "a rejected change MUST NOT emit the audit line"
 
 
 async def test_put_admin_role_self_demotion_succeeds_when_another_active_admin_exists(
@@ -845,3 +963,183 @@ async def test_put_admin_role_floor_is_the_next_whole_second(
     assert floor.microsecond == 0
     assert not await _token_passes(identity_adapter, member, 1_800_000_000), "same second: 401"
     assert await _token_passes(identity_adapter, member, 1_800_000_001), "next second passes"
+
+
+# ---------------------------------------------------------------------------
+# B3 — audit line (mobeats_kb.audit, INFO, after the commit, ids only)
+# ---------------------------------------------------------------------------
+
+
+async def test_admin_role_change_emits_one_audit_line_after_commit(
+    owner_url: str, make_client: _ClientFactory, audit: _Audit
+) -> None:
+    """Promote then demote: exactly two INFO lines, full "before/after", no email.
+
+    ``probe.seen`` is what proves "after the commit": at the instant each line
+    was emitted, another connection already saw the new ``is_admin``.
+    """
+    audit.start()
+    org = await _new_org(owner_url)
+    actor = await _add_user(owner_url, org, is_admin=True)
+    admin_b = await _add_user(owner_url, org, is_admin=True)
+    member = await _add_user(owner_url, org, is_admin=False, member_subject=True)
+    client = make_client(org, actor, _FULL_ADMIN)
+
+    assert _put_role(client, member, is_admin=True).status_code == 200
+    assert _put_role(client, admin_b, is_admin=False).status_code == 200
+
+    lines = audit.lines()
+    assert len(lines) == 2, lines
+    for line in lines:
+        assert " INFO mobeats_kb.audit " in line, line
+        assert "@" not in line, f"the audit line MUST carry ids only, never an email: {line}"
+    promote, demote = (_audit_fields(line) for line in lines)
+    assert promote == {
+        "org_id": org.org_id,
+        "actor_id": actor,
+        "target_id": member,
+        "before_is_admin": "false",
+        "after_is_admin": "true",
+        "before_level_id": org.level_id,
+        "before_subarea_id": org.subarea_id,
+        "via": "put_admin_role",
+    }
+    assert demote == {
+        "org_id": org.org_id,
+        "actor_id": actor,
+        "target_id": admin_b,
+        "before_is_admin": "true",
+        "after_is_admin": "false",
+        "before_level_id": "none",
+        "before_subarea_id": "none",
+        "via": "put_admin_role",
+    }
+    assert audit.probe.seen == [(member, True), (admin_b, False)], (
+        "each line MUST be emitted after the commit: another connection has to see the "
+        f"new type at emission time, got {audit.probe.seen}"
+    )
+
+
+async def test_admin_role_change_rejected_or_noop_emits_no_audit_line(
+    owner_url: str, make_client: _ClientFactory, audit: _Audit
+) -> None:
+    """A 409, a no-op and a 403 leave no audit trace."""
+    audit.start()
+    org = await _new_org(owner_url)
+    admin = await _add_user(owner_url, org, is_admin=True)
+    member = await _add_user(owner_url, org, is_admin=False, member_subject=True)
+    as_admin = make_client(org, admin, _FULL_ADMIN)
+
+    assert _put_role(as_admin, admin, is_admin=False).status_code == 409
+    assert _put_role(as_admin, admin, is_admin=True).status_code == 200
+    as_member = make_client(
+        org, member, AccessProfile(is_admin=False, platform_permissions=PLATFORM_PERMISSION_KEYS)
+    )
+    assert _put_role(as_member, member, is_admin=True).status_code == 403
+
+    assert audit.lines() == []
+    assert audit.probe.seen == []
+
+
+def _new_user_body(*, is_admin: bool) -> dict[str, Any]:
+    return {
+        "first_name": "Nueva",
+        "last_name": "Persona",
+        "email": f"alta.{uuid.uuid4().hex[:8]}@rol.test",
+        "is_admin": is_admin,
+    }
+
+
+async def test_post_users_admin_emits_the_audit_line_and_member_does_not(
+    owner_url: str, make_client: _ClientFactory, audit: _Audit
+) -> None:
+    """Creating an Admin logs ``via=post_users`` with ``before_is_admin=absent``; a Member, nothing."""
+    audit.start()
+    org = await _new_org(owner_url)
+    actor = await _add_user(owner_url, org, is_admin=True)
+    client = make_client(org, actor, _FULL_ADMIN)
+
+    created_admin = client.post("/users", json=_new_user_body(is_admin=True), headers=_BEARER)
+    created_member = client.post("/users", json=_new_user_body(is_admin=False), headers=_BEARER)
+
+    assert created_admin.status_code == 201, created_admin.text
+    assert created_member.status_code == 201, created_member.text
+    lines = audit.lines()
+    assert len(lines) == 1, lines
+    assert " INFO mobeats_kb.audit " in lines[0], lines[0]
+    assert "@" not in lines[0], lines[0]
+    new_id = created_admin.json()["id"]
+    assert _audit_fields(lines[0]) == {
+        "org_id": org.org_id,
+        "actor_id": actor,
+        "target_id": new_id,
+        "before_is_admin": "absent",
+        "after_is_admin": "true",
+        "before_level_id": "none",
+        "before_subarea_id": "none",
+        "via": "post_users",
+    }
+    assert audit.probe.seen == [(new_id, True)], (
+        f"the alta line MUST be emitted after the INSERT commits: {audit.probe.seen}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1.10 — pins of the POST /users gate for the admin flag (born green: the gate
+# exists; their red is proven by mutation in the gates cluster)
+# ---------------------------------------------------------------------------
+
+
+async def _email_exists(owner_url: str, email: str) -> bool:
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(sa.text("SELECT 1 FROM users WHERE email = :e"), {"e": email})
+            ).first()
+    finally:
+        await engine.dispose()
+    return row is not None
+
+
+async def test_post_users_admin_by_admin_without_the_creation_key_returns_403(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """An Admin with ``crear_editar_desactivar_usuarios`` unchecked creates nobody."""
+    org = await _new_org(owner_url)
+    actor = await _add_user(owner_url, org, is_admin=True)
+    keys_without_creation = tuple(
+        key for key in ADMIN_PERMISSION_KEYS if key != "crear_editar_desactivar_usuarios"
+    )
+    client = make_client(
+        org, actor, AccessProfile(is_admin=True, admin_permissions=keys_without_creation)
+    )
+    body = _new_user_body(is_admin=True)
+
+    resp = client.post("/users", json=body, headers=_BEARER)
+
+    assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
+    assert not await _email_exists(owner_url, body["email"])
+
+
+async def test_post_users_admin_by_a_member_returns_403(
+    owner_url: str, make_client: _ClientFactory
+) -> None:
+    """A Member holding every platform permission cannot create an Admin."""
+    org = await _new_org(owner_url)
+    member = await _add_user(owner_url, org, is_admin=False, member_subject=True)
+    client = make_client(
+        org,
+        member,
+        AccessProfile(
+            is_admin=False,
+            platform_permissions=PLATFORM_PERMISSION_KEYS,
+            admin_permissions=("crear_editar_desactivar_usuarios",),
+        ),
+    )
+    body = _new_user_body(is_admin=True)
+
+    resp = client.post("/users", json=body, headers=_BEARER)
+
+    assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
+    assert not await _email_exists(owner_url, body["email"])
