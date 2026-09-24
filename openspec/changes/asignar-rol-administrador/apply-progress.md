@@ -369,3 +369,18 @@ Notas, no hallazgos:
 - U2, PA1, PA2, PA3, G1/G2 y B1 mueren por la aserción de status/returncode ante un 500 o un crash:
   es el mecanismo que esos tests fijan (el CHECK o el `DataError` es exactamente lo que el cambio
   evita), no una falla de colección.
+
+## Gates y suites completas (cluster 3: 3.1, 3.2, 3.6)
+
+Evidence produced on HEAD `7988925` by the gates phase; recorded here by the verify pass.
+
+- **3.1 Static gates**: backend `ruff check`, `ruff format --check`, `mypy src`, `lint-imports`
+  (3 contracts kept) green; frontend `npm run lint` (no warnings) and `npm run typecheck` (rc 0) green.
+- **Focused re-run**: backend `test_users_admin_role.py`, `test_admin_role_route.py`,
+  `test_require_dependency.py` with `KB_REQUIRE_INTEGRATION=1 --no-cov`: 73 passed, rc 0. Frontend
+  `EditUserModal`, `useSetAdminRole`, `adminRoleChange`, `users-page` and one more: 5 files, 88 passed, 0 failed.
+- **3.2 Full suite once**: backend 2013 + 304 + 231 + 298 + 16 (memory) = **2862 passed, 1 deliberate
+  skip** (OpenSearch without auto-instrumentor), 0 failed. Frontend `test:coverage`: **177/177 files
+  reported**, 1750 passed + 2 skip; statements 92.32%, branches 86.48%.
+- **3.6 `task ci:validate`**: rc 0, "ninguna cita nueva sin resolver" (1331 typed citations, 45
+  unresolved, all in baseline).
