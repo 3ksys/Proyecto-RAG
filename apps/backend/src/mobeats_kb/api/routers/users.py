@@ -67,7 +67,12 @@ this module no longer touches it at all.)
 
 from __future__ import annotations
 
+import math
+import time
 import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -214,6 +219,161 @@ _SELECT_USER_SQL = text(
 _UPDATE_USER_SUBJECT_SQL = text(
     "UPDATE users SET level_id = :level_id, subarea_id = :subarea_id WHERE id = :id"
 )
+# ---------------------------------------------------------------------------
+# PUT /users/{user_id}/admin — cambio de TIPO de sujeto (asignar-rol-administrador)
+# ---------------------------------------------------------------------------
+#
+# LA GUARDA DEL ULTIMO ADMIN ACTIVO BLOQUEA LAS FILAS, NO LAS CUENTA EN SQL.
+# `SELECT count(*) ... FOR UPDATE` es ilegal en Postgres (FOR UPDATE no admite
+# agregados), asi que se seleccionan los ids con el lock y se cuenta en Python
+# (design V4). Admin activo = `is_admin AND status = 'active'`: un `pending` (el
+# del bootstrap, que nunca entro) no cuenta.
+#
+# POR QUE ESTE LOCK Y NO UN ADVISORY LOCK (design D2). Cualquier escritor que
+# haga UPDATE sobre una fila Admin —incluido uno futuro que no conozca esta
+# convencion— se serializa con la guarda solo por el lock de fila. Con dos quitas
+# cruzadas (A quita a B, B quita a A), T2 espera en la primera fila; cuando T1
+# confirma, READ COMMITTED re-evalua el WHERE de T2 sobre la version nueva, B ya
+# no vuelve, y T2 cuenta cero Admins distintos de A: 409. `ORDER BY id` fija el
+# orden de adquisicion, asi que no hay deadlock.
+#
+# SIN `WHERE org_id`: RLS hace ese trabajo en todo este modulo. Bajo el GUC del
+# request, los Admins de otra organizacion ni se cuentan ni se bloquean (V7).
+_LOCK_ACTIVE_ADMINS_SQL = text(
+    "SELECT id FROM users WHERE is_admin AND status = 'active' ORDER BY id FOR UPDATE"
+)
+# El objetivo, bloqueado DESPUES del conjunto Admin (orden uniforme en toda
+# llamada). Cubre el objetivo `pending` o Miembro, que el primer SELECT no
+# devuelve, y dos promociones simultaneas del mismo Miembro: la segunda ve el
+# estado nuevo y es un no-op. Trae las columnas del listado para que un no-op
+# devuelva la fila actual con la MISMA forma que `GET /users`.
+#
+# `FOR UPDATE OF u`: Postgres no permite bloquear el lado anulable de un LEFT
+# JOIN, y lo unico que hay que bloquear es la fila del usuario.
+_SELECT_USER_FOR_UPDATE_SQL = text(
+    """
+    SELECT u.id, u.email, u.display_name, u.status, u.is_admin,
+           u.level_id, lv.level_number, lv.alias AS level_alias,
+           u.subarea_id, sa.name AS subarea_name,
+           COALESCE(lv.area_id, sa.area_id) AS area_id,
+           ar.name                          AS area_name
+      FROM users u
+      LEFT JOIN area_levels lv ON lv.id = u.level_id
+      LEFT JOIN subareas    sa ON sa.id = u.subarea_id
+      LEFT JOIN areas       ar ON ar.id = COALESCE(lv.area_id, sa.area_id)
+     WHERE u.id = :id
+       FOR UPDATE OF u
+    """
+)
+# UNA escritura para los dos sentidos (design D7). Limpia Nivel Y Sub-area
+# tambien al degradar: el CHECK `users_subject_shape` cubre el Nivel de un Admin
+# pero no la Sub-area, asi que "Sin asignar" se cumple aunque la fila venga
+# tocada a mano. `status` no se nombra: no cambia.
+#
+# `tokens_valid_from = :floor` y NUNCA `now()`: ver `_revocation_floor`.
+_UPDATE_ADMIN_ROLE_SQL = text(
+    "UPDATE users SET is_admin = :is_admin, level_id = NULL, subarea_id = NULL, "
+    "tokens_valid_from = :floor WHERE id = :id"
+)
+
+#: El reloj de la app, el MISMO que pone el `iat` del token de sesion
+#: (`int(time.time())` en `session_token_adapter.py`). Es el punto de inyeccion
+#: del test del techo: se lee en cada llamada, no se captura como default.
+_app_clock: Callable[[], float] = time.time
+
+
+def _revocation_floor() -> datetime:
+    """El piso de revocacion de un cambio de tipo: el SEGUNDO SIGUIENTE, en UTC.
+
+    Design N1/D3. La guarda de revocacion trunca: rechaza ``iat <
+    int(tokens_valid_from.timestamp())``. Un piso igual al instante del cambio
+    dejaria vivo un token emitido en ese mismo segundo; con ``floor(t) + 1``,
+    todo token emitido hasta ese segundo inclusive recibe 401.
+
+    Sale del reloj de la app y viaja como parametro, NUNCA de ``now()`` de
+    Postgres: el ``iat`` lo pone el proceso, y dos relojes desfasados un segundo
+    ya rechazaron tokens validos (``identity-provisioning``). Un re-login en
+    menos de un segundo recibiria 401; pasando por el IdP, no ocurre.
+    """
+    return datetime.fromtimestamp(math.floor(_app_clock()) + 1, tz=UTC)
+
+
+class LastActiveAdminError(Exception):
+    """Quitar el rol dejaria a la organizacion sin ningun Admin activo (409)."""
+
+
+@dataclass(frozen=True)
+class RoleChangeOutcome:
+    """Lo que devuelve ``apply_admin_role_change``: la fila y el "antes" para el log."""
+
+    row: UserManagementItem
+    changed: bool
+    before_is_admin: bool
+    before_level_id: str | None
+    before_subarea_id: str | None
+
+
+async def apply_admin_role_change(
+    conn: AsyncConnection, *, target_id: str, make_admin: bool
+) -> RoleChangeOutcome:
+    """El nucleo transaccional del cambio de tipo. NO hace commit (design D9).
+
+    El llamador abre la transaccion y pone el GUC; esta funcion bloquea, aplica
+    la guarda y escribe. Sin commit adentro para que el handler loguee DESPUES
+    de confirmar, y para que el test de concurrencia pueda dejar T1 abierta con
+    los locks tomados mientras lanza T2.
+
+    La guarda no necesita al actor: su predicado es "queda un Admin activo
+    distinto del OBJETIVO". La autodegradacion es ese mismo predicado con
+    objetivo = actor. Promover no pasa por la guarda.
+
+    404 (``HTTPException``) si el objetivo no existe o es de otra organizacion
+    (RLS: el mismo 404, sin oraculo); ``LastActiveAdminError`` si la quita
+    dejaria cero Admins activos.
+    """
+    active_admin_ids = [str(row.id) for row in (await conn.execute(_LOCK_ACTIVE_ADMINS_SQL)).all()]
+    target = (await conn.execute(_SELECT_USER_FOR_UPDATE_SQL, {"id": target_id})).first()
+    if target is None:
+        raise HTTPException(404, detail="No such user.")
+
+    before_is_admin = bool(target.is_admin)
+    before_level_id = _as_str(target.level_id)
+    before_subarea_id = _as_str(target.subarea_id)
+    current = UserManagementItem(
+        id=str(target.id),
+        email=str(target.email),
+        display_name=str(target.display_name),
+        status=str(target.status),
+        subject=_subject_of(target),
+    )
+    if before_is_admin == make_admin:
+        # No-op idempotente: ni escritura, ni piso, ni log.
+        return RoleChangeOutcome(
+            row=current,
+            changed=False,
+            before_is_admin=before_is_admin,
+            before_level_id=before_level_id,
+            before_subarea_id=before_subarea_id,
+        )
+
+    if before_is_admin and not make_admin:
+        others = [admin_id for admin_id in active_admin_ids if admin_id != current.id]
+        if not others:
+            raise LastActiveAdminError(current.id)
+
+    await conn.execute(
+        _UPDATE_ADMIN_ROLE_SQL,
+        {"id": current.id, "is_admin": make_admin, "floor": _revocation_floor()},
+    )
+    return RoleChangeOutcome(
+        row=current.model_copy(update={"subject": UserSubjectOut(is_admin=make_admin)}),
+        changed=True,
+        before_is_admin=before_is_admin,
+        before_level_id=before_level_id,
+        before_subarea_id=before_subarea_id,
+    )
+
+
 _DIRECTORY_SQL = text(
     "SELECT id, display_name, email FROM users WHERE status = 'active' ORDER BY display_name"
 )
@@ -659,11 +819,28 @@ async def set_admin_role(
     se lea ni se escriba nada: el spec lo pide "antes de cualquier lectura o
     escritura de la base", y ``test_put_admin_role_non_admin_gets_403_before_touching_the_database``
     lo fija con un sessionmaker que falla al abrirse.
+
+    El resto es ``apply_admin_role_change`` dentro de UNA transaccion, bajo el
+    GUC del request (RLS acota la guarda a la propia organizacion). El 409 sale
+    del ``LastActiveAdminError`` DESPUES de salir del bloque, o sea con la
+    transaccion ya revertida: no queda nada escrito.
     """
     if not profile.is_admin:
         raise ForbiddenError("Forbidden")
-    del user_id, body, claims, sm
-    raise HTTPException(501, detail="not implemented yet")
+
+    try:
+        async with sm() as session, session.begin():
+            conn = await session.connection()
+            await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+            outcome = await apply_admin_role_change(
+                conn, target_id=user_id, make_admin=body.is_admin
+            )
+    except LastActiveAdminError as exc:
+        raise HTTPException(
+            409, detail="removing the role would leave the organization without an active Admin"
+        ) from exc
+
+    return outcome.row
 
 
 @router.get(
