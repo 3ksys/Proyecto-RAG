@@ -228,9 +228,11 @@ _SELECT_USER_SQL = text(
 # La escritura nombra EXACTAMENTE las dos columnas del sujeto de Miembro.
 #
 # NO nombra `is_admin` ni `status`, y esa ausencia es la garantia: el tipo de
-# sujeto no puede cambiar por esta via ni por accidente, porque no hay ninguna
-# ruta de codigo que lo escriba. Un `UPDATE ... SET is_admin = :is_admin` con un
-# default hubiera sido un cambio de tipo silencioso a un `None` de distancia.
+# sujeto no puede cambiar por el PATCH ni por accidente, porque esta escritura no
+# lo nombra. El unico escritor del tipo es `_UPDATE_ADMIN_ROLE_SQL`, detras de
+# `PUT /users/{user_id}/admin` (gate de sujeto Admin, guarda del ultimo Admin
+# activo y auditoria). Un `UPDATE ... SET is_admin = :is_admin` aca, con un
+# default, hubiera sido un cambio de tipo silencioso a un `None` de distancia.
 _UPDATE_USER_SUBJECT_SQL = text(
     "UPDATE users SET level_id = :level_id, subarea_id = :subarea_id WHERE id = :id"
 )
