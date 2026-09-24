@@ -130,9 +130,16 @@ async def bootstrap(email: str, org_id: str, display_name: str) -> None:
             # antes de este cambio — o sea a todo entorno ya bootstrapeado, que
             # es justamente donde hace falta.
             #
-            # `level_id`/`subarea_id` quedan NULL: §3 declara los tipos de
-            # sujeto mutuamente excluyentes, y `users_subject_shape` lo hace
-            # imposible de todos modos.
+            # `level_id`/`subarea_id` se ponen en NULL EXPLICITAMENTE: §3
+            # declara los tipos de sujeto mutuamente excluyentes. No alcanza
+            # con suponer que ya lo estan: la rama "el usuario ya existía"
+            # puede ser un Miembro con Nivel, que es justo el candidato cuando
+            # este script se usa para RECUPERAR una organizacion sin Admins
+            # (RESILIENCE-003 del 4R de asignar-rol-administrador). Sin limpiar
+            # `level_id`, `users_subject_shape` rechaza el UPDATE y el camino de
+            # recuperacion falla; la Sub-area no la cubre el CHECK, asi que la
+            # limpia el script, igual que `PUT /users/{user_id}/admin`. El WHERE
+            # tambien cubre a un Admin con Sub-area residual.
             #
             # `is_admin = true` es AHORA la marca completa, no una mitad. En
             # PR2a convivia con un grant `org_admin` en `role_grants` porque esa
@@ -145,7 +152,8 @@ async def bootstrap(email: str, org_id: str, display_name: str) -> None:
             # de asignar sujetos. Antes era una conveniencia; ahora es el
             # arranque en frio.
             await conn.execute(
-                "UPDATE users SET is_admin = true WHERE id = $1 AND is_admin IS DISTINCT FROM true",
+                "UPDATE users SET is_admin = true, level_id = NULL, subarea_id = NULL "
+                "WHERE id = $1 AND (is_admin IS DISTINCT FROM true OR subarea_id IS NOT NULL)",
                 user_id,
             )
             # SIN ACENTOS, y no es descuido. `test_bootstrap_admin_cli.py` lee

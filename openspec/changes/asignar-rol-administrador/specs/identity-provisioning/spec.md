@@ -5,7 +5,8 @@ Base: `openspec/specs/identity-provisioning/spec.md`.
 - **MODIFIED** `bootstrap-del-primer-admin-por-comando-cli-idempotente`: la nota `:375-377` sigue siendo
   cierta (promover exige un Admin previo), pero decía "único camino" sin decir que es el del **primer**
   Admin; los siguientes llegan por `POST /users` o por `PUT /users/{user_id}/admin`
-  (`proposal.md` C1, C2). Se copia entero.
+  (`proposal.md` C1, C2). Se copia entero. En la limpieza post-4R se agrega que, si el email ya es un
+  Miembro con Nivel, el comando lo promueve limpiando Nivel y Sub-área (RESILIENCE-003).
 - **MODIFIED** `aprovisionamiento-self-service-en-el-primer-login`: el párrafo `:571-573` afirma que
   asignar Área y Nivel *"es una acción auditada"*. **Es falso hoy y sigue siéndolo después de este
   cambio**: la auditoría por log cubre solo el cambio de **tipo** de sujeto, no el `PATCH`
@@ -29,6 +30,13 @@ Sub-área ni Nivel (§3: los tipos son mutuamente excluyentes), y MUST quedar al
 permisos de administración vigentes del rol, incluido el **permiso mínimo no destildable** —
 `seis-permisos-de-administracion-con-minimo-no-destildable` en `level-access-grants`. Sin esa
 garantía, el bootstrap puede producir un sistema sin ningún camino de vuelta desde la UI.
+
+Si el email ya existe como Miembro —con Área, Sub-área y Nivel o sin ellos— el comando MUST marcarlo
+como administrador **y** dejar `level_id` y `subarea_id` en `NULL` en la misma escritura, sin tocar su
+`status`. Es el camino de **recuperación** cuando una organización se queda sin Admins, y ahí el
+candidato natural es un Miembro que ya trabaja en ella: sin esa limpieza, `users_subject_shape`
+rechaza la escritura y el camino falla justo cuando hace falta. La Sub-área no la cubre el CHECK, así
+que su limpieza MUST sostenerla el comando.
 
 El bootstrap es el camino del **primer** administrador, no de todos. Los siguientes MUST llegar
 desde la aplicación, por un Admin ya existente: creados como administradores
@@ -58,6 +66,13 @@ capacidad de asignar sujetos"* sin nombrar los caminos de los administradores si
 - **WHEN** se corre de nuevo con el mismo email
 - **THEN** no se crea una segunda fila y el comando no falla con un error de constraint
 - _Verificación pytest:_ `test_bootstrap_cli_rerun_on_existing_email_is_idempotent` — test EXISTENTE, sin cambios
+
+#### Scenario: el bootstrap promueve a un Miembro existente con Nivel, limpiando su sujeto
+
+- **GIVEN** un Miembro `active` con Área, Sub-área y Nivel
+- **WHEN** se corre el comando con su email
+- **THEN** el comando termina sin error, la fila queda administrador con Nivel y Sub-área en `NULL`, y sigue `active`
+- _Verificación pytest:_ `test_bootstrap_cli_promotes_an_existing_member_with_a_level_clearing_the_subject`
 
 #### Scenario: el administrador del bootstrap puede llegar a la pantalla de configuración
 

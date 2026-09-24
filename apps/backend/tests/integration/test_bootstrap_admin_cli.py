@@ -313,3 +313,91 @@ async def test_bootstrap_cli_rerun_keeps_the_admin_subject_mark(
 
     assert len(rows) == 1, "el rerun no debe duplicar la fila"
     assert rows[0].is_admin is True
+
+
+async def test_bootstrap_cli_promotes_an_existing_member_with_a_level_clearing_the_subject(
+    pg_container: PostgresEndpoint,
+) -> None:
+    """Un Miembro existente con Area+Sub-area+Nivel se promueve por CLI.
+
+    RESILIENCE-003 del 4R de asignar-rol-administrador. El bootstrap es el
+    camino de RECUPERACION cuando una organizacion se queda sin Admins, y en ese
+    caso el candidato natural es un Miembro que ya trabaja ahi, o sea con Nivel.
+    Un ``UPDATE ... SET is_admin = true`` que no limpiara ``level_id`` chocaria
+    con ``users_subject_shape`` (``NOT (is_admin AND level_id IS NOT NULL)``) y el
+    script terminaria con error: el camino de recuperacion roto justo cuando hace
+    falta. La Sub-area no la cubre el CHECK, asi que su limpieza la sostiene el
+    script, igual que ``PUT /users/{user_id}/admin``.
+
+    ``status`` NO cambia: la fila ya era ``active`` y lo sigue siendo.
+    """
+    org_id = str(uuid.uuid4())
+    area_id, level_id, subarea_id = (str(uuid.uuid4()) for _ in range(3))
+    user_id = str(uuid.uuid4())
+    owner_url = pg_container.owner_url()
+    email = "member-to-recover@example.com"
+
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+        )
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n)"),
+            {"id": org_id, "n": "Bootstrap Recovery Org"},
+        )
+        await conn.execute(
+            sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :o, 'Tecnologia')"),
+            {"id": area_id, "o": org_id},
+        )
+        await conn.execute(
+            sa.text(
+                "INSERT INTO area_levels (id, org_id, area_id, level_number, alias) "
+                "VALUES (:id, :o, :a, 2, 'Jefatura')"
+            ),
+            {"id": level_id, "o": org_id, "a": area_id},
+        )
+        await conn.execute(
+            sa.text(
+                "INSERT INTO subareas (id, org_id, area_id, name) "
+                "VALUES (:id, :o, :a, 'Plataforma')"
+            ),
+            {"id": subarea_id, "o": org_id, "a": area_id},
+        )
+        await conn.execute(
+            sa.text(
+                "INSERT INTO users (id, org_id, email, display_name, status, idp_subject, "
+                "is_admin, level_id, subarea_id) "
+                "VALUES (:id, :o, :e, 'Miembro', 'active', :idp, false, :lvl, :sa)"
+            ),
+            {
+                "id": user_id,
+                "o": org_id,
+                "e": email,
+                "idp": f"idp|{user_id}",
+                "lvl": level_id,
+                "sa": subarea_id,
+            },
+        )
+    await engine.dispose()
+
+    result = _run_bootstrap(owner_url, email, org_id)
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+        )
+        row = (
+            await conn.execute(
+                sa.text("SELECT is_admin, level_id, subarea_id, status FROM users WHERE id = :id"),
+                {"id": user_id},
+            )
+        ).one()
+    await engine.dispose()
+
+    assert row.is_admin is True
+    assert row.level_id is None, "un Admin no lleva Nivel (users_subject_shape)"
+    assert row.subarea_id is None, "la Sub-area no la cubre el CHECK: la limpia el script"
+    assert row.status == "active"
