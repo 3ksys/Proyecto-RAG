@@ -1,7 +1,7 @@
 # Apply progress: asignar-rol-administrador
 
-**Cluster 1 (backend): done, 12/12 tasks (1.1–1.12).** Cluster 2 (frontend) and cluster 3 (gates,
-full suite, mutation) are pending.
+**Cluster 1 (backend): done, 12/12 tasks (1.1–1.12). Cluster 2 (frontend): done, 4/4 tasks
+(2.1–2.4).** Cluster 3 (gates, full suite, mutation) is pending.
 
 Mode: **Strict TDD**. Docker up (`docker version` → server 28.1.1). All focused runs used
 `KB_REQUIRE_INTEGRATION=1`, `--no-cov`, `-m "not memory"` where it applies, output redirected to a
@@ -105,3 +105,87 @@ passed; `ruff format --check .` → 449 files already formatted; `mypy src` → 
   that user's next request is 401 (re-login).
 - `user_id` in the path is a plain `str`, the same as `PATCH`. A non-UUID id was not exercised
   (not verified whether it gives 404 or 500).
+
+---
+
+# Cluster 2 (frontend)
+
+Mode: **Strict TDD**. Focused vitest runs from `apps/frontend` (cwd `C:\...`, uppercase drive
+verified with `process.cwd()` on every run), `--maxWorkers=2`, JSON reporter; a file counts as
+executed only if it reported at least one assertion. Every run included the cross-cutting guards
+(`token-ledger`, `token-contrast`, `tokens`, `no-light-mode-tokens`, `no-hardcoded-colors`,
+`text-field`, `no-viewport-height-in-app-shell-pages`, `no-app-shell-page-gutter`,
+`native-control-themed-background`, `admin-screens-subject-gate`). No full suite, no mutation
+(both belong to cluster 3).
+
+## Commits
+
+| Commit | Unit | Message |
+|---|---|---|
+| `10372e0` | F1 (2.1, 2.2) | `feat(usuarios): hook useSetAdminRole y texto de confirmación` |
+| `7fbe310` | F2 (2.3, 2.4) | `feat(usuarios): asignar y quitar el rol de administrador desde Usuarios` |
+
+`openspec/metrics/sdd-cycle-times.jsonl` was never staged.
+
+## Work Unit Evidence
+
+| Unit | Focused command | Exact result | Runtime evidence | Rollback boundary |
+|---|---|---|---|---|
+| Safety net | `vitest run EditUserModal users-page useAssignUserSubject $GUARDS` (before any edit) | 13 files / 13 with assertions, 123 passed, rc=0 | — | — |
+| F1 | `vitest run adminRoleChange useSetAdminRole useAssignUserSubject $GUARDS` + `npm run typecheck` + `npm run lint` | 13 files / 13 with assertions, 83 passed, rc=0; typecheck rc=0; lint rc=0 | N/A: `jsdom` + test `QueryClient`; the post-unmount effect is proven by `unmount()` before the response resolves | Revert `10372e0`: `useSetAdminRole.ts`, `adminRoleChange.ts`, `SetAdminRoleRequest`, two test files, one comment |
+| F2 | `vitest run EditUserModal users-page adminRoleChange useSetAdminRole useAssignUserSubject UserTableRow FormModalShell $GUARDS` + `npm run typecheck` + `npm run lint` | 17 files / 17 with assertions, 167 passed, rc=0; typecheck rc=0; lint rc=0 | N/A: no e2e for this flow (see below); the real backend contract is fixed by B2/B3 | Revert `7fbe310`: the modal's role section and confirm view, `handleSetAdminRole`, `isSelf`, the tests |
+
+## TDD Cycle Evidence
+
+| Task | RED | GREEN | TRIANGULATE / REFACTOR |
+|---|---|---|---|
+| 2.1 | First run failed by import resolution (module missing); then an empty stub made both tests fail **by assertion** (`expected 1 to be 3`, deep-equal) | 2 passed | Second test pins that `isSelf` only matters when removing the role. Confirm labels later changed to `Sí, …` in F2 so the confirm button never shares an accessible name with the form button |
+| 2.2 | Stub hook (throws): 5/5 failed by assertion | 5 passed | Two negative controls added beyond the spec: a no-op self-promotion and a rejected (409) self-demotion must NOT clear the session. They pass against a hook that never clears; their power is for mutation in 3.4 |
+| 2.3 | 12/12 new tests failed (`Unable to find … "Convertir en administrador"` / `"Quitar rol de administrador"`). The re-scoped `:234` query stayed green (property preserved) | 35 passed (23 existing + 12 new) | Cancel test strengthened: asserts the confirm button is gone, not only that the form button is back (the latter could pass while still on the confirm view) |
+| 2.4 | 6 new tests failed (`Unable to find role="alert"`, `mutateAsync` not called); `another_admin_row_is_not_self` passes by construction (negative control) | 31 passed (25 existing + 6 new; `it.each` counts 3) | — |
+
+## Files
+
+- Created: `apps/frontend/lib/users/adminRoleChange.ts`, `apps/frontend/lib/api/useSetAdminRole.ts`,
+  `apps/frontend/tests/unit/lib/users/adminRoleChange.test.ts`,
+  `apps/frontend/tests/unit/lib/api/useSetAdminRole.test.ts`.
+- Modified: `apps/frontend/types/api.ts` (`SetAdminRoleRequest` + the stale "todavía sin backend"
+  comment), `apps/frontend/components/organisms/EditUserModal.tsx`,
+  `apps/frontend/app/(app)/users/page.tsx`, `apps/frontend/tests/unit/components/EditUserModal.test.tsx`,
+  `apps/frontend/tests/unit/app/users-page.test.tsx` (mock of `useSetAdminRole`; the member-denial
+  test also asserts the new hook is not called), `apps/frontend/tests/unit/lib/api/useAssignUserSubject.test.ts`
+  (comment only).
+- Line endings preserved per file (CRLF files edited with the Edit tool or `io.open(newline="")`);
+  `git diff --stat` proportional in both commits.
+
+## Decisions and deviations (cluster 2)
+
+1. **`mountedRef` guard in `EditUserModal`.** Design ("Las tres preguntas", 2) says what follows the
+   `await` is a no-op on an unmounted component. It is (React 18 does not warn), but that is not
+   testable. The modal now skips post-`await` work when unmounted, and
+   `test_edit_user_modal_role_change_resolving_after_unmount_touches_nothing` asserts
+   `onOpenChange` is not called and `console.error` stays silent. The session effect stays in the
+   hook. Candidate mutant for 3.4: remove the guard.
+2. **Self detection reads `authStore.getState().claims?.sub` at resolve time**, not captured at
+   launch. `sub` equals `users.id` in backend-session mode (`authStore.ts` comment near `:308`). In
+   IdP-token mode (local Keycloak) `sub` is not `users.id`, so a self-demotion there would not
+   clear immediately; the next request's 401 still clears it. Declared, not fixed.
+3. **`onSuccess` order: invalidate `["users"]`, then `clear()`.** Spec says every successful change
+   refreshes the list. On self-demotion that refetch goes out with a revoked or absent token and
+   ends in 401 → `clear()` again (idempotent). One wasted request, accepted.
+4. **Error view.** After a rejected change the modal stays on the confirm view with the alert;
+   "Cancelar" returns to the form and clears the error.
+5. **Confirm button is `bg-destructive`** for both directions (promoting also removes things), same
+   token family as `DeleteConversationDialog`.
+6. **No e2e, and no route in `tests/e2e/fixtures/mock-backend.ts`.** Neither the spec nor the tasks
+   ask for one (tasks: "sin e2e para este flujo"), and no e2e spec exercises `/users` today.
+7. **No test renamed.** The spec-cited names in the two frontend deltas all resolve in
+   `apps/frontend/tests` (sweep run after the commits); the only unresolved ones are the backend
+   test (lives in `apps/backend`) and the two roles-permissions names that the delta itself marks as
+   replaced.
+
+## Suggested additions to 3.4 (frontend mutation)
+
+- Remove the `mountedRef` check after the `await` in `handleConfirmRoleChange`.
+- Drop `!isAdmin &&` from the hook's self-clear condition (killed by the no-op self-promotion test).
+- Map 409 from `detail` instead of status (killed by the 409 test: `detail` is `"Conflict."`).
