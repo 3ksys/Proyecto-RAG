@@ -193,3 +193,41 @@ def test_put_admin_role_non_admin_gets_403_before_touching_the_database() -> Non
         assert "application/problem+json" in resp.headers.get("content-type", "")
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    [
+        pytest.param("not-a-uuid", id="word"),
+        pytest.param("123", id="integer"),
+        pytest.param("3f2504e0-4f89-11d3-9a0c-0305e82c330", id="one-char-short"),
+    ],
+)
+def test_put_admin_role_malformed_user_id_returns_422_without_touching_the_database(
+    bad_id: str,
+) -> None:
+    """A ``user_id`` that is not a UUID MUST 422 at the edge, never reach SQL.
+
+    RESILIENCE-002 / RELIABILITY-002 of the 4R: typed as ``str``, the value
+    reached the ``uuid`` comparison in Postgres, which raises ``DataError`` —
+    a 500 on a route whose every other rejection is a deliberate 4xx. Same
+    shape as ``test_share_request_rejects_a_malformed_recipient_user_id``.
+
+    The caller IS an Admin, so the 422 cannot be the gate's 403 in disguise,
+    and the sessionmaker fails when opened: a check that happened in SQL (or a
+    ``str`` path param) turns this into a 500.
+    """
+    _override(
+        AccessProfile(is_admin=True, admin_permissions=ADMIN_PERMISSION_KEYS),
+        _sessionmaker_that_must_not_open(),
+    )
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.put(f"/users/{bad_id}/admin", json={"is_admin": True}, headers=_BEARER)
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert "application/problem+json" in resp.headers.get("content-type", "")
+        assert "user_id" in resp.json()["detail"], (
+            f"the 422 MUST name the path parameter, not the body: {resp.text}"
+        )
+    finally:
+        app.dependency_overrides.clear()

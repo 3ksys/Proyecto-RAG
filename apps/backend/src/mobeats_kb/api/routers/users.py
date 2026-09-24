@@ -766,13 +766,14 @@ async def _verified_subject(
             "description": (
                 "Invalid body: an incomplete (area, level) pair, a subarea without "
                 "that pair, a level/subarea that does not belong to the declared "
-                "area, an unknown id, or a target that is an administrator"
+                "area, an unknown id, a target that is an administrator, or a "
+                "user_id that is not a UUID"
             ),
         },
     },
 )
 async def assign_user_subject(
-    user_id: str,
+    user_id: uuid.UUID,
     body: AssignUserSubjectRequest,
     claims: Claims = Depends(require_org("asignar_area_subarea_nivel")),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
@@ -809,12 +810,16 @@ async def assign_user_subject(
     ``GET /users``: la pantalla que acaba de asignar y la que lista leen la
     misma estructura, asi que no hay dos formas del mismo hecho que puedan
     divergir.
+
+    ``user_id`` es ``uuid.UUID`` en la firma para que un id mal formado sea un
+    422 en el borde y no un ``DataError`` (500) contra la columna ``uuid``; hacia
+    SQL viaja como texto canonico, igual que antes.
     """
     async with sm() as session, session.begin():
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-        target = (await conn.execute(_SELECT_USER_SQL, {"id": user_id})).first()
+        target = (await conn.execute(_SELECT_USER_SQL, {"id": str(user_id)})).first()
         if target is None:
             # Inexistente o invisible bajo RLS: el mismo 404 a proposito.
             raise HTTPException(404, detail="No such user.")
@@ -840,7 +845,7 @@ async def assign_user_subject(
 
         await conn.execute(
             _UPDATE_USER_SUBJECT_SQL,
-            {"id": user_id, "level_id": body.level_id, "subarea_id": body.subarea_id},
+            {"id": str(user_id), "level_id": body.level_id, "subarea_id": body.subarea_id},
         )
 
     return UserManagementItem(
@@ -865,11 +870,14 @@ async def assign_user_subject(
             "model": ProblemDetail,
             "description": "Removing the role would leave the organization without an active Admin",
         },
-        422: {"model": ProblemDetail, "description": "Invalid body"},
+        422: {
+            "model": ProblemDetail,
+            "description": "Invalid body, or a user_id that is not a UUID",
+        },
     },
 )
 async def set_admin_role(
-    user_id: str,
+    user_id: uuid.UUID,
     body: SetAdminRoleRequest,
     claims: Claims = Depends(get_current_claims),
     profile: AccessProfile = Depends(get_current_access_profile),
@@ -886,6 +894,9 @@ async def set_admin_role(
     GUC del request (RLS acota la guarda a la propia organizacion). El 409 sale
     del ``LastActiveAdminError`` DESPUES de salir del bloque, o sea con la
     transaccion ya revertida: no queda nada escrito.
+
+    ``user_id`` es ``uuid.UUID`` por la misma razon que en el ``PATCH``: un id
+    mal formado es 422 en el borde, nunca un ``DataError`` (500) en SQL.
     """
     if not profile.is_admin:
         raise ForbiddenError("Forbidden")
@@ -895,7 +906,7 @@ async def set_admin_role(
             conn = await session.connection()
             await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
             outcome = await apply_admin_role_change(
-                conn, target_id=user_id, make_admin=body.is_admin
+                conn, target_id=str(user_id), make_admin=body.is_admin
             )
     except LastActiveAdminError as exc:
         raise HTTPException(

@@ -27,6 +27,7 @@ import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from fastapi.testclient import TestClient
 
 from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
@@ -977,6 +978,45 @@ def test_patch_users_unknown_user_returns_404_without_writing() -> None:
             "esta asercion el test es verde con el endpoint sin implementar"
         )
         assert not [sql for sql, _ in spy.executions if "UPDATE users" in sql]
+    finally:
+        _cleanup()
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    [
+        pytest.param("not-a-uuid", id="word"),
+        pytest.param("123", id="integer"),
+        pytest.param("3f2504e0-4f89-11d3-9a0c-0305e82c330", id="one-char-short"),
+    ],
+)
+def test_patch_users_malformed_user_id_returns_422_without_touching_the_database(
+    bad_id: str,
+) -> None:
+    """Un ``user_id`` que no es UUID MUST dar 422 en el borde, sin llegar a SQL.
+
+    RESILIENCE-002 / RELIABILITY-002 del 4R: tipado como ``str``, el valor
+    llegaba a la comparacion contra una columna ``uuid`` y Postgres levantaba
+    ``DataError`` -- un 500. El 404 de un UUID valido inexistente no cambia
+    (``test_patch_users_unknown_user_returns_404_without_writing``).
+
+    El sessionmaker falla al abrirse: si la validacion ocurriera en SQL, o el
+    parametro siguiera siendo ``str``, esto seria un 500.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        must_not_open = MagicMock(side_effect=AssertionError("the route opened a session"))
+        app.dependency_overrides[get_sessionmaker] = lambda: must_not_open
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.patch(f"/users/{bad_id}", json=_assignment_body(), headers=_BEARER)
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+        assert "user_id" in resp.json()["detail"], (
+            f"el 422 MUST nombrar el parametro del path, no el cuerpo: {resp.text}"
+        )
     finally:
         _cleanup()
 

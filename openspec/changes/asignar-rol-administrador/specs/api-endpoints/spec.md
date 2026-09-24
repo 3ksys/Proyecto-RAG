@@ -7,14 +7,11 @@ Base: `openspec/specs/api-endpoints/spec.md`.
 - **MODIFIED** `post-users-crea-usuario-pending-con-area-y-nivel-o-admin`: el gate se dice explícito
   (clave de creación ∧ sujeto Admin) y el alta con `is_admin=true` deja una línea de auditoría
   (`design.md` D5, D8). Se copia entero.
+- **MODIFIED** `patch-users-asigna-el-sujeto-de-un-usuario-existente` (`:1033`), agregado en la limpieza
+  post-4R: un `user_id` que no es UUID es 422 en el borde (RESILIENCE-002 / RELIABILITY-002). Su
+  cláusula *"MUST NOT cambiar el tipo de sujeto"* sigue vigente sin cambios. Se copia entero.
 
 **Sin cambios, a propósito:**
-
-- `patch-users-asigna-el-sujeto-de-un-usuario-existente` (`:1033`). Su cláusula *"MUST NOT cambiar el
-  tipo de sujeto"* sigue vigente, igual que sus verificadores de ausencia
-  (`test_patch_users_rejects_a_body_that_tries_to_change_the_subject_type`,
-  `test_patch_users_refuses_to_assign_a_subject_to_an_administrator`). La referencia cruzada vive en el
-  requirement nuevo.
 - `get-permisos-de-administracion` (`:1883`): es el precedente del gate inline, no se toca.
 - `require-org-para-endpoints-de-alcance-organizacion` (`:805`): su *"Todo endpoint protegido **de este
   cambio** MUST usar `require()` o `require_org()`"* está acotado al cambio que lo introdujo. La ruta
@@ -47,7 +44,7 @@ campo extra MUST responder 422.
 | 403 | El llamante no es el sujeto Admin |
 | 404 | Objetivo inexistente o de otra organización (el mismo 404, sin oráculo de existencia) |
 | 409 | Quitar el rol dejaría a la organización sin ningún Admin activo |
-| 422 | Cuerpo inválido |
+| 422 | Cuerpo inválido, o un `user_id` que no es un UUID (en el borde, sin acceso a la base) |
 
 **Efecto de un cambio aplicado.**
 
@@ -195,6 +192,18 @@ identificadores, nunca email ni nombre. El 409, el no-op y el 403 MUST NOT emiti
 - **WHEN** el cuerpo es `{}`, `{"is_admin": "true"}` o trae un campo extra
 - **THEN** 422 en los tres casos y ningún acceso a la base
 - _Verificación pytest:_ `test_put_admin_role_rejects_an_invalid_body_with_422` — **a crear** (unit, parametrizado)
+
+#### Scenario: un user_id que no es UUID es 422, no 500
+
+- **GIVEN** un Admin activo
+- **WHEN** `PUT /users/{id}/admin` con un id que no es un UUID (`not-a-uuid`, `123`, un UUID con un carácter de menos)
+- **THEN** 422 en `application/problem+json`, el detalle nombra `user_id`, y ningún acceso a la base
+- **AND** un UUID válido que no existe sigue siendo 404 (escenario anterior)
+- _Verificación pytest:_ `test_put_admin_role_malformed_user_id_returns_422_without_touching_the_database` (unit, parametrizado)
+
+> Tipado como texto, el id llegaba a la comparación contra la columna `uuid` y Postgres levantaba
+> `DataError`: un 500 en una ruta donde todo otro rechazo es un 4xx deliberado. Hallazgo compartido
+> por dos lentes del 4R (RESILIENCE-002, RELIABILITY-002).
 
 #### Scenario: un cambio aplicado emite una línea de auditoría después del commit
 
@@ -389,3 +398,154 @@ sin decir que ya exigía el sujeto Admin, y el alta de un administrador no dejab
 - **WHEN** `POST /users` con ese email
 - **THEN** HTTP 409, no 500
 - _Verificación pytest:_ `test_post_users_duplicate_email_returns_409_not_500` — test EXISTENTE, sin cambios
+
+### Requirement: patch-users-asigna-el-sujeto-de-un-usuario-existente
+
+`PATCH /users/{user_id}` MUST existir, y MUST autorizar contra el permiso de administración
+`asignar_area_subarea_nivel` (uno de los 6 de `ADMIN_PERMISSION_KEYS`, distinto del que gatea
+`GET`/`POST /users`).
+
+**Por qué es un requirement nuevo y no un detalle de implementación:** hasta este cambio no había
+NINGUNA vía por API para asignarle sujeto a una fila que ya existe. `POST /users` sólo crea filas
+nuevas, y un usuario auto-aprovisionado nace sin Área, sin Nivel y sin marca de administrador (PR2a
+cerró su fail-open). Desde que el sujeto del alta es opcional, ese estado es además el caso normal.
+**Sin este endpoint, "sin sujeto" es un estado del que no se sale**: la fila existe, no tiene ningún
+acceso, y ninguna pantalla puede cambiarlo. Es lo que bloqueaba la mitad de edición de la pantalla
+de Usuarios (deuda P1 de PR2b), no el frontend.
+
+El cuerpo MUST aceptar Área, Sub-área y Nivel, todos opcionales, con **exactamente la misma forma**
+que `POST /users`:
+
+- Área y Nivel son un par: los dos o ninguno; el par incompleto MUST responder 422 nombrando el
+  campo que falta.
+- Sub-área es opcional pero MUST NOT viajar sola.
+- El cuerpo vacío (`{}`) MUST **retirar** el sujeto. Sin esa rama, una asignación equivocada no se
+  revierte por API.
+
+MUST verificar la coherencia cross-área contra la base con la misma verificación que el alta: el
+Nivel y la Sub-área MUST pertenecer a la Área declarada. `area_levels` y `subareas` apuntan a
+`areas` por **separado**, así que un Nivel de Tecnología con una Sub-área de Marketing satisface
+las dos FKs compuestas y **ninguna constraint se opone**.
+
+El endpoint MUST NOT cambiar el tipo de sujeto ni el `status`:
+
+- No MUST aceptar un campo `is_admin`, y un cuerpo que lo traiga MUST responder 422 —no ignorarlo
+  en silencio, que dejaría al cliente creyendo que convirtió a alguien en administrador.
+- Un `user_id` que sea administrador MUST responder 422: Admin y Miembro son tipos mutuamente
+  excluyentes y el CHECK `NOT (is_admin AND level_id IS NOT NULL)` haría de la escritura un 500.
+- La escritura MUST nombrar sólo las columnas del sujeto de Miembro, de modo que la exclusión de
+  tipos se sostenga **por construcción** y no por disciplina.
+
+Un `user_id` inexistente —o no visible bajo RLS, que es el mismo caso a propósito, porque
+distinguirlos sería un oráculo de existencia cross-tenant— MUST responder 404. Un `user_id` que **no es
+un UUID** MUST responder 422 en `application/problem+json` antes de cualquier acceso a la base: el
+parámetro del path se tipa como UUID, así que el valor nunca llega a la comparación contra la columna
+`uuid` (que levantaría `DataError`, un 500).
+
+La respuesta MUST tener la misma forma que una fila de `GET /users` (`UserManagementItem`), para que
+la pantalla que asigna y la que lista no lean dos formas del mismo hecho.
+
+#### Scenario: sin el permiso de asignación, la respuesta es 403
+
+- **GIVEN** un token de un administrador que tiene la gestión de usuarios pero **no**
+  `asignar_area_subarea_nivel`
+- **WHEN** `PATCH /users/{user_id}`
+- **THEN** HTTP 403 en `application/problem+json`
+- _Verificación pytest:_ `test_patch_users_without_the_assignment_permission_returns_403`
+
+> El llamante **es** Admin y **sí** tiene la gestión de usuarios: el único eje que falla es la clave
+> de asignación. Con un llamante que no fuera Admin, el 403 llegaría por la disyunción de sujetos y
+> el test sería verde sin probar el permiso que dice probar.
+
+#### Scenario: asignar el par (Área, Nivel) y la Sub-área a un usuario existente
+
+- **GIVEN** un administrador con `asignar_area_subarea_nivel` y un usuario sin sujeto
+- **WHEN** `PATCH /users/{user_id}` con Área, Sub-área y Nivel coherentes
+- **THEN** HTTP 200, el payload lleva el sujeto resuelto (nombres de Área y Sub-área, número y alias
+  del Nivel) y la fila queda persistida con ese Nivel y esa Sub-área
+- **AND** la escritura MUST NOT nombrar `is_admin` ni `status`
+- _Verificación pytest:_ `test_patch_users_assigns_the_area_and_level_pair_to_an_existing_user`
+- _Verificación pytest:_ `test_patch_users_assigns_the_subject_and_the_row_is_persisted` (integración, Postgres real: que el `UPDATE` persista y que `users_subject_shape` no lo rechace son propiedades del motor, y contra un doble un CHECK que rechazara la escritura sería invisible)
+
+#### Scenario: el cuerpo vacío retira el sujeto
+
+- **GIVEN** un administrador con el permiso y un usuario con sujeto asignado
+- **WHEN** `PATCH /users/{user_id}` con `{}`
+- **THEN** HTTP 200, el sujeto devuelto está vacío, y las dos columnas quedan en `NULL`
+- **AND** la verificación de coherencia MUST NOT ejecutarse
+- _Verificación pytest:_ `test_patch_users_clears_the_subject_when_the_body_carries_no_ids`
+- _Verificación pytest:_ `test_patch_users_clearing_the_subject_persists_the_nulls` (integración)
+
+#### Scenario: un usuario inexistente es 404 y no escribe nada
+
+- **GIVEN** un administrador con el permiso
+- **WHEN** `PATCH /users/{user_id}` con un id que no existe
+- **THEN** HTTP 404 en `application/problem+json` y ningún `UPDATE`
+- _Verificación pytest:_ `test_patch_users_unknown_user_returns_404_without_writing`
+
+> **Este escenario necesita una aserción de no-vacuidad, y se descubrió midiéndolo.** El test pasaba
+> con la ruta todavía inexistente: Starlette responde 404 cuando **ninguna** ruta matchea, así que
+> "404" es indistinguible de "el endpoint no existe". Aseverar que el `SELECT` del objetivo **sí** se
+> ejecutó es lo que ata el 404 al handler. Es otra instancia de la clase "un test que pasa por una
+> razón distinta a su nombre".
+
+#### Scenario: un user_id que no es UUID es 422, no 500
+
+- **GIVEN** un administrador con el permiso
+- **WHEN** `PATCH /users/{user_id}` con un id que no es un UUID
+- **THEN** 422 en `application/problem+json`, el detalle nombra `user_id`, y ningún acceso a la base
+- _Verificación pytest:_ `test_patch_users_malformed_user_id_returns_422_without_touching_the_database` (unit, parametrizado)
+
+#### Scenario: un par (Área, Nivel) incompleto es 422 nombrando el campo que falta
+
+- **GIVEN** un administrador con el permiso
+- **WHEN** `PATCH /users/{user_id}` con Área, sin Nivel y sin Sub-área
+- **THEN** 422 y el detalle nombra `level_id`
+- _Verificación pytest:_ `test_patch_users_rejects_an_area_without_its_level`
+
+#### Scenario: un Nivel sin su Área es 422 nombrando el campo que falta
+
+- **GIVEN** un administrador con el permiso
+- **WHEN** `PATCH /users/{user_id}` con Nivel, sin Área y sin Sub-área
+- **THEN** 422 y el detalle nombra `area_id`
+- _Verificación pytest:_ `test_patch_users_rejects_a_level_without_its_area`
+
+#### Scenario: una Sub-área de otra Área es 422 y no escribe nada
+
+- **GIVEN** un administrador con el permiso, y un Nivel y una Sub-área de la misma organización pero
+  de Áreas distintas
+- **WHEN** `PATCH /users/{user_id}`
+- **THEN** 422, nunca 500, y la fila queda con el sujeto que tenía
+- _Verificación pytest:_ `test_patch_users_rejects_a_subarea_from_another_area`
+- _Verificación pytest:_ `test_patch_users_rejects_a_foreign_subarea_with_both_composite_fks_satisfied` (integración: la Sub-área foránea es de la MISMA organización, así que `(subarea_id, org_id)` la acepta; lo único que la rechaza es la comparación del handler. Contra un doble esa propiedad no se puede afirmar, habría que creerle al fixture)
+
+#### Scenario: el objetivo es un administrador -> 422 y ningún UPDATE
+
+- **GIVEN** un administrador con el permiso
+- **WHEN** `PATCH /users/{user_id}` donde ese usuario es administrador
+- **THEN** 422 con la causa nombrada, y ningún `UPDATE`
+- _Verificación pytest:_ `test_patch_users_refuses_to_assign_a_subject_to_an_administrator`
+
+#### Scenario: un cuerpo que intenta cambiar el tipo de sujeto es 422
+
+- **GIVEN** un administrador con el permiso
+- **WHEN** `PATCH /users/{user_id}` con un campo `is_admin` en el cuerpo
+- **THEN** 422 y ningún `UPDATE`
+- _Verificación pytest:_ `test_patch_users_rejects_a_body_that_tries_to_change_the_subject_type`
+
+> El default de Pydantic **descarta** el campo desconocido. Descartarlo devolvería 200 sin haber
+> convertido a nadie, o sea la peor de las dos respuestas. `extra="forbid"` lo vuelve 422, que es la
+> verdad. Misma razón por la que la rama de administrador del alta rechaza Área/Nivel en vez de
+> ignorarlos.
+
+#### Scenario: un usuario sin sujeto sigue apareciendo en el listado de gestión
+
+> No es un escenario de este endpoint pero es su **precondición**: si el listado filtrara a los
+> usuarios sin sujeto, el único que puede asignárselo no los vería, y este endpoint sería
+> inalcanzable desde la UI. El `LEFT JOIN` de `_LIST_USERS_SQL` está puesto a propósito.
+
+- **GIVEN** un usuario creado sin Área, Sub-área ni Nivel
+- **WHEN** `GET /users`
+- **THEN** el usuario aparece, con el sujeto vacío
+- _Verificación pytest:_ `test_post_users_without_a_subject_persists_and_stays_visible_in_the_listing` (integración)
+- _Verificación pytest:_ `test_get_users_management_shows_a_user_without_a_subject_instead_of_hiding_it` — test EXISTENTE, sin cambios
