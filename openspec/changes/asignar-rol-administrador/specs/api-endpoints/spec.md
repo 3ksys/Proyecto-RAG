@@ -164,9 +164,15 @@ identificadores, nunca email ni nombre. El 409, el no-op y el 403 MUST NOT emiti
 
 #### Scenario: el piso no deja vivo un token del mismo segundo
 
-- **GIVEN** un cambio aplicado en una transacción
-- **WHEN** se lee el piso nuevo dentro de esa transacción
-- **THEN** es posterior a `now()` y cae en un segundo entero
+> El piso sale del **reloj de la app** (el mismo `int(time.time())` que pone el `iat` del token de
+> sesión), calculado en Python en UTC como el techo al segundo siguiente y pasado como parámetro del
+> `UPDATE`; **nunca** de `now()` de Postgres, cuyo reloj puede estar desfasado del de la app.
+
+- **GIVEN** el reloj de la app congelado en un instante con fracción (p. ej. `1_800_000_000.4`)
+- **WHEN** se aplica un cambio de tipo sobre el objetivo
+- **THEN** el piso guardado es el segundo siguiente (`1_800_000_001`), con fracción cero
+- **AND** un token del objetivo con `iat` en el mismo segundo (`1_800_000_000`) recibe 401
+- **AND** un token con `iat` en el segundo siguiente (`1_800_000_001`) pasa
 - _Verificación pytest:_ `test_put_admin_role_floor_is_the_next_whole_second` — **a crear** (integración)
 
 #### Scenario: pedir el tipo actual es un no-op
