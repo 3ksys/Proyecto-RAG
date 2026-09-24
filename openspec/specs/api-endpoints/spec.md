@@ -889,8 +889,8 @@ rol `viewer`.)
 
 ### Requirement: post-users-crea-usuario-pending-con-area-y-nivel-o-admin
 
-`POST /users` MUST autorizar contra el permiso de administración de creación de usuarios, y
-validar el cuerpo así:
+`POST /users` MUST autorizar contra el permiso de administración de creación de usuarios
+(`require_org("crear_editar_desactivar_usuarios")`), y validar el cuerpo así:
 
 - Si el usuario se marca como **administrador**, el cuerpo MUST NOT aceptar Área, Sub-área ni Nivel.
 - Si **no** se marca, el sujeto es **opcional**, con esta forma:
@@ -901,8 +901,22 @@ validar el cuerpo así:
 MUST crear la fila con `status='pending'` más el vínculo a su sujeto cuando el cuerpo lo trae. Un
 email ya existente MUST responder 409, no 500. El cuerpo MUST NOT aceptar un campo `role` con un
 valor del enum retirado.
-(Previously: validaba `{email, role}` y creaba la fila más su grant, con `role: "viewer"` como
-ejemplo del escenario feliz.)
+
+**Dar el rol en el alta exige lo mismo que darlo después.** Ese gate ya exige el **sujeto Admin**: para
+una clave de administración, la resolución concede solo si el llamante es Admin. Crear un
+administrador exige entonces **sujeto Admin ∧ clave de creación**: son dos actos, crear una fila (lo
+gobierna la clave) y dar el rol (lo gobierna el sujeto Admin, el mismo predicado que
+`put-users-admin-cambia-el-tipo-de-sujeto`). Un Admin con la clave de creación destildada MUST NOT
+crear a nadie, ni Admin ni Miembro, y puede igual promover a un existente por `PUT`. MUST NOT
+agregarse un chequeo inline repetido del sujeto Admin para la rama `is_admin=true`: no cambiaría
+ningún comportamiento y ningún mutante podría verificarlo.
+
+**Auditoría del alta de un administrador.** Un alta confirmada con la marca de administrador MUST
+emitir exactamente una línea `admin_role_changed` en `INFO` por `mobeats_kb.audit`, después del
+commit, con la misma forma que la del cambio de rol, `via=post_users` y el tipo anterior `absent`. El
+alta de un Miembro, un 409 y un 422 MUST NOT emitirla.
+(Previously: el gate se nombraba solo como *"el permiso de administración de creación de usuarios"*,
+sin decir que ya exigía el sujeto Admin, y el alta de un administrador no dejaba ningún rastro.)
 
 > ### DIVERGENCIA DELIBERADA DEL DOCUMENTO DEL CLIENTE — A VALIDAR CON TEKIIO
 >
@@ -965,6 +979,34 @@ ejemplo del escenario feliz.)
 - **WHEN** `POST /users` con la marca de administrador **y** un Área o un Nivel en el cuerpo
 - **THEN** la respuesta es 422 en `application/problem+json`
 - _Verificación pytest:_ `test_post_users_admin_rejects_area_and_level`
+
+#### Scenario: un Admin sin la clave de creación no puede crear un administrador
+
+- **GIVEN** el sujeto Admin con `crear_editar_desactivar_usuarios` destildada
+- **WHEN** `POST /users` con la marca de administrador
+- **THEN** 403 y no se escribe ninguna fila
+- _Verificación pytest:_ `test_post_users_admin_by_admin_without_the_creation_key_returns_403` (integración)
+
+#### Scenario: un Miembro no puede crear un administrador
+
+- **GIVEN** un Miembro con los 5 permisos de plataforma concedidos
+- **WHEN** `POST /users` con la marca de administrador
+- **THEN** 403 y no se escribe ninguna fila
+- _Verificación pytest:_ `test_post_users_admin_by_a_member_returns_403` (integración)
+
+#### Scenario: el alta de un administrador se audita y la de un Miembro no
+
+- **GIVEN** el logging real configurado, leído en el logger raíz
+- **WHEN** un Admin crea un administrador y después un Miembro
+- **THEN** hay exactamente una línea `admin_role_changed` con `via=post_users`, el id del creado y `before_is_admin=absent`
+- _Verificación pytest:_ `test_post_users_admin_emits_the_audit_line_and_member_does_not` (integración)
+
+#### Scenario: un alta de administrador rechazada con 409 o 422 no se audita
+
+- **GIVEN** el logging real configurado, leído en el logger raíz
+- **WHEN** un Admin intenta crear un administrador con un email que ya existe (409) y otro con Área y Nivel (422)
+- **THEN** no se emite ninguna línea `admin_role_changed`
+- _Verificación pytest:_ `test_post_users_admin_rejected_with_409_or_422_emits_no_audit_line` (integración; el 409 mata el mutante que mueve el log a un `finally:`. Con `is_admin=true` el único 422 es el de forma, que Pydantic levanta antes del handler: la verificación de coherencia solo corre para un Miembro)
 
 #### Scenario: un par (Área, Nivel) incompleto es 422 nombrando el campo que falta
 
@@ -1064,11 +1106,17 @@ El endpoint MUST NOT cambiar el tipo de sujeto ni el `status`:
   en silencio, que dejaría al cliente creyendo que convirtió a alguien en administrador.
 - Un `user_id` que sea administrador MUST responder 422: Admin y Miembro son tipos mutuamente
   excluyentes y el CHECK `NOT (is_admin AND level_id IS NOT NULL)` haría de la escritura un 500.
+  Esto MUST valer también cuando la promoción es **concurrente**: la lectura del objetivo MUST
+  bloquear su fila (`FOR UPDATE`), de modo que un `PATCH` que llega mientras `PUT /users/{user_id}/admin`
+  tiene la fila tomada espere, lea la versión confirmada y responda 422, nunca 500.
 - La escritura MUST nombrar sólo las columnas del sujeto de Miembro, de modo que la exclusión de
   tipos se sostenga **por construcción** y no por disciplina.
 
 Un `user_id` inexistente —o no visible bajo RLS, que es el mismo caso a propósito, porque
-distinguirlos sería un oráculo de existencia cross-tenant— MUST responder 404.
+distinguirlos sería un oráculo de existencia cross-tenant— MUST responder 404. Un `user_id` que **no es
+un UUID** MUST responder 422 en `application/problem+json` antes de cualquier acceso a la base: el
+parámetro del path se tipa como UUID, así que el valor nunca llega a la comparación contra la columna
+`uuid` (que levantaría `DataError`, un 500).
 
 La respuesta MUST tener la misma forma que una fila de `GET /users` (`UserManagementItem`), para que
 la pantalla que asigna y la que lista no lean dos formas del mismo hecho.
@@ -1117,6 +1165,13 @@ la pantalla que asigna y la que lista no lean dos formas del mismo hecho.
 > ejecutó es lo que ata el 404 al handler. Es otra instancia de la clase "un test que pasa por una
 > razón distinta a su nombre".
 
+#### Scenario: un user_id que no es UUID es 422, no 500
+
+- **GIVEN** un administrador con el permiso
+- **WHEN** `PATCH /users/{user_id}` con un id que no es un UUID
+- **THEN** 422 en `application/problem+json`, el detalle nombra `user_id`, y ningún acceso a la base
+- _Verificación pytest:_ `test_patch_users_malformed_user_id_returns_422_without_touching_the_database` (unit, parametrizado)
+
 #### Scenario: un par (Área, Nivel) incompleto es 422 nombrando el campo que falta
 
 - **GIVEN** un administrador con el permiso
@@ -1146,6 +1201,13 @@ la pantalla que asigna y la que lista no lean dos formas del mismo hecho.
 - **WHEN** `PATCH /users/{user_id}` donde ese usuario es administrador
 - **THEN** 422 con la causa nombrada, y ningún `UPDATE`
 - _Verificación pytest:_ `test_patch_users_refuses_to_assign_a_subject_to_an_administrator`
+
+#### Scenario: un PATCH concurrente con una promoción del mismo usuario es 422, no 500
+
+- **GIVEN** una promoción del objetivo en curso (transacción abierta, fila bloqueada)
+- **WHEN** `PATCH /users/{user_id}` con un Área y un Nivel coherentes, y la promoción confirma mientras el `PATCH` espera
+- **THEN** 422 en `application/problem+json`, y la fila queda Admin con Nivel y Sub-área en `NULL`
+- _Verificación pytest:_ `test_patch_users_concurrent_with_a_promotion_answers_422_not_500` (integración, dos conexiones `mobeats_app`: el test espera a que Postgres reporte al `PATCH` esperando un lock antes de confirmar la promoción)
 
 #### Scenario: un cuerpo que intenta cambiar el tipo de sujeto es 422
 
@@ -2304,6 +2366,207 @@ guardrail de rutas protegidas.
 - _Verificación pytest:_ `test_every_sources_and_drive_sync_route_requires_the_admin_subject` — **a crear**
   (guard estructural; MUST llevar aserción anti-vacuidad —que encuentra al menos las seis rutas—,
   porque un filtro de ruta que no matchea nada pasa siempre)
+
+### Requirement: put-users-admin-cambia-el-tipo-de-sujeto
+
+`PUT /users/{user_id}/admin` MUST existir y MUST ser el **único** camino por API para cambiar el tipo
+de sujeto de un usuario existente: promoverlo a administrador o quitarle el rol. `PATCH /users/{user_id}`
+MUST seguir sin nombrar `is_admin`.
+
+**Gate.** MUST autorizar **solo** con la condición de ser el sujeto Admin, **sin depender de ninguna
+de las 6 claves de administración**, incluida la mínima. MUST NOT expresarse con `require_org(...)`:
+hoy `require_org("configurar_roles_y_permisos")` es equivalente en comportamiento, pero esa equivalencia
+depende de que el mínimo siga siendo incondicional (`get-permisos-de-administracion`, `:1889-1906`).
+Un sujeto no Admin MUST recibir 403 **antes** de cualquier lectura o escritura de la base.
+
+**Cuerpo.** `{ "is_admin": <booleano> }`. El campo MUST ser obligatorio y sin default (un `{}` que
+degradara sería una pérdida silenciosa), MUST aceptar solo un booleano JSON (no `"true"` ni `1`), y un
+campo extra MUST responder 422.
+
+**Respuestas.**
+
+| Código | Cuándo |
+|---|---|
+| 200 | Cambio aplicado, o no-op. Cuerpo con la misma forma que una fila de `GET /users` (`UserManagementItem`) |
+| 401 | Sin token o token revocado |
+| 403 | El llamante no es el sujeto Admin |
+| 404 | Objetivo inexistente o de otra organización (el mismo 404, sin oráculo de existencia) |
+| 409 | Quitar el rol dejaría a la organización sin ningún Admin activo |
+| 422 | Cuerpo inválido, o un `user_id` que no es un UUID (en el borde, sin acceso a la base) |
+
+**Efecto de un cambio aplicado.**
+
+- **Promover**: la fila queda `is_admin=true` con `level_id` y `subarea_id` en `NULL`. Área, Sub-área y
+  Nivel se pierden: los tipos son excluyentes. El CHECK `users_subject_shape` cubre el Nivel pero **no**
+  la Sub-área, así que su limpieza MUST sostenerla el endpoint.
+- **Quitar el rol**: la fila queda `is_admin=false` y "Sin asignar" (Nivel y Sub-área en `NULL`, aunque
+  la fila trajera una Sub-área residual). El Área y el Nivel se asignan después con el flujo de `PATCH`.
+- **En los dos sentidos**, el piso de revocación del objetivo (`users.tokens_valid_from`) MUST subir a
+  un instante **estrictamente posterior** al segundo del cambio: todo token del objetivo emitido
+  hasta ese segundo inclusive MUST recibir 401. La guarda de revocación trunca al segundo
+  (`identity-provisioning §el-piso-de-revocacion-de-un-usuario-nuevo-sale-del-token`), así que un piso
+  igual a `now()` dejaría vivo un token del mismo segundo. Así el promovido y el degradado **MUST volver
+  a iniciar sesión**, y su sesión nueva trae los claims de su tipo nuevo (decisión del usuario).
+- `status` MUST NOT cambiar.
+
+**No-op idempotente.** Si el objetivo ya tiene el tipo pedido, MUST responder 200 con la fila actual,
+y MUST NOT escribir, subir el piso ni emitir la línea de auditoría.
+
+**Guarda del último Admin activo.** Admin activo es `is_admin AND status='active'`; un Admin `pending`
+(nunca inició sesión, como el del bootstrap) **no cuenta**. Al quitarle el rol a un objetivo que hoy es
+Admin, MUST quedar **al menos un Admin activo distinto del objetivo** en la organización del llamante.
+Si no queda, MUST responder 409 sin cambiar nada. Autodegradarse es el mismo predicado con
+objetivo = actor: permitido solo si queda otro Admin activo. Solo cuentan los Admins de la propia
+organización. La guarda MUST resistir quitas concurrentes: dos cambios cruzados (A le quita el rol a B y
+B a A, a la vez) MUST terminar con exactamente uno aplicado, el otro en 409, y un Admin activo. Promover
+no pasa por la guarda.
+
+**Auditoría.** Todo cambio aplicado MUST emitir exactamente **una** línea de log en nivel `INFO` por el
+logger `mobeats_kb.audit`, **después** de confirmada la transacción (una línea por un cambio revertido
+sería un registro falso). MUST llevar la organización, el actor, el objetivo, el tipo anterior y el
+posterior, el Nivel y la Sub-área anteriores, y el origen (`via=put_admin_role`). MUST llevar solo
+identificadores, nunca email ni nombre. El 409, el no-op y el 403 MUST NOT emitir la línea.
+
+#### Scenario: un Admin promueve a un Miembro y pierde Área, Sub-área y Nivel
+
+- **GIVEN** un Admin activo y un Miembro con Área, Sub-área y Nivel
+- **WHEN** `PUT /users/{id}/admin` con `{"is_admin": true}`
+- **THEN** 200 con la forma de una fila de `GET /users` y `subject.is_admin` verdadero
+- **AND** la fila queda `is_admin=true`, `level_id` y `subarea_id` en `NULL`, `status` sin cambio
+- _Verificación pytest:_ `test_put_admin_role_promote_clears_level_and_subarea_and_returns_the_listing_shape` (integración)
+
+#### Scenario: quitar el rol deja al usuario Sin asignar, también con Sub-área residual
+
+- **GIVEN** dos Admins activos, uno de ellos con una `subarea_id` residual
+- **WHEN** se le quita el rol a ese Admin
+- **THEN** 200, `is_admin=false`, `level_id` y `subarea_id` en `NULL`, y el sujeto devuelto vacío
+- _Verificación pytest:_ `test_put_admin_role_demote_clears_a_residual_subarea` (integración)
+
+#### Scenario: un Miembro con los 5 permisos de plataforma recibe 403
+
+- **GIVEN** un Miembro con los 5 permisos de plataforma concedidos
+- **WHEN** `PUT /users/{id}/admin` sobre cualquier usuario
+- **THEN** 403 y la fila objetivo no cambia
+- _Verificación pytest:_ `test_put_admin_role_member_with_every_platform_permission_gets_403_and_row_unchanged` (integración)
+
+#### Scenario: un Admin con las 5 claves destildables apagadas puede promover y quitar el rol
+
+- **GIVEN** un Admin con las 5 claves de administración destildables apagadas y otro Admin activo
+- **WHEN** promueve a un Miembro y, después, le quita el rol a otro Admin
+- **THEN** las dos respuestas son 200
+- _Verificación pytest:_ `test_put_admin_role_admin_with_every_toggleable_admin_key_off_can_promote_and_demote` (integración)
+
+#### Scenario: la ruta no depende de ningún require_org
+
+- **GIVEN** la app FastAPI de producción
+- **WHEN** se recorren recursivamente las dependencias de `PUT /users/{user_id}/admin`
+- **THEN** ninguna es un closure de `require_org`, y la ruta figura razonada en `_NO_AUTHORIZATION_DECISION`
+- _Verificación pytest:_ `test_put_admin_role_route_depends_on_no_require_org` (unit; es lo único que mata el mutante equivalente `require_org("configurar_roles_y_permisos")`)
+
+#### Scenario: quitarle el rol al último Admin activo responde 409 y no cambia nada
+
+- **GIVEN** una organización con un solo Admin activo
+- **WHEN** ese Admin se quita el rol a sí mismo
+- **THEN** 409 y la fila, su piso de revocación y el log quedan como estaban
+- _Verificación pytest:_ `test_put_admin_role_demoting_the_last_active_admin_returns_409_and_changes_nothing` (integración)
+
+#### Scenario: con otro Admin activo, autodegradarse está permitido
+
+- **GIVEN** dos Admins activos, A y B
+- **WHEN** A se quita el rol a sí mismo
+- **THEN** 200 y A queda Sin asignar
+- _Verificación pytest:_ `test_put_admin_role_self_demotion_succeeds_when_another_active_admin_exists` (integración)
+
+#### Scenario: un Admin pending no salva al último Admin activo
+
+- **GIVEN** un Admin activo A y un Admin `pending` P
+- **WHEN** A se quita el rol a sí mismo
+- **THEN** 409
+- _Verificación pytest:_ `test_put_admin_role_pending_admin_does_not_count_for_the_guard` (integración)
+
+#### Scenario: los Admins de otra organización no cuentan
+
+- **GIVEN** la org A con un solo Admin activo y la org B con varios
+- **WHEN** el Admin de A se quita el rol
+- **THEN** 409
+- _Verificación pytest:_ `test_put_admin_role_admins_of_another_org_do_not_count_for_the_guard` (integración, dos orgs)
+
+#### Scenario: dos quitas cruzadas concurrentes dejan exactamente un Admin activo
+
+- **GIVEN** dos Admins activos A y B, y dos conexiones reales
+- **WHEN** A le quita el rol a B y B a A, con la segunda esperando un lock de la primera
+- **THEN** exactamente una responde 200 y la otra 409
+- **AND** queda exactamente un Admin activo
+- _Verificación pytest:_ `test_put_admin_role_concurrent_cross_demotions_leave_exactly_one_active_admin` (integración; la espera se detecta por `pg_stat_activity`, la aserción no depende del tiempo)
+
+#### Scenario: el piso de revocación sube al promover y al quitar el rol
+
+- **GIVEN** un Miembro y un Admin, cada uno con un token de `iat` 60 s atrás que hoy pasa
+- **WHEN** se promueve al Miembro y se le quita el rol al Admin
+- **THEN** los dos tokens reciben 401
+- **AND** un token emitido con `iat` igual o posterior al piso nuevo pasa
+- _Verificación pytest:_ `test_put_admin_role_revokes_older_tokens_on_promote_and_on_demote` (integración)
+
+#### Scenario: el piso no deja vivo un token del mismo segundo
+
+> El piso sale del **reloj de la app** (el mismo `int(time.time())` que pone el `iat` del token de
+> sesión), calculado en Python en UTC como el techo al segundo siguiente y pasado como parámetro del
+> `UPDATE`; **nunca** de `now()` de Postgres, cuyo reloj puede estar desfasado del de la app.
+
+- **GIVEN** el reloj de la app congelado en un instante con fracción (p. ej. `1_800_000_000.4`)
+- **WHEN** se aplica un cambio de tipo sobre el objetivo
+- **THEN** el piso guardado es el segundo siguiente (`1_800_000_001`), con fracción cero
+- **AND** un token del objetivo con `iat` en el mismo segundo (`1_800_000_000`) recibe 401
+- **AND** un token con `iat` en el segundo siguiente (`1_800_000_001`) pasa
+- _Verificación pytest:_ `test_put_admin_role_floor_is_the_next_whole_second` (integración)
+
+#### Scenario: pedir el tipo actual es un no-op
+
+- **GIVEN** un Admin activo que pide promover a otro que ya es Admin
+- **WHEN** `PUT /users/{id}/admin` con `{"is_admin": true}`
+- **THEN** 200 con la fila actual, sin cambio de `tokens_valid_from` ni línea de auditoría
+- _Verificación pytest:_ `test_put_admin_role_noop_does_not_write_raise_the_floor_or_log` (integración)
+
+#### Scenario: objetivo inexistente o de otra organización es 404
+
+- **GIVEN** un Admin activo
+- **WHEN** `PUT /users/{id}/admin` con un id que no existe y, por separado, con uno de otra org
+- **THEN** 404 en los dos casos, sin escritura
+- _Verificación pytest:_ `test_put_admin_role_unknown_or_foreign_user_returns_404` (integración)
+
+#### Scenario: un cuerpo inválido es 422
+
+- **GIVEN** un Admin activo
+- **WHEN** el cuerpo es `{}`, `{"is_admin": "true"}` o trae un campo extra
+- **THEN** 422 en los tres casos y ningún acceso a la base
+- _Verificación pytest:_ `test_put_admin_role_rejects_an_invalid_body_with_422` (unit, parametrizado)
+
+#### Scenario: un user_id que no es UUID es 422, no 500
+
+- **GIVEN** un Admin activo
+- **WHEN** `PUT /users/{id}/admin` con un id que no es un UUID (`not-a-uuid`, `123`, un UUID con un carácter de menos)
+- **THEN** 422 en `application/problem+json`, el detalle nombra `user_id`, y ningún acceso a la base
+- **AND** un UUID válido que no existe sigue siendo 404 (escenario anterior)
+- _Verificación pytest:_ `test_put_admin_role_malformed_user_id_returns_422_without_touching_the_database` (unit, parametrizado)
+
+> Tipado como texto, el id llegaba a la comparación contra la columna `uuid` y Postgres levantaba
+> `DataError`: un 500 en una ruta donde todo otro rechazo es un 4xx deliberado. Hallazgo compartido
+> por dos lentes del 4R (RESILIENCE-002, RELIABILITY-002).
+
+#### Scenario: un cambio aplicado emite una línea de auditoría después del commit
+
+- **GIVEN** el logging real configurado (`configure_logging`), leído en el logger raíz y no con `caplog`
+- **WHEN** un Admin promueve a un Miembro y después le quita el rol a otro Admin
+- **THEN** hay exactamente dos líneas `admin_role_changed` en `INFO`, con org, actor, objetivo, antes, después y `via=put_admin_role`, y sin email
+- _Verificación pytest:_ `test_admin_role_change_emits_one_audit_line_after_commit` (integración)
+
+#### Scenario: un 409 o un no-op no emiten auditoría
+
+- **GIVEN** el logging real configurado
+- **WHEN** un cambio responde 409 y otro es un no-op
+- **THEN** no se emite ninguna línea `admin_role_changed`
+- _Verificación pytest:_ `test_admin_role_change_rejected_or_noop_emits_no_audit_line` (integración)
+
 
 ## RESTAURADO AL ARCHIVAR
 

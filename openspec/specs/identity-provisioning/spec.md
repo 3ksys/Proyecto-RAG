@@ -370,11 +370,27 @@ Sub-área ni Nivel (§3: los tipos son mutuamente excluyentes), y MUST quedar al
 permisos de administración vigentes del rol, incluido el **permiso mínimo no destildable** —
 `seis-permisos-de-administracion-con-minimo-no-destildable` en `level-access-grants`. Sin esa
 garantía, el bootstrap puede producir un sistema sin ningún camino de vuelta desde la UI.
-(Previously: creaba la fila con un grant `('org', NULL, 'org_admin')`.)
+
+Si el email ya existe como Miembro —con Área, Sub-área y Nivel o sin ellos— el comando MUST marcarlo
+como administrador **y** dejar `level_id` y `subarea_id` en `NULL` en la misma escritura, sin tocar su
+`status`. Es el camino de **recuperación** cuando una organización se queda sin Admins, y ahí el
+candidato natural es un Miembro que ya trabaja en ella: sin esa limpieza, `users_subject_shape`
+rechaza la escritura y el camino falla justo cuando hace falta. La Sub-área no la cubre el CHECK, así
+que su limpieza MUST sostenerla el comando.
+
+El bootstrap es el camino del **primer** administrador, no de todos. Los siguientes MUST llegar
+desde la aplicación, por un Admin ya existente: creados como administradores
+(`api-endpoints §post-users-crea-usuario-pending-con-area-y-nivel-o-admin`) o promovidos desde un
+usuario existente (`api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`). Los dos exigen un
+sujeto Admin previo, así que ninguno reemplaza al bootstrap en el arranque en frío.
+(Previously: la nota decía que el bootstrap era *"el único camino para que exista el primer sujeto con
+capacidad de asignar sujetos"* sin nombrar los caminos de los administradores siguientes; el alta con
+`is_admin=true` ya existía y la promoción no.)
 
 > Este requirement gana importancia con el delta: como el aprovisionamiento self-service ya no
 > concede nada, **el bootstrap CLI pasa a ser el único camino para que exista el primer sujeto con
-> capacidad de asignar sujetos**. Antes era una conveniencia; ahora es el arranque en frío.
+> capacidad de asignar sujetos**. Antes era una conveniencia; ahora es el arranque en frío. Sigue
+> siendo cierto con la promoción desde la UI: promover exige un Admin que ya exista.
 
 #### Scenario: el bootstrap crea el primer administrador en pending
 
@@ -391,12 +407,26 @@ garantía, el bootstrap puede producir un sistema sin ningún camino de vuelta d
 - **THEN** no se crea una segunda fila y el comando no falla con un error de constraint
 - _Verificación pytest:_ `test_bootstrap_cli_rerun_on_existing_email_is_idempotent` — test EXISTENTE, sin cambios
 
+#### Scenario: el bootstrap promueve a un Miembro existente con Nivel, limpiando su sujeto
+
+- **GIVEN** un Miembro `active` con Área, Sub-área y Nivel
+- **WHEN** se corre el comando con su email
+- **THEN** el comando termina sin error, la fila queda administrador con Nivel y Sub-área en `NULL`, y sigue `active`
+- _Verificación pytest:_ `test_bootstrap_cli_promotes_an_existing_member_with_a_level_clearing_the_subject`
+
 #### Scenario: el administrador del bootstrap puede llegar a la pantalla de configuración
 
 - **GIVEN** el primer administrador creado por el bootstrap, ya activado
 - **WHEN** navega a la configuración de permisos de Admin
 - **THEN** la pantalla carga (permiso mínimo no destildable)
 - _Verificación pytest:_ `test_bootstrap_admin_can_reach_admin_config_screen` — creado en `test_identity_provisioning.py` (CLI real + primer login vía `adapter.resolve`, no una fila insertada a mano). Cierra el arranque en frío: sin este escenario, un bootstrap que no concede el mínimo produce un sistema inarrancable
+
+#### Scenario: el administrador del bootstrap, ya activo, promueve a un segundo administrador
+
+- **GIVEN** el administrador del bootstrap, ya activado, y un Miembro existente
+- **WHEN** lo promueve por `PUT /users/{user_id}/admin`
+- **THEN** la organización tiene dos administradores, y el segundo no pasó por el bootstrap
+- _Verificación pytest:_ comparte propiedad con `test_put_admin_role_promote_clears_level_and_subarea_and_returns_the_listing_shape` (`api-endpoints`)
 
 ### Requirement: resolucion-de-identidad-por-id-de-usuario
 
@@ -569,8 +599,12 @@ modelo.** El disparador que ese texto nombraba —la primera ingesta restringida
 porque ya no hay un default que expanda. Un usuario recién aprovisionado consulta en modo General
 sobre un conjunto vacío y recibe 0 chunks sin error, que es la degradación que
 `general-query-scope` fija. **La fricción es deliberada**: alguien tiene que asignarle Área y
-Nivel, y esa asignación es una acción auditada de un Admin (UC-R1), no un efecto colateral de
-loguearse.
+Nivel, y esa asignación es una acción deliberada de un Admin (UC-R1), no un efecto colateral de
+loguearse. La asignación de Área y Nivel **no** deja una línea de auditoría; la auditoría por log
+cubre solo el cambio de **tipo** de sujeto (`api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`
+y el alta de un administrador).
+(Previously, en este párrafo: *"esa asignación es una acción auditada de un Admin"*, que era falso: el
+`PATCH` que la asigna nunca emitió ningún registro.)
 
 El aprovisionamiento MUST NOT ampliar quién puede entrar. `hd`/`email_verified` ya se exigen en la
 capa criptográfica ANTES de que `resolve()` se llame; un token que falla cualquiera de los dos
@@ -699,7 +733,7 @@ no hay valor del cual derivar el piso, y aceptarlo dejaría al usuario nuevo con
 reloj de la base — exactamente lo que este requirement evita.
 
 **El motivo, medido y con una corrección declarada.** La guarda de revocación es
-`iat < int(tokens_valid_from.timestamp())` (`identity_adapter.py:243`), o sea que **los dos lados se
+`iat < int(tokens_valid_from.timestamp())` (`identity_adapter.py`, `_require_iat_after_revocation_floor`), o sea que **los dos lados se
 truncan al segundo**. Por eso NO existe el problema de precisión de microsegundos que la primera
 versión del design afirmaba: probado con la copia exacta de la guarda, una fila creada a `.001`, `.5`,
 `.7` o `.999999` de segundo **pasa** en los cuatro casos.

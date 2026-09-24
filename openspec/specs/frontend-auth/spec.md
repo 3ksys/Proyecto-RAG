@@ -1088,13 +1088,31 @@ La causa de `no_access` para "sin grant en ningun eje" MUST llamarse `no_access_
 `empty_project_ids` MUST considerarse retirada: nombraba un solo eje y describia un remedio
 (`role_grants`) que el modelo nuevo no puebla.
 
+**Los claims se refrescan por re-login, no por un mecanismo nuevo.** Los claims salen de `GET /me`
+solo en `setSession`. Un cambio de tipo (`api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`)
+sube el piso de revocación del afectado **en los dos sentidos**, así que su próxima request recibe
+401, el cliente limpia la sesión y el login siguiente vuelve a pasar por este gate con el tipo nuevo.
+Por eso el frontend MUST NOT agregar un refetch de `GET /me` al recuperar el foco, ante un 403 ni por
+temporizador para cubrir este caso: sería un mecanismo nuevo, corriendo para todos los usuarios, para
+un evento que la revocación ya cubre. Consecuencias que MUST cumplirse:
+
+- El **promovido** entra como Admin en su login siguiente (disyunto 1), sin Área ni Nivel.
+- Aquel a quien se le **quitó el rol** queda sin áreas, así que su login siguiente MUST resolver
+  `no_access` con causa `no_access_grants` hasta que se le asigne Área y Nivel.
+- Quien se **quita el rol a sí mismo** no espera a una próxima request: su sesión MUST limpiarse
+  (`authStore.clear()`) al confirmarse el cambio
+  (`frontend-app-shell §el-modal-de-usuario-cambia-el-tipo-de-sujeto-con-confirmacion`).
+(Previously: el requirement no decía cómo se refrescan los claims porque el tipo de sujeto no podía
+cambiar mientras la sesión vivía.)
+
 #### Scenario: un Admin sin areas entra igual (control positivo del disyunto 1)
 
 - **GIVEN** `GET /me` que responde `status: 'active'`, `is_admin: true`, `level: null` y `area_access: []`
 - **WHEN** `authStore.setSession(jwt)`
 - **THEN** resuelve `{ ok: true }` y `status` es `'authed'`
 - _Verificacion vitest:_ `test_set_session_admits_an_admin_without_areas_or_projects` — test
-  EXISTENTE (`apps/frontend/tests/unit/stores/authStore.test.ts:237`), sin cambios
+  EXISTENTE (`apps/frontend/tests/unit/stores/authStore.test.ts:237`), sin cambios. Es también el
+  login siguiente de un promovido
 
 #### Scenario: asignar Area y Nivel desbloquea al sujeto (control positivo del disyunto 2)
 
@@ -1110,7 +1128,7 @@ La causa de `no_access` para "sin grant en ningun eje" MUST llamarse `no_access_
 
 Este escenario **invierte** al que decia "un usuario del eje viejo no pierde el login". La inversion
 es el punto de la unidad 2b.5: dejar el escenario viejo verde habria exigido conservar un eje muerto
-decidiendo el login.
+decidiendo el login. Es también el login siguiente de alguien a quien se le quitó el rol.
 
 - **GIVEN** `GET /me` que responde `status: 'active'`, `is_admin: false`, `level: null` y `area_access: []`
 - **WHEN** `authStore.setSession(jwt)`
@@ -1140,6 +1158,23 @@ cualquiera contra una api que todavia no emite el campo.
 - **WHEN** `authStore.setSession(jwt)`
 - **THEN** resuelve `{ ok: false, reason: 'no_access', cause: 'inactive_status' }`
 - _Verificacion vitest:_ `test_set_session_denies_an_inactive_admin`
+
+#### Scenario: la sesión revocada por un cambio de tipo se limpia en la próxima request
+
+- **GIVEN** una sesión cuyo token quedó por debajo del piso de revocación por un cambio de tipo
+- **WHEN** el cliente de API hace cualquier request y recibe 401
+- **THEN** la sesión se limpia y no se intenta ninguna renovación
+- _Verificacion vitest:_ comparte propiedad con `test_api_client_clears_and_attempts_no_renewal_on_401`
+  (`tests/unit/lib/api/client.test.ts:159`) — test EXISTENTE, sin cambios. Del lado del backend, el 401
+  lo fija `test_put_admin_role_revokes_older_tokens_on_promote_and_on_demote` (`api-endpoints`)
+
+#### Scenario: quitarse el rol a uno mismo limpia la sesión sin esperar otra request
+
+- **GIVEN** un Admin que se quita el rol a sí mismo y el backend responde 200
+- **WHEN** la mutación resuelve, con o sin el modal todavía montado
+- **THEN** `authStore.clear()` se llama y `status` deja de ser `'authed'`
+- _Verificacion vitest:_ comparte propiedad con
+  `test_use_set_admin_role_self_demotion_clears_the_session_even_after_unmount` (`frontend-app-shell`)
 
 ## RETIRADO (registro histórico, NO normativo)
 

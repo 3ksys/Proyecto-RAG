@@ -98,6 +98,13 @@ afectar a todos los administradores a la vez.
 Por default el Admin MUST tener acceso a todas las áreas en las 3 sensibilidades (§6.5.6,
 resolución 1).
 
+Como el conjunto es del rol y no de la persona, **cambiar el tipo de un usuario MUST NOT escribir
+ninguna fila de grant**: un usuario promovido alcanza exactamente lo que alcanza cualquier otro
+Admin, y uno al que se le quita el rol deja de alcanzarlo, sin sembrar ni borrar nada en
+`level_area_access` ni en `platform_permission_grants`.
+(Previously: el requirement no decía qué pasa con las filas cuando un usuario cambia de tipo; hasta
+este cambio no había forma de cambiarlo.)
+
 #### Scenario: destildar una sensibilidad al Admin cambia lo que el Admin recupera
 
 - **GIVEN** un Admin con acceso por default a todas las áreas × `P`/`R`/`C`
@@ -105,7 +112,7 @@ resolución 1).
 - **WHEN** un Admin destilda `C` para `Tecnología` en la pantalla de configuración de Admin
 - **AND** un administrador consulta sobre `Tecnología`
 - **THEN** el conjunto de chunks devuelto NO contiene ningún chunk `C`
-- _Verificación pytest:_ `test_unchecking_admin_sensitivity_changes_retrieved_chunks` — **a crear**. Es la prueba de que los checkboxes de Admin no son decorativos (riesgo R2).
+- _Verificación pytest:_ `test_unchecking_admin_sensitivity_changes_retrieved_chunks`. Es la prueba de que los checkboxes de Admin no son decorativos (riesgo R2).
 
 #### Scenario: no existe un atajo que ignore los grants del Admin
 
@@ -141,6 +148,14 @@ resolución 1).
 > el permiso MÍNIMO, que el resolver concede como constante aunque la consulta no devuelva nada.
 > La mitad negativa (el grant de Nivel ajeno que NO viaja) es lo que impide que un `OR true`
 > satisfaga el escenario.
+
+#### Scenario: un usuario promovido alcanza las áreas del Admin sin que se siembre nada
+
+- **GIVEN** un Miembro de `Tecnología` y las filas globales de sujeto Admin de la organización
+- **WHEN** se lo promueve por `PUT /users/{user_id}/admin`
+- **THEN** el conteo de filas de `level_area_access` y de `platform_permission_grants` no cambió
+- **AND** su identidad resuelta trae las áreas y sensibilidades de las filas de sujeto Admin, y ninguna de su Nivel anterior
+- _Verificación pytest:_ `test_promoted_user_reaches_the_admin_areas_without_seeding_any_row` (integración)
 
 ---
 
@@ -250,8 +265,16 @@ configurar roles y permisos de cualquier área; crear/editar/desactivar usuarios
 
 **MUST existir un permiso mínimo no destildable**: el acceso a la pantalla de configuración de
 permisos de Admin MUST NOT poder desactivarse, ni desde la UI ni por API. Sin esa garantía, un
-Admin puede dejar el sistema sin forma de volver atrás (§5.7 + §6.4, que lo señala como el único
-camino de bloqueo total).
+Admin puede dejar el sistema sin forma de volver atrás (§5.7 + §6.4).
+
+**Hay un segundo camino de bloqueo total, y MUST estar cerrado igual.** Desde que el rol se puede
+quitar desde la UI, quitárselo al último Admin activo deja a la organización sin nadie que pueda
+administrarla: el mismo bloqueo, por el eje del sujeto en vez del de la clave. La organización
+MUST NOT quedar nunca con cero Admins activos por esa vía, tampoco bajo quitas concurrentes. Lo
+cierra la guarda de `api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`. El §5.7 del PRD lo
+plantea para destildar permisos; este es el mismo principio aplicado al segundo camino.
+(Previously: el texto cerraba con *"(§5.7 + §6.4, que lo señala como el único camino de bloqueo
+total)"*; era cierto mientras el tipo de sujeto no se podía cambiar por la aplicación.)
 
 #### Scenario: destildar un permiso de administración lo desactiva para todos los admins
 
@@ -288,7 +311,14 @@ camino de bloqueo total).
 - **THEN** la pantalla carga y permite volver a activar permisos
 - _Verificación pytest:_ `test_admin_config_screen_reachable_with_all_other_permissions_off`
 
----
+#### Scenario: quitarle el rol al último Admin activo no deja a la organización sin administración
+
+- **GIVEN** una organización con un solo Admin activo
+- **WHEN** se intenta quitarle el rol, incluso por él mismo
+- **THEN** la operación se rechaza y la organización conserva su Admin activo
+- _Verificación pytest:_ comparte propiedad con
+  `test_put_admin_role_demoting_the_last_active_admin_returns_409_and_changes_nothing` y
+  `test_put_admin_role_concurrent_cross_demotions_leave_exactly_one_active_admin` (`api-endpoints`)
 
 ### Requirement: gating-transversal-permiso-apagado-accion-ausente
 
