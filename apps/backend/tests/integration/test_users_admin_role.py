@@ -1193,6 +1193,46 @@ async def test_post_users_admin_emits_the_audit_line_and_member_does_not(
     )
 
 
+async def test_post_users_admin_rejected_with_409_or_422_emits_no_audit_line(
+    owner_url: str, make_client: _ClientFactory, audit: _Audit
+) -> None:
+    """An Admin alta that answers 409 (duplicate email) or 422 leaves no audit trace.
+
+    RELIABILITY-001 of the 4R. The line is emitted after the ``try`` that holds
+    the transaction; the 409 is an ``HTTPException`` raised INSIDE that ``try``.
+    Moving the log into a ``finally:`` would emit it for an alta that never
+    committed, naming a ``target_id`` that does not exist. The 409 is what kills
+    that mutant.
+
+    The 422 half is a guard of a different kind: with ``is_admin=true`` the
+    only 422 is the SHAPE one (an Admin with an Area/Level), which Pydantic
+    raises before the handler runs, so no placement of the log inside the
+    handler can emit it. There is no coherence 422 on this branch: the
+    coherence check only runs for a Member.
+    """
+    audit.start()
+    org = await _new_org(owner_url)
+    actor = await _add_user(owner_url, org, is_admin=True)
+    existing = await _add_user(owner_url, org, is_admin=False)
+    client = make_client(org, actor, _FULL_ADMIN)
+
+    duplicate = client.post(
+        "/users",
+        json={**_new_user_body(is_admin=True), "email": f"u.{existing[:8]}@rol.test"},
+        headers=_BEARER,
+    )
+    incoherent = client.post(
+        "/users",
+        json={**_new_user_body(is_admin=True), "area_id": org.area_id, "level_id": org.level_id},
+        headers=_BEARER,
+    )
+
+    assert duplicate.status_code == 409, duplicate.text
+    assert incoherent.status_code == 422, incoherent.text
+    assert audit.lines() == [], "a rejected alta MUST NOT leave an admin_role_changed line"
+    assert audit.probe.seen == []
+
+
 # ---------------------------------------------------------------------------
 # 1.10 — pins of the POST /users gate for the admin flag (born green: the gate
 # exists; their red is proven by mutation in the gates cluster)

@@ -336,6 +336,13 @@ sin decir que ya exigía el sujeto Admin, y el alta de un administrador no dejab
 - **THEN** hay exactamente una línea `admin_role_changed` con `via=post_users`, el id del creado y `before_is_admin=absent`
 - _Verificación pytest:_ `test_post_users_admin_emits_the_audit_line_and_member_does_not` — **a crear** (integración)
 
+#### Scenario: un alta de administrador rechazada con 409 o 422 no se audita
+
+- **GIVEN** el logging real configurado, leído en el logger raíz
+- **WHEN** un Admin intenta crear un administrador con un email que ya existe (409) y otro con Área y Nivel (422)
+- **THEN** no se emite ninguna línea `admin_role_changed`
+- _Verificación pytest:_ `test_post_users_admin_rejected_with_409_or_422_emits_no_audit_line` (integración; el 409 mata el mutante que mueve el log a un `finally:`. Con `is_admin=true` el único 422 es el de forma, que Pydantic levanta antes del handler: la verificación de coherencia solo corre para un Miembro)
+
 #### Scenario: un par (Área, Nivel) incompleto es 422 nombrando el campo que falta
 
 > **Un eje por escenario, deliberadamente.** Un negativo que violara los dos ejes a la vez sería
