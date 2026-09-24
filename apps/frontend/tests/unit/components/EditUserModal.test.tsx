@@ -231,7 +231,11 @@ describe("EditUserModal — un administrador no se puede asignar", () => {
     });
 
     expect(screen.queryByLabelText("Área")).not.toBeInTheDocument();
-    expect(screen.getByText(/administrador/i)).toBeInTheDocument();
+    // Acotado al texto explicativo: "administrador" aparece también en el
+    // botón "Quitar rol de administrador" de la sección de tipo.
+    expect(
+      screen.getByText(/no se le puede asignar Área, Sub-área ni Nivel/i)
+    ).toBeInTheDocument();
   });
 
   it("test_edit_user_modal_has_no_submit_for_an_administrator_target", () => {
@@ -395,6 +399,194 @@ describe("EditUserModal — reopening re-syncs to the current subject", () => {
       />
     );
     expect(screen.getByLabelText("Área")).toHaveValue("");
+  });
+});
+
+describe("EditUserModal — tipo de usuario (PUT /users/{id}/admin)", () => {
+  const ADMIN_TARGET = { ...EMPTY_SUBJECT, is_admin: true };
+
+  it("test_edit_user_modal_offers_convert_to_admin_for_a_member", () => {
+    renderModal();
+    expect(screen.getByRole("button", { name: "Convertir en administrador" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Quitar rol de administrador" })
+    ).not.toBeInTheDocument();
+  });
+
+  it("test_edit_user_modal_offers_remove_admin_for_an_admin", () => {
+    renderModal({ user: target({ subject: ADMIN_TARGET }) });
+    expect(screen.getByRole("button", { name: "Quitar rol de administrador" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Convertir en administrador" })
+    ).not.toBeInTheDocument();
+    // Reemplaza al texto que decía que cambiar de tipo no estaba disponible.
+    expect(screen.queryByText(/no está disponible todavía/i)).not.toBeInTheDocument();
+    // A un administrador siguen sin ofrecérsele los selectores ni el envío de asignación.
+    expect(screen.queryByLabelText("Área")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Sub-área")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Nivel")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("edit-user-modal-submit-btn")).not.toBeInTheDocument();
+  });
+
+  it("test_edit_user_modal_role_section_shows_even_with_areas_notice", () => {
+    // Cambiar el tipo no necesita el catálogo: un 403 de `GET /areas` no la oculta.
+    renderModal({ areas: [], areasNotice: "No tenés permiso para asignar Área y Nivel." });
+    expect(screen.getByText("No tenés permiso para asignar Área y Nivel.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Convertir en administrador" })).toBeInTheDocument();
+  });
+
+  it("test_edit_user_modal_confirmation_lists_losses_and_cancel_does_not_call", async () => {
+    const user = userEvent.setup();
+    const onSetAdminRole = vi.fn().mockResolvedValue(undefined);
+    const onOpenChange = vi.fn();
+    renderModal({ onSetAdminRole, onOpenChange });
+
+    await user.click(screen.getByRole("button", { name: "Convertir en administrador" }));
+
+    // Elegir la acción NO llama: muestra la confirmación, dentro del mismo modal.
+    expect(onSetAdminRole).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(/Área/);
+    expect(dialog).toHaveTextContent(/Nivel/);
+    expect(dialog).toHaveTextContent(/permisos de plataforma/i);
+    expect(dialog).toHaveTextContent(/compartir/i);
+    expect(dialog).toHaveTextContent(/se cierra su sesión/i);
+    // Los selectores del formulario no conviven con la confirmación.
+    expect(screen.queryByLabelText("Área")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Cancelar" }));
+
+    expect(onSetAdminRole).not.toHaveBeenCalled();
+    // "Cancelar" en la confirmación vuelve al formulario; no cierra el modal.
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("edit-user-modal-role-confirm-btn")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Convertir en administrador" })).toBeInTheDocument();
+  });
+
+  it("test_edit_user_modal_confirm_calls_on_set_admin_role_with_the_opposite_value", async () => {
+    const user = userEvent.setup();
+    const onSetAdminRole = vi.fn().mockResolvedValue(undefined);
+    renderModal({ user: target({ subject: ADMIN_TARGET }), onSetAdminRole });
+
+    await user.click(screen.getByRole("button", { name: "Quitar rol de administrador" }));
+    await user.click(screen.getByTestId("edit-user-modal-role-confirm-btn"));
+
+    await waitFor(() => expect(onSetAdminRole).toHaveBeenCalledTimes(1));
+    expect(onSetAdminRole).toHaveBeenCalledWith("user-1", false);
+  });
+
+  it("test_edit_user_modal_confirm_promotes_a_member_with_true", async () => {
+    // Triangulación del valor opuesto: el sentido inverso.
+    const user = userEvent.setup();
+    const onSetAdminRole = vi.fn().mockResolvedValue(undefined);
+    renderModal({ onSetAdminRole });
+
+    await user.click(screen.getByRole("button", { name: "Convertir en administrador" }));
+    await user.click(screen.getByTestId("edit-user-modal-role-confirm-btn"));
+
+    await waitFor(() => expect(onSetAdminRole).toHaveBeenCalledWith("user-1", true));
+  });
+
+  it("test_edit_user_modal_self_demotion_confirmation_speaks_of_your_own_session", async () => {
+    const user = userEvent.setup();
+    renderModal({ user: target({ subject: ADMIN_TARGET }), isSelf: true });
+
+    await user.click(screen.getByRole("button", { name: "Quitar rol de administrador" }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(/tu sesión/i);
+    expect(dialog).toHaveTextContent(/Área y Nivel/);
+  });
+
+  it("test_edit_user_modal_demoting_another_admin_does_not_speak_of_your_own_session", async () => {
+    const user = userEvent.setup();
+    renderModal({ user: target({ subject: ADMIN_TARGET }) });
+
+    await user.click(screen.getByRole("button", { name: "Quitar rol de administrador" }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).not.toHaveTextContent(/tu sesión/i);
+    expect(dialog).toHaveTextContent(/no va a poder entrar/i);
+  });
+
+  it("test_edit_user_modal_resolved_role_change_closes_the_modal", async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const onSetAdminRole = vi.fn().mockResolvedValue(undefined);
+    renderModal({ onOpenChange, onSetAdminRole });
+
+    await user.click(screen.getByRole("button", { name: "Convertir en administrador" }));
+    await user.click(screen.getByTestId("edit-user-modal-role-confirm-btn"));
+
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+  });
+
+  it("test_edit_user_modal_rejected_role_change_shows_an_alert_and_stays_open", async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const onSetAdminRole = vi
+      .fn()
+      .mockRejectedValue(
+        new Error("No se puede quitar el rol: es el último administrador activo de la organización.")
+      );
+    renderModal({ user: target({ subject: ADMIN_TARGET }), onOpenChange, onSetAdminRole });
+
+    await user.click(screen.getByRole("button", { name: "Quitar rol de administrador" }));
+    await user.click(screen.getByTestId("edit-user-modal-role-confirm-btn"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/último administrador activo/);
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("test_edit_user_modal_role_change_pending_disables_both_buttons", async () => {
+    const user = userEvent.setup();
+    const { promise, resolve } = deferred<void>();
+    const onSetAdminRole = vi.fn().mockReturnValue(promise);
+    renderModal({ onSetAdminRole });
+
+    await user.click(screen.getByRole("button", { name: "Convertir en administrador" }));
+    await user.click(screen.getByTestId("edit-user-modal-role-confirm-btn"));
+
+    const confirm = screen.getByTestId("edit-user-modal-role-confirm-btn");
+    expect(confirm).toBeDisabled();
+    expect(confirm).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Cancelar" })).toBeDisabled();
+
+    resolve();
+    await waitFor(() => expect(onSetAdminRole).toHaveBeenCalledTimes(1));
+  });
+
+  it("test_edit_user_modal_role_change_resolving_after_unmount_touches_nothing", async () => {
+    // "¿Qué pasa si la mutación resuelve con el modal desmontado?" La
+    // autodegradación limpia la sesión, `AuthGuard` desmonta la página y el
+    // modal con ella, y RECIÉN DESPUÉS termina el `await` del handler. Lo que
+    // sigue al `await` (cerrar, `setState`) MUST NOT correr sobre un modal que
+    // ya no está: el efecto de sesión vive en el hook, no acá.
+    const user = userEvent.setup();
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { promise, resolve } = deferred<void>();
+    const onSetAdminRole = vi.fn().mockReturnValue(promise);
+    const onOpenChange = vi.fn();
+    const { unmount } = renderModal({
+      user: target({ subject: ADMIN_TARGET }),
+      isSelf: true,
+      onSetAdminRole,
+      onOpenChange,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Quitar rol de administrador" }));
+    await user.click(screen.getByTestId("edit-user-modal-role-confirm-btn"));
+    expect(onSetAdminRole).toHaveBeenCalledTimes(1);
+
+    unmount();
+    resolve();
+    await promise;
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
   });
 });
 

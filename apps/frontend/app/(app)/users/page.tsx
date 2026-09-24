@@ -5,6 +5,8 @@ import { useUsers } from "@/lib/api/useUsers";
 import { useCreateUser } from "@/lib/api/useCreateUser";
 import { useAreas } from "@/lib/api/useAreas";
 import { useAssignUserSubject } from "@/lib/api/useAssignUserSubject";
+import { useSetAdminRole } from "@/lib/api/useSetAdminRole";
+import { useAuth } from "@/lib/auth/useAuth";
 import { Spinner } from "@/components/atoms/Spinner";
 import { UsersFilterBar } from "@/components/molecules/UsersFilterBar";
 import { NewUserModal } from "@/components/organisms/NewUserModal";
@@ -48,6 +50,13 @@ import type { CreateUserFormInput, UserRecord, AssignSubjectTarget } from "@/typ
  * per-row action slot Figma's frames draw. `onAssignSubject` is injected the
  * same way `NewUserModal.onCreateUser` already is, backed by
  * `useAssignUserSubject`.
+ *
+ * `onSetAdminRole` (asignar-rol-administrador, D6) is wired the same way,
+ * backed by `useSetAdminRole` (`PUT /users/{id}/admin`): the modal's "Tipo de
+ * usuario" section promotes or removes the admin role, and `isSelf` comes from
+ * `claims.sub` so the modal can warn that the actor's OWN session closes. The
+ * self-demotion `authStore.clear()` lives in the hook's `onSuccess`, not here:
+ * it must survive this page unmounting.
  *
  * `responsible`/"Responsable" (the mock-only field the ORIGINAL D-i page
  * rendered) is REMOVED, not kept fed by mock data next to the now-real
@@ -110,6 +119,8 @@ function UsersPageContent() {
   const areasQuery = useAreas();
   const createUserMutation = useCreateUser();
   const assignSubjectMutation = useAssignUserSubject();
+  const setAdminRoleMutation = useSetAdminRole();
+  const { claims } = useAuth();
 
   const [subjectFilter, setSubjectFilter] = useState<SubjectFilterValue>("all");
   const [page, setPage] = useState(1);
@@ -201,6 +212,31 @@ function UsersPageContent() {
     }
   }
 
+  /**
+   * Wraps `useSetAdminRole`'s mutation — same idiom as `handleAssignSubject`.
+   * Maps by STATUS only: the backend sanitizes every problem `detail` to a
+   * generic string (409 → "Conflict."), so its text never reaches the user.
+   */
+  async function handleSetAdminRole(userId: string, isAdmin: boolean) {
+    try {
+      await setAdminRoleMutation.mutateAsync({ userId, isAdmin });
+    } catch (err) {
+      const status = (err as { status?: number } | null)?.status;
+      if (status === 409) {
+        throw new Error(
+          "No se puede quitar el rol: es el último administrador activo de la organización."
+        );
+      }
+      if (status === 403) {
+        throw new Error("No tenés permisos para cambiar el tipo de usuario.");
+      }
+      if (status === 404) {
+        throw new Error("Este usuario ya no existe. Actualizá la lista.");
+      }
+      throw new Error("No se pudo cambiar el tipo de usuario. Intentá de nuevo.");
+    }
+  }
+
   const forbidden = isError && (error as { status?: number } | null)?.status === 403;
 
   // El catalogo de Areas se gatea con `asignar_area_subarea_nivel` y el alta con
@@ -280,6 +316,8 @@ function UsersPageContent() {
           areas={areasQuery.data ?? []}
           areasNotice={areasNotice}
           onAssignSubject={handleAssignSubject}
+          onSetAdminRole={handleSetAdminRole}
+          isSelf={claims?.sub === editingUser.id}
         />
       )}
     </main>

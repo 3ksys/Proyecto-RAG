@@ -33,12 +33,14 @@ vi.mock("@/lib/api/useUsers", () => ({ useUsers: vi.fn() }));
 vi.mock("@/lib/api/useCreateUser", () => ({ useCreateUser: vi.fn() }));
 vi.mock("@/lib/api/useAreas", () => ({ useAreas: vi.fn() }));
 vi.mock("@/lib/api/useAssignUserSubject", () => ({ useAssignUserSubject: vi.fn() }));
+vi.mock("@/lib/api/useSetAdminRole", () => ({ useSetAdminRole: vi.fn() }));
 
 import UsersPage from "@/app/(app)/users/page";
 import { useUsers } from "@/lib/api/useUsers";
 import { useCreateUser } from "@/lib/api/useCreateUser";
 import { useAreas } from "@/lib/api/useAreas";
 import { useAssignUserSubject } from "@/lib/api/useAssignUserSubject";
+import { useSetAdminRole } from "@/lib/api/useSetAdminRole";
 import { authStore } from "@/stores/authStore";
 import type { Area, Claims, UserSubject } from "@/types/api";
 import type { UserRecord } from "@/types/users";
@@ -70,6 +72,7 @@ const mockUseUsers = vi.mocked(useUsers);
 const mockUseCreateUser = vi.mocked(useCreateUser);
 const mockUseAreas = vi.mocked(useAreas);
 const mockUseAssignUserSubject = vi.mocked(useAssignUserSubject);
+const mockUseSetAdminRole = vi.mocked(useSetAdminRole);
 
 /** El catalogo REAL de `GET /areas` — nunca derivado de la lista de usuarios. */
 const AREAS: Area[] = [
@@ -129,6 +132,7 @@ function setupMocks(overrides?: {
   areas?: Area[];
   areasErrorStatus?: number;
   assignSubjectMutate?: ReturnType<typeof vi.fn>;
+  setAdminRoleMutate?: ReturnType<typeof vi.fn>;
 }) {
   mockUseUsers.mockReturnValue({
     data: overrides?.isError ? undefined : overrides?.users ?? buildUsers(),
@@ -154,6 +158,11 @@ function setupMocks(overrides?: {
     mutateAsync: overrides?.assignSubjectMutate ?? vi.fn().mockResolvedValue(undefined),
     isPending: false,
   } as unknown as ReturnType<typeof useAssignUserSubject>);
+
+  mockUseSetAdminRole.mockReturnValue({
+    mutateAsync: overrides?.setAdminRoleMutate ?? vi.fn().mockResolvedValue(undefined),
+    isPending: false,
+  } as unknown as ReturnType<typeof useSetAdminRole>);
 }
 
 const BASE_CLAIMS: Claims = { sub: "u-1", org_id: "org-1", jti: "jti-1", exp: 9999999999 };
@@ -197,6 +206,7 @@ describe("UsersPage — only the Admin subject enters", () => {
     expect(mockUseAreas).not.toHaveBeenCalled();
     expect(mockUseCreateUser).not.toHaveBeenCalled();
     expect(mockUseAssignUserSubject).not.toHaveBeenCalled();
+    expect(mockUseSetAdminRole).not.toHaveBeenCalled();
   });
 });
 
@@ -545,5 +555,90 @@ describe("UsersPage — Asignar acceso wired to PATCH /users/{id} (PR3b unidad 5
 
     expect(screen.queryByRole("heading", { name: "Asignar acceso" })).not.toBeInTheDocument();
     expect(mutateAsync).not.toHaveBeenCalled();
+  });
+});
+
+describe("UsersPage — Tipo de usuario wired to PUT /users/{id}/admin", () => {
+  async function openAndConfirmRemoveAdminOnSofia(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Sofía Ramírez" }));
+    await user.click(screen.getByRole("button", { name: "Quitar rol de administrador" }));
+    await user.click(screen.getByTestId("edit-user-modal-role-confirm-btn"));
+  }
+
+  it("test_users_page_maps_409_on_admin_role_to_the_last_admin_message", async () => {
+    // El `detail` del backend es genérico ("Conflict."): el mensaje sale del
+    // STATUS, nunca del texto de la respuesta.
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockRejectedValue({ status: 409, detail: "Conflict." });
+    setupMocks({ users: buildUsers(), setAdminRoleMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await openAndConfirmRemoveAdminOnSofia(user);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "No se puede quitar el rol: es el último administrador activo de la organización."
+    );
+    expect(mutateAsync).toHaveBeenCalledWith({ userId: "user-1", isAdmin: false });
+    // El modal sigue abierto.
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it.each([
+    [403, /no tenés permisos para cambiar el tipo de usuario/i],
+    [404, /este usuario ya no existe/i],
+    [500, /no se pudo cambiar el tipo de usuario/i],
+  ])(
+    "test_users_page_maps_%i_on_admin_role_to_its_own_message",
+    async (status, message) => {
+      const user = userEvent.setup();
+      const mutateAsync = vi.fn().mockRejectedValue({ status });
+      setupMocks({ users: buildUsers(), setAdminRoleMutate: mutateAsync });
+      render(<UsersPage />);
+
+      await openAndConfirmRemoveAdminOnSofia(user);
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(message);
+      expect(alert).not.toHaveTextContent(/último administrador activo/);
+    }
+  );
+
+  it("test_users_page_promotes_a_member_through_use_set_admin_role", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockResolvedValue(undefined);
+    setupMocks({ users: buildUsers(), setAdminRoleMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Martín Gómez" }));
+    await user.click(screen.getByRole("button", { name: "Convertir en administrador" }));
+    await user.click(screen.getByTestId("edit-user-modal-role-confirm-btn"));
+
+    expect(mutateAsync).toHaveBeenCalledWith({ userId: "user-2", isAdmin: true });
+    // Éxito: el modal se cierra.
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("test_users_page_marks_the_signed_in_admin_row_as_self_from_claims_sub", async () => {
+    // `isSelf` sale de `claims.sub`: abrir la fila propia muestra el texto de
+    // la autodegradación; abrir la de otro Admin, no.
+    const user = userEvent.setup();
+    signInAs({ ...BASE_CLAIMS, sub: "user-1", is_admin: true });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Sofía Ramírez" }));
+    await user.click(screen.getByRole("button", { name: "Quitar rol de administrador" }));
+
+    expect(screen.getByRole("dialog")).toHaveTextContent(/tu sesión/i);
+  });
+
+  it("test_users_page_another_admin_row_is_not_self", async () => {
+    const user = userEvent.setup();
+    // BASE_CLAIMS.sub es "u-1", no "user-1".
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Sofía Ramírez" }));
+    await user.click(screen.getByRole("button", { name: "Quitar rol de administrador" }));
+
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(/tu sesión/i);
   });
 });

@@ -137,14 +137,14 @@ Spec: `api-endpoints §put-users-admin-cambia-el-tipo-de-sujeto`, `§post-users-
       `..._demoting_another_user_does_not_clear_the_session` (invalida `["users"]`). `onSuccess`
       **a nivel hook**, nunca por llamada. Comentario de `useAssignUserSubject.test.ts:22`.
       *Commit*: `feat(usuarios): hook useSetAdminRole y texto de confirmación`
-- [ ] 2.3 RED→GREEN `EditUserModal.tsx` (props `onSetAdminRole`, `isSelf`; `view: "form"|"confirm"`;
+- [x] 2.3 RED→GREEN `EditUserModal.tsx` (props `onSetAdminRole`, `isSelf`; `view: "form"|"confirm"`;
       sección fuera de la rama del catálogo; botón nuevo sin `edit-user-modal-submit-btn`):
       `test_edit_user_modal_offers_convert_to_admin_for_a_member`, `..._offers_remove_admin_for_an_admin`,
       `..._role_section_shows_even_with_areas_notice`, `..._confirmation_lists_losses_and_cancel_does_not_call`,
       `..._confirm_calls_on_set_admin_role_with_the_opposite_value`. Acotar `:234` de
       `test_edit_user_modal_explains_why_instead_of_offering_the_three_fields` al texto explicativo.
       Reescribir docstring `:30-32` y `:129`, y el texto `:166-167`.
-- [ ] 2.4 RED→GREEN `app/(app)/users/page.tsx`: `handleSetAdminRole` (409, 403, 404, genérico) e
+- [x] 2.4 RED→GREEN `app/(app)/users/page.tsx`: `handleSetAdminRole` (409, 403, 404, genérico) e
       `isSelf` desde `claims.sub`; `test_users_page_maps_409_on_admin_role_to_the_last_admin_message`
       con claims de sujeto Admin. *Commit*: `feat(usuarios): asignar y quitar el rol de administrador desde Usuarios`
 

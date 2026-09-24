@@ -51,7 +51,7 @@ const PROMOTE: AdminRoleChangeText = {
     "Gana toda la administración de la organización.",
     "Se cierra su sesión: va a tener que volver a iniciarla.",
   ],
-  confirmLabel: "Convertir en administrador",
+  confirmLabel: "Sí, convertir en administrador",
 };
 
 const DEMOTE_OTHER: AdminRoleChangeText = {
@@ -61,7 +61,7 @@ const DEMOTE_OTHER: AdminRoleChangeText = {
     "No va a poder entrar a la aplicación hasta que se le asigne Área y Nivel.",
     "Se cierra su sesión.",
   ],
-  confirmLabel: "Quitar rol de administrador",
+  confirmLabel: "Sí, quitar el rol",
 };
 
 const DEMOTE_SELF: AdminRoleChangeText = {
@@ -71,7 +71,7 @@ const DEMOTE_SELF: AdminRoleChangeText = {
     "No vas a poder volver a entrar hasta que otro administrador te asigne Área y Nivel.",
     "No vas a volver a ver esta pantalla.",
   ],
-  confirmLabel: "Quitarme el rol",
+  confirmLabel: "Sí, quitarme el rol",
 };
 
 export function adminRoleChangeText({ makeAdmin, isSelf }: AdminRoleChangeInput): AdminRoleChangeText {
