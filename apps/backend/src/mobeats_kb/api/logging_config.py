@@ -48,6 +48,10 @@ def configure_logging(level: str | None = None) -> None:
     Args:
         level: nombre de nivel (`"INFO"`, `"WARNING"`, ...). `None` → `"INFO"`.
 
+    La auditoría del rol de administrador (`admin_role_changed`, logger
+    `mobeats_kb.audit`) se emite en INFO: con `level` en WARNING o más se pierde
+    sin aviso. Ver `docs/setup/auth-access.md` §5.
+
     Invocarla más de una vez en el mismo proceso NO agrega un segundo handler
     ni duplica líneas — el guard `_LOG_CONFIGURED` + `_LOCK` espeja el patrón
     de idempotencia de `configure_otel` (`api/telemetry.py:42-43`).

@@ -146,6 +146,44 @@ UI/API para el caso "org sin ningún admin todavía").
 
 ## 5. Cambiar el rol de un usuario / revocar acceso
 
+> **Dar o quitar el rol de administrador ya tiene endpoint** (cambio `asignar-rol-administrador`):
+> `PUT /users/{user_id}/admin` con `{"is_admin": true|false}`, solo para el sujeto Admin, con guarda
+> del último Admin activo (409) y cierre de la sesión del objetivo. En la UI es la sección "Rol" del
+> modal de Usuarios. Lo que sigue sobre `role_grants` es anterior a que esa tabla se retirara (PR2b,
+> 2b.4) y queda como contexto histórico.
+
+### Auditoría del cambio de rol de administrador
+
+Cada cambio **confirmado** del tipo de sujeto deja exactamente una línea en el logger
+`mobeats_kb.audit`, nivel `INFO`, emitida **después del commit**: por `PUT /users/{user_id}/admin`
+(`via=put_admin_role`) y por el alta de un administrador con `POST /users` (`via=post_users`). Un
+409, un 422, un no-op y el alta de un Miembro **no** la emiten.
+
+Forma (una línea, `key=value` separados por espacio, sobre el formato raíz
+`%(asctime)s %(levelname)s %(name)s %(message)s`):
+
+```text
+2026-09-24 12:00:00,000 INFO mobeats_kb.audit admin_role_changed: org_id=<uuid> actor_id=<uuid> target_id=<uuid> before_is_admin=false after_is_admin=true before_level_id=<uuid> before_subarea_id=none via=put_admin_role
+```
+
+| Campo | Valores |
+|---|---|
+| `org_id` | Organización del actor (la misma del objetivo: RLS) |
+| `actor_id` | `users.id` de quien hizo el cambio |
+| `target_id` | `users.id` del usuario cambiado (o creado) |
+| `before_is_admin` | `true` / `false`; `absent` en el alta, donde no había "antes" |
+| `after_is_admin` | `true` / `false` |
+| `before_level_id`, `before_subarea_id` | Lo que el objetivo tenía y perdió al promoverse; `none` si no tenía |
+| `via` | `put_admin_role` o `post_users` |
+
+Solo identificadores: nunca email ni nombre. Para filtrarla, `grep 'mobeats_kb.audit admin_role_changed:'`.
+
+> **Depende de `LOG_LEVEL=INFO`** (el default). Con `WARNING` o más, la línea se descarta sin aviso y
+> no queda ningún otro rastro de quién dio o quitó el rol: no hay tabla de auditoría (no-goal
+> declarado del cambio). El bootstrap por CLI (`scripts/bootstrap_admin.py`) **no** emite esta línea.
+
+### Revocar acceso y otros cambios
+
 **No hay endpoint todavía** para modificar el rol de un usuario existente ni para
 suspenderlo — es un hueco conocido, análogo al "relevamiento de roles" que ya figuraba
 pendiente en la versión Cognito de este doc (§7). Hoy se hace por SQL directo contra

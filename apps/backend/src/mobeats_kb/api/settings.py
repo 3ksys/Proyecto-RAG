@@ -577,6 +577,11 @@ class Settings(BaseSettings):
     # con el default de `arq` y de `uvicorn`, así los tres namespaces se
     # comportan igual sin configuración adicional. Sin alias explícito: env var
     # derivada del nombre de campo, `LOG_LEVEL`.
+    #
+    # AUDITORIA: la linea `admin_role_changed` (logger `mobeats_kb.audit`) se
+    # emite en INFO. Subir `LOG_LEVEL` a WARNING o mas la apaga en silencio, y es
+    # el unico rastro de quien dio o quito el rol de administrador. Formato en
+    # `docs/setup/auth-access.md` §5.
     log_level: str = "INFO"
 
     # --- Object storage / S3 (B3.5) ----------------------------------------- #
