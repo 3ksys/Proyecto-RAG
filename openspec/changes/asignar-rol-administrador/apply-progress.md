@@ -189,3 +189,71 @@ executed only if it reported at least one assertion. Every run included the cros
 - Remove the `mountedRef` check after the `await` in `handleConfirmRoleChange`.
 - Drop `!isAdmin &&` from the hook's self-clear condition (killed by the no-op self-promotion test).
 - Map 409 from `detail` instead of status (killed by the 409 test: `detail` is `"Conflict."`).
+
+## Lote de limpieza post-4R
+
+Fixes for the 11 `info` rows of `reviews/ledger.md` (0 severe; no refuter, no correction
+transaction). Branch `feat/asignar-rol-administrador`, from `83acc3e`. One commit per unit.
+
+### Commits
+
+| Ledger row(s) | Commit | What |
+|---|---|---|
+| RESILIENCE-002 + RELIABILITY-002 | `6b37d40` | `user_id: uuid.UUID` on `PATCH /users/{user_id}` and `PUT /users/{user_id}/admin`; SQL still receives `str(user_id)`. OpenAPI 422 descriptions + api-endpoints delta (PUT table row, PUT scenario, PATCH requirement now **MODIFIED**, copied whole) |
+| RESILIENCE-001 | `c48c778` | `FOR UPDATE` on `_SELECT_USER_SQL` (its only reader is the PATCH, so no variant was needed). Delta: PATCH paragraph + scenario. design.md Riesgos and tasks.md "Deuda declarada" marked closed |
+| RESILIENCE-003 | `12563c5` | `bootstrap_admin.py` UPDATE sets `level_id = NULL, subarea_id = NULL`; WHERE widened to `(is_admin IS DISTINCT FROM true OR subarea_id IS NOT NULL)`. Comment rewritten. identity-provisioning delta: paragraph + scenario |
+| RELIABILITY-001 | `5e854e0` | Integration test: Admin alta rejected with 409 and 422 emits no `admin_role_changed`. Delta scenario added |
+| READABILITY-002 | `ed64d7e` | `users.py` comment: the guarantee is scoped to the PATCH and names `_UPDATE_ADMIN_ROLE_SQL` / `PUT /users/{user_id}/admin` as the only type writer |
+| READABILITY-003 | `0dfc070` | Notes in `settings.py` (`log_level`) and `logging_config.py`; new section "Auditoría del cambio de rol de administrador" in `docs/setup/auth-access.md` §5 (format, fields, INFO dependency) |
+| READABILITY-005 | `52d7742` | `test_require_dependency.py`: "uncheckable" -> "could be unticked" (same line count) |
+| READABILITY-004 | `6e9ac64` | `adminRoleChangeText` takes `targetStatus` + `targetHasLevel`; `AssignSubjectTarget.status`; page passes it; delta requirement + scenario |
+| READABILITY-001 | `d680f4e` | `EditUserModal.tsx` header: PATCH is the subject-assignment endpoint; the type changes through `PUT /users/{id}/admin` |
+| (line-citation drift) | `9f5f134` | `openspec/specs/api-endpoints/spec.md` `test_users_router.py:242` -> `:243` (the new `import pytest`); frontend-app-shell delta `EditUserModal.test.tsx:228-235` -> `:229`; `NewAreaSourceModal.tsx` `settings.py:765` -> `:896` (was already stale at `:891` before this batch) |
+
+### Reds seen (test -> failure before the fix)
+
+| Test | Red before the fix |
+|---|---|
+| `test_put_admin_role_malformed_user_id_returns_422_without_touching_the_database` (3 params) | `AssertionError: Expected 422, got 500` x3 (sessionmaker that must not open) |
+| `test_patch_users_malformed_user_id_returns_422_without_touching_the_database` (3 params) | `AssertionError: Expected 422, got 500` x3 |
+| `test_patch_users_concurrent_with_a_promotion_answers_422_not_500` | `Expected 422, got 500`; log shows `CheckViolationError ... users_subject_shape`. Re-confirmed with the final test body by mutation: `FOR UPDATE` removed (cp backup, hash `23069363...` -> `dbaaa9e2...` -> restored `23069363...`) -> same 500 |
+| `test_bootstrap_cli_promotes_an_existing_member_with_a_level_clearing_the_subject` | `returncode != 0`, stderr `users_subject_shape` |
+| `test_post_users_admin_rejected_with_409_or_422_emits_no_audit_line` | Born green (no behaviour change). Mutant "log in `finally:`" applied (cp backup, hash `23069363...` -> `1cd170d9...`): killed by assertion `a rejected alta MUST NOT leave an admin_role_changed line`; `test_post_users_admin_emits_the_audit_line_and_member_does_not` PASSED under the mutant (it survived before). Restored, hash `23069363...` |
+| 3 new `adminRoleChange.test.ts` variants | `AssertionError: expected '¿Convertir en administrador? Pierde s…' to match /no pierde ninguna asignación/i` (and `/nunca inició sesión/i` x2). The member-with-Level test was born green (characterizes the unchanged text) |
+| `test_edit_user_modal_promote_confirmation_depends_on_the_target` | `toHaveTextContent(/nunca inició sesión/i)` failed: the modal did not pass `status` |
+
+### Focused runs (final)
+
+- Backend (`--no-cov`, `KB_REQUIRE_INTEGRATION=1`, memory-ceiling files excluded):
+  `test_users_router.py test_admin_role_route.py test_require_dependency.py test_users_admin_role.py
+  test_users_subject_assignment.py test_bootstrap_admin_cli.py` -> 113 passed, 0 skipped, rc=0. Also
+  `test_dsn_special_characters.py test_reset_dev_guards.py` (other bootstrap callers) -> 39 passed;
+  `-k bootstrap` over `test_identity_provisioning.py` -> green; `tests/unit/observability` -> green.
+- Frontend (vitest from `C:\` uppercase via `cmd /c`): `adminRoleChange EditUserModal users-page
+  useSetAdminRole useAssignUserSubject usersWireContract` + 5 guards -> 11 files / 11 reported, 136
+  passed, rc=0.
+- Static: `ruff check .` OK, `ruff format --check .` 449 formatted, `mypy src` 0 issues,
+  `lint-imports` 3 kept; `npm run typecheck` rc=0, `npm run lint` no warnings.
+- Full suite and mutation NOT run here (next step, per the brief).
+
+### Contradictions with the brief, and decisions
+
+1. **"El 422 (coherencia) del alta con `is_admin=true`" does not exist.** With `is_admin=true` the
+   handler never runs `_verified_subject`; the only 422 is the SHAPE one (Admin + Area/Level), raised
+   by Pydantic before the handler. The test covers that 422 anyway, but only the 409 can kill the
+   `finally:` mutant. Stated in the test docstring and the delta scenario.
+2. **The handler masks the detail of an `HTTPException(422)`** (`"detail":"HTTP Error"`), so the
+   concurrency test could not assert "administrator" in the body. It uses a control instead: the same
+   body on an uncontended Member returns 200, which ties the 422 to the admin branch. Pre-existing:
+   the PATCH main-spec scenario says "422 con la causa nombrada", which the wire does not show.
+3. **`_SELECT_USER_SQL` has one reader (the PATCH)**, so `FOR UPDATE` went on it directly instead of
+   a variant; the comment says a future non-writing reader must use an unlocked variant.
+4. **The api-endpoints delta listed the PATCH requirement under "Sin cambios, a propósito".** It is
+   now MODIFIED (copied whole from `openspec/specs/api-endpoints/spec.md:1033-1173`) with the UUID and
+   concurrency clauses.
+5. **No existing logging/users runbook in `docs/`**; `docs/setup/auth-access.md` is the users doc, so
+   the audit format went there (§5), with a note that its `role_grants` text predates 2b.4. No new file.
+6. **Extension beyond the brief (READABILITY-004):** demoting a `pending` Admin also claimed "Se cierra
+   su sesión"; the same session rule now applies there (own test + delta line).
+7. **Bootstrap does not bump `tokens_valid_from`** nor emit the audit line when promoting an existing
+   Member. Not asked; documented in `auth-access.md` ("no emite esta línea").
