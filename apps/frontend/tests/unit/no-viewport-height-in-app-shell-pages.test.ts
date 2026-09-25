@@ -5,11 +5,15 @@
  * arithmetic, not styling taste. The `(app)` shell (`app/(app)/layout.tsx`) is:
  *
  *   div.flex.h-screen                       <- exactly 100vh, never scrolls
- *   └── div.flex-1.flex-col.px-6.pt-4
- *       ├── AppTopBarClient (h-[54px])
- *       └── main.flex-1.overflow-y-auto     <- scroll container, shared by EVERY route
+ *   └── div.flex-1.flex-col.pt-4
+ *       ├── div.px-6 > AppTopBarClient (h-[54px])
+ *       └── main.flex-1.overflow-y-auto.px-6  <- scroll container, shared by EVERY route
  *
- * so `main`'s used height is `100vh - 16px (pt-4) - 54px (topbar)` = `100vh - 70px`.
+ * (The 24px side gutter lives ON `main`, not on its container, so the scrollbar sits
+ * against the window edge; the topbar carries its own `px-6`. Horizontal padding does
+ * not change the height arithmetic below.)
+ *
+ * So `main`'s used height is `100vh - 16px (pt-4) - 54px (topbar)` = `100vh - 70px`.
  * A page that then declares `min-h-screen` (`min-height: 100vh`) is unconditionally
  * TALLER than the box it lives in, so `main` always overflows and always paints a
  * scrollbar. The chat routes additionally run their own inner `overflow-y-auto`
@@ -26,8 +30,9 @@
  * WHAT THIS PROVES, AND WHAT IT DOES NOT. jsdom has no layout engine: it resolves no
  * used heights, no overflow, and no scrollbars. This guard therefore asserts the CLASS
  * that produces the overflow, not the rendered geometry. It CANNOT prove "the page
- * shows exactly one scrollbar" — that needs a real browser (e.g. a Playwright check
- * that `main.scrollHeight <= main.clientHeight`). What it does do is pin the specific
+ * shows exactly one scrollbar" — that needs a real browser, and for the chat routes it
+ * has one: `tests/e2e/chat-single-scroller.spec.ts` measures the document, `main` and
+ * the transcript. What it does do is pin the specific
  * declaration that produced two scrollbars, so reintroducing it fails here instead of
  * in a user's browser. Read it as a declaration guard, not as geometric verification.
  *
