@@ -21,8 +21,10 @@ compositor MUST quedar **fuera** de la transcripción, siempre visible debajo de
 encabezado de la página (selector de colección) MUST quedar fijo arriba. **Ni el documento ni el
 `<main>` del shell** MUST desbordar ni moverse en esas rutas. El documento se nombra aparte porque es
 lo que se movía: un descendiente `sr-only` (posición absoluta sin ancestro posicionado) escapaba del
-scroller y estiraba el documento, y `scrollIntoView` lo desplazaba con el `<main>` quieto. La
-transcripción MUST ser un ancestro posicionado (`relative`) para contener esos descendientes.
+scroller y estiraba el documento, y `scrollIntoView` lo desplazaba con el `<main>` quieto. Con el
+compositor fuera de la transcripción ese descendiente ya no está adentro; la transcripción lleva
+`relative` como defensa (contiene cualquier `sr-only` futuro), no como requisito verificable: la
+mutación que lo quita sobrevive porque hoy no hay nada que contener.
 
 **Bajar al final no mueve ancestros.** Cuando la historia crece o cambia el estado pendiente, la
 transcripción MUST desplazarse a su final desplazando **sólo** la transcripción. MUST NOT usarse un
