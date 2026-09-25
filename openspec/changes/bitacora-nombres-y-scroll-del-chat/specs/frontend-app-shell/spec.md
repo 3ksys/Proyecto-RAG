@@ -18,13 +18,16 @@ que el `<main>` es "el único scroller". Las rutas de chat ya lo contradecían (
 En `/chat` y `/chat/[conversationId]` MUST existir **un solo** elemento que scrollea: la
 **transcripción** de `ChatPanel` (mensajes, estados de carga y error, y el ancla del final). El
 compositor MUST quedar **fuera** de la transcripción, siempre visible debajo de ella, y el
-encabezado de la página (selector de colección) MUST quedar fijo arriba. El `<main>` del shell MUST
-NOT desbordar ni moverse en esas rutas.
+encabezado de la página (selector de colección) MUST quedar fijo arriba. **Ni el documento ni el
+`<main>` del shell** MUST desbordar ni moverse en esas rutas. El documento se nombra aparte porque es
+lo que se movía: un descendiente `sr-only` (posición absoluta sin ancestro posicionado) escapaba del
+scroller y estiraba el documento, y `scrollIntoView` lo desplazaba con el `<main>` quieto. La
+transcripción MUST ser un ancestro posicionado (`relative`) para contener esos descendientes.
 
 **Bajar al final no mueve ancestros.** Cuando la historia crece o cambia el estado pendiente, la
 transcripción MUST desplazarse a su final desplazando **sólo** la transcripción. MUST NOT usarse un
 mecanismo que desplace todos los ancestros desplazables (`scrollIntoView`), que es el que movía el
-`<main>` y hacía "bajar la página y perder el chat". Si la transcripción ya no está montada cuando
+documento y hacía "bajar la página y perder el chat". Si la transcripción ya no está montada cuando
 llega la respuesta, MUST NOT desplazarse nada.
 
 `ProjectAssistantPanel` MUST seguir el mismo modelo, y su contenido MUST quedar centrado cuando cabe
@@ -34,10 +37,11 @@ y **empezar desde arriba** cuando desborda (sin cortar el inicio).
 
 - **GIVEN** `/chat` en un navegador real con el backend mockeado y varias respuestas largas
 - **WHEN** se envía la última pregunta y llega su respuesta
-- **THEN** en el `<main>` del shell `scrollHeight <= clientHeight` y `scrollTop === 0`
+- **THEN** en el documento `scrollHeight <= clientHeight` y `window.scrollY === 0`
+- **AND** en el `<main>` del shell `scrollHeight <= clientHeight` y `scrollTop === 0`
 - **AND** la transcripción tiene `scrollHeight > clientHeight` y quedó en su final
 - **AND** el compositor está dentro del viewport
-- _Verificación Playwright:_ `test_chat_has_a_single_scroller_and_the_main_never_moves` — **a crear** (`tests/e2e/chat-single-scroller.spec.ts`; MUST verse rojo contra el código anterior al cambio)
+- _Verificación Playwright:_ `test_chat_has_a_single_scroller_and_the_main_never_moves` (`tests/e2e/chat-single-scroller.spec.ts`; MUST verse rojo contra el código anterior al cambio)
 
 #### Scenario: bajar al final desplaza la transcripción, no con scrollIntoView
 
@@ -82,7 +86,7 @@ ninguna unidad derivada de `100vh` en una pantalla bajo `app/(app)/`, y el guard
 `no-viewport-height-in-app-shell-pages` MUST seguir verde.
 
 **Excepción: páginas acotadas.** Una página que se acota al alto del `<main>` con `h-full` (hoy
-`/chat` y `/chat/[conversationId]`) MUST tener **un único** scroller interno, y el `<main>` MUST NOT
+`/chat` y `/chat/[conversationId]`) MUST tener **un único** scroller interno, y ni el documento ni el `<main>` MUST
 desbordar en ella (`el-chat-tiene-un-solo-scroller`). Nunca hay dos scrollers verticales a la vez.
 (Previously: *"el `<main>` del shell sigue siendo **el único scroller**"*, que las rutas de chat ya
 contradecían con su transcripción propia.)
@@ -153,6 +157,6 @@ contarse.
 #### Scenario: una página acotada no hace desbordar el main
 
 - **GIVEN** `/chat` con más contenido que el alto disponible, en un navegador real
-- **WHEN** se mide el `<main>` del shell
-- **THEN** no desborda y el único scroller vertical es la transcripción
+- **WHEN** se miden el documento y el `<main>` del shell
+- **THEN** ninguno desborda y el único scroller vertical es la transcripción
 - _Verificación Playwright:_ comparte propiedad con `test_chat_has_a_single_scroller_and_the_main_never_moves`
