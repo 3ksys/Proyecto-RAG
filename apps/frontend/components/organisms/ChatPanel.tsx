@@ -307,7 +307,19 @@ export function ChatPanel({
 }: ChatPanelProps) {
   const [history, setHistory] = useState<ChatMessage[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  // frontend-app-shell §el-chat-tiene-un-solo-scroller: the transcript is the ONLY
+  // element that scrolls, and scrolling it to its end moves nothing else.
+  const transcriptRef = useRef<HTMLDivElement>(null);
+  // TanStack's hook-level `onSuccess` lives in the mutation, not in this
+  // component, so it still fires when the answer lands after the user left the
+  // chat. Read there to do nothing for a panel that is gone.
+  const isMountedRef = useRef(false);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Fase 7 (WU-7b) — one drawer for every message (design.md Decisión 4), and feedback
   // with the same lifetime as history (design.md Decisión 7).
@@ -542,6 +554,10 @@ export function ChatPanel({
 
   const { mutate, isPending, error } = useQueryKnowledge({
     onSuccess(data, variables) {
+      // Unmounted: no state to update, nothing to scroll, and no adoption to
+      // announce — the page that would act on it is gone too (its own handler
+      // bails on the same condition).
+      if (!isMountedRef.current) return;
       if (pendingQuestion) {
         setHistory((prev) => [
           ...prev,
@@ -593,9 +609,14 @@ export function ChatPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [error]);
 
-  // Scroll to bottom when history grows or while pending
+  // Scroll the transcript to its end when history grows or while pending.
+  // `Element.scrollTo` on the transcript, NEVER `scrollIntoView`: the latter
+  // scrolls EVERY scrollable ancestor, and it is what moved the page and lost
+  // the chat. Smooth, as before. Unmounted, the effect does not run and the ref
+  // is null.
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    const transcript = transcriptRef.current;
+    transcript?.scrollTo({ top: transcript.scrollHeight, behavior: "smooth" });
   }, [history, isPending]);
 
   // Transcript phase — DERIVED, not stored (design.md Decision 3): gates the
@@ -649,142 +670,153 @@ export function ChatPanel({
 
   const openMessage = history.find((m) => m.id === openSourcesForMessageId) ?? null;
 
+  // Bounded to its parent (`h-full min-h-0`): the transcript takes the remaining
+  // height and scrolls, the composer sits below it and never scrolls away.
+  // `relative` on the transcript is load-bearing: it makes the transcript the
+  // containing block of every `sr-only` (`position: absolute`) descendant.
+  // Without it such an element escapes the scroll clip and stretches the
+  // DOCUMENT to the transcript's full height — measured, 2934px in a 720px
+  // window from the composer's label alone.
   return (
-    <div className="flex flex-col gap-4">
-      {/* Loading phase (history-loading-phase-suppresses-empty-state, figma-conversation-
-          domain slice b): the initial server-loaded history fetch is in flight. Shows the
-          same Spinner atom as "Procesando" (still at most one role="status" total —
-          isPending and isHistoryLoading are mutually exclusive by construction, see
-          deriveQueryPhase), suppressing EmptyQueryState so it never flashes before the
-          real history (or its absence) is known. */}
-      {queryPhase === "loading" && (
-        <div className="flex items-center gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
-          <Spinner label="Cargando conversación..." />
-          <span className="text-xs text-muted-foreground">Cargando…</span>
-        </div>
-      )}
+    <div className="flex h-full min-h-0 flex-col gap-4">
+      <div
+        ref={transcriptRef}
+        data-testid="chat-transcript"
+        className="relative flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto"
+      >
+        {/* Loading phase (history-loading-phase-suppresses-empty-state, figma-conversation-
+            domain slice b): the initial server-loaded history fetch is in flight. Shows the
+            same Spinner atom as "Procesando" (still at most one role="status" total —
+            isPending and isHistoryLoading are mutually exclusive by construction, see
+            deriveQueryPhase), suppressing EmptyQueryState so it never flashes before the
+            real history (or its absence) is known. */}
+        {queryPhase === "loading" && (
+          <div className="flex items-center gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
+            <Spinner label="Cargando conversación..." />
+            <span className="text-xs text-muted-foreground">Cargando…</span>
+          </div>
+        )}
 
-      {/* Empty phase — EmptyQueryState (Fase 5/WU-6), mounted here (Fase 7/WU-7b) */}
-      {queryPhase === "empty" && <EmptyQueryState onSubmit={handleSubmit} />}
+        {/* Empty phase — EmptyQueryState (Fase 5/WU-6), mounted here (Fase 7/WU-7b) */}
+        {queryPhase === "empty" && <EmptyQueryState onSubmit={handleSubmit} />}
 
-      {/* RESI-001 — the history/scope fetch failed and no history is known yet.
-          Deliberately NOT EmptyQueryState: its suggestion chips call `onSubmit`
-          directly, which would submit with `effectiveScopeKind` silently
-          defaulted to "general" while the conversation's real scope is still
-          unknown. This is the ONLY affordance in this phase, and it does not
-          submit anything on its own. */}
-      {queryPhase === "error" && (
-        <div
-          role="alert"
-          className="flex flex-col gap-2 rounded-lg bg-destructive/10 border border-destructive/30 p-4 text-sm text-destructive"
-        >
-          <p>No se pudo cargar esta conversación.</p>
-          <button
-            type="button"
-            onClick={() =>
-              shouldResumeLatest && activeConversationId === null
-                ? latestConversationQuery.refetch()
-                : turnsQuery.refetch()
-            }
-            className="self-start rounded-md border border-destructive/40 px-3 py-1.5 text-sm font-medium hover:bg-destructive/10 focus:outline-none focus:ring-2 focus:ring-ring"
+        {/* RESI-001 — the history/scope fetch failed and no history is known yet.
+            Deliberately NOT EmptyQueryState: its suggestion chips call `onSubmit`
+            directly, which would submit with `effectiveScopeKind` silently
+            defaulted to "general" while the conversation's real scope is still
+            unknown. This is the ONLY affordance in this phase, and it does not
+            submit anything on its own. */}
+        {queryPhase === "error" && (
+          <div
+            role="alert"
+            className="flex flex-col gap-2 rounded-lg bg-destructive/10 border border-destructive/30 p-4 text-sm text-destructive"
           >
-            Reintentar
-          </button>
-        </div>
-      )}
+            <p>No se pudo cargar esta conversación.</p>
+            <button
+              type="button"
+              onClick={() =>
+                shouldResumeLatest && activeConversationId === null
+                  ? latestConversationQuery.refetch()
+                  : turnsQuery.refetch()
+              }
+              className="self-start rounded-md border border-destructive/40 px-3 py-1.5 text-sm font-medium hover:bg-destructive/10 focus:outline-none focus:ring-2 focus:ring-ring"
+            >
+              Reintentar
+            </button>
+          </div>
+        )}
 
-      {/* Message history */}
-      {history.map((msg, idx) => {
-        const isLatest = idx === history.length - 1;
-        const sources = msg.response.sources;
-        const confidence = msg.response.retrieval_agreement ?? msg.response.confidence;
+        {/* Message history */}
+        {history.map((msg, idx) => {
+          const isLatest = idx === history.length - 1;
+          const sources = msg.response.sources;
+          const confidence = msg.response.retrieval_agreement ?? msg.response.confidence;
 
-        // null-answer-turn-renders-retry-affordance: the RAG pipeline failed to
-        // generate a response for this turn (distinct from the "no context found"
-        // case, which has a non-null answer and confidence=0.0). Render the question
-        // and a retry affordance instead of MessageBubble — NOT an error toast, this
-        // is a per-turn data state, not an HTTP error.
-        if (msg.response.answer === null) {
+          // null-answer-turn-renders-retry-affordance: the RAG pipeline failed to
+          // generate a response for this turn (distinct from the "no context found"
+          // case, which has a non-null answer and confidence=0.0). Render the question
+          // and a retry affordance instead of MessageBubble — NOT an error toast, this
+          // is a per-turn data state, not an HTTP error.
+          if (msg.response.answer === null) {
+            return (
+              <div key={msg.id} className="flex flex-col gap-2">
+                <UserQuestionBubble>{msg.question}</UserQuestionBubble>
+                <div className="flex flex-col gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
+                  <p className="text-sm text-muted-foreground">
+                    No se pudo generar una respuesta para esta pregunta.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleSubmit(msg.question)}
+                    className="self-start rounded-md border border-input px-3 py-1.5 text-sm font-medium text-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-ring"
+                  >
+                    Reintentar
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
           return (
             <div key={msg.id} className="flex flex-col gap-2">
+              {/* User question — accent token pair (Decisión 7), not bg-nav */}
               <UserQuestionBubble>{msg.question}</UserQuestionBubble>
-              <div className="flex flex-col gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
-                <p className="text-sm text-muted-foreground">
-                  No se pudo generar una respuesta para esta pregunta.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => handleSubmit(msg.question)}
-                  className="self-start rounded-md border border-input px-3 py-1.5 text-sm font-medium text-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-ring"
-                >
-                  Reintentar
-                </button>
-              </div>
+              {/* Assistant answer */}
+              <MessageBubble
+                answer={msg.response.answer}
+                sources={sources}
+                confidence={confidence}
+                usage={msg.response.usage}
+                onOpenSources={() => setOpenSourcesForMessageId(msg.id)}
+                actions={
+                  <AnswerFeedbackControls
+                    confidence={confidence}
+                    usage={msg.response.usage ?? null}
+                    value={feedback[msg.id] ?? null}
+                    onVote={(v) => handleVote(msg.id, v)}
+                    // Integration risk this phase makes real (see file header): an
+                    // EARLIER message's confirmation must not coexist with the
+                    // transcript's processing Spinner below — both are role="status".
+                    suppressConfirmation={queryPhase === "processing"}
+                  />
+                }
+              />
+              {/* Follow-up chips below the latest answer only (T3-09 wiring; captured
+                  design copy, Fase 7/WU-7b) */}
+              {isLatest && !isPending && (
+                <FollowUpChips
+                  prompts={FOLLOW_UP_PROMPTS}
+                  onPick={handleSubmit}
+                />
+              )}
             </div>
           );
-        }
+        })}
 
-        return (
-          <div key={msg.id} className="flex flex-col gap-2">
-            {/* User question — accent token pair (Decisión 7), not bg-nav */}
-            <UserQuestionBubble>{msg.question}</UserQuestionBubble>
-            {/* Assistant answer */}
-            <MessageBubble
-              answer={msg.response.answer}
-              sources={sources}
-              confidence={confidence}
-              usage={msg.response.usage}
-              onOpenSources={() => setOpenSourcesForMessageId(msg.id)}
-              actions={
-                <AnswerFeedbackControls
-                  confidence={confidence}
-                  usage={msg.response.usage ?? null}
-                  value={feedback[msg.id] ?? null}
-                  onVote={(v) => handleVote(msg.id, v)}
-                  // Integration risk this phase makes real (see file header): an
-                  // EARLIER message's confirmation must not coexist with the
-                  // transcript's processing Spinner below — both are role="status".
-                  suppressConfirmation={queryPhase === "processing"}
-                />
-              }
-            />
-            {/* Follow-up chips below the latest answer only (T3-09 wiring; captured
-                design copy, Fase 7/WU-7b) */}
-            {isLatest && !isPending && (
-              <FollowUpChips
-                prompts={FOLLOW_UP_PROMPTS}
-                onPick={handleSubmit}
-              />
-            )}
+        {/* "Procesando" row — gated on the phase ALONE (not on pendingQuestion), so
+            test_spinner_visible_when_is_pending_true (which never submits, so
+            pendingQuestion === null) still finds exactly one role="status". The pending
+            question echo is a separate condition on pendingQuestion, nested inside. */}
+        {queryPhase === "processing" && (
+          <div className="flex flex-col gap-2">
+            {pendingQuestion && <UserQuestionBubble>{pendingQuestion}</UserQuestionBubble>}
+            <div className="flex items-center gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
+              <Spinner label="Procesando consulta..." />
+              <span className="text-xs text-muted-foreground">Procesando…</span>
+            </div>
           </div>
-        );
-      })}
+        )}
 
-      {/* "Procesando" row — gated on the phase ALONE (not on pendingQuestion), so
-          test_spinner_visible_when_is_pending_true (which never submits, so
-          pendingQuestion === null) still finds exactly one role="status". The pending
-          question echo is a separate condition on pendingQuestion, nested inside. */}
-      {queryPhase === "processing" && (
-        <div className="flex flex-col gap-2">
-          {pendingQuestion && <UserQuestionBubble>{pendingQuestion}</UserQuestionBubble>}
-          <div className="flex items-center gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
-            <Spinner label="Procesando consulta..." />
-            <span className="text-xs text-muted-foreground">Procesando…</span>
+        {/* Error toast */}
+        {error && !isPending && !is401(error) && (
+          <div
+            role="alert"
+            className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive"
+          >
+            {resolveErrorMessage(error)}
           </div>
-        </div>
-      )}
-
-      {/* Error toast */}
-      {error && !isPending && !is401(error) && (
-        <div
-          role="alert"
-          className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive"
-        >
-          {resolveErrorMessage(error)}
-        </div>
-      )}
-
-      <div ref={bottomRef} />
+        )}
+      </div>
 
       {/* Input + send. figma-conversation-chrome, slice a, unit 1: the inline
           "new chat" action that used to render here is gone — its replacement is the
@@ -800,36 +832,38 @@ export function ChatPanel({
           drawer, feedback) must NOT be thrown away by every intent change, and
           `activeConversationId` changing internally from a mutation response must
           NOT remount this either — only the PROP identity does. */}
-      <ChatComposer
-        key={String(conversationId)}
-        isPending={isPending}
-        // general-query-scope §el-scope-de-conversacion-es-un-valor-persistido:
-        // while `isHistoryLoading` is true the conversation's own scope is not
-        // known yet (see `resolvedConversationRow` above), and a submit issued
-        // in that window would fall back to General with no signal. Disabling
-        // the composer for the same window `isHistoryLoading` already gates
-        // (the "Procesando"/empty-state phase) closes the gap instead of
-        // narrowing it.
-        //
-        // RESI-001: `queryPhase === "error"` closes the SAME gap for a fetch
-        // that FAILED instead of merely being slow, with NO history resolved
-        // yet — a failed fetch with nothing loaded never resolves
-        // `resolvedConversationRow` either, so the scope stays exactly as
-        // unknown as it was while loading. Reusing `queryPhase` here (rather
-        // than a second `isHistoryError` check) means a REFETCH failing
-        // AFTER an earlier successful load — which `deriveQueryPhase` already
-        // keeps in "answered", not "error" — does not needlessly re-disable
-        // an already-usable composer; see
-        // `test_answered_conversation_survives_a_later_refetch_error_without_hiding_history`.
-        // `isConversationScopeUnresolved` is the same condition `handleSubmit`
-        // enforces, surfaced in the UI: the guard there makes a submit
-        // impossible, and this makes it VISIBLY impossible rather than a click
-        // that silently does nothing.
-        disabled={
-          isHistoryLoading || queryPhase === "error" || isConversationScopeUnresolved
-        }
-        onSubmit={handleSubmit}
-      />
+      <div className="shrink-0">
+        <ChatComposer
+          key={String(conversationId)}
+          isPending={isPending}
+          // general-query-scope §el-scope-de-conversacion-es-un-valor-persistido:
+          // while `isHistoryLoading` is true the conversation's own scope is not
+          // known yet (see `resolvedConversationRow` above), and a submit issued
+          // in that window would fall back to General with no signal. Disabling
+          // the composer for the same window `isHistoryLoading` already gates
+          // (the "Procesando"/empty-state phase) closes the gap instead of
+          // narrowing it.
+          //
+          // RESI-001: `queryPhase === "error"` closes the SAME gap for a fetch
+          // that FAILED instead of merely being slow, with NO history resolved
+          // yet — a failed fetch with nothing loaded never resolves
+          // `resolvedConversationRow` either, so the scope stays exactly as
+          // unknown as it was while loading. Reusing `queryPhase` here (rather
+          // than a second `isHistoryError` check) means a REFETCH failing
+          // AFTER an earlier successful load — which `deriveQueryPhase` already
+          // keeps in "answered", not "error" — does not needlessly re-disable
+          // an already-usable composer; see
+          // `test_answered_conversation_survives_a_later_refetch_error_without_hiding_history`.
+          // `isConversationScopeUnresolved` is the same condition `handleSubmit`
+          // enforces, surfaced in the UI: the guard there makes a submit
+          // impossible, and this makes it VISIBLY impossible rather than a click
+          // that silently does nothing.
+          disabled={
+            isHistoryLoading || queryPhase === "error" || isConversationScopeUnresolved
+          }
+          onSubmit={handleSubmit}
+        />
+      </div>
 
       {/* ONE drawer for every message (design.md Decisión 4) — cero fetch, reads
           whichever message's sources are already in `history`. */}

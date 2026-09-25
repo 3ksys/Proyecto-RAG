@@ -53,7 +53,7 @@
  * `AnswerFeedbackControls`' new `suppressConfirmation` prop end-to-end.
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
@@ -1856,4 +1856,104 @@ describe("ChatPanel", () => {
     expect(mutate).not.toHaveBeenCalled();
   });
 
+});
+
+// ---------------------------------------------------------------------------
+// frontend-app-shell §el-chat-tiene-un-solo-scroller
+// ---------------------------------------------------------------------------
+
+/**
+ * WHY SPIES ON THE PROTOTYPES. jsdom computes no layout, so "the <main> did not
+ * move" is not observable here (the e2e `chat-single-scroller.spec.ts` owns it).
+ * What IS observable is the mechanism: which element receives `scrollTo`, and
+ * that `scrollIntoView` — the call that scrolls EVERY scrollable ancestor — is
+ * never made. `scrollIntoView` is installed per test because `vitest.setup.ts`
+ * no longer polyfills it: nothing in the tree may call it.
+ */
+describe("ChatPanel — one scroller", () => {
+  let scrollToTargets: Element[];
+  let scrollToArgs: unknown[];
+  const scrollIntoView = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockConversationTurns();
+    mockLatestConversation();
+    mockConversations();
+    scrollToTargets = [];
+    scrollToArgs = [];
+    vi.spyOn(Element.prototype, "scrollTo").mockImplementation(function (
+      this: Element,
+      ...args: unknown[]
+    ) {
+      scrollToTargets.push(this);
+      scrollToArgs.push(args[0]);
+    });
+    Element.prototype.scrollIntoView = scrollIntoView;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+
+  it("test_chat_panel_scrolls_its_transcript_without_scroll_into_view", async () => {
+    mockHookWithAsyncSubmit(FULL_RESPONSE);
+    render(<ChatPanel collectionId="p1" />);
+
+    await submitQuestion("que es un acorde?");
+    await screen.findByText("Un acorde es un conjunto de notas.");
+
+    const transcript = screen.getByTestId("chat-transcript");
+    // Anti-vacuity: the element is the transcript, it holds the answer.
+    expect(transcript).toContainElement(screen.getByText("Un acorde es un conjunto de notas."));
+
+    // Every scroll went to the transcript, smoothly, and there was at least one.
+    expect(scrollToTargets.length).toBeGreaterThan(0);
+    expect(scrollToTargets.every((target) => target === transcript)).toBe(true);
+    expect(scrollToArgs[scrollToArgs.length - 1]).toEqual({
+      top: transcript.scrollHeight,
+      behavior: "smooth",
+    });
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    // The composer is outside the transcript: it never scrolls away.
+    expect(transcript).not.toContainElement(screen.getByLabelText("Pregunta"));
+  });
+
+  it("test_chat_panel_does_not_scroll_after_unmount", async () => {
+    // TanStack's hook-level `onSuccess` survives the unmount (it lives in the
+    // mutation, not in the observer), so the answer DOES reach the panel's
+    // callback after the user navigated away. It must do nothing: no scroll,
+    // no error, and no announcement for a panel that is gone.
+    const deferred = mockHookWithDeferredSubmit(FULL_RESPONSE);
+    const onConversationAdopted = vi.fn();
+    const { unmount } = render(
+      <ChatPanel collectionId="p1" onConversationAdopted={onConversationAdopted} />
+    );
+    await submitQuestion("que es un acorde?");
+
+    unmount();
+    scrollToTargets = [];
+    scrollIntoView.mockClear();
+
+    expect(() => act(() => deferred.resolve())).not.toThrow();
+    expect(scrollToTargets).toHaveLength(0);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(onConversationAdopted).not.toHaveBeenCalled();
+  });
+
+  it("test_chat_panel_still_announces_the_adoption_while_mounted", async () => {
+    // The other half of the unmount guard: mounted, the same deferred answer
+    // is announced. Without this, a guard that always bails would pass above.
+    const deferred = mockHookWithDeferredSubmit(FULL_RESPONSE);
+    const onConversationAdopted = vi.fn();
+    render(<ChatPanel collectionId="p1" onConversationAdopted={onConversationAdopted} />);
+    await submitQuestion("que es un acorde?");
+
+    act(() => deferred.resolve());
+
+    expect(onConversationAdopted).toHaveBeenCalledWith("conv-full-response", "p1", null);
+    expect(await screen.findByText("Un acorde es un conjunto de notas.")).toBeInTheDocument();
+  });
 });
