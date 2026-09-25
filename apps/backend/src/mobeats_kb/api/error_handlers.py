@@ -23,6 +23,8 @@ as the SINGLE error format end-to-end (design §1.2, G5).
 |   ``HTTPException(410)``; the SAME class     |      |                 |                  |
 |   maps to 409 on the DELETE endpoint, which   |      |                 |                  |
 |   catches it inline BEFORE it reaches here)   |      |                 |                  |
+| ``AreaInUseError`` on ``DELETE /areas/{id}`` | 409  | n/a             | RFC 7807 problem |
+|   (areas-eliminar-y-ordenar, D2)             |      |                 | +`type` +`code`  |
 | ``LLMError`` / ``EmbeddingAdapterError``     | 503  | (raw 500)       | RFC 7807 +CORS   |
 | ``Exception`` (catch-all)                   | 500  | (raw 500)       | RFC 7807 problem |
 
@@ -52,6 +54,7 @@ from mobeats_kb.api.schemas.sources import (
     DuplicateSourceNameProblem,
     StaleOverwriteConflictProblem,
 )
+from mobeats_kb.application.services.area_deletion import AreaInUseError
 from mobeats_kb.application.services.source_naming import (
     DuplicateSourceNameError,
     StaleOverwriteConflictError,
@@ -432,6 +435,41 @@ async def _conversation_vanished_error_handler(
 
 
 # ---------------------------------------------------------------------------
+# 409 — an Area that cannot be deleted (areas-eliminar-y-ordenar, D2)
+# ---------------------------------------------------------------------------
+
+#: The SAME text for every reason: the reason travels in ``code``, which is a
+#: closed set the frontend translates. A per-reason ``detail`` would be a second,
+#: free-text source of the same fact.
+_AREA_IN_USE_DETAIL = "The area is linked to other data and cannot be deleted."
+
+
+async def _area_in_use_error_handler(request: Request, exc: AreaInUseError) -> JSONResponse:
+    """409 for ``DELETE /areas/{area_id}`` when the Area is linked to other data.
+
+    A DEDICATED handler, not ``HTTPException(409)``: ``_http_exception_handler``
+    forces ``type="about:blank"`` and masks every 409 ``detail`` to
+    ``"Conflict."``, so the client could not tell WHY the delete was rejected.
+    Same reasoning as ``_conversation_vanished_error_handler`` above.
+
+    SECURITY (spec api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso):
+    the body carries only the closed ``code`` — no counts, ids, user or
+    conversation names, and never the name of a database constraint. The log
+    carries the ``code`` and the path, never an id beyond the path itself.
+    """
+    logger.info("area in use on %s: code=%s", request.url.path, exc.code.value)
+    problem = ProblemDetail(
+        type="https://mobeats.io/problems/area-in-use",
+        title="Conflict",
+        status=status.HTTP_409_CONFLICT,
+        detail=_AREA_IN_USE_DETAIL,
+        code=exc.code.value,
+        instance=request.url.path,
+    )
+    return _problem_response(problem)
+
+
+# ---------------------------------------------------------------------------
 # 503 — upstream AI service failures (LLM generation / embedding)
 # ---------------------------------------------------------------------------
 
@@ -510,7 +548,10 @@ def register_exception_handlers(app: FastAPI) -> None:
        (see the exception's own docstring in
        ``ports/conversation_repository_port.py``), so this registration
        never fires for that path.
-    8. ``Exception`` catch-all → 500 (generic, no stack trace to client)
+    8. ``AreaInUseError`` → 409 with the area-in-use ``type`` and the closed
+       ``code`` of the reason (areas-eliminar-y-ordenar, D2) — registered
+       BEFORE the catch-all for the same MRO reason.
+    9. ``Exception`` catch-all → 500 (generic, no stack trace to client)
     """
     app.add_exception_handler(AuthError, _auth_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(IdentityResolutionError, _identity_resolution_error_handler)  # type: ignore[arg-type]
@@ -536,6 +577,11 @@ def register_exception_handlers(app: FastAPI) -> None:
     # (tests/unit/test_rfc7807_handlers.py): deleting this registration would
     # make the SAME exception fall through to the 500 catch-all instead.
     app.add_exception_handler(ConversationVanishedError, _conversation_vanished_error_handler)  # type: ignore[arg-type]
+    # 409 for an Area that cannot be deleted (areas-eliminar-y-ordenar, D2).
+    # Unverified by mypy like the ones above; pinned by
+    # `test_area_in_use_error_maps_to_409_with_its_type_and_code`
+    # (tests/unit/test_rfc7807_handlers.py).
+    app.add_exception_handler(AreaInUseError, _area_in_use_error_handler)  # type: ignore[arg-type]
     # AI-service failures → 503 WITH CORS headers (run in ExceptionMiddleware, below CORS).
     # Registered BEFORE the Exception catch-all so the specific bases win by MRO.
     app.add_exception_handler(LLMError, _service_unavailable_handler)

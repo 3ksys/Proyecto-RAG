@@ -217,17 +217,17 @@ Spec: `api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso` (MODIFIED),
 `conversation-endpoints §radio-de-destruccion-…` (MODIFIED, sólo prosa del inventario).
 
 **Unidad B1 — motivos**
-- [ ] 1.1 RED `tests/unit/services/test_area_deletion.py`:
+- [x] 1.1 RED `tests/unit/services/test_area_deletion.py`:
       `test_area_in_use_priority_lists_the_eight_axes_in_spec_order`,
       `test_conversation_foreign_keys_map_to_conversaciones`,
       `test_any_other_or_missing_constraint_maps_to_en_uso`.
-- [ ] 1.2 GREEN: `application/services/area_deletion.py` (D1).
+- [x] 1.2 GREEN: `application/services/area_deletion.py` (D1).
 
 **Unidad B2 — handler**
-- [ ] 1.3 RED en `tests/unit/test_rfc7807_handlers.py`:
+- [x] 1.3 RED en `tests/unit/test_rfc7807_handlers.py`:
       `test_area_in_use_error_maps_to_409_with_its_type_and_code` (status, `type`, `code`, `detail`
       fijo, sin dígitos en el cuerpo; parametrizado por los nueve `code`).
-- [ ] 1.4 GREEN: handler, constante de `detail`, registro antes del catch-all, docstring (D2).
+- [x] 1.4 GREEN: handler, constante de `detail`, registro antes del catch-all, docstring (D2).
       *Commit*: `feat(api): motivo cerrado y tipado para el 409 de área en uso`
 
 **Unidad B3 — ejes** *(depende de B1/B2)*

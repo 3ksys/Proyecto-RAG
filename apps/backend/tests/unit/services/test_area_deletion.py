@@ -1,0 +1,79 @@
+"""Unit: the closed set of reasons an Area cannot be deleted (areas-eliminar-y-ordenar, B1).
+
+Spec: api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso.
+
+Pure module: no database. The integration file
+``tests/integration/test_area_deletion.py`` is what proves that the two
+constraint names below are the ones Postgres actually assigned; this file only
+pins the mapping and the order.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from mobeats_kb.application.services.area_deletion import (
+    AREA_IN_USE_PRIORITY,
+    AreaInUseCode,
+    AreaInUseError,
+    reason_for_violated_constraint,
+)
+
+
+def test_area_in_use_priority_lists_the_eight_axes_in_spec_order() -> None:
+    assert AREA_IN_USE_PRIORITY == (
+        AreaInUseCode.USUARIO_ASIGNADO,
+        AreaInUseCode.ACCESO_PROPIO,
+        AreaInUseCode.ACCESO_CRUZADO,
+        AreaInUseCode.SUBAREA_CON_USUARIOS,
+        AreaInUseCode.CARPETA_DRIVE,
+        AreaInUseCode.DOCUMENTOS,
+        AreaInUseCode.SINCRONIZACION,
+        AreaInUseCode.CONVERSACIONES,
+    )
+    # The wire values are the contract the frontend switches on.
+    assert [code.value for code in AREA_IN_USE_PRIORITY] == [
+        "usuario_asignado",
+        "acceso_propio",
+        "acceso_cruzado",
+        "subarea_con_usuarios",
+        "carpeta_drive",
+        "documentos",
+        "sincronizacion",
+        "conversaciones",
+    ]
+    # `en_uso` is the fallback, never an axis.
+    assert AreaInUseCode.EN_USO not in AREA_IN_USE_PRIORITY
+    assert {code.value for code in AreaInUseCode} == {
+        *(code.value for code in AREA_IN_USE_PRIORITY),
+        "en_uso",
+    }
+
+
+@pytest.mark.parametrize(
+    "constraint_name",
+    ["conversations_collection_id_org_id_fkey", "conversations_area_id_org_id_fkey"],
+)
+def test_conversation_foreign_keys_map_to_conversaciones(constraint_name: str) -> None:
+    assert reason_for_violated_constraint(constraint_name) is AreaInUseCode.CONVERSACIONES
+
+
+@pytest.mark.parametrize(
+    "constraint_name",
+    [
+        None,
+        "",
+        "drive_file_state_collection_id_org_id_fkey",
+        "sources_collection_id_org_id_fkey",
+        # A near miss must not match: the mapping is by exact name.
+        "conversations_project_id_org_id_fkey",
+        "CONVERSATIONS_AREA_ID_ORG_ID_FKEY",
+    ],
+)
+def test_any_other_or_missing_constraint_maps_to_en_uso(constraint_name: str | None) -> None:
+    assert reason_for_violated_constraint(constraint_name) is AreaInUseCode.EN_USO
+
+
+def test_area_in_use_error_carries_its_code() -> None:
+    error = AreaInUseError(AreaInUseCode.DOCUMENTOS)
+    assert error.code is AreaInUseCode.DOCUMENTOS

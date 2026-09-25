@@ -138,6 +138,18 @@ def app(mock_auth: AsyncMock) -> FastAPI:
             "the parent conversation was hard-deleted before the turn INSERT"
         )
 
+    # An Area that cannot be deleted (areas-eliminar-y-ordenar, D2). Raised
+    # uncaught, as the real DELETE /areas/{area_id} leaves it, so the DEDICATED
+    # handler registered by register_exception_handlers is what answers.
+    @test_app.get("/area-in-use/{code}")
+    async def area_in_use(code: str) -> None:  # type: ignore[return]
+        from mobeats_kb.application.services.area_deletion import (
+            AreaInUseCode,
+            AreaInUseError,
+        )
+
+        raise AreaInUseError(AreaInUseCode(code))
+
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
     test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
     return test_app
@@ -493,6 +505,55 @@ def test_http_exception_409_detail_is_generic(client: TestClient) -> None:
     assert "secret_column" not in body_text, (
         "Column name leaked in 409 response body — got: {body_text!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# 409 — an Area that cannot be deleted (areas-eliminar-y-ordenar, D2)
+# ---------------------------------------------------------------------------
+
+_AREA_IN_USE_CODES = [
+    "usuario_asignado",
+    "acceso_propio",
+    "acceso_cruzado",
+    "subarea_con_usuarios",
+    "carpeta_drive",
+    "documentos",
+    "sincronizacion",
+    "conversaciones",
+    "en_uso",
+]
+
+
+@pytest.mark.parametrize("code", _AREA_IN_USE_CODES)
+def test_area_in_use_error_maps_to_409_with_its_type_and_code(
+    client: TestClient, code: str
+) -> None:
+    """spec api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso,
+    Scenario: el 409 lleva el type propio y un code del conjunto cerrado por HTTP.
+
+    The registration of this handler carries ``# type: ignore[arg-type]``, so
+    mypy does not verify it: deleting it, or moving it behind the catch-all,
+    would turn every rejected delete into a generic 500 the frontend cannot
+    explain. This test is what pins it.
+
+    The ``code`` list is written out literally, not derived from the enum, so
+    that renaming a wire value fails here instead of moving with the test.
+    """
+    response = client.get(f"/area-in-use/{code}")
+    body = _assert_problem_json(response, 409)
+
+    assert body["type"] == "https://mobeats.io/problems/area-in-use", body
+    assert body["title"] == "Conflict", body
+    assert body["status"] == 409, body
+    assert body["code"] == code, body
+    assert body["detail"] == "The area is linked to other data and cannot be deleted.", body
+    assert body["instance"] == f"/area-in-use/{code}", body
+    # No counts, no ids, no constraint names: the member set is exactly the
+    # RFC 7807 core plus `code`, and nothing in it is a number.
+    assert set(body) == {"type", "title", "status", "detail", "instance", "code"}, body
+    public = {key: value for key, value in body.items() if key not in {"status", "instance"}}
+    assert not any(ch.isdigit() for ch in str(public)), body
+    assert "fkey" not in response.text, body
 
 
 # ---------------------------------------------------------------------------
