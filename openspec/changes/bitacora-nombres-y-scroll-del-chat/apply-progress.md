@@ -366,3 +366,26 @@ with assertions, 204 passed.
 
 4.2 (full suite once, the orchestrator) and 4.5 (`task ci:validate`). The survivor above is
 declared and not fixed.
+
+# Full suites (tasks 4.2 and 4.5), recorded at verify
+
+Produced by the orchestrator once, against the code that ships (HEAD `634e840`); cited here by
+the verify pass, which ran nothing itself.
+
+| Gate | Result |
+|---|---|
+| Backend, full (`--no-cov`, `KB_REQUIRE_INTEGRATION=1`, split by ordered file list, memory-ceiling files apart) | 2059 + 304 + 235 + 298 + 16 = **2912 passed, 1 deliberate skip, 0 failed** |
+| Frontend `test:coverage` | **178/178 files with assertions, 1760 passed + 2 skipped**; statements 92.41%, branches 86.57% |
+| `task ci:validate` (4.5) | rc 0, no new unresolved citations |
+| Static gates backend + frontend (4.1) | green (batch 3 above) |
+| Playwright, full suite | run by the orchestrator in background; **not recorded at verify time**. The two `chat-single-scroller` tests were green in batch 3 (2 passed) |
+
+## User decision: no `(org_id, file_id)` index
+
+The state-query cost reported in batch 1 (Parallel Seq Scan over the whole `drive_file_state`,
+17.6-20.6 ms at 200k rows) was decided by the user: **no index**. An index is a migration and
+would move the change to the Grande lane. Accepted debt: the query runs only for pages with an
+event that has no `file_name` (events written before this change, or with an empty state path),
+and its cost grows with the whole table, not with the page. Revisit if `drive_file_state` grows
+by an order of magnitude or the log is read on a hot path; the cheap variant (`drive_id =
+ANY(...)`, 0.8 ms, no migration) needs a `drive_id` per event and changes the semantics.
