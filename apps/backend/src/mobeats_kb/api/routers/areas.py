@@ -113,6 +113,7 @@ from mobeats_kb.application.services.area_deletion import (
     AREA_IN_USE_PRIORITY,
     AreaInUseCode,
     AreaInUseError,
+    reason_for_violated_constraint,
 )
 from mobeats_kb.application.use_cases.verify_drive_link import VerifyDriveLinkUseCase
 from mobeats_kb.domain.value_objects.access import (
@@ -415,6 +416,10 @@ _DELETE_PLATFORM_GRANTS_FOR_AREA_LEVELS_SQL = text(
 _DELETE_LEVEL_ACCESS_TARGETING_AREA_SQL = text(
     "DELETE FROM level_area_access WHERE area_id = :area_id"
 )
+# Sin usuarios a esta altura: el eje 4 (`subarea_con_usuarios`) ya lo verifico
+# con la subarea bloqueada. Antes de este DELETE, cualquier subarea terminaba
+# en 500 por la FK `subareas -> areas`.
+_DELETE_AREA_SUBAREAS_SQL = text("DELETE FROM subareas WHERE area_id = :area_id")
 _DELETE_AREA_LEVELS_SQL = text("DELETE FROM area_levels WHERE area_id = :area_id")
 _DELETE_AREA_FOLDERS_SQL = text(
     "DELETE FROM collections WHERE area_id = :area_id AND sensitivity IS NOT NULL"
@@ -500,6 +505,29 @@ def _violated_constraint(exc: IntegrityError) -> str | None:
         name = getattr(cause, "constraint_name", None)
         if name:
             return str(name)
+        cause = cause.__cause__
+    return None
+
+
+#: SQLSTATE de una violacion de FK. Es la unica clase de `IntegrityError` que el
+#: borrado de un Area traduce a 409; cualquier otra sigue siendo un 500.
+_FOREIGN_KEY_VIOLATION = "23503"
+
+
+def _sqlstate(exc: IntegrityError) -> str | None:
+    """El SQLSTATE del error, caminando la cadena de causas.
+
+    Misma razon que ``_violated_constraint``: el dato vive en el error de
+    asyncpg (``sqlstate``) o en el adaptador de SQLAlchemy (``pgcode``), un
+    nivel por debajo de ``exc.orig`` segun la version, asi que se busca en toda
+    la cadena en vez de suponer donde esta.
+    """
+    cause: BaseException | None = exc.orig
+    while cause is not None:
+        for attribute in ("sqlstate", "pgcode"):
+            value = getattr(cause, attribute, None)
+            if value:
+                return str(value)
         cause = cause.__cause__
     return None
 
@@ -757,8 +785,13 @@ async def patch_level_alias(
         409: {
             "model": ProblemDetail,
             "description": (
-                "The area is in use: an assigned user, an own grant, or a "
-                "cross-area grant pointing at it"
+                "The area is linked to other data. `type` is "
+                "`https://mobeats.io/problems/area-in-use`, `detail` is fixed, and the "
+                "extension member `code` is one of: "
+                + ", ".join(f"`{code.value}`" for code in AreaInUseCode)
+                + ". When several reasons apply, `code` is the first in the order "
+                "listed (`en_uso` is the fallback for an unforeseen foreign key). "
+                "The body carries no counts and no ids."
             ),
         },
     },
@@ -770,34 +803,60 @@ async def delete_area(
 ) -> None:
     """spec api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso.
 
-    FAIL-CLOSED, NUNCA CASCADA SILENCIOSA (decision confirmada, no
-    renegociable): si el Area esta en uso por CUALQUIERA de los tres ejes
-    -usuario asignado a uno de sus Niveles, acceso propio configurado, o
-    acceso cruzado de OTRA Area apuntando hacia esta- la respuesta es 409 y
-    NO se borra nada. Solo si ninguno de los tres aplica se borra, en la
-    MISMA transaccion, el Area, sus 3 carpetas, sus 3 Niveles y cualquier
-    ``platform_permission_grants`` de esos Niveles.
+    FAIL-CLOSED, NUNCA CASCADA A CONTENIDO (decision del usuario, 2026-09-25):
+    si el Area esta en uso por CUALQUIERA de los ocho ejes de
+    ``AREA_IN_USE_PRIORITY`` la respuesta es 409 con el ``code`` del primero que
+    aplica, y NO se borra nada. Si ninguno aplica se borra, en la MISMA
+    transaccion, el Area, sus 3 carpetas, sus 3 Niveles, los
+    ``platform_permission_grants`` de esos Niveles, los grants del Admin sobre
+    ella y sus subareas (sin usuarios a esta altura: el eje 4 lo garantiza).
+
+    Tres capas, en este orden:
+
+    1. ``FOR UPDATE`` sobre el Area, sus Niveles, sus subareas y sus carpetas,
+       ANTES de evaluar: una escritura concurrente que crearia un vinculo espera.
+    2. UNA consulta evalua los ocho ejes (``_AREA_IN_USE_SQL``).
+    3. RED DE SEGURIDAD: lo que la evaluacion no ve —las conversaciones de otro
+       dueño, invisibles bajo RLS, o una FK que nadie previo— lo encuentra la
+       integridad referencial en el ``DELETE``. El 23503 se traduce POR NOMBRE
+       de restriccion a ``conversaciones`` o ``en_uso``; nunca un 500. El
+       ``try`` esta POR FUERA de ``session.begin()`` (como ``create_area``):
+       la transaccion ya hizo rollback cuando el ``except`` corre, asi que no
+       queda nada borrado.
     """
-    async with sm() as session, session.begin():
-        conn = await session.connection()
-        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+    try:
+        async with sm() as session, session.begin():
+            conn = await session.connection()
+            await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-        params = {"area_id": area_id}
-        if (await conn.execute(_LOCK_AREA_SQL, params)).first() is None:
-            raise HTTPException(404, detail="No such area.")
-        await conn.execute(_LOCK_AREA_LEVELS_SQL, params)
-        await conn.execute(_LOCK_AREA_SUBAREAS_SQL, params)
-        await conn.execute(_LOCK_AREA_FOLDERS_SQL, params)
+            params = {"area_id": area_id}
+            if (await conn.execute(_LOCK_AREA_SQL, params)).first() is None:
+                raise HTTPException(404, detail="No such area.")
+            await conn.execute(_LOCK_AREA_LEVELS_SQL, params)
+            await conn.execute(_LOCK_AREA_SUBAREAS_SQL, params)
+            await conn.execute(_LOCK_AREA_FOLDERS_SQL, params)
 
-        reason = (await conn.execute(_AREA_IN_USE_SQL, params)).scalar_one()
-        if reason is not None:
-            raise AreaInUseError(AreaInUseCode(reason))
+            reason = (await conn.execute(_AREA_IN_USE_SQL, params)).scalar_one()
+            if reason is not None:
+                raise AreaInUseError(AreaInUseCode(reason))
 
-        await conn.execute(_DELETE_PLATFORM_GRANTS_FOR_AREA_LEVELS_SQL, {"area_id": area_id})
-        await conn.execute(_DELETE_LEVEL_ACCESS_TARGETING_AREA_SQL, {"area_id": area_id})
-        await conn.execute(_DELETE_AREA_LEVELS_SQL, {"area_id": area_id})
-        await conn.execute(_DELETE_AREA_FOLDERS_SQL, {"area_id": area_id})
-        await conn.execute(_DELETE_AREA_SQL, {"area_id": area_id})
+            await conn.execute(_DELETE_PLATFORM_GRANTS_FOR_AREA_LEVELS_SQL, params)
+            await conn.execute(_DELETE_LEVEL_ACCESS_TARGETING_AREA_SQL, params)
+            await conn.execute(_DELETE_AREA_SUBAREAS_SQL, params)
+            await conn.execute(_DELETE_AREA_LEVELS_SQL, params)
+            await conn.execute(_DELETE_AREA_FOLDERS_SQL, params)
+            await conn.execute(_DELETE_AREA_SQL, params)
+    except IntegrityError as exc:
+        if _sqlstate(exc) != _FOREIGN_KEY_VIOLATION:
+            raise  # not a link: a legitimate 500, unchanged
+        constraint = _violated_constraint(exc)
+        # Server-side only: the constraint name never reaches the client.
+        logger.warning(
+            "delete_area: foreign key %s blocked the delete of an area the evaluation "
+            "considered unused",
+            constraint,
+        )
+        raise AreaInUseError(reason_for_violated_constraint(constraint)) from exc
 
 
 @router.post(

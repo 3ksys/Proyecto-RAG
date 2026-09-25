@@ -10,7 +10,7 @@ esa fila queda falsa: MUST COLGADO si no se actualiza en el mismo cambio.
 De paso se corrige la fila de `DELETE /subareas/{subarea_id}` (`:1013`): dice que
 `users.subarea_id` queda en NULL "por `ON DELETE SET NULL`", pero la FK
 (`20260903_0002_b5c6d7e8f9a0_mvp1_access_model.py:277`) no declara `ON DELETE`; lo nulea el handler
-(`areas.py:351`, `_CLEAR_USER_SUBAREA_REFERENCE_SQL`). La conducta no cambia, sólo el mecanismo
+(`areas.py:434`, `_CLEAR_USER_SUBAREA_REFERENCE_SQL`). La conducta no cambia, sólo el mecanismo
 citado.
 
 - **MODIFIED** `radio-de-destruccion-acotado-y-declarado-en-toda-ruta-destructiva`: sólo las filas

@@ -885,15 +885,41 @@ def test_levels_cannot_be_created_or_deleted() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_delete_areas_without_use_returns_204(make_client: Any) -> None:
+def test_delete_areas_without_use_returns_204(make_client: Any, owner_engine: AsyncEngine) -> None:
+    """An unused Area goes with everything born with it: its 3 folders, its 3
+    Levels, their platform grants and the Admin's content grants over it
+    (areas-eliminar-y-ordenar amplio este test con los grants del Admin)."""
     client = make_client((_MANAGE_AREAS, _ASSIGN_SUBJECT))
     created = client.post("/areas", json={"name": "Sin Uso"}, headers=_BEARER).json()
+    params = {"a": created["id"]}
+    level_ids = [lv["id"] for lv in created["levels"]]
+    admin_grants_sql = (
+        "SELECT COUNT(*) FROM level_area_access WHERE area_id = :a AND subject_kind = 'admin'"
+    )
+    level_grants_sql = (
+        "SELECT COUNT(*) FROM platform_permission_grants "
+        "WHERE subject_level_id = ANY(CAST(:ids AS uuid[]))"
+    )
+    # Non-vacuity: the rows the delete must remove are really there first.
+    assert asyncio.run(_count(owner_engine, admin_grants_sql, params)) == 3
+    assert asyncio.run(_count(owner_engine, level_grants_sql, {"ids": level_ids})) > 0
 
     resp = client.delete(f"/areas/{created['id']}", headers=_BEARER)
     assert resp.status_code == 204, f"Expected 204, got {resp.status_code}: {resp.text}"
 
     reread = client.get("/areas", headers=_BEARER).json()
     assert created["id"] not in {a["id"] for a in reread["areas"]}
+    remaining = {
+        "areas": "SELECT COUNT(*) FROM areas WHERE id = :a",
+        "folders": "SELECT COUNT(*) FROM collections WHERE area_id = :a",
+        "levels": "SELECT COUNT(*) FROM area_levels WHERE area_id = :a",
+        "admin_grants": "SELECT COUNT(*) FROM level_area_access WHERE area_id = :a",
+    }
+    for what, sql in remaining.items():
+        assert asyncio.run(_count(owner_engine, sql, params)) == 0, f"{what} survived the delete"
+    assert asyncio.run(_count(owner_engine, level_grants_sql, {"ids": level_ids})) == 0, (
+        "the Levels' platform grants survived the delete"
+    )
 
 
 def test_delete_areas_blocked_by_assigned_user(

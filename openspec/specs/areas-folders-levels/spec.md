@@ -45,7 +45,7 @@ configurados"*.)
 
 > **Deriva preexistente, declarada y no resuelta acá:** el texto base decía que los Niveles nacen
 > *"sin permisos configurados"*, pero `POST /areas` ya siembra los 5 permisos de plataforma de cada
-> Nivel en `true` (`api/routers/areas.py:265-277`), porque así lo exige
+> Nivel en `true` (`api/routers/areas.py:271-283`), porque así lo exige
 > `cinco-permisos-de-plataforma-por-area-mas-nivel`. Lo que el scenario siempre verificó es la
 > ausencia de **grants de contenido** de Nivel, que es lo que este bloque dice ahora.
 

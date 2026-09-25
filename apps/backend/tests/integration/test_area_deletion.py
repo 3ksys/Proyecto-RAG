@@ -489,3 +489,151 @@ def test_delete_areas_locks_its_rows_before_evaluating_use(
     assert asyncio.run(_privileges()) == dict.fromkeys(locks, True), (
         "FOR UPDATE needs the UPDATE privilege on every locked table"
     )
+
+
+# ---------------------------------------------------------------------------
+# Subareas without users, and the safety net (B4)
+# ---------------------------------------------------------------------------
+
+
+def test_delete_areas_deletes_its_subareas_without_users(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+) -> None:
+    """Subareas are informative: without users they go with the Area. Before
+    this change ANY subarea made the delete end in a 500 (``subareas`` has a
+    foreign key to ``areas`` and the handler never deleted them)."""
+    client = make_client(_PERMISSIONS)
+    area = _create_area(client, "Con Subareas Vacias")
+    for name in ("Infra", "Soporte"):
+        _insert_subarea(owner_engine, org_id=seeded_org, area_id=area["id"], name=name)
+
+    resp = client.delete(f"/areas/{area['id']}", headers=_BEARER)
+
+    assert resp.status_code == 204, f"Expected 204, got {resp.status_code}: {resp.text}"
+    params = {"a": area["id"]}
+    assert _count(owner_engine, "SELECT COUNT(*) FROM subareas WHERE area_id = :a", params) == 0
+    assert _count(owner_engine, "SELECT COUNT(*) FROM areas WHERE id = :a", params) == 0
+
+
+def _axes_seen_by(write_app_engine_url: str, *, org_id: str, sub: str, area_id: str) -> Any:
+    """Run the router's evaluation query as ``mobeats_app`` with the caller's GUCs."""
+    from mobeats_kb.api.routers.areas import _AREA_IN_USE_SQL
+    from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
+    from mobeats_kb.ports.auth_port import Claims
+
+    claims = Claims(
+        sub=sub, org_id=org_id, project_ids=(), roles={}, jti="jti-axes", exp=9_999_999_999
+    )
+
+    async def _run() -> Any:
+        engine = create_async_engine(write_app_engine_url, poolclass=sa.pool.NullPool)
+        try:
+            async with engine.begin() as conn:
+                await set_tenant_guc(conn, claims)
+                return (await conn.execute(_AREA_IN_USE_SQL, {"area_id": area_id})).scalar_one()
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(_run())
+
+
+@pytest.mark.parametrize("scope", ["folder", "area"])
+def test_delete_areas_blocked_by_another_owners_conversation_via_the_foreign_key(
+    make_client: Any,
+    owner_engine: AsyncEngine,
+    seeded_org: str,
+    write_app_engine_url: str,
+    scope: str,
+) -> None:
+    """Another user's conversation is invisible to the admin under RLS, so the
+    evaluation misses it; the ``DELETE`` hits its foreign key
+    (``conversations_collection_id_org_id_fkey`` for a folder,
+    ``conversations_area_id_org_id_fkey`` for scope ``area``) and the safety net
+    maps it BY NAME to ``conversaciones`` -- a 409, never a 500.
+
+    The ``_axes_seen_by`` assertion is what makes this test about the safety net:
+    if the evaluation saw the conversation, the 409 would come from axis 8 and
+    the foreign-key path would stay untested.
+    """
+    client = make_client(_PERMISSIONS)
+    area = _create_area(client, f"Con Conversacion Ajena {scope}")
+    admin_sub = _caller_sub()
+    conversation_id = _insert_conversation(
+        owner_engine,
+        org_id=seeded_org,
+        owner_user_id=f"another-owner-{uuid.uuid4()}",
+        collection_id=_folder(area) if scope == "folder" else None,
+        area_id=area["id"] if scope == "area" else None,
+    )
+
+    seen = _axes_seen_by(write_app_engine_url, org_id=seeded_org, sub=admin_sub, area_id=area["id"])
+    assert seen is None, f"the evaluation MUST NOT see another owner's conversation, got {seen}"
+
+    resp = client.delete(f"/areas/{area['id']}", headers=_BEARER)
+
+    _assert_blocked(resp, "conversaciones", owner_engine, area)
+    assert "fkey" not in resp.text
+    assert (
+        _count(
+            owner_engine, "SELECT COUNT(*) FROM conversations WHERE id = :c", {"c": conversation_id}
+        )
+        == 1
+    )
+
+
+_PROBE_TABLE = "area_delete_fk_probe"
+
+
+@pytest.fixture
+def fk_probe_table(owner_engine: AsyncEngine) -> Iterator[str]:
+    """A table the evaluation knows nothing about, with a FK to ``areas``.
+
+    Created and dropped as the owner, with no grant to ``mobeats_app``: the
+    referential check runs with the referencing table's owner, so the probe is
+    invisible to the axes and the ``DELETE`` still collides with it.
+    """
+
+    async def _ddl(sql: str) -> None:
+        async with owner_engine.begin() as conn:
+            await conn.execute(sa.text(sql))
+
+    asyncio.run(
+        _ddl(
+            f"CREATE TABLE {_PROBE_TABLE} (id uuid PRIMARY KEY, org_id uuid NOT NULL, "
+            "area_id uuid NOT NULL, FOREIGN KEY (area_id, org_id) REFERENCES areas (id, org_id))"
+        )
+    )
+    try:
+        yield _PROBE_TABLE
+    finally:
+        asyncio.run(_ddl(f"DROP TABLE IF EXISTS {_PROBE_TABLE}"))
+
+
+def test_delete_areas_maps_an_unknown_foreign_key_violation_to_en_uso(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str, fk_probe_table: str
+) -> None:
+    client = make_client(_PERMISSIONS)
+    area = _create_area(client, "Con Referencia Desconocida")
+    _owner_exec(
+        owner_engine,
+        seeded_org,
+        f"INSERT INTO {fk_probe_table} (id, org_id, area_id) VALUES (:id, :o, :a)",  # noqa: S608
+        {"id": str(uuid.uuid4()), "o": seeded_org, "a": area["id"]},
+    )
+
+    resp = client.delete(f"/areas/{area['id']}", headers=_BEARER)
+
+    _assert_blocked(resp, "en_uso", owner_engine, area)
+    body = resp.json()
+    assert body["detail"] == "The area is linked to other data and cannot be deleted.", body
+    assert fk_probe_table not in resp.text and "fkey" not in resp.text, resp.text
+    # Nothing was deleted, including the Admin's grants (they go first in the
+    # delete order, so a partial commit would show up here).
+    assert (
+        _count(
+            owner_engine,
+            "SELECT COUNT(*) FROM level_area_access WHERE area_id = :a AND subject_kind = 'admin'",
+            {"a": area["id"]},
+        )
+        == 3
+    )

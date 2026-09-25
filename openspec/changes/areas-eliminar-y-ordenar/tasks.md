@@ -247,14 +247,14 @@ Spec: `api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso` (MODIFIED),
 - [x] 1.6 GREEN: D3 en `delete_area`; borrar las tres constantes viejas (`:313-332`).
 
 **Unidad B4 — subáreas y red de seguridad** *(depende de B3)*
-- [ ] 1.7 RED: `test_delete_areas_deletes_its_subareas_without_users` (hoy 500),
+- [x] 1.7 RED: `test_delete_areas_deletes_its_subareas_without_users` (hoy 500),
       `test_delete_areas_blocked_by_another_owners_conversation_via_the_foreign_key` (sesión del
       admin, conversación de otro usuario; dos casos: carpeta y scope `area`; afirmar además que la
       consulta de ejes NO la vio, o el test no prueba la red),
       `test_delete_areas_maps_an_unknown_foreign_key_violation_to_en_uso` (sonda de D4);
       ampliar `test_delete_areas_without_use_returns_204` con los grants del Admin.
       `test_every_destructive_route_declares_its_containment` en el set, sin tocar.
-- [ ] 1.8 GREEN: D4 (`DELETE subareas`, `try` externo, 23503 por nombre). Docstring de
+- [x] 1.8 GREEN: D4 (`DELETE subareas`, `try` externo, 23503 por nombre). Docstring de
       `delete_area` y `responses` del 409.
       *Commit*: `fix(areas): el borrado de un área explica por qué se rechaza y nunca responde 500`
 
