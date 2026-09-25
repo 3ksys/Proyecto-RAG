@@ -12,7 +12,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("@/lib/api/useAreas", () => ({ useAreas: vi.fn() }));
@@ -160,5 +160,98 @@ describe("AreasList — navegación al detalle", () => {
 
     const link = screen.getByRole("link", { name: "Tecnología" });
     expect(link).toHaveAttribute("href", "/areas/a-tech");
+  });
+});
+
+describe("AreasList — orden por columna (areas-eliminar-y-ordenar G3)", () => {
+  function area(id: string, name: string, subareas: number, linked: number): Area {
+    return {
+      id,
+      name,
+      levels: [],
+      subareas: Array.from({ length: subareas }, (_, i) => ({ id: `${id}-s${i}`, name: `S${i}` })),
+      folders_linked_count: linked,
+    };
+  }
+
+  const SORTABLE = [
+    area("a-norte", "Ventas Norte", 2, 0),
+    area("a-mkt", "Marketing", 5, 3),
+    area("a-sur", "Ventas Sur", 0, 3),
+    area("a-centro", "ventas Centro", 1, 1),
+  ];
+
+  const rowIds = () =>
+    screen.getAllByTestId("area-table-row").map((row) => row.getAttribute("data-area-id"));
+
+  function headers() {
+    const cells = screen.getAllByRole("columnheader");
+    return {
+      name: cells[0],
+      subareas: cells[1],
+      connection: cells[2],
+      arrow: cells[3],
+      all: cells,
+    };
+  }
+
+  it("test_areas_list_default_order_is_name_ascending_with_aria_sort", () => {
+    setupMocks({ areas: SORTABLE });
+    render(<AreasList />);
+
+    expect(rowIds()).toEqual(["a-mkt", "a-centro", "a-norte", "a-sur"]);
+    const h = headers();
+    expect(h.all).toHaveLength(4);
+    expect(h.name).toHaveAttribute("aria-sort", "ascending");
+    expect(h.subareas).toHaveAttribute("aria-sort", "none");
+    expect(h.connection).toHaveAttribute("aria-sort", "none");
+    expect(h.arrow).not.toHaveAttribute("aria-sort");
+    // Un botón real dentro de cada celda ordenable; ninguno en la de la flecha.
+    expect(within(h.name).getByRole("button", { name: "Nombre" })).toBeInTheDocument();
+    expect(within(h.subareas).getByRole("button", { name: "Subáreas" })).toBeInTheDocument();
+    expect(within(h.connection).getByRole("button", { name: "Estado de conexión" })).toBeInTheDocument();
+    expect(within(h.arrow).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("test_areas_list_sort_header_toggles_and_respects_the_filter", async () => {
+    const user = userEvent.setup();
+    setupMocks({ areas: SORTABLE });
+    render(<AreasList />);
+
+    await user.type(screen.getByLabelText("Buscar"), "ventas");
+    expect(rowIds()).toEqual(["a-centro", "a-norte", "a-sur"]);
+
+    await user.click(screen.getByRole("button", { name: "Subáreas" }));
+    expect(headers().subareas).toHaveAttribute("aria-sort", "ascending");
+    expect(headers().name).toHaveAttribute("aria-sort", "none");
+    expect(rowIds()).toEqual(["a-sur", "a-centro", "a-norte"]);
+
+    await user.click(screen.getByRole("button", { name: "Subáreas" }));
+    expect(headers().subareas).toHaveAttribute("aria-sort", "descending");
+    expect(rowIds()).toEqual(["a-norte", "a-centro", "a-sur"]);
+
+    await user.click(screen.getByRole("button", { name: "Nombre" }));
+    expect(headers().name).toHaveAttribute("aria-sort", "ascending");
+    expect(headers().subareas).toHaveAttribute("aria-sort", "none");
+    expect(rowIds()).toEqual(["a-centro", "a-norte", "a-sur"]);
+
+    // Sólo las filas que pasan el buscador, en todo momento.
+    expect(screen.queryByText("Marketing")).not.toBeInTheDocument();
+    expect(headers().arrow).not.toHaveAttribute("aria-sort");
+  });
+
+  it("test_areas_list_sorts_by_connection_count_with_name_ties", async () => {
+    const user = userEvent.setup();
+    setupMocks({ areas: SORTABLE });
+    render(<AreasList />);
+
+    await user.click(screen.getByRole("button", { name: "Estado de conexión" }));
+    expect(headers().connection).toHaveAttribute("aria-sort", "ascending");
+    expect(rowIds()).toEqual(["a-norte", "a-centro", "a-mkt", "a-sur"]);
+
+    await user.click(screen.getByRole("button", { name: "Estado de conexión" }));
+    expect(headers().connection).toHaveAttribute("aria-sort", "descending");
+    // Empate en 3: Marketing antes que Ventas Sur también en descendente.
+    expect(rowIds()).toEqual(["a-mkt", "a-sur", "a-centro", "a-norte"]);
   });
 });

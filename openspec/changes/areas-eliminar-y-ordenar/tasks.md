@@ -286,14 +286,14 @@ Spec: `areas-folders-levels §el-detalle-de-area-permite-eliminarla-y-explica-el
 
 Spec: `areas-folders-levels §la-lista-de-areas-se-ordena-por-cualquier-columna`.
 
-- [ ] 3.1 RED→GREEN G1 `lib/areas/areasSort.ts` (`tests/unit/lib/areasSort.test.ts`):
+- [x] 3.1 RED→GREEN G1 `lib/areas/areasSort.ts` (`tests/unit/lib/areasSort.test.ts`):
       `test_areas_default_order_is_name_ascending_accent_and_case_insensitive`,
       `test_areas_numeric_columns_sort_by_count_with_name_ascending_ties`, no muta la entrada,
       `toggleAreasSort` de dos estados.
-- [ ] 3.2 G2 refactor sin conducta nueva: `SortHeaderButton.tsx` (D6) con su test propio
+- [x] 3.2 G2 refactor sin conducta nueva: `SortHeaderButton.tsx` (D6) con su test propio
       (`aria-hidden` del ícono, nombre accesible estable); `SourcesTable.tsx` lo usa.
       `SourcesTable.test.tsx` y `SourcesTableSection.test.tsx` **sin tocar** y verdes.
-- [ ] 3.3 RED→GREEN G3 `AreasList.tsx`: `test_areas_list_sort_header_toggles_and_respects_the_filter`.
+- [x] 3.3 RED→GREEN G3 `AreasList.tsx`: `test_areas_list_sort_header_toggles_and_respects_the_filter`.
       *Commit*: `feat(areas): la lista de áreas se ordena por cualquier columna`
 
 ## Clúster 4 — Gates, suite completa y mutación  *(último, contra el código que se embarca)*

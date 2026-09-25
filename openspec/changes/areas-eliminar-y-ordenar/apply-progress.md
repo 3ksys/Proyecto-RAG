@@ -1,6 +1,7 @@
 # Apply progress: areas-eliminar-y-ordenar
 
-Modo: **Strict TDD**. Clúster 1 (backend, B1–B4) completo: 8/8 tareas. Clústeres 2–4 pendientes.
+Modo: **Strict TDD**. Clúster 1 (backend, B1–B4) completo: 8/8 tareas. Clústeres 2 y 3
+(frontend, F1–F4 y G1–G3) completos: 7/7 tareas. Clúster 4 (gates) pendiente.
 
 Todos los comandos desde `apps/backend`. Integración con `KB_REQUIRE_INTEGRATION=1`,
 `-m "not memory" --no-cov`, salida a archivo y rc leído sin pipe. `docker version` → server 28.1.1.
@@ -55,3 +56,64 @@ Gates estáticos verbatim de `lint:backend` (`.gitlab/ci/lint.yml`): `ruff check
 - `test_destructive_route_authorization.py`: el texto `why` de `DELETE /areas/{area_id}` sigue
   nombrando tres ejes y el de `/subareas` sigue atribuyendo el NULL a `ON DELETE SET NULL`. No se
   tocó (el brief pide dejarlo intacto); el test no compara ese texto, pero la prosa ya no es cierta.
+
+---
+
+# Clústeres 2 y 3 — frontend
+
+Comandos desde `apps/frontend`, cwd con `C:/` mayúscula. Cada corrida de vitest lleva el set
+transversal (`token-ledger`, `token-contrast`, `tokens`, `no-light-mode-tokens`,
+`no-hardcoded-colors`, `no-viewport-height-in-app-shell-pages`, `no-app-shell-page-gutter`,
+`native-control-themed-background`, `admin-screens-subject-gate`, `text-field`) más
+`SourcesTable.test.tsx` y `SourcesTableSection.test.tsx` = 12 archivos base. Reporter JSON; un
+archivo cuenta como ejecutado sólo si reportó ≥1 aserción. `--maxWorkers=2`.
+
+## Work Unit Evidence
+
+| Unidad | Commit | Dirigido (además de la base) | Resultado exacto | Runtime | Límite de rollback |
+|---|---|---|---|---|---|
+| F1 | `bf87697` | `areaDeleteErrors` | RED: rc=1, 13 archivos / 12 con aserciones, el nuevo no resuelve `@/lib/areas/areaDeleteErrors`. GREEN: rc=0, 13/13, 129 passed. `npm run typecheck` rc=0 | N/A: puro | Borrar `areaDeleteErrors.ts`, su test y `AreaInUseCode` |
+| F2 | `170589a` | `useDeleteArea` | RED: rc=1, 13/12, módulo inexistente. GREEN: rc=0, 13/13, 130 passed. Sonda: quitar `refetchType: "none"` (con la aserción de argumentos quitada en una copia) → muere por conducta (`isInvalidated` false: el detalle se volvió a pedir) | `QueryClient` real, observador montado de `["areaDetail", id]`, `apiClient` doblado | Borrar el hook y su test |
+| F3 | `bcaee38` | `DeleteAreaDialog` | RED: rc=1, 13/12, módulo inexistente. GREEN: rc=0, 13/13, 131 passed | jsdom | Borrar el diálogo y su test |
+| F4 | `1ead397` | `AreaDetail.test` (+ vecinos `areas-pages`, `roles-permissions-area-page`, `LinkFolderModal`) | RED: rc=1, 13/13, **6 failed por aserción** (botón inexistente, `useCan` no consultado). GREEN: rc=0, 13/13, 140 passed. Vecinos: `areas-pages` falló (`invariant expected app router to be mounted`) → se le agregó el doble de `next/navigation`; luego 15/15, 137 passed. Sondas: navegar con `mutateAsync().then` → muere `does_not_navigate_after_unmount`; `replace`→`push` → mueren los dos de navegación. `typecheck` y `lint` rc=0 | jsdom; `useDeleteArea` REAL con `apiClient` doblado; `unmount()` antes de resolver una promesa diferida | Revertir `AreaDetail.tsx` y los dos tests |
+| G1 | `481f0fd` | `areasSort` | RED: rc=1, 13/12, módulo inexistente. GREEN: rc=0, 13/13, 130 passed | N/A: puro | Borrar `areasSort.ts` y su test |
+| G2 | `58ee7f3` | `SortHeaderButton`, `sources-page`, `SourcesPanel` | RED: rc=1, módulo inexistente. GREEN: rc=0, 15/15, 169 passed, con `SourcesTable.test.tsx` y `SourcesTableSection.test.tsx` **sin tocar** | jsdom | Devolver `SortControl`/`ariaSortFor` a `SourcesTable.tsx` |
+| G3 | (este commit) | `AreasList.test`, `areas-pages`, `areasSort`, `SortHeaderButton` | RED: rc=1, 13/13, **3 failed por aserción** (orden del servidor, sin botón de columna). GREEN: rc=0, 16/16, 150 passed | jsdom | Revertir `AreasList.tsx` y el bloque nuevo del test |
+
+Corrida final sobre todo lo tocado + vecinos (`sources-page`, `DriveSyncEventsTable*`, etc.):
+rc=0, **25 archivos, 25 con aserciones, 229 passed**. `npm run typecheck` rc=0, `npm run lint`
+rc=0 (verbatim de `lint:frontend`). Los diez nombres de test citados por el delta
+`areas-folders-levels` resuelven, uno por archivo.
+
+## TDD Cycle Evidence
+
+| Tarea | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| 2.1 | import falla (módulo nuevo) | 4 tests | textos a voseo en `tasks.md` §D5 |
+| 2.2 | import falla | 5 tests | — |
+| 2.3 | import falla | 6 tests | — |
+| 2.4 | 6 fallos por aserción | 6 tests nuevos + 9 existentes | `render` local con `QueryClientProvider` (los existentes no cambian de cuerpo); firma del doble de `ApiError` alineada a la real para `tsc` |
+| 3.1 | import falla | 5 tests | — |
+| 3.2 | import falla | 4 tests; `SourcesTable*` sin tocar y verdes | `SortControl` queda como adaptador de 3 estados sobre `SortHeaderButton` |
+| 3.3 | 3 fallos por aserción | 3 tests nuevos + 9 existentes | — |
+
+## Decisiones y desvíos (clústeres 2 y 3)
+
+- **Textos en voseo** (convención de la app) en vez del "español neutro, sin imperativos" de
+  §D5; la tabla de `tasks.md` se reescribió en F1 con los textos reales. El delta del spec no fija
+  textos, así que no cambió.
+- `test_delete_area_navigates_with_replace_and_invalidates_its_caches` vive en
+  `AreaDetail.test.tsx` y cubre navegación **y** caché con el hook real; el hook tiene además su
+  propio test de caché por conducta (`..._marks_the_detail_stale_without_refetching`).
+- Commits por unidad (7) en vez de los dos de `tasks.md`.
+- `areas-pages.test.tsx` (existente) necesitó el doble de `next/navigation`: `AreaDetail` ahora usa
+  `useRouter`. No cambia ninguna aserción.
+- Último desempate del orden por `id` (lo pide §D6; el spec no lo menciona, no lo contradice).
+- `SortHeaderButton` recibe `direction: "asc" | "desc" | null`; `ariaSortFor(sortable, direction)`.
+  Nada en `openspec/specs/` nombra `SortControl` ni `ariaSortFor` (barrido: 0).
+
+## Pendiente para gates (clúster 4)
+
+- Mutación frontend de 4.3 contra el código final (`refetchType: "none"`, `replace`→`push`); las
+  sondas de arriba son de apply, no sustituyen a las del gate.
+- Suite completa del frontend una vez.

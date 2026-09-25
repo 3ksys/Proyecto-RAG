@@ -13,6 +13,14 @@
  * `UsersPage.tsx` filtra client-side. `lib/areas/areasFilter.ts` concentra la
  * lógica pura.
  *
+ * ORDEN POR COLUMNA (areas-eliminar-y-ordenar, G3)
+ * --------------------------------------------------
+ * Se ordena DESPUÉS del buscador y del filtro, sobre la lista completa (no
+ * paginada) con `lib/areas/areasSort.ts`. Dos estados por columna, Nombre
+ * ascendente al entrar, sin persistir. Cada encabezado ordenable es un
+ * `SortHeaderButton` dentro de un `<th>` con `aria-sort`; la columna de la
+ * flecha no tiene datos y no lo declara.
+ *
  * `app/(app)/areas/page.tsx` es sólo el shell de ruta; toda la composición
  * vive acá para que el harness dirigido (`npm run test -- AreasList`)
  * apunte a un módulo con nombre estable, mismo patrón que
@@ -30,13 +38,22 @@ import { useCreateArea } from "@/lib/api/useCreateArea";
 import { Spinner } from "@/components/atoms/Spinner";
 import { AreasFilterBar } from "@/components/molecules/AreasFilterBar";
 import { AreaTableRow } from "@/components/molecules/AreaTableRow";
+import { SortHeaderButton, ariaSortFor } from "@/components/molecules/SortHeaderButton";
 import { NewAreaModal } from "@/components/organisms/NewAreaModal";
 import {
   filterAreasByConnectionStatus,
   filterAreasBySearchTerm,
 } from "@/lib/areas/areasFilter";
 import type { ConnectionStatusFilter } from "@/lib/areas/areasFilter";
+import { DEFAULT_AREAS_SORT, sortAreas, toggleAreasSort } from "@/lib/areas/areasSort";
+import type { AreaSortKey, AreasSortState } from "@/lib/areas/areasSort";
 import type { CreateAreaRequest } from "@/types/api";
+
+const SORTABLE_COLUMNS: Array<{ key: AreaSortKey; label: string }> = [
+  { key: "name", label: "Nombre" },
+  { key: "subareas", label: "Subáreas" },
+  { key: "connection", label: "Estado de conexión" },
+];
 
 export function AreasList() {
   const { data: areas, isLoading, isError } = useAreas();
@@ -46,9 +63,11 @@ export function AreasList() {
   const [connectionStatusFilter, setConnectionStatusFilter] =
     useState<ConnectionStatusFilter>("all");
   const [newAreaOpen, setNewAreaOpen] = useState(false);
+  const [sort, setSort] = useState<AreasSortState>(DEFAULT_AREAS_SORT);
 
   const bySearch = filterAreasBySearchTerm(areas ?? [], searchTerm);
   const filtered = filterAreasByConnectionStatus(bySearch, connectionStatusFilter);
+  const sorted = sortAreas(filtered, sort);
 
   async function handleCreateArea(input: CreateAreaRequest) {
     try {
@@ -102,20 +121,28 @@ export function AreasList() {
         <table className="w-full border-collapse">
           <thead>
             <tr>
-              <th className="p-4 text-left text-xs font-medium text-muted-foreground">
-                Nombre
-              </th>
-              <th className="p-4 text-left text-xs font-medium text-muted-foreground">
-                Subáreas
-              </th>
-              <th className="p-4 text-left text-xs font-medium text-muted-foreground">
-                Estado de conexión
-              </th>
+              {SORTABLE_COLUMNS.map((column) => {
+                const direction = sort.key === column.key ? sort.direction : null;
+                return (
+                  <th
+                    key={column.key}
+                    scope="col"
+                    aria-sort={ariaSortFor(true, direction)}
+                    className="p-4 text-left text-xs font-medium text-muted-foreground"
+                  >
+                    <SortHeaderButton
+                      label={column.label}
+                      direction={direction}
+                      onToggle={() => setSort((current) => toggleAreasSort(current, column.key))}
+                    />
+                  </th>
+                );
+              })}
               <th className="w-[64px] p-4" />
             </tr>
           </thead>
           <tbody>
-            {filtered.map((area) => (
+            {sorted.map((area) => (
               <AreaTableRow key={area.id} area={area} />
             ))}
           </tbody>
