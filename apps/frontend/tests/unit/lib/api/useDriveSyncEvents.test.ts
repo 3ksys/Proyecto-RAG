@@ -52,7 +52,13 @@ function makeWrapper() {
   };
 }
 
-const EMPTY_PAGE: DriveSyncEventPage = { events: [], next_cursor: null };
+const SYNC_SCHEDULE = { enabled: true, minutes_past_hour: [5, 20, 35, 50] };
+
+const EMPTY_PAGE: DriveSyncEventPage = {
+  events: [],
+  next_cursor: null,
+  sync_schedule: SYNC_SCHEDULE,
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -64,6 +70,7 @@ describe("useDriveSyncEvents — la llamada", () => {
     const page: DriveSyncEventPage = {
       events: [],
       next_cursor: "b3BhcXVl",
+      sync_schedule: SYNC_SCHEDULE,
     };
     mockApiClient.mockResolvedValue(page);
 

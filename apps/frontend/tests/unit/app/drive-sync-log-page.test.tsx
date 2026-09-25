@@ -51,6 +51,7 @@ function buildEvent(overrides: Partial<DriveSyncEvent> = {}): DriveSyncEvent {
     occurred_at: "2026-09-18T10:00:00Z",
     message: null,
     payload: {},
+    file_name: null,
     ...overrides,
   };
 }
@@ -68,6 +69,7 @@ const PAGE: DriveSyncEventPage = {
     }),
   ],
   next_cursor: "Y3Vyc29yLTE=",
+  sync_schedule: { enabled: true, minutes_past_hour: [5, 20, 35, 50] },
 };
 
 const COLLECTIONS = [

@@ -42,6 +42,7 @@ function buildEvent(overrides: Partial<DriveSyncEvent> = {}): DriveSyncEvent {
     occurred_at: "2026-09-18T10:00:00Z",
     message: null,
     payload: {},
+    file_name: null,
     ...overrides,
   };
 }

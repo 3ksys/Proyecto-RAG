@@ -1296,6 +1296,26 @@ export interface DriveSyncEvent {
   message: string | null;
   /** Only the keys the code declares. Opaque to the UI, rendered as text. */
   payload: Record<string, unknown>;
+  /**
+   * The file's name, resolved server-side: the name the event recorded when it
+   * was emitted, else the last segment of the file's current state path. The
+   * key is ALWAYS present; `null` when neither exists or there is no file. It is
+   * never the `file_id`, so the UI can fall back to the ID without guessing.
+   */
+  file_name: string | null;
+}
+
+/**
+ * When the automatic Drive sync runs, published next to the page.
+ *
+ * `minutes_past_hour` comes from the same constant that registers the cron,
+ * sorted ascending, and travels ALSO with `enabled: false`. The screen derives
+ * its text from it (`lib/driveSyncSchedule.ts`); no interval is written in the
+ * frontend.
+ */
+export interface DriveSyncSchedule {
+  enabled: boolean;
+  minutes_past_hour: number[];
 }
 
 /**
@@ -1310,4 +1330,5 @@ export interface DriveSyncEvent {
 export interface DriveSyncEventPage {
   events: DriveSyncEvent[];
   next_cursor: string | null;
+  sync_schedule: DriveSyncSchedule;
 }
