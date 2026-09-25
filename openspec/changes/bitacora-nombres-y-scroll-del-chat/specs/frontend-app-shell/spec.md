@@ -51,12 +51,18 @@ y **empezar desde arriba** cuando desborda (sin cortar el inicio).
 - **AND** el compositor no está dentro del elemento de la transcripción
 - _Verificación vitest:_ `test_chat_panel_scrolls_its_transcript_without_scroll_into_view` — **a crear** (`ChatPanel.test.tsx`)
 
-#### Scenario: una respuesta que llega con el panel desmontado no desplaza nada
+#### Scenario: una respuesta que llega con el panel desmontado no anuncia nada
 
 - **GIVEN** una consulta pendiente en `ChatPanel`
 - **WHEN** el panel se desmonta y después la respuesta resuelve
-- **THEN** no se desplaza ningún elemento y no hay error
-- _Verificación vitest:_ `test_chat_panel_does_not_scroll_after_unmount` — **a crear**
+- **THEN** no hay error y la adopción de la conversación no se anuncia
+- **AND** no se desplaza ningún elemento: el desplazamiento vive sólo en un efecto del panel, que
+  desmontado no corre, y el panel nunca llama `scrollIntoView` (escenario anterior). Esta parte
+  no se afirma en el test porque en jsdom no puede fallar (ledger RELIABILITY-003)
+- _Verificación vitest:_ `test_chat_panel_does_not_announce_the_adoption_after_unmount`
+  (`ChatPanel.test.tsx`); su contraparte montada,
+  `test_chat_panel_still_announces_the_adoption_while_mounted`, impide que una guarda que siempre
+  corta pase
 
 #### Scenario: el asistente de proyecto no corta el inicio al desbordar
 

@@ -1900,32 +1900,41 @@ describe("ChatPanel — one scroller", () => {
   it("test_chat_panel_scrolls_its_transcript_without_scroll_into_view", async () => {
     mockHookWithAsyncSubmit(FULL_RESPONSE);
     render(<ChatPanel collectionId="p1" />);
+    // jsdom computes no layout, so `scrollHeight` is 0 and `{ top: 0 }` —
+    // scrolling to the START — would pass as "to the end". A real height makes
+    // the target observable. Defined on the instance, before the first scroll.
+    const transcript = screen.getByTestId("chat-transcript");
+    Object.defineProperty(transcript, "scrollHeight", { configurable: true, get: () => 4321 });
 
     await submitQuestion("que es un acorde?");
     await screen.findByText("Un acorde es un conjunto de notas.");
 
-    const transcript = screen.getByTestId("chat-transcript");
+    // Anti-vacuity: still the same element after the answer re-rendered.
+    expect(screen.getByTestId("chat-transcript")).toBe(transcript);
     // Anti-vacuity: the element is the transcript, it holds the answer.
     expect(transcript).toContainElement(screen.getByText("Un acorde es un conjunto de notas."));
 
     // Every scroll went to the transcript, smoothly, and there was at least one.
     expect(scrollToTargets.length).toBeGreaterThan(0);
     expect(scrollToTargets.every((target) => target === transcript)).toBe(true);
-    expect(scrollToArgs[scrollToArgs.length - 1]).toEqual({
-      top: transcript.scrollHeight,
-      behavior: "smooth",
-    });
+    expect(scrollToArgs[scrollToArgs.length - 1]).toEqual({ top: 4321, behavior: "smooth" });
     expect(scrollIntoView).not.toHaveBeenCalled();
 
     // The composer is outside the transcript: it never scrolls away.
     expect(transcript).not.toContainElement(screen.getByLabelText("Pregunta"));
   });
 
-  it("test_chat_panel_does_not_scroll_after_unmount", async () => {
+  it("test_chat_panel_does_not_announce_the_adoption_after_unmount", async () => {
     // TanStack's hook-level `onSuccess` survives the unmount (it lives in the
     // mutation, not in the observer), so the answer DOES reach the panel's
-    // callback after the user navigated away. It must do nothing: no scroll,
-    // no error, and no announcement for a panel that is gone.
+    // callback after the user navigated away. It must do nothing: no error,
+    // and no announcement for a panel that is gone.
+    //
+    // NO SCROLL ASSERTION, ON PURPOSE (ledger RELIABILITY-003). The scroll lives
+    // only in an effect, and React runs no effect of an unmounted component,
+    // so "nothing scrolled" could not fail here whatever the panel did. What
+    // keeps a stale answer from moving another screen is that the panel never
+    // calls `scrollIntoView` — asserted by the test above.
     const deferred = mockHookWithDeferredSubmit(FULL_RESPONSE);
     const onConversationAdopted = vi.fn();
     const { unmount } = render(
@@ -1934,12 +1943,8 @@ describe("ChatPanel — one scroller", () => {
     await submitQuestion("que es un acorde?");
 
     unmount();
-    scrollToTargets = [];
-    scrollIntoView.mockClear();
 
     expect(() => act(() => deferred.resolve())).not.toThrow();
-    expect(scrollToTargets).toHaveLength(0);
-    expect(scrollIntoView).not.toHaveBeenCalled();
     expect(onConversationAdopted).not.toHaveBeenCalled();
   });
 

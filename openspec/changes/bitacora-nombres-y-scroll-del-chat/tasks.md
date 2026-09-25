@@ -124,7 +124,7 @@ y el módulo declara `FILE_EVENT_CODES` (los 19) como fuente del test de declara
    `useEffect` del panel: desmontado, el efecto no corre y `transcriptRef.current` es `null`
    (encadenamiento opcional). Ya no se llama `scrollIntoView`, que era lo único capaz de mover el
    `<main>` de **otra** pantalla. Al adoptar la conversación (`/chat` → `/chat/{id}`), el panel nuevo
-   monta y baja su propia transcripción. Test: `test_chat_panel_does_not_scroll_after_unmount`.
+   monta y baja su propia transcripción. Test: `test_chat_panel_does_not_announce_the_adoption_after_unmount`.
 3. **¿Qué controles navegan a una URL que el cambio congela?** Ninguno: el cambio no agrega ni fija
    estado de URL. El filtro de la bitácora es estado del componente; las rutas de chat no cambian, y
    "Nueva consulta" sigue remontando sólo el compositor por `key` (`ChatPanel.tsx:804`), sin tocar.
@@ -244,7 +244,7 @@ Spec: `frontend-app-shell` (ADDED `el-chat-tiene-un-solo-scroller`, MODIFIED de 
 - [x] 3.2 RED→GREEN C2 `ChatPanel.tsx` + `vitest.setup.ts`:
       `test_chat_panel_scrolls_its_transcript_without_scroll_into_view` (espía de `scrollTo` en el
       elemento `chat-transcript` y de `Element.prototype.scrollIntoView`; el compositor no es
-      descendiente de la transcripción), `test_chat_panel_does_not_scroll_after_unmount`
+      descendiente de la transcripción), `test_chat_panel_does_not_announce_the_adoption_after_unmount`
       (`unmount()` antes de resolver la mutación).
 - [x] 3.3 GREEN C3: páginas de chat y `ProjectAssistantPanel` (D5), con
       `test_project_assistant_panel_content_starts_at_the_top_when_it_overflows`; e2e 3.1 en verde.
