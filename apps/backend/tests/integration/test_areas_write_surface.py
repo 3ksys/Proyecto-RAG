@@ -439,6 +439,37 @@ async def _count(owner_engine: AsyncEngine, sql: str, params: dict[str, Any]) ->
     return int(result)
 
 
+def _assert_delete_blocked(
+    resp: Any, code: str, owner_engine: AsyncEngine, area_id: str, *, subareas: int = 0
+) -> None:
+    """409 with the area-in-use ``type`` and ``code``, and NOTHING of the Area
+    deleted: the row, its 3 folders, its 3 Levels and its subareas.
+
+    Shared with ``test_area_deletion.py`` (areas-eliminar-y-ordenar).
+    """
+    assert resp.status_code == 409, f"Expected 409 {code}, got {resp.status_code}: {resp.text}"
+    body = resp.json()
+    assert body["type"] == "https://mobeats.io/problems/area-in-use", body
+    assert body["code"] == code, body
+
+    async def _counts() -> tuple[int, int, int, int]:
+        params = {"a": area_id}
+        return (
+            await _count(owner_engine, "SELECT COUNT(*) FROM areas WHERE id = :a", params),
+            await _count(
+                owner_engine,
+                "SELECT COUNT(*) FROM collections WHERE area_id = :a AND sensitivity IS NOT NULL",
+                params,
+            ),
+            await _count(
+                owner_engine, "SELECT COUNT(*) FROM area_levels WHERE area_id = :a", params
+            ),
+            await _count(owner_engine, "SELECT COUNT(*) FROM subareas WHERE area_id = :a", params),
+        )
+
+    assert asyncio.run(_counts()) == (1, 3, 3, subareas), "a rejected delete MUST delete nothing"
+
+
 # ---------------------------------------------------------------------------
 # A-BE.1 — POST /areas
 # ---------------------------------------------------------------------------
@@ -874,7 +905,7 @@ def test_delete_areas_blocked_by_assigned_user(
     asyncio.run(_insert_user_with_level(owner_engine, org_id=seeded_org, level_id=level_id))
 
     resp = client.delete(f"/areas/{created['id']}", headers=_BEARER)
-    assert resp.status_code == 409, f"Expected 409, got {resp.status_code}: {resp.text}"
+    _assert_delete_blocked(resp, "usuario_asignado", owner_engine, created["id"])
 
     reread = client.get("/areas", headers=_BEARER).json()
     assert created["id"] in {a["id"] for a in reread["areas"]}
@@ -893,7 +924,7 @@ def test_delete_areas_blocked_by_own_grant(
     )
 
     resp = client.delete(f"/areas/{created['id']}", headers=_BEARER)
-    assert resp.status_code == 409, f"Expected 409, got {resp.status_code}: {resp.text}"
+    _assert_delete_blocked(resp, "acceso_propio", owner_engine, created["id"])
 
 
 def test_delete_areas_blocked_by_cross_area_grant(
@@ -918,7 +949,7 @@ def test_delete_areas_blocked_by_cross_area_grant(
     )
 
     resp = client.delete(f"/areas/{tech['id']}", headers=_BEARER)
-    assert resp.status_code == 409, f"Expected 409, got {resp.status_code}: {resp.text}"
+    _assert_delete_blocked(resp, "acceso_cruzado", owner_engine, tech["id"])
 
     # El grant de Marketing sigue existiendo intacto.
     remaining = asyncio.run(
@@ -936,7 +967,7 @@ def test_delete_areas_blocked_by_own_level_granted_to_another_area(
 ) -> None:
     """A-BE.8 — el sub-caso del eje 2 que faltaba testear.
 
-    ``_AREA_LEVEL_HAS_ANY_GRANT_AS_SUBJECT_SQL`` bloquea el borrado cuando el
+    El eje 2 (``acceso_propio``) de ``_AREA_IN_USE_SQL`` bloquea el borrado cuando el
     SUJETO del grant es un Nivel DE ESTA Area, sin importar el area DESTINO del
     grant. ``test_delete_areas_blocked_by_own_grant`` solo cubre el caso donde
     el destino es la MISMA Area (auto-grant); este test cubre el caso donde el
@@ -962,7 +993,7 @@ def test_delete_areas_blocked_by_own_level_granted_to_another_area(
     )
 
     resp = client.delete(f"/areas/{tech['id']}", headers=_BEARER)
-    assert resp.status_code == 409, f"Expected 409, got {resp.status_code}: {resp.text}"
+    _assert_delete_blocked(resp, "acceso_propio", owner_engine, tech["id"])
 
     remaining = asyncio.run(
         _count(

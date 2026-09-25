@@ -1,0 +1,491 @@
+"""Integration: why ``DELETE /areas/{area_id}`` refuses, axis by axis (areas-eliminar-y-ordenar).
+
+Spec: api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso (MODIFIED).
+
+The first three axes (assigned user, own grant, cross grant) keep their tests in
+``test_areas_write_surface.py``; this file covers axes 4-8, the priority between
+axes, the row locks, and the safety net that turns a foreign-key violation into
+a 409 instead of a 500.
+
+AS ``mobeats_app`` UNDER REAL RLS, AND THAT IS THE POINT. Every request goes
+through ``make_client``, whose engine logs in as ``mobeats_app`` (NOBYPASSRLS).
+Conversations are visible only to their owner, so the evaluation query cannot
+see another user's conversation; only the foreign key can. A superuser would
+see every row and the safety-net tests would pass for the wrong reason, which is
+why ``test_area_deletion_runs_as_mobeats_app_without_bypassrls`` pins the role.
+
+Fixtures and builders are reused from ``test_areas_write_surface.py`` by module
+attribute (not ``from ... import name``), so pytest registers them here without
+a parameter shadowing an import. The module-scoped container is therefore a
+separate one for this file.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+from mobeats_kb.api.dependencies import get_auth_port
+from tests.integration import test_areas_write_surface as _ws
+
+pytestmark = pytest.mark.integration
+
+write_pg_container = _ws.write_pg_container
+write_owner_url = _ws.write_owner_url
+write_app_engine_url = _ws.write_app_engine_url
+org_id = _ws.org_id
+owner_engine = _ws.owner_engine
+seeded_org = _ws.seeded_org
+make_client = _ws.make_client
+
+_BEARER = _ws._BEARER
+_PERMISSIONS = (_ws._MANAGE_AREAS, _ws._ASSIGN_SUBJECT)
+_APP_USER = _ws._APP_USER
+
+_DRIVE_LINK = "https://drive.google.com/drive/folders/unverifiedFolderId"
+
+
+# ---------------------------------------------------------------------------
+# Builders
+# ---------------------------------------------------------------------------
+
+
+def _create_area(client: Any, name: str) -> dict[str, Any]:
+    resp = client.post("/areas", json={"name": name}, headers=_BEARER)
+    assert resp.status_code == 201, f"setup: POST /areas failed: {resp.status_code} {resp.text}"
+    body: dict[str, Any] = resp.json()
+    return body
+
+
+def _caller_sub() -> str:
+    """The ``sub`` of the admin ``make_client`` just armed (its mock auth port).
+
+    ``make_client`` generates the admin id internally and does not return it;
+    the conversation tests need it because RLS keys conversations on
+    ``owner_user_id = app.current_user_id``, which ``set_tenant_guc`` fills from
+    ``Claims.sub``.
+    """
+    from mobeats_kb.api.main import app
+
+    sub: str = app.dependency_overrides[get_auth_port]().verify_token.return_value.sub
+    return sub
+
+
+def _owner_exec(
+    owner_engine: AsyncEngine, org_id: str, sql: str, params: dict[str, Any] | None = None
+) -> None:
+    """Run one statement as the owner (superuser), with the org GUC armed."""
+
+    async def _run() -> None:
+        async with owner_engine.begin() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+            )
+            await conn.execute(sa.text(sql), params or {})
+
+    asyncio.run(_run())
+
+
+def _count(owner_engine: AsyncEngine, sql: str, params: dict[str, Any]) -> int:
+    return asyncio.run(_ws._count(owner_engine, sql, params))
+
+
+def _insert_user(
+    owner_engine: AsyncEngine,
+    *,
+    org_id: str,
+    level_id: str | None = None,
+    subarea_id: str | None = None,
+) -> str:
+    user_id = str(uuid.uuid4())
+    _owner_exec(
+        owner_engine,
+        org_id,
+        "INSERT INTO users (id, org_id, email, display_name, status, level_id, subarea_id, "
+        "idp_subject) VALUES (:id, :o, :email, 'Blocking User', 'active', :lvl, :sub, :idp)",
+        {
+            "id": user_id,
+            "o": org_id,
+            "email": f"{user_id}@test.invalid",
+            "lvl": level_id,
+            "sub": subarea_id,
+            "idp": f"idp-{user_id}",
+        },
+    )
+    return user_id
+
+
+def _insert_subarea(owner_engine: AsyncEngine, *, org_id: str, area_id: str, name: str) -> str:
+    subarea_id = str(uuid.uuid4())
+    _owner_exec(
+        owner_engine,
+        org_id,
+        "INSERT INTO subareas (id, org_id, area_id, name) VALUES (:id, :o, :a, :n)",
+        {"id": subarea_id, "o": org_id, "a": area_id, "n": name},
+    )
+    return subarea_id
+
+
+def _insert_source(
+    owner_engine: AsyncEngine, *, org_id: str, collection_id: str, soft_deleted: bool
+) -> str:
+    source_id = str(uuid.uuid4())
+    _owner_exec(
+        owner_engine,
+        org_id,
+        "INSERT INTO sources (id, org_id, collection_id, name, source_type, status, deleted_at) "
+        "VALUES (:id, :o, :c, 'acta.docx', 'google_drive', 'completed', "
+        + ("now()" if soft_deleted else "NULL")
+        + ")",
+        {"id": source_id, "o": org_id, "c": collection_id},
+    )
+    return source_id
+
+
+def _insert_conversation(
+    owner_engine: AsyncEngine,
+    *,
+    org_id: str,
+    owner_user_id: str,
+    collection_id: str | None = None,
+    area_id: str | None = None,
+) -> str:
+    """``area_id`` set -> scope ``area``; otherwise scope ``general`` (shape CHECK)."""
+    conversation_id = str(uuid.uuid4())
+    _owner_exec(
+        owner_engine,
+        org_id,
+        "INSERT INTO conversations "
+        "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
+        "VALUES (:id, :o, :c, :owner, 'Consulta', :kind, :a)",
+        {
+            "id": conversation_id,
+            "o": org_id,
+            "c": collection_id,
+            "owner": owner_user_id,
+            "kind": "area" if area_id is not None else "general",
+            "a": area_id,
+        },
+    )
+    return conversation_id
+
+
+def _assert_blocked(
+    resp: Any, code: str, owner_engine: AsyncEngine, area: dict[str, Any], *, subareas: int = 0
+) -> None:
+    _ws._assert_delete_blocked(resp, code, owner_engine, area["id"], subareas=subareas)
+
+
+def _folder(area: dict[str, Any], sensitivity: str = "restringido") -> str:
+    folder_id: str = next(f["id"] for f in area["folders"] if f["sensitivity"] == sensitivity)
+    return folder_id
+
+
+# ---------------------------------------------------------------------------
+# The role the whole file depends on
+# ---------------------------------------------------------------------------
+
+
+def test_area_deletion_runs_as_mobeats_app_without_bypassrls(write_app_engine_url: str) -> None:
+    """The engine ``make_client`` builds is the real app role, not a superuser."""
+
+    async def _probe() -> Any:
+        engine = create_async_engine(write_app_engine_url, poolclass=sa.pool.NullPool)
+        try:
+            async with engine.connect() as conn:
+                return (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT current_user AS who, r.rolsuper, r.rolbypassrls "
+                            "FROM pg_roles r WHERE r.rolname = current_user"
+                        )
+                    )
+                ).one()
+        finally:
+            await engine.dispose()
+
+    row = asyncio.run(_probe())
+    assert row.who == _APP_USER, f"MUST run as {_APP_USER}, got {row.who}"
+    assert row.rolsuper is False and row.rolbypassrls is False, (
+        "a superuser or BYPASSRLS role would see other owners' conversations and make the "
+        "safety-net tests pass for the wrong reason"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Axes 4-8, one test each
+# ---------------------------------------------------------------------------
+
+
+def test_delete_areas_blocked_by_a_subarea_with_users(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+) -> None:
+    """Axis 4. The user's Level belongs to ANOTHER Area on purpose: with a Level of
+    this Area, axis 1 (``usuario_asignado``) would win and this test would prove
+    nothing about axis 4."""
+    client = make_client(_PERMISSIONS)
+    area = _create_area(client, "Con Subarea Poblada")
+    other = _create_area(client, "Otra Area Del Nivel")
+    subarea_id = _insert_subarea(owner_engine, org_id=seeded_org, area_id=area["id"], name="Infra")
+    _insert_user(
+        owner_engine, org_id=seeded_org, level_id=other["levels"][0]["id"], subarea_id=subarea_id
+    )
+
+    resp = client.delete(f"/areas/{area['id']}", headers=_BEARER)
+
+    _assert_blocked(resp, "subarea_con_usuarios", owner_engine, area, subareas=1)
+
+
+def test_delete_areas_blocked_by_a_linked_drive_folder(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+) -> None:
+    """Axis 5. A link that was never verified (no Drive identity, no
+    ``drive_link_verified_at``) blocks too: there is no route to unlink it that
+    would make the delete safe otherwise."""
+    client = make_client(_PERMISSIONS)
+    area = _create_area(client, "Con Link Sin Verificar")
+    _owner_exec(
+        owner_engine,
+        seeded_org,
+        "UPDATE collections SET drive_link = :l WHERE id = :c",
+        {"l": _DRIVE_LINK, "c": _folder(area)},
+    )
+    verified = _count(
+        owner_engine,
+        "SELECT COUNT(*) FROM collections WHERE id = :c AND drive_link_verified_at IS NOT NULL",
+        {"c": _folder(area)},
+    )
+    assert verified == 0, "setup: the link MUST be unverified for this case"
+
+    resp = client.delete(f"/areas/{area['id']}", headers=_BEARER)
+
+    _assert_blocked(resp, "carpeta_drive", owner_engine, area)
+
+
+@pytest.mark.parametrize("soft_deleted", [False, True], ids=["active", "soft_deleted"])
+def test_delete_areas_blocked_by_documents_even_soft_deleted(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str, soft_deleted: bool
+) -> None:
+    """Axis 6. A soft-deleted document still references its folder and there is
+    no purge route, so it blocks exactly like an active one."""
+    client = make_client(_PERMISSIONS)
+    area = _create_area(client, f"Con Documento {soft_deleted}")
+    source_id = _insert_source(
+        owner_engine, org_id=seeded_org, collection_id=_folder(area), soft_deleted=soft_deleted
+    )
+
+    resp = client.delete(f"/areas/{area['id']}", headers=_BEARER)
+
+    _assert_blocked(resp, "documentos", owner_engine, area)
+    assert _count(owner_engine, "SELECT COUNT(*) FROM sources WHERE id = :s", {"s": source_id}) == 1
+
+
+_SYNC_ROWS = {
+    "drive_folder_map": (
+        "INSERT INTO drive_folder_map (org_id, folder_id, collection_id) "
+        "VALUES (CAST(:o AS uuid), 'driveFolderX', CAST(:c AS uuid))"
+    ),
+    "drive_file_state": (
+        "INSERT INTO drive_file_state (org_id, drive_id, file_id, collection_id) "
+        "VALUES (CAST(:o AS uuid), 'driveX', 'fileX', CAST(:c AS uuid))"
+    ),
+    # The document was suspended OUT of this Area's folder into another Area's:
+    # only `suspended_from_collection_id` names this Area.
+    "drive_file_state_suspended_from": (
+        "INSERT INTO drive_file_state "
+        "(org_id, drive_id, file_id, collection_id, suspended_from_collection_id) "
+        "VALUES (CAST(:o AS uuid), 'driveX', 'fileY', CAST(:elsewhere AS uuid), "
+        "CAST(:c AS uuid))"
+    ),
+    "drive_sync_runs": (
+        "INSERT INTO drive_sync_runs (org_id, run_id, kind, collection_id) "
+        "VALUES (CAST(:o AS uuid), gen_random_uuid(), 'initial', CAST(:c AS uuid))"
+    ),
+    "drive_sync_file_events": (
+        "INSERT INTO drive_sync_file_events (org_id, run_id, collection_id, code, severity) "
+        "VALUES (CAST(:o AS uuid), gen_random_uuid(), CAST(:c AS uuid), "
+        "'discovered_initial', 'info')"
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_SYNC_ROWS))
+def test_delete_areas_blocked_by_sync_state_or_history(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str, case: str
+) -> None:
+    """Axis 7, one case per sync table plus the suspended-from column."""
+    client = make_client(_PERMISSIONS)
+    area = _create_area(client, f"Con Sync {case}")
+    elsewhere = _create_area(client, f"Destino Sync {case}")
+    _owner_exec(
+        owner_engine,
+        seeded_org,
+        _SYNC_ROWS[case],
+        {"o": seeded_org, "c": _folder(area), "elsewhere": _folder(elsewhere)},
+    )
+
+    resp = client.delete(f"/areas/{area['id']}", headers=_BEARER)
+
+    _assert_blocked(resp, "sincronizacion", owner_engine, area)
+
+
+def test_delete_areas_blocked_by_an_own_conversation_in_its_folder(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+) -> None:
+    """Axis 8, the half the evaluation CAN see: the caller's own conversation."""
+    client = make_client(_PERMISSIONS)
+    area = _create_area(client, "Con Conversacion Propia")
+    conversation_id = _insert_conversation(
+        owner_engine, org_id=seeded_org, owner_user_id=_caller_sub(), collection_id=_folder(area)
+    )
+
+    resp = client.delete(f"/areas/{area['id']}", headers=_BEARER)
+
+    _assert_blocked(resp, "conversaciones", owner_engine, area)
+    assert (
+        _count(
+            owner_engine, "SELECT COUNT(*) FROM conversations WHERE id = :c", {"c": conversation_id}
+        )
+        == 1
+    )
+
+
+def test_delete_areas_blocked_by_an_area_scoped_conversation(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+) -> None:
+    """Axis 8 through ``scope_kind = 'area'``: no folder named, only the Area."""
+    client = make_client(_PERMISSIONS)
+    area = _create_area(client, "Con Conversacion De Scope")
+    _insert_conversation(
+        owner_engine, org_id=seeded_org, owner_user_id=_caller_sub(), area_id=area["id"]
+    )
+
+    resp = client.delete(f"/areas/{area['id']}", headers=_BEARER)
+
+    _assert_blocked(resp, "conversaciones", owner_engine, area)
+
+
+# ---------------------------------------------------------------------------
+# Priority
+# ---------------------------------------------------------------------------
+
+
+def test_delete_areas_reports_the_highest_priority_reason(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+) -> None:
+    """Axes 1, 5 and 6 at once -> axis 1. Without the user -> axis 5, not 6.
+
+    The second half is what makes the first non-vacuous: it proves the Drive link
+    and the document are really there and would each block on their own.
+    """
+    client = make_client(_PERMISSIONS)
+    area = _create_area(client, "Con Tres Ejes")
+    user_id = _insert_user(owner_engine, org_id=seeded_org, level_id=area["levels"][0]["id"])
+    _owner_exec(
+        owner_engine,
+        seeded_org,
+        "UPDATE collections SET drive_link = :l WHERE id = :c",
+        {"l": _DRIVE_LINK, "c": _folder(area)},
+    )
+    _insert_source(owner_engine, org_id=seeded_org, collection_id=_folder(area), soft_deleted=False)
+
+    _assert_blocked(
+        client.delete(f"/areas/{area['id']}", headers=_BEARER),
+        "usuario_asignado",
+        owner_engine,
+        area,
+    )
+
+    _owner_exec(owner_engine, seeded_org, "DELETE FROM users WHERE id = :u", {"u": user_id})
+
+    _assert_blocked(
+        client.delete(f"/areas/{area['id']}", headers=_BEARER), "carpeta_drive", owner_engine, area
+    )
+
+
+# ---------------------------------------------------------------------------
+# Locks before the evaluation
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def recorded_sql() -> Iterator[list[str]]:
+    """Every statement any engine sends while the fixture is active, in order."""
+    statements: list[str] = []
+
+    def _record(
+        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
+    ) -> None:
+        del conn, cursor, parameters, context, executemany
+        statements.append(" ".join(statement.split()))
+
+    sa.event.listen(sa.engine.Engine, "before_cursor_execute", _record)
+    try:
+        yield statements
+    finally:
+        sa.event.remove(sa.engine.Engine, "before_cursor_execute", _record)
+
+
+def test_delete_areas_locks_its_rows_before_evaluating_use(
+    make_client: Any, owner_engine: AsyncEngine, recorded_sql: list[str]
+) -> None:
+    """The Area, its Levels, its subareas and its folders are locked ``FOR UPDATE``
+    before the single evaluation query and before any ``DELETE``.
+
+    A concurrent writer that would create a link takes ``FOR KEY SHARE`` on one of
+    those rows (a user on a Level or subarea, a document on a folder, a grant or a
+    conversation on the Area), so it waits for this transaction instead of racing
+    the evaluation.
+    """
+    client = make_client(_PERMISSIONS)
+    area = _create_area(client, "Para Bloquear")
+    recorded_sql.clear()
+
+    resp = client.delete(f"/areas/{area['id']}", headers=_BEARER)
+    assert resp.status_code == 204, resp.text
+
+    def _index(predicate: Any, what: str) -> int:
+        for i, statement in enumerate(recorded_sql):
+            if predicate(statement.upper()):
+                return i
+        raise AssertionError(f"no statement {what} in {recorded_sql!r}")
+
+    def _lock_of(table: str) -> Any:
+        return lambda s: s.startswith("SELECT") and f"FROM {table} " in s and "FOR UPDATE" in s
+
+    locks = {
+        table: _index(_lock_of(table.upper()), f"locking {table}")
+        for table in ("areas", "area_levels", "subareas", "collections")
+    }
+    evaluation = _index(lambda s: "'USUARIO_ASIGNADO'" in s, "evaluating the axes")
+    first_delete = _index(lambda s: s.startswith("DELETE"), "deleting")
+
+    assert all(index < evaluation for index in locks.values()), (locks, evaluation)
+    assert evaluation < first_delete, (evaluation, first_delete)
+    assert sum("'USUARIO_ASIGNADO'" in s.upper() for s in recorded_sql) == 1, (
+        "the axes MUST be evaluated in ONE query"
+    )
+
+    async def _privileges() -> dict[str, bool]:
+        async with owner_engine.connect() as conn:
+            return {
+                table: bool(
+                    (
+                        await conn.execute(
+                            sa.text("SELECT has_table_privilege(:r, :t, 'UPDATE')"),
+                            {"r": _APP_USER, "t": table},
+                        )
+                    ).scalar_one()
+                )
+                for table in ("areas", "area_levels", "subareas", "collections")
+            }
+
+    assert asyncio.run(_privileges()) == dict.fromkeys(locks, True), (
+        "FOR UPDATE needs the UPDATE privilege on every locked table"
+    )

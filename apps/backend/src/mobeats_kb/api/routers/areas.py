@@ -109,6 +109,11 @@ from mobeats_kb.api.schemas.areas import (
 )
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.settings import Settings, get_settings
+from mobeats_kb.application.services.area_deletion import (
+    AREA_IN_USE_PRIORITY,
+    AreaInUseCode,
+    AreaInUseError,
+)
 from mobeats_kb.application.use_cases.verify_drive_link import VerifyDriveLinkUseCase
 from mobeats_kb.domain.value_objects.access import (
     PLATFORM_PERMISSION_KEYS,
@@ -310,25 +315,98 @@ _UPDATE_LEVEL_ALIAS_SQL = text(
     "UPDATE area_levels SET alias = :alias "
     "WHERE area_id = :area_id AND level_number = :level_number"
 )
-# Las tres consultas de "en uso" del requirement delete-areas-rechaza-si-el-area-esta-en-uso.
-# Eje 1: un usuario tiene asignado, como su Nivel, uno de los Niveles de esta Area.
-_AREA_HAS_ASSIGNED_USER_SQL = text(
-    "SELECT 1 FROM users u JOIN area_levels lv ON lv.id = u.level_id "
-    "WHERE lv.area_id = :area_id LIMIT 1"
+# --- DELETE /areas/{area_id} (api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso) ---
+#
+# Los bloqueos van ANTES de evaluar los ejes. Quien crearia un vinculo toma
+# `FOR KEY SHARE` sobre una de estas filas (un usuario sobre un Nivel o una
+# subarea, un documento sobre una carpeta, un grant o una conversacion sobre el
+# Area), asi que espera a esta transaccion en vez de correr contra la
+# evaluacion. Las subareas se bloquean aunque el brief original nombraba solo
+# Area, Niveles y carpetas: sin ese bloqueo, asignar un usuario a una subarea
+# en carrera terminaria en el `en_uso` generico y no en `subarea_con_usuarios`.
+# `FOR UPDATE` exige el privilegio UPDATE, que `mobeats_app` tiene sobre las
+# cuatro tablas (renombre, alias, link).
+_LOCK_AREA_SQL = text("SELECT id FROM areas WHERE id = :area_id FOR UPDATE")
+_LOCK_AREA_LEVELS_SQL = text("SELECT id FROM area_levels WHERE area_id = :area_id FOR UPDATE")
+_LOCK_AREA_SUBAREAS_SQL = text("SELECT id FROM subareas WHERE area_id = :area_id FOR UPDATE")
+_LOCK_AREA_FOLDERS_SQL = text(
+    "SELECT id FROM collections WHERE area_id = :area_id AND sensitivity IS NOT NULL FOR UPDATE"
 )
-# Eje 2: existe una fila de level_area_access cuyo SUJETO es un Nivel de esta Area
-# (acceso propio configurado, sea a si misma o a otra Area).
-_AREA_LEVEL_HAS_ANY_GRANT_AS_SUBJECT_SQL = text(
-    "SELECT 1 FROM level_area_access laa JOIN area_levels lv ON lv.id = laa.subject_level_id "
-    "WHERE lv.area_id = :area_id LIMIT 1"
+
+#: Un predicado `EXISTS` por eje. El ORDEN no vive aca sino en
+#: `AREA_IN_USE_PRIORITY`: la consulta de abajo se arma recorriendo esa tupla,
+#: asi que hay una sola fuente de la prioridad.
+_AREA_IN_USE_PREDICATES: dict[AreaInUseCode, str] = {
+    # Eje 1: un usuario tiene como Nivel uno de los Niveles de esta Area.
+    AreaInUseCode.USUARIO_ASIGNADO: (
+        "EXISTS (SELECT 1 FROM users u JOIN area_levels lv ON lv.id = u.level_id "
+        "WHERE lv.area_id = :area_id)"
+    ),
+    # Eje 2: una fila de level_area_access cuyo SUJETO es un Nivel de esta Area
+    # (sea hacia si misma o hacia otra Area).
+    AreaInUseCode.ACCESO_PROPIO: (
+        "EXISTS (SELECT 1 FROM level_area_access laa "
+        "JOIN area_levels lv ON lv.id = laa.subject_level_id WHERE lv.area_id = :area_id)"
+    ),
+    # Eje 3: una fila cuyo DESTINO es esta Area con sujeto un Nivel de OTRA Area.
+    # Las filas del sujeto Admin no son un eje: nacen y mueren con el Area.
+    AreaInUseCode.ACCESO_CRUZADO: (
+        "EXISTS (SELECT 1 FROM level_area_access laa "
+        "WHERE laa.area_id = :area_id AND laa.subject_kind = 'level' "
+        "AND laa.subject_level_id NOT IN (SELECT id FROM area_levels WHERE area_id = :area_id))"
+    ),
+    # Eje 4: un usuario tiene como subarea una subarea de esta Area.
+    AreaInUseCode.SUBAREA_CON_USUARIOS: (
+        "EXISTS (SELECT 1 FROM users u JOIN subareas s ON s.id = u.subarea_id "
+        "WHERE s.area_id = :area_id)"
+    ),
+    # Eje 5: una carpeta con link guardado, VERIFICADO O NO. Mas amplio que
+    # `folders_linked_count` a proposito: un link degradado tambien bloquea.
+    AreaInUseCode.CARPETA_DRIVE: (
+        "EXISTS (SELECT 1 FROM collections c WHERE c.area_id = :area_id "
+        "AND c.sensitivity IS NOT NULL AND c.drive_link IS NOT NULL)"
+    ),
+    # Eje 6: documentos, SIN filtrar `deleted_at`: un borrado logico sigue
+    # referenciando la carpeta y no existe ruta de purga.
+    AreaInUseCode.DOCUMENTOS: (
+        "EXISTS (SELECT 1 FROM sources s WHERE s.collection_id IN (SELECT id FROM area_folders))"
+    ),
+    # Eje 7: estado o historial de sincronizacion, incluida la carpeta de ORIGEN
+    # de un documento suspendido (`suspended_from_collection_id`).
+    AreaInUseCode.SINCRONIZACION: (
+        "EXISTS (SELECT 1 FROM drive_folder_map m "
+        "WHERE m.collection_id IN (SELECT id FROM area_folders)) "
+        "OR EXISTS (SELECT 1 FROM drive_file_state f "
+        "WHERE f.collection_id IN (SELECT id FROM area_folders) "
+        "OR f.suspended_from_collection_id IN (SELECT id FROM area_folders)) "
+        "OR EXISTS (SELECT 1 FROM drive_sync_runs r "
+        "WHERE r.collection_id IN (SELECT id FROM area_folders)) "
+        "OR EXISTS (SELECT 1 FROM drive_sync_file_events e "
+        "WHERE e.collection_id IN (SELECT id FROM area_folders))"
+    ),
+    # Eje 8: conversaciones que nombran una carpeta o tienen al Area como scope.
+    # Bajo RLS esta consulta ve SOLO las del llamante; las ajenas las atrapa la
+    # FK en el DELETE (red de seguridad, `reason_for_violated_constraint`).
+    AreaInUseCode.CONVERSACIONES: (
+        "EXISTS (SELECT 1 FROM conversations cv "
+        "WHERE cv.collection_id IN (SELECT id FROM area_folders) OR cv.area_id = :area_id)"
+    ),
+}
+
+#: UNA consulta para los ocho ejes: `CASE` evalua las ramas en orden y devuelve
+#: el primer `code` que aplica, o NULL si ninguno. `area_folders` son las 3
+#: carpetas fijas del Area, que usan los ejes 6-8.
+#:
+#: El `noqa: S608` es por la composicion: todo lo interpolado son constantes de
+#: este modulo y valores de un `StrEnum` cerrado, nunca entrada del cliente; el
+#: unico dato del request, `:area_id`, viaja como parametro ligado.
+_AREA_IN_USE_BRANCHES = " ".join(
+    f"WHEN {_AREA_IN_USE_PREDICATES[code]} THEN '{code.value}'" for code in AREA_IN_USE_PRIORITY
 )
-# Eje 3: existe una fila de level_area_access cuyo AREA DESTINO es esta Area, con
-# sujeto un Nivel de OTRA Area (acceso cruzado apuntando hacia aca).
-_AREA_HAS_CROSS_GRANT_TARGETING_IT_SQL = text(
-    "SELECT 1 FROM level_area_access laa "
-    "WHERE laa.area_id = :area_id AND laa.subject_kind = 'level' "
-    "AND laa.subject_level_id NOT IN (SELECT id FROM area_levels WHERE area_id = :area_id) "
-    "LIMIT 1"
+_AREA_IN_USE_SQL = text(
+    "WITH area_folders AS (SELECT id FROM collections "  # noqa: S608 - ver arriba
+    "WHERE area_id = :area_id AND sensitivity IS NOT NULL) "
+    f"SELECT CASE {_AREA_IN_USE_BRANCHES} END AS reason"
 )
 _DELETE_PLATFORM_GRANTS_FOR_AREA_LEVELS_SQL = text(
     "DELETE FROM platform_permission_grants "
@@ -704,30 +782,16 @@ async def delete_area(
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-        existing = (await conn.execute(_SELECT_AREA_SQL, {"id": area_id})).first()
-        if existing is None:
+        params = {"area_id": area_id}
+        if (await conn.execute(_LOCK_AREA_SQL, params)).first() is None:
             raise HTTPException(404, detail="No such area.")
+        await conn.execute(_LOCK_AREA_LEVELS_SQL, params)
+        await conn.execute(_LOCK_AREA_SUBAREAS_SQL, params)
+        await conn.execute(_LOCK_AREA_FOLDERS_SQL, params)
 
-        in_use = (
-            (await conn.execute(_AREA_HAS_ASSIGNED_USER_SQL, {"area_id": area_id})).first()
-            is not None
-            or (
-                await conn.execute(_AREA_LEVEL_HAS_ANY_GRANT_AS_SUBJECT_SQL, {"area_id": area_id})
-            ).first()
-            is not None
-            or (
-                await conn.execute(_AREA_HAS_CROSS_GRANT_TARGETING_IT_SQL, {"area_id": area_id})
-            ).first()
-            is not None
-        )
-        if in_use:
-            raise HTTPException(
-                409,
-                detail=(
-                    "This area is in use — an assigned user, an own grant, or a "
-                    "cross-area grant pointing at it. Delete rejected."
-                ),
-            )
+        reason = (await conn.execute(_AREA_IN_USE_SQL, params)).scalar_one()
+        if reason is not None:
+            raise AreaInUseError(AreaInUseCode(reason))
 
         await conn.execute(_DELETE_PLATFORM_GRANTS_FOR_AREA_LEVELS_SQL, {"area_id": area_id})
         await conn.execute(_DELETE_LEVEL_ACCESS_TARGETING_AREA_SQL, {"area_id": area_id})

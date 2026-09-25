@@ -231,7 +231,7 @@ Spec: `api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso` (MODIFIED),
       *Commit*: `feat(api): motivo cerrado y tipado para el 409 de área en uso`
 
 **Unidad B3 — ejes** *(depende de B1/B2)*
-- [ ] 1.5 RED: nuevo `tests/integration/test_area_deletion.py` (reusar los armadores de
+- [x] 1.5 RED: nuevo `tests/integration/test_area_deletion.py` (reusar los armadores de
       `test_areas_write_surface.py`): `test_delete_areas_blocked_by_a_subarea_with_users` (el
       usuario con `level_id` de **otra** Área o nulo, o el eje 1 lo tapa),
       `test_delete_areas_blocked_by_a_linked_drive_folder` (link sin verificar también),
@@ -244,7 +244,7 @@ Spec: `api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso` (MODIFIED),
       incluye `has_table_privilege(..., 'UPDATE')` de las cuatro tablas).
       En `test_areas_write_surface.py`: sumar la aserción de `code` a los cuatro `blocked_by_*`
       existentes (`:868,883,899,934`) y afirmar que todo sigue existiendo.
-- [ ] 1.6 GREEN: D3 en `delete_area`; borrar las tres constantes viejas (`:313-332`).
+- [x] 1.6 GREEN: D3 en `delete_area`; borrar las tres constantes viejas (`:313-332`).
 
 **Unidad B4 — subáreas y red de seguridad** *(depende de B3)*
 - [ ] 1.7 RED: `test_delete_areas_deletes_its_subareas_without_users` (hoy 500),
