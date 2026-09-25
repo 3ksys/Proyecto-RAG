@@ -76,34 +76,48 @@ export function ProjectAssistantPanel({
     setPhase("loading");
   }
 
+  // Same model as `ChatPanel` (frontend-app-shell §el-chat-tiene-un-solo-scroller):
+  // one bounded region scrolls, the composer stays below it. The content is
+  // centred with `my-auto` on the CHILD, never `justify-center` on the region:
+  // on a scroll container `justify-center` pushes the overflow above the scroll
+  // origin, where the start of the content can never be reached. `my-auto`
+  // centres while it fits and collapses to 0 when it overflows. `relative` makes
+  // the region the containing block of any `sr-only` descendant, as in ChatPanel.
   return (
-    <div className="flex h-full flex-col gap-4">
-      <div className="flex flex-1 flex-col justify-center overflow-y-auto">
-        {phase === "empty" && (
-          <ProjectAssistantEmptyState onSubmit={handleSubmit} />
-        )}
-        {phase === "loading" && (
-          <ProjectAssistantLoadingState question={question} />
-        )}
-        {phase === "answered" && (
-          <ProjectAssistantAnsweredState
-            question={question}
-            feedbackValue={feedbackValue}
-            onVote={setFeedbackValue}
-            onOpenSources={() => setSourcesOpen(true)}
-          />
-        )}
-        {phase === "error" && (
-          <div
-            role="alert"
-            className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
-          >
-            No se pudo cargar la información del proyecto.
-          </div>
-        )}
+    <div className="flex h-full min-h-0 flex-col gap-4">
+      <div
+        data-testid="project-assistant-content"
+        className="relative flex min-h-0 flex-1 flex-col overflow-y-auto"
+      >
+        <div className="my-auto">
+          {phase === "empty" && (
+            <ProjectAssistantEmptyState onSubmit={handleSubmit} />
+          )}
+          {phase === "loading" && (
+            <ProjectAssistantLoadingState question={question} />
+          )}
+          {phase === "answered" && (
+            <ProjectAssistantAnsweredState
+              question={question}
+              feedbackValue={feedbackValue}
+              onVote={setFeedbackValue}
+              onOpenSources={() => setSourcesOpen(true)}
+            />
+          )}
+          {phase === "error" && (
+            <div
+              role="alert"
+              className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
+            >
+              No se pudo cargar la información del proyecto.
+            </div>
+          )}
+        </div>
       </div>
 
-      <ChatComposer isPending={phase === "loading"} onSubmit={handleSubmit} />
+      <div className="shrink-0">
+        <ChatComposer isPending={phase === "loading"} onSubmit={handleSubmit} />
+      </div>
 
       <SourcesDrawer
         sources={MOCK_SOURCES}

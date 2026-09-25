@@ -130,3 +130,27 @@ describe("ProjectAssistantPanel", () => {
     expect(screen.getByText("Fuentes")).toBeInTheDocument();
   });
 });
+
+describe("ProjectAssistantPanel — one scroller", () => {
+  it("test_project_assistant_panel_content_starts_at_the_top_when_it_overflows", () => {
+    // TEXTUAL BY NECESSITY (frontend-app-shell §el-chat-tiene-un-solo-scroller):
+    // jsdom computes no layout, so "the start is not cut" cannot be measured
+    // here. What decides it is which element centres: `justify-center` on the
+    // container that scrolls pushes the overflow ABOVE the scroll origin, where
+    // it can never be reached; `my-auto` on the child centres while it fits and
+    // collapses to 0 when it does not.
+    render(<ProjectAssistantPanel initialPhase="answered" initialQuestion="Cuanto stock queda?" />);
+
+    const region = screen.getByTestId("project-assistant-content");
+    // Anti-vacuity: the region is the one holding the content.
+    expect(region).toContainElement(screen.getByText("Cuanto stock queda?"));
+    expect(region.className).toMatch(/\boverflow-y-auto\b/);
+    expect(region.className).not.toMatch(/\bjustify-center\b/);
+
+    expect(region.children).toHaveLength(1);
+    expect((region.children[0] as HTMLElement).className).toMatch(/\bmy-auto\b/);
+
+    // And the composer is outside the region that scrolls.
+    expect(region).not.toContainElement(screen.getByRole("textbox"));
+  });
+});

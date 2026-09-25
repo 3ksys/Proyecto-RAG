@@ -347,12 +347,18 @@ function ChatPageContent() {
 
   // Bounded to the shell's `<main>` (`h-full`), never to the viewport. `main` is
   // `flex-1 overflow-y-auto` inside a `h-screen` column, so its height is
-  // `100vh - 70px`; the `min-h-screen` this replaces made the page unconditionally
-  // taller than its own parent, forcing `main` to scroll ON TOP OF the inner
-  // `overflow-y-auto` transcript container below — the reported two scrollbars.
-  // Guarded by `tests/unit/no-viewport-height-in-app-shell-pages.test.ts`.
+  // `100vh - 70px`; the `min-h-screen` this replaced made the page taller than its
+  // own parent. Guarded by `tests/unit/no-viewport-height-in-app-shell-pages.test.ts`.
+  //
+  // ONE scroller (frontend-app-shell §el-chat-tiene-un-solo-scroller): it is
+  // ChatPanel's transcript. The wrapper below only BOUNDS the panel (`flex-1
+  // min-h-0`, no `overflow-y-auto`: a scrolling wrapper put the composer inside
+  // the scroll and let the composer's `sr-only` label stretch the document), and
+  // the root is `overflow-hidden` so no in-flow content of this page can make `main`
+  // scroll (an absolutely positioned one is contained by the transcript's `relative`).
+  // Verified in a real browser by `tests/e2e/chat-single-scroller.spec.ts`.
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 py-4 md:py-6">
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden py-4 md:py-6">
       {/* Header row: project selector */}
       <div className="flex items-center gap-4 shrink-0">
         <h1 className="text-lg font-bold text-foreground hidden md:block">Chat</h1>
@@ -387,7 +393,7 @@ function ChatPageContent() {
           UNCONDITIONAL (A5, las-rutas-de-chat-no-se-gatean-con-una-coleccion-
           seleccionada): the precondition of the chat routes is the SESSION, the same
           axis the sidebar already applies one screen over. See the header docblock. */}
-      <div className="flex-1 min-h-0 overflow-y-auto">
+      <div className="flex-1 min-h-0">
         <ChatPanel
           collectionId={activeCollectionId}
           conversationId={isDetachedNewChat ? null : undefined}

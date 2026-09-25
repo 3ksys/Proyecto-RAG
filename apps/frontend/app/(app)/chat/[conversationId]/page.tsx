@@ -78,11 +78,14 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
 
   // Bounded to the shell's `<main>` (`h-full`), never to the viewport — same fix and
   // same reason as `chat/page.tsx` (which this route mirrors verbatim): `min-h-screen`
-  // made the page taller than the `100vh - 70px` box it lives in, so `main` scrolled on
-  // top of the inner transcript scroller. Guarded by
+  // made the page taller than the `100vh - 70px` box it lives in. Guarded by
   // `tests/unit/no-viewport-height-in-app-shell-pages.test.ts`.
+  //
+  // ONE scroller, ChatPanel's transcript — same layout and same reason as
+  // `chat/page.tsx`: the wrapper bounds (`flex-1 min-h-0`) and does not scroll, and
+  // the root is `overflow-hidden`.
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 py-4 md:py-6">
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden py-4 md:py-6">
       {/* Header row: project selector — same shell as chat/page.tsx */}
       <div className="flex items-center gap-4 shrink-0">
         <h1 className="text-lg font-bold text-foreground hidden md:block">Chat</h1>
@@ -119,7 +122,7 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
           LISTS the conversation (its precondition is the SESSION) and this page
           answered "Seleccioná un proyecto para comenzar." — one screen contradicting
           itself, with an instruction the empty-set titleholder cannot carry out. */}
-      <div className="flex-1 min-h-0 overflow-y-auto">
+      <div className="flex-1 min-h-0">
         <ChatPanel collectionId={activeCollectionId} conversationId={conversationId} />
       </div>
     </div>
