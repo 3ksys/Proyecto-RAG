@@ -174,13 +174,13 @@ páginas, asistente, setup, docblock (~80), e2e y unit (~180); specs y tasks (~3
 Spec: `api-endpoints` (dos ADDED), `drive-sync-event-log §todo-evento-de-archivo-...` (ADDED).
 
 **Unidad B1 — frecuencia**
-- [ ] 1.1 RED `tests/unit/services/test_drive_sync_schedule.py`:
+- [x] 1.1 RED `tests/unit/services/test_drive_sync_schedule.py`:
       `test_sync_schedule_enabled_requires_the_flag_and_the_sweep_dsn` (las cuatro combinaciones);
       en `test_drive_sync_worker.py`: `test_the_drive_sync_cron_runs_on_the_published_schedule`
       (el `minute` del cron de `run_drive_sync` == `DRIVE_SYNC_CRON_MINUTES`).
       `test_worker_settings_registers_the_drive_sync_cron` (`:182`) y
       `test_the_corpus_lock_cannot_outlive_the_cron_that_holds_it` (`:314`) **sin tocar**, en el set.
-- [ ] 1.2 GREEN: `application/services/drive_sync_schedule.py` (D3); `worker_settings.py:693`
+- [x] 1.2 GREEN: `application/services/drive_sync_schedule.py` (D3); `worker_settings.py:693`
       importa la constante; comentario que explique por qué la API no importa `worker_settings`
       (arrastra `arq`). *Commit*: `feat(sync): frecuencia del cron de Drive en una constante única`
 

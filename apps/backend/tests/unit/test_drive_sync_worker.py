@@ -201,6 +201,22 @@ def test_worker_settings_registers_the_drive_sync_cron() -> None:
     assert job.timeout_s is not None, "una corrida sin techo puede retener el lock del corpus"
 
 
+def test_the_drive_sync_cron_runs_on_the_published_schedule() -> None:
+    """spec `api-endpoints` §la-bitacora-publica-la-frecuencia-del-sincronizador.
+
+    The log screen publishes ``DRIVE_SYNC_CRON_MINUTES``; the cron MUST tick on
+    exactly those minutes, or the screen would state a frequency the worker
+    does not keep. Asserted against the symbol, not a literal.
+    """
+    from mobeats_kb.application.services.drive_sync_schedule import DRIVE_SYNC_CRON_MINUTES
+    from mobeats_kb.infrastructure.adapters.queue.worker_settings import WorkerSettings
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    cron_job = next(j for j in WorkerSettings.cron_jobs if j.coroutine is run_drive_sync)
+
+    assert set(cron_job.minute) == set(DRIVE_SYNC_CRON_MINUTES)
+
+
 def test_worker_settings_registers_the_initial_sync_under_the_name_the_api_enqueues() -> None:
     """The producer and the consumer are asserted against EACH OTHER.
 

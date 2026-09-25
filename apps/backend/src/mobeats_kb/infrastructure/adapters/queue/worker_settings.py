@@ -52,6 +52,7 @@ from arq.connections import RedisSettings
 from opentelemetry import trace
 
 from mobeats_kb.api.settings import get_settings
+from mobeats_kb.application.services.drive_sync_schedule import DRIVE_SYNC_CRON_MINUTES
 from mobeats_kb.infrastructure.workers.reconcile_orphaned_sources import (
     reconcile_orphaned_sources,
 )
@@ -659,6 +660,10 @@ class WorkerSettings:
     # corrida, asi que 120s alcanza de sobra y evita que un lock lo deje colgado.
     # Sync de Google Drive, cada 15 minutos, DESFASADO del barrido de arriba.
     #
+    # Los minutos viven en `application/services/drive_sync_schedule.py` y no
+    # aca porque la API los publica en la bitacora, y la API no puede importar
+    # este modulo: arrastra `arq` y la composicion del worker (import-linter).
+    #
     # `minute={5,20,35,50}` y no `{0,15,30,45}` por `max_jobs = 1`: con los dos
     # crons en el mismo minuto uno espera al otro, y el que espera es siempre el
     # mismo. El desfase de 5 minutos no es una optimizacion de latencia, es lo
@@ -690,7 +695,7 @@ class WorkerSettings:
         ),
         cron(
             run_drive_sync,
-            minute={5, 20, 35, 50},
+            minute=set(DRIVE_SYNC_CRON_MINUTES),
             run_at_startup=False,
             unique=True,
             max_tries=1,
