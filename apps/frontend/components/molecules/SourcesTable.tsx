@@ -64,9 +64,9 @@
  * filtro-por-columna-conjuntos-cerrados-con-dropdown
  */
 
-import { ChevronDown, ChevronUp, ChevronsUpDown } from "lucide-react";
 import { Table, TableHeader, TableBody, TableRow, TableHead } from "@/components/ui/table";
 import { SourceTableRow } from "@/components/molecules/SourceTableRow";
+import { SortHeaderButton, ariaSortFor } from "@/components/molecules/SortHeaderButton";
 import { toggleSourcesSort, type SourcesViewState } from "@/lib/sourcesView";
 import type { SourceSortKey } from "@/lib/sourcesSort";
 import type { SourceFilterOptions } from "@/lib/sourcesFilter";
@@ -159,32 +159,18 @@ interface SortControlProps {
 }
 
 /**
- * SortControl — a real `<button>` INSIDE the `<th>`, never an `onClick` on the
- * `<th>` itself: a header cell is neither focusable nor keyboard-activatable,
- * so a handler there leaves the column unreachable without a mouse.
- *
- * The accessible name is just the column label; the DIRECTION is announced by
- * `aria-sort` on the `<th>` (the W3C table-sorting pattern), so the button's
- * name stays stable instead of changing under the user between presses. The
- * chevron is `aria-hidden` — it duplicates `aria-sort` for sighted readers and
- * would otherwise contribute noise to the name.
+ * SortControl — adapts one column to the shared `SortHeaderButton`
+ * (areas-eliminar-y-ordenar G2). The button, its stable accessible name and
+ * its `aria-hidden` chevron live there; the THREE-STATE toggle stays here,
+ * because it is this table's rule, not the header's.
  */
 function SortControl({ column, view, onViewChange }: SortControlProps) {
-  const isActive = view.sortKey === column.sortKey;
-  const Icon = !isActive ? ChevronsUpDown : view.sortDirection === "asc" ? ChevronUp : ChevronDown;
-
   return (
-    <button
-      type="button"
-      onClick={() => onViewChange(toggleSourcesSort(view, column.sortKey))}
-      className="inline-flex items-center gap-1 rounded-md focus:outline-none focus:ring-2 focus:ring-ring"
-    >
-      {column.label}
-      <Icon
-        className={isActive ? "size-4 text-foreground" : "size-4 text-muted-foreground"}
-        aria-hidden="true"
-      />
-    </button>
+    <SortHeaderButton
+      label={column.label}
+      direction={columnDirection(column, view)}
+      onToggle={() => onViewChange(toggleSourcesSort(view, column.sortKey))}
+    />
   );
 }
 
@@ -287,14 +273,13 @@ function ColumnFilter({ column, view, onViewChange, filterOptions }: ColumnFilte
 }
 
 /**
- * `aria-sort` belongs ONLY on a column that can actually be sorted. Emitting
- * `"none"` on an unsortable column would announce "sortable, just not active"
- * — the opposite of the truth — so those cells get no attribute at all.
+ * The direction of THIS column, or `null` when another column (or none) is
+ * active. `aria-sort` belongs ONLY on a sortable column — see `ariaSortFor` in
+ * `SortHeaderButton.tsx`.
  */
-function ariaSortFor(column: SourceColumnDef, view: SourcesViewState) {
-  if (column.sortKey === null) return undefined;
-  if (view.sortKey !== column.sortKey) return "none" as const;
-  return view.sortDirection === "asc" ? ("ascending" as const) : ("descending" as const);
+function columnDirection(column: SourceColumnDef, view: SourcesViewState) {
+  if (column.sortKey === null || view.sortKey !== column.sortKey) return null;
+  return view.sortDirection;
 }
 
 // ---------------------------------------------------------------------------
@@ -339,7 +324,7 @@ export function SourcesTable({
               <TableHead
                 key={column.label}
                 scope="col"
-                aria-sort={ariaSortFor(column, view)}
+                aria-sort={ariaSortFor(column.sortKey !== null, columnDirection(column, view))}
                 className={`border-b border-border ${column.className}`}
               >
                 {column.sortKey === null ? (
