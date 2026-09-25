@@ -672,11 +672,17 @@ export function ChatPanel({
 
   // Bounded to its parent (`h-full min-h-0`): the transcript takes the remaining
   // height and scrolls, the composer sits below it and never scrolls away.
-  // `relative` on the transcript is load-bearing: it makes the transcript the
-  // containing block of every `sr-only` (`position: absolute`) descendant.
-  // Without it such an element escapes the scroll clip and stretches the
-  // DOCUMENT to the transcript's full height — measured, 2934px in a 720px
-  // window from the composer's label alone.
+  // `relative` on the transcript makes it the containing block of every
+  // `sr-only` (`position: absolute`) descendant. Without it such an element
+  // escapes the scroll clip and stretches the DOCUMENT to the transcript's full
+  // height — measured, 2934px in a 720px window, from the composer's label
+  // while the composer still lived inside the scroll region.
+  //
+  // DEFENSIVE TODAY, NOT OBSERVABLE: the composer is outside the transcript now,
+  // and in the e2e's conversation nothing inside it renders an `sr-only`, so
+  // removing `relative` leaves `chat-single-scroller.spec.ts` green (mutated
+  // against this tree). It starts to matter the day an `sr-only` descendant is
+  // added — a message control with a hidden label, say.
   return (
     <div className="flex h-full min-h-0 flex-col gap-4">
       <div
