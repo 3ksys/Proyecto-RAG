@@ -20,6 +20,12 @@ import type { ReactElement } from "react";
 
 vi.mock("@/lib/api/client", () => ({ apiClient: vi.fn() }));
 
+// `AreaDetail` usa `useRouter` (Eliminar área navega con `router.replace`,
+// areas-eliminar-y-ordenar F4); fuera del App Router real hace falta un doble.
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+}));
+
 import AreasPage from "@/app/(app)/areas/page";
 import AreaDetailPage from "@/app/(app)/areas/[areaId]/page";
 import { apiClient } from "@/lib/api/client";

@@ -25,19 +25,33 @@
  * `LinkFolderModal` en `state="unlinked"`. Los dos comparten el mismo
  * `useLinkFolder()` — el backend no distingue "vincular por primera vez" de
  * "cambiar un link ya vinculado" (UC-A2).
+ *
+ * ELIMINAR ÁREA (areas-eliminar-y-ordenar, F4)
+ * ---------------------------------------------
+ * El botón vive en el encabezado, junto al `<h1>`, y sólo existe con
+ * `useCan("crear_editar_eliminar_areas")`. La navegación va en el `onSuccess`
+ * POR LLAMADA de `mutate`, que TanStack descarta si este componente ya se
+ * desmontó: una respuesta tardía no mueve a quien ya navegó a otra pantalla.
+ * La invalidación de cachés es del hook (`useDeleteArea`) y corre igual.
+ * `router.replace`, no `push`: volver atrás no regresa a un Área borrada.
  */
 
 "use client";
 
 import { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { useAreaDetail } from "@/lib/api/useAreaDetail";
 import { useCreateSubarea } from "@/lib/api/useCreateSubarea";
+import { useDeleteArea } from "@/lib/api/useDeleteArea";
 import { useLinkFolder } from "@/lib/api/useLinkFolder";
+import { useCan } from "@/lib/auth/useCan";
+import { areaDeleteErrorMessage } from "@/lib/areas/areaDeleteErrors";
 import { Spinner } from "@/components/atoms/Spinner";
 import type { Sensitivity } from "@/components/atoms/LevelLabel";
 import { AreaFolderCard } from "@/components/molecules/AreaFolderCard";
+import { DeleteAreaDialog } from "@/components/molecules/DeleteAreaDialog";
 import { NewSubareaModal } from "@/components/organisms/NewSubareaModal";
 import { LinkFolderModal } from "@/components/organisms/LinkFolderModal";
 import { EditFolderModal } from "@/components/organisms/EditFolderModal";
@@ -66,8 +80,12 @@ export function AreaDetail({ areaId }: AreaDetailProps) {
   const { data: detail, isLoading, isError, error } = useAreaDetail(areaId);
   const createSubareaMutation = useCreateSubarea();
   const linkFolderMutation = useLinkFolder();
+  const deleteAreaMutation = useDeleteArea();
+  const canDeleteArea = useCan("crear_editar_eliminar_areas");
+  const router = useRouter();
 
   const [newSubareaOpen, setNewSubareaOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [linkingSensitivity, setLinkingSensitivity] = useState<"P" | "R" | "C" | null>(null);
 
   async function handleCreateSubarea(input: CreateSubareaInput) {
@@ -88,6 +106,24 @@ export function AreaDetail({ areaId }: AreaDetailProps) {
     } catch {
       throw new Error("No se pudo vincular la carpeta. Intentá de nuevo.");
     }
+  }
+
+  function openDeleteDialog() {
+    // Un motivo de un intento anterior no se arrastra a la confirmación nueva.
+    deleteAreaMutation.reset();
+    setDeleteOpen(true);
+  }
+
+  function handleConfirmDelete() {
+    deleteAreaMutation.mutate(
+      { areaId },
+      {
+        onSuccess: () => {
+          setDeleteOpen(false);
+          router.replace("/areas");
+        },
+      }
+    );
   }
 
   if (isLoading) {
@@ -145,7 +181,18 @@ export function AreaDetail({ areaId }: AreaDetailProps) {
         Volver a áreas
       </Link>
 
-      <h1 className="text-2xl font-medium text-foreground">{detail.name}</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-medium text-foreground">{detail.name}</h1>
+        {canDeleteArea && (
+          <button
+            type="button"
+            onClick={openDeleteDialog}
+            className="rounded-xl border border-destructive/40 px-4 py-2 text-sm font-medium text-destructive hover:bg-destructive/10 focus:outline-none focus:ring-2 focus:ring-ring"
+          >
+            Eliminar área
+          </button>
+        )}
+      </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         {FIXED_FOLDERS.map((folder) => {
@@ -191,6 +238,20 @@ export function AreaDetail({ areaId }: AreaDetailProps) {
           </ul>
         )}
       </div>
+
+      {canDeleteArea && (
+        <DeleteAreaDialog
+          open={deleteOpen}
+          areaName={detail.name}
+          hasSubareas={detail.subareas.length > 0}
+          onConfirm={handleConfirmDelete}
+          onOpenChange={setDeleteOpen}
+          isPending={deleteAreaMutation.isPending}
+          errorMessage={
+            deleteAreaMutation.isError ? areaDeleteErrorMessage(deleteAreaMutation.error) : null
+          }
+        />
+      )}
 
       <NewSubareaModal
         open={newSubareaOpen}

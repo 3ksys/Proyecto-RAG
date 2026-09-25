@@ -265,18 +265,18 @@ Spec: `api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso` (MODIFIED),
 **Mismo batch que el clúster 3** (7 unidades, sin archivos compartidos; secuencial).
 Spec: `areas-folders-levels §el-detalle-de-area-permite-eliminarla-y-explica-el-rechazo`.
 
-- [ ] 2.1 RED→GREEN F1: `AreaInUseCode` en `types/api.ts`; `lib/areas/areaDeleteErrors.ts` con
+- [x] 2.1 RED→GREEN F1: `AreaInUseCode` en `types/api.ts`; `lib/areas/areaDeleteErrors.ts` con
       `test_area_delete_error_message_has_one_text_per_code` (`tests/unit/lib/areaDeleteErrors.test.ts`;
       nueve `code`, 409 sin `code`, `code` desconocido, timeout, 500; anti-vacuidad: los nueve textos
       son distintos entre sí salvo el fallback).
-- [ ] 2.2 RED→GREEN F2 `lib/api/useDeleteArea.ts` (`tests/unit/lib/api/useDeleteArea.test.ts`):
+- [x] 2.2 RED→GREEN F2 `lib/api/useDeleteArea.ts` (`tests/unit/lib/api/useDeleteArea.test.ts`):
       `test_use_delete_area_treats_404_as_already_deleted`,
       `test_use_delete_area_invalidates_on_timeout`, y la parte de caché de
       `test_delete_area_navigates_with_replace_and_invalidates_its_caches` (espía de
       `invalidateQueries`: `["areaDetail", id]` con `refetchType: "none"`; `removeQueries` **no** se llama).
-- [ ] 2.3 RED→GREEN F3 `DeleteAreaDialog.tsx`: `test_delete_area_dialog_shows_the_reason_and_stays_open`,
+- [x] 2.3 RED→GREEN F3 `DeleteAreaDialog.tsx`: `test_delete_area_dialog_shows_the_reason_and_stays_open`,
       sin confirmar no llama `onConfirm`, pendiente bloquea cerrar, texto de subáreas sólo con `hasSubareas`.
-- [ ] 2.4 RED→GREEN F4 `AreaDetail.tsx`: `test_area_detail_hides_delete_without_the_permission`,
+- [x] 2.4 RED→GREEN F4 `AreaDetail.tsx`: `test_area_detail_hides_delete_without_the_permission`,
       `test_delete_area_navigates_with_replace_and_invalidates_its_caches` (espía de `router.replace`,
       nunca `push`), `test_delete_area_does_not_navigate_after_unmount` (`unmount()` antes de resolver;
       su contraparte montada navega, para que una guarda que siempre corta no pase).

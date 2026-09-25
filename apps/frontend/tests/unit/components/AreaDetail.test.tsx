@@ -16,22 +16,76 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render as rtlRender, screen, within, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactElement, ReactNode } from "react";
 
 vi.mock("@/lib/api/useAreaDetail", () => ({ useAreaDetail: vi.fn() }));
 vi.mock("@/lib/api/useCreateSubarea", () => ({ useCreateSubarea: vi.fn() }));
 vi.mock("@/lib/api/useLinkFolder", () => ({ useLinkFolder: vi.fn() }));
+vi.mock("@/lib/auth/useCan", () => ({ useCan: vi.fn() }));
+
+// areas-eliminar-y-ordenar F4: `useDeleteArea` es REAL (no se mockea el hook:
+// el test de desmontaje depende de que TanStack descarte el `onSuccess` por
+// llamada), así que se mockea la frontera HTTP.
+vi.mock("@/lib/api/client", () => {
+  class ApiError extends Error {
+    status: number;
+    problem?: Record<string, unknown>;
+    constructor(
+      status: number,
+      detail: string,
+      _type?: string,
+      _title?: string,
+      problem?: Record<string, unknown>
+    ) {
+      super(`HTTP ${status}: ${detail}`);
+      this.name = "ApiError";
+      this.status = status;
+      this.problem = problem;
+    }
+  }
+  class ApiTimeoutError extends Error {
+    readonly timeout = true as const;
+  }
+  return {
+    apiClient: vi.fn(),
+    ApiError,
+    ApiTimeoutError,
+    isTimeoutError: (e: unknown) => e instanceof ApiTimeoutError,
+    DELETE_TIMEOUT_MS: 30_000,
+  };
+});
+
+const mockReplace = vi.fn();
+const mockPush = vi.fn();
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ replace: mockReplace, push: mockPush }),
+}));
 
 import { AreaDetail } from "@/components/organisms/AreaDetail";
 import { useAreaDetail } from "@/lib/api/useAreaDetail";
 import { useCreateSubarea } from "@/lib/api/useCreateSubarea";
 import { useLinkFolder } from "@/lib/api/useLinkFolder";
+import { useCan } from "@/lib/auth/useCan";
+import { apiClient, ApiError } from "@/lib/api/client";
 import type { AreaDetailResponse } from "@/types/api";
 
 const mockUseAreaDetail = vi.mocked(useAreaDetail);
 const mockUseCreateSubarea = vi.mocked(useCreateSubarea);
 const mockUseLinkFolder = vi.mocked(useLinkFolder);
+const mockUseCan = vi.mocked(useCan);
+const mockApiClient = vi.mocked(apiClient);
+
+let queryClient: QueryClient;
+
+function render(ui: ReactElement) {
+  function Wrapper({ children }: { children: ReactNode }) {
+    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+  }
+  return rtlRender(ui, { wrapper: Wrapper });
+}
 
 function buildDetail(overrides?: Partial<AreaDetailResponse>): AreaDetailResponse {
   return {
@@ -86,6 +140,10 @@ function setupMocks(overrides?: {
 beforeEach(() => {
   vi.clearAllMocks();
   setupMocks();
+  mockUseCan.mockReturnValue(true);
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
 });
 
 describe("AreaDetail — composition", () => {
@@ -173,5 +231,140 @@ describe("AreaDetail — Nueva subárea wired to POST /areas/{area_id}/subareas"
     await user.click(screen.getByTestId("new-subarea-modal-submit-btn"));
 
     expect(mutateAsync).toHaveBeenCalledWith({ areaId: "a-tech", name: "Seguridad" });
+  });
+});
+
+describe("AreaDetail — Eliminar área (areas-eliminar-y-ordenar F4)", () => {
+  function deferred() {
+    let resolve!: (value: unknown) => void;
+    const promise = new Promise((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  async function openAndConfirm(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole("button", { name: "Eliminar área" }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: /^eliminar área$/i }));
+  }
+
+  it("test_area_detail_hides_delete_without_the_permission", () => {
+    mockUseCan.mockReturnValue(false);
+    render(<AreaDetail areaId="a-tech" />);
+
+    expect(screen.queryByRole("button", { name: /eliminar área/i })).not.toBeInTheDocument();
+    expect(mockUseCan).toHaveBeenCalledWith("crear_editar_eliminar_areas");
+  });
+
+  it("test_area_detail_shows_delete_in_the_header_with_the_permission", () => {
+    render(<AreaDetail areaId="a-tech" />);
+
+    const button = screen.getByRole("button", { name: "Eliminar área" });
+    const heading = screen.getByRole("heading", { level: 1, name: "Tecnología" });
+    // En el encabezado: comparte fila con el `<h1>`.
+    expect(button.parentElement).toBe(heading.parentElement);
+  });
+
+  it("test_area_detail_opening_the_dialog_sends_no_request", async () => {
+    const user = userEvent.setup();
+    render(<AreaDetail areaId="a-tech" />);
+
+    await user.click(screen.getByRole("button", { name: "Eliminar área" }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent('¿Eliminar el área "Tecnología"?');
+    // El Área del fixture tiene dos subáreas.
+    expect(dialog).toHaveTextContent(/subáreas sin usuarios también se eliminan/i);
+    expect(mockApiClient).not.toHaveBeenCalled();
+  });
+
+  it("test_delete_area_navigates_with_replace_and_invalidates_its_caches", async () => {
+    const user = userEvent.setup();
+    mockApiClient.mockResolvedValueOnce(undefined);
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    const removeSpy = vi.spyOn(queryClient, "removeQueries");
+    render(<AreaDetail areaId="a-tech" />);
+
+    await openAndConfirm(user);
+
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith("/areas"));
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(mockApiClient.mock.calls[0][0]).toBe("/areas/a-tech");
+    expect(mockApiClient.mock.calls[0][1]).toEqual(expect.objectContaining({ method: "DELETE" }));
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg)).toEqual([
+      { queryKey: ["areas"] },
+      { queryKey: ["collections"] },
+      { queryKey: ["adminPermissions"] },
+      { queryKey: ["areaDetail", "a-tech"], refetchType: "none" },
+    ]);
+    expect(removeSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("test_delete_area_does_not_navigate_after_unmount", async () => {
+    const user = userEvent.setup();
+
+    // Contraparte MONTADA con la misma respuesta diferida: navega. Sin esto, una
+    // guarda que cortara siempre pasaría este test.
+    const mounted = deferred();
+    mockApiClient.mockReturnValueOnce(mounted.promise as Promise<unknown>);
+    const first = render(<AreaDetail areaId="a-tech" />);
+    await openAndConfirm(user);
+    await act(async () => {
+      mounted.resolve(undefined);
+    });
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith("/areas"));
+    first.unmount();
+
+    // Desmontada ANTES de que llegue la respuesta: no navega, pero invalida.
+    mockReplace.mockClear();
+    const late = deferred();
+    mockApiClient.mockReturnValueOnce(late.promise as Promise<unknown>);
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    const second = render(<AreaDetail areaId="a-tech" />);
+    await openAndConfirm(user);
+    second.unmount();
+    await act(async () => {
+      late.resolve(undefined);
+    });
+
+    await waitFor(() =>
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ["areaDetail", "a-tech"],
+        refetchType: "none",
+      })
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["areas"] });
+    expect(mockReplace).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it("test_delete_area_rejected_shows_the_reason_and_keeps_the_dialog_open", async () => {
+    const user = userEvent.setup();
+    mockApiClient.mockRejectedValueOnce(
+      new ApiError(
+        409,
+        "The area is linked to other data and cannot be deleted.",
+        "https://mobeats.io/problems/area-in-use",
+        "Conflict",
+        { code: "carpeta_drive" }
+      )
+    );
+    render(<AreaDetail areaId="a-tech" />);
+
+    await openAndConfirm(user);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/carpeta vinculada con Google Drive/i);
+    expect(alert).not.toHaveTextContent(/linked to other data/i);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(mockReplace).not.toHaveBeenCalled();
+
+    // Cerrar y reabrir limpia el motivo anterior.
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^cancelar$/i }));
+    await user.click(screen.getByRole("button", { name: "Eliminar área" }));
+    expect(within(screen.getByRole("dialog")).queryByRole("alert")).not.toBeInTheDocument();
   });
 });
