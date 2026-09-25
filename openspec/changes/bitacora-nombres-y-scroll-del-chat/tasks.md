@@ -255,16 +255,16 @@ Spec: `frontend-app-shell` (ADDED `el-chat-tiene-un-solo-scroller`, MODIFIED de 
 
 ## Clúster 4 — Gates, suite completa y mutación  *(último, contra el código que se embarca)*
 
-- [ ] 4.1 `docker version` y `KB_REQUIRE_INTEGRATION=1`. Gates estáticos verbatim del CI: `ruff check`,
+- [x] 4.1 `docker version` y `KB_REQUIRE_INTEGRATION=1`. Gates estáticos verbatim del CI: `ruff check`,
       `ruff format --check`, `mypy`, import-linter (el módulo de frecuencia no importa `arq` ni
       `infrastructure`), `npm run lint`, `npm run typecheck`.
 - [ ] 4.2 **Suite completa UNA vez** (el orquestador, en background): backend partido por lista
       ordenada de archivos, `--no-cov`, con los tres archivos de techo aparte; frontend después, nunca
       en paralelo; e2e completo. Contar archivos que reportaron aserciones, no sólo el exit code.
-- [ ] 4.3 Mutación backend (obligatoria sólo acá): en `resolve_event_file_name`, invertir el orden,
+- [x] 4.3 Mutación backend (obligatoria sólo acá): en `resolve_event_file_name`, invertir el orden,
       quitar el caso de nombre vacío, devolver el `file_id`; en `drive_sync_is_scheduled`, `and`→`or`,
       quitar cada condición. Muerte por **aserción** (`rc == 1`).
-- [ ] 4.4 Higiene: backup re-tomado antes de cada ronda y verificado por hash; revertir con `cp`,
+- [x] 4.4 Higiene: backup re-tomado antes de cada ronda y verificado por hash; revertir con `cp`,
       jamás `git checkout --`.
 - [ ] 4.5 `task ci:validate`. Commits convencionales en español, sin atribución de IA. Push, PR y
       merge son del usuario.

@@ -275,3 +275,94 @@ turns plus one long answer):
 Cluster 4 (4.1-4.5): static gates, the full suite once (backend split, frontend after, full e2e),
 backend mutation of `resolve_event_file_name` and `drive_sync_is_scheduled`, `task ci:validate`.
 Still open from batch 1: the state-query cost (EXPLAIN section) is the orchestrator's decision.
+
+# Batch 3: post-review fixes and scoped mutation (cluster 4, tasks 4.1, 4.3, 4.4)
+
+**Environment**: Docker 28.1.1 up (`docker version`), `KB_REQUIRE_INTEGRATION=1`, backend
+`--no-cov`; vitest from an uppercase `C:/` cwd, `--maxWorkers=2`, JSON reporter, the 10 guards in
+every run, a file counts only if it reported assertions; Playwright with its own build, in
+background. **No production behaviour changed**: the only production edits are two comments
+(`app/(app)/layout.tsx`, `ChatPanel.tsx`).
+
+## Lote post-review
+
+Fixes to the four `info` rows of `reviews/ledger.md`.
+
+| Row | Commit | What changed | Proof that the test can now fail |
+|---|---|---|---|
+| RELIABILITY-001 | `93274bb` | `test_an_old_event_without_a_name_falls_back_to_the_state_name_or_null` seeds THREE state rows for the named file: stale (`0AFanterior-unidad`, -3600 s), fresh (`0AFbitacora`), stale (`0AFtercera-unidad`, -7200 s) | `ORDER BY file_id` (no `last_seen_at`) and `ORDER BY file_id, last_seen_at` (ASC) both rc=1 on this test |
+| RELIABILITY-002 | `fa17e7c` | `_seed_pending(state_name=)` / `_ingested(state_name=)`; the B2 scenarios name the state `nombre-anterior.docx` while Drive says `acuerdo.docx`; expected name per code (`_NAMED_FROM_THE_STATE` = the 5 feed-side removal codes); new `test_a_removal_site_with_the_drive_file_at_hand_names_it_over_the_state` (trash branch + dispatch-side 404/403/503) and `test_the_codes_named_from_the_state_are_file_event_codes` | all 16 `_file_name(..., file)` sites mutated to drop `file`: 16/16 rc=1 (table below). Against the OLD test file, `lifted` (`:1164`) and `dispatched` (`:1385`) survived: 53 passed |
+| RELIABILITY-003 | `859ca91` | `test_chat_panel_does_not_scroll_after_unmount` renamed to `test_chat_panel_does_not_announce_the_adoption_after_unmount`, scroll assertions removed with the reason in a comment; `test_chat_panel_scrolls_its_transcript_without_scroll_into_view` defines `scrollHeight = 4321` on the transcript instance and expects `{ top: 4321 }`. Spec delta scenario and `tasks.md` (2 citations) renamed | `top: 0` mutant: AssertionError `{top: +0} to deeply equal {top: 4321}`; unmount guard removed: AssertionError `vi.fn() not to be called` |
+| RELIABILITY-004 | `8c1e407`, `eb67686` | e2e body extracted to `expectASingleScroller(page, route)`; new `test_chat_conversation_route_has_a_single_scroller_and_the_main_never_moves` on `/chat/conv-mock-001` (the mock already serves the conversation by id; no backend invented). Comments at `layout.tsx` and `no-app-shell-page-gutter.test.ts` name the bounded-page exception. Spec delta cites the new e2e | green: 2 passed (1.2 min). Wrapper of `/chat/[conversationId]` without `min-h-0`: the new test fails `the document overflows`, `/chat` stays green |
+
+### Findings of the post-review batch
+
+1. **The first RELIABILITY-001 fix did not kill the mutant.** Seeding the stale row first was not
+   enough: with `ORDER BY file_id` the mutant still returned the fresh name (13 passed). A probe
+   showed that as owner (no RLS) the plan is Seq Scan + Sort and returns insertion order, so the
+   difference comes from the `mobeats_app` plan with the RLS org predicate. The inferred cause is
+   an index scan on `(org_id, drive_id, file_id)`, which returns rows in `drive_id` order, and the
+   fresh drive `0AFbitacora` sorted first. With the fresh row in the MIDDLE in both orders, it
+   dies. Only the survival and the fix were measured. The index-order explanation is inferred.
+2. **The ledger's "unit structure test equivalent to `/chat`'s" does not exist.** No unit test
+   checks the structure of `/chat` (`overflow-hidden`, `min-h-0`); `/chat` is covered only by the
+   geometric e2e. So I extended the e2e, not a unit test.
+3. **The spec scenario of the unmount test was changed**, not only the name: the THEN now says "no
+   error, and the adoption is not announced"; the no-scroll half stays as a structural statement
+   that no test asserts, because in jsdom it cannot fail.
+
+## Mutación
+
+Against the final code (production unchanged after the mutations; the `ChatPanel.tsx` comment
+edit came after and is comment-only). Each mutant: `cp` backup right before it, sha256 before,
+mutated and after restore, reverted with `cp`. Every replacement asserted (OK/MISS). All 42 runs
+restored to the pre-mutation hash. Backend deaths are `rc == 1` (assertion), never 2. Vitest and
+Playwright deaths were read from the failure message.
+
+| Mutant | Killing test(s) | Failure |
+|---|---|---|
+| `_SELECT_STATE_PATHS` without `last_seen_at DESC` | `test_an_old_event_without_a_name_falls_back_to_the_state_name_or_null` | rc=1, `rancio.pdf` != `plan.pdf` |
+| same, `last_seen_at` ASC | same | rc=1 |
+| `resolve_event_file_name`: state before payload | `test_event_file_name_precedence_is_payload_then_state_then_null[payload-wins-over-state]` | rc=1 |
+| accept an empty payload name | `...[empty-payload-name-falls-to-state]` | rc=1 |
+| accept a non-string payload name | `...[non-string-payload-name-falls-to-state]` | rc=1 |
+| empty path returns `""` (`is not None`, no `or None`) | `...[empty-path-is-null]`, `...[trailing-slash-has-no-name]`, `test_an_old_event_without_a_name_...` | rc=1 |
+| drop only `or None` | `...[trailing-slash-has-no-name]` | rc=1 |
+| whole path instead of last segment | 6 tests (unit + both integration name tests) | rc=1 |
+| `_to_record`: `or row.file_id` (the ID as a name) | `test_an_old_event_without_a_name_...`, `test_state_names_are_read_in_one_query_per_page_within_the_org` | rc=1 |
+| state query always runs (`if True`) | `test_state_names_are_read_in_one_query_per_page_within_the_org` | rc=1 |
+| every event counts as unnamed | same | rc=1 |
+| `drive_sync_is_scheduled`: `and` -> `or` | 4 cases (unit + endpoint `flag-off`/`no-sweep-dsn`) | rc=1 |
+| only the DSN | `[False-...-False]`, endpoint `flag-off` | rc=1 |
+| only the flag | `[True--False]`, endpoint `no-sweep-dsn` | rc=1 |
+| 16 emission sites without `file` (`sync_drive_corpus.py:1009,1117,1164,1294,1356,1385,1446,1553,1694,1747,1977,2026,2071,2096,2163,2172`) | `test_every_file_event_carries_the_file_name_it_had_when_emitted[<code>]` for 11 of them; `test_a_removal_site_with_the_drive_file_at_hand_...[papelera/despacho-*]` for `:1977,:2026,:2071`; `:2163/:2172` by both new tests plus the existing rename test | 16/16 rc=1 |
+| `describeSyncSchedule` with a hardcoded "15" | `test_sync_schedule_text_derives_the_interval_from_the_minutes`, `..._reads_the_circular_gap_across_the_hour` | AssertionError `cada 15 min` != `cada 30 min` |
+| Archivo cell always shows the ID | `test_drive_sync_log_file_column_shows_the_name_with_the_drive_id_as_secondary`, `..._renders_third_party_text_as_text_not_as_markup` | TestingLibraryElementError: name not found |
+| payload line repeats `file_name` | same two | AssertionError `not to contain 'file_name:'` |
+| `scrollTo({ top: 0 })` | `test_chat_panel_scrolls_its_transcript_without_scroll_into_view` | AssertionError `{top: +0}` vs `{top: 4321}` |
+| back to `scrollIntoView` | same (+51 others die of `TypeError`: jsdom has no `scrollIntoView`) | AssertionError `expected 0 to be greater than 0` in the named test |
+| unmount guard removed from `onSuccess` | `test_chat_panel_does_not_announce_the_adoption_after_unmount` | AssertionError `vi.fn() not to be called` |
+| `/chat/[conversationId]` wrapper without `min-h-0` (e2e) | `test_chat_conversation_route_has_a_single_scroller_and_the_main_never_moves` | `Error: the document overflows` (after the retry) |
+| **transcript without `relative` (e2e)** | **none: SURVIVED**, 2 passed | — |
+
+### Survivor
+
+**`relative` on the transcript is not observable today.** Removing it leaves both e2e tests
+green. It was load-bearing when the composer's `sr-only` label lived inside the scroll region
+(2934 px measured in batch 2). Since D5 the composer is outside, and in the e2e's conversation
+nothing inside the transcript renders an `sr-only`. Killing it would need an `sr-only`
+descendant in the transcript at measurement time, and that means a product change, not a test.
+The comment in `ChatPanel.tsx` that called it "load-bearing" now says it is defensive
+(`eb67686`). This contradicts the brief ("lo mata el e2e").
+
+## Gates (task 4.1)
+
+Verbatim from `.gitlab/ci/lint.yml`: `uv run ruff check .` rc=0; `uv run ruff format --check .` rc=0
+(451 files); `uv run mypy src` rc=0 (203 files); `uv run lint-imports` rc=0 (3 kept, 0 broken);
+`npm run lint` rc=0; `npm run typecheck` rc=0. Focused vitest after the last commit: 17/17 files
+with assertions, 204 passed.
+
+## Remaining tasks
+
+4.2 (full suite once, the orchestrator) and 4.5 (`task ci:validate`). The survivor above is
+declared and not fixed.
