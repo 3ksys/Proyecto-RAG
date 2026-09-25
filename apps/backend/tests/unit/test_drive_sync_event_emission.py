@@ -97,8 +97,14 @@ def _seed_pending(
     file: DriveFile,
     *,
     source_id: str | None = None,
+    state_name: str | None = None,
 ) -> None:
-    """Una fila ya drenada, esperando despacho."""
+    """Una fila ya drenada, esperando despacho.
+
+    `state_name` da a la fila un nombre DISTINTO del de Drive (un renombre que
+    el motor todavia no vio): sin eso, una sede que toma el nombre del estado en
+    vez del archivo de Drive emite el mismo texto y ningun test la distingue.
+    """
     drive.files[file.file_id] = file
     repository.file_states[(ORG, DRIVE, file.file_id)] = DriveFileState(
         org_id=ORG,
@@ -106,7 +112,7 @@ def _seed_pending(
         file_id=file.file_id,
         collection_id=COLLECTION,
         state="pending",
-        relative_path=f"Confidencial/{file.name}",
+        relative_path=f"Confidencial/{state_name or file.name}",
         source_id=source_id,
     )
 
@@ -264,6 +270,7 @@ def _ingested(
     collection_id: str = COLLECTION,
     state: str = "ingested",
     suspended_from: str | None = None,
+    state_name: str = "acuerdo.docx",
 ) -> None:
     """Una fuente de Drive ya ingerida y su fila de estado, como la dejo el motor.
 
@@ -278,7 +285,7 @@ def _ingested(
         file_id=file_id,
         collection_id=collection_id,
         state=state,
-        relative_path="Confidencial/acuerdo.docx",
+        relative_path=f"Confidencial/{state_name}",
         source_id=SOURCE_ID,
         content_hash="hash-de-la-ingesta",
         suspended_from_collection_id=suspended_from,
@@ -1281,12 +1288,28 @@ def test_the_removal_diagnostics_cover_exactly_their_three_codes() -> None:
 # §todo-evento-de-archivo-guarda-el-nombre-que-el-archivo-tenia-al-emitirse.
 #
 # One scenario per code, each driving the engine to the emission point with a
-# file called `acuerdo.docx`. They reuse the scaffolding above (`_seed_pending`,
-# `_ingested`, `_moved_feed`, `_removed_feed`) instead of the full tests, whose
-# assertions are about other facts. Several codes share a scenario because one
-# branch emits them together (the three removal verdicts, the two chunk stores).
+# file called `acuerdo.docx` in Drive. They reuse the scaffolding above
+# (`_seed_pending`, `_ingested`, `_moved_feed`, `_removed_feed`) instead of the
+# full tests, whose assertions are about other facts. Several codes share a
+# scenario because one branch emits them together (the three removal verdicts,
+# the two chunk stores).
+#
+# THE STATE ROW IS CALLED SOMETHING ELSE (`_STATE_NAME`): the file was renamed
+# in Drive after the engine last wrote its state. That is what makes rule 1 of
+# the spec (the Drive file wins over the state) observable. With both names
+# equal, as these fixtures had it, a site that dropped its `file` argument and
+# fell back to the state still wrote `acuerdo.docx`, and every test stayed green
+# (ledger RELIABILITY-002, measured on `lifted`).
 
 _NAME = "acuerdo.docx"
+_STATE_NAME = "nombre-anterior.docx"
+
+#: The codes whose scenario has NO Drive file at the emission point: the feed
+#: says `removed` and `get_file` fails, so the name can only come from the state
+#: (rule 2). Every other code of `_FILE_EVENT_SCENARIOS` has the file in hand.
+_NAMED_FROM_THE_STATE = frozenset(
+    {"removed_in_drive", "access_lost", "undetermined", "chunks_archived", "chunks_purged"}
+)
 
 
 def _base() -> tuple[FakeSyncRepository, FakeSourceWriter]:
@@ -1350,7 +1373,7 @@ async def _scenario_unattributed() -> FakeEventLog:
 
 async def _scenario_tombstoned() -> FakeEventLog:
     repository, writer = _base()
-    _ingested(repository, writer, state="tombstoned")
+    _ingested(repository, writer, state="tombstoned", state_name=_STATE_NAME)
     archivo = doc("f1", _NAME)
     drive = FakeDrive(
         files={"f1": archivo, LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")},
@@ -1362,7 +1385,7 @@ async def _scenario_tombstoned() -> FakeEventLog:
 async def _scenario_dispatch() -> FakeEventLog:
     repository, writer = _base()
     drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
-    _seed_pending(repository, drive, doc("f1", _NAME))
+    _seed_pending(repository, drive, doc("f1", _NAME), state_name=_STATE_NAME)
     drive.content["f1"] = b"bytes"
     return await _run(repository, drive, writer)
 
@@ -1371,7 +1394,7 @@ async def _scenario_same_hash() -> FakeEventLog:
     repository, writer = _base()
     writer.add_drive(SOURCE_ID)
     drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
-    _seed_pending(repository, drive, doc("f1", _NAME), source_id=SOURCE_ID)
+    _seed_pending(repository, drive, doc("f1", _NAME), source_id=SOURCE_ID, state_name=_STATE_NAME)
     drive.content["f1"] = b"bytes"
     estado = repository.file_states[(ORG, DRIVE, "f1")]
     repository.file_states[(ORG, DRIVE, "f1")] = replace(
@@ -1383,7 +1406,7 @@ async def _scenario_same_hash() -> FakeEventLog:
 async def _scenario_repoint_failed() -> FakeEventLog:
     repository, writer = _base()
     drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
-    _seed_pending(repository, drive, doc("f1", _NAME), source_id=SOURCE_ID)
+    _seed_pending(repository, drive, doc("f1", _NAME), source_id=SOURCE_ID, state_name=_STATE_NAME)
     drive.content["f1"] = b"bytes"
     return await _run(repository, drive, writer)
 
@@ -1392,14 +1415,14 @@ async def _scenario_name_collision() -> FakeEventLog:
     repository, writer = _base()
     writer.add_manual("manual-1", _NAME)
     drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
-    _seed_pending(repository, drive, doc("f1", _NAME))
+    _seed_pending(repository, drive, doc("f1", _NAME), state_name=_STATE_NAME)
     drive.content["f1"] = b"bytes"
     return await _run(repository, drive, writer)
 
 
 async def _scenario_move() -> FakeEventLog:
     repository, writer = _base()
-    _ingested(repository, writer, collection_id=OTHER_COLLECTION)
+    _ingested(repository, writer, collection_id=OTHER_COLLECTION, state_name=_STATE_NAME)
     drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
     _seed_second_folder(repository, drive)
     drive.pages = _moved_feed(LINKED_FOLDER)
@@ -1414,6 +1437,7 @@ async def _scenario_lift() -> FakeEventLog:
         collection_id=OTHER_COLLECTION,
         state="suspended",
         suspended_from=COLLECTION,
+        state_name=_STATE_NAME,
     )
     drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
     _seed_second_folder(repository, drive)
@@ -1426,7 +1450,7 @@ async def _scenario_lift() -> FakeEventLog:
 def _scenario_removal(error: Exception) -> Callable[[], Awaitable[FakeEventLog]]:
     async def scenario() -> FakeEventLog:
         repository, writer = _base()
-        _ingested(repository, writer)
+        _ingested(repository, writer, state_name=_STATE_NAME)
         drive = FakeDrive(pages=_removed_feed())
         drive.errors["f1"] = error
         return await _run(repository, drive, writer)
@@ -1436,7 +1460,7 @@ def _scenario_removal(error: Exception) -> Callable[[], Awaitable[FakeEventLog]]
 
 async def _scenario_cut_deferred() -> FakeEventLog:
     repository, writer = _base()
-    _ingested(repository, writer, collection_id=OTHER_COLLECTION)
+    _ingested(repository, writer, collection_id=OTHER_COLLECTION, state_name=_STATE_NAME)
     writer.rows[SOURCE_ID].status = "queued"
     writer.rows[SOURCE_ID].active_chunks = False
     drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
@@ -1448,7 +1472,7 @@ async def _scenario_cut_deferred() -> FakeEventLog:
 async def _scenario_fetch_failed() -> FakeEventLog:
     repository, writer = _base()
     drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
-    _seed_pending(repository, drive, doc("f1", _NAME, mime=GOOGLE_DOC_MIME))
+    _seed_pending(repository, drive, doc("f1", _NAME, mime=GOOGLE_DOC_MIME), state_name=_STATE_NAME)
     drive.export_errors["f1"] = DriveExportTooLarge("export refused")
     return await _run(repository, drive, writer)
 
@@ -1456,7 +1480,9 @@ async def _scenario_fetch_failed() -> FakeEventLog:
 async def _scenario_export_unsupported() -> FakeEventLog:
     repository, writer = _base()
     drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
-    _seed_pending(repository, drive, doc("f1", _NAME, mime=GOOGLE_DRAWING_MIME))
+    _seed_pending(
+        repository, drive, doc("f1", _NAME, mime=GOOGLE_DRAWING_MIME), state_name=_STATE_NAME
+    )
     return await _run(repository, drive, writer)
 
 
@@ -1470,7 +1496,7 @@ async def _scenario_too_large() -> FakeEventLog:
         parents=(LINKED_FOLDER,),
         size=40 * 1024 * 1024,
     )
-    _seed_pending(repository, drive, grande)
+    _seed_pending(repository, drive, grande, state_name=_STATE_NAME)
     drive.content["f1"] = b"x" * 10
     return await _run(repository, drive, writer, max_bytes_for=lambda _ct: 26 * 1024 * 1024)
 
@@ -1510,18 +1536,100 @@ def test_the_file_name_scenarios_cover_exactly_the_file_event_codes() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("code", sorted(_FILE_EVENT_SCENARIOS))
 async def test_every_file_event_carries_the_file_name_it_had_when_emitted(code: str) -> None:
-    """GIVEN the engine at the emission point of `code`, with `acuerdo.docx`.
+    """GIVEN the engine at the emission point of `code`: `acuerdo.docx` in Drive,
+    `nombre-anterior.docx` on the state row.
 
-    THEN its `payload.file_name` is `acuerdo.docx`. The count is an assertion
-    and not an unpacking, so a scenario that stops reaching its branch fails
-    naming the code and the tick's log instead of `ValueError`.
+    THEN its `payload.file_name` is the Drive name wherever the site holds the
+    Drive file (rule 1), and the state name only where it cannot (rule 2). The
+    count is an assertion and not an unpacking, so a scenario that stops
+    reaching its branch fails naming the code and the tick's log instead of
+    `ValueError`.
     """
+    esperado = _STATE_NAME if code in _NAMED_FROM_THE_STATE else _NAME
+
     log = await _FILE_EVENT_SCENARIOS[code]()
 
     eventos = log.of(code)
     assert eventos, f"el escenario no llego a emitir {code!r}; la bitacora fue {log.codes}"
     for evento in eventos:
-        assert evento.payload.get("file_name") == _NAME, (code, evento.payload)
+        assert evento.payload.get("file_name") == esperado, (code, evento.payload)
+
+
+def test_the_codes_named_from_the_state_are_file_event_codes() -> None:
+    """A typo in `_NAMED_FROM_THE_STATE` would silently expect the Drive name."""
+    assert _NAMED_FROM_THE_STATE <= set(_FILE_EVENT_SCENARIOS)
+    assert _NAME != _STATE_NAME, "sin nombres distintos la regla 1 no es observable"
+
+
+async def _scenario_trashed() -> FakeEventLog:
+    """The feed says `removed`, but `get_file` answers 200 with `trashed=True`."""
+    repository, writer = _base()
+    _ingested(repository, writer, state_name=_STATE_NAME)
+    papelera = DriveFile(
+        file_id="f1", name=_NAME, mime_type=DOCX_MIME, parents=(LINKED_FOLDER,), trashed=True
+    )
+    drive = FakeDrive(files={"f1": papelera}, pages=_removed_feed())
+    return await _run(repository, drive, writer)
+
+
+def _scenario_dispatch_verdict(error: Exception) -> Callable[[], Awaitable[FakeEventLog]]:
+    """`get_file` succeeds at DISPATCH and the download fails: the verdict has the file."""
+
+    async def scenario() -> FakeEventLog:
+        repository, writer = _base()
+        writer.add_drive(SOURCE_ID)
+        drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+        _seed_pending(
+            repository, drive, doc("f1", _NAME), source_id=SOURCE_ID, state_name=_STATE_NAME
+        )
+        drive.download_errors["f1"] = error
+        return await _run(repository, drive, writer)
+
+    return scenario
+
+
+#: The SAME emission sites the removal scenarios reach from the feed, reached
+#: here with the Drive file in hand: the trash branch of `_on_removed_signal`
+#: and the dispatch-side verdict. Each entry names every code that path emits.
+_SITES_WITH_THE_FILE_AT_HAND: dict[
+    str, tuple[Callable[[], Awaitable[FakeEventLog]], tuple[str, ...]]
+] = {
+    "papelera": (_scenario_trashed, ("removed_in_drive", "chunks_archived", "chunks_purged")),
+    "despacho-404": (
+        _scenario_dispatch_verdict(DriveNotFound("404 notFound")),
+        ("removed_in_drive", "chunks_archived", "chunks_purged"),
+    ),
+    "despacho-403": (
+        _scenario_dispatch_verdict(DriveAccessDenied("403 forbidden")),
+        ("access_lost",),
+    ),
+    "despacho-503": (
+        _scenario_dispatch_verdict(DriveUnavailable("503 backendError")),
+        ("undetermined",),
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", sorted(_SITES_WITH_THE_FILE_AT_HAND))
+async def test_a_removal_site_with_the_drive_file_at_hand_names_it_over_the_state(
+    path: str,
+) -> None:
+    """The removal family also has sites that DO hold the Drive file.
+
+    The parametrized test above reaches `removed_in_drive`, the verdicts and the
+    chunk cut from the feed, where there is no file and the state names it. The
+    trash branch and the dispatch-side verdict pass the file along, and there the
+    Drive name wins: a site that dropped `file` would write the stale name.
+    """
+    scenario, codes = _SITES_WITH_THE_FILE_AT_HAND[path]
+
+    log = await scenario()
+
+    for code in codes:
+        assert log.of(code), f"{path}: no se emitio {code!r}; la bitacora fue {log.codes}"
+        for evento in log.of(code):
+            assert evento.payload.get("file_name") == _NAME, (path, code, evento.payload)
 
 
 @pytest.mark.asyncio
