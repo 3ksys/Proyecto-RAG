@@ -363,7 +363,9 @@ def test_drive_sync_events_response_carries_no_total_count() -> None:
         assert response.status_code == 200, response.text
         body = response.json()
 
-        assert set(body) == {"events", "next_cursor"}
+        # `sync_schedule` (bitacora-nombres-y-scroll-del-chat) describes the cron,
+        # not the log: it carries no count, and the sweep below still proves it.
+        assert set(body) == {"events", "next_cursor", "sync_schedule"}
         assert body["next_cursor"] == "Y3Vyc29y"
         assert len(body["events"]) == 2
 
@@ -495,3 +497,68 @@ def test_the_unattributed_bucket_reaches_the_port_and_is_off_by_default() -> Non
         assert log.calls[-1]["collection_id"] == _COLLECTION_ID
     finally:
         _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# bitacora-nombres-y-scroll-del-chat B4 — how often the sync runs
+# ---------------------------------------------------------------------------
+
+
+def _schedule_env(monkeypatch: pytest.MonkeyPatch, *, enabled: bool, dsn: str) -> None:
+    monkeypatch.setenv("DRIVE_SYNC_ENABLED", "true" if enabled else "false")
+    monkeypatch.setenv("DRIVE_SYNC_DATABASE_URL", dsn)
+    get_settings.cache_clear()
+
+
+_SWEEP_DSN = "postgresql+asyncpg://mobeats_drive_sync:x@db/mobeats_kb"
+
+
+def test_drive_sync_events_response_carries_the_sync_schedule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """spec api-endpoints §la-bitacora-publica-la-frecuencia-del-sincronizador.
+
+    The minutes are the SAME constant the cron registers, sorted ascending, and
+    `enabled` is true with the flag on and the sweep DSN set.
+    """
+    from mobeats_kb.application.services.drive_sync_schedule import DRIVE_SYNC_CRON_MINUTES
+
+    _schedule_env(monkeypatch, enabled=True, dsn=_SWEEP_DSN)
+    client = _make_client(_RecordingEventLog(_page(_record())))
+    try:
+        response = client.get(_url(), headers=_BEARER)
+        assert response.status_code == 200, response.text
+        schedule = response.json()["sync_schedule"]
+
+        assert schedule == {"enabled": True, "minutes_past_hour": [5, 20, 35, 50]}
+        assert schedule["minutes_past_hour"] == sorted(DRIVE_SYNC_CRON_MINUTES)
+    finally:
+        _cleanup()
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("enabled", "dsn"),
+    [(False, _SWEEP_DSN), (True, ""), (False, "")],
+    ids=["flag-off", "no-sweep-dsn", "both-off"],
+)
+def test_drive_sync_events_schedule_is_off_unless_the_flag_and_the_sweep_dsn_are_set(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, dsn: str
+) -> None:
+    """At the ROUTE: the handler reads both conditions, not only the flag.
+
+    The minutes still travel when the sync is off: they describe the cron, and
+    the screen decides what to say about a schedule that does not run.
+    """
+    _schedule_env(monkeypatch, enabled=enabled, dsn=dsn)
+    client = _make_client(_RecordingEventLog(_page(_record())))
+    try:
+        response = client.get(_url(), headers=_BEARER)
+        assert response.status_code == 200, response.text
+        assert response.json()["sync_schedule"] == {
+            "enabled": False,
+            "minutes_past_hour": [5, 20, 35, 50],
+        }
+    finally:
+        _cleanup()
+        get_settings.cache_clear()

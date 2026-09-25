@@ -54,6 +54,11 @@ from mobeats_kb.api.dependencies import (
     get_identity_resolver,
 )
 from mobeats_kb.api.dependencies.rbac import get_rbac_service
+from mobeats_kb.api.settings import get_settings
+from mobeats_kb.application.services.drive_sync_schedule import (
+    DRIVE_SYNC_CRON_MINUTES,
+    drive_sync_is_scheduled,
+)
 from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.infrastructure.persistence.postgres.drive_sync_event_log_repository import (
     PostgresDriveSyncEventLogRepository,
@@ -355,3 +360,66 @@ async def test_drive_sync_events_are_scoped_to_the_callers_collection(
         assert "ajeno-1" not in refused.text
     finally:
         _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# bitacora-nombres-y-scroll-del-chat — the two added facts, over the WIRE
+# ---------------------------------------------------------------------------
+
+
+async def test_the_wire_carries_each_file_name_and_the_sync_schedule(
+    pg_container: PostgresEndpoint,
+    app_engine: AsyncEngine,
+    writer: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """`file_name` per event (payload first, then state) and `sync_schedule` per page.
+
+    The repository tests pin the precedence; this one pins that the resolved
+    name and the schedule reach the JSON under the names the frontend reads.
+    """
+    collection_id = await _seed_collection(pg_container, "Bitacora con nombres")
+    owner = create_async_engine(pg_container.owner_url(), poolclass=sa.pool.NullPool)
+    async with owner.begin() as conn:
+        await conn.execute(
+            sa.text(
+                "INSERT INTO drive_file_state "
+                "(org_id, drive_id, file_id, collection_id, state, relative_path) "
+                "VALUES (CAST(:org AS uuid), 'drive-cable', 'viejo', CAST(:c AS uuid), "
+                "'ingested', 'Carpeta/plan.pdf')"
+            ),
+            {"org": ORG, "c": collection_id},
+        )
+    await owner.dispose()
+    run_id = str(uuid.uuid4())
+    await writer.emit([_event(collection_id, run_id, "nombrado")])
+    await writer.emit(
+        [
+            DriveSyncEvent(
+                org_id=ORG,
+                run_id=run_id,
+                code="dispatched",
+                severity="info",
+                collection_id=collection_id,
+                file_id="viejo",
+                payload={},
+            )
+        ]
+    )
+
+    client = _make_client(app_engine, scoped_to=collection_id)
+    try:
+        response = client.get(_path(collection_id), headers=_BEARER)
+        assert response.status_code == 200, response.text
+        body = response.json()
+    finally:
+        _cleanup()
+
+    names = {event["file_id"]: event["file_name"] for event in body["events"]}
+    assert names == {"nombrado": "nombrado.docx", "viejo": "plan.pdf"}
+    settings = get_settings()
+    assert body["sync_schedule"] == {
+        "enabled": drive_sync_is_scheduled(
+            enabled=settings.drive_sync_enabled, sweep_dsn=settings.drive_sync_database_url
+        ),
+        "minutes_past_hour": sorted(DRIVE_SYNC_CRON_MINUTES),
+    }

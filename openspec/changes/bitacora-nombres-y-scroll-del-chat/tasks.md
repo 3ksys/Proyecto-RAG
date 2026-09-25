@@ -208,10 +208,10 @@ Spec: `api-endpoints` (dos ADDED), `drive-sync-event-log §todo-evento-de-archiv
       `EXPLAIN` de la consulta y anotar el plan en `apply-progress.md`.
 
 **Unidad B4 — `sync_schedule` en la respuesta**
-- [ ] 1.7 RED: `test_drive_sync_events_response_carries_the_sync_schedule`; ampliar el caso de
+- [x] 1.7 RED: `test_drive_sync_events_response_carries_the_sync_schedule`; ampliar el caso de
       `enabled` a nivel de ruta (flag apagado → `false`).
       `test_drive_sync_events_response_carries_no_total_count` **sin tocar**, en el set.
-- [ ] 1.8 GREEN: `DriveSyncScheduleOut`, campo en `DriveSyncEventPageResponse`, armado en
+- [x] 1.8 GREEN: `DriveSyncScheduleOut`, campo en `DriveSyncEventPageResponse`, armado en
       `routers/drive_sync_events.py:157`. *Commit*: `feat(api): la bitácora publica el nombre de cada archivo y la frecuencia del sync`
 
 ## Clúster 2 — Frontend de la bitácora  *(depende del contrato de B3/B4; 3 unidades)*

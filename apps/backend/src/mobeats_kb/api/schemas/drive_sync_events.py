@@ -43,7 +43,10 @@ publishing one more fact has to be an edit to this file rather than a value that
 leaked in with a row.
 
 Facts added by that route since: ``file_name`` on each event, resolved by the
-reader (spec `api-endpoints` §la-bitacora-publica-el-nombre-de-cada-archivo).
+reader (spec `api-endpoints` §la-bitacora-publica-el-nombre-de-cada-archivo),
+and ``sync_schedule`` on the page (§la-bitacora-publica-la-frecuencia-del-
+sincronizador) -- a description of the CRON, not of the log, so it carries no
+count either.
 """
 
 from __future__ import annotations
@@ -63,6 +66,7 @@ __all__ = [
     "DriveSyncEventOut",
     "DriveSyncEventPageResponse",
     "DriveSyncEventsQuery",
+    "DriveSyncScheduleOut",
     "Severity",
 ]
 
@@ -151,6 +155,20 @@ class DriveSyncEventOut(BaseModel):
         )
 
 
+class DriveSyncScheduleOut(BaseModel):
+    """How often the automatic Drive sync runs, as the screen needs to say it.
+
+    ``minutes_past_hour`` is the cron's own constant, sorted ascending: the
+    screen derives the sentence from it and never writes a frequency of its
+    own. ``enabled`` is true only when the cron actually does work.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    minutes_past_hour: list[int]
+
+
 class DriveSyncEventPageResponse(BaseModel):
     """One page and its continuation cursor. NO total, by decision (D4)."""
 
@@ -158,3 +176,4 @@ class DriveSyncEventPageResponse(BaseModel):
 
     events: list[DriveSyncEventOut]
     next_cursor: str | None
+    sync_schedule: DriveSyncScheduleOut

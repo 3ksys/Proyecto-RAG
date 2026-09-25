@@ -64,8 +64,14 @@ from mobeats_kb.api.schemas.drive_sync_events import (
     DriveSyncEventOut,
     DriveSyncEventPageResponse,
     DriveSyncEventsQuery,
+    DriveSyncScheduleOut,
 )
 from mobeats_kb.api.schemas.problem import ProblemDetail
+from mobeats_kb.api.settings import get_settings
+from mobeats_kb.application.services.drive_sync_schedule import (
+    DRIVE_SYNC_CRON_MINUTES,
+    drive_sync_is_scheduled,
+)
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.drive_sync_event_log_port import (
     DriveSyncEventLogPort,
@@ -75,6 +81,25 @@ from mobeats_kb.ports.drive_sync_event_log_port import (
 )
 
 router = APIRouter()
+
+
+def _sync_schedule() -> DriveSyncScheduleOut:
+    """The schedule the worker keeps, from the constant it registers the cron with.
+
+    The minutes come from ``application/services/drive_sync_schedule.py`` and
+    NOT from ``worker_settings``, which this process cannot import (it pulls in
+    ``arq``). ``enabled`` evaluates the same two settings ``run_drive_sync``
+    does; API and worker read the same ConfigMap and Secret in the chart, so the
+    answer here is the worker's.
+    """
+    settings = get_settings()
+    return DriveSyncScheduleOut(
+        enabled=drive_sync_is_scheduled(
+            enabled=settings.drive_sync_enabled,
+            sweep_dsn=settings.drive_sync_database_url,
+        ),
+        minutes_past_hour=sorted(DRIVE_SYNC_CRON_MINUTES),
+    )
 
 
 def _decoded(before: str | None) -> EventCursor | None:
@@ -141,10 +166,11 @@ async def list_drive_sync_events(
     this route collection-scoped and therefore covered by
     ``test_no_protected_endpoint_allows_optional_project_id``.
 
-    Response shape (D4): ``{events: [...], next_cursor: str | null}`` and NO
-    total. A ``COUNT(*)`` over the largest table of the system is exactly the
-    query that degrades, and an estimate would be a number that lies; the screen
-    says "older / newer" with the cursor, never "1 - 50 of 12,480".
+    Response shape (D4): ``{events: [...], next_cursor: str | null,
+    sync_schedule: {enabled, minutes_past_hour}}`` and NO total. A ``COUNT(*)``
+    over the largest table of the system is exactly the query that degrades,
+    and an estimate would be a number that lies; the screen says "older /
+    newer" with the cursor, never "1 - 50 of 12,480".
     """
     page = await log.list_events(
         org_id=claims.org_id,
@@ -157,4 +183,5 @@ async def list_drive_sync_events(
     return DriveSyncEventPageResponse(
         events=[DriveSyncEventOut.from_record(record) for record in page.events],
         next_cursor=page.next_cursor,
+        sync_schedule=_sync_schedule(),
     )
