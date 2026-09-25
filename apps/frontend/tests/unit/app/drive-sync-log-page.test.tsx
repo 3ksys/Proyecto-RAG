@@ -731,3 +731,52 @@ describe("drive-sync-log - la guarda del refresco con una activa no vinculada", 
     expect(screen.getByRole("button", { name: /^Actualizar$/i })).toBeEnabled();
   });
 });
+
+// ---------------------------------------------------------------------------
+// la-pantalla-dice-cada-cuanto-corre-el-sincronizador
+// ---------------------------------------------------------------------------
+
+describe("drive-sync-log - la frecuencia del sincronizador", () => {
+  it("test_drive_sync_log_shows_the_schedule_even_without_the_run_header", async () => {
+    // El texto va FUERA de la condicion del encabezado: un filtro por archivo
+    // oculta "Ultima corrida", y la frecuencia tiene que seguir visible.
+    render(<DriveSyncLogPage />);
+    await waitFor(() =>
+      expect(screen.getByTestId("drive-sync-run-header")).toBeInTheDocument()
+    );
+
+    await userEvent.type(screen.getByLabelText(/Filtrar por Archivo/i), "abc");
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("drive-sync-run-header")).not.toBeInTheDocument()
+    );
+    expect(
+      screen.getByText("Corre cada 15 min (a los :05, :20, :35 y :50)")
+    ).toBeInTheDocument();
+  });
+
+  it("test_drive_sync_log_says_when_the_automatic_sync_is_off", async () => {
+    mockApiClient.mockResolvedValue({
+      ...PAGE,
+      sync_schedule: { enabled: false, minutes_past_hour: [5, 20, 35, 50] },
+    });
+
+    render(<DriveSyncLogPage />);
+
+    expect(
+      await screen.findByText("La sincronización automática está apagada")
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Corre cada/i)).not.toBeInTheDocument();
+  });
+
+  it("test_drive_sync_log_says_nothing_about_the_schedule_without_a_response", () => {
+    // Sin coleccion no hay peticion, y sin respuesta no se afirma nada.
+    collectionStore.getState().clear();
+
+    render(<DriveSyncLogPage />);
+
+    expect(mockApiClient).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Corre cada/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/sincronización automática/i)).not.toBeInTheDocument();
+  });
+});

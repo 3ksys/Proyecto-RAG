@@ -12,6 +12,7 @@ import {
 import { CollectionSelector } from "@/components/molecules/CollectionSelector";
 import { DriveSyncEventsTableSection } from "@/components/molecules/DriveSyncEventsTableSection";
 import { formatEventMoment } from "@/components/molecules/DriveSyncEventsTable";
+import { describeSyncSchedule } from "@/lib/driveSyncSchedule";
 import { AdminSubjectGate } from "@/components/organisms/AdminSubjectGate";
 
 /**
@@ -284,6 +285,8 @@ function DriveSyncLogPageContent() {
     ? events.filter((event) => event.run_id === newestEvent.run_id).length
     : 0;
 
+  const scheduleText = query.data ? describeSyncSchedule(query.data.sync_schedule) : null;
+
   return (
     <main className="flex min-h-full flex-col gap-6 py-8">
       <div className="flex items-start justify-between gap-4">
@@ -296,6 +299,15 @@ function DriveSyncLogPageContent() {
               ? `Qué pasó con cada archivo de Drive en ${collectionName}, del más reciente al más antiguo.`
               : "Qué pasó con cada archivo de Drive de una colección, del más reciente al más antiguo."}
           </p>
+          {/*
+            FUERA de la condición de `newestEvent`: un filtro, una página vieja
+            o el bucket sin colección ocultan "Última corrida", y la frecuencia
+            sigue siendo cierta. Sólo con respuesta: sin colección no hay
+            petición y no se afirma nada.
+          */}
+          {scheduleText ? (
+            <p className="text-sm text-muted-foreground">{scheduleText}</p>
+          ) : null}
         </div>
         <div className="flex items-center gap-3">
           {/*
