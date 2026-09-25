@@ -857,12 +857,27 @@ async def test_an_old_event_without_a_name_falls_back_to_the_state_name_or_null(
 ) -> None:
     """State name when there is one; `null` with no state, an empty path, or no file.
 
-    The `file_id` of the named file lives in TWO drives of the org — the unique
-    key is `(org, drive, file)` and the event carries no drive — so the state
-    row with the most recent `last_seen_at` is the one that names it.
+    The `file_id` of the named file lives in THREE drives of the org — the
+    unique key is `(org, drive, file)` and the event carries no drive — so the
+    state row with the most recent `last_seen_at` is the one that names it.
+    The fresh row sits BETWEEN two stale ones in BOTH orders a plan can
+    return them without the sort: insertion order (heap scan) and `drive_id`
+    order (an index scan on `(org, drive, file)`, which the org predicate
+    of RLS makes available). Without `last_seen_at DESC` the `DISTINCT ON` keeps the
+    first stale row either way, and an ascending sort keeps the oldest.
+    Measured: with the fresh drive sorting first, the mutant survived.
     """
     suffix = collection[:8]
     con_estado, sin_estado, ruta_vacia = (f"{k}-{suffix}" for k in ("plan", "nada", "vacia"))
+    await _seed_state(
+        pg_container,
+        org_id=ORG,
+        collection_id=collection,
+        file_id=con_estado,
+        drive_id="0AFanterior-unidad",
+        relative_path="Vieja/rancio.pdf",
+        seen_seconds_ago=3600,
+    )
     await _seed_state(
         pg_container,
         org_id=ORG,
@@ -875,9 +890,9 @@ async def test_an_old_event_without_a_name_falls_back_to_the_state_name_or_null(
         org_id=ORG,
         collection_id=collection,
         file_id=con_estado,
-        drive_id="0AFotra-unidad",
-        relative_path="Vieja/rancio.pdf",
-        seen_seconds_ago=3600,
+        drive_id="0AFtercera-unidad",
+        relative_path="Antigua/mas-rancio.pdf",
+        seen_seconds_ago=7200,
     )
     await _seed_state(
         pg_container, org_id=ORG, collection_id=collection, file_id=ruta_vacia, relative_path=""
