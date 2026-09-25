@@ -389,3 +389,7 @@ event that has no `file_name` (events written before this change, or with an emp
 and its cost grows with the whole table, not with the page. Revisit if `drive_file_state` grows
 by an order of magnitude or the log is read on a hot path; the cheap variant (`drive_id =
 ANY(...)`, 0.8 ms, no migration) needs a `drive_id` per event and changes the semantics.
+
+## Suite completa de Playwright (cierra WARNING-1 del verify)
+
+- `npm run test:e2e` (apps/frontend), corrida por el orquestador el 2026-09-25: **21 passed** en 1,1 min, rc=0, sin flaky ni skipped.
