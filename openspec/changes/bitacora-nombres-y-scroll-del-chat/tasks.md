@@ -185,7 +185,7 @@ Spec: `api-endpoints` (dos ADDED), `drive-sync-event-log §todo-evento-de-archiv
       (arrastra `arq`). *Commit*: `feat(sync): frecuencia del cron de Drive en una constante única`
 
 **Unidad B2 — escritura de `file_name`**
-- [ ] 1.3 RED `tests/unit/services/test_drive_sync_events.py`:
+- [x] 1.3 RED `tests/unit/services/test_drive_sync_events.py`:
       `test_exactly_the_file_event_codes_declare_file_name`. En `test_drive_sync_event_emission.py`:
       `test_every_file_event_carries_the_file_name_it_had_when_emitted` (parametrizado por los 19,
       reutilizando los armadores de escenario del archivo; anti-vacuidad: el conjunto parametrizado
@@ -193,7 +193,7 @@ Spec: `api-endpoints` (dos ADDED), `drive-sync-event-log §todo-evento-de-archiv
       `test_dispatched_records_the_drive_name_not_the_source_display_name`.
       `test_a_dispatched_file_emits_dispatched_with_its_content_hash` (`:591`) sigue verde (su
       archivo ya se llama `acuerdo.docx`).
-- [ ] 1.4 GREEN: `FILE_EVENT_CODES` y `EVENT_PAYLOAD_KEYS` (`drive_sync_events.py:178`); helper del
+- [x] 1.4 GREEN: `FILE_EVENT_CODES` y `EVENT_PAYLOAD_KEYS` (`drive_sync_events.py:178`); helper del
       nombre; parámetros nuevos en `_suspend`, `_lift_suspension`, `_free_name`; las 15 sedes de D1.
       *Commit*: `feat(sync): todo evento de archivo guarda el nombre que tenía al emitirse`
 

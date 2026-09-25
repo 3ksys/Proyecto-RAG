@@ -413,6 +413,33 @@ class SyncDriveCorpusUseCase:
             payload=payload,
         )
 
+    @staticmethod
+    def _file_name(state: DriveFileState, file: DriveFile | None = None) -> dict[str, str]:
+        """The ``file_name`` payload of a file event, or nothing when there is no name.
+
+        Spec `drive-sync-event-log`
+        §todo-evento-de-archivo-guarda-el-nombre-que-el-archivo-tenia-al-emitirse:
+        the Drive name when this emission point holds the Drive file of the
+        change, otherwise the last segment of the path on the state row (the
+        name the engine saw last). That fallback can be stale when a rename and
+        a removal arrive in the same change; there is no other source short of
+        another Drive call, and the one that just failed is the reason we are
+        here.
+
+        EMPTY MEANS OMITTED, NEVER THE ``file_id``. The endpoint falls back to
+        the ID on its own when the name is missing, and a ``file_id`` written as
+        a name would be indistinguishable from a real one. ``_fail_drive_fetch``
+        does fall back to the ID, but that is the name of a SOURCE, which must
+        have one.
+
+        Returned as a mapping to splat into ``_event`` so the omission is one
+        expression at every site instead of an ``if`` per site.
+        """
+        name = file.name if file is not None and file.name else ""
+        if not name:
+            name = state.relative_path.rsplit("/", 1)[-1]
+        return {"file_name": name} if name else {}
+
     async def _emit(self, *events: DriveSyncEvent) -> None:
         """Append these events, or do nothing at all because the log is OFF.
 
@@ -979,6 +1006,7 @@ class SyncDriveCorpusUseCase:
                     file_id=existing.file_id,
                     source_id=existing.source_id,
                     state=existing.state,
+                    **self._file_name(existing, file),
                 )
             )
             return False
@@ -988,7 +1016,7 @@ class SyncDriveCorpusUseCase:
                 suspended_from=existing.suspended_from_collection_id, resolved_collection=resolved
             ):
                 return False
-            await self._lift_suspension(existing, attribution)
+            await self._lift_suspension(existing, attribution, file)
             return True
 
         if should_suspend(
@@ -997,7 +1025,7 @@ class SyncDriveCorpusUseCase:
             owning_collection=existing.collection_id,
             resolved_collection=resolved,
         ):
-            await self._suspend(existing, resolved)
+            await self._suspend(existing, resolved, file)
             return False
 
         # Every "lost attribution" case was already routed to the suspension
@@ -1033,7 +1061,9 @@ class SyncDriveCorpusUseCase:
         )
         return True
 
-    async def _suspend(self, existing: DriveFileState, resolved: str | None) -> None:
+    async def _suspend(
+        self, existing: DriveFileState, resolved: str | None, file: DriveFile
+    ) -> None:
         """Take a moved document out of retrieval and park it for a human (D9/D17).
 
         WHAT IT WRITES AND WHAT IT REFUSES TO WRITE:
@@ -1061,7 +1091,9 @@ class SyncDriveCorpusUseCase:
 
         ``relative_path`` is left as it was on purpose: it describes where the
         INGESTED content came from, which is what a human looking at the
-        suspended source needs to recognise it.
+        suspended source needs to recognise it. That is also why ``file`` is
+        passed down: the events of this move name the file as Drive calls it
+        NOW, and the state's path would record the name before a rename.
 
         DEFERRING IS NOT A WEAKER OUTCOME (review C-6). When the ingest job this
         row handed off has not landed, the document spends one more tick in the
@@ -1070,8 +1102,8 @@ class SyncDriveCorpusUseCase:
         nothing and let the job write the chunks afterwards — a document marked
         ``suspended_by_move`` answering queries, invisibly and for ever.
         """
-        if not await self._cut_chunks(existing):
-            await self._defer_for_in_flight_job(existing, "la suspension por movimiento")
+        if not await self._cut_chunks(existing, file):
+            await self._defer_for_in_flight_job(existing, "la suspension por movimiento", file)
             return
         await self._emit(
             self._event(
@@ -1082,6 +1114,7 @@ class SyncDriveCorpusUseCase:
                 source_id=existing.source_id,
                 from_collection_id=existing.collection_id,
                 to_collection_id=resolved,
+                **self._file_name(existing, file),
             )
         )
         await self._repository.upsert_file_state(
@@ -1102,7 +1135,7 @@ class SyncDriveCorpusUseCase:
         )
 
     async def _lift_suspension(
-        self, existing: DriveFileState, attribution: _Attribution | None
+        self, existing: DriveFileState, attribution: _Attribution | None, file: DriveFile
     ) -> None:
         """Put a returned document back through the ORDINARY path (D26).
 
@@ -1128,6 +1161,7 @@ class SyncDriveCorpusUseCase:
                 file_id=existing.file_id,
                 source_id=existing.source_id,
                 to_collection_id=attribution.collection_id,
+                **self._file_name(existing, file),
             )
         )
         await self._repository.upsert_file_state(
@@ -1228,7 +1262,7 @@ class SyncDriveCorpusUseCase:
             await self._fail_too_large(state, file, exc)
             return False
         except DriveError as exc:
-            await self._handle_fetch_failure(state, exc)
+            await self._handle_fetch_failure(state, exc, file)
             return False
 
         # THE DEDUPE KEY IS THE HASH OF THE EXPORTED CONTENT, NEVER `modifiedTime`
@@ -1257,6 +1291,7 @@ class SyncDriveCorpusUseCase:
                     file_id=state.file_id,
                     source_id=state.source_id,
                     content_hash=content_hash,
+                    **self._file_name(state, file),
                 )
             )
             await self._repository.upsert_file_state(
@@ -1266,7 +1301,7 @@ class SyncDriveCorpusUseCase:
 
         display_name = self._display_name(file, export_mime)
         if state.source_id is None:
-            display_name = await self._free_name(state, display_name)
+            display_name = await self._free_name(state, display_name, file)
         filename = self._storage_filename(file, export_mime)
         source_id = state.source_id or self._new_source_id()
         storage_key = build_raw_storage_key(state.org_id, source_id, filename)
@@ -1318,6 +1353,7 @@ class SyncDriveCorpusUseCase:
                         collection_id=state.collection_id,
                         file_id=state.file_id,
                         source_id=state.source_id,
+                        **self._file_name(state, file),
                     )
                 )
                 await self._repository.upsert_file_state(replace(state, state="tombstoned"))
@@ -1342,8 +1378,11 @@ class SyncDriveCorpusUseCase:
                 collection_id=state.collection_id,
                 file_id=state.file_id,
                 source_id=source_id,
-                file_name=display_name,
                 content_hash=content_hash,
+                # The DRIVE name, not `display_name`: the column says FILE, and
+                # the display name can carry the export extension or a collision
+                # suffix. The source's final name travels in `name_collision`.
+                **self._file_name(state, file),
             )
         )
         await self._repository.upsert_file_state(
@@ -1357,7 +1396,7 @@ class SyncDriveCorpusUseCase:
         )
         return True
 
-    async def _free_name(self, state: DriveFileState, name: str) -> str:
+    async def _free_name(self, state: DriveFileState, name: str, file: DriveFile) -> str:
         """Resolve a name collision by SUFFIX, with no confirmation trip.
 
         Only asked for a file the engine has never seen: for a known ``file_id``
@@ -1404,11 +1443,14 @@ class SyncDriveCorpusUseCase:
                 file_id=state.file_id,
                 requested_name=name,
                 final_name=final_name,
+                **self._file_name(state, file),
             )
         )
         return final_name
 
-    async def _handle_fetch_failure(self, state: DriveFileState, exc: DriveError) -> None:
+    async def _handle_fetch_failure(
+        self, state: DriveFileState, exc: DriveError, file: DriveFile | None = None
+    ) -> None:
         """Route a Drive failure at DISPATCH time into one of three outcomes.
 
         The split is by what the error MEANS, and the first branch is the one
@@ -1435,7 +1477,7 @@ class SyncDriveCorpusUseCase:
           mistake here that cannot be undone.
         """
         if isinstance(exc, DriveExportTooLarge):
-            await self._fail_drive_fetch(state, exc)
+            await self._fail_drive_fetch(state, exc, file)
             return
         # `_apply_removed_verdict` owns the 404/403/undetermined three-way and
         # the chunk cut. Reused rather than re-expressed: two copies of the
@@ -1447,9 +1489,11 @@ class SyncDriveCorpusUseCase:
         # finished by the time dispatch runs. The retry at THIS stage comes from
         # the row staying `pending`, which the dispatcher re-selects next tick.
         # Nothing leaks across runs; the flag is simply inert on this path.
-        await self._apply_removed_verdict(state, exc)
+        await self._apply_removed_verdict(state, exc, file)
 
-    async def _fail_drive_fetch(self, state: DriveFileState, exc: DriveError) -> None:
+    async def _fail_drive_fetch(
+        self, state: DriveFileState, exc: DriveError, file: DriveFile | None = None
+    ) -> None:
         """Record a terminal fetch failure as a `failed` source, writing nothing else.
 
         Mirrors ``_fail_unsupported`` deliberately, including the ``ingested``
@@ -1506,6 +1550,7 @@ class SyncDriveCorpusUseCase:
                 file_id=state.file_id,
                 source_id=source_id,
                 message=diagnostic,
+                **self._file_name(state, file),
             )
         )
         await self._repository.upsert_file_state(
@@ -1646,6 +1691,7 @@ class SyncDriveCorpusUseCase:
                 source_id=source_id,
                 message=str(exc),
                 mime_type=file.mime_type,
+                **self._file_name(state, file),
             )
         )
         await self._repository.upsert_file_state(
@@ -1698,6 +1744,7 @@ class SyncDriveCorpusUseCase:
                 message=config["error"],
                 size=exc.size,
                 limit=exc.limit,
+                **self._file_name(state, file),
             )
         )
         await self._repository.upsert_file_state(
@@ -1907,8 +1954,10 @@ class SyncDriveCorpusUseCase:
         #   any other move (design, diagram 3, branch `else 200`). Without this
         #   the document would stay `ingested` and answering queries forever.
         if file.trashed:
-            if not await self._cut_chunks(existing):
-                await self._defer_for_in_flight_job(existing, "la salida del corpus por papelera")
+            if not await self._cut_chunks(existing, file):
+                await self._defer_for_in_flight_job(
+                    existing, "la salida del corpus por papelera", file
+                )
                 return
             # THE SECOND CALL SITE OF `removed_in_drive` (tasks 0.3). This
             # branch writes `REMOVED_STATE` on its own, without going through
@@ -1925,6 +1974,7 @@ class SyncDriveCorpusUseCase:
                     # veredictos: esta rama NUNCA publico texto de Drive, pero
                     # dejarla suelta dejaba la copia publicada en dos lugares.
                     message=TRASHED_DIAGNOSTIC,
+                    **self._file_name(existing, file),
                 )
             )
             await self._repository.upsert_file_state(replace(existing, state=REMOVED_STATE))
@@ -1935,8 +1985,15 @@ class SyncDriveCorpusUseCase:
             return
         await self._record_intention(org_id, drive_id, file)
 
-    async def _apply_removed_verdict(self, existing: DriveFileState, error: DriveError) -> None:
-        """Act on the three-way verdict, and on exactly one of the three."""
+    async def _apply_removed_verdict(
+        self, existing: DriveFileState, error: DriveError, file: DriveFile | None = None
+    ) -> None:
+        """Act on the three-way verdict, and on exactly one of the three.
+
+        ``file`` is present only when the verdict comes from a DISPATCH whose
+        ``get_file`` succeeded; from the feed there is no file, and the events
+        take the name from the state row.
+        """
         verdict = classify_removed_signal(error)
         if verdict.defers_the_run:
             self._cursor_deferred = True
@@ -1966,6 +2023,7 @@ class SyncDriveCorpusUseCase:
                     file_id=existing.file_id,
                     source_id=existing.source_id,
                     message=REMOVAL_DIAGNOSTICS["undetermined"],
+                    **self._file_name(existing, file),
                 )
             )
             await self._repository.touch_file_state(
@@ -1979,12 +2037,12 @@ class SyncDriveCorpusUseCase:
             )
             return
 
-        if verdict.cuts_content and not await self._cut_chunks(existing):
+        if verdict.cuts_content and not await self._cut_chunks(existing, file):
             # Same window as the suspension (C-6): the row says `ingested`
             # because the job was HANDED OFF, not because it finished. Writing
             # `removed` now and letting the job index the chunks afterwards is
             # how a document Drive says is gone keeps answering queries.
-            await self._defer_for_in_flight_job(existing, "el corte por desaparicion")
+            await self._defer_for_in_flight_job(existing, "el corte por desaparicion", file)
             return
         if verdict.next_state is not None:
             # ONE function, THREE verdicts, and exactly one of the three is
@@ -2010,11 +2068,14 @@ class SyncDriveCorpusUseCase:
                     file_id=existing.file_id,
                     source_id=existing.source_id,
                     message=REMOVAL_DIAGNOSTICS[code],
+                    **self._file_name(existing, file),
                 )
             )
             await self._repository.upsert_file_state(replace(existing, state=verdict.next_state))
 
-    async def _defer_for_in_flight_job(self, state: DriveFileState, reason: str) -> None:
+    async def _defer_for_in_flight_job(
+        self, state: DriveFileState, reason: str, file: DriveFile | None = None
+    ) -> None:
         """Leave the row exactly as it is and make sure the decision comes back.
 
         Holding the cursor is what turns "postponed" from a figure of speech into
@@ -2032,6 +2093,7 @@ class SyncDriveCorpusUseCase:
                 file_id=state.file_id,
                 source_id=state.source_id,
                 reason=reason,
+                **self._file_name(state, file),
             )
         )
         await self._repository.touch_file_state(state.org_id, state.drive_id, state.file_id)
@@ -2043,7 +2105,7 @@ class SyncDriveCorpusUseCase:
             state.source_id,
         )
 
-    async def _cut_chunks(self, state: DriveFileState) -> bool:
+    async def _cut_chunks(self, state: DriveFileState, file: DriveFile | None = None) -> bool:
         """Take a document out of retrieval, in BOTH stores and in THIS order.
 
         Postgres first, OpenSearch second — the same ordering the DELETE
@@ -2098,6 +2160,7 @@ class SyncDriveCorpusUseCase:
                 file_id=state.file_id,
                 source_id=state.source_id,
                 archived=archived,
+                **self._file_name(state, file),
             ),
             self._event(
                 "chunks_purged",
@@ -2106,6 +2169,7 @@ class SyncDriveCorpusUseCase:
                 file_id=state.file_id,
                 source_id=state.source_id,
                 purged=purged,
+                **self._file_name(state, file),
             ),
         )
         return True

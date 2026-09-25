@@ -199,3 +199,54 @@ def test_event_severities_are_the_ones_the_spec_table_declares() -> None:
     assert severity["discovered_initial"] == "info"
 
     assert set(severity.values()) <= {"info", "warning", "error"}
+
+
+def test_exactly_the_file_event_codes_declare_file_name() -> None:
+    """spec `drive-sync-event-log` §todo-evento-de-archivo-guarda-el-nombre-...
+
+    The 19 codes emitted with a `file_id`, enumerated by family as the spec
+    table lists them — not counted — and the six without a file that MUST NOT
+    carry the key. Both sides are asserted against the declaration, so a code
+    that gains or loses `file_name` in `EVENT_PAYLOAD_KEYS` without the other
+    map following fails here.
+    """
+    file_codes = {
+        # Descubrimiento
+        "discovered_initial",
+        "discovered_feed",
+        "unattributed",
+        "tombstoned_skipped",
+        # Despacho
+        "dispatched",
+        "skipped_same_hash",
+        "repoint_failed",
+        "name_collision",
+        # Gobierno
+        "suspended",
+        "lifted",
+        "removed_in_drive",
+        "access_lost",
+        "undetermined",
+        "cut_deferred_in_flight",
+        # Fallo terminal
+        "fetch_failed",
+        "export_unsupported",
+        "too_large",
+        # Chunks
+        "chunks_archived",
+        "chunks_purged",
+    }
+    assert drive_sync_events.FILE_EVENT_CODES == file_codes
+
+    declaring = {
+        code for code, keys in drive_sync_events.EVENT_PAYLOAD_KEYS.items() if "file_name" in keys
+    }
+    assert declaring == file_codes
+    assert set(drive_sync_events.EVENT_CODES) - declaring == {
+        "folder_listing",
+        "folder_active",
+        "folder_listing_failed",
+        "folder_deferred_lock",
+        "budget_starved",
+        "cursor_held",
+    }

@@ -32,6 +32,7 @@ import hashlib
 import inspect
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -39,6 +40,7 @@ from mobeats_kb.application.services import drive_file_transitions
 from mobeats_kb.application.services.drive_sync_events import (
     EVENT_PAYLOAD_KEYS,
     EVENT_SEVERITY,
+    FILE_EVENT_CODES,
     REMOVAL_DIAGNOSTICS,
 )
 from mobeats_kb.ports.drive_port import (
@@ -70,6 +72,9 @@ from tests.support.drive_sync_doubles import (
     seed_cursor,
     seed_linked_folder,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 GOOGLE_DOC_MIME = "application/vnd.google-apps.document"
 GOOGLE_DRAWING_MIME = "application/vnd.google-apps.drawing"
@@ -637,7 +642,7 @@ async def test_unchanged_content_emits_skipped_same_hash_instead_of_dispatched()
     )
 
     (evento,) = log.of("skipped_same_hash")
-    assert evento.payload == {"content_hash": mismo}
+    assert evento.payload == {"file_name": "acuerdo.docx", "content_hash": mismo}
     assert log.of("dispatched") == []
 
 
@@ -667,7 +672,9 @@ async def test_a_missed_repoint_emits_repoint_failed() -> None:
     (evento,) = log.of("repoint_failed")
     assert evento.severity == "warning"
     assert evento.file_id == "d1"
-    assert evento.payload == {}, "todo lo que este codigo sabe ya es columna"
+    assert evento.payload == {"file_name": "acuerdo.docx"}, (
+        "fuera del nombre, todo lo que este codigo sabe ya es columna"
+    )
     assert repository.file_states[(ORG, DRIVE, "d1")].state == "tombstoned"
 
 
@@ -749,6 +756,7 @@ async def test_a_move_emits_suspended_with_both_ends_of_the_move() -> None:
     (evento,) = log.of("suspended")
     assert evento.severity == "warning"
     assert evento.payload == {
+        "file_name": "acuerdo.docx",
         "from_collection_id": OTHER_COLLECTION,
         "to_collection_id": COLLECTION,
     }
@@ -782,7 +790,7 @@ async def test_a_return_to_the_origin_emits_lifted() -> None:
     )
 
     (evento,) = log.of("lifted")
-    assert evento.payload == {"to_collection_id": COLLECTION}
+    assert evento.payload == {"file_name": "acuerdo.docx", "to_collection_id": COLLECTION}
     estado = repository.file_states[(ORG, DRIVE, "f1")]
     assert estado.suspended_from_collection_id is None, "el levantado borra el origen"
     assert log.codes.index("lifted") < log.codes.index("dispatched"), (
@@ -958,8 +966,8 @@ async def test_cutting_chunks_emits_one_event_per_store() -> None:
 
     (archivados,) = log.of("chunks_archived")
     (purgados,) = log.of("chunks_purged")
-    assert archivados.payload == {"archived": 1}
-    assert purgados.payload == {"purged": 0}
+    assert archivados.payload == {"file_name": "acuerdo.docx", "archived": 1}
+    assert purgados.payload == {"file_name": "acuerdo.docx", "purged": 0}
     assert archivados.source_id == purgados.source_id == SOURCE_ID
 
 
@@ -1263,3 +1271,330 @@ def test_the_removal_diagnostics_cover_exactly_their_three_codes() -> None:
     for code, texto in REMOVAL_DIAGNOSTICS.items():
         assert code in EVENT_SEVERITY, code
         assert texto and len(texto) <= 200, (code, len(texto))
+
+
+# --------------------------------------------------------------------------- #
+# bitacora-nombres-y-scroll-del-chat B2 — todo evento de archivo lleva su nombre
+# --------------------------------------------------------------------------- #
+#
+# spec `drive-sync-event-log`
+# §todo-evento-de-archivo-guarda-el-nombre-que-el-archivo-tenia-al-emitirse.
+#
+# One scenario per code, each driving the engine to the emission point with a
+# file called `acuerdo.docx`. They reuse the scaffolding above (`_seed_pending`,
+# `_ingested`, `_moved_feed`, `_removed_feed`) instead of the full tests, whose
+# assertions are about other facts. Several codes share a scenario because one
+# branch emits them together (the three removal verdicts, the two chunk stores).
+
+_NAME = "acuerdo.docx"
+
+
+def _base() -> tuple[FakeSyncRepository, FakeSourceWriter]:
+    repository = FakeSyncRepository()
+    seed_cursor(repository)
+    seed_linked_folder(repository)
+    return repository, FakeSourceWriter()
+
+
+async def _run(
+    repository: FakeSyncRepository,
+    drive: FakeDrive,
+    writer: FakeSourceWriter,
+    **kwargs: Any,
+) -> FakeEventLog:
+    log = FakeEventLog()
+    await build_use_case(
+        drive=drive, repository=repository, writer=writer, event_log=log, **kwargs
+    ).run(ORG, DRIVE)
+    return log
+
+
+async def _scenario_initial_listing() -> FakeEventLog:
+    repository = FakeSyncRepository()
+    seed_linked_folder(repository)
+    drive = FakeDrive(
+        files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")},
+        children={LINKED_FOLDER: [doc("f1", _NAME)]},
+    )
+    log = FakeEventLog()
+    await build_use_case(drive=drive, repository=repository, event_log=log).run_initial_sync(
+        ORG, COLLECTION
+    )
+    return log
+
+
+async def _scenario_new_file_in_the_feed() -> FakeEventLog:
+    repository, writer = _base()
+    archivo = doc("f1", _NAME)
+    drive = FakeDrive(
+        files={"f1": archivo, LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(archivo),
+        content={"f1": b"bytes"},
+    )
+    return await _run(repository, drive, writer)
+
+
+async def _scenario_unattributed() -> FakeEventLog:
+    repository, writer = _base()
+    huerfano = doc("f1", _NAME, parent="folder-ajena")
+    drive = FakeDrive(
+        files={
+            "f1": huerfano,
+            "folder-ajena": folder("folder-ajena", "Ajena"),
+            LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial"),
+        },
+        pages=_feed_for(huerfano),
+    )
+    return await _run(repository, drive, writer)
+
+
+async def _scenario_tombstoned() -> FakeEventLog:
+    repository, writer = _base()
+    _ingested(repository, writer, state="tombstoned")
+    archivo = doc("f1", _NAME)
+    drive = FakeDrive(
+        files={"f1": archivo, LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")},
+        pages=_feed_for(archivo),
+    )
+    return await _run(repository, drive, writer)
+
+
+async def _scenario_dispatch() -> FakeEventLog:
+    repository, writer = _base()
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_pending(repository, drive, doc("f1", _NAME))
+    drive.content["f1"] = b"bytes"
+    return await _run(repository, drive, writer)
+
+
+async def _scenario_same_hash() -> FakeEventLog:
+    repository, writer = _base()
+    writer.add_drive(SOURCE_ID)
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_pending(repository, drive, doc("f1", _NAME), source_id=SOURCE_ID)
+    drive.content["f1"] = b"bytes"
+    estado = repository.file_states[(ORG, DRIVE, "f1")]
+    repository.file_states[(ORG, DRIVE, "f1")] = replace(
+        estado, content_hash=hashlib.sha256(b"bytes").hexdigest()
+    )
+    return await _run(repository, drive, writer)
+
+
+async def _scenario_repoint_failed() -> FakeEventLog:
+    repository, writer = _base()
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_pending(repository, drive, doc("f1", _NAME), source_id=SOURCE_ID)
+    drive.content["f1"] = b"bytes"
+    return await _run(repository, drive, writer)
+
+
+async def _scenario_name_collision() -> FakeEventLog:
+    repository, writer = _base()
+    writer.add_manual("manual-1", _NAME)
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_pending(repository, drive, doc("f1", _NAME))
+    drive.content["f1"] = b"bytes"
+    return await _run(repository, drive, writer)
+
+
+async def _scenario_move() -> FakeEventLog:
+    repository, writer = _base()
+    _ingested(repository, writer, collection_id=OTHER_COLLECTION)
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_second_folder(repository, drive)
+    drive.pages = _moved_feed(LINKED_FOLDER)
+    return await _run(repository, drive, writer)
+
+
+async def _scenario_lift() -> FakeEventLog:
+    repository, writer = _base()
+    _ingested(
+        repository,
+        writer,
+        collection_id=OTHER_COLLECTION,
+        state="suspended",
+        suspended_from=COLLECTION,
+    )
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_second_folder(repository, drive)
+    drive.pages = _moved_feed(LINKED_FOLDER)
+    drive.files["f1"] = doc("f1", _NAME)
+    drive.content["f1"] = b"bytes"
+    return await _run(repository, drive, writer)
+
+
+def _scenario_removal(error: Exception) -> Callable[[], Awaitable[FakeEventLog]]:
+    async def scenario() -> FakeEventLog:
+        repository, writer = _base()
+        _ingested(repository, writer)
+        drive = FakeDrive(pages=_removed_feed())
+        drive.errors["f1"] = error
+        return await _run(repository, drive, writer)
+
+    return scenario
+
+
+async def _scenario_cut_deferred() -> FakeEventLog:
+    repository, writer = _base()
+    _ingested(repository, writer, collection_id=OTHER_COLLECTION)
+    writer.rows[SOURCE_ID].status = "queued"
+    writer.rows[SOURCE_ID].active_chunks = False
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_second_folder(repository, drive)
+    drive.pages = _moved_feed(LINKED_FOLDER)
+    return await _run(repository, drive, writer)
+
+
+async def _scenario_fetch_failed() -> FakeEventLog:
+    repository, writer = _base()
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_pending(repository, drive, doc("f1", _NAME, mime=GOOGLE_DOC_MIME))
+    drive.export_errors["f1"] = DriveExportTooLarge("export refused")
+    return await _run(repository, drive, writer)
+
+
+async def _scenario_export_unsupported() -> FakeEventLog:
+    repository, writer = _base()
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_pending(repository, drive, doc("f1", _NAME, mime=GOOGLE_DRAWING_MIME))
+    return await _run(repository, drive, writer)
+
+
+async def _scenario_too_large() -> FakeEventLog:
+    repository, writer = _base()
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    grande = DriveFile(
+        file_id="f1",
+        name=_NAME,
+        mime_type="application/pdf",
+        parents=(LINKED_FOLDER,),
+        size=40 * 1024 * 1024,
+    )
+    _seed_pending(repository, drive, grande)
+    drive.content["f1"] = b"x" * 10
+    return await _run(repository, drive, writer, max_bytes_for=lambda _ct: 26 * 1024 * 1024)
+
+
+_FILE_EVENT_SCENARIOS: dict[str, Callable[[], Awaitable[FakeEventLog]]] = {
+    "discovered_initial": _scenario_initial_listing,
+    "discovered_feed": _scenario_new_file_in_the_feed,
+    "unattributed": _scenario_unattributed,
+    "tombstoned_skipped": _scenario_tombstoned,
+    "dispatched": _scenario_dispatch,
+    "skipped_same_hash": _scenario_same_hash,
+    "repoint_failed": _scenario_repoint_failed,
+    "name_collision": _scenario_name_collision,
+    "suspended": _scenario_move,
+    "lifted": _scenario_lift,
+    "removed_in_drive": _scenario_removal(DriveNotFound("404 notFound")),
+    "access_lost": _scenario_removal(DriveAccessDenied("403 forbidden")),
+    "undetermined": _scenario_removal(DriveUnavailable("503 backendError")),
+    "cut_deferred_in_flight": _scenario_cut_deferred,
+    "fetch_failed": _scenario_fetch_failed,
+    "export_unsupported": _scenario_export_unsupported,
+    "too_large": _scenario_too_large,
+    "chunks_archived": _scenario_removal(DriveNotFound("404 notFound")),
+    "chunks_purged": _scenario_removal(DriveNotFound("404 notFound")),
+}
+
+
+def test_the_file_name_scenarios_cover_exactly_the_file_event_codes() -> None:
+    """Anti-vacuity of the parametrized test below: its set IS the declared one.
+
+    Without this, a code added to `FILE_EVENT_CODES` with no scenario would
+    simply not be parametrized, and the test would stay green over it.
+    """
+    assert set(_FILE_EVENT_SCENARIOS) == FILE_EVENT_CODES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", sorted(_FILE_EVENT_SCENARIOS))
+async def test_every_file_event_carries_the_file_name_it_had_when_emitted(code: str) -> None:
+    """GIVEN the engine at the emission point of `code`, with `acuerdo.docx`.
+
+    THEN its `payload.file_name` is `acuerdo.docx`. The count is an assertion
+    and not an unpacking, so a scenario that stops reaching its branch fails
+    naming the code and the tick's log instead of `ValueError`.
+    """
+    log = await _FILE_EVENT_SCENARIOS[code]()
+
+    eventos = log.of(code)
+    assert eventos, f"el escenario no llego a emitir {code!r}; la bitacora fue {log.codes}"
+    for evento in eventos:
+        assert evento.payload.get("file_name") == _NAME, (code, evento.payload)
+
+
+@pytest.mark.asyncio
+async def test_a_file_event_without_the_drive_file_takes_the_name_from_the_state() -> None:
+    """GIVEN a state with path `Confidencial/plan.pdf` and Drive failing to fetch it.
+
+    `get_file` itself fails, so there is no Drive file at the emission point and
+    the name comes from the last segment of the state's path. With an empty
+    path the key is OMITTED — the `file_id` is never written as a name, unlike
+    the name of a SOURCE, which does need a fallback.
+    """
+    for ruta, esperado in (("Confidencial/plan.pdf", "plan.pdf"), ("", None)):
+        repository, writer = _base()
+        repository.file_states[(ORG, DRIVE, "f1")] = DriveFileState(
+            org_id=ORG,
+            drive_id=DRIVE,
+            file_id="f1",
+            collection_id=COLLECTION,
+            state="pending",
+            relative_path=ruta,
+        )
+        drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+        drive.errors["f1"] = DriveExportTooLarge("export refused")
+
+        log = await _run(repository, drive, writer)
+
+        assert log.of("fetch_failed"), f"no se emitio fetch_failed; la bitacora fue {log.codes}"
+        (evento,) = log.of("fetch_failed")
+        if esperado is None:
+            assert "file_name" not in evento.payload, evento.payload
+        else:
+            assert evento.payload["file_name"] == esperado
+
+
+@pytest.mark.asyncio
+async def test_a_file_event_with_the_drive_file_at_hand_names_it_over_the_stale_state() -> None:
+    """A suspension keeps the OLD path on the state on purpose (`_suspend`).
+
+    So the events of a move —the suspension and the chunk cut it triggers— name
+    the file as Drive calls it NOW, because the engine has that file in hand.
+    Reading the state there would record the name before the rename.
+    """
+    repository, writer = _base()
+    _ingested(repository, writer, collection_id=OTHER_COLLECTION)
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_second_folder(repository, drive)
+    drive.pages = _feed_for(doc("f1", "renombrado.docx", parent=LINKED_FOLDER))
+
+    log = await _run(repository, drive, writer)
+
+    for code in ("suspended", "chunks_archived", "chunks_purged"):
+        assert log.of(code), f"no se emitio {code!r}; la bitacora fue {log.codes}"
+        (evento,) = log.of(code)
+        assert evento.payload["file_name"] == "renombrado.docx", (code, evento.payload)
+
+
+@pytest.mark.asyncio
+async def test_dispatched_records_the_drive_name_not_the_source_display_name() -> None:
+    """GIVEN a Google Doc called `Informe`, dispatched as the source `Informe.docx`.
+
+    The column says FILE, so the event keeps the Drive name. The final name of
+    the source still travels in `name_collision.final_name`.
+    """
+    repository, writer = _base()
+    drive = FakeDrive(files={LINKED_FOLDER: folder(LINKED_FOLDER, "Confidencial")})
+    _seed_pending(repository, drive, doc("f1", "Informe", mime=GOOGLE_DOC_MIME))
+    drive.content["f1"] = b"bytes"
+
+    log = await _run(repository, drive, writer)
+
+    assert log.of("dispatched"), f"no se emitio dispatched; la bitacora fue {log.codes}"
+    (evento,) = log.of("dispatched")
+    assert writer.rows[evento.source_id].name == "Informe.docx", (
+        "precondicion: el nombre de visualizacion de la fuente difiere del de Drive"
+    )
+    assert evento.payload["file_name"] == "Informe"

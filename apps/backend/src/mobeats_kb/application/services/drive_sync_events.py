@@ -121,6 +121,27 @@ EVENT_SEVERITY: dict[str, Severity] = {
     "chunks_purged": "info",
 }
 
+#: The codes emitted WITH a `file_id` -- 19 of the 25 -- and therefore the ones
+#: that carry `file_name` (spec `drive-sync-event-log`
+#: §todo-evento-de-archivo-guarda-el-nombre-que-el-archivo-tenia-al-emitirse).
+#: Declared here, next to the vocabulary, so the test of the payload
+#: declaration and the emission test read ONE set instead of each copying it.
+#:
+#: Derived by subtracting the six codes that have NO file, because those are
+#: the exception: a 26th code is a file event unless someone says otherwise,
+#: and the emission test then demands a scenario that names its file.
+FILELESS_EVENT_CODES: frozenset[str] = frozenset(
+    {
+        "folder_listing",
+        "folder_active",
+        "folder_listing_failed",
+        "folder_deferred_lock",
+        "budget_starved",
+        "cursor_held",
+    }
+)
+FILE_EVENT_CODES: frozenset[str] = frozenset(EVENT_CODES) - FILELESS_EVENT_CODES
+
 #: THE CLOSED SET OF DIAGNOSTICS OF THE REMOVAL FAMILY, and why the message of
 #: those three codes is NOT `str(error)`.
 #:
@@ -175,12 +196,19 @@ TRASHED_DIAGNOSTIC: str = "El archivo esta en la papelera de Drive."
 #:
 #: File content and full exception tracebacks are forbidden by the same spec
 #: clause; what survives of an error is the truncated `message`.
+#:
+#: `file_name` is declared by every code in `FILE_EVENT_CODES`: the name the
+#: file had WHEN the event was emitted. It is the one fact that is not a column
+#: and that the log cannot reconstruct later, because a rename overwrites the
+#: only other place the name lives (`drive_file_state.relative_path`). An
+#: emission site with no name to give omits the key; it never writes the
+#: `file_id` in its place.
 EVENT_PAYLOAD_KEYS: dict[str, frozenset[str]] = {
     # Descubrimiento
     "discovered_initial": frozenset({"file_name", "mime_type"}),
     "discovered_feed": frozenset({"file_name", "mime_type"}),
     "unattributed": frozenset({"file_name", "parents"}),
-    "tombstoned_skipped": frozenset({"state"}),
+    "tombstoned_skipped": frozenset({"file_name", "state"}),
     # Carpeta
     "folder_listing": frozenset({"folder_id"}),
     "folder_active": frozenset({"folder_id", "listed"}),
@@ -188,25 +216,25 @@ EVENT_PAYLOAD_KEYS: dict[str, frozenset[str]] = {
     "folder_deferred_lock": frozenset({"attempts"}),
     # Despacho
     "dispatched": frozenset({"file_name", "content_hash"}),
-    "skipped_same_hash": frozenset({"content_hash"}),
-    "repoint_failed": frozenset(),
-    "name_collision": frozenset({"requested_name", "final_name"}),
+    "skipped_same_hash": frozenset({"file_name", "content_hash"}),
+    "repoint_failed": frozenset({"file_name"}),
+    "name_collision": frozenset({"file_name", "requested_name", "final_name"}),
     "budget_starved": frozenset({"corpora_in_tick"}),
     # Gobierno
-    "suspended": frozenset({"from_collection_id", "to_collection_id"}),
-    "lifted": frozenset({"to_collection_id"}),
-    "removed_in_drive": frozenset(),
-    "access_lost": frozenset(),
-    "undetermined": frozenset(),
+    "suspended": frozenset({"file_name", "from_collection_id", "to_collection_id"}),
+    "lifted": frozenset({"file_name", "to_collection_id"}),
+    "removed_in_drive": frozenset({"file_name"}),
+    "access_lost": frozenset({"file_name"}),
+    "undetermined": frozenset({"file_name"}),
     "cursor_held": frozenset({"drive_id"}),
-    "cut_deferred_in_flight": frozenset({"reason"}),
+    "cut_deferred_in_flight": frozenset({"file_name", "reason"}),
     # Fallo terminal
-    "fetch_failed": frozenset(),
-    "export_unsupported": frozenset({"mime_type"}),
-    "too_large": frozenset({"size", "limit"}),
+    "fetch_failed": frozenset({"file_name"}),
+    "export_unsupported": frozenset({"file_name", "mime_type"}),
+    "too_large": frozenset({"file_name", "size", "limit"}),
     # Chunks
-    "chunks_archived": frozenset({"archived"}),
-    "chunks_purged": frozenset({"purged"}),
+    "chunks_archived": frozenset({"file_name", "archived"}),
+    "chunks_purged": frozenset({"file_name", "purged"}),
 }
 
 
