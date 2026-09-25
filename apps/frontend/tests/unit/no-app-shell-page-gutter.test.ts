@@ -23,8 +23,11 @@
  * so the scrollbar sits at the window's right edge instead of floating 24px inside it.
  *
  * THIS IS A GUTTER FIX, NOT A SCROLL-MODEL CHANGE. The shell still owns the height and
- * the shell's `<main>` is still the only scroller; `no-viewport-height-in-app-shell-pages`
- * is the sibling guard that keeps it that way, and it MUST stay green alongside this one.
+ * the shell's `<main>` is the scroller of every page except a BOUNDED one — the two chat
+ * routes fill `<main>` without overflowing it and scroll their own transcript (the
+ * bounded-page exception of the requirement above);
+ * `no-viewport-height-in-app-shell-pages` is the sibling guard that keeps the height model
+ * that way, and it MUST stay green alongside this one.
  *
  * WHY THE PAGES KEEP THEIR VERTICAL PADDING. `p-8` sets all four sides, so deleting it
  * outright would also delete the top and bottom inset the pages legitimately own. The

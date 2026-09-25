@@ -54,7 +54,11 @@ export default function AppLayout({
           from the edge (frontend-app-shell
           §la-barra-de-scroll-del-area-de-contenido-queda-en-el-borde-de-la-ventana). Inside
           the scroller, the padding scrolls with the content and the scrollbar sits at the
-          window's right edge. `<main>` is still the only scroller.
+          window's right edge. `<main>` is the scroller of every page EXCEPT a bounded
+          one: the two chat routes fill it (`h-full min-h-0 overflow-hidden`) and scroll
+          their own transcript instead, so there `<main>` never overflows (frontend-app-shell
+          §la-barra-de-scroll-del-area-de-contenido-queda-en-el-borde-de-la-ventana, the
+          bounded-page exception).
         */}
         <div className="flex flex-1 flex-col pt-4">
           <div className="px-6">

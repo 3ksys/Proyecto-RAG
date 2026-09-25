@@ -42,6 +42,9 @@ y **empezar desde arriba** cuando desborda (sin cortar el inicio).
 - **AND** la transcripción tiene `scrollHeight > clientHeight` y quedó en su final
 - **AND** el compositor está dentro del viewport
 - _Verificación Playwright:_ `test_chat_has_a_single_scroller_and_the_main_never_moves` (`tests/e2e/chat-single-scroller.spec.ts`; MUST verse rojo contra el código anterior al cambio)
+- _Verificación Playwright (misma medición en `/chat/[conversationId]`):_
+  `test_chat_conversation_route_has_a_single_scroller_and_the_main_never_moves` (mismo archivo;
+  rojo medido contra el envoltorio sin `min-h-0`: `the document overflows`)
 
 #### Scenario: bajar al final desplaza la transcripción, no con scrollIntoView
 
@@ -162,7 +165,8 @@ contarse.
 
 #### Scenario: una página acotada no hace desbordar el main
 
-- **GIVEN** `/chat` con más contenido que el alto disponible, en un navegador real
+- **GIVEN** `/chat` o `/chat/[conversationId]` con más contenido que el alto disponible, en un navegador real
 - **WHEN** se miden el documento y el `<main>` del shell
 - **THEN** ninguno desborda y el único scroller vertical es la transcripción
 - _Verificación Playwright:_ comparte propiedad con `test_chat_has_a_single_scroller_and_the_main_never_moves`
+  y `test_chat_conversation_route_has_a_single_scroller_and_the_main_never_moves`
