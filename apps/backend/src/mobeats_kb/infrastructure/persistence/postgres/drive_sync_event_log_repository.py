@@ -53,7 +53,10 @@ from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 
-from mobeats_kb.application.services.drive_sync_events import MESSAGE_MAX_LENGTH
+from mobeats_kb.application.services.drive_sync_events import (
+    MESSAGE_MAX_LENGTH,
+    resolve_event_file_name,
+)
 from mobeats_kb.ports.drive_sync_event_log_port import (
     DriveSyncEvent,
     DriveSyncEventLogPort,
@@ -160,6 +163,26 @@ _AND_BEFORE = " AND (occurred_at, seq) < (:before_at, :before_seq)"
 _ORDER_BY_KEYSET = " ORDER BY occurred_at DESC, seq DESC LIMIT :limit"
 
 
+#: THE FALLBACK NAME OF EVENTS WRITTEN BEFORE THE ENGINE RECORDED ONE (spec
+#: `api-endpoints` §la-bitacora-publica-el-nombre-de-cada-archivo).
+#:
+#: ONE statement per page, and only when some event of the page has no name:
+#: the ``file_id`` list is bounded by the page size, which the schema caps.
+#: ``DISTINCT ON`` because the unique key is ``(org_id, drive_id, file_id)`` and
+#: events carry no ``drive_id``: the same file id in two drives of the org is
+#: two rows, and the most recently seen one names it.
+#:
+#: The org is NOT in the text: RLS scopes it through the GUC this same
+#: transaction already set, exactly like the listing. The plan measured for
+#: this statement is recorded in the change's ``apply-progress.md``.
+_SELECT_STATE_PATHS = sa.text(
+    "SELECT DISTINCT ON (file_id) file_id, relative_path "
+    "FROM drive_file_state "
+    "WHERE file_id = ANY(:file_ids) "
+    "ORDER BY file_id, last_seen_at DESC"
+)
+
+
 def _compose_listing(
     *,
     collection_id: str,
@@ -198,13 +221,20 @@ def _compose_listing(
     return "".join(clauses), parameters
 
 
-def _to_record(row: Any) -> DriveSyncEventRecord:
-    """One row of the listing as the port's projection.
+def _payload(row: Any) -> dict[str, Any]:
+    """``payload`` arrives as JSON TEXT from asyncpg for an untyped ``jsonb``.
 
-    ``payload`` arrives as JSON TEXT from asyncpg for an untyped ``jsonb``
-    column, so it is parsed here rather than handed to the caller as a string
-    that looks like a dict in a log line and is not one.
+    Parsed here rather than handed to the caller as a string that looks like a
+    dict in a log line and is not one.
     """
+    return json.loads(row.payload) if isinstance(row.payload, str) else dict(row.payload)
+
+
+def _to_record(
+    row: Any, payload: dict[str, Any], state_paths: dict[str, str]
+) -> DriveSyncEventRecord:
+    """One row of the listing as the port's projection, with its resolved name."""
+    state_path = state_paths.get(row.file_id) if row.file_id is not None else None
     return DriveSyncEventRecord(
         id=row.id,
         seq=row.seq,
@@ -217,7 +247,8 @@ def _to_record(row: Any) -> DriveSyncEventRecord:
         severity=row.severity,
         occurred_at=row.occurred_at,
         message=row.message,
-        payload=json.loads(row.payload) if isinstance(row.payload, str) else dict(row.payload),
+        payload=payload,
+        file_name=resolve_event_file_name(payload, state_path),
     )
 
 
@@ -372,9 +403,27 @@ class PostgresDriveSyncEventLogRepository(DriveSyncEventLogPort):
         async with self._engine.begin() as conn:
             await self._tenant_connection(conn, org_id)
             rows = (await conn.execute(sa.text(statement), parameters)).fetchall()
+            page = rows[:limit]
+            payloads = [_payload(row) for row in page]
+            # Only the files whose event recorded no name, and only if there are
+            # any: with every name present the state is not read at all. Same
+            # transaction, so the same tenant GUC scopes it.
+            unnamed = sorted(
+                {
+                    row.file_id
+                    for row, payload in zip(page, payloads, strict=True)
+                    if row.file_id is not None and resolve_event_file_name(payload, None) is None
+                }
+            )
+            state_paths: dict[str, str] = {}
+            if unnamed:
+                result = await conn.execute(_SELECT_STATE_PATHS, {"file_ids": unnamed})
+                state_paths = {found.file_id: found.relative_path for found in result}
 
-        page = rows[:limit]
-        events = tuple(_to_record(row) for row in page)
+        events = tuple(
+            _to_record(row, payload, state_paths)
+            for row, payload in zip(page, payloads, strict=True)
+        )
         next_cursor = (
             encode_cursor(EventCursor(occurred_at=page[-1].occurred_at, seq=page[-1].seq))
             if len(rows) > limit and page

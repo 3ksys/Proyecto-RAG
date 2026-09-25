@@ -180,6 +180,9 @@ def test_list_events_is_keyword_only_and_carries_the_keyset_cursor() -> None:
                 "occurred_at",
                 "message",
                 "payload",
+                # Not a column: the name RESOLVED by the reader, payload first
+                # and state as fallback (`resolve_event_file_name`).
+                "file_name",
             },
         ),
         (DriveSyncEventPage, {"events", "next_cursor"}),

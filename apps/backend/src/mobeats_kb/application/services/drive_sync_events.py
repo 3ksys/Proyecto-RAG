@@ -36,7 +36,10 @@ false exactly when the vocabulary degrades.
 
 from __future__ import annotations
 
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 Severity = Literal["info", "warning", "error"]
 
@@ -270,3 +273,30 @@ _UNKNOWN = sorted(
 )
 if _UNKNOWN:  # pragma: no cover - guarded by a unit test
     raise RuntimeError(f"drive sync event declarations for codes that do not exist: {_UNKNOWN}")
+
+
+def resolve_event_file_name(
+    payload: Mapping[str, Any], state_relative_path: str | None
+) -> str | None:
+    """The name the log shows for one event: payload, then state, then nothing.
+
+    Spec `api-endpoints` §la-bitacora-publica-el-nombre-de-cada-archivo:
+
+    1. ``payload["file_name"]`` -- the name AT THE MOMENT of the event. A rename
+       does not rewrite history, and the log is history;
+    2. the last segment of the state's ``relative_path`` -- the CURRENT name.
+       It only reaches events written before the engine recorded the name;
+    3. ``None``. Never the ``file_id``: the client already shows the ID when
+       there is no name, and an ID dressed as a name is indistinguishable from
+       a real one.
+
+    A payload name that is empty or not a string falls through to the state:
+    the payload is JSON a past version of the engine wrote, not a type this
+    function can trust.
+    """
+    name = payload.get("file_name")
+    if isinstance(name, str) and name:
+        return name
+    if state_relative_path:
+        return state_relative_path.rsplit("/", 1)[-1] or None
+    return None

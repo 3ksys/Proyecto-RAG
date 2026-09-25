@@ -716,3 +716,237 @@ async def test_the_unattributed_bucket_walks_the_index_and_never_sorts(
     assert "ix_drive_sync_file_events_unattributed" in plan, plan
     assert "Sort" not in plan, plan
     assert "Seq Scan" not in plan, plan
+
+
+# ---------------------------------------------------------------------------
+# bitacora-nombres-y-scroll-del-chat B3 — the name of each file
+# ---------------------------------------------------------------------------
+#
+# spec `api-endpoints` §la-bitacora-publica-el-nombre-de-cada-archivo. The name
+# the event recorded wins; events written before names were recorded fall back
+# to the CURRENT state name, read in ONE query per page, under the same tenant.
+
+
+async def _seed_state(
+    pg_container: PostgresEndpoint,
+    *,
+    org_id: str,
+    collection_id: str,
+    file_id: str,
+    relative_path: str,
+    drive_id: str = DRIVE_ID,
+    seen_seconds_ago: int = 0,
+) -> None:
+    """A state row written as the OWNER, with a controlled ``last_seen_at``.
+
+    The owner bypasses RLS on purpose: the rows of the OTHER org are the ones
+    the reading role must never see, so they cannot be written through it.
+    """
+    engine = create_async_engine(pg_container.owner_url(), poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text(
+                "INSERT INTO drive_file_state "
+                "(org_id, drive_id, file_id, collection_id, state, relative_path, last_seen_at) "
+                "VALUES (CAST(:org AS uuid), :drive, :file, CAST(:collection AS uuid), "
+                "'ingested', :path, now() - make_interval(secs => :ago))"
+            ),
+            {
+                "org": org_id,
+                "drive": drive_id,
+                "file": file_id,
+                "collection": collection_id,
+                "path": relative_path,
+                "ago": seen_seconds_ago,
+            },
+        )
+    await engine.dispose()
+
+
+def _unnamed(collection_id: str, run_id: str, file_id: str | None) -> DriveSyncEvent:
+    """An event as the engine wrote it BEFORE `file_name` was recorded."""
+    return DriveSyncEvent(
+        org_id=ORG,
+        run_id=run_id,
+        code="dispatched",
+        severity="info",
+        collection_id=collection_id,
+        file_id=file_id,
+        payload={},
+    )
+
+
+@pytest.fixture
+async def other_org_collection(pg_container: PostgresEndpoint, seeded_org: str) -> str:
+    """A second org with a collection of its own, for the cross-tenant half."""
+    assert seeded_org
+    other_org = str(uuid.uuid4())
+    collection_id = str(uuid.uuid4())
+    engine = create_async_engine(pg_container.owner_url(), poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, 'otra org')"), {"id": other_org}
+        )
+        await conn.execute(
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, 'ajena')"),
+            {"id": collection_id, "org": other_org},
+        )
+    await engine.dispose()
+    return f"{other_org}/{collection_id}"
+
+
+class _StateQueryCounter:
+    """Counts the statements that read ``drive_file_state`` on one engine."""
+
+    def __init__(self, engine: AsyncEngine) -> None:
+        self.statements: list[str] = []
+        self._engine = engine.sync_engine
+
+    def __enter__(self) -> _StateQueryCounter:
+        sa.event.listen(self._engine, "before_cursor_execute", self._record)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        sa.event.remove(self._engine, "before_cursor_execute", self._record)
+
+    def _record(self, _conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        if "drive_file_state" in statement:
+            self.statements.append(statement)
+
+
+async def test_the_event_name_wins_over_the_current_state_name(
+    writer: PostgresDriveSyncEventLogRepository,
+    reader: PostgresDriveSyncEventLogRepository,
+    pg_container: PostgresEndpoint,
+    collection: str,
+) -> None:
+    """GIVEN a file renamed `viejo.docx` -> `nuevo.docx`, and an event that kept the old one."""
+    file_id = f"renombrado-{collection[:8]}"
+    await _seed_state(
+        pg_container,
+        org_id=ORG,
+        collection_id=collection,
+        file_id=file_id,
+        relative_path="Carpeta/nuevo.docx",
+    )
+    await writer.emit(
+        [
+            DriveSyncEvent(
+                org_id=ORG,
+                run_id=str(uuid.uuid4()),
+                code="dispatched",
+                severity="info",
+                collection_id=collection,
+                file_id=file_id,
+                payload={"file_name": "viejo.docx"},
+            )
+        ]
+    )
+
+    page = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+
+    assert [event.file_name for event in page.events] == ["viejo.docx"]
+    assert page.events[0].payload == {"file_name": "viejo.docx"}, "el payload no se reescribe"
+
+
+async def test_an_old_event_without_a_name_falls_back_to_the_state_name_or_null(
+    writer: PostgresDriveSyncEventLogRepository,
+    reader: PostgresDriveSyncEventLogRepository,
+    pg_container: PostgresEndpoint,
+    collection: str,
+) -> None:
+    """State name when there is one; `null` with no state, an empty path, or no file.
+
+    The `file_id` of the named file lives in TWO drives of the org — the unique
+    key is `(org, drive, file)` and the event carries no drive — so the state
+    row with the most recent `last_seen_at` is the one that names it.
+    """
+    suffix = collection[:8]
+    con_estado, sin_estado, ruta_vacia = (f"{k}-{suffix}" for k in ("plan", "nada", "vacia"))
+    await _seed_state(
+        pg_container,
+        org_id=ORG,
+        collection_id=collection,
+        file_id=con_estado,
+        relative_path="Carpeta/Sub/plan.pdf",
+    )
+    await _seed_state(
+        pg_container,
+        org_id=ORG,
+        collection_id=collection,
+        file_id=con_estado,
+        drive_id="0AFotra-unidad",
+        relative_path="Vieja/rancio.pdf",
+        seen_seconds_ago=3600,
+    )
+    await _seed_state(
+        pg_container, org_id=ORG, collection_id=collection, file_id=ruta_vacia, relative_path=""
+    )
+    run_id = str(uuid.uuid4())
+    for file_id in (con_estado, sin_estado, ruta_vacia, None):
+        await writer.emit([_unnamed(collection, run_id, file_id)])
+
+    page = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+
+    names = {event.file_id: event.file_name for event in page.events}
+    assert names == {con_estado: "plan.pdf", sin_estado: None, ruta_vacia: None, None: None}
+    assert all(event.payload == {} for event in page.events), "el payload no se reescribe"
+
+
+async def test_state_names_are_read_in_one_query_per_page_within_the_org(
+    writer: PostgresDriveSyncEventLogRepository,
+    reader: PostgresDriveSyncEventLogRepository,
+    app_engine: AsyncEngine,
+    pg_container: PostgresEndpoint,
+    collection: str,
+    other_org_collection: str,
+) -> None:
+    """Three unnamed events of two files: ONE state query, and no name from another org.
+
+    The other org has state rows for BOTH `file_id`s; this org only for one.
+    With the tenant GUC missing from the second query, RLS returns nothing and
+    the named file would come back `null`; with the org predicate gone (a
+    superuser engine, say) the other file would borrow the foreign name.
+    """
+    other_org, other_collection = other_org_collection.split("/")
+    suffix = collection[:8]
+    propio, huerfano = f"propio-{suffix}", f"huerfano-{suffix}"
+    await _seed_state(
+        pg_container,
+        org_id=ORG,
+        collection_id=collection,
+        file_id=propio,
+        relative_path="Carpeta/propio.docx",
+    )
+    for file_id in (propio, huerfano):
+        await _seed_state(
+            pg_container,
+            org_id=other_org,
+            collection_id=other_collection,
+            file_id=file_id,
+            relative_path="Ajena/secreto.docx",
+        )
+    run_id = str(uuid.uuid4())
+    await writer.emit([_unnamed(collection, run_id, propio) for _ in range(2)])
+    await writer.emit([_unnamed(collection, run_id, huerfano)])
+
+    with _StateQueryCounter(app_engine) as counter:
+        page = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+
+    assert len(page.events) == 3, "precondicion: los tres eventos estan en la pagina"
+    assert len(counter.statements) == 1, counter.statements
+    assert {event.file_id: event.file_name for event in page.events} == {
+        propio: "propio.docx",
+        huerfano: None,
+    }
+
+    # The same collection, narrowed by the file filter to a page whose only
+    # event carries its name: the lookup is skipped, not run with an empty list.
+    await writer.emit([_event(collection, run_id, f"nombrado-{suffix}")])
+    with _StateQueryCounter(app_engine) as counter:
+        named_page = await reader.list_events(
+            org_id=ORG, collection_id=collection, limit=1, file_id=f"nombrado-{suffix}"
+        )
+
+    assert [event.file_name for event in named_page.events] == [f"nombrado-{suffix}.docx"]
+    assert counter.statements == [], "con todos los nombres presentes no se consulta el estado"

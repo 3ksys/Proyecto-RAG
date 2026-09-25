@@ -250,3 +250,36 @@ def test_exactly_the_file_event_codes_declare_file_name() -> None:
         "budget_starved",
         "cursor_held",
     }
+
+
+@pytest.mark.parametrize(
+    ("payload", "state_relative_path", "expected"),
+    [
+        ({"file_name": "viejo.docx"}, "Carpeta/nuevo.docx", "viejo.docx"),
+        ({}, "Carpeta/Sub/plan.pdf", "plan.pdf"),
+        ({}, "", None),
+        ({}, None, None),
+        ({"file_name": ""}, "Carpeta/plan.pdf", "plan.pdf"),
+        ({"file_name": 42}, "Carpeta/plan.pdf", "plan.pdf"),
+        ({}, "Carpeta/", None),
+    ],
+    ids=[
+        "payload-wins-over-state",
+        "state-last-segment",
+        "empty-path-is-null",
+        "no-state-is-null",
+        "empty-payload-name-falls-to-state",
+        "non-string-payload-name-falls-to-state",
+        "trailing-slash-has-no-name",
+    ],
+)
+def test_event_file_name_precedence_is_payload_then_state_then_null(
+    payload: dict[str, object], state_relative_path: str | None, expected: str | None
+) -> None:
+    """spec `api-endpoints` §la-bitacora-publica-el-nombre-de-cada-archivo.
+
+    The name AT THE MOMENT of the event wins; the state's CURRENT name only
+    reaches events written before the name was recorded; and nothing is never
+    replaced by the `file_id` — the client shows the ID on its own.
+    """
+    assert drive_sync_events.resolve_event_file_name(payload, state_relative_path) == expected

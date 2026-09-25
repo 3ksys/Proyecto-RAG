@@ -198,12 +198,12 @@ Spec: `api-endpoints` (dos ADDED), `drive-sync-event-log §todo-evento-de-archiv
       *Commit*: `feat(sync): todo evento de archivo guarda el nombre que tenía al emitirse`
 
 **Unidad B3 — lectura de `file_name`**
-- [ ] 1.5 RED unidad: `test_event_file_name_precedence_is_payload_then_state_then_null`.
+- [x] 1.5 RED unidad: `test_event_file_name_precedence_is_payload_then_state_then_null`.
       Integración (`mobeats_app`, dos orgs): `test_the_event_name_wins_over_the_current_state_name`,
       `test_an_old_event_without_a_name_falls_back_to_the_state_name_or_null`,
       `test_state_names_are_read_in_one_query_per_page_within_the_org` (contar sentencias con un
       listener `before_cursor_execute` del engine; afirmar 0 cuando todos traen nombre).
-- [ ] 1.6 GREEN: `resolve_event_file_name`; `DriveSyncEventRecord.file_name`; la consulta de D2 en
+- [x] 1.6 GREEN: `resolve_event_file_name`; `DriveSyncEventRecord.file_name`; la consulta de D2 en
       `list_events`; `DriveSyncEventOut.file_name` y el docstring del set cerrado. Correr
       `EXPLAIN` de la consulta y anotar el plan en `apply-progress.md`.
 

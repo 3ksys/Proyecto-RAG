@@ -426,6 +426,8 @@ def test_drive_sync_events_never_leak_credential_config() -> None:
             "source_id",
             "message",
             "payload",
+            # bitacora-nombres-y-scroll-del-chat: the resolved name of the file.
+            "file_name",
         }
     finally:
         _cleanup()

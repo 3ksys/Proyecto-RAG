@@ -41,6 +41,9 @@ No credential identifier and no service-account configuration either, with the
 same criterion as the sources listing: the field set below is CLOSED, so
 publishing one more fact has to be an edit to this file rather than a value that
 leaked in with a row.
+
+Facts added by that route since: ``file_name`` on each event, resolved by the
+reader (spec `api-endpoints` §la-bitacora-publica-el-nombre-de-cada-archivo).
 """
 
 from __future__ import annotations
@@ -120,6 +123,9 @@ class DriveSyncEventOut(BaseModel):
     source_id: str | None
     message: str | None
     payload: dict[str, Any]
+    #: The file's name, resolved by the reader: the one the event recorded,
+    #: else the current state name, else ``null`` -- never the ``file_id``.
+    file_name: str | None
 
     @classmethod
     def from_record(cls, record: DriveSyncEventRecord) -> DriveSyncEventOut:
@@ -141,6 +147,7 @@ class DriveSyncEventOut(BaseModel):
             source_id=record.source_id,
             message=record.message,
             payload=dict(record.payload),
+            file_name=record.file_name,
         )
 
 

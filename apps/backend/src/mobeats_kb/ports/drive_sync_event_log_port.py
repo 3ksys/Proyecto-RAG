@@ -149,6 +149,11 @@ class DriveSyncEventRecord:
     occurred_at: datetime
     message: str | None
     payload: Mapping[str, Any]
+    #: The name the log shows for the file, RESOLVED by the reader: the one the
+    #: event recorded, else the current state name, else ``None``
+    #: (``resolve_event_file_name``). Not a column: events written before the
+    #: name was recorded have none, and the state is where the fallback lives.
+    file_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
