@@ -100,21 +100,23 @@ Dentro de `session.begin()`, después de `set_tenant_guc`:
 - `types/api.ts`: `AreaInUseCode` (unión literal de los nueve).
 - `lib/areas/areaDeleteErrors.ts` (puro): `areaDeleteErrorMessage(error: unknown): string`. Lee
   `status`, `problem.code` y el timeout estructuralmente (sin importar `ApiError`, mismo idioma que
-  `AreasList.tsx`). Textos (español neutro, sin imperativos):
+  `AreasList.tsx`). Textos (**voseo, como el resto de la app** — corregido en F1: el diseño decía
+  "español neutro, sin imperativos" y contradecía la convención de la UI; cada texto dice el motivo
+  y, cuando existe, qué hacer). La fuente es `AREA_IN_USE_MESSAGES` en `areaDeleteErrors.ts`:
 
   | Caso | Texto |
   |---|---|
-  | `usuario_asignado` | "No se puede eliminar: hay usuarios asignados a un Nivel de esta área." |
-  | `acceso_propio` | "No se puede eliminar: un Nivel de esta área tiene accesos configurados." |
-  | `acceso_cruzado` | "No se puede eliminar: otra área tiene acceso configurado a esta área." |
-  | `subarea_con_usuarios` | "No se puede eliminar: una subárea de esta área tiene usuarios." |
-  | `carpeta_drive` | "No se puede eliminar: una carpeta de esta área está vinculada con Google Drive." |
-  | `documentos` | "No se puede eliminar: las carpetas de esta área tienen documentos, incluidos documentos eliminados." |
-  | `sincronizacion` | "No se puede eliminar: las carpetas de esta área tienen historial de sincronización con Google Drive." |
-  | `conversaciones` | "No se puede eliminar: existen conversaciones asociadas a esta área." |
+  | `usuario_asignado` | "No se puede eliminar: hay usuarios asignados a un Nivel de esta área. Reasignalos a otra área y volvé a intentar." |
+  | `acceso_propio` | "No se puede eliminar: un Nivel de esta área tiene accesos a otras áreas. Quitalos desde Roles y permisos y volvé a intentar." |
+  | `acceso_cruzado` | "No se puede eliminar: otra área tiene acceso configurado a esta área. Quitá ese acceso desde Roles y permisos y volvé a intentar." |
+  | `subarea_con_usuarios` | "No se puede eliminar: una subárea de esta área tiene usuarios. Reasignalos y volvé a intentar." |
+  | `carpeta_drive` | "No se puede eliminar: el área tiene una carpeta vinculada con Google Drive, y un área con carpetas vinculadas se conserva." |
+  | `documentos` | "No se puede eliminar: el área tiene o tuvo documentos cargados en sus carpetas, y se conserva aunque esos documentos se hayan eliminado." |
+  | `sincronizacion` | "No se puede eliminar: las carpetas de esta área tienen historial de sincronización con Google Drive, y ese historial se conserva." |
+  | `conversaciones` | "No se puede eliminar: hay conversaciones en esta área, tuyas o de otras personas." |
   | `en_uso`, 409 sin `code` o desconocido | "No se puede eliminar: el área está vinculada con otros datos." |
-  | timeout | "No se pudo confirmar si el área se eliminó. La información del área se está actualizando." |
-  | otro | "No se pudo eliminar el área." |
+  | timeout | "No pudimos confirmar si el área se eliminó. Estamos actualizando su información; revisá la lista antes de volver a intentar." |
+  | otro | "No se pudo eliminar el área. Intentá de nuevo más tarde." |
 
 - `lib/api/useDeleteArea.ts` (forma de `useDeletePersonalProject.ts`): `DELETE /areas/{areaId}`;
   **404 resuelve** (ya no existe = estado pedido). `onSuccess` del hook: `invalidateQueries` de
