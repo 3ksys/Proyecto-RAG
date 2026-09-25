@@ -219,37 +219,37 @@ Spec: `api-endpoints` (dos ADDED), `drive-sync-event-log §todo-evento-de-archiv
 **Mismo batch que el clúster 3** (3 unidades quedan bajo el piso de ~4; no comparten archivos, así
 que el batch es secuencial sin riesgo). Spec: `drive-sync-event-log` (MODIFIED + ADDED).
 
-- [ ] 2.1 RED→GREEN F1: tipos en `types/api.ts`; `lib/driveSyncSchedule.ts` con
+- [x] 2.1 RED→GREEN F1: tipos en `types/api.ts`; `lib/driveSyncSchedule.ts` con
       `test_sync_schedule_text_derives_the_interval_from_the_minutes`
       (`tests/unit/lib/driveSyncSchedule.test.ts`; incluye `{0,30}` y lista vacía). Ajustar
       fixtures de `useDriveSyncEvents.test.ts` y `drive-sync-log-page.test.tsx` a la forma nueva.
-- [ ] 2.2 RED→GREEN F2 `DriveSyncEventsTable.tsx`:
+- [x] 2.2 RED→GREEN F2 `DriveSyncEventsTable.tsx`:
       `test_drive_sync_log_file_column_shows_the_name_with_the_drive_id_as_secondary`; **cambiar**
       `test_drive_sync_log_renders_third_party_text_as_text_not_as_markup` (`:202`): markup en
       `file_name` del evento y en otra clave de payload. `..._renders_the_moment_in_utc_and_the_file_of_each_row`
       (`:96`) sin tocar. Docstring del módulo (`:21-24`, `:33-36`).
-- [ ] 2.3 RED→GREEN F3 página: `test_drive_sync_log_shows_the_schedule_even_without_the_run_header`,
+- [x] 2.3 RED→GREEN F3 página: `test_drive_sync_log_shows_the_schedule_even_without_the_run_header`,
       `test_drive_sync_log_says_when_the_automatic_sync_is_off`. *Commit*: `feat(bitacora): nombre del archivo y frecuencia del sincronizador en la pantalla`
 
 ## Clúster 3 — Un solo scroller en el chat  *(sin dependencias; 3 unidades + docs)*
 
 Spec: `frontend-app-shell` (ADDED `el-chat-tiene-un-solo-scroller`, MODIFIED de la barra de scroll).
 
-- [ ] 3.1 RED C1 `tests/e2e/chat-single-scroller.spec.ts`:
+- [x] 3.1 RED C1 `tests/e2e/chat-single-scroller.spec.ts`:
       `test_chat_has_a_single_scroller_and_the_main_never_moves` — viewport fijo (1280×720), cinco
       respuestas largas por `mockQueryEndpoint`; afirmar `main.scrollHeight <= main.clientHeight`,
       `main.scrollTop === 0`, transcripción `scrollHeight > clientHeight` y en su final, compositor
       en viewport. **Correrlo contra el árbol actual y registrar el rojo** (qué aserción cae) en
       `apply-progress.md`; si no cae, **parar y reportar**: la causa del desborde no está probada.
-- [ ] 3.2 RED→GREEN C2 `ChatPanel.tsx` + `vitest.setup.ts`:
+- [x] 3.2 RED→GREEN C2 `ChatPanel.tsx` + `vitest.setup.ts`:
       `test_chat_panel_scrolls_its_transcript_without_scroll_into_view` (espía de `scrollTo` en el
       elemento `chat-transcript` y de `Element.prototype.scrollIntoView`; el compositor no es
       descendiente de la transcripción), `test_chat_panel_does_not_scroll_after_unmount`
       (`unmount()` antes de resolver la mutación).
-- [ ] 3.3 GREEN C3: páginas de chat y `ProjectAssistantPanel` (D5), con
+- [x] 3.3 GREEN C3: páginas de chat y `ProjectAssistantPanel` (D5), con
       `test_project_assistant_panel_content_starts_at_the_top_when_it_overflows`; e2e 3.1 en verde.
       *Commit*: `fix(chat): la transcripción es el único scroller y el main no se mueve`
-- [ ] 3.4 Docs: docblock de `no-viewport-height-in-app-shell-pages.test.ts:7-10` (el `px-6` vive en
+- [x] 3.4 Docs: docblock de `no-viewport-height-in-app-shell-pages.test.ts:7-10` (el `px-6` vive en
       el `main`, no en el contenedor; la línea `:12` del cálculo de alto sigue valiendo); comentarios
       de las dos páginas. *Commit*: `docs(shell): el diagrama del guard refleja el gutter en el main`
 

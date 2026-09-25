@@ -1,7 +1,7 @@
 # Apply progress: bitacora-nombres-y-scroll-del-chat
 
 **Mode**: Strict TDD. **Batch**: cluster 1 (backend, B1-B4). Tasks 1.1-1.8 done, 8/20 of the
-change (clusters 2, 3 and 4 pending).
+change at the end of batch 1 (batch 2 below brings it to 15/20).
 **Environment**: `docker version` -> server 28.1.1. Every command ran from `apps/backend` with
 `KB_REQUIRE_INTEGRATION=1`, `-m "not memory" --no-cov`, output sent to a file, and the real rc
 read (no pipe). The memory-ceiling files were not run.
@@ -154,3 +154,124 @@ At the page level, next to `events` and `next_cursor`:
 
 Clusters 2 (2.1-2.3), 3 (3.1-3.4) and 4 (4.1-4.5). The backend mutation (4.3) targets
 `resolve_event_file_name` and `drive_sync_is_scheduled`.
+
+---
+
+# Batch 2: clusters 2 and 3 (frontend, F1-F3 and C1-C3 + 3.4)
+
+**Mode**: Strict TDD. Tasks 2.1-2.3 and 3.1-3.4 done, **15/20** of the change (cluster 4 pending).
+**Environment**: vitest from an uppercase `C:/` cwd, `--maxWorkers=2`, JSON reporter; a file
+counts as executed only when it reported at least one assertion. Every run included the 10
+cross-cutting guards (`token-ledger`, `token-contrast`, `tokens`, `no-light-mode-tokens`,
+`no-hardcoded-colors`, `no-viewport-height-in-app-shell-pages`, `no-app-shell-page-gutter`,
+`native-control-themed-background`, `admin-screens-subject-gate`, `text-field`).
+`npm run lint` and `npm run typecheck` (verbatim from `.gitlab/ci/lint.yml`) green before each
+commit. `apps/backend` untouched.
+
+## Commits
+
+| Unit | Commit | Subject |
+|---|---|---|
+| F1 | `f0eb2e8` | feat(bitacora): tipos del nombre de archivo y texto derivado de la frecuencia del sync |
+| F2 | `c39c263` | feat(bitacora): la columna Archivo muestra el nombre con el ID de Drive como secundario |
+| F3 | `3f0b461` | feat(bitacora): nombre del archivo y frecuencia del sincronizador en la pantalla |
+| C2 | `eb3e01f` | fix(chat): la transcripción baja con scrollTo propio y no mueve ancestros |
+| C1+C3 | `79f4682` | fix(chat): la transcripción es el único scroller y el main no se mueve |
+| 3.4 | `074d9f6` | docs(shell): el diagrama del guard refleja el gutter en el main |
+
+The C1 e2e is committed together with C3, where it turns green: committing it alone would leave a
+red e2e at a commit. Its red was observed and is recorded below. The page comments listed in 3.4
+went into the C3 commit because they are in the files C3 edits.
+
+## TDD Cycle Evidence
+
+| Task | RED (seen) | GREEN | Triangulation | Refactor |
+|---|---|---|---|---|
+| 2.1 F1 | step 1: import resolution error (module missing); step 2, with a `return null` stub: rc=1, **2 failed** on assertions (`expected null to be 'Corre cada 15 min ...'`) | rc=0, 16 files / 129 passed (with the wire-contract, table, section and page tests) | `{5,20,35,50}`, `{0,30}` (proves 15 is not written), `{5}`, `{5,20,50}`, off, empty; plus the circular gap: `{10,40}` even vs `{10,30}` uneven | none |
+| 2.2 F2 | rc=1, **2 failed**: `Unable to find acuerdo.docx` in the Archivo cell; `Unable to find <script>alert(2)</script>` | rc=0, 13 files / 115 passed | named row (name and ID are two distinct elements; payload line keeps `content_hash` and drops `file_name:`) + `null` row (ID as the only text) | `formatPayload` filters in place instead of a block-bodied `map` (avoids re-indenting the whole row) |
+| 2.3 F3 | rc=1, **2 failed**: schedule text not found with the header hidden; "apagada" not found | rc=0, 16 files / 133 passed | on + filter (header hidden), off, and no collection (no request, no text) | none |
+| 3.1 C1 | see "The e2e red" below: **red on the document assertion** (`3472 <= 720` failed) | green in 3.3 | — | — |
+| 3.2 C2 | rc=1, **2 failed**: no `chat-transcript`; after unmount the answer still called `onConversationAdopted` | rc=0, 13 files / 155 passed | third test: mounted, the same deferred answer IS announced (a guard that always bails would pass the unmount test). Mutation: removing the `isMountedRef` guard -> rc=1, `onConversationAdopted` called 1 time | JSX re-indented inside the new wrappers (`git diff -w`: +40/-6) |
+| 3.3 C3 | rc=1, 1 failed (no `project-assistant-content` region). Mutation after GREEN: `justify-center` back on the region -> rc=1, `not to match /\bjustify-center\b/` | unit: rc=0, 30 files / 325 passed; e2e: **7 passed** (`chat-single-scroller`, `analyst-flow` x5, `conversation-rename`) | region holds the content, composer outside it | none |
+| 3.4 | N/A (docblock) | guard green in every run | — | — |
+
+## The e2e red (task 3.1): the briefed assertion stayed green, the inferred cause still holds
+
+Run against the unmodified tree (build of HEAD `3f0b461`, viewport 1280x720, five long resumed
+turns plus one long answer):
+
+1. **As briefed (`<main>` only), the e2e was NOT red.** `main.scrollHeight <= main.clientHeight`
+   and `main.scrollTop === 0` both passed; the only failure was the missing `chat-transcript`
+   testid, which is not a geometric red.
+2. **Diagnostic probe** (temporary spec, deleted), sampling every element's `scrollTop` on each
+   animation frame while the answer arrived:
+
+   | viewport | document (`html`, `window.scrollY`) max | old wrapper `div.flex-1.min-h-0.overflow-y-auto` max | `<main>` |
+   |---|---|---|---|
+   | 1280x720 | **642** | 2814 | 0 (650/650) |
+   | 1280x500 | **422** | 3034 | 0 |
+   | 390x700 | **630** | 11952 | 0 |
+
+   The document was `2934px` tall in a `720px` window before the question and `3472px` after.
+   The only element extending below the viewport was the composer's `sr-only` label
+   (`position: absolute`, no positioned ancestor) at `top: 2933`: it escaped the scroll
+   wrapper's clip and stretched the document to the transcript's full height.
+3. So the inferred cause holds (**`scrollIntoView` scrolls every scrollable ancestor**), but the
+   ancestor that moved is the **document**, not `<main>`. The e2e now asserts the document first
+   (`scrollHeight <= clientHeight`, `scrollY === 0`) and keeps the `<main>` assertions as a
+   regression net. **Red against the old tree: `the document overflows: expected <= 720,
+   received 3472`.** Green after C2+C3.
+
+## Deviations from the design
+
+1. **`relative` on the transcript** (and on the assistant's region). Not in D5. It makes the
+   scroller the containing block of every `sr-only` descendant, so the clip applies to them; the
+   `Spinner` label and any future absolutely positioned child inside the transcript would
+   otherwise re-create the document overflow. Moving the composer out removes today's offender;
+   `relative` removes the class of defect.
+2. **Unmount guard in `onSuccess`** (`isMountedRef`), asked by the brief ("no setState on an
+   unmounted component"). D5/Q2 only covered the scroll. Observable proxy tested:
+   `onConversationAdopted` is not called after unmount. Nothing is lost: the page's own handler
+   already bails when unmounted (`chat/page.tsx`, `isMountedRef` before `router.replace`, and the
+   documented silent skip of the project grouping).
+3. **The `scrollIntoView` polyfill was deleted** from `vitest.setup.ts`: grep found no other
+   consumer in the own tree nor in the Radix packages in use (`react-dialog`, `react-hover-card`,
+   `react-slot`, `react-tooltip`). A reintroduced call now throws in tests. A `scrollTo` no-op
+   polyfill was added.
+4. `ProjectAssistantPanel`'s test asserts class names. Strict TDD bans CSS-class assertions, but
+   the spec scenario prescribes a textual check because jsdom has no layout; mutation-verified.
+
+## Contradictions with the artifacts, against the tree
+
+1. **Spec `el-chat-tiene-un-solo-scroller`, scenario "con respuestas largas..."** names only the
+   `<main>`. Measured: the `<main>` never moved; the **document** did. The scenario (and the
+   requirement's "el `<main>` MUST NOT desbordar") should also name the document, or the normative
+   text describes a check that was green on the broken tree. Not edited here.
+2. **tasks.md cluster 2 commit**: one subject for 2.1-2.3; the brief asked one commit per unit, so
+   there are three. The prescribed subject went to F3 even though F3 alone only adds the schedule
+   text.
+3. **`tests/e2e/tsconfig.json`** (tracked) does not resolve `@/types/api` (`paths` relative to a
+   `baseUrl` of `../..` points outside `apps/frontend`): TS2307. The e2e files typecheck clean with
+   a temporary tsconfig extending the root one (created and deleted).
+4. `vitest.setup.ts` had no comment naming components beyond ChatPanel (D5 said "se corrige el
+   comentario que nombra a los componentes"); the comment was rewritten anyway.
+5. An old ignored cache `apps/frontend/tsconfig.e2e-tmp.tsbuildinfo` (dated 2026-09-23, same name
+   as the temp tsconfig's output) was deleted with the temp artifacts. It is gitignored build cache.
+
+## Work Unit Evidence
+
+| Unit | Focused test command and exact result | Runtime harness | Rollback boundary |
+|---|---|---|---|
+| F1 | `npx vitest run driveSyncSchedule useDriveSyncEvents drive-sync-log-page DriveSyncEventsTable driveSyncEventsWireContract $GUARDS` -> rc=0, **16/16 files with assertions, 129 passed** | N/A: pure function + types | revert `f0eb2e8` |
+| F2 | `... DriveSyncEventsTable drive-sync-log-page $GUARDS` -> rc=0, **13/13 files, 115 passed** | N/A: jsdom | revert `c39c263` |
+| F3 | `... drive-sync-log-page DriveSyncEvents driveSyncSchedule useDriveSyncEvents $GUARDS` -> rc=0, **16/16 files, 133 passed** | N/A: jsdom | revert `3f0b461` |
+| C2 | `... ChatPanel ChatPage ChatConversationPage $GUARDS` -> rc=0, **13/13 files, 155 passed, 2 skipped** (pre-existing skips) | jsdom; unmount before resolving the deferred mutation | revert `eb3e01f` |
+| C1+C3 | unit `... ProjectAssistant ChatPanel ChatPage ChatConversationPage tests/unit/app/ $GUARDS` -> rc=0, **30/30 files, 325 passed**; e2e `npx playwright test chat-single-scroller analyst-flow conversation-rename --retries=0` (build + mock) -> rc=0, **7 passed** | Playwright, Chromium, 1280x720, `mock-backend.ts` | revert `79f4682` |
+| 3.4 | guard in every run above | N/A: docblock | revert `074d9f6` |
+| Batch | final combined run: 36/36 files with assertions, **370 passed, 0 failed, 2 skipped**; `npm run typecheck` rc=0; `npm run lint` rc=0; e2e typecheck (temp tsconfig) rc=0 | — | — |
+
+## Remaining tasks
+
+Cluster 4 (4.1-4.5): static gates, the full suite once (backend split, frontend after, full e2e),
+backend mutation of `resolve_event_file_name` and `drive_sync_is_scheduled`, `task ci:validate`.
+Still open from batch 1: the state-query cost (EXPLAIN section) is the orchestrator's decision.
