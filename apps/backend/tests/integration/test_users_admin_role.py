@@ -46,6 +46,7 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
+    AsyncEngine,
     async_sessionmaker,
     create_async_engine,
 )
@@ -822,8 +823,28 @@ async def _assert_is_the_app_role_under_rls(conn: AsyncConnection) -> None:
     )
 
 
+def _activity_observer(owner_url: str) -> AsyncEngine:
+    """An engine for POLLING ``pg_stat_activity``: every statement is its own transaction.
+
+    Postgres snapshots ``pg_stat_activity`` at its FIRST read inside a
+    transaction and serves that same snapshot until the transaction ends
+    (``pg_stat_clear_snapshot``). A plain ``engine.connect()`` autobegins on
+    the first ``execute`` and never commits inside the loop, so every poll
+    after the first re-read a frozen picture: if the first read came before
+    the other session reached the lock, the wait was invisible for the whole
+    timeout. With ``AUTOCOMMIT`` each poll reads the server as it is now.
+
+    Measured 2026-09-24: the PATCH test failed only on Linux (the CI runner),
+    9 of 10 full-file runs in a ``python:3.12`` container, while the PATCH sat
+    in its ``FOR UPDATE`` target read (asyncio await chain) and the
+    observer reported zero other client backends. On Windows the observer's
+    own connect was slow enough that its first read usually came late.
+    """
+    return create_async_engine(owner_url, poolclass=sa.pool.NullPool, isolation_level="AUTOCOMMIT")
+
+
 async def _wait_until_waiting_on_a_lock(owner_url: str, pid: int, timeout_s: float = 15.0) -> None:
-    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    engine = _activity_observer(owner_url)
     try:
         async with engine.connect() as conn:
             deadline = time.monotonic() + timeout_s
@@ -905,14 +926,20 @@ async def test_put_admin_role_concurrent_cross_demotions_leave_exactly_one_activ
 
 async def _wait_until_some_other_app_backend_waits_on_a_lock(
     owner_url: str, *, not_pid: int, timeout_s: float = 15.0
-) -> None:
+) -> str | None:
     """Like ``_wait_until_waiting_on_a_lock``, for a request whose pid is unknown.
 
     The ``PATCH`` runs through the app's own sessionmaker inside a TestClient,
     so its backend pid is not observable from here. Any ``mobeats_app`` backend
     other than T1 that waits on a lock is the request: nothing else runs.
+
+    Returns ``None`` once the wait is observed. On timeout it does NOT raise:
+    it returns a snapshot of the other ``mobeats_app`` backends, so the caller
+    can release T1, collect what the PATCH actually answered, and put both in
+    the failure. Raising here lost the response, which is the one fact that
+    tells "never reached the lock" apart from "waited on something else".
     """
-    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    engine = _activity_observer(owner_url)
     try:
         async with engine.connect() as conn:
             deadline = time.monotonic() + timeout_s
@@ -927,11 +954,21 @@ async def _wait_until_some_other_app_backend_waits_on_a_lock(
                     )
                 ).scalar_one()
                 if int(waiting) > 0:
-                    return
+                    return None
                 await asyncio.sleep(0.05)
+            others = (
+                await conn.execute(
+                    sa.text(
+                        "SELECT pid, datname, state, wait_event_type, wait_event, "
+                        "left(query, 80) AS query FROM pg_stat_activity "
+                        "WHERE usename = :app AND pid <> :pid"
+                    ),
+                    {"app": _APP_USER, "pid": not_pid},
+                )
+            ).all()
+            return f"other {_APP_USER} backends after {timeout_s}s: {[tuple(r) for r in others]}"
     finally:
         await engine.dispose()
-    raise AssertionError(f"the PATCH never waited on a lock within {timeout_s}s")
 
 
 async def test_patch_users_concurrent_with_a_promotion_answers_422_not_500(
@@ -997,7 +1034,18 @@ async def test_patch_users_concurrent_with_a_promotion_answers_422_not_500(
                     headers=_BEARER,
                 )
             )
-            await _wait_until_some_other_app_backend_waits_on_a_lock(owner_url, not_pid=pid_1)
+            never_waited = await _wait_until_some_other_app_backend_waits_on_a_lock(
+                owner_url, not_pid=pid_1
+            )
+            if never_waited is not None:
+                # Release T1 and collect the PATCH anyway: its answer is the
+                # diagnosis (e.g. a 500 from a connection it could not open).
+                await trans_1.rollback()
+                late = await asyncio.wait_for(patch, timeout=15)
+                raise AssertionError(
+                    f"the PATCH never waited on a lock; it answered "
+                    f"{late.status_code}: {late.text}; {never_waited}"
+                )
             await trans_1.commit()
             resp = await asyncio.wait_for(patch, timeout=15)
     finally:
