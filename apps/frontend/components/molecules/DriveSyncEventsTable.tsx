@@ -19,7 +19,8 @@
  * `apply-progress.md`.
  *
  * EL ÚNICO FILTRO ES "Archivo", Y ES DEL SERVIDOR. El endpoint acepta `file_id`
- * y nada más. Un filtro de severidad o de código tendría que correr sobre la
+ * y nada más: la celda muestra el NOMBRE (`file_name`), pero el filtro sigue
+ * siendo por ID de Drive, que por eso queda visible como línea secundaria. Un filtro de severidad o de código tendría que correr sobre la
  * página ya cortada, así que diría "3 errores" cuando el servidor tiene 300: un
  * control que miente sin fallar nunca. Por eso hay una sola celda de filtro.
  *
@@ -30,8 +31,8 @@
  * user-agent sobre una pantalla oscura. Es la misma nota que lleva
  * `SourcesTable.tsx` y por el mismo motivo.
  *
- * SEGURIDAD DE RENDER. `message` y `payload` traen nombres de archivo de Drive,
- * o sea entrada de un tercero. Se renderizan como TEXTO por React; en esta
+ * SEGURIDAD DE RENDER. `file_name`, `message` y `payload` traen nombres de
+ * archivo de Drive, o sea entrada de un tercero. Se renderizan como TEXTO por React; en esta
  * pantalla no hay ningún `dangerouslySetInnerHTML` y `test_drive_sync_log_
  * screen_uses_no_dangerously_set_inner_html` lo fija sobre los cuatro archivos.
  *
@@ -135,12 +136,20 @@ export function formatEventMoment(occurredAt: string): string {
 }
 
 /**
- * El payload como texto plano `clave: valor`. Los valores se pasan por
+ * Las claves de payload que la línea de Mensaje NO repite: `file_name` ya está
+ * en su propia columna.
+ */
+const PAYLOAD_KEYS_SHOWN_ELSEWHERE = new Set(["file_name"]);
+
+/**
+ * El payload como texto plano `clave: valor`, sin las claves que ya tienen
+ * columna; `""` si no queda ninguna. Los valores se pasan por
  * `String(...)`/`JSON.stringify` y se renderizan como hijos de React, así que
  * un nombre de archivo con markup sale escapado.
  */
 function formatPayload(payload: Record<string, unknown>): string {
   return Object.entries(payload)
+    .filter(([key]) => !PAYLOAD_KEYS_SHOWN_ELSEWHERE.has(key))
     .map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`)
     .join(" · ");
 }
@@ -224,7 +233,23 @@ export function DriveSyncEventsTable({
                   {formatEventMoment(event.occurred_at)}
                 </td>
                 <td className="px-4 py-4 text-left text-sm text-foreground">
-                  {event.file_id ?? "—"}
+                  {/*
+                    El nombre, y el ID de Drive como línea secundaria: el
+                    filtro de esta columna es por ID. Sin nombre, el ID es el
+                    único texto, como antes.
+                  */}
+                  {event.file_name ? (
+                    <>
+                      <span>{event.file_name}</span>
+                      {event.file_id ? (
+                        <span className="block text-xs text-muted-foreground">
+                          {event.file_id}
+                        </span>
+                      ) : null}
+                    </>
+                  ) : (
+                    (event.file_id ?? "—")
+                  )}
                 </td>
                 <td className="px-4 py-4 text-left text-sm text-foreground">
                   {/*
@@ -248,12 +273,12 @@ export function DriveSyncEventsTable({
                 </td>
                 <td className="px-4 py-4 text-left text-sm text-foreground">
                   {event.message ? <span>{event.message}</span> : null}
-                  {Object.keys(event.payload).length > 0 ? (
+                  {formatPayload(event.payload) ? (
                     <span className="block text-xs text-muted-foreground">
                       {formatPayload(event.payload)}
                     </span>
                   ) : null}
-                  {!event.message && Object.keys(event.payload).length === 0 ? "—" : null}
+                  {!event.message && !formatPayload(event.payload) ? "—" : null}
                 </td>
               </TableRow>
             ))

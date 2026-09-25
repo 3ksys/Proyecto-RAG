@@ -105,6 +105,37 @@ describe("DriveSyncEventsTable — el log muestra la historia entera", () => {
     expect(within(row).getByText("Tienda Nube")).toBeInTheDocument();
   });
 
+  it("test_drive_sync_log_file_column_shows_the_name_with_the_drive_id_as_secondary", () => {
+    renderTable([
+      buildEvent({
+        id: "ev-2",
+        file_id: "drive-file-42",
+        file_name: "acuerdo.docx",
+        payload: { file_name: "acuerdo.docx", content_hash: "abc123" },
+      }),
+      buildEvent({ id: "ev-1", file_id: "drive-file-7", file_name: null }),
+    ]);
+
+    const rows = screen.getAllByTestId("drive-sync-event-row");
+    expect(rows).toHaveLength(2);
+
+    // Column order is fixed by `COLUMNS`: 1 = Archivo, 5 = Mensaje.
+    const named = within(rows[0]).getAllByRole("cell");
+    const name = within(named[1]).getByText("acuerdo.docx");
+    const id = within(named[1]).getByText("drive-file-42");
+    // Two elements, not one string: the ID is a secondary line of its own.
+    expect(name).not.toBe(id);
+    expect(name.contains(id)).toBe(false);
+
+    // The payload line still renders, but without repeating the name.
+    expect(named[5].textContent).toContain("content_hash: abc123");
+    expect(named[5].textContent).not.toContain("file_name:");
+
+    // Without a name the ID is the only text, exactly as before.
+    const unnamed = within(rows[1]).getAllByRole("cell");
+    expect(unnamed[1].textContent).toBe("drive-file-7");
+  });
+
   it("test_drive_sync_log_marks_an_unattributed_event_as_outside_every_linked_folder", () => {
     // `collection_id: null` significa UNA cosa y sólo una: el archivo no cae bajo
     // ninguna carpeta vinculada. Pintar ahí el nombre de la colección activa
@@ -202,18 +233,27 @@ describe("DriveSyncEventsTable — la forma de la tabla", () => {
 describe("DriveSyncEventsTable — seguridad de render", () => {
   it("test_drive_sync_log_renders_third_party_text_as_text_not_as_markup", () => {
     // Un nombre de archivo de Drive puede ser cualquier cosa; acá es markup.
+    //
+    // El nombre viaja en `file_name` del evento (celda Archivo) y otra clave de
+    // payload lleva markup propio: la línea de payload ya no muestra
+    // `file_name`, así que el markup del payload tiene que venir de otra clave
+    // para que este test siga mirando las dos superficies.
     const hostile = '<img src=x onerror="alert(1)">';
+    const hostileName = '<script>alert(2)</script>';
     renderTable([
-      buildEvent({ message: hostile, payload: { file_name: '<script>alert(2)</script>' } }),
+      buildEvent({
+        message: hostile,
+        file_name: hostileName,
+        payload: { file_name: hostileName, final_name: '<b>alert(3)</b>' },
+      }),
     ]);
 
     const [row] = screen.getAllByTestId("drive-sync-event-row");
     expect(within(row).getByText(hostile)).toBeInTheDocument();
-    // El payload también: es el mismo nombre de archivo de un tercero.
-    expect(
-      within(row).getByText('file_name: <script>alert(2)</script>')
-    ).toBeInTheDocument();
+    expect(within(row).getByText(hostileName)).toBeInTheDocument();
+    expect(within(row).getByText('final_name: <b>alert(3)</b>')).toBeInTheDocument();
     expect(row.querySelector("img")).toBeNull();
     expect(row.querySelector("script")).toBeNull();
+    expect(row.querySelector("b")).toBeNull();
   });
 });
