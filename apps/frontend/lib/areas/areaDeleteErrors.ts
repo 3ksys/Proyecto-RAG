@@ -45,7 +45,7 @@ const AREA_IN_USE_MESSAGES: Record<AreaInUseCode, string> = {
     "No se puede eliminar: hay usuarios asignados a un Nivel de esta área. " +
     "Reasignalos a otra área y volvé a intentar.",
   acceso_propio:
-    "No se puede eliminar: un Nivel de esta área tiene accesos a otras áreas. " +
+    "No se puede eliminar: un Nivel de esta área tiene accesos configurados, sobre esta u otras áreas. " +
     "Quitalos desde Roles y permisos y volvé a intentar.",
   acceso_cruzado:
     "No se puede eliminar: otra área tiene acceso configurado a esta área. " +

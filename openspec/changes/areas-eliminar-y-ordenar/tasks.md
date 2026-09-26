@@ -107,7 +107,7 @@ Dentro de `session.begin()`, después de `set_tenant_guc`:
   | Caso | Texto |
   |---|---|
   | `usuario_asignado` | "No se puede eliminar: hay usuarios asignados a un Nivel de esta área. Reasignalos a otra área y volvé a intentar." |
-  | `acceso_propio` | "No se puede eliminar: un Nivel de esta área tiene accesos a otras áreas. Quitalos desde Roles y permisos y volvé a intentar." |
+  | `acceso_propio` | "No se puede eliminar: un Nivel de esta área tiene accesos configurados, sobre esta u otras áreas. Quitalos desde Roles y permisos y volvé a intentar." |
   | `acceso_cruzado` | "No se puede eliminar: otra área tiene acceso configurado a esta área. Quitá ese acceso desde Roles y permisos y volvé a intentar." |
   | `subarea_con_usuarios` | "No se puede eliminar: una subárea de esta área tiene usuarios. Reasignalos y volvé a intentar." |
   | `carpeta_drive` | "No se puede eliminar: el área tiene una carpeta vinculada con Google Drive, y un área con carpetas vinculadas se conserva." |

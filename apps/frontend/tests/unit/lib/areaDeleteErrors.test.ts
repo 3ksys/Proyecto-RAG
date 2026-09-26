@@ -30,7 +30,9 @@ function conflict(code?: unknown) {
 
 const EXPECTED: Record<AreaInUseCode, RegExp> = {
   usuario_asignado: /usuarios asignados a un Nivel/i,
-  acceso_propio: /Nivel de esta área tiene accesos/i,
+  // El eje 2 dispara con CUALQUIER grant cuyo sujeto es un Nivel del área,
+  // también el que apunta a la propia área: el texto no puede decir sólo "otras".
+  acceso_propio: /Nivel de esta área tiene accesos configurados, sobre esta u otras áreas/i,
   acceso_cruzado: /otra área tiene acceso/i,
   subarea_con_usuarios: /subárea de esta área tiene usuarios/i,
   carpeta_drive: /carpeta vinculada con Google Drive/i,
