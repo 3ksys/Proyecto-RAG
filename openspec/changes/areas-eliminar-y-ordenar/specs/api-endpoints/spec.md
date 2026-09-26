@@ -158,3 +158,14 @@ terminaba en 500— y sin red de seguridad: contenido, sync o conversaciones ter
 - _Verificación pytest:_ `test_delete_areas_malformed_area_id_returns_422_without_touching_the_database`
   (`tests/unit/test_areas_router.py`). Las demás rutas `/areas/{area_id}` y `/subareas/{subarea_id}`
   siguen tipadas `str`: deuda declarada, fuera de este cambio.
+
+#### Scenario: un escritor concurrente espera los bloqueos del borrado
+
+- **GIVEN** un `DELETE /areas/{id}` detenido después de su último `FOR UPDATE`, con la transacción abierta
+- **WHEN** otra transacción, como `mobeats_app` bajo RLS, asigna un usuario a un Nivel de esa Área
+- **THEN** esa transacción aparece esperando un bloqueo (`wait_event_type = 'Lock'` en
+  `pg_stat_activity`, leído desde una conexión `AUTOCOMMIT`)
+- **AND** si el borrado confirma (204), la asignación termina en violación de FK y ningún usuario
+  queda en un Nivel inexistente; si el borrado se rechaza (409), la asignación se completa
+- _Verificación pytest (integración):_ `test_delete_areas_makes_a_concurrent_writer_wait_for_its_row_locks`
+  (`tests/integration/test_area_deletion.py`; quitar el `FOR UPDATE` MUST ponerlo en rojo)
