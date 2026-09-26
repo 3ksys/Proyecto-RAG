@@ -23,12 +23,14 @@ separate one for this file.
 from __future__ import annotations
 
 import asyncio
+import threading
 import uuid
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from mobeats_kb.api.dependencies import get_auth_port
@@ -336,13 +338,25 @@ def test_delete_areas_blocked_by_sync_state_or_history(
 
 
 def test_delete_areas_blocked_by_an_own_conversation_in_its_folder(
-    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str, write_app_engine_url: str
 ) -> None:
-    """Axis 8, the half the evaluation CAN see: the caller's own conversation."""
+    """Axis 8, the half the evaluation CAN see: the caller's own conversation.
+
+    The ``_axes_seen_by`` assertion is what makes this test about axis 8: the
+    409 alone is not enough, because without the axis the foreign-key safety net
+    answers the SAME ``code`` (RELIABILITY-001 of the 4R). Removing the axis-8
+    branch MUST turn this red.
+    """
     client = make_client(_PERMISSIONS)
     area = _create_area(client, "Con Conversacion Propia")
+    admin_sub = _caller_sub()
     conversation_id = _insert_conversation(
-        owner_engine, org_id=seeded_org, owner_user_id=_caller_sub(), collection_id=_folder(area)
+        owner_engine, org_id=seeded_org, owner_user_id=admin_sub, collection_id=_folder(area)
+    )
+
+    seen = _axes_seen_by(write_app_engine_url, org_id=seeded_org, sub=admin_sub, area_id=area["id"])
+    assert seen == "conversaciones", (
+        f"the evaluation MUST see the caller's own conversation: {seen}"
     )
 
     resp = client.delete(f"/areas/{area['id']}", headers=_BEARER)
@@ -357,13 +371,22 @@ def test_delete_areas_blocked_by_an_own_conversation_in_its_folder(
 
 
 def test_delete_areas_blocked_by_an_area_scoped_conversation(
-    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str, write_app_engine_url: str
 ) -> None:
-    """Axis 8 through ``scope_kind = 'area'``: no folder named, only the Area."""
+    """Axis 8 through ``scope_kind = 'area'``: no folder named, only the Area.
+
+    Same ``_axes_seen_by`` assertion as the folder case, for the same reason.
+    """
     client = make_client(_PERMISSIONS)
     area = _create_area(client, "Con Conversacion De Scope")
+    admin_sub = _caller_sub()
     _insert_conversation(
-        owner_engine, org_id=seeded_org, owner_user_id=_caller_sub(), area_id=area["id"]
+        owner_engine, org_id=seeded_org, owner_user_id=admin_sub, area_id=area["id"]
+    )
+
+    seen = _axes_seen_by(write_app_engine_url, org_id=seeded_org, sub=admin_sub, area_id=area["id"])
+    assert seen == "conversaciones", (
+        f"the evaluation MUST see the caller's own conversation: {seen}"
     )
 
     resp = client.delete(f"/areas/{area['id']}", headers=_BEARER)
@@ -637,3 +660,183 @@ def test_delete_areas_maps_an_unknown_foreign_key_violation_to_en_uso(
         )
         == 3
     )
+
+
+# ---------------------------------------------------------------------------
+# A real race against the row locks (RELIABILITY-004 of the 4R)
+# ---------------------------------------------------------------------------
+
+
+def _is_last_row_lock(statement: str) -> bool:
+    """The folders lock, the last of the four. Matched WITHOUT ``FOR UPDATE`` on
+    purpose: a mutant that drops the clause must still pause here, so that the
+    writer NOT waiting is what fails the test, not a missed pause."""
+    normalized = " ".join(statement.split()).upper()
+    return normalized.startswith("SELECT ID FROM COLLECTIONS WHERE AREA_ID")
+
+
+async def _race_a_level_assignment(
+    *,
+    write_app_engine_url: str,
+    write_owner_url: str,
+    org_id: str,
+    user_id: str,
+    level_id: str,
+    release: threading.Event,
+) -> tuple[bool, BaseException | None]:
+    """Assign ``user_id`` to ``level_id`` as ``mobeats_app`` while the DELETE is
+    paused holding its locks; report whether the writer WAITED on a lock, then
+    release the DELETE and return how the writer ended.
+
+    ``pg_stat_activity`` is read from an ``AUTOCOMMIT`` connection: inside a
+    transaction its snapshot freezes at the first read, and the poll would keep
+    seeing a stale state (that already cost a CI-only test once).
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
+    from mobeats_kb.ports.auth_port import Claims
+
+    claims = Claims(
+        sub=f"writer-{uuid.uuid4()}",
+        org_id=org_id,
+        project_ids=(),
+        roles={},
+        jti="jti-race",
+        exp=9_999_999_999,
+    )
+    app_engine = create_async_engine(write_app_engine_url, poolclass=sa.pool.NullPool)
+    monitor = create_async_engine(
+        write_owner_url, poolclass=sa.pool.NullPool, isolation_level="AUTOCOMMIT"
+    )
+    writer_pid: list[int] = []
+
+    async def _assign() -> None:
+        async with app_engine.begin() as conn:
+            await set_tenant_guc(conn, claims)
+            await conn.execute(sa.text("SET LOCAL lock_timeout = '20s'"))
+            pid = (await conn.execute(sa.text("SELECT pg_backend_pid()"))).scalar_one()
+            writer_pid.append(pid)
+            await conn.execute(
+                sa.text("UPDATE users SET level_id = :lvl WHERE id = :u"),
+                {"lvl": level_id, "u": user_id},
+            )
+
+    writer = asyncio.create_task(_assign())
+    waited = False
+    try:
+        async with monitor.connect() as watch:
+            for _ in range(200):  # ~10 s
+                if writer.done():
+                    break
+                if writer_pid:
+                    wait = (
+                        await watch.execute(
+                            sa.text("SELECT wait_event_type FROM pg_stat_activity WHERE pid = :p"),
+                            {"p": writer_pid[0]},
+                        )
+                    ).scalar_one_or_none()
+                    if wait == "Lock":
+                        waited = True
+                        break
+                await asyncio.sleep(0.05)
+    finally:
+        release.set()
+        outcome: BaseException | None = None
+        try:
+            await writer
+        except Exception as exc:  # the writer's failure IS the result
+            outcome = exc
+        await app_engine.dispose()
+        await monitor.dispose()
+    return waited, outcome
+
+
+@pytest.mark.parametrize("outcome", ["deleted", "in_use"])
+def test_delete_areas_makes_a_concurrent_writer_wait_for_its_row_locks(
+    make_client: Any,
+    owner_engine: AsyncEngine,
+    seeded_org: str,
+    write_app_engine_url: str,
+    write_owner_url: str,
+    outcome: str,
+) -> None:
+    """The DELETE is paused right after its last ``FOR UPDATE`` (transaction
+    open, locks held). A concurrent writer assigning a user to a Level of the
+    Area -- whose foreign-key check takes ``FOR KEY SHARE`` on that Level --
+    MUST be seen WAITING on a lock in ``pg_stat_activity``. Then the DELETE goes
+    on:
+
+    - ``deleted``: nothing else uses the Area, it commits (204), and the writer
+      ends in a foreign-key violation: it never links a user to a Level that no
+      longer exists.
+    - ``in_use``: a soft-deleted document blocks it (409 ``documentos``), the
+      transaction rolls back, and the writer's assignment goes through.
+
+    Both sides run as ``mobeats_app`` under RLS. Removing the ``FOR UPDATE``
+    MUST turn this red: the writer would not wait.
+    """
+    from mobeats_kb.api.routers.areas import _sqlstate
+
+    client = make_client(_PERMISSIONS)
+    area = _create_area(client, f"En Carrera {outcome}")
+    level_id = area["levels"][0]["id"]
+    user_id = _insert_user(owner_engine, org_id=seeded_org)
+    if outcome == "in_use":
+        _insert_source(
+            owner_engine, org_id=seeded_org, collection_id=_folder(area), soft_deleted=True
+        )
+
+    paused = threading.Event()
+    release = threading.Event()
+
+    def _pause_after_the_last_lock(
+        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
+    ) -> None:
+        del conn, cursor, parameters, context, executemany
+        if _is_last_row_lock(statement):
+            paused.set()
+            release.wait(timeout=30)
+
+    responses: list[Any] = []
+    request = threading.Thread(
+        target=lambda: responses.append(client.delete(f"/areas/{area['id']}", headers=_BEARER))
+    )
+    sa.event.listen(sa.engine.Engine, "after_cursor_execute", _pause_after_the_last_lock)
+    try:
+        request.start()
+        assert paused.wait(timeout=30), "setup: the DELETE never reached its last row lock"
+        waited, writer_error = asyncio.run(
+            _race_a_level_assignment(
+                write_app_engine_url=write_app_engine_url,
+                write_owner_url=write_owner_url,
+                org_id=seeded_org,
+                user_id=user_id,
+                level_id=level_id,
+                release=release,
+            )
+        )
+    finally:
+        release.set()
+        request.join(timeout=60)
+        sa.event.remove(sa.engine.Engine, "after_cursor_execute", _pause_after_the_last_lock)
+
+    assert waited, "the concurrent writer MUST wait on the DELETE's row lock"
+    assert responses, "the DELETE request never finished"
+    resp = responses[0]
+    assigned = _count(
+        owner_engine,
+        "SELECT COUNT(*) FROM users WHERE id = :u AND level_id = :l",
+        {"u": user_id, "l": level_id},
+    )
+    if outcome == "deleted":
+        assert resp.status_code == 204, resp.text
+        assert isinstance(writer_error, IntegrityError), writer_error
+        assert _sqlstate(writer_error) == "23503", writer_error
+        assert assigned == 0
+        remaining = _count(
+            owner_engine, "SELECT COUNT(*) FROM areas WHERE id = :a", {"a": area["id"]}
+        )
+        assert remaining == 0
+    else:
+        _assert_blocked(resp, "documentos", owner_engine, area)
+        assert writer_error is None, writer_error
+        assert assigned == 1
