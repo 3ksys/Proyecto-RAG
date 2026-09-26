@@ -1009,8 +1009,11 @@ MUST agregarse acá en el mismo cambio que la crea.
 | `DELETE /conversations/{conversation_id}` | Sí — **borrado duro e irreversible** de la fila y de todos sus turnos | **Propiedad bajo RLS**: `tenant_owner_isolation_conversations` (`org_id` + `owner_user_id`). Sin capacidad **por diseño**: exigir una dejaría al dueño con una conversación imborrable. Sin colección en el path **por diseño (A3)**: exigirla dejaba al dueño de conjunto vacío con una conversación imborrable por el otro eje |
 | `DELETE /personal-projects/{project_id}` | Sí, pero **sólo el agrupamiento** — nunca contenido | **Propiedad bajo RLS**: la política de `personal_projects` (`org_id` + `owner_user_id`, `FORCE`). Las conversaciones vuelven al historial general por `ON DELETE SET NULL (project_id)`, garantía de la base y no del handler |
 | `DELETE /personal-projects/{project_id}/conversations/{conversation_id}` | **No** — desagrupa: nulea `conversations.project_id` | **Propiedad bajo RLS** sobre las dos tablas. Al no destruir, MUST NOT exigir una capacidad de borrado |
-| `DELETE /areas/{area_id}` | Sí — el Área con sus 3 carpetas fijas y sus 3 Niveles, pero **sólo si nada la usa** | **Capacidad**: `crear_editar_eliminar_areas`, y el handler es **fail-closed**: responde 409 si hay un usuario asignado a un Nivel del Área, si un Nivel del Área tiene algún grant como sujeto, o si un grant de OTRA Área la apunta. **Nunca cascadea** a contenido ni a acceso resuelto, así que el radio es *un Área sin uso* |
-| `DELETE /subareas/{subarea_id}` | Sí — sólo la fila de la sub-área | **Capacidad**: `crear_editar_subareas`. `users.subarea_id` queda en NULL por `ON DELETE SET NULL`, y el acceso **no está indexado por sub-área**, así que no cambia el acceso resuelto de ningún sujeto |
+| `DELETE /areas/{area_id}` | Sí — el Área con sus 3 carpetas fijas, sus 3 Niveles y sus subáreas **sin usuarios**, pero **sólo si nada la usa** | **Capacidad**: `crear_editar_eliminar_areas`, y el handler es **fail-closed**: responde 409 con el motivo (`api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso`) si hay un usuario asignado a un Nivel del Área, un grant con sujeto un Nivel del Área, un grant de OTRA Área que la apunta, una subárea con usuarios, una carpeta con link de Drive, documentos (activos o borrados lógicamente), estado o historial de sincronización, o conversaciones de cualquier dueño. **Nunca cascadea** a contenido, a acceso resuelto ni a usuarios: lo único que arrastra son subáreas informativas sin nadie asignado, así que el radio es *un Área sin uso* |
+| `DELETE /subareas/{subarea_id}` | Sí — sólo la fila de la sub-área | **Capacidad**: `crear_editar_subareas`. El handler pone `users.subarea_id` en NULL antes de borrar (la FK no declara `ON DELETE`), y el acceso **no está indexado por sub-área**, así que no cambia el acceso resuelto de ningún sujeto |
+
+(Previously: la fila de `/areas` nombraba sólo tres ejes y no arrastraba subáreas; la de `/subareas`
+atribuía el NULL a un `ON DELETE SET NULL` que la FK no tiene.)
 
 **Qué MUST aseverar el guard** (`tests/unit/test_destructive_route_authorization.py`):
 
@@ -1129,7 +1132,7 @@ por nombre **sin leer el docstring** no puede equivocar el contrato.
 - **AND** `type` en problem+json es **distinto** del 409 (`Conflict` vs `Gone`)
 - **AND** no hay turno en la conversación (al revés de 409, donde el turno ya existe)
 - _Verificación pytest:_ `test_conversation_vanished_error_maps_to_410_with_a_type_distinct_from_409`
-  (`test_rfc7807_handlers.py:503`) y
+  (`test_rfc7807_handlers.py`) y
   `test_query_persistence_raises_conversation_vanished_when_deleted_during_generation`
   (`test_query_persists_turn.py:1751`) — el escenario se divide en estos dos tests; reapuntado
   desde test_query_returns_410_when_conversation_is_deleted_during_generation
