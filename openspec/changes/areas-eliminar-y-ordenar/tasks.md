@@ -305,7 +305,7 @@ Spec: `areas-folders-levels §la-lista-de-areas-se-ordena-por-cualquier-columna`
 - [ ] 4.2 **Suite completa UNA vez** (el orquestador, en background): backend partido por lista
       ordenada de archivos, `--no-cov`, con los archivos de techo de memoria aparte; frontend
       después, nunca en paralelo. Contar archivos que reportaron aserciones, no sólo el exit code.
-- [ ] 4.3 **Mutación obligatoria** (guard de borrado). Muerte por **aserción** (`rc == 1`, no 2):
+- [x] 4.3 **Mutación obligatoria** (guard de borrado). Muerte por **aserción** (`rc == 1`, no 2):
       - cada una de las ocho ramas `EXISTS`, quitada de a una → muere su test de eje;
       - intercambiar dos ramas adyacentes del `CASE` (1↔5 como mínimo) → muere el de prioridad;
       - quitar `deleted_at` del alcance (filtrar activos) → muere el de documentos;
@@ -315,7 +315,7 @@ Spec: `areas-folders-levels §la-lista-de-areas-se-ordena-por-cualquier-columna`
       - quitar el `FOR UPDATE` → muere el de bloqueo;
       - quitar el registro del handler → muere el HTTP;
       - frontend: `refetchType: "none"` → refetch, y `replace` → `push` → mueren sus tests.
-- [ ] 4.4 Higiene: backup re-tomado antes de cada ronda y verificado por hash; revertir con `cp`,
+- [x] 4.4 Higiene: backup re-tomado antes de cada ronda y verificado por hash; revertir con `cp`,
       jamás `git checkout --`.
 - [ ] 4.5 `task ci:validate`. Commits convencionales en español, sin atribución de IA. Push, PR y
       merge son del usuario.

@@ -1,7 +1,8 @@
 # Apply progress: areas-eliminar-y-ordenar
 
 Modo: **Strict TDD**. Clúster 1 (backend, B1–B4) completo: 8/8 tareas. Clústeres 2 y 3
-(frontend, F1–F4 y G1–G3) completos: 7/7 tareas. Clúster 4 (gates) pendiente.
+(frontend, F1–F4 y G1–G3) completos: 7/7 tareas. Clúster 4: 4.3 (mutación) y 4.4 (higiene)
+hechos; 4.1, 4.2 y 4.5 quedan para el orquestador. Lote post-4R hecho (al final).
 
 Todos los comandos desde `apps/backend`. Integración con `KB_REQUIRE_INTEGRATION=1`,
 `-m "not memory" --no-cov`, salida a archivo y rc leído sin pipe. `docker version` → server 28.1.1.
@@ -117,3 +118,83 @@ rc=0 (verbatim de `lint:frontend`). Los diez nombres de test citados por el delt
 - Mutación frontend de 4.3 contra el código final (`refetchType: "none"`, `replace`→`push`); las
   sondas de arriba son de apply, no sustituyen a las del gate.
 - Suite completa del frontend una vez.
+
+---
+
+# Lote post-4R
+
+Arreglos de las 7 filas `info` de `reviews/ledger.md` y de la nota de risk, sobre `2b592e6`. No es
+una transacción de corrección (el ledger no tenía severos): son mejoras que el orquestador pidió,
+con la columna `estado` agregada al ledger. Backend con `KB_REQUIRE_INTEGRATION=1`, `--no-cov`,
+salida a archivo y rc leído sin pipe; vitest desde cwd `C:\` mayúscula (PowerShell), reporter JSON
+y conteo de archivos con aserciones.
+
+| Fila | Commit | Qué cambió | Evidencia |
+|---|---|---|---|
+| READABILITY-001 / RELIABILITY-003 | `074b2fb` | `why` de `DELETE /areas/{area_id}` con los 8 ejes + `en_uso`, subáreas sin usuarios borradas, sin cascada a contenido/acceso/usuarios; `why` de `DELETE /subareas/{subarea_id}` con el `UPDATE` explícito del handler (la FK no declara `ON DELETE`). Alineado con el inventario del delta `conversation-endpoints` | `test_destructive_route_authorization.py` rc=0, 5 passed; ruff check/format rc=0 |
+| READABILITY-002 | `c678891` | `acceso_propio`: "un Nivel de esta área tiene accesos configurados, sobre esta u otras áreas. Quitalos desde Roles y permisos y volvé a intentar." La tabla de `tasks.md` §D5 se actualizó igual | RED: rc=1, 11/11 archivos con aserciones, falla por aserción el regex nuevo. GREEN: rc=0, 13/13, 93 passed (con `$GUARDS` y `DriveSyncEventsTable`) |
+| READABILITY-003 | `91dc272` | Comentario de `DriveSyncEventsTable.tsx` apunta a `SortHeaderButton.tsx` | misma corrida GREEN |
+| RELIABILITY-002 | `c2b12ea` | En timeout, `["areaDetail", id]` se invalida con `refetchType: "active"`; el éxito sigue en `"none"`. El test de timeout monta un observador del detalle: el refetch corre y su 404 queda como `error.status === 404` (lo que `AreaDetail` lee para mostrar "No encontramos esta área. Puede que haya sido eliminada"). Test nuevo `test_use_delete_area_timeout_refetch_keeps_the_detail_when_the_area_survived`: si el Área sigue, el detalle conserva datos y nunca pasa a `isLoading` | RED: rc=1, 11/11, 2 fallos por aserción. GREEN: rc=0, 14/14, 104 passed (`useDeleteArea`, `AreaDetail.test`, `areas-pages` + `$GUARDS`) |
+| RELIABILITY-001 | `c158ed3` | Los dos tests de conversación propia afirman `_axes_seen_by(...) == "conversaciones"` antes del DELETE | Mutante B08 muere; control B08 contra los tests de `2b592e6` **sobrevive** (2 passed): la aserción nueva es la que lo mata |
+| RELIABILITY-004 | `c158ed3`, `ec3dedf` | `test_delete_areas_makes_a_concurrent_writer_wait_for_its_row_locks[deleted|in_use]`: el DELETE real (TestClient, `mobeats_app` bajo RLS) se detiene con un listener `after_cursor_execute` tras su último lock; un escritor `mobeats_app` asigna un usuario a un Nivel del Área; desde una conexión `AUTOCOMMIT` se ve `wait_event_type = 'Lock'`; al liberar: `deleted` → 204 y el escritor termina en 23503 (nadie queda en un Nivel inexistente); `in_use` (documento borrado lógico) → 409 `documentos`, rollback y la asignación se completa. Escenario agregado al delta `api-endpoints` | rc=0, 4 passed; mutantes B15 y B15b mueren con "the concurrent writer MUST wait" |
+| Nota de risk | `c7d2f22` | `delete_area(area_id: uuid.UUID)`, hacia SQL `str(area_id)`; `responses` suma el 422; escenario en el delta | RED: rc=1, 500 en vez de 422 (por aserción). GREEN: set dirigido rc=0, **129 passed** (`test_areas_router`, `test_openapi_contract`, `test_destructive_route_authorization`, `test_rfc7807_handlers`, `services/test_area_deletion`, `integration/test_area_deletion`, `test_areas_write_surface`) |
+
+Gates estáticos (verbatim de `.gitlab/ci/lint.yml`): `ruff check .` rc=0, `ruff format --check .`
+rc=0, `mypy src` rc=0 (204 archivos); `npm run lint` rc=0, `npm run typecheck` rc=0.
+`lint-imports` no se re-corrió: ningún import de `src/` cambió.
+
+**Deuda declarada**: las demás rutas `/areas/{area_id}` (subáreas, alias, link de carpeta, detalle)
+y `/subareas/{subarea_id}` siguen tipadas `str` y responden 500 ante un id mal formado.
+
+**Observación** (no bloquea): en producción las queries usan `retry` por defecto (3, backoff), así
+que tras un timeout que sí borró, el 404 del refetch tarda unos segundos en llevar al estado "ya
+no existe"; mientras tanto se ven los datos viejos, no un parpadeo.
+
+# Mutación
+
+`tasks.md` §4.3/§4.4, contra el código final (HEAD `ec3dedf`). Harness
+`aeo-mutate.py` (scratchpad): backup `copy2` inmediatamente antes de cada mutante, sha256 antes y
+después, reemplazo con conteo OK/MISS (los 28 dieron `OK`), revertido con copia desde el backup
+(los 28 con hash igual). Muerte válida sólo por aserción: pytest `rc == 1` sin errores de
+colección; vitest con todos los archivos reportando aserciones y un `AssertionError`. Los
+mutantes de frontend corren sólo sus archivos objetivo (los guards transversales no pueden matar
+estos mutantes y se corrieron en los GREEN de arriba).
+
+| Mutante | Test que muere | Falla |
+|---|---|---|
+| B01 sin rama eje 1 | `test_delete_areas_blocked_by_assigned_user` | aserción: `en_uso` en vez de `usuario_asignado` |
+| B02 sin rama eje 2 | `..._blocked_by_own_grant`, `..._own_level_granted_to_another_area` | aserción: **204** (los grants propios se borran en cascada) |
+| B03 sin rama eje 3 | `..._blocked_by_cross_area_grant` | aserción: 204 |
+| B04 sin rama eje 4 | `..._blocked_by_a_subarea_with_users` | aserción: `en_uso` |
+| B05 sin rama eje 5 | `..._blocked_by_a_linked_drive_folder` | aserción: 204 |
+| B06 sin rama eje 6 | `..._blocked_by_documents_even_soft_deleted` (2) | aserción: `en_uso` |
+| B07 sin rama eje 7 | `..._blocked_by_sync_state_or_history` (5) | aserción: `en_uso` |
+| B08 sin rama eje 8 | `..._own_conversation_in_its_folder`, `..._area_scoped_conversation` | aserción: la evaluación devolvió `None` |
+| B08-control (tests de `2b592e6`) | — | **sobrevive**, 2 passed: era RELIABILITY-001 |
+| B09 prioridad 1↔5 | `..._reports_the_highest_priority_reason` | aserción: `carpeta_drive` |
+| B10 documentos sólo activos (`deleted_at IS NULL`) | `..._documents_even_soft_deleted[soft_deleted]` | aserción: `en_uso` (el activo pasa) |
+| B11 sin `suspended_from_collection_id` | `..._sync_state_or_history[drive_file_state_suspended_from]` | aserción: `en_uso` |
+| B12 FK de conversaciones → `en_uso` | `..._another_owners_conversation_via_the_foreign_key` (2) | aserción: `en_uso` |
+| B13 sin `except` | FK ajena (2) + `..._unknown_foreign_key_violation_to_en_uso` | aserción: 500 |
+| B14 sin `DELETE subareas` | `..._deletes_its_subareas_without_users` | aserción: 409 en vez de 204 |
+| B15 sin `FOR UPDATE` (los cuatro) | `..._concurrent_writer_wait_for_its_row_locks` (2) | aserción: el escritor no esperó |
+| B15b sin `FOR UPDATE` sólo en Niveles | ídem (2) | ídem |
+| B16 handler desregistrado | `test_area_in_use_error_maps_to_409_with_its_type_and_code` (9) | aserción: 500 |
+| B17 `uuid.UUID` → `str` | `test_delete_areas_malformed_area_id_returns_422_...` (3) | aserción: 500 |
+| F01 éxito con refetch activo | `useDeleteArea` (2) + `AreaDetail` (2) | aserción sobre los argumentos de `invalidateQueries` |
+| F08 timeout con `"none"` | `test_use_delete_area_invalidates_on_timeout`, `..._keeps_the_detail_when_the_area_survived` | aserción: argumentos; `queryFn` llamado 1 vez en vez de 2 |
+| F02 `replace` → `push` | los dos de navegación de `AreaDetail` | aserción |
+| F03 navegación con `mutateAsync().then` | `test_delete_area_does_not_navigate_after_unmount` | aserción: navegó desmontado |
+| F04 `code` desconocido sin fallback | `..._falls_back_to_en_uso_for_missing_or_unknown_code` | aserción: `undefined` |
+| F05 sin `sensitivity: "base"` | `test_areas_sort_equal_names_are_stable_by_id_in_both_directions` | aserción |
+| F06 sin `numeric` | `test_areas_default_order_is_name_ascending_accent_and_case_insensitive` | aserción: "Área 10" antes de "Área 2" |
+| F07 sin desempates | numéricos con empate + iguales por id | aserción |
+| F07b sin desempate por id | iguales por id | aserción |
+
+**Sobrevivientes: 0** (fuera del control B08, que tiene que sobrevivir).
+
+**Observación de F05**: `test_areas_default_order_is_name_ascending_accent_and_case_insensitive` NO
+muere al quitar `sensitivity: "base"`; lo mata sólo el test de nombres iguales por id. El
+collator `es` ya ignora acentos y mayúsculas en el nivel primario, así que la sensibilidad sólo se
+observa en empates. El contrato está cubierto, pero el nombre del primer test promete más de lo
+que su aserción puede distinguir.
