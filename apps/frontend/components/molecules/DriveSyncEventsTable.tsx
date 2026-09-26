@@ -61,7 +61,7 @@ interface EventColumnDef {
    * `"descending"` sólo en la columna cuyo orden el servidor garantiza.
    * `undefined` en las demás: emitir `"none"` anunciaría "ordenable, apenas no
    * activa", que es lo contrario de la verdad — misma regla que `ariaSortFor`
-   * en `SourcesTable.tsx`.
+   * en `SortHeaderButton.tsx`.
    */
   ariaSort?: "descending";
   className: string;
