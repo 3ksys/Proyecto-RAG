@@ -2,7 +2,7 @@
 
 Modo: **Strict TDD**. Clúster 1 (backend, B1–B4) completo: 8/8 tareas. Clústeres 2 y 3
 (frontend, F1–F4 y G1–G3) completos: 7/7 tareas. Clúster 4: 4.3 (mutación) y 4.4 (higiene)
-hechos; 4.1, 4.2 y 4.5 quedan para el orquestador. Lote post-4R hecho (al final).
+hechos; 4.1, 4.2 y 4.5 hechos por el orquestador (ver §"Suites completas" al final). Lote post-4R hecho (al final).
 
 Todos los comandos desde `apps/backend`. Integración con `KB_REQUIRE_INTEGRATION=1`,
 `-m "not memory" --no-cov`, salida a archivo y rc leído sin pipe. `docker version` → server 28.1.1.
@@ -198,3 +198,20 @@ muere al quitar `sensitivity: "base"`; lo mata sólo el test de nombres iguales 
 collator `es` ya ignora acentos y mayúsculas en el nivel primario, así que la sensibilidad sólo se
 observa en empates. El contrato está cubierto, pero el nombre del primer test promete más de lo
 que su aserción puede distinguir.
+
+# Suites completas (clúster 4: 4.1, 4.2, 4.5)
+
+Corridas por el orquestador contra el código final del lote post-4R (último commit de código
+`c7d2f22`; los posteriores tocan sólo `openspec/` y métricas). Una sola vez por cambio, backend y
+frontend en serie, nunca en paralelo.
+
+| Suite | Configuración | Resultado |
+|---|---|---|
+| Backend | `--no-cov`, `KB_REQUIRE_INTEGRATION=1`, partida por lista ordenada de archivos; los dos archivos de techo de memoria aparte | 2081 + 321 + 238 + 298 + 16 = **2954 passed, 1 skip deliberado, 0 failed** |
+| Frontend | `npm run test:coverage` | **183/183 archivos, 1794 passed + 2 skip**; statements 92,58% / branches 86,88% (gate 80) |
+| E2E | Playwright completo | **21 passed** |
+| Estáticos | `ruff check`, `ruff format --check`, `mypy src`, `npm run lint`, `npm run typecheck` (lote post-4R); `lint-imports` | verdes; `lint-imports` 3 contratos kept |
+| CI | `task ci:validate` | rc 0, sin citas nuevas colgadas |
+
+Con `KB_REQUIRE_INTEGRATION=1` un salteo de integración es un fallo, así que el skip único es el
+deliberado y no un test de integración salteado por falta de daemon.

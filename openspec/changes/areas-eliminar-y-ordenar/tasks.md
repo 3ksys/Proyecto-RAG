@@ -298,13 +298,19 @@ Spec: `areas-folders-levels §la-lista-de-areas-se-ordena-por-cualquier-columna`
 
 ## Clúster 4 — Gates, suite completa y mutación  *(último, contra el código que se embarca)*
 
-- [ ] 4.1 `docker version` y `KB_REQUIRE_INTEGRATION=1`. Gates estáticos verbatim del CI:
+- [x] 4.1 `docker version` y `KB_REQUIRE_INTEGRATION=1`. Gates estáticos verbatim del CI:
       `ruff check`, `ruff format --check`, `mypy` (mirar dónde quedó cada `# type: ignore` del
       registro de handlers), import-linter (`area_deletion.py` no importa `api` ni
       `infrastructure`), `npm run lint`, `npm run typecheck`.
-- [ ] 4.2 **Suite completa UNA vez** (el orquestador, en background): backend partido por lista
+      *Evidencia*: `ruff check` / `ruff format --check` / `mypy src` / `npm run lint` / `npm run typecheck`
+      verdes en el lote post-4R; `lint-imports` 3 contratos kept. Ver `apply-progress.md` §"Suites completas".
+- [x] 4.2 **Suite completa UNA vez** (el orquestador, en background): backend partido por lista
       ordenada de archivos, `--no-cov`, con los archivos de techo de memoria aparte; frontend
       después, nunca en paralelo. Contar archivos que reportaron aserciones, no sólo el exit code.
+      *Evidencia*: backend (`--no-cov`, `KB_REQUIRE_INTEGRATION=1`, partido + memory aparte)
+      2081 + 321 + 238 + 298 + 16 = **2954 passed, 1 skip deliberado, 0 failed**; frontend
+      `test:coverage` **183/183 archivos, 1794 passed + 2 skip**, statements 92,58% / branches 86,88%;
+      Playwright **21 passed**.
 - [x] 4.3 **Mutación obligatoria** (guard de borrado). Muerte por **aserción** (`rc == 1`, no 2):
       - cada una de las ocho ramas `EXISTS`, quitada de a una → muere su test de eje;
       - intercambiar dos ramas adyacentes del `CASE` (1↔5 como mínimo) → muere el de prioridad;
@@ -317,8 +323,9 @@ Spec: `areas-folders-levels §la-lista-de-areas-se-ordena-por-cualquier-columna`
       - frontend: `refetchType: "none"` → refetch, y `replace` → `push` → mueren sus tests.
 - [x] 4.4 Higiene: backup re-tomado antes de cada ronda y verificado por hash; revertir con `cp`,
       jamás `git checkout --`.
-- [ ] 4.5 `task ci:validate`. Commits convencionales en español, sin atribución de IA. Push, PR y
+- [x] 4.5 `task ci:validate`. Commits convencionales en español, sin atribución de IA. Push, PR y
       merge son del usuario.
+      *Evidencia*: `task ci:validate` rc 0, sin citas nuevas colgadas.
 
 ---
 
