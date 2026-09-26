@@ -782,6 +782,7 @@ async def patch_level_alias(
     responses={
         **_AUTH_RESPONSES,
         404: {"model": ProblemDetail, "description": "No such area for this organization"},
+        422: {"model": ProblemDetail, "description": "area_id is not a UUID"},
         409: {
             "model": ProblemDetail,
             "description": (
@@ -797,7 +798,7 @@ async def patch_level_alias(
     },
 )
 async def delete_area(
-    area_id: str,
+    area_id: uuid.UUID,
     claims: Claims = Depends(require_org(_MANAGE_AREAS)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> None:
@@ -823,13 +824,19 @@ async def delete_area(
        ``try`` esta POR FUERA de ``session.begin()`` (como ``create_area``):
        la transaccion ya hizo rollback cuando el ``except`` corre, asi que no
        queda nada borrado.
+
+    ``area_id`` es ``uuid.UUID`` en la firma para que un id mal formado sea un
+    422 en el borde y no un ``DataError`` (500) contra la columna ``uuid``; hacia
+    SQL viaja como texto canonico (mismo arreglo que ``users.py``). Las demas
+    rutas ``/areas/{area_id}`` y ``/subareas/{subarea_id}`` siguen en ``str``:
+    deuda declarada, fuera de este cambio.
     """
     try:
         async with sm() as session, session.begin():
             conn = await session.connection()
             await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-            params = {"area_id": area_id}
+            params = {"area_id": str(area_id)}
             if (await conn.execute(_LOCK_AREA_SQL, params)).first() is None:
                 raise HTTPException(404, detail="No such area.")
             await conn.execute(_LOCK_AREA_LEVELS_SQL, params)

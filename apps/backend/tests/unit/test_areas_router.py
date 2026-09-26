@@ -35,6 +35,7 @@ import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from fastapi.testclient import TestClient
 
 from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
@@ -399,5 +400,51 @@ def test_get_areas_drops_orphan_children_instead_of_inventing_an_area() -> None:
         assert [area["id"] for area in body["areas"]] == [_AREA_TECH]
         assert body["areas"][0]["levels"] == [{"id": _LEVEL_1, "level_number": 1, "alias": None}]
         assert body["areas"][0]["subareas"] == []
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# DELETE /areas/{area_id}: un id mal formado es 422 en el borde
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    [
+        pytest.param("not-a-uuid", id="word"),
+        pytest.param("123", id="integer"),
+        pytest.param("3f2504e0-4f89-11d3-9a0c-0305e82c330", id="one-char-short"),
+    ],
+)
+def test_delete_areas_malformed_area_id_returns_422_without_touching_the_database(
+    bad_id: str,
+) -> None:
+    """Un ``area_id`` que no es UUID MUST dar 422 en el borde, sin llegar a SQL.
+
+    Nota de risk del 4R de areas-eliminar-y-ordenar: tipado como ``str``, el
+    valor llegaba a ``WHERE id = :area_id`` contra una columna ``uuid`` y
+    Postgres levantaba ``DataError`` -- un 500. Mismo arreglo que ``users.py``
+    (commit ``6b37d40``). El 404 de un UUID valido inexistente no cambia
+    (``test_delete_areas_unknown_id_returns_404_not_409``).
+
+    El sessionmaker falla al abrirse: si la validacion ocurriera en SQL, o el
+    parametro siguiera siendo ``str``, esto seria un 500.
+    """
+    from mobeats_kb.api.dependencies import get_sessionmaker
+
+    _override(admin_permissions=("crear_editar_eliminar_areas",))
+    try:
+        must_not_open = MagicMock(side_effect=AssertionError("the route opened a session"))
+        app.dependency_overrides[get_sessionmaker] = lambda: must_not_open
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.delete(f"/areas/{bad_id}", headers=_BEARER)
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+        assert "area_id" in resp.json()["detail"], (
+            f"el 422 MUST nombrar el parametro del path: {resp.text}"
+        )
+        must_not_open.assert_not_called()
     finally:
         _cleanup()

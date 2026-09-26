@@ -149,3 +149,12 @@ terminaba en 500— y sin red de seguridad: contenido, sync o conversaciones ter
 - **WHEN** `DELETE /areas/{id}` con un id que no existe
 - **THEN** HTTP 404
 - _Verificación pytest:_ `test_delete_areas_unknown_id_returns_404_not_409` (`test_areas_write_surface.py`) — EXISTENTE
+
+#### Scenario: un area_id mal formado es 422, no 500
+
+- **GIVEN** un administrador con el permiso
+- **WHEN** `DELETE /areas/{id}` con un id que no es UUID
+- **THEN** HTTP 422 que nombra `area_id`, sin abrir una sesión de base de datos
+- _Verificación pytest:_ `test_delete_areas_malformed_area_id_returns_422_without_touching_the_database`
+  (`tests/unit/test_areas_router.py`). Las demás rutas `/areas/{area_id}` y `/subareas/{subarea_id}`
+  siguen tipadas `str`: deuda declarada, fuera de este cambio.
