@@ -14,7 +14,12 @@
  *    404 y parpadearía "No encontramos esta área" antes de navegar. Esto se
  *    verifica por los ARGUMENTOS (espía) y por la CONDUCTA (un observador
  *    montado del detalle cuyo `queryFn` no debe volver a correr).
- * 3. El tiempo agotado es un error (resultado desconocido) que igual invalida.
+ * 3. El tiempo agotado es un error (resultado desconocido) que igual invalida,
+ *    y ahí el detalle SÍ se vuelve a pedir (`refetchType: "active"`): el texto
+ *    dice "Estamos actualizando su información" y el spec exige que se
+ *    refresque. No hay navegación en curso que un 404 pueda adelantar: si el
+ *    borrado ocurrió, el 404 del refetch es la verdad ("ya no existe"), no un
+ *    parpadeo (RELIABILITY-002 del 4R).
  * 4. Un 409 es un error y no invalida nada: el servidor no borró.
  *
  * Spec: areas-folders-levels §el-detalle-de-area-permite-eliminarla-y-explica-el-rechazo.
@@ -89,6 +94,13 @@ const EXPECTED_INVALIDATIONS = [
   { queryKey: ["areaDetail", AREA_ID], refetchType: "none" },
 ];
 
+const EXPECTED_TIMEOUT_INVALIDATIONS = [
+  { queryKey: ["areas"] },
+  { queryKey: ["collections"] },
+  { queryKey: ["adminPermissions"] },
+  { queryKey: ["areaDetail", AREA_ID], refetchType: "active" },
+];
+
 beforeEach(() => {
   vi.clearAllMocks();
 });
@@ -159,13 +171,62 @@ describe("useDeleteArea", () => {
     vi.mocked(apiClient).mockRejectedValueOnce(new ApiTimeoutError(30_000));
     const client = makeClient();
     const invalidateSpy = vi.spyOn(client, "invalidateQueries");
-    const { result } = renderHook(() => useDeleteArea(), { wrapper: makeWrapper(client) });
 
-    result.current.mutate({ areaId: AREA_ID });
-    await waitFor(() => expect(result.current.isError).toBe(true));
+    // Un observador MONTADO del detalle. Tras el timeout el borrado SÍ ocurrió:
+    // el refetch recibe 404.
+    const detailQueryFn = vi
+      .fn()
+      .mockResolvedValueOnce({ id: AREA_ID, name: "Ventas" })
+      .mockRejectedValueOnce(new ApiError(404, "Not Found"));
+    const { result } = renderHook(
+      () => ({
+        detail: useQuery({ queryKey: ["areaDetail", AREA_ID], queryFn: detailQueryFn }),
+        del: useDeleteArea(),
+      }),
+      { wrapper: makeWrapper(client) }
+    );
+    await waitFor(() => expect(result.current.detail.isSuccess).toBe(true));
+    expect(detailQueryFn).toHaveBeenCalledTimes(1);
 
-    expect((result.current.error as { timeout?: boolean } | null)?.timeout).toBe(true);
-    expect(invalidateSpy.mock.calls.map(([arg]) => arg)).toEqual(EXPECTED_INVALIDATIONS);
+    result.current.del.mutate({ areaId: AREA_ID });
+    await waitFor(() => expect(result.current.del.isError).toBe(true));
+
+    expect((result.current.del.error as { timeout?: boolean } | null)?.timeout).toBe(true);
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg)).toEqual(EXPECTED_TIMEOUT_INVALIDATIONS);
+
+    // Conducta: el detalle se volvió a pedir, y su 404 es lo que `AreaDetail`
+    // lee para mostrar "No encontramos esta área. Puede que haya sido eliminada".
+    await waitFor(() => expect(detailQueryFn).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(result.current.detail.isError).toBe(true));
+    expect((result.current.detail.error as { status?: number } | null)?.status).toBe(404);
+  });
+
+  it("test_use_delete_area_timeout_refetch_keeps_the_detail_when_the_area_survived", async () => {
+    vi.mocked(apiClient).mockRejectedValueOnce(new ApiTimeoutError(30_000));
+    const client = makeClient();
+    const detailQueryFn = vi
+      .fn()
+      .mockResolvedValueOnce({ id: AREA_ID, name: "Ventas" })
+      .mockResolvedValueOnce({ id: AREA_ID, name: "Ventas" });
+    const { result } = renderHook(
+      () => ({
+        detail: useQuery({ queryKey: ["areaDetail", AREA_ID], queryFn: detailQueryFn }),
+        del: useDeleteArea(),
+      }),
+      { wrapper: makeWrapper(client) }
+    );
+    await waitFor(() => expect(result.current.detail.isSuccess).toBe(true));
+
+    result.current.del.mutate({ areaId: AREA_ID });
+    await waitFor(() => expect(result.current.del.isError).toBe(true));
+
+    // Se refrescó y el Área sigue: el detalle conserva datos y nunca pasó a
+    // "cargando" (un refetch con datos es `isFetching`, no `isLoading`).
+    await waitFor(() => expect(detailQueryFn).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(result.current.detail.isFetching).toBe(false));
+    expect(result.current.detail.isLoading).toBe(false);
+    expect(result.current.detail.isSuccess).toBe(true);
+    expect(result.current.detail.data).toEqual({ id: AREA_ID, name: "Ventas" });
   });
 
   it("test_use_delete_area_relays_a_409_without_invalidating", async () => {

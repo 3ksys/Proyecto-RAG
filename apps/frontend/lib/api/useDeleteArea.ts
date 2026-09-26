@@ -9,8 +9,8 @@
  * relaya con su código real; el 409 trae el motivo en `problem.code`
  * (`lib/areas/areaDeleteErrors.ts` lo convierte en texto).
  *
- * QUÉ SE INVALIDA, Y POR QUÉ EL DETALLE NO SE QUITA NI SE VUELVE A PEDIR
- * ----------------------------------------------------------------------
+ * QUÉ SE INVALIDA, Y POR QUÉ EN ÉXITO EL DETALLE NO SE QUITA NI SE VUELVE A PEDIR
+ * --------------------------------------------------------------------------------
  * `["areas"]` (la lista deja de mostrar el Área), `["collections"]` (sus tres
  * carpetas eran colecciones) y `["adminPermissions"]` (se borran los grants
  * del Admin sobre ella). El detalle `["areaDetail", areaId]` se marca obsoleto
@@ -24,6 +24,15 @@
  *
  * Marcado obsoleto y sin refetch, el detalle no se vuelve a pedir mientras
  * se navega, y cualquier montaje futuro de esa clave lo pedirá de nuevo.
+ *
+ * EN TIEMPO AGOTADO, EN CAMBIO, EL DETALLE SÍ SE VUELVE A PEDIR
+ * (`refetchType: "active"`). El resultado es desconocido, el diálogo sigue
+ * abierto y no hay navegación que un 404 pueda adelantar: el texto promete
+ * "Estamos actualizando su información" y el spec exige que se refresque.
+ * Si el borrado ocurrió, el 404 del refetch lleva a `AreaDetail` a su rama
+ * "No encontramos esta área. Puede que haya sido eliminada" — que es la
+ * verdad, no un parpadeo. Si no ocurrió, el refetch conserva los datos
+ * mientras corre (`isFetching`, nunca `isLoading`).
  *
  * La invalidación vive en el `onSuccess` DEL HOOK, que TanStack ejecuta aunque
  * el componente se haya desmontado: la lista igual tiene que dejar de mostrar
@@ -43,11 +52,15 @@ export interface DeleteAreaVariables {
   areaId: string;
 }
 
-function invalidateEverythingThisDeleteTouched(queryClient: QueryClient, areaId: string) {
+function invalidateEverythingThisDeleteTouched(
+  queryClient: QueryClient,
+  areaId: string,
+  detailRefetch: "none" | "active"
+) {
   queryClient.invalidateQueries({ queryKey: ["areas"] });
   queryClient.invalidateQueries({ queryKey: ["collections"] });
   queryClient.invalidateQueries({ queryKey: ["adminPermissions"] });
-  queryClient.invalidateQueries({ queryKey: ["areaDetail", areaId], refetchType: "none" });
+  queryClient.invalidateQueries({ queryKey: ["areaDetail", areaId], refetchType: detailRefetch });
 }
 
 /**
@@ -73,11 +86,11 @@ export function useDeleteArea() {
       }
     },
     onSuccess: (_data, { areaId }) => {
-      invalidateEverythingThisDeleteTouched(queryClient, areaId);
+      invalidateEverythingThisDeleteTouched(queryClient, areaId, "none");
     },
     onError: (error, { areaId }) => {
       if (isTimeoutError(error)) {
-        invalidateEverythingThisDeleteTouched(queryClient, areaId);
+        invalidateEverythingThisDeleteTouched(queryClient, areaId, "active");
       }
     },
   });
