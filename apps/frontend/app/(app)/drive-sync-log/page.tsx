@@ -360,7 +360,7 @@ function DriveSyncLogPageContent() {
       {queryCollectionId && collectionName ? (
         <DriveSyncEventsTableSection
           events={events}
-          collectionName={collectionName}
+          collectionNames={collectionNames}
           fileFilter={fileFilter}
           onFileFilterChange={handleFileFilterChange}
           pageSize={pageSize}

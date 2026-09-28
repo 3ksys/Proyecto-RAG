@@ -56,7 +56,7 @@ function renderSection(overrides: Overrides = {}) {
   return render(
     <DriveSyncEventsTableSection
       events={overrides.events ?? [buildEvent()]}
-      collectionName="Tienda Nube"
+      collectionNames={{ "col-1": "Tienda Nube" }}
       fileFilter=""
       onFileFilterChange={() => {}}
       pageSize={50}
@@ -99,7 +99,7 @@ describe("DriveSyncEventsTableSection — paginación keyset", () => {
     rerender(
       <DriveSyncEventsTableSection
         events={[buildEvent()]}
-        collectionName="Tienda Nube"
+        collectionNames={{ "col-1": "Tienda Nube" }}
         fileFilter=""
         onFileFilterChange={() => {}}
         pageSize={50}
