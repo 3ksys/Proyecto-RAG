@@ -104,11 +104,11 @@ function matchesGlobalSearch(
  * Total and pure: an empty list, a null `format_label` and an all-empty filter
  * set all return normally, and the input array is never mutated.
  */
-export function filterSources(
-  sources: SourceSummary[],
+export function filterSources<T extends SourceSummary>(
+  sources: T[],
   filters: SourceColumnFilters,
   labels: SourceLabelResolvers
-): SourceSummary[] {
+): T[] {
   const search = filters.globalSearch.trim().toLowerCase();
   const nameNeedle = filters.name.trim().toLowerCase();
 

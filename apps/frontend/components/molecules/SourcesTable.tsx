@@ -5,7 +5,7 @@
  * openspec/metrics/figma-migration-ledger.json batch C), NORMALIZED to one
  * fact per column and then given per-column sort and filter controls by
  * `sources-table-column-normalization-and-sorting`. Wraps the header
- * (Documento/Formato/Proyecto/Fragmentos/Tipo/Estado/Sincronizacion) around
+ * (Documento/Formato/Colección/Fragmentos/Tipo/Estado/Sincronizacion) around
  * one `SourceTableRow` per source, using the `components/ui/table` primitive.
  *
  * This component owns the CONTROLS, never the ordering: it renders exactly the
@@ -70,7 +70,8 @@ import { SortHeaderButton, ariaSortFor } from "@/components/molecules/SortHeader
 import { toggleSourcesSort, type SourcesViewState } from "@/lib/sourcesView";
 import type { SourceSortKey } from "@/lib/sourcesSort";
 import type { SourceFilterOptions } from "@/lib/sourcesFilter";
-import type { SourceSummary, SourceStatus, SourceType } from "@/types/api";
+import type { CollectionSourceSummary } from "@/lib/collectionSources";
+import type { SourceStatus, SourceType } from "@/types/api";
 
 // ---------------------------------------------------------------------------
 // Column table — the single source of truth for BOTH header rows
@@ -100,10 +101,13 @@ const COLUMNS: SourceColumnDef[] = [
   // Closed set: a text box would invite typing "PDF" and matching nothing,
   // because the value is the label "PDF Document".
   { label: "Formato", sortKey: "format_label", filter: "format", className: LEFT_ALIGNED },
-  // NOT sortable and NOT filterable: `GET /collections/{collection_id}/sources` is
-  // scoped to ONE project by path, so this cell holds the SAME value in every
-  // row. A control here would advertise capability it does not have.
-  { label: "Colección", sortKey: null, filter: "none", className: `w-[300px] ${CENTERED}` },
+  // Sortable since selector-multiple-de-colecciones: `/sources` unions several
+  // collections, so each row names ITS collection and the values differ. It
+  // used to be neither sortable nor filterable because the endpoint is per
+  // collection by path and every row held the same value. Still NOT
+  // filterable: the toolbar's collection selector already filters this field,
+  // and two controls on one field are two sources of truth.
+  { label: "Colección", sortKey: "collection", filter: "none", className: `w-[300px] ${CENTERED}` },
   // Sortable, but deliberately NOT filterable: a numeric range is two more
   // inputs for a need nobody stated, and sorting already answers "which are
   // the biggest".
@@ -287,10 +291,12 @@ function columnDirection(column: SourceColumnDef, view: SourcesViewState) {
 // ---------------------------------------------------------------------------
 
 export interface SourcesTableProps {
-  /** Already filtered + sorted + paginated — this component renders exactly what it is given. */
-  sources: SourceSummary[];
-  /** The display name of the ONE project every row belongs to — see SourceTableRow.tsx. */
-  collectionName: string;
+  /**
+   * Already filtered + sorted + paginated — this component renders exactly what
+   * it is given. Each row carries the collection that returned it
+   * (`lib/collectionSources.ts`), which is what the "Colección" cell shows.
+   */
+  sources: CollectionSourceSummary[];
   /** Filters + sort as one object, so this never grows a prop per control. */
   view: SourcesViewState;
   /** Called with the COMPLETE next view state; the caller also resets the page. */
@@ -307,7 +313,6 @@ export interface SourcesTableProps {
 
 export function SourcesTable({
   sources,
-  collectionName,
   view,
   onViewChange,
   filterOptions,
@@ -373,7 +378,7 @@ export function SourcesTable({
               <SourceTableRow
                 key={source.id}
                 source={source}
-                collectionName={collectionName}
+                collectionName={source.collection_name}
                 onRequestDelete={onRequestDelete}
               />
             ))
