@@ -248,14 +248,14 @@ contenido ya ingerido desde ella.
 - **GIVEN** cualquier área del sistema tras aplicar el cambio
 - **WHEN** se enumeran sus carpetas
 - **THEN** ninguna tiene `drive_link` no nulo con `driveId` o `folderId` nulos
-- _Verificación pytest:_ `test_no_folder_has_a_link_without_resolved_drive_identity` — **a crear**
+- _Verificación pytest:_ `test_no_folder_has_a_link_without_resolved_drive_identity`
 
 #### Scenario: el conteo de carpetas vinculadas cuenta sólo las verificadas
 
 - **GIVEN** un área cuyo intento de vincular `C` fue rechazado por inaccesible
 - **WHEN** `GET /areas`
 - **THEN** `folders_linked_count` de esa área no incluye a `C`
-- _Verificación pytest:_ `test_folders_linked_count_counts_only_verified_links` — **a crear**
+- _Verificación pytest:_ `test_folders_linked_count_counts_only_verified_links`
 
 #### Scenario: desvincular no destruye el contenido ya ingerido
 
@@ -263,14 +263,21 @@ contenido ya ingerido desde ella.
 - **WHEN** se desvincula la carpeta
 - **THEN** link e identidad quedan nulos
 - **AND** las fuentes ingeridas y su copia cruda siguen existiendo
-- _Verificación pytest:_ `test_unlinking_a_folder_keeps_the_already_ingested_content` — **a crear**
+- _Verificación pytest:_ `test_unlinking_a_folder_keeps_the_already_ingested_content`
 
 ### Requirement: el-detalle-de-area-permite-eliminarla-y-explica-el-rechazo
 
 La pantalla de detalle de un Área MUST ofrecer "Eliminar área" en su encabezado **sólo** a quien
 tiene `crear_editar_eliminar_areas`. Activarlo MUST abrir una confirmación que nombra el Área, dice
-que el borrado es irreversible y, si el Área tiene subáreas, que las que no tienen usuarios se
-eliminan con ella. Sin confirmar MUST NOT emitirse ninguna petición.
+que el borrado es irreversible, que también se eliminan los accesos configurados de sus Niveles y los
+accesos que Niveles de **otras** Áreas tenían sobre ella, y, si el Área tiene subáreas, que las que no
+tienen usuarios se eliminan con ella. El aviso de los accesos va **siempre**, haya o no accesos: la
+pantalla no los conoce sin pedirlos, y lo que avisa es configuración de otras Áreas que se pierde
+(`api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso`). Sin confirmar MUST NOT emitirse
+ninguna petición.
+
+(Previously: la confirmación no mencionaba los accesos, porque un Área con accesos configurados no
+se podía borrar: respondía 409 `acceso_propio` o `acceso_cruzado`.)
 
 - **Éxito** (204, o 404 porque ya no existe): la pantalla MUST reemplazar la entrada del historial
   por `/areas` —volver atrás no regresa a un Área borrada— y la lista MUST dejar de mostrarla. El
@@ -290,6 +297,15 @@ eliminan con ella. Sin confirmar MUST NOT emitirse ninguna petición.
 - **WHEN** se renderiza el encabezado
 - **THEN** no existe el control "Eliminar área"
 - _Verificación vitest:_ `test_area_detail_hides_delete_without_the_permission` (`AreaDetail.test.tsx`)
+
+#### Scenario: la confirmación avisa que se eliminan los accesos, propios y ajenos
+
+- **GIVEN** la confirmación abierta
+- **WHEN** se renderiza
+- **THEN** el texto dice que se eliminan los accesos configurados de sus niveles y los que niveles de
+  otras áreas tenían sobre esta área
+- _Verificación vitest:_ `test_delete_area_dialog_warns_that_access_configuration_is_deleted_too`
+  (`DeleteAreaDialog.test.tsx`)
 
 #### Scenario: confirmar borra y reemplaza la ruta por la lista
 

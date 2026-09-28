@@ -306,15 +306,14 @@ filas.
 - **AND** el General trae `scope_kind == "general"`, `area_id: null` y `area_name: null` —la clave
   **presente**, no ausente
 - _Verificación pytest:_ `test_list_conversations_resolves_area_name_and_keeps_general_rows_with_null`
-  — **a crear** (integración, Postgres real)
+  (integración, Postgres real)
 
 #### Scenario: el JSON declara area_name incluso cuando es null
 
 - **GIVEN** una conversación propia en modo General
 - **WHEN** `GET /conversations` y se inspeccionan las claves del elemento en el JSON crudo
 - **THEN** `"area_name"` y `"area_id"` están entre las claves presentes, con valor `null`
-- _Verificación pytest:_ `test_list_conversations_emits_area_keys_as_explicit_null_not_omitted` —
-  **a crear**
+- _Verificación pytest:_ `test_list_conversations_emits_area_keys_as_explicit_null_not_omitted`
 
 #### Scenario: project_id viaja por fila y distingue agrupada de no agrupada
 
@@ -1009,11 +1008,13 @@ MUST agregarse acá en el mismo cambio que la crea.
 | `DELETE /conversations/{conversation_id}` | Sí — **borrado duro e irreversible** de la fila y de todos sus turnos | **Propiedad bajo RLS**: `tenant_owner_isolation_conversations` (`org_id` + `owner_user_id`). Sin capacidad **por diseño**: exigir una dejaría al dueño con una conversación imborrable. Sin colección en el path **por diseño (A3)**: exigirla dejaba al dueño de conjunto vacío con una conversación imborrable por el otro eje |
 | `DELETE /personal-projects/{project_id}` | Sí, pero **sólo el agrupamiento** — nunca contenido | **Propiedad bajo RLS**: la política de `personal_projects` (`org_id` + `owner_user_id`, `FORCE`). Las conversaciones vuelven al historial general por `ON DELETE SET NULL (project_id)`, garantía de la base y no del handler |
 | `DELETE /personal-projects/{project_id}/conversations/{conversation_id}` | **No** — desagrupa: nulea `conversations.project_id` | **Propiedad bajo RLS** sobre las dos tablas. Al no destruir, MUST NOT exigir una capacidad de borrado |
-| `DELETE /areas/{area_id}` | Sí — el Área con sus 3 carpetas fijas, sus 3 Niveles y sus subáreas **sin usuarios**, pero **sólo si nada la usa** | **Capacidad**: `crear_editar_eliminar_areas`, y el handler es **fail-closed**: responde 409 con el motivo (`api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso`) si hay un usuario asignado a un Nivel del Área, un grant con sujeto un Nivel del Área, un grant de OTRA Área que la apunta, una subárea con usuarios, una carpeta con link de Drive, documentos (activos o borrados lógicamente), estado o historial de sincronización, o conversaciones de cualquier dueño. **Nunca cascadea** a contenido, a acceso resuelto ni a usuarios: lo único que arrastra son subáreas informativas sin nadie asignado, así que el radio es *un Área sin uso* |
+| `DELETE /areas/{area_id}` | Sí — el Área con sus 3 carpetas fijas, sus 3 Niveles y sus subáreas **sin usuarios**, pero **sólo si nada la usa**; y con ella la **configuración de accesos** que la nombra: toda fila de `level_area_access` cuyo sujeto es uno de sus Niveles o cuyo destino es el Área —incluidos los accesos que Niveles de **otras** Áreas tenían sobre ella— y los `platform_permission_grants` de sus Niveles | **Capacidad**: `crear_editar_eliminar_areas`, y el handler es **fail-closed**: responde 409 con el motivo (`api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso`) si hay un usuario asignado a un Nivel del Área, una subárea con usuarios, una carpeta con link de Drive, documentos (activos o borrados lógicamente), estado o historial de sincronización, o conversaciones de cualquier dueño. **Nunca cascadea** a contenido ni a usuarios. Los accesos no son un motivo de rechazo: son configuración y se borran; como nadie tiene asignado un Nivel del Área, ningún usuario pierde acceso resuelto a contenido que siga existiendo, y lo que otra Área pierde es su acceso configurado a la borrada. El radio es *un Área sin uso más la configuración de accesos que la nombra* |
 | `DELETE /subareas/{subarea_id}` | Sí — sólo la fila de la sub-área | **Capacidad**: `crear_editar_subareas`. El handler pone `users.subarea_id` en NULL antes de borrar (la FK no declara `ON DELETE`), y el acceso **no está indexado por sub-área**, así que no cambia el acceso resuelto de ningún sujeto |
 
-(Previously: la fila de `/areas` nombraba sólo tres ejes y no arrastraba subáreas; la de `/subareas`
-atribuía el NULL a un `ON DELETE SET NULL` que la FK no tiene.)
+(Previously: la fila de `/areas` nombraba entre sus motivos de rechazo un grant con sujeto un Nivel
+del Área y un grant de otra Área que la apuntaba, y afirmaba que nunca cascadeaba a acceso resuelto.
+Antes de eso nombraba sólo tres ejes y no arrastraba subáreas; la de `/subareas` atribuía el NULL a
+un `ON DELETE SET NULL` que la FK no tiene.)
 
 **Qué MUST aseverar el guard** (`tests/unit/test_destructive_route_authorization.py`):
 

@@ -670,7 +670,7 @@ rechazaba explícitamente a los roles con solo `Action.WRITE` — `analyst`, `qa
 > `application/services/rbac.py` (`RbacService.authorize_admin_subject`),
 > `tests/integration/test_delete_source_endpoint.py:13,376`,
 > `tests/unit/test_destructive_route_authorization.py:119`, `lib/api/useDeleteSource.ts:36`,
-> `tests/unit/lib/api/useDeleteSource.test.ts:11`, `conversation-endpoints/spec.md:982` y
+> `tests/unit/lib/api/useDeleteSource.test.ts:11`, `conversation-endpoints §radio-de-destruccion-acotado-y-declarado-en-toda-ruta-destructiva` y
 > `sources-management §delete-affordance-gated-by-delete-tier`. Renombrar aquí fabricaría ocho referencias colgadas.
 
 > **Decisión registrada (2026-09-08)**: **ninguno** de los 11 permisos del requerimiento autoriza
@@ -1406,7 +1406,7 @@ violando `level-access-grants:98`.)
 - **GIVEN** un Área recién creada por `POST /areas`
 - **WHEN** un administrador llama a `GET /collections`
 - **THEN** el listado incluye sus 3 carpetas
-- _Verificación pytest:_ `test_post_areas_seeds_the_admin_grants_in_the_three_sensitivities` — **a crear**
+- _Verificación pytest:_ `test_post_areas_seeds_the_admin_grants_in_the_three_sensitivities`
 
 #### Scenario: sin el permiso, 403
 
@@ -1497,6 +1497,12 @@ participa de ninguna resolución de acceso (`areas-folders-levels`
 > el Área. La nota anterior ("Bloquea a `sdd-tasks`… preguntarle a Tekiio") queda resuelta por esta
 > decisión.
 
+> **Decisión del usuario (2026-09-28): los accesos no bloquean.** Las filas de `level_area_access`
+> son **configuración, no contenido**: dejan de ser un motivo de rechazo y se borran junto con el
+> Área. En este modelo un rol es un Área con sus 3 Niveles fijos, así que "eliminar un rol" es
+> eliminar el Área; las Áreas de la carga inicial traen accesos configurados en sus Niveles y, antes
+> de esta decisión, borrarlas exigía apagar a mano todos los accesos de los 3 Niveles.
+
 `DELETE /areas/{area_id}` MUST autorizar con `require_org(crear_editar_eliminar_areas)`. Un
 `area_id` inexistente o no visible bajo RLS MUST responder **404**, antes de evaluar cualquier eje.
 
@@ -1506,21 +1512,20 @@ aplica más de uno, el `code` MUST ser el del **primero** en este orden:
 | # | `code` | El Área está en uso si… |
 |---|---|---|
 | 1 | `usuario_asignado` | algún usuario tiene como Nivel uno de los 3 Niveles del Área |
-| 2 | `acceso_propio` | existe una fila de `level_area_access` cuyo sujeto es un Nivel del Área |
-| 3 | `acceso_cruzado` | existe una fila de `level_area_access` con área destino el Área y sujeto un Nivel de **otra** Área |
-| 4 | `subarea_con_usuarios` | algún usuario tiene como subárea una subárea del Área |
-| 5 | `carpeta_drive` | alguna de sus 3 carpetas tiene un link de Drive guardado (verificado o no) |
-| 6 | `documentos` | existe algún documento en sus carpetas, **activo o borrado lógicamente** |
-| 7 | `sincronizacion` | existe estado o historial de sincronización de Drive que nombra alguna de sus carpetas (incluida la carpeta de origen de un documento suspendido) |
-| 8 | `conversaciones` | existe alguna conversación que nombra una de sus carpetas o que tiene al Área como scope `area`, **de cualquier dueño** |
+| 2 | `subarea_con_usuarios` | algún usuario tiene como subárea una subárea del Área |
+| 3 | `carpeta_drive` | alguna de sus 3 carpetas tiene un link de Drive guardado (verificado o no) |
+| 4 | `documentos` | existe algún documento en sus carpetas, **activo o borrado lógicamente** |
+| 5 | `sincronizacion` | existe estado o historial de sincronización de Drive que nombra alguna de sus carpetas (incluida la carpeta de origen de un documento suspendido) |
+| 6 | `conversaciones` | existe alguna conversación que nombra una de sus carpetas o que tiene al Área como scope `area`, **de cualquier dueño** |
 
-Las filas de `level_area_access` cuyo sujeto es el Admin **no** son un eje: nacen con el Área y se
-borran con ella.
+**Ninguna** fila de `level_area_access` es un eje: ni las del sujeto Admin, ni las cuyo sujeto es un
+Nivel del Área, ni las de un Nivel de **otra** Área cuyo destino es el Área. Los valores
+`acceso_propio` y `acceso_cruzado` MUST NOT existir en el conjunto cerrado del `code`.
 
 **Contrato del 409.** El cuerpo MUST ser `application/problem+json` con
 `type="https://mobeats.io/problems/area-in-use"`, `status=409`, un `detail` **fijo** (el mismo para
 todos los ejes) y el miembro de extensión `code` con un valor del conjunto cerrado de la tabla más
-`en_uso`. MUST NOT incluir conteos, ids, nombres de usuario ni de conversación, ni el nombre de una
+`en_uso` (siete valores). MUST NOT incluir conteos, ids, nombres de usuario ni de conversación, ni el nombre de una
 restricción de la base.
 
 **Red de seguridad.** Si la evaluación de los ejes no ve un vínculo y el borrado lo encuentra por
@@ -1535,14 +1540,30 @@ borrada con el vínculo huérfano ni en un 500: o el borrado responde 409, o el 
 
 Si ningún eje aplica, MUST borrar en la misma transacción el Área, sus 3 carpetas, sus 3 Niveles,
 sus subáreas (todas sin usuarios a esta altura), las filas de `platform_permission_grants` de esos
-Niveles y las filas de `level_area_access` del sujeto Admin sobre el Área, y responder 204.
+Niveles y **toda** fila de `level_area_access` que cumpla alguna de estas dos condiciones, y
+responder 204:
+
+- su sujeto es uno de los 3 Niveles del Área, sea cual sea su destino (el Área misma u otra); o
+- su destino es el Área, sea cual sea su sujeto (el Admin o un Nivel de otra Área).
+
+Las filas de `level_area_access` de un Nivel de otra Área cuyo destino **no** es el Área MUST NOT
+tocarse, ni las del Admin sobre otras Áreas. Las filas cuyo sujeto es un Nivel del Área MUST
+borrarse **antes** que los Niveles: la FK `level_area_access → area_levels` no declara `ON DELETE`.
+
+**Qué pierde el usuario (declarado).** El borrado elimina configuración de **otras** Áreas: los
+accesos que sus Niveles tenían sobre el Área borrada. No se recuperan al volver a crear un Área con
+el mismo nombre. Ningún usuario pierde acceso resuelto a contenido que siga existiendo: nadie tiene
+asignado un Nivel del Área (eje 1) y sus carpetas no tienen documentos (eje 4). La confirmación de
+la UI MUST avisarlo (`areas-folders-levels §el-detalle-de-area-permite-eliminarla-y-explica-el-rechazo`).
 
 **Oráculo declarado.** `code="conversaciones"` revela a quien tiene
 `crear_editar_eliminar_areas` que existe al menos una conversación de alguien sobre el Área; no
 revela cuántas, de quién ni su contenido. Se acepta: es el motivo que el usuario necesita para
 entender el rechazo.
 
-(Previously: tres ejes —usuario asignado, acceso propio, acceso cruzado—, 409 sin motivo legible
+(Previously: ocho ejes, con `acceso_propio` y `acceso_cruzado` en las posiciones 2 y 3, y el
+borrado sólo alcanzaba las filas de `level_area_access` del sujeto Admin sobre el Área. Antes de
+eso: tres ejes —usuario asignado, acceso propio, acceso cruzado—, 409 sin motivo legible
 (`detail` enmascarado como `"Conflict."`), sin borrar subáreas —un Área con cualquier subárea
 terminaba en 500— y sin red de seguridad: contenido, sync o conversaciones terminaban en 500.)
 
@@ -1554,6 +1575,30 @@ terminaba en 500— y sin red de seguridad: contenido, sync o conversaciones ter
 - **THEN** HTTP 204, y el Área, sus carpetas, sus Niveles y los grants del Admin sobre ella ya no existen
 - _Verificación pytest:_ `test_delete_areas_without_use_returns_204` (`test_areas_write_surface.py`) — EXISTENTE
 
+#### Scenario: los accesos de nivel se borran con el Área, y sólo ésos
+
+- **GIVEN** un Área `T` con un acceso de su Nivel 1 hacia `T` y uno de su Nivel 2 hacia otra Área
+  `M`; un acceso de un Nivel de `M` hacia `T`; un acceso de ese mismo Nivel de `M` hacia una tercera
+  Área `F`, y uno de otro Nivel de `M` hacia `M`; y las filas del Admin sobre las tres Áreas
+- **WHEN** `DELETE /areas/{T}`, como `mobeats_app` bajo RLS
+- **THEN** HTTP 204, y de `level_area_access` desaparecen **exactamente** los tres primeros accesos y
+  las 3 filas del Admin sobre `T`
+- **AND** siguen existiendo los accesos de `M` hacia `F` y hacia `M`, y las 6 filas del Admin sobre
+  `M` y `F`
+- _Verificación pytest (integración):_
+  `test_delete_areas_deletes_the_level_grants_of_its_levels_and_those_targeting_it`
+  (`test_areas_write_surface.py`)
+
+#### Scenario: con accesos y un eje que sigue bloqueando, gana el eje y no se borra ningún acceso
+
+- **GIVEN** un Área con un acceso propio, un acceso de otra Área que la apunta y un usuario asignado
+- **WHEN** `DELETE /areas/{id}`
+- **THEN** HTTP 409 con `code="usuario_asignado"`, y el conjunto de filas de `level_area_access` de
+  la organización es idéntico al de antes
+- _Verificación pytest (integración):_
+  `test_delete_areas_with_grants_is_still_blocked_by_a_remaining_axis_and_keeps_them`
+  (`test_areas_write_surface.py`)
+
 #### Scenario: un Área con subáreas sin usuarios se borra junto con ellas
 
 - **GIVEN** un Área sin uso con dos subáreas y ningún usuario apuntando a ellas
@@ -1563,13 +1608,11 @@ terminaba en 500— y sin red de seguridad: contenido, sync o conversaciones ter
 
 #### Scenario: cada eje bloquea con su propio code y no borra nada
 
-- **GIVEN** un Área cuyo único vínculo es el del eje `E` de la tabla (uno por caso, los ocho)
+- **GIVEN** un Área cuyo único vínculo es el del eje `E` de la tabla (uno por caso, los seis)
 - **WHEN** `DELETE /areas/{id}`
 - **THEN** HTTP 409 con `code = E`, y el Área, sus carpetas, sus Niveles y sus subáreas siguen existiendo
-- _Verificación pytest (integración, uno por eje):_ `test_delete_areas_blocked_by_assigned_user`,
-  `test_delete_areas_blocked_by_own_grant`, `test_delete_areas_blocked_by_cross_area_grant`
-  (EXISTENTES), `test_delete_areas_blocked_by_own_level_granted_to_another_area`
-  (EXISTENTE, `acceso_propio`), `test_delete_areas_blocked_by_a_subarea_with_users`,
+- _Verificación pytest (integración, uno por eje):_ `test_delete_areas_blocked_by_assigned_user`
+  (EXISTENTE), `test_delete_areas_blocked_by_a_subarea_with_users`,
   `test_delete_areas_blocked_by_a_linked_drive_folder`, `test_delete_areas_blocked_by_documents_even_soft_deleted`,
   `test_delete_areas_blocked_by_sync_state_or_history`, `test_delete_areas_blocked_by_an_own_conversation_in_its_folder`,
   `test_delete_areas_blocked_by_an_area_scoped_conversation`
@@ -1604,8 +1647,11 @@ terminaba en 500— y sin red de seguridad: contenido, sync o conversaciones ter
 - **WHEN** `DELETE /areas/{id}` a través de la app con sus handlers registrados
 - **THEN** HTTP 409, `type="https://mobeats.io/problems/area-in-use"`, `code` en el conjunto cerrado
 - **AND** el cuerpo no contiene ningún número ni ningún id
+- **AND** el conjunto cerrado tiene siete valores, en el orden de la tabla más `en_uso`, sin
+  `acceso_propio` ni `acceso_cruzado`
 - _Verificación pytest:_ `test_area_in_use_error_maps_to_409_with_its_type_and_code`
-  (`tests/unit/test_rfc7807_handlers.py`; quitar el registro del handler MUST ponerlo en rojo)
+  (`tests/unit/test_rfc7807_handlers.py`; quitar el registro del handler MUST ponerlo en rojo) y
+  `test_area_in_use_priority_lists_the_six_axes_in_spec_order` (`tests/unit/services/test_area_deletion.py`)
 
 #### Scenario: las filas del Área quedan bloqueadas antes de evaluar los ejes
 
@@ -1691,7 +1737,7 @@ por ese motivo (a diferencia de `DELETE /areas`, acá no hay grant que perder).
 - **GIVEN** un administrador sin `crear_editar_subareas`
 - **WHEN** `POST`/`PATCH`/`DELETE` sobre Sub-áreas
 - **THEN** HTTP 403 en los tres casos
-- _Verificación pytest:_ `test_subareas_crud_without_permission_returns_403` — **a crear**
+- _Verificación pytest:_ `test_subareas_crud_without_permission_returns_403`
   (parametrizado sobre los 3 verbos)
 
 ### Requirement: put-carpetas-vincula-o-cambia-el-link-de-drive
@@ -2156,21 +2202,21 @@ el endpoint MUST seguir validando y persistiendo el vínculo, y la carpeta MUST 
 - **GIVEN** un `drive_link` legible por la service account sobre una carpeta sin vincular
 - **WHEN** `PUT /areas/{id}/folders/C/link` responde 200
 - **THEN** existe exactamente un job de sincronización inicial encolado para esa carpeta
-- _Verificación pytest:_ `test_put_folder_link_enqueues_the_initial_sync_on_success` — **a crear**
+- _Verificación pytest:_ `test_put_folder_link_enqueues_the_initial_sync_on_success`
 
 #### Scenario: un link inaccesible no encola ningún job
 
 - **GIVEN** un `drive_link` que la service account no puede leer
 - **WHEN** `PUT /areas/{id}/folders/C/link` responde con error
 - **THEN** la cantidad de jobs de sincronización encolados es **cero**
-- _Verificación pytest:_ `test_put_folder_link_enqueues_nothing_when_validation_fails` — **a crear**
+- _Verificación pytest:_ `test_put_folder_link_enqueues_nothing_when_validation_fails`
 
 #### Scenario: el job nunca observa la carpeta sin identidad resuelta
 
 - **GIVEN** un vínculo exitoso cuyo job de sincronización inicial arranca inmediatamente
 - **WHEN** el job lee la carpeta que lo originó
 - **THEN** encuentra `driveId` y `folderId` no nulos
-- _Verificación pytest:_ `test_initial_sync_job_never_sees_the_folder_without_resolved_identity` — **a crear**
+- _Verificación pytest:_ `test_initial_sync_job_never_sees_the_folder_without_resolved_identity`
 
 #### Scenario: re-vincular con el mismo link vuelve a encolar y no reingesta nada
 
@@ -2178,14 +2224,14 @@ el endpoint MUST seguir validando y persistiendo el vínculo, y la carpeta MUST 
 - **WHEN** `PUT /areas/{id}/folders/C/link` con el mismo link responde 200
 - **THEN** se encola una sincronización inicial nueva
 - **AND** al ejecutarse no reingesta ninguna fuente ni soft-deletea ningún chunk
-- _Verificación pytest:_ `test_relinking_the_same_folder_enqueues_again_without_reingesting` — **a crear**
+- _Verificación pytest:_ `test_relinking_the_same_folder_enqueues_again_without_reingesting`
 
 #### Scenario: re-vincular a otra carpeta no borra lo ingerido de la anterior
 
 - **GIVEN** una carpeta vinculada con fuentes ya ingeridas
 - **WHEN** se la re-vincula a un link que resuelve a otra `folderId` y el job corre
 - **THEN** las fuentes de la carpeta anterior siguen existiendo con sus chunks consultables
-- _Verificación pytest:_ `test_relinking_to_a_different_folder_keeps_the_previously_ingested_content` — **a crear**
+- _Verificación pytest:_ `test_relinking_to_a_different_folder_keeps_the_previously_ingested_content`
 
 #### Scenario: un fallo al encolar no revierte el vínculo
 
@@ -2193,7 +2239,7 @@ el endpoint MUST seguir validando y persistiendo el vínculo, y la carpeta MUST 
 - **WHEN** `PUT /areas/{id}/folders/C/link` con un link válido
 - **THEN** la respuesta es 200 y la carpeta queda vinculada con su identidad resuelta
 - **AND** su estado de sincronización es **pendiente**
-- _Verificación pytest:_ `test_put_folder_link_keeps_the_link_when_enqueueing_fails` — **a crear**
+- _Verificación pytest:_ `test_put_folder_link_keeps_the_link_when_enqueueing_fails`
 
 ### Requirement: el-listado-de-fuentes-expone-estado-de-sync-y-ruta-relativa
 
@@ -2216,14 +2262,14 @@ control de "sincronizar ahora" pertenece al nivel de carpeta y queda fuera de al
 - **WHEN** `GET /collections/{collection_id}/sources`
 - **THEN** cada ítem trae un estado de sync perteneciente al conjunto cerrado
 - **AND** la fuente manual reporta el valor "no sincronizada", no `null`
-- _Verificación pytest:_ `test_list_sources_reports_a_closed_set_sync_status_for_every_source` — **a crear**
+- _Verificación pytest:_ `test_list_sources_reports_a_closed_set_sync_status_for_every_source`
 
 #### Scenario: la respuesta no filtra diagnóstico ni configuración de la credencial
 
 - **GIVEN** una fuente de Drive en estado de error con diagnóstico crudo almacenado
 - **WHEN** `GET /collections/{collection_id}/sources`
 - **THEN** el cuerpo no contiene el diagnóstico crudo ni el email de la service account ni ningún valor de configuración de la credencial
-- _Verificación pytest:_ `test_list_sources_never_leaks_drive_diagnostics_or_credential_config` — **a crear**
+- _Verificación pytest:_ `test_list_sources_never_leaks_drive_diagnostics_or_credential_config`
 
 #### Scenario: no existe endpoint de disparo de sync
 
@@ -2330,7 +2376,7 @@ service account, con el mismo criterio que el listado de fuentes.
 - **GIVEN** un sujeto Área+Nivel con la colección pedida en su conjunto resuelto
 - **WHEN** llama al endpoint, con y sin `unattributed=true`
 - **THEN** responde 403 las dos veces
-- _Verificación pytest:_ `test_the_unattributed_bucket_is_refused_to_a_member` — **a crear**
+- _Verificación pytest:_ `test_the_unattributed_bucket_is_refused_to_a_member`
 
 #### Scenario: el filtro por archivo devuelve sólo la historia de ese archivo
 
@@ -2432,7 +2478,7 @@ guardrail de rutas protegidas.
   plataforma concedidos, incluido `gestionar_fuentes_propias`
 - **WHEN** llama a cada una de las seis rutas de la tabla
 - **THEN** las seis responden 403 en `application/problem+json`
-- _Verificación pytest:_ `test_a_member_is_refused_on_every_sources_and_drive_sync_route` — **a crear**
+- _Verificación pytest:_ `test_a_member_is_refused_on_every_sources_and_drive_sync_route`
   (parametrizado sobre las seis; con los 5 permisos concedidos, porque sin ellos el test no distingue
   el gate de sujeto del gate de permiso)
 
@@ -2441,7 +2487,7 @@ guardrail de rutas protegidas.
 - **GIVEN** el sujeto Admin con la colección en su conjunto resuelto
 - **WHEN** lista fuentes, pide `/formats`, sube un archivo `manual` y pide la bitácora
 - **THEN** responde 200, 200, 201 y 200
-- _Verificación pytest:_ `test_the_admin_subject_reaches_every_sources_and_drive_sync_route` — **a crear**
+- _Verificación pytest:_ `test_the_admin_subject_reaches_every_sources_and_drive_sync_route`
   (la subida es el caso que hoy da 403 al Admin: nunca ejerce claves de plataforma,
   `access_resolution.py:295-296`)
 
@@ -2451,14 +2497,14 @@ guardrail de rutas protegidas.
   una sin sensibilidad)
 - **WHEN** llama a `GET /collections/{id}/sources`
 - **THEN** responde 403
-- _Verificación pytest:_ `test_the_admin_subject_is_refused_on_a_collection_outside_its_resolved_set` — **a crear**
+- _Verificación pytest:_ `test_the_admin_subject_is_refused_on_a_collection_outside_its_resolved_set`
 
 #### Scenario: el bucket sin colección ya no se le entrega a un Miembro
 
 - **GIVEN** un sujeto Área+Nivel con una colección en su alcance, y eventos sin colección en su org
 - **WHEN** pide la bitácora con `unattributed=true`
 - **THEN** responde 403 y no recibe ningún evento
-- _Verificación pytest:_ `test_the_unattributed_bucket_is_refused_to_a_member` — **a crear**
+- _Verificación pytest:_ `test_the_unattributed_bucket_is_refused_to_a_member`
 
 #### Scenario: ninguna ruta de las dos superficies queda sin el control de sujeto Admin
 
@@ -2466,7 +2512,7 @@ guardrail de rutas protegidas.
   `/collections/{collection_id}/drive-sync-events`
 - **WHEN** se inspecciona su dependencia de autorización
 - **THEN** todas usan el control de sujeto Admin, y ninguna usa `require()`
-- _Verificación pytest:_ `test_every_sources_and_drive_sync_route_requires_the_admin_subject` — **a crear**
+- _Verificación pytest:_ `test_every_sources_and_drive_sync_route_requires_the_admin_subject`
   (guard estructural; MUST llevar aserción anti-vacuidad —que encuentra al menos las seis rutas—,
   porque un filtro de ruta que no matchea nada pasa siempre)
 
