@@ -13,9 +13,15 @@ Both assert something a double would simply be told:
   sends back over the wire.
 - **5.3** is the important one. The collection scope has TWO independent
   mechanisms and a test that exercises only one leaves the other's mutant alive:
-  ``require()`` decides whether the caller may ask about that collection, and
-  the ``WHERE collection_id = :collection_id`` decides what comes back. A double
-  would answer whatever it was handed, so the ``WHERE`` mutant would survive.
+  the authorization dependency (today ``require_admin_subject_many()``) decides
+  whether the caller may ask about those collections, and the per-branch
+  predicate of the listing decides what comes back. A double would answer
+  whatever it was handed, so the predicate mutant would survive.
+
+Since bitacora-seleccion-multiple the route is ``GET /drive-sync-events`` with
+the selection as a repeated ``collection_id`` query parameter (D1). The tests of
+one collection below were reapointed WITHOUT touching their assertions: with one
+collection the pages are the ones the retired route answered.
 
 TWO COLLECTIONS OF THE **SAME** ORG, AND THAT IS THE WHOLE POINT
 ------------------------------------------------------------------
@@ -40,7 +46,7 @@ Strict TDD: written BEFORE ``api/routers/drive_sync_events.py`` was registered
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -195,7 +201,7 @@ def _event(collection_id: str, run_id: str, file_id: str) -> DriveSyncEvent:
 
 
 class _ScopedReader:
-    """Identity resolution without Postgres identity, scoped to ONE collection.
+    """Identity resolution without Postgres identity, scoped to the given collections.
 
     Overriding the resolver is not a shortcut: ``get_current_claims`` otherwise
     builds ``PostgresIdentityAdapter`` from the PRODUCTION settings DSN, so every
@@ -204,9 +210,9 @@ class _ScopedReader:
     scope of the listing.
     """
 
-    def __init__(self, *, user_id: str, collection_id: str) -> None:
+    def __init__(self, *, user_id: str, collection_ids: tuple[str, ...]) -> None:
         self._user_id = user_id
-        self._collection_id = collection_id
+        self._collection_ids = collection_ids
 
     def _identity(self) -> ResolvedIdentity:
         return ResolvedIdentity(
@@ -218,7 +224,7 @@ class _ScopedReader:
             # The Admin subject: the sources listing and the sync log are
             # Admin-only (admin-acceso-completo-y-shell, api-endpoints
             # §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin).
-            access=AccessProfile(is_admin=True, collection_ids=(self._collection_id,)),
+            access=AccessProfile(is_admin=True, collection_ids=self._collection_ids),
         )
 
     async def resolve(
@@ -232,14 +238,15 @@ class _ScopedReader:
         return self._identity()
 
 
-def _make_client(app_engine: AsyncEngine, *, scoped_to: str) -> TestClient:
+def _make_client(app_engine: AsyncEngine, *, scoped_to: str | Sequence[str]) -> TestClient:
     from mobeats_kb.api.main import app
 
+    scope = (scoped_to,) if isinstance(scoped_to, str) else tuple(scoped_to)
     user_id = str(uuid.uuid4())
-    claims = make_claims(ORG, (scoped_to,), sub=user_id)
+    claims = make_claims(ORG, scope, sub=user_id)
     app.dependency_overrides[get_auth_port] = lambda: make_auth_override(claims)
     app.dependency_overrides[get_identity_resolver] = lambda: _ScopedReader(
-        user_id=user_id, collection_id=scoped_to
+        user_id=user_id, collection_ids=scope
     )
     app.dependency_overrides[get_rbac_service] = lambda: RbacService()
     app.dependency_overrides[get_drive_sync_event_log] = lambda: (
@@ -254,8 +261,12 @@ def _cleanup() -> None:
     app.dependency_overrides.clear()
 
 
-def _path(collection_id: str) -> str:
-    return f"/collections/{collection_id}/drive-sync-events"
+_PATH = "/drive-sync-events"
+
+
+def _params(*collection_ids: str, **extra: Any) -> list[tuple[str, Any]]:
+    """The selection as a REPEATED query parameter, then the rest of the query."""
+    return [("collection_id", c) for c in collection_ids] + list(extra.items())
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +291,7 @@ async def test_list_drive_sync_events_returns_the_first_keyset_page(
 
     client = _make_client(app_engine, scoped_to=collection_id)
     try:
-        first = client.get(_path(collection_id), params={"limit": 2}, headers=_BEARER)
+        first = client.get(_PATH, params=_params(collection_id, limit=2), headers=_BEARER)
         assert first.status_code == 200, first.text
         page = first.json()
         assert len(page["events"]) == 2, page
@@ -288,8 +299,8 @@ async def test_list_drive_sync_events_returns_the_first_keyset_page(
         assert {event["code"] for event in page["events"]} == {"dispatched"}
 
         second = client.get(
-            _path(collection_id),
-            params={"limit": 2, "before": page["next_cursor"]},
+            _PATH,
+            params=_params(collection_id, limit=2, before=page["next_cursor"]),
             headers=_BEARER,
         )
         assert second.status_code == 200, second.text
@@ -326,8 +337,8 @@ async def test_drive_sync_events_are_scoped_to_the_callers_collection(
       collection and the neighbour's events MUST NOT be in the answer. Without
       the predicate both collections come back, because RLS only bounds the org;
     - **the authorization dependency**: asking about the neighbour's collection
-      MUST be 403. With ``require()`` swapped for plain authentication the
-      request succeeds and returns the neighbour's events.
+      MUST be 403. With ``require_admin_subject_many()`` swapped for plain
+      authentication the request succeeds and returns the neighbour's events.
     """
     mine = await _seed_collection(pg_container, "Mia")
     neighbour = await _seed_collection(pg_container, "Del vecino")
@@ -342,7 +353,7 @@ async def test_drive_sync_events_are_scoped_to_the_callers_collection(
 
     client = _make_client(app_engine, scoped_to=mine)
     try:
-        allowed = client.get(_path(mine), headers=_BEARER)
+        allowed = client.get(_PATH, params=_params(mine), headers=_BEARER)
         assert allowed.status_code == 200, allowed.text
         events = allowed.json()["events"]
 
@@ -355,9 +366,111 @@ async def test_drive_sync_events_are_scoped_to_the_callers_collection(
             "the neighbour's event crossed the collection boundary"
         )
 
-        refused = client.get(_path(neighbour), headers=_BEARER)
+        refused = client.get(_PATH, params=_params(neighbour), headers=_BEARER)
         assert refused.status_code == 403, refused.text
         assert "ajeno-1" not in refused.text
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# bitacora-seleccion-multiple — the selection over HTTP and the real adapter
+# ---------------------------------------------------------------------------
+
+
+async def test_a_foreign_collection_id_in_the_list_returns_403_without_events(
+    pg_container: PostgresEndpoint,
+    app_engine: AsyncEngine,
+    writer: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """spec api-endpoints, scenario "un id ajeno en la lista es 403, no un recorte".
+
+    The Admin asks for its own collection AND a neighbour's, of the SAME org.
+    The answer is 403 and carries NO event, not even of its own collection: a
+    silent intersection would return ``mio-1`` and report success. Also with
+    ``unattributed=true``, whose query does not read the selection but whose
+    selection is still authorized in full. The control request, its own
+    collection alone, is 200 with its event -- so the 403 is the foreign id.
+    """
+    mine = await _seed_collection(pg_container, "Mia, en la seleccion")
+    neighbour = await _seed_collection(pg_container, "Del vecino, en la seleccion")
+    run_id = str(uuid.uuid4())
+    await writer.emit([_event(mine, run_id, "mio-1"), _event(neighbour, run_id, "ajeno-1")])
+
+    client = _make_client(app_engine, scoped_to=mine)
+    try:
+        control = client.get(_PATH, params=_params(mine), headers=_BEARER)
+        assert control.status_code == 200, control.text
+        assert [event["file_id"] for event in control.json()["events"]] == ["mio-1"]
+
+        for query in (_params(mine, neighbour), _params(neighbour, mine)):
+            for extra in ((), (("unattributed", "true"),)):
+                refused = client.get(_PATH, params=[*query, *extra], headers=_BEARER)
+                assert refused.status_code == 403, (query, extra, refused.text)
+                assert "mio-1" not in refused.text, "a silent intersection leaked the rest"
+                assert "ajeno-1" not in refused.text
+
+        empty = client.get(_PATH, headers=_BEARER)
+        assert empty.status_code == 403, f"an empty selection is 403, not 422: {empty.text}"
+    finally:
+        _cleanup()
+
+
+async def test_a_repeated_collection_id_returns_each_event_once(
+    pg_container: PostgresEndpoint,
+    app_engine: AsyncEngine,
+    writer: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """spec api-endpoints, scenario "un id repetido devuelve cada evento una vez".
+
+    Against the REAL adapter, because that is where the mutant lives: the
+    adapter does not deduplicate, so a handler that passed the raw query
+    (``[a, a]``) instead of the authorized set would list each event of ``a``
+    once per repetition. Two collections, one of them repeated and interleaved,
+    so the merged sequence is also checked for order.
+    """
+    first = await _seed_collection(pg_container, "Repetida")
+    second = await _seed_collection(pg_container, "Acompanante")
+    run_id = str(uuid.uuid4())
+    await writer.emit([_event(first, run_id, "rep-1"), _event(first, run_id, "rep-2")])
+    await writer.emit([_event(second, run_id, "otra-1")])
+
+    client = _make_client(app_engine, scoped_to=(first, second))
+    try:
+        response = client.get(_PATH, params=_params(first, second, first, first), headers=_BEARER)
+        assert response.status_code == 200, response.text
+        events = response.json()["events"]
+    finally:
+        _cleanup()
+
+    seen = [event["file_id"] for event in events]
+    assert sorted(seen) == ["otra-1", "rep-1", "rep-2"], seen
+    assert len(set(seen)) == len(seen), f"a repeated id listed an event twice: {seen}"
+    stamps = [event["occurred_at"] for event in events]
+    assert stamps == sorted(stamps, reverse=True), "one sequence, newest first"
+
+
+async def test_more_than_fifty_ids_are_422_only_after_the_selection_is_authorized(
+    pg_container: PostgresEndpoint,
+    app_engine: AsyncEngine,
+    writer: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """D3 over the real stack: 51 authorized ids -> 422; 50 -> 200; 51 foreign -> 403."""
+    del writer
+    mine = await _seed_collection(pg_container, "Tope")
+    foreign = await _seed_collection(pg_container, "Tope ajeno")
+
+    client = _make_client(app_engine, scoped_to=mine)
+    try:
+        over = client.get(_PATH, params=_params(*[mine] * 51), headers=_BEARER)
+        assert over.status_code == 422, over.text
+        assert "collection_id" in over.text
+
+        at_ceiling = client.get(_PATH, params=_params(*[mine] * 50), headers=_BEARER)
+        assert at_ceiling.status_code == 200, at_ceiling.text
+
+        foreign_over = client.get(_PATH, params=_params(*[foreign] * 51), headers=_BEARER)
+        assert foreign_over.status_code == 403, foreign_over.text
     finally:
         _cleanup()
 
@@ -408,7 +521,7 @@ async def test_the_wire_carries_each_file_name_and_the_sync_schedule(
 
     client = _make_client(app_engine, scoped_to=collection_id)
     try:
-        response = client.get(_path(collection_id), headers=_BEARER)
+        response = client.get(_PATH, params=_params(collection_id), headers=_BEARER)
         assert response.status_code == 200, response.text
         body = response.json()
     finally:
