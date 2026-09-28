@@ -6,7 +6,7 @@
 |---|---|---|
 | 1 — Multi-collection listing (L1–L4) | 1.1–1.7 | **done** (batch 1) |
 | 2 — Authorization, route and guards (A1–A4) | 2.1–2.9 | **done** (batch 2) |
-| 3 — Frontend (F1–F4) | 3.1–3.4 | pending |
+| 3 — Frontend (F1–F4) | 3.1–3.4 | **done** (batch 3) |
 | 4 — Gates, full suite, mutation | 4.1–4.6 | pending |
 
 Environment: `docker version` → server `28.1.1`. Every backend command below ran from
@@ -228,3 +228,122 @@ delta at archive) and `drive-sync-event-log:802` (a historical note about the `n
 - 401 no/invalid token. 403 (problem+json, generic detail) for an empty list, a blank id, an id
   outside the caller's resolved set, a non-Admin subject or an empty `sub`. 422 for more than 50
   ids, `limit` out of range or a cursor that does not decode — always decided AFTER the 403s.
+
+---
+
+# Cluster 3 — Frontend (F1–F4)
+
+Every vitest run below: `npx vitest run --maxWorkers=2 --reporter=json` from `apps/frontend`
+(cwd `C:/…`, uppercase), **concrete files only**, output to a file, `rc` read directly (no pipe),
+and a file counted as executed only when it reported ≥1 assertion. `$GUARDS` here = the ten
+transversal guards of the brief: `token-ledger`, `token-contrast`, `tokens`,
+`no-light-mode-tokens`, `no-hardcoded-colors`, `no-viewport-height-in-app-shell-pages`,
+`no-app-shell-page-gutter`, `native-control-themed-background`, `admin-screens-subject-gate`,
+`text-field`. `$SOURCES` = `sources-page`, `SourcesFilterBar`, `CollectionMultiSelector`,
+`sourcesSelection`, `sourcesSelectionStore`.
+
+Safety net before any edit: `$GUARDS` + `$SOURCES` + `drive-sync-log-page`,
+`useDriveSyncEvents`, `DriveSyncEventsTable`, `DriveSyncEventsTableSection`, `pagination` →
+**20/20 files with assertions, 206 passed**, rc 0.
+
+## Commits
+
+| Unit | Commit | Subject |
+|---|---|---|
+| F1 + F2 | `0ed2efe` | `feat(bitacora): selección neutra, store propio y hook multi` |
+| F3 | `5a62c7a` | `feat(bitacora): la columna Colección nombra la colección de cada fila` |
+| F4 | `9f1ac3c` | `feat(bitacora): selección múltiple de colecciones en Sincronización de documentos` |
+
+F1+F2 and F3 each leave the page on a **bridge** so every commit typechecks and stays green: after
+F2 the page passes `[queryCollectionId]` (or `[]`) to the hook, after F3 it passes the linked-only
+name map. F4 replaces both. The two URL assertions of the page tests
+(`/collections/col-2/drive-sync-events`) were reapointed to `collection_id=col-2` in the F2 commit
+for the same reason.
+
+## TDD Cycle Evidence
+
+| Task | RED (observed) | GREEN | TRIANGULATE / REFACTOR |
+|---|---|---|---|
+| 3.1 | New `tests/unit/lib/collectionSelection.test.ts` (2) and `tests/unit/stores/driveSyncLogSelectionStore.test.ts` (4). Run 1: 2 files failed at import (modules absent) — not accepted as RED. Fake-it skeleton (a COPY of the rules instead of a re-export; store with default `[]` and key `"todo"`). Run 2: **3 failed by assertion** — `expected [Function resolveSelectedCollectionIds] to be [Function …]` (a copy is not the same function), `expected [] to be 'all'`, `expected 'todo' to be 'mobeats_kb.drive_sync_log_collection_…'` | `lib/collectionSelection.ts` (the four rules MOVED, `CollectionSelection = "all" \| string[]`); `lib/sourcesSelection.ts` is now a re-export (`SourcesCollectionSelection = CollectionSelection`); `CollectionMultiSelector` imports the neutral type; `stores/driveSyncLogSelectionStore.ts` (own key, sessionStorage, default `"all"`, no `collectionStore` import). New files + `$SOURCES` → **7 files, 63 passed**, rc 0 | The `/sources` tests were not touched; the identity test is what forbids a copy |
+| 3.2 | `useDriveSyncEvents.test.ts`: `..._requests_the_multi_collection_keyset_page` (replaces `..._requests_the_collection_scoped_keyset_page`), `..._keys_the_same_set_the_same_way_in_any_order`, `..._is_disabled_without_a_collection` (empty and 51, plus exactly 50 DOES request, so a hard-coded `enabled: false` cannot pass); every other test moved to `collectionIds: [...]`. Run: **8 failed / 3 passed, all by assertion** (`expected false to be true` on `isSuccess`, key inequality) | Hook: `collectionIds`, ids sorted for URL and key, `collection_id` appended once per id, `GET /drive-sync-events?…`, `enabled: isRequestableSelection(ids)` (`0 < n ≤ DRIVE_SYNC_EVENTS_MAX_COLLECTIONS = 50`), no `placeholderData`. **11 passed**, rc 0. Route comments in `lib/pagination.ts`, `types/api.ts`, `pagination.test.ts` | `isRequestableSelection` is exported so the page's refresh guard and the hook's `enabled` read the same rule |
+| 3.3 | `test_drive_sync_log_collection_column_names_each_rows_own_collection` (A, B named; C falls back to its id). Run: **2 failed by assertion** — the new test (`expected '' to be 'Tienda Nube'`) and `…_renders_the_moment_in_utc_and_the_file_of_each_row` (prop renamed, name missing) | `collectionName: string` → `collectionNames: Record<string, string>` in both components; the cell renders `collectionNames[event.collection_id] ?? event.collection_id`; `null` keeps its text. **19 passed**, rc 0 | Column-2 comment and the `DriveSyncEventsTable.tsx:13` route comment rewritten |
+| 3.4 | Page test file rebuilt by line index (header, the store-based `beforeEach`, helpers `rememberSelection`/`requestedIds`/`toggleOption`). Run: **18 failed / 14 passed, all by assertion or missing role** (no multi-selector trigger, `expected ['col-2'] to deeply equal ['col-1','col-2']` — the page was reading the chat store, `not to match …collectionStore`, `not to match /en esta página/`, missing `status`, missing `drive-sync-log-state`, requests made with an empty selection) | Page rewritten: `CollectionMultiSelector` over the linked ids; names from the WHOLE resolved set; `useDriveSyncLogCollectionSelection` + `handleSelectionChange` (writes the store, empties the stack); drop notice derived in render (named / generic, `role="status"`, never writes the store); refresh guard in the control (`disabled` + early return) on the RESOLVED selection; empty / over-cap / loading / none-linked / failed states; run header without the page count for 2+; subtitle one / all / N; docstring. **32 passed**, rc 0 | Probe (not the cluster-4 round): `placeholderData: keepPreviousData` added to the hook → **exactly** `test_drive_sync_log_never_paints_the_page_of_a_previous_selection` red (`expected [<tr>…] to have a length of +0 but got 2`); restored by `cp`, sha256 `a4e530d98205a93c` before and after |
+
+### Page tests: the six the brief listed, decided one by one (grep of each name in `openspec/specs/` first: **zero** citations for all six)
+
+| Test | Decision |
+|---|---|
+| `…_says_nothing_about_the_link_of_a_collection_it_does_not_know` | **Retired** → `test_drive_sync_log_drops_an_unknown_remembered_collection_with_a_generic_notice` (same claim under the new model: nothing is said about the carpeta of an unknown id) |
+| `…_still_explains_a_known_active_collection_without_a_folder` | **Retired** → `test_drive_sync_log_drops_a_remembered_collection_that_lost_its_folder_with_a_notice` |
+| `…_refresh_is_disabled_when_the_active_collection_is_not_linked` | **Rewritten** as `test_drive_sync_log_refresh_is_disabled_when_the_remembered_selection_resolves_to_nothing` (remembered ≠ requestable is the same divergence it guarded) |
+| `…_refresh_stays_enabled_when_the_active_collection_is_linked` | **Retired**: its anti-regression half is `test_drive_sync_log_refresh_button_refetches` (spec-cited), which clicks an enabled button and needs the request |
+| `…_does_not_claim_anything_about_the_link_while_collections_load` | **Kept, GIVEN rewritten** (remembered list with a droppable id; asserts no notice and no request) |
+| `…_keeps_loading_failed_and_unlinked_as_three_distinct_states` | **Kept, GIVEN rewritten** (no chat store); `statusText()` now reads `data-testid="drive-sync-log-state"` instead of "the last `<p>` of `<main>`", because the drop notice and the loading copy changed the paragraph count |
+
+Also retired: `test_drive_sync_log_explains_an_active_collection_without_a_linked_folder`, cited in
+the BASE spec (`drive-sync-event-log:875`) and marked RETIRED by this change's delta, replaced by
+the "lost its folder" test above.
+
+Created (scenarios of the delta): `…_defaults_to_all_linked_collections`,
+`…_selection_never_touches_the_chat_active_collection`,
+`…_page_does_not_import_the_chat_collection_store`,
+`…_never_paints_the_page_of_a_previous_selection`, `…_subtitle_names_one_says_all_or_counts`,
+`…_run_header_counts_page_events_only_for_a_single_collection`,
+`…_asks_to_narrow_a_selection_over_fifty_without_requesting`, the two drop tests,
+`…_drop_notice_waits_for_the_collections_and_stays_until_the_selection_changes`. Changed GIVEN:
+`…_without_a_collection_asks_for_one_…`, `…_renders_its_own_collection_selector_and_fetches_on_select`,
+`…_resets_the_cursor_stack_when_the_collection_changes`,
+`…_selector_offers_only_collections_with_a_linked_folder` (now opens the listbox; the shared
+sweep gained `CollectionMultiSelector.tsx`, anchor 4 → 5), `…_states_that_no_collection_has_a_linked_folder`,
+`…_refresh_never_requests_without_a_collection`, `…_says_nothing_about_the_schedule_without_a_response`,
+`…_announces_the_failure_to_read_the_collection_list`, and the member-denial test (its selector
+query now matches "Seleccionar colecciones").
+
+## Work Unit Evidence
+
+| Unit | Focused test command and exact result | Runtime harness | Rollback boundary |
+|---|---|---|---|
+| F1 + F2 | new files + `$GUARDS` + `$SOURCES` + the five drive-sync files → **22 files with assertions, 213 passed**, rc 0; `npm run typecheck` rc 0; `npm run lint` clean | N/A: jsdom, test `QueryClient` | Revert `0ed2efe` |
+| F3 | `$GUARDS` + the five drive-sync files → **15 files, 151 passed**, rc 0; typecheck rc 0 | N/A: jsdom | Revert `5a62c7a` |
+| F4 (cluster close) | new files + `$GUARDS` + `$SOURCES` + the five drive-sync files → **22 files with assertions, 217 passed**, rc 0; `npm run typecheck` rc 0; `npm run lint` → no warnings or errors | N/A: jsdom; the real backend contract is fixed by clusters 1–2 | Revert `9f1ac3c` |
+
+e2e: `grep -rli "drive-sync|sincronizaci|Seleccionar colecciones" tests/e2e` → **0 files**, so no
+Playwright spec is affected and none was run. `/sources` keeps its conduct: its five test files ran
+green in every run above, untouched.
+
+Sweeps, after the action and without `head`: the retired route
+(`collections/…/drive-sync-events`) in `apps/frontend` (ts/tsx, excluding `node_modules`,
+`coverage`, `.next`) → **0**; `collectionStore|activeCollection` in `drive-sync-log/page.tsx` → one
+line, the docstring sentence that says the page does not use it.
+
+## Deviations and findings (cluster 3)
+
+- **Loading copy is new**: with `GET /collections` pending the page now says "Cargando tus
+  colecciones…". Before, loading showed the "elegí una colección" prompt, which under the new
+  default `"all"` would ask to choose while "Todas" is already chosen. The spec does not fix the
+  loading text; it only forbids claims about the link while loading, which still holds.
+- **Empty-selection subtitle**: the spec lists one / all / N. With nothing resolved the page says
+  "…de las colecciones que elijas…" instead of "0 colecciones" (and never a `—`). With `"all"`
+  resolving to exactly one linked collection the subtitle names it (the "una colección resuelta"
+  clause is checked first, same order as the spec and D9).
+- **Drop notice with several ids**: one line per known dropped collection plus at most one generic
+  line for any number of unknown ids. The notice also shows when no collection is linked at all
+  (both statements are true and the spec requires the notice whenever a remembered list has
+  dropped ids).
+- **Refresh guard is double**: `disabled` AND an early return in the handler, both on
+  `isRequestableSelection(selectedIds)` — the same predicate the hook uses for `enabled`.
+- **Pre-existing, not fixed (out of scope)**: while a new selection loads, the table's own empty
+  row says "No hay eventos de sincronización para mostrar" (no `placeholderData` makes `events`
+  empty during the fetch). This was already true for the first load and for every filter/page
+  change; it is now also visible on every selection change. It is a claim about data during a load,
+  the same family the spec forbids for the empty selection. Candidate for a follow-up.
+- **Contradiction with `tasks.md` §F1 command**: the listed runner filter
+  `npm run test -- collectionSelection sourcesSelection driveSyncLogSelectionStore
+  CollectionMultiSelector sources-page $GUARDS` names a `collectionSelection` test file the task
+  does not ask to create; it was created (`tests/unit/lib/collectionSelection.test.ts`) because the
+  re-export needs an identity assertion, otherwise a copy of the rules passes every `/sources` test.
+- **Contradiction with `tasks.md` §F3**: F3 has no commit subject in the task list, and the brief
+  asks for commits per unit; it got its own commit (`5a62c7a`).
+- **Prettier is not a gate** and the touched CRLF files were already non-conforming at HEAD
+  (`prettier --check` on HEAD's `useDriveSyncEvents.ts` warns too); line endings were preserved
+  per file (CRLF where CRLF, the new store in LF like `sourcesSelectionStore.ts`).

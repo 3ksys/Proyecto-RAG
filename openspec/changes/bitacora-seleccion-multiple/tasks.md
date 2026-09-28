@@ -186,23 +186,23 @@ Regla de ~5 min en foreground. **Checkpoint del orquestador al cerrar.** Spec: `
 Regla de ~5 min en foreground. **Checkpoint del orquestador al cerrar.** Spec: `drive-sync-event-log`
 (los seis MODIFIED).
 
-- [ ] 3.1 **F1** RED→GREEN: `lib/collectionSelection.ts` (`CollectionSelection = "all" | string[]` y las
+- [x] 3.1 **F1** RED→GREEN: `lib/collectionSelection.ts` (`CollectionSelection = "all" | string[]` y las
       cuatro reglas puras, **movidas**); `lib/sourcesSelection.ts` queda como re-export
       (`SourcesCollectionSelection = CollectionSelection`), así `sourcesSelection.test.ts` y las citas de
       `sources-management` siguen valiendo sin tocarse; `CollectionMultiSelector.tsx:54` con el tipo
       neutro; `stores/driveSyncLogSelectionStore.ts` (clave `mobeats_kb.drive_sync_log_collection_selection`,
       `sessionStorage`, default `"all"`, **sin** importar `collectionStore`):
       `test_drive_sync_log_selection_defaults_to_all`, `test_drive_sync_log_selection_persists_in_session_storage_under_its_own_key`.
-- [ ] 3.2 **F2** RED→GREEN `useDriveSyncEvents({ collectionIds, ... })`: ids ordenados para URL y clave;
+- [x] 3.2 **F2** RED→GREEN `useDriveSyncEvents({ collectionIds, ... })`: ids ordenados para URL y clave;
       `enabled` con `0 < n ≤ 50` (constante repetida junto a `DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE`);
       **sin `placeholderData`**: `test_use_drive_sync_events_requests_the_multi_collection_keyset_page`
       (reemplaza a `..._requests_the_collection_scoped_keyset_page`),
       `test_use_drive_sync_events_keys_the_same_set_the_same_way_in_any_order`,
       `test_use_drive_sync_events_is_disabled_without_a_collection` (vacía y 51). Comentarios de
       `lib/pagination.ts` y `types/api.ts`. *Commit*: `feat(bitacora): selección neutra, store propio y hook multi`
-- [ ] 3.3 **F3** RED→GREEN `DriveSyncEventsTable`/`...Section`: `collectionName` → `collectionNames:
+- [x] 3.3 **F3** RED→GREEN `DriveSyncEventsTable`/`...Section`: `collectionName` → `collectionNames:
       Record<string, string>`, caída al id: `test_drive_sync_log_collection_column_names_each_rows_own_collection`.
-- [ ] 3.4 **F4** RED→GREEN `app/(app)/drive-sync-log/page.tsx`: `CollectionMultiSelector` sobre las
+- [x] 3.4 **F4** RED→GREEN `app/(app)/drive-sync-log/page.tsx`: `CollectionMultiSelector` sobre las
       vinculadas; sin `collectionStore` (lectura ni escritura, hoy `:6` y `:261`); mapa de nombres con
       **todo** el conjunto resuelto; aviso `role="status"` en sus dos variantes, que no escribe el store al
       renderizar; `handleSelectionChange` escribe el store y vacía la pila; mensajes de selección vacía y
