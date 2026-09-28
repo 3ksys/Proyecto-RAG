@@ -343,36 +343,25 @@ _AREA_IN_USE_PREDICATES: dict[AreaInUseCode, str] = {
         "EXISTS (SELECT 1 FROM users u JOIN area_levels lv ON lv.id = u.level_id "
         "WHERE lv.area_id = :area_id)"
     ),
-    # Eje 2: una fila de level_area_access cuyo SUJETO es un Nivel de esta Area
-    # (sea hacia si misma o hacia otra Area).
-    AreaInUseCode.ACCESO_PROPIO: (
-        "EXISTS (SELECT 1 FROM level_area_access laa "
-        "JOIN area_levels lv ON lv.id = laa.subject_level_id WHERE lv.area_id = :area_id)"
-    ),
-    # Eje 3: una fila cuyo DESTINO es esta Area con sujeto un Nivel de OTRA Area.
-    # Las filas del sujeto Admin no son un eje: nacen y mueren con el Area.
-    AreaInUseCode.ACCESO_CRUZADO: (
-        "EXISTS (SELECT 1 FROM level_area_access laa "
-        "WHERE laa.area_id = :area_id AND laa.subject_kind = 'level' "
-        "AND laa.subject_level_id NOT IN (SELECT id FROM area_levels WHERE area_id = :area_id))"
-    ),
-    # Eje 4: un usuario tiene como subarea una subarea de esta Area.
+    # Los grants de `level_area_access` NO son un eje (areas-accesos-no-bloquean-
+    # borrado): son configuracion, no contenido, y se borran con el Area.
+    # Eje 2: un usuario tiene como subarea una subarea de esta Area.
     AreaInUseCode.SUBAREA_CON_USUARIOS: (
         "EXISTS (SELECT 1 FROM users u JOIN subareas s ON s.id = u.subarea_id "
         "WHERE s.area_id = :area_id)"
     ),
-    # Eje 5: una carpeta con link guardado, VERIFICADO O NO. Mas amplio que
+    # Eje 3: una carpeta con link guardado, VERIFICADO O NO. Mas amplio que
     # `folders_linked_count` a proposito: un link degradado tambien bloquea.
     AreaInUseCode.CARPETA_DRIVE: (
         "EXISTS (SELECT 1 FROM collections c WHERE c.area_id = :area_id "
         "AND c.sensitivity IS NOT NULL AND c.drive_link IS NOT NULL)"
     ),
-    # Eje 6: documentos, SIN filtrar `deleted_at`: un borrado logico sigue
+    # Eje 4: documentos, SIN filtrar `deleted_at`: un borrado logico sigue
     # referenciando la carpeta y no existe ruta de purga.
     AreaInUseCode.DOCUMENTOS: (
         "EXISTS (SELECT 1 FROM sources s WHERE s.collection_id IN (SELECT id FROM area_folders))"
     ),
-    # Eje 7: estado o historial de sincronizacion, incluida la carpeta de ORIGEN
+    # Eje 5: estado o historial de sincronizacion, incluida la carpeta de ORIGEN
     # de un documento suspendido (`suspended_from_collection_id`).
     AreaInUseCode.SINCRONIZACION: (
         "EXISTS (SELECT 1 FROM drive_folder_map m "
@@ -385,7 +374,7 @@ _AREA_IN_USE_PREDICATES: dict[AreaInUseCode, str] = {
         "OR EXISTS (SELECT 1 FROM drive_sync_file_events e "
         "WHERE e.collection_id IN (SELECT id FROM area_folders))"
     ),
-    # Eje 8: conversaciones que nombran una carpeta o tienen al Area como scope.
+    # Eje 6: conversaciones que nombran una carpeta o tienen al Area como scope.
     # Bajo RLS esta consulta ve SOLO las del llamante; las ajenas las atrapa la
     # FK en el DELETE (red de seguridad, `reason_for_violated_constraint`).
     AreaInUseCode.CONVERSACIONES: (
@@ -394,9 +383,9 @@ _AREA_IN_USE_PREDICATES: dict[AreaInUseCode, str] = {
     ),
 }
 
-#: UNA consulta para los ocho ejes: `CASE` evalua las ramas en orden y devuelve
+#: UNA consulta para los seis ejes: `CASE` evalua las ramas en orden y devuelve
 #: el primer `code` que aplica, o NULL si ninguno. `area_folders` son las 3
-#: carpetas fijas del Area, que usan los ejes 6-8.
+#: carpetas fijas del Area, que usan los ejes 4-6.
 #:
 #: El `noqa: S608` es por la composicion: todo lo interpolado son constantes de
 #: este modulo y valores de un `StrEnum` cerrado, nunca entrada del cliente; el
@@ -413,10 +402,21 @@ _DELETE_PLATFORM_GRANTS_FOR_AREA_LEVELS_SQL = text(
     "DELETE FROM platform_permission_grants "
     "WHERE subject_level_id IN (SELECT id FROM area_levels WHERE area_id = :area_id)"
 )
+#: Los grants cuyo SUJETO es un Nivel de esta Area, hacia si misma o hacia OTRA
+#: Area. Sin este DELETE, borrar `area_levels` viola la FK
+#: `level_area_access (subject_level_id, org_id) -> area_levels` y la red de
+#: seguridad lo convierte en un 409 `en_uso` que nadie puede resolver.
+_DELETE_LEVEL_ACCESS_OF_AREA_LEVELS_SQL = text(
+    "DELETE FROM level_area_access "
+    "WHERE subject_level_id IN (SELECT id FROM area_levels WHERE area_id = :area_id)"
+)
+#: Los grants cuyo DESTINO es esta Area, de CUALQUIER sujeto: el Admin y los
+#: Niveles de OTRAS Areas. Esto ultimo borra configuracion de otra Area (su
+#: acceso hacia la borrada), y es declarado: el dialogo de confirmacion lo avisa.
 _DELETE_LEVEL_ACCESS_TARGETING_AREA_SQL = text(
     "DELETE FROM level_area_access WHERE area_id = :area_id"
 )
-# Sin usuarios a esta altura: el eje 4 (`subarea_con_usuarios`) ya lo verifico
+# Sin usuarios a esta altura: el eje 2 (`subarea_con_usuarios`) ya lo verifico
 # con la subarea bloqueada. Antes de este DELETE, cualquier subarea terminaba
 # en 500 por la FK `subareas -> areas`.
 _DELETE_AREA_SUBAREAS_SQL = text("DELETE FROM subareas WHERE area_id = :area_id")
@@ -805,18 +805,21 @@ async def delete_area(
     """spec api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso.
 
     FAIL-CLOSED, NUNCA CASCADA A CONTENIDO (decision del usuario, 2026-09-25):
-    si el Area esta en uso por CUALQUIERA de los ocho ejes de
+    si el Area esta en uso por CUALQUIERA de los seis ejes de
     ``AREA_IN_USE_PRIORITY`` la respuesta es 409 con el ``code`` del primero que
     aplica, y NO se borra nada. Si ninguno aplica se borra, en la MISMA
     transaccion, el Area, sus 3 carpetas, sus 3 Niveles, los
-    ``platform_permission_grants`` de esos Niveles, los grants del Admin sobre
-    ella y sus subareas (sin usuarios a esta altura: el eje 4 lo garantiza).
+    ``platform_permission_grants`` de esos Niveles, TODA fila de
+    ``level_area_access`` cuyo sujeto es uno de esos Niveles o cuyo destino es
+    el Area (Admin y Niveles de otras Areas incluidos), y sus subareas (sin
+    usuarios a esta altura: el eje 2 lo garantiza). Los grants son
+    configuracion, no contenido (areas-accesos-no-bloquean-borrado, 2026-09-28).
 
     Tres capas, en este orden:
 
     1. ``FOR UPDATE`` sobre el Area, sus Niveles, sus subareas y sus carpetas,
        ANTES de evaluar: una escritura concurrente que crearia un vinculo espera.
-    2. UNA consulta evalua los ocho ejes (``_AREA_IN_USE_SQL``).
+    2. UNA consulta evalua los seis ejes (``_AREA_IN_USE_SQL``).
     3. RED DE SEGURIDAD: lo que la evaluacion no ve —las conversaciones de otro
        dueño, invisibles bajo RLS, o una FK que nadie previo— lo encuentra la
        integridad referencial en el ``DELETE``. El 23503 se traduce POR NOMBRE
@@ -848,6 +851,7 @@ async def delete_area(
                 raise AreaInUseError(AreaInUseCode(reason))
 
             await conn.execute(_DELETE_PLATFORM_GRANTS_FOR_AREA_LEVELS_SQL, params)
+            await conn.execute(_DELETE_LEVEL_ACCESS_OF_AREA_LEVELS_SQL, params)
             await conn.execute(_DELETE_LEVEL_ACCESS_TARGETING_AREA_SQL, params)
             await conn.execute(_DELETE_AREA_SUBAREAS_SQL, params)
             await conn.execute(_DELETE_AREA_LEVELS_SQL, params)

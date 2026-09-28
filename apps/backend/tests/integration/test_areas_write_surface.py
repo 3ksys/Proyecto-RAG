@@ -387,7 +387,8 @@ async def _insert_level_access(
     subject_level_id: str,
     area_id: str,
     sensitivity: str = "publico_interno",
-) -> None:
+) -> str:
+    grant_id = str(uuid.uuid4())
     async with owner_engine.begin() as conn:
         await conn.execute(
             sa.text(
@@ -396,13 +397,14 @@ async def _insert_level_access(
                 "VALUES (:id, :o, 'level', :lvl, :a, :s)"
             ),
             {
-                "id": str(uuid.uuid4()),
+                "id": grant_id,
                 "o": org_id,
                 "lvl": subject_level_id,
                 "a": area_id,
                 "s": sensitivity,
             },
         )
+    return grant_id
 
 
 async def _insert_user_with_level(owner_engine: AsyncEngine, *, org_id: str, level_id: str) -> str:
@@ -937,98 +939,129 @@ def test_delete_areas_blocked_by_assigned_user(
     assert created["id"] in {a["id"] for a in reread["areas"]}
 
 
-def test_delete_areas_blocked_by_own_grant(
-    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
-) -> None:
-    client = make_client((_MANAGE_AREAS, _ASSIGN_SUBJECT))
-    created = client.post("/areas", json={"name": "Con Grant Propio"}, headers=_BEARER).json()
-    level_id = created["levels"][0]["id"]
-    asyncio.run(
-        _insert_level_access(
-            owner_engine, org_id=seeded_org, subject_level_id=level_id, area_id=created["id"]
+async def _level_access_ids(owner_engine: AsyncEngine, *, org_id: str) -> set[str]:
+    """Every ``level_area_access`` id of the org, admin rows included."""
+    async with owner_engine.begin() as conn:
+        rows = await conn.execute(
+            sa.text("SELECT id::text FROM level_area_access WHERE org_id = :o"), {"o": org_id}
         )
-    )
-
-    resp = client.delete(f"/areas/{created['id']}", headers=_BEARER)
-    _assert_delete_blocked(resp, "acceso_propio", owner_engine, created["id"])
+        return {row[0] for row in rows}
 
 
-def test_delete_areas_blocked_by_cross_area_grant(
+def test_delete_areas_deletes_the_level_grants_of_its_levels_and_those_targeting_it(
     make_client: Any, owner_engine: AsyncEngine, seeded_org: str
 ) -> None:
-    """El grant CRUZADO mira en la direccion contraria a la intuicion: el
-    SUJETO es un Nivel de OTRA Area (Marketing) y el DESTINO es la Area que se
-    intenta borrar (Tecnologia).
+    """areas-accesos-no-bloquean-borrado: the grants are configuration, not use.
+
+    Before this change a grant whose subject is a Level of the Area
+    (``acceso_propio``) or a grant of ANOTHER Area's Level targeting it
+    (``acceso_cruzado``) answered 409. Now the delete succeeds and takes, in
+    the same transaction, EXACTLY these rows of ``level_area_access``:
+
+    - the grants of its Levels, towards itself AND towards another Area;
+    - the grants of another Area's Level that targeted it;
+    - the Admin rows over it (they were already deleted).
+
+    And EXACTLY these survive: the other Area's grants towards a THIRD Area and
+    over itself, and the Admin rows over the other Areas. The assertion is over
+    the full set of ids of the org, so a delete that reached one row too many
+    (or one too few) fails here.
     """
     client = make_client((_MANAGE_AREAS, _ASSIGN_SUBJECT))
-    tech = client.post("/areas", json={"name": "Tecnologia Cruzada"}, headers=_BEARER).json()
-    marketing = client.post("/areas", json={"name": "Marketing Cruzado"}, headers=_BEARER).json()
-    marketing_level_id = marketing["levels"][0]["id"]
+    tech = client.post("/areas", json={"name": "Tecnologia Con Grants"}, headers=_BEARER).json()
+    marketing = client.post("/areas", json={"name": "Marketing Vecina"}, headers=_BEARER).json()
+    finance = client.post("/areas", json={"name": "Finanzas Tercera"}, headers=_BEARER).json()
+    tech_l1, tech_l2 = tech["levels"][0]["id"], tech["levels"][1]["id"]
+    mkt_l1, mkt_l2 = marketing["levels"][0]["id"], marketing["levels"][1]["id"]
 
-    asyncio.run(
-        _insert_level_access(
-            owner_engine,
-            org_id=seeded_org,
-            subject_level_id=marketing_level_id,
-            area_id=tech["id"],
+    def grant(subject_level_id: str, area_id: str) -> str:
+        return asyncio.run(
+            _insert_level_access(
+                owner_engine, org_id=seeded_org, subject_level_id=subject_level_id, area_id=area_id
+            )
         )
-    )
 
-    resp = client.delete(f"/areas/{tech['id']}", headers=_BEARER)
-    _assert_delete_blocked(resp, "acceso_cruzado", owner_engine, tech["id"])
-
-    # El grant de Marketing sigue existiendo intacto.
-    remaining = asyncio.run(
+    goes = {
+        grant(tech_l1, tech["id"]),  # own Level -> itself
+        grant(tech_l2, marketing["id"]),  # own Level -> another Area
+        grant(mkt_l1, tech["id"]),  # another Area's Level -> this Area
+    }
+    stays = {
+        grant(mkt_l1, finance["id"]),  # another Area's Level -> a THIRD Area
+        grant(mkt_l2, marketing["id"]),  # another Area's Level -> itself
+    }
+    before = asyncio.run(_level_access_ids(owner_engine, org_id=seeded_org))
+    admin_over_tech = asyncio.run(
         _count(
             owner_engine,
-            "SELECT COUNT(*) FROM level_area_access WHERE subject_level_id = :lvl",
-            {"lvl": marketing_level_id},
+            "SELECT COUNT(*) FROM level_area_access WHERE area_id = :a AND subject_kind = 'admin'",
+            {"a": tech["id"]},
         )
     )
-    assert remaining == 1
+    # Non-vacuity: every row the assertion names is really there, and the
+    # Admin rows of the three Areas (3 each) are part of the set.
+    assert goes | stays <= before
+    assert admin_over_tech == 3
+    assert len(before) == len(goes) + len(stays) + 9
+
+    resp = client.delete(f"/areas/{tech['id']}", headers=_BEARER)
+    assert resp.status_code == 204, f"Expected 204, got {resp.status_code}: {resp.text}"
+
+    after = asyncio.run(_level_access_ids(owner_engine, org_id=seeded_org))
+    admin_ids_over_tech_are_gone = len(before - after) == len(goes) + admin_over_tech
+    assert goes.isdisjoint(after), "a grant of or towards the deleted Area survived"
+    assert stays <= after, "the delete reached a grant that belongs to another Area"
+    assert admin_ids_over_tech_are_gone, (before - after, goes)
+    assert (
+        asyncio.run(
+            _count(
+                owner_engine,
+                "SELECT COUNT(*) FROM level_area_access WHERE area_id = ANY(CAST(:ids AS uuid[])) "
+                "AND subject_kind = 'admin'",
+                {"ids": [marketing["id"], finance["id"]]},
+            )
+        )
+        == 6
+    ), "the Admin rows over the other Areas MUST NOT be touched"
+    assert (
+        asyncio.run(
+            _count(owner_engine, "SELECT COUNT(*) FROM areas WHERE id = :a", {"a": tech["id"]})
+        )
+        == 0
+    )
 
 
-def test_delete_areas_blocked_by_own_level_granted_to_another_area(
+def test_delete_areas_with_grants_is_still_blocked_by_a_remaining_axis_and_keeps_them(
     make_client: Any, owner_engine: AsyncEngine, seeded_org: str
 ) -> None:
-    """A-BE.8 — el sub-caso del eje 2 que faltaba testear.
-
-    El eje 2 (``acceso_propio``) de ``_AREA_IN_USE_SQL`` bloquea el borrado cuando el
-    SUJETO del grant es un Nivel DE ESTA Area, sin importar el area DESTINO del
-    grant. ``test_delete_areas_blocked_by_own_grant`` solo cubre el caso donde
-    el destino es la MISMA Area (auto-grant); este test cubre el caso donde el
-    destino es OTRA Area — la unica rama del eje 2 que quedaba sin test, y la
-    que una mutacion que restringiera el eje 2 a auto-grants sobreviviria sin
-    este test (verificado: ver la nota de mutacion en el reporte de apply).
-    """
+    """The grants no longer block, but they do not pre-empt the axes that still
+    do either: an Area with a grant of its own, a grant targeting it AND an
+    assigned user answers ``usuario_asignado``, and the rejected delete leaves
+    every grant where it was (the transaction rolled back)."""
     client = make_client((_MANAGE_AREAS, _ASSIGN_SUBJECT))
-    tech = client.post("/areas", json={"name": "Tecnologia Nivel Cruzado"}, headers=_BEARER).json()
-    marketing = client.post(
-        "/areas", json={"name": "Marketing Nivel Cruzado"}, headers=_BEARER
-    ).json()
-    tech_level_id = tech["levels"][0]["id"]
-
-    # El SUJETO es un Nivel de Tecnologia; el DESTINO es Marketing (OTRA Area).
-    asyncio.run(
-        _insert_level_access(
-            owner_engine,
-            org_id=seeded_org,
-            subject_level_id=tech_level_id,
-            area_id=marketing["id"],
+    tech = client.post("/areas", json={"name": "Tecnologia Bloqueada"}, headers=_BEARER).json()
+    marketing = client.post("/areas", json={"name": "Marketing Apunta"}, headers=_BEARER).json()
+    for subject, target in (
+        (tech["levels"][0]["id"], tech["id"]),
+        (tech["levels"][1]["id"], marketing["id"]),
+        (marketing["levels"][0]["id"], tech["id"]),
+    ):
+        asyncio.run(
+            _insert_level_access(
+                owner_engine, org_id=seeded_org, subject_level_id=subject, area_id=target
+            )
         )
+    asyncio.run(
+        _insert_user_with_level(owner_engine, org_id=seeded_org, level_id=tech["levels"][2]["id"])
     )
+    before = asyncio.run(_level_access_ids(owner_engine, org_id=seeded_org))
 
     resp = client.delete(f"/areas/{tech['id']}", headers=_BEARER)
-    _assert_delete_blocked(resp, "acceso_propio", owner_engine, tech["id"])
 
-    remaining = asyncio.run(
-        _count(
-            owner_engine,
-            "SELECT COUNT(*) FROM level_area_access WHERE subject_level_id = :lvl",
-            {"lvl": tech_level_id},
-        )
+    _assert_delete_blocked(resp, "usuario_asignado", owner_engine, tech["id"])
+    assert asyncio.run(_level_access_ids(owner_engine, org_id=seeded_org)) == before, (
+        "a rejected delete MUST NOT delete any grant"
     )
-    assert remaining == 1, "the grant MUST NOT be touched by the rejected delete"
 
 
 def test_delete_areas_unknown_id_returns_404_not_409(make_client: Any) -> None:

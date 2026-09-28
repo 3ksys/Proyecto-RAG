@@ -2,10 +2,11 @@
 
 Spec: api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso (MODIFIED).
 
-The first three axes (assigned user, own grant, cross grant) keep their tests in
-``test_areas_write_surface.py``; this file covers axes 4-8, the priority between
-axes, the row locks, and the safety net that turns a foreign-key violation into
-a 409 instead of a 500.
+The first axis (assigned user) and the level-access grants -- which no longer
+block and are deleted with the Area (areas-accesos-no-bloquean-borrado) -- keep
+their tests in ``test_areas_write_surface.py``; this file covers axes 2-6, the
+priority between axes, the row locks, and the safety net that turns a
+foreign-key violation into a 409 instead of a 500.
 
 AS ``mobeats_app`` UNDER REAL RLS, AND THAT IS THE POINT. Every request goes
 through ``make_client``, whose engine logs in as ``mobeats_app`` (NOBYPASSRLS).

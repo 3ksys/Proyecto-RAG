@@ -513,8 +513,6 @@ def test_http_exception_409_detail_is_generic(client: TestClient) -> None:
 
 _AREA_IN_USE_CODES = [
     "usuario_asignado",
-    "acceso_propio",
-    "acceso_cruzado",
     "subarea_con_usuarios",
     "carpeta_drive",
     "documentos",

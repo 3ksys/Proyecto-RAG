@@ -6,6 +6,10 @@ Spec: api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso.
 409 says WHICH kind of link with a ``code`` from this closed set. The set is
 the contract the frontend switches on, so it lives in one place.
 
+The grants of ``level_area_access`` are NOT a reason (areas-accesos-no-bloquean-
+borrado): they are configuration, not content, so the delete takes them along
+instead of refusing. ``acceso_propio`` and ``acceso_cruzado`` no longer exist.
+
 Pure on purpose: no ``infrastructure`` and no ``api`` imports. The router owns
 the SQL that evaluates the axes and the handler owns the HTTP shape; this module
 owns only the vocabulary, the priority and the constraint-name mapping.
@@ -20,8 +24,6 @@ class AreaInUseCode(StrEnum):
     """The ``code`` extension member of the area-in-use 409."""
 
     USUARIO_ASIGNADO = "usuario_asignado"
-    ACCESO_PROPIO = "acceso_propio"
-    ACCESO_CRUZADO = "acceso_cruzado"
     SUBAREA_CON_USUARIOS = "subarea_con_usuarios"
     CARPETA_DRIVE = "carpeta_drive"
     DOCUMENTOS = "documentos"
@@ -32,13 +34,11 @@ class AreaInUseCode(StrEnum):
     EN_USO = "en_uso"
 
 
-#: The eight axes in the spec's order. When more than one applies, the FIRST
+#: The six axes in the spec's order. When more than one applies, the FIRST
 #: one wins. The router's single evaluation query is built from this tuple, so
 #: the order has exactly one source.
 AREA_IN_USE_PRIORITY: tuple[AreaInUseCode, ...] = (
     AreaInUseCode.USUARIO_ASIGNADO,
-    AreaInUseCode.ACCESO_PROPIO,
-    AreaInUseCode.ACCESO_CRUZADO,
     AreaInUseCode.SUBAREA_CON_USUARIOS,
     AreaInUseCode.CARPETA_DRIVE,
     AreaInUseCode.DOCUMENTOS,

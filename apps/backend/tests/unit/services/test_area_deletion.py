@@ -20,11 +20,16 @@ from mobeats_kb.application.services.area_deletion import (
 )
 
 
-def test_area_in_use_priority_lists_the_eight_axes_in_spec_order() -> None:
+def test_area_in_use_priority_lists_the_six_axes_in_spec_order() -> None:
+    """areas-accesos-no-bloquean-borrado: the two level-access axes are gone.
+
+    A grant of ``level_area_access`` is configuration, not content: it is
+    deleted with the Area instead of blocking it. So neither ``acceso_propio``
+    nor ``acceso_cruzado`` may exist as a value of the 409 at all -- not as an
+    axis and not as a dormant enum member the frontend would still have to map.
+    """
     assert AREA_IN_USE_PRIORITY == (
         AreaInUseCode.USUARIO_ASIGNADO,
-        AreaInUseCode.ACCESO_PROPIO,
-        AreaInUseCode.ACCESO_CRUZADO,
         AreaInUseCode.SUBAREA_CON_USUARIOS,
         AreaInUseCode.CARPETA_DRIVE,
         AreaInUseCode.DOCUMENTOS,
@@ -34,8 +39,6 @@ def test_area_in_use_priority_lists_the_eight_axes_in_spec_order() -> None:
     # The wire values are the contract the frontend switches on.
     assert [code.value for code in AREA_IN_USE_PRIORITY] == [
         "usuario_asignado",
-        "acceso_propio",
-        "acceso_cruzado",
         "subarea_con_usuarios",
         "carpeta_drive",
         "documentos",
@@ -44,10 +47,13 @@ def test_area_in_use_priority_lists_the_eight_axes_in_spec_order() -> None:
     ]
     # `en_uso` is the fallback, never an axis.
     assert AreaInUseCode.EN_USO not in AREA_IN_USE_PRIORITY
+    # The closed set is exactly the six axes plus `en_uso`: seven values.
     assert {code.value for code in AreaInUseCode} == {
         *(code.value for code in AREA_IN_USE_PRIORITY),
         "en_uso",
     }
+    assert len(AreaInUseCode) == 7
+    assert not {"acceso_propio", "acceso_cruzado"} & {code.value for code in AreaInUseCode}
 
 
 @pytest.mark.parametrize(
