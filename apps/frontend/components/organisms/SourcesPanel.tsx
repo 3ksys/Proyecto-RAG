@@ -6,12 +6,23 @@
  * Spec: R-DP-01 through R-DP-06, delete-affordance-gated-by-delete-tier
  *
  * Renders the Documents panel for the /sources page.
- * Four fetch states:
- *   - no collectionId    → "Seleccioná una colección" prompt (R-DP-04) — does NOT call API
- *   - loading            → Skeleton rows (R-DP-05) [T2-13: shadcn Skeleton]
- *   - error              → "Error al cargar las fuentes" (R-DP-06)
- *   - empty []           → "No hay fuentes ingresadas aún" (R-DP-03)
- *   - data               → <SourceList /> (R-DP-01)
+ *
+ * selector-multiple-de-colecciones: the panel receives the SELECTED collections and
+ * fans out one query per collection (`useSourcesOfCollections`, same
+ * `['sources', id]` key as `useSources`), then unions the answers client-side
+ * (`lib/collectionSources.ts`). States:
+ *   - `collections` undefined → Skeleton: the resolved set is still loading
+ *   - empty selection         → "Seleccioná una colección" prompt (R-DP-04) — no request
+ *   - nothing answered yet    → Skeleton rows (R-DP-05) [T2-13: shadcn Skeleton]
+ *   - every collection failed → "Error al cargar las fuentes" (R-DP-06), NAMING them,
+ *                               with "Reintentar"
+ *   - otherwise               → the rows that arrived, plus an `alert` naming every
+ *                               failed collection (with "Reintentar") and a `status`
+ *                               naming every one still loading; or the empty
+ *                               message (R-DP-03) when nothing is left to wait for.
+ * A failed collection is NEVER dropped in silence: a table missing one collection
+ * reads exactly like a collection with no sources
+ * (sources-management §union-de-fuentes-por-coleccion-con-fallo-parcial-visible).
  *
  * Delete affordance (web-source-upload-and-delete, MF-10): gated by
  * `useIsAdminSubject()` — el borrado exige el sujeto Admin (hueco declarado de
@@ -28,27 +39,42 @@
  * invalidated on error, which went stale the moment the timeout
  * invalidation was added to useDeleteSource.)
  *
- * ORGANISM: reads useSources/useDeleteSource/useIsAdminSubject. SourceList and
- * DeleteConfirmDialog stay pure molecules.
+ * The DELETE carries the collection OF THE ROW, snapshotted with its name when the
+ * dialog opens (sources-management §borrado-con-la-coleccion-de-la-fila): with
+ * several collections in the table there is no "page collection". `source_id`
+ * identifies the row unambiguously across the union (`sources.id` is a global
+ * `uuid PRIMARY KEY`).
+ *
+ * ORGANISM: reads useSourcesOfCollections/useDeleteSource/useIsAdminSubject.
+ * SourceList and DeleteConfirmDialog stay pure molecules.
  */
 
 "use client";
 
 import { useState } from "react";
-import { useSources } from "@/lib/api/useSources";
+import { useSourcesOfCollections } from "@/lib/api/useSources";
 import { useDeleteSource } from "@/lib/api/useDeleteSource";
 import { useIsAdminSubject } from "@/lib/auth/useCan";
 import { SourceList } from "@/components/molecules/SourceList";
 import { DeleteConfirmDialog } from "@/components/molecules/DeleteConfirmDialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { SourceSummary } from "@/types/api";
+import {
+  unionCollectionSources,
+  type CollectionRef,
+  type CollectionSourceSummary,
+} from "@/lib/collectionSources";
 
 // ---------------------------------------------------------------------------
 // Props
 // ---------------------------------------------------------------------------
 
 interface SourcesPanelProps {
-  collectionId: string | null | undefined;
+  /**
+   * The SELECTED collections, in the order of the resolved set. `undefined` while
+   * that set is still loading (skeleton, not the "Seleccioná" prompt); `[]` for an
+   * empty selection (the prompt, and no request).
+   */
+  collections: CollectionRef[] | undefined;
   /**
    * Overrides the default `<SourceList>` rendering with caller-supplied
    * markup for the SAME sources + delete-permission wiring this organism
@@ -66,7 +92,7 @@ interface SourcesPanelProps {
    * `renderActions` already established.
    */
   renderList?: (props: {
-    sources: SourceSummary[];
+    sources: CollectionSourceSummary[];
     onRequestDelete?: (sourceId: string) => void;
   }) => React.ReactNode;
 }
@@ -75,12 +101,21 @@ interface SourcesPanelProps {
 // SourcesPanel
 // ---------------------------------------------------------------------------
 
+/** "A, B y C" — how the notices name collections. */
+function joinNames(collections: CollectionRef[]): string {
+  const names = collections.map((collection) => collection.name);
+  if (names.length <= 1) return names.join("");
+  return `${names.slice(0, -1).join(", ")} y ${names[names.length - 1]}`;
+}
+
 /**
  * SourcesPanel — organism.
- * Fetches sources for the active project and renders the appropriate state.
+ * Fetches the sources of every selected collection and renders the appropriate state.
  */
-export function SourcesPanel({ collectionId, renderList }: SourcesPanelProps) {
-  const { data, isLoading, isError, isSuccess } = useSources(collectionId);
+export function SourcesPanel({ collections, renderList }: SourcesPanelProps) {
+  // Called unconditionally (rules of hooks); an empty list builds zero queries.
+  const results = useSourcesOfCollections(collections ?? []);
+  const union = unionCollectionSources(results);
   // PR2b: el borrado de una fuente ajena no lo cubre NINGUNO de los 11
   // `permission_key` del requerimiento, asi que el backend lo gatea con
   // `require_admin_subject()` — el hueco declarado y reversible. El gate del
@@ -94,9 +129,14 @@ export function SourcesPanel({ collectionId, renderList }: SourcesPanelProps) {
   // moment the row leaves `data` while the dialog is deliberately held open
   // after an error (design.md D13) — losing the naming guarantee
   // DeleteConfirmDialog documents as mandatory exactly when it matters most.
-  const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(
-    null
-  );
+  //
+  // The row's COLLECTION is snapshotted with it (§borrado-con-la-coleccion-de-la-fila),
+  // for the same reason: it must stay right while the dialog outlives the row.
+  const [pendingDelete, setPendingDelete] = useState<{
+    id: string;
+    name: string;
+    collectionId: string;
+  } | null>(null);
 
   // Read `.status`/`.timeout` without importing lib/api/client.ts's ApiError
   // / ApiTimeoutError classes directly — components MUST NOT import that
@@ -113,9 +153,12 @@ export function SourcesPanel({ collectionId, renderList }: SourcesPanelProps) {
     (deleteMutation.error as { timeout?: boolean } | null)?.timeout === true;
 
   function handleRequestDelete(sourceId: string) {
+    const source = union.rows.find((s) => s.id === sourceId);
+    // A delete request always comes from a rendered row, so it is in the union;
+    // without its collection there is no route to call.
+    if (!source) return;
     deleteMutation.reset();
-    const source = data?.find((s) => s.id === sourceId);
-    setPendingDelete({ id: sourceId, name: source?.name ?? "" });
+    setPendingDelete({ id: sourceId, name: source.name, collectionId: source.collection_id });
   }
 
   function handleDialogOpenChange(open: boolean) {
@@ -126,9 +169,9 @@ export function SourcesPanel({ collectionId, renderList }: SourcesPanelProps) {
   }
 
   function handleConfirmDelete() {
-    if (!pendingDelete || !collectionId) return;
+    if (!pendingDelete) return;
     deleteMutation.mutate(
-      { collection_id: collectionId, source_id: pendingDelete.id },
+      { collection_id: pendingDelete.collectionId, source_id: pendingDelete.id },
       {
         onSuccess: () => {
           setPendingDelete(null);
@@ -139,8 +182,22 @@ export function SourcesPanel({ collectionId, renderList }: SourcesPanelProps) {
     );
   }
 
+  const skeleton = (
+    <div
+      data-testid="sources-loading"
+      className="space-y-3 rounded-lg border border-border p-4"
+    >
+      <Skeleton className="h-10 w-full" />
+      <Skeleton className="h-10 w-full" />
+      <Skeleton className="h-10 w-3/4" />
+    </div>
+  );
+
+  // The resolved set itself is still loading: nothing to prompt for yet.
+  if (collections === undefined) return skeleton;
+
   // R-DP-04 — no collection selected
-  if (!collectionId) {
+  if (collections.length === 0) {
     return (
       <div className="flex items-center justify-center rounded-lg border border-dashed border-border py-12 text-sm text-muted-foreground">
         Seleccioná una colección para ver sus fuentes.
@@ -148,40 +205,81 @@ export function SourcesPanel({ collectionId, renderList }: SourcesPanelProps) {
     );
   }
 
-  // R-DP-05 — loading state (T2-13: shadcn Skeleton rows)
-  if (isLoading) {
-    return (
-      <div
-        data-testid="sources-loading"
-        className="space-y-3 rounded-lg border border-border p-4"
-      >
-        <Skeleton className="h-10 w-full" />
-        <Skeleton className="h-10 w-full" />
-        <Skeleton className="h-10 w-3/4" />
-      </div>
-    );
+  // "Reintentar" re-requests exactly the collections that failed.
+  function retryFailed() {
+    const failedIds = new Set(union.failed.map((collection) => collection.id));
+    for (const result of results) {
+      if (failedIds.has(result.collection.id)) result.refetch();
+    }
   }
 
-  // R-DP-06 — error state
-  if (isError) {
+  const retryButton = (
+    <button
+      type="button"
+      onClick={retryFailed}
+      className="rounded-md border border-danger/40 px-3 py-1 text-sm font-medium text-danger hover:bg-danger/10 focus:outline-none focus:ring-2 focus:ring-ring"
+    >
+      Reintentar
+    </button>
+  );
+
+  // R-DP-05 — nothing has answered yet (T2-13: shadcn Skeleton rows)
+  if (union.succeeded.length === 0 && union.failed.length === 0) return skeleton;
+
+  // R-DP-06 — every selected collection failed: the error NAMES them.
+  if (union.succeeded.length === 0 && union.pending.length === 0) {
     return (
       <div
         data-testid="sources-error"
-        className="flex items-center justify-center rounded-lg border border-danger/30 bg-danger/5 py-8 text-sm text-danger"
+        className="flex flex-col items-center justify-center gap-3 rounded-lg border border-danger/30 bg-danger/5 py-8 text-sm text-danger"
       >
-        Error al cargar las fuentes. Intentá de nuevo más tarde.
+        <p>Error al cargar las fuentes. Intentá de nuevo más tarde.</p>
+        <p>No se pudieron cargar: {joinNames(union.failed)}.</p>
+        {retryButton}
       </div>
     );
   }
 
-  // R-DP-03 — empty state (success but no sources)
-  if (isSuccess && data !== undefined && data.length === 0) {
+  // Partial failure / partial load: DECLARED, by name, above what did arrive.
+  const notices = (
+    <>
+      {union.failed.length > 0 && (
+        <div
+          role="alert"
+          data-testid="sources-partial-error"
+          className="flex items-center justify-between gap-4 rounded-lg border border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger"
+        >
+          <span>No se pudieron cargar las fuentes de {joinNames(union.failed)}.</span>
+          {retryButton}
+        </div>
+      )}
+      {union.pending.length > 0 && (
+        <p
+          role="status"
+          data-testid="sources-partial-loading"
+          className="text-sm text-muted-foreground"
+        >
+          Cargando las fuentes de {joinNames(union.pending)}…
+        </p>
+      )}
+    </>
+  );
+
+  // R-DP-03 — empty state: every answer arrived and none has sources.
+  if (union.rows.length === 0) {
     return (
-      <div
-        data-testid="sources-empty"
-        className="flex items-center justify-center rounded-lg border border-dashed border-border py-12 text-sm text-muted-foreground"
-      >
-        No hay fuentes ingresadas aún para esta colección.
+      <div className="flex flex-col gap-4">
+        {notices}
+        {union.pending.length === 0 && (
+          <div
+            data-testid="sources-empty"
+            className="flex items-center justify-center rounded-lg border border-dashed border-border py-12 text-sm text-muted-foreground"
+          >
+            {collections.length === 1
+              ? "No hay fuentes ingresadas aún para esta colección."
+              : "No hay fuentes ingresadas aún en las colecciones elegidas."}
+          </div>
+        )}
       </div>
     );
   }
@@ -189,11 +287,12 @@ export function SourcesPanel({ collectionId, renderList }: SourcesPanelProps) {
   // R-DP-01 — render source list
   const onRequestDelete = canDelete ? handleRequestDelete : undefined;
   return (
-    <div data-testid="sources-list-container">
+    <div data-testid="sources-list-container" className="flex flex-col gap-4">
+      {notices}
       {renderList ? (
-        renderList({ sources: data ?? [], onRequestDelete })
+        renderList({ sources: union.rows, onRequestDelete })
       ) : (
-        <SourceList sources={data ?? []} onRequestDelete={onRequestDelete} />
+        <SourceList sources={union.rows} onRequestDelete={onRequestDelete} />
       )}
       <DeleteConfirmDialog
         open={pendingDelete !== null}

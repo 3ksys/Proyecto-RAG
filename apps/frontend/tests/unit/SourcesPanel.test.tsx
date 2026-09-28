@@ -26,10 +26,21 @@
  *   test_delete_dialog_keeps_source_name_snapshot_after_row_leaves_list
  *   test_cancel_closes_dialog_without_calling_delete_mutation
  *   test_delete_success_closes_dialog
+ *   test_sources_panel_shows_arrived_rows_with_a_partial_loading_status
+ *   test_sources_panel_names_the_failed_collection_and_retries_it
+ *   test_sources_panel_all_failed_names_every_collection
+ *   test_sources_panel_empty_message_for_several_collections
+ *   test_sources_panel_deletes_with_the_rows_own_collection
+ *
+ * selector-multiple-de-colecciones: the panel receives the SELECTED collections
+ * (`collections`) and reads `useSourcesOfCollections`, one query per collection.
+ * `mockHook` below keeps the single-collection tests readable: it answers every
+ * collection with the same useQuery-shaped state. The multi-collection tests at
+ * the end use `mockResults` to answer each collection on its own.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
 import type { SourceSummary } from "@/types/api";
@@ -54,7 +65,7 @@ vi.mock("@/lib/auth/useCan", () => ({
 }));
 
 // Import after mock declaration
-import { useSources } from "@/lib/api/useSources";
+import { useSources, useSourcesOfCollections } from "@/lib/api/useSources";
 import { useDeleteSource } from "@/lib/api/useDeleteSource";
 import { useCan, useIsAdminSubject } from "@/lib/auth/useCan";
 
@@ -72,17 +83,46 @@ const mockUseCan = vi.mocked(useCan);
 const mockUseIsAdminSubject = vi.mocked(useIsAdminSubject);
 const mockDeleteMutate = vi.fn();
 
+/** The single selected collection most tests render with. */
+const PROJ_1 = [{ id: "proj-1", name: "Tienda Nube" }];
+
+/**
+ * Answers EVERY selected collection with the same useQuery-shaped state, mapped
+ * onto the `status` `useSourcesOfCollections` reports.
+ */
 function mockHook(overrides: Partial<UseSourcesReturn>) {
-  vi.mocked(useSources).mockReturnValue({
+  const state = {
     data: undefined,
-    isLoading: false,
-    isPending: true,
-    isFetching: false,
     isSuccess: false,
     isError: false,
-    error: null,
     ...overrides,
-  } as UseSourcesReturn);
+  } as UseSourcesReturn;
+  const status = state.isError ? "error" : state.isSuccess ? "success" : "pending";
+  vi.mocked(useSourcesOfCollections).mockImplementation((collections) =>
+    collections.map((collection) => ({
+      collection,
+      status,
+      data: state.data,
+      refetch: vi.fn(),
+    }))
+  );
+}
+
+type MockResult = { status: "pending" | "error" | "success"; data?: SourceSummary[] };
+
+/** Answers each collection id on its own; returns the per-collection `refetch` spies. */
+function mockResults(byId: Record<string, MockResult>) {
+  const refetches: Record<string, ReturnType<typeof vi.fn>> = {};
+  for (const id of Object.keys(byId)) refetches[id] = vi.fn();
+  vi.mocked(useSourcesOfCollections).mockImplementation((collections) =>
+    collections.map((collection) => ({
+      collection,
+      status: byId[collection.id].status,
+      data: byId[collection.id].data,
+      refetch: refetches[collection.id],
+    }))
+  );
+  return refetches;
 }
 
 function mockDeleteHook(overrides?: Record<string, unknown>) {
@@ -127,7 +167,7 @@ mockUseIsAdminSubject.mockReturnValue(false); // default: no DELETE tier (analys
   // R-DP-05 — loading state
   it("test_renders_loading_state_when_fetching", () => {
     mockHook({ isLoading: true, isPending: true, isFetching: true });
-    render(<SourcesPanel collectionId="proj-1" />);
+    render(<SourcesPanel collections={PROJ_1} />);
     // Skeleton or spinner must be present (role="status" or data-testid="skeleton")
     const loading =
       screen.queryByRole("status") ??
@@ -139,7 +179,7 @@ mockUseIsAdminSubject.mockReturnValue(false); // default: no DELETE tier (analys
   // T2-13 — loading state uses shadcn Skeleton (animate-pulse class present)
   it("test_renders_skeleton_rows_when_loading", () => {
     mockHook({ isLoading: true, isPending: true, isFetching: true });
-    const { container } = render(<SourcesPanel collectionId="proj-1" />);
+    const { container } = render(<SourcesPanel collections={PROJ_1} />);
     // shadcn Skeleton renders divs with animate-pulse class
     const skeletons = container.querySelectorAll(".animate-pulse");
     expect(skeletons.length).toBeGreaterThan(0);
@@ -148,7 +188,7 @@ mockUseIsAdminSubject.mockReturnValue(false); // default: no DELETE tier (analys
   // R-DP-03 — empty state
   it("test_renders_empty_state_when_no_sources", () => {
     mockHook({ isLoading: false, isPending: false, isSuccess: true, data: [] });
-    render(<SourcesPanel collectionId="proj-1" />);
+    render(<SourcesPanel collections={PROJ_1} />);
     expect(screen.getByText(/no hay fuentes ingresadas/i)).toBeInTheDocument();
   });
 
@@ -159,7 +199,7 @@ mockUseIsAdminSubject.mockReturnValue(false); // default: no DELETE tier (analys
     // of the rename — it is coverage of the empty state existing. This test is
     // the one that can go red.
     mockHook({ isLoading: false, isPending: false, isSuccess: true, data: [] });
-    render(<SourcesPanel collectionId="proj-1" />);
+    render(<SourcesPanel collections={PROJ_1} />);
     const empty = screen.getByTestId("sources-empty");
     expect(empty.textContent ?? "").toMatch(/colecci[oó]n/i);
     expect(empty.textContent ?? "").not.toMatch(/proyectos?/i);
@@ -173,7 +213,7 @@ mockUseIsAdminSubject.mockReturnValue(false); // default: no DELETE tier (analys
       isError: true,
       error: new Error("Network failure"),
     });
-    render(<SourcesPanel collectionId="proj-1" />);
+    render(<SourcesPanel collections={PROJ_1} />);
     expect(screen.getByText(/error al cargar las fuentes/i)).toBeInTheDocument();
   });
 
@@ -181,18 +221,21 @@ mockUseIsAdminSubject.mockReturnValue(false); // default: no DELETE tier (analys
   it("test_renders_no_project_prompt_when_no_active_project", () => {
     // When no collectionId, SourcesPanel must show a prompt — NOT call useSources with a real id
     mockHook({ isLoading: false, isPending: true });
-    render(<SourcesPanel collectionId={null} />);
+    render(<SourcesPanel collections={[]} />);
     expect(screen.getByText(/seleccioná una colección/i)).toBeInTheDocument();
   });
 
   // R-DP-04 — API must NOT be called when no project
   it("test_does_not_call_api_when_no_active_project", () => {
     mockHook({ isLoading: false, isPending: true });
-    render(<SourcesPanel collectionId={null} />);
-    // useSources must have been called with null/undefined — enabled:false internally
-    expect(useSources).toHaveBeenCalledWith(null);
-    // Verify hook was NOT actually fetching (enabled=false path)
-    // The mock returns isPending:true / isFetching:false which matches the disabled state
+    render(<SourcesPanel collections={[]} />);
+    // An empty selection hands the fan-out an empty list — zero queries, zero
+    // requests (`useSourcesOfCollections([])` builds no query at all).
+    expect(useSourcesOfCollections).toHaveBeenCalled();
+    for (const call of vi.mocked(useSourcesOfCollections).mock.calls) {
+      expect(call[0]).toEqual([]);
+    }
+    expect(useSources).not.toHaveBeenCalled();
   });
 
   // R-DP-01 — renders SourceList on success
@@ -203,7 +246,7 @@ mockUseIsAdminSubject.mockReturnValue(false); // default: no DELETE tier (analys
       isSuccess: true,
       data: MOCK_SOURCES,
     });
-    render(<SourcesPanel collectionId="proj-1" />);
+    render(<SourcesPanel collections={PROJ_1} />);
     // Source names should be visible via SourceList
     expect(screen.getByText("Meeting Notes Q1")).toBeInTheDocument();
     expect(screen.getByText("Drive Folder")).toBeInTheDocument();
@@ -221,7 +264,7 @@ mockUseIsAdminSubject.mockReturnValue(false);
       isSuccess: true,
       data: MOCK_SOURCES,
     });
-    render(<SourcesPanel collectionId="proj-1" />);
+    render(<SourcesPanel collections={PROJ_1} />);
     expect(
       screen.queryByRole("button", { name: /eliminar|delete|borrar|reingest|re-ingest/i })
     ).not.toBeInTheDocument();
@@ -240,7 +283,7 @@ mockUseIsAdminSubject.mockReturnValue(true);
       isSuccess: true,
       data: MOCK_SOURCES,
     });
-    render(<SourcesPanel collectionId="proj-1" />);
+    render(<SourcesPanel collections={PROJ_1} />);
 
     const deleteButtons = screen.getAllByRole("button", { name: /eliminar|delete|borrar/i });
     expect(deleteButtons.length).toBeGreaterThan(0);
@@ -277,7 +320,7 @@ mockUseIsAdminSubject.mockReturnValue(true);
       isSuccess: true,
       data: MOCK_SOURCES,
     });
-    const { rerender } = render(<SourcesPanel collectionId="proj-1" />);
+    const { rerender } = render(<SourcesPanel collections={PROJ_1} />);
 
     const deleteButtons = screen.getAllByRole("button", { name: /eliminar|delete|borrar/i });
     await user.click(deleteButtons[0]);
@@ -290,7 +333,7 @@ mockUseIsAdminSubject.mockReturnValue(true);
 
     // Reflect the 409 failure that just occurred.
     mockDeleteHook({ isError: true, error: { status: 409 } });
-    rerender(<SourcesPanel collectionId="proj-1" />);
+    rerender(<SourcesPanel collections={PROJ_1} />);
 
     // Dialog stays open and shows the 409-specific retry copy (RELI-003
     // residual, design.md D12): assert the actual STRING, not just presence
@@ -315,7 +358,7 @@ mockUseIsAdminSubject.mockReturnValue(true);
       isSuccess: true,
       data: MOCK_SOURCES,
     });
-    render(<SourcesPanel collectionId="proj-1" />);
+    render(<SourcesPanel collections={PROJ_1} />);
 
     const deleteButtons = screen.getAllByRole("button", { name: /eliminar|delete|borrar/i });
     await user.click(deleteButtons[0]);
@@ -341,7 +384,7 @@ mockUseIsAdminSubject.mockReturnValue(true);
       isSuccess: true,
       data: MOCK_SOURCES,
     });
-    const { rerender } = render(<SourcesPanel collectionId="proj-1" />);
+    const { rerender } = render(<SourcesPanel collections={PROJ_1} />);
 
     const deleteButtons = screen.getAllByRole("button", { name: /eliminar|delete|borrar/i });
     await user.click(deleteButtons[0]);
@@ -351,7 +394,7 @@ mockUseIsAdminSubject.mockReturnValue(true);
 
     // Reflect the timeout that just settled — isPending flips back to false.
     mockDeleteHook({ isError: true, isPending: false, error: { timeout: true } });
-    rerender(<SourcesPanel collectionId="proj-1" />);
+    rerender(<SourcesPanel collections={PROJ_1} />);
 
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByTestId("delete-error-message")).toHaveTextContent(
@@ -378,7 +421,7 @@ mockUseIsAdminSubject.mockReturnValue(true);
       isSuccess: true,
       data: MOCK_SOURCES,
     });
-    render(<SourcesPanel collectionId="proj-1" />);
+    render(<SourcesPanel collections={PROJ_1} />);
     // PR2b: el borrado de una fuente AJENA no lo cubre ninguno de los 11
     // `permission_key`, asi que el backend lo gatea con el SUJETO Admin
     // (`require_admin_subject()`) y el frontend espeja eso. Se asevera que se
@@ -403,7 +446,7 @@ mockUseIsAdminSubject.mockReturnValue(true);
       isSuccess: true,
       data: MOCK_SOURCES,
     });
-    const { rerender } = render(<SourcesPanel collectionId="proj-1" />);
+    const { rerender } = render(<SourcesPanel collections={PROJ_1} />);
 
     const deleteButtons = screen.getAllByRole("button", { name: /eliminar|delete|borrar/i });
     await user.click(deleteButtons[0]);
@@ -421,7 +464,7 @@ mockUseIsAdminSubject.mockReturnValue(true);
       isSuccess: true,
       data: [MOCK_SOURCES[1]],
     });
-    rerender(<SourcesPanel collectionId="proj-1" />);
+    rerender(<SourcesPanel collections={PROJ_1} />);
 
     // The dialog stays open and STILL names the original source — never an
     // empty string.
@@ -442,7 +485,7 @@ mockUseIsAdminSubject.mockReturnValue(true);
       isSuccess: true,
       data: MOCK_SOURCES,
     });
-    render(<SourcesPanel collectionId="proj-1" />);
+    render(<SourcesPanel collections={PROJ_1} />);
 
     const deleteButtons = screen.getAllByRole("button", { name: /eliminar|delete|borrar/i });
     await user.click(deleteButtons[0]);
@@ -470,7 +513,7 @@ mockUseIsAdminSubject.mockReturnValue(true);
       isSuccess: true,
       data: MOCK_SOURCES,
     });
-    render(<SourcesPanel collectionId="proj-1" />);
+    render(<SourcesPanel collections={PROJ_1} />);
 
     const deleteButtons = screen.getAllByRole("button", { name: /eliminar|delete|borrar/i });
     await user.click(deleteButtons[0]);
@@ -479,5 +522,117 @@ mockUseIsAdminSubject.mockReturnValue(true);
     await user.click(screen.getByRole("button", { name: /^eliminar$/i }));
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// selector-multiple-de-colecciones — several selected collections
+// (sources-management §union-de-fuentes-por-coleccion-con-fallo-parcial-visible,
+// §borrado-con-la-coleccion-de-la-fila)
+// ---------------------------------------------------------------------------
+
+describe("SourcesPanel — several collections", () => {
+  const TIENDA = { id: "c1", name: "Tienda Nube" };
+  const OTRO = { id: "c2", name: "Otro Proyecto" };
+  const LEGALES = { id: "c3", name: "Legales" };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockDeleteHook();
+    mockUseCan.mockReturnValue(false);
+    mockUseIsAdminSubject.mockReturnValue(false);
+  });
+
+  it("test_sources_panel_shows_arrived_rows_with_a_partial_loading_status", () => {
+    mockResults({
+      c1: { status: "success", data: [MOCK_SOURCES[0]] },
+      c2: { status: "pending" },
+    });
+    render(<SourcesPanel collections={[TIENDA, OTRO]} />);
+
+    // What arrived is shown — not held back behind the slowest collection...
+    expect(screen.getByText("Meeting Notes Q1")).toBeInTheDocument();
+    expect(screen.queryByTestId("sources-loading")).not.toBeInTheDocument();
+    // ...and the partial load is DECLARED, naming what is missing.
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("Otro Proyecto");
+    expect(status).not.toHaveTextContent("Tienda Nube");
+  });
+
+  it("test_sources_panel_shows_the_skeleton_while_no_collection_has_answered", () => {
+    mockResults({ c1: { status: "pending" }, c2: { status: "pending" } });
+    render(<SourcesPanel collections={[TIENDA, OTRO]} />);
+
+    expect(screen.getByTestId("sources-loading")).toBeInTheDocument();
+  });
+
+  it("test_sources_panel_names_the_failed_collection_and_retries_it", async () => {
+    const user = userEvent.setup();
+    const refetches = mockResults({
+      c1: { status: "success", data: [MOCK_SOURCES[0]] },
+      c2: { status: "error" },
+      c3: { status: "success", data: [MOCK_SOURCES[1]] },
+    });
+    render(<SourcesPanel collections={[TIENDA, OTRO, LEGALES]} />);
+
+    // What arrived is on screen...
+    expect(screen.getByText("Meeting Notes Q1")).toBeInTheDocument();
+    expect(screen.getByText("Drive Folder")).toBeInTheDocument();
+    // ...and the failed collection is NAMED, never dropped in silence.
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Otro Proyecto");
+    expect(alert).not.toHaveTextContent("Tienda Nube");
+    expect(alert).not.toHaveTextContent("Legales");
+
+    await user.click(within(alert).getByRole("button", { name: "Reintentar" }));
+    expect(refetches.c2).toHaveBeenCalledOnce();
+    expect(refetches.c1).not.toHaveBeenCalled();
+    expect(refetches.c3).not.toHaveBeenCalled();
+  });
+
+  it("test_sources_panel_all_failed_names_every_collection", async () => {
+    const user = userEvent.setup();
+    const refetches = mockResults({ c1: { status: "error" }, c2: { status: "error" } });
+    render(<SourcesPanel collections={[TIENDA, OTRO]} />);
+
+    const error = screen.getByTestId("sources-error");
+    expect(error).toHaveTextContent(/error al cargar las fuentes/i);
+    expect(error).toHaveTextContent("Tienda Nube");
+    expect(error).toHaveTextContent("Otro Proyecto");
+
+    await user.click(within(error).getByRole("button", { name: "Reintentar" }));
+    expect(refetches.c1).toHaveBeenCalledOnce();
+    expect(refetches.c2).toHaveBeenCalledOnce();
+  });
+
+  it("test_sources_panel_empty_message_for_several_collections", () => {
+    mockResults({ c1: { status: "success", data: [] }, c2: { status: "success", data: [] } });
+    render(<SourcesPanel collections={[TIENDA, OTRO]} />);
+
+    expect(screen.getByTestId("sources-empty")).toHaveTextContent(
+      "No hay fuentes ingresadas aún en las colecciones elegidas."
+    );
+  });
+
+  it("test_sources_panel_deletes_with_the_rows_own_collection", async () => {
+    const user = userEvent.setup();
+    mockUseIsAdminSubject.mockReturnValue(true);
+    mockResults({
+      c1: { status: "success", data: [MOCK_SOURCES[0]] },
+      c2: { status: "success", data: [MOCK_SOURCES[1]] },
+    });
+    render(<SourcesPanel collections={[TIENDA, OTRO]} />);
+
+    // The row of the SECOND collection ("Drive Folder", c2).
+    const rowButtons = screen.getAllByRole("button", { name: /eliminar/i });
+    await user.click(rowButtons[1]);
+    expect(screen.getByRole("dialog")).toHaveTextContent("Drive Folder");
+    await user.click(screen.getByRole("button", { name: /^eliminar$/i }));
+
+    expect(mockDeleteMutate).toHaveBeenCalledOnce();
+    const [variables] = mockDeleteMutate.mock.calls[0] as [
+      { collection_id: string; source_id: string },
+    ];
+    expect(variables).toEqual({ collection_id: "c2", source_id: "src-2" });
   });
 });

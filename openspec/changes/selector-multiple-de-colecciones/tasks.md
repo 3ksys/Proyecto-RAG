@@ -101,7 +101,7 @@ módulos, sin migración, sin backend, sin auth/RLS. Sin propose ni design: el d
 - [x] **U3** Datos: `lib/collectionSources.ts` (unión pura) + `useSourcesOfCollections` (RED → GREEN).
 - [x] **U4** Columna `Colección` por fila y ordenable: `sourcesSort`, `sourcesView`, `SourcesTable`,
   `SourcesTableSection` (RED → GREEN).
-- [ ] **U5** `SourcesPanel` multi: carga parcial, fallo parcial/total nombrado con reintento, vacío
+- [x] **U5** `SourcesPanel` multi: carga parcial, fallo parcial/total nombrado con reintento, vacío
   plural, borrado con la colección de la fila (RED → GREEN).
 - [ ] **U6** Página + `SourcesFilterBar`: default "Todas", recuerdo en sesión, `activeCollectionId`
   intacto, error de colecciones; e2e `admin_ve_control_alta_source` sin el `selectOption`.
