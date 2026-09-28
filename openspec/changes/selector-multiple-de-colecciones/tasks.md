@@ -98,7 +98,7 @@ módulos, sin migración, sin backend, sin auth/RLS. Sin propose ni design: el d
 - [x] **U1** Selección: `lib/sourcesSelection.ts` + `stores/sourcesSelectionStore.ts` (RED → GREEN).
 - [x] **U2** `CollectionMultiSelector` (RED → GREEN): aria, tri-estado, teclado, Escape/foco, click
   afuera.
-- [ ] **U3** Datos: `lib/collectionSources.ts` (unión pura) + `useSourcesOfCollections` (RED → GREEN).
+- [x] **U3** Datos: `lib/collectionSources.ts` (unión pura) + `useSourcesOfCollections` (RED → GREEN).
 - [ ] **U4** Columna `Colección` por fila y ordenable: `sourcesSort`, `sourcesView`, `SourcesTable`,
   `SourcesTableSection` (RED → GREEN).
 - [ ] **U5** `SourcesPanel` multi: carga parcial, fallo parcial/total nombrado con reintento, vacío
