@@ -54,6 +54,8 @@ gate de cobertura de ramas al 100%. Este servicio es la traduccion a
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from mobeats_kb.application.services.access_resolution import is_permission_granted
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.domain.value_objects.scope import ConversationScope
@@ -67,7 +69,7 @@ class RbacService:
     uso protegido. Logica pura — sin I/O, sin imports de infraestructura,
     unitariamente testeable.
 
-    Los tres metodos comparten el MISMO mensaje generico de rechazo. Es
+    Todos los metodos comparten el MISMO mensaje generico de rechazo. Es
     deliberado: el llamante no debe poder distinguir "no ves esa carpeta" de "no
     tenes ese permiso", porque la diferencia es un oraculo sobre la
     configuracion de accesos de la organizacion. La razon exacta va a los logs.
@@ -174,6 +176,46 @@ class RbacService:
         self._require_collection_in_set(profile=profile, collection_id=collection_id)
         if not profile.is_admin:
             raise ForbiddenError("Forbidden")
+
+    def authorize_admin_subject_many(
+        self, *, profile: AccessProfile, collection_ids: Sequence[str]
+    ) -> tuple[str, ...]:
+        """Autorizar una lectura sobre un CONJUNTO de colecciones con el sujeto ADMIN.
+
+        La usa una sola ruta, ``GET /drive-sync-events`` (bitacora-seleccion-multiple,
+        design D2), via ``require_admin_subject_many()``. Es la misma decision que
+        ``authorize_admin_subject`` aplicada a **cada** id, y devuelve el conjunto
+        autorizado para que el handler no tenga como armar otro.
+
+        EL ORDEN DE LOS CHEQUEOS ES PARTE DEL CONTRATO
+        ------------------------------------------------
+        1. **Lista vacia -> 403, en una rama EXPLICITA.** ``all(...)`` sobre una
+           lista vacia es ``True``: sin esta rama, la lista vacia pasaria la
+           puerta de pertenencia y el listado responderia 200 sin filas, que es
+           la mentira de "no hay eventos".
+        2. **Sin repetidos, en el orden pedido** (``dict.fromkeys``). La
+           deduplicacion vive SOLO aca: el adaptador no deduplica, y un id
+           repetido que le llegara listaria dos veces cada evento.
+        3. **Pertenencia de CADA id** (``_require_collection_in_set``, la misma
+           primera puerta de las otras). Un id ajeno es 403, NUNCA una
+           interseccion silenciosa que devuelva los eventos del resto. Un id en
+           blanco no pertenece a ningun conjunto, asi que tambien es 403 aca,
+           sin que nadie construya ``CollectionId("")`` (que seria un 500).
+        4. **Despues, el sujeto Admin.** Mismo orden que ``authorize_admin_subject``:
+           ser Admin no saltea la pertenencia.
+
+        Raises:
+            ForbiddenError: mismo mensaje generico que ``authorize``, sin
+                oraculo de cual id fallo.
+        """
+        if not collection_ids:
+            raise ForbiddenError("Forbidden")
+        unique = tuple(dict.fromkeys(collection_ids))
+        for collection_id in unique:
+            self._require_collection_in_set(profile=profile, collection_id=collection_id)
+        if not profile.is_admin:
+            raise ForbiddenError("Forbidden")
+        return unique
 
     def authorize_scope(
         self,
@@ -291,10 +333,10 @@ class RbacService:
 
     @staticmethod
     def _require_collection_in_set(*, profile: AccessProfile, collection_id: str) -> None:
-        """La primera puerta, escrita UNA vez y compartida por los dos caminos.
+        """La primera puerta, escrita UNA vez y compartida por todos los caminos.
 
         Escrita dos veces divergiria, y la forma de la divergencia es la peor
-        posible: uno de los dos caminos dejaria de chequear la pertenencia y el
+        posible: uno de los caminos dejaria de chequear la pertenencia y el
         sintoma seria un 200 sobre contenido ajeno, no un error.
         """
         if collection_id not in profile.collection_ids:

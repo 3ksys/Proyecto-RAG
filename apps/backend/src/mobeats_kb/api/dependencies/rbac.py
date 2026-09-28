@@ -39,10 +39,18 @@ or demand a ``collection_id`` anywhere in the request::
 
     authorized: AuthorizedScope = Depends(require_scope())
 
+``require_admin_subject_many()`` (bitacora-seleccion-multiple, design D2) is the
+FIFTH form: ``require_admin_subject()`` applied to EVERY id of a query-string
+list, returning the authorized set (``AuthorizedCollections``) the same way
+``require_scope()`` does::
+
+    authorized: AuthorizedCollections = Depends(require_admin_subject_many())
+
 The generalized invariant this module now enforces: **every protected
-endpoint uses ``require()``, ``require_org()``, ``require_admin_subject()`` or
-``require_scope()``** -- ``tests/unit/test_require_dependency.py`` guards it.
-Las CUATRO son decisiones de autorizacion validas; lo que el guardrail prohibe
+endpoint uses ``require()``, ``require_org()``, ``require_admin_subject()``,
+``require_scope()`` or ``require_admin_subject_many()``** --
+``tests/unit/test_require_dependency.py`` guards it.
+Las CINCO son decisiones de autorizacion validas; lo que el guardrail prohibe
 es que un endpoint protegido no use NINGUNA.
 
 Design decisions (design §3, §7 S3):
@@ -491,9 +499,9 @@ def require_admin_subject() -> Callable[..., Awaitable[Claims]]:
     indistinguibles del resto en una auditoria.
 
     El guardrail generalizado (``tests/unit/test_require_dependency.py``) acepta
-    las CUATRO --``require()``, ``require_org()``, ``require_admin_subject()`` y
-    ``require_scope()``-- y sigue prohibiendo que un endpoint protegido no use
-    NINGUNA.
+    las CINCO --``require()``, ``require_org()``, ``require_admin_subject()``,
+    ``require_scope()`` y ``require_admin_subject_many()``-- y sigue prohibiendo
+    que un endpoint protegido no use NINGUNA.
 
     Returns:
         Una dependencia async de FastAPI que resuelve a ``Claims``.
@@ -515,6 +523,81 @@ def require_admin_subject() -> Callable[..., Awaitable[Claims]]:
             collection_id=str(CollectionId(collection_id)),
         )
         return claims
+
+    return _dep
+
+
+@dataclass(frozen=True)
+class AuthorizedCollections:
+    """Lo que ``require_admin_subject_many()`` entrega: la identidad Y el conjunto.
+
+    Mismo molde que ``AuthorizedScope``: con la decision y el conjunto saliendo
+    de la misma llamada, el handler no tiene como listar otro conjunto que el
+    autorizado (por ejemplo, la query cruda con sus repetidos).
+
+    Attributes:
+        claims: la identidad verificada.
+        collection_ids: las colecciones autorizadas, sin repetidos y en el orden
+            pedido. Nunca vacio: la lista vacia es 403.
+    """
+
+    claims: Claims
+    collection_ids: tuple[str, ...]
+
+
+def require_admin_subject_many() -> Callable[..., Awaitable[AuthorizedCollections]]:
+    """Dependency factory: CADA coleccion de la lista en el conjunto resuelto **y** sujeto ADMIN.
+
+    La QUINTA forma de decision de autorizacion (bitacora-seleccion-multiple,
+    design D2). La usa una ruta: ``GET /drive-sync-events?collection_id=a&collection_id=b``
+    (``api-endpoints §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin``).
+
+    POR QUE UNA FACTORY SEPARADA Y NO UN FLAG DE ``require_admin_subject()``
+    -------------------------------------------------------------------------
+    El mismo argumento que separa a las otras cuatro: con un booleano, la ruta
+    multi-coleccion quedaria indistinguible de las de una coleccion en una
+    auditoria. Asi, ``grep require_admin_subject_many`` devuelve exactamente la
+    suya, y el guardrail la reconoce por su propio prefijo de nombre
+    (``"require_admin_subject_many."``, que no se confunde con
+    ``"require_admin_subject."``).
+
+    LO QUE LEE, Y LO QUE NO
+    ------------------------
+    - La lista sale **solo** de ``request.query_params.getlist("collection_id")``:
+      ni del path ni del cuerpo. La ruta no tiene ``{collection_id}``, y leer el
+      cuerpo de un ``GET`` seria un segundo canal que nadie declara.
+    - **No** construye ``CollectionId``. ``CollectionId("")`` lanza ``ValueError``,
+      que la app responde 500; un ``collection_id=`` en blanco se rechaza por
+      pertenencia en el servicio, con el 403 generico.
+
+    ORDEN DE RESPUESTAS: 401 -> 403 -> 422
+    ---------------------------------------
+    FastAPI resuelve esta sub-dependencia ANTES de validar el modelo de query de
+    la ruta (ver la nota de orden del docstring del modulo), asi que la lista
+    vacia, un id en blanco o ajeno y un no Admin responden 403 antes de que el
+    tope de 50 ids, el ``limit`` o el cursor produzcan un 422. La forma del
+    request no se le revela a quien no esta autorizado.
+
+    Toda ruta que la use MUST declarar ``collection_id`` como parametro de query
+    requerido de tipo lista (``test_every_multi_collection_route_requires_a_collection_id_list``).
+
+    Returns:
+        Una dependencia async de FastAPI que resuelve a ``AuthorizedCollections``.
+    """
+
+    async def _dep(
+        request: Request,
+        claims: Claims = Depends(get_current_claims),
+        profile: AccessProfile = Depends(get_current_access_profile),
+        rbac: RbacService = Depends(get_rbac_service),
+    ) -> AuthorizedCollections:
+        if not claims.sub:
+            raise ForbiddenError("Forbidden")
+        collection_ids = rbac.authorize_admin_subject_many(
+            profile=profile,
+            collection_ids=request.query_params.getlist("collection_id"),
+        )
+        return AuthorizedCollections(claims=claims, collection_ids=collection_ids)
 
     return _dep
 
