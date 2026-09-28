@@ -95,7 +95,7 @@ módulos, sin migración, sin backend, sin auth/RLS. Sin propose ni design: el d
 
 - [x] **U0** Artefactos: deltas de `sources-management`, `chat-query`, `frontend-design-system`, y
   este `tasks.md`.
-- [ ] **U1** Selección: `lib/sourcesSelection.ts` + `stores/sourcesSelectionStore.ts` (RED → GREEN).
+- [x] **U1** Selección: `lib/sourcesSelection.ts` + `stores/sourcesSelectionStore.ts` (RED → GREEN).
 - [ ] **U2** `CollectionMultiSelector` (RED → GREEN): aria, tri-estado, teclado, Escape/foco, click
   afuera.
 - [ ] **U3** Datos: `lib/collectionSources.ts` (unión pura) + `useSourcesOfCollections` (RED → GREEN).
