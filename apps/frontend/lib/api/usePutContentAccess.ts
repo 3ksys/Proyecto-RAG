@@ -21,13 +21,30 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "@/lib/api/client";
-import type { ContentAccessRequest, ContentAccessResponse } from "@/types/api";
+import type {
+  ContentAccessRequest,
+  ContentAccessResponse,
+  SensitivityAccessState,
+} from "@/types/api";
+
+/**
+ * The backend resolves the last path segment with `_sensitivity_from_path`, which
+ * accepts ONLY the matrix codes `P`, `R`, `C` and answers 422 to anything else.
+ * The screens speak in `SensitivityAccessState` keys; the translation lives HERE,
+ * once, so no caller can put a key in the URL. Typing the input as the key (not
+ * `string`) makes the compiler reject any other value.
+ */
+const SENSITIVITY_PATH_CODE: Record<keyof SensitivityAccessState, "P" | "R" | "C"> = {
+  publico_interno: "P",
+  restringido: "R",
+  confidencial: "C",
+};
 
 export interface PutLevelContentAccessInput {
   areaId: string;
   levelNumber: number;
   targetAreaId: string;
-  sensitivity: string;
+  sensitivity: keyof SensitivityAccessState;
   granted: boolean;
 }
 
@@ -38,7 +55,7 @@ export function usePutLevelContentAccess() {
     mutationFn: ({ areaId, levelNumber, targetAreaId, sensitivity, granted }) => {
       const body: ContentAccessRequest = { granted };
       return apiClient<ContentAccessResponse>(
-        `/areas/${areaId}/levels/${levelNumber}/content-access/${targetAreaId}/${sensitivity}`,
+        `/areas/${areaId}/levels/${levelNumber}/content-access/${targetAreaId}/${SENSITIVITY_PATH_CODE[sensitivity]}`,
         { method: "PUT", body: JSON.stringify(body) }
       );
     },
@@ -52,7 +69,7 @@ export function usePutLevelContentAccess() {
 
 export interface PutAdminContentAccessInput {
   targetAreaId: string;
-  sensitivity: string;
+  sensitivity: keyof SensitivityAccessState;
   granted: boolean;
 }
 
@@ -63,7 +80,7 @@ export function usePutAdminContentAccess() {
     mutationFn: ({ targetAreaId, sensitivity, granted }) => {
       const body: ContentAccessRequest = { granted };
       return apiClient<ContentAccessResponse>(
-        `/admin/content-access/${targetAreaId}/${sensitivity}`,
+        `/admin/content-access/${targetAreaId}/${SENSITIVITY_PATH_CODE[sensitivity]}`,
         { method: "PUT", body: JSON.stringify(body) }
       );
     },
