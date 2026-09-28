@@ -165,7 +165,7 @@ class _RecordingEventLog(DriveSyncEventLogPort):
         self,
         *,
         org_id: str,
-        collection_id: str,
+        collection_ids: Sequence[str],
         limit: int,
         before: EventCursor | None = None,
         file_id: str | None = None,
@@ -174,7 +174,7 @@ class _RecordingEventLog(DriveSyncEventLogPort):
         self.calls.append(
             {
                 "org_id": org_id,
-                "collection_id": collection_id,
+                "collection_ids": tuple(collection_ids),
                 "limit": limit,
                 "before": before,
                 "file_id": file_id,
@@ -273,7 +273,7 @@ def test_drive_sync_events_default_page_size_reaches_the_port() -> None:
         assert response.status_code == 200, response.text
         assert log.calls[-1]["limit"] == PAGE_SIZE_DEFAULT
         assert log.calls[-1]["org_id"] == _ORG_ID
-        assert log.calls[-1]["collection_id"] == _COLLECTION_ID
+        assert log.calls[-1]["collection_ids"] == (_COLLECTION_ID,)
     finally:
         _cleanup()
 
@@ -494,7 +494,7 @@ def test_the_unattributed_bucket_reaches_the_port_and_is_off_by_default() -> Non
         # La coleccion del path SIGUE viajando: es el alcance de autorizacion,
         # y es la condicion bajo la cual el guardrail de endpoints protegidos
         # cubre esta ruta.
-        assert log.calls[-1]["collection_id"] == _COLLECTION_ID
+        assert log.calls[-1]["collection_ids"] == (_COLLECTION_ID,)
     finally:
         _cleanup()
 

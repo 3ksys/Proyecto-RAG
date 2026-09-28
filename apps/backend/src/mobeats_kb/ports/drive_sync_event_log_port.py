@@ -263,13 +263,23 @@ class DriveSyncEventLogPort(abc.ABC):
         self,
         *,
         org_id: str,
-        collection_id: str,
+        collection_ids: Sequence[str],
         limit: int,
         before: EventCursor | None = None,
         file_id: str | None = None,
         unattributed: bool = False,
     ) -> DriveSyncEventPage:
         """One page of the log, newest first, by KEYSET (D4).
+
+        ``collection_ids`` is a SET of collections, already authorized and
+        already free of repeats by the caller (``bitacora-seleccion-multiple``,
+        D4): deduplication lives in ONE place, the authorization service, and
+        not here. The page is ONE sequence over every collection of the set,
+        ordered by the same global ``(occurred_at, seq)`` key, so the cursor is
+        the same and continues across collections. With one collection the
+        pages are exactly those of the scalar port this replaced. An EMPTY set
+        MUST raise ``ValueError``: answering it with zero rows would be a 200
+        that says "there are no events", which is a lie.
 
         The order MUST be ``(occurred_at DESC, seq DESC)`` — the same composite
         key as the listing index — and the boundary MUST be a row comparison
@@ -296,10 +306,9 @@ class DriveSyncEventLogPort(abc.ABC):
         against 5), and it would put events about files that belong to NO
         collection on page one of EVERY collection.
 
-        ``collection_id`` stays REQUIRED in that mode. It is not read by the
-        predicate; it is the caller's RBAC scope, and the route it arrives on is
-        collection-scoped on purpose so the guardrail over protected endpoints
-        covers this one for free.
+        ``collection_ids`` stays REQUIRED in that mode. It is not read by the
+        predicate; it is the caller's RBAC scope, authorized WHOLE even though
+        the bucket is org-wide and does not depend on the selection.
 
         Keyword-only on purpose: four scalars in a row is how a caller swaps two
         of them and the listing quietly answers a different question.

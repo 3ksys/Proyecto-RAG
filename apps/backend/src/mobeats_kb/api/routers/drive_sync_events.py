@@ -174,7 +174,7 @@ async def list_drive_sync_events(
     """
     page = await log.list_events(
         org_id=claims.org_id,
-        collection_id=collection_id,
+        collection_ids=(collection_id,),
         limit=query.limit,
         before=_decoded(query.before),
         file_id=query.file_id,

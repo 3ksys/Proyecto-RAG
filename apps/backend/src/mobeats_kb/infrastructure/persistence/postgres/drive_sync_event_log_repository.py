@@ -185,7 +185,7 @@ _SELECT_STATE_PATHS = sa.text(
 
 def _compose_listing(
     *,
-    collection_id: str,
+    collection_ids: Sequence[str],
     limit: int,
     unattributed: bool,
     file_id: str | None,
@@ -203,9 +203,11 @@ def _compose_listing(
     regardless, and a parameter that appears in the dict but not in the text is
     ignored by the driver.
     """
+    if len(collection_ids) != 1:
+        raise NotImplementedError("the multi-collection listing is not composed yet")
     where = _WHERE_NO_COLLECTION if unattributed else _WHERE_COLLECTION
     clauses = [_SELECT_EVENTS, where]
-    parameters: dict[str, Any] = {"collection_id": collection_id, "limit": limit}
+    parameters: dict[str, Any] = {"collection_id": collection_ids[0], "limit": limit}
     if file_id is not None:
         clauses.append(_AND_FILE)
         parameters["file_id"] = file_id
@@ -367,7 +369,7 @@ class PostgresDriveSyncEventLogRepository(DriveSyncEventLogPort):
         self,
         *,
         org_id: str,
-        collection_id: str,
+        collection_ids: Sequence[str],
         limit: int,
         before: EventCursor | None = None,
         file_id: str | None = None,
@@ -393,7 +395,7 @@ class PostgresDriveSyncEventLogRepository(DriveSyncEventLogPort):
         so the guardrail over protected endpoints covers this one for free.
         """
         statement, parameters = _compose_listing(
-            collection_id=collection_id,
+            collection_ids=collection_ids,
             limit=limit + 1,
             unattributed=unattributed,
             file_id=file_id,

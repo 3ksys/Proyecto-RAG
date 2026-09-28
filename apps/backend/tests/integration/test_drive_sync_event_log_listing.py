@@ -239,7 +239,7 @@ async def test_keyset_page_boundary_neither_duplicates_nor_drops_rows_sharing_a_
     batch = [_event(collection, run_id, f"lote-{index}") for index in range(3)]
     await writer.emit(batch)
 
-    first = await reader.list_events(org_id=ORG, collection_id=collection, limit=2)
+    first = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=2)
     assert len(first.events) == 2, "the first page must honour the limit"
     assert first.next_cursor is not None, "there is a third row, so there is a continuation"
 
@@ -251,7 +251,7 @@ async def test_keyset_page_boundary_neither_duplicates_nor_drops_rows_sharing_a_
 
     second = await reader.list_events(
         org_id=ORG,
-        collection_id=collection,
+        collection_ids=[collection],
         limit=2,
         before=decode_cursor(first.next_cursor),
     )
@@ -294,12 +294,14 @@ async def test_the_page_boundary_holds_when_the_filter_changes_the_plan(
         ]
     )
 
-    first = await reader.list_events(org_id=ORG, collection_id=collection, limit=2, file_id="mismo")
+    first = await reader.list_events(
+        org_id=ORG, collection_ids=[collection], limit=2, file_id="mismo"
+    )
     assert len(first.events) == 2
     assert first.next_cursor is not None
     second = await reader.list_events(
         org_id=ORG,
-        collection_id=collection,
+        collection_ids=[collection],
         limit=2,
         before=decode_cursor(first.next_cursor),
         file_id="mismo",
@@ -325,11 +327,11 @@ async def test_the_page_is_ordered_newest_first_across_the_boundary(
     run_id = str(uuid.uuid4())
     await writer.emit([_event(collection, run_id, f"orden-{index}") for index in range(3)])
 
-    first = await reader.list_events(org_id=ORG, collection_id=collection, limit=2)
+    first = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=2)
     assert first.next_cursor is not None
     second = await reader.list_events(
         org_id=ORG,
-        collection_id=collection,
+        collection_ids=[collection],
         limit=2,
         before=decode_cursor(first.next_cursor),
     )
@@ -353,7 +355,7 @@ async def test_a_page_that_exhausts_the_log_carries_no_cursor(
     run_id = str(uuid.uuid4())
     await writer.emit([_event(collection, run_id, "unico")])
 
-    page = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    page = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
     assert len(page.events) == 1
     assert page.next_cursor is None
 
@@ -385,7 +387,7 @@ async def test_the_listing_never_leaves_its_collection(
     await writer.emit([_event(collection, run_id, "propio")])
     await writer.emit([_event(other_id, run_id, "ajeno")])
 
-    page = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    page = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
     assert [event.file_id for event in page.events] == ["propio"]
 
 
@@ -433,7 +435,7 @@ async def test_event_log_order_does_not_follow_last_seen_at(
         # about the axis, not about the tie-break.
         await writer.emit([_event(collection, run_id, file_id)])
 
-    before = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    before = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
     assert [event.file_id for event in before.events] == ["nuevo", "medio", "viejo"]
 
     await state_repository.touch_file_state(ORG, DRIVE_ID, "viejo")
@@ -456,7 +458,7 @@ async def test_event_log_order_does_not_follow_last_seen_at(
         "with the forbidden ORDER BY still in place"
     )
 
-    after = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    after = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
     assert [event.file_id for event in after.events] == ["nuevo", "medio", "viejo"], (
         "the listing followed last_seen_at: the chronology it reports is not the one "
         "the events actually have"
@@ -492,18 +494,18 @@ async def test_drive_sync_events_can_be_filtered_by_file_id(
         )
 
     page = await reader.list_events(
-        org_id=ORG, collection_id=collection, limit=50, file_id="mirado"
+        org_id=ORG, collection_ids=[collection], limit=50, file_id="mirado"
     )
     assert [event.file_id for event in page.events] == ["mirado"] * 3
     assert [event.code for event in page.events] == ["suspended", "dispatched", "discovered_feed"]
 
     first = await reader.list_events(
-        org_id=ORG, collection_id=collection, limit=2, file_id="mirado"
+        org_id=ORG, collection_ids=[collection], limit=2, file_id="mirado"
     )
     assert first.next_cursor is not None
     second = await reader.list_events(
         org_id=ORG,
-        collection_id=collection,
+        collection_ids=[collection],
         limit=2,
         before=decode_cursor(first.next_cursor),
         file_id="mirado",
@@ -562,7 +564,7 @@ async def test_the_emitted_batch_and_its_run_summary_persist_under_the_real_role
         )
     )
 
-    page = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    page = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
     assert len(page.events) == 1
     event = page.events[0]
     assert event.code == "fetch_failed"
@@ -632,13 +634,13 @@ async def test_the_listing_can_read_the_events_that_have_no_collection(
         ]
     )
 
-    attributed = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    attributed = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
     assert [event.code for event in attributed.events] == ["dispatched"], (
         "el bucket sin coleccion no se mezcla con el de la coleccion"
     )
 
     orphans = await reader.list_events(
-        org_id=ORG, collection_id=collection, limit=50, unattributed=True
+        org_id=ORG, collection_ids=[collection], limit=50, unattributed=True
     )
     assert [event.code for event in orphans.events] == ["unattributed"], (
         "el evento sin coleccion tiene que ser legible por el listado de esa org"
@@ -701,7 +703,7 @@ async def test_the_unattributed_bucket_walks_the_index_and_never_sorts(
         pg_container.async_url(_APP_USER, _APP_PASSWORD), poolclass=sa.pool.NullPool
     )
     sql, parameters = _compose_listing(
-        collection_id=str(uuid.uuid4()), limit=51, file_id=None, before=None, unattributed=True
+        collection_ids=[str(uuid.uuid4())], limit=51, file_id=None, before=None, unattributed=True
     )
     async with app.begin() as conn:
         await conn.execute(
@@ -843,7 +845,7 @@ async def test_the_event_name_wins_over_the_current_state_name(
         ]
     )
 
-    page = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    page = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
 
     assert [event.file_name for event in page.events] == ["viejo.docx"]
     assert page.events[0].payload == {"file_name": "viejo.docx"}, "el payload no se reescribe"
@@ -901,7 +903,7 @@ async def test_an_old_event_without_a_name_falls_back_to_the_state_name_or_null(
     for file_id in (con_estado, sin_estado, ruta_vacia, None):
         await writer.emit([_unnamed(collection, run_id, file_id)])
 
-    page = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    page = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
 
     names = {event.file_id: event.file_name for event in page.events}
     assert names == {con_estado: "plan.pdf", sin_estado: None, ruta_vacia: None, None: None}
@@ -946,7 +948,7 @@ async def test_state_names_are_read_in_one_query_per_page_within_the_org(
     await writer.emit([_unnamed(collection, run_id, huerfano)])
 
     with _StateQueryCounter(app_engine) as counter:
-        page = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+        page = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
 
     assert len(page.events) == 3, "precondicion: los tres eventos estan en la pagina"
     assert len(counter.statements) == 1, counter.statements
@@ -960,7 +962,7 @@ async def test_state_names_are_read_in_one_query_per_page_within_the_org(
     await writer.emit([_event(collection, run_id, f"nombrado-{suffix}")])
     with _StateQueryCounter(app_engine) as counter:
         named_page = await reader.list_events(
-            org_id=ORG, collection_id=collection, limit=1, file_id=f"nombrado-{suffix}"
+            org_id=ORG, collection_ids=[collection], limit=1, file_id=f"nombrado-{suffix}"
         )
 
     assert [event.file_name for event in named_page.events] == [f"nombrado-{suffix}.docx"]
