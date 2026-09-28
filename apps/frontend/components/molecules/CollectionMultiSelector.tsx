@@ -58,7 +58,6 @@ function triggerLabel(
   collectionIds: string[],
   nameOf: (id: string) => string
 ): string {
-  if (collectionIds.length === 0) return "Sin colecciones";
   if (selectedIds.length === 0) return "Ninguna colección";
   if (selectedIds.length === collectionIds.length) return ALL_LABEL;
   if (selectedIds.length === 1) return nameOf(selectedIds[0]);
@@ -184,6 +183,12 @@ export function CollectionMultiSelector({
         setOpen(false);
         break;
     }
+  }
+
+  // Empty resolved set: the same informative copy as `CollectionSelector`, not a
+  // trigger that opens onto a listbox with nothing but "Todas" in it.
+  if (collectionIds.length === 0) {
+    return <p className="text-sm text-muted-foreground italic">No hay colecciones asignadas</p>;
   }
 
   const optionClasses =

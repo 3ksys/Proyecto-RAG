@@ -39,7 +39,7 @@
  * the end use `mockResults` to answer each collection on its own.
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
@@ -112,8 +112,8 @@ type MockResult = { status: "pending" | "error" | "success"; data?: SourceSummar
 
 /** Answers each collection id on its own; returns the per-collection `refetch` spies. */
 function mockResults(byId: Record<string, MockResult>) {
-  const refetches: Record<string, ReturnType<typeof vi.fn>> = {};
-  for (const id of Object.keys(byId)) refetches[id] = vi.fn();
+  const refetches: Record<string, Mock<() => void>> = {};
+  for (const id of Object.keys(byId)) refetches[id] = vi.fn<() => void>();
   vi.mocked(useSourcesOfCollections).mockImplementation((collections) =>
     collections.map((collection) => ({
       collection,

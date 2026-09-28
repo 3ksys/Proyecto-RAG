@@ -33,14 +33,15 @@
  * client-side over data already fetched; the frame's "Estado" dropdown now
  * lives in the table column instead (see above).
  *
- * "Proyecto" dropdown: reuses `CollectionSelector` UNCHANGED (pure, already
- * tested, `CollectionSelector.test.tsx` is one of the 8 pinned files). Renders
- * it as a real, working PROJECT SWITCHER rather than a decorative disabled
- * field: `GET /collections/{collection_id}/sources` is per-collection by path, so
- * there is no cross-project list a "filter" could narrow — but switching
- * the active project is real, already-shipped capability (the OLD page's
- * own selector), and reusing it here is strictly more honest than a control
- * that looks like a filter but does nothing.
+ * "Colecciones" (selector-multiple-de-colecciones): `CollectionMultiSelector`,
+ * "Todas", one or some collections of the resolved set. It replaced the chat's
+ * single-collection `CollectionSelector` here: the selection is `/sources`' OWN
+ * (`sourcesSelectionStore`), never the chat's `activeCollectionId`, and the page
+ * fans out one `GET /collections/{id}/sources` per selected collection. This is the
+ * ONE control that filters the table by collection — the "Colección" column has no
+ * filter of its own (un-solo-control-por-campo-filtrado).
+ *
+ * Spec requirement: sources-management §seleccion-multiple-de-colecciones-en-fuentes
  *
  * "Nueva fuente" button: `bg-accent text-accent-foreground` — this repo
  * labels `--accent` as M3 "Secondary" and `--secondary` as M3 "Secondary
@@ -59,13 +60,14 @@
  * passes the result down, the same container/presentational split
  * `CreateSourceForm.tsx` follows for the same gate.
  *
- * PURE: no hooks, no store reads, no HTTP calls. `onCollectionSelect` /
+ * PURE: no hooks, no store reads, no HTTP calls. `onSelectionChange` /
  * `onSearchChange` / `onNewSourceClick` are all caller-supplied callbacks —
  * this component owns no state.
  */
 
 import { Plus, Search } from "lucide-react";
-import { CollectionSelector } from "@/components/molecules/CollectionSelector";
+import { CollectionMultiSelector } from "@/components/molecules/CollectionMultiSelector";
+import type { SourcesCollectionSelection } from "@/lib/sourcesSelection";
 
 /**
  * The one place this copy is written. It is BOTH the placeholder and the
@@ -78,10 +80,12 @@ export interface SourcesFilterBarProps {
   /** The GLOBAL search term — matches name, format, type and status labels. */
   searchValue: string;
   onSearchChange: (value: string) => void;
+  /** The resolved set (`GET /collections`), in its order. */
   collectionIds: string[];
-  activeCollectionId: string | null;
+  /** `/sources`' own selection — NOT the chat's `activeCollectionId`. */
+  selection: SourcesCollectionSelection;
   collectionNames?: Record<string, string>;
-  onCollectionSelect: (id: string) => void;
+  onSelectionChange: (next: SourcesCollectionSelection) => void;
   onNewSourceClick: () => void;
   /**
    * Whether the subject is the Admin — the only one who uploads by hand
@@ -97,9 +101,9 @@ export function SourcesFilterBar({
   searchValue,
   onSearchChange,
   collectionIds,
-  activeCollectionId,
+  selection,
   collectionNames,
-  onCollectionSelect,
+  onSelectionChange,
   onNewSourceClick,
   canCreateSource,
 }: SourcesFilterBarProps) {
@@ -124,13 +128,13 @@ export function SourcesFilterBar({
           />
         </div>
 
-        {/* Colección — real collection switcher, see module docstring. */}
+        {/* Colecciones — the page's own multi-selection, see module docstring. */}
         <div className="flex flex-col gap-1">
-          <span className="text-xs text-muted-foreground">Colección</span>
-          <CollectionSelector
+          <span className="text-xs text-muted-foreground">Colecciones</span>
+          <CollectionMultiSelector
             collectionIds={collectionIds}
-            activeCollectionId={activeCollectionId}
-            onSelect={onCollectionSelect}
+            selection={selection}
+            onSelectionChange={onSelectionChange}
             collectionNames={collectionNames}
           />
         </div>

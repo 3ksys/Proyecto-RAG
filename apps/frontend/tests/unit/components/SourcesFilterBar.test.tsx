@@ -37,6 +37,7 @@ import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SourcesFilterBar } from "@/components/molecules/SourcesFilterBar";
+import type { SourcesCollectionSelection } from "@/lib/sourcesSelection";
 
 const GLOBAL_SEARCH_PLACEHOLDER = "Buscar en todas las columnas";
 
@@ -45,9 +46,9 @@ function renderBar(overrides: Partial<Parameters<typeof SourcesFilterBar>[0]> = 
     searchValue: "",
     onSearchChange: vi.fn(),
     collectionIds: ["proj-1", "proj-2"],
-    activeCollectionId: "proj-1",
+    selection: ["proj-1"] as SourcesCollectionSelection,
     collectionNames: { "proj-1": "Tienda Nube", "proj-2": "Otro Proyecto" },
-    onCollectionSelect: vi.fn(),
+    onSelectionChange: vi.fn(),
     onNewSourceClick: vi.fn(),
     // Explicit default — this is the permission gate under test in its own
     // describe block below; every OTHER describe block is testing something
@@ -81,8 +82,8 @@ describe("SourcesFilterBar — global search box", () => {
           searchValue={value}
           onSearchChange={setValue}
           collectionIds={["proj-1"]}
-          activeCollectionId="proj-1"
-          onCollectionSelect={vi.fn()}
+          selection="all"
+          onSelectionChange={vi.fn()}
           onNewSourceClick={vi.fn()}
           canCreateSource
         />
@@ -103,20 +104,26 @@ describe("SourcesFilterBar — global search box", () => {
   });
 });
 
-describe("SourcesFilterBar — Colección dropdown (reuses CollectionSelector, switches active collection)", () => {
-  it("test_filter_bar_renders_the_project_selector_with_the_active_project_selected", () => {
+describe("SourcesFilterBar — Colecciones (CollectionMultiSelector, the page's own selection)", () => {
+  it("test_filter_bar_renders_the_collection_multi_selector_with_the_current_selection", () => {
     renderBar();
-    expect(screen.getByLabelText("Seleccionar colección")).toHaveValue("proj-1");
+    expect(screen.getByRole("button", { name: /seleccionar colecciones/i })).toHaveTextContent(
+      "Tienda Nube"
+    );
+    // The single-collection `<select>` of the chat is NOT here any more.
+    expect(screen.queryByLabelText("Seleccionar colección")).not.toBeInTheDocument();
   });
 
-  it("test_filter_bar_selecting_a_project_calls_onCollectionSelect", async () => {
+  it("test_filter_bar_changing_the_selection_calls_onSelectionChange", async () => {
     const user = userEvent.setup();
-    const onCollectionSelect = vi.fn();
-    renderBar({ onCollectionSelect });
+    const onSelectionChange = vi.fn();
+    renderBar({ onSelectionChange });
 
-    await user.selectOptions(screen.getByLabelText("Seleccionar colección"), "proj-2");
+    await user.click(screen.getByRole("button", { name: /seleccionar colecciones/i }));
+    await user.click(screen.getByRole("option", { name: "Otro Proyecto" }));
 
-    expect(onCollectionSelect).toHaveBeenCalledWith("proj-2");
+    // Both ticked covers the whole set, so it is reported as "all".
+    expect(onSelectionChange).toHaveBeenCalledWith("all");
   });
 
   it("test_filter_bar_renders_the_project_selectors_own_empty_state_when_there_are_no_projects: inherited, not re-implemented", () => {

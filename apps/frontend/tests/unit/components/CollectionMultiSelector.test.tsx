@@ -115,6 +115,18 @@ describe("CollectionMultiSelector — trigger", () => {
   });
 });
 
+describe("CollectionMultiSelector — empty resolved set", () => {
+  it("test_multi_selector_with_no_collections_says_so_instead_of_an_empty_popup", () => {
+    // Same copy as `CollectionSelector`'s empty state: an informative message,
+    // not a trigger that opens onto nothing.
+    render(
+      <CollectionMultiSelector collectionIds={[]} selection="all" onSelectionChange={vi.fn()} />
+    );
+    expect(screen.getByText("No hay colecciones asignadas")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /seleccionar colecciones/i })).not.toBeInTheDocument();
+  });
+});
+
 describe("CollectionMultiSelector — listbox semantics", () => {
   it("test_multi_selector_listbox_is_multiselectable_with_aria_selected_options", async () => {
     const user = userEvent.setup();

@@ -2,7 +2,12 @@
 
 import { useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { collectionStore, useActiveCollectionId } from "@/stores/collectionStore";
+import {
+  sourcesSelectionStore,
+  useSourcesCollectionSelection,
+} from "@/stores/sourcesSelectionStore";
+import { resolveSelectedCollectionIds, type SourcesCollectionSelection } from "@/lib/sourcesSelection";
+import type { CollectionRef } from "@/lib/collectionSources";
 import { useCollections } from "@/lib/api/useCollections";
 import { useIsAdminSubject } from "@/lib/auth/useCan";
 import { SourcesFilterBar } from "@/components/molecules/SourcesFilterBar";
@@ -17,8 +22,8 @@ import { DEFAULT_SOURCES_VIEW, type SourcesViewState } from "@/lib/sourcesView";
  * Sources management page — Figma migration ledger C.1 ("Gestion de
  * fuentes - page", frame 932:22366, openspec/metrics/figma-migration-ledger.json
  * batch C). REPLACES the pre-Figma page (F3/AD-B6-4/AD-B6-5) with the Figma
- * table, while keeping every piece of its REAL wiring: `useAuth`/
- * `useActiveCollectionId`, `CreateSourceForm` (now via `CreateSourceModal`),
+ * table, while keeping every piece of its REAL wiring: `useAuth`,
+ * `CreateSourceForm` (now via `CreateSourceModal`),
  * and `SourcesPanel`'s fetch/RBAC/delete state machine (now driving the
  * table via its `renderList` prop instead of `<SourceList>`).
  *
@@ -42,11 +47,12 @@ import { DEFAULT_SOURCES_VIEW, type SourcesViewState } from "@/lib/sourcesView";
  *   - Pagination: `GET /collections/{collection_id}/sources` has no
  *     `limit`/`offset` -> paginated CLIENT-SIDE over the real fetched list
  *     (lib/pagination.ts), so the "N - M de TOTAL" readout is always real.
- *   - "Proyecto": the endpoint is per-project by path (no cross-project
- *     list exists to filter) -> rendered as a real project SWITCHER
- *     (reuses `CollectionSelector` inside `SourcesFilterBar`) rather than a
- *     decorative disabled field — switching projects is real, already-
- *     shipped capability, not an invented one.
+ *   - "Colecciones": the endpoint is per-collection by path (no cross-collection
+ *     list exists to filter) -> the page keeps its OWN selection ("Todas", one or
+ *     some; `sourcesSelectionStore`, default "all", remembered in sessionStorage)
+ *     and `SourcesPanel` fans out one request per selected collection
+ *     (selector-multiple-de-colecciones). The chat's `activeCollectionId` is
+ *     neither read nor written here: this file does not import `collectionStore`.
  *   - "Estado": CAN work -> a real client-side filter on `.status`
  *     (lib/sourcesFilter.ts), owned by the "Estado" COLUMN since
  *     `sources-table-column-normalization-and-sorting` moved it out of the
@@ -116,8 +122,8 @@ function SourcesPageProviders() {
 }
 
 function SourcesPageContent() {
-  const activeCollectionId = useActiveCollectionId();
-  const { data: projects } = useCollections();
+  const selection = useSourcesCollectionSelection();
+  const { data: projects, isError: collectionsFailed } = useCollections();
   // Gates "Nueva fuente": SourcesFilterBar is a PURE presentational molecule and
   // reads no hooks itself, so this container resolves the decision and passes it
   // down. Since admin-acceso-completo-y-shell (D3) the Admin is the ONLY subject
@@ -138,9 +144,15 @@ function SourcesPageContent() {
   for (const project of projects ?? []) {
     collectionNames[project.id] = project.name;
   }
-  const activeCollectionName = activeCollectionId
-    ? collectionNames[activeCollectionId] ?? activeCollectionId
-    : "—";
+  // `undefined` while the resolved set is still loading (the panel shows its
+  // skeleton); otherwise the selection resolved against it, in its order. "all"
+  // is symbolic, so a collection added to the set is included without re-choosing.
+  const selectedCollections: CollectionRef[] | undefined = projects
+    ? resolveSelectedCollectionIds(selection, collectionIds).map((id) => ({
+        id,
+        name: collectionNames[id] ?? id,
+      }))
+    : undefined;
 
   // Filters + sort in ONE piece of state with ONE setter (`lib/sourcesView.ts`
   // explains why). That is what makes the page-reset rule below a single line
@@ -150,8 +162,8 @@ function SourcesPageContent() {
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [createModalOpen, setCreateModalOpen] = useState(false);
 
-  function handleCollectionSelect(id: string) {
-    collectionStore.getState().setActiveCollectionId(id);
+  function handleSelectionChange(next: SourcesCollectionSelection) {
+    sourcesSelectionStore.getState().setSelection(next);
     setPage(1);
   }
 
@@ -191,29 +203,39 @@ function SourcesPageContent() {
         searchValue={view.globalSearch}
         onSearchChange={(value) => handleViewChange({ ...view, globalSearch: value })}
         collectionIds={collectionIds}
-        activeCollectionId={activeCollectionId}
+        selection={selection}
         collectionNames={collectionNames}
-        onCollectionSelect={handleCollectionSelect}
+        onSelectionChange={handleSelectionChange}
         onNewSourceClick={() => setCreateModalOpen(true)}
         canCreateSource={canCreateSource}
       />
 
-      <SourcesPanel
-        collectionId={activeCollectionId}
-        renderList={({ sources, onRequestDelete }) => (
-          <SourcesTableSection
-            sources={sources}
-            collectionName={activeCollectionName}
-            view={view}
-            onViewChange={handleViewChange}
-            page={page}
-            pageSize={pageSize}
-            onPageChange={setPage}
-            onPageSizeChange={handlePageSizeChange}
-            onRequestDelete={onRequestDelete}
-          />
-        )}
-      />
+      {/* Without the resolved set there is nothing to request, and the panel's
+          "Seleccioná una colección" prompt would lie: say what actually happened. */}
+      {collectionsFailed ? (
+        <p
+          role="alert"
+          className="rounded-lg border border-danger/30 bg-danger/5 px-4 py-8 text-center text-sm text-danger"
+        >
+          No se pudieron cargar las colecciones. Intentá de nuevo más tarde.
+        </p>
+      ) : (
+        <SourcesPanel
+          collections={selectedCollections}
+          renderList={({ sources, onRequestDelete }) => (
+            <SourcesTableSection
+              sources={sources}
+              view={view}
+              onViewChange={handleViewChange}
+              page={page}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={handlePageSizeChange}
+              onRequestDelete={onRequestDelete}
+            />
+          )}
+        />
+      )}
 
       <NewAreaSourceModal open={createModalOpen} onOpenChange={setCreateModalOpen} />
     </main>
