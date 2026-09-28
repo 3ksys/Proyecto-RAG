@@ -24,8 +24,11 @@
  *
  * PURE over the selection: no data hooks, no store, no HTTP. `selection` comes in,
  * `onSelectionChange` reports the next value; the only local state is open/focus. The
- * selection RULES (resolve, toggle, tri-state, `"all"` normalization) live in
- * `lib/sourcesSelection.ts`.
+ * selection RULES (resolve, toggle, tri-state) live in `lib/sourcesSelection.ts`.
+ *
+ * "Todas las colecciones" is shown ONLY for the symbolic `"all"`: a list that happens to
+ * cover today's set is labelled as a list ("N colecciones", or the one name), because it
+ * does not include the next collection (RELIABILITY-003).
  */
 
 "use client";
@@ -52,14 +55,17 @@ export interface CollectionMultiSelectorProps {
   onSelectionChange: (next: SourcesCollectionSelection) => void;
 }
 
-/** "Todas las colecciones" / the one name / "N colecciones" / "Ninguna colección". */
+/**
+ * "Todas las colecciones" (symbolic `"all"` only) / the one name / "N colecciones" /
+ * "Ninguna colección".
+ */
 function triggerLabel(
+  selection: SourcesCollectionSelection,
   selectedIds: string[],
-  collectionIds: string[],
   nameOf: (id: string) => string
 ): string {
   if (selectedIds.length === 0) return "Ninguna colección";
-  if (selectedIds.length === collectionIds.length) return ALL_LABEL;
+  if (selection === "all") return ALL_LABEL;
   if (selectedIds.length === 1) return nameOf(selectedIds[0]);
   return `${selectedIds.length} colecciones`;
 }
@@ -103,7 +109,7 @@ export function CollectionMultiSelector({
   const selectedIds = resolveSelectedCollectionIds(selection, collectionIds);
   const selectedSet = new Set(selectedIds);
   const allState = allCollectionsState(selection, collectionIds);
-  const label = triggerLabel(selectedIds, collectionIds, nameOf);
+  const label = triggerLabel(selection, selectedIds, nameOf);
   // Option 0 is "Todas"; option i (i >= 1) is collectionIds[i - 1].
   const lastIndex = collectionIds.length;
 

@@ -5,6 +5,11 @@
  * The selection is `"all" | string[]`. `"all"` is SYMBOLIC on purpose: stored as the
  * list of ids it would freeze the set, and a collection added later would not show up
  * under "Todas".
+ *
+ * And the converse (RELIABILITY-003): ONLY the "Todas" row produces `"all"`. A list that
+ * happens to cover the whole set today — ticked one by one, or remembered while the set
+ * shrank — stays a list, shows as a list, and never widens by itself to a collection the
+ * user did not choose.
  */
 
 import { describe, it, expect } from "vitest";
@@ -43,11 +48,16 @@ describe("toggleCollection", () => {
     expect(toggleCollection(["c1"], "c3", AVAILABLE)).toEqual(["c1", "c3"]);
   });
 
-  it("test_checking_every_collection_one_by_one_stores_all_not_the_list", () => {
-    // Ticking the last missing one covers the whole set: it becomes "all", so that the
-    // tri-state row reading `true` always means the same thing — and a collection
-    // added later joins it.
-    expect(toggleCollection(["c1", "c2"], "c3", AVAILABLE)).toBe("all");
+  it("test_checking_every_collection_one_by_one_stores_the_list_not_all", () => {
+    // Ticking the last missing one covers today's set, but the user chose THESE three,
+    // not "every collection, including the next one": it stays a list, so a collection
+    // added later does NOT join it by itself.
+    expect(toggleCollection(["c1", "c2"], "c3", AVAILABLE)).toEqual(["c1", "c2", "c3"]);
+    expect(resolveSelectedCollectionIds(["c1", "c2", "c3"], [...AVAILABLE, "c-new"])).toEqual([
+      "c1",
+      "c2",
+      "c3",
+    ]);
   });
 });
 
@@ -56,15 +66,18 @@ describe("toggleAllCollections", () => {
     expect(toggleAllCollections("all", AVAILABLE)).toEqual([]);
     expect(toggleAllCollections(["c1"], AVAILABLE)).toBe("all");
     expect(toggleAllCollections([], AVAILABLE)).toBe("all");
-    // A stale list that still covers the whole current set counts as "all".
-    expect(toggleAllCollections(["c1", "c2", "c3", "gone"], AVAILABLE)).toEqual([]);
+    // A list that covers the whole current set is NOT "all": the row reads `mixed`, and
+    // activating it turns the selection into the symbolic "all".
+    expect(toggleAllCollections(["c1", "c2", "c3"], AVAILABLE)).toBe("all");
+    expect(toggleAllCollections(["c1", "c2", "c3", "gone"], AVAILABLE)).toBe("all");
   });
 });
 
 describe("allCollectionsState", () => {
   it("test_all_row_state_is_true_false_or_mixed", () => {
     expect(allCollectionsState("all", AVAILABLE)).toBe("true");
-    expect(allCollectionsState(["c1", "c2", "c3"], AVAILABLE)).toBe("true");
+    // `true` ONLY for the symbolic "all": a list covering today's set is `mixed`.
+    expect(allCollectionsState(["c1", "c2", "c3"], AVAILABLE)).toBe("mixed");
     expect(allCollectionsState(["c2"], AVAILABLE)).toBe("mixed");
     expect(allCollectionsState([], AVAILABLE)).toBe("false");
     // A list whose only id left the set selects nothing.

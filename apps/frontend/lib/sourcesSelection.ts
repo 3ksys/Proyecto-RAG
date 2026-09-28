@@ -7,9 +7,12 @@
  * stored value against the current resolved set (`GET /collections`) before deciding
  * anything, so a stored id that left the set is never requested.
  *
- * Normalization: a list that covers the whole resolved set is stored as `"all"`. That
- * keeps the tri-state "Todas" row honest — `true` always means "all, including the next
- * one" — whether the user got there by clicking "Todas" or by ticking each collection.
+ * NO normalization: ONLY the "Todas" row produces `"all"`. A list that covers the whole
+ * resolved set today — ticked one by one, or remembered while the set shrank — stays a
+ * list: turning it into `"all"` would widen the selection, in silence, to collections
+ * the user never chose (RELIABILITY-003). So the tri-state "Todas" row reads `true` only
+ * for the symbolic `"all"` — "all, including the next one" — and `mixed` for any
+ * non-empty list, even one that covers the set. Activating it from there stores `"all"`.
  *
  * An EMPTY selection is legal (tasks.md D2): it shows `SourcesPanel`'s prompt and
  * requests nothing.
@@ -36,14 +39,10 @@ export function resolveSelectedCollectionIds(
   return availableIds.filter((id) => chosen.has(id));
 }
 
-/** Stores `"all"` when the ids cover the whole (non-empty) resolved set. */
-function normalize(ids: string[], availableIds: string[]): SourcesCollectionSelection {
-  const resolved = resolveSelectedCollectionIds(ids, availableIds);
-  if (availableIds.length > 0 && resolved.length === availableIds.length) return "all";
-  return resolved;
-}
-
-/** Ticks or unticks one collection. Unticking the last one leaves an empty selection. */
+/**
+ * Ticks or unticks one collection. Unticking the last one leaves an empty selection;
+ * ticking the last missing one leaves the full LIST, never `"all"`.
+ */
 export function toggleCollection(
   selection: SourcesCollectionSelection,
   collectionId: string,
@@ -53,10 +52,10 @@ export function toggleCollection(
   const next = resolved.includes(collectionId)
     ? resolved.filter((id) => id !== collectionId)
     : [...resolved, collectionId];
-  return normalize(next, availableIds);
+  return resolveSelectedCollectionIds(next, availableIds);
 }
 
-/** The "Todas" row: with everything selected it clears; in any other state it selects all. */
+/** The "Todas" row: from `"all"` it clears; in any other state it stores `"all"`. */
 export function toggleAllCollections(
   selection: SourcesCollectionSelection,
   availableIds: string[]
@@ -64,12 +63,15 @@ export function toggleAllCollections(
   return allCollectionsState(selection, availableIds) === "true" ? [] : "all";
 }
 
-/** Tri-state of the "Todas" row. With no collections at all nothing is checked. */
+/**
+ * Tri-state of the "Todas" row: `true` only for the symbolic `"all"`, `mixed` for any list
+ * that selects something (even all of today's set), `false` when nothing is selected.
+ * With no collections at all nothing is checked.
+ */
 export function allCollectionsState(
   selection: SourcesCollectionSelection,
   availableIds: string[]
 ): AllCollectionsState {
-  const count = resolveSelectedCollectionIds(selection, availableIds).length;
-  if (count === 0) return "false";
-  return count === availableIds.length ? "true" : "mixed";
+  if (resolveSelectedCollectionIds(selection, availableIds).length === 0) return "false";
+  return selection === "all" ? "true" : "mixed";
 }

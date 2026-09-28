@@ -113,6 +113,40 @@ describe("CollectionMultiSelector — trigger", () => {
     );
     expect(trigger()).toHaveTextContent("Ninguna colección");
   });
+
+  it("test_multi_selector_a_list_covering_every_collection_reads_as_a_list_not_all", async () => {
+    // RELIABILITY-003: "Todas" means "every collection, including the next one". A list
+    // that happens to cover today's set is NOT that, so it is shown as a list and the
+    // "Todas" row reads `mixed` — until the user activates it, which stores "all".
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Controlled initial={["c1", "c2", "c3"]} onChange={onChange} />);
+
+    expect(trigger()).toHaveTextContent("3 colecciones");
+    expect(trigger()).not.toHaveTextContent("Todas las colecciones");
+
+    await user.click(trigger());
+    expect(allRow()).toHaveAttribute("aria-checked", "mixed");
+    expect(allRow()).toHaveAttribute("aria-selected", "false");
+
+    await user.click(allRow());
+    expect(onChange).toHaveBeenLastCalledWith("all");
+    expect(allRow()).toHaveAttribute("aria-checked", "true");
+    expect(trigger()).toHaveTextContent("Todas las colecciones");
+  });
+
+  it("test_multi_selector_ticking_every_collection_keeps_a_list_not_all", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Controlled initial={["c1", "c2"]} onChange={onChange} />);
+    await user.click(trigger());
+
+    await user.click(screen.getByRole("option", { name: "Legales" }));
+
+    expect(onChange).toHaveBeenLastCalledWith(["c1", "c2", "c3"]);
+    expect(allRow()).toHaveAttribute("aria-checked", "mixed");
+    expect(trigger()).toHaveTextContent("3 colecciones");
+  });
 });
 
 describe("CollectionMultiSelector — empty resolved set", () => {
@@ -123,7 +157,9 @@ describe("CollectionMultiSelector — empty resolved set", () => {
       <CollectionMultiSelector collectionIds={[]} selection="all" onSelectionChange={vi.fn()} />
     );
     expect(screen.getByText("No hay colecciones asignadas")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /seleccionar colecciones/i })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /seleccionar colecciones/i })
+    ).not.toBeInTheDocument();
   });
 });
 

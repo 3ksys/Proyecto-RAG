@@ -122,8 +122,9 @@ describe("SourcesFilterBar — Colecciones (CollectionMultiSelector, the page's 
     await user.click(screen.getByRole("button", { name: /seleccionar colecciones/i }));
     await user.click(screen.getByRole("option", { name: "Otro Proyecto" }));
 
-    // Both ticked covers the whole set, so it is reported as "all".
-    expect(onSelectionChange).toHaveBeenCalledWith("all");
+    // Both ticked covers today's set, but only the "Todas" row produces the symbolic
+    // "all" (RELIABILITY-003): ticking them one by one reports the list.
+    expect(onSelectionChange).toHaveBeenCalledWith(["proj-1", "proj-2"]);
   });
 
   it("test_filter_bar_renders_the_project_selectors_own_empty_state_when_there_are_no_projects: inherited, not re-implemented", () => {

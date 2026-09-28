@@ -18,14 +18,16 @@ sin stores, sin HTTP; sólo estado local de apertura y foco) que recibe el conju
 selección y un callback de cambio. MUST NOT agregar dependencias.
 
 - **Disparador**: un `<button>` con `aria-haspopup="listbox"`, `aria-expanded` y `aria-controls`
-  apuntando al panel. Su rótulo visible MUST ser "Todas las colecciones" cuando están todas, el
-  **nombre** cuando hay una, "N colecciones" cuando hay varias, y "Ninguna colección" cuando no hay
-  ninguna; su nombre accesible MUST incluir ese rótulo.
+  apuntando al panel. Su rótulo visible MUST ser "Todas las colecciones" **sólo** cuando la selección
+  es el "todas" simbólico (`"all"`), el **nombre** cuando hay una, "N colecciones" cuando hay varias
+  —aunque cubran todo el conjunto actual—, y "Ninguna colección" cuando no hay ninguna; su nombre
+  accesible MUST incluir ese rótulo.
 - **Panel**: `role="listbox"` con `aria-multiselectable="true"`. Cada colección es un
   `role="option"` con `aria-selected`. La primera opción es "Todas las colecciones", con
-  `aria-checked` **tri-estado**: `true` si están todas, `false` si no hay ninguna, `mixed` si hay
-  algunas. Activarla con todas elegidas deja la selección vacía; activarla en cualquier otro estado
-  elige todas.
+  `aria-checked` **tri-estado**: `true` **sólo** con el "todas" simbólico, `false` si no hay ninguna,
+  `mixed` si hay una lista con alguna —también una lista que cubre todo el conjunto actual, porque no
+  incluye la próxima colección—. Activarla con el "todas" simbólico deja la selección vacía;
+  activarla en cualquier otro estado guarda el "todas" simbólico.
 - **Teclado**: al abrir, el foco va a la primera opción. Flecha abajo/arriba mueven el foco,
   `Home`/`End` van a la primera/última, `Espacio` alterna la opción enfocada, `Escape` cierra y
   **devuelve el foco al disparador**. Flecha abajo sobre el disparador cerrado lo abre.
@@ -53,6 +55,16 @@ selección y un callback de cambio. MUST NOT agregar dependencias.
   "Ninguna colección"
 - _Verificación vitest:_ `test_multi_selector_trigger_label_reflects_all_one_or_many`
 
+#### Scenario: una lista que cubre todo el conjunto se muestra como lista
+
+- **GIVEN** tres colecciones y la selección guardada como la lista de las tres
+- **WHEN** se renderiza el selector
+- **THEN** el rótulo es "3 colecciones", no "Todas las colecciones", y la fila Todas tiene
+  `aria-checked="mixed"`
+- **AND** activar la fila Todas guarda el "todas" simbólico y recién ahí el rótulo dice "Todas las
+  colecciones"
+- _Verificación vitest:_ `test_multi_selector_a_list_covering_every_collection_reads_as_a_list_not_all`
+
 #### Scenario: las opciones exponen su selección
 
 - **GIVEN** el panel abierto con una colección elegida de dos
@@ -64,9 +76,10 @@ selección y un callback de cambio. MUST NOT agregar dependencias.
 #### Scenario: la fila Todas es tri-estado
 
 - **GIVEN** tres colecciones
-- **WHEN** están todas, algunas o ninguna elegidas
+- **WHEN** la selección es el "todas" simbólico, una lista con algunas, o ninguna
 - **THEN** la opción "Todas las colecciones" tiene `aria-checked` `true`, `mixed` o `false`
-- **AND** activarla con todas elegidas deja la selección vacía, y con algunas elige todas
+- **AND** activarla con el "todas" simbólico deja la selección vacía, y con una lista guarda el
+  "todas" simbólico
 - _Verificación vitest:_ `test_multi_selector_all_row_is_tri_state`,
   `test_multi_selector_clicking_all_from_all_clears_and_from_mixed_selects_all`
 

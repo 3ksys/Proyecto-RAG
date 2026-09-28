@@ -36,9 +36,11 @@ permita elegir **todas**, **una** o **algunas** de las colecciones del conjunto 
   `localStorage`, la misma regla XSS que `collectionStore`), bajo una clave **propia**,
   `mobeats_kb.sources_collection_selection`.
 - "Todas" MUST guardarse como el valor simbólico `"all"`, **no** como la lista de ids: una colección
-  que se agregue al conjunto resuelto después MUST aparecer sola bajo "Todas". Tildar una por una
-  todas las colecciones MUST guardar también `"all"`, para que la fila "Todas" en `true` signifique
-  siempre lo mismo.
+  que se agregue al conjunto resuelto después MUST aparecer sola bajo "Todas". **Sólo** activar la
+  fila "Todas" MUST producir `"all"`. Una lista que hoy cubre todo el conjunto —tildada una por una,
+  o recordada mientras el conjunto se achicó— MUST seguir siendo lista y MUST NOT convertirse sola en
+  `"all"`: eso extendería en silencio la selección a colecciones futuras que el usuario no eligió.
+  El selector la muestra como lista (`frontend-design-system §selector-multiple-de-colecciones-accesible`).
 - Una selección recordada como lista MUST resolverse contra el conjunto resuelto actual: un id que ya
   no está en él se descarta, nunca se pide.
 - La selección de fuentes **MUST NOT** leer ni escribir `activeCollectionId` del `collectionStore`:
@@ -73,8 +75,18 @@ permita elegir **todas**, **una** o **algunas** de las colecciones del conjunto 
 - **GIVEN** la selección guardada como `"all"`
 - **WHEN** el conjunto resuelto pasa a tener una colección más
 - **THEN** la colección nueva queda elegida sin que el usuario haga nada
-- _Verificación vitest:_ `test_resolve_all_includes_every_collection_of_the_resolved_set_even_a_new_one`,
-  `test_checking_every_collection_one_by_one_stores_all_not_the_list` (`sourcesSelection.test.ts`)
+- _Verificación vitest:_ `test_resolve_all_includes_every_collection_of_the_resolved_set_even_a_new_one`
+  (`sourcesSelection.test.ts`)
+
+#### Scenario: una lista que cubre todo el conjunto no se vuelve "Todas" sola
+
+- **GIVEN** tres colecciones y el usuario las tilda una por una
+- **WHEN** tilda la última que faltaba
+- **THEN** la selección se guarda como la lista de las tres, no como `"all"`
+- **AND** una colección que se agregue después al conjunto **no** queda elegida
+- _Verificación vitest:_ `test_checking_every_collection_one_by_one_stores_the_list_not_all`
+  (`sourcesSelection.test.ts`), `test_multi_selector_ticking_every_collection_keeps_a_list_not_all`
+  (`CollectionMultiSelector.test.tsx`)
 
 #### Scenario: una colección que salió del conjunto no se pide
 
