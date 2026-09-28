@@ -1,7 +1,7 @@
 /**
  * useDriveSyncEvents.test.ts — Strict TDD (RED first). drive-sync-event-log, unidad 6.1.
  *
- * TanStack Query hook para `GET /collections/{id}/drive-sync-events`, el ÚNICO
+ * TanStack Query hook para `GET /drive-sync-events?collection_id=…`, el ÚNICO
  * lugar del frontend que habla HTTP con la bitácora: `components/` y `app/`
  * tienen prohibido importar `lib/api/client`, ni siquiera type-only
  * (`test_drive_sync_log_screen_does_not_import_the_http_client`).
@@ -40,6 +40,7 @@ import {
   useDriveSyncEvents,
   DRIVE_SYNC_EVENTS_POLL_INTERVAL_MS,
   DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE,
+  DRIVE_SYNC_EVENTS_MAX_COLLECTIONS,
   driveSyncEventsQueryKey,
 } from "@/lib/api/useDriveSyncEvents";
 
@@ -66,7 +67,9 @@ beforeEach(() => {
 });
 
 describe("useDriveSyncEvents — la llamada", () => {
-  it("test_use_drive_sync_events_requests_the_collection_scoped_keyset_page", async () => {
+  it("test_use_drive_sync_events_requests_the_multi_collection_keyset_page", async () => {
+    // La ruta bare de la selección: `collection_id` REPETIDO, uno por id. La
+    // ruta colección-scopeada se retiró en el backend (D1) y ya responde 404.
     const page: DriveSyncEventPage = {
       events: [],
       next_cursor: "b3BhcXVl",
@@ -75,7 +78,7 @@ describe("useDriveSyncEvents — la llamada", () => {
     mockApiClient.mockResolvedValue(page);
 
     const { result } = renderHook(
-      () => useDriveSyncEvents({ collectionId: "col-1" }),
+      () => useDriveSyncEvents({ collectionIds: ["col-1", "col-2"] }),
       { wrapper: makeWrapper() }
     );
 
@@ -84,9 +87,36 @@ describe("useDriveSyncEvents — la llamada", () => {
     expect(mockApiClient).toHaveBeenCalledTimes(1);
     const url = mockApiClient.mock.calls[0][0] as string;
     expect(url).toBe(
-      `/collections/col-1/drive-sync-events?limit=${DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE}`
+      `/drive-sync-events?collection_id=col-1&collection_id=col-2&limit=${DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE}`
     );
     expect(result.current.data).toEqual(page);
+  });
+
+  it("test_use_drive_sync_events_keys_the_same_set_the_same_way_in_any_order", async () => {
+    // El mismo conjunto en otro orden es LA MISMA consulta: misma URL y misma
+    // clave de caché. Sin ordenar, "Todas" resuelto en el orden del listado y
+    // la misma lista tildada a mano serían dos entradas y dos requests.
+    expect(driveSyncEventsQueryKey({ collectionIds: ["b", "a"] })).toEqual(
+      driveSyncEventsQueryKey({ collectionIds: ["a", "b"] })
+    );
+    // Y conjuntos distintos, claves distintas.
+    expect(driveSyncEventsQueryKey({ collectionIds: ["a"] })).not.toEqual(
+      driveSyncEventsQueryKey({ collectionIds: ["a", "b"] })
+    );
+
+    const first = renderHook(() => useDriveSyncEvents({ collectionIds: ["b", "a"] }), {
+      wrapper: makeWrapper(),
+    });
+    await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
+    const second = renderHook(() => useDriveSyncEvents({ collectionIds: ["a", "b"] }), {
+      wrapper: makeWrapper(),
+    });
+    await waitFor(() => expect(second.result.current.isSuccess).toBe(true));
+
+    expect(mockApiClient).toHaveBeenCalledTimes(2);
+    const [urlBA, urlAB] = mockApiClient.mock.calls.map((call) => call[0] as string);
+    expect(urlBA).toBe(urlAB);
+    expect(urlAB).toContain("collection_id=a&collection_id=b");
   });
 
   it("test_use_drive_sync_events_passes_the_cursor_back_untouched", async () => {
@@ -96,7 +126,7 @@ describe("useDriveSyncEvents — la llamada", () => {
     const cursor = "MjAyNi0wOS0xOFQxMDowMDowMFo=|42";
 
     const { result } = renderHook(
-      () => useDriveSyncEvents({ collectionId: "col-1", cursor }),
+      () => useDriveSyncEvents({ collectionIds: ["col-1"], cursor }),
       { wrapper: makeWrapper() }
     );
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
@@ -111,7 +141,7 @@ describe("useDriveSyncEvents — la llamada", () => {
   it("test_use_drive_sync_events_sends_file_id_only_when_filtering", async () => {
     const wrapper = makeWrapper();
     const withFilter = renderHook(
-      () => useDriveSyncEvents({ collectionId: "col-1", fileId: "drive-file-9" }),
+      () => useDriveSyncEvents({ collectionIds: ["col-1"], fileId: "drive-file-9" }),
       { wrapper }
     );
     await waitFor(() => expect(withFilter.result.current.isSuccess).toBe(true));
@@ -119,23 +149,45 @@ describe("useDriveSyncEvents — la llamada", () => {
 
     mockApiClient.mockClear();
     const withoutFilter = renderHook(
-      () => useDriveSyncEvents({ collectionId: "col-2" }),
+      () => useDriveSyncEvents({ collectionIds: ["col-2"] }),
       { wrapper: makeWrapper() }
     );
     await waitFor(() => expect(withoutFilter.result.current.isSuccess).toBe(true));
     expect(mockApiClient.mock.calls[0][0]).not.toContain("file_id");
   });
 
-  it("test_use_drive_sync_events_is_disabled_without_a_collection", () => {
-    renderHook(() => useDriveSyncEvents({ collectionId: null }), {
+  it("test_use_drive_sync_events_is_disabled_without_a_collection", async () => {
+    // Vacía: no hay nada que pedir, y el servidor respondería 403.
+    renderHook(() => useDriveSyncEvents({ collectionIds: [] }), {
       wrapper: makeWrapper(),
     });
+    // Por encima del tope: el servidor respondería 422 (D3).
+    const overTheCap = Array.from(
+      { length: DRIVE_SYNC_EVENTS_MAX_COLLECTIONS + 1 },
+      (_, i) => `col-${i}`
+    );
+    renderHook(() => useDriveSyncEvents({ collectionIds: overTheCap }), {
+      wrapper: makeWrapper(),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(mockApiClient).not.toHaveBeenCalled();
+
+    // Mitad anti-vacuidad: exactamente en el tope SÍ pide. Sin ella, un
+    // `enabled: false` en duro pasaría las dos de arriba.
+    const atTheCap = overTheCap.slice(0, DRIVE_SYNC_EVENTS_MAX_COLLECTIONS);
+    const { result } = renderHook(() => useDriveSyncEvents({ collectionIds: atTheCap }), {
+      wrapper: makeWrapper(),
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(mockApiClient).toHaveBeenCalledTimes(1);
+    expect(DRIVE_SYNC_EVENTS_MAX_COLLECTIONS).toBe(50);
   });
 
   it("test_use_drive_sync_events_honours_an_explicit_page_size", async () => {
     const { result } = renderHook(
-      () => useDriveSyncEvents({ collectionId: "col-1", limit: 10 }),
+      () => useDriveSyncEvents({ collectionIds: ["col-1"], limit: 10 }),
       { wrapper: makeWrapper() }
     );
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
@@ -156,7 +208,7 @@ describe("useDriveSyncEvents — polling (D15)", () => {
     vi.useFakeTimers();
 
     const { result } = renderHook(
-      () => useDriveSyncEvents({ collectionId: "col-1" }),
+      () => useDriveSyncEvents({ collectionIds: ["col-1"] }),
       { wrapper: makeWrapper() }
     );
 
@@ -212,7 +264,7 @@ describe("useDriveSyncEvents — el bucket fuera de toda carpeta vinculada", () 
     // devolverlos NUNCA. Sin este parámetro la rama de la tabla que dice
     // "Fuera de toda carpeta vinculada" es código muerto.
     const asked = renderHook(
-      () => useDriveSyncEvents({ collectionId: "col-1", unattributed: true }),
+      () => useDriveSyncEvents({ collectionIds: ["col-1"], unattributed: true }),
       { wrapper }
     );
     await waitFor(() => expect(asked.result.current.isSuccess).toBe(true));
@@ -220,7 +272,7 @@ describe("useDriveSyncEvents — el bucket fuera de toda carpeta vinculada", () 
 
     mockApiClient.mockClear();
     const notAsked = renderHook(
-      () => useDriveSyncEvents({ collectionId: "col-1" }),
+      () => useDriveSyncEvents({ collectionIds: ["col-1"] }),
       { wrapper }
     );
     await waitFor(() => expect(notAsked.result.current.isSuccess).toBe(true));
@@ -234,8 +286,8 @@ describe("useDriveSyncEvents — el bucket fuera de toda carpeta vinculada", () 
     // La clave de caché las separa o la pantalla pinta el bucket anterior
     // mientras la request nueva viaja — el mismo motivo por el que la clave
     // lleva el cursor y el filtro.
-    expect(driveSyncEventsQueryKey({ collectionId: "col-1" })).not.toEqual(
-      driveSyncEventsQueryKey({ collectionId: "col-1", unattributed: true })
+    expect(driveSyncEventsQueryKey({ collectionIds: ["col-1"] })).not.toEqual(
+      driveSyncEventsQueryKey({ collectionIds: ["col-1"], unattributed: true })
     );
   });
 });

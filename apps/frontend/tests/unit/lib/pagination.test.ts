@@ -11,7 +11,7 @@
  *
  * That claim is about the SOURCES router only (drive-sync-event-log, unit
  * 7.4). It must not be read as "no endpoint of this repo is paginated":
- * `GET /collections/{collection_id}/drive-sync-events` is keyset-paginated on
+ * `GET /drive-sync-events?collection_id=…` is keyset-paginated on
  * the server and does not use this module at all. Same correction as the
  * module's own docstring; the two are kept in step on purpose, because fixing
  * only one leaves the other half of the statement lying.

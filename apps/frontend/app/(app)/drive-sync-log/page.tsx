@@ -214,7 +214,7 @@ function DriveSyncLogPageContent() {
 
   const cursor = cursorStack.length > 0 ? cursorStack[cursorStack.length - 1] : null;
   const query = useDriveSyncEvents({
-    collectionId: queryCollectionId,
+    collectionIds: queryCollectionId ? [queryCollectionId] : [],
     cursor,
     fileId: fileFilter.trim() === "" ? null : fileFilter.trim(),
     limit: pageSize,

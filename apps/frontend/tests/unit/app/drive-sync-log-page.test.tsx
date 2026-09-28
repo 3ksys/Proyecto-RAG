@@ -372,7 +372,7 @@ describe("drive-sync-log - el selector propio y los estados honestos", () => {
 
     await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(1));
     expect(mockApiClient.mock.calls[0][0] as string).toContain(
-      "/collections/col-2/drive-sync-events"
+      "collection_id=col-2"
     );
   });
 
@@ -393,7 +393,7 @@ describe("drive-sync-log - el selector propio y los estados honestos", () => {
 
     await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(3));
     const thirdUrl = mockApiClient.mock.calls[2][0] as string;
-    expect(thirdUrl).toContain("/collections/col-2/drive-sync-events");
+    expect(thirdUrl).toContain("collection_id=col-2");
     expect(thirdUrl).not.toContain("before=");
   });
 });

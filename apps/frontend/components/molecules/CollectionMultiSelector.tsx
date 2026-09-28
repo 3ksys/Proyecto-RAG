@@ -24,7 +24,8 @@
  *
  * PURE over the selection: no data hooks, no store, no HTTP. `selection` comes in,
  * `onSelectionChange` reports the next value; the only local state is open/focus. The
- * selection RULES (resolve, toggle, tri-state) live in `lib/sourcesSelection.ts`.
+ * selection RULES (resolve, toggle, tri-state) live in `lib/collectionSelection.ts`,
+ * shared by `/sources` and the drive sync log; each screen passes its own set.
  *
  * "Todas las colecciones" is shown ONLY for the symbolic `"all"`: a list that happens to
  * cover today's set is labelled as a list ("N colecciones", or the one name), because it
@@ -42,8 +43,8 @@ import {
   resolveSelectedCollectionIds,
   toggleAllCollections,
   toggleCollection,
-  type SourcesCollectionSelection,
-} from "@/lib/sourcesSelection";
+  type CollectionSelection,
+} from "@/lib/collectionSelection";
 
 const ALL_LABEL = "Todas las colecciones";
 
@@ -51,8 +52,8 @@ export interface CollectionMultiSelectorProps {
   /** The resolved set (`GET /collections`), in its order. */
   collectionIds: string[];
   collectionNames?: Record<string, string>;
-  selection: SourcesCollectionSelection;
-  onSelectionChange: (next: SourcesCollectionSelection) => void;
+  selection: CollectionSelection;
+  onSelectionChange: (next: CollectionSelection) => void;
 }
 
 /**
@@ -60,7 +61,7 @@ export interface CollectionMultiSelectorProps {
  * "Ninguna colección".
  */
 function triggerLabel(
-  selection: SourcesCollectionSelection,
+  selection: CollectionSelection,
   selectedIds: string[],
   nameOf: (id: string) => string
 ): string {
