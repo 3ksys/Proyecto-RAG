@@ -25,10 +25,11 @@ authorizes against an ADMIN named permission and never resolves a
 
 ``require_admin_subject()`` is the third form: collection-scoped like
 ``require()``, but it demands the ADMIN subject instead of a named permission.
-It protects EIGHT endpoints: the six routes of the sources and sync-log surfaces
+It protects SEVEN endpoints: the five routes of the sources surface
 (``api-endpoints §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin``)
 and the two of the declared, reversible hole (``POST /documents/generate``,
 ``POST /validate/test-case``) -- see ``RbacService.authorize_admin_subject``.
+The sync log left it for ``require_admin_subject_many()`` (below).
 
 ``require_scope(permission)`` (general-query-scope, PR3c unidad 3.4) is the
 FOURTH form, and the only one that hands the handler a VALUE rather than just
@@ -477,13 +478,14 @@ def require_scope(permission: str | None = None) -> Callable[..., Awaitable[Auth
 def require_admin_subject() -> Callable[..., Awaitable[Claims]]:
     """Dependency factory: coleccion en el conjunto resuelto **y** sujeto ADMIN.
 
-    LOS OCHO ENDPOINTS QUE LA USAN
-    ------------------------------
-    - Las SEIS rutas de las superficies de Gestion de fuentes y de
-      Sincronizacion (admin-acceso-completo-y-shell, design D2):
+    LOS SIETE ENDPOINTS QUE LA USAN
+    -------------------------------
+    - Las CINCO rutas de la superficie de Gestion de fuentes
+      (admin-acceso-completo-y-shell, design D2):
       ``GET``/``POST /collections/{id}/sources``, ``POST .../sources/upload``,
-      ``GET .../sources/formats``, ``DELETE .../sources/{id}`` y
-      ``GET .../drive-sync-events``. Las dos pantallas son solo del Admin por
+      ``GET .../sources/formats`` y ``DELETE .../sources/{id}``. La bitacora,
+      que tambien es solo del Admin, paso a ``require_admin_subject_many()``
+      (bitacora-seleccion-multiple D2). Las dos pantallas son solo del Admin por
       decision del usuario (``api-endpoints
       §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin``), y
       ``tests/unit/test_sources_routes_require_admin_subject.py`` lo fija sobre
@@ -495,7 +497,7 @@ def require_admin_subject() -> Callable[..., Awaitable[Claims]]:
 
     Es una TERCERA forma de decision de autorizacion, no un ``require()`` con un
     flag. Escrita asi, ``grep require_admin_subject`` devuelve exactamente esos
-    ocho endpoints: un booleano en la firma de ``require()`` los volveria
+    siete endpoints: un booleano en la firma de ``require()`` los volveria
     indistinguibles del resto en una auditoria.
 
     El guardrail generalizado (``tests/unit/test_require_dependency.py``) acepta

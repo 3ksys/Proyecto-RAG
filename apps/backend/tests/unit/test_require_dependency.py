@@ -13,10 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from typing import Any
+from typing import Annotated, Any, get_origin
 from unittest.mock import AsyncMock, MagicMock
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Query
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
@@ -860,20 +860,28 @@ def _uses_require_scope(route: Any) -> bool:
     return _has_dependency_qualname_prefix(route, "require_scope.")
 
 
+def _uses_require_admin_subject_many(route: Any) -> bool:
+    # The trailing dot keeps it apart from ``"require_admin_subject."``, the same
+    # way ``"require."`` keeps ``require()`` apart from ``require_scope()``.
+    return _has_dependency_qualname_prefix(route, "require_admin_subject_many.")
+
+
 def _is_protected(route: Any) -> bool:
     """spec §require-org-para-endpoints-de-alcance-organizacion: el invariante
-    REAL es 'una de las CUATRO decisiones de autorizacion', ninguna obligatoria
+    REAL es 'una de las CINCO decisiones de autorizacion', ninguna obligatoria
     por si sola.
 
     PR2b agrego la tercera, ``require_admin_subject()``, para los endpoints
     que ningun ``permission_key`` del requerimiento cubre;
     admin-acceso-completo-y-shell la extendio a las superficies de fuentes y
-    de bitacora, y hoy la usan 8 (ver su docstring en ``rbac.py``). PR3c agrega la
+    de bitacora, y hoy la usan 7 (ver su docstring en ``rbac.py``). PR3c agrega la
     cuarta, ``require_scope()``, para los endpoints cuyo eje es el SCOPE de
-    consulta (un area, o General) y no una coleccion escalar. El invariante NO
-    se debilita —sigue prohibiendo que un endpoint protegido no use NINGUNA— y
-    se generaliza, que es la misma operacion que S3 hizo al agregar
-    ``require_org()``.
+    consulta (un area, o General) y no una coleccion escalar.
+    bitacora-seleccion-multiple agrega la quinta, ``require_admin_subject_many()``,
+    para la bitacora sobre VARIAS colecciones (``GET /drive-sync-events``). El
+    invariante NO se debilita —sigue prohibiendo que un endpoint protegido no
+    use NINGUNA— y se generaliza, que es la misma operacion que S3 hizo al
+    agregar ``require_org()``.
 
     POR QUE FACTORIES SEPARADAS Y NO FLAGS EN ``require()``: con booleanos, los
     endpoints del hueco declarado y los de scope quedarian indistinguibles del
@@ -891,6 +899,7 @@ def _is_protected(route: Any) -> bool:
         or _uses_require_org(route)
         or _uses_require_admin_subject(route)
         or _uses_require_scope(route)
+        or _uses_require_admin_subject_many(route)
     )
 
 
@@ -1027,17 +1036,19 @@ def test_no_protected_endpoint_allows_optional_project_id() -> None:
     protected = [r for r in app.routes if isinstance(r, APIRoute) and _is_protected(r)]
     collection_scoped = [r for r in protected if _uses_require(r) or _uses_require_admin_subject(r)]
 
-    # No-vacuidad, anclada en el SUBCONJUNTO verificado. 8 = las rutas de
-    # ``require_admin_subject()``: las seis de fuentes y bitácora (GET/POST
-    # /sources, POST /sources/upload, GET /sources/formats, DELETE
-    # /sources/{id}, GET /drive-sync-events) y las dos del hueco declarado
-    # (POST /documents/generate, POST /validate/test-case). ``require()`` no
-    # tiene llamadores hoy y no aporta ninguna.
-    assert len(collection_scoped) >= 8, (
+    # No-vacuidad, anclada en el SUBCONJUNTO verificado. 7 = las rutas de
+    # ``require_admin_subject()``: las cinco de fuentes (GET/POST /sources,
+    # POST /sources/upload, GET /sources/formats, DELETE /sources/{id}) y las
+    # dos del hueco declarado (POST /documents/generate, POST
+    # /validate/test-case). La bitácora ya no cuenta: pasó a
+    # ``require_admin_subject_many()`` (bitacora-seleccion-multiple), cuya lista
+    # requerida verifica ``test_every_multi_collection_route_requires_a_collection_id_list``.
+    # ``require()`` no tiene llamadores hoy y no aporta ninguna.
+    assert len(collection_scoped) >= 7, (
         f"Guardrail found only {len(collection_scoped)} collection-scoped protected routes "
-        "(require() or require_admin_subject()); expected >= 8 (the sources surface, the "
-        "drive-sync log, /documents/generate, /validate/test-case). Either the detection "
-        "is broken or routes moved to another factory — fix the guardrail before trusting it."
+        "(require() or require_admin_subject()); expected >= 7 (the sources surface, "
+        "/documents/generate, /validate/test-case). Either the detection is broken or "
+        "routes moved to another factory — fix the guardrail before trusting it."
     )
 
     offenders = [r.path for r in collection_scoped if not _requires_collection_id(r)]
@@ -1049,6 +1060,92 @@ def test_no_protected_endpoint_allows_optional_project_id() -> None:
         "closed. Make collection_id mandatory (path param or required body field), or "
         "switch to require_org()/require_scope() if the route's axis is not a collection."
     )
+
+
+def _declares_required_collection_id_list(route: Any) -> bool:
+    """The route declares ``collection_id`` as a REQUIRED query parameter of type list.
+
+    Two shapes count: a plain query parameter named ``collection_id``, or a field
+    of a Pydantic query model (``query: Annotated[Model, Query()]``), which is
+    how ``GET /drive-sync-events`` declares it.
+    """
+    for param in route.dependant.query_params:
+        fields = getattr(param.field_info.annotation, "model_fields", None)
+        if fields is not None:
+            field = fields.get("collection_id")
+        elif (param.alias or param.name) == "collection_id":
+            field = param.field_info
+        else:
+            continue
+        if field is not None and field.is_required() and get_origin(field.annotation) is list:
+            return True
+    return False
+
+
+def _multi_collection_routes(app: Any) -> list[Any]:
+    from fastapi.routing import APIRoute
+
+    return [
+        r for r in app.routes if isinstance(r, APIRoute) and _uses_require_admin_subject_many(r)
+    ]
+
+
+def _multi_collection_list_offenders(app: Any) -> list[str]:
+    return [
+        r.path
+        for r in _multi_collection_routes(app)
+        if not _declares_required_collection_id_list(r)
+    ]
+
+
+def test_every_multi_collection_route_requires_a_collection_id_list() -> None:
+    """GUARDRAIL (spec api-endpoints §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin):
+    toda ruta con ``require_admin_subject_many()`` MUST declarar ``collection_id``
+    como parametro de query REQUERIDO de tipo lista.
+
+    Hermano de ``test_no_protected_endpoint_allows_optional_project_id``, para la
+    quinta factory. La factory ya rechaza la lista vacia con 403; este guard es
+    la defensa en profundidad del mismo argumento: una ruta que no declara la
+    lista vive de que esa rama siga cerrada, y ademas no la publica en OpenAPI.
+
+    Dos mitades, porque una sola no prueba nada: en produccion encuentra al
+    menos una ruta (piso ``>= 1``: un filtro que no matchea nada pasa siempre),
+    y sobre una app de fixture el detector REPORTA las rutas mal declaradas.
+    """
+    from mobeats_kb.api.dependencies.rbac import require_admin_subject_many
+    from mobeats_kb.api.main import app
+
+    routes = _multi_collection_routes(app)
+    assert len(routes) >= 1, (
+        "anti-vacuity: no route uses require_admin_subject_many(); GET /drive-sync-events "
+        "should. Fix the detection before trusting this guardrail."
+    )
+    assert _multi_collection_list_offenders(app) == [], (
+        "these routes authorize with require_admin_subject_many() but do NOT declare "
+        f"collection_id as a required list query parameter: {_multi_collection_list_offenders(app)}"
+    )
+
+    fixture = FastAPI()
+
+    @fixture.get("/multi/missing")
+    async def _missing(authorized: Any = Depends(require_admin_subject_many())) -> None:
+        del authorized
+
+    @fixture.get("/multi/scalar")
+    async def _scalar(
+        collection_id: Annotated[str, Query()],
+        authorized: Any = Depends(require_admin_subject_many()),
+    ) -> None:
+        del collection_id, authorized
+
+    @fixture.get("/multi/ok")
+    async def _ok(
+        collection_id: Annotated[list[str], Query()],
+        authorized: Any = Depends(require_admin_subject_many()),
+    ) -> None:
+        del collection_id, authorized
+
+    assert sorted(_multi_collection_list_offenders(fixture)) == ["/multi/missing", "/multi/scalar"]
 
 
 def test_every_route_carries_an_authorization_decision() -> None:

@@ -61,6 +61,7 @@ from mobeats_kb.application.services.drive_sync_events import Severity
 from mobeats_kb.ports.drive_sync_event_log_port import DriveSyncEventRecord
 
 __all__ = [
+    "COLLECTION_IDS_MAX",
     "PAGE_SIZE_DEFAULT",
     "PAGE_SIZE_MAX",
     "DriveSyncEventOut",
@@ -76,6 +77,13 @@ PAGE_SIZE_DEFAULT: Final[int] = int(Settings.model_fields["drive_sync_event_page
 #: What a client cannot exceed no matter what it asks for.
 PAGE_SIZE_MAX: Final[int] = int(Settings.model_fields["drive_sync_event_page_max"].default)
 
+#: The hard ceiling of collection ids per request (bitacora-seleccion-multiple
+#: D3). The cost is N x (``limit`` + 1) rows: with 50 and ``PAGE_SIZE_MAX`` it is
+#: 10,050 rows in the worst case, and the URL stays around 2.6 KB, far from the
+#: 8 KB line buffer of ingress-nginx. The frontend repeats this number next to
+#: its page size and never sends more.
+COLLECTION_IDS_MAX: Final[int] = 50
+
 
 class DriveSyncEventsQuery(BaseModel):
     """The query string of the listing, validated before anything reaches SQL.
@@ -88,6 +96,21 @@ class DriveSyncEventsQuery(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    #: DECLARED because of ``extra="forbid"``: without the field, every request
+    #: would be 422. The handler does NOT read it -- it lists the set that
+    #: ``require_admin_subject_many()`` authorized, deduplicated. It is here for
+    #: the ceiling and for OpenAPI. No ``min_length``: an empty list is refused
+    #: with 403 by the dependency BEFORE this model is validated, so the branch
+    #: would be unreachable and no mutant could kill it.
+    collection_id: list[str] = Field(
+        max_length=COLLECTION_IDS_MAX,
+        description=(
+            "The collections to list, as a repeated parameter: "
+            "`?collection_id=a&collection_id=b`. Every id MUST be in the caller's "
+            "resolved set (403 otherwise, never a silent intersection); a repeated id "
+            "counts once. At most 50 per request (422 above)."
+        ),
+    )
     limit: int = Field(
         default=PAGE_SIZE_DEFAULT,
         ge=1,
@@ -106,8 +129,8 @@ class DriveSyncEventsQuery(BaseModel):
         default=False,
         description=(
             "Ask for the events with NO collection instead of the collection's own: "
-            "`unattributed`, `cursor_held` and `budget_starved`. The collection in the "
-            "path stays the authorization scope."
+            "`unattributed`, `cursor_held` and `budget_starved`. The selection stays "
+            "the authorization scope and is authorized in full."
         ),
     )
 

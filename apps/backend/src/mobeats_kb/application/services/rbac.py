@@ -128,13 +128,13 @@ class RbacService:
     def authorize_admin_subject(self, *, profile: AccessProfile, collection_id: str) -> None:
         """Autorizar una operacion sobre una coleccion que exige el sujeto ADMIN.
 
-        QUIEN LA USA: SEIS RUTAS POR DECISION DE PRODUCTO Y DOS POR HUECO
-        -----------------------------------------------------------------
-        **La superficie de fuentes y la bitacora** (admin-acceso-completo-y-shell,
-        design D2): ``GET``/``POST /collections/{id}/sources``,
-        ``POST .../sources/upload``, ``GET .../sources/formats``,
-        ``DELETE .../sources/{id}`` y ``GET .../drive-sync-events``. Las dos
-        pantallas son solo del Admin por decision del usuario; subir,
+        QUIEN LA USA: CINCO RUTAS POR DECISION DE PRODUCTO Y DOS POR HUECO
+        ------------------------------------------------------------------
+        **La superficie de fuentes** (admin-acceso-completo-y-shell, design D2):
+        ``GET``/``POST /collections/{id}/sources``, ``POST .../sources/upload``,
+        ``GET .../sources/formats`` y ``DELETE .../sources/{id}``. La bitacora
+        usa ``authorize_admin_subject_many`` desde bitacora-seleccion-multiple.
+        Las dos pantallas son solo del Admin por decision del usuario; subir,
         sobrescribir y borrar quedan bajo el mismo sujeto, y
         ``gestionar_fuentes_propias`` queda en el catalogo como clave reservada
         sin efecto (D7). El borrado ya estaba aca antes de ese cambio: los 5 de

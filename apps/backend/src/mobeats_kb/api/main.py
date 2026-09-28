@@ -209,13 +209,15 @@ app.include_router(
     query.router,
     tags=["query"],
 )
-# drive-sync-event-log, D4/D10/D12: GET /collections/{id}/drive-sync-events — la
-# bitacora de sincronizacion de Drive, SOLO LECTURA. Anidada bajo la coleccion y
-# NO bare, que es la condicion bajo la cual el guardrail
-# `test_no_protected_endpoint_allows_optional_project_id` la cubre; gateada con
-# `require_admin_subject()`: la coleccion en el conjunto resuelto Y el sujeto
-# Admin, el mismo gate que la pantalla de fuentes (admin-acceso-completo-y-shell
-# D2/D6). Sin permiso nombrado. Escribe el MOTOR, nunca la API.
+# drive-sync-event-log D4/D10 + bitacora-seleccion-multiple D1/D2:
+# GET /drive-sync-events?collection_id=a&collection_id=b — la bitacora de
+# sincronizacion de Drive de UNA O VARIAS colecciones, SOLO LECTURA. Bare, y
+# reemplaza a la ruta anidada bajo la coleccion, que se retiro. Gateada con
+# `require_admin_subject_many()`: CADA id en el conjunto resuelto Y el sujeto
+# Admin; un id ajeno, en blanco o la lista vacia es 403, nunca un recorte. La
+# cubren sus propios guards (`_is_protected`, el de la lista requerida de
+# `test_require_dependency.py` y el de la superficie). Sin permiso nombrado.
+# Escribe el MOTOR, nunca la API.
 app.include_router(
     drive_sync_events.router,
     tags=["drive-sync-events"],
