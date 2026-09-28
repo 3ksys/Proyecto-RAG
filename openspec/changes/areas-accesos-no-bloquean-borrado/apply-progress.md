@@ -67,3 +67,15 @@ por colección ni sintaxis.
 - El spec vivo `api-endpoints` sigue citando los tres tests de bloqueo retirados hasta que se
   archive este delta; el gate de citas no lo reporta porque esas citas comparten línea con otras
   (limitación conocida del checker: matchea por línea).
+
+## Evidencia final (verify, 2026-09-28)
+
+- Pipeline de GitLab #10486 sobre `211f789`: verde en `lint:backend`, `lint:frontend`,
+  `lint:spec-citations`, `test:backend`, `test:backend:memory`, `test:frontend`, `test:e2e`,
+  `build:api`, `build:frontend`, `plan:dev`.
+- Suite local completa: unit 2079 passed; frontend 184/184 archivos, 1804 passed + 2 skip;
+  Playwright 21 passed; memory 16 passed; `task ci:validate` rc 0. Integración local: 30 errores
+  de entorno (OpenSearch sin responder en 90 s bajo carga; `alembic upgrade` cortado sin salida en
+  `test_personal_projects_migration.py`); el cambio no toca OpenSearch ni migraciones y en CI pasa.
+- 4R (`medium`): 0 severos, 1 `info` preexistente (`reviews/ledger.md`, RESILIENCE-001).
+- Veredicto de verify: PASS WITH WARNINGS (`verify-report.md`).
