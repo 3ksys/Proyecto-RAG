@@ -108,7 +108,7 @@ de API válida, salteando los chequeos de identidad — ver
 ### Requirement: inyeccion-de-claims-en-contexto
 
 El middleware MUST inyectar el objeto `Claims` retornado por `AuthPort.verify_token()` en el contexto del request (via FastAPI `Request.state` o como dependency injectable), de modo que los handlers downstream puedan acceder a `org_id`, `project_ids`, `roles` sin volver a parsear el token.
-(Previously: la oración decía *"los handlers **y `RbacService`** downstream"*. La parte de **transporte sigue siendo cierta** —`Claims.roles` existe en el contrato (`ports/auth_port.py:23`) y viaja intacto—, pero `RbacService` **ya no es consumidor de `roles`**: resuelve contra el `AccessProfile` (`application/services/rbac.py:76`), y leer `claims.roles` para autorizar está prohibido por un guard AST (`tests/unit/test_claims_are_not_an_authorization_input.py:95`). El escenario de abajo **se conserva tal cual**: su valor es que un `Claims` no se recorte al cruzar el middleware, que es una propiedad de transporte.)
+(Previously: la oración decía *"los handlers **y `RbacService`** downstream"*. La parte de **transporte sigue siendo cierta** —`Claims.roles` existe en el contrato (`ports/auth_port.py:23`) y viaja intacto—, pero `RbacService` **ya no es consumidor de `roles`**: resuelve contra el `AccessProfile` (`application/services/rbac.py:78`), y leer `claims.roles` para autorizar está prohibido por un guard AST (`tests/unit/test_claims_are_not_an_authorization_input.py:95`). El escenario de abajo **se conserva tal cual**: su valor es que un `Claims` no se recorte al cruzar el middleware, que es una propiedad de transporte.)
 
 #### Scenario: Claims inyectado en request.state accesible desde el handler
 

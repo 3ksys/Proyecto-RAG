@@ -4,8 +4,8 @@
 
 | Cluster | Tasks | State |
 |---|---|---|
-| 1 — Multi-collection listing (L1–L4) | 1.1–1.7 | **done** (this batch) |
-| 2 — Authorization, route and guards (A1–A4) | 2.1–2.9 | pending |
+| 1 — Multi-collection listing (L1–L4) | 1.1–1.7 | **done** (batch 1) |
+| 2 — Authorization, route and guards (A1–A4) | 2.1–2.9 | **done** (batch 2) |
 | 3 — Frontend (F1–F4) | 3.1–3.4 | pending |
 | 4 — Gates, full suite, mutation | 4.1–4.6 | pending |
 
@@ -121,3 +121,110 @@ in ONE collection, bounded by that history, not by the table.
 - Empty `collection_ids` → `ValueError` (both modes). The factory's explicit empty-list 403 keeps
   this unreachable from HTTP.
 - The old route today passes `collection_ids=(collection_id,)`; the new handler replaces that line.
+
+---
+
+# Cluster 2 — Authorization, route and guards (A1–A4)
+
+Same environment and flags as cluster 1 (`docker version` → `28.1.1`; `KB_REQUIRE_INTEGRATION=1`,
+`-m "not memory" --no-cov -q -p no:cacheprovider`, output to a file, real `rc`). Every touched
+source/test file is CRLF in the working tree and stayed CRLF (edits through `io.open(...,
+newline="")`); `git diff --stat` proportional in every commit.
+
+## Commits
+
+| Unit | Commit | Subject |
+|---|---|---|
+| A1 | `6f57d37` | `feat(rbac): factory de sujeto Admin sobre un conjunto de colecciones` |
+| A2 + A3 | `ccceddc` | `feat(bitacora): ruta GET /drive-sync-events multi-colección y sus guards` |
+| A4 | `4805503` | `test(bitacora): la ruta multi en integración` |
+
+Committed together with this progress file: four line citations in `openspec/specs/` that were
+ACCURATE before this batch and were shifted by it (`jwt-middleware:111` `rbac.py:76→78`,
+`rbac-authorization:32` `rbac.py:126→128`, `query-answering:253,394`
+`test_require_dependency.py:1328→1425`, `query-answering:524` `:2106→2203`).
+
+## TDD Cycle Evidence
+
+| Task | RED (observed) | GREEN | TRIANGULATE / REFACTOR |
+|---|---|---|---|
+| 2.1 | New `tests/unit/test_require_admin_subject_many.py` (7 tests, 9 cases). Run 1: **9 failed**, `ImportError` (`AuthorizedCollections`) / `AttributeError` on the spec'd mock — import-level. Then a fake-it skeleton (service returns the raw tuple, no checks; factory without the `sub` guard). Run 2: **9 failed by assertion**: `DID NOT RAISE ForbiddenError` ×4, `assert 200 == 403` ×4, dedup list diff ×1 | — | — |
+| 2.2 | — | `authorize_admin_subject_many` (explicit empty branch, `dict.fromkeys`, `_require_collection_in_set` per id, then `is_admin`), `AuthorizedCollections`, `require_admin_subject_many()` (`sub` guard, `query_params.getlist` only, no `CollectionId`). First GREEN run had 2 failures: the no-oracle assertion read the whole body, and `instance` echoes the URL; narrowed to `detail`. Then **76 passed** (new file + `test_require_dependency.py` + `test_rbac_service.py`), rc 0 | Docstrings: "cinco factories" in the module and in `require_admin_subject()`; the service docstring states the order of the four checks |
+| 2.3 | `_url()` rebuilt for `GET /drive-sync-events?collection_id=…`; `test_more_than_fifty_collection_ids_return_422_and_fifty_are_accepted`, `test_the_authorization_is_decided_before_the_query_is_validated`, `test_the_listing_route_is_bare_get_only_and_the_scoped_route_is_gone` (replaces the collection-scoped one). Run: **14 failed / 3 passed**, all 14 by assertion on **404** (route absent) | — | — |
+| 2.4 | Guards observed RED against the new route before touching them: **4 failed** — `test_every_route_carries_an_authorization_decision` (`['GET /drive-sync-events']` unguarded), `test_no_protected_endpoint_allows_optional_project_id` (`7 >= 8`), `test_every_sources_and_drive_sync_route_requires_the_admin_subject` (`5 >= 6`), `test_openapi_exposes_no_manual_sync_trigger_endpoint` (anchor not in `[]`) | Schema `collection_id: list[str] = Field(max_length=COLLECTION_IDS_MAX)`, required, no `min_length`; route bare with `require_admin_subject_many()` passing `authorized.collection_ids`; scoped route removed; `main.py` comment and route docstring rewritten. Endpoint file **17/17 green** in that same run | The two schema tests that built `DriveSyncEventsQuery()` bare now pass `collection_id=[...]` (forced by the required field) |
+| 2.5 | Same RED run as 2.4 | `_uses_require_admin_subject_many` (prefix `"require_admin_subject_many."`) in `_is_protected`; floor `>= 7` with the recount comment; new guard `test_every_multi_collection_route_requires_a_collection_id_list` (production floor `>= 1` + fixture: `/multi/missing` and `/multi/scalar` reported, `/multi/ok` not) | The detector reads both a plain `collection_id` query param and a field of a Pydantic query model (`get_origin(...) is list`, `is_required()`) |
+| 2.6 | Same RED run as 2.4 | Scan by `_expected_factory(path)`: `"drive-sync-events" in path` → `require_admin_subject_many`, sources prefix → `require_admin_subject`; `_EXPECTED` sixth row `("GET", "/drive-sync-events")`; new fixture test `test_the_guard_reports_a_drive_sync_route_gated_by_the_single_collection_factory` | The old `:127` fixture (`.../drive-sync-events/both`) now uses `require_admin_subject_many()` + `require()`, so it is an offender **only** by the `require` clause |
+| 2.7 | Same RED run as 2.4 | Trigger sweep over every path with a sync word (no `sources`/`collections` filter); anchor `GET /drive-sync-events`. **108 passed**, rc 0 | — |
+| new guard tests | Written after the route existed, so their RED was observed with a throwaway probe file (`tests/unit/test_zz_bsm2_probe.py`, deleted right after, never staged) that monkeypatched each detector: prefix-only surface scan → the new fixture test and the production guard go red; `find_offenders` without the `require` clause → the `both` test goes red; `_declares_required_collection_id_list` always `True` → the multi guard goes red; `_uses_require_admin_subject_many` always `False` → the multi guard (floor) and `test_every_route_carries_an_authorization_decision` go red. **4/4 probes held** (`pytest.raises(AssertionError)`) | — | — |
+| 2.8 | Reapointed tests against the new route before editing them (at `ccceddc`): **6 failed / 6 passed** (the three of `test_drive_sync_events_api.py` and the three drive-sync cases of the gate file, all 404). The new tests were written after the route, so their RED came from two temporary source mutants (backup `cp`, sha256 checked before mutating and after restoring): **M1** handler passes `query.collection_id` → `test_a_repeated_collection_id_returns_each_event_once` **1 failed**, `['otra-1', 'rep-2', 'rep-2', 'rep-2', 'rep-1', 'rep-1', ...]` (sha `dd4c5483…` restored); **M2** service filters instead of refusing → `test_a_foreign_collection_id_in_the_list_returns_403_without_events` **1 failed**, `assert 200 == 403` with `mio-1.docx` in the body (sha `0865ab53…` restored) | **15 passed**, rc 0 (both integration files, `mobeats_app` under RLS) | Third test beyond the task list: `test_more_than_fifty_ids_are_422_only_after_the_selection_is_authorized` (51 authorized → 422, 50 → 200, 51 foreign → 403) over the real stack |
+| 2.9 | — | Sweep below, without `head` | — |
+
+## Work Unit Evidence
+
+| Unit | Focused test command and exact result | Runtime harness | Rollback boundary |
+|---|---|---|---|
+| A1 | `uv run pytest tests/unit/test_require_admin_subject_many.py tests/unit/test_require_dependency.py tests/unit/test_rbac_service.py` → **76 passed**, rc 0 | N/A: dependencies overridden, real `RbacService` over declared `AccessProfile`s | Revert `6f57d37` |
+| A2 + A3 | `uv run pytest tests/unit/test_drive_sync_events_endpoint.py tests/unit/test_require_dependency.py tests/unit/test_sources_routes_require_admin_subject.py tests/unit/test_list_sources_endpoint.py tests/unit/test_require_admin_subject_many.py tests/unit/test_rbac_service.py` → **132 passed**, rc 0 | N/A: unit | Revert `ccceddc` (route, schema, `main.py` comment, docstrings, the three guard files) |
+| A4 | `uv run pytest tests/integration/test_drive_sync_events_api.py tests/integration/test_sources_admin_subject_gate.py` → **15 passed** in 9.3 s, rc 0 | testcontainers Postgres, `mobeats_app` under RLS, Admin declared by resolver | Revert `4805503` (tests only) |
+
+Static gates, verbatim from `.gitlab/ci/lint.yml` `lint:backend`, after A4: `ruff check .` → All
+checks passed; `ruff format --check .` → 455 files already formatted; `mypy src` → no issues in 204
+source files; `lint-imports` → 3 kept, 0 broken. `ruff format` re-wrapped one comprehension in
+`test_require_dependency.py` and two calls in the integration files; no `# type: ignore` touched.
+
+## 2.9 — references to the retired route (swept after the action, no `head`)
+
+Backend (`apps/backend/src`, `apps/backend/tests`): **none live**. The remaining mentions of
+`/collections/{collection_id}/drive-sync-events` are intentional: the router docstring (history),
+the retired-route assertion of `test_the_listing_route_is_bare_get_only_and_the_scoped_route_is_gone`,
+the `.../drive-sync-events/both` guard fixture, and the guard docstring that explains why a prefix
+scan would miss the bare route.
+
+Frontend, left for cluster 3 (the frontend still calls the retired route, so the screen answers
+404 between this commit and F2 — D9, single MR):
+
+- `apps/frontend/lib/api/useDriveSyncEvents.ts:3` (docstring) and **`:107` (the URL builder)**
+- `apps/frontend/lib/pagination.ts:16`
+- `apps/frontend/types/api.ts:1235`
+- `apps/frontend/components/molecules/DriveSyncEventsTable.tsx:13` (comment)
+- `apps/frontend/app/(app)/drive-sync-log/page.tsx:82` (comment about `/collections/null/...`)
+- `apps/frontend/tests/unit/lib/api/useDriveSyncEvents.test.ts:4,87`
+- `apps/frontend/tests/unit/lib/pagination.test.ts:14`
+- `apps/frontend/tests/unit/app/drive-sync-log-page.test.tsx:306,375,396`
+
+`openspec/specs/`: `api-endpoints:2286,2338,2455,2512,2721,2767` (rewritten by this change's
+delta at archive) and `drive-sync-event-log:802` (a historical note about the `null` bug).
+
+## Deviations and findings (cluster 2)
+
+- **Contradiction with `tasks.md` 2.9**: it lists four places (`useDriveSyncEvents.ts`,
+  `lib/pagination.ts:16`, `types/api.ts`, `main.py:212`). The tree has more, all comments or
+  tests: `DriveSyncEventsTable.tsx:13`, `page.tsx:82`, `pagination.test.ts:14`,
+  `drive-sync-log-page.test.tsx:306,375,396` and `useDriveSyncEvents.test.ts:4,87`.
+- **Contradiction with `tasks.md` 2.6 (fixture `:127`)**: under the per-surface rule the `both`
+  fixture, as written, was an offender for TWO reasons (wrong factory for the sync-log surface
+  and `require()`), so the mutant "drop the `require` clause" would have survived it. Its admin
+  dependency was switched to `require_admin_subject_many()`; the probe confirms it now dies.
+- **Oracle assertion**: the problem+json `instance` echoes the request URL (path and ids), so
+  "no id anywhere in the body" is false by construction; the no-oracle check reads `detail`.
+- **Extra coverage**: an empty-selection 403 inside the foreign-id integration test and the extra
+  51/50/foreign-51 integration test cover the brief's "lista vacía → 403" and "51 ids → 422"
+  against the real stack; the unit files cover them without Postgres.
+- **Pre-existing stale line citations** in `openspec/specs/` into `api/dependencies/rbac.py`
+  (`api-endpoints:122` `:167`, `api-endpoints:2446` `:459`, `conversation-endpoints:165`
+  `:436-437`, `general-query-scope:7,107,109` `:248-261`/`:269`, `rbac-authorization:203` `:108`)
+  and `rbac-authorization:32` (`authorize_org` `:260`) were already wrong at `9c94444` and are
+  now shifted further by this batch's docstrings. Not fixed here: correcting a wrong pointer is
+  a different change from keeping a right one right. Listed for the archive.
+
+## Contract for the frontend (cluster 3) — `GET /drive-sync-events`
+
+- Query: `collection_id` repeated, **required**, 1–50 values (a repeated id counts once, order
+  kept); `limit` (default `PAGE_SIZE_DEFAULT`, max `PAGE_SIZE_MAX`), `before` (opaque cursor),
+  `file_id`, `unattributed` (bool, default false). Any other parameter → 422 (`extra="forbid"`).
+- 200: `{events: DriveSyncEventOut[], next_cursor: string | null, sync_schedule: {enabled,
+  minutes_past_hour}}` — one sequence ordered by `(occurred_at, seq)` desc across the selection;
+  each event carries its own `collection_id` (null only in the `unattributed` bucket). No total.
+- 401 no/invalid token. 403 (problem+json, generic detail) for an empty list, a blank id, an id
+  outside the caller's resolved set, a non-Admin subject or an empty `sub`. 422 for more than 50
+  ids, `limit` out of range or a cursor that does not decode — always decided AFTER the 403s.

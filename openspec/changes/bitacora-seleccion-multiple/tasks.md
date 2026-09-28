@@ -131,12 +131,12 @@ Regla de ~5 min en foreground. **Checkpoint del orquestador al cerrar.** Spec: `
 `§require-org-para-endpoints-de-alcance-organizacion`, `§el-listado-de-fuentes-expone-estado-de-sync-...`.
 
 **Unidad A1 — servicio y factory** (`tests/unit/test_require_admin_subject_many.py`, a crear)
-- [ ] 2.1 RED: `test_admin_subject_many_returns_the_authorized_ids_once_in_order`,
+- [x] 2.1 RED: `test_admin_subject_many_returns_the_authorized_ids_once_in_order`,
       `..._refuses_when_the_first_or_the_last_id_is_foreign`, `..._refuses_an_empty_list`,
       `..._refuses_a_member_even_with_every_id_in_its_set`, `..._refuses_a_blank_id_with_403_not_500`,
       `..._rejects_an_empty_sub_before_authorizing`, `..._reads_only_the_query` (un `collection_id` en
       path o cuerpo no entra).
-- [ ] 2.2 GREEN: `application/services/rbac.py::authorize_admin_subject_many(*, profile, collection_ids)`
+- [x] 2.2 GREEN: `application/services/rbac.py::authorize_admin_subject_many(*, profile, collection_ids)`
       —lista vacía → `ForbiddenError` **explícito**; `dict.fromkeys`; `_require_collection_in_set` por
       cada id; después `profile.is_admin`; mismo mensaje genérico—. `api/dependencies/rbac.py::require_admin_subject_many()`
       —`sub` no vacío; sólo `request.query_params.getlist("collection_id")`; **no** construye
@@ -144,12 +144,12 @@ Regla de ~5 min en foreground. **Checkpoint del orquestador al cerrar.** Spec: `
       factories). *Commit*: `feat(rbac): factory de sujeto Admin sobre un conjunto de colecciones`
 
 **Unidad A2 — esquema y ruta bare** (primera señal RED del design)
-- [ ] 2.3 RED: `test_more_than_fifty_collection_ids_return_422_and_fifty_are_accepted`,
+- [x] 2.3 RED: `test_more_than_fifty_collection_ids_return_422_and_fifty_are_accepted`,
       `test_the_authorization_is_decided_before_the_query_is_validated`,
       `test_the_listing_route_is_bare_get_only_and_the_scoped_route_is_gone` (reemplaza a
       `test_the_listing_route_is_collection_scoped_and_not_bare`, `test_drive_sync_events_endpoint.py:443`,
       que afirma literalmente la ruta vieja); los tests de ruta del archivo se reapuntan.
-- [ ] 2.4 GREEN: `DriveSyncEventsQuery.collection_id: list[str] = Field(max_length=50)`, **requerido**, sin
+- [x] 2.4 GREEN: `DriveSyncEventsQuery.collection_id: list[str] = Field(max_length=50)`, **requerido**, sin
       `min_length` (inalcanzable: la dependencia responde 403 antes); ruta `GET /drive-sync-events` con
       `require_admin_subject_many()` que pasa `authorized.collection_ids` al puerto; se retira la
       scopeada; comentario `main.py:212-218`. **Observar RED** de `test_every_route_carries_an_authorization_decision`
@@ -158,26 +158,26 @@ Regla de ~5 min en foreground. **Checkpoint del orquestador al cerrar.** Spec: `
       *Commit* junto con A3 (los guards van en el mismo commit que la ruta).
 
 **Unidad A3 — guards** (mismo commit que 2.4)
-- [ ] 2.5 `test_require_dependency.py`: `_uses_require_admin_subject_many` con prefijo
+- [x] 2.5 `test_require_dependency.py`: `_uses_require_admin_subject_many` con prefijo
       `"require_admin_subject_many."`; entra en `_is_protected` (`:889-894`) y su docstring (cinco);
       piso `>= 7` con el comentario de `:1030-1035` recontado; guard nuevo
       `test_every_multi_collection_route_requires_a_collection_id_list` con piso `>= 1` y un fixture de la
       factory sin el campo, que el detector reporta.
-- [ ] 2.6 `test_sources_routes_require_admin_subject.py`: escaneo "prefijo de fuentes **o**
+- [x] 2.6 `test_sources_routes_require_admin_subject.py`: escaneo "prefijo de fuentes **o**
       `"drive-sync-events" in path`"; factory esperada por superficie; `_EXPECTED` con
       `("GET", "/drive-sync-events")`; docstring; fixture nuevo
       `test_the_guard_reports_a_drive_sync_route_gated_by_the_single_collection_factory`. El fixture de
       `:127` (`/collections/{collection_id}/drive-sync-events/both`) sigue siendo infractor; verificar
       que lo sea por la cláusula `require`, que es lo que su nombre afirma.
-- [ ] 2.7 `test_list_sources_endpoint.py:888-909`: barrido de disparo sobre **todo** path con palabra de
+- [x] 2.7 `test_list_sources_endpoint.py:888-909`: barrido de disparo sobre **todo** path con palabra de
       sync (sin el filtro `sources`/`collections`); ancla `GET /drive-sync-events`.
       *Commit*: `feat(bitacora): ruta GET /drive-sync-events multi-colección y sus guards`
 
 **Unidad A4 — integración y referencias**
-- [ ] 2.8 RED→GREEN integración: `test_a_foreign_collection_id_in_the_list_returns_403_without_events`,
+- [x] 2.8 RED→GREEN integración: `test_a_foreign_collection_id_in_the_list_returns_403_without_events`,
       `test_a_repeated_collection_id_returns_each_event_once`; reapuntar
       `test_drive_sync_events_api.py` y `test_sources_admin_subject_gate.py` (seis rutas) a la ruta nueva.
-- [ ] 2.9 Grep de la ruta vieja **sin `head`**, después de la acción: `apps/` y `openspec/specs/`
+- [x] 2.9 Grep de la ruta vieja **sin `head`**, después de la acción: `apps/` y `openspec/specs/`
       (`useDriveSyncEvents.ts`, `lib/pagination.ts:16`, `types/api.ts`, `main.py:212`). Lo del frontend
       lo toca el Clúster 3; acá se deja la lista. *Commit*: `test(bitacora): la ruta multi en integración`
 
