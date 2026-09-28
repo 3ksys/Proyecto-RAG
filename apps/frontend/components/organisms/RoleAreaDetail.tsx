@@ -14,6 +14,13 @@
  * 3. `ContentAccessMatrix` (B-FE.3) — la tabla paginada/buscable de OTRAS
  *    áreas.
  *
+ * TÍTULO: el `<h1>` es el nombre del Área, que viaja en la misma respuesta
+ * (`area_name`) porque `GET /areas/{id}` exige `crear_editar_eliminar_areas`,
+ * que se puede destildar. Cada Nivel es su propia query sin datos de
+ * reemplazo, así que al cambiar de tab `config` queda vacío hasta que llega
+ * el nuevo: el nombre ya conocido del Área se conserva para que el título no
+ * parpadee. En la primera carga no hay título, no un placeholder.
+ *
  * SUJETOS DISJUNTOS (§6.4): esta pantalla NUNCA ofrece los 6 permisos de
  * administración como editables — sólo `RoleAdminDetail.tsx` (B-FE.4) los
  * expone. Cruzarlos es 422 del backend, pero esta UI no llega a intentarlo.
@@ -59,6 +66,17 @@ export function RoleAreaDetail({ areaId }: RoleAreaDetailProps) {
     page,
   });
   const contentAccessMutation = usePutLevelContentAccess();
+
+  // Last area name seen for THIS areaId — see TÍTULO in the header. Updated
+  // during render (React's "adjust state on prop change" idiom), not in an
+  // effect, so the title never paints one frame behind the data.
+  const [knownAreaName, setKnownAreaName] = useState<{ areaId: string; name: string } | null>(
+    null
+  );
+  if (config && (knownAreaName?.areaId !== areaId || knownAreaName.name !== config.area_name)) {
+    setKnownAreaName({ areaId, name: config.area_name });
+  }
+  const areaName = knownAreaName?.areaId === areaId ? knownAreaName.name : null;
   const platformPermissionsMutation = usePutLevelPlatformPermissions();
 
   // RESI-003 (review correction) — same fix as RoleAdminDetail.tsx's
@@ -164,6 +182,8 @@ export function RoleAreaDetail({ areaId }: RoleAreaDetailProps) {
         <ArrowLeft className="size-4" aria-hidden="true" />
         Volver a roles y permisos
       </Link>
+
+      {areaName && <h1 className="text-2xl font-medium text-foreground">{areaName}</h1>}
 
       <div role="tablist" className="flex gap-2 border-b border-border">
         {LEVELS.map((level) => (

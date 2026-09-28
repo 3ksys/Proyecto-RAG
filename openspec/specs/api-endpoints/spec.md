@@ -1961,6 +1961,11 @@ plataforma, su acceso de contenido a su propia Área (P/R/C), y su acceso de con
 lectura. Sin este endpoint, la pantalla `943:23176` no tiene de dónde leer lo que las escrituras de
 arriba cambian.
 
+La respuesta MUST incluir `area_name` (`string`): el nombre del Área del path, que la pantalla
+usa como título. Viaja acá y NO se lee de `GET /areas/{area_id}` (`get-detalle-de-area`) porque ese
+endpoint exige `crear_editar_eliminar_areas`, que es destildable: un Admin sin esa clave vería la
+pantalla sin saber qué Área está configurando.
+
 #### Scenario: la tabla de otras áreas pagina y busca contra este endpoint
 
 - **GIVEN** una organización con 100 Áreas y el Nivel 2 de `Tecnología` con accesos dispersos
@@ -1977,6 +1982,14 @@ arriba cambian.
 - **THEN** HTTP 200, los 5 permisos de plataforma en `true`, acceso propio en `{}` (ninguna
   sensibilidad) y la tabla de otras áreas vacía
 - _Verificación pytest:_ `test_get_level_config_returns_defaults_for_a_fresh_level`
+
+#### Scenario: la respuesta nombra el Área que configura
+
+- **GIVEN** las Áreas `Tecnologia` y `Marketing`
+- **WHEN** `GET /areas/{id de Tecnologia}/levels/2`
+- **THEN** HTTP 200 con `area_name` igual a `Tecnologia`
+- _Verificación pytest:_ `test_get_level_config_names_the_area_it_configures`; en frontend,
+  `test_role_area_detail_titles_the_screen_with_the_area_name`
 
 ### Requirement: get-detalle-de-area
 

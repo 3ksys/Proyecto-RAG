@@ -1145,6 +1145,8 @@ export interface OtherAreaAccessOut {
 export interface GetLevelConfigResponse {
   level_id: string;
   area_id: string;
+  /** Título de la pantalla. Viaja acá porque `GET /areas/{id}` exige un permiso destildable. */
+  area_name: string;
   level_number: number;
   platform_permissions: PlatformPermissionsState;
   own_access: SensitivityAccessState;

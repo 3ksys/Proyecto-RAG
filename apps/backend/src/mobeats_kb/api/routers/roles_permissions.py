@@ -163,6 +163,15 @@ _DELETE_ADMIN_PERMISSION_SQL = text(
     "WHERE subject_kind = 'admin' AND org_id = :org_id AND permission_key = :key"
 )
 
+# GET /areas/{area_id}/levels/{level_number} — the Level plus its area's name,
+# in ONE lookup. The screen titles itself with that name; it cannot read it from
+# `GET /areas/{id}`, which is gated by the uncheckable `crear_editar_eliminar_areas`.
+_SELECT_LEVEL_WITH_AREA_NAME_SQL = text(
+    "SELECT al.id, a.name AS area_name FROM area_levels al "
+    "JOIN areas a ON a.id = al.area_id "
+    "WHERE al.area_id = :area_id AND al.level_number = :number"
+)
+
 # GET /areas/{area_id}/levels/{level_number} — own-area access
 _SELECT_LEVEL_OWN_ACCESS_SQL = text(
     "SELECT sensitivity FROM level_area_access "
@@ -501,7 +510,7 @@ async def get_level_config(
 
         level = (
             await conn.execute(
-                _SELECT_LEVEL_BY_AREA_AND_NUMBER_SQL, {"area_id": area_id, "number": level_number}
+                _SELECT_LEVEL_WITH_AREA_NAME_SQL, {"area_id": area_id, "number": level_number}
             )
         ).first()
         if level is None:
@@ -548,6 +557,7 @@ async def get_level_config(
     return GetLevelConfigResponse(
         level_id=str(level.id),
         area_id=area_id,
+        area_name=str(level.area_name),
         level_number=level_number,
         platform_permissions=_platform_state(granted_keys),
         own_access=_access_state(own_sensitivities),

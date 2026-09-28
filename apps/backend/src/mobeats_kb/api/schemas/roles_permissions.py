@@ -114,6 +114,9 @@ class GetLevelConfigResponse(BaseModel):
 
     level_id: str
     area_id: str
+    # The screen's title. Carried here, not read from `GET /areas/{id}`: that
+    # endpoint is gated by the uncheckable `crear_editar_eliminar_areas`.
+    area_name: str
     level_number: int
     platform_permissions: PlatformPermissionsState
     own_access: SensitivityAccessState

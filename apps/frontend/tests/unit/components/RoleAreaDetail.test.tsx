@@ -56,6 +56,7 @@ function buildConfig(overrides?: Partial<GetLevelConfigResponse>): GetLevelConfi
   return {
     level_id: "l-tech-1",
     area_id: "a-tech",
+    area_name: "Tecnología",
     level_number: 1,
     platform_permissions: {
       crear_proyectos: true,
@@ -257,5 +258,45 @@ describe("RoleAreaDetail — tabs", () => {
       "aria-checked",
       "true"
     );
+  });
+});
+
+describe("RoleAreaDetail — area title", () => {
+  it("test_role_area_detail_titles_the_screen_with_the_area_name", () => {
+    setupMocks({ config: buildConfig({ area_name: "Tecnología" }) });
+    render(<RoleAreaDetail areaId="a-tech" />);
+
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Tecnología");
+  });
+
+  it("test_role_area_detail_has_no_title_while_the_first_load_is_pending", () => {
+    mockUseLevelConfig.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isError: false,
+    } as unknown as ReturnType<typeof useLevelConfig>);
+    render(<RoleAreaDetail areaId="a-tech" />);
+
+    expect(screen.queryByRole("heading", { level: 1 })).not.toBeInTheDocument();
+  });
+
+  it("test_role_area_detail_keeps_the_title_while_another_level_loads", async () => {
+    // Each level is its own query with no placeholder data, so switching tabs
+    // leaves `data` undefined until the new level arrives. The area did not
+    // change: its name must not blink out with it.
+    mockUseLevelConfig.mockImplementation(
+      (_areaId, levelNumber) =>
+        (levelNumber === 1
+          ? { data: buildConfig({ area_name: "Tecnología" }), isLoading: false, isError: false }
+          : { data: undefined, isLoading: true, isError: false }) as unknown as ReturnType<
+          typeof useLevelConfig
+        >
+    );
+    const user = userEvent.setup();
+    render(<RoleAreaDetail areaId="a-tech" />);
+
+    await user.click(screen.getByRole("tab", { name: "Nivel 2" }));
+
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Tecnología");
   });
 });

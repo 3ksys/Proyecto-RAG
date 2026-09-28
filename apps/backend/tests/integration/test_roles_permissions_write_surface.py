@@ -651,6 +651,22 @@ def test_get_level_config_returns_defaults_for_a_fresh_level(make_client: Any) -
     assert body["other_areas"] == []
 
 
+def test_get_level_config_names_the_area_it_configures(make_client: Any) -> None:
+    """The roles screen titles itself with the area name, read from THIS
+    response: `GET /areas/{id}` is gated by `crear_editar_eliminar_areas`,
+    which an Admin can uncheck, so the screen cannot depend on it.
+    """
+    client = make_client(_AREA_SETUP_PERMS)
+    area = _create_area(client, "Tecnologia GL4")
+    _create_area(client, "Marketing GL4")
+
+    resp = client.get(f"/areas/{area['id']}/levels/2", headers=_BEARER)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["area_name"] == "Tecnologia GL4", (
+        "area_name MUST be the name of the path's area, not of another one"
+    )
+
+
 def test_get_level_config_reflects_writes(make_client: Any) -> None:
     client = make_client(_AREA_SETUP_PERMS)
     tech = _create_area(client, "Tecnologia GL2")
