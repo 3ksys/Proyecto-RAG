@@ -1433,3 +1433,38 @@ async def test_the_multi_collection_file_filter_never_seq_scans(
     assert _shape(branch) == _shape(_branch_limit(single)), (
         f"multi:\n{rendered}\nsingle:\n{json.dumps(single, indent=1)}"
     )
+
+
+# ---------------------------------------------------------------------------
+# bitacora-seleccion-multiple L4 — the empty set is refused, never answered
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("unattributed", [False, True])
+async def test_an_empty_collection_set_is_refused_instead_of_answered_empty(
+    reader: PostgresDriveSyncEventLogRepository,
+    app_engine: AsyncEngine,
+    unattributed: bool,
+) -> None:
+    """``collection_ids=[]`` raises ``ValueError`` and sends NO statement.
+
+    An empty ``unnest`` is a valid query that returns zero rows, so without this
+    branch the adapter would answer a 200 that says "there are no events" — the
+    lie of an empty log. The bucket refuses it too: it is org-wide, but the
+    selection is still its authorization scope, and an empty scope authorizes
+    nothing. Deduplication is NOT here: it lives in one place, the service.
+    """
+    statements: list[str] = []
+
+    def _record(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        statements.append(statement)
+
+    sa.event.listen(app_engine.sync_engine, "before_cursor_execute", _record)
+    try:
+        with pytest.raises(ValueError, match="collection"):
+            await reader.list_events(
+                org_id=ORG, collection_ids=[], limit=50, unattributed=unattributed
+            )
+    finally:
+        sa.event.remove(app_engine.sync_engine, "before_cursor_execute", _record)
+    assert statements == [], statements

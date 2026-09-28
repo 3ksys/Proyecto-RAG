@@ -239,7 +239,16 @@ def _compose_listing(
     With ``unattributed`` the statement is the bucket's own, WITHOUT
     ``LATERAL``: it is org-wide and does not depend on the selection, which
     stays the caller's authorization scope and is therefore not read here.
+
+    An EMPTY set raises in both modes, before any statement exists: an empty
+    ``unnest`` is a valid query that returns zero rows, so answering it would
+    be a 200 saying "there are no events". Deduplication is NOT done here; it
+    lives in one place, the authorization service.
     """
+    if not collection_ids:
+        raise ValueError(
+            "the listing needs at least one collection: an empty set authorizes nothing"
+        )
     if unattributed:
         clauses = [_SELECT_EVENTS, _WHERE_NO_COLLECTION]
         closing = _ORDER_BY_KEYSET
