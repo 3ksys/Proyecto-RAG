@@ -105,5 +105,5 @@ módulos, sin migración, sin backend, sin auth/RLS. Sin propose ni design: el d
   plural, borrado con la colección de la fila (RED → GREEN).
 - [x] **U6** Página + `SourcesFilterBar`: default "Todas", recuerdo en sesión, `activeCollectionId`
   intacto, error de colecciones; e2e `admin_ve_control_alta_source` sin el `selectOption`.
-- [ ] **U7** Mutación acotada (fallo parcial omitido en silencio, borrado con la colección de la
+- [x] **U7** Mutación acotada (fallo parcial omitido en silencio, borrado con la colección de la
   página, `activeCollectionId` pisado, tri-estado) y gates (`lint`, `typecheck`, `ci:validate`).
