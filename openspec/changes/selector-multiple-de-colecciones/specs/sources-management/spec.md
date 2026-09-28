@@ -142,10 +142,13 @@ ordenar → paginar sigue siendo de cliente sobre la unión (`§orden-de-operaci
 - **GIVEN** dos colecciones elegidas, una responde y la otra falla
 - **WHEN** se renderiza el panel
 - **THEN** la tabla muestra las filas de la que respondió
-- **AND** un aviso nombra la que falló, y "Reintentar" la vuelve a pedir
+- **AND** un aviso nombra la que falló, y "Reintentar" la vuelve a pedir **solo a ella**: las
+  colecciones que respondieron MUST NOT volver a pedirse
 - _Verificación vitest:_ `test_sources_panel_names_the_failed_collection_and_retries_it`
   (`SourcesPanel.test.tsx`), `test_union_keeps_arrived_rows_and_names_the_failed_collection`,
-  `test_use_sources_of_collections_reports_a_failed_collection_without_dropping_the_others`
+  `test_use_sources_of_collections_reports_a_failed_collection_without_dropping_the_others`,
+  `test_sources_panel_retry_re_requests_only_the_failed_collection_through_the_real_hook`
+  (`SourcesPanel.retry-integration.test.tsx`: panel + hook reales, solo `apiClient` mockeado)
 
 #### Scenario: si fallan todas, el error las nombra
 

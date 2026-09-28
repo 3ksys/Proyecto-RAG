@@ -229,11 +229,23 @@ describe("useSourcesOfCollections — fan-out over the shared ['sources', id] ke
     expect(result.current[0].status).toBe("success");
     expect(result.current[0].data).toEqual([MOCK_SOURCES[0]]);
 
-    // `refetch` retries exactly the failed collection.
+    // One request per collection so far.
+    expect(vi.mocked(apiClient).mock.calls.map((call) => call[0])).toEqual([
+      "/collections/c1/sources",
+      "/collections/c2/sources",
+    ]);
+
+    // `refetch` retries exactly the failed collection: ONE more request, for c2 only.
+    // The healthy c1 MUST NOT be requested again (RELIABILITY-002).
     c2Fails = false;
     result.current[1].refetch();
     await waitFor(() => expect(result.current[1].status).toBe("success"));
     expect(result.current[1].data).toEqual([MOCK_SOURCES[1]]);
+    expect(vi.mocked(apiClient).mock.calls.map((call) => call[0])).toEqual([
+      "/collections/c1/sources",
+      "/collections/c2/sources",
+      "/collections/c2/sources",
+    ]);
   });
 
   it("test_use_sources_of_collections_requests_nothing_for_an_empty_selection", async () => {
