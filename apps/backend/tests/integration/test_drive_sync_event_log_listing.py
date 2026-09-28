@@ -41,9 +41,10 @@ Strict TDD: written BEFORE ``list_events`` existed (RED -> GREEN).
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import sqlalchemy as sa
@@ -1213,3 +1214,222 @@ async def test_the_unattributed_bucket_ignores_the_selection_it_authorizes(
     assert page.events, "the bucket has at least the orphan this test wrote"
     assert all(event.collection_id is None for event in page.events), page.events
     assert orphan in {event.file_id for event in page.events}
+
+
+# ---------------------------------------------------------------------------
+# bitacora-seleccion-multiple L3 — the plan of the multi-collection listing
+# ---------------------------------------------------------------------------
+#
+# spec `api-endpoints` §get-bitacora-de-sincronizacion-por-coleccion-paginada-por-keyset,
+# scenarios "el plan recorre el indice por coleccion y no ordena la tabla" and
+# "con filtro por archivo, el plan tampoco barre la tabla"; design D4.
+#
+# MEASURED WITH ``EXPLAIN (ANALYZE, FORMAT JSON)``, on the very string
+# ``list_events`` executes, as ``mobeats_app`` under RLS. The assertions are
+# STRUCTURAL — node types, loops and rows — and never buffers or timings, which
+# move with the machine. ``ANALYZE`` (the executed plan, not the estimate) is
+# what makes the per-branch ``LIMIT`` observable: without it the query returns
+# the SAME rows, so no result-based test can tell the two apart.
+
+#: The collections of the plan org. Three, so "once per branch" cannot be
+#: satisfied by accident with one or two.
+_PLAN_BRANCHES = 3
+#: Rows per collection: enough that the planner has no reason to prefer a
+#: sequential scan of a small table — with a few hundred rows it would, and it
+#: would be right.
+_PLAN_ROWS_PER_BRANCH = 8000
+#: The page the API asks for is ``limit + 1`` (``list_events``).
+_PLAN_LIMIT = 51
+#: The file with history in the first two collections, for the filter variant.
+_PLAN_FILE = "historia-compartida"
+
+
+@pytest.fixture(scope="module")
+async def plan_selection(pg_container: PostgresEndpoint, seeded_org: str) -> tuple[str, list[str]]:
+    """An org of its own with ``_PLAN_BRANCHES`` collections and real volume.
+
+    Its own org so no other test of this module counts these rows, and a
+    module fixture so the volume is written once for the two plan tests.
+    """
+    assert seeded_org
+    plan_org = str(uuid.uuid4())
+    collection_ids = [str(uuid.uuid4()) for _ in range(_PLAN_BRANCHES)]
+    owner = create_async_engine(pg_container.owner_url(), poolclass=sa.pool.NullPool)
+    async with owner.begin() as conn:
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, 'org del plan multi')"),
+            {"id": plan_org},
+        )
+        for index, collection_id in enumerate(collection_ids):
+            await conn.execute(
+                sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
+                {"id": collection_id, "org": plan_org, "n": f"plan {index}"},
+            )
+            # 2000 distinct files per collection, so the file filter is selective.
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO drive_sync_file_events "
+                    "(org_id, run_id, collection_id, file_id, code, severity, occurred_at) "
+                    "SELECT CAST(:org AS uuid), gen_random_uuid(), CAST(:col AS uuid), "
+                    "'f' || (g % 2000), 'dispatched', 'info', "
+                    "now() - ((g * 3 + :offset) || ' seconds')::interval "
+                    "FROM generate_series(1, :rows) g"
+                ),
+                {
+                    "org": plan_org,
+                    "col": collection_id,
+                    "offset": index,
+                    "rows": _PLAN_ROWS_PER_BRANCH,
+                },
+            )
+        for collection_id in collection_ids[:2]:
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO drive_sync_file_events "
+                    "(org_id, run_id, collection_id, file_id, code, severity, occurred_at) "
+                    "SELECT CAST(:org AS uuid), gen_random_uuid(), CAST(:col AS uuid), "
+                    ":file, 'dispatched', 'info', now() - ((g * 7) || ' seconds')::interval "
+                    "FROM generate_series(1, 40) g"
+                ),
+                {"org": plan_org, "col": collection_id, "file": _PLAN_FILE},
+            )
+        await conn.execute(sa.text("ANALYZE drive_sync_file_events"))
+    await owner.dispose()
+    return plan_org, collection_ids
+
+
+async def _explain_analyze(
+    pg_container: PostgresEndpoint, org_id: str, sql: str, parameters: dict[str, object]
+) -> dict[str, object]:
+    """The executed plan of ``sql`` as the READING role, under the tenant GUC."""
+    app = create_async_engine(
+        pg_container.async_url(_APP_USER, _APP_PASSWORD), poolclass=sa.pool.NullPool
+    )
+    async with app.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+        )
+        raw = (
+            await conn.execute(sa.text(f"EXPLAIN (ANALYZE, FORMAT JSON) {sql}"), parameters)
+        ).scalar_one()
+    await app.dispose()
+    document = json.loads(raw) if isinstance(raw, str) else raw
+    plan: dict[str, object] = document[0]["Plan"]
+    return plan
+
+
+def _plan_nodes(
+    node: dict[str, Any], ancestors: tuple[str, ...] = ()
+) -> Iterator[tuple[dict[str, Any], tuple[str, ...]]]:
+    """Every node of the plan with the node types above it, root first."""
+    yield node, ancestors
+    for child in node.get("Plans", []):
+        yield from _plan_nodes(child, (*ancestors, node["Node Type"]))
+
+
+def _branch_limit(plan: dict[str, Any]) -> dict[str, Any]:
+    """The ``Limit`` INSIDE the ``LATERAL``: the one under the ``Nested Loop``."""
+    limits = [
+        node
+        for node, ancestors in _plan_nodes(plan)
+        if node["Node Type"] == "Limit" and "Nested Loop" in ancestors
+    ]
+    assert len(limits) == 1, f"expected one branch Limit, found {len(limits)}"
+    return limits[0]
+
+
+def _shape(node: dict[str, Any]) -> list[str]:
+    """The node types of a subtree, in plan order — its SHAPE, without numbers."""
+    return [found["Node Type"] for found, _ in _plan_nodes(node)]
+
+
+async def test_the_multi_collection_listing_walks_the_index_once_per_branch(
+    pg_container: PostgresEndpoint,
+    plan_selection: tuple[str, list[str]],
+) -> None:
+    """One index walk per collection, each stopped by its own ``LIMIT``.
+
+    - a ``Nested Loop`` driven by the ``Function Scan`` of ``unnest``;
+    - under it, a ``Limit`` executed ONCE PER COLLECTION (``Actual Loops``) that
+      returns at most ``limit + 1`` rows per loop, over an ``Index Scan`` of
+      ``ix_drive_sync_file_events_listing``;
+    - no ``Seq Scan`` anywhere, and ONE ``Sort``, above the ``Nested Loop``: it
+      orders N x (``limit`` + 1) rows, never the table.
+
+    This is the only test that sees the per-branch ``LIMIT``: removing it
+    returns exactly the same rows, and the branch ``Limit`` node disappears.
+    """
+    plan_org, collection_ids = plan_selection
+    sql, parameters = _compose_listing(
+        collection_ids=collection_ids,
+        limit=_PLAN_LIMIT,
+        unattributed=False,
+        file_id=None,
+        before=None,
+    )
+    plan = await _explain_analyze(pg_container, plan_org, sql, parameters)
+    nodes = list(_plan_nodes(plan))
+    rendered = json.dumps(plan, indent=1)
+
+    assert not [node for node, _ in nodes if node["Node Type"] == "Seq Scan"], rendered
+
+    loops = [node for node, _ in nodes if node["Node Type"] == "Nested Loop"]
+    assert len(loops) == 1, rendered
+    assert any(
+        child["Node Type"] == "Function Scan" and child.get("Function Name") == "unnest"
+        for child in loops[0]["Plans"]
+    ), rendered
+
+    branch = _branch_limit(plan)
+    assert branch["Actual Loops"] == _PLAN_BRANCHES, rendered
+    assert branch["Actual Rows"] <= _PLAN_LIMIT, rendered
+    scans = [node for node, _ in _plan_nodes(branch) if node["Node Type"] == "Index Scan"]
+    assert [scan["Index Name"] for scan in scans] == ["ix_drive_sync_file_events_listing"], rendered
+
+    sorts = [(node, ancestors) for node, ancestors in nodes if node["Node Type"] == "Sort"]
+    assert len(sorts) == 1, rendered
+    sort, _ = sorts[0]
+    assert "Nested Loop" in _shape(sort), "the only Sort must sit ABOVE the merge"
+    assert sort["Actual Rows"] <= _PLAN_BRANCHES * _PLAN_LIMIT, rendered
+
+
+async def test_the_multi_collection_file_filter_never_seq_scans(
+    pg_container: PostgresEndpoint,
+    plan_selection: tuple[str, list[str]],
+) -> None:
+    """With the file filter: no ``Seq Scan``, and each branch keeps its one-collection shape.
+
+    The filter is answered by ``ix_drive_sync_file_events_file``
+    ``(org_id, file_id, occurred_at DESC)``, not by the listing index (design V2).
+    The branch of the N-collection statement MUST have the same node types as
+    the branch of the one-collection statement: adding collections adds LOOPS,
+    never a different plan per branch.
+    """
+    plan_org, collection_ids = plan_selection
+    sql, parameters = _compose_listing(
+        collection_ids=collection_ids,
+        limit=_PLAN_LIMIT,
+        unattributed=False,
+        file_id=_PLAN_FILE,
+        before=None,
+    )
+    plan = await _explain_analyze(pg_container, plan_org, sql, parameters)
+    rendered = json.dumps(plan, indent=1)
+
+    assert not [node for node, _ in _plan_nodes(plan) if node["Node Type"] == "Seq Scan"], rendered
+    branch = _branch_limit(plan)
+    assert branch["Actual Loops"] == _PLAN_BRANCHES, rendered
+    index_names = {node["Index Name"] for node, _ in _plan_nodes(branch) if "Index Name" in node}
+    assert index_names == {"ix_drive_sync_file_events_file"}, rendered
+
+    single_sql, single_parameters = _compose_listing(
+        collection_ids=collection_ids[:1],
+        limit=_PLAN_LIMIT,
+        unattributed=False,
+        file_id=_PLAN_FILE,
+        before=None,
+    )
+    single = await _explain_analyze(pg_container, plan_org, single_sql, single_parameters)
+    assert _shape(branch) == _shape(_branch_limit(single)), (
+        f"multi:\n{rendered}\nsingle:\n{json.dumps(single, indent=1)}"
+    )
