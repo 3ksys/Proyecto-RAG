@@ -97,3 +97,80 @@ Ningún mutante murió por compilación o import: M3 agrega un import válido
 4. **e2e sin ejecutar.** Se sacó el `selectOption` de `admin_ve_control_alta_source`, pero
    Playwright no se corrió en este apply.
 5. La suite completa del frontend no se corrió: va una vez en la fase de gates.
+
+## Lote post-review
+
+Corrige RELIABILITY-002 y RELIABILITY-003 del ledger (`reviews/ledger.md`). RELIABILITY-001
+(CRITICAL, cita al test renombrado en `openspec/specs/sources-management/spec.md:1114-1119`) NO se
+tocó: lo resuelve el archive. RELIABILITY-004 quedó cerrado por el orquestador (Playwright completo,
+21 passed).
+
+### RELIABILITY-002 — el reintento vuelve a pedir solo la colección fallida
+
+- `tests/unit/lib/api/useSources.test.ts`
+  (`test_use_sources_of_collections_reports_a_failed_collection_without_dropping_the_others`): ahora
+  afirma la lista EXACTA de paths de `apiClient` antes (`c1`, `c2`) y después del `refetch` (`c1`,
+  `c2`, `c2`).
+- Nuevo `tests/unit/SourcesPanel.retry-integration.test.tsx`
+  (`test_sources_panel_retry_re_requests_only_the_failed_collection_through_the_real_hook`): panel y
+  `useSourcesOfCollections` REALES, solo `apiClient` mockeado (spy vía `vi.hoisted`, porque importar
+  `@/lib/api/client` desde un test viola la frontera de lint `no-restricted-imports`). Tres
+  colecciones, falla `c2`, "Reintentar" → exactamente una request más y es `c2`.
+- Spec delta `sources-management`: el escenario de fallo parcial dice "la vuelve a pedir **solo a
+  ella**" y cita el test nuevo.
+- Mutante "cada `refetch` re-pide todas las queries" (`for (const q of results) void q.refetch()`
+  en `lib/api/useSources.ts`): con los tests viejos **sobrevivía** (31/31 verdes). Con los nuevos
+  muere por aserción en los dos (`toHaveLength(4)` recibió 6; `toEqual` recibió un `c1` extra).
+  Backup `cp`, hash `8fffdcdcf4ccca10…` antes y después de revertir.
+- Commit `8d1d462`.
+
+### RELIABILITY-003 — "Todas" solo para el "todas" simbólico
+
+Diseño resuelto: **solo activar la fila "Todas" produce `"all"`**. Se eliminó la normalización
+(`normalize`) de `toggleCollection`: tildar una por una todas las colecciones guarda la LISTA. Una
+lista que cubre todo el conjunto actual muestra "N colecciones" (o el nombre si es una), y la fila
+Todas queda en `aria-checked="mixed"` / `aria-selected="false"`; activarla guarda `"all"`.
+`allCollectionsState` es `true` solo con `"all"` (y conjunto no vacío).
+
+- RED visto: 5 fallos por aserción en `sourcesSelection.test.ts` y `CollectionMultiSelector.test.tsx`.
+- Tests: `test_all_row_state_is_true_false_or_mixed` (lista completa → `mixed`),
+  `test_toggling_all_clears_when_everything_is_selected_and_selects_all_otherwise` (lista completa →
+  `"all"`), renombrado `test_checking_every_collection_one_by_one_stores_all_not_the_list` →
+  `test_checking_every_collection_one_by_one_stores_the_list_not_all`, nuevos
+  `test_multi_selector_a_list_covering_every_collection_reads_as_a_list_not_all` y
+  `test_multi_selector_ticking_every_collection_keeps_a_list_not_all`. Además
+  `test_filter_bar_changing_the_selection_calls_onSelectionChange` (`SourcesFilterBar.test.tsx`)
+  fijaba el comportamiento viejo (`"all"`) y ahora espera la lista.
+- Docstrings de `lib/sourcesSelection.ts` y `CollectionMultiSelector.tsx` reescritos.
+- Spec delta: `sources-management` reemplaza el MUST "tildar una por una MUST guardar `"all"`" por
+  "solo la fila Todas produce `"all"`; una lista que cubre el conjunto MUST NOT convertirse sola", y
+  agrega el escenario "una lista que cubre todo el conjunto no se vuelve Todas sola";
+  `frontend-design-system` restringe el rótulo "Todas las colecciones" y `aria-checked="true"` al
+  `"all"` simbólico y agrega el escenario "una lista que cubre todo el conjunto se muestra como lista".
+- Mutantes (backup `cp`, hash `65d8798572b1b26a…` / `2bea3f924c3aa8d5…` antes y después de cada
+  reversión, `assert count == 1`):
+
+| Mutante | Archivo | Mata | Tipo |
+|---|---|---|---|
+| M5a el rótulo vuelve a decir "Todas" para una lista que cubre el conjunto | `CollectionMultiSelector.tsx` | 2 (`…reads_as_a_list_not_all`, `…keeps_a_list_not_all`) | aserción |
+| M5b `allCollectionsState` vuelve a contar (`true` para lista completa) | `lib/sourcesSelection.ts` | 4 | aserción |
+| M5c vuelve la normalización a `"all"` en `toggleCollection` | `lib/sourcesSelection.ts` | 2 | aserción |
+
+- Commit `c297cec`.
+
+### Gates del lote
+
+- Vitest dirigido desde `C:/…/apps/frontend` (mayúscula): **26 archivos, 270 tests, 26 passed**
+  (guards transversales `token-ledger`, `token-contrast`, `tokens`, `no-light-mode-tokens`,
+  `no-hardcoded-colors`, `no-viewport-height-in-app-shell-pages`, `no-app-shell-page-gutter`,
+  `native-control-themed-background`, `admin-screens-subject-gate`, `text-field` + todos los de
+  `sources`/`CollectionMultiSelector`/`SourcesPanel`/`useSources`/`sourcesSelection`).
+- `npm run lint`: sin warnings ni errores. `npm run typecheck`: verde.
+- `prettier --check` avisa sobre `SourcesFilterBar.test.tsx`, igual que en HEAD antes del lote
+  (preexistente, no se reformateó para no ensuciar el diff).
+
+### Cambio de comportamiento visible
+
+Quien destilda una colección desde "Todas" y la vuelve a tildar queda con la lista completa, no con
+"Todas": el rótulo dice "N colecciones" y la fila Todas `mixed`. Es la consecuencia buscada (una
+colección nueva no entra sola); para volver a "Todas" se activa esa fila.
