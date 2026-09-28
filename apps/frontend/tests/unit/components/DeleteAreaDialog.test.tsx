@@ -37,6 +37,16 @@ describe("DeleteAreaDialog", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("test_delete_area_dialog_warns_that_access_configuration_is_deleted_too", () => {
+    // areas-accesos-no-bloquean-borrado: los accesos ya no bloquean, se borran
+    // con el área — los de sus Niveles Y los que Niveles de OTRAS áreas tenían
+    // sobre ésta. Lo segundo es configuración ajena: el texto MUST decirlo.
+    renderDialog();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(/accesos configurados de sus niveles/i);
+    expect(dialog).toHaveTextContent(/niveles de otras áreas tenían sobre esta área/i);
+  });
+
   it("test_delete_area_dialog_mentions_subareas_only_when_there_are_some", () => {
     const { unmount } = render(
       <DeleteAreaDialog

@@ -8,8 +8,12 @@
  *
  * ANTI-VACUIDAD: una implementación que devolviera el mismo texto para todo
  * pasaría una aserción de "devuelve un string". Por eso se afirma que los
- * nueve textos son DISTINTOS entre sí, y que ninguno de los ocho ejes coincide
+ * siete textos son DISTINTOS entre sí, y que ninguno de los seis ejes coincide
  * con el genérico de `en_uso`.
+ *
+ * areas-accesos-no-bloquean-borrado: los accesos de nivel ya no bloquean (se
+ * borran con el área), así que `acceso_propio` y `acceso_cruzado` salen del
+ * conjunto cerrado. Si el servidor los mandara igual, caen en `en_uso`.
  *
  * Spec: areas-folders-levels §el-detalle-de-area-permite-eliminarla-y-explica-el-rechazo.
  */
@@ -30,10 +34,6 @@ function conflict(code?: unknown) {
 
 const EXPECTED: Record<AreaInUseCode, RegExp> = {
   usuario_asignado: /usuarios asignados a un Nivel/i,
-  // El eje 2 dispara con CUALQUIER grant cuyo sujeto es un Nivel del área,
-  // también el que apunta a la propia área: el texto no puede decir sólo "otras".
-  acceso_propio: /Nivel de esta área tiene accesos configurados, sobre esta u otras áreas/i,
-  acceso_cruzado: /otra área tiene acceso/i,
   subarea_con_usuarios: /subárea de esta área tiene usuarios/i,
   carpeta_drive: /carpeta vinculada con Google Drive/i,
   documentos: /tiene o tuvo documentos cargados/i,
@@ -52,7 +52,7 @@ describe("areaDeleteErrorMessage", () => {
       return text;
     });
 
-    // Nueve textos distintos: ninguno de los ocho ejes cae en el genérico.
+    // Siete textos distintos: ninguno de los seis ejes cae en el genérico.
     expect(new Set(texts).size).toBe(AREA_IN_USE_CODES.length);
 
     // El `detail` en inglés del backend nunca llega a la pantalla.
@@ -65,6 +65,9 @@ describe("areaDeleteErrorMessage", () => {
     const enUso = areaDeleteErrorMessage(conflict("en_uso"));
     expect(areaDeleteErrorMessage(conflict())).toBe(enUso);
     expect(areaDeleteErrorMessage(conflict("un_motivo_nuevo"))).toBe(enUso);
+    // Los dos códigos retirados ya no tienen texto propio.
+    expect(areaDeleteErrorMessage(conflict("acceso_propio"))).toBe(enUso);
+    expect(areaDeleteErrorMessage(conflict("acceso_cruzado"))).toBe(enUso);
     expect(areaDeleteErrorMessage(conflict(42))).toBe(enUso);
     expect(areaDeleteErrorMessage({ status: 409 })).toBe(enUso);
   });

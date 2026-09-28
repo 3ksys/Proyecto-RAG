@@ -770,15 +770,13 @@ export interface DuplicateSourceNameProblem extends ProblemDetail {
 /**
  * El motivo cerrado del 409 de `DELETE /areas/{area_id}`
  * (`type: "https://mobeats.io/problems/area-in-use"`). Mirrors `AreaInUseCode`
- * en `application/services/area_deletion.py`: los ocho ejes en orden de
+ * en `application/services/area_deletion.py`: los seis ejes en orden de
  * prioridad más `en_uso`, el fallback de una restricción que ningún eje
  * nombra. Llega en `ApiError.problem.code`; el `detail` del mismo cuerpo es
  * un texto fijo en inglés que la UI no muestra.
  */
 export type AreaInUseCode =
   | "usuario_asignado"
-  | "acceso_propio"
-  | "acceso_cruzado"
   | "subarea_con_usuarios"
   | "carpeta_drive"
   | "documentos"

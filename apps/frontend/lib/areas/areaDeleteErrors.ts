@@ -22,16 +22,20 @@
  * Sin respuesta, el borrado pudo haber ocurrido. El texto dice que no se pudo
  * confirmar y MUST NOT decir que no se eliminó.
  *
+ * LOS ACCESOS NO SON UN MOTIVO
+ * ----------------------------
+ * `acceso_propio` y `acceso_cruzado` ya no existen (areas-accesos-no-bloquean-
+ * borrado): los accesos de nivel se borran con el área. Si un servidor viejo
+ * los mandara, caen en `en_uso` como cualquier código desconocido.
+ *
  * Spec: areas-folders-levels §el-detalle-de-area-permite-eliminarla-y-explica-el-rechazo.
  */
 
 import type { AreaInUseCode } from "@/types/api";
 
-/** Los nueve valores del conjunto cerrado, en el orden de prioridad del backend. */
+/** Los siete valores del conjunto cerrado, en el orden de prioridad del backend. */
 export const AREA_IN_USE_CODES: readonly AreaInUseCode[] = [
   "usuario_asignado",
-  "acceso_propio",
-  "acceso_cruzado",
   "subarea_con_usuarios",
   "carpeta_drive",
   "documentos",
@@ -44,12 +48,6 @@ const AREA_IN_USE_MESSAGES: Record<AreaInUseCode, string> = {
   usuario_asignado:
     "No se puede eliminar: hay usuarios asignados a un Nivel de esta área. " +
     "Reasignalos a otra área y volvé a intentar.",
-  acceso_propio:
-    "No se puede eliminar: un Nivel de esta área tiene accesos configurados, sobre esta u otras áreas. " +
-    "Quitalos desde Roles y permisos y volvé a intentar.",
-  acceso_cruzado:
-    "No se puede eliminar: otra área tiene acceso configurado a esta área. " +
-    "Quitá ese acceso desde Roles y permisos y volvé a intentar.",
   subarea_con_usuarios:
     "No se puede eliminar: una subárea de esta área tiene usuarios. " +
     "Reasignalos y volvé a intentar.",

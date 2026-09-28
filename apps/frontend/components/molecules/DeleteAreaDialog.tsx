@@ -4,7 +4,11 @@
  *
  * Hermano de `DeletePersonalProjectDialog`, no una generalización: el texto
  * es la conducta, y acá dice lo contrario que aquél — borrar un Área es
- * irreversible y se lleva sus subáreas sin usuarios.
+ * irreversible y se lleva sus subáreas sin usuarios y los accesos configurados
+ * que la nombran: los de sus Niveles y los que Niveles de OTRAS áreas tenían
+ * sobre ella (areas-accesos-no-bloquean-borrado). Lo segundo es configuración
+ * de otra área, por eso se avisa siempre y no sólo cuando la hay: el cliente
+ * no conoce esos accesos sin pedirlos.
  *
  * PURO y controlado: el llamador es dueño de `open`, de la mutación y del
  * texto del error (ya resuelto por `areaDeleteErrorMessage`). Nada acá emite
@@ -64,6 +68,8 @@ export function DeleteAreaDialog({
           <DialogDescription>
             Esta acción no se puede deshacer.
             {hasSubareas && " Sus subáreas sin usuarios también se eliminan."}
+            {" También se eliminan los accesos configurados de sus niveles y los accesos que " +
+              "niveles de otras áreas tenían sobre esta área."}
           </DialogDescription>
         </DialogHeader>
 
