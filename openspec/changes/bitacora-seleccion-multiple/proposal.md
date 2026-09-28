@@ -60,7 +60,7 @@ como en Fuentes: el keyset tiene un cursor opaco por secuencia, y no se puede ar
   (`page.tsx:260-263`). `/sources` ya se desacopló con `sourcesSelectionStore`; la bitácora es la
   última pantalla de Admin que pisa el store del chat.
 - **C2. El bucket "sin colección" no es solo `unattributed`.** Es `collection_id IS NULL`
-  (`drive_sync_event_log_repository.py:150`) y contiene tres códigos: `unattributed`,
+  (`drive_sync_event_log_repository.py:182`) y contiene tres códigos: `unattributed`,
   `cursor_held` y `budget_starved`. Esos dos últimos son por unidad de Drive. Es cierto que es de
   alcance organización y que no depende de la selección.
 - **C3. Una corrida no es de una colección.** La corrida de corpus es **por unidad de Drive**

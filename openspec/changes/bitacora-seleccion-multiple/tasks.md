@@ -85,24 +85,24 @@ autorización sigue siendo `test_every_route_carries_an_authorization_decision`,
 (escenarios de secuencia, empates, página 2, plan, filtro, bucket, N=1).
 
 **Unidad L1 — firma del puerto y migración de N=1**
-- [ ] 1.1 RED: en `tests/integration/test_drive_sync_event_log_listing.py`, los tests que listan una
+- [x] 1.1 RED: en `tests/integration/test_drive_sync_event_log_listing.py`, los tests que listan una
       colección pasan a llamar con `collection_ids=[c]` **sin tocar ninguna aserción** (son la prueba de
       "idéntico con una"). Lista cerrada en el escenario *"con una sola colección, las páginas son las
       de antes"*. Observar el `TypeError`.
-- [ ] 1.2 GREEN: `ports/drive_sync_event_log_port.py`: `list_events(*, org_id, collection_ids: Sequence[str], ...)`
+- [x] 1.2 GREEN: `ports/drive_sync_event_log_port.py`: `list_events(*, org_id, collection_ids: Sequence[str], ...)`
       reemplaza al escalar; `tests/support/drive_sync_doubles.py:378-388`; el handler de la ruta
       **vieja** pasa `(collection_id,)`. `test_drive_sync_events_endpoint.py` sigue verde.
       *Commit*: `refactor(bitacora): el puerto de listado recibe un conjunto de colecciones`
 
 **Unidad L2 — semántica del `LATERAL`**
-- [ ] 1.3 RED (integración): `test_the_listing_merges_several_collections_into_one_keyset_sequence`,
+- [x] 1.3 RED (integración): `test_the_listing_merges_several_collections_into_one_keyset_sequence`,
       `test_the_listing_never_returns_a_collection_that_was_not_asked_for`,
       `test_ties_across_collections_are_broken_by_seq_and_each_row_appears_once` (lote A,B,A,B con el
       mismo instante, `limit` menor que los empates por rama),
       `test_the_second_page_continues_the_first_across_collections`,
       `test_the_file_filter_spans_every_selected_collection`,
       `test_the_unattributed_bucket_ignores_the_selection_it_authorizes`.
-- [ ] 1.4 GREEN en `drive_sync_event_log_repository.py`: constantes del módulo para
+- [x] 1.4 GREEN en `drive_sync_event_log_repository.py`: constantes del módulo para
       `unnest(CAST(:collection_ids AS uuid[])) AS scope(scope_id) CROSS JOIN LATERAL (...)`, con
       `ORDER BY occurred_at DESC, seq DESC LIMIT :limit` por rama y externo; `_AND_FILE` y
       `_AND_BEFORE` dentro de cada rama; bind `list[uuid.UUID]` (patrón `_uuid_scope` de
@@ -110,17 +110,17 @@ autorización sigue siendo `test_every_route_carries_an_authorization_decision`,
       *Commit*: `feat(bitacora): listado keyset sobre varias colecciones en una sola secuencia`
 
 **Unidad L3 — plan medido** (sobre el string que devuelve `_compose_listing`; org y volumen propios,
-patrón `test_drive_sync_event_log_listing.py:650-718`; **en background**)
-- [ ] 1.5 RED→GREEN `test_the_multi_collection_listing_walks_the_index_once_per_branch`: `Nested Loop`
+patrón `test_drive_sync_event_log_listing.py:654-722`; **en background**)
+- [x] 1.5 RED→GREEN `test_the_multi_collection_listing_walks_the_index_once_per_branch`: `Nested Loop`
       sobre `Function Scan`, `Limit` interno con `Actual Loops = N` y `Actual Rows ≤ limit+1`,
       `Index Scan` sobre `ix_drive_sync_file_events_listing`, sin `Seq Scan`, un solo `Sort` encima del
       `Nested Loop`. Aserción estructural (loops y filas), nunca por buffers ni tiempos.
-- [ ] 1.6 RED→GREEN `test_the_multi_collection_file_filter_never_seq_scans`: sin `Seq Scan`; por rama,
+- [x] 1.6 RED→GREEN `test_the_multi_collection_file_filter_never_seq_scans`: sin `Seq Scan`; por rama,
       los mismos nodos que la consulta de una colección (V2: el filtro usa `ix_drive_sync_file_events_file`).
       *Commit*: `test(bitacora): el plan del listado multi recorre el índice por colección`
 
 **Unidad L4 — conjunto vacío**
-- [ ] 1.7 RED→GREEN: el adaptador con `collection_ids` vacío levanta `ValueError` (un `unnest` vacío
+- [x] 1.7 RED→GREEN: el adaptador con `collection_ids` vacío levanta `ValueError` (un `unnest` vacío
       sería un 200 sin filas: la mentira de "no hay eventos"). La deduplicación vive **sólo** en el
       servicio (A1), no acá.
 
