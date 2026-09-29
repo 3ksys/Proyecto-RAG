@@ -284,16 +284,23 @@ async def test_the_page_boundary_holds_when_the_filter_changes_the_plan(
     The file filter is answered by the OTHER index,
     ``ix_drive_sync_file_events_file`` — ``(org_id, file_id, occurred_at DESC)``,
     with NO ``seq`` — so here the tie-break has to come from the query or from
-    nowhere. Dropping ``seq`` from the OUTER ``ORDER BY`` (the merge,
-    ``_MERGE_SCOPE``) then duplicates one row and loses another, which is
-    exactly the defect D4 attributes to ``OFFSET`` and exactly what nobody would
-    notice in production.
+    nowhere. Dropping ``seq`` from BOTH ``ORDER BY`` -- the branch's and the
+    merge's (``_MERGE_SCOPE``) -- then duplicates one row and loses another,
+    which is exactly the defect D4 attributes to ``OFFSET`` and exactly what
+    nobody would notice in production.
 
-    It does NOT pin the INNER ``ORDER BY`` of the branch: three tied rows
-    against a branch ``LIMIT`` of ``limit + 1 = 3`` means the branch hands over
-    all of them and never has to choose, so the merge reorders them correctly
-    either way. That half is pinned by
-    ``test_the_branch_limit_cuts_inside_a_tie_and_the_walk_still_returns_each_row_once``.
+    Since the listing became one ``LATERAL`` branch per collection, this test
+    does NOT pin either half ALONE (measured, post-4R mutation): three tied
+    rows against a branch ``LIMIT`` of ``limit + 1 = 3`` means the branch hands
+    over all of them and never has to choose, so without the inner ``seq`` the
+    merge still reorders them; and without the outer ``seq`` the sort of three
+    rows the branch already delivered in ``seq`` order kept that order (by
+    accident, not by guarantee). Each
+    half is pinned by
+    ``test_the_branch_limit_cuts_inside_a_tie_and_the_walk_still_returns_each_row_once``
+    (inner and outer) and by
+    ``test_ties_across_collections_are_broken_by_seq_and_each_row_appears_once``
+    (outer).
     """
     run_id = str(uuid.uuid4())
     await writer.emit(
