@@ -75,7 +75,7 @@ from mobeats_kb.ports.drive_sync_repository_port import (
 from mobeats_kb.ports.search_port import DEFAULT_INDEX
 
 if TYPE_CHECKING:
-    from mobeats_kb.ports.drive_port import DriveFile, DrivePort
+    from mobeats_kb.ports.drive_port import DriveChange, DriveFile, DrivePort
     from mobeats_kb.ports.drive_source_writer_port import DriveSourceWriterPort
     from mobeats_kb.ports.drive_sync_event_log_port import DriveSyncEventLogPort
     from mobeats_kb.ports.drive_sync_repository_port import DriveSyncRepositoryPort
@@ -190,6 +190,18 @@ def _backoff_seconds(attempt: int) -> float:
     """
     jitter = 1.0 + random.random() * _BACKOFF_JITTER  # noqa: S311 - scheduling, not secrecy
     return _BACKOFF_BASE_SECONDS**attempt * jitter
+
+
+def _is_file_change(change: DriveChange) -> bool:
+    """Only a change of a FILE, with an id, can be drained.
+
+    Both halves are needed. ``change_type`` is the port's contract: a
+    ``"drive"`` change is about the shared drive and is skipped whatever id the
+    adapter mapped. The blank-id half covers any entry without ``fileId``: its
+    only destinations are ``get_file`` and ``_on_removed_signal``, and with an
+    empty id neither can say anything about content.
+    """
+    return change.change_type == "file" and bool(change.file_id.strip())
 
 
 @dataclass(frozen=True, slots=True)
@@ -870,6 +882,23 @@ class SyncDriveCorpusUseCase:
             while True:
                 page = await self._drive.list_changes(drive_id, page_token)
                 for change in page.changes:
+                    if not _is_file_change(change):
+                        # A change of the SHARED DRIVE itself (`changeType:
+                        # "drive"`: rename, members, settings) carries no
+                        # `fileId`. Treating it as a file asked Drive for
+                        # `/files/` and the 400 aborted every run of the corpus
+                        # without advancing the cursor (2026-09-29). It says
+                        # nothing about content, so it is skipped and the
+                        # cursor moves past it with the rest of the batch.
+                        logger.info(
+                            "drive_sync_change_skipped: el cambio no es de un archivo y no "
+                            "se procesa. org_id=%s drive_id=%s change_type=%s removed=%s",
+                            org_id,
+                            drive_id,
+                            change.change_type,
+                            change.removed,
+                        )
+                        continue
                     if await self._drain_change(org_id, drive_id, change.file_id, change):
                         drained += 1
                 if page.next_page_token:
