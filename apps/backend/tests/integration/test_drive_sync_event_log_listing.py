@@ -284,9 +284,16 @@ async def test_the_page_boundary_holds_when_the_filter_changes_the_plan(
     The file filter is answered by the OTHER index,
     ``ix_drive_sync_file_events_file`` — ``(org_id, file_id, occurred_at DESC)``,
     with NO ``seq`` — so here the tie-break has to come from the query or from
-    nowhere. Dropping ``seq`` from the ``ORDER BY`` then duplicates one row and
-    loses another, which is exactly the defect D4 attributes to ``OFFSET`` and
-    exactly what nobody would notice in production.
+    nowhere. Dropping ``seq`` from the OUTER ``ORDER BY`` (the merge,
+    ``_MERGE_SCOPE``) then duplicates one row and loses another, which is
+    exactly the defect D4 attributes to ``OFFSET`` and exactly what nobody would
+    notice in production.
+
+    It does NOT pin the INNER ``ORDER BY`` of the branch: three tied rows
+    against a branch ``LIMIT`` of ``limit + 1 = 3`` means the branch hands over
+    all of them and never has to choose, so the merge reorders them correctly
+    either way. That half is pinned by
+    ``test_the_branch_limit_cuts_inside_a_tie_and_the_walk_still_returns_each_row_once``.
     """
     run_id = str(uuid.uuid4())
     await writer.emit(
@@ -1115,6 +1122,57 @@ async def test_ties_across_collections_are_broken_by_seq_and_each_row_appears_on
             f"filter={file_id}: seq is not strictly descending: {sequences}"
         )
         assert [event.collection_id for event in walked].count(collection) == 3
+
+
+async def test_the_branch_limit_cuts_inside_a_tie_and_the_walk_still_returns_each_row_once(
+    writer: PostgresDriveSyncEventLogRepository,
+    reader: PostgresDriveSyncEventLogRepository,
+    collection: str,
+    pg_container: PostgresEndpoint,
+) -> None:
+    """FIVE tied rows per branch against a branch ``LIMIT`` of three: the cut lands in the tie.
+
+    ``list_events`` asks every branch for ``limit + 1`` rows, so with pages of
+    two each branch stops after three. The neighbouring tie tests put at most
+    three tied rows in a branch -- exactly ``limit + 1`` -- so the branch
+    ``LIMIT`` never had to CHOOSE among tied rows, and the OUTER ``ORDER BY``
+    alone was enough to order what came back. Here it has to choose: which
+    three of the five tied rows a branch hands to the merge is decided by the
+    INNER ``ORDER BY`` and by nothing else. Without ``seq`` there, the file
+    filter's index (``ix_drive_sync_file_events_file``, no ``seq``) hands over
+    whichever three it meets first, the merge pages over those, and the
+    cursor then skips the tied rows the branch never offered -- rows lost,
+    with every page individually well ordered.
+
+    Both selections run, one branch and two, because the cut is per branch:
+    it is the same defect with N = 1.
+    """
+    other = await _new_collection(pg_container)
+    run_id = str(uuid.uuid4())
+    shared = f"corte-{collection[:8]}"
+    await writer.emit(
+        [_event(owner, run_id, shared) for _ in range(5) for owner in (collection, other)]
+    )
+
+    for selection in ([collection], [collection, other]):
+        for file_id in (None, shared):
+            walked = await _walk(reader, selection, limit=2, file_id=file_id)
+            assert len({event.occurred_at for event in walked}) == 1, (
+                "the batch did not share one instant, so this test proves nothing about ties"
+            )
+            ids = [event.id for event in walked]
+            expected = 5 * len(selection)
+            assert len(ids) == expected, (
+                f"selection={len(selection)} filter={file_id}: {len(ids)} rows, not {expected}"
+            )
+            assert len(set(ids)) == expected, (
+                f"selection={len(selection)} filter={file_id}: a row came back twice"
+            )
+            sequences = [event.seq for event in walked]
+            assert all(a > b for a, b in zip(sequences, sequences[1:], strict=False)), (
+                f"selection={len(selection)} filter={file_id}: seq not strictly descending: "
+                f"{sequences}"
+            )
 
 
 async def test_the_second_page_continues_the_first_across_collections(
