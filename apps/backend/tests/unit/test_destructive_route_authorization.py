@@ -368,7 +368,7 @@ def test_every_destructive_route_declares_its_containment() -> None:
 
 
 def test_the_guard_recognizes_all_five_authorization_factories() -> None:
-    """spec Scenario: el clasificador reconoce las cuatro factories, incluida require_scope.
+    """spec Scenario: el clasificador reconoce las cinco factories, incluidas require_scope y require_admin_subject_many.
 
     This scenario exists because the defect it pins was live and silent in the
     WORSE direction: the stale classifier reported the ``require_scope`` routes
