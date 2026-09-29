@@ -29,9 +29,9 @@ ways of authorizing it.
 
 THE ORDER OF ANSWERS IS 401 -> 403 -> 422
 ------------------------------------------
-The dependency runs before the query model is validated, so the ceiling of 50
-ids, the ``limit`` and the cursor answer 422 only to a caller who is already
-authorized: the shape of a request is not revealed to anyone else.
+The dependency runs before the query model is validated, so the ceiling of
+``COLLECTION_IDS_MAX`` ids, the ``limit`` and the cursor answer 422 only to a
+caller who is already authorized: the shape of a request is not revealed to anyone else.
 
 A MALFORMED CURSOR IS 422, AND NEVER "FROM THE BEGINNING"
 ----------------------------------------------------------
@@ -69,6 +69,7 @@ from fastapi.exceptions import RequestValidationError
 from mobeats_kb.api.dependencies import get_drive_sync_event_log
 from mobeats_kb.api.dependencies.rbac import AuthorizedCollections, require_admin_subject_many
 from mobeats_kb.api.schemas.drive_sync_events import (
+    COLLECTION_IDS_MAX,
     DriveSyncEventOut,
     DriveSyncEventPageResponse,
     DriveSyncEventsQuery,
@@ -148,7 +149,8 @@ def _decoded(before: str | None) -> EventCursor | None:
         422: {
             "model": ProblemDetail,
             "description": (
-                "More than 50 collection ids, page size above the ceiling, or a cursor "
+                f"More than {COLLECTION_IDS_MAX} collection ids, page size above the "
+                "ceiling, or a cursor "
                 "that does not decode"
             ),
         },

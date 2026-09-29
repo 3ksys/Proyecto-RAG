@@ -108,7 +108,7 @@ class DriveSyncEventsQuery(BaseModel):
             "The collections to list, as a repeated parameter: "
             "`?collection_id=a&collection_id=b`. Every id MUST be in the caller's "
             "resolved set (403 otherwise, never a silent intersection); a repeated id "
-            "counts once. At most 50 per request (422 above)."
+            f"counts once. At most {COLLECTION_IDS_MAX} per request (422 above)."
         ),
     )
     limit: int = Field(
