@@ -550,6 +550,25 @@ describe("drive-sync-log - el selector propio y los estados honestos", () => {
     expect(headerBlock().textContent).toContain("en 3 colecciones,");
     counted.unmount();
   });
+
+  it("test_drive_sync_log_subtitle_follows_the_resolved_ids_not_the_remembered_list", () => {
+    // La regla es sobre lo RESUELTO, no sobre lo recordado. Una lista explicita
+    // de dos que resuelve a una (la otra ya no esta en el conjunto) nombra a la
+    // que queda; leer el largo de la lista recordada diria "2 colecciones".
+    rememberSelection(["col-1", "col-desconocida"]);
+    const explicitToOne = render(<DriveSyncLogPage />);
+    expect(headerBlock().textContent).toContain("en Tienda Nube,");
+    expect(headerBlock().textContent).not.toMatch(/2 colecciones/);
+    explicitToOne.unmount();
+
+    // `"all"` que resuelve a exactamente una tambien la nombra: "una resuelta"
+    // se decide antes que "todas".
+    mockCollections([COLLECTIONS[0], { ...COLLECTIONS[1], has_linked_drive_folder: false }]);
+    rememberSelection("all");
+    render(<DriveSyncLogPage />);
+    expect(headerBlock().textContent).toContain("en Tienda Nube,");
+    expect(headerBlock().textContent).not.toMatch(/todas las colecciones vinculadas/);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -571,6 +590,35 @@ describe("drive-sync-log - el encabezado de corrida segun la seleccion", () => {
     const single = await screen.findByTestId("drive-sync-run-header");
     expect(single.textContent).toContain("run-2026-09-18");
     expect(single.textContent).toMatch(/2 eventos en esta página/);
+  });
+
+  // La regla es "UNA resuelta vs varias", no "`"all"` vs lista": los tres casos
+  // de abajo son los que separan una de la otra. Con sólo `"all"`->2 y
+  // `["col-1"]`, un `selection !== "all"` pasaba todo.
+  it("test_drive_sync_log_run_header_hides_the_count_for_an_explicit_list_of_two", async () => {
+    rememberSelection(["col-1", "col-2"]);
+    render(<DriveSyncLogPage />);
+    const header = await screen.findByTestId("drive-sync-run-header");
+    expect(header.textContent).toContain("run-2026-09-18");
+    expect(header.textContent).not.toMatch(/en esta página/);
+  });
+
+  it("test_drive_sync_log_run_header_counts_when_all_resolves_to_exactly_one", async () => {
+    mockCollections([COLLECTIONS[0], { ...COLLECTIONS[1], has_linked_drive_folder: false }]);
+    rememberSelection("all");
+    render(<DriveSyncLogPage />);
+    const header = await screen.findByTestId("drive-sync-run-header");
+    expect(requestedIds()).toEqual(["col-1"]);
+    expect(header.textContent).toMatch(/2 eventos en esta página/);
+  });
+
+  it("test_drive_sync_log_run_header_counts_when_an_explicit_list_resolves_to_one", async () => {
+    // La lista RECORDADA tiene dos ids; la resuelta, uno. Cuenta la resuelta.
+    rememberSelection(["col-1", "col-desconocida"]);
+    render(<DriveSyncLogPage />);
+    const header = await screen.findByTestId("drive-sync-run-header");
+    expect(requestedIds()).toEqual(["col-1"]);
+    expect(header.textContent).toMatch(/2 eventos en esta página/);
   });
 });
 
