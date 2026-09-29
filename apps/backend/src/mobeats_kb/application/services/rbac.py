@@ -226,9 +226,11 @@ class RbacService:
     ) -> tuple[str, ...]:
         """Autorizar por SCOPE de consulta y devolver el conjunto autorizado.
 
-        LA CUARTA DECISION DE AUTORIZACION, Y LA UNICA QUE DEVUELVE ALGO
-        ----------------------------------------------------------------
-        Las otras tres contestan si/no. Esta contesta si/no **y con que
+        LA CUARTA DECISION DE AUTORIZACION, Y LA PRIMERA QUE DEVUELVE ALGO
+        ------------------------------------------------------------------
+        ``authorize``, ``authorize_org`` y ``authorize_admin_subject`` contestan
+        si/no (``authorize_admin_subject_many``, la quinta, tambien devuelve su
+        conjunto, por la misma razon). Esta contesta si/no **y con que
         conjunto**, y devolverlo no es una comodidad: es lo que impide que el
         handler arme un conjunto distinto del que se autorizo. El propio
         comentario de ``api/routers/query.py`` lo advertia antes de que esto

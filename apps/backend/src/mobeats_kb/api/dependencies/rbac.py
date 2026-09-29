@@ -32,10 +32,11 @@ and the two of the declared, reversible hole (``POST /documents/generate``,
 The sync log left it for ``require_admin_subject_many()`` (below).
 
 ``require_scope(permission)`` (general-query-scope, PR3c unidad 3.4) is the
-FOURTH form, and the only one that hands the handler a VALUE rather than just
-``Claims``. Its axis is the query SCOPE -- one Area (its enabled folders) or
-General (every Area the subject reaches) -- which is 0..N collections, not the
-scalar one ``require()`` decides on. Like ``require_org()`` it MUST NOT resolve
+FOURTH form, and the first one that hands the handler a VALUE rather than just
+``Claims`` (``require_admin_subject_many()``, below, is the other). Its axis
+is the query SCOPE -- one Area (its enabled folders) or General (every Area
+the subject reaches) -- which is 0..N collections, not the scalar one
+``require()`` decides on. Like ``require_org()`` it MUST NOT resolve
 or demand a ``collection_id`` anywhere in the request::
 
     authorized: AuthorizedScope = Depends(require_scope())
@@ -43,7 +44,7 @@ or demand a ``collection_id`` anywhere in the request::
 ``require_admin_subject_many()`` (bitacora-seleccion-multiple, design D2) is the
 FIFTH form: ``require_admin_subject()`` applied to EVERY id of a query-string
 list, returning the authorized set (``AuthorizedCollections``) the same way
-``require_scope()`` does::
+``require_scope()`` does -- so TWO of the five hand the handler a value::
 
     authorized: AuthorizedCollections = Depends(require_admin_subject_many())
 
@@ -299,20 +300,23 @@ def require(permission: str | None = None) -> Callable[..., Awaitable[Claims]]:
 class AuthorizedScope:
     """Lo que ``require_scope()`` entrega al handler: la identidad Y el conjunto.
 
-    POR QUE ESTA FACTORY DEVUELVE UN OBJETO Y LAS OTRAS TRES DEVUELVEN ``Claims``
-    -----------------------------------------------------------------------------
-    Las otras tres contestan si/no y el handler ya sabe sobre que coleccion
-    opera: viene en el path. Esta contesta si/no **y con que conjunto**, porque
-    un scope son de 0 a N colecciones que nadie escribio en la URL. Devolver
-    solo ``claims`` obligaria al handler a rearmar ese conjunto desde
-    ``profile.collection_ids``, y el comentario que vivia en
+    POR QUE ESTA FACTORY DEVUELVE UN OBJETO Y LAS DE SI/NO DEVUELVEN ``Claims``
+    ---------------------------------------------------------------------------
+    ``require()``, ``require_org()`` y ``require_admin_subject()`` contestan
+    si/no y el handler ya sabe sobre que coleccion opera: viene en el path.
+    (``require_admin_subject_many()`` es la otra que devuelve un objeto,
+    ``AuthorizedCollections``, por la misma razon que esta.) Esta contesta
+    si/no **y con que conjunto**, porque un scope son de 0 a N colecciones
+    que nadie escribio en la URL. Devolver solo ``claims`` obligaria al
+    handler a rearmar ese conjunto desde ``profile.collection_ids``, y el
+    comentario que vivia en
     ``api/routers/query.py`` ya advertia por que eso es exactamente lo que no
     hay que hacer: "seria autorizar por alcance en el handler, que es el eje que
     el design separa a proposito". Con el conjunto viniendo de la misma llamada
     que lo autorizo, esa divergencia no tiene donde ocurrir.
 
     Attributes:
-        claims: la identidad verificada, igual que devuelven las otras tres.
+        claims: la identidad verificada, igual que devuelven las de si/no.
         scope: el scope resuelto — un area concreta, o General.
         collection_ids: las colecciones que este request puede leer. Vacio
             significa 0 chunks, NUNCA "sin filtro".
@@ -436,7 +440,7 @@ def require_scope(permission: str | None = None) -> Callable[..., Awaitable[Auth
 
     La dependencia devuelta ``_dep``:
     1. Rechaza un ``claims.sub`` vacio — la MISMA guarda de borde de D6 que las
-       otras tres tienen, y por la misma razon (documentada largo en
+       otras cuatro tienen, y por la misma razon (documentada largo en
        ``require()``): una identidad falsy en el SQL produce un 404 sobre una
        conversacion propia o un 500 de ``WITH CHECK``, y ninguna de las dos
        respuestas es verdadera.
@@ -447,7 +451,7 @@ def require_scope(permission: str | None = None) -> Callable[..., Awaitable[Auth
        vacio MUST NOT colapsarse.
     4. Devuelve ``AuthorizedScope`` con el conjunto que se autorizo.
 
-    FAIL-CLOSED, misma postura que las otras tres: ninguna excepcion de la
+    FAIL-CLOSED, misma postura que las otras cuatro: ninguna excepcion de la
     cadena se traga.
 
     Args:
@@ -628,9 +632,9 @@ def require_org(permission: str) -> Callable[..., Awaitable[Claims]]:
     porque un administrador recien creado, sin ninguna carpeta concedida, tiene
     que poder entrar a la pantalla de usuarios.
 
-    Todo endpoint protegido de este cambio MUST usar ``require()``,
-    ``require_org()``, ``require_admin_subject()`` o ``require_scope()`` --
-    nunca ninguna (el guardrail generalizado,
+    Todo endpoint protegido MUST usar ``require()``, ``require_org()``,
+    ``require_admin_subject()``, ``require_scope()`` o
+    ``require_admin_subject_many()`` -- nunca ninguna (el guardrail generalizado,
     ``tests/unit/test_require_dependency.py``, lo asegura).
 
     La dependencia devuelta ``_dep``:
