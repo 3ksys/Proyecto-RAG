@@ -23,6 +23,8 @@ from mobeats_kb.infrastructure.adapters.drive.http_drive_adapter import (
 )
 from mobeats_kb.ports.drive_port import (
     DriveAccessDenied,
+    DriveError,
+    DriveInvalidFileId,
     DriveLinkNotParseable,
     DriveNotFound,
     DriveUnavailable,
@@ -327,3 +329,92 @@ async def test_drive_link_parser_accepts_the_shapes_the_drive_ui_hands_out(
 
     assert target.folder_id == folder_id
     assert recorder.requests[0].url.path.endswith(f"/files/{folder_id}")
+
+
+# --------------------------------------------------------------------------- #
+# drive-sync-cambios-de-la-unidad — un cambio de la unidad compartida no es un
+# cambio de archivo, y ninguna llamada por archivo sale con un id vacío.
+# --------------------------------------------------------------------------- #
+
+#: La respuesta de Drive para ``/files/`` (el endpoint de LISTADO) cuando se le
+#: pide la selección de campos de un archivo. Es la del log de producción del
+#: 2026-09-29.
+_INVALID_FIELD_SELECTION = _json(
+    {
+        "error": {
+            "code": 400,
+            "message": "Invalid field selection id",
+            "errors": [{"reason": "invalidParameter", "location": "fields"}],
+        }
+    },
+    status=400,
+)
+
+
+async def test_drive_adapter_marks_a_shared_drive_change_and_requests_its_change_type() -> None:
+    """``changeType: "drive"`` llega al DTO marcado, sin ``fileId`` y sin archivo.
+
+    Un cambio de la unidad compartida (nombre, miembros, configuración) no trae
+    ``fileId`` ni ``file``. Sin pedir ``changeType`` el adapter no lo puede
+    distinguir de un cambio de archivo con id vacío, que es lo que abortaba
+    todas las corridas del corpus.
+    """
+    recorder = _Recorder(
+        {
+            "/changes": _json(
+                {
+                    "changes": [
+                        {
+                            "changeType": "drive",
+                            "driveId": "0AFdrive",
+                            "removed": False,
+                            "drive": {"id": "0AFdrive", "name": "Unidad"},
+                        },
+                        {
+                            "changeType": "file",
+                            "fileId": "f2",
+                            "removed": False,
+                            "file": {"id": "f2", "name": "n2", "mimeType": "text/plain"},
+                        },
+                        {"changeType": "file", "fileId": "f3", "removed": True},
+                    ],
+                    "newStartPageToken": "tok-2",
+                }
+            )
+        }
+    )
+    adapter = _adapter(recorder)
+
+    page = await adapter.list_changes("0AFdrive", "tok-1")
+
+    assert "changeType" in recorder.params[0]["fields"]
+    assert [change.change_type for change in page.changes] == ["drive", "file", "file"]
+    assert page.changes[0].file_id == ""
+    assert page.changes[0].file is None
+    assert page.changes[1].file_id == "f2"
+    assert page.changes[2].file_id == "f3"
+    assert page.changes[2].removed is True
+    assert page.new_start_page_token == "tok-2"
+
+
+@pytest.mark.parametrize("file_id", ["", "  "])
+@pytest.mark.parametrize("call", ["get_file", "get_parents", "download", "export"])
+async def test_drive_adapter_refuses_a_blank_file_id_without_any_request(
+    call: str, file_id: str
+) -> None:
+    """Un id vacío o en blanco NUNCA se convierte en un pedido a ``/files/``.
+
+    El doble HTTP contesta el 400 real de Drive para ``/files/``: sin la guarda
+    la llamada llega a la red y sale el ``DriveError`` genérico del log de
+    producción, no el error propio, y la aserción de tipo lo delata.
+    """
+    recorder = _Recorder({"/files": _INVALID_FIELD_SELECTION})
+    adapter = _adapter(recorder)
+    method = getattr(adapter, call)
+    args: tuple[str, ...] = (file_id, "text/plain") if call == "export" else (file_id,)
+
+    with pytest.raises(DriveError) as raised:
+        await method(*args)
+
+    assert isinstance(raised.value, DriveInvalidFileId), str(raised.value)
+    assert recorder.requests == []

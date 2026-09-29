@@ -92,6 +92,16 @@ class DriveExportTooLarge(DriveError):
     """``files.export`` refused the file because it exceeds the export ceiling."""
 
 
+class DriveInvalidFileId(DriveError):
+    """A per-file call was asked for an empty or blank id. NO request is made.
+
+    ``/files/{id}`` with an empty id is ``/files/`` — the LISTING endpoint —
+    and Drive answers 400 because the per-file ``fields`` selection is invalid
+    there. That 400 aborted every run of a corpus (2026-09-29), so the adapter
+    refuses the call before building the URL instead of letting Drive decide.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class DriveTarget:
     """Resolved identity of a linked folder (D13).
@@ -131,11 +141,17 @@ class DriveChange:
     ``removed=True`` is AMBIGUOUS by construction - it covers "deleted",
     "trashed" and "we lost access". Resolving it needs a ``files.get`` (D10);
     that is why this DTO carries the raw signal and no verdict.
+
+    ``change_type`` is Drive's ``changeType``: ``"file"`` or ``"drive"``. A
+    ``"drive"`` change is about the SHARED DRIVE itself (rename, members,
+    settings) and carries neither ``fileId`` nor ``file``; the sync engine
+    skips it. The default keeps every existing constructor meaning "file".
     """
 
     file_id: str
     removed: bool
     file: DriveFile | None = None
+    change_type: str = "file"
 
 
 @dataclass(frozen=True, slots=True)

@@ -49,6 +49,7 @@ from mobeats_kb.ports.drive_port import (
     DriveError,
     DriveExportTooLarge,
     DriveFile,
+    DriveInvalidFileId,
     DriveLinkNotParseable,
     DriveNotFound,
     DrivePort,
@@ -115,6 +116,19 @@ def _parse_folder_id(link: str) -> str:
             return value
 
     raise DriveLinkNotParseable("the link carries no Drive folder identifier")
+
+
+def _file_path(file_id: str, suffix: str = "") -> str:
+    """``/files/{id}{suffix}``, refusing an empty or blank id BEFORE any request.
+
+    An empty id turns ``/files/{id}`` into ``/files/``, the LISTING endpoint.
+    Drive answers 400 there ("Invalid field selection id") and that 400 aborted
+    every run of a corpus on 2026-09-29. Refusing here, with a type of its own,
+    means no caller can reach the listing endpoint by accident.
+    """
+    if not file_id or not file_id.strip():
+        raise DriveInvalidFileId(f"refusing a Drive call for a blank file id: {file_id!r}")
+    return f"/files/{file_id}{suffix}"
 
 
 class HttpDriveAdapter(DrivePort):
@@ -234,7 +248,7 @@ class HttpDriveAdapter(DrivePort):
         omits it otherwise, and the caller has to persist it (D13).
         """
         folder_id = _parse_folder_id(link)
-        response = await self._request(f"/files/{folder_id}", self._params(fields=_TARGET_FIELDS))
+        response = await self._request(_file_path(folder_id), self._params(fields=_TARGET_FIELDS))
         payload = response.json()
         return DriveTarget(
             drive_id=str(payload.get("driveId", "")),
@@ -261,7 +275,8 @@ class HttpDriveAdapter(DrivePort):
                 includeItemsFromAllDrives="true",
                 pageSize=100,
                 fields=(
-                    f"nextPageToken,newStartPageToken,changes(fileId,removed,file({_FILE_FIELDS}))"
+                    "nextPageToken,newStartPageToken,"
+                    f"changes(changeType,driveId,fileId,removed,file({_FILE_FIELDS}))"
                 ),
             ),
         )
@@ -271,6 +286,7 @@ class HttpDriveAdapter(DrivePort):
                 file_id=str(entry.get("fileId", "")),
                 removed=bool(entry.get("removed", False)),
                 file=self._to_file(entry["file"]) if entry.get("file") else None,
+                change_type=str(entry.get("changeType", "file")),
             )
             for entry in payload.get("changes", [])
         )
@@ -303,20 +319,20 @@ class HttpDriveAdapter(DrivePort):
         )
 
     async def get_file(self, file_id: str) -> DriveFile:
-        response = await self._request(f"/files/{file_id}", self._params(fields=_FILE_FIELDS))
+        response = await self._request(_file_path(file_id), self._params(fields=_FILE_FIELDS))
         return self._to_file(response.json())
 
     async def get_parents(self, file_id: str) -> list[str]:
-        response = await self._request(f"/files/{file_id}", self._params(fields="id,parents"))
+        response = await self._request(_file_path(file_id), self._params(fields="id,parents"))
         return list(response.json().get("parents", []) or [])
 
     async def download(self, file_id: str) -> tuple[bytes, str]:
-        response = await self._request(f"/files/{file_id}", self._params(alt="media"))
+        response = await self._request(_file_path(file_id), self._params(alt="media"))
         content_type = response.headers.get("content-type", "application/octet-stream")
         return response.content, content_type
 
     async def export(self, file_id: str, export_mime: str) -> tuple[bytes, str]:
         response = await self._request(
-            f"/files/{file_id}/export", self._params(mimeType=export_mime)
+            _file_path(file_id, "/export"), self._params(mimeType=export_mime)
         )
         return response.content, export_mime
