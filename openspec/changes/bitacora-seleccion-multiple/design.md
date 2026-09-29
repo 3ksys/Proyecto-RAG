@@ -25,7 +25,7 @@ store propio (default `"all"`) y deja de leer y de escribir `collectionStore`.
 | # | Afirmación | Veredicto |
 |---|---|---|
 | **V1** | `seq` sirve como desempate entre colecciones | **Sí.** Es `bigint GENERATED ALWAYS AS IDENTITY` de la tabla (`20260918_0001:216`): una sola secuencia para todas las orgs y colecciones. `(occurred_at, seq)` es un **orden total global** y no hace falta un tercer desempate. No hay `UNIQUE` declarado, pero `GENERATED ALWAYS` rechaza valores explícitos salvo con `OVERRIDING SYSTEM VALUE` |
-| **V2** | Cada rama usa `ix_drive_sync_file_events_listing` | **Sin filtro de archivo, sí. Con filtro, no.** El filtro por `file_id` hoy lo resuelve `ix_drive_sync_file_events_file` `(org_id, file_id, occurred_at DESC)`, sin `seq`. Está medido en `test_the_page_boundary_holds_when_the_filter_changes_the_plan` (`test_drive_sync_event_log_listing.py:270-290`). El `EXPLAIN` tiene dos variantes (D4) |
+| **V2** | Cada rama usa `ix_drive_sync_file_events_listing` | **Sin filtro de archivo, sí. Con filtro, no.** El filtro por `file_id` hoy lo resuelve `ix_drive_sync_file_events_file` `(org_id, file_id, occurred_at DESC)`, sin `seq`. Está medido en `test_the_page_boundary_holds_when_the_filter_changes_the_plan` (`test_drive_sync_event_log_listing.py`). El `EXPLAIN` tiene dos variantes (D4) |
 | **V3** | Los guards de rutas son los de C5 | **Falta uno.** `test_openapi_exposes_no_manual_sync_trigger_endpoint` (`test_list_sources_endpoint.py:904-909`) barre solo las rutas que contienen `sources` o `collections` **y** `sync`, y ancla sobre `"GET /collections/{collection_id}/drive-sync-events"`. Una ruta bare escapa a ese barrido y además rompe el ancla |
 | **V4** | Basta con leer `collection_id` de la query | **No alcanza.** `DriveSyncEventsQuery` tiene `extra="forbid"` (`schemas/drive_sync_events.py:89`). Si el campo no se declara en el modelo, **todo** request responde 422 |
 | **V5** | "Un id en blanco da 403" | **Solo si no se construye `CollectionId`.** `CollectionId("")` lanza `ValueError` (`ids.py:37-39`), que termina en 500. La factory nueva valida por pertenencia, y `""` nunca pertenece al conjunto |
@@ -140,7 +140,7 @@ ORDER BY e.occurred_at DESC, e.seq DESC LIMIT :limit
 - **Puerto**: `list_events(*, org_id, collection_ids: Sequence[str], ...)` reemplaza al escalar.
   Hay que actualizar `tests/support/drive_sync_doubles.py:378-388`.
 - **Plan medido** sobre el string que devuelve `_compose_listing`, con org y volumen propios como
-  `test_drive_sync_event_log_listing.py:654-722`, y con `EXPLAIN (ANALYZE, FORMAT JSON)`:
+  `test_drive_sync_event_log_listing.py::test_the_unattributed_bucket_walks_the_index_and_never_sorts`, y con `EXPLAIN (ANALYZE, FORMAT JSON)`:
   - Sin filtro: `Nested Loop` sobre `Function Scan` de `unnest`, un `Limit` interno con
     `Actual Loops = N` y `Actual Rows ≤ limit+1`, y un `Index Scan` con
     `ix_drive_sync_file_events_listing`. No hay `Seq Scan`. El único `Sort` está **encima** del
