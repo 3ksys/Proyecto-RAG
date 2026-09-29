@@ -220,7 +220,10 @@ Regla de ~5 min en foreground. **Checkpoint del orquestador al cerrar.** Spec: `
 
 - [x] 4.1 `docker version` y `KB_REQUIRE_INTEGRATION=1`. Gates estáticos verbatim del CI: `ruff check`,
       `ruff format --check`, `mypy`, import-linter, `npm run lint`, `npm run typecheck`.
-- [ ] 4.2 **Suite completa UNA vez, la corre el orquestador en background**: backend partido por lista
+- [ ] 4.2 **PENDIENTE AL ARCHIVAR (2026-09-28)**: el pipeline de `075e33f` se cortó en
+      `lint:spec-citations` antes de los tests; la cubre el pipeline de la rama del archive y el
+      veredicto de `verify-report.md` queda condicionado a que salga verde.
+      **Suite completa UNA vez, la corre el orquestador en background**: backend partido por lista
       ordenada de archivos, `--no-cov`, con `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py`
       y `test_json_time_ceiling.py` aparte; frontend después, nunca en paralelo con el backend; contar
       archivos que reportaron aserciones, no sólo el exit code. **Si la máquina está cargada**, la
@@ -240,7 +243,7 @@ Regla de ~5 min en foreground. **Checkpoint del orquestador al cerrar.** Spec: `
 - [x] 4.5 Higiene: backup re-tomado **inmediatamente antes** de cada ronda, verificado por hash antes de
       mutar y después de revertir; revertir con `cp`, jamás `git checkout --`; muerte por **aserción**
       (pytest `rc == 1`, no `rc == 2`; vitest: el test nombrado en rojo, no un error de colección).
-- [ ] 4.6 `task ci:validate`. Commits convencionales en español, sin atribución de IA. Push, PR y
+- [x] 4.6 `task ci:validate`. Commits convencionales en español, sin atribución de IA. Push, PR y
       merge son del usuario.
 
 ---
