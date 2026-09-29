@@ -39,6 +39,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict
 
+from mobeats_kb.api.schemas.problem import ProblemDetail
+
 
 class AreaLevelOut(BaseModel):
     """Un Nivel de un Area — la unidad que el sujeto de un Miembro referencia.
@@ -217,6 +219,28 @@ class PutFolderLinkResponse(BaseModel):
     area_id: str
     sensitivity: str
     drive_link: str
+
+
+class DriveFolderAlreadyLinkedProblem(ProblemDetail):
+    """409 de ``PUT .../link`` cuando la carpeta de Drive ya esta vinculada a otra
+    carpeta de la organizacion (vincular-carpeta-mensaje-de-duplicado).
+
+    ``linked_area_name`` y ``linked_sensitivity`` son MIEMBROS DE EXTENSION de
+    RFC 7807 §3.2, igual que los de ``DuplicateSourceNameProblem``: ``ProblemDetail``
+    solo trae ``code``, que es un conjunto cerrado y no puede llevar un nombre.
+    Nombran DONDE ya esta vinculada; el frontend arma el texto con ellos y con el
+    ``type``, nunca con el ``detail``.
+
+    SIN FUGA NUEVA: la ruta exige ``require_org(vincular_carpetas_drive)``, un
+    permiso de administracion de la organizacion, y ese mismo llamante ya ve
+    TODAS las Areas y sus carpetas por ``GET /areas`` y ``GET /areas/{area_id}``.
+    Cuando la busqueda posterior al rollback no encuentra la otra carpeta (una
+    carrera), los dos miembros van AUSENTES, no en null.
+    """
+
+    type: str = "https://mobeats.io/problems/drive-folder-already-linked"
+    linked_area_name: str | None = None
+    linked_sensitivity: str | None = None
 
 
 # ---------------------------------------------------------------------------

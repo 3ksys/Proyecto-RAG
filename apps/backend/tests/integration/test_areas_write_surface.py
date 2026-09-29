@@ -2267,6 +2267,46 @@ def test_linking_a_drive_folder_already_linked_elsewhere_is_a_conflict_not_a_500
     assert row.drive_folder_id is None and row.drive_sync_state is None
 
 
+def test_duplicate_drive_folder_conflict_names_the_area_and_sensitivity_where_it_is_linked(
+    make_client: Any,
+) -> None:
+    """vincular-carpeta-mensaje-de-duplicado: el 409 dice DONDE ya esta vinculada.
+
+    Antes el 409 viajaba como ``HTTPException`` y el handler global le enmascaraba
+    el ``detail`` a ``"Conflict."`` con ``type="about:blank"``: el cliente no podia
+    distinguirlo de cualquier otro conflicto y el modal decia "Intenta de nuevo",
+    que es falso — reintentar nunca funciona.
+
+    DOS AREAS DISTINTAS Y DOS SENSIBILIDADES DISTINTAS, a proposito: con la misma
+    Area (el test de arriba), devolver el Area PROPIA en vez de la que ya tiene el
+    vinculo pasaria en verde. Aca el vinculo existente esta en ``Ventas`` /
+    Confidencial y el intento es sobre ``Compras`` / Restringido.
+    """
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT))
+    ventas = client.post("/areas", json={"name": "Ventas"}, headers=_BEARER).json()
+    compras = client.post("/areas", json={"name": "Compras"}, headers=_BEARER).json()
+    link = "https://drive.google.com/drive/folders/la-compartida"
+
+    first = client.put(
+        f"/areas/{ventas['id']}/folders/C/link", json={"drive_link": link}, headers=_BEARER
+    )
+    assert first.status_code == 200, f"setup failed: {first.text}"
+
+    second = client.put(
+        f"/areas/{compras['id']}/folders/R/link", json={"drive_link": link}, headers=_BEARER
+    )
+
+    assert second.status_code == 409, f"Expected 409, got {second.status_code}: {second.text}"
+    assert second.headers["content-type"].startswith("application/problem+json")
+    body = second.json()
+    assert body["type"] == "https://mobeats.io/problems/drive-folder-already-linked", body
+    assert body["linked_area_name"] == "Ventas", body
+    assert body["linked_sensitivity"] == "confidencial", body
+    assert body["detail"] == (
+        "That Drive folder is already linked to another folder of this organization."
+    ), body
+
+
 def test_relinking_invalidates_the_cached_attribution_of_both_folders(
     make_client: Any, owner_engine: AsyncEngine, seeded_org: str
 ) -> None:
