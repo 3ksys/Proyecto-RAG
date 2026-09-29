@@ -220,7 +220,7 @@ Regla de ~5 min en foreground. **Checkpoint del orquestador al cerrar.** Spec: `
 
 - [x] 4.1 `docker version` y `KB_REQUIRE_INTEGRATION=1`. Gates estáticos verbatim del CI: `ruff check`,
       `ruff format --check`, `mypy`, import-linter, `npm run lint`, `npm run typecheck`.
-- [ ] 4.2 **PENDIENTE AL ARCHIVAR (2026-09-28)**: el pipeline de `075e33f` se cortó en
+- [x] 4.2 **Cerrada 2026-09-29 por el pipeline #10508 (`988b79a`), verde en lint, test:backend, test:backend:memory, test:frontend, test:e2e y build. Nota original:** PENDIENTE AL ARCHIVAR (2026-09-28): el pipeline de `075e33f` se cortó en
       `lint:spec-citations` antes de los tests; la cubre el pipeline de la rama del archive y el
       veredicto de `verify-report.md` queda condicionado a que salga verde.
       **Suite completa UNA vez, la corre el orquestador en background**: backend partido por lista

@@ -66,3 +66,7 @@ says so explicitly. None was hand-authored.
    scenario by its old name ("...las cuatro factories..."). The merged spec keeps the old name in a
    `(Previously: ...)` note so it stays greppable; renaming the docstring is a one-line code change
    outside the archive.
+
+## Condición cumplida (2026-09-29)
+
+El pipeline de GitLab **#10508** sobre `988b79a` (merge del archive en `dev`) terminó **verde** en `lint:backend`, `lint:frontend`, `lint:spec-citations`, `test:backend`, `test:backend:memory`, `test:frontend`, `test:e2e`, `build:api`, `build:frontend` y `plan:dev`. Con eso la suite completa (tarea 4.2) queda cubierta y el veredicto **PASS WITH WARNINGS** deja de estar condicionado.
