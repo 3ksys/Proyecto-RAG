@@ -1138,6 +1138,16 @@ def test_every_multi_collection_route_requires_a_collection_id_list() -> None:
     ) -> None:
         del collection_id, authorized
 
+    # A list, but OPTIONAL: the annotation alone is ``list[str]``, so only the
+    # ``is_required()`` half of the detector can report it. Without this route,
+    # dropping that half would leave the guard green.
+    @fixture.get("/multi/optional")
+    async def _optional(
+        collection_id: Annotated[list[str], Query()] = [],  # noqa: B006 — fixture, never invoked
+        authorized: Any = Depends(require_admin_subject_many()),
+    ) -> None:
+        del collection_id, authorized
+
     @fixture.get("/multi/ok")
     async def _ok(
         collection_id: Annotated[list[str], Query()],
@@ -1145,7 +1155,11 @@ def test_every_multi_collection_route_requires_a_collection_id_list() -> None:
     ) -> None:
         del collection_id, authorized
 
-    assert sorted(_multi_collection_list_offenders(fixture)) == ["/multi/missing", "/multi/scalar"]
+    assert sorted(_multi_collection_list_offenders(fixture)) == [
+        "/multi/missing",
+        "/multi/optional",
+        "/multi/scalar",
+    ]
 
 
 def test_every_route_carries_an_authorization_decision() -> None:
