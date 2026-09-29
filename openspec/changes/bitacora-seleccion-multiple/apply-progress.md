@@ -7,7 +7,8 @@
 | 1 — Multi-collection listing (L1–L4) | 1.1–1.7 | **done** (batch 1) |
 | 2 — Authorization, route and guards (A1–A4) | 2.1–2.9 | **done** (batch 2) |
 | 3 — Frontend (F1–F4) | 3.1–3.4 | **done** (batch 3) |
-| 4 — Gates, full suite, mutation | 4.1–4.6 | pending |
+| Post-4R batch (the 8 `info` ledger rows) | — | **done** |
+| 4 — Gates, full suite, mutation | 4.1–4.6 | 4.1, 4.3–4.5 **done**; 4.2 and 4.6 pending (orchestrator) |
 
 Environment: `docker version` → server `28.1.1`. Every backend command below ran from
 `apps/backend` with `KB_REQUIRE_INTEGRATION=1`, `-m "not memory" --no-cov -q -p no:cacheprovider`,
@@ -347,3 +348,161 @@ line, the docstring sentence that says the page does not use it.
 - **Prettier is not a gate** and the touched CRLF files were already non-conforming at HEAD
   (`prettier --check` on HEAD's `useDriveSyncEvents.ts` warns too); line endings were preserved
   per file (CRLF where CRLF, the new store in LF like `sourcesSelectionStore.ts`).
+
+# Lote post-4R — the 8 `info` rows of `reviews/ledger.md`
+
+All eight fixed; the ledger now carries an `estado` column. Every backend command from
+`apps/backend` with `KB_REQUIRE_INTEGRATION=1 --no-cov -q -p no:cacheprovider`, output to a file,
+real `rc`. Docker server `28.1.1`.
+
+## Commits
+
+| Row | Commit | Subject |
+|---|---|---|
+| READABILITY-001 (+ the "cuatro"/"otras tres" lists of 003) | `7467022` | `docs(rbac): los docstrings reconocen la quinta factory y que dos devuelven un valor` |
+| READABILITY-003 | `4be6ee1` | `test(rbac): el clasificador de rutas destructivas reconoce require_admin_subject_many` |
+| READABILITY-005 | `c477c59` | `refactor(bitacora): el OpenAPI deriva el tope de ids de COLLECTION_IDS_MAX` |
+| READABILITY-002, 004 | `0a6fcfe` | `docs(bitacora): comentario de la columna Colección y citas por símbolo` |
+| RELIABILITY-001 | `395a62e` | `test(bitacora): el LIMIT por rama corta dentro de un empate de occurred_at` |
+| RELIABILITY-002 | `2697db2` | `test(bitacora): Última corrida y subtítulo siguen los ids resueltos` |
+| RELIABILITY-003 | `15e928e` | `test(rbac): el guard multi-colección reporta una lista opcional` |
+| (citations shifted by the batch) | `7fb84cc` | `docs(openspec): citas por símbolo donde el lote post-4R corrió las líneas` |
+| RELIABILITY-001 (docstring, after mutation) | `4b6f5cf` | `test(bitacora): el docstring del test N=1 dice qué mitad del desempate fija` |
+
+## Evidence per row
+
+- **READABILITY-001**: `require_scope` is now "the first" that returns a value, with
+  `require_admin_subject_many()` named as the other, in the module docstring, `AuthorizedScope`
+  and `RbacService.authorize_scope`. The counts in `require_scope()`'s docstring ("otras tres" ->
+  "otras cuatro", twice) and the list in `require_org()`'s docstring (four -> five) fixed too.
+- **READABILITY-003**: RED first. The renamed `test_the_guard_recognizes_all_five_authorization_factories`,
+  with a fifth `DELETE` fixture on `require_admin_subject_many()`, failed **by assertion** (rc 1,
+  `{'/fixture/require-admin-subject-many': None} != {...: '<admin-subject>'}`). GREEN:
+  `_authorization_demand` matches `("require_admin_subject.", "require_admin_subject_many.")`,
+  two prefixes and never a substring, and returns the `ADMIN_SUBJECT` sentinel. File: 5 passed.
+  `conversation-endpoints` is NOT in this change's deltas: its "cuatro factories" paragraph, its
+  `rbac.py:436-437` citation and the now-dangling `_Verificación pytest:_` of the renamed test are
+  written down in `tasks.md` §Para el archive.
+- **READABILITY-002**: the Colección comment now says why the column exists with several
+  collections selected, plus the `unattributed` exception.
+- **READABILITY-004**: delta `api-endpoints` and `design.md` (V7, D2 "Descartadas") cite
+  `rbac.py::require_admin_subject` by symbol. The `(Previously: ... rbac.py:459)` sentence of the
+  delta is historical quotation and stays.
+- **READABILITY-005**: the router module docstring, the 422 description and the `collection_id`
+  field description derive the number from `COLLECTION_IDS_MAX` (f-strings).
+- **RELIABILITY-001**: new `test_the_branch_limit_cuts_inside_a_tie_and_the_walk_still_returns_each_row_once`:
+  five tied rows per branch against the branch `LIMIT` of `limit + 1 = 3`, walked with and without
+  the file filter, for one branch and for two. Mutant "no `seq` in the INNER `ORDER BY`"
+  (`closing = " ORDER BY occurred_at DESC LIMIT :limit" + _MERGE_SCOPE`): **survives** the two old
+  tie tests (rc 0, 2 passed) and **dies** on the new one by assertion (rc 1,
+  `selection=1 filter=corte-...: 3 rows, not 5`: rows lost, already at N = 1).
+  The N=1 docstring: see "Contradictions" in the mutation section; my first rewrite was also false
+  and was corrected after measuring (`4b6f5cf`).
+- **RELIABILITY-002**: `test_drive_sync_log_run_header_hides_the_count_for_an_explicit_list_of_two`,
+  `..._counts_when_all_resolves_to_exactly_one`, `..._counts_when_an_explicit_list_resolves_to_one`
+  and `test_drive_sync_log_subtitle_follows_the_resolved_ids_not_the_remembered_list`. Mutants
+  `countsEventsOfTheRun = selection !== "all"`, reading the remembered list's length (run header
+  and subtitle) and deciding "todas" before "una resuelta": **all four die by assertion**.
+- **RELIABILITY-003**: fixture route `/multi/optional` (`list[str]` with a default, so only
+  `is_required()` can report it). Mutant without `field.is_required()`: dies by assertion
+  (`'/multi/scalar' != '/multi/optional'`).
+
+Shifted citations (re-grepped after the action, no `head`): the 14 lines added to
+`test_require_dependency.py` moved `:1425` and `:2203`, cited in `openspec/specs/query-answering/spec.md`
+next to the test names; the listing test's docstring moved `:654-722` (design.md, tasks.md). All now
+cite the symbol (`7fb84cc`). The line citations of clusters 1-3 in this file are historical and
+were left as written.
+
+Targeted runs after the batch: backend, 11 files (the five guard/authorization unit files, the
+repository and service units, `test_list_sources_endpoint.py`, and the listing, API and sources-gate
+integration files) -> **175 passed**, rc 0, no skips. Frontend (cwd `C:\...\apps\frontend`, uppercase
+drive): page, table, table section, hook, plus `token-ledger`, `text-field`, `token-contrast`,
+`no-light-mode-tokens`, `no-viewport-height-in-app-shell-pages` -> **Test Files 9 passed (9), 109 tests**.
+Gates: `ruff check .` OK, `ruff format --check .` 455 formatted, `mypy src` no issues (204 files),
+`lint-imports` 3 kept / 0 broken, `npm run lint` clean, `npm run typecheck` rc 0.
+
+# Mutación — cluster 4 (4.3, 4.4, 4.5), against the committed code
+
+Harness: `cp` backup taken **immediately before** each mutant, sha256 before, exact-match replace
+with a count assert (MISS = not run), run, revert with `cp`, sha256 after must equal before. Killed
+means pytest `rc == 1` with `failed` in the summary and no collection error, or vitest with a named
+test red by assertion. After the last mutant every mutated file's blob hash equals `HEAD`'s
+(`git hash-object` vs `git rev-parse HEAD:<path>`, 10 files), and `git status` lists no source file.
+
+Commands: authorization mutants -> `test_require_admin_subject_many.py`, `test_drive_sync_events_endpoint.py`,
+`tests/integration/test_drive_sync_events_api.py`; SQL -> `tests/integration/test_drive_sync_event_log_listing.py`
+(whole file, `EXPLAIN` tests included); guards -> their own unit file; frontend -> the page test and
+the hook test.
+
+| Mutant | Result | Killed by (first failing tests) |
+|---|---|---|
+| service: no empty-list branch | killed, rc 1 | `test_admin_subject_many_refuses_an_empty_list`, `test_the_authorization_is_decided_before_the_query_is_validated` |
+| service: no dedup (`return tuple(collection_ids)`) | killed, rc 1 | `test_admin_subject_many_returns_the_authorized_ids_once_in_order`, `test_a_repeated_collection_id_returns_each_event_once` |
+| service: dedup AFTER validating | **survived** (equivalent) | none |
+| service: validate only the first id (`unique[:1]`) | killed, rc 1 | `test_admin_subject_many_refuses_when_the_first_or_the_last_id_is_foreign[last]`, `test_a_foreign_collection_id_in_the_list_returns_403_without_events` |
+| service: skip the first (`unique[1:]`) | killed, rc 1 | `..._first_or_the_last_id_is_foreign[first]` |
+| service: skip the last (`unique[:-1]`) | killed, rc 1 | `..._first_or_the_last_id_is_foreign[last]`, `..._blank_id_with_403_not_500[alone]` |
+| service: Admin check BEFORE membership | **survived** (equivalent) | none |
+| service: Admin skips membership | killed, rc 1 | `..._first_or_the_last_id_is_foreign` |
+| service: no `is_admin` | killed, rc 1 | `test_admin_subject_many_refuses_a_member_even_with_every_id_in_its_set` |
+| service: intersect instead of refusing | killed, rc 1 | `..._first_or_the_last_id_is_foreign`, `..._blank_id_with_403_not_500[next-to-a-valid]` |
+| factory: blank id builds `CollectionId` | killed, rc 1 | `test_admin_subject_many_refuses_a_blank_id_with_403_not_500` (500 != 403) |
+| factory: also reads the path | killed, rc 1 | `test_admin_subject_many_reads_only_the_query` |
+| factory: also reads the body | killed, rc 1 | `test_admin_subject_many_reads_only_the_query` |
+| factory: cap of 50 checked BEFORE the 403 (v2, well-formed 422) | killed, rc 1 | `test_the_authorization_is_decided_before_the_query_is_validated`, `test_more_than_fifty_ids_are_422_only_after_the_selection_is_authorized` |
+| schema: no `max_length=COLLECTION_IDS_MAX` | killed, rc 1 | `test_more_than_fifty_collection_ids_return_422_and_fifty_are_accepted` |
+| handler lists the raw query | killed, rc 1 | `test_a_repeated_collection_id_returns_each_event_once` |
+| SQL: no branch `LIMIT` | killed, rc 1 | `test_the_multi_collection_listing_walks_the_index_once_per_branch`, `test_the_multi_collection_file_filter_never_seq_scans` (the `EXPLAIN` tests, and only them) |
+| SQL: no inner `seq` | killed, rc 1 | `test_the_branch_limit_cuts_inside_a_tie_and_the_walk_still_returns_each_row_once` (survived every older test) |
+| SQL: no outer `seq` | killed, rc 1 | `test_ties_across_collections_are_broken_by_seq_and_each_row_appears_once`, the new branch-cut test |
+| SQL: `collection_id = ANY(...)` instead of `LATERAL` | killed, rc 1 | the two `EXPLAIN` tests |
+| SQL: cursor not applied in the branches | killed, rc 1 | 9 tests, e.g. `test_keyset_page_boundary_neither_duplicates_nor_drops_rows_sharing_a_timestamp` |
+| SQL: widened branch predicate | killed, rc 1 | 16 tests, incl. `test_the_listing_never_leaves_its_collection` |
+| guard: `_is_protected` without the new factory | killed, rc 1 | `test_every_route_carries_an_authorization_decision` |
+| guard: surface scan by prefix instead of substring | killed, rc 1 | `test_every_sources_and_drive_sync_route_requires_the_admin_subject` |
+| guard: multi-collection filter matches nothing | killed, rc 1 | `test_every_multi_collection_route_requires_a_collection_id_list` |
+| guard: destructive classifier without the fifth prefix | killed, rc 1 | `test_the_guard_recognizes_all_five_authorization_factories` |
+| guard: multi-collection detector without `is_required()` | killed, rc 1 | `test_every_multi_collection_route_requires_a_collection_id_list` |
+| FE: writes `activeCollectionId` | killed | `test_drive_sync_log_selection_never_touches_the_chat_active_collection`, `test_drive_sync_log_page_does_not_import_the_chat_collection_store` |
+| FE: `placeholderData` | killed | `test_drive_sync_log_never_paints_the_page_of_a_previous_selection` |
+| FE: drop writes the store in render | killed | the three drop-notice tests |
+| FE: cursor stack kept on a selection change | killed | `test_drive_sync_log_resets_the_cursor_stack_when_the_collection_changes` |
+| FE: "en esta página" with several | killed | `test_drive_sync_log_run_header_counts_page_events_only_for_a_single_collection`, `..._hides_the_count_for_an_explicit_list_of_two` |
+| FE: requests more than 50 | killed | `test_drive_sync_log_asks_to_narrow_a_selection_over_fifty_without_requesting`, a hook test |
+| FE: requests the dropped id | killed | `..._drops_a_remembered_collection_that_lost_its_folder_with_a_notice` and 6 more |
+| FE: no drop notice | killed | the three drop-notice tests |
+| FE: unknown id named as if its link were known | killed | `test_drive_sync_log_drops_an_unknown_remembered_collection_with_a_generic_notice` |
+| FE: notice before `GET /collections` resolves | killed | `..._drop_notice_waits_for_the_collections_...`, `..._does_not_claim_anything_about_the_link_while_collections_load` |
+| FE: `countsEventsOfTheRun = selection !== "all"` | killed | the two new run-header tests |
+| FE: run header / subtitle read the remembered list's length | killed | the new explicit-list-resolves-to-one tests |
+| FE: subtitle decides "todas" before "una resuelta" | killed | `test_drive_sync_log_subtitle_follows_the_resolved_ids_not_the_remembered_list` |
+
+**41 mutants of the shipped code, 39 killed by assertion, 2 survivors, both equivalent** (plus two diagnostic runs against the N=1 test alone: both `seq` removed -> killed, outer only -> survived):
+
+- *dedup after validating*: membership is idempotent, so validating a repeated id twice decides
+  exactly what validating it once does, and the returned tuple is the same.
+- *Admin before membership*: both checks raise the same `ForbiddenError("Forbidden")` with the same
+  generic message and no side effect, so the order is not observable at any interface. What matters
+  is that being Admin does not skip membership, and that mutant (Admin skips membership) dies.
+
+Not applicable from `tasks.md` §4.3/4.4: `any` for `all` (the service is a loop; there is no
+`any`/`all`); "leer la colección del chat como default" (the page does not import the chat store,
+covered by the `activeCollectionId` mutant and the import scan).
+
+The first version of the cap mutant raised a malformed `RequestValidationError` and killed by
+**500**, not by 422: not evidence. Re-run as v2 with a well-formed error, killed by `422 != 403`.
+
+## Contradictions
+
+- **The N=1 test's docstring was false twice.** The ledger said it claimed to pin the inner `seq`.
+  My first rewrite said it pinned the OUTER `seq`. Measured: `SQL-outer-seq` alone **survives** it
+  (rc 0) and only removing BOTH kills it (rc 1). Since the `LATERAL` rewrite, neither half alone is
+  pinned by that test; the new branch-cut test pins both, `test_ties_across_...` pins the outer.
+  Docstring corrected in `4b6f5cf`.
+- **Renaming `test_the_guard_recognizes_all_four_authorization_factories` (as the brief asked)
+  leaves a dangling citation** in `openspec/specs/conversation-endpoints/spec.md` (its Scenario's
+  `_Verificación pytest:_`) until the archive, because that spec is not in this change's deltas.
+  Written down in `tasks.md` §Para el archive.
+- **Editing a main spec outside the deltas**: `query-answering/spec.md` got three line-number
+  citations replaced by the symbol they already named, because this batch shifted them. Mechanical,
+  no normative text changed.

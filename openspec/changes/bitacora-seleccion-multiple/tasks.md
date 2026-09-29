@@ -110,7 +110,7 @@ autorización sigue siendo `test_every_route_carries_an_authorization_decision`,
       *Commit*: `feat(bitacora): listado keyset sobre varias colecciones en una sola secuencia`
 
 **Unidad L3 — plan medido** (sobre el string que devuelve `_compose_listing`; org y volumen propios,
-patrón `test_drive_sync_event_log_listing.py:654-722`; **en background**)
+patrón `test_drive_sync_event_log_listing.py::test_the_unattributed_bucket_walks_the_index_and_never_sorts`; **en background**)
 - [x] 1.5 RED→GREEN `test_the_multi_collection_listing_walks_the_index_once_per_branch`: `Nested Loop`
       sobre `Function Scan`, `Limit` interno con `Actual Loops = N` y `Actual Rows ≤ limit+1`,
       `Index Scan` sobre `ix_drive_sync_file_events_listing`, sin `Seq Scan`, un solo `Sort` encima del
@@ -218,14 +218,14 @@ Regla de ~5 min en foreground. **Checkpoint del orquestador al cerrar.** Spec: `
 
 ## Clúster 4 — Gates, suite completa y mutación  *(último, contra el código que se embarca)*
 
-- [ ] 4.1 `docker version` y `KB_REQUIRE_INTEGRATION=1`. Gates estáticos verbatim del CI: `ruff check`,
+- [x] 4.1 `docker version` y `KB_REQUIRE_INTEGRATION=1`. Gates estáticos verbatim del CI: `ruff check`,
       `ruff format --check`, `mypy`, import-linter, `npm run lint`, `npm run typecheck`.
 - [ ] 4.2 **Suite completa UNA vez, la corre el orquestador en background**: backend partido por lista
       ordenada de archivos, `--no-cov`, con `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py`
       y `test_json_time_ceiling.py` aparte; frontend después, nunca en paralelo con el backend; contar
       archivos que reportaron aserciones, no sólo el exit code. **Si la máquina está cargada**, la
       evidencia limpia es el pipeline de GitLab, que corre con el push de la rama (el push es del usuario).
-- [ ] 4.3 Mutación backend, **obligatoria** (guard y frontera de seguridad): en el servicio/factory,
+- [x] 4.3 Mutación backend, **obligatoria** (guard y frontera de seguridad): en el servicio/factory,
       `any` por `all`; iterar `[1:]` y `[:-1]`; quitar la rama de lista vacía; quitar la deduplicación;
       quitar `is_admin`; construir `CollectionId` con el id en blanco; leer también el path; aceptar
       intersección (filtrar en vez de rechazar); quitar `max_length=50`; handler con la query cruda. En
@@ -233,11 +233,11 @@ Regla de ~5 min en foreground. **Checkpoint del orquestador al cerrar.** Spec: `
       ensanchar el predicado de la rama; **quitar el `LIMIT` por rama** (sólo lo mata el `EXPLAIN ANALYZE`
       de 1.5). En los guards: sacar la factory de `_is_protected`; volver al `startswith` en el guard de
       superficie; filtro del guard nuevo que no matchea nada.
-- [ ] 4.4 Mutación frontend, **obligatoria**: reponer `setActiveCollectionId`; leer la colección del chat
+- [x] 4.4 Mutación frontend, **obligatoria**: reponer `setActiveCollectionId`; leer la colección del chat
       como default; pedir el id descartado; quitar el aviso; afirmar el vínculo de un id desconocido;
       no vaciar la pila ante un cambio del usuario; agregar `placeholderData`; mostrar "en esta página"
       con varias colecciones.
-- [ ] 4.5 Higiene: backup re-tomado **inmediatamente antes** de cada ronda, verificado por hash antes de
+- [x] 4.5 Higiene: backup re-tomado **inmediatamente antes** de cada ronda, verificado por hash antes de
       mutar y después de revertir; revertir con `cp`, jamás `git checkout --`; muerte por **aserción**
       (pytest `rc == 1`, no `rc == 2`; vitest: el test nombrado en rojo, no un error de colección).
 - [ ] 4.6 `task ci:validate`. Commits convencionales en español, sin atribución de IA. Push, PR y
@@ -253,8 +253,17 @@ deltas. Sumar `require_admin_subject_many()` en el mismo commit del merge:
 - `conversation-endpoints:60-62` ("las cuatro factories") y `:95` ("exactamente una de `require()` /
   `require_org()` / `require_admin_subject()` / `require_scope()`").
 - `query-answering:235` ("de las cuatro factories vigentes") y `:305` (misma enumeración).
-- `conversation-endpoints:1021` y `:1046` hablan del clasificador de rutas **destructivas**: la ruta
-  nueva es `GET`, así que siguen siendo ciertos; no se tocan.
+- `conversation-endpoints` §"Qué MUST aseverar el guard" (punto 1, "las CUATRO factories") y el
+  Scenario "el clasificador reconoce las cuatro factories, incluida require_scope": **dejaron de ser
+  ciertos en el lote post-4R** (READABILITY-003). El clasificador de rutas destructivas
+  (`test_destructive_route_authorization.py::_authorization_demand`) reconoce ahora la quinta con su
+  prefijo propio, y el test verificador se **renombró**: `test_the_guard_recognizes_all_four_authorization_factories`
+  → `test_the_guard_recognizes_all_five_authorization_factories`. Hasta el merge, la línea
+  `_Verificación pytest:_` de ese Scenario es una **cita colgada**: reapuntarla, y sumar al GIVEN la
+  quinta ruta fixture (`require_admin_subject_many()`, demanda = sentinel de sujeto Admin).
+- `conversation-endpoints` §"La guarda MUST vivir en las factories" ("Las cuatro factories la tienen
+  —`require_scope()` incluida (`rbac.py:436-437`)—"): son cinco, y la cita por número de línea está
+  corrida; citar el símbolo (`rbac.py::require_scope`, el `if not claims.sub` de su `_dep`).
 - `api-endpoints:141` (nota): "la superficie de fuentes y de bitácora pasó a `require_admin_subject()`"
   → la bitácora usa la variante de conjunto.
 - `drive-sync-event-log:602`: "allí la guarda es 'hay colección'" → "hay una selección válida".
