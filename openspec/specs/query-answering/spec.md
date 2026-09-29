@@ -232,12 +232,12 @@ El handler `POST /query` en `api/routers/query.py` MUST instanciar los adaptador
 dentro de la sesión activa y MUST invocar `set_tenant_guc(conn, claims)` ANTES de construir el use
 case, invocar el grafo o ejecutar cualquier SQL de negocio. El orden MUST ser:
 
-1. **Autorizar por scope con `require_scope()`** —de las cuatro factories vigentes, ninguna otra
-   sirve acá: `require()` fail-cierra sin `project_id`, `require_org()` y `require_admin_subject()`
-   son admin-only— y **rechazar un
+1. **Autorizar por scope con `require_scope()`** —de las cinco factories vigentes, ninguna otra
+   sirve acá: `require()` fail-cierra sin `project_id`, `require_org()`, `require_admin_subject()` y
+   `require_admin_subject_many()` son admin-only— y **rechazar un
    `claims.sub` vacío ANTES de abrir la transacción** (guarda de borde de D6, especificada en
    `guarda-de-sub-vacio-en-el-borde-antes-de-abrir-la-transaccion`, capacidad
-   `conversation-endpoints`; `require_scope()` la lleva igual que las otras tres factories). La
+   `conversation-endpoints`; `require_scope()` la lleva igual que las otras cuatro factories). La
    dependencia MUST devolver **la identidad Y el conjunto autorizado** (`AuthorizedScope`: `claims`,
    `scope`, `collection_ids`). El handler MUST NOT rearmar ese conjunto por su cuenta: derivarlo en
    el handler sería autorizar por alcance ahí, que es exactamente el eje que este cambio separa.
@@ -302,7 +302,8 @@ generación" MUST seguir verificada, y su escenario está abajo.
 respuesta distinguible convertiría al endpoint en un oráculo de existencia sobre áreas y colecciones.
 
 **El guardrail de autorización se generaliza, no se debilita.** Todo endpoint protegido MUST usar
-exactamente una de `require()`, `require_org()`, `require_admin_subject()` o `require_scope()` —
+exactamente una de `require()`, `require_org()`, `require_admin_subject()`,
+`require_admin_subject_many()` o `require_scope()` —
 nunca ninguna. Y `require_scope()` deja de tener cero call sites con este endpoint, así que el
 guardrail que hasta hoy no se podía escribir sin ser verde por vacuidad MUST escribirse **en el
 mismo commit**: una ruta protegida por `require_scope()` que no declara scope MUST estar en una

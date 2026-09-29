@@ -58,22 +58,24 @@ el segmento retirado es de COLECCIÓN, así que la prohibición se reformula sob
 `/collections/{collection_id}/conversations`.)
 
 **Que las cuatro sin permiso nombrado no exijan capacidad NO es una nota de desvío por ruta: es una
-regla única.** El vocabulario vigente de autorización son las cuatro factories —`require(permiso)`,
-`require_org(permiso)`, `require_admin_subject()`, `require_scope(permiso opcional)`— y en las cuatro
-la demanda MUST ser `require_scope()` **sin** permiso nombrado. El argumento **sobrevive entero**:
+regla única.** El vocabulario vigente de autorización son las cinco factories —`require(permiso)`,
+`require_org(permiso)`, `require_admin_subject()`, `require_admin_subject_many()`,
+`require_scope(permiso opcional)`— y en las cuatro rutas la demanda MUST ser `require_scope()` **sin**
+permiso nombrado. El argumento **sobrevive entero**:
 consultar, renombrar o borrar **lo propio** MUST NOT exigir un permiso de escritura ni de borrado. Un
 sujeto que sólo puede leer contenido tiene conversaciones, las nombra y las borra; gatearlas con una
 capacidad lo dejaría con conversaciones imborrables e irrenombrables. Es el mismo criterio —qué acota
 el radio, no qué palabra se nombra— que fija
 `radio-de-destruccion-acotado-y-declarado-en-toda-ruta-destructiva` más abajo.
 
-**Por qué `require_scope()` y por qué las otras tres factories MUST NOT usarse acá.** `require()`
+**Por qué `require_scope()` y por qué las otras cuatro factories MUST NOT usarse acá.** `require()`
 fail-cierra sin `project_id` y relajarlo está **prohibido**
 (`general-query-scope §la-autorizacion-de-scope-es-explicita-y-fail-closed`), así que una ruta sin
 colección en el path no puede usarla. `require_org()` es admin-only y encerraría el propio historial
 de un Miembro detrás de un permiso de administración — modo de falla silencioso en la dirección peor,
 porque queda verde para quien lo escribe (que prueba con token de admin) y 403 para todos los demás.
-`require_admin_subject()` es la misma objeción, más fuerte. Queda `require_scope()`, que resuelve el
+`require_admin_subject()` es la misma objeción, más fuerte, y `require_admin_subject_many()` (su
+variante sobre un conjunto de colecciones de la query) también. Queda `require_scope()`, que resuelve el
 `AccessProfile` contra la base antes de autorizar, no exige ningún `project_id` en ningún lado del
 request, y **acepta un scope que resuelve vacío** — que es la propiedad de la que depende A3.2.
 
@@ -92,8 +94,8 @@ para "su propio cambio", entra en este delta bajo su nombre nuevo.)
 
 El router MUST cablearse con `include_router` en `api/main.py`. El guardrail de `project_id` opcional
 MUST seguir en verde sin modificarse, y el guardrail generalizado —todo endpoint protegido usa
-exactamente una de `require()` / `require_org()` / `require_admin_subject()` / `require_scope()`,
-nunca ninguna— MUST cubrir las cinco rutas.
+exactamente una de `require()` / `require_org()` / `require_admin_subject()` /
+`require_admin_subject_many()` / `require_scope()`, nunca ninguna— MUST cubrir las cinco rutas.
 
 #### Scenario: las cinco rutas de conversación existen sin ningún segmento de colección (A3)
 
@@ -162,7 +164,8 @@ MUST NOT ejecutar ningún SQL de negocio antes de rechazar. Así "una política 
 hermana filtra" deja de ser posible: el caso ruidoso nunca llega a la base.
 
 **La guarda MUST vivir en las factories, no en los routers, y por eso el desanidado no la mueve.**
-Las cuatro factories la tienen —`require_scope()` incluida (`rbac.py:436-437`)—, así que cambiar de
+Las cinco factories la tienen —`require_scope()` incluida (`rbac.py::require_scope`, el
+`if not claims.sub` de su `_dep`)—, así que cambiar de
 `require()` a `require_scope()` conserva la cobertura sin copiarla. Copiarla por router serían N
 copias mañana, y quien se olvide de una embarca un artefacto de RLS en vez de un 403.
 (Previously: la guarda cubría **cinco** handlers —las **cuatro** rutas anidadas más `POST /query`— y
@@ -1018,8 +1021,9 @@ un `ON DELETE SET NULL` que la FK no tiene.)
 
 **Qué MUST aseverar el guard** (`tests/unit/test_destructive_route_authorization.py`):
 
-1. **Reconoce las CUATRO factories de autorización**: `require()`, `require_org()`, `require_admin_subject()`
-   y **`require_scope()`**. Hoy el clasificador ignora la cuarta y reporta las rutas de `require_scope` como
+1. **Reconoce las CINCO factories de autorización**: `require()`, `require_org()`, `require_admin_subject()`,
+   `require_admin_subject_many()` —con su prefijo propio: su qualname NO empieza con
+   `"require_admin_subject."`— y **`require_scope()`**. Hoy el clasificador ignora la cuarta y reporta las rutas de `require_scope` como
    *"ninguna decisión de autorización"* — que su propio docstring llama *"un ofensor distinto y peor"*. Eso es
    **falso**: `require_scope()` autoriza, y resuelve el `AccessProfile` contra la base antes de hacerlo. El
    clasificador quedó stale desde PR3c y MUST corregirse.
@@ -1043,17 +1047,24 @@ un `ON DELETE SET NULL` que la FK no tiene.)
 - _Verificación pytest:_ `test_every_destructive_route_declares_its_containment` — **reapuntado** desde
   `test_conversation_delete_is_the_only_destructive_route_without_a_capability`
 
-#### Scenario: el clasificador reconoce las cuatro factories, incluida require_scope
+#### Scenario: el clasificador reconoce las cinco factories, incluida require_scope
+
+(Previously: *"el clasificador reconoce las cuatro factories, incluida require_scope"*, nombre que
+todavía cita el docstring del test; la quinta, `require_admin_subject_many()`, la sumó
+`bitacora-seleccion-multiple`.)
 
 Este escenario existe porque el defecto que fija **hoy está vivo y es silencioso en la dirección peor**: el
 clasificador stale marca a las tres rutas de `require_scope` como "sin ninguna decisión de autorización".
 
-- **GIVEN** una app fixture con cuatro rutas `DELETE`, una por factory: `require("gestionar_fuentes_propias")`,
-  `require_org("...")`, `require_admin_subject()` y `require_scope("crear_proyectos")`
+- **GIVEN** una app fixture con cinco rutas `DELETE`, una por factory: `require("gestionar_fuentes_propias")`,
+  `require_org("...")`, `require_admin_subject()`, `require_scope("crear_proyectos")` y
+  `require_admin_subject_many()`
 - **WHEN** se lee la demanda de cada una
-- **THEN** las dos con permiso nombrado devuelven **ese** `permission_key`, la de Admin devuelve el sentinel
-  de sujeto Admin, y **ninguna** devuelve `None`
-- _Verificación pytest:_ `test_the_guard_recognizes_all_four_authorization_factories`
+- **THEN** las tres con permiso nombrado devuelven **ese** `permission_key`, las dos de Admin
+  (`require_admin_subject()` y `require_admin_subject_many()`) devuelven el sentinel de sujeto Admin, y
+  **ninguna** devuelve `None`
+- _Verificación pytest:_ `test_the_guard_recognizes_all_five_authorization_factories` (renombrado desde
+  test_the_guard_recognizes_all_four_authorization_factories)
 
 #### Scenario: control positivo — una ruta destructiva sin ninguna decisión de autorización sigue siendo detectada
 

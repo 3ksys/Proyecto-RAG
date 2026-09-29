@@ -119,7 +119,7 @@ Runner: `uv run pytest apps/backend/tests/ -k "endpoint" -v --tb=short`
 
 ### Requirement: dependency-require-action
 
-MUST existir una dependency de autorización parametrizada `require(permission: str | None = None)` (`api/dependencies/rbac.py:167`) que:
+MUST existir una dependency de autorización parametrizada `require(permission: str | None = None)` (`api/dependencies/rbac.py::require`) que:
 1. Extrae los `Claims` via `Depends(get_current_claims)`.
 2. Extrae `project_id` del path o body de la request.
 3. Resuelve la autorización contra el `AccessProfile` del sujeto: pertenencia de la colección al conjunto resuelto y, cuando se pasó un permiso nombrado, tenencia de ese permiso. **Nunca** lee `claims.roles` — lo prohíbe un guard AST (`tests/unit/test_claims_are_not_an_authorization_input.py:95`).
@@ -138,8 +138,8 @@ por defecto).
 > **Nota del archivado de `admin-acceso-completo-y-shell` (2026-09-23).** Los escenarios de abajo
 > usan `gestionar_fuentes_propias` sólo como **ejemplo** de permiso nombrado y verifican la
 > dependency en aislamiento. Hoy `require()` **no tiene llamadores de producción** —la superficie
-> de fuentes y de bitácora pasó a `require_admin_subject()`
-> (`la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin`)— y esa clave está **reservada
+> de fuentes pasó a `require_admin_subject()` y la de bitácora a su variante de conjunto,
+> `require_admin_subject_many()` (`la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin`)— y esa clave está **reservada
 > sin efecto** (`level-access-grants §cinco-permisos-de-plataforma-por-area-mas-nivel`).
 
 #### Scenario: dependency `require("permiso")` con el permiso concedido retorna claims
@@ -809,10 +809,19 @@ The response items of `GET /collections/{collection_id}/sources` MUST include a 
 ### Requirement: require-org-para-endpoints-de-alcance-organizacion
 
 MUST existir `require_org(permission: str)`, que autoriza contra el grant de alcance `org` del
-llamante y MUST NOT resolver ni exigir un identificador de colección. Todo endpoint protegido de
-este cambio MUST usar `require()` **o** `require_org()`; el guardián existente se generaliza a ese
-invariante y su piso de sanidad (`>= 4`) sube.
-(Previously: el escenario ilustraba con *"un usuario con grant de alcance `org` y rol `org_admin`"*.)
+llamante y MUST NOT resolver ni exigir un identificador de colección.
+
+Todo endpoint protegido MUST llevar una decisión de autorización de una de las **cinco** factories
+—`require()`, `require_org()`, `require_admin_subject()`, `require_scope()` y
+`require_admin_subject_many()`—, salvo las rutas razonadas en `_NO_AUTHORIZATION_DECISION`. Ninguna es
+obligatoria por sí sola; lo prohibido es un endpoint protegido que no use **ninguna**. El guardián
+MUST reconocer las cinco, cada una por su propio prefijo de nombre, de modo que
+`require_admin_subject_many` no se confunda con `require_admin_subject`. El piso de sanidad del
+guardián de colección obligatoria (rutas con `require()` o `require_admin_subject()`) MUST bajar a
+`>= 7`, porque la bitácora deja `require_admin_subject()`.
+(Previously: *"Todo endpoint protegido de este cambio MUST usar `require()` **o** `require_org()`; el
+guardián existente se generaliza a ese invariante y su piso de sanidad (`>= 4`) sube"*. El vocabulario
+real ya eran cuatro factories (`_is_protected`) y el piso era `>= 8`; este cambio agrega la quinta.)
 
 > Este requirement sobrevive casi intacto y es **el precedente que `general-query-scope` cita**:
 > `require_org()` ya es la forma de autorizar un endpoint sin colección en scope. El retiro del
@@ -831,6 +840,20 @@ invariante y su piso de sanidad (`>= 4`) sube.
 - **WHEN** corre el guardián generalizado
 - **THEN** no lo marca como bypass, y sigue exigiendo scope resuelto en los que usan `require()`
 - _Verificación pytest:_ `test_guard_accepts_require_org_as_valid_authorization_decision` — test EXISTENTE, sin cambios
+
+#### Scenario: el guardián reconoce la quinta factory
+
+- **GIVEN** la app de producción con la bitácora gateada por `require_admin_subject_many()`
+- **WHEN** corre el guardián de "toda ruta lleva una decisión de autorización"
+- **THEN** pasa; y sin la quinta factory en el reconocimiento, la reporta
+- _Verificación pytest:_ `test_every_route_carries_an_authorization_decision` — test EXISTENTE, cambia (es la primera señal RED del cambio)
+
+#### Scenario: el piso del guardián de colección obligatoria es siete
+
+- **GIVEN** la app de producción
+- **WHEN** corre el guardián de `collection_id` obligatorio
+- **THEN** encuentra al menos siete rutas con `require()` o `require_admin_subject()`, y ninguna sin `collection_id` requerido
+- _Verificación pytest:_ `test_no_protected_endpoint_allows_optional_project_id` — test EXISTENTE, cambia (`>= 8` → `>= 7`)
 
 ### Requirement: get-users-gestion-de-org-admin
 
@@ -2254,7 +2277,12 @@ La respuesta MUST NOT incluir el diagnóstico crudo de Drive, ni identificadores
 ningún valor de configuración de la service account.
 
 Este ciclo NO agrega ningún endpoint de **disparo** de sincronización: el motor corre por cron. Un
-control de "sincronizar ahora" pertenece al nivel de carpeta y queda fuera de alcance.
+control de "sincronizar ahora" pertenece al nivel de carpeta y queda fuera de alcance. La
+prohibición vale para **toda** ruta de la app cuyo path hable de sincronizar, no sólo para las que
+están bajo `sources` o `collections`.
+(Previously: el barrido de disparo se acotaba a rutas bajo `sources` o `collections`; la bitácora
+bare `GET /drive-sync-events` queda fuera de ese acote y el ancla de no vacuidad nombraba la ruta
+retirada.)
 
 #### Scenario: cada fuente reporta un estado de sync del conjunto cerrado
 
@@ -2274,38 +2302,49 @@ control de "sincronizar ahora" pertenece al nivel de carpeta y queda fuera de al
 #### Scenario: no existe endpoint de disparo de sync
 
 - **GIVEN** el esquema OpenAPI generado
-- **WHEN** se buscan rutas de disparo de sincronización bajo `sources` o `collections`
+- **WHEN** se buscan rutas de disparo de sincronización en **cualquier** path que hable de sincronizar
 - **THEN** no existe ninguna
-- _Verificación pytest:_ `test_openapi_exposes_no_manual_sync_trigger_endpoint` — **EXISTENTE**
+- **AND** el barrido alcanza `GET /drive-sync-events` (ancla de no vacuidad)
+- _Verificación pytest:_ `test_openapi_exposes_no_manual_sync_trigger_endpoint` — **EXISTENTE**, cambia
   (`tests/unit/test_list_sources_endpoint.py`). Barre por **métodos de escritura**, no por
   substring de la ruta: el requirement habla de *disparar*, y un `GET` de solo lectura bajo
   una ruta que dice `sync` no dispara nada.
 
 ### Requirement: get-bitacora-de-sincronizacion-por-coleccion-paginada-por-keyset
 
-MUST existir `GET /collections/{collection_id}/drive-sync-events`, de **sólo lectura**, que devuelva
-la bitácora de sincronización de Drive de esa colección, más recientes primero.
+MUST existir `GET /drive-sync-events`, de **sólo lectura**, que devuelva la bitácora de sincronización
+de Drive de **una o varias** colecciones, más recientes primero. Las colecciones viajan como parámetro
+de query repetido y **requerido**: `?collection_id=a&collection_id=b`. La ruta colección-scopeada
+`GET /collections/{collection_id}/drive-sync-events` **MUST NOT** seguir registrada: hay una sola ruta
+y una sola forma de autorizar esta lectura.
 
-**Autorización.** MUST autorizar con el control de **sujeto Admin**
-(`la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin`), igual que el listado de fuentes.
-**MUST NOT** introducirse ninguna clave de permiso nueva. La ruta MUST ser colección-scopeada y
-**MUST NOT** ser bare, que es la condición bajo la cual el guardrail de rutas protegidas del repo la
-cubre.
-(Previously: *"MUST usar el **mismo alcance que el listado de fuentes**: alcance por colección **sin
-permiso nombrado** … **MUST NOT** gatearse con un requisito más estricto que la pantalla de
-fuentes"*. La premisa —que la pantalla de fuentes era de cualquier rol— dejó de ser cierta: las dos
-pantallas son ahora sólo del Admin, por decisión del usuario, y el requisito sigue siendo "el mismo
-que fuentes".)
+**Autorización.** MUST autorizar con el control de **sujeto Admin sobre un conjunto de colecciones**
+(`require_admin_subject_many()`, `la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin`):
+**cada** id de la lista MUST estar en el conjunto resuelto del llamante **y** el llamante MUST ser el
+sujeto Admin. Un id fuera del conjunto, un id en blanco o la lista vacía MUST responder 403, **nunca**
+una intersección silenciosa que devuelva los eventos del resto. Un id repetido cuenta una sola vez, y
+cada evento MUST salir una sola vez. El listado MUST usar el conjunto que devuelve la decisión de
+autorización, no la query cruda. **MUST NOT** introducirse ninguna clave de permiso nueva.
+
+**Tope.** La lista MUST tener un techo duro de **50** ids por request; por encima, MUST responder 422.
+
+**Orden de respuestas.** 401 → 403 → 422. Ninguna validación de forma de la query (tope de ids,
+`limit`, cursor) MUST decidirse antes que la autorización: la forma de un request no se revela a quien
+no está autorizado.
+(Previously: `GET /collections/{collection_id}/drive-sync-events`, una colección por request, con
+`require_admin_subject()`; la ruta MUST era colección-scopeada y MUST NOT bare, *"que es la condición
+bajo la cual el guardrail de rutas protegidas del repo la cubre"*. Esa condición era un **medio**: el
+fin —que ninguna ruta de colecciones quede sin guard— lo sostienen ahora los guards de
+`la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin` y de
+`require-org-para-endpoints-de-alcance-organizacion`, extendidos en el mismo commit que la ruta.)
 
 > **El bucket sin colección.** Con `unattributed=true` la respuesta incluye los eventos cuyo
-> `collection_id` es nulo, y esos son de **alcance ORGANIZACIÓN**, no de la colección del path:
-> quedan acotados sólo por RLS. Hasta este cambio, cualquiera con acceso a **una** colección leía
-> nombres de archivo de toda la unidad de Drive de su organización, más el `drive_id` de los eventos
-> de cursor retenido. **Con el control de sujeto Admin esa exposición queda cerrada**: el
-> ensanchamiento sigue existiendo, pero sólo lo ve el Admin, que ya alcanza toda la organización por
-> sus grants.
-> (Previously: la nota declaraba el ensanchamiento como aceptado para cualquier sujeto con una
-> colección en su alcance.)
+> `collection_id` es nulo, y esos son de **alcance ORGANIZACIÓN**, no de las colecciones pedidas:
+> quedan acotados sólo por RLS y **no dependen de la selección**. La selección MUST autorizarse
+> completa igual: un id ajeno en la lista es 403 también con `unattributed=true`. Con el control de
+> sujeto Admin la exposición del bucket queda cerrada: sólo lo ve el Admin, que ya alcanza toda la
+> organización por sus grants.
+> (Previously: la colección del path era el alcance de autorización del bucket.)
 
 **Paginación.** MUST nacer paginada, y la paginación MUST ser **por keyset**, no por `OFFSET`. El
 motivo es normativo porque distingue dos implementaciones que se ven iguales: bajo inserciones
@@ -2313,6 +2352,17 @@ concurrentes —que es el estado normal de esta tabla— `OFFSET` **saltea y dup
 páginas**, mientras que el keyset ordena por la misma clave compuesta del índice y no puede. El
 orden MUST incluir un **desempate monótono por fila**, porque un lote multi-fila comparte el mismo
 instante y sin desempate el borde de página es ambiguo.
+
+**Una sola secuencia sobre varias colecciones.** Con varias colecciones, la respuesta MUST ser **una**
+secuencia ordenada por `(occurred_at, seq)` descendente, global a las colecciones pedidas: el
+desempate MUST valer también **entre** colecciones, con el mismo instante en dos de ellas. El cursor
+MUST ser el mismo y MUST poder continuar la secuencia sin perder ni duplicar filas. **Con una sola
+colección, las páginas MUST ser idénticas a las de la ruta retirada.**
+
+**Plan.** Listar varias colecciones **MUST NOT** ordenar la tabla: sobre el statement que se ejecuta,
+el plan MUST recorrer el índice de listado **una vez por colección**, con un límite por colección, y el
+único ordenamiento permitido es el de a lo sumo `limit+1` filas por colección. Con filtro por archivo,
+el plan MUST NOT tener `Seq Scan`.
 
 El cursor MUST ser **opaco** y MUST validarse: un cursor malformado MUST responder 422 y
 **MUST NOT** degradarse a "desde el principio" —degradar devuelve resultados plausibles y falsos—.
@@ -2326,8 +2376,9 @@ número que miente. La respuesta lleva la página y un cursor de continuación, 
 hay más.
 
 **Filtro por archivo.** MUST aceptar un filtro opcional por identificador de archivo de Drive, que
-devuelve **la historia de ese archivo** con la misma forma de respuesta y la misma paginación. Es la
-pregunta natural desde la pantalla de fuentes y el índice del diseño ya la habilita.
+devuelve **la historia de ese archivo** en las colecciones pedidas, con la misma forma de respuesta y
+la misma paginación. Es la pregunta natural desde la pantalla de fuentes y el índice del diseño ya la
+habilita.
 
 La respuesta **MUST NOT** incluir identificadores de credencial ni valores de configuración de la
 service account, con el mismo criterio que el listado de fuentes.
@@ -2335,9 +2386,53 @@ service account, con el mismo criterio que el listado de fuentes.
 #### Scenario: la primera página devuelve el tope pedido y un cursor de continuación
 
 - **GIVEN** una colección con más eventos que el tamaño de página pedido
-- **WHEN** `GET /collections/{id}/drive-sync-events?limit=50`
+- **WHEN** `GET /drive-sync-events?collection_id={id}&limit=50`
 - **THEN** devuelve 50 eventos, más recientes primero, y un cursor de continuación no nulo
-- _Verificación pytest:_ `test_list_drive_sync_events_returns_the_first_keyset_page` — **EXISTENTE**
+- _Verificación pytest:_ `test_list_drive_sync_events_returns_the_first_keyset_page` — **EXISTENTE**, reapuntado a la ruta nueva
+
+#### Scenario: con una sola colección, las páginas son las de antes
+
+- **GIVEN** los tests de listado de una colección, con sus datos y sus aserciones
+- **WHEN** se llaman con la lista de un solo id
+- **THEN** pasan **sin cambiar ninguna aserción**
+- _Verificación pytest:_ los de `test_drive_sync_event_log_listing.py` que hoy listan una colección —`test_keyset_page_boundary_neither_duplicates_nor_drops_rows_sharing_a_timestamp`, `test_the_page_boundary_holds_when_the_filter_changes_the_plan`, `test_the_page_is_ordered_newest_first_across_the_boundary`, `test_a_page_that_exhausts_the_log_carries_no_cursor`, `test_the_listing_never_leaves_its_collection`, `test_event_log_order_does_not_follow_last_seen_at`, `test_drive_sync_events_can_be_filtered_by_file_id`— **EXISTENTES**, migrados a la lista de un id
+
+#### Scenario: varias colecciones salen en una sola secuencia
+
+- **GIVEN** eventos en las colecciones A, B y C, y una petición por A y B
+- **WHEN** se recorre la bitácora página por página
+- **THEN** cada evento de A y de B sale exactamente una vez, en orden `(occurred_at, seq)` descendente
+- **AND** ningún evento de C aparece
+- _Verificación pytest:_ `test_the_listing_merges_several_collections_into_one_keyset_sequence` y `test_the_listing_never_returns_a_collection_that_was_not_asked_for` — **EXISTENTE** (integración)
+
+#### Scenario: los empates entre colecciones se desempatan sin perder filas
+
+- **GIVEN** un lote que alterna A, B, A, B con el mismo instante, más filas empatadas por colección que el `limit`
+- **WHEN** se recorre todo con el cursor
+- **THEN** cada fila sale una vez y `seq` es estrictamente descendente dentro del instante
+- _Verificación pytest:_ `test_ties_across_collections_are_broken_by_seq_and_each_row_appears_once` — **EXISTENTE** (integración; mata quitar `seq` del orden interno o del externo)
+
+#### Scenario: la segunda página sigue a la primera entre colecciones
+
+- **GIVEN** eventos de A y B intercalados en el tiempo
+- **WHEN** se pide la página 2 con el cursor de la 1
+- **THEN** su primer evento es el siguiente, en la secuencia global, al último de la página 1
+- _Verificación pytest:_ `test_the_second_page_continues_the_first_across_collections` — **EXISTENTE** (integración)
+
+#### Scenario: el plan recorre el índice por colección y no ordena la tabla
+
+- **GIVEN** una org propia con volumen, varias colecciones, y el mismo string SQL que se ejecuta
+- **WHEN** se corre `EXPLAIN (ANALYZE, FORMAT JSON)` sin filtro de archivo
+- **THEN** hay un límite interno con `Actual Loops` igual a la cantidad de colecciones y a lo sumo `limit+1` filas por vuelta, sobre el índice de listado
+- **AND** no hay `Seq Scan`, y el único `Sort` está encima de la unión de ramas
+- _Verificación pytest:_ `test_the_multi_collection_listing_walks_the_index_once_per_branch` — **EXISTENTE** (integración; es el único que mata quitar el `LIMIT` por rama, equivalente en resultados)
+
+#### Scenario: con filtro por archivo, el plan tampoco barre la tabla
+
+- **GIVEN** el mismo montaje, con filtro por un archivo con historia en A y en B
+- **WHEN** se corre el `EXPLAIN (ANALYZE, FORMAT JSON)` del string que se ejecuta
+- **THEN** no hay `Seq Scan`, y la historia de las dos colecciones sale completa
+- _Verificación pytest:_ `test_the_multi_collection_file_filter_never_seq_scans` y `test_the_file_filter_spans_every_selected_collection` — **EXISTENTE** (integración)
 
 #### Scenario: el borde de página no duplica ni pierde filas con el mismo instante
 
@@ -2362,14 +2457,42 @@ service account, con el mismo criterio que el listado de fuentes.
 - **THEN** responde 422
 - _Verificación pytest:_ `test_drive_sync_events_page_size_is_capped` — **EXISTENTE**
 
+#### Scenario: más de 50 ids es 422, y 50 pasan
+
+- **GIVEN** el sujeto Admin con la colección `a` en su conjunto resuelto
+- **WHEN** pide con 51 repeticiones de `a`, y después con 50
+- **THEN** responde 422 y 200
+- _Verificación pytest:_ `test_more_than_fifty_collection_ids_return_422_and_fifty_are_accepted` — **EXISTENTE** (unit)
+
+#### Scenario: la autorización se decide antes que la forma de la query
+
+- **GIVEN** un request con la lista vacía y un `limit` fuera de rango
+- **WHEN** se llama al endpoint
+- **THEN** responde 403, no 422
+- _Verificación pytest:_ `test_the_authorization_is_decided_before_the_query_is_validated` — **EXISTENTE** (unit; mata poner el tope antes que la autorización)
+
 #### Scenario: una colección fuera del alcance del sujeto no devuelve eventos
 
 - **GIVEN** un sujeto sin alcance sobre la colección pedida
 - **WHEN** llama al endpoint para esa colección
 - **THEN** no recibe ningún evento de esa colección
-- _Verificación pytest:_ `test_drive_sync_events_are_scoped_to_the_callers_collection` — **EXISTENTE**
+- _Verificación pytest:_ `test_drive_sync_events_are_scoped_to_the_callers_collection` — **EXISTENTE**, reapuntado
   (mata al mutante que quita el filtro por colección y al que quita la dependencia de autorización;
-  sus sujetos MUST ser Admin, o el 403 del gate nuevo tapa el filtro por colección que el test mide)
+  sus sujetos MUST ser Admin, o el 403 del gate tapa el filtro por colección que el test mide)
+
+#### Scenario: un id ajeno en la lista es 403, no un recorte
+
+- **GIVEN** el sujeto Admin, una colección `a` de su conjunto resuelto y otra `x` fuera de él
+- **WHEN** pide `?collection_id=a&collection_id=x`
+- **THEN** responde 403 y no recibe ningún evento, tampoco de `a`
+- _Verificación pytest:_ `test_a_foreign_collection_id_in_the_list_returns_403_without_events` — **EXISTENTE** (integración)
+
+#### Scenario: un id repetido devuelve cada evento una vez
+
+- **GIVEN** el sujeto Admin y eventos en `a`
+- **WHEN** pide `?collection_id=a&collection_id=a`
+- **THEN** cada evento de `a` sale una sola vez
+- _Verificación pytest:_ `test_a_repeated_collection_id_returns_each_event_once` — **EXISTENTE** (integración; mata al handler que lee la query cruda)
 
 #### Scenario: un sujeto que no es Admin no recibe eventos
 
@@ -2387,13 +2510,27 @@ service account, con el mismo criterio que el listado de fuentes.
 
 #### Scenario: el bucket sin colección se pide explícitamente y no viene por default
 
-- **GIVEN** la misma ruta de colección, pedida por el sujeto Admin
+- **GIVEN** la misma ruta, pedida por el sujeto Admin con sus colecciones
 - **WHEN** se llama con `unattributed=true`
-- **THEN** el listado responde con los eventos **sin colección** de esa org, y la colección del path
-  sigue siendo el alcance de autorización
-- **AND** sin el parámetro la respuesta es la de la colección, exactamente como antes
-- _Verificación pytest:_ `test_the_unattributed_bucket_reaches_the_port_and_is_off_by_default`
+- **THEN** el listado responde con los eventos **sin colección** de esa org, y la lista pedida sigue
+  siendo el alcance de autorización
+- **AND** sin el parámetro la respuesta es la de las colecciones, exactamente como antes
+- _Verificación pytest:_ `test_the_unattributed_bucket_reaches_the_port_and_is_off_by_default` — **EXISTENTE**, reapuntado
   (mata al mutante que deja de reenviar el parámetro al puerto)
+
+#### Scenario: con varias colecciones, el bucket trae sólo los eventos sin colección
+
+- **GIVEN** eventos en A, en B y sin colección
+- **WHEN** el Admin pide A y B con `unattributed=true`
+- **THEN** todos los eventos devueltos tienen `collection_id` nulo
+- _Verificación pytest:_ `test_the_unattributed_bucket_ignores_the_selection_it_authorizes` — **EXISTENTE** (integración)
+
+#### Scenario: la ruta es bare, de sólo lectura, y la colección-scopeada ya no existe
+
+- **GIVEN** la app FastAPI de producción
+- **WHEN** se enumeran sus rutas
+- **THEN** `/drive-sync-events` existe con sólo `GET`, y no existe `/collections/{collection_id}/drive-sync-events`
+- _Verificación pytest:_ `test_the_listing_route_is_bare_get_only_and_the_scoped_route_is_gone` — **EXISTENTE** (unit; reemplaza a test_the_listing_route_is_collection_scoped_and_not_bare, sin backticks a propósito: es un nombre RETIRADO que ningún spec cita)
 
 #### Scenario: la respuesta no trae total
 
@@ -2408,8 +2545,6 @@ service account, con el mismo criterio que el listado de fuentes.
 - **WHEN** se pide la bitácora
 - **THEN** el cuerpo no contiene el email de la service account ni ningún valor de configuración de la credencial
 - _Verificación pytest:_ `test_drive_sync_events_never_leak_credential_config` — **EXISTENTE**
-
----
 
 ### Requirement: el-comentario-que-declara-que-ningun-endpoint-esta-paginado-deja-de-ser-cierto
 
@@ -2442,23 +2577,33 @@ colgado" que este repo ya documenta cinco veces, sólo que en un comentario.
 ### Requirement: la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin
 
 Toda ruta de la superficie de **Gestión de fuentes** y de **Sincronización de documentos** MUST
-autorizar con el control de **sujeto Admin** que ya existe (`require_admin_subject()`,
-`api/dependencies/rbac.py:459`):
+autorizar con un control de **sujeto Admin**. Las de fuentes usan el que ya existe
+(`require_admin_subject()`, en `api/dependencies/rbac.py`); la de la bitácora usa su variante sobre un
+**conjunto** de colecciones (`require_admin_subject_many()`, mismo módulo):
 
-| Ruta | Antes |
-|---|---|
-| `GET /collections/{collection_id}/sources` | `require()` sin permiso |
-| `POST /collections/{collection_id}/sources` | `require("gestionar_fuentes_propias")` |
-| `POST /collections/{collection_id}/sources/upload` | `require("gestionar_fuentes_propias")` |
-| `GET /collections/{collection_id}/sources/formats` | `require()` sin permiso |
-| `DELETE /collections/{collection_id}/sources/{source_id}` | ya era sujeto Admin, sin cambio |
-| `GET /collections/{collection_id}/drive-sync-events` | `require()` sin permiso |
+| Ruta | Factory | Antes |
+|---|---|---|
+| `GET /collections/{collection_id}/sources` | `require_admin_subject()` | `require()` sin permiso |
+| `POST /collections/{collection_id}/sources` | `require_admin_subject()` | `require("gestionar_fuentes_propias")` |
+| `POST /collections/{collection_id}/sources/upload` | `require_admin_subject()` | `require("gestionar_fuentes_propias")` |
+| `GET /collections/{collection_id}/sources/formats` | `require_admin_subject()` | `require()` sin permiso |
+| `DELETE /collections/{collection_id}/sources/{source_id}` | `require_admin_subject()` | ya era sujeto Admin, sin cambio |
+| `GET /drive-sync-events` | `require_admin_subject_many()` | `GET /collections/{collection_id}/drive-sync-events` con `require_admin_subject()` |
 
-El control es **conjuntivo**: la colección del path MUST estar en el conjunto resuelto del llamante
-**y** el llamante MUST ser el sujeto Admin. **No es un atajo por condición de administrador** en el
-sentido que prohíbe `rbac-authorization §autorizacion-por-sujeto-y-permiso-nombrado`: no concede
-nada por ser Admin, sólo restringe. Un Admin sin la colección en su conjunto resuelto recibe 403
-igual que cualquiera.
+El control es **conjuntivo**: la colección del path —o **cada** colección de la lista, en la
+variante de conjunto— MUST estar en el conjunto resuelto del llamante **y** el llamante MUST ser el
+sujeto Admin. **No es un atajo por condición de administrador** en el sentido que prohíbe
+`rbac-authorization §autorizacion-por-sujeto-y-permiso-nombrado`: no concede nada por ser Admin, sólo
+restringe. Un Admin sin la colección en su conjunto resuelto recibe 403 igual que cualquiera.
+
+**La variante de conjunto.** `require_admin_subject_many()` MUST leer la lista **sólo** del parámetro
+de query `collection_id` (ni del path ni del cuerpo), MUST rechazar con 403 la lista vacía, un id en
+blanco o un id fuera del conjunto resuelto —nunca con 500 ni recortando la lista—, MUST exigir un
+`sub` no vacío, y MUST entregarle al handler el conjunto autorizado sin repetidos, en el orden pedido.
+La pertenencia se decide antes que el sujeto, igual que en `require_admin_subject()`, y el mensaje de
+rechazo es el mismo genérico, sin oráculo de cuál id falló. MUST ser una factory **separada** y no un
+flag de `require_admin_subject()`, para que las dos se distingan en una auditoría. Toda ruta que la use
+MUST declarar `collection_id` como parámetro de query **requerido de tipo lista**.
 
 **MUST NOT** introducirse ninguna clave de permiso nueva, ni reusarse una de las 6 de
 administración. **Tener `gestionar_fuentes_propias` MUST NOT habilitar a un sujeto Área+Nivel en
@@ -2466,11 +2611,15 @@ ninguna de estas rutas.** Qué pasa con esa clave en el catálogo —retirarla o
 lo decide `design`; los dos mecanismos cumplen este requirement.
 
 Esto **cierra la exposición del bucket sin colección** de la bitácora: `unattributed=true` devuelve
-eventos de alcance organización, y hasta este cambio los leía cualquiera con **una** colección en su
-alcance. Ahora los lee sólo el Admin.
+eventos de alcance organización, y los lee sólo el Admin.
 
-Las rutas MUST seguir siendo colección-scopeadas, que es lo que mantiene su cobertura por el
-guardrail de rutas protegidas.
+Ninguna ruta de las dos superficies MUST quedar fuera del guard: el guard MUST reconocer la
+superficie de fuentes por su prefijo y la de la bitácora por el segmento `drive-sync-events` en
+**cualquier** parte del path, y MUST exigir la factory de cada superficie.
+(Previously: la bitácora era `GET /collections/{collection_id}/drive-sync-events` con
+`require_admin_subject()`, citado como `rbac.py:459`; *"las rutas MUST seguir siendo
+colección-scopeadas, que es lo que mantiene su cobertura por el guardrail"*, y el guard las encontraba
+por dos prefijos.)
 
 #### Scenario: un Miembro con los 5 permisos de plataforma es rechazado en cada ruta
 
@@ -2478,7 +2627,7 @@ guardrail de rutas protegidas.
   plataforma concedidos, incluido `gestionar_fuentes_propias`
 - **WHEN** llama a cada una de las seis rutas de la tabla
 - **THEN** las seis responden 403 en `application/problem+json`
-- _Verificación pytest:_ `test_a_member_is_refused_on_every_sources_and_drive_sync_route`
+- _Verificación pytest:_ `test_a_member_is_refused_on_every_sources_and_drive_sync_route` — **EXISTENTE**, reapuntado a la ruta nueva
   (parametrizado sobre las seis; con los 5 permisos concedidos, porque sin ellos el test no distingue
   el gate de sujeto del gate de permiso)
 
@@ -2487,8 +2636,8 @@ guardrail de rutas protegidas.
 - **GIVEN** el sujeto Admin con la colección en su conjunto resuelto
 - **WHEN** lista fuentes, pide `/formats`, sube un archivo `manual` y pide la bitácora
 - **THEN** responde 200, 200, 201 y 200
-- _Verificación pytest:_ `test_the_admin_subject_reaches_every_sources_and_drive_sync_route`
-  (la subida es el caso que hoy da 403 al Admin: nunca ejerce claves de plataforma,
+- _Verificación pytest:_ `test_the_admin_subject_reaches_every_sources_and_drive_sync_route` — **EXISTENTE**, reapuntado
+  (la subida es el caso que daba 403 al Admin: nunca ejerce claves de plataforma,
   `access_resolution.py:295-296`)
 
 #### Scenario: el Admin fuera de su conjunto resuelto es rechazado
@@ -2506,15 +2655,67 @@ guardrail de rutas protegidas.
 - **THEN** responde 403 y no recibe ningún evento
 - _Verificación pytest:_ `test_the_unattributed_bucket_is_refused_to_a_member`
 
-#### Scenario: ninguna ruta de las dos superficies queda sin el control de sujeto Admin
+#### Scenario: la variante de conjunto autoriza cada id y devuelve el conjunto sin repetidos
 
-- **GIVEN** las rutas registradas en la app bajo `/collections/{collection_id}/sources` y
-  `/collections/{collection_id}/drive-sync-events`
+- **GIVEN** el sujeto Admin con `a` y `b` en su conjunto resuelto
+- **WHEN** la factory recibe `[a, b]` y, por separado, `[a, a]`
+- **THEN** entrega `(a, b)` y `(a,)`
+- _Verificación pytest:_ `test_admin_subject_many_returns_the_authorized_ids_once_in_order` — **EXISTENTE** (unit, `tests/unit/test_require_admin_subject_many.py`)
+
+#### Scenario: un id ajeno en cualquier posición es 403
+
+- **GIVEN** el sujeto Admin con `a` en su conjunto resuelto y `x` fuera de él
+- **WHEN** la factory recibe `[x, a]` y, por separado, `[a, x]`
+- **THEN** las dos responden 403
+- _Verificación pytest:_ `test_admin_subject_many_refuses_when_the_first_or_the_last_id_is_foreign` — **EXISTENTE** (unit; mata `any` por `all` e iterar sin el primero o sin el último)
+
+#### Scenario: la lista vacía es 403
+
+- **GIVEN** el sujeto Admin
+- **WHEN** la factory recibe una lista vacía
+- **THEN** responde 403
+- _Verificación pytest:_ `test_admin_subject_many_refuses_an_empty_list` — **EXISTENTE** (unit; `all([])` es verdadero, así que sin rama explícita la lista vacía pasaría)
+
+#### Scenario: con todos los ids en su conjunto, un no Admin es 403
+
+- **GIVEN** un sujeto Área+Nivel con `a` y `b` en su conjunto resuelto
+- **WHEN** la factory recibe `[a, b]`
+- **THEN** responde 403
+- _Verificación pytest:_ `test_admin_subject_many_refuses_a_member_even_with_every_id_in_its_set` — **EXISTENTE** (unit)
+
+#### Scenario: un id en blanco o un sub vacío son 403, no 500
+
+- **GIVEN** el sujeto Admin, y por separado unos claims con `sub` vacío
+- **WHEN** la factory recibe `collection_id=` (en blanco), y la lista válida con el `sub` vacío
+- **THEN** responde 403 las dos veces, nunca 500
+- **AND** un `collection_id` en el path o en el cuerpo no entra a la lista
+- _Verificación pytest:_ `test_admin_subject_many_refuses_a_blank_id_with_403_not_500`, `test_admin_subject_many_rejects_an_empty_sub_before_authorizing` y `test_admin_subject_many_reads_only_the_query` — **EXISTENTE** (unit)
+
+#### Scenario: ninguna ruta de las dos superficies queda sin su control de sujeto Admin
+
+- **GIVEN** las rutas registradas en la app bajo `/collections/{collection_id}/sources` y toda ruta
+  cuyo path contenga `drive-sync-events`
 - **WHEN** se inspecciona su dependencia de autorización
-- **THEN** todas usan el control de sujeto Admin, y ninguna usa `require()`
-- _Verificación pytest:_ `test_every_sources_and_drive_sync_route_requires_the_admin_subject`
-  (guard estructural; MUST llevar aserción anti-vacuidad —que encuentra al menos las seis rutas—,
-  porque un filtro de ruta que no matchea nada pasa siempre)
+- **THEN** las de fuentes usan `require_admin_subject()`, la de la bitácora `require_admin_subject_many()`, y ninguna usa `require()`
+- _Verificación pytest:_ `test_every_sources_and_drive_sync_route_requires_the_admin_subject` — **EXISTENTE**, cambia
+  (guard estructural; MUST llevar aserción anti-vacuidad —que encuentra al menos las seis rutas de la
+  tabla—, porque un filtro de ruta que no matchea nada pasa siempre)
+
+#### Scenario: el guard reporta una ruta de bitácora con la factory de una colección
+
+- **GIVEN** una app fixture con una ruta cuyo path contiene `drive-sync-events`, gateada con `require_admin_subject()` a secas
+- **WHEN** corre el detector de infractores
+- **THEN** la reporta
+- _Verificación pytest:_ `test_the_guard_reports_a_drive_sync_route_gated_by_the_single_collection_factory` — **EXISTENTE** (unit)
+- _Y verificación pytest:_ `test_the_guard_reports_a_surface_route_gated_by_require` y `test_the_guard_reports_a_surface_route_that_carries_require_next_to_the_admin_subject` — **EXISTENTES**, siguen verdes
+
+#### Scenario: toda ruta de la variante de conjunto exige la lista de ids
+
+- **GIVEN** la app de producción, y una app fixture con una ruta que usa `require_admin_subject_many()` sin declarar `collection_id`
+- **WHEN** corre el guard
+- **THEN** en producción encuentra al menos una ruta y todas declaran `collection_id` requerido de tipo lista
+- **AND** en el fixture reporta la ruta sin el parámetro
+- _Verificación pytest:_ `test_every_multi_collection_route_requires_a_collection_id_list` — **EXISTENTE** (unit, `test_require_dependency.py`; hermano de `test_no_protected_endpoint_allows_optional_project_id`)
 
 ### Requirement: put-users-admin-cambia-el-tipo-de-sujeto
 
@@ -2718,8 +2919,8 @@ identificadores, nunca email ni nombre. El 409, el no-op y el 403 MUST NOT emiti
 
 ### Requirement: la-bitacora-publica-el-nombre-de-cada-archivo
 
-Cada evento de `GET /collections/{collection_id}/drive-sync-events` MUST llevar un campo
-`file_name: string | null`, resuelto con esta precedencia:
+Cada evento de `GET /drive-sync-events` MUST llevar un campo `file_name: string | null`, resuelto con
+esta precedencia:
 
 1. `payload.file_name` del evento (el nombre **al momento del evento**);
 2. si el evento no lo trae, el último segmento de `relative_path` del estado de ese archivo en la
@@ -2731,6 +2932,7 @@ La búsqueda del estado MUST ser **una sola consulta por página**, en la misma 
 mismo tenant que el listado, y MUST pedir sólo los `file_id` cuyos eventos no traen nombre; con
 todos los nombres presentes MUST NOT ejecutarse. El filtro por archivo MUST seguir siendo por
 `file_id`. El `payload` MUST publicarse sin cambios.
+(Previously: la ruta era `GET /collections/{collection_id}/drive-sync-events`.)
 
 #### Scenario: el nombre del evento gana sobre el del estado
 
@@ -2764,7 +2966,7 @@ todos los nombres presentes MUST NOT ejecutarse. El filtro por archivo MUST segu
 
 ### Requirement: la-bitacora-publica-la-frecuencia-del-sincronizador
 
-La respuesta de `GET /collections/{collection_id}/drive-sync-events` MUST llevar
+La respuesta de `GET /drive-sync-events` MUST llevar
 `sync_schedule: {enabled: bool, minutes_past_hour: int[]}`:
 
 - `minutes_past_hour` MUST salir de **la misma constante** con la que se registra el cron de
@@ -2774,6 +2976,7 @@ La respuesta de `GET /collections/{collection_id}/drive-sync-events` MUST llevar
   trabajo: `drive_sync_enabled` y un `drive_sync_database_url` no vacío.
 
 La respuesta sigue sin total ni estimado.
+(Previously: la ruta era `GET /collections/{collection_id}/drive-sync-events`.)
 
 #### Scenario: el cron y la respuesta leen la misma constante
 
