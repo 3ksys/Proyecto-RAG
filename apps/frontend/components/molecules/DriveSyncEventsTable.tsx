@@ -73,8 +73,8 @@ const COLUMNS: EventColumnDef[] = [
   { label: "Momento", filter: "none", ariaSort: "descending", className: `w-[170px] ${LEFT_ALIGNED}` },
   // El único filtro que el servidor sabe resolver.
   { label: "Archivo", filter: "file", className: `w-[220px] ${LEFT_ALIGNED}` },
-  // Mismo valor en casi toda fila (el endpoint es por colección), salvo
-  // `unattributed`, que es justamente la excepción que hay que poder ver.
+  // Con varias colecciones seleccionadas, es lo único que dice de cuál viene cada
+  // fila; y `unattributed` (evento sin colección) es la excepción que hay que poder ver.
   { label: "Colección", filter: "none", className: `w-[180px] ${LEFT_ALIGNED}` },
   { label: "Evento", filter: "none", className: LEFT_ALIGNED },
   { label: "Severidad", filter: "none", className: `w-[130px] ${LEFT_ALIGNED}` },

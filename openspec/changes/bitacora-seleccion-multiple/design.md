@@ -30,7 +30,7 @@ store propio (default `"all"`) y deja de leer y de escribir `collectionStore`.
 | **V4** | Basta con leer `collection_id` de la query | **No alcanza.** `DriveSyncEventsQuery` tiene `extra="forbid"` (`schemas/drive_sync_events.py:89`). Si el campo no se declara en el modelo, **todo** request responde 422 |
 | **V5** | "Un id en blanco da 403" | **Solo si no se construye `CollectionId`.** `CollectionId("")` lanza `ValueError` (`ids.py:37-39`), que termina en 500. La factory nueva valida por pertenencia, y `""` nunca pertenece al conjunto |
 | **V6** | `CollectionMultiSelector` sale de otra rama | Ya está en el árbol de esta rama (`components/molecules/CollectionMultiSelector.tsx`, `lib/sourcesSelection.ts`, `stores/sourcesSelectionStore.ts`). No pude verificar si `feat/selector-multiple-de-colecciones` ya está en `dev` |
-| **V7** | El spec cita `rbac.py:459` para `require_admin_subject()` | Deriva: hoy es `:469` (`api-endpoints:2446`). Se corrige en el delta |
+| **V7** | El spec cita `rbac.py:459` para `require_admin_subject()` | Deriva: la línea ya no es esa (`api-endpoints` §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin). Se corrige en el delta citando el símbolo, `rbac.py::require_admin_subject` |
 | **V8** | Cambiar la selección obliga a vaciar la pila "por corrección" (`drive-sync-event-log:762-765`) | **Con orden total global, un cursor es válido sobre cualquier subconjunto**: pide "lo anterior a `(t, s)`". Vaciar la pila ante un cambio **del usuario** sigue siendo obligatorio (la página "más recientes" dejaría de ser la previa). Ante un cambio **implícito** (el conjunto de vinculadas se achica al refetchear), no vaciarla no produce una página falsa. Ver D8 |
 
 ---
@@ -70,7 +70,7 @@ de V3 y de C5, `test_drive_sync_events_api.py`, `test_sources_admin_subject_gate
   `AuthorizedScope`: con la decisión y el conjunto saliendo de la misma llamada, el handler no
   tiene cómo armar otro.
 - **Descartadas**: un flag en `require_admin_subject()` (volvería indistinguibles las rutas en una
-  auditoría, que es el argumento de `rbac.py:488-491`), y **intersecar en silencio** (P3: un id
+  auditoría, que es el argumento del docstring de `rbac.py::require_admin_subject`, "Es una TERCERA forma de decision de autorizacion, no un `require()` con un flag"), y **intersecar en silencio** (P3: un id
   ajeno es 403).
 - **Cómo lo ven los guards** (`test_require_dependency.py`):
   - `_uses_require_admin_subject_many` busca el prefijo `"require_admin_subject_many."`. El punto

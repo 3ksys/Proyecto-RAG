@@ -13,7 +13,8 @@ Base: `openspec/specs/api-endpoints/spec.md`. Decisiones: `design.md` D1, D2, D3
   (`test_list_sources_endpoint.py`, docstring de `test_openapi_exposes_no_manual_sync_trigger_endpoint`).
 - **MODIFIED** `la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin` (`:2442-2517`): la fila
   de la bitácora pasa a la quinta factory; el guard escanea por substring; la cita `rbac.py:459` se
-  reemplaza por el símbolo (hoy `require_admin_subject()` está en `rbac.py:469`).
+  reemplaza por el símbolo (`rbac.py::require_admin_subject`): una cita por número de línea se corre
+  con cualquier edición de arriba y no deja nada que grepear.
 - **MODIFIED** `require-org-para-endpoints-de-alcance-organizacion` (`:809-833`): el invariante nombra
   las cinco factories.
 - **MODIFIED** `el-listado-de-fuentes-expone-estado-de-sync-y-ruta-relativa` (`:2244-2282`): el barrido
