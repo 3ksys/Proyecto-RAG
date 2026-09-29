@@ -20,6 +20,14 @@
  * This is an INTEGRATION-level test over the composition; each piece's full
  * variant matrix is already covered by its own unit test
  * (SourcesTable/TablePagination/SourcesFilterBar/SourcesTableSection).
+ *
+ * selector-multiple-de-colecciones: the page no longer reads or writes the chat's
+ * `activeCollectionId`. It keeps its OWN selection (`sourcesSelectionStore`,
+ * default "Todas") and fans out one query per selected collection
+ * (`useSourcesOfCollections`). Both stores are REAL here — the property under test
+ * is precisely that one never touches the other. `useSourcesOfCollections` is
+ * mocked to answer each collection from `sourcesByCollection`; the union, the
+ * labels and the table are real.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -28,7 +36,7 @@ import userEvent from "@testing-library/user-event";
 
 vi.mock("@/lib/auth/useAuth", () => ({ useAuth: vi.fn() }));
 vi.mock("@/lib/api/useCollections", () => ({ useCollections: vi.fn() }));
-vi.mock("@/lib/api/useSources", () => ({ useSources: vi.fn() }));
+vi.mock("@/lib/api/useSources", () => ({ useSources: vi.fn(), useSourcesOfCollections: vi.fn() }));
 vi.mock("@/lib/api/useDeleteSource", () => ({ useDeleteSource: vi.fn() }));
 vi.mock("@/lib/auth/useCan", async () => ({
   // The pure functions stay REAL: `AdminSubjectGate` (admin-acceso-completo-y-shell,
@@ -50,17 +58,16 @@ vi.mock("@/lib/api/useSupportedFormats", () => ({ useSupportedFormats: vi.fn() }
 vi.mock("@/lib/api/useAreas", () => ({ useAreas: vi.fn() }));
 vi.mock("@/lib/api/useAreaDetail", () => ({ useAreaDetail: vi.fn() }));
 
-const mockSetActiveCollectionId = vi.fn();
-vi.mock("@/stores/collectionStore", () => ({
-  useActiveCollectionId: vi.fn(),
-  collectionStore: { getState: () => ({ setActiveCollectionId: mockSetActiveCollectionId }) },
-}));
-
 import SourcesPage from "@/app/(app)/sources/page";
 import { useAuth } from "@/lib/auth/useAuth";
-import { useActiveCollectionId } from "@/stores/collectionStore";
+import { collectionStore, COLLECTION_SESSION_STORAGE_KEY } from "@/stores/collectionStore";
+import {
+  sourcesSelectionStore,
+  SOURCES_SELECTION_SESSION_STORAGE_KEY,
+} from "@/stores/sourcesSelectionStore";
+import type { SourcesCollectionSelection } from "@/lib/sourcesSelection";
 import { useCollections } from "@/lib/api/useCollections";
-import { useSources } from "@/lib/api/useSources";
+import { useSources, useSourcesOfCollections } from "@/lib/api/useSources";
 import { useDeleteSource } from "@/lib/api/useDeleteSource";
 import { useCan, useIsAdminSubject } from "@/lib/auth/useCan";
 import { useCreateSource } from "@/lib/api/useCreateSource";
@@ -71,9 +78,9 @@ import { useAreaDetail } from "@/lib/api/useAreaDetail";
 import type { Claims, CollectionInfo, SourceSummary } from "@/types/api";
 
 const mockUseAuth = vi.mocked(useAuth);
-const mockUseActiveCollectionId = vi.mocked(useActiveCollectionId);
 const mockUseCollections = vi.mocked(useCollections);
 const mockUseSources = vi.mocked(useSources);
+const mockUseSourcesOfCollections = vi.mocked(useSourcesOfCollections);
 const mockUseDeleteSource = vi.mocked(useDeleteSource);
 const mockUseCan = vi.mocked(useCan);
 const mockUseIsAdminSubject = vi.mocked(useIsAdminSubject);
@@ -128,10 +135,15 @@ const MEMBER_WITH_EVERY_PLATFORM_PERMISSION: Claims = {
 };
 
 function setupMocks(overrides?: {
+  /** The rows of `proj-1`, the first collection; every other one answers `[]`. */
   sources?: SourceSummary[];
+  /** Per-collection rows; wins over `sources`. */
+  sourcesByCollection?: Record<string, SourceSummary[]>;
   canDelete?: boolean;
-  activeCollectionId?: string | null;
+  /** The `/sources` selection in force at mount. Default: nothing remembered ("all"). */
+  selection?: SourcesCollectionSelection;
   collections?: CollectionInfo[];
+  collectionsError?: boolean;
   claims?: Claims | null;
 }) {
   mockUseAuth.mockReturnValue({
@@ -145,22 +157,29 @@ function setupMocks(overrides?: {
     login: vi.fn(),
     logout: vi.fn(),
   });
-  mockUseActiveCollectionId.mockReturnValue(
-    overrides?.activeCollectionId === undefined ? "proj-1" : overrides.activeCollectionId
+  sourcesSelectionStore.setState({ selection: overrides?.selection ?? "all" });
+  mockUseCollections.mockReturnValue(
+    (overrides?.collectionsError
+      ? { data: undefined, isLoading: false, isSuccess: false, isError: true, error: new Error("x") }
+      : {
+          data: overrides?.collections ?? COLLECTIONS,
+          isLoading: false,
+          isSuccess: true,
+          isError: false,
+          error: null,
+        }) as unknown as ReturnType<typeof useCollections>
   );
-  mockUseCollections.mockReturnValue({
-    data: overrides?.collections ?? COLLECTIONS,
-    isLoading: false,
-    isSuccess: true,
-    isError: false,
-    error: null,
-  } as unknown as ReturnType<typeof useCollections>);
-  mockUseSources.mockReturnValue({
-    data: overrides?.sources ?? [buildSource()],
-    isLoading: false,
-    isSuccess: true,
-    isError: false,
-  } as unknown as ReturnType<typeof useSources>);
+  const byCollection = overrides?.sourcesByCollection ?? {
+    "proj-1": overrides?.sources ?? [buildSource()],
+  };
+  mockUseSourcesOfCollections.mockImplementation((collections) =>
+    collections.map((collection) => ({
+      collection,
+      status: "success" as const,
+      data: byCollection[collection.id] ?? [],
+      refetch: vi.fn(),
+    }))
+  );
   // PR2b: el borrado ya no es un `action` de `useCan` — lo gatea el SUJETO
   // Admin, en su propio hook. Desde admin-acceso-completo-y-shell el alta de
   // fuentes TAMBIEN (`useIsAdminSubject`), asi que `canDelete: false` esconde
@@ -220,8 +239,20 @@ function setupMocks(overrides?: {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  sessionStorage.clear();
+  collectionStore.setState({ activeCollectionId: null });
   setupMocks();
 });
+
+/** The ids of the collections the page asked sources for, on its LAST render. */
+function lastRequestedCollectionIds(): string[] {
+  const calls = mockUseSourcesOfCollections.mock.calls;
+  return calls[calls.length - 1][0].map((collection) => collection.id);
+}
+
+function selectorTrigger() {
+  return screen.getByRole("button", { name: /seleccionar colecciones/i });
+}
 
 describe("SourcesPage — title and layout", () => {
   it("test_sources_page_renders_the_figma_title_and_subtitle", () => {
@@ -252,11 +283,12 @@ describe("SourcesPage — only the Admin subject reaches the sources surface", (
     expect(screen.getByRole("alert")).toHaveTextContent(/No tenés permisos para ver esta sección/);
     expect(screen.queryByRole("heading", { name: "Gestión de fuentes" })).not.toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/seleccionar colección/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/seleccionar colecci/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Nueva fuente" })).not.toBeInTheDocument();
 
     expect(mockUseCollections).not.toHaveBeenCalled();
     expect(mockUseSources).not.toHaveBeenCalled();
+    expect(mockUseSourcesOfCollections).not.toHaveBeenCalled();
     expect(mockUseSupportedFormats).not.toHaveBeenCalled();
   });
 
@@ -267,6 +299,7 @@ describe("SourcesPage — only the Admin subject reaches the sources surface", (
     expect(container).toBeEmptyDOMElement();
     expect(mockUseCollections).not.toHaveBeenCalled();
     expect(mockUseSources).not.toHaveBeenCalled();
+    expect(mockUseSourcesOfCollections).not.toHaveBeenCalled();
     expect(mockUseSupportedFormats).not.toHaveBeenCalled();
   });
 
@@ -275,7 +308,7 @@ describe("SourcesPage — only the Admin subject reaches the sources surface", (
 
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(mockUseCollections).toHaveBeenCalled();
-    expect(mockUseSources).toHaveBeenCalled();
+    expect(mockUseSourcesOfCollections).toHaveBeenCalled();
   });
 });
 
@@ -288,9 +321,19 @@ describe("SourcesPage — table renders real fetched data", () => {
     expect(screen.getByText("Doc B")).toBeInTheDocument();
   });
 
-  it("test_sources_page_renders_the_active_projects_name_in_every_row", () => {
+  it("test_sources_page_renders_each_rows_collection_name", () => {
+    setupMocks({
+      sourcesByCollection: {
+        "proj-1": [buildSource({ id: "1", name: "Doc A" })],
+        "proj-2": [buildSource({ id: "2", name: "Doc B" })],
+      },
+    });
     render(<SourcesPage />);
-    expect(screen.getByTitle("Tienda Nube")).toBeInTheDocument();
+
+    const rowOf = (name: string) =>
+      screen.getAllByTestId("source-table-row").find((row) => row.textContent?.includes(name))!;
+    expect(within(rowOf("Doc A")).getByTitle("Tienda Nube")).toBeInTheDocument();
+    expect(within(rowOf("Doc B")).getByTitle("Otro Proyecto")).toBeInTheDocument();
   });
 
   it("test_sources_page_empty_project_variant_renders_sourcespanels_own_prompt: no active collection -> inherited SourcesPanel message, not a broken table", () => {
@@ -301,7 +344,10 @@ describe("SourcesPage — table renders real fetched data", () => {
     // it would leave that MUST citing a test that does not exist -- the exact
     // defect class this repo has logged five times. Its property is that the
     // prompt EXISTS, not what its string is, so only the string moves.
-    setupMocks({ activeCollectionId: null });
+    //
+    // selector-multiple-de-colecciones: "no collection" is now the EMPTY `/sources`
+    // selection, not a null `activeCollectionId` (which the page no longer reads).
+    setupMocks({ selection: [] });
     render(<SourcesPage />);
 
     expect(
@@ -319,28 +365,102 @@ describe("SourcesPage — table renders real fetched data", () => {
     // only seam this test owns — `useSources` is never handed a collection id,
     // so no query key can ever be enabled. Without it, deleting the whole prompt
     // passes.
-    setupMocks({ activeCollectionId: null });
+    //
+    // selector-multiple-de-colecciones: the seam is now `useSourcesOfCollections`,
+    // and "no id" is an EMPTY list — zero queries.
+    setupMocks({ selection: [] });
     render(<SourcesPage />);
 
     const prompt = screen.getByText(/Seleccioná una colección para ver sus fuentes\./);
     expect(prompt).toBeInTheDocument();
     expect(prompt.textContent ?? "").not.toMatch(/proyectos?/i);
 
-    expect(mockUseSources).toHaveBeenCalled();
-    for (const call of mockUseSources.mock.calls) {
-      expect(call[0]).toBeFalsy();
+    expect(mockUseSourcesOfCollections).toHaveBeenCalled();
+    for (const call of mockUseSourcesOfCollections.mock.calls) {
+      expect(call[0]).toEqual([]);
     }
   });
 });
 
-describe("SourcesPage — Proyecto switches the active project", () => {
-  it("test_sources_page_selecting_a_different_project_updates_the_store", async () => {
-    const user = userEvent.setup();
+describe("SourcesPage — its own collection selection (selector-multiple-de-colecciones)", () => {
+  it("test_sources_page_defaults_to_all_collections_of_the_resolved_set", () => {
+    // Nothing remembered: "Todas", linked to a Drive folder or not.
+    sourcesSelectionStore.setState({ selection: "all" });
+    setupMocks({
+      sourcesByCollection: {
+        "proj-1": [buildSource({ id: "1", name: "Doc Vinculada" })],
+        "proj-2": [buildSource({ id: "2", name: "Doc Sin Carpeta" })],
+      },
+    });
     render(<SourcesPage />);
 
-    await user.selectOptions(screen.getByLabelText("Seleccionar colección"), "proj-2");
+    expect(selectorTrigger()).toHaveTextContent("Todas las colecciones");
+    expect(lastRequestedCollectionIds()).toEqual(["proj-1", "proj-2"]);
+    expect(screen.getByText("Doc Vinculada")).toBeInTheDocument();
+    expect(screen.getByText("Doc Sin Carpeta")).toBeInTheDocument();
+  });
 
-    expect(mockSetActiveCollectionId).toHaveBeenCalledWith("proj-2");
+  it("test_sources_page_remembers_the_selection_for_the_session", async () => {
+    const user = userEvent.setup();
+    const first = render(<SourcesPage />);
+
+    await user.click(selectorTrigger());
+    await user.click(screen.getByRole("option", { name: "Tienda Nube" }));
+    expect(lastRequestedCollectionIds()).toEqual(["proj-2"]);
+    expect(
+      JSON.parse(sessionStorage.getItem(SOURCES_SELECTION_SESSION_STORAGE_KEY)!).state
+    ).toEqual({ selection: ["proj-2"] });
+    first.unmount();
+
+    // A new mount in the same session reads it back — nothing reset it to "all".
+    render(<SourcesPage />);
+    expect(selectorTrigger()).toHaveTextContent("Otro Proyecto");
+    expect(lastRequestedCollectionIds()).toEqual(["proj-2"]);
+  });
+
+  it("test_sources_page_selection_never_changes_the_chat_active_collection", async () => {
+    const user = userEvent.setup();
+    collectionStore.getState().setActiveCollectionId("proj-1");
+    const chatRawBefore = sessionStorage.getItem(COLLECTION_SESSION_STORAGE_KEY);
+    render(<SourcesPage />);
+
+    await user.click(selectorTrigger());
+    await user.click(screen.getByRole("option", { name: "Tienda Nube" }));
+    await user.click(screen.getByRole("option", { name: "Todas las colecciones" }));
+    await user.click(screen.getByRole("option", { name: "Todas las colecciones" }));
+
+    expect(collectionStore.getState().activeCollectionId).toBe("proj-1");
+    expect(sessionStorage.getItem(COLLECTION_SESSION_STORAGE_KEY)).toBe(chatRawBefore);
+  });
+
+  it("test_sources_page_reports_when_the_collections_cannot_be_loaded", () => {
+    setupMocks({ collectionsError: true });
+    render(<SourcesPage />);
+
+    expect(screen.getByRole("alert")).toHaveTextContent("No se pudieron cargar las colecciones");
+    expect(screen.queryByText(/Seleccioná una colección/)).not.toBeInTheDocument();
+    for (const call of mockUseSourcesOfCollections.mock.calls) {
+      expect(call[0]).toEqual([]);
+    }
+  });
+
+  it("test_sources_page_a_selection_change_resets_the_page_to_one", async () => {
+    const user = userEvent.setup();
+    setupMocks({
+      sourcesByCollection: {
+        "proj-1": Array.from({ length: 6 }, (_, i) =>
+          buildSource({ id: `a${i}`, name: `Doc ${i}` })
+        ),
+      },
+    });
+    render(<SourcesPage />);
+    await user.click(screen.getByRole("button", { name: /página siguiente/i }));
+    expect(screen.getByText("5 - 6 de 6")).toBeInTheDocument();
+
+    await user.click(selectorTrigger());
+    await user.click(screen.getByRole("option", { name: "Otro Proyecto" }));
+
+    expect(screen.getByText("1 - 4 de 6")).toBeInTheDocument();
   });
 });
 
@@ -546,16 +666,21 @@ describe("sources - el selector conserva el conjunto resuelto completo", () => {
       ],
     });
 
+    const user = userEvent.setup();
     render(<SourcesPage />);
 
-    const selector = screen.getByLabelText(/seleccionar colección/i);
-    const values = within(selector)
+    // selector-multiple-de-colecciones: el selector es ahora el listbox con checks;
+    // la propiedad es la misma — ofrece las DOS, por nombre.
+    await user.click(selectorTrigger());
+    const names = within(screen.getByRole("listbox"))
       .getAllByRole("option")
-      .map((option) => (option as HTMLOptionElement).value);
-    expect(values).toEqual(["proj-1", "proj-2"]);
+      .map((option) => option.textContent);
+    expect(names).toEqual(["Todas las colecciones", "Tienda Nube", "Sin Carpeta"]);
     // Y el nombre de la no vinculada se resuelve: si se cayera del mapa de
     // nombres, el selector la ofreceria con el id crudo.
-    expect(within(selector).getByText("Sin Carpeta")).toBeInTheDocument();
+    expect(names).not.toContain("proj-2");
+    // Y por defecto se piden las dos: "Todas" no filtra por carpeta vinculada.
+    expect(lastRequestedCollectionIds()).toEqual(["proj-1", "proj-2"]);
   });
 
   it("test_sources_can_switch_to_a_collection_without_a_linked_drive_folder", async () => {
@@ -568,13 +693,14 @@ describe("sources - el selector conserva el conjunto resuelto completo", () => {
       ],
     });
 
+    const user = userEvent.setup();
     render(<SourcesPage />);
 
-    await userEvent.selectOptions(
-      screen.getByLabelText(/seleccionar colección/i),
-      "proj-2"
-    );
+    // Destildar la vinculada deja elegida SOLO la que no tiene carpeta.
+    await user.click(selectorTrigger());
+    await user.click(screen.getByRole("option", { name: "Tienda Nube" }));
 
-    expect(mockSetActiveCollectionId).toHaveBeenCalledWith("proj-2");
+    expect(lastRequestedCollectionIds()).toEqual(["proj-2"]);
+    expect(selectorTrigger()).toHaveTextContent("Sin Carpeta");
   });
 });

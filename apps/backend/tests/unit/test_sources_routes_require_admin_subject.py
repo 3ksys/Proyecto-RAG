@@ -8,9 +8,15 @@ QUE MIRA
 --------
 Recorre ``app.routes`` —no una lista fija, que no ve la ruta que alguien agregue
 en su rama— y, para cada ruta bajo ``/collections/{collection_id}/sources`` o
-``/collections/{collection_id}/drive-sync-events``, el arbol COMPLETO de
-dependencias (misma tecnica que ``test_destructive_route_authorization.py``).
-Cada una MUST usar ``require_admin_subject()`` y ninguna ``require()``.
+cuyo path contenga ``drive-sync-events`` en CUALQUIER parte, el arbol COMPLETO
+de dependencias (misma tecnica que ``test_destructive_route_authorization.py``).
+La factory esperada es POR SUPERFICIE: las de fuentes MUST usar
+``require_admin_subject()``, las de la bitacora ``require_admin_subject_many()``
+(bitacora-seleccion-multiple D2), y ninguna ``require()``.
+
+Por SUBCADENA y no por prefijo para la bitacora: desde que la ruta es bare
+(``GET /drive-sync-events``), un prefijo fijo dejaria afuera cualquier ruta
+futura de la bitacora con otro prefijo.
 
 ANTI-VACUIDAD
 -------------
@@ -28,10 +34,8 @@ from typing import Any
 from fastapi import Depends, FastAPI
 from fastapi.routing import APIRoute
 
-_SURFACE_PREFIXES = (
-    "/collections/{collection_id}/sources",
-    "/collections/{collection_id}/drive-sync-events",
-)
+_SOURCES_PREFIX = "/collections/{collection_id}/sources"
+_DRIVE_SYNC_SEGMENT = "drive-sync-events"
 
 #: Las seis rutas de la tabla del requirement. El guard MUST encontrarlas todas.
 _EXPECTED = {
@@ -40,7 +44,7 @@ _EXPECTED = {
     ("POST", "/collections/{collection_id}/sources/upload"),
     ("GET", "/collections/{collection_id}/sources/formats"),
     ("DELETE", "/collections/{collection_id}/sources/{source_id}"),
-    ("GET", "/collections/{collection_id}/drive-sync-events"),
+    ("GET", "/drive-sync-events"),
 }
 
 
@@ -64,11 +68,20 @@ def _authorization_factories(route: APIRoute) -> set[str]:
     return found
 
 
+def _expected_factory(path: str) -> str | None:
+    """La factory que exige la superficie de ``path``, o ``None`` si no es de ninguna."""
+    if _DRIVE_SYNC_SEGMENT in path:
+        return "require_admin_subject_many"
+    if path.startswith(_SOURCES_PREFIX):
+        return "require_admin_subject"
+    return None
+
+
 def surface_routes(app: FastAPI) -> list[tuple[str, str, set[str]]]:
     return [
         (method, route.path, _authorization_factories(route))
         for route in app.routes
-        if isinstance(route, APIRoute) and route.path.startswith(_SURFACE_PREFIXES)
+        if isinstance(route, APIRoute) and _expected_factory(route.path) is not None
         for method in sorted(route.methods - {"HEAD", "OPTIONS"})
     ]
 
@@ -77,7 +90,7 @@ def find_offenders(app: FastAPI) -> list[tuple[str, str, set[str]]]:
     return [
         (method, path, factories)
         for method, path, factories in surface_routes(app)
-        if "require_admin_subject" not in factories or "require" in factories
+        if _expected_factory(path) not in factories or "require" in factories
     ]
 
 
@@ -91,8 +104,9 @@ def test_every_sources_and_drive_sync_route_requires_the_admin_subject() -> None
 
     offenders = find_offenders(app)
     assert offenders == [], (
-        "every sources / drive-sync-events route MUST authorize with require_admin_subject() "
-        f"and none with require(): {offenders!r}"
+        "every sources route MUST authorize with require_admin_subject(), every "
+        "drive-sync-events route with require_admin_subject_many(), and none with "
+        f"require(): {offenders!r}"
     )
 
 
@@ -117,20 +131,55 @@ def test_the_guard_reports_a_surface_route_gated_by_require() -> None:
 
 def test_the_guard_reports_a_surface_route_that_carries_require_next_to_the_admin_subject() -> None:
     """La segunda mitad de la regla: "ninguna con ``require()``". Una ruta que suma
-    ``require()`` al lado de ``require_admin_subject()`` tambien es infractora, aunque
-    el sujeto Admin este presente. Sin este caso, quitar la clausula ``"require" in
-    factories`` de ``find_offenders`` deja el guard verde (mutante del cluster 4)."""
-    from mobeats_kb.api.dependencies.rbac import require, require_admin_subject
+    ``require()`` al lado de la factory de su superficie tambien es infractora,
+    aunque el sujeto Admin este presente. Sin este caso, quitar la clausula
+    ``"require" in factories`` de ``find_offenders`` deja el guard verde (mutante
+    del cluster 4).
+
+    Desde bitacora-seleccion-multiple la factory de la bitacora es
+    ``require_admin_subject_many()``, y el fixture la usa a proposito: con
+    ``require_admin_subject()`` la ruta seria infractora TAMBIEN por la factory
+    equivocada, y este test dejaria de aislar la clausula que su nombre afirma."""
+    from mobeats_kb.api.dependencies.rbac import require, require_admin_subject_many
 
     fixture = FastAPI()
 
     @fixture.get("/collections/{collection_id}/drive-sync-events/both")
     async def _both(
         collection_id: str,
-        admin: Any = Depends(require_admin_subject()),
+        admin: Any = Depends(require_admin_subject_many()),
         member: Any = Depends(require()),
     ) -> None:
         del collection_id, admin, member
 
     offenders = {(method, path) for method, path, _f in find_offenders(fixture)}
     assert offenders == {("GET", "/collections/{collection_id}/drive-sync-events/both")}
+
+
+def test_the_guard_reports_a_drive_sync_route_gated_by_the_single_collection_factory() -> None:
+    """La factory es POR SUPERFICIE: una ruta de la bitacora con
+    ``require_admin_subject()`` a secas es infractora, aunque sea el sujeto Admin.
+
+    Dos rutas bare en el fixture, porque es la forma nueva: la que usa la factory
+    de una coleccion sale reportada y la que usa ``require_admin_subject_many()``
+    no. Si el guard volviera a buscar la bitacora por prefijo
+    (``/collections/{collection_id}/drive-sync-events``), no veria ninguna de las
+    dos y este test se pondria rojo por la mitad que espera un infractor.
+    """
+    from mobeats_kb.api.dependencies.rbac import (
+        require_admin_subject,
+        require_admin_subject_many,
+    )
+
+    fixture = FastAPI()
+
+    @fixture.get("/drive-sync-events/single")
+    async def _single(claims: Any = Depends(require_admin_subject())) -> None:
+        del claims
+
+    @fixture.get("/drive-sync-events/many")
+    async def _many(authorized: Any = Depends(require_admin_subject_many())) -> None:
+        del authorized
+
+    offenders = {(method, path) for method, path, _f in find_offenders(fixture)}
+    assert offenders == {("GET", "/drive-sync-events/single")}

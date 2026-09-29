@@ -40,7 +40,7 @@ import { filterSources, deriveSourceFilterOptions } from "@/lib/sourcesFilter";
 import { sortSources, type SourceLabelResolvers } from "@/lib/sourcesSort";
 import { getPageCount, clampPage, paginate } from "@/lib/pagination";
 import type { SourcesViewState } from "@/lib/sourcesView";
-import type { SourceSummary } from "@/types/api";
+import type { CollectionSourceSummary } from "@/lib/collectionSources";
 
 /**
  * The visible labels the pure `lib/` functions need, wired here from the two
@@ -55,9 +55,11 @@ const SOURCE_LABELS: SourceLabelResolvers = {
 };
 
 export interface SourcesTableSectionProps {
-  /** RAW, unfiltered/unsorted/unpaginated — the full per-project list `SourcesPanel` fetched. */
-  sources: SourceSummary[];
-  collectionName: string;
+  /**
+   * RAW, unfiltered/unsorted/unpaginated — the full union of the selected
+   * collections that `SourcesPanel` fetched, each row labelled with its collection.
+   */
+  sources: CollectionSourceSummary[];
   /** Filters + sort in one object; see `lib/sourcesView.ts` for why it is not one prop each. */
   view: SourcesViewState;
   onViewChange: (next: SourcesViewState) => void;
@@ -70,7 +72,6 @@ export interface SourcesTableSectionProps {
 
 export function SourcesTableSection({
   sources,
-  collectionName,
   view,
   onViewChange,
   page,
@@ -93,7 +94,6 @@ export function SourcesTableSection({
     <div className="flex flex-col gap-4">
       <SourcesTable
         sources={pageItems}
-        collectionName={collectionName}
         view={view}
         onViewChange={onViewChange}
         filterOptions={filterOptions}

@@ -96,16 +96,16 @@ describe("toggleSourcesSort — three-state cycle", () => {
 });
 
 describe("SORTABLE_SOURCE_COLUMNS — sort only where a sort means something", () => {
-  it("test_sortable_columns_are_exactly_the_five_that_carry_orderable_data", () => {
+  it("test_sortable_columns_are_exactly_the_six_that_carry_orderable_data", () => {
     // Excluded on purpose, each for its own reason:
-    //   Proyecto       — identical in every row (per-project endpoint), so a
-    //                    sort control advertises capability it does not have.
-    //   Sincronización — a Switch with no backing field; sorting by a control
-    //                    with no state is sorting by nothing.
+    //   Sincronización — sorting by sync state is a need no requirement states.
     //   Acciones       — not data.
+    // Colección joined when `/sources` started showing several collections at
+    // once: the column stopped holding one value in every row.
     expect(SORTABLE_SOURCE_COLUMNS).toEqual([
       "name",
       "format_label",
+      "collection",
       "chunk_count",
       "type",
       "status",

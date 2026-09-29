@@ -267,7 +267,10 @@ test.describe("admin subject — sources", () => {
     await expect(page.getByRole("heading", { name: "Gestión de fuentes" })).toBeVisible();
     await expect(page.getByText("No tenés permisos para ver esta sección")).toHaveCount(0);
 
-    await page.getByRole("combobox").first().selectOption("proj-1");
+    // selector-multiple-de-colecciones: no `selectOption` any more. `/sources` enters
+    // on "Todas" and no longer carries the chat's single-collection `<select>`, and
+    // "Nueva fuente" never depended on a chosen collection (`NewAreaSourceModal`
+    // picks its destination by Área + Tipo de carpeta).
 
     // Asserted by ROLE AND NAME on the control the page really mounts
     // (`SourcesFilterBar`), never on a testid of an unmounted component.

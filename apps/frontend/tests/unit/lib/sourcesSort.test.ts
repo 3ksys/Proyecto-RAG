@@ -277,6 +277,36 @@ describe("sortSources — sorts Tipo and Estado by the visible label, not the ra
   });
 });
 
+describe("sortSources — Colección", () => {
+  it("test_sort_sources_by_collection_orders_by_collection_name_with_name_tiebreak", () => {
+    const rows = [
+      { ...buildSource({ id: "1", name: "Zeta" }), collection_name: "Tienda Nube" },
+      { ...buildSource({ id: "2", name: "Alfa" }), collection_name: "Tienda Nube" },
+      { ...buildSource({ id: "3", name: "Mu" }), collection_name: "Árbol" },
+      { ...buildSource({ id: "4", name: "Beta" }), collection_name: "Legales 10" },
+      { ...buildSource({ id: "5", name: "Gama" }), collection_name: "Legales 2" },
+    ];
+
+    // es-locale + numeric, like every other text column: "Árbol" before "Legales",
+    // "Legales 2" before "Legales 10".
+    expect(names(sortSources(rows, "collection", "asc", LABELS))).toEqual([
+      "Mu",
+      "Gama",
+      "Beta",
+      "Alfa",
+      "Zeta",
+    ]);
+    // Descending reverses the collections, NOT the names inside one.
+    expect(names(sortSources(rows, "collection", "desc", LABELS))).toEqual([
+      "Alfa",
+      "Zeta",
+      "Beta",
+      "Gama",
+      "Mu",
+    ]);
+  });
+});
+
 describe("sortSources — numeric column", () => {
   it("test_sort_sources_orders_chunk_count_numerically_not_lexicographically", () => {
     // Lexicographic ascending would give 10, 2, 9 — the classic string-sort

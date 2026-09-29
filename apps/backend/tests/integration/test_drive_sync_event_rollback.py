@@ -226,7 +226,7 @@ class _PoisonedEventLog(DriveSyncEventLogPort):
         self,
         *,
         org_id: str,
-        collection_id: str,
+        collection_ids: Sequence[str],
         limit: int,
         before: EventCursor | None = None,
         file_id: str | None = None,

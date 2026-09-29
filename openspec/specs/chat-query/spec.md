@@ -1850,7 +1850,7 @@ su transcript y su composer— exista o no un `activeCollectionId`.** Ninguna de
 *"Seleccioná un proyecto para comenzar."* ni ningún mensaje equivalente en su lugar.
 
 **La precondición de las rutas de chat es la SESIÓN**, el mismo eje que el sidebar ya aplica al
-historial por persona (`AppSidebarClient.tsx:133`, `isPreconditionResolved={isAuthed}`). Hoy las dos
+historial por persona (`AppSidebarClient.tsx:128`, `isPreconditionResolved={isAuthed}`). Hoy las dos
 mitades de la misma pantalla discrepan: el sidebar lista la conversación y la página se niega a
 abrirla.
 
@@ -1868,9 +1868,16 @@ direcciona por `['conversation', conversationId]` y la invalidación es el prefi
 `["conversations"]`. Un valor que no decide nada MUST NOT decidir si la pantalla existe.
 
 **Alcance, explícito para que el arreglo no se desborde:** este requirement gobierna **sólo** las dos
-rutas de chat. `/sources` y `CreateSourceForm` MUST conservar su propio prompt de proyecto sin
-cambios — las fuentes son contenido bajo `/collections/{collection_id}/sources`, ruta que sigue anidada y
-sigue exigiendo membresía, así que ahí el proyecto seleccionado sí decide qué se pide.
+rutas de chat. `/sources` y `CreateSourceForm` MUST conservar su propio prompt de colección — las
+fuentes son contenido bajo `/collections/{collection_id}/sources`, ruta que sigue anidada y sigue
+exigiendo membresía, así que ahí la colección elegida sí decide qué se pide. En `/sources` la
+colección elegida sale de su **propia** selección de fuentes
+(`sources-management §seleccion-multiple-de-colecciones-en-fuentes`), no de `activeCollectionId`, y
+el prompt aparece cuando esa selección queda vacía.
+
+(Previously: *"`/sources` y `CreateSourceForm` MUST conservar su propio prompt de proyecto sin cambios
+[...] ahí el proyecto seleccionado sí decide qué se pide"*, con `/sources` leyendo el
+`activeCollectionId` compartido con el chat.)
 
 #### Scenario: `/chat` sin ningún proyecto ofrece el composer
 
@@ -1905,12 +1912,13 @@ pasa los dos escenarios de arriba, y el usuario sigue viendo una instrucción qu
 Sin él, el arreglo más barato es borrar la cadena de todo el árbol, y `/sources` quedaría
 renderizando una tabla vacía sin explicar por qué.
 
-- **GIVEN** el sujeto Admin sin proyecto activo —el único que llega a `/sources`
+- **GIVEN** el sujeto Admin con la selección de fuentes vacía —el único que llega a `/sources`
   (`sources-management §la-pantalla-de-gestion-de-fuentes-es-solo-del-admin`)—
 - **WHEN** navega a `/sources`
 - **THEN** sigue apareciendo el prompt propio de `SourcesPanel`
 - _Verificación vitest:_ `test_sources_page_empty_project_variant_renders_sourcespanels_own_prompt` —
-  test EXISTENTE, sin cambios
+  test EXISTENTE; cambia sólo su preparación (vacía la selección de fuentes en vez de dejar
+  `activeCollectionId` nulo), no su aserción
 
 #### Scenario: control positivo — con proyecto seleccionado las dos rutas siguen montando el panel
 

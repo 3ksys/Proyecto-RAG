@@ -105,7 +105,7 @@ def test_list_events_is_keyword_only_and_carries_the_keyset_cursor() -> None:
     assert list(signature.parameters) == [
         "self",
         "org_id",
-        "collection_id",
+        "collection_ids",
         "limit",
         "before",
         "file_id",

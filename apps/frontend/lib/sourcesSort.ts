@@ -60,11 +60,25 @@ export interface SourceLabelResolvers {
 }
 
 /**
- * The columns a sort can be keyed on. `Proyecto`, `Sincronización` and
- * `Acciones` are absent by design — see `SORTABLE_SOURCE_COLUMNS` in
- * `lib/sourcesView.ts` for the per-column reason.
+ * The columns a sort can be keyed on. `Sincronización` and `Acciones` are
+ * absent by design — see `SORTABLE_SOURCE_COLUMNS` in `lib/sourcesView.ts` for
+ * the per-column reason.
  */
-export type SourceSortKey = "name" | "format_label" | "chunk_count" | "type" | "status";
+export type SourceSortKey =
+  | "name"
+  | "format_label"
+  | "collection"
+  | "chunk_count"
+  | "type"
+  | "status";
+
+/**
+ * What these functions can sort: a `SourceSummary`, optionally carrying the
+ * client-side collection label of `lib/collectionSources.ts`. Generic over it
+ * (`T extends SortableSource`) so the caller gets its OWN row type back — the
+ * table needs the label again to render and to delete.
+ */
+export type SortableSource = SourceSummary & { collection_name?: string };
 
 export type SortDirection = "asc" | "desc";
 
@@ -79,7 +93,7 @@ export type SortDirection = "asc" | "desc";
  * the top. Nulls-last is a chosen convention, not an accident of the
  * comparator, and it is asserted in both directions.
  */
-function compareNullness(a: SourceSummary, b: SourceSummary, sortKey: SourceSortKey): number {
+function compareNullness(a: SortableSource, b: SortableSource, sortKey: SourceSortKey): number {
   if (sortKey !== "format_label") return 0;
 
   // `== null` covers an explicit `null` and an omitted key identically — both
@@ -92,8 +106,8 @@ function compareNullness(a: SourceSummary, b: SourceSummary, sortKey: SourceSort
 
 /** Compares two rows on the sort key alone, ascending. Never sees a null. */
 function comparePrimary(
-  a: SourceSummary,
-  b: SourceSummary,
+  a: SortableSource,
+  b: SortableSource,
   sortKey: SourceSortKey,
   labels: SourceLabelResolvers
 ): number {
@@ -104,6 +118,11 @@ function comparePrimary(
       // Both non-null here: `compareNullness` already resolved every pair
       // where either side is missing.
       return SOURCES_COLLATOR.compare(a.format_label ?? "", b.format_label ?? "");
+    case "collection":
+      // The VISIBLE collection name, through the same collator as every other
+      // text column. Never null in the table: every row of the union carries
+      // the collection whose response brought it (`lib/collectionSources.ts`).
+      return SOURCES_COLLATOR.compare(a.collection_name ?? "", b.collection_name ?? "");
     case "chunk_count":
       // Numeric subtraction, not a string compare: lexicographically, 10 < 2.
       return a.chunk_count - b.chunk_count;
@@ -131,12 +150,12 @@ function comparePrimary(
  * along with the primary key — "descending by format" must not silently also
  * reverse the names inside each format group.
  */
-export function sortSources(
-  sources: SourceSummary[],
+export function sortSources<T extends SortableSource>(
+  sources: T[],
   sortKey: SourceSortKey | null,
   direction: SortDirection,
   labels: SourceLabelResolvers
-): SourceSummary[] {
+): T[] {
   const rows = [...sources];
   if (sortKey === null) return rows;
 

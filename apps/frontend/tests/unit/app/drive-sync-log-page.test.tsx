@@ -21,15 +21,16 @@ import userEvent from "@testing-library/user-event";
 vi.mock("@/lib/api/client", () => ({ apiClient: vi.fn() }));
 vi.mock("@/lib/api/useCollections", () => ({ useCollections: vi.fn() }));
 
-// EL STORE VA REAL, NO MOCKEADO. La pantalla monta su PROPIO selector, y el
-// selector ESCRIBE el store: con un doble sin reactividad, elegir una coleccion
-// no cambia nada y `test_..._fetches_on_select` no podria fallar. El store es
-// estado cliente puro -sin HTTP y sin token-, asi que usarlo de verdad no
-// agrega ninguna frontera al test.
+// LOS STORES VAN REALES, NO MOCKEADOS. La pantalla monta su PROPIO selector, y el
+// selector ESCRIBE su store: con un doble sin reactividad, elegir una coleccion
+// no cambia nada y `test_..._fetches_on_select` no podria fallar. El del chat
+// (`collectionStore`) se importa SOLO para afirmar que la pantalla no lo toca.
 import DriveSyncLogPage from "@/app/(app)/drive-sync-log/page";
 import { apiClient } from "@/lib/api/client";
 import { useCollections } from "@/lib/api/useCollections";
-import { collectionStore } from "@/stores/collectionStore";
+import { collectionStore, COLLECTION_SESSION_STORAGE_KEY } from "@/stores/collectionStore";
+import { driveSyncLogSelectionStore } from "@/stores/driveSyncLogSelectionStore";
+import type { CollectionSelection } from "@/lib/collectionSelection";
 import { authStore } from "@/stores/authStore";
 import { EVENT_COPY } from "@/lib/driveSyncEventCopy";
 import { DRIVE_SYNC_EVENTS_POLL_INTERVAL_MS } from "@/lib/api/useDriveSyncEvents";
@@ -90,11 +91,37 @@ function mockCollections(
   mockUseCollections.mockReturnValue(result as ReturnType<typeof useCollections>);
 }
 
+/** La seleccion recordada de la bitacora, escrita en SU store real. */
+function rememberSelection(selection: CollectionSelection): void {
+  driveSyncLogSelectionStore.getState().setSelection(selection);
+}
+
+/** Los `collection_id` de la peticion `n`, en el orden de la URL. */
+function requestedIds(n = 0): string[] {
+  const url = mockApiClient.mock.calls[n][0] as string;
+  return new URLSearchParams(url.split("?")[1]).getAll("collection_id");
+}
+
+/** El selector cerrado: su boton disparador. */
+function selectorTrigger(): HTMLElement {
+  return screen.getByRole("button", { name: /seleccionar colecciones/i });
+}
+
+/** Abre el selector y tilda/destilda la opcion de ese nombre. */
+async function toggleOption(name: string | RegExp): Promise<void> {
+  await userEvent.click(selectorTrigger());
+  await userEvent.click(screen.getByRole("option", { name }));
+}
+
 const BASE_CLAIMS = { sub: "u-1", org_id: "org-1", jti: "jti-1", exp: 9999999999 };
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // `clearAllMocks` no toca un store real: la seleccion se restituye a mano.
+  sessionStorage.clear();
+  // `clearAllMocks` no toca un store real: se restituyen a mano. La bitacora
+  // arranca en su default ("Todas"); el chat, con una coleccion activa que la
+  // bitacora NO debe mirar.
+  rememberSelection("all");
   collectionStore.getState().setActiveCollectionId("col-1");
   // admin-acceso-completo-y-shell: todo scenario que renderiza la pantalla corre
   // como SUJETO ADMIN (`drive-sync-event-log §la-pantalla-de-sincronizacion-es-solo-del-admin`,
@@ -145,7 +172,7 @@ describe("drive-sync-log — solo el sujeto Admin", () => {
 
     expect(screen.getByRole("alert")).toHaveTextContent(/No tenés permisos para ver esta sección/);
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText(/seleccionar colección/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/seleccionar colecciones/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /actualizar/i })).not.toBeInTheDocument();
     expect(mockApiClient).not.toHaveBeenCalled();
     expect(mockUseCollections).not.toHaveBeenCalled();
@@ -296,20 +323,20 @@ describe("drive-sync-log — fronteras arquitecturales", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 6.1 / 6.2 / 6.3 - ningun control de la bitacora pide sin coleccion
+// ningun-control-de-la-bitacora-dispara-una-peticion-sin-coleccion
 // ---------------------------------------------------------------------------
 
 describe("drive-sync-log - la guarda del refresco", () => {
   it("test_drive_sync_log_refresh_never_requests_without_a_collection", async () => {
-    // `enabled: !!collectionId` NO es la guarda: un `refetch()` manual de
-    // TanStack Query corre igual con `enabled` en falso, y eso es exactamente
-    // lo que producia `GET /collections/null/drive-sync-events` -> 403 en dev.
-    collectionStore.getState().clear();
+    // `enabled` del hook NO es la guarda: un `refetch()` manual de TanStack
+    // Query corre igual con `enabled` en falso, y eso es exactamente lo que
+    // producia en dev una peticion sin coleccion -> 403.
+    rememberSelection([]);
 
     render(<DriveSyncLogPage />);
 
-    // Anclaje: sin coleccion la query esta deshabilitada, asi que la unica
-    // peticion posible es la que dispare el control.
+    // Anclaje: con la seleccion vacia la query esta deshabilitada, asi que la
+    // unica peticion posible es la que dispare el control.
     expect(mockApiClient).not.toHaveBeenCalled();
 
     await userEvent.click(screen.getByRole("button", { name: /^Actualizar$/i }));
@@ -320,10 +347,57 @@ describe("drive-sync-log - la guarda del refresco", () => {
     expect(mockApiClient).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
+
+  it("test_drive_sync_log_refresh_is_disabled_when_the_remembered_selection_resolves_to_nothing", async () => {
+    // Reescrito de `..._when_the_active_collection_is_not_linked`: la seleccion
+    // RECORDADA no es la CONSULTABLE. Recordada `[col-2]` con `col-2` sin
+    // carpeta resuelve a vacio; un boton que mirara lo recordado quedaria
+    // habilitado y `refetch()` correria sin coleccion.
+    mockCollections([LINKED, UNLINKED]);
+    rememberSelection([UNLINKED.id]);
+
+    render(<DriveSyncLogPage />);
+
+    const refresh = screen.getByRole("button", { name: /^Actualizar$/i });
+    expect(refresh).toBeDisabled();
+    await userEvent.click(refresh);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockApiClient).not.toHaveBeenCalled();
+    // Y rige el mensaje de seleccion vacia, nunca "no hay eventos".
+    expect(screen.getByText(/elegí al menos una colección/i)).toBeInTheDocument();
+  });
+
+  it("test_drive_sync_log_asks_to_narrow_a_selection_over_fifty_without_requesting", async () => {
+    // D3: el servidor rechaza mas de 50 ids con 422. "Todas" sobre 51
+    // vinculadas no se pide, y la pantalla dice por que.
+    mockCollections(
+      Array.from({ length: 51 }, (_, i) => ({
+        id: `col-${i}`,
+        name: `Coleccion ${i}`,
+        has_linked_drive_folder: true,
+      }))
+    );
+
+    render(<DriveSyncLogPage />);
+
+    expect(screen.getByText(/elegí hasta 50 colecciones a la vez/i)).toBeInTheDocument();
+    const refresh = screen.getByRole("button", { name: /^Actualizar$/i });
+    expect(refresh).toBeDisabled();
+    await userEvent.click(refresh);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockApiClient).not.toHaveBeenCalled();
+    expect(
+      screen.queryByText(/No hay eventos de sincronización para mostrar/i)
+    ).not.toBeInTheDocument();
+  });
 });
 
 // ---------------------------------------------------------------------------
-// 5.1 / 5.2 / 5.4 - selector propio y estados honestos
+// la-bitacora-elige-su-propia-coleccion-y-nunca-miente-cuando-no-hay-ninguna
 // ---------------------------------------------------------------------------
 
 /** El encabezado: el `<h1>` y su bajada. Es donde iba el `—` de relleno. */
@@ -334,15 +408,12 @@ function headerBlock(): HTMLElement {
 
 describe("drive-sync-log - el selector propio y los estados honestos", () => {
   it("test_drive_sync_log_without_a_collection_asks_for_one_instead_of_claiming_there_are_no_events", async () => {
-    collectionStore.getState().clear();
+    rememberSelection([]);
 
     render(<DriveSyncLogPage />);
 
-    // La mitad POSITIVA: dice que hay que elegir. Se ancla en la copy de la
-    // pantalla: el placeholder del selector tambien dice "Elegí una colección".
-    expect(
-      screen.getByText(/elegí una colección para ver sus eventos/i)
-    ).toBeInTheDocument();
+    // La mitad POSITIVA: dice que hay que elegir.
+    expect(screen.getByText(/elegí al menos una colección/i)).toBeInTheDocument();
 
     // La mitad que importa: NO afirma que no hay eventos. Es una afirmacion
     // sobre los datos, y es FALSA cuando lo que pasa es que no se pidio nada
@@ -355,30 +426,43 @@ describe("drive-sync-log - el selector propio y los estados honestos", () => {
     // Y ningun guion de relleno donde va el nombre: un `—` donde va un nombre
     // se lee como "esta coleccion no tiene nombre".
     expect(headerBlock().textContent).not.toContain("—");
+    expect(mockApiClient).not.toHaveBeenCalled();
   });
 
-  it("test_drive_sync_log_renders_its_own_collection_selector_and_fetches_on_select", async () => {
-    // Compartir el `collectionStore` NO alcanza: el unico control que lo
-    // escribe vive en `SourcesFilterBar`, dentro de `/sources`. Un usuario que
-    // entra directo a la bitacora no tiene forma de elegir nada.
-    collectionStore.getState().clear();
+  it("test_drive_sync_log_defaults_to_all_linked_collections", async () => {
+    // Nada recordado en la sesion: "Todas" = las vinculadas del conjunto
+    // resuelto, como lista explicita. La sin carpeta no viaja.
+    mockCollections([
+      ...COLLECTIONS,
+      { id: "col-3", name: "Sin carpeta", has_linked_drive_folder: false },
+    ]);
 
     render(<DriveSyncLogPage />);
 
-    expect(mockApiClient).not.toHaveBeenCalled();
+    expect(selectorTrigger()).toHaveTextContent("Todas las colecciones");
+    await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(1));
+    expect(requestedIds(0)).toEqual(["col-1", "col-2"]);
+  });
 
-    const selector = screen.getByLabelText(/seleccionar colección/i);
-    await userEvent.selectOptions(selector, "col-2");
+  it("test_drive_sync_log_renders_its_own_collection_selector_and_fetches_on_select", async () => {
+    // Un selector PROPIO: sin el, un usuario que entra directo a la bitacora
+    // no tiene nada que tildar y el test no puede pasar.
+    rememberSelection(["col-1"]);
+
+    render(<DriveSyncLogPage />);
 
     await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(1));
-    expect(mockApiClient.mock.calls[0][0] as string).toContain(
-      "/collections/col-2/drive-sync-events"
-    );
+    expect(requestedIds(0)).toEqual(["col-1"]);
+
+    await toggleOption("Manuales");
+
+    await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(2));
+    expect(requestedIds(1)).toEqual(["col-1", "col-2"]);
   });
 
   it("test_drive_sync_log_resets_the_cursor_stack_when_the_collection_changes", async () => {
-    // Correccion del keyset, no usabilidad: un cursor tomado sobre una
-    // secuencia apunta a una posicion que en otra secuencia no existe.
+    // Un cambio DEL USUARIO vuelve a la primera pagina: la pagina "mas
+    // recientes" de otra seleccion no es la anterior de esta.
     render(<DriveSyncLogPage />);
     await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(1));
 
@@ -386,27 +470,167 @@ describe("drive-sync-log - el selector propio y los estados honestos", () => {
     await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(2));
     expect(mockApiClient.mock.calls[1][0] as string).toContain("before=");
 
-    await userEvent.selectOptions(
-      screen.getByLabelText(/seleccionar colección/i),
-      "col-2"
-    );
+    await toggleOption("Manuales");
 
     await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(3));
-    const thirdUrl = mockApiClient.mock.calls[2][0] as string;
-    expect(thirdUrl).toContain("/collections/col-2/drive-sync-events");
-    expect(thirdUrl).not.toContain("before=");
+    expect(requestedIds(2)).toEqual(["col-1"]);
+    expect(mockApiClient.mock.calls[2][0] as string).not.toContain("before=");
+  });
+
+  it("test_drive_sync_log_selection_never_touches_the_chat_active_collection", async () => {
+    // El chat tiene `col-2` activa. La bitacora NO la lee (su default sigue
+    // siendo "Todas") y NO la escribe (elegir aca no mueve el chat).
+    collectionStore.getState().setActiveCollectionId("col-2");
+    const chatRawBefore = sessionStorage.getItem(COLLECTION_SESSION_STORAGE_KEY);
+
+    render(<DriveSyncLogPage />);
+
+    await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(1));
+    expect(requestedIds(0)).toEqual(["col-1", "col-2"]);
+
+    await toggleOption("Manuales");
+    await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(2));
+    expect(requestedIds(1)).toEqual(["col-1"]);
+
+    expect(collectionStore.getState().activeCollectionId).toBe("col-2");
+    expect(sessionStorage.getItem(COLLECTION_SESSION_STORAGE_KEY)).toBe(chatRawBefore);
+    expect(driveSyncLogSelectionStore.getState().selection).toEqual(["col-1"]);
+  });
+
+  it("test_drive_sync_log_page_does_not_import_the_chat_collection_store", async () => {
+    const { readFileSync } = await import("fs");
+    const { resolve } = await import("path");
+    const source = readFileSync(
+      resolve(process.cwd(), "app/(app)/drive-sync-log/page.tsx"),
+      "utf-8"
+    );
+    // Anclaje anti-vacuidad: un archivo que no se leyo no contiene nada.
+    expect(source).toContain("DriveSyncLogPage");
+    expect(source).not.toMatch(/from\s+["'][^"']*stores\/collectionStore["']/);
+    expect(source).not.toMatch(/useActiveCollectionId|setActiveCollectionId/);
+  });
+
+  it("test_drive_sync_log_never_paints_the_page_of_a_previous_selection", async () => {
+    // Sin `placeholderData`: con la clave nueva `data` vuelve a `undefined`, y
+    // las filas de la seleccion anterior no se pintan bajo la actual.
+    rememberSelection(["col-1"]);
+    render(<DriveSyncLogPage />);
+    await waitFor(() =>
+      expect(screen.getAllByTestId("drive-sync-event-row")).toHaveLength(2)
+    );
+
+    // La respuesta de la seleccion nueva no llega nunca dentro del test.
+    mockApiClient.mockImplementation(() => new Promise<DriveSyncEventPage>(() => {}));
+    await toggleOption("Manuales");
+    await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(2));
+
+    expect(screen.queryAllByTestId("drive-sync-event-row")).toHaveLength(0);
+    expect(screen.queryByText("Drive respondió 500")).not.toBeInTheDocument();
+  });
+
+  it("test_drive_sync_log_subtitle_names_one_says_all_or_counts", () => {
+    const three = [
+      ...COLLECTIONS,
+      { id: "col-3", name: "Legales", has_linked_drive_folder: true },
+    ];
+    mockCollections(three);
+
+    rememberSelection(["col-2"]);
+    const one = render(<DriveSyncLogPage />);
+    expect(headerBlock().textContent).toContain("en Manuales,");
+    one.unmount();
+
+    rememberSelection("all");
+    const all = render(<DriveSyncLogPage />);
+    expect(headerBlock().textContent).toContain("en todas las colecciones vinculadas,");
+    all.unmount();
+
+    rememberSelection(["col-1", "col-2", "col-3"]);
+    const counted = render(<DriveSyncLogPage />);
+    expect(headerBlock().textContent).toContain("en 3 colecciones,");
+    counted.unmount();
+  });
+
+  it("test_drive_sync_log_subtitle_follows_the_resolved_ids_not_the_remembered_list", () => {
+    // La regla es sobre lo RESUELTO, no sobre lo recordado. Una lista explicita
+    // de dos que resuelve a una (la otra ya no esta en el conjunto) nombra a la
+    // que queda; leer el largo de la lista recordada diria "2 colecciones".
+    rememberSelection(["col-1", "col-desconocida"]);
+    const explicitToOne = render(<DriveSyncLogPage />);
+    expect(headerBlock().textContent).toContain("en Tienda Nube,");
+    expect(headerBlock().textContent).not.toMatch(/2 colecciones/);
+    explicitToOne.unmount();
+
+    // `"all"` que resuelve a exactamente una tambien la nombra: "una resuelta"
+    // se decide antes que "todas".
+    mockCollections([COLLECTIONS[0], { ...COLLECTIONS[1], has_linked_drive_folder: false }]);
+    rememberSelection("all");
+    render(<DriveSyncLogPage />);
+    expect(headerBlock().textContent).toContain("en Tienda Nube,");
+    expect(headerBlock().textContent).not.toMatch(/todas las colecciones vinculadas/);
   });
 });
 
 // ---------------------------------------------------------------------------
-// 6.4 / 6.5 / 6.6 - el selector de la bitacora ofrece solo lo vinculado
+// la-pantalla-es-una-sola-tabla-de-eventos-de-archivo - encabezado segun P4
+// ---------------------------------------------------------------------------
+
+describe("drive-sync-log - el encabezado de corrida segun la seleccion", () => {
+  it("test_drive_sync_log_run_header_counts_page_events_only_for_a_single_collection", async () => {
+    // Con dos, el conteo mezclaria colecciones: la corrida es por unidad de
+    // Drive, no por coleccion.
+    const two = render(<DriveSyncLogPage />);
+    const multi = await screen.findByTestId("drive-sync-run-header");
+    expect(multi.textContent).toContain("run-2026-09-18");
+    expect(multi.textContent).not.toMatch(/en esta página/);
+    two.unmount();
+
+    rememberSelection(["col-1"]);
+    render(<DriveSyncLogPage />);
+    const single = await screen.findByTestId("drive-sync-run-header");
+    expect(single.textContent).toContain("run-2026-09-18");
+    expect(single.textContent).toMatch(/2 eventos en esta página/);
+  });
+
+  // La regla es "UNA resuelta vs varias", no "`"all"` vs lista": los tres casos
+  // de abajo son los que separan una de la otra. Con sólo `"all"`->2 y
+  // `["col-1"]`, un `selection !== "all"` pasaba todo.
+  it("test_drive_sync_log_run_header_hides_the_count_for_an_explicit_list_of_two", async () => {
+    rememberSelection(["col-1", "col-2"]);
+    render(<DriveSyncLogPage />);
+    const header = await screen.findByTestId("drive-sync-run-header");
+    expect(header.textContent).toContain("run-2026-09-18");
+    expect(header.textContent).not.toMatch(/en esta página/);
+  });
+
+  it("test_drive_sync_log_run_header_counts_when_all_resolves_to_exactly_one", async () => {
+    mockCollections([COLLECTIONS[0], { ...COLLECTIONS[1], has_linked_drive_folder: false }]);
+    rememberSelection("all");
+    render(<DriveSyncLogPage />);
+    const header = await screen.findByTestId("drive-sync-run-header");
+    expect(requestedIds()).toEqual(["col-1"]);
+    expect(header.textContent).toMatch(/2 eventos en esta página/);
+  });
+
+  it("test_drive_sync_log_run_header_counts_when_an_explicit_list_resolves_to_one", async () => {
+    // La lista RECORDADA tiene dos ids; la resuelta, uno. Cuenta la resuelta.
+    rememberSelection(["col-1", "col-desconocida"]);
+    render(<DriveSyncLogPage />);
+    const header = await screen.findByTestId("drive-sync-run-header");
+    expect(requestedIds()).toEqual(["col-1"]);
+    expect(header.textContent).toMatch(/2 eventos en esta página/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// en-la-bitacora-el-selector-ofrece-solo-colecciones-con-carpeta-vinculada
 // ---------------------------------------------------------------------------
 
 const LINKED = { id: "col-1", name: "Tienda Nube", has_linked_drive_folder: true };
 const UNLINKED = { id: "col-2", name: "Manuales", has_linked_drive_folder: false };
 
 /**
- * Los tres contenedores que montan el selector COMPARTIDO. Si alguno filtrara
+ * Los contenedores que montan los selectores COMPARTIDOS. Si alguno filtrara
  * por el booleano de vinculo, el filtro habria dejado de ser exclusivo de la
  * bitacora y `/sources` perderia colecciones legitimas.
  */
@@ -415,27 +639,32 @@ const SHARED_SELECTOR_PAGES = [
   "app/(app)/chat/page.tsx",
   "app/(app)/chat/[conversationId]/page.tsx",
   "components/molecules/CollectionSelector.tsx",
+  "components/molecules/CollectionMultiSelector.tsx",
 ];
+
+/** El aviso de descarte: `role="status"`, nunca `alert`. */
+function dropNotice(): HTMLElement | null {
+  return screen.queryByRole("status");
+}
 
 describe("drive-sync-log - solo colecciones con carpeta vinculada", () => {
   it("test_drive_sync_log_selector_offers_only_collections_with_a_linked_folder", async () => {
     mockCollections([LINKED, UNLINKED]);
-    collectionStore.getState().setActiveCollectionId(LINKED.id);
 
     render(<DriveSyncLogPage />);
 
-    // MITAD 1 - la bitacora ofrece exactamente la vinculada. Una coleccion sin
-    // carpeta nunca va a tener eventos: ofrecerla es ofrecer un callejon sin
-    // salida indistinguible de una carpeta rota.
-    const options = within(
-      screen.getByLabelText(/seleccionar colección/i)
-    ).getAllByRole("option");
-    expect(options.map((option) => (option as HTMLOptionElement).value)).toEqual([
-      LINKED.id,
+    // MITAD 1 - la bitacora ofrece exactamente la vinculada, detras de "Todas".
+    // Una coleccion sin carpeta nunca va a tener eventos: ofrecerla es ofrecer
+    // un callejon sin salida indistinguible de una carpeta rota.
+    await userEvent.click(selectorTrigger());
+    const options = within(screen.getByRole("listbox")).getAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual([
+      "Todas las colecciones",
+      LINKED.name,
     ]);
 
     // MITAD 2 - y el filtro es EXCLUSIVO de esta pantalla. Sin esta mitad, el
-    // mutante que filtra dentro del componente compartido -y rompe `/sources`,
+    // mutante que filtra dentro de un componente compartido -y rompe `/sources`,
     // donde una coleccion sin carpeta es una coleccion legitima a la que se le
     // van a cargar fuentes- sobrevive. Va en el MISMO test a proposito.
     const { readFileSync } = await import("fs");
@@ -444,32 +673,74 @@ describe("drive-sync-log - solo colecciones con carpeta vinculada", () => {
       (rel) => [rel, readFileSync(resolve(process.cwd(), rel), "utf-8")] as const
     );
     // Anclaje anti-vacuidad: un barrido que no leyo nada pasa siempre.
-    expect(shared).toHaveLength(4);
+    expect(shared).toHaveLength(5);
     for (const [rel, source] of shared) {
       expect(source.length, rel).toBeGreaterThan(500);
       expect(source, rel).not.toContain("has_linked_drive_folder");
     }
   });
 
-  it("test_drive_sync_log_explains_an_active_collection_without_a_linked_folder", async () => {
+  it("test_drive_sync_log_drops_a_remembered_collection_that_lost_its_folder_with_a_notice", async () => {
+    // Reemplaza a `..._explains_an_active_collection_without_a_linked_folder`
+    // y a `..._still_explains_a_known_active_collection_without_a_folder`.
     mockCollections([LINKED, UNLINKED]);
-    collectionStore.getState().setActiveCollectionId(UNLINKED.id);
+    rememberSelection([LINKED.id, UNLINKED.id]);
 
     render(<DriveSyncLogPage />);
 
-    expect(
-      screen.getByText(/no tiene una carpeta de Drive vinculada/i)
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByText(/No hay eventos de sincronización para mostrar/i)
-    ).not.toBeInTheDocument();
-    // Y no se pide nada: la bitacora de una coleccion sin carpeta no existe.
-    expect(mockApiClient).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(1));
+    expect(requestedIds(0)).toEqual([LINKED.id]);
+    expect(dropNotice()).toHaveTextContent(
+      "Manuales ya no tiene carpeta de Drive vinculada y se quitó de la selección"
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("test_drive_sync_log_drops_an_unknown_remembered_collection_with_a_generic_notice", async () => {
+    // Reemplaza a `..._says_nothing_about_the_link_of_a_collection_it_does_not_know`:
+    // de un id fuera del conjunto resuelto no se sabe NADA, tampoco de su carpeta.
+    mockCollections([LINKED, UNLINKED]);
+    rememberSelection([LINKED.id, "col-que-ya-no-existe"]);
+
+    render(<DriveSyncLogPage />);
+
+    await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(1));
+    expect(requestedIds(0)).toEqual([LINKED.id]);
+    const notice = dropNotice();
+    expect(notice).toHaveTextContent(
+      "Una colección que tenías elegida ya no está entre las tuyas y se quitó de la selección"
+    );
+    expect(notice?.textContent).not.toMatch(/carpeta|vincul/i);
+    expect(notice?.textContent).not.toContain("col-que-ya-no-existe");
+  });
+
+  it("test_drive_sync_log_drop_notice_waits_for_the_collections_and_stays_until_the_selection_changes", async () => {
+    rememberSelection([LINKED.id, UNLINKED.id]);
+    mockCollections({ data: undefined });
+
+    const view = render(<DriveSyncLogPage />);
+    // Antes de resolver no se sabe nada del vinculo: ningun aviso.
+    expect(dropNotice()).not.toBeInTheDocument();
+
+    mockCollections([LINKED, UNLINKED]);
+    view.rerender(<DriveSyncLogPage />);
+    expect(dropNotice()).toHaveTextContent(/Manuales ya no tiene carpeta/);
+    // El aviso NO escribe el store al renderizar: el id sigue recordado.
+    expect(driveSyncLogSelectionStore.getState().selection).toEqual([
+      LINKED.id,
+      UNLINKED.id,
+    ]);
+
+    // Un cambio del usuario re-resuelve contra las vinculadas: el descartado
+    // deja de estar recordado y el aviso se va.
+    await toggleOption("Todas las colecciones");
+    expect(driveSyncLogSelectionStore.getState().selection).toBe("all");
+    expect(dropNotice()).not.toBeInTheDocument();
   });
 
   it("test_drive_sync_log_states_that_no_collection_has_a_linked_folder", async () => {
     mockCollections([UNLINKED]);
-    collectionStore.getState().setActiveCollectionId(UNLINKED.id);
+    rememberSelection([UNLINKED.id]);
 
     render(<DriveSyncLogPage />);
 
@@ -478,6 +749,9 @@ describe("drive-sync-log - solo colecciones con carpeta vinculada", () => {
     ).toBeInTheDocument();
     // Ni un desplegable vacio sin explicacion...
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /seleccionar colecciones/i })
+    ).not.toBeInTheDocument();
     // ...ni el vacio del componente compartido, que dice "No hay colecciones
     // asignadas" y seria OTRA afirmacion falsa: colecciones hay, vinculadas no.
     expect(
@@ -488,22 +762,22 @@ describe("drive-sync-log - solo colecciones con carpeta vinculada", () => {
 
 describe("drive-sync-log - mientras `GET /collections` no resolvio", () => {
   it("test_drive_sync_log_does_not_claim_anything_about_the_link_while_collections_load", async () => {
-    // Encontrado leyendo el GREEN de 6.6, no por una tarea: con `data`
-    // todavia en `undefined` no se sabe NADA del vinculo, asi que las dos
-    // explicaciones son afirmaciones sin respaldo. Es la misma familia de
-    // defecto que el cambio entero viene a cerrar -afirmar sobre datos que no
-    // se pidieron- solo que dura un frame.
+    // Con `data` todavia en `undefined` no se sabe NADA del vinculo, asi que
+    // cualquier explicacion sobre carpetas es una afirmacion sin respaldo -la
+    // misma familia de defecto que el cambio entero viene a cerrar, solo que
+    // dura un frame-. GIVEN reescrito: la seleccion recordada de la bitacora,
+    // con un id que al resolver se descartaria.
     mockCollections({ data: undefined });
-    collectionStore.getState().setActiveCollectionId("col-1");
+    rememberSelection([LINKED.id, UNLINKED.id]);
 
     render(<DriveSyncLogPage />);
 
-    expect(
-      screen.queryByText(/no tiene una carpeta de Drive vinculada/i)
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/carpeta de Drive vinculada/i)).not.toBeInTheDocument();
     expect(
       screen.queryByText(/ninguna de tus colecciones tiene una carpeta/i)
     ).not.toBeInTheDocument();
+    expect(dropNotice()).not.toBeInTheDocument();
+    expect(mockApiClient).not.toHaveBeenCalled();
   });
 });
 // ---------------------------------------------------------------------------
@@ -512,14 +786,13 @@ describe("drive-sync-log - mientras `GET /collections` no resolvio", () => {
 
 /**
  * El mensaje de estado de la pantalla: el parrafo que explica POR QUE no hay
- * tabla. Se lo toma como el ultimo `<p>` del `<main>` -el primero es la bajada
- * del encabezado- y el anclaje de longitud existe para que un cambio de forma
- * rompa el test en vez de hacerlo leer otra cosa en silencio.
+ * tabla. Se lo toma por su `data-testid` y se exige que haya exactamente uno,
+ * para que un cambio de forma rompa el test en vez de hacerlo leer otra cosa.
  */
 function statusText(): string {
-  const paragraphs = Array.from(screen.getByRole("main").querySelectorAll("p"));
-  expect(paragraphs).toHaveLength(2);
-  return paragraphs[paragraphs.length - 1].textContent ?? "";
+  const states = screen.getAllByTestId("drive-sync-log-state");
+  expect(states).toHaveLength(1);
+  return states[0].textContent ?? "";
 }
 
 /** `useCollections` fallando: `data` queda en `undefined` PARA SIEMPRE. */
@@ -534,11 +807,10 @@ describe("drive-sync-log - cuando `GET /collections` falla", () => {
   it("test_drive_sync_log_announces_the_failure_to_read_the_collection_list", async () => {
     // Con `isError` sin leer, `data` queda `undefined` para siempre: la lista
     // de vinculadas queda vacia, el selector NO se monta, y la pantalla pedia
-    // "elegi una coleccion" nombrando un control que no existe, sin decir en
-    // ningun lado que la peticion fallo. El `query.isError` que si se muestra
-    // es el de EVENTOS, y esa query esta deshabilitada.
+    // "elegi" nombrando un control que no existe, sin decir en ningun lado que
+    // la peticion fallo. El `query.isError` que si se muestra es el de EVENTOS,
+    // y esa query esta deshabilitada.
     mockCollectionsFailure();
-    collectionStore.getState().setActiveCollectionId("col-1");
 
     render(<DriveSyncLogPage />);
 
@@ -546,18 +818,15 @@ describe("drive-sync-log - cuando `GET /collections` falla", () => {
       /no se pudo leer (la lista de )?(tus )?colecciones/i
     );
     // Y NO pide elegir: no hay selector montado que pueda atender el pedido.
-    expect(screen.queryByText(/elegí una colección/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/elegí/i)).not.toBeInTheDocument();
     // Ninguna peticion de eventos: sin coleccion consultable no se pide nada.
     expect(mockApiClient).not.toHaveBeenCalled();
   });
 
   it("test_drive_sync_log_keeps_loading_failed_and_unlinked_as_three_distinct_states", async () => {
     // El test que se pone rojo si los tres vuelven a colapsar en el mismo DOM.
-    // Antes de U1, "cargando" y "fallo" renderizaban EXACTAMENTE el mismo
-    // parrafo, asi que el test del estado de carga assertaba el DOM del fallo
-    // sin distinguirlos.
-    collectionStore.getState().setActiveCollectionId("col-1");
-
+    // GIVEN reescrito: la seleccion es la de la bitacora ("Todas"), no el
+    // store del chat.
     mockCollections({ data: undefined });
     const loading = render(<DriveSyncLogPage />);
     const loadingText = statusText();
@@ -569,7 +838,6 @@ describe("drive-sync-log - cuando `GET /collections` falla", () => {
     failed.unmount();
 
     mockCollections([UNLINKED]);
-    collectionStore.getState().setActiveCollectionId(UNLINKED.id);
     const empty = render(<DriveSyncLogPage />);
     const emptyText = statusText();
     empty.unmount();
@@ -578,157 +846,6 @@ describe("drive-sync-log - cuando `GET /collections` falla", () => {
       expect(text.trim().length).toBeGreaterThan(0);
     }
     expect(new Set([loadingText, failedText, emptyText]).size).toBe(3);
-  });
-});
-
-
-// ---------------------------------------------------------------------------
-// U2 - "Ultima corrida" no se afirma sobre un subconjunto filtrado
-// ---------------------------------------------------------------------------
-
-describe("drive-sync-log - el encabezado de corrida con un filtro activo", () => {
-  it("test_drive_sync_log_hides_the_run_header_when_a_file_filter_narrows_the_page", async () => {
-    // El encabezado se ocultaba SOLO al paginar hacia atras. Pero el handler
-    // del filtro vacia la pila, asi que con un filtro activo volvia a montarse
-    // presentando `events[0]` -el mas nuevo DEL SUBCONJUNTO- rotulado "Ultima
-    // corrida", con su fecha y su identificador. Si el archivo filtrado no
-    // participo de la corrida mas reciente, la pantalla afirma que una corrida
-    // vieja es la ultima.
-    render(<DriveSyncLogPage />);
-    await waitFor(() =>
-      expect(screen.getByTestId("drive-sync-run-header")).toBeInTheDocument()
-    );
-
-    await userEvent.type(screen.getByLabelText(/Filtrar por Archivo/i), "abc");
-
-    await waitFor(() =>
-      expect(screen.queryByTestId("drive-sync-run-header")).not.toBeInTheDocument()
-    );
-  });
-
-  it("test_drive_sync_log_hides_the_run_header_in_the_unattributed_bucket", async () => {
-    // El bucket sin coleccion es OTRA secuencia: su evento mas nuevo no es la
-    // ultima corrida de la coleccion, y puede no ser la ultima de nada.
-    render(<DriveSyncLogPage />);
-    await waitFor(() =>
-      expect(screen.getByTestId("drive-sync-run-header")).toBeInTheDocument()
-    );
-
-    await userEvent.click(
-      screen.getByLabelText(/Fuera de toda carpeta vinculada/i)
-    );
-
-    await waitFor(() =>
-      expect(screen.queryByTestId("drive-sync-run-header")).not.toBeInTheDocument()
-    );
-  });
-
-  it("test_drive_sync_log_keeps_the_run_header_when_only_the_page_size_changes", async () => {
-    // FRONTERA DELIBERADA, y es la mitad anti-regresion de las dos de arriba.
-    // Cambiar el tamano de pagina tambien vacia la pila, pero NO recorta el
-    // conjunto: la secuencia es la misma y `events[0]` sigue siendo el evento
-    // mas nuevo de verdad. Ocultar el encabezado ahi seria esconder un dato
-    // correcto, asi que la guarda mira el FILTRO, no el reseteo de la pila.
-    render(<DriveSyncLogPage />);
-    await waitFor(() =>
-      expect(screen.getByTestId("drive-sync-run-header")).toBeInTheDocument()
-    );
-
-    await userEvent.selectOptions(
-      screen.getByLabelText(/Eventos por página/i),
-      "100"
-    );
-
-    await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(2));
-    expect(screen.getByTestId("drive-sync-run-header")).toBeInTheDocument();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// U3 - no se afirma nada del vinculo de una coleccion que el cliente no conoce
-// ---------------------------------------------------------------------------
-
-describe("drive-sync-log - una coleccion activa que no esta en el conjunto resuelto", () => {
-  it("test_drive_sync_log_says_nothing_about_the_link_of_a_collection_it_does_not_know", async () => {
-    // `activeCollectionIsUnlinked` era verdadero para CUALQUIER activa ausente
-    // del conjunto de vinculadas, incluido el caso en que no esta en el
-    // conjunto resuelto en absoluto: acceso revocado, coleccion borrada, o un
-    // identificador persistido en `sessionStorage` que ya no es del usuario.
-    // Ahi la pantalla afirmaba que NO TIENE CARPETA VINCULADA, que es una
-    // afirmacion sobre el estado de vinculo de una coleccion de la que el
-    // cliente no sabe nada. Es la misma familia que el cambio entero cierra.
-    mockCollections([LINKED, UNLINKED]);
-    collectionStore.getState().setActiveCollectionId("col-que-ya-no-existe");
-
-    render(<DriveSyncLogPage />);
-
-    expect(
-      screen.queryByText(/no tiene una carpeta de Drive vinculada/i)
-    ).not.toBeInTheDocument();
-    // Lo unico que se puede decir con verdad: hay vinculadas, elegi una.
-    expect(screen.getByText(/elegí una colección para ver sus eventos/i)).toBeInTheDocument();
-    // Y el selector tampoco muestra como elegida a una coleccion que no lo esta:
-    // el id persistido no esta en la lista, asi que se ve el placeholder
-    // (chat-query §selector-de-coleccion-…, el caso del id ausente).
-    const selector = screen.getByLabelText(/seleccionar colección/i) as HTMLSelectElement;
-    expect(selector.value).toBe("");
-    expect(selector.selectedOptions[0]?.textContent).toBe("Elegí una colección");
-    expect(mockApiClient).not.toHaveBeenCalled();
-  });
-
-  it("test_drive_sync_log_still_explains_a_known_active_collection_without_a_folder", async () => {
-    // Mitad anti-regresion: cuando la activa SI esta en el conjunto resuelto,
-    // el cliente sabe que no tiene carpeta y lo dice. Sin esta mitad, borrar la
-    // explicacion entera pasaria el test de arriba.
-    mockCollections([LINKED, UNLINKED]);
-    collectionStore.getState().setActiveCollectionId(UNLINKED.id);
-
-    render(<DriveSyncLogPage />);
-
-    expect(
-      screen.getByText(/no tiene una carpeta de Drive vinculada/i)
-    ).toBeInTheDocument();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// U4 - la guarda del refresco mira la coleccion CONSULTABLE, no la activa
-// ---------------------------------------------------------------------------
-
-describe("drive-sync-log - la guarda del refresco con una activa no vinculada", () => {
-  it("test_drive_sync_log_refresh_is_disabled_when_the_active_collection_is_not_linked", async () => {
-    // EL UNICO TEST DE LA GUARDA LIMPIABA EL STORE, y con el store vacio
-    // `activeCollectionId` y `queryCollectionId` son los dos nulos: las dos
-    // variantes se comportan igual, asi que volver a `disabled={!activeCollectionId}`
-    // -un solo token- no ponia rojo nada. La divergencia entre "coleccion
-    // activa" y "coleccion consultable" la introdujo este mismo cambio, y sin
-    // este test su mutante sobrevive reproduciendo literalmente el 403 de dev:
-    // `refetch()` corriendo con coleccion nula.
-    mockCollections([LINKED, UNLINKED]);
-    collectionStore.getState().setActiveCollectionId(UNLINKED.id);
-
-    render(<DriveSyncLogPage />);
-
-    const refresh = screen.getByRole("button", { name: /^Actualizar$/i });
-    expect(refresh).toBeDisabled();
-
-    await userEvent.click(refresh);
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(mockApiClient).not.toHaveBeenCalled();
-  });
-
-  it("test_drive_sync_log_refresh_stays_enabled_when_the_active_collection_is_linked", async () => {
-    // Mitad anti-regresion: la guarda nueva MUST NOT apagar el boton en el caso
-    // normal. Sin ella, `disabled` en duro tambien pasaria el test de arriba.
-    mockCollections([LINKED, UNLINKED]);
-    collectionStore.getState().setActiveCollectionId(LINKED.id);
-
-    render(<DriveSyncLogPage />);
-
-    expect(screen.getByRole("button", { name: /^Actualizar$/i })).toBeEnabled();
   });
 });
 
@@ -770,8 +887,8 @@ describe("drive-sync-log - la frecuencia del sincronizador", () => {
   });
 
   it("test_drive_sync_log_says_nothing_about_the_schedule_without_a_response", () => {
-    // Sin coleccion no hay peticion, y sin respuesta no se afirma nada.
-    collectionStore.getState().clear();
+    // Con la seleccion vacia no hay peticion, y sin respuesta no se afirma nada.
+    rememberSelection([]);
 
     render(<DriveSyncLogPage />);
 

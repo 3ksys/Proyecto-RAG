@@ -72,15 +72,13 @@
  * frame; a future reader who "fixes" this back to 5 columns would be
  * re-introducing the naming defect on purpose.
  *
- * "Proyecto" — BLOCKED the same way as `CreateSourceModal`'s "Proyecto/s"
- * field (see that file): `GET /collections/{collection_id}/sources` is scoped to
- * ONE project by path and `SourceSummary` carries no project field at all,
- * so there is no per-row project to read. The caller supplies `collectionName`
- * — in practice the ACTIVE project's name for every row, which is TRUE under
- * the real endpoint (every row in a `GET .../sources` response belongs to
- * that one project) rather than invented. This component stays PURE (no
- * hooks, no store reads, no HTTP) and simply renders whatever name it is
- * given — it does not know or care that every row happens to share one.
+ * "Colección" — `GET /collections/{collection_id}/sources` is scoped to ONE
+ * collection by path and `SourceSummary` carries no collection field at all.
+ * The caller supplies `collectionName`: since selector-multiple-de-colecciones
+ * `SourcesTable` passes each row's OWN client-side label
+ * (`CollectionSourceSummary.collection_name`, `lib/collectionSources.ts`),
+ * because `/sources` unions several collections. This component stays PURE (no
+ * hooks, no store reads, no HTTP) and simply renders whatever name it is given.
  *
  * NO SYNC/RESYNC ROUTE EXISTS, and that is still true after
  * drive-shared-drive-sync: the engine runs on a cron and the cycle added no
@@ -173,8 +171,8 @@ function SyncIndicator({ status }: SyncIndicatorProps) {
 export interface SourceTableRowProps {
   source: SourceSummary;
   /**
-   * The display name of the ONE project this source belongs to. See the
-   * module docstring's "Proyecto" note — this is a plain prop, not a hook
+   * The display name of the collection this source belongs to. See the
+   * module docstring's "Colección" note — this is a plain prop, not a hook
    * read, so the component stays pure and testable without mocking
    * `useCollections`/the collection store.
    */

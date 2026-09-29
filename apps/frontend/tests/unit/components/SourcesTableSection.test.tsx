@@ -30,18 +30,20 @@ import {
 } from "@/components/molecules/SourcesTableSection";
 import { DEFAULT_SOURCES_VIEW, type SourcesViewState } from "@/lib/sourcesView";
 import { FORMAT_FILTER_NONE } from "@/lib/sourcesFilter";
-import type { SourceSummary } from "@/types/api";
+import type { CollectionSourceSummary } from "@/lib/collectionSources";
 
 function buildSources(
   count: number,
-  overrides: (i: number) => Partial<SourceSummary> = () => ({})
-): SourceSummary[] {
+  overrides: (i: number) => Partial<CollectionSourceSummary> = () => ({})
+): CollectionSourceSummary[] {
   return Array.from({ length: count }, (_, i) => ({
     id: `src-${i + 1}`,
     name: `Documento ${i + 1}`,
     type: "manual" as const,
     status: "completed" as const,
     chunk_count: i,
+    collection_id: "c1",
+    collection_name: "Tienda Nube",
     ...overrides(i),
   }));
 }
@@ -49,7 +51,6 @@ function buildSources(
 function renderSection(overrides: Partial<SourcesTableSectionProps> = {}) {
   const props: SourcesTableSectionProps = {
     sources: buildSources(10),
-    collectionName: "Tienda Nube",
     view: DEFAULT_SOURCES_VIEW,
     onViewChange: vi.fn(),
     page: 1,
@@ -78,7 +79,6 @@ function renderStatefulSection(
     return (
       <SourcesTableSection
         sources={rest.sources ?? buildSources(10)}
-        collectionName="Tienda Nube"
         view={view}
         onViewChange={(next) => {
           setView(next);
@@ -173,7 +173,6 @@ describe("SourcesTableSection — order of operations: filter -> sort -> paginat
     const asc = render(
       <SourcesTableSection
         sources={sources}
-        collectionName="Tienda Nube"
         view={{ ...DEFAULT_SOURCES_VIEW, sortKey: "name", sortDirection: "asc" }}
         onViewChange={vi.fn()}
         page={2}
@@ -188,7 +187,6 @@ describe("SourcesTableSection — order of operations: filter -> sort -> paginat
     render(
       <SourcesTableSection
         sources={sources}
-        collectionName="Tienda Nube"
         view={{ ...DEFAULT_SOURCES_VIEW, sortKey: "name", sortDirection: "desc" }}
         onViewChange={vi.fn()}
         page={2}
@@ -260,6 +258,28 @@ describe("SourcesTableSection — sorting wired through the header controls", ()
       expect(renderedNames()).toEqual(descending);
       mounted.unmount();
     }
+  });
+
+  it("test_sources_table_section_sorts_by_collection_in_both_directions", async () => {
+    // Fetch order is the order of the resolved set: "Tienda Nube" first, then
+    // "Legales", then "Archivo". Sorting by Colección MUST reorder by the visible
+    // collection NAME, and keep `name` ascending inside each collection in BOTH
+    // directions (the tie-break is never inverted).
+    const sources = [
+      { ...buildSources(1)[0], id: "1", name: "Zeta", collection_id: "c1", collection_name: "Tienda Nube" },
+      { ...buildSources(1)[0], id: "2", name: "Alfa", collection_id: "c1", collection_name: "Tienda Nube" },
+      { ...buildSources(1)[0], id: "3", name: "Mu", collection_id: "c2", collection_name: "Legales" },
+      { ...buildSources(1)[0], id: "4", name: "Beta", collection_id: "c3", collection_name: "Archivo" },
+    ];
+
+    renderStatefulSection({ sources, pageSize: 10 });
+    expect(renderedNames()).toEqual(["Zeta", "Alfa", "Mu", "Beta"]);
+
+    await clickSort("Colección");
+    expect(renderedNames()).toEqual(["Beta", "Mu", "Alfa", "Zeta"]);
+
+    await clickSort("Colección");
+    expect(renderedNames()).toEqual(["Alfa", "Zeta", "Mu", "Beta"]);
   });
 
   it("test_sources_table_section_keeps_null_formats_last_when_sorting_through_the_header", async () => {

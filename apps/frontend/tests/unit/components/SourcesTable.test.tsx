@@ -4,7 +4,7 @@
  * Figma migration ledger C.1 ("Gestion de fuentes - page"), NORMALIZED by
  * `sources-table-column-normalization-and-sorting` to one fact per column and
  * then given per-column sort and filter controls. Pure molecule: wraps the
- * table header (Documento/Formato/Proyecto/Fragmentos/Tipo/Estado/
+ * table header (Documento/Formato/Colección/Fragmentos/Tipo/Estado/
  * Sincronizacion — see SourceTableRow.tsx) around one `SourceTableRow` per
  * source, using the `components/ui/table` primitive.
  *
@@ -29,15 +29,17 @@ import userEvent from "@testing-library/user-event";
 import { SourcesTable, type SourcesTableProps } from "@/components/molecules/SourcesTable";
 import { DEFAULT_SOURCES_VIEW } from "@/lib/sourcesView";
 import type { SourceFilterOptions } from "@/lib/sourcesFilter";
-import type { SourceSummary } from "@/types/api";
+import type { CollectionSourceSummary } from "@/lib/collectionSources";
 
-function buildSource(overrides: Partial<SourceSummary> = {}): SourceSummary {
+function buildSource(overrides: Partial<CollectionSourceSummary> = {}): CollectionSourceSummary {
   return {
     id: "src-1",
     name: "Propuesta Comercial",
     type: "manual",
     status: "completed",
     chunk_count: 8,
+    collection_id: "c1",
+    collection_name: "Tienda Nube",
     ...overrides,
   };
 }
@@ -47,7 +49,6 @@ const NO_OPTIONS: SourceFilterOptions = { formats: [], types: [], statuses: [] }
 function tableProps(overrides: Partial<SourcesTableProps> = {}): SourcesTableProps {
   return {
     sources: [],
-    collectionName: "Tienda Nube",
     view: DEFAULT_SOURCES_VIEW,
     onViewChange: vi.fn(),
     filterOptions: NO_OPTIONS,
@@ -167,16 +168,32 @@ describe("SourcesTable — sort controls only where a sort means something", () 
     );
   });
 
-  it("test_sources_table_exposes_no_sort_control_on_project_sync_or_actions", () => {
+  it("test_sources_table_exposes_no_sort_control_on_sync_or_actions", () => {
     // Each exclusion has its own reason, documented at the column in
-    // SourcesTable.tsx: Proyecto is identical in every row (the endpoint is
-    // per-project), Sincronización is a Switch with no backing field, and
-    // Acciones is not data.
+    // SourcesTable.tsx: sorting by sync state is a need no requirement states,
+    // and Acciones is not data. (Colección used to be here too, while every row
+    // held the same collection; see the next test.)
     renderTable({ sources: [buildSource()], onRequestDelete: vi.fn() });
 
-    for (const label of ["Colección", "Sincronización", "Acciones"]) {
+    for (const label of ["Sincronización", "Acciones"]) {
       expect(within(headerCell(label)).queryByRole("button")).not.toBeInTheDocument();
     }
+  });
+
+  it("test_sources_table_collection_column_is_sortable", async () => {
+    // With several collections selected the column holds different values, so a
+    // sort control stops being a no-op (sources-management
+    // §orden-de-columna-solo-donde-ordenar-significa-algo).
+    const user = userEvent.setup();
+    const onViewChange = vi.fn();
+    renderTable({ sources: [buildSource()], onViewChange });
+
+    expect(headerCell("Colección")).toHaveAttribute("aria-sort", "none");
+    await user.click(within(headerCell("Colección")).getByRole("button"));
+
+    expect(onViewChange).toHaveBeenCalledWith(
+      expect.objectContaining({ sortKey: "collection", sortDirection: "asc" })
+    );
   });
 
   it("test_sources_table_sort_control_is_a_real_button_inside_the_th_not_a_click_handler_on_it", () => {
@@ -196,7 +213,7 @@ describe("SourcesTable — sort controls only where a sort means something", () 
     });
 
     expect(headerCell("Formato")).toHaveAttribute("aria-sort", "descending");
-    for (const label of ["Documento", "Fragmentos", "Tipo", "Estado"]) {
+    for (const label of ["Documento", "Colección", "Fragmentos", "Tipo", "Estado"]) {
       expect(headerCell(label)).toHaveAttribute("aria-sort", "none");
     }
 
@@ -211,7 +228,7 @@ describe("SourcesTable — sort controls only where a sort means something", () 
     // that merely is not active — the opposite of the truth.
     renderTable({ sources: [buildSource()], onRequestDelete: vi.fn() });
 
-    for (const label of ["Colección", "Sincronización", "Acciones"]) {
+    for (const label of ["Sincronización", "Acciones"]) {
       expect(headerCell(label)).not.toHaveAttribute("aria-sort");
     }
   });
@@ -239,7 +256,8 @@ describe("SourcesTable — per-column filters: closed sets get dropdowns", () =>
   it("test_sources_table_exposes_no_filter_control_on_fragmentos_or_proyecto", () => {
     // Fragmentos: sort only — a numeric range is two more inputs for a need
     // nobody stated, and sorting already answers "which are the biggest".
-    // Proyecto: a single value in every row.
+    // Colección: the toolbar's collection selector already filters that field —
+    // one control per field (un-solo-control-por-campo-filtrado).
     renderTable({ sources: [buildSource()] });
 
     expect(screen.queryByLabelText("Filtrar por Fragmentos")).not.toBeInTheDocument();
@@ -400,13 +418,22 @@ describe("SourcesTable — rows", () => {
     expect(screen.getByText("Doc C")).toBeInTheDocument();
   });
 
-  it("test_sources_table_passes_the_project_name_through_to_every_row", () => {
+  it("test_sources_table_renders_each_rows_own_collection_name", () => {
+    // Each row names ITS collection — not one caller-supplied name painted on
+    // every row, which is what the table did while it showed a single collection.
     renderTable({
-      sources: [buildSource({ id: "1" }), buildSource({ id: "2" })],
-      collectionName: "Mi Proyecto",
+      sources: [
+        buildSource({ id: "1", collection_id: "c1", collection_name: "Tienda Nube" }),
+        buildSource({ id: "2", collection_id: "c2", collection_name: "Otro Proyecto" }),
+        buildSource({ id: "3", collection_id: "c2", collection_name: "Otro Proyecto" }),
+      ],
     });
 
-    expect(screen.getAllByTitle("Mi Proyecto")).toHaveLength(2);
+    const rows = screen.getAllByTestId("source-table-row");
+    expect(within(rows[0]).getAllByRole("cell")[2]).toHaveTextContent("Tienda Nube");
+    expect(within(rows[1]).getAllByRole("cell")[2]).toHaveTextContent("Otro Proyecto");
+    expect(within(rows[2]).getAllByRole("cell")[2]).toHaveTextContent("Otro Proyecto");
+    expect(screen.getAllByTitle("Tienda Nube")).toHaveLength(1);
   });
 });
 

@@ -41,9 +41,10 @@ Strict TDD: written BEFORE ``list_events`` existed (RED -> GREEN).
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import sqlalchemy as sa
@@ -59,6 +60,7 @@ from mobeats_kb.infrastructure.persistence.postgres.drive_sync_repository import
 )
 from mobeats_kb.ports.drive_sync_event_log_port import (
     DriveSyncEvent,
+    DriveSyncEventRecord,
     DriveSyncRun,
     decode_cursor,
 )
@@ -239,7 +241,7 @@ async def test_keyset_page_boundary_neither_duplicates_nor_drops_rows_sharing_a_
     batch = [_event(collection, run_id, f"lote-{index}") for index in range(3)]
     await writer.emit(batch)
 
-    first = await reader.list_events(org_id=ORG, collection_id=collection, limit=2)
+    first = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=2)
     assert len(first.events) == 2, "the first page must honour the limit"
     assert first.next_cursor is not None, "there is a third row, so there is a continuation"
 
@@ -251,7 +253,7 @@ async def test_keyset_page_boundary_neither_duplicates_nor_drops_rows_sharing_a_
 
     second = await reader.list_events(
         org_id=ORG,
-        collection_id=collection,
+        collection_ids=[collection],
         limit=2,
         before=decode_cursor(first.next_cursor),
     )
@@ -282,9 +284,23 @@ async def test_the_page_boundary_holds_when_the_filter_changes_the_plan(
     The file filter is answered by the OTHER index,
     ``ix_drive_sync_file_events_file`` — ``(org_id, file_id, occurred_at DESC)``,
     with NO ``seq`` — so here the tie-break has to come from the query or from
-    nowhere. Dropping ``seq`` from the ``ORDER BY`` then duplicates one row and
-    loses another, which is exactly the defect D4 attributes to ``OFFSET`` and
-    exactly what nobody would notice in production.
+    nowhere. Dropping ``seq`` from BOTH ``ORDER BY`` -- the branch's and the
+    merge's (``_MERGE_SCOPE``) -- then duplicates one row and loses another,
+    which is exactly the defect D4 attributes to ``OFFSET`` and exactly what
+    nobody would notice in production.
+
+    Since the listing became one ``LATERAL`` branch per collection, this test
+    does NOT pin either half ALONE (measured, post-4R mutation): three tied
+    rows against a branch ``LIMIT`` of ``limit + 1 = 3`` means the branch hands
+    over all of them and never has to choose, so without the inner ``seq`` the
+    merge still reorders them; and without the outer ``seq`` the sort of three
+    rows the branch already delivered in ``seq`` order kept that order (by
+    accident, not by guarantee). Each
+    half is pinned by
+    ``test_the_branch_limit_cuts_inside_a_tie_and_the_walk_still_returns_each_row_once``
+    (inner and outer) and by
+    ``test_ties_across_collections_are_broken_by_seq_and_each_row_appears_once``
+    (outer).
     """
     run_id = str(uuid.uuid4())
     await writer.emit(
@@ -294,12 +310,14 @@ async def test_the_page_boundary_holds_when_the_filter_changes_the_plan(
         ]
     )
 
-    first = await reader.list_events(org_id=ORG, collection_id=collection, limit=2, file_id="mismo")
+    first = await reader.list_events(
+        org_id=ORG, collection_ids=[collection], limit=2, file_id="mismo"
+    )
     assert len(first.events) == 2
     assert first.next_cursor is not None
     second = await reader.list_events(
         org_id=ORG,
-        collection_id=collection,
+        collection_ids=[collection],
         limit=2,
         before=decode_cursor(first.next_cursor),
         file_id="mismo",
@@ -325,11 +343,11 @@ async def test_the_page_is_ordered_newest_first_across_the_boundary(
     run_id = str(uuid.uuid4())
     await writer.emit([_event(collection, run_id, f"orden-{index}") for index in range(3)])
 
-    first = await reader.list_events(org_id=ORG, collection_id=collection, limit=2)
+    first = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=2)
     assert first.next_cursor is not None
     second = await reader.list_events(
         org_id=ORG,
-        collection_id=collection,
+        collection_ids=[collection],
         limit=2,
         before=decode_cursor(first.next_cursor),
     )
@@ -353,7 +371,7 @@ async def test_a_page_that_exhausts_the_log_carries_no_cursor(
     run_id = str(uuid.uuid4())
     await writer.emit([_event(collection, run_id, "unico")])
 
-    page = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    page = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
     assert len(page.events) == 1
     assert page.next_cursor is None
 
@@ -385,7 +403,7 @@ async def test_the_listing_never_leaves_its_collection(
     await writer.emit([_event(collection, run_id, "propio")])
     await writer.emit([_event(other_id, run_id, "ajeno")])
 
-    page = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    page = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
     assert [event.file_id for event in page.events] == ["propio"]
 
 
@@ -433,7 +451,7 @@ async def test_event_log_order_does_not_follow_last_seen_at(
         # about the axis, not about the tie-break.
         await writer.emit([_event(collection, run_id, file_id)])
 
-    before = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    before = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
     assert [event.file_id for event in before.events] == ["nuevo", "medio", "viejo"]
 
     await state_repository.touch_file_state(ORG, DRIVE_ID, "viejo")
@@ -456,7 +474,7 @@ async def test_event_log_order_does_not_follow_last_seen_at(
         "with the forbidden ORDER BY still in place"
     )
 
-    after = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    after = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
     assert [event.file_id for event in after.events] == ["nuevo", "medio", "viejo"], (
         "the listing followed last_seen_at: the chronology it reports is not the one "
         "the events actually have"
@@ -492,18 +510,18 @@ async def test_drive_sync_events_can_be_filtered_by_file_id(
         )
 
     page = await reader.list_events(
-        org_id=ORG, collection_id=collection, limit=50, file_id="mirado"
+        org_id=ORG, collection_ids=[collection], limit=50, file_id="mirado"
     )
     assert [event.file_id for event in page.events] == ["mirado"] * 3
     assert [event.code for event in page.events] == ["suspended", "dispatched", "discovered_feed"]
 
     first = await reader.list_events(
-        org_id=ORG, collection_id=collection, limit=2, file_id="mirado"
+        org_id=ORG, collection_ids=[collection], limit=2, file_id="mirado"
     )
     assert first.next_cursor is not None
     second = await reader.list_events(
         org_id=ORG,
-        collection_id=collection,
+        collection_ids=[collection],
         limit=2,
         before=decode_cursor(first.next_cursor),
         file_id="mirado",
@@ -562,7 +580,7 @@ async def test_the_emitted_batch_and_its_run_summary_persist_under_the_real_role
         )
     )
 
-    page = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    page = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
     assert len(page.events) == 1
     event = page.events[0]
     assert event.code == "fetch_failed"
@@ -632,13 +650,13 @@ async def test_the_listing_can_read_the_events_that_have_no_collection(
         ]
     )
 
-    attributed = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    attributed = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
     assert [event.code for event in attributed.events] == ["dispatched"], (
         "el bucket sin coleccion no se mezcla con el de la coleccion"
     )
 
     orphans = await reader.list_events(
-        org_id=ORG, collection_id=collection, limit=50, unattributed=True
+        org_id=ORG, collection_ids=[collection], limit=50, unattributed=True
     )
     assert [event.code for event in orphans.events] == ["unattributed"], (
         "el evento sin coleccion tiene que ser legible por el listado de esa org"
@@ -701,7 +719,7 @@ async def test_the_unattributed_bucket_walks_the_index_and_never_sorts(
         pg_container.async_url(_APP_USER, _APP_PASSWORD), poolclass=sa.pool.NullPool
     )
     sql, parameters = _compose_listing(
-        collection_id=str(uuid.uuid4()), limit=51, file_id=None, before=None, unattributed=True
+        collection_ids=[str(uuid.uuid4())], limit=51, file_id=None, before=None, unattributed=True
     )
     async with app.begin() as conn:
         await conn.execute(
@@ -843,7 +861,7 @@ async def test_the_event_name_wins_over_the_current_state_name(
         ]
     )
 
-    page = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    page = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
 
     assert [event.file_name for event in page.events] == ["viejo.docx"]
     assert page.events[0].payload == {"file_name": "viejo.docx"}, "el payload no se reescribe"
@@ -901,7 +919,7 @@ async def test_an_old_event_without_a_name_falls_back_to_the_state_name_or_null(
     for file_id in (con_estado, sin_estado, ruta_vacia, None):
         await writer.emit([_unnamed(collection, run_id, file_id)])
 
-    page = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+    page = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
 
     names = {event.file_id: event.file_name for event in page.events}
     assert names == {con_estado: "plan.pdf", sin_estado: None, ruta_vacia: None, None: None}
@@ -946,7 +964,7 @@ async def test_state_names_are_read_in_one_query_per_page_within_the_org(
     await writer.emit([_unnamed(collection, run_id, huerfano)])
 
     with _StateQueryCounter(app_engine) as counter:
-        page = await reader.list_events(org_id=ORG, collection_id=collection, limit=50)
+        page = await reader.list_events(org_id=ORG, collection_ids=[collection], limit=50)
 
     assert len(page.events) == 3, "precondicion: los tres eventos estan en la pagina"
     assert len(counter.statements) == 1, counter.statements
@@ -960,8 +978,558 @@ async def test_state_names_are_read_in_one_query_per_page_within_the_org(
     await writer.emit([_event(collection, run_id, f"nombrado-{suffix}")])
     with _StateQueryCounter(app_engine) as counter:
         named_page = await reader.list_events(
-            org_id=ORG, collection_id=collection, limit=1, file_id=f"nombrado-{suffix}"
+            org_id=ORG, collection_ids=[collection], limit=1, file_id=f"nombrado-{suffix}"
         )
 
     assert [event.file_name for event in named_page.events] == [f"nombrado-{suffix}.docx"]
     assert counter.statements == [], "con todos los nombres presentes no se consulta el estado"
+
+
+# ---------------------------------------------------------------------------
+# bitacora-seleccion-multiple L2 — one keyset sequence over SEVERAL collections
+# ---------------------------------------------------------------------------
+#
+# spec `api-endpoints` §get-bitacora-de-sincronizacion-por-coleccion-paginada-por-keyset,
+# design D4. The page is ONE sequence ordered by the global `(occurred_at, seq)`
+# key over every collection asked for; `seq` is a single identity for the whole
+# table, so it breaks ties BETWEEN collections as well as within one.
+
+
+async def _new_collection(pg_container: PostgresEndpoint) -> str:
+    """Another collection of ``ORG``, private to the test that asks for it."""
+    collection_id = str(uuid.uuid4())
+    engine = create_async_engine(pg_container.owner_url(), poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG})
+        await conn.execute(
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
+            {"id": collection_id, "org": ORG, "n": f"Carpeta {collection_id[:8]}"},
+        )
+    await engine.dispose()
+    return collection_id
+
+
+async def _walk(
+    reader: PostgresDriveSyncEventLogRepository,
+    collection_ids: list[str],
+    *,
+    limit: int,
+    file_id: str | None = None,
+) -> list[DriveSyncEventRecord]:
+    """Every event of the selection, page by page, following ``next_cursor``."""
+    events: list[DriveSyncEventRecord] = []
+    before = None
+    for _ in range(100):
+        page = await reader.list_events(
+            org_id=ORG,
+            collection_ids=collection_ids,
+            limit=limit,
+            before=before,
+            file_id=file_id,
+        )
+        events.extend(page.events)
+        if page.next_cursor is None:
+            return events
+        before = decode_cursor(page.next_cursor)
+    raise AssertionError("the cursor never reached the end of the log")
+
+
+async def test_the_listing_merges_several_collections_into_one_keyset_sequence(
+    writer: PostgresDriveSyncEventLogRepository,
+    reader: PostgresDriveSyncEventLogRepository,
+    collection: str,
+    pg_container: PostgresEndpoint,
+) -> None:
+    """A and B interleaved in time come back as ONE sequence, each event once.
+
+    One ``emit`` per event, so every row carries its own instant: this test is
+    about the MERGE of the branches, the tie-break has its own below. Pages of
+    two make every boundary fall between collections at least once.
+    """
+    other = await _new_collection(pg_container)
+    run_id = str(uuid.uuid4())
+    emitted: list[str] = []
+    for index in range(3):
+        for owner, tag in ((collection, "a"), (other, "b")):
+            file_id = f"mezcla-{tag}{index}"
+            await writer.emit([_event(owner, run_id, file_id)])
+            emitted.append(file_id)
+
+    walked = await _walk(reader, [collection, other], limit=2)
+
+    assert [event.file_id for event in walked] == list(reversed(emitted)), walked
+    keys = [(event.occurred_at, event.seq) for event in walked]
+    assert keys == sorted(keys, reverse=True), keys
+    assert {event.collection_id for event in walked} == {collection, other}
+
+
+async def test_the_listing_never_returns_a_collection_that_was_not_asked_for(
+    writer: PostgresDriveSyncEventLogRepository,
+    reader: PostgresDriveSyncEventLogRepository,
+    collection: str,
+    pg_container: PostgresEndpoint,
+) -> None:
+    """C has events of the same org and the same instant, and none of them leaks.
+
+    The branch predicate is the ONLY thing scoping the collections — RLS scopes
+    the org, and C is the caller's own — so this is what kills a widened
+    predicate that the cross-tenant tests cannot see.
+    """
+    other, foreign = await _new_collection(pg_container), await _new_collection(pg_container)
+    run_id = str(uuid.uuid4())
+    await writer.emit(
+        [
+            _event(collection, run_id, "pedido-a"),
+            _event(foreign, run_id, "no-pedido"),
+            _event(other, run_id, "pedido-b"),
+        ]
+    )
+
+    page = await reader.list_events(org_id=ORG, collection_ids=[collection, other], limit=50)
+
+    assert sorted(event.file_id or "" for event in page.events) == ["pedido-a", "pedido-b"]
+    assert foreign not in {event.collection_id for event in page.events}
+
+
+async def test_ties_across_collections_are_broken_by_seq_and_each_row_appears_once(
+    writer: PostgresDriveSyncEventLogRepository,
+    reader: PostgresDriveSyncEventLogRepository,
+    collection: str,
+    pg_container: PostgresEndpoint,
+) -> None:
+    """A, B, A, B, A, B in ONE batch: one instant, three ties per branch, pages of two.
+
+    The limit is smaller than the ties of each branch on purpose, so the cursor
+    has to land INSIDE the instant, and inside a branch, more than once.
+
+    The walk runs twice. Unfiltered, each branch is answered by
+    ``ix_drive_sync_file_events_listing``, whose last key is ``seq DESC``, so
+    the tied rows come back in ``seq`` order even without asking — the same
+    accident ``test_the_page_boundary_holds_when_the_filter_changes_the_plan``
+    documents. Through the file filter each branch is answered by
+    ``ix_drive_sync_file_events_file``, which has NO ``seq``: there the inner
+    ``ORDER BY`` is the only thing ordering the ties.
+    """
+    other = await _new_collection(pg_container)
+    run_id = str(uuid.uuid4())
+    shared = f"empate-{collection[:8]}"
+    batch = [_event(owner, run_id, shared) for _ in range(3) for owner in (collection, other)]
+    await writer.emit(batch)
+
+    for file_id in (None, shared):
+        walked = await _walk(reader, [collection, other], limit=2, file_id=file_id)
+        assert len({event.occurred_at for event in walked}) == 1, (
+            "the batch did not share one instant, so this test proves nothing about ties"
+        )
+        ids = [event.id for event in walked]
+        assert len(ids) == 6, f"filter={file_id}: rows were lost or added: {len(ids)}"
+        assert len(set(ids)) == 6, f"filter={file_id}: a row came back twice"
+        sequences = [event.seq for event in walked]
+        assert all(a > b for a, b in zip(sequences, sequences[1:], strict=False)), (
+            f"filter={file_id}: seq is not strictly descending: {sequences}"
+        )
+        assert [event.collection_id for event in walked].count(collection) == 3
+
+
+async def test_the_branch_limit_cuts_inside_a_tie_and_the_walk_still_returns_each_row_once(
+    writer: PostgresDriveSyncEventLogRepository,
+    reader: PostgresDriveSyncEventLogRepository,
+    collection: str,
+    pg_container: PostgresEndpoint,
+) -> None:
+    """FIVE tied rows per branch against a branch ``LIMIT`` of three: the cut lands in the tie.
+
+    ``list_events`` asks every branch for ``limit + 1`` rows, so with pages of
+    two each branch stops after three. The neighbouring tie tests put at most
+    three tied rows in a branch -- exactly ``limit + 1`` -- so the branch
+    ``LIMIT`` never had to CHOOSE among tied rows, and the OUTER ``ORDER BY``
+    alone was enough to order what came back. Here it has to choose: which
+    three of the five tied rows a branch hands to the merge is decided by the
+    INNER ``ORDER BY`` and by nothing else. Without ``seq`` there, the file
+    filter's index (``ix_drive_sync_file_events_file``, no ``seq``) hands over
+    whichever three it meets first, the merge pages over those, and the
+    cursor then skips the tied rows the branch never offered -- rows lost,
+    with every page individually well ordered.
+
+    Both selections run, one branch and two, because the cut is per branch:
+    it is the same defect with N = 1.
+    """
+    other = await _new_collection(pg_container)
+    run_id = str(uuid.uuid4())
+    shared = f"corte-{collection[:8]}"
+    await writer.emit(
+        [_event(owner, run_id, shared) for _ in range(5) for owner in (collection, other)]
+    )
+
+    for selection in ([collection], [collection, other]):
+        for file_id in (None, shared):
+            walked = await _walk(reader, selection, limit=2, file_id=file_id)
+            assert len({event.occurred_at for event in walked}) == 1, (
+                "the batch did not share one instant, so this test proves nothing about ties"
+            )
+            ids = [event.id for event in walked]
+            expected = 5 * len(selection)
+            assert len(ids) == expected, (
+                f"selection={len(selection)} filter={file_id}: {len(ids)} rows, not {expected}"
+            )
+            assert len(set(ids)) == expected, (
+                f"selection={len(selection)} filter={file_id}: a row came back twice"
+            )
+            sequences = [event.seq for event in walked]
+            assert all(a > b for a, b in zip(sequences, sequences[1:], strict=False)), (
+                f"selection={len(selection)} filter={file_id}: seq not strictly descending: "
+                f"{sequences}"
+            )
+
+
+async def test_the_second_page_continues_the_first_across_collections(
+    writer: PostgresDriveSyncEventLogRepository,
+    reader: PostgresDriveSyncEventLogRepository,
+    collection: str,
+    pg_container: PostgresEndpoint,
+) -> None:
+    """Page 2 starts at the event that FOLLOWS the last one of page 1, globally.
+
+    Measured against one page that holds the whole selection: the two pages of
+    three MUST be its first six rows, in order. A branch that forgot the cursor
+    would restart its own history on page 2.
+    """
+    other = await _new_collection(pg_container)
+    run_id = str(uuid.uuid4())
+    for index in range(4):
+        await writer.emit([_event(collection, run_id, f"pagina-a{index}")])
+        await writer.emit([_event(other, run_id, f"pagina-b{index}")])
+
+    whole = await reader.list_events(org_id=ORG, collection_ids=[collection, other], limit=50)
+    first = await reader.list_events(org_id=ORG, collection_ids=[collection, other], limit=3)
+    assert first.next_cursor is not None
+    second = await reader.list_events(
+        org_id=ORG,
+        collection_ids=[collection, other],
+        limit=3,
+        before=decode_cursor(first.next_cursor),
+    )
+
+    expected = [event.id for event in whole.events[:6]]
+    assert [event.id for event in (*first.events, *second.events)] == expected
+    assert second.events[0].id == whole.events[3].id
+
+
+async def test_the_file_filter_spans_every_selected_collection(
+    writer: PostgresDriveSyncEventLogRepository,
+    reader: PostgresDriveSyncEventLogRepository,
+    collection: str,
+    pg_container: PostgresEndpoint,
+) -> None:
+    """The history of ONE file, with events in A and in B, comes back whole.
+
+    Paged too: a filter kept on page one and dropped on page two is invisible
+    to a single-page assertion.
+    """
+    other = await _new_collection(pg_container)
+    run_id = str(uuid.uuid4())
+    watched = f"mirado-{collection[:8]}"
+    history = ((collection, "discovered_feed"), (other, "dispatched"), (collection, "suspended"))
+    for owner, code in history:
+        await writer.emit(
+            [_event(owner, run_id, watched, code=code), _event(owner, run_id, "otro")]
+        )
+
+    walked = await _walk(reader, [collection, other], limit=2, file_id=watched)
+
+    assert [event.file_id for event in walked] == [watched] * 3
+    assert [event.code for event in walked] == ["suspended", "dispatched", "discovered_feed"]
+    assert {event.collection_id for event in walked} == {collection, other}
+
+
+async def test_the_unattributed_bucket_ignores_the_selection_it_authorizes(
+    writer: PostgresDriveSyncEventLogRepository,
+    reader: PostgresDriveSyncEventLogRepository,
+    collection: str,
+    pg_container: PostgresEndpoint,
+) -> None:
+    """With A and B selected, the bucket brings ONLY the events with no collection.
+
+    The bucket is org-wide (C2): the selection is its authorization scope, not
+    its predicate, so none of the events of A or B may appear in it.
+    """
+    other = await _new_collection(pg_container)
+    run_id = str(uuid.uuid4())
+    orphan = f"suelto-{run_id[:8]}"
+    await writer.emit(
+        [
+            _event(collection, run_id, "de-a"),
+            _event(other, run_id, "de-b"),
+            DriveSyncEvent(
+                org_id=ORG,
+                run_id=run_id,
+                code="unattributed",
+                severity="warning",
+                collection_id=None,
+                file_id=orphan,
+                payload={},
+            ),
+        ]
+    )
+
+    page = await reader.list_events(
+        org_id=ORG, collection_ids=[collection, other], limit=50, unattributed=True
+    )
+
+    assert page.events, "the bucket has at least the orphan this test wrote"
+    assert all(event.collection_id is None for event in page.events), page.events
+    assert orphan in {event.file_id for event in page.events}
+
+
+# ---------------------------------------------------------------------------
+# bitacora-seleccion-multiple L3 — the plan of the multi-collection listing
+# ---------------------------------------------------------------------------
+#
+# spec `api-endpoints` §get-bitacora-de-sincronizacion-por-coleccion-paginada-por-keyset,
+# scenarios "el plan recorre el indice por coleccion y no ordena la tabla" and
+# "con filtro por archivo, el plan tampoco barre la tabla"; design D4.
+#
+# MEASURED WITH ``EXPLAIN (ANALYZE, FORMAT JSON)``, on the very string
+# ``list_events`` executes, as ``mobeats_app`` under RLS. The assertions are
+# STRUCTURAL — node types, loops and rows — and never buffers or timings, which
+# move with the machine. ``ANALYZE`` (the executed plan, not the estimate) is
+# what makes the per-branch ``LIMIT`` observable: without it the query returns
+# the SAME rows, so no result-based test can tell the two apart.
+
+#: The collections of the plan org. Three, so "once per branch" cannot be
+#: satisfied by accident with one or two.
+_PLAN_BRANCHES = 3
+#: Rows per collection: enough that the planner has no reason to prefer a
+#: sequential scan of a small table — with a few hundred rows it would, and it
+#: would be right.
+_PLAN_ROWS_PER_BRANCH = 8000
+#: The page the API asks for is ``limit + 1`` (``list_events``).
+_PLAN_LIMIT = 51
+#: The file with history in the first two collections, for the filter variant.
+_PLAN_FILE = "historia-compartida"
+
+
+@pytest.fixture(scope="module")
+async def plan_selection(pg_container: PostgresEndpoint, seeded_org: str) -> tuple[str, list[str]]:
+    """An org of its own with ``_PLAN_BRANCHES`` collections and real volume.
+
+    Its own org so no other test of this module counts these rows, and a
+    module fixture so the volume is written once for the two plan tests.
+    """
+    assert seeded_org
+    plan_org = str(uuid.uuid4())
+    collection_ids = [str(uuid.uuid4()) for _ in range(_PLAN_BRANCHES)]
+    owner = create_async_engine(pg_container.owner_url(), poolclass=sa.pool.NullPool)
+    async with owner.begin() as conn:
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, 'org del plan multi')"),
+            {"id": plan_org},
+        )
+        for index, collection_id in enumerate(collection_ids):
+            await conn.execute(
+                sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
+                {"id": collection_id, "org": plan_org, "n": f"plan {index}"},
+            )
+            # 2000 distinct files per collection, so the file filter is selective.
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO drive_sync_file_events "
+                    "(org_id, run_id, collection_id, file_id, code, severity, occurred_at) "
+                    "SELECT CAST(:org AS uuid), gen_random_uuid(), CAST(:col AS uuid), "
+                    "'f' || (g % 2000), 'dispatched', 'info', "
+                    "now() - ((g * 3 + :offset) || ' seconds')::interval "
+                    "FROM generate_series(1, :rows) g"
+                ),
+                {
+                    "org": plan_org,
+                    "col": collection_id,
+                    "offset": index,
+                    "rows": _PLAN_ROWS_PER_BRANCH,
+                },
+            )
+        for collection_id in collection_ids[:2]:
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO drive_sync_file_events "
+                    "(org_id, run_id, collection_id, file_id, code, severity, occurred_at) "
+                    "SELECT CAST(:org AS uuid), gen_random_uuid(), CAST(:col AS uuid), "
+                    ":file, 'dispatched', 'info', now() - ((g * 7) || ' seconds')::interval "
+                    "FROM generate_series(1, 40) g"
+                ),
+                {"org": plan_org, "col": collection_id, "file": _PLAN_FILE},
+            )
+        await conn.execute(sa.text("ANALYZE drive_sync_file_events"))
+    await owner.dispose()
+    return plan_org, collection_ids
+
+
+async def _explain_analyze(
+    pg_container: PostgresEndpoint, org_id: str, sql: str, parameters: dict[str, object]
+) -> dict[str, object]:
+    """The executed plan of ``sql`` as the READING role, under the tenant GUC."""
+    app = create_async_engine(
+        pg_container.async_url(_APP_USER, _APP_PASSWORD), poolclass=sa.pool.NullPool
+    )
+    async with app.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+        )
+        raw = (
+            await conn.execute(sa.text(f"EXPLAIN (ANALYZE, FORMAT JSON) {sql}"), parameters)
+        ).scalar_one()
+    await app.dispose()
+    document = json.loads(raw) if isinstance(raw, str) else raw
+    plan: dict[str, object] = document[0]["Plan"]
+    return plan
+
+
+def _plan_nodes(
+    node: dict[str, Any], ancestors: tuple[str, ...] = ()
+) -> Iterator[tuple[dict[str, Any], tuple[str, ...]]]:
+    """Every node of the plan with the node types above it, root first."""
+    yield node, ancestors
+    for child in node.get("Plans", []):
+        yield from _plan_nodes(child, (*ancestors, node["Node Type"]))
+
+
+def _branch_limit(plan: dict[str, Any]) -> dict[str, Any]:
+    """The ``Limit`` INSIDE the ``LATERAL``: the one under the ``Nested Loop``."""
+    limits = [
+        node
+        for node, ancestors in _plan_nodes(plan)
+        if node["Node Type"] == "Limit" and "Nested Loop" in ancestors
+    ]
+    assert len(limits) == 1, f"expected one branch Limit, found {len(limits)}"
+    return limits[0]
+
+
+def _shape(node: dict[str, Any]) -> list[str]:
+    """The node types of a subtree, in plan order — its SHAPE, without numbers."""
+    return [found["Node Type"] for found, _ in _plan_nodes(node)]
+
+
+async def test_the_multi_collection_listing_walks_the_index_once_per_branch(
+    pg_container: PostgresEndpoint,
+    plan_selection: tuple[str, list[str]],
+) -> None:
+    """One index walk per collection, each stopped by its own ``LIMIT``.
+
+    - a ``Nested Loop`` driven by the ``Function Scan`` of ``unnest``;
+    - under it, a ``Limit`` executed ONCE PER COLLECTION (``Actual Loops``) that
+      returns at most ``limit + 1`` rows per loop, over an ``Index Scan`` of
+      ``ix_drive_sync_file_events_listing``;
+    - no ``Seq Scan`` anywhere, and ONE ``Sort``, above the ``Nested Loop``: it
+      orders N x (``limit`` + 1) rows, never the table.
+
+    This is the only test that sees the per-branch ``LIMIT``: removing it
+    returns exactly the same rows, and the branch ``Limit`` node disappears.
+    """
+    plan_org, collection_ids = plan_selection
+    sql, parameters = _compose_listing(
+        collection_ids=collection_ids,
+        limit=_PLAN_LIMIT,
+        unattributed=False,
+        file_id=None,
+        before=None,
+    )
+    plan = await _explain_analyze(pg_container, plan_org, sql, parameters)
+    nodes = list(_plan_nodes(plan))
+    rendered = json.dumps(plan, indent=1)
+
+    assert not [node for node, _ in nodes if node["Node Type"] == "Seq Scan"], rendered
+
+    loops = [node for node, _ in nodes if node["Node Type"] == "Nested Loop"]
+    assert len(loops) == 1, rendered
+    assert any(
+        child["Node Type"] == "Function Scan" and child.get("Function Name") == "unnest"
+        for child in loops[0]["Plans"]
+    ), rendered
+
+    branch = _branch_limit(plan)
+    assert branch["Actual Loops"] == _PLAN_BRANCHES, rendered
+    assert branch["Actual Rows"] <= _PLAN_LIMIT, rendered
+    scans = [node for node, _ in _plan_nodes(branch) if node["Node Type"] == "Index Scan"]
+    assert [scan["Index Name"] for scan in scans] == ["ix_drive_sync_file_events_listing"], rendered
+
+    sorts = [(node, ancestors) for node, ancestors in nodes if node["Node Type"] == "Sort"]
+    assert len(sorts) == 1, rendered
+    sort, _ = sorts[0]
+    assert "Nested Loop" in _shape(sort), "the only Sort must sit ABOVE the merge"
+    assert sort["Actual Rows"] <= _PLAN_BRANCHES * _PLAN_LIMIT, rendered
+
+
+async def test_the_multi_collection_file_filter_never_seq_scans(
+    pg_container: PostgresEndpoint,
+    plan_selection: tuple[str, list[str]],
+) -> None:
+    """With the file filter: no ``Seq Scan``, and each branch keeps its one-collection shape.
+
+    The filter is answered by ``ix_drive_sync_file_events_file``
+    ``(org_id, file_id, occurred_at DESC)``, not by the listing index (design V2).
+    The branch of the N-collection statement MUST have the same node types as
+    the branch of the one-collection statement: adding collections adds LOOPS,
+    never a different plan per branch.
+    """
+    plan_org, collection_ids = plan_selection
+    sql, parameters = _compose_listing(
+        collection_ids=collection_ids,
+        limit=_PLAN_LIMIT,
+        unattributed=False,
+        file_id=_PLAN_FILE,
+        before=None,
+    )
+    plan = await _explain_analyze(pg_container, plan_org, sql, parameters)
+    rendered = json.dumps(plan, indent=1)
+
+    assert not [node for node, _ in _plan_nodes(plan) if node["Node Type"] == "Seq Scan"], rendered
+    branch = _branch_limit(plan)
+    assert branch["Actual Loops"] == _PLAN_BRANCHES, rendered
+    index_names = {node["Index Name"] for node, _ in _plan_nodes(branch) if "Index Name" in node}
+    assert index_names == {"ix_drive_sync_file_events_file"}, rendered
+
+    single_sql, single_parameters = _compose_listing(
+        collection_ids=collection_ids[:1],
+        limit=_PLAN_LIMIT,
+        unattributed=False,
+        file_id=_PLAN_FILE,
+        before=None,
+    )
+    single = await _explain_analyze(pg_container, plan_org, single_sql, single_parameters)
+    assert _shape(branch) == _shape(_branch_limit(single)), (
+        f"multi:\n{rendered}\nsingle:\n{json.dumps(single, indent=1)}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# bitacora-seleccion-multiple L4 — the empty set is refused, never answered
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("unattributed", [False, True])
+async def test_an_empty_collection_set_is_refused_instead_of_answered_empty(
+    reader: PostgresDriveSyncEventLogRepository,
+    app_engine: AsyncEngine,
+    unattributed: bool,
+) -> None:
+    """``collection_ids=[]`` raises ``ValueError`` and sends NO statement.
+
+    An empty ``unnest`` is a valid query that returns zero rows, so without this
+    branch the adapter would answer a 200 that says "there are no events" — the
+    lie of an empty log. The bucket refuses it too: it is org-wide, but the
+    selection is still its authorization scope, and an empty scope authorizes
+    nothing. Deduplication is NOT here: it lives in one place, the service.
+    """
+    statements: list[str] = []
+
+    def _record(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        statements.append(statement)
+
+    sa.event.listen(app_engine.sync_engine, "before_cursor_execute", _record)
+    try:
+        with pytest.raises(ValueError, match="collection"):
+            await reader.list_events(
+                org_id=ORG, collection_ids=[], limit=50, unattributed=unattributed
+            )
+    finally:
+        sa.event.remove(app_engine.sync_engine, "before_cursor_execute", _record)
+    assert statements == [], statements

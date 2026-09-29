@@ -49,6 +49,7 @@ event (task 4.7).
 from __future__ import annotations
 
 import json
+import uuid
 from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
@@ -126,8 +127,39 @@ _SELECT_EVENTS = (
     "FROM drive_sync_file_events "
 )
 
-#: The ordinary scope: the events of ONE collection.
-_WHERE_COLLECTION = "WHERE collection_id = CAST(:collection_id AS uuid)"
+#: THE ORDINARY SCOPE: one branch PER COLLECTION of the set, merged into one
+#: keyset sequence (``bitacora-seleccion-multiple``, D4). The shape is
+#:
+#:     SELECT e.* FROM unnest(:ids) AS scope(scope_id)
+#:     CROSS JOIN LATERAL (<one collection, ORDER BY ... LIMIT>) AS e
+#:     ORDER BY e.occurred_at DESC, e.seq DESC LIMIT :limit
+#:
+#: and it is a correct merge because the global prefix before the cursor is
+#: the union of the per-branch prefixes: each branch contributes at most
+#: ``limit`` rows and the outer query keeps the first ``limit`` of the union.
+#: ``seq`` is ONE identity for the whole table, so ``(occurred_at, seq)`` is a
+#: total order ACROSS collections and needs no third tie-break.
+#:
+#: NEVER ``collection_id = ANY(:ids)``: that is one index range per id handed
+#: to a single scan, and the ``ORDER BY ... LIMIT`` above it then has to sort
+#: every matching row of every collection — the table, as it grows. The
+#: ``LATERAL`` keeps the per-collection walk of
+#: ``ix_drive_sync_file_events_listing`` that stops after ``limit`` rows, and
+#: the only sort left is of N x ``limit`` rows (measured, see the two
+#: ``EXPLAIN ANALYZE`` tests of the listing).
+#:
+#: ``scope_id`` and not ``collection_id``, so no reference inside the branch
+#: can be ambiguous between the scope and the table.
+_FROM_SCOPE = (
+    "SELECT e.* FROM unnest(CAST(:collection_ids AS uuid[])) AS scope(scope_id) "
+    "CROSS JOIN LATERAL ("
+)
+_WHERE_SCOPE = "WHERE collection_id = scope.scope_id"
+
+#: The outer half of the merge. ``seq`` is here for the same reason it is in
+#: every branch: two collections tie on the instant as easily as two rows of
+#: one batch do.
+_MERGE_SCOPE = ") AS e ORDER BY e.occurred_at DESC, e.seq DESC LIMIT :limit"
 
 #: THE BUCKET WITH NO COLLECTION, AND WHY IT IS A SEPARATE PREDICATE.
 #: Three of the 25 codes are emitted with a NULL ``collection_id`` because they
@@ -185,7 +217,7 @@ _SELECT_STATE_PATHS = sa.text(
 
 def _compose_listing(
     *,
-    collection_id: str,
+    collection_ids: Sequence[str],
     limit: int,
     unattributed: bool,
     file_id: str | None,
@@ -198,14 +230,36 @@ def _compose_listing(
     query is a mistake this cycle already made once: a page-boundary test passed
     because it asserted against the index and not against the statement.
 
-    ``collection_id`` is still bound when ``unattributed`` is true even though
-    that branch does not read it — the caller's scope decision travels
-    regardless, and a parameter that appears in the dict but not in the text is
-    ignored by the driver.
+    ``collection_ids`` becomes one ``LATERAL`` branch per collection (see
+    ``_FROM_SCOPE``); ``_AND_FILE`` and ``_AND_BEFORE`` go INSIDE every branch,
+    so each one walks its index straight to the boundary. The ids are bound as
+    ``uuid.UUID`` objects: asyncpg reads the type off ``CAST($n AS uuid[])``
+    and rejects a ``'{a,b}'`` literal (``retrieval_adapter._uuid_scope``).
+
+    With ``unattributed`` the statement is the bucket's own, WITHOUT
+    ``LATERAL``: it is org-wide and does not depend on the selection, which
+    stays the caller's authorization scope and is therefore not read here.
+
+    An EMPTY set raises in both modes, before any statement exists: an empty
+    ``unnest`` is a valid query that returns zero rows, so answering it would
+    be a 200 saying "there are no events". Deduplication is NOT done here; it
+    lives in one place, the authorization service.
     """
-    where = _WHERE_NO_COLLECTION if unattributed else _WHERE_COLLECTION
-    clauses = [_SELECT_EVENTS, where]
-    parameters: dict[str, Any] = {"collection_id": collection_id, "limit": limit}
+    if not collection_ids:
+        raise ValueError(
+            "the listing needs at least one collection: an empty set authorizes nothing"
+        )
+    if unattributed:
+        clauses = [_SELECT_EVENTS, _WHERE_NO_COLLECTION]
+        closing = _ORDER_BY_KEYSET
+        parameters: dict[str, Any] = {"limit": limit}
+    else:
+        clauses = [_FROM_SCOPE, _SELECT_EVENTS, _WHERE_SCOPE]
+        closing = _ORDER_BY_KEYSET + _MERGE_SCOPE
+        parameters = {
+            "collection_ids": [uuid.UUID(str(cid)) for cid in collection_ids],
+            "limit": limit,
+        }
     if file_id is not None:
         clauses.append(_AND_FILE)
         parameters["file_id"] = file_id
@@ -217,7 +271,7 @@ def _compose_listing(
         clauses.append(_AND_BEFORE)
         parameters["before_at"] = before.occurred_at
         parameters["before_seq"] = before.seq
-    clauses.append(_ORDER_BY_KEYSET)
+    clauses.append(closing)
     return "".join(clauses), parameters
 
 
@@ -367,7 +421,7 @@ class PostgresDriveSyncEventLogRepository(DriveSyncEventLogPort):
         self,
         *,
         org_id: str,
-        collection_id: str,
+        collection_ids: Sequence[str],
         limit: int,
         before: EventCursor | None = None,
         file_id: str | None = None,
@@ -383,17 +437,17 @@ class PostgresDriveSyncEventLogRepository(DriveSyncEventLogPort):
         "broken" for the reader.
 
         The org is scoped by RLS through the GUC, like every other statement in
-        this package; the collection is scoped by the ``WHERE``, and nothing
-        else scopes it, which is why it has a test of its own.
+        this package; the collections are scoped by the predicate of each
+        ``LATERAL`` branch, and nothing else scopes them, which is why that has
+        a test of its own.
 
-        ``unattributed`` swaps the collection predicate for ``IS NULL`` — see
+        ``unattributed`` swaps the branches for ``IS NULL`` — see
         ``_WHERE_NO_COLLECTION`` for why the two scopes do not share one query.
-        ``collection_id`` is still required in that mode: it is the caller's
-        RBAC scope, and the route it arrives on is collection-scoped precisely
-        so the guardrail over protected endpoints covers this one for free.
+        ``collection_ids`` is still required in that mode: it is the caller's
+        RBAC scope, authorized whole before this call.
         """
         statement, parameters = _compose_listing(
-            collection_id=collection_id,
+            collection_ids=collection_ids,
             limit=limit + 1,
             unattributed=unattributed,
             file_id=file_id,

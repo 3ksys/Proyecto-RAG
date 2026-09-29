@@ -251,7 +251,10 @@ def _call(client: TestClient, route: str, collection_id: str = _COLLECTION) -> A
     if route == "delete_source":
         return client.delete(f"{base}/sources/{uuid.uuid4()}", headers=_BEARER)
     if route == "drive_sync_events":
-        return client.get(f"{base}/drive-sync-events", headers=_BEARER)
+        # bitacora-seleccion-multiple D1: bare, the selection in the query.
+        return client.get(
+            "/drive-sync-events", params={"collection_id": collection_id}, headers=_BEARER
+        )
     raise AssertionError(route)
 
 
@@ -321,9 +324,10 @@ def test_the_admin_subject_is_refused_on_a_collection_outside_its_resolved_set(
 
 def test_the_unattributed_bucket_is_refused_to_a_member(make_client: Any) -> None:
     client, log, _queue = make_client(_MEMBER)
-    path = f"/collections/{_COLLECTION}/drive-sync-events"
-    with_bucket = client.get(path, params={"unattributed": "true"}, headers=_BEARER)
-    without_bucket = client.get(path, headers=_BEARER)
+    path = "/drive-sync-events"
+    selection = {"collection_id": _COLLECTION}
+    with_bucket = client.get(path, params={**selection, "unattributed": "true"}, headers=_BEARER)
+    without_bucket = client.get(path, params=selection, headers=_BEARER)
     assert with_bucket.status_code == 403, with_bucket.text
     assert without_bucket.status_code == 403, without_bucket.text
     assert log.reads == [], "the unattributed bucket reached the port for a Member"

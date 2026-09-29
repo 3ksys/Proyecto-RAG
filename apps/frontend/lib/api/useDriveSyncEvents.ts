@@ -1,7 +1,19 @@
 /**
  * useDriveSyncEvents — TanStack Query hook para
- * `GET /collections/{collectionId}/drive-sync-events`, la bitácora de
- * sincronización de Drive. Lectura pura, paginada por keyset.
+ * `GET /drive-sync-events?collection_id=a&collection_id=b`, la bitácora de
+ * sincronización de Drive de UNA SELECCIÓN de colecciones. Lectura pura,
+ * paginada por keyset, con una sola secuencia `(occurred_at, seq)` sobre toda la
+ * selección.
+ *
+ * LA SELECCIÓN VIAJA COMO LISTA EXPLÍCITA (design D3). "Todas" la resuelve la
+ * página contra las vinculadas antes de llegar acá; el servidor nunca interpreta
+ * un marcador. Los ids se ORDENAN para la URL y para la clave de caché, así que
+ * el mismo conjunto en otro orden es la misma consulta. `enabled` exige
+ * `0 < n ≤ 50`: vacía, el servidor contesta 403; por encima del tope, 422.
+ *
+ * SIN `placeholderData`. Con una clave nueva `data` vuelve a `undefined`, así que
+ * la página de la selección ANTERIOR nunca se pinta bajo la actual mientras la
+ * nueva viaja (`test_drive_sync_log_never_paints_the_page_of_a_previous_selection`).
  *
  * ESTE ES EL ÚNICO ARCHIVO DE LA PANTALLA QUE HABLA HTTP. `components/` y
  * `app/` tienen prohibido importar `lib/api/client`, incluso type-only
@@ -55,9 +67,19 @@ export const DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE = 50;
 /** Las opciones de tamaño de página. Todas por debajo del techo duro del endpoint. */
 export const DRIVE_SYNC_EVENTS_PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
 
+/**
+ * El tope del endpoint (`COLLECTION_IDS_MAX` del esquema), repetido acá con el
+ * mismo criterio que `DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE`: por encima, el
+ * servidor contesta 422, así que la query ni se habilita y la página lo dice.
+ */
+export const DRIVE_SYNC_EVENTS_MAX_COLLECTIONS = 50;
+
 export interface UseDriveSyncEventsArgs {
-  /** La colección activa. `null`/`undefined` deja la query deshabilitada. */
-  collectionId: string | null | undefined;
+  /**
+   * Los ids RESUELTOS de la selección. Vacía o con más de
+   * `DRIVE_SYNC_EVENTS_MAX_COLLECTIONS` deja la query deshabilitada.
+   */
+  collectionIds: readonly string[];
   /** Cursor OPACO de continuación; se manda tal cual en `before`. */
   cursor?: string | null;
   /** Filtro por identificador de archivo de Drive; lo resuelve el servidor. */
@@ -69,7 +91,9 @@ export interface UseDriveSyncEventsArgs {
    * pertenecer —`unattributed` (un archivo fuera de toda carpeta vinculada),
    * `cursor_held` y `budget_starved` (los dos por unidad de Drive)— y en SQL
    * una igualdad contra NULL NUNCA es verdadera: sin este parámetro el listado
-   * de la colección no puede devolver ninguno de los tres, jamás.
+   * de la selección no puede devolver ninguno de los tres, jamás. El bucket es
+   * de la organización y no depende de la selección, pero la selección igual se
+   * autoriza completa.
    *
    * Es un bucket APARTE y no un `OR` en el servidor por dos motivos medidos:
    * el `OR` resigna el índice del listado (1116 buffers contra 5) y pondría
@@ -87,7 +111,7 @@ export interface UseDriveSyncEventsArgs {
 export function driveSyncEventsQueryKey(args: UseDriveSyncEventsArgs) {
   return [
     "drive-sync-events",
-    args.collectionId,
+    sortedIds(args.collectionIds),
     args.cursor ?? null,
     args.fileId ?? null,
     args.limit ?? DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE,
@@ -95,20 +119,31 @@ export function driveSyncEventsQueryKey(args: UseDriveSyncEventsArgs) {
   ] as const;
 }
 
+/** El mismo conjunto en cualquier orden da la misma URL y la misma clave. */
+function sortedIds(ids: readonly string[]): string[] {
+  return [...ids].sort();
+}
+
+/** `0 < n ≤ 50`: la única forma de la selección que el servidor contesta con 200. */
+export function isRequestableSelection(ids: readonly string[]): boolean {
+  return ids.length > 0 && ids.length <= DRIVE_SYNC_EVENTS_MAX_COLLECTIONS;
+}
+
 function buildPath(args: UseDriveSyncEventsArgs): string {
   const params = new URLSearchParams();
+  for (const id of sortedIds(args.collectionIds)) params.append("collection_id", id);
   params.set("limit", String(args.limit ?? DEFAULT_DRIVE_SYNC_EVENTS_PAGE_SIZE));
   if (args.cursor) params.set("before", args.cursor);
   if (args.fileId) params.set("file_id", args.fileId);
   // Sólo cuando se pide: el default del endpoint ya es el listado de la
-  // colección, y un `unattributed=false` explícito sería una URL distinta para
+  // selección, y un `unattributed=false` explícito sería una URL distinta para
   // exactamente la misma consulta.
   if (args.unattributed) params.set("unattributed", "true");
-  return `/collections/${args.collectionId}/drive-sync-events?${params.toString()}`;
+  return `/drive-sync-events?${params.toString()}`;
 }
 
 /**
- * useDriveSyncEvents — una página keyset de la bitácora de una colección.
+ * useDriveSyncEvents — una página keyset de la bitácora de una selección.
  *
  * @returns el resultado de TanStack Query con `data: DriveSyncEventPage` y el
  * `refetch()` que el botón "Actualizar" de la pantalla dispara.
@@ -117,7 +152,7 @@ export function useDriveSyncEvents(args: UseDriveSyncEventsArgs) {
   return useQuery<DriveSyncEventPage, Error>({
     queryKey: driveSyncEventsQueryKey(args),
     queryFn: async () => apiClient<DriveSyncEventPage>(buildPath(args)),
-    enabled: !!args.collectionId,
+    enabled: isRequestableSelection(args.collectionIds),
     refetchInterval: DRIVE_SYNC_EVENTS_POLL_INTERVAL_MS,
     refetchOnWindowFocus: true,
   });

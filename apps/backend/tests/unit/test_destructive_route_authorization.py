@@ -206,8 +206,10 @@ def _authorization_demand(route: APIRoute) -> str | None:
       ``require_scope("X")`` protects it;
     - ``NO_CAPABILITY`` when one of those factories protects it with no
       permission;
-    - ``ADMIN_SUBJECT`` when ``require_admin_subject()`` protects it;
-    - ``None`` when NONE of the four authorization factories protects it.
+    - ``ADMIN_SUBJECT`` when ``require_admin_subject()`` or
+      ``require_admin_subject_many()`` protects it -- both demand the Admin
+      subject; the second over every id of a list;
+    - ``None`` when NONE of the five authorization factories protects it.
 
     The value is read out of the closure CELL (``permission`` is a free variable
     of ``_dep``) instead of re-invoking the factory and hoping two calls compare
@@ -222,7 +224,9 @@ def _authorization_demand(route: APIRoute) -> str | None:
         qn = getattr(call, "__qualname__", "")
         if not (isinstance(qn, str) and "_dep" in qn):
             continue
-        if qn.startswith("require_admin_subject."):
+        # Two prefixes, never a substring: "require_admin_subject_many." does
+        # not start with "require_admin_subject.", so each needs its own.
+        if qn.startswith(("require_admin_subject.", "require_admin_subject_many.")):
             return ADMIN_SUBJECT
         if qn.startswith(("require.", "require_org.", "require_scope.")):
             freevars = call.__code__.co_freevars
@@ -363,17 +367,26 @@ def test_every_destructive_route_declares_its_containment() -> None:
     )
 
 
-def test_the_guard_recognizes_all_four_authorization_factories() -> None:
+def test_the_guard_recognizes_all_five_authorization_factories() -> None:
     """spec Scenario: el clasificador reconoce las cuatro factories, incluida require_scope.
 
     This scenario exists because the defect it pins was live and silent in the
     WORSE direction: the stale classifier reported the ``require_scope`` routes
     as carrying "no authorization decision at all", which is what the guard
     treats as the gravest offense.
+
+    bitacora-seleccion-multiple added the FIFTH factory,
+    ``require_admin_subject_many()``. Its only route today is a ``GET``, so no
+    registered ``DELETE`` needs it; the fixture pins it anyway, because the
+    same stale-classifier defect would otherwise come back the day somebody
+    protects a ``DELETE`` with it. Its qualname does NOT start with
+    ``"require_admin_subject."`` -- it needs its own prefix, the same one
+    ``_is_protected`` uses in ``tests/unit/test_require_dependency.py``.
     """
     from mobeats_kb.api.dependencies.rbac import (
         require,
         require_admin_subject,
+        require_admin_subject_many,
         require_org,
         require_scope,
     )
@@ -408,19 +421,26 @@ def test_the_guard_recognizes_all_four_authorization_factories() -> None:
     ) -> dict[str, str]:
         return {"ok": "true"}
 
+    @fixture_app.delete("/fixture/require-admin-subject-many")
+    async def _by_require_admin_subject_many(
+        authorized: Any = Depends(require_admin_subject_many()),
+    ) -> dict[str, str]:
+        return {"ok": "true"}
+
     demands = {path: demand for _m, path, demand in destructive_routes_with_demand(fixture_app)}
     assert demands == {
         "/fixture/require/{thing_id}": "gestionar_fuentes_propias",
         "/fixture/require-org/{thing_id}": "crear_editar_desactivar_usuarios",
         "/fixture/require-admin-subject/{thing_id}": ADMIN_SUBJECT,
         "/fixture/require-scope/{thing_id}": "crear_proyectos",
+        "/fixture/require-admin-subject-many": ADMIN_SUBJECT,
     }, (
-        f"the classifier must name the demand of all FOUR authorization factories exactly -- "
+        f"the classifier must name the demand of all FIVE authorization factories exactly -- "
         f"require_scope() authorizes too, and resolves the AccessProfile against the database "
         f"before doing so; got {demands!r}"
     )
     assert None not in set(demands.values()), (
-        f"none of the four factories may read as 'no authorization decision'; got {demands!r}"
+        f"none of the five factories may read as 'no authorization decision'; got {demands!r}"
     )
 
 

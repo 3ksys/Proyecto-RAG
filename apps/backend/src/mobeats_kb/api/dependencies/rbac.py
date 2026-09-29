@@ -25,24 +25,34 @@ authorizes against an ADMIN named permission and never resolves a
 
 ``require_admin_subject()`` is the third form: collection-scoped like
 ``require()``, but it demands the ADMIN subject instead of a named permission.
-It protects EIGHT endpoints: the six routes of the sources and sync-log surfaces
+It protects SEVEN endpoints: the five routes of the sources surface
 (``api-endpoints §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin``)
 and the two of the declared, reversible hole (``POST /documents/generate``,
 ``POST /validate/test-case``) -- see ``RbacService.authorize_admin_subject``.
+The sync log left it for ``require_admin_subject_many()`` (below).
 
 ``require_scope(permission)`` (general-query-scope, PR3c unidad 3.4) is the
-FOURTH form, and the only one that hands the handler a VALUE rather than just
-``Claims``. Its axis is the query SCOPE -- one Area (its enabled folders) or
-General (every Area the subject reaches) -- which is 0..N collections, not the
-scalar one ``require()`` decides on. Like ``require_org()`` it MUST NOT resolve
+FOURTH form, and the first one that hands the handler a VALUE rather than just
+``Claims`` (``require_admin_subject_many()``, below, is the other). Its axis
+is the query SCOPE -- one Area (its enabled folders) or General (every Area
+the subject reaches) -- which is 0..N collections, not the scalar one
+``require()`` decides on. Like ``require_org()`` it MUST NOT resolve
 or demand a ``collection_id`` anywhere in the request::
 
     authorized: AuthorizedScope = Depends(require_scope())
 
+``require_admin_subject_many()`` (bitacora-seleccion-multiple, design D2) is the
+FIFTH form: ``require_admin_subject()`` applied to EVERY id of a query-string
+list, returning the authorized set (``AuthorizedCollections``) the same way
+``require_scope()`` does -- so TWO of the five hand the handler a value::
+
+    authorized: AuthorizedCollections = Depends(require_admin_subject_many())
+
 The generalized invariant this module now enforces: **every protected
-endpoint uses ``require()``, ``require_org()``, ``require_admin_subject()`` or
-``require_scope()``** -- ``tests/unit/test_require_dependency.py`` guards it.
-Las CUATRO son decisiones de autorizacion validas; lo que el guardrail prohibe
+endpoint uses ``require()``, ``require_org()``, ``require_admin_subject()``,
+``require_scope()`` or ``require_admin_subject_many()``** --
+``tests/unit/test_require_dependency.py`` guards it.
+Las CINCO son decisiones de autorizacion validas; lo que el guardrail prohibe
 es que un endpoint protegido no use NINGUNA.
 
 Design decisions (design §3, §7 S3):
@@ -290,20 +300,23 @@ def require(permission: str | None = None) -> Callable[..., Awaitable[Claims]]:
 class AuthorizedScope:
     """Lo que ``require_scope()`` entrega al handler: la identidad Y el conjunto.
 
-    POR QUE ESTA FACTORY DEVUELVE UN OBJETO Y LAS OTRAS TRES DEVUELVEN ``Claims``
-    -----------------------------------------------------------------------------
-    Las otras tres contestan si/no y el handler ya sabe sobre que coleccion
-    opera: viene en el path. Esta contesta si/no **y con que conjunto**, porque
-    un scope son de 0 a N colecciones que nadie escribio en la URL. Devolver
-    solo ``claims`` obligaria al handler a rearmar ese conjunto desde
-    ``profile.collection_ids``, y el comentario que vivia en
+    POR QUE ESTA FACTORY DEVUELVE UN OBJETO Y LAS DE SI/NO DEVUELVEN ``Claims``
+    ---------------------------------------------------------------------------
+    ``require()``, ``require_org()`` y ``require_admin_subject()`` contestan
+    si/no y el handler ya sabe sobre que coleccion opera: viene en el path.
+    (``require_admin_subject_many()`` es la otra que devuelve un objeto,
+    ``AuthorizedCollections``, por la misma razon que esta.) Esta contesta
+    si/no **y con que conjunto**, porque un scope son de 0 a N colecciones
+    que nadie escribio en la URL. Devolver solo ``claims`` obligaria al
+    handler a rearmar ese conjunto desde ``profile.collection_ids``, y el
+    comentario que vivia en
     ``api/routers/query.py`` ya advertia por que eso es exactamente lo que no
     hay que hacer: "seria autorizar por alcance en el handler, que es el eje que
     el design separa a proposito". Con el conjunto viniendo de la misma llamada
     que lo autorizo, esa divergencia no tiene donde ocurrir.
 
     Attributes:
-        claims: la identidad verificada, igual que devuelven las otras tres.
+        claims: la identidad verificada, igual que devuelven las de si/no.
         scope: el scope resuelto — un area concreta, o General.
         collection_ids: las colecciones que este request puede leer. Vacio
             significa 0 chunks, NUNCA "sin filtro".
@@ -427,7 +440,7 @@ def require_scope(permission: str | None = None) -> Callable[..., Awaitable[Auth
 
     La dependencia devuelta ``_dep``:
     1. Rechaza un ``claims.sub`` vacio — la MISMA guarda de borde de D6 que las
-       otras tres tienen, y por la misma razon (documentada largo en
+       otras cuatro tienen, y por la misma razon (documentada largo en
        ``require()``): una identidad falsy en el SQL produce un 404 sobre una
        conversacion propia o un 500 de ``WITH CHECK``, y ninguna de las dos
        respuestas es verdadera.
@@ -438,7 +451,7 @@ def require_scope(permission: str | None = None) -> Callable[..., Awaitable[Auth
        vacio MUST NOT colapsarse.
     4. Devuelve ``AuthorizedScope`` con el conjunto que se autorizo.
 
-    FAIL-CLOSED, misma postura que las otras tres: ninguna excepcion de la
+    FAIL-CLOSED, misma postura que las otras cuatro: ninguna excepcion de la
     cadena se traga.
 
     Args:
@@ -469,13 +482,14 @@ def require_scope(permission: str | None = None) -> Callable[..., Awaitable[Auth
 def require_admin_subject() -> Callable[..., Awaitable[Claims]]:
     """Dependency factory: coleccion en el conjunto resuelto **y** sujeto ADMIN.
 
-    LOS OCHO ENDPOINTS QUE LA USAN
-    ------------------------------
-    - Las SEIS rutas de las superficies de Gestion de fuentes y de
-      Sincronizacion (admin-acceso-completo-y-shell, design D2):
+    LOS SIETE ENDPOINTS QUE LA USAN
+    -------------------------------
+    - Las CINCO rutas de la superficie de Gestion de fuentes
+      (admin-acceso-completo-y-shell, design D2):
       ``GET``/``POST /collections/{id}/sources``, ``POST .../sources/upload``,
-      ``GET .../sources/formats``, ``DELETE .../sources/{id}`` y
-      ``GET .../drive-sync-events``. Las dos pantallas son solo del Admin por
+      ``GET .../sources/formats`` y ``DELETE .../sources/{id}``. La bitacora,
+      que tambien es solo del Admin, paso a ``require_admin_subject_many()``
+      (bitacora-seleccion-multiple D2). Las dos pantallas son solo del Admin por
       decision del usuario (``api-endpoints
       §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin``), y
       ``tests/unit/test_sources_routes_require_admin_subject.py`` lo fija sobre
@@ -487,13 +501,13 @@ def require_admin_subject() -> Callable[..., Awaitable[Claims]]:
 
     Es una TERCERA forma de decision de autorizacion, no un ``require()`` con un
     flag. Escrita asi, ``grep require_admin_subject`` devuelve exactamente esos
-    ocho endpoints: un booleano en la firma de ``require()`` los volveria
+    siete endpoints: un booleano en la firma de ``require()`` los volveria
     indistinguibles del resto en una auditoria.
 
     El guardrail generalizado (``tests/unit/test_require_dependency.py``) acepta
-    las CUATRO --``require()``, ``require_org()``, ``require_admin_subject()`` y
-    ``require_scope()``-- y sigue prohibiendo que un endpoint protegido no use
-    NINGUNA.
+    las CINCO --``require()``, ``require_org()``, ``require_admin_subject()``,
+    ``require_scope()`` y ``require_admin_subject_many()``-- y sigue prohibiendo
+    que un endpoint protegido no use NINGUNA.
 
     Returns:
         Una dependencia async de FastAPI que resuelve a ``Claims``.
@@ -515,6 +529,81 @@ def require_admin_subject() -> Callable[..., Awaitable[Claims]]:
             collection_id=str(CollectionId(collection_id)),
         )
         return claims
+
+    return _dep
+
+
+@dataclass(frozen=True)
+class AuthorizedCollections:
+    """Lo que ``require_admin_subject_many()`` entrega: la identidad Y el conjunto.
+
+    Mismo molde que ``AuthorizedScope``: con la decision y el conjunto saliendo
+    de la misma llamada, el handler no tiene como listar otro conjunto que el
+    autorizado (por ejemplo, la query cruda con sus repetidos).
+
+    Attributes:
+        claims: la identidad verificada.
+        collection_ids: las colecciones autorizadas, sin repetidos y en el orden
+            pedido. Nunca vacio: la lista vacia es 403.
+    """
+
+    claims: Claims
+    collection_ids: tuple[str, ...]
+
+
+def require_admin_subject_many() -> Callable[..., Awaitable[AuthorizedCollections]]:
+    """Dependency factory: CADA coleccion de la lista en el conjunto resuelto **y** sujeto ADMIN.
+
+    La QUINTA forma de decision de autorizacion (bitacora-seleccion-multiple,
+    design D2). La usa una ruta: ``GET /drive-sync-events?collection_id=a&collection_id=b``
+    (``api-endpoints §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin``).
+
+    POR QUE UNA FACTORY SEPARADA Y NO UN FLAG DE ``require_admin_subject()``
+    -------------------------------------------------------------------------
+    El mismo argumento que separa a las otras cuatro: con un booleano, la ruta
+    multi-coleccion quedaria indistinguible de las de una coleccion en una
+    auditoria. Asi, ``grep require_admin_subject_many`` devuelve exactamente la
+    suya, y el guardrail la reconoce por su propio prefijo de nombre
+    (``"require_admin_subject_many."``, que no se confunde con
+    ``"require_admin_subject."``).
+
+    LO QUE LEE, Y LO QUE NO
+    ------------------------
+    - La lista sale **solo** de ``request.query_params.getlist("collection_id")``:
+      ni del path ni del cuerpo. La ruta no tiene ``{collection_id}``, y leer el
+      cuerpo de un ``GET`` seria un segundo canal que nadie declara.
+    - **No** construye ``CollectionId``. ``CollectionId("")`` lanza ``ValueError``,
+      que la app responde 500; un ``collection_id=`` en blanco se rechaza por
+      pertenencia en el servicio, con el 403 generico.
+
+    ORDEN DE RESPUESTAS: 401 -> 403 -> 422
+    ---------------------------------------
+    FastAPI resuelve esta sub-dependencia ANTES de validar el modelo de query de
+    la ruta (ver la nota de orden del docstring del modulo), asi que la lista
+    vacia, un id en blanco o ajeno y un no Admin responden 403 antes de que el
+    tope de 50 ids, el ``limit`` o el cursor produzcan un 422. La forma del
+    request no se le revela a quien no esta autorizado.
+
+    Toda ruta que la use MUST declarar ``collection_id`` como parametro de query
+    requerido de tipo lista (``test_every_multi_collection_route_requires_a_collection_id_list``).
+
+    Returns:
+        Una dependencia async de FastAPI que resuelve a ``AuthorizedCollections``.
+    """
+
+    async def _dep(
+        request: Request,
+        claims: Claims = Depends(get_current_claims),
+        profile: AccessProfile = Depends(get_current_access_profile),
+        rbac: RbacService = Depends(get_rbac_service),
+    ) -> AuthorizedCollections:
+        if not claims.sub:
+            raise ForbiddenError("Forbidden")
+        collection_ids = rbac.authorize_admin_subject_many(
+            profile=profile,
+            collection_ids=request.query_params.getlist("collection_id"),
+        )
+        return AuthorizedCollections(claims=claims, collection_ids=collection_ids)
 
     return _dep
 
@@ -543,9 +632,9 @@ def require_org(permission: str) -> Callable[..., Awaitable[Claims]]:
     porque un administrador recien creado, sin ninguna carpeta concedida, tiene
     que poder entrar a la pantalla de usuarios.
 
-    Todo endpoint protegido de este cambio MUST usar ``require()``,
-    ``require_org()``, ``require_admin_subject()`` o ``require_scope()`` --
-    nunca ninguna (el guardrail generalizado,
+    Todo endpoint protegido MUST usar ``require()``, ``require_org()``,
+    ``require_admin_subject()``, ``require_scope()`` o
+    ``require_admin_subject_many()`` -- nunca ninguna (el guardrail generalizado,
     ``tests/unit/test_require_dependency.py``, lo asegura).
 
     La dependencia devuelta ``_dep``:

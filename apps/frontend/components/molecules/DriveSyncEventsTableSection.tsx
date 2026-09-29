@@ -37,7 +37,8 @@ import type { DriveSyncEvent } from "@/types/api";
 export interface DriveSyncEventsTableSectionProps {
   /** La página tal cual la devolvió el servidor. */
   events: DriveSyncEvent[];
-  collectionName: string;
+  /** Nombre por id de colección; ver `DriveSyncEventsTable`. */
+  collectionNames: Record<string, string>;
   fileFilter: string;
   onFileFilterChange: (value: string) => void;
   /** Viaja como `limit`; el esquema del endpoint tiene techo duro. */
@@ -61,7 +62,7 @@ const PAGER_BUTTON_CLASSES =
 
 export function DriveSyncEventsTableSection({
   events,
-  collectionName,
+  collectionNames,
   fileFilter,
   onFileFilterChange,
   pageSize,
@@ -102,7 +103,7 @@ export function DriveSyncEventsTableSection({
       </div>
       <DriveSyncEventsTable
         events={events}
-        collectionName={collectionName}
+        collectionNames={collectionNames}
         fileFilter={fileFilter}
         onFileFilterChange={onFileFilterChange}
       />

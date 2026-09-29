@@ -379,7 +379,7 @@ class FakeEventLog(DriveSyncEventLogPort):
         self,
         *,
         org_id: str,
-        collection_id: str,
+        collection_ids: Sequence[str],
         limit: int,
         before: Any = None,
         file_id: str | None = None,

@@ -10,7 +10,7 @@
  * LO QUE **NO** SE COPIÓ, Y POR QUÉ. `SourcesTable` tiene un `SortControl` —un
  * `<button>` real dentro del `<th>`— porque su pantalla ordena en el cliente
  * sobre el set completo. Acá el orden lo fija el índice keyset del servidor
- * (`occurred_at DESC, seq DESC`) y `GET /collections/{id}/drive-sync-events`
+ * (`occurred_at DESC, seq DESC`) y `GET /drive-sync-events`
  * **no acepta ningún parámetro de orden**: un botón de orden anunciaría una
  * capacidad que no existe, que es exactamente el criterio con el que las
  * columnas "Proyecto" y "Sincronización" de `SourcesTable` no llevan control.
@@ -73,8 +73,8 @@ const COLUMNS: EventColumnDef[] = [
   { label: "Momento", filter: "none", ariaSort: "descending", className: `w-[170px] ${LEFT_ALIGNED}` },
   // El único filtro que el servidor sabe resolver.
   { label: "Archivo", filter: "file", className: `w-[220px] ${LEFT_ALIGNED}` },
-  // Mismo valor en casi toda fila (el endpoint es por colección), salvo
-  // `unattributed`, que es justamente la excepción que hay que poder ver.
+  // Con varias colecciones seleccionadas, es lo único que dice de cuál viene cada
+  // fila; y `unattributed` (evento sin colección) es la excepción que hay que poder ver.
   { label: "Colección", filter: "none", className: `w-[180px] ${LEFT_ALIGNED}` },
   { label: "Evento", filter: "none", className: LEFT_ALIGNED },
   { label: "Severidad", filter: "none", className: `w-[130px] ${LEFT_ALIGNED}` },
@@ -161,8 +161,13 @@ function formatPayload(payload: Record<string, unknown>): string {
 export interface DriveSyncEventsTableProps {
   /** La página que devolvió el servidor, en su orden. Este componente no reordena. */
   events: DriveSyncEvent[];
-  /** El nombre de la colección activa — el endpoint ya está scopeado a ella. */
-  collectionName: string;
+  /**
+   * Nombre por id de colección, armado con TODO el conjunto resuelto y no sólo
+   * con las vinculadas: una colección que se desvincula con la página abierta
+   * no pierde su nombre. Un id que no está en el mapa se muestra como id, con el
+   * mismo criterio que `nameOf` de `CollectionMultiSelector` (D6).
+   */
+  collectionNames: Record<string, string>;
   /** Valor actual del filtro por archivo; lo resuelve el servidor. */
   fileFilter: string;
   onFileFilterChange: (value: string) => void;
@@ -170,7 +175,7 @@ export interface DriveSyncEventsTableProps {
 
 export function DriveSyncEventsTable({
   events,
-  collectionName,
+  collectionNames,
   fileFilter,
   onFileFilterChange,
 }: DriveSyncEventsTableProps) {
@@ -255,11 +260,13 @@ export function DriveSyncEventsTable({
                   {/*
                     `collection_id: null` significa UNA cosa: el archivo no cae
                     bajo ninguna carpeta vinculada (`unattributed`). Pintar ahí
-                    el nombre de la colección activa afirmaría lo contrario.
+                    el nombre de alguna colección afirmaría lo contrario. Con
+                    una colección, la fila nombra LA SUYA: la selección puede
+                    tener varias.
                   */}
                   {event.collection_id === null
                     ? "Fuera de toda carpeta vinculada"
-                    : collectionName}
+                    : (collectionNames[event.collection_id] ?? event.collection_id)}
                 </td>
                 <td className="px-4 py-4 text-left text-sm text-foreground">
                   {EVENT_COPY[event.code]}

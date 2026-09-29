@@ -21,22 +21,23 @@ import type { SourceColumnFilters } from "@/lib/sourcesFilter";
 import type { SourceSortKey, SortDirection } from "@/lib/sourcesSort";
 
 /**
- * The columns that expose a sort control — exactly the five that carry
+ * The columns that expose a sort control — exactly the six that carry
  * orderable data. Each exclusion is a decision, not an omission:
  *
- *   Proyecto       — `GET /collections/{collection_id}/sources` is scoped to ONE
- *                    project by path, so every row shows the same value. A
- *                    sort control here is a no-op that advertises capability
- *                    it does not have.
- *   Sincronización — a Switch with no backing field anywhere in the backend
- *                    (`sources.py` has exactly 5 routes, none of them a
- *                    sync/resync). Sorting rows by a control that has no state
- *                    is sorting by nothing.
+ *   Sincronización — it has a backing field now (`sync_status`), but no
+ *                    requirement asks to order sources by sync state, so a
+ *                    control would be invented behaviour. Scope, not a lack
+ *                    of data.
  *   Acciones       — not data.
+ *
+ * `collection` joined with selector-multiple-de-colecciones: `/sources` now
+ * unions several collections, so the "Colección" column stopped holding the
+ * same value in every row.
  */
 export const SORTABLE_SOURCE_COLUMNS: readonly SourceSortKey[] = [
   "name",
   "format_label",
+  "collection",
   "chunk_count",
   "type",
   "status",

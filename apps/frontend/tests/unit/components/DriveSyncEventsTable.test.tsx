@@ -49,11 +49,15 @@ function buildEvent(overrides: Partial<DriveSyncEvent> = {}): DriveSyncEvent {
 
 const NOOP = () => {};
 
-function renderTable(events: DriveSyncEvent[], onFileFilterChange = NOOP) {
+function renderTable(
+  events: DriveSyncEvent[],
+  onFileFilterChange = NOOP,
+  collectionNames: Record<string, string> = { "col-1": "Tienda Nube" }
+) {
   return render(
     <DriveSyncEventsTable
       events={events}
-      collectionName="Tienda Nube"
+      collectionNames={collectionNames}
       fileFilter=""
       onFileFilterChange={onFileFilterChange}
     />
@@ -134,6 +138,29 @@ describe("DriveSyncEventsTable — el log muestra la historia entera", () => {
     // Without a name the ID is the only text, exactly as before.
     const unnamed = within(rows[1]).getAllByRole("cell");
     expect(unnamed[1].textContent).toBe("drive-file-7");
+  });
+
+  it("test_drive_sync_log_collection_column_names_each_rows_own_collection", () => {
+    // Con varias colecciones elegidas la columna deja de ser una constante: cada
+    // fila nombra LA SUYA (D6). Y un id sin nombre conocido cae al id, nunca a
+    // un vacío ni al nombre de otra fila.
+    renderTable(
+      [
+        buildEvent({ id: "ev-a", seq: 3, collection_id: "col-a" }),
+        buildEvent({ id: "ev-b", seq: 2, collection_id: "col-b" }),
+        buildEvent({ id: "ev-c", seq: 1, collection_id: "col-c" }),
+      ],
+      NOOP,
+      { "col-a": "Tienda Nube", "col-b": "Manuales" }
+    );
+
+    const rows = screen.getAllByTestId("drive-sync-event-row");
+    expect(rows).toHaveLength(3);
+    // Column order is fixed by `COLUMNS`: 2 = Colección.
+    const collectionCell = (row: HTMLElement) => within(row).getAllByRole("cell")[2];
+    expect(collectionCell(rows[0]).textContent).toBe("Tienda Nube");
+    expect(collectionCell(rows[1]).textContent).toBe("Manuales");
+    expect(collectionCell(rows[2]).textContent).toBe("col-c");
   });
 
   it("test_drive_sync_log_marks_an_unattributed_event_as_outside_every_linked_folder", () => {

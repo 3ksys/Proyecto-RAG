@@ -100,7 +100,7 @@ def test_drive_sync_events_query_defaults_to_the_configured_page_size() -> None:
     from mobeats_kb.api.settings import Settings
 
     assert PAGE_SIZE_DEFAULT == Settings.model_fields["drive_sync_event_page_size"].default
-    assert DriveSyncEventsQuery().limit == PAGE_SIZE_DEFAULT
+    assert DriveSyncEventsQuery(collection_id=[_COLLECTION_ID]).limit == PAGE_SIZE_DEFAULT
 
 
 def test_drive_sync_events_query_rejects_a_page_over_the_ceiling() -> None:
@@ -118,12 +118,13 @@ def test_drive_sync_events_query_rejects_a_page_over_the_ceiling() -> None:
 
     assert PAGE_SIZE_MAX == Settings.model_fields["drive_sync_event_page_max"].default
 
-    DriveSyncEventsQuery(limit=PAGE_SIZE_MAX)  # the ceiling itself is legal
+    selection = [_COLLECTION_ID]  # required since bitacora-seleccion-multiple (D3)
+    DriveSyncEventsQuery(collection_id=selection, limit=PAGE_SIZE_MAX)  # the ceiling is legal
 
     with pytest.raises(ValidationError):
-        DriveSyncEventsQuery(limit=PAGE_SIZE_MAX + 1)
+        DriveSyncEventsQuery(collection_id=selection, limit=PAGE_SIZE_MAX + 1)
     with pytest.raises(ValidationError):
-        DriveSyncEventsQuery(limit=0)
+        DriveSyncEventsQuery(collection_id=selection, limit=0)
 
 
 def test_drive_sync_event_severity_is_the_literal_the_service_owns() -> None:
@@ -165,7 +166,7 @@ class _RecordingEventLog(DriveSyncEventLogPort):
         self,
         *,
         org_id: str,
-        collection_id: str,
+        collection_ids: Sequence[str],
         limit: int,
         before: EventCursor | None = None,
         file_id: str | None = None,
@@ -174,7 +175,7 @@ class _RecordingEventLog(DriveSyncEventLogPort):
         self.calls.append(
             {
                 "org_id": org_id,
-                "collection_id": collection_id,
+                "collection_ids": tuple(collection_ids),
                 "limit": limit,
                 "before": before,
                 "file_id": file_id,
@@ -227,9 +228,11 @@ def _cleanup() -> None:
     app.dependency_overrides.clear()
 
 
-def _url(**query: Any) -> str:
-    suffix = "&".join(f"{k}={v}" for k, v in query.items())
-    base = f"/collections/{_COLLECTION_ID}/drive-sync-events"
+def _url(*, collection_ids: Sequence[str] = (_COLLECTION_ID,), **query: Any) -> str:
+    """``GET /drive-sync-events`` with the selection as a REPEATED query parameter."""
+    pairs = [("collection_id", c) for c in collection_ids] + list(query.items())
+    suffix = "&".join(f"{k}={v}" for k, v in pairs)
+    base = "/drive-sync-events"
     return f"{base}?{suffix}" if suffix else base
 
 
@@ -273,7 +276,7 @@ def test_drive_sync_events_default_page_size_reaches_the_port() -> None:
         assert response.status_code == 200, response.text
         assert log.calls[-1]["limit"] == PAGE_SIZE_DEFAULT
         assert log.calls[-1]["org_id"] == _ORG_ID
-        assert log.calls[-1]["collection_id"] == _COLLECTION_ID
+        assert log.calls[-1]["collection_ids"] == (_COLLECTION_ID,)
     finally:
         _cleanup()
 
@@ -440,31 +443,82 @@ def test_drive_sync_events_never_leak_credential_config() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_the_listing_route_is_collection_scoped_and_not_bare() -> None:
-    """D12: collection-scoped and NOT bare, guarded by ``require()``.
+def test_the_listing_route_is_bare_get_only_and_the_scoped_route_is_gone() -> None:
+    """bitacora-seleccion-multiple D1: ONE route, bare, read-only.
 
-    The condition the repo documents for
-    ``test_no_protected_endpoint_allows_optional_project_id`` to cover a route
-    for free is that ``{collection_id}`` is in its path. Asserted here
-    independently so a future refactor that flattened the route would go red
-    where the change is, not only in the guardrail file.
+    ``/drive-sync-events`` exists with ``GET`` only (the log is written by the
+    engine, never by the API: D10), and the collection-scoped route it replaces
+    is NOT registered any more. Two routes for the same read would be two ways
+    of authorizing it, and the retired one would keep answering an old bundle
+    that nothing tests.
     """
     from fastapi.routing import APIRoute
 
     from mobeats_kb.api.main import app
 
-    route = next(
-        (
-            r
-            for r in app.routes
-            if isinstance(r, APIRoute)
-            and r.path == "/collections/{collection_id}/drive-sync-events"
-            and "GET" in r.methods
-        ),
-        None,
-    )
+    api_routes = [r for r in app.routes if isinstance(r, APIRoute)]
+    route = next((r for r in api_routes if r.path == "/drive-sync-events"), None)
     assert route is not None, "the listing route is not registered in api/main.py"
     assert route.methods == {"GET"}, "the log is read-only over HTTP (D10)"
+
+    retired = [
+        r.path for r in api_routes if r.path == "/collections/{collection_id}/drive-sync-events"
+    ]
+    assert retired == [], "the collection-scoped route MUST NOT stay registered (D1)"
+
+
+# ---------------------------------------------------------------------------
+# bitacora-seleccion-multiple D3 -- the ceiling of 50 ids, AFTER authorization
+# ---------------------------------------------------------------------------
+
+
+def test_more_than_fifty_collection_ids_return_422_and_fifty_are_accepted() -> None:
+    """spec api-endpoints, scenario "mas de 50 ids es 422, y 50 pasan".
+
+    The ids are 51 and 50 repetitions of ONE authorized collection: the ceiling
+    counts what the caller SENT, not what survives deduplication, and every
+    repetition is in the caller's set so the red is the ceiling and not the gate.
+    """
+    log = _RecordingEventLog(_page(_record()))
+    client = _make_client(log)
+    try:
+        refused = client.get(_url(collection_ids=[_COLLECTION_ID] * 51), headers=_BEARER)
+        assert refused.status_code == 422, refused.text
+        assert "collection_id" in refused.text
+        assert log.calls == [], "the listing MUST NOT run above the ceiling"
+
+        accepted = client.get(_url(collection_ids=[_COLLECTION_ID] * 50), headers=_BEARER)
+        assert accepted.status_code == 200, accepted.text
+        # The handler lists the AUTHORIZED set, deduplicated -- not the raw query.
+        assert log.calls[-1]["collection_ids"] == (_COLLECTION_ID,)
+    finally:
+        _cleanup()
+
+
+def test_the_authorization_is_decided_before_the_query_is_validated() -> None:
+    """spec api-endpoints, scenario "la autorizacion se decide antes que la forma de la query".
+
+    401 -> 403 -> 422. An empty selection with a ``limit`` out of range is 403,
+    and so is a foreign id repeated past the ceiling: the shape of a request is
+    not revealed to a caller who may not make it. The control request at the
+    end is the same malformed ``limit`` with an AUTHORIZED selection, which is
+    422 -- so the 403s above are the gate and not some other refusal.
+    """
+    log = _RecordingEventLog(_page(_record()))
+    client = _make_client(log)
+    try:
+        empty = client.get(_url(collection_ids=(), limit=PAGE_SIZE_MAX + 1), headers=_BEARER)
+        assert empty.status_code == 403, empty.text
+
+        foreign = str(uuid.uuid4())
+        over = client.get(_url(collection_ids=[foreign] * 51), headers=_BEARER)
+        assert over.status_code == 403, over.text
+
+        authorized = client.get(_url(limit=PAGE_SIZE_MAX + 1), headers=_BEARER)
+        assert authorized.status_code == 422, authorized.text
+        assert log.calls == []
+    finally:
+        _cleanup()
 
 
 # ---------------------------------------------------------------------------
@@ -491,10 +545,9 @@ def test_the_unattributed_bucket_reaches_the_port_and_is_off_by_default() -> Non
         response = client.get(_url(unattributed="true"), headers=_BEARER)
         assert response.status_code == 200, response.text
         assert log.calls[-1]["unattributed"] is True
-        # La coleccion del path SIGUE viajando: es el alcance de autorizacion,
-        # y es la condicion bajo la cual el guardrail de endpoints protegidos
-        # cubre esta ruta.
-        assert log.calls[-1]["collection_id"] == _COLLECTION_ID
+        # La seleccion SIGUE viajando: es el alcance de autorizacion, aunque
+        # la consulta del bucket no la lea.
+        assert log.calls[-1]["collection_ids"] == (_COLLECTION_ID,)
     finally:
         _cleanup()
 

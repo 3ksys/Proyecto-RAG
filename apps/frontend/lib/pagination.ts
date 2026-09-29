@@ -13,7 +13,7 @@
  * unit 7.3): it is about the SOURCES router and nothing else. It must not be
  * read as "this repo paginates nowhere on the server", which is what it used
  * to suggest and which is now false:
- * `GET /collections/{collection_id}/drive-sync-events`
+ * `GET /drive-sync-events?collection_id=…`
  * (`apps/backend/.../api/routers/drive_sync_events.py`) IS server-paginated —
  * by KEYSET, with an opaque cursor and a hard page-size ceiling — and its
  * screen deliberately does NOT reuse this module, because the server does the

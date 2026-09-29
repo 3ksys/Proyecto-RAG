@@ -1232,7 +1232,7 @@ export interface ListPersonalProjectsResponse {
 }
 
 // ---------------------------------------------------------------------------
-// GET /collections/{collection_id}/drive-sync-events — la bitacora de sync
+// GET /drive-sync-events?collection_id=… — la bitacora de sync
 // ---------------------------------------------------------------------------
 
 /**
