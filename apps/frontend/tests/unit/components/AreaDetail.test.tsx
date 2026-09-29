@@ -203,6 +203,58 @@ describe("AreaDetail — real per-folder link state (A-FE.8)", () => {
     expect(screen.getByRole("heading", { name: "Editar carpeta" })).toBeInTheDocument();
     expect(screen.getByDisplayValue("https://drive.google.com/drive/folders/tech-confidencial")).toBeInTheDocument();
   });
+
+  // vincular-carpeta-mensaje-de-duplicado: antes cualquier error decía
+  // "Intentá de nuevo", y reintentar un duplicado nunca funciona.
+  it("test_area_detail_link_folder_duplicate_names_where_the_drive_folder_is_linked", async () => {
+    const user = userEvent.setup();
+    const type = "https://mobeats.io/problems/drive-folder-already-linked";
+    setupMocks({
+      linkFolderMutate: vi.fn().mockRejectedValue(
+        Object.assign(new Error("HTTP 409: That Drive folder is already linked"), {
+          status: 409,
+          type,
+          problem: { type, linked_area_name: "Ventas", linked_sensitivity: "confidencial" },
+        })
+      ),
+    });
+    render(<AreaDetail areaId="a-tech" />);
+
+    const cards = screen.getAllByTestId("area-folder-card");
+    await user.click(within(cards[1]).getByRole("button"));
+    const dialog = screen.getByRole("dialog");
+    await user.type(
+      within(dialog).getByLabelText("Enlace de Drive"),
+      "https://drive.google.com/drive/folders/la-compartida"
+    );
+    await user.click(within(dialog).getByTestId("link-folder-modal-submit-btn"));
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Esa carpeta de Drive ya está vinculada a Ventas — Confidencial. " +
+        "Una carpeta de Drive solo puede estar vinculada una vez: usá otra carpeta."
+    );
+    expect(alert).not.toHaveTextContent(/intentá de nuevo/i);
+  });
+
+  it("test_area_detail_link_folder_other_errors_keep_the_generic_message", async () => {
+    const user = userEvent.setup();
+    setupMocks({
+      linkFolderMutate: vi.fn().mockRejectedValue(
+        Object.assign(new Error("HTTP 503: unavailable"), { status: 503, type: "about:blank" })
+      ),
+    });
+    render(<AreaDetail areaId="a-tech" />);
+
+    const cards = screen.getAllByTestId("area-folder-card");
+    await user.click(within(cards[1]).getByRole("button"));
+    const dialog = screen.getByRole("dialog");
+    await user.type(within(dialog).getByLabelText("Enlace de Drive"), "https://drive.google.com/x");
+    await user.click(within(dialog).getByTestId("link-folder-modal-submit-btn"));
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("No se pudo vincular la carpeta. Intentá de nuevo.");
+  });
 });
 
 describe("AreaDetail — loading and not-found states", () => {

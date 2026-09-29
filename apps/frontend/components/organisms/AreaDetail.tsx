@@ -46,6 +46,7 @@ import { useAreaDetail } from "@/lib/api/useAreaDetail";
 import { useCreateSubarea } from "@/lib/api/useCreateSubarea";
 import { useDeleteArea } from "@/lib/api/useDeleteArea";
 import { useLinkFolder } from "@/lib/api/useLinkFolder";
+import { folderLinkErrorMessage } from "@/lib/areas/folderLinkErrors";
 import { useCan } from "@/lib/auth/useCan";
 import { areaDeleteErrorMessage } from "@/lib/areas/areaDeleteErrors";
 import { Spinner } from "@/components/atoms/Spinner";
@@ -103,8 +104,8 @@ export function AreaDetail({ areaId }: AreaDetailProps) {
   async function handleLinkFolder(input: { areaId: string; sensitivity: string; driveLink: string }) {
     try {
       await linkFolderMutation.mutateAsync(input);
-    } catch {
-      throw new Error("No se pudo vincular la carpeta. Intentá de nuevo.");
+    } catch (err) {
+      throw new Error(folderLinkErrorMessage(err));
     }
   }
 
