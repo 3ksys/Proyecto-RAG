@@ -52,6 +52,11 @@ import uuid
 
 import asyncpg
 
+from mobeats_kb.api.logging_config import configure_logging
+from mobeats_kb.application.services.admin_role_audit import (
+    log_admin_role_change,
+    revocation_floor,
+)
 from mobeats_kb.infrastructure.persistence.postgres.dsn import (
     HOW_TO_ENCODE,
     credentials_encoding_refusal,
@@ -104,9 +109,15 @@ async def bootstrap(email: str, org_id: str, display_name: str) -> None:
         async with conn.transaction():
             await conn.execute("SELECT set_config('app.current_org_id', $1, true)", org_id)
 
-            existing = await conn.fetchrow("SELECT id FROM users WHERE email = $1", email)
+            # El "antes" de la linea de auditoria, leido con la fila BLOQUEADA:
+            # entre este SELECT y el UPDATE nadie puede cambiar el tipo.
+            existing = await conn.fetchrow(
+                "SELECT id, is_admin, level_id::text AS level_id, "
+                "subarea_id::text AS subarea_id FROM users WHERE email = $1 FOR UPDATE",
+                email,
+            )
             if existing is not None:
-                user_id = existing["id"]
+                user_id = str(existing["id"])
                 print(f"✓ el usuario ya existía (id={user_id}) — sin cambios en users")
             else:
                 user_id = str(uuid.uuid4())
@@ -151,10 +162,24 @@ async def bootstrap(email: str, org_id: str, display_name: str) -> None:
             # es el UNICO camino para que exista el primer sujeto con capacidad
             # de asignar sujetos. Antes era una conveniencia; ahora es el
             # arranque en frio.
-            await conn.execute(
-                "UPDATE users SET is_admin = true, level_id = NULL, subarea_id = NULL "
-                "WHERE id = $1 AND (is_admin IS DISTINCT FROM true OR subarea_id IS NOT NULL)",
+            #
+            # EL PISO DE REVOCACION, SOLO SI `is_admin` CAMBIA DE VERDAD
+            # (drive-sync-aislar-cambio-y-alertar, D11). Un Miembro promovido
+            # conservaba su token viejo con los claims de Miembro: es el mismo
+            # agujero que `PUT /users/{user_id}/admin` cierra con su piso, y el
+            # piso es el MISMO (`revocation_floor`, reloj de la app, nunca
+            # `now()` de Postgres). La limpieza de una Sub-area residual de un
+            # Admin sigue entrando por el WHERE, pero no es un cambio de tipo:
+            # no escribe piso (no desloguea a nadie) ni deja linea de auditoria.
+            # `floor_written` es None cuando el WHERE no matchea (re-corrida).
+            floor_written = await conn.fetchval(
+                "UPDATE users SET is_admin = true, level_id = NULL, subarea_id = NULL, "
+                "tokens_valid_from = CASE WHEN is_admin IS DISTINCT FROM true "
+                "THEN $2::timestamptz ELSE tokens_valid_from END "
+                "WHERE id = $1 AND (is_admin IS DISTINCT FROM true OR subarea_id IS NOT NULL) "
+                "RETURNING (tokens_valid_from = $2::timestamptz) AS floor_written",
                 user_id,
+                revocation_floor(),
             )
             # SIN ACENTOS, y no es descuido. `test_bootstrap_admin_cli.py` lee
             # este stdout con `subprocess.run(text=True)`, que decodifica con la
@@ -188,6 +213,22 @@ async def bootstrap(email: str, org_id: str, display_name: str) -> None:
     finally:
         await conn.close()
 
+    # DESPUES DEL COMMIT, y solo si el tipo cambio: una linea por un cambio que
+    # se revierte, o por una re-corrida que no cambio nada, seria un registro
+    # de auditoria falso. `actor_id=None` -> `none`: no hay sujeto autenticado,
+    # y no se fabrica uno (ni el objetivo ni un usuario de sistema).
+    if floor_written:
+        log_admin_role_change(
+            org_id=org_id,
+            actor_id=None,
+            target_id=user_id,
+            before_is_admin=None if existing is None else bool(existing["is_admin"]),
+            after_is_admin=True,
+            before_level_id=None if existing is None else existing["level_id"],
+            before_subarea_id=None if existing is None else existing["subarea_id"],
+            via="bootstrap_cli",
+        )
+
     # Google, NO Cognito. La versión anterior de estas líneas decía lo contrario y
     # tenía razón cuando se escribió: en S1 el IdP era Cognito. **S2 aterrizó el
     # 2026-08-27** — Google Workspace vivo en dev, Cognito queda sólo como bloque
@@ -201,6 +242,10 @@ async def bootstrap(email: str, org_id: str, display_name: str) -> None:
 
 
 def main() -> None:
+    # Sin esto no hay handler en root: el INFO de `mobeats_kb.audit` cae en
+    # `logging.lastResort`, que solo emite WARNING o mas, y la linea de
+    # auditoria se pierde sin ningun aviso.
+    configure_logging()
     p = argparse.ArgumentParser(
         description="Bootstrap the first org_admin user (idempotent).",
     )

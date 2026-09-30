@@ -156,8 +156,10 @@ UI/API para el caso "org sin ningún admin todavía").
 
 Cada cambio **confirmado** del tipo de sujeto deja exactamente una línea en el logger
 `mobeats_kb.audit`, nivel `INFO`, emitida **después del commit**: por `PUT /users/{user_id}/admin`
-(`via=put_admin_role`) y por el alta de un administrador con `POST /users` (`via=post_users`). Un
-409, un 422, un no-op y el alta de un Miembro **no** la emiten.
+(`via=put_admin_role`), por el alta de un administrador con `POST /users` (`via=post_users`) y por
+el bootstrap por CLI cuando `is_admin` cambia de verdad (`via=bootstrap_cli`). Un 409, un 422, un
+no-op, el alta de un Miembro y una re-corrida del bootstrap sobre un administrador —aunque limpie
+una Sub-área residual— **no** la emiten.
 
 Forma (una línea, `key=value` separados por espacio, sobre el formato raíz
 `%(asctime)s %(levelname)s %(name)s %(message)s`):
@@ -169,18 +171,20 @@ Forma (una línea, `key=value` separados por espacio, sobre el formato raíz
 | Campo | Valores |
 |---|---|
 | `org_id` | Organización del actor (la misma del objetivo: RLS) |
-| `actor_id` | `users.id` de quien hizo el cambio |
+| `actor_id` | `users.id` de quien hizo el cambio; `none` solo con `via=bootstrap_cli`, que no tiene sujeto autenticado |
 | `target_id` | `users.id` del usuario cambiado (o creado) |
 | `before_is_admin` | `true` / `false`; `absent` en el alta, donde no había "antes" |
 | `after_is_admin` | `true` / `false` |
 | `before_level_id`, `before_subarea_id` | Lo que el objetivo tenía y perdió al promoverse; `none` si no tenía |
-| `via` | `put_admin_role` o `post_users` |
+| `via` | `put_admin_role`, `post_users` o `bootstrap_cli` |
 
 Solo identificadores: nunca email ni nombre. Para filtrarla, `grep 'mobeats_kb.audit admin_role_changed:'`.
 
 > **Depende de `LOG_LEVEL=INFO`** (el default). Con `WARNING` o más, la línea se descarta sin aviso y
 > no queda ningún otro rastro de quién dio o quitó el rol: no hay tabla de auditoría (no-goal
-> declarado del cambio). El bootstrap por CLI (`scripts/bootstrap_admin.py`) **no** emite esta línea.
+> declarado del cambio). El bootstrap por CLI (`scripts/bootstrap_admin.py`) la escribe en su propia
+> salida estándar: configura el logging raíz en `INFO` sin leer `LOG_LEVEL`, y en esa misma corrida
+> sube el piso de revocación (`tokens_valid_from`) del usuario promovido.
 
 ### Revocar acceso y otros cambios
 
