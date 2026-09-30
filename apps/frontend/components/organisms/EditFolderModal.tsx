@@ -23,6 +23,7 @@ import { Check } from "lucide-react";
 import { FormModalShell } from "@/components/organisms/FormModalShell";
 import { TextField } from "@/components/ui/text-field";
 import type { LinkFolderInput } from "@/lib/api/useLinkFolder";
+import { driveLinkErrorMessage } from "@/lib/areas/driveLinkErrors";
 
 async function defaultEditFolder(): Promise<void> {}
 
@@ -78,9 +79,7 @@ export function EditFolderModal({
       onOpenChange(false);
     } catch (err) {
       setStatus("error");
-      setError(
-        err instanceof Error ? err.message : "No se pudo actualizar el enlace. Intentá de nuevo."
-      );
+      setError(driveLinkErrorMessage(err, "No se pudo actualizar el enlace. Intentá de nuevo."));
     }
   }
 

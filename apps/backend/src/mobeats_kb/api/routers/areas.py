@@ -115,6 +115,10 @@ from mobeats_kb.application.services.area_deletion import (
     AreaInUseError,
     reason_for_violated_constraint,
 )
+from mobeats_kb.application.services.drive_link_rejection import (
+    DriveLinkRejectedCode,
+    DriveLinkRejectedError,
+)
 from mobeats_kb.application.use_cases.verify_drive_link import VerifyDriveLinkUseCase
 from mobeats_kb.domain.value_objects.access import (
     PLATFORM_PERMISSION_KEYS,
@@ -507,35 +511,33 @@ _SUBAREA_AREA_FOREIGN_KEYS = frozenset({"subareas_area_id_org_id_fkey"})
 #: lados o el job se encola a una cola que nadie consume -- y arq no avisa.
 _INITIAL_SYNC_TASK = "initial_sync"
 
-#: Traduccion TIPO -> HTTP. La distincion no es cosmetica y por eso no colapsa a
-#: un solo codigo:
-#:
-#: - 422 = "el link que mandaste no sirve". El cliente puede arreglarlo.
-#: - 503 = "nosotros no pudimos averiguarlo". El cliente NO puede arreglarlo, y
-#:   decirle 422 lo mandaria a revisar un link que probablemente este perfecto.
+#: Traduccion TIPO -> ``code`` del rechazo. El status (422 si el cliente puede
+#: arreglarlo, 503 si nosotros no pudimos averiguarlo) lo deriva el handler de
+#: ``DriveLinkRejectedError`` a partir del ``code``, asi que la distincion vive
+#: en un solo lugar (``CLIENT_FIXABLE_CODES``).
 #:
 #: `DriveUnavailable` es INDETERMINADO (5xx/timeout/cuota): un indeterminado
 #: reportado como "link invalido" es una afirmacion que no tenemos.
-_DRIVE_ERROR_RESPONSES: dict[type[DriveError], tuple[int, str]] = {
-    DriveLinkNotParseable: (422, "El link no es un link de carpeta de Google Drive."),
-    DriveNotFound: (422, "La carpeta no existe o no es visible para la cuenta de servicio."),
-    DriveAccessDenied: (422, "La cuenta de servicio no tiene acceso de lectura a esa carpeta."),
-    DriveCredentialError: (503, "No se pudo verificar el link: la credencial de Drive falló."),
-    DriveUnavailable: (503, "No se pudo verificar el link: Drive no respondió. Reintentá."),
+_DRIVE_REJECTION_CODES: dict[type[DriveError], DriveLinkRejectedCode] = {
+    DriveLinkNotParseable: DriveLinkRejectedCode.NOT_PARSEABLE,
+    DriveNotFound: DriveLinkRejectedCode.NOT_FOUND,
+    DriveAccessDenied: DriveLinkRejectedCode.ACCESS_DENIED,
+    DriveCredentialError: DriveLinkRejectedCode.CREDENTIAL_ERROR,
+    DriveUnavailable: DriveLinkRejectedCode.UNAVAILABLE,
 }
 
 
-def _drive_error_response(exc: DriveError) -> tuple[int, str]:
-    """Return ``(status, detail)`` for a Drive failure, fail-CLOSED by default.
+def _drive_rejection_code(exc: DriveError) -> DriveLinkRejectedCode:
+    """Return the rejection ``code`` for a Drive failure, fail-CLOSED by default.
 
     Lookup is by EXACT type, never by ``isinstance``: ninguna de las hojas de la
     taxonomia hereda de otra hoja, asi que una cadena de ``isinstance`` solo
     podria introducir el error que los tipos existen para impedir (tragarse un
-    403 dentro de un ``except DriveNotFound``). Un tipo desconocido cae en 503,
-    no en 422: afirmar "tu link esta mal" sobre una causa que no reconocemos
-    seria inventar un diagnostico.
+    403 dentro de un ``except DriveNotFound``). Un tipo desconocido cae en
+    ``unavailable`` (503), no en un 422: afirmar "tu link esta mal" sobre una
+    causa que no reconocemos seria inventar un diagnostico.
     """
-    return _DRIVE_ERROR_RESPONSES.get(type(exc), (503, "No se pudo verificar el link de Drive."))
+    return _DRIVE_REJECTION_CODES.get(type(exc), DriveLinkRejectedCode.UNAVAILABLE)
 
 
 # A-FE.7 — GET /areas/{area_id} (api-endpoints §get-detalle-de-area).
@@ -1052,10 +1054,10 @@ async def put_folder_link(
     try:
         target = await verify.execute(body.drive_link)
     except DriveError as exc:
-        status_code, detail = _drive_error_response(exc)
         # El diagnostico crudo de Drive NUNCA viaja al cliente (design §RBAC /
         # `api-endpoints`: la respuesta no expone diagnostico ni configuracion
-        # de la credencial). Va al log, donde lo lee quien opera.
+        # de la credencial). Va al log, donde lo lee quien opera; al cliente
+        # solo le llega el `code` cerrado.
         logger.warning(
             "put_folder_link_verification_failed: area_id=%s sensitivity=%s cause=%s: %s",
             area_id,
@@ -1063,7 +1065,7 @@ async def put_folder_link(
             type(exc).__name__,
             exc,
         )
-        raise HTTPException(status_code, detail=detail) from exc
+        raise DriveLinkRejectedError(_drive_rejection_code(exc)) from exc
 
     # --- Paso 3: link e identidad, en una sola sentencia --------------------- #
     try:

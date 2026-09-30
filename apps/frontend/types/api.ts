@@ -784,6 +784,20 @@ export type AreaInUseCode =
   | "conversaciones"
   | "en_uso";
 
+/**
+ * El motivo cerrado del rechazo de `PUT /areas/{area_id}/folders/{sensitivity}/link`
+ * (`type: "https://mobeats.io/problems/drive-link-rejected"`). Mirrors
+ * `DriveLinkRejectedCode` en `application/services/drive_link_rejection.py`.
+ * Los tres primeros llegan con 422 (el link está mal), los dos últimos con 503
+ * (no se pudo averiguar). Llega en `ApiError.problem.code`.
+ */
+export type DriveLinkRejectedCode =
+  | "not_parseable"
+  | "not_found"
+  | "access_denied"
+  | "credential_error"
+  | "unavailable";
+
 // ---------------------------------------------------------------------------
 // Users — GET /users, POST /users, GET /users/directory
 // (identity-authz-and-areas, design.md §7 S3/S3b, task 5.9)

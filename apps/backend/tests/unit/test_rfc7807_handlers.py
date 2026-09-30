@@ -150,6 +150,18 @@ def app(mock_auth: AsyncMock) -> FastAPI:
 
         raise AreaInUseError(AreaInUseCode(code))
 
+    # A Drive link rejected by PUT .../folders/{sensitivity}/link
+    # (lote-chico-rutas-y-errores, U5). Raised uncaught, as the real router
+    # leaves it, so the DEDICATED handler is what answers.
+    @test_app.get("/drive-link-rejected/{code}")
+    async def drive_link_rejected(code: str) -> None:  # type: ignore[return]
+        from mobeats_kb.application.services.drive_link_rejection import (
+            DriveLinkRejectedCode,
+            DriveLinkRejectedError,
+        )
+
+        raise DriveLinkRejectedError(DriveLinkRejectedCode(code))
+
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
     test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
     return test_app
@@ -552,6 +564,47 @@ def test_area_in_use_error_maps_to_409_with_its_type_and_code(
     public = {key: value for key, value in body.items() if key not in {"status", "instance"}}
     assert not any(ch.isdigit() for ch in str(public)), body
     assert "fkey" not in response.text, body
+
+
+# ---------------------------------------------------------------------------
+# 422/503 — a Drive link rejected by PUT .../folders/{sensitivity}/link
+# (lote-chico-rutas-y-errores, U5)
+# ---------------------------------------------------------------------------
+
+#: Written out literally, like `_AREA_IN_USE_CODES`: a renamed wire value MUST
+#: fail here instead of moving with the test. 422 = the link is wrong and the
+#: client can fix it; 503 = we could not find out, and the link may be fine.
+_DRIVE_LINK_REJECTED = [
+    ("not_parseable", 422),
+    ("not_found", 422),
+    ("access_denied", 422),
+    ("credential_error", 503),
+    ("unavailable", 503),
+]
+
+
+@pytest.mark.parametrize(("code", "expected_status"), _DRIVE_LINK_REJECTED)
+def test_drive_link_rejected_error_maps_to_its_status_type_and_code(
+    client: TestClient, code: str, expected_status: int
+) -> None:
+    """spec api-endpoints §put-carpetas-vincula-o-cambia-el-link-de-drive,
+    Scenario: el rechazo de Drive lleva un type propio y un code cerrado.
+
+    A DEDICATED handler, not ``HTTPException``: ``_http_exception_handler``
+    replaces the detail of every 422/503 with ``"HTTP Error"`` and forces
+    ``type="about:blank"``, so the Admin could not tell WHY the link was
+    refused. Its registration carries ``# type: ignore[arg-type]``: this test is
+    what pins it.
+    """
+    response = client.get(f"/drive-link-rejected/{code}")
+    body = _assert_problem_json(response, expected_status)
+
+    assert body["type"] == "https://mobeats.io/problems/drive-link-rejected", body
+    assert body["status"] == expected_status, body
+    assert body["code"] == code, body
+    assert body["detail"] and body["detail"] != "HTTP Error", body
+    assert body["instance"] == f"/drive-link-rejected/{code}", body
+    assert set(body) == {"type", "title", "status", "detail", "instance", "code"}, body
 
 
 # ---------------------------------------------------------------------------

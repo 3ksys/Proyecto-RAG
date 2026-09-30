@@ -88,4 +88,23 @@ describe("LinkFolderModal — submits the link", () => {
     renderModal({ state: "unlinked" });
     expect(screen.getByRole("button", { name: "Vincular" })).toBeDisabled();
   });
+
+  it("test_link_folder_modal_shows_the_reason_drive_rejected_the_link", async () => {
+    // lote-chico-rutas-y-errores U5: the modal used to print `err.message`,
+    // which was "HTTP 422: HTTP Error". The reason travels in `problem.code`.
+    const user = userEvent.setup();
+    const rejection = Object.assign(new Error("HTTP 422: HTTP Error"), {
+      status: 422,
+      problem: { type: "https://mobeats.io/problems/drive-link-rejected", code: "access_denied" },
+    });
+    const onLinkFolder = vi.fn().mockRejectedValue(rejection);
+    renderModal({ onLinkFolder, state: "unlinked" });
+
+    await user.type(screen.getByLabelText("Enlace de Drive"), "https://drive.google.com/x");
+    await user.click(screen.getByRole("button", { name: "Vincular" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/no tiene acceso de lectura/i);
+    expect(alert).not.toHaveTextContent("HTTP Error");
+  });
 });

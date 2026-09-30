@@ -96,3 +96,24 @@ describe("EditFolderModal — error state", () => {
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 });
+
+describe("EditFolderModal — explains a Drive rejection", () => {
+  it("test_edit_folder_modal_shows_the_reason_drive_rejected_the_link", async () => {
+    // Same PUT as LinkFolderModal, so the same closed `code` (lote-chico-rutas-y-errores U5).
+    const user = userEvent.setup();
+    const rejection = Object.assign(new Error("HTTP 503: HTTP Error"), {
+      status: 503,
+      problem: { type: "https://mobeats.io/problems/drive-link-rejected", code: "unavailable" },
+    });
+    const onEditFolder = vi.fn().mockRejectedValue(rejection);
+    renderModal({ onEditFolder });
+
+    await user.clear(screen.getByLabelText("Enlace de Drive"));
+    await user.type(screen.getByLabelText("Enlace de Drive"), "https://drive.google.com/y");
+    await user.click(screen.getByRole("button", { name: "Guardar cambios" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/Drive no respondió/i);
+    expect(alert).not.toHaveTextContent("HTTP Error");
+  });
+});

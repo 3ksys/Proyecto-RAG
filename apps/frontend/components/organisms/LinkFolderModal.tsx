@@ -25,6 +25,7 @@ import { Check } from "lucide-react";
 import { FormModalShell } from "@/components/organisms/FormModalShell";
 import { TextField } from "@/components/ui/text-field";
 import type { LinkFolderInput } from "@/lib/api/useLinkFolder";
+import { driveLinkErrorMessage } from "@/lib/areas/driveLinkErrors";
 
 async function defaultLinkFolder(): Promise<void> {}
 
@@ -92,9 +93,7 @@ export function LinkFolderModal({
       onOpenChange(false);
     } catch (err) {
       setStatus("error");
-      setError(
-        err instanceof Error ? err.message : "No se pudo vincular la carpeta. Intentá de nuevo."
-      );
+      setError(driveLinkErrorMessage(err));
     }
   }
 
