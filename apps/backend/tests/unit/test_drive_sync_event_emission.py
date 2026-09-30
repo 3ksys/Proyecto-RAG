@@ -1501,6 +1501,15 @@ async def _scenario_too_large() -> FakeEventLog:
     return await _run(repository, drive, writer, max_bytes_for=lambda _ct: 26 * 1024 * 1024)
 
 
+async def _scenario_change_isolated() -> FakeEventLog:
+    """Attribution stage: the file arrived, its parent folder answered a permanent error."""
+    repository, writer = _base()
+    archivo = doc("f1", _NAME, parent="folder-ajena")
+    drive = FakeDrive(files={"f1": archivo}, pages=_feed_for(archivo))
+    drive.errors["folder-ajena"] = DriveNotFound("404 notFound")
+    return await _run(repository, drive, writer)
+
+
 _FILE_EVENT_SCENARIOS: dict[str, Callable[[], Awaitable[FakeEventLog]]] = {
     "discovered_initial": _scenario_initial_listing,
     "discovered_feed": _scenario_new_file_in_the_feed,
@@ -1519,6 +1528,7 @@ _FILE_EVENT_SCENARIOS: dict[str, Callable[[], Awaitable[FakeEventLog]]] = {
     "fetch_failed": _scenario_fetch_failed,
     "export_unsupported": _scenario_export_unsupported,
     "too_large": _scenario_too_large,
+    "change_isolated": _scenario_change_isolated,
     "chunks_archived": _scenario_removal(DriveNotFound("404 notFound")),
     "chunks_purged": _scenario_removal(DriveNotFound("404 notFound")),
 }

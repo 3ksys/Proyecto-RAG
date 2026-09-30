@@ -57,6 +57,7 @@ from mobeats_kb.application.services.drive_file_transitions import (
 )
 from mobeats_kb.application.services.drive_sync_events import (
     EVENT_SEVERITY,
+    ISOLATION_DIAGNOSTICS,
     REMOVAL_DIAGNOSTICS,
     TRASHED_DIAGNOSTIC,
 )
@@ -65,7 +66,12 @@ from mobeats_kb.application.services.upload_policy import (
     build_raw_storage_key,
     sanitize_filename,
 )
-from mobeats_kb.ports.drive_port import DriveError, DriveExportTooLarge
+from mobeats_kb.ports.drive_port import (
+    DriveCredentialError,
+    DriveError,
+    DriveExportTooLarge,
+    DriveUnavailable,
+)
 from mobeats_kb.ports.drive_sync_event_log_port import DriveSyncEvent
 from mobeats_kb.ports.drive_sync_repository_port import (
     CorpusLockUnavailable,
@@ -214,12 +220,17 @@ class SyncRunResult:
     event of this tick carries, so the summary and the events it summarises can
     be joined; ``events_emitted`` is D3's volume signal — nobody has measured a
     real folder yet, and the first run measures itself.
+
+    ``isolated`` is how many changes of THIS run were isolated
+    (``change_isolated``): a Drive error on one file that no longer aborts the
+    run. The caller writes it into the ``skipped`` column of an ``ok`` summary.
     """
 
     drained: int = 0
     dispatched: int = 0
     run_id: str = ""
     events_emitted: int = 0
+    isolated: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,6 +367,9 @@ class SyncDriveCorpusUseCase:
         #: How many events THIS run emitted. D3's volume signal, and the number
         #: that decides whether unlimited retention ever needs reopening.
         self._events_emitted = 0
+        #: How many changes THIS run isolated. Reset with the run, like the
+        #: counter above, so a reused engine never reports a previous run's.
+        self._isolated = 0
 
     # ------------------------------------------------------------ log ------ #
 
@@ -388,6 +402,7 @@ class SyncDriveCorpusUseCase:
         """
         self._run_id = run_id or str(uuid.uuid4())
         self._events_emitted = 0
+        self._isolated = 0
 
     def _event(
         self,
@@ -499,6 +514,7 @@ class SyncDriveCorpusUseCase:
             dispatched=dispatched,
             run_id=self._run_id,
             events_emitted=self._events_emitted,
+            isolated=self._isolated,
         )
 
     async def run_initial_sync(
@@ -933,7 +949,17 @@ class SyncDriveCorpusUseCase:
 
         file = change.file
         if file is None:
-            file = await self._drive.get_file(file_id)
+            # THE FIRST OF THE TWO GUARDED DRIVE CALLS (design D1). The `try`
+            # wraps this call and nothing else: a wider one would swallow the
+            # repository, `_emit` and `_cut_chunks` failures that MUST keep
+            # aborting the drain, and could not tell which stage failed.
+            try:
+                file = await self._drive.get_file(file_id)
+            except DriveCredentialError:
+                raise
+            except DriveError as exc:
+                await self._on_own_fetch_failure(org_id, drive_id, file_id, exc)
+                return False
 
         if file.mime_type == FOLDER_MIME:
             await self._on_folder_change(org_id, file)
@@ -949,7 +975,16 @@ class SyncDriveCorpusUseCase:
         # against the API and never against `drive_folder_map` (D26), so what the
         # row says decides HOW the walk is allowed to answer.
         is_suspended = existing is not None and existing.state == "suspended"
-        attribution = await self._attribute(org_id, file, use_cache=not is_suspended)
+        # THE SECOND GUARDED DRIVE CALL (D1/D2). It lives HERE and not in
+        # `_drain_change` because `_on_removed_signal`'s 200 branch also comes
+        # through this method, so one guard covers both entrances.
+        try:
+            attribution = await self._attribute(org_id, file, use_cache=not is_suspended)
+        except DriveCredentialError:
+            raise
+        except DriveError as exc:
+            await self._on_attribution_failure(org_id, drive_id, existing, file, exc)
+            return False
 
         if existing is not None:
             return await self._route_tracked_file(existing, attribution, file)
@@ -2025,45 +2060,7 @@ class SyncDriveCorpusUseCase:
         """
         verdict = classify_removed_signal(error)
         if verdict.defers_the_run:
-            self._cursor_deferred = True
-            # THE ONE THING AN UNDETERMINED VERDICT DOES WRITE, AND WHY IT IS NOT
-            # "nothing" (review finding C-4). The verdict forbids touching the
-            # STATE, not recording that the file was looked at. `_SELECT_PENDING`
-            # orders by `last_seen_at`, so a branch that wrote literally nothing
-            # left this row first in the pending queue for ever: with a budget of
-            # one it consumed the whole tick, every tick, and no other file of
-            # the corpus was ever dispatched again. Refreshing the timestamp
-            # sends it to the back on its own — the file is still retried, just
-            # when its turn comes round, and no attempt counter or migration is
-            # needed to get there.
-            # THE MESSAGE IS THE CLOSED-SET DIAGNOSTIC, NEVER `str(error)`. The
-            # typed Drive error carries up to 300 bytes VERBATIM of Google's
-            # response body (`HttpDriveAdapter._translate`), and this field is
-            # published with no transformation to any caller that has the
-            # collection in its resolved set -- no named permission, no admin
-            # role. `REMOVAL_DIAGNOSTICS` carries the full reasoning; the raw
-            # error goes to the `logger.warning` below, which is where an
-            # operator debugging one file already looks.
-            await self._emit(
-                self._event(
-                    "undetermined",
-                    existing.org_id,
-                    collection_id=existing.collection_id,
-                    file_id=existing.file_id,
-                    source_id=existing.source_id,
-                    message=REMOVAL_DIAGNOSTICS["undetermined"],
-                    **self._file_name(existing, file),
-                )
-            )
-            await self._repository.touch_file_state(
-                existing.org_id, existing.drive_id, existing.file_id
-            )
-            logger.warning(
-                "drive_sync_removed_signal_undetermined: %s no contesta por %s; "
-                "no se toca el contenido y la decision queda para la corrida siguiente",
-                existing.file_id,
-                error,
-            )
+            await self._hold_undetermined(existing, error, file)
             return
 
         if verdict.cuts_content and not await self._cut_chunks(existing, file):
@@ -2101,6 +2098,163 @@ class SyncDriveCorpusUseCase:
                 )
             )
             await self._repository.upsert_file_state(replace(existing, state=verdict.next_state))
+
+    # ------------------------------------------------------- isolation -- #
+
+    async def _on_own_fetch_failure(
+        self, org_id: str, drive_id: str, file_id: str, error: DriveError
+    ) -> None:
+        """The file's own ``get_file`` failed: the ``fetch`` row of the isolation matrix.
+
+        The tracked lookup is a repository read done only AFTER the Drive call
+        failed, so the ordinary path pays nothing for it. A tracked live file
+        keeps going through the removal verdict: its own 404 IS the file being
+        gone. A tombstone is not re-decided. An untracked file holds on a
+        transient error and is isolated on any other one.
+        """
+        existing = await self._repository.get_file_state(org_id, drive_id, file_id)
+        if existing is None:
+            if isinstance(error, DriveUnavailable):
+                self._hold(org_id, drive_id, file_id, "fetch", error)
+                return
+            await self._isolate(org_id, file_id, "fetch", error)
+            return
+        if existing.state not in LIVE_STATES:
+            return
+        await self._apply_removed_verdict(existing, error)
+
+    async def _on_attribution_failure(
+        self,
+        org_id: str,
+        drive_id: str,
+        existing: DriveFileState | None,
+        file: DriveFile,
+        error: DriveError,
+    ) -> None:
+        """``_attribute`` failed: the ``attribution`` row of the isolation matrix.
+
+        A TRACKED LIVE FILE IS NEVER CUT HERE (D3). A 404 on a PARENT folder
+        says nothing about the file itself; the removal verdict would read it
+        as GONE and take a live document out of retrieval (R1). It is held as
+        undetermined instead, and decided by a later run.
+        """
+        if existing is None:
+            if isinstance(error, DriveUnavailable):
+                self._hold(org_id, drive_id, file.file_id, "attribution", error)
+                return
+            await self._isolate(org_id, file.file_id, "attribution", error, file)
+            return
+        if existing.state not in LIVE_STATES:
+            await self._route_tracked_file(existing, None, file)
+            return
+        await self._hold_undetermined(existing, error, file)
+        self._hold(org_id, drive_id, file.file_id, "attribution", error)
+
+    def _hold(
+        self, org_id: str, drive_id: str, file_id: str, stage: str, error: DriveError
+    ) -> None:
+        """Keep the cursor where it is, so the same change comes back next run (D6)."""
+        self._cursor_deferred = True
+        logger.warning(
+            "drive_sync_change_deferred: el cambio queda retenido y la corrida siguiente lo "
+            "vuelve a ver. org_id=%s drive_id=%s file_id=%s stage=%s error_class=%s error=%s",
+            org_id,
+            drive_id,
+            file_id,
+            stage,
+            type(error).__name__,
+            error,
+        )
+
+    async def _isolate(
+        self,
+        org_id: str,
+        file_id: str,
+        stage: str,
+        error: DriveError,
+        file: DriveFile | None = None,
+    ) -> None:
+        """Drop ONE change and let the run go on: ``change_isolated``, and the cursor advances.
+
+        THE MESSAGE IS THE CLOSED-SET DIAGNOSTIC OF THE STAGE, NEVER
+        ``str(error)``: the typed Drive error carries up to 300 bytes of
+        Google's body, and ``message`` is published. The full error goes to the
+        ERROR line below, which only the server log sees.
+
+        No ``collection_id``: attribution is exactly what is unknown, so the
+        event lands in the bucket with no collection. The file comes back with
+        its next change in Drive.
+        """
+        logger.error(
+            "drive_sync_change_isolated: el cambio se omite hasta que el archivo vuelva a "
+            "cambiar en Drive. org_id=%s file_id=%s stage=%s error=%s",
+            org_id,
+            file_id,
+            stage,
+            error,
+        )
+        name = {"file_name": file.name} if file is not None and file.name else {}
+        await self._emit(
+            self._event(
+                "change_isolated",
+                org_id,
+                file_id=file_id,
+                message=ISOLATION_DIAGNOSTICS[stage],
+                stage=stage,
+                error_class=type(error).__name__,
+                **name,
+            )
+        )
+        self._isolated += 1
+
+    async def _hold_undetermined(
+        self, existing: DriveFileState, error: DriveError, file: DriveFile | None = None
+    ) -> None:
+        """Postpone the decision about a tracked file: ``undetermined``, touch, hold.
+
+        Extracted from ``_apply_removed_verdict`` (design D4) because a failed
+        ATTRIBUTION of a tracked file lands here too (D3): sharing one body is
+        what keeps the closed-set message and the touch from drifting apart.
+        """
+        self._cursor_deferred = True
+        # THE ONE THING AN UNDETERMINED VERDICT DOES WRITE, AND WHY IT IS NOT
+        # "nothing" (review finding C-4). The verdict forbids touching the
+        # STATE, not recording that the file was looked at. `_SELECT_PENDING`
+        # orders by `last_seen_at`, so a branch that wrote literally nothing
+        # left this row first in the pending queue for ever: with a budget of
+        # one it consumed the whole tick, every tick, and no other file of
+        # the corpus was ever dispatched again. Refreshing the timestamp
+        # sends it to the back on its own — the file is still retried, just
+        # when its turn comes round, and no attempt counter or migration is
+        # needed to get there.
+        # THE MESSAGE IS THE CLOSED-SET DIAGNOSTIC, NEVER `str(error)`. The
+        # typed Drive error carries up to 300 bytes VERBATIM of Google's
+        # response body (`HttpDriveAdapter._translate`), and this field is
+        # published with no transformation to any caller that has the
+        # collection in its resolved set -- no named permission, no admin
+        # role. `REMOVAL_DIAGNOSTICS` carries the full reasoning; the raw
+        # error goes to the `logger.warning` below, which is where an
+        # operator debugging one file already looks.
+        await self._emit(
+            self._event(
+                "undetermined",
+                existing.org_id,
+                collection_id=existing.collection_id,
+                file_id=existing.file_id,
+                source_id=existing.source_id,
+                message=REMOVAL_DIAGNOSTICS["undetermined"],
+                **self._file_name(existing, file),
+            )
+        )
+        await self._repository.touch_file_state(
+            existing.org_id, existing.drive_id, existing.file_id
+        )
+        logger.warning(
+            "drive_sync_removed_signal_undetermined: %s no contesta por %s; "
+            "no se toca el contenido y la decision queda para la corrida siguiente",
+            existing.file_id,
+            error,
+        )
 
     async def _defer_for_in_flight_job(
         self, state: DriveFileState, reason: str, file: DriveFile | None = None
