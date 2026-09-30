@@ -44,6 +44,9 @@ from pydantic import ValidationError
 from mobeats_kb.api.dependencies.rbac import get_rbac_service
 from mobeats_kb.api.schemas.drive_sync_events import PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX
 from mobeats_kb.api.settings import get_settings
+from mobeats_kb.application.services.drive_sync_events import (
+    CONSECUTIVE_FAILURES_ALERT_THRESHOLD,
+)
 from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.ports.drive_sync_event_log_port import (
     CorpusRunHealth,
@@ -223,14 +226,16 @@ def _page(*records: DriveSyncEventRecord, next_cursor: str | None = None) -> Dri
     return DriveSyncEventPage(events=tuple(records), next_cursor=next_cursor)
 
 
-def _make_client(log: _RecordingEventLog) -> TestClient:
+def _make_client(
+    log: _RecordingEventLog, *, collection_ids: tuple[str, ...] = (_COLLECTION_ID,)
+) -> TestClient:
     from mobeats_kb.api.dependencies import get_auth_port, get_drive_sync_event_log
     from mobeats_kb.api.main import app
 
     # `org_admin` -> the Admin subject: the log is Admin-only
     # (api-endpoints §la-superficie-de-fuentes-y-de-bitacora-exige-el-sujeto-admin),
     # and these tests pin the listing contract, not the gate.
-    claims = make_claims(_ORG_ID, (_COLLECTION_ID,), roles={_COLLECTION_ID: "org_admin"})
+    claims = make_claims(_ORG_ID, collection_ids, roles=dict.fromkeys(collection_ids, "org_admin"))
     app.dependency_overrides[get_auth_port] = lambda: make_auth_override(claims)
     app.dependency_overrides[get_rbac_service] = lambda: RbacService()
     app.dependency_overrides[get_drive_sync_event_log] = lambda: log
@@ -375,6 +380,8 @@ def test_drive_sync_events_response_carries_no_total_count() -> None:
     differently-named estimate.
     """
     log = _RecordingEventLog(_page(_record(), _record(), next_cursor="Y3Vyc29y"))
+    # A non-empty health entry, so the sweep below also walks its keys.
+    log.health = (_health(consecutive_failures=3),)
     client = _make_client(log)
     try:
         response = client.get(_url(), headers=_BEARER)
@@ -383,7 +390,9 @@ def test_drive_sync_events_response_carries_no_total_count() -> None:
 
         # `sync_schedule` (bitacora-nombres-y-scroll-del-chat) describes the cron,
         # not the log: it carries no count, and the sweep below still proves it.
-        assert set(body) == {"events", "next_cursor", "sync_schedule"}
+        # `run_health` (drive-sync-aislar-cambio-y-alertar) describes the runs of
+        # each drive: a streak length, not a total of the log.
+        assert set(body) == {"events", "next_cursor", "sync_schedule", "run_health"}
         assert body["next_cursor"] == "Y3Vyc29y"
         assert len(body["events"]) == 2
 
@@ -630,3 +639,155 @@ def test_drive_sync_events_schedule_is_off_unless_the_flag_and_the_sweep_dsn_are
     finally:
         _cleanup()
         get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# drive-sync-aislar-cambio-y-alertar C3 — run_health on the same response
+# ---------------------------------------------------------------------------
+
+_OTHER_COLLECTION_ID = str(uuid.uuid4())
+_RUN_AT = datetime(2026, 9, 29, 12, 5, tzinfo=UTC)
+_FAILING_SINCE = datetime(2026, 9, 29, 11, 50, tzinfo=UTC)
+
+
+def _health(**overrides: Any) -> CorpusRunHealth:
+    base: dict[str, Any] = {
+        "drive_id": "drive-a",
+        "collection_ids": (_COLLECTION_ID,),
+        "consecutive_failures": 0,
+        "failing_since": None,
+        "last_error_code": None,
+        "last_run_id": str(uuid.uuid4()),
+        "last_run_at": _RUN_AT,
+        "last_outcome": "ok",
+    }
+    base.update(overrides)
+    return CorpusRunHealth(**base)
+
+
+def _wire(entry: dict[str, Any]) -> dict[str, Any]:
+    """Parse the two instants back, so the comparison is on values and not on a format."""
+    parsed = dict(entry)
+    for key in ("last_run_at", "failing_since"):
+        if parsed[key] is not None:
+            parsed[key] = datetime.fromisoformat(parsed[key])
+    return parsed
+
+
+def test_the_listing_carries_run_health_for_the_authorized_selection() -> None:
+    """spec api-endpoints §la-bitacora-publica-la-salud-de-las-corridas-de-corpus.
+
+    Two collections of the SAME drive: one entry, with both ids, projected field
+    by field onto a CLOSED key set plus the server-computed ``alerting``. The
+    read happens exactly ONCE per request (MUST be one extra read).
+    """
+    selection = (_COLLECTION_ID, _OTHER_COLLECTION_ID)
+    entry = _health(
+        collection_ids=selection,
+        consecutive_failures=2,
+        failing_since=_FAILING_SINCE,
+        last_error_code="DriveUnavailable",
+        last_outcome="failed",
+    )
+    log = _RecordingEventLog(_page(_record()))
+    log.health = (entry,)
+    client = _make_client(log, collection_ids=selection)
+    try:
+        response = client.get(_url(collection_ids=selection), headers=_BEARER)
+        assert response.status_code == 200, response.text
+
+        run_health = response.json()["run_health"]
+        assert [_wire(item) for item in run_health] == [
+            {
+                "drive_id": "drive-a",
+                "collection_ids": list(selection),
+                "consecutive_failures": 2,
+                "failing_since": _FAILING_SINCE,
+                "last_error_code": "DriveUnavailable",
+                "last_run_id": entry.last_run_id,
+                "last_run_at": _RUN_AT,
+                "last_outcome": "failed",
+                "alerting": True,
+            }
+        ]
+        assert log.health_calls == [{"org_id": _ORG_ID, "collection_ids": selection}]
+    finally:
+        _cleanup()
+
+
+def test_run_health_is_present_on_older_pages_file_filters_and_the_bucket() -> None:
+    """``run_health`` describes the DRIVE, not the page: ``before``, a file
+    filter and ``unattributed=true`` answer the same list, read over the same
+    authorized set."""
+    log = _RecordingEventLog(_page(_record()))
+    log.health = (_health(consecutive_failures=2, failing_since=_FAILING_SINCE),)
+    client = _make_client(log)
+    try:
+        baseline = client.get(_url(), headers=_BEARER)
+        assert baseline.status_code == 200, baseline.text
+        expected = baseline.json()["run_health"]
+        assert len(expected) == 1
+
+        cursor = encode_cursor(EventCursor(occurred_at=_RUN_AT, seq=7))
+        variants = {
+            "older page": _url(before=cursor),
+            "file filter": _url(file_id="file-acta"),
+            "bucket": _url(unattributed="true"),
+        }
+        for label, url in variants.items():
+            response = client.get(url, headers=_BEARER)
+            assert response.status_code == 200, f"{label}: {response.text}"
+            assert response.json()["run_health"] == expected, label
+
+        assert [call["collection_ids"] for call in log.health_calls] == [(_COLLECTION_ID,)] * 4
+    finally:
+        _cleanup()
+
+
+@pytest.mark.parametrize("failures", [0, 1, 2, 3])
+def test_run_health_alerting_follows_the_shared_threshold(failures: int) -> None:
+    """``alerting`` is the server's reading of the constant the worker logs at.
+
+    The spec fixes it at two ("una corrida fallida es rutina"); the parameters
+    straddle the boundary on both sides so ``>=`` vs ``>`` and a lowered
+    threshold both turn a case red.
+    """
+    assert CONSECUTIVE_FAILURES_ALERT_THRESHOLD == 2
+    log = _RecordingEventLog(_page(_record()))
+    log.health = (
+        _health(
+            consecutive_failures=failures,
+            failing_since=_FAILING_SINCE if failures else None,
+            last_outcome="failed" if failures else "ok",
+        ),
+    )
+    client = _make_client(log)
+    try:
+        response = client.get(_url(), headers=_BEARER)
+        assert response.status_code == 200, response.text
+        (entry,) = response.json()["run_health"]
+        assert entry["alerting"] is (failures >= CONSECUTIVE_FAILURES_ALERT_THRESHOLD)
+    finally:
+        _cleanup()
+
+
+def test_run_health_reads_only_the_authorized_collections() -> None:
+    """The read receives ``authorized.collection_ids`` -- deduplicated, in the
+    caller's order -- NEVER the raw ``?collection_id`` list.
+
+    The request repeats an id on purpose: the raw query is ``(A, B, A)`` and the
+    authorized set is ``(A, B)``, so passing the requested ids is observable.
+    """
+    selection = (_COLLECTION_ID, _OTHER_COLLECTION_ID)
+    log = _RecordingEventLog(_page(_record()))
+    client = _make_client(log, collection_ids=selection)
+    try:
+        requested = (_COLLECTION_ID, _OTHER_COLLECTION_ID, _COLLECTION_ID)
+        response = client.get(_url(collection_ids=requested), headers=_BEARER)
+        assert response.status_code == 200, response.text
+        assert response.json()["run_health"] == []
+
+        assert log.health_calls == [{"org_id": _ORG_ID, "collection_ids": selection}]
+        assert log.health_calls[-1]["collection_ids"] == log.calls[-1]["collection_ids"]
+    finally:
+        _cleanup()

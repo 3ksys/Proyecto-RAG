@@ -73,15 +73,20 @@ from mobeats_kb.api.schemas.drive_sync_events import (
     DriveSyncEventOut,
     DriveSyncEventPageResponse,
     DriveSyncEventsQuery,
+    DriveSyncRunHealthOut,
     DriveSyncScheduleOut,
 )
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.settings import get_settings
+from mobeats_kb.application.services.drive_sync_events import (
+    CONSECUTIVE_FAILURES_ALERT_THRESHOLD,
+)
 from mobeats_kb.application.services.drive_sync_schedule import (
     DRIVE_SYNC_CRON_MINUTES,
     drive_sync_is_scheduled,
 )
 from mobeats_kb.ports.drive_sync_event_log_port import (
+    CorpusRunHealth,
     DriveSyncEventLogPort,
     EventCursor,
     InvalidEventCursor,
@@ -107,6 +112,29 @@ def _sync_schedule() -> DriveSyncScheduleOut:
             sweep_dsn=settings.drive_sync_database_url,
         ),
         minutes_past_hour=sorted(DRIVE_SYNC_CRON_MINUTES),
+    )
+
+
+def _run_health_out(health: CorpusRunHealth) -> DriveSyncRunHealthOut:
+    """Project one drive's health, with ``alerting`` decided HERE (design D8).
+
+    The threshold is the constant the worker logs at, so the screen and the
+    ERROR line can never disagree about what "failing" means. ``last_outcome``
+    is validated by the schema's ``Literal``: the adapter reads only ``ok`` and
+    ``failed`` rows, and anything else is a 500, never a silent pass-through.
+    """
+    return DriveSyncRunHealthOut.model_validate(
+        {
+            "drive_id": health.drive_id,
+            "collection_ids": list(health.collection_ids),
+            "consecutive_failures": health.consecutive_failures,
+            "failing_since": health.failing_since,
+            "last_error_code": health.last_error_code,
+            "last_run_id": health.last_run_id,
+            "last_run_at": health.last_run_at,
+            "last_outcome": health.last_outcome,
+            "alerting": health.consecutive_failures >= CONSECUTIVE_FAILURES_ALERT_THRESHOLD,
+        }
     )
 
 
@@ -188,7 +216,14 @@ async def list_drive_sync_events(
     full, so a foreign id is 403 here too.
 
     Response shape (D4): ``{events: [...], next_cursor: str | null,
-    sync_schedule: {enabled, minutes_past_hour}}`` and NO total. A ``COUNT(*)``
+    sync_schedule: {enabled, minutes_past_hour}, run_health: [...]}`` and NO total.
+
+    ``run_health`` is ONE extra read over ``authorized.collection_ids`` -- the
+    same set the listing receives, NEVER ``query.collection_id`` -- and it
+    ignores ``before``, ``file_id`` and ``unattributed`` on purpose: it
+    describes the drive, not the page (api-endpoints
+    §la-bitacora-publica-la-salud-de-las-corridas-de-corpus). Same gate, no new
+    permission; the org comes from RLS through the adapter's GUC. A ``COUNT(*)``
     over the largest table of the system is exactly the query that degrades,
     and an estimate would be a number that lies; the screen says "older /
     newer" with the cursor, never "1 - 50 of 12,480".
@@ -201,8 +236,13 @@ async def list_drive_sync_events(
         file_id=query.file_id,
         unattributed=query.unattributed,
     )
+    health = await log.corpus_run_health(
+        org_id=authorized.claims.org_id,
+        collection_ids=authorized.collection_ids,
+    )
     return DriveSyncEventPageResponse(
         events=[DriveSyncEventOut.from_record(record) for record in page.events],
         next_cursor=page.next_cursor,
         sync_schedule=_sync_schedule(),
+        run_health=[_run_health_out(entry) for entry in health],
     )

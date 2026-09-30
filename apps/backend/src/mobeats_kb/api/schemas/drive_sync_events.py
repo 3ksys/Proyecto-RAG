@@ -46,13 +46,15 @@ Facts added by that route since: ``file_name`` on each event, resolved by the
 reader (spec `api-endpoints` §la-bitacora-publica-el-nombre-de-cada-archivo),
 and ``sync_schedule`` on the page (§la-bitacora-publica-la-frecuencia-del-
 sincronizador) -- a description of the CRON, not of the log, so it carries no
-count either.
+count either. And ``run_health`` (§la-bitacora-publica-la-salud-de-las-corridas-
+de-corpus): one entry per drive of the selection, read from ``drive_sync_runs``;
+its ``consecutive_failures`` is a streak length, not a total of the log.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -67,6 +69,7 @@ __all__ = [
     "DriveSyncEventOut",
     "DriveSyncEventPageResponse",
     "DriveSyncEventsQuery",
+    "DriveSyncRunHealthOut",
     "DriveSyncScheduleOut",
     "Severity",
 ]
@@ -192,6 +195,32 @@ class DriveSyncScheduleOut(BaseModel):
     minutes_past_hour: list[int]
 
 
+class DriveSyncRunHealthOut(BaseModel):
+    """How the corpus runs of ONE drive of the selection are going.
+
+    Spec ``api-endpoints`` §la-bitacora-publica-la-salud-de-las-corridas-de-corpus
+    (change drive-sync-aislar-cambio-y-alertar, D7-D9). It describes the DRIVE,
+    not the page, so it is the same on every page, filter and bucket.
+
+    ``alerting`` is computed by the SERVER from the constant the worker logs at
+    (D8): the threshold has one owner, and the screen never writes a number of
+    its own. ``last_error_code`` is an error CLASS name, never raw text.
+    ``last_run_id`` lets the screen count the page events of THAT run (D9).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    drive_id: str
+    collection_ids: list[str]
+    consecutive_failures: int
+    failing_since: datetime | None
+    last_error_code: str | None
+    last_run_id: str
+    last_run_at: datetime
+    last_outcome: Literal["ok", "failed"]
+    alerting: bool
+
+
 class DriveSyncEventPageResponse(BaseModel):
     """One page and its continuation cursor. NO total, by decision (D4)."""
 
@@ -200,3 +229,4 @@ class DriveSyncEventPageResponse(BaseModel):
     events: list[DriveSyncEventOut]
     next_cursor: str | None
     sync_schedule: DriveSyncScheduleOut
+    run_health: list[DriveSyncRunHealthOut]
