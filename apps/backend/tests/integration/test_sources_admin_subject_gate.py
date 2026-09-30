@@ -47,7 +47,11 @@ from mobeats_kb.api.dependencies.rbac import get_rbac_service
 from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.domain.value_objects.access import PLATFORM_PERMISSION_KEYS
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
-from mobeats_kb.ports.drive_sync_event_log_port import DriveSyncEventLogPort, DriveSyncEventPage
+from mobeats_kb.ports.drive_sync_event_log_port import (
+    CorpusRunHealth,
+    DriveSyncEventLogPort,
+    DriveSyncEventPage,
+)
 from mobeats_kb.ports.identity_port import AccessProfile, ResolvedIdentity
 from mobeats_kb.ports.queue_port import QueuePort
 from mobeats_kb.ports.storage_port import StoragePort
@@ -178,6 +182,7 @@ class _RecordingLog(DriveSyncEventLogPort):
 
     def __init__(self) -> None:
         self.reads: list[dict[str, Any]] = []
+        self.health_reads: list[dict[str, Any]] = []
 
     async def emit(self, events: Any) -> None:
         raise AssertionError("the API never writes the log")
@@ -188,6 +193,13 @@ class _RecordingLog(DriveSyncEventLogPort):
     async def list_events(self, **kwargs: Any) -> DriveSyncEventPage:
         self.reads.append(kwargs)
         return DriveSyncEventPage(events=(), next_cursor=None)
+
+    async def corpus_run_health(self, **kwargs: Any) -> tuple[CorpusRunHealth, ...]:
+        self.health_reads.append(kwargs)
+        return ()
+
+    async def corpus_failure_streak(self, **kwargs: Any) -> CorpusRunHealth | None:
+        raise AssertionError("the streak is the worker's read, not the API's")
 
 
 @pytest.fixture

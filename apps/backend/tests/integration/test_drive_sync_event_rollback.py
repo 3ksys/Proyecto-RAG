@@ -64,6 +64,7 @@ from mobeats_kb.infrastructure.persistence.postgres.drive_sync_repository import
     PostgresDriveSyncRepository,
 )
 from mobeats_kb.ports.drive_sync_event_log_port import (
+    CorpusRunHealth,
     DriveSyncEvent,
     DriveSyncEventLogPort,
     DriveSyncEventPage,
@@ -232,6 +233,16 @@ class _PoisonedEventLog(DriveSyncEventLogPort):
         file_id: str | None = None,
         unattributed: bool = False,
     ) -> DriveSyncEventPage:  # pragma: no cover - sin uso
+        raise NotImplementedError
+
+    async def corpus_run_health(
+        self, *, org_id: str, collection_ids: Sequence[str]
+    ) -> tuple[CorpusRunHealth, ...]:  # pragma: no cover - sin uso
+        raise NotImplementedError
+
+    async def corpus_failure_streak(
+        self, *, org_id: str, drive_id: str
+    ) -> CorpusRunHealth | None:  # pragma: no cover - sin uso
         raise NotImplementedError
 
 

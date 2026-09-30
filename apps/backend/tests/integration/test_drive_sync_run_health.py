@@ -1,0 +1,449 @@
+"""Integration: the health of the corpus runs, read from ``drive_sync_runs`` (real Postgres).
+
+Change ``drive-sync-aislar-cambio-y-alertar``, design D7/D8 and its SQL; specs
+``api-endpoints`` §la-bitacora-publica-la-salud-de-las-corridas-de-corpus and
+``drive-sync`` §la-corrida-de-corpus-avisa-desde-la-segunda-falla-seguida.
+
+ONE BODY, TWO SCOPES
+--------------------
+``corpus_run_health`` (the API, app role) scopes by the authorized collections
+and groups them per drive; ``corpus_failure_streak`` (the worker, sweep role)
+scopes by one drive. Both run the SAME composed body, and the last test here
+proves the two readings agree -- including that the sweep role, under the
+tenant GUC the repository sets, sees the rows at all.
+
+The streak is "failed corpus runs after the latest ok one". ``skipped_locked``
+and ``deferred`` rows neither count nor reset it. Runs are seeded through the
+real writer (``record_run`` as the sweep role) with explicit ``started_at``, so
+the order is the one the test states and never an accident of ``now()``.
+
+READ THE RESULT OF THIS FILE AS::
+
+    KB_REQUIRE_INTEGRATION=1 uv run pytest -v \\
+        tests/integration/test_drive_sync_run_health.py --no-cov
+
+reporting ``N passed / 0 skipped``. A skipped integration test is
+indistinguishable from one that passes.
+
+Every test owns its drive ids, so no test counts another test's runs.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from mobeats_kb.infrastructure.persistence.postgres.drive_sync_event_log_repository import (
+    PostgresDriveSyncEventLogRepository,
+    _compose_run_health,
+)
+from mobeats_kb.ports.drive_sync_event_log_port import CorpusRunHealth, DriveSyncRun
+from tests.support.postgres_endpoint import (
+    PostgresEndpoint,
+    postgres_endpoint,
+    run_alembic_upgrade,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+pytestmark = pytest.mark.integration
+
+_PG_IMAGE = "pgvector/pgvector:pg16"
+_OWNER_USER = "postgres"
+_OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
+_DB_NAME = "mobeats_kb"
+_APP_USER = "mobeats_app"
+_APP_PASSWORD = "mobeats_app_local"  # noqa: S105 - throwaway test container credential
+_SWEEP_USER = "mobeats_drive_sync"
+_SWEEP_PASSWORD = "drive_sync_dev"  # noqa: S105 - throwaway test container credential
+
+ORG = str(uuid.uuid4())
+OTHER_ORG = str(uuid.uuid4())
+_T0 = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
+_RUNS_INDEX = "ix_drive_sync_runs_corpus_health"
+
+
+@pytest.fixture(scope="module")
+def pg_container() -> Iterator[PostgresEndpoint]:
+    with postgres_endpoint(
+        image=_PG_IMAGE,
+        owner_user=_OWNER_USER,
+        owner_password=_OWNER_PASSWORD,
+        db_name=_DB_NAME,
+    ) as endpoint:
+        run_alembic_upgrade(endpoint.owner_url())
+        yield endpoint
+
+
+@pytest.fixture(scope="module")
+async def seeded_orgs(pg_container: PostgresEndpoint) -> tuple[str, str]:
+    """Two orgs, and a LOGIN for the sweep role that ships ``NOLOGIN``."""
+    engine = create_async_engine(pg_container.owner_url(), poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text(f"ALTER ROLE {_SWEEP_USER} LOGIN PASSWORD '{_SWEEP_PASSWORD}'")  # noqa: S608
+        )
+        for org_id in (ORG, OTHER_ORG):
+            await conn.execute(
+                sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT DO NOTHING"),
+                {"id": org_id, "n": f"Org {org_id[:8]}"},
+            )
+    await engine.dispose()
+    return ORG, OTHER_ORG
+
+
+@pytest.fixture
+async def app_engine(
+    pg_container: PostgresEndpoint, seeded_orgs: tuple[str, str]
+) -> AsyncIterator[AsyncEngine]:
+    assert seeded_orgs
+    engine = create_async_engine(
+        pg_container.async_url(_APP_USER, _APP_PASSWORD), poolclass=sa.pool.NullPool
+    )
+    yield engine
+    await engine.dispose()
+
+
+@pytest.fixture
+async def sweep_engine(
+    pg_container: PostgresEndpoint, seeded_orgs: tuple[str, str]
+) -> AsyncIterator[AsyncEngine]:
+    assert seeded_orgs
+    engine = create_async_engine(
+        pg_container.async_url(_SWEEP_USER, _SWEEP_PASSWORD), poolclass=sa.pool.NullPool
+    )
+    yield engine
+    await engine.dispose()
+
+
+@pytest.fixture
+def reader(app_engine: AsyncEngine) -> PostgresDriveSyncEventLogRepository:
+    """The API's reading: app role, ``SELECT`` only."""
+    return PostgresDriveSyncEventLogRepository(app_engine)
+
+
+@pytest.fixture
+def sweep(sweep_engine: AsyncEngine) -> PostgresDriveSyncEventLogRepository:
+    """The worker's log adapter: sweep role, the one that writes the runs."""
+    return PostgresDriveSyncEventLogRepository(sweep_engine)
+
+
+def _drive() -> str:
+    return f"0A{uuid.uuid4().hex[:12]}"
+
+
+async def _collection(pg_container: PostgresEndpoint, drive_id: str, *, org_id: str = ORG) -> str:
+    collection_id = str(uuid.uuid4())
+    engine = create_async_engine(pg_container.owner_url(), poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text(
+                "INSERT INTO collections (id, org_id, name, drive_id, drive_folder_id) "
+                "VALUES (:id, :org, :n, :drive, :folder)"
+            ),
+            {
+                "id": collection_id,
+                "org": org_id,
+                "n": f"Carpeta {collection_id[:8]}",
+                "drive": drive_id,
+                "folder": f"folder-{collection_id[:8]}",
+            },
+        )
+    await engine.dispose()
+    return collection_id
+
+
+async def _runs(
+    sweep: PostgresDriveSyncEventLogRepository,
+    drive_id: str,
+    *outcomes: str,
+    org_id: str = ORG,
+    kind: str = "corpus",
+    offset_minutes: int = 0,
+) -> list[DriveSyncRun]:
+    """One run per outcome, one minute apart, in the order given."""
+    written: list[DriveSyncRun] = []
+    for index, outcome in enumerate(outcomes):
+        started = _T0 + timedelta(minutes=offset_minutes + index)
+        run = DriveSyncRun(
+            org_id=org_id,
+            run_id=str(uuid.uuid4()),
+            kind=kind,
+            drive_id=drive_id,
+            started_at=started,
+            finished_at=started + timedelta(seconds=30),
+            outcome=outcome,
+            error_code=f"Error{index}" if outcome == "failed" else None,
+        )
+        await sweep.record_run(run)
+        written.append(run)
+    return written
+
+
+async def _only(
+    reader: PostgresDriveSyncEventLogRepository, collection_ids: list[str]
+) -> CorpusRunHealth:
+    health = await reader.corpus_run_health(org_id=ORG, collection_ids=collection_ids)
+    assert len(health) == 1, health
+    return health[0]
+
+
+# --------------------------------------------------------------------------- #
+# The streak
+# --------------------------------------------------------------------------- #
+
+
+async def test_run_health_counts_failed_runs_since_the_latest_ok(
+    pg_container: PostgresEndpoint,
+    reader: PostgresDriveSyncEventLogRepository,
+    sweep: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """``ok, failed, failed``: two in a row, since the first failed one."""
+    drive_id = _drive()
+    collection = await _collection(pg_container, drive_id)
+    _ok, first, last = await _runs(sweep, drive_id, "ok", "failed", "failed")
+
+    entry = await _only(reader, [collection])
+
+    assert entry.drive_id == drive_id
+    assert entry.collection_ids == (collection,)
+    assert entry.consecutive_failures == 2
+    assert entry.failing_since == first.started_at
+    assert entry.last_outcome == "failed"
+    assert entry.last_run_id == last.run_id
+    assert entry.last_run_at == last.started_at
+    assert entry.last_error_code == last.error_code
+
+
+async def test_run_health_ignores_skipped_locked_runs_in_the_streak(
+    pg_container: PostgresEndpoint,
+    reader: PostgresDriveSyncEventLogRepository,
+    sweep: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """A held lock and a deferred run neither count nor reset the streak.
+
+    ``failed, skipped_locked, failed, deferred``: the streak is 2, and the last
+    run is the second ``failed`` -- the newer ``deferred`` row is not a run with
+    an outcome the card can report.
+    """
+    drive_id = _drive()
+    collection = await _collection(pg_container, drive_id)
+    first, _locked, second, _deferred = await _runs(
+        sweep, drive_id, "failed", "skipped_locked", "failed", "deferred"
+    )
+
+    entry = await _only(reader, [collection])
+
+    assert entry.consecutive_failures == 2
+    assert entry.failing_since == first.started_at
+    assert entry.last_run_id == second.run_id
+    assert entry.last_outcome == "failed"
+
+
+async def test_run_health_resets_after_an_ok_run(
+    pg_container: PostgresEndpoint,
+    reader: PostgresDriveSyncEventLogRepository,
+    sweep: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """``failed, failed, ok``: no streak, and the last run is the ok one."""
+    drive_id = _drive()
+    collection = await _collection(pg_container, drive_id)
+    *_, ok = await _runs(sweep, drive_id, "failed", "failed", "ok")
+
+    entry = await _only(reader, [collection])
+
+    assert entry.consecutive_failures == 0
+    assert entry.failing_since is None
+    assert entry.last_outcome == "ok"
+    assert entry.last_run_id == ok.run_id
+    assert entry.last_error_code is None
+
+
+# --------------------------------------------------------------------------- #
+# The scope
+# --------------------------------------------------------------------------- #
+
+
+async def test_run_health_is_one_entry_per_drive_with_its_collections(
+    pg_container: PostgresEndpoint,
+    reader: PostgresDriveSyncEventLogRepository,
+    sweep: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """Two collections of drive A and one of drive B: two entries, ordered by drive."""
+    drive_a, drive_b = sorted([_drive(), _drive()])
+    a1 = await _collection(pg_container, drive_a)
+    a2 = await _collection(pg_container, drive_a)
+    b1 = await _collection(pg_container, drive_b)
+    await _runs(sweep, drive_a, "failed")
+    await _runs(sweep, drive_b, "ok")
+
+    health = await reader.corpus_run_health(org_id=ORG, collection_ids=[b1, a2, a1])
+
+    assert [entry.drive_id for entry in health] == [drive_a, drive_b]
+    assert health[0].collection_ids == tuple(sorted([a1, a2]))
+    assert health[0].consecutive_failures == 1
+    assert health[1].collection_ids == (b1,)
+    assert health[1].consecutive_failures == 0
+
+
+async def test_run_health_omits_drives_without_corpus_runs(
+    pg_container: PostgresEndpoint,
+    reader: PostgresDriveSyncEventLogRepository,
+    sweep: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """A drive with only an initial run and a held lock has no corpus outcome: no entry."""
+    drive_id = _drive()
+    collection = await _collection(pg_container, drive_id)
+    await _runs(sweep, drive_id, "failed", kind="initial")
+    await _runs(sweep, drive_id, "skipped_locked", offset_minutes=5)
+
+    health = await reader.corpus_run_health(org_id=ORG, collection_ids=[collection])
+
+    assert health == ()
+
+
+async def test_run_health_is_tenant_scoped(
+    pg_container: PostgresEndpoint,
+    reader: PostgresDriveSyncEventLogRepository,
+    sweep: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """Another org failing on the SAME ``drive_id`` does not count, for either reader."""
+    drive_id = _drive()
+    collection = await _collection(pg_container, drive_id)
+    await _collection(pg_container, drive_id, org_id=OTHER_ORG)
+    _ok, own_failure = await _runs(sweep, drive_id, "ok", "failed")
+    await _runs(sweep, drive_id, "failed", "failed", org_id=OTHER_ORG, offset_minutes=10)
+
+    entry = await _only(reader, [collection])
+    streak = await sweep.corpus_failure_streak(org_id=ORG, drive_id=drive_id)
+
+    assert entry.consecutive_failures == 1
+    assert entry.last_run_id == own_failure.run_id
+    assert streak is not None
+    assert streak.consecutive_failures == 1
+    assert streak.last_run_id == own_failure.run_id
+
+
+async def test_run_health_refuses_an_empty_collection_set(
+    reader: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """An empty set authorizes nothing: answering it with ``()`` would be a lie."""
+    with pytest.raises(ValueError, match="at least one collection"):
+        await reader.corpus_run_health(org_id=ORG, collection_ids=[])
+
+
+# --------------------------------------------------------------------------- #
+# The plan
+# --------------------------------------------------------------------------- #
+
+
+def _nodes(node: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    yield node
+    for child in node.get("Plans", []):
+        yield from _nodes(child)
+
+
+async def _explain(
+    pg_container: PostgresEndpoint, org_id: str, sql: str, parameters: dict[str, Any]
+) -> dict[str, Any]:
+    """The executed plan of ``sql`` as the READING role, under the tenant GUC."""
+    app = create_async_engine(
+        pg_container.async_url(_APP_USER, _APP_PASSWORD), poolclass=sa.pool.NullPool
+    )
+    async with app.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+        )
+        raw = (
+            await conn.execute(sa.text(f"EXPLAIN (ANALYZE, FORMAT JSON) {sql}"), parameters)
+        ).scalar_one()
+    await app.dispose()
+    document = json.loads(raw) if isinstance(raw, str) else raw
+    plan: dict[str, Any] = document[0]["Plan"]
+    return plan
+
+
+async def test_run_health_query_uses_the_partial_corpus_index(
+    pg_container: PostgresEndpoint, seeded_orgs: tuple[str, str]
+) -> None:
+    """The composed SQL of BOTH scopes reads ``drive_sync_runs`` only through the partial index.
+
+    Its own org with real volume (100 drives x 60 runs, a third of them
+    ``initial``), so the planner has a choice to make and a ``Seq Scan`` is
+    what a missing ``kind = 'corpus'`` literal would buy.
+    """
+    assert seeded_orgs
+    plan_org = str(uuid.uuid4())
+    drives = [f"0Aplan{index:03d}" for index in range(100)]
+    owner = create_async_engine(pg_container.owner_url(), poolclass=sa.pool.NullPool)
+    async with owner.begin() as conn:
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, 'org del plan de salud')"),
+            {"id": plan_org},
+        )
+        await conn.execute(
+            sa.text(
+                "INSERT INTO drive_sync_runs (org_id, run_id, kind, drive_id, started_at, outcome) "
+                "SELECT CAST(:org AS uuid), gen_random_uuid(), "
+                "CASE WHEN g % 3 = 0 THEN 'initial' ELSE 'corpus' END, "
+                "'0Aplan' || lpad((g % 100)::text, 3, '0'), "
+                "now() - (g || ' minutes')::interval, "
+                "CASE WHEN g % 4 = 0 THEN 'failed' ELSE 'ok' END "
+                "FROM generate_series(1, 6000) g"
+            ),
+            {"org": plan_org},
+        )
+        await conn.execute(sa.text("ANALYZE drive_sync_runs"))
+    await owner.dispose()
+    collection = await _collection(pg_container, drives[7], org_id=plan_org)
+
+    for sql, parameters in (
+        _compose_run_health(collection_ids=[collection]),
+        _compose_run_health(drive_id=drives[7]),
+    ):
+        plan = await _explain(pg_container, plan_org, sql, parameters)
+        rendered = json.dumps(plan, indent=1)
+        on_runs = [node for node in _nodes(plan) if node.get("Relation Name") == "drive_sync_runs"]
+        assert on_runs, rendered
+        assert {node.get("Index Name") for node in on_runs} == {_RUNS_INDEX}, rendered
+
+
+# --------------------------------------------------------------------------- #
+# The worker reads what the API reads
+# --------------------------------------------------------------------------- #
+
+
+async def test_failure_streak_as_the_sweep_role_matches_the_api_reading(
+    pg_container: PostgresEndpoint,
+    reader: PostgresDriveSyncEventLogRepository,
+    sweep: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """The sweep role, under the GUC its repository sets, sees the same streak as the API.
+
+    This is the proof the tasks asked for instead of an assumption: the worker
+    reads with ``mobeats_drive_sync``, whose RLS policy on ``drive_sync_runs``
+    has no ``TO`` clause and filters by the tenant GUC. If that role saw zero
+    rows the streak would be ``None`` and the alert could never fire.
+    """
+    drive_id = _drive()
+    collection = await _collection(pg_container, drive_id)
+    await _runs(sweep, drive_id, "ok", "failed", "skipped_locked", "failed")
+
+    api = await _only(reader, [collection])
+    worker = await sweep.corpus_failure_streak(org_id=ORG, drive_id=drive_id)
+
+    assert worker is not None, "the sweep role read no corpus run at all"
+    assert worker.consecutive_failures == 2, "non-vacuity: the seeded streak is 2"
+    assert worker.collection_ids == (), "the worker scope names no collection"
+    assert replace(worker, collection_ids=api.collection_ids) == api

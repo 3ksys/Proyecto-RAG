@@ -40,6 +40,7 @@ from datetime import UTC, datetime
 import pytest
 
 from mobeats_kb.ports.drive_sync_event_log_port import (
+    CorpusRunHealth,
     DriveSyncEvent,
     DriveSyncEventLogPort,
     DriveSyncEventPage,
@@ -60,15 +61,22 @@ _PORT_PATH = _BACKEND_DIR / "src" / "mobeats_kb" / "ports" / "drive_sync_event_l
 # ---------------------------------------------------------------------------
 
 
-def test_the_event_log_port_declares_the_three_methods_of_the_contract() -> None:
-    """``emit``, ``record_run`` and ``list_events``, all abstract, all async.
+def test_the_event_log_port_declares_the_five_methods_of_the_contract() -> None:
+    """``emit``, ``record_run``, ``list_events`` and the two run-health reads: abstract, async.
 
     Abstract because a partial implementation that silently inherits a no-op
     ``emit`` would make the whole log disappear while every test with a double
-    stayed green.
+    stayed green. The two reads of ``drive_sync_runs`` (design D7) live on this
+    port because the runs table is part of the log.
     """
     abstract = DriveSyncEventLogPort.__abstractmethods__
-    assert abstract == {"emit", "record_run", "list_events"}, sorted(abstract)
+    assert abstract == {
+        "emit",
+        "record_run",
+        "list_events",
+        "corpus_run_health",
+        "corpus_failure_streak",
+    }, sorted(abstract)
 
     for name in sorted(abstract):
         method = getattr(DriveSyncEventLogPort, name)
@@ -126,6 +134,38 @@ def test_list_events_is_keyword_only_and_carries_the_keyset_cursor() -> None:
     # ordinaria; invertirlo haria que todo llamante existente cambiara de
     # respuesta sin cambiar una linea.
     assert signature.parameters["unattributed"].default is False
+
+
+@pytest.mark.parametrize(
+    ("name", "parameters"),
+    [
+        ("corpus_run_health", ["self", "org_id", "collection_ids"]),
+        ("corpus_failure_streak", ["self", "org_id", "drive_id"]),
+    ],
+)
+def test_the_run_health_reads_are_keyword_only_and_name_the_tenant(
+    name: str, parameters: list[str]
+) -> None:
+    """Both reads name the org (the adapter sets the GUC) and take keywords only."""
+    signature = inspect.signature(getattr(DriveSyncEventLogPort, name))
+    assert list(signature.parameters) == parameters
+    for parameter_name, parameter in signature.parameters.items():
+        if parameter_name != "self":
+            assert parameter.kind is inspect.Parameter.KEYWORD_ONLY, parameter_name
+
+
+def test_corpus_run_health_carries_the_fields_of_the_design() -> None:
+    """The entry the API serializes and the worker alerts on (design, Interfaces)."""
+    assert set(CorpusRunHealth.__dataclass_fields__) == {
+        "drive_id",
+        "collection_ids",
+        "consecutive_failures",
+        "failing_since",
+        "last_error_code",
+        "last_run_id",
+        "last_run_at",
+        "last_outcome",
+    }
 
 
 @pytest.mark.parametrize(

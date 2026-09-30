@@ -46,6 +46,7 @@ from mobeats_kb.api.schemas.drive_sync_events import PAGE_SIZE_DEFAULT, PAGE_SIZ
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.ports.drive_sync_event_log_port import (
+    CorpusRunHealth,
     DriveSyncEventLogPort,
     DriveSyncEventPage,
     DriveSyncEventRecord,
@@ -155,6 +156,9 @@ class _RecordingEventLog(DriveSyncEventLogPort):
     def __init__(self, page: DriveSyncEventPage) -> None:
         self.page = page
         self.calls: list[dict[str, Any]] = []
+        #: What `corpus_run_health` answers, and every call it received.
+        self.health: tuple[CorpusRunHealth, ...] = ()
+        self.health_calls: list[dict[str, Any]] = []
 
     async def emit(self, events: Sequence[Any]) -> None:  # pragma: no cover - must never run
         raise AssertionError("the API MUST NOT write to the log (D10)")
@@ -183,6 +187,17 @@ class _RecordingEventLog(DriveSyncEventLogPort):
             }
         )
         return self.page
+
+    async def corpus_run_health(
+        self, *, org_id: str, collection_ids: Sequence[str]
+    ) -> tuple[CorpusRunHealth, ...]:
+        self.health_calls.append({"org_id": org_id, "collection_ids": tuple(collection_ids)})
+        return self.health
+
+    async def corpus_failure_streak(
+        self, *, org_id: str, drive_id: str
+    ) -> CorpusRunHealth | None:  # pragma: no cover - the API never reads the streak
+        raise AssertionError("the streak is the worker's read, not the API's")
 
 
 def _record(**overrides: Any) -> DriveSyncEventRecord:
