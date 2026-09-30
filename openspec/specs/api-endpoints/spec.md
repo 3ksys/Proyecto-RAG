@@ -1698,8 +1698,8 @@ terminaba en 500— y sin red de seguridad: contenido, sync o conversaciones ter
 - **WHEN** `DELETE /areas/{id}` con un id que no es UUID
 - **THEN** HTTP 422 que nombra `area_id`, sin abrir una sesión de base de datos
 - _Verificación pytest:_ `test_delete_areas_malformed_area_id_returns_422_without_touching_the_database`
-  (`tests/unit/test_areas_router.py`). Las demás rutas `/areas/{area_id}` y `/subareas/{subarea_id}`
-  siguen tipadas `str`: deuda declarada, fuera de este cambio.
+  (`tests/unit/test_areas_router.py`). El resto de las rutas con id en el path sigue la misma regla:
+  `los-ids-de-ruta-de-areas-y-roles-son-uuid-en-el-borde`.
 
 #### Scenario: un escritor concurrente espera los bloqueos del borrado
 
@@ -1719,6 +1719,14 @@ terminaba en 500— y sin red de seguridad: contenido, sync o conversaciones ter
 con el mismo permiso y aceptar únicamente `{name: string}` (UC-A3: alta y edición de nombre,
 ninguna otra cosa). Un `area_id` o `subarea_id` inexistente o no visible bajo RLS MUST responder
 404 en ambos.
+
+**409 sólo para el nombre repetido.** `POST /areas/{area_id}/subareas` MUST responder 409 únicamente
+ante la violación de unicidad `(org_id, area_id, name)` (SQLSTATE `23505`). Si el Área se borra entre
+la lectura y el `INSERT` —un `DELETE /areas` concurrente—, la violación de la FK
+`subareas_area_id_org_id_fkey` (`23503`) MUST responder **404**, no 409: no hay ningún nombre repetido
+que buscar. Cualquier otra violación de integridad MUST seguir siendo un 500 y MUST NOT disfrazarse de
+409 ni de 404. (Previously: todo `IntegrityError` del alta respondía 409 "ya existe una subárea con ese
+nombre", también la carrera con el borrado del Área.)
 
 `DELETE /subareas/{subarea_id}` MUST autorizar con el mismo permiso y MUST responder 204,
 consistente con `subareas-son-informativas` (`areas-folders-levels`): borrar una Sub-área MUST NOT
@@ -1763,6 +1771,17 @@ por ese motivo (a diferencia de `DELETE /areas`, acá no hay grant que perder).
 - _Verificación pytest:_ `test_subareas_crud_without_permission_returns_403`
   (parametrizado sobre los 3 verbos)
 
+#### Scenario: la subárea creada en carrera con el borrado del Área es 404, no 409
+
+- **GIVEN** un `DELETE /areas/{id}` detenido con sus bloqueos tomados
+- **WHEN** `POST /areas/{id}/subareas` espera esos bloqueos en su `INSERT` y el borrado confirma
+- **THEN** el borrado responde 204 y el alta responde 404 `application/problem+json`, sin el nombre de
+  la restricción
+- _Verificación pytest (integración):_ `test_create_subarea_racing_an_area_delete_returns_404_not_409`
+  (`tests/integration/test_area_deletion.py`); por unidad, `test_create_subarea_racing_an_area_delete_is_404_not_409`,
+  `test_create_subarea_duplicate_name_is_409` y `test_create_subarea_reraises_any_other_integrity_error`
+  (`tests/unit/test_areas_router.py`)
+
 ### Requirement: put-carpetas-vincula-o-cambia-el-link-de-drive
 
 `PUT /areas/{area_id}/folders/{sensitivity}/link` MUST autorizar con
@@ -1786,6 +1805,39 @@ idéntica (upsert del link). Un `area_id` o una `sensitivity` fuera de `{P, R, C
 
 La verificación MUST poder degradarse a advertencia sin bloquear el guardado **por configuración**,
 sin revertir código (plan de rollback de la propuesta). El default MUST ser bloquear.
+
+**Contrato del rechazo.** Cuando la verificación falla, el cuerpo MUST llevar
+`type="https://mobeats.io/problems/drive-link-rejected"`, un `detail` **fijo** por motivo y el miembro
+de extensión `code` con un valor de este conjunto cerrado:
+
+| `code` | HTTP | Qué pasó |
+|---|---|---|
+| `not_parseable` | 422 | el texto no es un link de carpeta de Drive |
+| `not_found` | 422 | la carpeta no existe o la service account no la ve |
+| `access_denied` | 422 | la service account no tiene lectura sobre la carpeta |
+| `credential_error` | 503 | falló la credencial propia: el link puede estar bien |
+| `unavailable` | 503 | Drive no respondió (5xx, timeout, cuota); también el respaldo de un error de Drive sin clasificar |
+
+422 significa que el cliente puede arreglar el link; 503, que no se pudo averiguar. El cuerpo MUST NOT
+llevar el texto de Drive ni nada de la credencial. El rechazo MUST responderse con un handler propio y
+MUST NOT pasar por el handler genérico de `HTTPException`, cuyo enmascaramiento del `detail` (422/503
+llegan como `"HTTP Error"`) no se modifica. El frontend MUST traducir `code` a texto propio y MUST NOT
+mostrar el `detail`; un `code` desconocido MUST mostrar el texto genérico. La `sensitivity` es un
+`Literal["P","R","C"]` del path: su 422 lo produce la validación del borde y MUST nombrar el campo.
+(Previously: `HTTPException(422|503)` con un texto en español que el handler genérico reemplazaba por
+`"HTTP Error"` —hallazgo 63—, y el modal mostraba "HTTP 422: HTTP Error".)
+
+**Un solo mapeo, sobre el rechazo original.** Los modales "Vincular carpeta" y "Editar carpeta"
+MUST recibir el rechazo tal como lo produjo el cliente HTTP —con `status`, `problem` y la marca
+`timeout`—: el contenedor MUST NOT envolverlo en un error nuevo, porque eso vuelve inalcanzable todo
+mapeo. El texto lo arma un único módulo, por `type`: `drive-link-rejected` → el texto de su `code`;
+`drive-folder-already-linked` → el texto de §put-carpetas-rechaza-una-carpeta-de-drive-ya-vinculada
+(nombra Área y sensibilidad); sin respuesta (timeout) → *"No pudimos confirmar si el enlace se
+guardó. Revisá la carpeta antes de volver a intentar."*, porque el vínculo pudo haberse guardado y
+MUST NOT decirse que falló; cualquier otro error, incluido un 409 con otro `type`, → el texto
+genérico del modal. (Previously: `AreaDetail` reemplazaba todo rechazo por "No se pudo vincular la
+carpeta. Intentá de nuevo." —RELIABILITY-001—, así que ni el `code` ni el 409 ni el timeout
+llegaban al modal.)
 
 > **Scenario retirado el 2026-09-16** (ciclo `drive-shared-drive-sync`, tarea 2.4): *"no valida
 > accesibilidad de Drive — declarado, no un bug"*. Su verificador
@@ -1861,10 +1913,69 @@ sin revertir código (plan de rollback de la propuesta). El default MUST ser blo
 
 - **GIVEN** un administrador con el permiso
 - **WHEN** `PUT /areas/{id}/folders/X/link`
-- **THEN** HTTP 422
+- **THEN** HTTP 422 cuyo `detail` nombra `sensitivity`
 - **AND** no se realizó ninguna llamada a Drive
 - _Verificación pytest:_ `test_put_folder_link_invalid_sensitivity_returns_422`
   (`test_areas_write_surface.py`)
+
+#### Scenario: el rechazo de Drive lleva un type propio y un code cerrado
+
+- **GIVEN** cada uno de los cinco errores tipados de Drive (`DriveLinkNotParseable`, `DriveNotFound`,
+  `DriveAccessDenied`, `DriveCredentialError`, `DriveUnavailable`)
+- **WHEN** `PUT /areas/{id}/folders/R/link`
+- **THEN** 422, 422, 422, 503 y 503, con `type="https://mobeats.io/problems/drive-link-rejected"` y
+  `code` igual a `not_parseable`, `not_found`, `access_denied`, `credential_error` y `unavailable`
+- **AND** el cuerpo no contiene el texto que levantó Drive
+- _Verificación pytest:_ `test_put_folder_link_drive_rejection_carries_type_and_code`
+  (`test_areas_write_surface.py`, integración, 5 casos) y
+  `test_drive_link_rejected_error_maps_to_its_status_type_and_code` (`tests/unit/test_rfc7807_handlers.py`;
+  quitar el registro del handler MUST ponerlo en rojo)
+
+#### Scenario: los modales de carpeta explican el rechazo con el code
+
+- **GIVEN** un rechazo con `code="access_denied"` (o `unavailable` en el modal de edición)
+- **WHEN** el Admin envía el link desde "Vincular carpeta" o "Editar carpeta"
+- **THEN** el aviso dice el motivo en español y no contiene "HTTP Error"
+- **AND** un `code` desconocido, o un `code` bajo otro `type`, muestra el texto genérico
+- _Verificación vitest:_ `test_area_detail_link_folder_shows_the_reason_drive_rejected_the_link` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_area_detail_edit_folder_shows_the_reason_drive_rejected_the_link` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_link_folder_modal_shows_the_reason_drive_rejected_the_link` (`LinkFolderModal.test.tsx`)
+- _Verificación vitest:_ `test_edit_folder_modal_shows_the_reason_drive_rejected_the_link` (`EditFolderModal.test.tsx`)
+- _Verificación vitest:_ `test_drive_link_error_unknown_code_falls_back_to_the_generic_copy` (`driveLinkErrors.test.ts`)
+- _Verificación vitest:_ `test_drive_link_error_ignores_a_code_under_another_problem_type` (`driveLinkErrors.test.ts`)
+
+#### Scenario: el contenedor entrega al modal el rechazo original
+
+- **GIVEN** el detalle de un Área con el hook real de vinculación y el cliente HTTP rechazando el `PUT`
+- **WHEN** el Admin envía "Vincular carpeta" o "Editar carpeta"
+- **THEN** el aviso es el del `type` y el `code` del rechazo, no "No se pudo vincular la carpeta.
+  Intentá de nuevo." — volver a envolver el rechazo en el contenedor MUST ponerlo en rojo
+- _Verificación vitest:_ `test_area_detail_link_folder_shows_the_reason_drive_rejected_the_link` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_area_detail_edit_folder_shows_the_reason_drive_rejected_the_link` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_area_detail_link_folder_other_errors_keep_the_generic_message` (`AreaDetail.test.tsx`)
+
+#### Scenario: la carpeta de Drive ya vinculada se explica en los dos modales
+
+- **GIVEN** el 409 `drive-folder-already-linked` con `linked_area_name: "Ventas"` y
+  `linked_sensitivity: "confidencial"`
+- **WHEN** el Admin envía "Vincular carpeta" o "Editar carpeta"
+- **THEN** el aviso dice "Esa carpeta de Drive ya está vinculada a Ventas — Confidencial. Una carpeta
+  de Drive solo puede estar vinculada una vez: usá otra carpeta." y no dice "Intentá de nuevo"
+- **AND** un 409 con otro `type` muestra el texto genérico (por `type`, nunca por `status`)
+- _Verificación vitest:_ `test_area_detail_link_folder_duplicate_names_where_the_drive_folder_is_linked` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_area_detail_edit_folder_duplicate_names_where_the_drive_folder_is_linked` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_folder_link_error_wins_over_the_callers_fallback` (`driveLinkErrors.test.ts`)
+- _Verificación vitest:_ `test_folder_link_error_maps_by_type_not_by_status` (`driveLinkErrors.test.ts`)
+
+#### Scenario: sin respuesta, el modal no afirma que el vínculo falló
+
+- **GIVEN** el `PUT` que vence por timeout, sin respuesta del servidor
+- **WHEN** el Admin envía "Vincular carpeta" o "Editar carpeta"
+- **THEN** el aviso dice "No pudimos confirmar si el enlace se guardó…" y no el texto genérico de
+  fallo del modal
+- _Verificación vitest:_ `test_area_detail_link_folder_timeout_says_it_could_not_confirm_the_save` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_area_detail_edit_folder_timeout_says_it_could_not_confirm_the_save` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_drive_link_error_timeout_does_not_claim_the_link_was_not_saved` (`driveLinkErrors.test.ts`)
 
 ### Requirement: put-carpetas-rechaza-una-carpeta-de-drive-ya-vinculada
 
@@ -1894,7 +2005,9 @@ causa y nombre dónde está vinculada: *"Esa carpeta de Drive ya está vinculada
 {Público interno | Restringido | Confidencial}. Una carpeta de Drive solo puede estar vinculada una
 vez: usá otra carpeta."* Sin los miembros (o con una sensibilidad desconocida), la versión sin
 nombre: *"…ya está vinculada a otra carpeta de la organización…"*. El texto MUST NOT sugerir
-reintentar ni desvincular. Cualquier otro error conserva el texto genérico actual.
+reintentar ni desvincular. Cualquier otro error sigue
+§put-carpetas-vincula-o-cambia-el-link-de-drive: el rechazo de Drive por su `code`, el timeout con
+su propio texto, y el resto con el texto genérico del modal.
 
 #### Scenario: el 409 nombra el Área y la sensibilidad donde ya está vinculada
 
@@ -1955,6 +2068,92 @@ reintentar ni desvincular. Cualquier otro error conserva el texto genérico actu
 - **THEN** "Esa carpeta de Drive ya está vinculada a otra carpeta de la organización. …"
 - _Verificación vitest:_ `test_folder_link_error_without_the_place_says_the_cause_without_naming_it`
   (`driveLinkErrors.test.ts`)
+
+### Requirement: los-ids-de-ruta-de-areas-y-roles-son-uuid-en-el-borde
+
+Todo parámetro de path `*_id` de las rutas de `api/routers/areas.py` y `api/routers/roles_permissions.py`
+MUST declararse `uuid.UUID`, de modo que un id mal formado responda **422** en el borde —con un `detail`
+que nombra el parámetro— y MUST NOT llegar a SQL, donde la columna `uuid` levantaba `DataError` (500).
+Hacia SQL y hacia los modelos de respuesta que devuelven el id, el valor MUST viajar como texto
+canónico. La dependencia de autorización corre **antes** que la validación del path: un llamante sin
+el permiso MUST recibir 403 también con un id mal formado, así que la forma del id no revela nada.
+
+Las rutas de `conversations.py`, `personal_projects.py` y `sources.py` quedan **fuera** a propósito:
+fijan un 404 ante un id mal formado y tienen tests que lo sostienen.
+
+La `sensitivity` de `PUT .../folders/{sensitivity}/link` y de los dos `PUT .../content-access/...` MUST
+declararse `Literal["P","R","C"]`, con el mismo conjunto que `SENSITIVITY_BY_MATRIX_CODE`.
+
+#### Scenario: un id mal formado es 422 que lo nombra, sin abrir sesión
+
+- **GIVEN** un administrador con el permiso de cada ruta
+- **WHEN** cualquiera de las rutas de Áreas, Sub-áreas, carpetas, accesos de contenido (Nivel y Admin),
+  permisos de plataforma o configuración de Nivel recibe `not-a-uuid`, `123` o un UUID con un carácter
+  de menos en un parámetro `*_id`
+- **THEN** HTTP 422 `application/problem+json` cuyo `detail` nombra el parámetro, y no se abrió ninguna
+  sesión de base de datos ni se usó Drive ni la cola
+- _Verificación pytest:_ `test_area_routes_malformed_id_returns_422_without_touching_the_database`
+  (`tests/unit/test_areas_router.py`, 12 rutas × 3 ids)
+
+#### Scenario: sin el permiso, un id mal formado es 403
+
+- **GIVEN** un Admin sin la clave de la ruta
+- **WHEN** la misma ruta recibe un id mal formado
+- **THEN** HTTP 403
+- _Verificación pytest:_ `test_area_routes_malformed_id_without_permission_returns_403`
+
+#### Scenario: ninguna ruta nueva puede volver a tipar un id como str
+
+- **GIVEN** la tabla de rutas real de la app
+- **WHEN** se recorren los parámetros `*_id` de las rutas de esos dos routers
+- **THEN** todos son `uuid.UUID`, y se recorrieron al menos 13
+- _Verificación pytest:_ `test_no_area_or_roles_route_types_an_id_path_param_as_str` y
+  `test_matrix_sensitivity_code_matches_the_matrix_map` (`tests/unit/test_areas_router.py`)
+
+### Requirement: una-escritura-de-grants-en-carrera-con-el-borrado-del-area-es-404
+
+Los tres `PUT` que escriben grants —`.../content-access/{target_area_id}/{sensitivity}` de un Nivel,
+`/admin/content-access/{target_area_id}/{sensitivity}` y `.../levels/{level_number}/platform-permissions`—
+leen el Nivel y el Área destino **sin bloqueo** y después insertan. Si `DELETE /areas/{area_id}`
+confirma en ese intervalo, o mientras el chequeo de FK del `INSERT` espera su `FOR UPDATE`, el `INSERT`
+viola una FK. Esa violación MUST responder **404** `application/problem+json`, y MUST NOT responder 500,
+**sólo** si es un `23503` sobre una de estas restricciones:
+
+| Ruta | Restricciones |
+|---|---|
+| content-access de un Nivel | `level_area_access_area_id_org_id_fkey`, `level_area_access_subject_level_id_org_id_fkey` |
+| content-access del Admin | `level_area_access_area_id_org_id_fkey` |
+| platform-permissions | `platform_permission_grants_subject_level_id_org_id_fkey` |
+
+Cualquier otra violación de integridad —otra FK, unicidad, un `CHECK`, o una FK sin nombre— MUST seguir
+siendo un 500. El `try` MUST envolver a la transacción, de modo que cuando se responde el 404 ya hizo
+rollback y no quedó nada escrito. El nombre de la restricción MUST NOT llegar al cliente.
+
+Se descartó bloquear las lecturas con `FOR KEY SHARE`: con destino el Área propia se interbloquea con
+el borrado, que bloquea el Área antes que sus Niveles mientras esta escritura bloquearía el Nivel antes
+que el Área.
+
+#### Scenario: la escritura de un grant en carrera con el borrado responde 404
+
+- **GIVEN** un `DELETE /areas/{id}` detenido después de su último `FOR UPDATE`
+- **WHEN** un `PUT` de content-access (con el Área borrada como destino, o como dueña del Nivel sujeto),
+  de content-access del Admin (con su grant previo revocado, para que el `INSERT` ocurra) o de
+  platform-permissions aparece esperando un bloqueo (`wait_event_type = 'Lock'`, leído desde una
+  conexión `AUTOCOMMIT`) y el borrado confirma
+- **THEN** el borrado responde 204 y el `PUT` responde 404 sin el nombre de la restricción
+- _Verificación pytest (integración):_ `test_put_level_content_access_racing_an_area_delete_returns_404_not_500`
+  (`target` y `subject`), `test_put_admin_content_access_racing_an_area_delete_returns_404_not_500` y
+  `test_put_level_platform_permissions_racing_an_area_delete_returns_404_not_500`
+  (`tests/integration/test_area_deletion.py`)
+
+#### Scenario: otra violación de integridad sigue siendo 500
+
+- **GIVEN** el `INSERT` de cualquiera de los tres `PUT` levanta `23505`, `23514`, un `23503` sobre otra
+  restricción o un `23503` sin nombre
+- **WHEN** se responde
+- **THEN** HTTP 500; y cada restricción de la tabla, levantada sola, responde 404
+- _Verificación pytest:_ `test_put_content_access_reraises_a_non_foreign_key_integrity_error` y
+  `test_put_grant_maps_a_vanished_reference_to_404` (`tests/unit/test_areas_router.py`)
 
 ### Requirement: put-content-access-otorga-o-revoca-una-celda-de-un-nivel
 
