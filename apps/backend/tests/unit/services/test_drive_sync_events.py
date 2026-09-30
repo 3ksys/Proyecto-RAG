@@ -138,15 +138,18 @@ def test_the_doctoring_helper_is_not_vacuous() -> None:
     _import_doctored(_source())
 
 
-def test_event_vocabulary_is_the_twenty_five_codes_of_the_spec_by_family() -> None:
+def test_event_vocabulary_is_the_twenty_six_codes_of_the_spec_by_family() -> None:
     """El conjunto cerrado v1, enumerado — no contado.
 
-    Esta es la aserción que fija "exactamente 25" sin escribir un 25 en ningún
+    Esta es la aserción que fija "exactamente 26" sin escribir un 26 en ningún
     lado: la lista de abajo es la misma tabla del requirement
     `vocabulario-cerrado-de-eventos-verificado-en-tres-capas`, familia por
     familia. Agregar un código legítimo obliga a editar ESTA lista, que es un
-    cambio revisable en el diff; un `== 25` sólo habría obligado a mover un
+    cambio revisable en el diff; un `== 26` sólo habría obligado a mover un
     dígito.
+
+    `change_isolated` (drive-sync-aislar-cambio-y-alertar) closes the "Fallo
+    terminal" family, right after `too_large`.
     """
     assert drive_sync_events.EVENT_CODES == (
         # Descubrimiento
@@ -177,6 +180,7 @@ def test_event_vocabulary_is_the_twenty_five_codes_of_the_spec_by_family() -> No
         "fetch_failed",
         "export_unsupported",
         "too_large",
+        "change_isolated",
         # Chunks
         "chunks_archived",
         "chunks_purged",
@@ -196,6 +200,7 @@ def test_event_severities_are_the_ones_the_spec_table_declares() -> None:
     assert severity["fetch_failed"] == "error"
     assert severity["export_unsupported"] == "error"
     assert severity["too_large"] == "error"
+    assert severity["change_isolated"] == "error"
     assert severity["discovered_initial"] == "info"
 
     assert set(severity.values()) <= {"info", "warning", "error"}
@@ -204,7 +209,7 @@ def test_event_severities_are_the_ones_the_spec_table_declares() -> None:
 def test_exactly_the_file_event_codes_declare_file_name() -> None:
     """spec `drive-sync-event-log` §todo-evento-de-archivo-guarda-el-nombre-...
 
-    The 19 codes emitted with a `file_id`, enumerated by family as the spec
+    The 20 codes emitted with a `file_id`, enumerated by family as the spec
     table lists them — not counted — and the six without a file that MUST NOT
     carry the key. Both sides are asserted against the declaration, so a code
     that gains or loses `file_name` in `EVENT_PAYLOAD_KEYS` without the other
@@ -232,6 +237,7 @@ def test_exactly_the_file_event_codes_declare_file_name() -> None:
         "fetch_failed",
         "export_unsupported",
         "too_large",
+        "change_isolated",
         # Chunks
         "chunks_archived",
         "chunks_purged",
@@ -250,6 +256,28 @@ def test_exactly_the_file_event_codes_declare_file_name() -> None:
         "budget_starved",
         "cursor_held",
     }
+
+
+def test_the_isolation_diagnostics_cover_exactly_their_two_stages() -> None:
+    """spec `drive-sync-event-log` §el-evento-change-isolated-publica-un-diagnostico-cerrado.
+
+    One closed diagnostic per stage and nothing else: the published `message`
+    of `change_isolated` comes from this map, never from `str(error)`, because
+    a Drive error carries up to 300 bytes of Google's body verbatim. The copy
+    is asserted verbatim so a placeholder that could interpolate the error
+    cannot slip in. The payload declaration is pinned next to it: `stage` and
+    `error_class` are what tell the operator which call failed and how.
+    """
+    assert drive_sync_events.ISOLATION_DIAGNOSTICS == {
+        "fetch": "Drive no entrego el archivo; el cambio se omite hasta que vuelva a cambiar.",
+        "attribution": (
+            "No se pudo resolver la carpeta del archivo; "
+            "el cambio se omite hasta que vuelva a cambiar."
+        ),
+    }
+    assert drive_sync_events.EVENT_PAYLOAD_KEYS["change_isolated"] == frozenset(
+        {"file_name", "stage", "error_class"}
+    )
 
 
 @pytest.mark.parametrize(

@@ -600,7 +600,10 @@ async def test_file_event_check_constraint_rejects_an_unknown_code(
 async def test_the_event_log_check_lists_exactly_the_python_vocabulary(
     app_conn: AsyncConnection,
 ) -> None:
-    """The migration's ``CHECK`` and ``EVENT_CODES`` name the same 25 codes.
+    """The migration's ``CHECK`` and ``EVENT_CODES`` name the same 26 codes.
+
+    Since ``f5a6b7c8d9e0`` the live ``CHECK`` is the one that revision re-added
+    with ``change_isolated``; the 25-code copy of ``d3e4f5a6b7c8`` stays frozen.
 
     The list is written out VERBATIM in the migration instead of imported from
     the vocabulary module, and that is deliberate: a migration importing live
@@ -672,11 +675,15 @@ async def test_the_event_log_carries_exactly_the_declared_indexes(
         "ix_drive_sync_file_events_file",
         "ix_drive_sync_file_events_run",
         "ix_drive_sync_file_events_unattributed",
+        "ix_drive_sync_runs_corpus_health",
     }, f"the log does not carry exactly the indexes of D3: {sorted(chosen)}"
 
     listing = chosen["ix_drive_sync_file_events_listing"]
     assert "(org_id, collection_id, occurred_at DESC, seq DESC)" in listing, listing
-    assert "(org_id, file_id, occurred_at DESC)" in chosen["ix_drive_sync_file_events_file"]
+    # `f5a6b7c8d9e0` gives the per-file history the same `seq` tie-break as the
+    # listing: a batch shares `occurred_at` to the microsecond.
+    file_index = chosen["ix_drive_sync_file_events_file"]
+    assert "(org_id, file_id, occurred_at DESC, seq DESC)" in file_index, file_index
     assert "(run_id)" in chosen["ix_drive_sync_file_events_run"]
 
     # PARCIAL, y el `WHERE` es la mitad que importa: sin el, el indice cubriria
@@ -684,6 +691,14 @@ async def test_the_event_log_carries_exactly_the_declared_indexes(
     unattributed = chosen["ix_drive_sync_file_events_unattributed"]
     assert "(org_id, occurred_at DESC, seq DESC)" in unattributed, unattributed
     assert "WHERE (collection_id IS NULL)" in unattributed, unattributed
+
+    # The runs index of `f5a6b7c8d9e0` is PARTIAL too: only corpus runs feed
+    # `run_health`, so the `initial` rows never pay for it. The literal
+    # `kind = 'corpus'` in the query is what lets the planner match it.
+    runs = chosen["ix_drive_sync_runs_corpus_health"]
+    assert "ON public.drive_sync_runs" in runs, runs
+    assert "(org_id, drive_id, started_at DESC)" in runs, runs
+    assert "WHERE (kind = 'corpus'::text)" in runs, runs
 
 
 # ---------------------------------------------------------------------------
@@ -742,8 +757,9 @@ async def test_event_log_migration_downgrade_restores_the_cursor_columns(
     Runs last in the file on purpose.
     """
     assert seeded
-    # A later revision (e4f5a6b7c8d9, the admin-grants backfill) now sits on top
-    # of this one, so `head` is no longer this module's revision. Step down to it
+    # Later revisions (e4f5a6b7c8d9, the admin-grants backfill, and f5a6b7c8d9e0,
+    # change_isolated) now sit on top of this one, so `head` is no longer this
+    # module's revision. Step down to it
     # FIRST and only then pin it: the guard below keeps meaning "this module is
     # testing d3e4f5a6b7c8", instead of breaking every time the chain grows.
     to_revision = _run_alembic(_REVISION, owner_engine_url, verb="downgrade")

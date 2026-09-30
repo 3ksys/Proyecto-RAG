@@ -75,6 +75,7 @@ EVENT_CODES: tuple[str, ...] = (
     "fetch_failed",
     "export_unsupported",
     "too_large",
+    "change_isolated",
     # Chunks
     "chunks_archived",
     "chunks_purged",
@@ -119,12 +120,13 @@ EVENT_SEVERITY: dict[str, Severity] = {
     "fetch_failed": "error",
     "export_unsupported": "error",
     "too_large": "error",
+    "change_isolated": "error",
     # Chunks
     "chunks_archived": "info",
     "chunks_purged": "info",
 }
 
-#: The codes emitted WITH a `file_id` -- 19 of the 25 -- and therefore the ones
+#: The codes emitted WITH a `file_id` -- 20 of the 26 -- and therefore the ones
 #: that carry `file_name` (spec `drive-sync-event-log`
 #: §todo-evento-de-archivo-guarda-el-nombre-que-el-archivo-tenia-al-emitirse).
 #: Declared here, next to the vocabulary, so the test of the payload
@@ -185,6 +187,40 @@ REMOVAL_DIAGNOSTICS: dict[str, str] = {
 #: here so that ALL published copy of this family has one home.
 TRASHED_DIAGNOSTIC: str = "El archivo esta en la papelera de Drive."
 
+#: THE CLOSED SET OF DIAGNOSTICS OF `change_isolated`, one per stage
+#: (spec `drive-sync-event-log`
+#: §el-evento-change-isolated-publica-un-diagnostico-cerrado).
+#:
+#: Same reasoning as `REMOVAL_DIAGNOSTICS`: the error that triggers the
+#: isolation is a typed Drive error whose text carries up to 300 bytes of
+#: Google's body, so the published `message` is picked from this map by stage
+#: and NEVER built from `str(error)`. The full error goes to the server log at
+#: the emission site only.
+#:
+#: Keyed by STAGE, not by exception type, because the stage is what the
+#: operator needs to know: `fetch` is the file's own `get_file`, `attribution`
+#: is the resolution of its parent folders.
+#:
+#: Neither copy claims the file is outside every linked folder: that is
+#: unknown, because attribution is exactly what failed.
+ISOLATION_DIAGNOSTICS: dict[str, str] = {
+    "fetch": "Drive no entrego el archivo; el cambio se omite hasta que vuelva a cambiar.",
+    "attribution": (
+        "No se pudo resolver la carpeta del archivo; el cambio se omite hasta que vuelva a cambiar."
+    ),
+}
+
+#: How many consecutive FAILED corpus runs of one drive make it alert
+#: (drive-sync-aislar-cambio-y-alertar, design D8). ONE owner for the number:
+#: the API computes `run_health[].alerting` from it and the sync worker logs
+#: `drive_sync_consecutive_failures` from it, so the screen and the log can
+#: never disagree about when a drive is failing. It lives in the application
+#: layer because both `api` and `infrastructure.workers` may import it.
+#:
+#: Two, not one: a single failed run is routine (a transient 5xx, a deploy),
+#: and the next tick usually recovers it.
+CONSECUTIVE_FAILURES_ALERT_THRESHOLD: Final[int] = 2
+
 #: The payload keys each code MAY carry, and NOTHING ELSE (spec:
 #: "el payload MUST limitarse a claves declaradas por código").
 #:
@@ -235,6 +271,9 @@ EVENT_PAYLOAD_KEYS: dict[str, frozenset[str]] = {
     "fetch_failed": frozenset({"file_name"}),
     "export_unsupported": frozenset({"file_name", "mime_type"}),
     "too_large": frozenset({"file_name", "size", "limit"}),
+    # `file_name` only at the attribution stage: at the fetch stage Drive never
+    # delivered the file, so there is no name to give (the key is omitted).
+    "change_isolated": frozenset({"file_name", "stage", "error_class"}),
     # Chunks
     "chunks_archived": frozenset({"file_name", "archived"}),
     "chunks_purged": frozenset({"file_name", "purged"}),
