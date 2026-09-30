@@ -9,6 +9,11 @@
  * ANTI-VACUIDAD: los cinco textos se afirman DISTINTOS entre sí y distintos
  * del genérico; una implementación que devolviera un solo texto para todo
  * pasaría "devuelve un string".
+ *
+ * El 409 de carpeta de Drive ya vinculada (vincular-carpeta-mensaje-de-duplicado)
+ * vive en este mismo módulo desde la corrección RELIABILITY-001: sus tests eran
+ * `folderLinkErrors.test.ts` y se mudaron abajo con sus nombres intactos, porque
+ * `api-endpoints` §put-carpetas-rechaza-una-carpeta-de-drive-ya-vinculada los cita.
  */
 
 import { describe, it, expect } from "vitest";
@@ -91,16 +96,116 @@ describe("driveLinkErrorMessage — what it does not recognize", () => {
   });
 });
 
-describe("driveLinkErrorMessage — the two non-Drive outcomes", () => {
-  it("test_drive_link_error_409_says_the_folder_is_linked_elsewhere", () => {
-    expect(driveLinkErrorMessage({ status: 409, problem: { type: "about:blank" } })).toMatch(
-      /ya está vinculada a otra carpeta/i
-    );
-  });
-
+describe("driveLinkErrorMessage — the timeout", () => {
   it("test_drive_link_error_timeout_does_not_claim_the_link_was_not_saved", () => {
     const text = driveLinkErrorMessage({ timeout: true });
     expect(text).toMatch(/No pudimos confirmar/i);
     expect(text).not.toMatch(GENERIC);
   });
+});
+
+// ---------------------------------------------------------------------------
+// 409 — la carpeta de Drive ya está vinculada (vincular-carpeta-mensaje-de-
+// duplicado). Se mapea por `type`, no por `status` ni por `detail`: por eso hay un
+// 409 SIN ese `type` que tiene que caer en el genérico, y un error con el `detail`
+// exacto pero sin `type` que también: una implementación que mapeara por `detail`
+// o por `status` pasaría el caso feliz y fallaría estos dos.
+// ---------------------------------------------------------------------------
+
+const ALREADY_LINKED_TYPE = "https://mobeats.io/problems/drive-folder-already-linked";
+const ALREADY_LINKED_DETAIL =
+  "That Drive folder is already linked to another folder of this organization.";
+const GENERIC_TEXT = "No se pudo vincular la carpeta. Intentá de nuevo.";
+
+function alreadyLinked(problem: Record<string, unknown>) {
+  return {
+    status: 409,
+    type: ALREADY_LINKED_TYPE,
+    detail: ALREADY_LINKED_DETAIL,
+    problem: { type: ALREADY_LINKED_TYPE, ...problem },
+  };
+}
+
+describe("driveLinkErrorMessage — the Drive folder is already linked elsewhere", () => {
+  it.each([
+    ["publico_interno", "Público interno"],
+    ["restringido", "Restringido"],
+    ["confidencial", "Confidencial"],
+  ])(
+    "test_folder_link_error_names_the_area_and_the_%s_folder_where_it_is_linked",
+    (sensitivity, label) => {
+      const message = driveLinkErrorMessage(
+        alreadyLinked({ linked_area_name: "Ventas", linked_sensitivity: sensitivity })
+      );
+
+      expect(message).toBe(
+        `Esa carpeta de Drive ya está vinculada a Ventas — ${label}. ` +
+          "Una carpeta de Drive solo puede estar vinculada una vez: usá otra carpeta."
+      );
+    }
+  );
+
+  it("test_folder_link_error_without_the_place_says_the_cause_without_naming_it", () => {
+    const message = driveLinkErrorMessage(alreadyLinked({}));
+
+    expect(message).toBe(
+      "Esa carpeta de Drive ya está vinculada a otra carpeta de la organización. " +
+        "Una carpeta de Drive solo puede estar vinculada una vez: usá otra carpeta."
+    );
+  });
+
+  it("test_folder_link_error_with_an_unknown_sensitivity_falls_back_to_the_unnamed_version", () => {
+    const message = driveLinkErrorMessage(
+      alreadyLinked({ linked_area_name: "Ventas", linked_sensitivity: "secreto" })
+    );
+
+    expect(message).not.toContain("Ventas");
+    expect(message).toContain("ya está vinculada a otra carpeta de la organización");
+  });
+
+  it("test_folder_link_error_never_says_try_again_nor_to_unlink_for_a_duplicate", () => {
+    for (const message of [
+      driveLinkErrorMessage(
+        alreadyLinked({ linked_area_name: "Ventas", linked_sensitivity: "confidencial" })
+      ),
+      driveLinkErrorMessage(alreadyLinked({})),
+    ]) {
+      expect(message).not.toMatch(/intentá de nuevo/i);
+      expect(message).not.toMatch(/desvincul/i);
+    }
+  });
+
+  it("test_folder_link_error_wins_over_the_callers_fallback", () => {
+    // `EditFolderModal` passes its own fallback; a duplicate is still a duplicate.
+    expect(
+      driveLinkErrorMessage(alreadyLinked({}), "No se pudo actualizar el enlace. Intentá de nuevo.")
+    ).toContain("ya está vinculada a otra carpeta de la organización");
+  });
+
+  it("test_folder_link_error_maps_by_type_not_by_status", () => {
+    const message = driveLinkErrorMessage({
+      status: 409,
+      type: "about:blank",
+      problem: { type: "about:blank", linked_area_name: "Ventas", linked_sensitivity: "confidencial" },
+    });
+
+    expect(message).toBe(GENERIC_TEXT);
+  });
+
+  it("test_folder_link_error_maps_by_type_not_by_detail", () => {
+    const message = driveLinkErrorMessage({
+      status: 409,
+      detail: ALREADY_LINKED_DETAIL,
+      message: `HTTP 409: ${ALREADY_LINKED_DETAIL}`,
+    });
+
+    expect(message).toBe(GENERIC_TEXT);
+  });
+
+  it.each([null, undefined, new Error("boom"), { status: 422 }, { status: 503 }])(
+    "test_folder_link_error_keeps_the_generic_text_for_any_other_error_%#",
+    (error) => {
+      expect(driveLinkErrorMessage(error)).toBe(GENERIC_TEXT);
+    }
+  );
 });

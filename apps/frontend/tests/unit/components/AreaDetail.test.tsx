@@ -69,7 +69,7 @@ import { useAreaDetail } from "@/lib/api/useAreaDetail";
 import { useCreateSubarea } from "@/lib/api/useCreateSubarea";
 import { useLinkFolder } from "@/lib/api/useLinkFolder";
 import { useCan } from "@/lib/auth/useCan";
-import { apiClient, ApiError } from "@/lib/api/client";
+import { apiClient, ApiError, ApiTimeoutError } from "@/lib/api/client";
 import type { AreaDetailResponse } from "@/types/api";
 
 const mockUseAreaDetail = vi.mocked(useAreaDetail);
@@ -203,57 +203,169 @@ describe("AreaDetail — real per-folder link state (A-FE.8)", () => {
     expect(screen.getByRole("heading", { name: "Editar carpeta" })).toBeInTheDocument();
     expect(screen.getByDisplayValue("https://drive.google.com/drive/folders/tech-confidencial")).toBeInTheDocument();
   });
+});
 
-  // vincular-carpeta-mensaje-de-duplicado: antes cualquier error decía
-  // "Intentá de nuevo", y reintentar un duplicado nunca funciona.
-  it("test_area_detail_link_folder_duplicate_names_where_the_drive_folder_is_linked", async () => {
-    const user = userEvent.setup();
-    const type = "https://mobeats.io/problems/drive-folder-already-linked";
-    setupMocks({
-      linkFolderMutate: vi.fn().mockRejectedValue(
-        Object.assign(new Error("HTTP 409: That Drive folder is already linked"), {
-          status: 409,
-          type,
-          problem: { type, linked_area_name: "Ventas", linked_sensitivity: "confidencial" },
-        })
-      ),
+// RELIABILITY-001 (lote-chico-rutas-y-errores, corrección). `handleLinkFolder`
+// envolvía TODO rechazo en `new Error("No se pudo vincular…")`, y con eso tiraba
+// `status`, `problem` y la marca `timeout`: ningún mapeo de los modales era
+// alcanzable en producción, y un timeout le decía al Admin que falló algo que
+// pudo haberse guardado. Los tests de los modales inyectan el rechazo en la
+// prop y se saltean el contenedor, así que no lo veían.
+//
+// Acá el hook es el REAL (`useLinkFolder`) y el rechazo nace en la frontera
+// HTTP (`apiClient`), con la misma forma que `lib/api/client.ts` produce: si el
+// contenedor vuelve a envolver, estos tests se ponen en rojo.
+describe("AreaDetail — the folder modals map the real rejection of useLinkFolder", () => {
+  const ALREADY_LINKED_TYPE = "https://mobeats.io/problems/drive-folder-already-linked";
+  const REJECTED_TYPE = "https://mobeats.io/problems/drive-link-rejected";
+  const ALREADY_LINKED_IN_VENTAS =
+    "Esa carpeta de Drive ya está vinculada a Ventas — Confidencial. " +
+    "Una carpeta de Drive solo puede estar vinculada una vez: usá otra carpeta.";
+  const COULD_NOT_CONFIRM = /No pudimos confirmar si el enlace se guardó/;
+
+  function alreadyLinkedInVentas() {
+    const detail = "That Drive folder is already linked to another folder of this organization.";
+    return new ApiError(409, detail, ALREADY_LINKED_TYPE, "Conflict", {
+      type: ALREADY_LINKED_TYPE,
+      title: "Conflict",
+      status: 409,
+      detail,
+      linked_area_name: "Ventas",
+      linked_sensitivity: "confidencial",
     });
-    render(<AreaDetail areaId="a-tech" />);
+  }
 
-    const cards = screen.getAllByTestId("area-folder-card");
-    await user.click(within(cards[1]).getByRole("button"));
+  function driveRejected(code: string, status: number) {
+    return new ApiError(status, "fixed detail", REJECTED_TYPE, "Unprocessable Entity", {
+      type: REJECTED_TYPE,
+      status,
+      detail: "fixed detail",
+      code,
+    });
+  }
+
+  beforeEach(async () => {
+    const actual =
+      await vi.importActual<typeof import("@/lib/api/useLinkFolder")>("@/lib/api/useLinkFolder");
+    mockUseLinkFolder.mockImplementation(actual.useLinkFolder);
+  });
+
+  /** "Vincular carpeta" sobre Restringido (sin link). */
+  async function submitLinkModal(user: ReturnType<typeof userEvent.setup>) {
+    render(<AreaDetail areaId="a-tech" />);
+    await user.click(within(screen.getAllByTestId("area-folder-card")[1]).getByRole("button"));
     const dialog = screen.getByRole("dialog");
     await user.type(
       within(dialog).getByLabelText("Enlace de Drive"),
       "https://drive.google.com/drive/folders/la-compartida"
     );
     await user.click(within(dialog).getByTestId("link-folder-modal-submit-btn"));
+    expect(mockApiClient).toHaveBeenCalledWith(
+      "/areas/a-tech/folders/R/link",
+      expect.objectContaining({ method: "PUT" })
+    );
+    return dialog;
+  }
+
+  /** "Editar carpeta" sobre Confidencial (ya vinculada). */
+  async function submitEditModal(user: ReturnType<typeof userEvent.setup>) {
+    render(<AreaDetail areaId="a-tech" />);
+    await user.click(within(screen.getAllByTestId("area-folder-card")[2]).getByRole("button"));
+    const dialog = screen.getByRole("dialog");
+    const input = within(dialog).getByLabelText("Enlace de Drive");
+    await user.clear(input);
+    await user.type(input, "https://drive.google.com/drive/folders/la-compartida");
+    await user.click(within(dialog).getByTestId("edit-folder-modal-submit-btn"));
+    expect(mockApiClient).toHaveBeenCalledWith(
+      "/areas/a-tech/folders/C/link",
+      expect.objectContaining({ method: "PUT" })
+    );
+    return dialog;
+  }
+
+  // vincular-carpeta-mensaje-de-duplicado: antes cualquier error decía
+  // "Intentá de nuevo", y reintentar un duplicado nunca funciona.
+  it("test_area_detail_link_folder_duplicate_names_where_the_drive_folder_is_linked", async () => {
+    const user = userEvent.setup();
+    mockApiClient.mockRejectedValueOnce(alreadyLinkedInVentas());
+
+    const dialog = await submitLinkModal(user);
 
     const alert = await within(dialog).findByRole("alert");
-    expect(alert).toHaveTextContent(
-      "Esa carpeta de Drive ya está vinculada a Ventas — Confidencial. " +
-        "Una carpeta de Drive solo puede estar vinculada una vez: usá otra carpeta."
-    );
+    expect(alert).toHaveTextContent(ALREADY_LINKED_IN_VENTAS);
     expect(alert).not.toHaveTextContent(/intentá de nuevo/i);
   });
 
   it("test_area_detail_link_folder_other_errors_keep_the_generic_message", async () => {
     const user = userEvent.setup();
-    setupMocks({
-      linkFolderMutate: vi.fn().mockRejectedValue(
-        Object.assign(new Error("HTTP 503: unavailable"), { status: 503, type: "about:blank" })
-      ),
-    });
-    render(<AreaDetail areaId="a-tech" />);
+    mockApiClient.mockRejectedValueOnce(
+      new ApiError(500, "Internal Server Error", "about:blank", "Internal Server Error", {
+        type: "about:blank",
+        status: 500,
+      })
+    );
 
-    const cards = screen.getAllByTestId("area-folder-card");
-    await user.click(within(cards[1]).getByRole("button"));
-    const dialog = screen.getByRole("dialog");
-    await user.type(within(dialog).getByLabelText("Enlace de Drive"), "https://drive.google.com/x");
-    await user.click(within(dialog).getByTestId("link-folder-modal-submit-btn"));
+    const dialog = await submitLinkModal(user);
 
     const alert = await within(dialog).findByRole("alert");
     expect(alert).toHaveTextContent("No se pudo vincular la carpeta. Intentá de nuevo.");
+  });
+
+  it("test_area_detail_link_folder_shows_the_reason_drive_rejected_the_link", async () => {
+    const user = userEvent.setup();
+    mockApiClient.mockRejectedValueOnce(driveRejected("access_denied", 422));
+
+    const dialog = await submitLinkModal(user);
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "La cuenta de servicio no tiene acceso de lectura a esa carpeta."
+    );
+    expect(alert).not.toHaveTextContent(/HTTP/);
+  });
+
+  it("test_area_detail_link_folder_timeout_says_it_could_not_confirm_the_save", async () => {
+    const user = userEvent.setup();
+    mockApiClient.mockRejectedValueOnce(new ApiTimeoutError(30_000));
+
+    const dialog = await submitLinkModal(user);
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(COULD_NOT_CONFIRM);
+    expect(alert).not.toHaveTextContent(/No se pudo vincular/);
+  });
+
+  it("test_area_detail_edit_folder_duplicate_names_where_the_drive_folder_is_linked", async () => {
+    const user = userEvent.setup();
+    mockApiClient.mockRejectedValueOnce(alreadyLinkedInVentas());
+
+    const dialog = await submitEditModal(user);
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(ALREADY_LINKED_IN_VENTAS);
+    expect(alert).not.toHaveTextContent(/intentá de nuevo/i);
+  });
+
+  it("test_area_detail_edit_folder_shows_the_reason_drive_rejected_the_link", async () => {
+    const user = userEvent.setup();
+    mockApiClient.mockRejectedValueOnce(driveRejected("unavailable", 503));
+
+    const dialog = await submitEditModal(user);
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("No se pudo verificar el link: Drive no respondió. Reintentá.");
+    expect(alert).not.toHaveTextContent(/No se pudo actualizar el enlace/);
+  });
+
+  it("test_area_detail_edit_folder_timeout_says_it_could_not_confirm_the_save", async () => {
+    const user = userEvent.setup();
+    mockApiClient.mockRejectedValueOnce(new ApiTimeoutError(30_000));
+
+    const dialog = await submitEditModal(user);
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(COULD_NOT_CONFIRM);
+    expect(alert).not.toHaveTextContent(/No se pudo actualizar el enlace/);
   });
 });
 

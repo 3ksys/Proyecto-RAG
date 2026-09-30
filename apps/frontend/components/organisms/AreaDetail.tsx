@@ -46,7 +46,6 @@ import { useAreaDetail } from "@/lib/api/useAreaDetail";
 import { useCreateSubarea } from "@/lib/api/useCreateSubarea";
 import { useDeleteArea } from "@/lib/api/useDeleteArea";
 import { useLinkFolder } from "@/lib/api/useLinkFolder";
-import { folderLinkErrorMessage } from "@/lib/areas/folderLinkErrors";
 import { useCan } from "@/lib/auth/useCan";
 import { areaDeleteErrorMessage } from "@/lib/areas/areaDeleteErrors";
 import { Spinner } from "@/components/atoms/Spinner";
@@ -101,12 +100,12 @@ export function AreaDetail({ areaId }: AreaDetailProps) {
     }
   }
 
+  // El rechazo viaja INTACTO (RELIABILITY-001): el texto lo arma el modal con
+  // `driveLinkErrorMessage`, que lee `problem.type`, `problem.code` y la marca
+  // `timeout`. Envolverlo en un `Error` nuevo tiraba los tres, así que ningún
+  // mapeo era alcanzable y un timeout se anunciaba como fallo.
   async function handleLinkFolder(input: { areaId: string; sensitivity: string; driveLink: string }) {
-    try {
-      await linkFolderMutation.mutateAsync(input);
-    } catch (err) {
-      throw new Error(folderLinkErrorMessage(err));
-    }
+    await linkFolderMutation.mutateAsync(input);
   }
 
   function openDeleteDialog() {

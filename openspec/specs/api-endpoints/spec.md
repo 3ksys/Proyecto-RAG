@@ -1945,8 +1945,8 @@ reintentar ni desvincular. Cualquier otro error conserva el texto genérico actu
 - **GIVEN** un error con el `detail` exacto pero sin el `type`, y un 409 con `type: about:blank`
 - **WHEN** se arma el texto
 - **THEN** los dos caen en el texto genérico
-- _Verificación vitest:_ `test_folder_link_error_maps_by_type_not_by_detail` (`folderLinkErrors.test.ts`)
-- _Verificación vitest:_ `test_folder_link_error_maps_by_type_not_by_status` (`folderLinkErrors.test.ts`)
+- _Verificación vitest:_ `test_folder_link_error_maps_by_type_not_by_detail` (`driveLinkErrors.test.ts`)
+- _Verificación vitest:_ `test_folder_link_error_maps_by_type_not_by_status` (`driveLinkErrors.test.ts`)
 
 #### Scenario: sin la otra carpeta, la UI dice la causa sin nombrarla
 
@@ -1954,7 +1954,7 @@ reintentar ni desvincular. Cualquier otro error conserva el texto genérico actu
 - **WHEN** se arma el texto
 - **THEN** "Esa carpeta de Drive ya está vinculada a otra carpeta de la organización. …"
 - _Verificación vitest:_ `test_folder_link_error_without_the_place_says_the_cause_without_naming_it`
-  (`folderLinkErrors.test.ts`)
+  (`driveLinkErrors.test.ts`)
 
 ### Requirement: put-content-access-otorga-o-revoca-una-celda-de-un-nivel
 
