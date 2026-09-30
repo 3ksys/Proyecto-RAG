@@ -287,6 +287,18 @@ def _compose_listing(
 #:   planner match the partial index ``ix_drive_sync_runs_corpus_health``.
 #: - The last run and the streak only look at ``ok`` and ``failed``: a held lock
 #:   (``skipped_locked``) or a ``deferred`` run neither counts nor resets it.
+#: - THE HELD CURSOR (correction RESILIENCE-001): ``held_runs`` counts the ``ok``
+#:   corpus runs that STARTED after the cursor last moved. The run that moves it
+#:   writes ``last_drained_at = now()`` at the END of its drain, after its own
+#:   ``started_at``, so it is not counted; the comparison is strict. A cursor
+#:   that never drained counts from its ``created_at``: holding from the first
+#:   run is the same outage. No cursor row gives ``NULL`` and therefore ``0``.
+#: - The cursor read NAMES the tenant, unlike the runs: the sweep role reads
+#:   ``drive_sync_cursor`` cross-tenant by design (policy
+#:   ``drive_sync_read_cursors`` is ``USING (true)``), so RLS alone would let it
+#:   read another org's cursor on the same ``drive_id``. The predicate is the
+#:   same GUC expression the tenant policy uses, so the org stays out of the
+#:   parameters.
 _RUN_HEALTH_SCOPE_COLLECTIONS = (
     "WITH scope AS (SELECT c.drive_id, array_agg(c.id::text ORDER BY c.id) AS collection_ids "
     "FROM collections c WHERE c.id = ANY(CAST(:collection_ids AS uuid[])) "
@@ -299,7 +311,7 @@ _RUN_HEALTH_BODY = (
     "SELECT s.drive_id, s.collection_ids, lr.run_id::text AS last_run_id, "
     "lr.started_at AS last_run_at, lr.outcome AS last_outcome, "
     "lr.error_code AS last_error_code, st.n AS consecutive_failures, "
-    "st.since AS failing_since "
+    "st.since AS failing_since, hr.n AS held_runs, cur.since AS cursor_held_since "
     "FROM scope s "
     "CROSS JOIN LATERAL (SELECT run_id, started_at, outcome, error_code "
     "FROM drive_sync_runs WHERE kind = 'corpus' AND drive_id = s.drive_id "
@@ -309,6 +321,12 @@ _RUN_HEALTH_BODY = (
     "AND outcome = 'failed' AND started_at > COALESCE("
     "(SELECT max(started_at) FROM drive_sync_runs WHERE kind = 'corpus' "
     "AND drive_id = s.drive_id AND outcome = 'ok'), '-infinity'::timestamptz)) st "
+    "LEFT JOIN LATERAL (SELECT COALESCE(c.last_drained_at, c.created_at) AS since "
+    "FROM drive_sync_cursor c WHERE c.drive_id = s.drive_id "
+    "AND c.org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid) cur ON true "
+    "CROSS JOIN LATERAL (SELECT count(*)::int AS n "
+    "FROM drive_sync_runs WHERE kind = 'corpus' AND drive_id = s.drive_id "
+    "AND outcome = 'ok' AND started_at > cur.since) hr "
     "ORDER BY s.drive_id"
 )
 
@@ -348,6 +366,8 @@ def _to_run_health(row: Any) -> CorpusRunHealth:
         last_run_id=row.last_run_id,
         last_run_at=row.last_run_at,
         last_outcome=row.last_outcome,
+        held_runs=row.held_runs,
+        cursor_held_since=row.cursor_held_since,
     )
 
 

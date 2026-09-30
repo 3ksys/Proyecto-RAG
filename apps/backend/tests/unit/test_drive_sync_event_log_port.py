@@ -165,6 +165,9 @@ def test_corpus_run_health_carries_the_fields_of_the_design() -> None:
         "last_run_id",
         "last_run_at",
         "last_outcome",
+        # Correction RESILIENCE-001: the held cursor, so an indefinite hold alerts.
+        "held_runs",
+        "cursor_held_since",
     }
 
 

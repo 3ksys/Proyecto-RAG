@@ -46,6 +46,7 @@ from mobeats_kb.api.schemas.drive_sync_events import PAGE_SIZE_DEFAULT, PAGE_SIZ
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.drive_sync_events import (
     CONSECUTIVE_FAILURES_ALERT_THRESHOLD,
+    CURSOR_HELD_ALERT_RUNS,
 )
 from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.ports.drive_sync_event_log_port import (
@@ -648,6 +649,7 @@ def test_drive_sync_events_schedule_is_off_unless_the_flag_and_the_sweep_dsn_are
 _OTHER_COLLECTION_ID = str(uuid.uuid4())
 _RUN_AT = datetime(2026, 9, 29, 12, 5, tzinfo=UTC)
 _FAILING_SINCE = datetime(2026, 9, 29, 11, 50, tzinfo=UTC)
+_HELD_SINCE = datetime(2026, 9, 29, 10, 5, tzinfo=UTC)
 
 
 def _health(**overrides: Any) -> CorpusRunHealth:
@@ -660,15 +662,17 @@ def _health(**overrides: Any) -> CorpusRunHealth:
         "last_run_id": str(uuid.uuid4()),
         "last_run_at": _RUN_AT,
         "last_outcome": "ok",
+        "held_runs": 0,
+        "cursor_held_since": None,
     }
     base.update(overrides)
     return CorpusRunHealth(**base)
 
 
 def _wire(entry: dict[str, Any]) -> dict[str, Any]:
-    """Parse the two instants back, so the comparison is on values and not on a format."""
+    """Parse the instants back, so the comparison is on values and not on a format."""
     parsed = dict(entry)
-    for key in ("last_run_at", "failing_since"):
+    for key in ("last_run_at", "failing_since", "cursor_held_since"):
         if parsed[key] is not None:
             parsed[key] = datetime.fromisoformat(parsed[key])
     return parsed
@@ -688,6 +692,8 @@ def test_the_listing_carries_run_health_for_the_authorized_selection() -> None:
         failing_since=_FAILING_SINCE,
         last_error_code="DriveUnavailable",
         last_outcome="failed",
+        held_runs=3,
+        cursor_held_since=_HELD_SINCE,
     )
     log = _RecordingEventLog(_page(_record()))
     log.health = (entry,)
@@ -707,6 +713,10 @@ def test_the_listing_carries_run_health_for_the_authorized_selection() -> None:
                 "last_run_id": entry.last_run_id,
                 "last_run_at": _RUN_AT,
                 "last_outcome": "failed",
+                "held_runs": 3,
+                "cursor_held_since": _HELD_SINCE,
+                "failures_alerting": True,
+                "held_alerting": False,
                 "alerting": True,
             }
         ]
@@ -767,6 +777,52 @@ def test_run_health_alerting_follows_the_shared_threshold(failures: int) -> None
         assert response.status_code == 200, response.text
         (entry,) = response.json()["run_health"]
         assert entry["alerting"] is (failures >= CONSECUTIVE_FAILURES_ALERT_THRESHOLD)
+    finally:
+        _cleanup()
+
+
+@pytest.mark.parametrize(
+    ("failures", "held", "failures_alerting", "held_alerting"),
+    [
+        pytest.param(0, 3, False, False, id="three-held-is-an-in-flight-deferral"),
+        pytest.param(0, 4, False, True, id="four-held-alerts-alone"),
+        pytest.param(1, 4, False, True, id="held-alerts-with-a-streak-below-its-threshold"),
+        pytest.param(2, 3, True, False, id="failures-alert-with-held-below-its-threshold"),
+        pytest.param(2, 4, True, True, id="both-causes"),
+    ],
+)
+def test_run_health_alerting_is_either_cause_with_its_own_threshold(
+    failures: int, held: int, failures_alerting: bool, held_alerting: bool
+) -> None:
+    """Correction RESILIENCE-001: an indefinitely held cursor ALERTS.
+
+    ``held_alerting`` is ``held_runs >= CURSOR_HELD_ALERT_RUNS`` (4, the
+    boundary is straddled at 3/4), ``failures_alerting`` is the streak rule, and
+    ``alerting`` is their OR -- so "held alone" and "failures alone" both alert,
+    which an AND would turn red. Each cause travels as its own server-computed
+    boolean, so the screen never writes either threshold.
+    """
+    assert CURSOR_HELD_ALERT_RUNS == 4
+    log = _RecordingEventLog(_page(_record()))
+    log.health = (
+        _health(
+            consecutive_failures=failures,
+            failing_since=_FAILING_SINCE if failures else None,
+            last_outcome="failed" if failures else "ok",
+            held_runs=held,
+            cursor_held_since=_HELD_SINCE,
+        ),
+    )
+    client = _make_client(log)
+    try:
+        response = client.get(_url(), headers=_BEARER)
+        assert response.status_code == 200, response.text
+        (entry,) = response.json()["run_health"]
+        assert entry["held_runs"] == held
+        assert datetime.fromisoformat(entry["cursor_held_since"]) == _HELD_SINCE
+        assert entry["failures_alerting"] is failures_alerting
+        assert entry["held_alerting"] is held_alerting
+        assert entry["alerting"] is (failures_alerting or held_alerting)
     finally:
         _cleanup()
 

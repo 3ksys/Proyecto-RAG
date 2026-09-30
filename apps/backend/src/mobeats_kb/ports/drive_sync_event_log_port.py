@@ -149,6 +149,11 @@ class CorpusRunHealth:
       error CLASS, never raw text.
     - ``collection_ids`` are the collections of the caller's selection this
       drive covers. The worker's per-drive read names none: it is empty there.
+    - ``held_runs`` counts the ``ok`` corpus runs that STARTED after the cursor
+      last moved, and ``cursor_held_since`` is that instant (``last_drained_at``,
+      or the cursor's creation when it never drained). A cursor held
+      indefinitely records ``ok`` runs, so the streak never sees it; this is
+      what does (correction RESILIENCE-001). No cursor row: ``0`` and ``None``.
     """
 
     drive_id: str
@@ -159,6 +164,8 @@ class CorpusRunHealth:
     last_run_id: str
     last_run_at: datetime
     last_outcome: str
+    held_runs: int
+    cursor_held_since: datetime | None
 
 
 @dataclass(frozen=True, slots=True)

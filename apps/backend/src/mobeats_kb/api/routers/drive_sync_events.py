@@ -80,6 +80,7 @@ from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.drive_sync_events import (
     CONSECUTIVE_FAILURES_ALERT_THRESHOLD,
+    CURSOR_HELD_ALERT_RUNS,
 )
 from mobeats_kb.application.services.drive_sync_schedule import (
     DRIVE_SYNC_CRON_MINUTES,
@@ -122,7 +123,14 @@ def _run_health_out(health: CorpusRunHealth) -> DriveSyncRunHealthOut:
     ERROR line can never disagree about what "failing" means. ``last_outcome``
     is validated by the schema's ``Literal``: the adapter reads only ``ok`` and
     ``failed`` rows, and anything else is a 500, never a silent pass-through.
+
+    Two causes, each with its own constant (correction RESILIENCE-001): the
+    failure streak, and a cursor held for ``CURSOR_HELD_ALERT_RUNS`` ok runs.
+    ``alerting`` is EITHER, so an indefinite hold that records ``ok`` is no
+    longer a silent outage.
     """
+    failures_alerting = health.consecutive_failures >= CONSECUTIVE_FAILURES_ALERT_THRESHOLD
+    held_alerting = health.held_runs >= CURSOR_HELD_ALERT_RUNS
     return DriveSyncRunHealthOut.model_validate(
         {
             "drive_id": health.drive_id,
@@ -133,7 +141,11 @@ def _run_health_out(health: CorpusRunHealth) -> DriveSyncRunHealthOut:
             "last_run_id": health.last_run_id,
             "last_run_at": health.last_run_at,
             "last_outcome": health.last_outcome,
-            "alerting": health.consecutive_failures >= CONSECUTIVE_FAILURES_ALERT_THRESHOLD,
+            "held_runs": health.held_runs,
+            "cursor_held_since": health.cursor_held_since,
+            "failures_alerting": failures_alerting,
+            "held_alerting": held_alerting,
+            "alerting": failures_alerting or held_alerting,
         }
     )
 

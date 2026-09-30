@@ -206,6 +206,12 @@ class DriveSyncRunHealthOut(BaseModel):
     (D8): the threshold has one owner, and the screen never writes a number of
     its own. ``last_error_code`` is an error CLASS name, never raw text.
     ``last_run_id`` lets the screen count the page events of THAT run (D9).
+
+    Correction RESILIENCE-001: ``held_runs`` / ``cursor_held_since`` describe a
+    cursor that stopped moving while the runs record ``ok``. Each cause has its
+    OWN server-computed boolean -- ``failures_alerting`` and ``held_alerting`` --
+    and ``alerting`` is their OR, so the screen can say WHICH cause without
+    writing either threshold.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -218,6 +224,10 @@ class DriveSyncRunHealthOut(BaseModel):
     last_run_id: str
     last_run_at: datetime
     last_outcome: Literal["ok", "failed"]
+    held_runs: int
+    cursor_held_since: datetime | None
+    failures_alerting: bool
+    held_alerting: bool
     alerting: bool
 
 

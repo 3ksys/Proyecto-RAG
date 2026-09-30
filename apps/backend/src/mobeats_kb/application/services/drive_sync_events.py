@@ -221,6 +221,17 @@ ISOLATION_DIAGNOSTICS: dict[str, str] = {
 #: and the next tick usually recovers it.
 CONSECUTIVE_FAILURES_ALERT_THRESHOLD: Final[int] = 2
 
+#: How many `ok` corpus runs of one drive WITHOUT the cursor moving make it
+#: alert (correction RESILIENCE-001). A cursor held indefinitely records `ok`
+#: runs forever, so the failure streak never sees the outage; this is what does.
+#: Same single owner as the streak threshold: the API computes
+#: `run_health[].held_alerting` from it and the worker logs
+#: `drive_sync_cursor_held_too_long` from it.
+#:
+#: Four, roughly one hour at the 15-minute cron: one or two ticks held by an
+#: in-flight deferral are the system behaving, not an outage.
+CURSOR_HELD_ALERT_RUNS: Final[int] = 4
+
 #: The payload keys each code MAY carry, and NOTHING ELSE (spec:
 #: "el payload MUST limitarse a claves declaradas por código").
 #:

@@ -60,6 +60,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.drive_sync_events import (
     CONSECUTIVE_FAILURES_ALERT_THRESHOLD,
+    CURSOR_HELD_ALERT_RUNS,
 )
 from mobeats_kb.application.use_cases.sync_drive_corpus import (
     InitialSyncResult,
@@ -422,6 +423,49 @@ async def _record(runtime: DriveSyncRuntime, run: DriveSyncRun) -> None:
         )
 
 
+async def _read_health(
+    runtime: DriveSyncRuntime, org_id: str, drive_id: str
+) -> CorpusRunHealth | None:
+    """The drive's run health, or ``None`` when it cannot be read or there is none.
+
+    The ONE read both alerts use, so they share its failure mode: a read that
+    raises is logged with its traceback and never aborts the tick. With the
+    event log off the runtime answers ``None`` without building a repository.
+    """
+    try:
+        return await runtime.failure_streak(org_id, drive_id)
+    except Exception:
+        logger.exception(
+            "drive_sync_failure_streak_unreadable: no se pudo leer la salud de las "
+            "corridas de corpus; el tick sigue. org_id=%s drive_id=%s",
+            org_id,
+            drive_id,
+        )
+        return None
+
+
+async def _alert_on_held_cursor(runtime: DriveSyncRuntime, org_id: str, drive_id: str) -> None:
+    """After an OK corpus run: log ERROR once the cursor is held for too many runs.
+
+    Correction RESILIENCE-001. A cursor held indefinitely (an attribution that
+    keeps failing on a tracked file, a persistent ``DriveUnavailable`` on an
+    untracked one) records ``ok`` runs forever, so the failure streak never
+    fires. ``CURSOR_HELD_ALERT_RUNS`` is the SAME constant the API turns into
+    ``run_health[].held_alerting``. Called only after `_record` wrote the ok
+    row, so the count includes this run; at most one line per ok run.
+    """
+    health = await _read_health(runtime, org_id, drive_id)
+    if health is None or health.held_runs < CURSOR_HELD_ALERT_RUNS:
+        return
+    logger.error(
+        "drive_sync_cursor_held_too_long: held_runs=%d since=%s org_id=%s drive_id=%s",
+        health.held_runs,
+        health.cursor_held_since,
+        org_id,
+        drive_id,
+    )
+
+
 async def _alert_on_failure_streak(runtime: DriveSyncRuntime, org_id: str, drive_id: str) -> None:
     """After a FAILED corpus run: log ERROR once the streak reaches the shared threshold.
 
@@ -435,16 +479,7 @@ async def _alert_on_failure_streak(runtime: DriveSyncRuntime, org_id: str, drive
     this run. Like `_record`, it never aborts the tick: a failed read is logged
     with its traceback and the sweep goes on.
     """
-    try:
-        health = await runtime.failure_streak(org_id, drive_id)
-    except Exception:
-        logger.exception(
-            "drive_sync_failure_streak_unreadable: no se pudo leer la racha de corridas "
-            "fallidas; el tick sigue. org_id=%s drive_id=%s",
-            org_id,
-            drive_id,
-        )
-        return
+    health = await _read_health(runtime, org_id, drive_id)
     if health is None or health.consecutive_failures < CONSECUTIVE_FAILURES_ALERT_THRESHOLD:
         return
     logger.error(
@@ -760,7 +795,8 @@ async def run_drive_sync(
                     ),
                 )
                 # ONLY HERE, after the failed row is written: never after an ok
-                # run, a held lock or a cancellation (spec, drive-sync).
+                # run, a held lock or a cancellation (spec, drive-sync). An ok
+                # run reads the same health for the HELD cursor instead.
                 await _alert_on_failure_streak(runtime, org_id, drive_id)
                 continue
             drained += result.drained
@@ -785,6 +821,9 @@ async def run_drive_sync(
                     events_emitted=result.events_emitted,
                 ),
             )
+            # After the ok row, so the held count includes this run. The failure
+            # streak is still never logged here: an ok run ends it.
+            await _alert_on_held_cursor(runtime, org_id, drive_id)
             per_corpus.append(
                 {
                     "org_id": org_id,

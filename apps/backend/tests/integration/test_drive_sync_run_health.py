@@ -439,6 +439,7 @@ async def test_failure_streak_as_the_sweep_role_matches_the_api_reading(
     """
     drive_id = _drive()
     collection = await _collection(pg_container, drive_id)
+    await _cursor(pg_container, drive_id, last_drained_at=_T0 - timedelta(minutes=1))
     await _runs(sweep, drive_id, "ok", "failed", "skipped_locked", "failed")
 
     api = await _only(reader, [collection])
@@ -446,6 +447,7 @@ async def test_failure_streak_as_the_sweep_role_matches_the_api_reading(
 
     assert worker is not None, "the sweep role read no corpus run at all"
     assert worker.consecutive_failures == 2, "non-vacuity: the seeded streak is 2"
+    assert worker.held_runs == 1, "non-vacuity: the sweep role read the cursor"
     assert worker.collection_ids == (), "the worker scope names no collection"
     assert replace(worker, collection_ids=api.collection_ids) == api
 
@@ -480,3 +482,216 @@ async def test_the_worker_alert_fires_on_the_real_streak_of_two_failed_runs(
     assert [record.levelno for record in alerts] == [logging.ERROR]
     assert "consecutive_failures=2" in alerts[0].getMessage()
     assert f"failing_since={first.started_at}" in alerts[0].getMessage()
+
+
+# --------------------------------------------------------------------------- #
+# Correction RESILIENCE-001 -- the held cursor, counted and visible
+# --------------------------------------------------------------------------- #
+#
+# A cursor held indefinitely records `ok` runs forever, so the failure streak
+# never sees it. `held_runs` is the count of `ok` corpus runs that STARTED after
+# the cursor last moved (`drive_sync_cursor.last_drained_at`), and
+# `cursor_held_since` is that instant. The run that advances the cursor sets
+# `last_drained_at` at the END of its drain, after its own `started_at`, so it
+# is never counted by its own drain.
+
+
+async def _cursor(
+    pg_container: PostgresEndpoint,
+    drive_id: str,
+    *,
+    last_drained_at: datetime | None,
+    created_at: datetime = _T0 - timedelta(hours=1),
+    org_id: str = ORG,
+) -> None:
+    """Seed the corpus cursor as the owner, with the instants the test states."""
+    engine = create_async_engine(pg_container.owner_url(), poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text(
+                "INSERT INTO drive_sync_cursor (org_id, drive_id, page_token, last_drained_at, "
+                "created_at) VALUES (:org, :drive, 'token-1', :drained, :created)"
+            ),
+            {
+                "org": org_id,
+                "drive": drive_id,
+                "drained": last_drained_at,
+                "created": created_at,
+            },
+        )
+    await engine.dispose()
+
+
+async def test_held_runs_count_only_ok_corpus_runs_after_the_last_drain(
+    pg_container: PostgresEndpoint,
+    reader: PostgresDriveSyncEventLogRepository,
+    sweep: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """Only ``ok`` CORPUS runs that started after ``last_drained_at`` count.
+
+    Before the drain: one ``ok`` (the one that moved the cursor, not counted).
+    After it: ``ok``, ``skipped_locked``, ``deferred``, ``failed``, ``ok`` and an
+    ``initial`` ``ok``. Two of those are held ``ok`` corpus runs; every other
+    outcome and the other kind would each move the count if they were read.
+    """
+    drive_id = _drive()
+    collection = await _collection(pg_container, drive_id)
+    drained_at = _T0 + timedelta(seconds=30)
+    await _cursor(pg_container, drive_id, last_drained_at=drained_at)
+    await _runs(sweep, drive_id, "ok")
+    await _runs(
+        sweep,
+        drive_id,
+        "ok",
+        "skipped_locked",
+        "deferred",
+        "failed",
+        "ok",
+        offset_minutes=1,
+    )
+    await _runs(sweep, drive_id, "ok", kind="initial", offset_minutes=20)
+
+    entry = await _only(reader, [collection])
+
+    assert entry.held_runs == 2
+    assert entry.cursor_held_since == drained_at
+    assert entry.consecutive_failures == 0, "the later ok run reset the streak"
+
+
+async def test_held_runs_reset_when_a_run_advances_the_cursor(
+    pg_container: PostgresEndpoint,
+    reader: PostgresDriveSyncEventLogRepository,
+    sweep: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """Three held runs, then the cursor moves: zero again.
+
+    The last run started EXACTLY at the new ``last_drained_at``. That is the
+    run that drained, so it is not held: the comparison is strict.
+    """
+    drive_id = _drive()
+    collection = await _collection(pg_container, drive_id)
+    *_, advancing = await _runs(sweep, drive_id, "ok", "ok", "ok", "ok")
+    await _cursor(pg_container, drive_id, last_drained_at=advancing.started_at)
+
+    entry = await _only(reader, [collection])
+
+    assert entry.held_runs == 0
+    assert entry.cursor_held_since == advancing.started_at
+
+
+async def test_held_runs_is_zero_without_a_cursor(
+    pg_container: PostgresEndpoint,
+    reader: PostgresDriveSyncEventLogRepository,
+    sweep: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """No cursor row: nothing is held, and there is no instant to report."""
+    drive_id = _drive()
+    collection = await _collection(pg_container, drive_id)
+    await _runs(sweep, drive_id, "ok", "ok", "ok", "ok", "ok")
+
+    entry = await _only(reader, [collection])
+
+    assert entry.held_runs == 0
+    assert entry.cursor_held_since is None
+
+
+async def test_a_never_drained_cursor_is_held_since_its_creation(
+    pg_container: PostgresEndpoint,
+    reader: PostgresDriveSyncEventLogRepository,
+    sweep: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """A cursor whose first corpus run already held has ``last_drained_at`` NULL.
+
+    It is the same outage from the very first run, so it counts from the
+    cursor's creation instead of reading as "never held".
+    """
+    drive_id = _drive()
+    collection = await _collection(pg_container, drive_id)
+    created_at = _T0 - timedelta(minutes=5)
+    await _cursor(pg_container, drive_id, last_drained_at=None, created_at=created_at)
+    await _runs(sweep, drive_id, "ok", "ok", "ok", "ok")
+
+    entry = await _only(reader, [collection])
+
+    assert entry.held_runs == 4
+    assert entry.cursor_held_since == created_at
+
+
+async def test_held_runs_read_the_own_org_cursor_for_both_roles(
+    pg_container: PostgresEndpoint,
+    reader: PostgresDriveSyncEventLogRepository,
+    sweep: PostgresDriveSyncEventLogRepository,
+    sweep_engine: AsyncEngine,
+) -> None:
+    """Another org's cursor on the SAME ``drive_id`` is never the one read.
+
+    The sweep role reads cursors cross-tenant on purpose (policy
+    ``drive_sync_read_cursors`` is ``USING (true)``), so the GUC alone does not
+    scope that table for it: the statement names the tenant. The other org's
+    cursor moved AFTER every run, so reading it would answer 0.
+    """
+    drive_id = _drive()
+    collection = await _collection(pg_container, drive_id)
+    await _collection(pg_container, drive_id, org_id=OTHER_ORG)
+    # The other org's cursor goes in FIRST, so an unscoped read meets it first.
+    await _cursor(
+        pg_container,
+        drive_id,
+        last_drained_at=_T0 + timedelta(hours=1),
+        org_id=OTHER_ORG,
+    )
+    await _cursor(pg_container, drive_id, last_drained_at=_T0 - timedelta(minutes=1))
+    await _runs(sweep, drive_id, "ok", "ok", "ok")
+    await _runs(sweep, drive_id, "ok", org_id=OTHER_ORG, offset_minutes=90)
+
+    entry = await _only(reader, [collection])
+    worker = await sweep.corpus_failure_streak(org_id=ORG, drive_id=drive_id)
+    # The statement itself, as the sweep role: ONE row. Two cursors joined would
+    # be two rows, and `.first()` would pick one by heap order -- a pass by luck.
+    statement, parameters = _compose_run_health(drive_id=drive_id)
+    async with sweep_engine.begin() as conn:
+        await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG})
+        rows = (await conn.execute(sa.text(statement), parameters)).fetchall()
+
+    assert entry.held_runs == 3
+    assert worker is not None
+    assert worker.held_runs == 3
+    assert worker.cursor_held_since == _T0 - timedelta(minutes=1)
+    assert [(row.held_runs, row.cursor_held_since) for row in rows] == [
+        (3, _T0 - timedelta(minutes=1))
+    ]
+
+
+async def test_the_worker_held_cursor_alert_fires_on_the_real_count(
+    pg_container: PostgresEndpoint,
+    sweep: PostgresDriveSyncEventLogRepository,
+) -> None:
+    """Runtime harness: four held ok runs seeded, one ERROR line on the ROOT logger.
+
+    Read off the root logger's real handler chain, not ``caplog``: a
+    ``.error`` downgraded to ``.debug`` would still reach ``caplog``.
+    """
+    from mobeats_kb.infrastructure.workers.sync_drive import _alert_on_held_cursor
+
+    drive_id = _drive()
+    drained_at = _T0 - timedelta(minutes=1)
+    await _cursor(pg_container, drive_id, last_drained_at=drained_at)
+    await _runs(sweep, drive_id, "ok", "ok", "ok", "ok")
+    seen: list[logging.LogRecord] = []
+
+    class _Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(record)
+
+    handler = _Collect(level=logging.ERROR)
+    root = logging.getLogger()
+    root.addHandler(handler)
+    try:
+        await _alert_on_held_cursor(_StreakOnlyRuntime(sweep), ORG, drive_id)  # type: ignore[arg-type]
+    finally:
+        root.removeHandler(handler)
+
+    alerts = [r for r in seen if r.getMessage().startswith("drive_sync_cursor_held_too_long")]
+    assert [record.levelno for record in alerts] == [logging.ERROR]
+    assert "held_runs=4" in alerts[0].getMessage()
+    assert f"since={drained_at}" in alerts[0].getMessage()
