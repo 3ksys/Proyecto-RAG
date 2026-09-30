@@ -77,6 +77,7 @@ from mobeats_kb.domain.value_objects.access import (
     ADMIN_PERMISSION_KEYS,
     PLATFORM_PERMISSION_KEYS,
     SENSITIVITY_BY_MATRIX_CODE,
+    MatrixSensitivityCode,
     Sensitivity,
 )
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
@@ -202,15 +203,14 @@ _COUNT_OTHER_AREAS_SQL = text(
 )
 
 
-def _sensitivity_from_path(sensitivity: str) -> Sensitivity:
-    """Resolve a `P`/`R`/`C` path segment, or raise 422.
+def _sensitivity_from_path(sensitivity: MatrixSensitivityCode) -> Sensitivity:
+    """Resolve an already-validated `P`/`R`/`C` path segment.
 
-    Matches `PUT .../folders/{sensitivity}/link`'s own validation.
+    The path param is typed ``MatrixSensitivityCode`` (a ``Literal``), so any
+    other value is a 422 from edge validation that names the field -- the same
+    contract as `PUT .../folders/{sensitivity}/link`.
     """
-    sensitivity_enum = SENSITIVITY_BY_MATRIX_CODE.get(sensitivity)
-    if sensitivity_enum is None:
-        raise HTTPException(422, detail="sensitivity must be one of P, R, C")
-    return sensitivity_enum
+    return SENSITIVITY_BY_MATRIX_CODE[sensitivity]
 
 
 def _access_state(sensitivities: set[str]) -> SensitivityAccessState:
@@ -248,10 +248,10 @@ def _admin_state(granted_keys: set[str]) -> AdminPermissionsResponse:
     },
 )
 async def put_level_content_access(
-    area_id: str,
+    area_id: uuid.UUID,
     level_number: int,
-    target_area_id: str,
-    sensitivity: str,
+    target_area_id: uuid.UUID,
+    sensitivity: MatrixSensitivityCode,
     body: ContentAccessRequest,
     claims: Claims = Depends(require_org(_CONFIGURE_ROLES)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
@@ -265,12 +265,13 @@ async def put_level_content_access(
 
         level = (
             await conn.execute(
-                _SELECT_LEVEL_BY_AREA_AND_NUMBER_SQL, {"area_id": area_id, "number": level_number}
+                _SELECT_LEVEL_BY_AREA_AND_NUMBER_SQL,
+                {"area_id": str(area_id), "number": level_number},
             )
         ).first()
         if level is None:
             raise HTTPException(404, detail="No such area/level.")
-        target = (await conn.execute(_SELECT_AREA_SQL, {"id": target_area_id})).first()
+        target = (await conn.execute(_SELECT_AREA_SQL, {"id": str(target_area_id)})).first()
         if target is None:
             raise HTTPException(404, detail="No such target area.")
 
@@ -278,7 +279,7 @@ async def put_level_content_access(
             "id": str(uuid.uuid4()),
             "org_id": claims.org_id,
             "level_id": str(level.id),
-            "area_id": target_area_id,
+            "area_id": str(target_area_id),
             "sensitivity": sensitivity_enum.value,
         }
         if body.granted:
@@ -288,13 +289,13 @@ async def put_level_content_access(
                 _DELETE_LEVEL_ACCESS_SQL,
                 {
                     "level_id": str(level.id),
-                    "area_id": target_area_id,
+                    "area_id": str(target_area_id),
                     "sensitivity": sensitivity_enum.value,
                 },
             )
 
     return ContentAccessResponse(
-        area_id=target_area_id, sensitivity=sensitivity_enum.value, granted=body.granted
+        area_id=str(target_area_id), sensitivity=sensitivity_enum.value, granted=body.granted
     )
 
 
@@ -315,8 +316,8 @@ async def put_level_content_access(
     },
 )
 async def put_admin_content_access(
-    target_area_id: str,
-    sensitivity: str,
+    target_area_id: uuid.UUID,
+    sensitivity: MatrixSensitivityCode,
     body: ContentAccessRequest,
     claims: Claims = Depends(require_org(_CONFIGURE_ROLES)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
@@ -334,14 +335,14 @@ async def put_admin_content_access(
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-        target = (await conn.execute(_SELECT_AREA_SQL, {"id": target_area_id})).first()
+        target = (await conn.execute(_SELECT_AREA_SQL, {"id": str(target_area_id)})).first()
         if target is None:
             raise HTTPException(404, detail="No such target area.")
 
         params = {
             "id": str(uuid.uuid4()),
             "org_id": claims.org_id,
-            "area_id": target_area_id,
+            "area_id": str(target_area_id),
             "sensitivity": sensitivity_enum.value,
         }
         if body.granted:
@@ -351,13 +352,13 @@ async def put_admin_content_access(
                 _DELETE_ADMIN_ACCESS_SQL,
                 {
                     "org_id": claims.org_id,
-                    "area_id": target_area_id,
+                    "area_id": str(target_area_id),
                     "sensitivity": sensitivity_enum.value,
                 },
             )
 
     return ContentAccessResponse(
-        area_id=target_area_id, sensitivity=sensitivity_enum.value, granted=body.granted
+        area_id=str(target_area_id), sensitivity=sensitivity_enum.value, granted=body.granted
     )
 
 
@@ -378,7 +379,7 @@ async def put_admin_content_access(
     },
 )
 async def put_level_platform_permissions(
-    area_id: str,
+    area_id: uuid.UUID,
     level_number: int,
     body: PlatformPermissionsRequest,
     claims: Claims = Depends(require_org(_CONFIGURE_ROLES)),
@@ -397,7 +398,8 @@ async def put_level_platform_permissions(
 
         level = (
             await conn.execute(
-                _SELECT_LEVEL_BY_AREA_AND_NUMBER_SQL, {"area_id": area_id, "number": level_number}
+                _SELECT_LEVEL_BY_AREA_AND_NUMBER_SQL,
+                {"area_id": str(area_id), "number": level_number},
             )
         ).first()
         if level is None:
@@ -493,7 +495,7 @@ async def put_admin_permissions(
     },
 )
 async def get_level_config(
-    area_id: str,
+    area_id: uuid.UUID,
     level_number: int,
     search: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
@@ -510,7 +512,8 @@ async def get_level_config(
 
         level = (
             await conn.execute(
-                _SELECT_LEVEL_WITH_AREA_NAME_SQL, {"area_id": area_id, "number": level_number}
+                _SELECT_LEVEL_WITH_AREA_NAME_SQL,
+                {"area_id": str(area_id), "number": level_number},
             )
         ).first()
         if level is None:
@@ -521,7 +524,8 @@ async def get_level_config(
         ).all()
         own_access_rows = (
             await conn.execute(
-                _SELECT_LEVEL_OWN_ACCESS_SQL, {"level_id": str(level.id), "area_id": area_id}
+                _SELECT_LEVEL_OWN_ACCESS_SQL,
+                {"level_id": str(level.id), "area_id": str(area_id)},
             )
         ).all()
         other_rows = (
@@ -529,7 +533,7 @@ async def get_level_config(
                 _SELECT_OTHER_AREAS_PAGE_SQL,
                 {
                     "level_id": str(level.id),
-                    "area_id": area_id,
+                    "area_id": str(area_id),
                     "search_pattern": search_pattern,
                     "limit": _OTHER_AREAS_PAGE_SIZE,
                     "offset": offset,
@@ -538,7 +542,8 @@ async def get_level_config(
         ).all()
         total = (
             await conn.execute(
-                _COUNT_OTHER_AREAS_SQL, {"area_id": area_id, "search_pattern": search_pattern}
+                _COUNT_OTHER_AREAS_SQL,
+                {"area_id": str(area_id), "search_pattern": search_pattern},
             )
         ).scalar_one()
 
@@ -556,7 +561,7 @@ async def get_level_config(
 
     return GetLevelConfigResponse(
         level_id=str(level.id),
-        area_id=area_id,
+        area_id=str(area_id),
         area_name=str(level.area_name),
         level_number=level_number,
         platform_permissions=_platform_state(granted_keys),

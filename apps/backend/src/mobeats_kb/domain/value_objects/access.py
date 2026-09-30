@@ -30,6 +30,7 @@ el acceso a la pantalla de configuracion deja el sistema sin camino de vuelta.
 from __future__ import annotations
 
 import enum
+from typing import Literal
 
 
 class Sensitivity(enum.StrEnum):
@@ -53,6 +54,13 @@ SENSITIVITY_BY_MATRIX_CODE: dict[str, Sensitivity] = {
     "R": Sensitivity.RESTRINGIDO,
     "C": Sensitivity.CONFIDENCIAL,
 }
+
+#: La abreviatura como TIPO, para los segmentos de ruta ``{sensitivity}``: con
+#: ``Literal`` el 422 lo produce la validacion del borde y nombra el campo, en
+#: vez de un ``HTTPException(422)`` cuyo ``detail`` el handler reemplaza por
+#: "HTTP Error". Mismas tres claves que ``SENSITIVITY_BY_MATRIX_CODE``
+#: (``test_matrix_sensitivity_code_matches_the_matrix_map`` lo fija).
+MatrixSensitivityCode = Literal["P", "R", "C"]
 
 #: Los 5 permisos configurables por Area+Nivel (§6.2, contradiccion 2 resuelta:
 #: el Figma muestra 4 y falta ``gestionar_fuentes_propias``).

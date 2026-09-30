@@ -1288,6 +1288,9 @@ def test_put_folder_link_invalid_sensitivity_returns_422(make_client: Any) -> No
     assert drive.resolve_link_calls == [], (
         "una sensitivity fuera de P/R/C MUST cortar antes de gastar una llamada a Drive"
     )
+    # Validacion del borde (`Literal`), no un `HTTPException(422)` cuyo detail el
+    # handler enmascara como "HTTP Error": el Admin sabe que campo esta mal.
+    assert "sensitivity" in resp.json()["detail"], resp.text
 
 
 def test_put_folder_link_calls_drive_to_validate_the_link(make_client: Any) -> None:

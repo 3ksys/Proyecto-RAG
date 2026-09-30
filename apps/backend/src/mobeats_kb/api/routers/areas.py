@@ -119,6 +119,7 @@ from mobeats_kb.application.use_cases.verify_drive_link import VerifyDriveLinkUs
 from mobeats_kb.domain.value_objects.access import (
     PLATFORM_PERMISSION_KEYS,
     SENSITIVITY_BY_MATRIX_CODE,
+    MatrixSensitivityCode,
     Sensitivity,
 )
 from mobeats_kb.infrastructure.persistence.postgres.drive_sync_repository import (
@@ -693,7 +694,7 @@ async def create_area(
     },
 )
 async def rename_area(
-    area_id: str,
+    area_id: uuid.UUID,
     body: PatchAreaRequest,
     claims: Claims = Depends(require_org(_MANAGE_AREAS)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
@@ -704,15 +705,15 @@ async def rename_area(
             conn = await session.connection()
             await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-            existing = (await conn.execute(_SELECT_AREA_SQL, {"id": area_id})).first()
+            existing = (await conn.execute(_SELECT_AREA_SQL, {"id": str(area_id)})).first()
             if existing is None:
                 raise HTTPException(404, detail="No such area.")
 
-            await conn.execute(_UPDATE_AREA_NAME_SQL, {"id": area_id, "name": body.name})
+            await conn.execute(_UPDATE_AREA_NAME_SQL, {"id": str(area_id), "name": body.name})
     except IntegrityError as exc:
         raise HTTPException(409, detail=_DUPLICATE_AREA_NAME_DETAIL) from exc
 
-    return PatchAreaResponse(id=area_id, name=body.name)
+    return PatchAreaResponse(id=str(area_id), name=body.name)
 
 
 @router.patch(
@@ -732,7 +733,7 @@ async def rename_area(
     },
 )
 async def patch_level_alias(
-    area_id: str,
+    area_id: uuid.UUID,
     level_number: int,
     body: PatchLevelAliasRequest,
     claims: Claims = Depends(require_org(_MANAGE_AREAS)),
@@ -760,7 +761,7 @@ async def patch_level_alias(
 
         existing = (
             await conn.execute(
-                _SELECT_LEVEL_SQL, {"area_id": area_id, "level_number": level_number}
+                _SELECT_LEVEL_SQL, {"area_id": str(area_id), "level_number": level_number}
             )
         ).first()
         if existing is None:
@@ -768,7 +769,7 @@ async def patch_level_alias(
 
         await conn.execute(
             _UPDATE_LEVEL_ALIAS_SQL,
-            {"area_id": area_id, "level_number": level_number, "alias": body.alias},
+            {"area_id": str(area_id), "level_number": level_number, "alias": body.alias},
         )
 
     return PatchLevelAliasResponse(id=str(existing.id), level_number=level_number, alias=body.alias)
@@ -830,9 +831,10 @@ async def delete_area(
 
     ``area_id`` es ``uuid.UUID`` en la firma para que un id mal formado sea un
     422 en el borde y no un ``DataError`` (500) contra la columna ``uuid``; hacia
-    SQL viaja como texto canonico (mismo arreglo que ``users.py``). Las demas
-    rutas ``/areas/{area_id}`` y ``/subareas/{subarea_id}`` siguen en ``str``:
-    deuda declarada, fuera de este cambio.
+    SQL viaja como texto canonico (mismo arreglo que ``users.py``). Todas las
+    demas rutas de este router y de ``roles_permissions.py`` siguen la misma
+    regla (lote-chico-rutas-y-errores); la fija
+    ``test_no_area_or_roles_route_types_an_id_path_param_as_str``.
     """
     try:
         async with sm() as session, session.begin():
@@ -883,7 +885,7 @@ async def delete_area(
     },
 )
 async def create_subarea(
-    area_id: str,
+    area_id: uuid.UUID,
     body: CreateSubareaRequest,
     claims: Claims = Depends(require_org(_MANAGE_SUBAREAS)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
@@ -895,7 +897,7 @@ async def create_subarea(
             conn = await session.connection()
             await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-            area = (await conn.execute(_SELECT_AREA_SQL, {"id": area_id})).first()
+            area = (await conn.execute(_SELECT_AREA_SQL, {"id": str(area_id)})).first()
             if area is None:
                 raise HTTPException(404, detail="No such area.")
 
@@ -904,14 +906,14 @@ async def create_subarea(
                 {
                     "id": subarea_id,
                     "org_id": claims.org_id,
-                    "area_id": area_id,
+                    "area_id": str(area_id),
                     "name": body.name,
                 },
             )
     except IntegrityError as exc:
         raise HTTPException(409, detail=_DUPLICATE_SUBAREA_NAME_DETAIL) from exc
 
-    return SubareaWriteOut(id=subarea_id, area_id=area_id, name=body.name)
+    return SubareaWriteOut(id=subarea_id, area_id=str(area_id), name=body.name)
 
 
 @router.patch(
@@ -926,7 +928,7 @@ async def create_subarea(
     },
 )
 async def rename_subarea(
-    subarea_id: str,
+    subarea_id: uuid.UUID,
     body: PatchSubareaRequest,
     claims: Claims = Depends(require_org(_MANAGE_SUBAREAS)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
@@ -937,15 +939,16 @@ async def rename_subarea(
             conn = await session.connection()
             await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-            existing = (await conn.execute(_SELECT_SUBAREA_SQL, {"id": subarea_id})).first()
+            params = {"id": str(subarea_id)}
+            existing = (await conn.execute(_SELECT_SUBAREA_SQL, params)).first()
             if existing is None:
                 raise HTTPException(404, detail="No such subarea.")
 
-            await conn.execute(_UPDATE_SUBAREA_NAME_SQL, {"id": subarea_id, "name": body.name})
+            await conn.execute(_UPDATE_SUBAREA_NAME_SQL, {**params, "name": body.name})
     except IntegrityError as exc:
         raise HTTPException(409, detail=_DUPLICATE_SUBAREA_NAME_DETAIL) from exc
 
-    return SubareaWriteOut(id=subarea_id, area_id=str(existing.area_id), name=body.name)
+    return SubareaWriteOut(id=str(subarea_id), area_id=str(existing.area_id), name=body.name)
 
 
 @router.delete(
@@ -959,7 +962,7 @@ async def rename_subarea(
     },
 )
 async def delete_subarea(
-    subarea_id: str,
+    subarea_id: uuid.UUID,
     claims: Claims = Depends(require_org(_MANAGE_SUBAREAS)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> None:
@@ -975,12 +978,13 @@ async def delete_subarea(
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-        existing = (await conn.execute(_SELECT_SUBAREA_SQL, {"id": subarea_id})).first()
+        params = {"id": str(subarea_id)}
+        existing = (await conn.execute(_SELECT_SUBAREA_SQL, params)).first()
         if existing is None:
             raise HTTPException(404, detail="No such subarea.")
 
-        await conn.execute(_CLEAR_USER_SUBAREA_REFERENCE_SQL, {"id": subarea_id})
-        await conn.execute(_DELETE_SUBAREA_SQL, {"id": subarea_id})
+        await conn.execute(_CLEAR_USER_SUBAREA_REFERENCE_SQL, params)
+        await conn.execute(_DELETE_SUBAREA_SQL, params)
 
 
 @router.put(
@@ -1002,8 +1006,8 @@ async def delete_subarea(
     },
 )
 async def put_folder_link(
-    area_id: str,
-    sensitivity: str,
+    area_id: uuid.UUID,
+    sensitivity: MatrixSensitivityCode,
     body: PutFolderLinkRequest,
     claims: Claims = Depends(require_org(_LINK_DRIVE_FOLDERS)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
@@ -1044,9 +1048,10 @@ async def put_folder_link(
     MUST poder invocarse sin restriccion sobre una carpeta ya vinculada, para
     CAMBIAR el link (UC-A2): no hay ninguna verificacion de estado previo.
     """
-    sensitivity_enum = SENSITIVITY_BY_MATRIX_CODE.get(sensitivity)
-    if sensitivity_enum is None:
-        raise HTTPException(422, detail="sensitivity must be one of P, R, C")
+    # `sensitivity` es `Literal["P", "R", "C"]`: una fuera de ese conjunto es 422
+    # de la validacion del borde, que corre ANTES de este cuerpo y por lo tanto
+    # antes de cualquier llamada a Drive (el orden que la spec exige).
+    sensitivity_enum = SENSITIVITY_BY_MATRIX_CODE[sensitivity]
 
     # --- Paso 1: 404 ANTES de gastar una llamada a Drive --------------------- #
     # Esta lectura es una transaccion propia y corta, y se cierra antes del
@@ -1059,7 +1064,7 @@ async def put_folder_link(
         folder = (
             await conn.execute(
                 _SELECT_FOLDER_SQL,
-                {"area_id": area_id, "sensitivity": sensitivity_enum.value},
+                {"area_id": str(area_id), "sensitivity": sensitivity_enum.value},
             )
         ).first()
     if folder is None:
@@ -1172,7 +1177,7 @@ async def put_folder_link(
 
     return PutFolderLinkResponse(
         id=str(folder.id),
-        area_id=area_id,
+        area_id=str(area_id),
         sensitivity=sensitivity_enum.value,
         drive_link=body.drive_link,
     )
@@ -1189,7 +1194,7 @@ async def put_folder_link(
     },
 )
 async def get_area_detail(
-    area_id: str,
+    area_id: uuid.UUID,
     claims: Claims = Depends(require_org(_MANAGE_AREAS)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> AreaDetailResponse:
@@ -1215,14 +1220,13 @@ async def get_area_detail(
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-        area = (await conn.execute(_SELECT_AREA_SQL, {"id": area_id})).first()
+        area = (await conn.execute(_SELECT_AREA_SQL, {"id": str(area_id)})).first()
         if area is None:
             raise HTTPException(404, detail="No such area.")
 
-        folder_rows = (await conn.execute(_SELECT_AREA_FOLDERS_SQL, {"area_id": area_id})).all()
-        subarea_rows = (
-            await conn.execute(_SELECT_SUBAREAS_FOR_AREA_SQL, {"area_id": area_id})
-        ).all()
+        params = {"area_id": str(area_id)}
+        folder_rows = (await conn.execute(_SELECT_AREA_FOLDERS_SQL, params)).all()
+        subarea_rows = (await conn.execute(_SELECT_SUBAREAS_FOR_AREA_SQL, params)).all()
 
     folders_by_sensitivity = {str(row.sensitivity): row for row in folder_rows}
     folders = [

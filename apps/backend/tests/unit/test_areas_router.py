@@ -448,3 +448,183 @@ def test_delete_areas_malformed_area_id_returns_422_without_touching_the_databas
         must_not_open.assert_not_called()
     finally:
         _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# lote-chico-rutas-y-errores, U1 — every other id path param of `areas.py` and
+# `roles_permissions.py` is a 422 at the edge, not a `DataError` (500) in SQL
+# ---------------------------------------------------------------------------
+
+_VALID_ID = str(uuid.uuid4())
+_PLATFORM_BODY = {
+    "crear_proyectos": True,
+    "compartir_conversaciones": True,
+    "gestionar_fuentes_propias": True,
+    "marcar_no_relevante": True,
+    "ver_consumo": True,
+}
+
+#: (method, path with `{bad}` where the malformed id goes, JSON body, the
+#: permission that gates the route, the name the 422 MUST cite). Written out
+#: literally so that a route renamed or dropped fails here instead of silently
+#: leaving the parametrization.
+_ID_ROUTES: list[tuple[str, str, dict[str, Any] | None, str, str]] = [
+    ("PATCH", "/areas/{bad}", {"name": "x"}, "crear_editar_eliminar_areas", "area_id"),
+    (
+        "PATCH",
+        "/areas/{bad}/levels/1",
+        {"alias": "x"},
+        "crear_editar_eliminar_areas",
+        "area_id",
+    ),
+    ("POST", "/areas/{bad}/subareas", {"name": "x"}, "crear_editar_subareas", "area_id"),
+    ("PATCH", "/subareas/{bad}", {"name": "x"}, "crear_editar_subareas", "subarea_id"),
+    ("DELETE", "/subareas/{bad}", None, "crear_editar_subareas", "subarea_id"),
+    (
+        "PUT",
+        "/areas/{bad}/folders/P/link",
+        {"drive_link": "https://drive.google.com/drive/folders/x"},
+        "vincular_carpetas_drive",
+        "area_id",
+    ),
+    ("GET", "/areas/{bad}", None, "crear_editar_eliminar_areas", "area_id"),
+    (
+        "PUT",
+        "/areas/{bad}/levels/1/content-access/" + _VALID_ID + "/P",
+        {"granted": True},
+        "configurar_roles_y_permisos",
+        "area_id",
+    ),
+    (
+        "PUT",
+        "/areas/" + _VALID_ID + "/levels/1/content-access/{bad}/P",
+        {"granted": True},
+        "configurar_roles_y_permisos",
+        "target_area_id",
+    ),
+    (
+        "PUT",
+        "/admin/content-access/{bad}/P",
+        {"granted": True},
+        "configurar_roles_y_permisos",
+        "target_area_id",
+    ),
+    (
+        "PUT",
+        "/areas/{bad}/levels/1/platform-permissions",
+        _PLATFORM_BODY,
+        "configurar_roles_y_permisos",
+        "area_id",
+    ),
+    ("GET", "/areas/{bad}/levels/1", None, "configurar_roles_y_permisos", "area_id"),
+]
+
+_BAD_IDS = [
+    pytest.param("not-a-uuid", id="word"),
+    pytest.param("123", id="integer"),
+    pytest.param("3f2504e0-4f89-11d3-9a0c-0305e82c330", id="one-char-short"),
+]
+
+
+def _route_id(route: tuple[str, str, dict[str, Any] | None, str, str]) -> str:
+    return f"{route[0]} {route[1]} [{route[4]}]"
+
+
+@pytest.mark.parametrize("bad_id", _BAD_IDS)
+@pytest.mark.parametrize("route", _ID_ROUTES, ids=_route_id)
+def test_area_routes_malformed_id_returns_422_without_touching_the_database(
+    route: tuple[str, str, dict[str, Any] | None, str, str], bad_id: str
+) -> None:
+    """spec api-endpoints §los-ids-de-ruta-de-areas-y-roles-son-uuid-en-el-borde.
+
+    Typed as ``str``, a malformed id reached ``WHERE id = :id`` against a
+    ``uuid`` column and Postgres raised ``DataError`` -- a 500. The sessionmaker
+    fails if opened: a 422 produced by SQL, or any route still typed ``str``,
+    would be a 500 here, not a 422.
+    """
+    from mobeats_kb.api.dependencies import get_drive_port, get_queue_port, get_sessionmaker
+
+    method, path, body, permission, param = route
+    _override(admin_permissions=(permission,))
+    try:
+        must_not_open = MagicMock(side_effect=AssertionError("the route opened a session"))
+        app.dependency_overrides[get_sessionmaker] = lambda: must_not_open
+        # `PUT .../link` also resolves the Drive and queue ports; they are
+        # dependencies, so they resolve before path validation even though the
+        # handler never runs. Neither may be used.
+        drive = AsyncMock()
+        queue = AsyncMock()
+        app.dependency_overrides[get_drive_port] = lambda: drive
+        app.dependency_overrides[get_queue_port] = lambda: queue
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.request(method, path.format(bad=bad_id), json=body, headers=_BEARER)
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+        assert param in resp.json()["detail"], f"el 422 MUST nombrar {param}: {resp.text}"
+        must_not_open.assert_not_called()
+        assert drive.mock_calls == [] and queue.mock_calls == []
+    finally:
+        _cleanup()
+
+
+@pytest.mark.parametrize("route", _ID_ROUTES, ids=_route_id)
+def test_area_routes_malformed_id_without_permission_returns_403(
+    route: tuple[str, str, dict[str, Any] | None, str, str],
+) -> None:
+    """The authorization dependency runs BEFORE path validation: a caller without
+    the permission learns nothing from the shape of the id (403, never 422).
+
+    The caller IS Admin and holds an unrelated key, so the 403 comes from the
+    missing permission and not from the subject disjunction.
+    """
+    method, path, body, _permission, _param = route
+    _override(admin_permissions=("crear_editar_desactivar_usuarios",))
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.request(method, path.format(bad="not-a-uuid"), json=body, headers=_BEARER)
+        assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
+    finally:
+        _cleanup()
+
+
+def test_matrix_sensitivity_code_matches_the_matrix_map() -> None:
+    """The ``Literal`` the routes validate against and the map they index are one set.
+
+    A code added to the map but not to the ``Literal`` would be rejected with
+    422; one added to the ``Literal`` only would be a ``KeyError`` (500).
+    """
+    from typing import get_args
+
+    from mobeats_kb.domain.value_objects.access import (
+        SENSITIVITY_BY_MATRIX_CODE,
+        MatrixSensitivityCode,
+    )
+
+    assert set(get_args(MatrixSensitivityCode)) == set(SENSITIVITY_BY_MATRIX_CODE)
+
+
+def test_no_area_or_roles_route_types_an_id_path_param_as_str() -> None:
+    """Structural guard: every ``*_id`` path param of these two routers is ``uuid.UUID``.
+
+    The parametrized test above only covers the routes it lists; a NEW route
+    added with ``area_id: str`` would not be in that list. This one walks the
+    real routing table, so it catches it.
+    """
+    from fastapi.routing import APIRoute
+
+    modules = {"mobeats_kb.api.routers.areas", "mobeats_kb.api.routers.roles_permissions"}
+    checked: list[str] = []
+    offenders: list[str] = []
+    for route in app.routes:
+        if not isinstance(route, APIRoute) or route.endpoint.__module__ not in modules:
+            continue
+        for field in route.dependant.path_params:
+            if not field.name.endswith("_id"):
+                continue
+            checked.append(f"{route.path}:{field.name}")
+            if field.field_info.annotation is not uuid.UUID:
+                offenders.append(f"{sorted(route.methods)} {route.path}:{field.name}")
+    assert offenders == [], f"id path params still typed as non-UUID: {offenders}"
+    # Guard against a vacuous pass (the walk found nothing to check).
+    assert len(checked) >= 13, checked
