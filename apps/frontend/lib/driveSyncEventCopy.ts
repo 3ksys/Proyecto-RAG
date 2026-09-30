@@ -1,5 +1,5 @@
 /**
- * driveSyncEventCopy.ts — la copia en español de los 25 eventos de la bitácora.
+ * driveSyncEventCopy.ts — la copia en español de los 26 eventos de la bitácora.
  *
  * drive-sync-event-log, unidad 1.5. Es el **pie 4** de los cuatro mecanismos que
  * el requirement `vocabulario-cerrado-de-eventos-verificado-en-tres-capas` exige,
@@ -34,7 +34,7 @@
 import type { DriveSyncEventCode } from "@/types/api";
 
 /**
- * La etiqueta accesible de cada uno de los 25 códigos.
+ * La etiqueta accesible de cada uno de los 26 códigos.
  *
  * El orden es el de las familias del spec —descubrimiento, carpeta, despacho,
  * gobierno, fallo terminal, chunks— y se mantiene igual al de la tupla de Python
@@ -70,6 +70,8 @@ export const EVENT_COPY: Record<DriveSyncEventCode, string> = {
   fetch_failed: "No se pudo descargar el contenido desde Drive",
   export_unsupported: "Formato de Google no exportable: no se puede ingerir",
   too_large: "Supera el tamaño máximo admitido",
+  change_isolated:
+    "Cambio omitido: no se pudo atribuir a una colección; se reintenta con su próximo cambio en Drive",
   // Chunks
   chunks_archived: "Fragmentos archivados: sale de las búsquedas",
   chunks_purged: "Fragmentos purgados del índice de búsqueda",

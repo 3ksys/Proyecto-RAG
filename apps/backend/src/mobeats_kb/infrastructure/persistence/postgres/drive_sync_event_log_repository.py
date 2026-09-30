@@ -59,6 +59,7 @@ from mobeats_kb.application.services.drive_sync_events import (
     resolve_event_file_name,
 )
 from mobeats_kb.ports.drive_sync_event_log_port import (
+    CorpusRunHealth,
     DriveSyncEvent,
     DriveSyncEventLogPort,
     DriveSyncEventPage,
@@ -275,6 +276,101 @@ def _compose_listing(
     return "".join(clauses), parameters
 
 
+#: THE RUN HEALTH (change drive-sync-aislar-cambio-y-alertar, design D7/D8). ONE
+#: body, TWO scopes, composed from module constants the way ``_compose_listing``
+#: is, so the API and the worker cannot disagree about a streak.
+#:
+#: - The org is NOT in the text: RLS scopes it through the GUC, like every
+#:   statement of this package, and the policy on ``drive_sync_runs`` has no
+#:   ``TO`` clause, so the sweep role reads under the same predicate.
+#: - ``kind = 'corpus'`` is a LITERAL, never a parameter: only a literal lets the
+#:   planner match the partial index ``ix_drive_sync_runs_corpus_health``.
+#: - The last run and the streak only look at ``ok`` and ``failed``: a held lock
+#:   (``skipped_locked``) or a ``deferred`` run neither counts nor resets it.
+#: - THE HELD CURSOR (correction RESILIENCE-001): ``held_runs`` counts the ``ok``
+#:   corpus runs that STARTED after the cursor last moved. The run that moves it
+#:   writes ``last_drained_at = now()`` at the END of its drain, after its own
+#:   ``started_at``, so it is not counted; the comparison is strict. A cursor
+#:   that never drained counts from its ``created_at``: holding from the first
+#:   run is the same outage. No cursor row gives ``NULL`` and therefore ``0``.
+#: - The cursor read NAMES the tenant, unlike the runs: the sweep role reads
+#:   ``drive_sync_cursor`` cross-tenant by design (policy
+#:   ``drive_sync_read_cursors`` is ``USING (true)``), so RLS alone would let it
+#:   read another org's cursor on the same ``drive_id``. The predicate is the
+#:   same GUC expression the tenant policy uses, so the org stays out of the
+#:   parameters.
+_RUN_HEALTH_SCOPE_COLLECTIONS = (
+    "WITH scope AS (SELECT c.drive_id, array_agg(c.id::text ORDER BY c.id) AS collection_ids "
+    "FROM collections c WHERE c.id = ANY(CAST(:collection_ids AS uuid[])) "
+    "AND c.drive_id IS NOT NULL GROUP BY c.drive_id) "
+)
+_RUN_HEALTH_SCOPE_DRIVE = (
+    "WITH scope AS (SELECT CAST(:drive_id AS text) AS drive_id, ARRAY[]::text[] AS collection_ids) "
+)
+_RUN_HEALTH_BODY = (
+    "SELECT s.drive_id, s.collection_ids, lr.run_id::text AS last_run_id, "
+    "lr.started_at AS last_run_at, lr.outcome AS last_outcome, "
+    "lr.error_code AS last_error_code, st.n AS consecutive_failures, "
+    "st.since AS failing_since, hr.n AS held_runs, cur.since AS cursor_held_since "
+    "FROM scope s "
+    "CROSS JOIN LATERAL (SELECT run_id, started_at, outcome, error_code "
+    "FROM drive_sync_runs WHERE kind = 'corpus' AND drive_id = s.drive_id "
+    "AND outcome IN ('ok', 'failed') ORDER BY started_at DESC LIMIT 1) lr "
+    "CROSS JOIN LATERAL (SELECT count(*)::int AS n, min(started_at) AS since "
+    "FROM drive_sync_runs WHERE kind = 'corpus' AND drive_id = s.drive_id "
+    "AND outcome = 'failed' AND started_at > COALESCE("
+    "(SELECT max(started_at) FROM drive_sync_runs WHERE kind = 'corpus' "
+    "AND drive_id = s.drive_id AND outcome = 'ok'), '-infinity'::timestamptz)) st "
+    "LEFT JOIN LATERAL (SELECT COALESCE(c.last_drained_at, c.created_at) AS since "
+    "FROM drive_sync_cursor c WHERE c.drive_id = s.drive_id "
+    "AND c.org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid) cur ON true "
+    "CROSS JOIN LATERAL (SELECT count(*)::int AS n "
+    "FROM drive_sync_runs WHERE kind = 'corpus' AND drive_id = s.drive_id "
+    "AND outcome = 'ok' AND started_at > cur.since) hr "
+    "ORDER BY s.drive_id"
+)
+
+
+def _compose_run_health(
+    *, collection_ids: Sequence[str] | None = None, drive_id: str | None = None
+) -> tuple[str, dict[str, Any]]:
+    """The run-health SQL for exactly ONE scope, and its parameters.
+
+    A module function, like ``_compose_listing``, so a test can ``EXPLAIN`` the
+    very string the adapter executes. The collection ids travel as
+    ``uuid.UUID`` objects for the same asyncpg reason.
+
+    An EMPTY collection set raises before any statement exists: an empty
+    ``ANY`` is a valid query that answers "no runs", which is a lie.
+    """
+    if (collection_ids is None) == (drive_id is None):
+        raise ValueError("run health takes exactly one scope: collection_ids or drive_id")
+    if drive_id is not None:
+        return _RUN_HEALTH_SCOPE_DRIVE + _RUN_HEALTH_BODY, {"drive_id": drive_id}
+    if not collection_ids:
+        raise ValueError(
+            "run health needs at least one collection: an empty set authorizes nothing"
+        )
+    return _RUN_HEALTH_SCOPE_COLLECTIONS + _RUN_HEALTH_BODY, {
+        "collection_ids": [uuid.UUID(str(cid)) for cid in collection_ids]
+    }
+
+
+def _to_run_health(row: Any) -> CorpusRunHealth:
+    return CorpusRunHealth(
+        drive_id=row.drive_id,
+        collection_ids=tuple(row.collection_ids),
+        consecutive_failures=row.consecutive_failures,
+        failing_since=row.failing_since,
+        last_error_code=row.last_error_code,
+        last_run_id=row.last_run_id,
+        last_run_at=row.last_run_at,
+        last_outcome=row.last_outcome,
+        held_runs=row.held_runs,
+        cursor_held_since=row.cursor_held_since,
+    )
+
+
 def _payload(row: Any) -> dict[str, Any]:
     """``payload`` arrives as JSON TEXT from asyncpg for an untyped ``jsonb``.
 
@@ -484,3 +580,21 @@ class PostgresDriveSyncEventLogRepository(DriveSyncEventLogPort):
             else None
         )
         return DriveSyncEventPage(events=events, next_cursor=next_cursor)
+
+    async def corpus_run_health(
+        self, *, org_id: str, collection_ids: Sequence[str]
+    ) -> tuple[CorpusRunHealth, ...]:
+        """One entry per drive of the authorized set; ONE statement, under the tenant GUC."""
+        statement, parameters = _compose_run_health(collection_ids=collection_ids)
+        async with self._engine.begin() as conn:
+            await self._tenant_connection(conn, org_id)
+            rows = (await conn.execute(sa.text(statement), parameters)).fetchall()
+        return tuple(_to_run_health(row) for row in rows)
+
+    async def corpus_failure_streak(self, *, org_id: str, drive_id: str) -> CorpusRunHealth | None:
+        """The same body for one drive; ``None`` when the drive has no ok/failed corpus run."""
+        statement, parameters = _compose_run_health(drive_id=drive_id)
+        async with self._engine.begin() as conn:
+            await self._tenant_connection(conn, org_id)
+            row = (await conn.execute(sa.text(statement), parameters)).first()
+        return None if row is None else _to_run_health(row)

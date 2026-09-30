@@ -23,6 +23,8 @@ engine is a double, so asserting it here would assert the double.
 from __future__ import annotations
 
 import asyncio
+import logging
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -31,6 +33,7 @@ from mobeats_kb.application.use_cases.sync_drive_corpus import (
     InitialSyncResult,
     SyncRunResult,
 )
+from mobeats_kb.ports.drive_sync_event_log_port import CorpusRunHealth
 from mobeats_kb.ports.drive_sync_repository_port import CorpusLockUnavailable
 
 if TYPE_CHECKING:
@@ -90,8 +93,17 @@ class _FakeRuntime:
         raises: dict[str, Exception] | None = None,
         pending_initial: Sequence[tuple[str, str]] = (),
         events_emitted: int = 0,
+        isolated: int = 0,
+        streak: CorpusRunHealth | None = None,
+        streak_error: Exception | None = None,
     ) -> None:
         self._corpora = list(corpora)
+        self._isolated = isolated
+        #: What `failure_streak` answers, or raises, and every `(org, drive)` it
+        #: was asked for. The alert is only observable through these.
+        self._streak = streak
+        self._streak_error = streak_error
+        self.streak_reads: list[tuple[str, str]] = []
         #: Las claves son un `drive_id`, un `collection_id`, o el NOMBRE de una
         #: de las dos consultas de arranque. SFV-002 necesita esas dos ultimas:
         #: el rescate y el barrido degradan distinto, y sin poder romper una
@@ -138,7 +150,11 @@ class _FakeRuntime:
         if error is not None:
             raise error
         return SyncRunResult(
-            drained=2, dispatched=1, run_id=run_id, events_emitted=self._events_emitted
+            drained=2,
+            dispatched=1,
+            run_id=run_id,
+            events_emitted=self._events_emitted,
+            isolated=self._isolated,
         )
 
     async def run_initial(
@@ -158,7 +174,15 @@ class _FakeRuntime:
         return self._events_emitted
 
     async def record_run(self, run: DriveSyncRun) -> None:
+        self.order.append(f"record:{run.outcome}")
         self.recorded.append(run)
+
+    async def failure_streak(self, org_id: str, drive_id: str) -> CorpusRunHealth | None:
+        self.order.append("streak")
+        self.streak_reads.append((org_id, drive_id))
+        if self._streak_error is not None:
+            raise self._streak_error
+        return self._streak
 
     async def aclose(self) -> None:
         self.closed = True
@@ -486,6 +510,7 @@ async def test_the_sweep_summary_reports_what_each_corpus_dispatched(
     # La comparacion es por IGUALDAD y no por inclusion a proposito: una clave
     # agregada sin pensar tiene que romper este test. `events_emitted` se sumo
     # en la correccion del review (U4), y este assert fue lo que lo dijo.
+    # `isolated` (drive-sync-aislar-cambio-y-alertar) entro igual: a proposito.
     assert result["per_corpus"] == [
         {
             "org_id": _ORG_A,
@@ -493,6 +518,7 @@ async def test_the_sweep_summary_reports_what_each_corpus_dispatched(
             "drained": 2,
             "dispatched": 1,
             "events_emitted": 0,
+            "isolated": 0,
         },
         {
             "org_id": _ORG_B,
@@ -500,6 +526,7 @@ async def test_the_sweep_summary_reports_what_each_corpus_dispatched(
             "drained": 2,
             "dispatched": 1,
             "events_emitted": 0,
+            "isolated": 0,
         },
     ]
 
@@ -961,3 +988,372 @@ async def test_the_tick_summary_reports_the_events_it_emitted(
     )
     (corpus,) = resumen["per_corpus"]
     assert corpus["events_emitted"] == 4
+
+
+# --------------------------------------------------------------------------- #
+# drive-sync-aislar-cambio-y-alertar — isolated changes and the failure streak
+# --------------------------------------------------------------------------- #
+
+_WORKER_LOGGER = "mobeats_kb.worker.drive_sync"
+_FAILING_SINCE = datetime(2026, 9, 30, 9, 5, tzinfo=UTC)
+_HELD_SINCE = datetime(2026, 9, 30, 8, 5, tzinfo=UTC)
+
+
+def _health(consecutive_failures: int, held_runs: int = 0) -> CorpusRunHealth:
+    return CorpusRunHealth(
+        drive_id=_DRIVE_A,
+        collection_ids=(),
+        consecutive_failures=consecutive_failures,
+        failing_since=_FAILING_SINCE if consecutive_failures else None,
+        last_error_code="RuntimeError" if consecutive_failures else None,
+        last_run_id="55555555-5555-5555-5555-555555555555",
+        last_run_at=_FAILING_SINCE,
+        last_outcome="failed" if consecutive_failures else "ok",
+        held_runs=held_runs,
+        cursor_held_since=_HELD_SINCE if held_runs else None,
+    )
+
+
+def _alerts(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        record
+        for record in caplog.records
+        if record.getMessage().startswith("drive_sync_consecutive_failures")
+    ]
+
+
+async def test_a_successful_corpus_run_records_isolated_changes_as_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ``ok`` summary row carries the run's isolated changes in ``skipped``."""
+    _configure(monkeypatch)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime([(_ORG_A, _DRIVE_A)], isolated=3)
+
+    resumen = await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    (fila,) = runtime.recorded
+    assert fila.outcome == "ok"
+    assert fila.skipped == 3
+    assert resumen["per_corpus"][0]["isolated"] == 3
+
+
+async def test_a_failed_corpus_run_records_zero_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ``failed`` row records ``skipped = 0``: declared semantics, like ``drained``.
+
+    The engine raised, so this layer never saw its isolated count. The fake
+    reports emitted events, so a row that took ``skipped`` from any counter the
+    runtime still holds would not be 0.
+    """
+    _configure(monkeypatch)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime(
+        [(_ORG_A, _DRIVE_A)],
+        raises={_DRIVE_A: RuntimeError("boom")},
+        isolated=3,
+        events_emitted=7,
+    )
+
+    await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    (fila,) = runtime.recorded
+    assert fila.outcome == "failed"
+    assert fila.skipped == 0
+    assert fila.events_emitted == 7, "non-vacuity: the runtime did have a counter to read"
+
+
+async def test_consecutive_failures_log_fires_from_the_second_failed_run(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The second failed run in a row logs ONE ERROR, after its own summary row."""
+    _configure(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger=_WORKER_LOGGER)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime(
+        [(_ORG_A, _DRIVE_A)], raises={_DRIVE_A: RuntimeError("boom")}, streak=_health(2)
+    )
+
+    await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    (alert,) = _alerts(caplog)
+    assert alert.levelno == logging.ERROR
+    message = alert.getMessage()
+    for fragment in (
+        f"org_id={_ORG_A}",
+        f"drive_id={_DRIVE_A}",
+        "consecutive_failures=2",
+        f"failing_since={_FAILING_SINCE}",
+        "last_error_code=RuntimeError",
+    ):
+        assert fragment in message, (fragment, message)
+    assert runtime.streak_reads == [(_ORG_A, _DRIVE_A)]
+    assert runtime.order.index("record:failed") < runtime.order.index("streak"), (
+        "the streak MUST be read after the failed row is written, or it misses this run"
+    )
+
+
+async def test_consecutive_failures_log_stays_quiet_on_the_first_failure(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One failed run is below the shared threshold: the streak is read, nothing is logged."""
+    _configure(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger=_WORKER_LOGGER)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime(
+        [(_ORG_A, _DRIVE_A)], raises={_DRIVE_A: RuntimeError("boom")}, streak=_health(1)
+    )
+
+    await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert runtime.streak_reads == [(_ORG_A, _DRIVE_A)], "non-vacuity: the streak was read"
+    assert _alerts(caplog) == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(CorpusLockUnavailable("otro corre"), id="skipped_locked"),
+        pytest.param(asyncio.CancelledError(), id="cancelled"),
+    ],
+)
+async def test_the_streak_is_never_read_after_a_skipped_locked_or_cancelled_run(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException | None
+) -> None:
+    """A held lock and a cancel never read the run health.
+
+    An ``ok`` run DOES read it since correction RESILIENCE-001 (for the held
+    cursor), and never logs the failure streak: see
+    ``test_consecutive_failures_log_never_fires_after_an_ok_run``.
+    """
+    _configure(monkeypatch)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    raises: dict[str, Any] = {} if error is None else {_DRIVE_A: error}
+    runtime = _FakeRuntime([(_ORG_A, _DRIVE_A)], raises=raises, streak=_health(5))
+
+    if isinstance(error, asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError):
+            await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+    else:
+        await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert len(runtime.recorded) == 1, "non-vacuity: the run did reach its summary row"
+    assert runtime.streak_reads == []
+
+
+async def test_a_failing_streak_read_never_aborts_the_tick(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A health read that raises is logged with its trace, and the next corpus still runs."""
+    _configure(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger=_WORKER_LOGGER)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime(
+        [(_ORG_A, _DRIVE_A), (_ORG_B, _DRIVE_B)],
+        raises={_DRIVE_A: RuntimeError("boom")},
+        streak_error=RuntimeError("health read failed"),
+    )
+
+    resumen = await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert runtime.ran == [(_ORG_A, _DRIVE_A), (_ORG_B, _DRIVE_B)]
+    assert resumen["failed"] == 1
+    assert runtime.closed is True
+    traced = [
+        record
+        for record in caplog.records
+        if record.exc_info is not None
+        and "health read failed" in str(record.exc_info[1])
+        # The ok run of drive B reads the health too (RESILIENCE-001), and it
+        # fails the same way; this test is about the FAILED run's read.
+        and f"drive_id={_DRIVE_A}" in record.getMessage()
+    ]
+    assert len(traced) == 1, "the failed read MUST reach the log with its traceback"
+    assert traced[0].getMessage().startswith("drive_sync_failure_streak_unreadable")
+    assert _alerts(caplog) == [], "a failed read is not an alert"
+
+
+async def test_the_production_runtime_reads_no_streak_with_the_event_log_disabled(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With the log off there is no streak to read: ``None``, and no repository is built.
+
+    The runtime is built without ``__init__`` because that constructor opens the
+    Drive adapter and the queue, and neither takes part in this decision.
+    """
+    _configure(monkeypatch)
+    monkeypatch.setenv("DRIVE_SYNC_EVENT_LOG_ENABLED", "false")
+    from mobeats_kb.api import settings as settings_mod
+    from mobeats_kb.infrastructure.workers.sync_drive import _ProductionRuntime, run_drive_sync
+
+    settings_mod.get_settings.cache_clear()
+    production = object.__new__(_ProductionRuntime)
+    production._settings = settings_mod.get_settings()
+
+    def _refuse() -> Any:
+        raise AssertionError("the disabled log MUST NOT build its repository")
+
+    monkeypatch.setattr(production, "_event_log_repository", _refuse)
+
+    assert await production.failure_streak(_ORG_A, _DRIVE_A) is None
+
+    caplog.set_level(logging.DEBUG, logger=_WORKER_LOGGER)
+    runtime = _FakeRuntime([(_ORG_A, _DRIVE_A)], raises={_DRIVE_A: RuntimeError("boom")})
+    await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+    assert runtime.streak_reads == [(_ORG_A, _DRIVE_A)]
+    assert _alerts(caplog) == [], "no streak means nothing to alert on"
+
+
+# --------------------------------------------------------------------------- #
+# Correction RESILIENCE-001 — the held cursor is logged after an ok run
+# --------------------------------------------------------------------------- #
+
+
+def _held_alerts(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        record
+        for record in caplog.records
+        if record.getMessage().startswith("drive_sync_cursor_held_too_long")
+    ]
+
+
+async def test_held_cursor_log_fires_after_an_ok_run_at_four_held_runs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Four ``ok`` runs without the cursor moving: ONE ERROR, after the ok row."""
+    _configure(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger=_WORKER_LOGGER)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime([(_ORG_A, _DRIVE_A)], streak=_health(0, held_runs=4))
+
+    await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    (alert,) = _held_alerts(caplog)
+    assert alert.levelno == logging.ERROR
+    message = alert.getMessage()
+    for fragment in (
+        "held_runs=4",
+        f"since={_HELD_SINCE}",
+        f"org_id={_ORG_A}",
+        f"drive_id={_DRIVE_A}",
+    ):
+        assert fragment in message, (fragment, message)
+    assert runtime.streak_reads == [(_ORG_A, _DRIVE_A)]
+    assert runtime.order.index("record:ok") < runtime.order.index("streak"), (
+        "the health MUST be read after the ok row is written, or it misses this run"
+    )
+    assert _alerts(caplog) == [], "a held cursor is not a failure streak"
+
+
+async def test_held_cursor_log_stays_quiet_at_three_held_runs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Three is a normal in-flight deferral: read, and nothing logged."""
+    _configure(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger=_WORKER_LOGGER)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime([(_ORG_A, _DRIVE_A)], streak=_health(0, held_runs=3))
+
+    await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert runtime.streak_reads == [(_ORG_A, _DRIVE_A)], "non-vacuity: the health was read"
+    assert _held_alerts(caplog) == []
+
+
+async def test_held_cursor_log_never_fires_after_a_failed_run(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """After a FAILED run only the streak rule speaks, however many runs are held."""
+    _configure(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger=_WORKER_LOGGER)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime(
+        [(_ORG_A, _DRIVE_A)],
+        raises={_DRIVE_A: RuntimeError("boom")},
+        streak=_health(1, held_runs=9),
+    )
+
+    await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert runtime.streak_reads == [(_ORG_A, _DRIVE_A)], "non-vacuity: the health was read"
+    assert _held_alerts(caplog) == []
+
+
+async def test_consecutive_failures_log_never_fires_after_an_ok_run(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An ok run reads the health for the held cursor, and never logs the streak."""
+    _configure(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger=_WORKER_LOGGER)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime([(_ORG_A, _DRIVE_A)], streak=_health(5))
+
+    await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert runtime.streak_reads == [(_ORG_A, _DRIVE_A)]
+    assert _alerts(caplog) == []
+
+
+async def test_a_failing_health_read_after_an_ok_run_never_aborts_the_tick(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The ok-run read swallows and logs like the failed-run one; the next corpus runs."""
+    _configure(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger=_WORKER_LOGGER)
+    from mobeats_kb.infrastructure.workers.sync_drive import run_drive_sync
+
+    runtime = _FakeRuntime(
+        [(_ORG_A, _DRIVE_A), (_ORG_B, _DRIVE_B)],
+        streak_error=RuntimeError("health read failed"),
+    )
+
+    resumen = await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert runtime.ran == [(_ORG_A, _DRIVE_A), (_ORG_B, _DRIVE_B)]
+    assert resumen["failed"] == 0
+    assert [run.outcome for run in runtime.recorded] == ["ok", "ok"]
+    traced = [
+        record
+        for record in caplog.records
+        if record.exc_info is not None and "health read failed" in str(record.exc_info[1])
+    ]
+    assert len(traced) == 2, "each failed read MUST reach the log with its traceback"
+    assert _held_alerts(caplog) == []
+
+
+async def test_held_cursor_log_is_silent_with_the_event_log_disabled(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With the log off the production health read answers ``None``: nothing to alert on."""
+    _configure(monkeypatch)
+    monkeypatch.setenv("DRIVE_SYNC_EVENT_LOG_ENABLED", "false")
+    from mobeats_kb.api import settings as settings_mod
+    from mobeats_kb.infrastructure.workers.sync_drive import _ProductionRuntime, run_drive_sync
+
+    settings_mod.get_settings.cache_clear()
+    production = object.__new__(_ProductionRuntime)
+    production._settings = settings_mod.get_settings()
+
+    def _refuse() -> Any:
+        raise AssertionError("the disabled log MUST NOT build its repository")
+
+    monkeypatch.setattr(production, "_event_log_repository", _refuse)
+    caplog.set_level(logging.DEBUG, logger=_WORKER_LOGGER)
+    runtime = _FakeRuntime([(_ORG_A, _DRIVE_A)], streak=_health(0, held_runs=9))
+    monkeypatch.setattr(runtime, "failure_streak", production.failure_streak)
+
+    await run_drive_sync({}, runtime_factory=lambda _ctx: runtime)
+
+    assert [run.outcome for run in runtime.recorded] == ["ok"]
+    assert _held_alerts(caplog) == []

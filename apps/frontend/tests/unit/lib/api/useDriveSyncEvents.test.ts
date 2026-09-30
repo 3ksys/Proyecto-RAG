@@ -59,6 +59,7 @@ const EMPTY_PAGE: DriveSyncEventPage = {
   events: [],
   next_cursor: null,
   sync_schedule: SYNC_SCHEDULE,
+  run_health: [],
 };
 
 beforeEach(() => {
@@ -74,6 +75,7 @@ describe("useDriveSyncEvents — la llamada", () => {
       events: [],
       next_cursor: "b3BhcXVl",
       sync_schedule: SYNC_SCHEDULE,
+      run_health: [],
     };
     mockApiClient.mockResolvedValue(page);
 

@@ -36,6 +36,7 @@ from mobeats_kb.ports.drive_port import (
 )
 from mobeats_kb.ports.drive_source_writer_port import DriveSourceWriterPort
 from mobeats_kb.ports.drive_sync_event_log_port import (
+    CorpusRunHealth,
     DriveSyncEvent,
     DriveSyncEventLogPort,
     DriveSyncEventPage,
@@ -386,6 +387,16 @@ class FakeEventLog(DriveSyncEventLogPort):
         unattributed: bool = False,
     ) -> DriveSyncEventPage:  # pragma: no cover - el motor nunca lee
         raise NotImplementedError("el motor escribe la bitacora; leerla es del endpoint")
+
+    async def corpus_run_health(
+        self, *, org_id: str, collection_ids: Sequence[str]
+    ) -> tuple[CorpusRunHealth, ...]:  # pragma: no cover - el motor nunca lee
+        raise NotImplementedError("la salud de las corridas la lee el endpoint, no el motor")
+
+    async def corpus_failure_streak(
+        self, *, org_id: str, drive_id: str
+    ) -> CorpusRunHealth | None:  # pragma: no cover - el motor nunca lee
+        raise NotImplementedError("la racha la lee el worker, no el motor")
 
     @property
     def codes(self) -> list[str]:

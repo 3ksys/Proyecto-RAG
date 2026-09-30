@@ -1105,12 +1105,12 @@ async def test_put_admin_role_floor_is_the_next_whole_second(
     ``now()``. Frozen in 2027, a floor taken from the database clock would land
     in the present and let the ``X`` token through.
     """
-    from mobeats_kb.api.routers import users as users_router
+    from mobeats_kb.application.services import admin_role_audit
 
     org = await _new_org(owner_url)
     actor = await _add_user(owner_url, org, is_admin=True)
     member = await _add_user(owner_url, org, is_admin=False, member_subject=True)
-    monkeypatch.setattr(users_router, "_app_clock", lambda: _FROZEN_APP_CLOCK)
+    monkeypatch.setattr(admin_role_audit, "_app_clock", lambda: _FROZEN_APP_CLOCK)
 
     resp = _put_role(make_client(org, actor, _FULL_ADMIN), member, is_admin=True)
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"

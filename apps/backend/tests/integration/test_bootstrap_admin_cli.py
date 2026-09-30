@@ -6,9 +6,13 @@ Spec: identity-provisioning
 
 from __future__ import annotations
 
+import math
 import subprocess
 import sys
+import time
 import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,6 +20,10 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from mobeats_kb.infrastructure.persistence.postgres.identity_adapter import (
+    PostgresIdentityAdapter,
+)
+from mobeats_kb.ports.identity_port import IdentityResolutionError
 from tests.support.postgres_endpoint import PostgresEndpoint, postgres_endpoint, run_alembic_upgrade
 
 if TYPE_CHECKING:
@@ -401,3 +409,260 @@ async def test_bootstrap_cli_promotes_an_existing_member_with_a_level_clearing_t
     assert row.level_id is None, "un Admin no lleva Nivel (users_subject_shape)"
     assert row.subarea_id is None, "la Sub-area no la cubre el CHECK: la limpia el script"
     assert row.status == "active"
+
+
+# ---------------------------------------------------------------------------
+# Revocation floor on an `is_admin` flip, and the `admin_role_changed` line
+# (drive-sync-aislar-cambio-y-alertar, design D10/D11)
+# ---------------------------------------------------------------------------
+#
+# THE CLI RUNS AS `rls_owner_url`, NOT AS `postgres`. The container's `postgres`
+# is a superuser and bypasses `FORCE ROW LEVEL SECURITY`; the master of RDS that
+# runs this script in `dev` is neither superuser nor BYPASSRLS. Seeding and
+# reading back go through the superuser on purpose: they are not under test.
+#
+# THE AUDIT LINE IS READ FROM THE SUBPROCESS STDOUT, never from `caplog`. That is
+# the real root handler that `configure_logging` builds: a script that forgets to
+# call it leaves the INFO record to `logging.lastResort` (WARNING and up only),
+# and an `.info` -> `.debug` demotion is filtered by the root's INFO level. Both
+# produce zero lines here, which `caplog` would not notice.
+
+_AUDIT_MARKER = "admin_role_changed:"
+_LONG_AGO = datetime(2020, 1, 1, tzinfo=UTC)
+
+
+def _audit_lines(stdout: str) -> list[str]:
+    return [line for line in stdout.splitlines() if _AUDIT_MARKER in line]
+
+
+def _audit_fields(line: str) -> dict[str, str]:
+    payload = line.split(_AUDIT_MARKER, 1)[1]
+    return dict(pair.split("=", 1) for pair in payload.split())
+
+
+def _token_passes(iat: int, tokens_valid_from: datetime) -> bool:
+    """The production revocation guard, the one `get_current_claims` maps to 401."""
+    try:
+        PostgresIdentityAdapter._require_iat_after_revocation_floor(iat, tokens_valid_from)
+    except IdentityResolutionError:
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class _Seeded:
+    org_id: str
+    user_id: str
+    email: str
+    level_id: str | None
+    subarea_id: str | None
+
+
+async def _seed(
+    owner_url: str,
+    *,
+    email: str,
+    is_admin: bool,
+    level: bool,
+    subarea: bool,
+) -> _Seeded:
+    """One org and one `active` user whose floor is far in the past."""
+    org_id, area_id, level_id, subarea_id, user_id = (str(uuid.uuid4()) for _ in range(5))
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+        )
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, 'Bootstrap Floor Org')"),
+            {"id": org_id},
+        )
+        await conn.execute(
+            sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :o, 'Tecnologia')"),
+            {"id": area_id, "o": org_id},
+        )
+        await conn.execute(
+            sa.text(
+                "INSERT INTO area_levels (id, org_id, area_id, level_number, alias) "
+                "VALUES (:id, :o, :a, 2, 'Jefatura')"
+            ),
+            {"id": level_id, "o": org_id, "a": area_id},
+        )
+        await conn.execute(
+            sa.text(
+                "INSERT INTO subareas (id, org_id, area_id, name) "
+                "VALUES (:id, :o, :a, 'Plataforma')"
+            ),
+            {"id": subarea_id, "o": org_id, "a": area_id},
+        )
+        await conn.execute(
+            sa.text(
+                "INSERT INTO users (id, org_id, email, display_name, status, idp_subject, "
+                "is_admin, level_id, subarea_id, tokens_valid_from) "
+                "VALUES (:id, :o, :e, 'Persona', 'active', :idp, :adm, :lvl, :sa, :tvf)"
+            ),
+            {
+                "id": user_id,
+                "o": org_id,
+                "e": email,
+                "idp": f"idp|{user_id}",
+                "adm": is_admin,
+                "lvl": level_id if level else None,
+                "sa": subarea_id if subarea else None,
+                "tvf": _LONG_AGO,
+            },
+        )
+    await engine.dispose()
+    return _Seeded(
+        org_id=org_id,
+        user_id=user_id,
+        email=email,
+        level_id=level_id if level else None,
+        subarea_id=subarea_id if subarea else None,
+    )
+
+
+async def _new_empty_org(owner_url: str) -> str:
+    org_id = str(uuid.uuid4())
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+        )
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, 'Bootstrap Empty Org')"),
+            {"id": org_id},
+        )
+    await engine.dispose()
+    return org_id
+
+
+async def _read_user(owner_url: str, email: str) -> sa.Row[tuple[object, ...]]:
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    sa.text(
+                        "SELECT id, is_admin, level_id, subarea_id, tokens_valid_from "
+                        "FROM users WHERE email = :e"
+                    ),
+                    {"e": email},
+                )
+            ).one()
+    finally:
+        await engine.dispose()
+    return row
+
+
+async def test_bootstrap_cli_promoting_an_active_member_moves_the_floor_and_audits_once(
+    pg_container: PostgresEndpoint, rls_owner_url: str
+) -> None:
+    """A Member promoted by the CLI loses its Member token: new floor, one audit line.
+
+    Before this change the CLI flipped `is_admin` without touching
+    `tokens_valid_from`, so the promoted person kept a live token carrying the
+    Member claims: the same hole `PUT /users/{id}/admin` closes with its floor.
+    """
+    owner_url = pg_container.owner_url()
+    seeded = await _seed(
+        owner_url, email="promote-floor@example.com", is_admin=False, level=True, subarea=True
+    )
+    before = time.time()
+    old_iat = int(before)
+    assert _token_passes(old_iat, _LONG_AGO), "precondition: the current token passes"
+
+    result = _run_bootstrap(rls_owner_url, seeded.email, seeded.org_id)
+    after = time.time()
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+
+    row = await _read_user(owner_url, seeded.email)
+    assert row.is_admin is True
+    floor = row.tokens_valid_from
+    assert floor.microsecond == 0, "the floor is a whole second (app clock, floor(t) + 1)"
+    assert math.floor(before) + 1 <= floor.timestamp() <= math.floor(after) + 1, floor
+    assert not _token_passes(old_iat, floor), "the Member token MUST receive 401"
+    assert _token_passes(int(floor.timestamp()), floor), "a token at the floor passes"
+
+    lines = _audit_lines(result.stdout)
+    assert len(lines) == 1, f"exactly one audit line (stdout={result.stdout!r})"
+    assert " INFO mobeats_kb.audit " in lines[0], lines[0]
+    assert "@" not in lines[0], f"ids only, never an email: {lines[0]}"
+    assert _audit_fields(lines[0]) == {
+        "org_id": seeded.org_id,
+        "actor_id": "none",
+        "target_id": seeded.user_id,
+        "before_is_admin": "false",
+        "after_is_admin": "true",
+        "before_level_id": seeded.level_id,
+        "before_subarea_id": seeded.subarea_id,
+        "via": "bootstrap_cli",
+    }
+
+
+async def test_bootstrap_cli_rerun_on_an_admin_neither_moves_the_floor_nor_audits(
+    pg_container: PostgresEndpoint, rls_owner_url: str
+) -> None:
+    """Re-running on an Admin is a no-op: no floor (no one is logged out), no line."""
+    owner_url = pg_container.owner_url()
+    seeded = await _seed(
+        owner_url, email="rerun-floor@example.com", is_admin=True, level=False, subarea=False
+    )
+
+    result = _run_bootstrap(rls_owner_url, seeded.email, seeded.org_id)
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+
+    row = await _read_user(owner_url, seeded.email)
+    assert row.is_admin is True
+    assert row.tokens_valid_from == _LONG_AGO, "no type change: the floor MUST NOT move"
+    assert _audit_lines(result.stdout) == [], "no type change: no admin_role_changed line"
+
+
+async def test_bootstrap_cli_residual_subarea_cleanup_neither_moves_the_floor_nor_audits(
+    pg_container: PostgresEndpoint, rls_owner_url: str
+) -> None:
+    """An Admin with a leftover Sub-area: the cleanup runs, but it is not a type change.
+
+    This is the row the UPDATE's WHERE still matches (`subarea_id IS NOT NULL`),
+    so a floor written on every row change, instead of only on an `is_admin`
+    flip, would log this Admin out for nothing. Same as the `PUT` no-op.
+    """
+    owner_url = pg_container.owner_url()
+    seeded = await _seed(
+        owner_url, email="residual-floor@example.com", is_admin=True, level=False, subarea=True
+    )
+
+    result = _run_bootstrap(rls_owner_url, seeded.email, seeded.org_id)
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+
+    row = await _read_user(owner_url, seeded.email)
+    assert row.subarea_id is None, "the residual Sub-area is still cleaned"
+    assert row.tokens_valid_from == _LONG_AGO, "a cleanup is not a type change: no floor"
+    assert _audit_lines(result.stdout) == [], "a cleanup is not a type change: no line"
+
+
+async def test_bootstrap_cli_creating_the_first_admin_audits_before_is_admin_absent(
+    pg_container: PostgresEndpoint, rls_owner_url: str
+) -> None:
+    """The cold-start path: no row before, so the previous type is `absent`."""
+    owner_url = pg_container.owner_url()
+    org_id = await _new_empty_org(owner_url)
+    email = "created-absent@example.com"
+
+    result = _run_bootstrap(rls_owner_url, email, org_id)
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+
+    row = await _read_user(owner_url, email)
+    lines = _audit_lines(result.stdout)
+    assert len(lines) == 1, f"exactly one audit line (stdout={result.stdout!r})"
+    assert " INFO mobeats_kb.audit " in lines[0], lines[0]
+    assert _audit_fields(lines[0]) == {
+        "org_id": org_id,
+        "actor_id": "none",
+        "target_id": str(row.id),
+        "before_is_admin": "absent",
+        "after_is_admin": "true",
+        "before_level_id": "none",
+        "before_subarea_id": "none",
+        "via": "bootstrap_cli",
+    }

@@ -378,6 +378,24 @@ candidato natural es un Miembro que ya trabaja en ella: sin esa limpieza, `users
 rechaza la escritura y el camino falla justo cuando hace falta. La Sub-área no la cubre el CHECK, así
 que su limpieza MUST sostenerla el comando.
 
+**Piso de revocación y auditoría, sólo si el tipo cambia.** Cuando la escritura cambia `is_admin` de
+verdad —una fila creada, o un Miembro promovido— el comando MUST, en esa misma escritura, subir
+`tokens_valid_from` al piso compartido con `PUT .../admin`
+(`api-endpoints §la-linea-de-auditoria-de-cambio-de-rol-tiene-una-sola-forma-para-sus-tres-origenes`):
+el Miembro promovido MUST recibir 401 con su token actual y volver a iniciar sesión, igual que en
+`put-users-admin-cambia-el-tipo-de-sujeto`. Después del commit MUST emitir exactamente **una** línea
+`admin_role_changed` con `via=bootstrap_cli`, `actor_id=none` y el tipo anterior (`absent` si la fila
+se creó).
+
+Una corrida que **no** cambia `is_admin` —el email ya es administrador, con o sin Sub-área residual—
+MUST NOT subir el piso ni emitir la línea: limpiar sólo una Sub-área residual no es un cambio de tipo,
+igual que el no-op de `PUT .../admin`. La limpieza MUST seguir ocurriendo.
+
+El comando MUST configurar el logging estándar del backend antes de escribir: sin eso, una línea
+`INFO` de `mobeats_kb.audit` se descarta en silencio en un proceso de script.
+(Previously: el bootstrap no tocaba `tokens_valid_from` ni dejaba ninguna línea de auditoría, y no
+configuraba el logging; un Miembro promovido conservaba su token viejo con los claims de Miembro.)
+
 El bootstrap es el camino del **primer** administrador, no de todos. Los siguientes MUST llegar
 desde la aplicación, por un Admin ya existente: creados como administradores
 (`api-endpoints §post-users-crea-usuario-pending-con-area-y-nivel-o-admin`) o promovidos desde un
@@ -413,6 +431,35 @@ capacidad de asignar sujetos"* sin nombrar los caminos de los administradores si
 - **WHEN** se corre el comando con su email
 - **THEN** el comando termina sin error, la fila queda administrador con Nivel y Sub-área en `NULL`, y sigue `active`
 - _Verificación pytest:_ `test_bootstrap_cli_promotes_an_existing_member_with_a_level_clearing_the_subject`
+
+#### Scenario: promover a un Miembro activo sube el piso y audita una vez
+
+- **GIVEN** un Miembro `active` con un token que hoy pasa, y el logging real leído en el logger raíz, como el dueño no superusuario
+- **WHEN** se corre el comando con su email
+- **THEN** `tokens_valid_from` sube al piso y ese token recibe 401
+- **AND** hay exactamente una línea `admin_role_changed` con `via=bootstrap_cli` y `actor_id=none`
+- _Verificación pytest:_ `test_bootstrap_cli_promoting_an_active_member_moves_the_floor_and_audits_once` — **a crear** (`test_bootstrap_admin_cli.py`, `rls_owner_url`)
+
+#### Scenario: repetir sobre un administrador no sube el piso ni audita
+
+- **GIVEN** un email que ya es administrador
+- **WHEN** se corre el comando otra vez
+- **THEN** `tokens_valid_from` no cambia y no hay ninguna línea `admin_role_changed`
+- _Verificación pytest:_ `test_bootstrap_cli_rerun_on_an_admin_neither_moves_the_floor_nor_audits` — **a crear** (mutación exigida: piso sólo ante un cambio)
+
+#### Scenario: limpiar una Sub-área residual no sube el piso ni audita
+
+- **GIVEN** un administrador con una `subarea_id` residual
+- **WHEN** se corre el comando con su email
+- **THEN** la Sub-área queda en `NULL`, y ni el piso ni la auditoría se mueven
+- _Verificación pytest:_ `test_bootstrap_cli_residual_subarea_cleanup_neither_moves_the_floor_nor_audits` — **a crear**
+
+#### Scenario: crear el primer administrador audita con tipo anterior absent
+
+- **GIVEN** ninguna fila para el email, y el logging real leído en el logger raíz
+- **WHEN** se corre el comando
+- **THEN** hay exactamente una línea `admin_role_changed` con `before_is_admin=absent`
+- _Verificación pytest:_ `test_bootstrap_cli_creating_the_first_admin_audits_before_is_admin_absent` — **a crear** (mutación exigida: quitar la configuración del logging)
 
 #### Scenario: el administrador del bootstrap puede llegar a la pantalla de configuración
 

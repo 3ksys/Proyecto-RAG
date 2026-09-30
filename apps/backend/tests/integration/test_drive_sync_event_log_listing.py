@@ -267,40 +267,37 @@ async def test_keyset_page_boundary_neither_duplicates_nor_drops_rows_sharing_a_
     assert len(set(returned)) == len(returned), f"a row came back twice: {returned}"
 
 
+#: Session settings that take the ORDER away from every index: with plain and
+#: index-only scans off, the planner reaches the rows through a bitmap heap scan,
+#: which hands them over in PHYSICAL order, and the only thing left ordering the
+#: tied rows is the query's own ``ORDER BY``.
+_NO_ORDERED_INDEX = {"enable_indexscan": "off", "enable_indexonlyscan": "off"}
+
+
 async def test_the_page_boundary_holds_when_the_filter_changes_the_plan(
     writer: PostgresDriveSyncEventLogRepository,
-    reader: PostgresDriveSyncEventLogRepository,
+    pg_container: PostgresEndpoint,
     collection: str,
 ) -> None:
-    """The same tied batch, read through the FILE filter — and the plan changes.
+    """The same tied batch through the FILE filter, on a plan where no index supplies the order.
 
-    THIS TEST EXISTS BECAUSE THE PRESCRIBED MUTANT SURVIVED WITHOUT IT, and the
-    reason is worth more than the test. Measured with ``EXPLAIN``: the unfiltered
-    listing is answered by ``ix_drive_sync_file_events_listing``, whose fourth
-    key is ``seq DESC``, so the tied rows come back in ``seq`` order even when
-    the ``ORDER BY`` does not ask for it. The code was right by ACCIDENT of the
-    plan, and Postgres guarantees nothing about the order of tied rows.
+    THIS TEST EXISTS BECAUSE THE PRESCRIBED MUTANT SURVIVED WITHOUT IT. Postgres
+    guarantees nothing about the order of tied rows; an index scan whose keys
+    end in ``seq DESC`` returns them in ``seq`` order even when the ``ORDER
+    BY`` does not ask for it, so the code can be right by ACCIDENT of the plan.
 
-    The file filter is answered by the OTHER index,
-    ``ix_drive_sync_file_events_file`` — ``(org_id, file_id, occurred_at DESC)``,
-    with NO ``seq`` — so here the tie-break has to come from the query or from
-    nowhere. Dropping ``seq`` from BOTH ``ORDER BY`` -- the branch's and the
-    merge's (``_MERGE_SCOPE``) -- then duplicates one row and loses another,
-    which is exactly the defect D4 attributes to ``OFFSET`` and exactly what
-    nobody would notice in production.
-
-    Since the listing became one ``LATERAL`` branch per collection, this test
-    does NOT pin either half ALONE (measured, post-4R mutation): three tied
-    rows against a branch ``LIMIT`` of ``limit + 1 = 3`` means the branch hands
-    over all of them and never has to choose, so without the inner ``seq`` the
-    merge still reorders them; and without the outer ``seq`` the sort of three
-    rows the branch already delivered in ``seq`` order kept that order (by
-    accident, not by guarantee). Each
-    half is pinned by
-    ``test_the_branch_limit_cuts_inside_a_tie_and_the_walk_still_returns_each_row_once``
-    (inner and outer) and by
-    ``test_ties_across_collections_are_broken_by_seq_and_each_row_appears_once``
-    (outer).
+    Since migration ``f5a6b7c8d9e0`` BOTH indexes that answer the listing end in
+    ``seq DESC`` -- ``ix_drive_sync_file_events_listing`` and, now, the file
+    filter's ``ix_drive_sync_file_events_file`` -- so an ordinary plan can no
+    longer expose the defect: the mutant "drop ``seq`` from both ``ORDER BY``"
+    (``_ORDER_BY_KEYSET`` and ``_MERGE_SCOPE``) survived this test as it was
+    (measured in drive-sync-aislar-cambio-y-alertar, C2). The reader here runs
+    with ``_NO_ORDERED_INDEX``, which forces a bitmap heap scan: the three tied
+    rows arrive in insertion order (``seq`` ASCENDING), and without the
+    tie-break the first page ends on the wrong row, so the second page repeats
+    one event and loses another -- exactly the defect D4 attributes to
+    ``OFFSET``. The premise is asserted, not assumed: the plan of this statement
+    under these settings has no ordered index scan on the events table.
     """
     run_id = str(uuid.uuid4())
     await writer.emit(
@@ -309,19 +306,50 @@ async def test_the_page_boundary_holds_when_the_filter_changes_the_plan(
             for code in ("discovered_feed", "dispatched", "suspended")
         ]
     )
+    engine = create_async_engine(
+        pg_container.async_url(_APP_USER, _APP_PASSWORD),
+        poolclass=sa.pool.NullPool,
+        connect_args={"server_settings": _NO_ORDERED_INDEX},
+    )
+    reader = PostgresDriveSyncEventLogRepository(engine)
+    try:
+        sql, parameters = _compose_listing(
+            collection_ids=[collection],
+            limit=3,
+            unattributed=False,
+            file_id="mismo",
+            before=None,
+        )
+        async with engine.begin() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG}
+            )
+            raw = (
+                await conn.execute(sa.text(f"EXPLAIN (FORMAT JSON) {sql}"), parameters)
+            ).scalar_one()
+        document = json.loads(raw) if isinstance(raw, str) else raw
+        ordered = [
+            node["Node Type"]
+            for node, _ in _plan_nodes(document[0]["Plan"])
+            if node["Node Type"] in {"Index Scan", "Index Only Scan"}
+            and node.get("Relation Name") == "drive_sync_file_events"
+        ]
+        assert ordered == [], f"an index still orders the rows, so this proves nothing: {raw}"
 
-    first = await reader.list_events(
-        org_id=ORG, collection_ids=[collection], limit=2, file_id="mismo"
-    )
-    assert len(first.events) == 2
-    assert first.next_cursor is not None
-    second = await reader.list_events(
-        org_id=ORG,
-        collection_ids=[collection],
-        limit=2,
-        before=decode_cursor(first.next_cursor),
-        file_id="mismo",
-    )
+        first = await reader.list_events(
+            org_id=ORG, collection_ids=[collection], limit=2, file_id="mismo"
+        )
+        assert len(first.events) == 2
+        assert first.next_cursor is not None
+        second = await reader.list_events(
+            org_id=ORG,
+            collection_ids=[collection],
+            limit=2,
+            before=decode_cursor(first.next_cursor),
+            file_id="mismo",
+        )
+    finally:
+        await engine.dispose()
 
     codes = [event.code for event in (*first.events, *second.events)]
     assert sorted(codes) == ["discovered_feed", "dispatched", "suspended"], (
@@ -1107,8 +1135,10 @@ async def test_ties_across_collections_are_broken_by_seq_and_each_row_appears_on
     the tied rows come back in ``seq`` order even without asking — the same
     accident ``test_the_page_boundary_holds_when_the_filter_changes_the_plan``
     documents. Through the file filter each branch is answered by
-    ``ix_drive_sync_file_events_file``, which has NO ``seq``: there the inner
-    ``ORDER BY`` is the only thing ordering the ties.
+    ``ix_drive_sync_file_events_file``, which ALSO ends in ``seq DESC`` since
+    migration ``f5a6b7c8d9e0``, so inside a branch the index orders the ties
+    too; what this walk still pins is the OUTER ``ORDER BY`` of the merge
+    (``_MERGE_SCOPE``), the only thing ordering ties ACROSS the two branches.
     """
     other = await _new_collection(pg_container)
     run_id = str(uuid.uuid4())
@@ -1145,11 +1175,17 @@ async def test_the_branch_limit_cuts_inside_a_tie_and_the_walk_still_returns_eac
     ``LIMIT`` never had to CHOOSE among tied rows, and the OUTER ``ORDER BY``
     alone was enough to order what came back. Here it has to choose: which
     three of the five tied rows a branch hands to the merge is decided by the
-    INNER ``ORDER BY`` and by nothing else. Without ``seq`` there, the file
-    filter's index (``ix_drive_sync_file_events_file``, no ``seq``) hands over
-    whichever three it meets first, the merge pages over those, and the
-    cursor then skips the tied rows the branch never offered -- rows lost,
-    with every page individually well ordered.
+    INNER ``ORDER BY`` -- or, on a plan that walks an index ending in ``seq
+    DESC``, by that index. Both listing indexes end in ``seq DESC`` since
+    migration ``f5a6b7c8d9e0``, so on an ordinary plan the index makes the
+    right choice by itself -- and the mutant "drop ``seq`` from the inner
+    ``ORDER BY`` only" SURVIVED this whole file (measured in
+    drive-sync-aislar-cambio-y-alertar, C2). That is why the walk runs a
+    second time through a reader with ``_NO_ORDERED_INDEX``: on a bitmap heap
+    scan a branch without ``seq`` hands over the three rows it meets first
+    (the OLDEST, insertion order), the merge pages over those, and the cursor
+    then skips the tied rows the branch never offered -- rows lost, with
+    every page individually well ordered.
 
     Both selections run, one branch and two, because the cut is per branch:
     it is the same defect with N = 1.
@@ -1160,10 +1196,21 @@ async def test_the_branch_limit_cuts_inside_a_tie_and_the_walk_still_returns_eac
     await writer.emit(
         [_event(owner, run_id, shared) for _ in range(5) for owner in (collection, other)]
     )
+    unordered_engine = create_async_engine(
+        pg_container.async_url(_APP_USER, _APP_PASSWORD),
+        poolclass=sa.pool.NullPool,
+        connect_args={"server_settings": _NO_ORDERED_INDEX},
+    )
+    unordered = PostgresDriveSyncEventLogRepository(unordered_engine)
 
-    for selection in ([collection], [collection, other]):
-        for file_id in (None, shared):
-            walked = await _walk(reader, selection, limit=2, file_id=file_id)
+    try:
+        for walker, selection, file_id in [
+            (walker, selection, file_id)
+            for walker in (reader, unordered)
+            for selection in ([collection], [collection, other])
+            for file_id in (None, shared)
+        ]:
+            walked = await _walk(walker, selection, limit=2, file_id=file_id)
             assert len({event.occurred_at for event in walked}) == 1, (
                 "the batch did not share one instant, so this test proves nothing about ties"
             )
@@ -1180,6 +1227,8 @@ async def test_the_branch_limit_cuts_inside_a_tie_and_the_walk_still_returns_eac
                 f"selection={len(selection)} filter={file_id}: seq not strictly descending: "
                 f"{sequences}"
             )
+    finally:
+        await unordered_engine.dispose()
 
 
 async def test_the_second_page_continues_the_first_across_collections(
@@ -1465,7 +1514,8 @@ async def test_the_multi_collection_file_filter_never_seq_scans(
     """With the file filter: no ``Seq Scan``, and each branch keeps its one-collection shape.
 
     The filter is answered by ``ix_drive_sync_file_events_file``
-    ``(org_id, file_id, occurred_at DESC)``, not by the listing index (design V2).
+    ``(org_id, file_id, occurred_at DESC, seq DESC)`` -- ``seq`` since migration
+    ``f5a6b7c8d9e0`` -- not by the listing index (design V2).
     The branch of the N-collection statement MUST have the same node types as
     the branch of the one-collection statement: adding collections adds LOOPS,
     never a different plan per branch.

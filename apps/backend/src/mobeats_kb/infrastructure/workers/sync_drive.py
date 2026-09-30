@@ -58,6 +58,10 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
 
 from mobeats_kb.api.settings import get_settings
+from mobeats_kb.application.services.drive_sync_events import (
+    CONSECUTIVE_FAILURES_ALERT_THRESHOLD,
+    CURSOR_HELD_ALERT_RUNS,
+)
 from mobeats_kb.application.use_cases.sync_drive_corpus import (
     InitialSyncResult,
     SyncDriveCorpusUseCase,
@@ -69,7 +73,10 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
 
     from mobeats_kb.application.use_cases.sync_drive_corpus import SyncRunResult
-    from mobeats_kb.ports.drive_sync_event_log_port import DriveSyncEventLogPort
+    from mobeats_kb.ports.drive_sync_event_log_port import (
+        CorpusRunHealth,
+        DriveSyncEventLogPort,
+    )
     from mobeats_kb.ports.drive_sync_repository_port import DriveSyncRepositoryPort
 
 logger = logging.getLogger("mobeats_kb.worker.drive_sync")
@@ -144,6 +151,15 @@ class DriveSyncRuntime(Protocol):
         Its own transaction because it SUMMARISES: it is not part of any state
         transition, so binding it to one would make a run that finished its work
         fail over a counter.
+        """
+        ...
+
+    async def failure_streak(self, org_id: str, drive_id: str) -> CorpusRunHealth | None:
+        """The corpus-run health of one drive, read AFTER a failed run was recorded.
+
+        The same composed body the API reads (design D7), so the worker's alert
+        and the screen's banner cannot disagree. ``None`` when there is nothing
+        to read: no ok/failed corpus run, or the log is off.
         """
         ...
 
@@ -291,6 +307,20 @@ class _ProductionRuntime:
             return
         await self._event_log_repository().record_run(run)
 
+    async def failure_streak(self, org_id: str, drive_id: str) -> CorpusRunHealth | None:
+        """Read the streak with the sweep role; with the log off there is none to read.
+
+        The sweep role holds ``SELECT`` on ``drive_sync_runs`` and its RLS policy
+        has no ``TO`` clause, so the tenant GUC the repository sets is what
+        scopes it -- measured by
+        ``test_failure_streak_as_the_sweep_role_matches_the_api_reading``.
+        """
+        if not self._event_log_enabled():
+            return None
+        return await self._event_log_repository().corpus_failure_streak(
+            org_id=org_id, drive_id=drive_id
+        )
+
     @asynccontextmanager
     async def _sweep_repository(self) -> AsyncIterator[DriveSyncRepositoryPort]:
         """A repository on the SWEEP engine, alive for one statement.
@@ -391,6 +421,76 @@ async def _record(runtime: DriveSyncRuntime, run: DriveSyncRun) -> None:
             "los eventos de esa corrida ya estan persistidos y se consultan por run_id",
             run.run_id,
         )
+
+
+async def _read_health(
+    runtime: DriveSyncRuntime, org_id: str, drive_id: str
+) -> CorpusRunHealth | None:
+    """The drive's run health, or ``None`` when it cannot be read or there is none.
+
+    The ONE read both alerts use, so they share its failure mode: a read that
+    raises is logged with its traceback and never aborts the tick. With the
+    event log off the runtime answers ``None`` without building a repository.
+    """
+    try:
+        return await runtime.failure_streak(org_id, drive_id)
+    except Exception:
+        logger.exception(
+            "drive_sync_failure_streak_unreadable: no se pudo leer la salud de las "
+            "corridas de corpus; el tick sigue. org_id=%s drive_id=%s",
+            org_id,
+            drive_id,
+        )
+        return None
+
+
+async def _alert_on_held_cursor(runtime: DriveSyncRuntime, org_id: str, drive_id: str) -> None:
+    """After an OK corpus run: log ERROR once the cursor is held for too many runs.
+
+    Correction RESILIENCE-001. A cursor held indefinitely (an attribution that
+    keeps failing on a tracked file, a persistent ``DriveUnavailable`` on an
+    untracked one) records ``ok`` runs forever, so the failure streak never
+    fires. ``CURSOR_HELD_ALERT_RUNS`` is the SAME constant the API turns into
+    ``run_health[].held_alerting``. Called only after `_record` wrote the ok
+    row, so the count includes this run; at most one line per ok run.
+    """
+    health = await _read_health(runtime, org_id, drive_id)
+    if health is None or health.held_runs < CURSOR_HELD_ALERT_RUNS:
+        return
+    logger.error(
+        "drive_sync_cursor_held_too_long: held_runs=%d since=%s org_id=%s drive_id=%s",
+        health.held_runs,
+        health.cursor_held_since,
+        org_id,
+        drive_id,
+    )
+
+
+async def _alert_on_failure_streak(runtime: DriveSyncRuntime, org_id: str, drive_id: str) -> None:
+    """After a FAILED corpus run: log ERROR once the streak reaches the shared threshold.
+
+    Spec `drive-sync` §la-corrida-de-corpus-avisa-desde-la-segunda-falla-seguida.
+    The threshold is `CONSECUTIVE_FAILURES_ALERT_THRESHOLD`, the SAME constant
+    the API turns into `run_health[].alerting` (design D8). The ERROR line is
+    the operator's hook: there is no external alert channel (declared
+    divergence with PRD §7.3).
+
+    Called only after `_record` wrote the failed row, so the streak includes
+    this run. Like `_record`, it never aborts the tick: a failed read is logged
+    with its traceback and the sweep goes on.
+    """
+    health = await _read_health(runtime, org_id, drive_id)
+    if health is None or health.consecutive_failures < CONSECUTIVE_FAILURES_ALERT_THRESHOLD:
+        return
+    logger.error(
+        "drive_sync_consecutive_failures: org_id=%s drive_id=%s consecutive_failures=%d "
+        "failing_since=%s last_error_code=%s",
+        org_id,
+        drive_id,
+        health.consecutive_failures,
+        health.failing_since,
+        health.last_error_code,
+    )
 
 
 async def run_drive_sync(
@@ -694,6 +794,10 @@ async def run_drive_sync(
                         events_emitted=runtime.events_emitted_so_far(),
                     ),
                 )
+                # ONLY HERE, after the failed row is written: never after an ok
+                # run, a held lock or a cancellation (spec, drive-sync). An ok
+                # run reads the same health for the HELD cursor instead.
+                await _alert_on_failure_streak(runtime, org_id, drive_id)
                 continue
             drained += result.drained
             dispatched += result.dispatched
@@ -710,9 +814,16 @@ async def run_drive_sync(
                     outcome="ok",
                     drained=result.drained,
                     dispatched=result.dispatched,
+                    # The changes this run ISOLATED (change_isolated). Only an
+                    # ok row has them: a failed one records 0, declared, like
+                    # `drained`.
+                    skipped=result.isolated,
                     events_emitted=result.events_emitted,
                 ),
             )
+            # After the ok row, so the held count includes this run. The failure
+            # streak is still never logged here: an ok run ends it.
+            await _alert_on_held_cursor(runtime, org_id, drive_id)
             per_corpus.append(
                 {
                     "org_id": org_id,
@@ -723,6 +834,7 @@ async def run_drive_sync(
                     # (C-8): un corpus que emite la rafaga entera y el resto
                     # nada da EXACTAMENTE el mismo total que un tick parejo.
                     "events_emitted": result.events_emitted,
+                    "isolated": result.isolated,
                 }
             )
     finally:

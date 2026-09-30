@@ -39,6 +39,10 @@ const PYTHON_VOCABULARY = resolve(
   "../../../../backend/src/mobeats_kb/application/services/drive_sync_events.py"
 );
 const FRONTEND_TYPES = resolve(__dirname, "../../../types/api.ts");
+const PYTHON_WIRE_SCHEMAS = resolve(
+  __dirname,
+  "../../../../backend/src/mobeats_kb/api/schemas/drive_sync_events.py"
+);
 
 /** Leer normalizando CRLF: este repo mezcla finales de línea POR ARCHIVO. */
 function read(path: string): string {
@@ -181,5 +185,79 @@ describe("el vocabulario de eventos de sync de Drive es el mismo en Python y en 
 
     const members = quotedWords(typescript ?? "");
     expect(members.sort()).toEqual([...python].sort());
+  });
+});
+
+/**
+ * Los campos anotados del cuerpo de UNA clase Pydantic, sin docstrings.
+ *
+ * Mismo instrumento que `usersWireContract.test.ts`: quitar los docstrings
+ * ANTES de buscar `nombre: Tipo`, porque una línea de prosa indentada con esa
+ * forma se contaría como campo.
+ */
+export function pydanticFieldsFrom(source: string, className: string): string[] {
+  const kept: string[] = [];
+  let inside = false;
+  for (const line of source.replace(/\r\n/g, "\n").split("\n")) {
+    const fences = (line.match(/"""/g) ?? []).length;
+    if (!inside) {
+      if (fences === 1) inside = true;
+      if (fences === 0) kept.push(line);
+      continue;
+    }
+    if (fences >= 1) inside = false;
+  }
+  const start = kept.findIndex((line) => line.startsWith(`class ${className}(`));
+  expect(start, `no se encontró \`class ${className}\``).toBeGreaterThan(-1);
+
+  const fields: string[] = [];
+  for (const line of kept.slice(start + 1)) {
+    if (line.startsWith("class ")) break;
+    const match = /^ {4}([a-z_][a-z0-9_]*): [A-Za-z[]/.exec(line);
+    if (match && match[1] !== "model_config") fields.push(match[1]);
+  }
+  return fields;
+}
+
+/** Los campos declarados en el cuerpo de UNA interfaz de `types/api.ts`. */
+export function tsInterfaceFieldsFrom(source: string, interfaceName: string): string[] {
+  const lines = source.replace(/\r\n/g, "\n").split("\n");
+  const start = lines.findIndex((line) => line.startsWith(`export interface ${interfaceName} {`));
+  expect(start, `no se encontró \`export interface ${interfaceName}\``).toBeGreaterThan(-1);
+
+  const fields: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line.startsWith("}")) break;
+    const match = /^ {2}([a-z_][a-z0-9_]*)\??: /.exec(line);
+    if (match) fields.push(match[1]);
+  }
+  return fields;
+}
+
+describe("run_health cruza el cable con los mismos campos en Python y en TypeScript", () => {
+  it("test_drive_sync_run_health_fields_match_the_python_schema", () => {
+    const python = read(PYTHON_WIRE_SCHEMAS);
+    const typescript = read(FRONTEND_TYPES);
+
+    const pythonEntry = pydanticFieldsFrom(python, "DriveSyncRunHealthOut");
+    // Anclaje anti-vacuidad: dos listas vacías serían iguales.
+    expect(pythonEntry).toContain("alerting");
+    expect(pythonEntry).toContain("last_run_id");
+    // Corrección RESILIENCE-001: el cursor retenido y la causa de cada aviso.
+    expect(pythonEntry).toContain("held_runs");
+    expect(pythonEntry).toContain("cursor_held_since");
+    expect(pythonEntry).toContain("held_alerting");
+    expect(pythonEntry).toContain("failures_alerting");
+    expect([...tsInterfaceFieldsFrom(typescript, "DriveSyncRunHealth")].sort()).toEqual(
+      [...pythonEntry].sort()
+    );
+
+    // Y la página la lleva de los dos lados: un campo espejado que nadie
+    // declara en la respuesta es un tipo que ningún dato llena.
+    const pythonPage = pydanticFieldsFrom(python, "DriveSyncEventPageResponse");
+    expect(pythonPage).toContain("run_health");
+    expect([...tsInterfaceFieldsFrom(typescript, "DriveSyncEventPage")].sort()).toEqual(
+      [...pythonPage].sort()
+    );
   });
 });

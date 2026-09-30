@@ -258,14 +258,20 @@ export function DriveSyncEventsTable({
                 </td>
                 <td className="px-4 py-4 text-left text-sm text-foreground">
                   {/*
-                    `collection_id: null` significa UNA cosa: el archivo no cae
-                    bajo ninguna carpeta vinculada (`unattributed`). Pintar ahí
-                    el nombre de alguna colección afirmaría lo contrario. Con
-                    una colección, la fila nombra LA SUYA: la selección puede
-                    tener varias.
+                    `collection_id: null` casi siempre significa que el archivo
+                    no cae bajo ninguna carpeta vinculada (`unattributed`).
+                    Pintar ahí el nombre de alguna colección afirmaría lo
+                    contrario. La excepción es `change_isolated`: la atribución
+                    FALLÓ, así que no se sabe, y afirmar "fuera de toda carpeta"
+                    sería la misma mentira al revés
+                    (§el-evento-change-isolated-publica-un-diagnostico-cerrado).
+                    Con una colección, la fila nombra LA SUYA: la selección
+                    puede tener varias.
                   */}
                   {event.collection_id === null
-                    ? "Fuera de toda carpeta vinculada"
+                    ? event.code === "change_isolated"
+                      ? "Sin colección atribuida"
+                      : "Fuera de toda carpeta vinculada"
                     : (collectionNames[event.collection_id] ?? event.collection_id)}
                 </td>
                 <td className="px-4 py-4 text-left text-sm text-foreground">

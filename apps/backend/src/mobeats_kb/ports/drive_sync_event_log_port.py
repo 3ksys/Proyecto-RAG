@@ -14,6 +14,11 @@ THREE METHODS, TWO DIRECTIONS, ONE ASYMMETRY
 lives in Postgres privileges (migration ``d3e4f5a6b7c8``), not here — this port
 merely stops being able to express an UPDATE or a DELETE, because none exists.
 
+Two more READS were added later (``corpus_run_health``, ``corpus_failure_streak``,
+change drive-sync-aislar-cambio-y-alertar, design D7): they read
+``drive_sync_runs``, which is part of the log, so they live here instead of on a
+second port. Both roles hold ``SELECT`` on that table.
+
 ``emit`` TAKES A SEQUENCE, AND THAT IS THE POINT
 -------------------------------------------------
 The initial listing of a folder emits ONE event per file. A port whose ``emit``
@@ -126,6 +131,41 @@ class DriveSyncRun:
     listed: int = 0
     events_emitted: int = 0
     error_code: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CorpusRunHealth:
+    """How the corpus runs of ONE drive are going (change drive-sync-aislar-cambio-y-alertar).
+
+    Read from ``drive_sync_runs`` only, never from the events: a run that fails
+    before emitting anything still has its summary row.
+
+    - ``consecutive_failures`` counts the ``failed`` corpus runs after the
+      latest ``ok`` one; ``skipped_locked`` and ``deferred`` rows neither count
+      nor reset it. ``failing_since`` is the start of the oldest of them, and
+      ``None`` without a streak.
+    - ``last_run_*`` is the latest ``ok`` or ``failed`` corpus run of the drive;
+      ``last_outcome`` is one of those two. ``last_error_code`` is that run's
+      error CLASS, never raw text.
+    - ``collection_ids`` are the collections of the caller's selection this
+      drive covers. The worker's per-drive read names none: it is empty there.
+    - ``held_runs`` counts the ``ok`` corpus runs that STARTED after the cursor
+      last moved, and ``cursor_held_since`` is that instant (``last_drained_at``,
+      or the cursor's creation when it never drained). A cursor held
+      indefinitely records ``ok`` runs, so the streak never sees it; this is
+      what does (correction RESILIENCE-001). No cursor row: ``0`` and ``None``.
+    """
+
+    drive_id: str
+    collection_ids: tuple[str, ...]
+    consecutive_failures: int
+    failing_since: datetime | None
+    last_error_code: str | None
+    last_run_id: str
+    last_run_at: datetime
+    last_outcome: str
+    held_runs: int
+    cursor_held_since: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,5 +352,30 @@ class DriveSyncEventLogPort(abc.ABC):
 
         Keyword-only on purpose: four scalars in a row is how a caller swaps two
         of them and the listing quietly answers a different question.
+        """
+        ...
+
+    @abc.abstractmethod
+    async def corpus_run_health(
+        self, *, org_id: str, collection_ids: Sequence[str]
+    ) -> tuple[CorpusRunHealth, ...]:
+        """One entry per distinct drive of the AUTHORIZED collections, ordered by drive.
+
+        The API's reading (spec ``api-endpoints``
+        §la-bitacora-publica-la-salud-de-las-corridas-de-corpus). A drive with
+        no ``ok`` or ``failed`` corpus run has no entry. The org is scoped by
+        RLS through the GUC the adapter sets; the collections by the set, which
+        the caller already authorized. An EMPTY set MUST raise ``ValueError``,
+        for the same reason ``list_events`` does: ``()`` would say "no runs".
+        """
+        ...
+
+    @abc.abstractmethod
+    async def corpus_failure_streak(self, *, org_id: str, drive_id: str) -> CorpusRunHealth | None:
+        """The same reading for ONE drive, for the worker's alert; ``None`` without runs.
+
+        Same body as ``corpus_run_health`` with a per-drive scope, so the worker
+        and the screen cannot disagree about the streak. ``collection_ids`` is
+        empty: the worker names no selection.
         """
         ...

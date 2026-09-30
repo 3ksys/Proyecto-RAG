@@ -1280,6 +1280,7 @@ export type DriveSyncEventCode =
   | "fetch_failed"
   | "export_unsupported"
   | "too_large"
+  | "change_isolated"
   | "chunks_archived"
   | "chunks_purged";
 
@@ -1342,6 +1343,43 @@ export interface DriveSyncSchedule {
 }
 
 /**
+ * How the corpus runs of ONE drive of the selection are going, published next
+ * to the page (mirrors `DriveSyncRunHealthOut`; the field set is pinned by
+ * `driveSyncEventsWireContract.test.ts`).
+ *
+ * It describes the DRIVE, not the page, so it does not change with the cursor,
+ * the file filter or the bucket. `alerting` is decided by the SERVER from the
+ * threshold the worker logs at: the screen never writes a number of its own.
+ * `last_run_id` is what the single-collection header counts page events of.
+ *
+ * Correction RESILIENCE-001: a cursor held indefinitely records `ok` runs, so
+ * the streak never sees it. `held_runs` / `cursor_held_since` describe it, and
+ * EACH cause carries its own server-computed boolean (`failures_alerting`,
+ * `held_alerting`); `alerting` is their OR. The screen reads the booleans and
+ * never compares a count against a number of its own.
+ */
+export interface DriveSyncRunHealth {
+  drive_id: string;
+  collection_ids: string[];
+  consecutive_failures: number;
+  /** ISO-8601 start of the oldest failed run of the streak; `null` without one. */
+  failing_since: string | null;
+  /** The error CLASS of the latest run, never raw text; `null` when it had none. */
+  last_error_code: string | null;
+  last_run_id: string;
+  /** ISO-8601 start of the latest `ok` or `failed` corpus run. */
+  last_run_at: string;
+  last_outcome: "ok" | "failed";
+  /** `ok` corpus runs that started after the cursor last moved. */
+  held_runs: number;
+  /** ISO-8601 instant the cursor last moved (or was created); `null` without a cursor. */
+  cursor_held_since: string | null;
+  failures_alerting: boolean;
+  held_alerting: boolean;
+  alerting: boolean;
+}
+
+/**
  * One keyset page of the log.
  *
  * THERE IS NO TOTAL, AND THAT IS THE POINT. `COUNT(*)` over a table with
@@ -1354,4 +1392,6 @@ export interface DriveSyncEventPage {
   events: DriveSyncEvent[];
   next_cursor: string | null;
   sync_schedule: DriveSyncSchedule;
+  /** One entry per drive of the selection; the same on every page, filter and bucket. */
+  run_health: DriveSyncRunHealth[];
 }
