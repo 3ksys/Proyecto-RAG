@@ -72,6 +72,10 @@ function buildHealth(overrides: Partial<DriveSyncRunHealth> = {}): DriveSyncRunH
     last_run_id: "run-2026-09-18",
     last_run_at: "2026-09-18T12:05:00Z",
     last_outcome: "ok",
+    held_runs: 0,
+    cursor_held_since: null,
+    failures_alerting: false,
+    held_alerting: false,
     alerting: false,
     ...overrides,
   };
@@ -948,6 +952,7 @@ function failingHealth(overrides: Partial<DriveSyncRunHealth> = {}): DriveSyncRu
     last_run_id: "run-fallida",
     last_run_at: "2026-09-29T12:05:00Z",
     last_outcome: "failed",
+    failures_alerting: true,
     alerting: true,
     ...overrides,
   });
@@ -1039,6 +1044,118 @@ describe("drive-sync-log - el aviso de corridas fallidas seguidas", () => {
     await screen.findByTestId("drive-sync-run-header");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByTestId("drive-sync-run-health-alert")).not.toBeInTheDocument();
+  });
+});
+
+// Corrección RESILIENCE-001: un cursor retenido indefinidamente registra
+// corridas `ok`, así que la racha de fallas nunca lo ve. El servidor decide
+// CADA causa con su propia constante (`failures_alerting`, `held_alerting`);
+// la pantalla no escribe ningún umbral.
+const HELD_SINCE = "2026-09-29T08:05:00Z";
+
+function heldHealth(overrides: Partial<DriveSyncRunHealth> = {}): DriveSyncRunHealth {
+  return buildHealth({
+    held_runs: 5,
+    cursor_held_since: HELD_SINCE,
+    held_alerting: true,
+    alerting: true,
+    ...overrides,
+  });
+}
+
+const HELD_LINE = (names: string) =>
+  `Cursor retenido desde ${formatEventMoment(HELD_SINCE)}: los cambios nuevos de Drive ` +
+  `pueden no estar llegando a la ingesta (${names}).`;
+
+describe("drive-sync-log - el aviso de cursor retenido", () => {
+  it("test_drive_sync_log_alerts_a_held_cursor_with_its_own_line", async () => {
+    mockApiClient.mockResolvedValue(pageWithHealth([heldHealth({ collection_ids: ["col-1"] })]));
+
+    render(<DriveSyncLogPage />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toBe(healthAlert());
+    const held = within(alert).getAllByTestId("drive-sync-run-health-held-line");
+    expect(held.map((line) => line.textContent)).toEqual([HELD_LINE("Tienda Nube")]);
+    // Sin racha: la línea de fallas no se inventa un "0 corridas fallidas".
+    expect(within(alert).queryByTestId("drive-sync-run-health-alert-line")).not.toBeInTheDocument();
+    expect(alert.textContent).not.toContain("corridas fallidas");
+  });
+
+  it("test_drive_sync_log_shows_both_lines_when_both_causes_alert", async () => {
+    mockApiClient.mockResolvedValue(
+      pageWithHealth([
+        failingHealth({
+          collection_ids: ["col-1"],
+          held_runs: 4,
+          cursor_held_since: HELD_SINCE,
+          held_alerting: true,
+        }),
+      ])
+    );
+
+    render(<DriveSyncLogPage />);
+
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getAllByTestId("drive-sync-run-health-alert-line")).toHaveLength(1);
+    expect(
+      within(alert)
+        .getAllByTestId("drive-sync-run-health-held-line")
+        .map((line) => line.textContent)
+    ).toEqual([HELD_LINE("Tienda Nube")]);
+  });
+
+  it("test_drive_sync_log_shows_no_held_line_below_the_server_threshold", async () => {
+    // Tres corridas retenidas son un diferimiento normal: el servidor no avisa.
+    // Y una racha de fallas con cursor retenido debajo del umbral muestra SOLO
+    // la línea de fallas: la causa la dice `held_alerting`, no `alerting`.
+    mockApiClient.mockResolvedValue(
+      pageWithHealth([
+        buildHealth({
+          drive_id: "drive-a",
+          collection_ids: ["col-1"],
+          held_runs: 3,
+          cursor_held_since: HELD_SINCE,
+        }),
+        failingHealth({
+          drive_id: "drive-b",
+          collection_ids: ["col-2"],
+          held_runs: 3,
+          cursor_held_since: HELD_SINCE,
+        }),
+      ])
+    );
+
+    render(<DriveSyncLogPage />);
+
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getAllByTestId("drive-sync-run-health-alert-line")).toHaveLength(1);
+    expect(within(alert).queryByTestId("drive-sync-run-health-held-line")).not.toBeInTheDocument();
+    expect(alert.textContent).not.toContain("Cursor retenido");
+  });
+
+  it("test_drive_sync_log_run_header_does_not_call_a_held_run_plainly_correct", async () => {
+    mockApiClient.mockResolvedValue(pageWithHealth([heldHealth({ last_run_id: "run-retenida" })]));
+
+    render(<DriveSyncLogPage />);
+
+    const header = await screen.findByTestId("drive-sync-run-header");
+    expect(header.textContent).toContain(
+      `${formatEventMoment("2026-09-18T12:05:00Z")} · correcta, con el cursor retenido · ` +
+        "identificador run-retenida"
+    );
+  });
+
+  it("test_drive_sync_log_run_header_stays_plainly_correct_below_the_held_threshold", async () => {
+    mockApiClient.mockResolvedValue(
+      pageWithHealth([buildHealth({ held_runs: 3, cursor_held_since: HELD_SINCE })])
+    );
+
+    render(<DriveSyncLogPage />);
+
+    const header = await screen.findByTestId("drive-sync-run-header");
+    expect(header.textContent).toContain(" · correcta · identificador run-2026-09-18");
+    expect(header.textContent).not.toContain("cursor retenido");
   });
 });
 

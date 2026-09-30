@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import {
@@ -92,6 +92,15 @@ import type { DriveSyncRunHealth } from "@/types/api";
  * cada entrada con `alerting` —el umbral lo decide el SERVIDOR con la misma
  * constante que el worker, nunca un número de acá— y se ve en cualquier página,
  * filtro o bucket. No lleva enlaces ni botones.
+ *
+ * Y EL DE CURSOR RETENIDO (corrección RESILIENCE-001). Un cursor retenido
+ * indefinidamente registra corridas `ok`, así que la racha nunca lo ve y la
+ * tarjeta decía "correcta" con los cambios sin llegar. Cada causa trae su
+ * PROPIO booleano del servidor: `failures_alerting` da la línea de fallas y
+ * `held_alerting` la de cursor retenido; con las dos, van las dos. Mirar
+ * `alerting` a secas pintaría "0 corridas fallidas" para un cursor retenido.
+ * Por lo mismo la tarjeta no dice "correcta" a secas si la entrada de esa
+ * corrida está retenida.
  *
  * LOS DOS SE DERIVAN EN EL RENDER de la misma consulta: misma clave, mismo
  * polling, sin efectos y sin `onSuccess`. No hay nada que limpiar al desmontar.
@@ -400,12 +409,25 @@ function DriveSyncLogPageContent() {
           className="rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive"
         >
           {alertingDrives.map((entry) => (
-            <p key={entry.drive_id} data-testid="drive-sync-run-health-alert-line">
-              {`${entry.consecutive_failures} corridas fallidas seguidas`}
-              {entry.failing_since ? ` desde ${formatEventMoment(entry.failing_since)}` : null}
-              {` en ${namesOf(entry.collection_ids)}.`}
-              {entry.last_error_code ? ` Último error: ${entry.last_error_code}.` : null}
-            </p>
+            <Fragment key={entry.drive_id}>
+              {entry.failures_alerting ? (
+                <p data-testid="drive-sync-run-health-alert-line">
+                  {`${entry.consecutive_failures} corridas fallidas seguidas`}
+                  {entry.failing_since ? ` desde ${formatEventMoment(entry.failing_since)}` : null}
+                  {` en ${namesOf(entry.collection_ids)}.`}
+                  {entry.last_error_code ? ` Último error: ${entry.last_error_code}.` : null}
+                </p>
+              ) : null}
+              {entry.held_alerting ? (
+                <p data-testid="drive-sync-run-health-held-line">
+                  {"Cursor retenido"}
+                  {entry.cursor_held_since
+                    ? ` desde ${formatEventMoment(entry.cursor_held_since)}`
+                    : null}
+                  {`: los cambios nuevos de Drive pueden no estar llegando a la ingesta (${namesOf(entry.collection_ids)}).`}
+                </p>
+              ) : null}
+            </Fragment>
           ))}
         </div>
       ) : null}
@@ -419,7 +441,12 @@ function DriveSyncLogPageContent() {
           <h2 className="text-sm font-medium text-foreground">Última corrida</h2>
           <p className="text-sm text-muted-foreground">
             {formatEventMoment(lastRun.last_run_at)} ·{" "}
-            {lastRun.last_outcome === "ok" ? "correcta" : "fallida"} · identificador{" "}
+            {lastRun.last_outcome === "failed"
+              ? "fallida"
+              : lastRun.held_alerting
+                ? "correcta, con el cursor retenido"
+                : "correcta"}{" "}
+            · identificador{" "}
             {lastRun.last_run_id}
             {countsEventsOfTheRun
               ? ` · ${eventsOfLastRun} evento${eventsOfLastRun === 1 ? "" : "s"} en esta página`

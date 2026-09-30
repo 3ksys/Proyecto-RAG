@@ -1351,6 +1351,12 @@ export interface DriveSyncSchedule {
  * the file filter or the bucket. `alerting` is decided by the SERVER from the
  * threshold the worker logs at: the screen never writes a number of its own.
  * `last_run_id` is what the single-collection header counts page events of.
+ *
+ * Correction RESILIENCE-001: a cursor held indefinitely records `ok` runs, so
+ * the streak never sees it. `held_runs` / `cursor_held_since` describe it, and
+ * EACH cause carries its own server-computed boolean (`failures_alerting`,
+ * `held_alerting`); `alerting` is their OR. The screen reads the booleans and
+ * never compares a count against a number of its own.
  */
 export interface DriveSyncRunHealth {
   drive_id: string;
@@ -1364,6 +1370,12 @@ export interface DriveSyncRunHealth {
   /** ISO-8601 start of the latest `ok` or `failed` corpus run. */
   last_run_at: string;
   last_outcome: "ok" | "failed";
+  /** `ok` corpus runs that started after the cursor last moved. */
+  held_runs: number;
+  /** ISO-8601 instant the cursor last moved (or was created); `null` without a cursor. */
+  cursor_held_since: string | null;
+  failures_alerting: boolean;
+  held_alerting: boolean;
   alerting: boolean;
 }
 

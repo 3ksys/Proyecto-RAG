@@ -243,6 +243,11 @@ describe("run_health cruza el cable con los mismos campos en Python y en TypeScr
     // Anclaje anti-vacuidad: dos listas vacías serían iguales.
     expect(pythonEntry).toContain("alerting");
     expect(pythonEntry).toContain("last_run_id");
+    // Corrección RESILIENCE-001: el cursor retenido y la causa de cada aviso.
+    expect(pythonEntry).toContain("held_runs");
+    expect(pythonEntry).toContain("cursor_held_since");
+    expect(pythonEntry).toContain("held_alerting");
+    expect(pythonEntry).toContain("failures_alerting");
     expect([...tsInterfaceFieldsFrom(typescript, "DriveSyncRunHealth")].sort()).toEqual(
       [...pythonEntry].sort()
     );
