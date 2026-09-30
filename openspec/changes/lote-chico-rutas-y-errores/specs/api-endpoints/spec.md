@@ -12,7 +12,14 @@ sin auth/RLS. Diseño resuelto en Engram `sdd/lote-chico-rutas-y-errores/explore
   carrera.
 - **MODIFIED** `delete-areas-rechaza-si-el-area-esta-en-uso`: sólo la nota de deuda del scenario del 422.
 - **MODIFIED** `subareas-crud-sin-impacto-de-acceso`: 409 sólo para el nombre repetido.
-- **MODIFIED** `put-carpetas-vincula-o-cambia-el-link-de-drive`: contrato del rechazo con `type` y `code`.
+- **MODIFIED** `put-carpetas-vincula-o-cambia-el-link-de-drive`: contrato del rechazo con `type` y `code`,
+  y un único mapeo en el frontend que recibe el rechazo **original** (corrección RELIABILITY-001).
+- **Sin modificar** `put-carpetas-rechaza-una-carpeta-de-drive-ya-vinculada` (llegó a la base con
+  `vincular-carpeta-mensaje-de-duplicado`, fusionada en esta rama): describe el MISMO modal, y este
+  delta la sigue en vez de repetirla — el 409 se mapea por `type`, nunca por `status`, y el texto
+  MUST NOT sugerir reintentar ni desvincular. Lo único que se tocó en la base fue el archivo de tres
+  citas: `folderLinkErrors.test.ts` se fusionó en `driveLinkErrors.test.ts` con los mismos nombres de
+  test, en el mismo commit que borró el módulo.
 
 Grep de la ruta en todos los specs (`folders/{sensitivity}/link`, `content-access`,
 `platform-permissions`, `/subareas`): sólo `api-endpoints` la define normativamente;
@@ -424,6 +431,18 @@ mostrar el `detail`; un `code` desconocido MUST mostrar el texto genérico. La `
 (Previously: `HTTPException(422|503)` con un texto en español que el handler genérico reemplazaba por
 `"HTTP Error"` —hallazgo 63—, y el modal mostraba "HTTP 422: HTTP Error".)
 
+**Un solo mapeo, sobre el rechazo original.** Los modales "Vincular carpeta" y "Editar carpeta"
+MUST recibir el rechazo tal como lo produjo el cliente HTTP —con `status`, `problem` y la marca
+`timeout`—: el contenedor MUST NOT envolverlo en un error nuevo, porque eso vuelve inalcanzable todo
+mapeo. El texto lo arma un único módulo, por `type`: `drive-link-rejected` → el texto de su `code`;
+`drive-folder-already-linked` → el texto de §put-carpetas-rechaza-una-carpeta-de-drive-ya-vinculada
+(nombra Área y sensibilidad); sin respuesta (timeout) → *"No pudimos confirmar si el enlace se
+guardó. Revisá la carpeta antes de volver a intentar."*, porque el vínculo pudo haberse guardado y
+MUST NOT decirse que falló; cualquier otro error, incluido un 409 con otro `type`, → el texto
+genérico del modal. (Previously: `AreaDetail` reemplazaba todo rechazo por "No se pudo vincular la
+carpeta. Intentá de nuevo." —RELIABILITY-001—, así que ni el `code` ni el 409 ni el timeout
+llegaban al modal.)
+
 > **Scenario retirado el 2026-09-16** (ciclo `drive-shared-drive-sync`, tarea 2.4): *"no valida
 > accesibilidad de Drive — declarado, no un bug"*. Su verificador
 > `test_put_folder_link_does_not_call_drive_to_validate_the_link` existía y estaba vivo (la
@@ -522,7 +541,42 @@ mostrar el `detail`; un `code` desconocido MUST mostrar el texto genérico. La `
 - **WHEN** el Admin envía el link desde "Vincular carpeta" o "Editar carpeta"
 - **THEN** el aviso dice el motivo en español y no contiene "HTTP Error"
 - **AND** un `code` desconocido, o un `code` bajo otro `type`, muestra el texto genérico
-- _Verificación vitest:_ `test_link_folder_modal_shows_the_reason_drive_rejected_the_link`,
-  `test_edit_folder_modal_shows_the_reason_drive_rejected_the_link` y los de `driveLinkErrors.test.ts`
-  (`test_drive_link_error_unknown_code_falls_back_to_the_generic_copy`,
-  `test_drive_link_error_ignores_a_code_under_another_problem_type`)
+- _Verificación vitest:_ `test_area_detail_link_folder_shows_the_reason_drive_rejected_the_link` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_area_detail_edit_folder_shows_the_reason_drive_rejected_the_link` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_link_folder_modal_shows_the_reason_drive_rejected_the_link` (`LinkFolderModal.test.tsx`)
+- _Verificación vitest:_ `test_edit_folder_modal_shows_the_reason_drive_rejected_the_link` (`EditFolderModal.test.tsx`)
+- _Verificación vitest:_ `test_drive_link_error_unknown_code_falls_back_to_the_generic_copy` (`driveLinkErrors.test.ts`)
+- _Verificación vitest:_ `test_drive_link_error_ignores_a_code_under_another_problem_type` (`driveLinkErrors.test.ts`)
+
+#### Scenario: el contenedor entrega al modal el rechazo original
+
+- **GIVEN** el detalle de un Área con el hook real de vinculación y el cliente HTTP rechazando el `PUT`
+- **WHEN** el Admin envía "Vincular carpeta" o "Editar carpeta"
+- **THEN** el aviso es el del `type` y el `code` del rechazo, no "No se pudo vincular la carpeta.
+  Intentá de nuevo." — volver a envolver el rechazo en el contenedor MUST ponerlo en rojo
+- _Verificación vitest:_ `test_area_detail_link_folder_shows_the_reason_drive_rejected_the_link` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_area_detail_edit_folder_shows_the_reason_drive_rejected_the_link` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_area_detail_link_folder_other_errors_keep_the_generic_message` (`AreaDetail.test.tsx`)
+
+#### Scenario: la carpeta de Drive ya vinculada se explica en los dos modales
+
+- **GIVEN** el 409 `drive-folder-already-linked` con `linked_area_name: "Ventas"` y
+  `linked_sensitivity: "confidencial"`
+- **WHEN** el Admin envía "Vincular carpeta" o "Editar carpeta"
+- **THEN** el aviso dice "Esa carpeta de Drive ya está vinculada a Ventas — Confidencial. Una carpeta
+  de Drive solo puede estar vinculada una vez: usá otra carpeta." y no dice "Intentá de nuevo"
+- **AND** un 409 con otro `type` muestra el texto genérico (por `type`, nunca por `status`)
+- _Verificación vitest:_ `test_area_detail_link_folder_duplicate_names_where_the_drive_folder_is_linked` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_area_detail_edit_folder_duplicate_names_where_the_drive_folder_is_linked` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_folder_link_error_wins_over_the_callers_fallback` (`driveLinkErrors.test.ts`)
+- _Verificación vitest:_ `test_folder_link_error_maps_by_type_not_by_status` (`driveLinkErrors.test.ts`)
+
+#### Scenario: sin respuesta, el modal no afirma que el vínculo falló
+
+- **GIVEN** el `PUT` que vence por timeout, sin respuesta del servidor
+- **WHEN** el Admin envía "Vincular carpeta" o "Editar carpeta"
+- **THEN** el aviso dice "No pudimos confirmar si el enlace se guardó…" y no el texto genérico de
+  fallo del modal
+- _Verificación vitest:_ `test_area_detail_link_folder_timeout_says_it_could_not_confirm_the_save` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_area_detail_edit_folder_timeout_says_it_could_not_confirm_the_save` (`AreaDetail.test.tsx`)
+- _Verificación vitest:_ `test_drive_link_error_timeout_does_not_claim_the_link_was_not_saved` (`driveLinkErrors.test.ts`)
