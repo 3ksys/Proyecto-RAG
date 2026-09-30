@@ -97,6 +97,7 @@ from mobeats_kb.api.schemas.areas import (
     CreateAreaRequest,
     CreateAreaResponse,
     CreateSubareaRequest,
+    DriveFolderAlreadyLinkedProblem,
     ListAreasResponse,
     PatchAreaRequest,
     PatchAreaResponse,
@@ -115,6 +116,7 @@ from mobeats_kb.application.services.area_deletion import (
     AreaInUseError,
     reason_for_violated_constraint,
 )
+from mobeats_kb.application.services.drive_folder_link import DriveFolderAlreadyLinkedError
 from mobeats_kb.application.services.drive_link_rejection import (
     DriveLinkRejectedCode,
     DriveLinkRejectedError,
@@ -488,13 +490,22 @@ _DRIVE_SYNC_STATE_PENDING = "pendiente"
 #: disfraza de conflicto de negocio.
 _DRIVE_FOLDER_UNIQUE_INDEX = "ux_collections_drive_folder"
 
-#: RISK-004 hecho mensaje. El Admin necesita saber QUE hacer, y lo unico que
-#: puede hacer es desvincular la otra carpeta primero — por eso el detalle lo
-#: dice en vez de limitarse a rechazar. NO nombra cual es la otra carpeta:
-#: podria pertenecer a un Area que este llamante no tiene permiso de ver.
-_DUPLICATE_DRIVE_FOLDER_DETAIL = (
-    "That Drive folder is already linked to another folder of this organization. "
-    "Unlink it there first."
+#: DONDE ya esta vinculada la carpeta de Drive (vincular-carpeta-mensaje-de-
+#: duplicado). Corre en una transaccion NUEVA despues del rollback, bajo el mismo
+#: GUC de tenant: el indice es por `(org_id, drive_folder_id)`, asi que RLS deja
+#: ver exactamente la fila que lo violo. `c.id <> :id` excluye la propia por si
+#: una carrera la dejo con ese mismo `drive_folder_id`.
+#:
+#: Nombrar el Area NO es una fuga: la ruta exige `vincular_carpetas_drive`, un
+#: permiso de administracion de la org, y ese llamante ya ve todas las Areas y
+#: sus carpetas por `GET /areas` y `GET /areas/{area_id}`. (Este comentario decia
+#: lo contrario, "podria pertenecer a un Area que este llamante no tiene permiso
+#: de ver"; no se sostiene para un permiso de alcance organizacion.)
+_SELECT_DRIVE_FOLDER_OWNER_SQL = text(
+    "SELECT a.name AS area_name, c.sensitivity AS sensitivity "
+    "FROM collections AS c JOIN areas AS a ON a.id = c.area_id "
+    "WHERE c.drive_folder_id = :drive_folder_id AND c.id <> :id "
+    "LIMIT 1"
 )
 
 
@@ -974,6 +985,10 @@ async def delete_subarea(
     responses={
         **_AUTH_RESPONSES,
         404: {"model": ProblemDetail, "description": "No such area/folder for this organization"},
+        409: {
+            "model": DriveFolderAlreadyLinkedProblem,
+            "description": "That Drive folder is already linked to another folder of the org",
+        },
         422: {
             "model": ProblemDetail,
             "description": "sensitivity outside P/R/C, or a link Drive refused",
@@ -1123,7 +1138,25 @@ async def put_folder_link(
         # anterior queda intacto, que es lo correcto — no se vinculo nada.
         if violated_constraint(exc) != _DRIVE_FOLDER_UNIQUE_INDEX:
             raise
-        raise HTTPException(409, detail=_DUPLICATE_DRIVE_FOLDER_DETAIL) from exc
+        # La violacion exige un `drive_folder_id` no nulo, o sea `target` resuelto.
+        folder_id = target.folder_id if target is not None else None
+        owner = None
+        if folder_id is not None:
+            async with sm() as session, session.begin():
+                conn = await session.connection()
+                await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+                owner = (
+                    await conn.execute(
+                        _SELECT_DRIVE_FOLDER_OWNER_SQL,
+                        {"drive_folder_id": folder_id, "id": folder.id},
+                    )
+                ).first()
+        # Sin fila es la carrera: el conflicto fue real pero ya no se puede ubicar,
+        # y el 409 viaja sin los dos miembros de extension.
+        raise DriveFolderAlreadyLinkedError(
+            area_name=owner.area_name if owner is not None else None,
+            sensitivity=owner.sensitivity if owner is not None else None,
+        ) from exc
 
     # --- Paso 4: el atajo. Perderlo NO pierde el vinculo --------------------- #
     # Gateado por DRIVE_SYNC_ENABLED (D25): el flag apaga los DOS disparadores,

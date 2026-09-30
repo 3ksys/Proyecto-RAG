@@ -162,6 +162,19 @@ def app(mock_auth: AsyncMock) -> FastAPI:
 
         raise DriveLinkRejectedError(DriveLinkRejectedCode(code))
 
+    # A Drive folder already linked to another folder of the org
+    # (vincular-carpeta-mensaje-de-duplicado). `/known` carries the place where
+    # it is linked; `/unknown` is the race in which the lookup found nothing.
+    @test_app.get("/drive-folder-already-linked/{variant}")
+    async def drive_folder_already_linked(variant: str) -> None:  # type: ignore[return]
+        from mobeats_kb.application.services.drive_folder_link import (
+            DriveFolderAlreadyLinkedError,
+        )
+
+        if variant == "known":
+            raise DriveFolderAlreadyLinkedError(area_name="Ventas", sensitivity="confidencial")
+        raise DriveFolderAlreadyLinkedError(area_name=None, sensitivity=None)
+
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
     test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
     return test_app
@@ -605,6 +618,59 @@ def test_drive_link_rejected_error_maps_to_its_status_type_and_code(
     assert body["detail"] and body["detail"] != "HTTP Error", body
     assert body["instance"] == f"/drive-link-rejected/{code}", body
     assert set(body) == {"type", "title", "status", "detail", "instance", "code"}, body
+
+
+# ---------------------------------------------------------------------------
+# vincular-carpeta-mensaje-de-duplicado — 409 with its own type and the place
+# ---------------------------------------------------------------------------
+
+_DRIVE_FOLDER_ALREADY_LINKED_TYPE = "https://mobeats.io/problems/drive-folder-already-linked"
+_DRIVE_FOLDER_ALREADY_LINKED_DETAIL = (
+    "That Drive folder is already linked to another folder of this organization."
+)
+
+
+def test_drive_folder_already_linked_error_maps_to_409_naming_the_area_and_sensitivity(
+    client: TestClient,
+) -> None:
+    """spec api-endpoints §put-carpetas-rechaza-una-carpeta-de-drive-ya-vinculada.
+
+    The registration carries ``# type: ignore[arg-type]`` like its siblings, so
+    mypy does not verify it: deleting it, or moving it behind the catch-all, turns
+    the conflict into a 500 (or, raised as ``HTTPException``, into the masked
+    ``"Conflict."`` with ``about:blank``). This test is what pins it.
+    """
+    response = client.get("/drive-folder-already-linked/known")
+    body = _assert_problem_json(response, 409)
+
+    assert body["type"] == _DRIVE_FOLDER_ALREADY_LINKED_TYPE, body
+    assert body["title"] == "Conflict", body
+    assert body["detail"] == _DRIVE_FOLDER_ALREADY_LINKED_DETAIL, body
+    assert body["linked_area_name"] == "Ventas", body
+    assert body["linked_sensitivity"] == "confidencial", body
+    assert body["instance"] == "/drive-folder-already-linked/known", body
+    assert set(body) == {
+        "type",
+        "title",
+        "status",
+        "detail",
+        "instance",
+        "linked_area_name",
+        "linked_sensitivity",
+    }, body
+
+
+def test_drive_folder_already_linked_error_without_a_place_omits_the_extension_members(
+    client: TestClient,
+) -> None:
+    """The race: the lookup after the rollback found no other folder. Same ``type``
+    and ``detail``; the two members are ABSENT, not null, like ``code``."""
+    response = client.get("/drive-folder-already-linked/unknown")
+    body = _assert_problem_json(response, 409)
+
+    assert body["type"] == _DRIVE_FOLDER_ALREADY_LINKED_TYPE, body
+    assert body["detail"] == _DRIVE_FOLDER_ALREADY_LINKED_DETAIL, body
+    assert set(body) == {"type", "title", "status", "detail", "instance"}, body
 
 
 # ---------------------------------------------------------------------------

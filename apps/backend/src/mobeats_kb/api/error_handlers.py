@@ -28,6 +28,9 @@ as the SINGLE error format end-to-end (design §1.2, G5).
 | ``DriveLinkRejectedError`` on ``PUT          | 422/ | n/a             | RFC 7807 problem |
 |   /areas/{id}/folders/{s}/link``             | 503  |                 | +`type` +`code`  |
 |   (lote-chico-rutas-y-errores)               |      |                 |                  |
+| ``DriveFolderAlreadyLinkedError`` on ``PUT  | 409  | n/a             | RFC 7807 problem |
+|   .../folders/{sensitivity}/link``           |      |                 | +`type` +ext.    |
+|   (vincular-carpeta-mensaje-de-duplicado)    |      |                 |  members         |
 | ``LLMError`` / ``EmbeddingAdapterError``     | 503  | (raw 500)       | RFC 7807 +CORS   |
 | ``Exception`` (catch-all)                   | 500  | (raw 500)       | RFC 7807 problem |
 
@@ -52,12 +55,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from mobeats_kb.api.schemas.areas import DriveFolderAlreadyLinkedProblem
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.schemas.sources import (
     DuplicateSourceNameProblem,
     StaleOverwriteConflictProblem,
 )
 from mobeats_kb.application.services.area_deletion import AreaInUseError
+from mobeats_kb.application.services.drive_folder_link import DriveFolderAlreadyLinkedError
 from mobeats_kb.application.services.drive_link_rejection import (
     CLIENT_FIXABLE_CODES,
     DriveLinkRejectedCode,
@@ -536,6 +541,55 @@ async def _drive_link_rejected_error_handler(
 
 
 # ---------------------------------------------------------------------------
+# 409 — Drive folder already linked elsewhere (vincular-carpeta-mensaje-de-duplicado)
+# ---------------------------------------------------------------------------
+
+#: Fixed, like ``_AREA_IN_USE_DETAIL``: the place travels in the extension
+#: members, and the frontend builds its text from ``type`` plus those members.
+_DRIVE_FOLDER_ALREADY_LINKED_DETAIL = (
+    "That Drive folder is already linked to another folder of this organization."
+)
+
+
+async def _drive_folder_already_linked_error_handler(
+    request: Request, exc: DriveFolderAlreadyLinkedError
+) -> JSONResponse:
+    """409 for ``PUT /areas/{area_id}/folders/{sensitivity}/link`` when the Drive
+    folder is already linked to another folder of the org (RISK-004).
+
+    A DEDICATED handler, not ``HTTPException(409)``: ``_http_exception_handler``
+    forces ``type="about:blank"`` and masks the ``detail`` to ``"Conflict."``, so
+    the modal said "try again" for a request that can never succeed.
+
+    SECURITY: the route requires ``require_org(vincular_carpetas_drive)``, and that
+    caller already sees every Area and its folders through ``GET /areas`` and
+    ``GET /areas/{area_id}``; naming the Area and the sensitivity discloses
+    nothing new. No ids, no Drive identifiers, no constraint name.
+
+    When the place is unknown (the race documented on the exception) both
+    extension members are ABSENT, not null — same rule as ``code`` in
+    ``_problem_response``.
+    """
+    logger.info("drive folder already linked on %s", request.url.path)
+    problem = DriveFolderAlreadyLinkedProblem(
+        title="Conflict",
+        status=status.HTTP_409_CONFLICT,
+        detail=_DRIVE_FOLDER_ALREADY_LINKED_DETAIL,
+        instance=request.url.path,
+        linked_area_name=exc.area_name,
+        linked_sensitivity=exc.sensitivity,
+    )
+    exclude = {"code"}
+    if exc.area_name is None or exc.sensitivity is None:
+        exclude |= {"linked_area_name", "linked_sensitivity"}
+    return JSONResponse(
+        status_code=problem.status,
+        content=problem.model_dump(mode="json", exclude=exclude),
+        media_type=_PROBLEM_MEDIA_TYPE,
+    )
+
+
+# ---------------------------------------------------------------------------
 # 503 — upstream AI service failures (LLM generation / embedding)
 # ---------------------------------------------------------------------------
 
@@ -620,7 +674,9 @@ def register_exception_handlers(app: FastAPI) -> None:
     9. ``DriveLinkRejectedError`` → 422/503 with the drive-link-rejected
        ``type`` and the closed ``code`` (lote-chico-rutas-y-errores) —
        registered BEFORE the catch-all for the same MRO reason.
-    10. ``Exception`` catch-all → 500 (generic, no stack trace to client)
+    10. ``DriveFolderAlreadyLinkedError`` → 409 with its own ``type`` and the place
+       where the folder is already linked (vincular-carpeta-mensaje-de-duplicado).
+    11. ``Exception`` catch-all → 500 (generic, no stack trace to client)
     """
     app.add_exception_handler(AuthError, _auth_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(IdentityResolutionError, _identity_resolution_error_handler)  # type: ignore[arg-type]
@@ -656,6 +712,14 @@ def register_exception_handlers(app: FastAPI) -> None:
     # `test_drive_link_rejected_error_maps_to_its_status_type_and_code`
     # (tests/unit/test_rfc7807_handlers.py).
     app.add_exception_handler(DriveLinkRejectedError, _drive_link_rejected_error_handler)  # type: ignore[arg-type]
+    # 409 for a Drive folder already linked elsewhere (vincular-carpeta-mensaje-
+    # de-duplicado). Unverified by mypy; pinned by
+    # `test_drive_folder_already_linked_error_maps_to_409_naming_the_area_and_sensitivity`
+    # (tests/unit/test_rfc7807_handlers.py).
+    app.add_exception_handler(
+        DriveFolderAlreadyLinkedError,
+        _drive_folder_already_linked_error_handler,  # type: ignore[arg-type]
+    )
     # AI-service failures → 503 WITH CORS headers (run in ExceptionMiddleware, below CORS).
     # Registered BEFORE the Exception catch-all so the specific bases win by MRO.
     app.add_exception_handler(LLMError, _service_unavailable_handler)
