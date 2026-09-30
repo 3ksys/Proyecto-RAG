@@ -51,6 +51,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from mobeats_kb.api.dependencies.rbac import require_org
@@ -79,6 +80,9 @@ from mobeats_kb.domain.value_objects.access import (
     SENSITIVITY_BY_MATRIX_CODE,
     MatrixSensitivityCode,
     Sensitivity,
+)
+from mobeats_kb.infrastructure.persistence.postgres.integrity_errors import (
+    is_foreign_key_violation_of,
 )
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
@@ -203,6 +207,25 @@ _COUNT_OTHER_AREAS_SQL = text(
 )
 
 
+#: The foreign keys whose violation at INSERT means "a row this write references
+#: was deleted after we read it": ``DELETE /areas/{area_id}`` committed between
+#: the unlocked SELECTs and the INSERT, or while the INSERT's foreign-key check
+#: waited on its ``FOR UPDATE``. Names assigned by Postgres (``b5c6d7e8f9a0``);
+#: the race tests of ``test_area_deletion.py`` prove they match the real
+#: database. Locking the SELECTs instead (``FOR KEY SHARE``) was rejected: for
+#: an own-area target it deadlocks against the delete, which locks the Area
+#: before its Levels while this write would lock the Level before the Area.
+_VANISHED_LEVEL_ACCESS_REFERENCES = frozenset(
+    {
+        "level_area_access_area_id_org_id_fkey",
+        "level_area_access_subject_level_id_org_id_fkey",
+    }
+)
+_VANISHED_PLATFORM_GRANT_REFERENCES = frozenset(
+    {"platform_permission_grants_subject_level_id_org_id_fkey"}
+)
+
+
 def _sensitivity_from_path(sensitivity: MatrixSensitivityCode) -> Sensitivity:
     """Resolve an already-validated `P`/`R`/`C` path segment.
 
@@ -259,40 +282,47 @@ async def put_level_content_access(
     """spec api-endpoints §put-content-access-otorga-o-revoca-una-celda-de-un-nivel."""
     sensitivity_enum = _sensitivity_from_path(sensitivity)
 
-    async with sm() as session, session.begin():
-        conn = await session.connection()
-        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+    # `try` OUTSIDE `session.begin()`: when the `except` runs the transaction
+    # has already rolled back, so nothing was written.
+    try:
+        async with sm() as session, session.begin():
+            conn = await session.connection()
+            await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-        level = (
-            await conn.execute(
-                _SELECT_LEVEL_BY_AREA_AND_NUMBER_SQL,
-                {"area_id": str(area_id), "number": level_number},
-            )
-        ).first()
-        if level is None:
-            raise HTTPException(404, detail="No such area/level.")
-        target = (await conn.execute(_SELECT_AREA_SQL, {"id": str(target_area_id)})).first()
-        if target is None:
-            raise HTTPException(404, detail="No such target area.")
+            level = (
+                await conn.execute(
+                    _SELECT_LEVEL_BY_AREA_AND_NUMBER_SQL,
+                    {"area_id": str(area_id), "number": level_number},
+                )
+            ).first()
+            if level is None:
+                raise HTTPException(404, detail="No such area/level.")
+            target = (await conn.execute(_SELECT_AREA_SQL, {"id": str(target_area_id)})).first()
+            if target is None:
+                raise HTTPException(404, detail="No such target area.")
 
-        params = {
-            "id": str(uuid.uuid4()),
-            "org_id": claims.org_id,
-            "level_id": str(level.id),
-            "area_id": str(target_area_id),
-            "sensitivity": sensitivity_enum.value,
-        }
-        if body.granted:
-            await conn.execute(_INSERT_LEVEL_ACCESS_SQL, params)
-        else:
-            await conn.execute(
-                _DELETE_LEVEL_ACCESS_SQL,
-                {
-                    "level_id": str(level.id),
-                    "area_id": str(target_area_id),
-                    "sensitivity": sensitivity_enum.value,
-                },
-            )
+            params = {
+                "id": str(uuid.uuid4()),
+                "org_id": claims.org_id,
+                "level_id": str(level.id),
+                "area_id": str(target_area_id),
+                "sensitivity": sensitivity_enum.value,
+            }
+            if body.granted:
+                await conn.execute(_INSERT_LEVEL_ACCESS_SQL, params)
+            else:
+                await conn.execute(
+                    _DELETE_LEVEL_ACCESS_SQL,
+                    {
+                        "level_id": str(level.id),
+                        "area_id": str(target_area_id),
+                        "sensitivity": sensitivity_enum.value,
+                    },
+                )
+    except IntegrityError as exc:
+        if not is_foreign_key_violation_of(exc, _VANISHED_LEVEL_ACCESS_REFERENCES):
+            raise  # an unforeseen integrity defect: a legitimate 500
+        raise HTTPException(404, detail="No such area/level/target area.") from exc
 
     return ContentAccessResponse(
         area_id=str(target_area_id), sensitivity=sensitivity_enum.value, granted=body.granted
@@ -331,31 +361,36 @@ async def put_admin_content_access(
     """
     sensitivity_enum = _sensitivity_from_path(sensitivity)
 
-    async with sm() as session, session.begin():
-        conn = await session.connection()
-        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+    try:
+        async with sm() as session, session.begin():
+            conn = await session.connection()
+            await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-        target = (await conn.execute(_SELECT_AREA_SQL, {"id": str(target_area_id)})).first()
-        if target is None:
-            raise HTTPException(404, detail="No such target area.")
+            target = (await conn.execute(_SELECT_AREA_SQL, {"id": str(target_area_id)})).first()
+            if target is None:
+                raise HTTPException(404, detail="No such target area.")
 
-        params = {
-            "id": str(uuid.uuid4()),
-            "org_id": claims.org_id,
-            "area_id": str(target_area_id),
-            "sensitivity": sensitivity_enum.value,
-        }
-        if body.granted:
-            await conn.execute(_INSERT_ADMIN_ACCESS_SQL, params)
-        else:
-            await conn.execute(
-                _DELETE_ADMIN_ACCESS_SQL,
-                {
-                    "org_id": claims.org_id,
-                    "area_id": str(target_area_id),
-                    "sensitivity": sensitivity_enum.value,
-                },
-            )
+            params = {
+                "id": str(uuid.uuid4()),
+                "org_id": claims.org_id,
+                "area_id": str(target_area_id),
+                "sensitivity": sensitivity_enum.value,
+            }
+            if body.granted:
+                await conn.execute(_INSERT_ADMIN_ACCESS_SQL, params)
+            else:
+                await conn.execute(
+                    _DELETE_ADMIN_ACCESS_SQL,
+                    {
+                        "org_id": claims.org_id,
+                        "area_id": str(target_area_id),
+                        "sensitivity": sensitivity_enum.value,
+                    },
+                )
+    except IntegrityError as exc:
+        if not is_foreign_key_violation_of(exc, _VANISHED_LEVEL_ACCESS_REFERENCES):
+            raise  # an unforeseen integrity defect: a legitimate 500
+        raise HTTPException(404, detail="No such target area.") from exc
 
     return ContentAccessResponse(
         area_id=str(target_area_id), sensitivity=sensitivity_enum.value, granted=body.granted
@@ -392,37 +427,42 @@ async def put_level_platform_permissions(
     admin-axis key (an unknown field for this model) — no extra runtime check
     needed for either of the requirement's two 422 scenarios.
     """
-    async with sm() as session, session.begin():
-        conn = await session.connection()
-        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+    try:
+        async with sm() as session, session.begin():
+            conn = await session.connection()
+            await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-        level = (
-            await conn.execute(
-                _SELECT_LEVEL_BY_AREA_AND_NUMBER_SQL,
-                {"area_id": str(area_id), "number": level_number},
-            )
-        ).first()
-        if level is None:
-            raise HTTPException(404, detail="No such area/level.")
-
-        for key in PLATFORM_PERMISSION_KEYS:
-            value = getattr(body, key)
-            params = {
-                "id": str(uuid.uuid4()),
-                "org_id": claims.org_id,
-                "level_id": str(level.id),
-                "key": key,
-            }
-            if value:
-                await conn.execute(_INSERT_LEVEL_PERMISSION_SQL, params)
-            else:
+            level = (
                 await conn.execute(
-                    _DELETE_LEVEL_PERMISSION_SQL, {"level_id": str(level.id), "key": key}
+                    _SELECT_LEVEL_BY_AREA_AND_NUMBER_SQL,
+                    {"area_id": str(area_id), "number": level_number},
                 )
+            ).first()
+            if level is None:
+                raise HTTPException(404, detail="No such area/level.")
 
-        rows = (
-            await conn.execute(_SELECT_LEVEL_PERMISSIONS_SQL, {"level_id": str(level.id)})
-        ).all()
+            for key in PLATFORM_PERMISSION_KEYS:
+                value = getattr(body, key)
+                params = {
+                    "id": str(uuid.uuid4()),
+                    "org_id": claims.org_id,
+                    "level_id": str(level.id),
+                    "key": key,
+                }
+                if value:
+                    await conn.execute(_INSERT_LEVEL_PERMISSION_SQL, params)
+                else:
+                    await conn.execute(
+                        _DELETE_LEVEL_PERMISSION_SQL, {"level_id": str(level.id), "key": key}
+                    )
+
+            rows = (
+                await conn.execute(_SELECT_LEVEL_PERMISSIONS_SQL, {"level_id": str(level.id)})
+            ).all()
+    except IntegrityError as exc:
+        if not is_foreign_key_violation_of(exc, _VANISHED_PLATFORM_GRANT_REFERENCES):
+            raise  # an unforeseen integrity defect: a legitimate 500
+        raise HTTPException(404, detail="No such area/level.") from exc
 
     granted_keys = {row.permission_key for row in rows}
     state = _platform_state(granted_keys)

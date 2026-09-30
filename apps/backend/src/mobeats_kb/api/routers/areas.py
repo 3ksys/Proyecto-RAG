@@ -125,6 +125,13 @@ from mobeats_kb.domain.value_objects.access import (
 from mobeats_kb.infrastructure.persistence.postgres.drive_sync_repository import (
     INVALIDATE_FOLDER_SUBTREE_SQL,
 )
+from mobeats_kb.infrastructure.persistence.postgres.integrity_errors import (
+    FOREIGN_KEY_VIOLATION,
+    UNIQUE_VIOLATION,
+    is_foreign_key_violation_of,
+    sqlstate,
+    violated_constraint,
+)
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
@@ -487,50 +494,12 @@ _DUPLICATE_DRIVE_FOLDER_DETAIL = (
 )
 
 
-def _violated_constraint(exc: IntegrityError) -> str | None:
-    """El nombre de la restriccion que se violo, o None.
-
-    SE CAMINA LA CADENA DE CAUSAS, y no es defensa decorativa: SQLAlchemy envuelve
-    el error de asyncpg en su propio ``IntegrityError`` de DBAPI, asi que
-    ``exc.orig`` NO es el ``UniqueViolationError`` y no tiene ``constraint_name``
-    — el dato vive un nivel mas abajo. Leerlo directo de ``exc.orig`` devuelve
-    None siempre y la rama que lo consulta queda muerta en silencio (medido: la
-    primera version de esta correccion respondia 500).
-
-    Por el NOMBRE y no por el texto del mensaje: el nombre es un identificador que
-    este repo controla y que una migracion puede renombrar a la vista; el mensaje
-    es prosa de Postgres, traducible y versionada.
-    """
-    cause: BaseException | None = exc.orig
-    while cause is not None:
-        name = getattr(cause, "constraint_name", None)
-        if name:
-            return str(name)
-        cause = cause.__cause__
-    return None
-
-
-#: SQLSTATE de una violacion de FK. Es la unica clase de `IntegrityError` que el
-#: borrado de un Area traduce a 409; cualquier otra sigue siendo un 500.
-_FOREIGN_KEY_VIOLATION = "23503"
-
-
-def _sqlstate(exc: IntegrityError) -> str | None:
-    """El SQLSTATE del error, caminando la cadena de causas.
-
-    Misma razon que ``_violated_constraint``: el dato vive en el error de
-    asyncpg (``sqlstate``) o en el adaptador de SQLAlchemy (``pgcode``), un
-    nivel por debajo de ``exc.orig`` segun la version, asi que se busca en toda
-    la cadena en vez de suponer donde esta.
-    """
-    cause: BaseException | None = exc.orig
-    while cause is not None:
-        for attribute in ("sqlstate", "pgcode"):
-            value = getattr(cause, attribute, None)
-            if value:
-                return str(value)
-        cause = cause.__cause__
-    return None
+#: La FK de ``subareas`` hacia ``areas`` (nombre asignado por Postgres,
+#: ``b5c6d7e8f9a0``). Su violacion en ``POST /areas/{area_id}/subareas`` es un
+#: ``DELETE /areas`` que gano la carrera entre el SELECT y el INSERT: el Area ya
+#: no existe, asi que es 404 y no el 409 de "nombre repetido". La fija
+#: ``test_create_subarea_racing_an_area_delete_returns_404_not_409``.
+_SUBAREA_AREA_FOREIGN_KEYS = frozenset({"subareas_area_id_org_id_fkey"})
 
 
 #: Nombre de la funcion arq que el clúster F registra en `worker_settings.py`.
@@ -860,9 +829,9 @@ async def delete_area(
             await conn.execute(_DELETE_AREA_FOLDERS_SQL, params)
             await conn.execute(_DELETE_AREA_SQL, params)
     except IntegrityError as exc:
-        if _sqlstate(exc) != _FOREIGN_KEY_VIOLATION:
+        if sqlstate(exc) != FOREIGN_KEY_VIOLATION:
             raise  # not a link: a legitimate 500, unchanged
-        constraint = _violated_constraint(exc)
+        constraint = violated_constraint(exc)
         # Server-side only: the constraint name never reaches the client.
         logger.warning(
             "delete_area: foreign key %s blocked the delete of an area the evaluation "
@@ -911,7 +880,15 @@ async def create_subarea(
                 },
             )
     except IntegrityError as exc:
-        raise HTTPException(409, detail=_DUPLICATE_SUBAREA_NAME_DETAIL) from exc
+        # Por SQLSTATE y nombre, nunca en bloque: el `except IntegrityError` a
+        # secas de antes contestaba 409 "nombre repetido" tambien cuando el Area
+        # habia sido borrada en el medio (23503), y cualquier otra violacion
+        # imprevista se disfrazaba igual de conflicto de negocio.
+        if sqlstate(exc) == UNIQUE_VIOLATION:
+            raise HTTPException(409, detail=_DUPLICATE_SUBAREA_NAME_DETAIL) from exc
+        if is_foreign_key_violation_of(exc, _SUBAREA_AREA_FOREIGN_KEYS):
+            raise HTTPException(404, detail="No such area.") from exc
+        raise
 
     return SubareaWriteOut(id=subarea_id, area_id=str(area_id), name=body.name)
 
@@ -1142,7 +1119,7 @@ async def put_folder_link(
         #
         # El rollback ya deshizo el UPDATE y las invalidaciones: el estado
         # anterior queda intacto, que es lo correcto — no se vinculo nada.
-        if _violated_constraint(exc) != _DRIVE_FOLDER_UNIQUE_INDEX:
+        if violated_constraint(exc) != _DRIVE_FOLDER_UNIQUE_INDEX:
             raise
         raise HTTPException(409, detail=_DUPLICATE_DRIVE_FOLDER_DETAIL) from exc
 

@@ -628,3 +628,191 @@ def test_no_area_or_roles_route_types_an_id_path_param_as_str() -> None:
     assert offenders == [], f"id path params still typed as non-UUID: {offenders}"
     # Guard against a vacuous pass (the walk found nothing to check).
     assert len(checked) >= 13, checked
+
+
+# ---------------------------------------------------------------------------
+# lote-chico-rutas-y-errores, U2/U3 — an IntegrityError at INSERT is mapped by
+# SQLSTATE and constraint NAME, never wholesale
+# ---------------------------------------------------------------------------
+
+
+class _FakeDbError(Exception):
+    """Stands in for asyncpg's error: carries ``sqlstate`` and ``constraint_name``."""
+
+    def __init__(self, sqlstate: str, constraint_name: str | None) -> None:
+        super().__init__(f"{sqlstate} on {constraint_name}")
+        self.sqlstate = sqlstate
+        self.constraint_name = constraint_name
+
+
+class _InsertFailingConnection(_SpyConnection):
+    """Serves the SELECTs from the queue, then raises on the first INSERT."""
+
+    def __init__(self, results: list[list[Any]], error: BaseException) -> None:
+        super().__init__(results)
+        self._error = error
+
+    async def execute(self, statement: Any, parameters: Any = None) -> _FakeResult:
+        if str(statement).lstrip().upper().startswith("INSERT"):
+            self.executions.append((str(statement), parameters))
+            raise self._error
+        return await super().execute(statement, parameters)
+
+
+def _integrity_error(sqlstate: str, constraint: str | None) -> Any:
+    from sqlalchemy.exc import IntegrityError
+
+    return IntegrityError("INSERT ...", {}, _FakeDbError(sqlstate, constraint))
+
+
+_LEVEL_ROW = _Row(id=str(uuid.uuid4()), area_id=_AREA_TECH)
+_TARGET_ROW = _Row(id=_AREA_MKT, name="Marketing")
+
+#: (label, method, path, body, the SELECT rows served before the INSERT, the
+#: foreign keys whose violation means "a referenced row vanished").
+_GRANT_WRITES: list[tuple[str, str, str, dict[str, Any], list[list[Any]], tuple[str, ...]]] = [
+    (
+        "level-content-access",
+        "PUT",
+        f"/areas/{_AREA_TECH}/levels/1/content-access/{_AREA_MKT}/P",
+        {"granted": True},
+        [[_LEVEL_ROW], [_TARGET_ROW]],
+        (
+            "level_area_access_area_id_org_id_fkey",
+            "level_area_access_subject_level_id_org_id_fkey",
+        ),
+    ),
+    (
+        "admin-content-access",
+        "PUT",
+        f"/admin/content-access/{_AREA_MKT}/P",
+        {"granted": True},
+        [[_TARGET_ROW]],
+        ("level_area_access_area_id_org_id_fkey",),
+    ),
+    (
+        "level-platform-permissions",
+        "PUT",
+        f"/areas/{_AREA_TECH}/levels/1/platform-permissions",
+        _PLATFORM_BODY,
+        [[_LEVEL_ROW]],
+        ("platform_permission_grants_subject_level_id_org_id_fkey",),
+    ),
+]
+
+
+def _send_with_failing_insert(
+    write: tuple[str, str, str, dict[str, Any], list[list[Any]], tuple[str, ...]],
+    error: BaseException,
+    permission: str = "configurar_roles_y_permisos",
+) -> Any:
+    from mobeats_kb.api.dependencies import get_sessionmaker
+
+    _label, method, path, body, rows, _constraints = write
+    _override(admin_permissions=(permission,))
+    spy = _InsertFailingConnection(rows, error)
+    app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+    client = TestClient(app, raise_server_exceptions=False)
+    return client.request(method, path, json=body, headers=_BEARER)
+
+
+def _grant_write_ids(write: tuple[Any, ...]) -> str:
+    return str(write[0])
+
+
+@pytest.mark.parametrize("write", _GRANT_WRITES, ids=_grant_write_ids)
+def test_put_grant_maps_a_vanished_reference_to_404(write: tuple[Any, ...]) -> None:
+    """spec api-endpoints §una-escritura-de-grants-en-carrera-con-el-borrado-del-area-es-404.
+
+    Every allowlisted foreign key of the route is exercised, so dropping one
+    name from the allowlist turns its row red.
+    """
+    try:
+        for constraint in write[5]:
+            resp = _send_with_failing_insert(write, _integrity_error("23503", constraint))
+            assert resp.status_code == 404, f"{constraint}: {resp.status_code} {resp.text}"
+            assert _PROBLEM_CT in resp.headers.get("content-type", "")
+            assert "fkey" not in resp.text, "the constraint name never reaches the client"
+    finally:
+        _cleanup()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(("23505", "level_area_access_level_uq"), id="unique-violation"),
+        pytest.param(("23503", "some_other_table_fkey"), id="unlisted-foreign-key"),
+        pytest.param(("23503", None), id="foreign-key-without-a-name"),
+        pytest.param(("23514", "level_area_access_subject_shape"), id="check-violation"),
+    ],
+)
+@pytest.mark.parametrize("write", _GRANT_WRITES, ids=_grant_write_ids)
+def test_put_content_access_reraises_a_non_foreign_key_integrity_error(
+    write: tuple[Any, ...], error: tuple[str, str | None]
+) -> None:
+    """Only a vanished reference is a 404. Anything else stays a legitimate 500:
+    a blanket ``except IntegrityError`` would dress an unforeseen defect up as
+    "not found" -- the same lie ``create_subarea`` told with its 409.
+
+    The name covers the platform-permissions write too: same helper, same rule.
+    """
+    try:
+        resp = _send_with_failing_insert(write, _integrity_error(*error))
+        assert resp.status_code == 500, f"{error}: {resp.status_code} {resp.text}"
+    finally:
+        _cleanup()
+
+
+_CREATE_SUBAREA: tuple[str, str, str, dict[str, Any], list[list[Any]], tuple[str, ...]] = (
+    "create-subarea",
+    "POST",
+    f"/areas/{_AREA_TECH}/subareas",
+    {"name": "Nueva"},
+    [[_Row(id=_AREA_TECH, name="Tecnologia")]],
+    ("subareas_area_id_org_id_fkey",),
+)
+
+
+def test_create_subarea_duplicate_name_is_409() -> None:
+    """spec api-endpoints §subareas-crud-sin-impacto-de-acceso: 23505 is the name clash."""
+    try:
+        resp = _send_with_failing_insert(
+            _CREATE_SUBAREA,
+            _integrity_error("23505", "subareas_org_id_area_id_name_key"),
+            permission="crear_editar_subareas",
+        )
+        assert resp.status_code == 409, resp.text
+    finally:
+        _cleanup()
+
+
+def test_create_subarea_racing_an_area_delete_is_404_not_409() -> None:
+    """The Area vanished between the SELECT and the INSERT: that is not a name
+    clash, and a 409 "a subarea with this name already exists" would send the
+    Admin looking for a duplicate that does not exist."""
+    try:
+        resp = _send_with_failing_insert(
+            _CREATE_SUBAREA,
+            _integrity_error("23503", "subareas_area_id_org_id_fkey"),
+            permission="crear_editar_subareas",
+        )
+        assert resp.status_code == 404, resp.text
+    finally:
+        _cleanup()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(("23503", "subareas_org_id_fkey"), id="unlisted-foreign-key"),
+        pytest.param(("23514", "some_check"), id="check-violation"),
+    ],
+)
+def test_create_subarea_reraises_any_other_integrity_error(error: tuple[str, str]) -> None:
+    try:
+        resp = _send_with_failing_insert(
+            _CREATE_SUBAREA, _integrity_error(*error), permission="crear_editar_subareas"
+        )
+        assert resp.status_code == 500, resp.text
+    finally:
+        _cleanup()
