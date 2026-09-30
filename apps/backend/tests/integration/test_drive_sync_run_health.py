@@ -31,6 +31,7 @@ Every test owns its drive ids, so no test counts another test's runs.
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from collections.abc import Iterator
 from dataclasses import replace
@@ -447,3 +448,35 @@ async def test_failure_streak_as_the_sweep_role_matches_the_api_reading(
     assert worker.consecutive_failures == 2, "non-vacuity: the seeded streak is 2"
     assert worker.collection_ids == (), "the worker scope names no collection"
     assert replace(worker, collection_ids=api.collection_ids) == api
+
+
+class _StreakOnlyRuntime:
+    """The one method of the worker runtime the alert reads, over the REAL repository."""
+
+    def __init__(self, repository: PostgresDriveSyncEventLogRepository) -> None:
+        self._repository = repository
+
+    async def failure_streak(self, org_id: str, drive_id: str) -> CorpusRunHealth | None:
+        return await self._repository.corpus_failure_streak(org_id=org_id, drive_id=drive_id)
+
+
+async def test_the_worker_alert_fires_on_the_real_streak_of_two_failed_runs(
+    sweep: PostgresDriveSyncEventLogRepository, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Runtime harness of the alert: two failed corpus runs seeded, one ERROR line read back."""
+    from mobeats_kb.infrastructure.workers.sync_drive import _alert_on_failure_streak
+
+    drive_id = _drive()
+    first, _second = await _runs(sweep, drive_id, "failed", "failed")
+    caplog.set_level(logging.DEBUG, logger="mobeats_kb.worker.drive_sync")
+
+    await _alert_on_failure_streak(_StreakOnlyRuntime(sweep), ORG, drive_id)  # type: ignore[arg-type]
+
+    alerts = [
+        record
+        for record in caplog.records
+        if record.getMessage().startswith("drive_sync_consecutive_failures")
+    ]
+    assert [record.levelno for record in alerts] == [logging.ERROR]
+    assert "consecutive_failures=2" in alerts[0].getMessage()
+    assert f"failing_since={first.started_at}" in alerts[0].getMessage()
