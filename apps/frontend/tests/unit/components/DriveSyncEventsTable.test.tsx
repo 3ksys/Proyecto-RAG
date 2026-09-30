@@ -175,6 +175,35 @@ describe("DriveSyncEventsTable — el log muestra la historia entera", () => {
     expect(within(row).getByText("Fuera de toda carpeta vinculada")).toBeInTheDocument();
   });
 
+  it("test_change_isolated_copy_never_claims_the_file_is_outside_every_linked_folder", () => {
+    // `change_isolated` tambien viaja sin coleccion, pero por otra razon: la
+    // atribucion FALLO, asi que no se sabe si el archivo cae bajo una carpeta
+    // vinculada. Ni el rotulo del codigo ni la celda de Coleccion pueden
+    // afirmar "fuera de toda carpeta vinculada" (drive-sync-event-log
+    // §el-evento-change-isolated-publica-un-diagnostico-cerrado).
+    renderTable([
+      buildEvent({
+        code: "change_isolated",
+        severity: "error",
+        collection_id: null,
+        file_name: "acta.docx",
+        message:
+          "No se pudo resolver la carpeta del archivo; el cambio se omite hasta que vuelva a cambiar.",
+        payload: { stage: "attribution", error_class: "DriveNotFound" },
+      }),
+    ]);
+    const [row] = screen.getAllByTestId("drive-sync-event-row");
+
+    expect(EVENT_COPY.change_isolated).toBe(
+      "Cambio omitido: no se pudo atribuir a una colección; se reintenta con su próximo cambio en Drive"
+    );
+    expect(within(row).getByText(EVENT_COPY.change_isolated)).toBeInTheDocument();
+    expect(row.textContent).not.toMatch(/fuera de toda carpeta/i);
+    expect(row.textContent).not.toMatch(/no se sincroniza/i);
+    // Y tampoco nombra una coleccion: la celda no inventa la que fallo resolver.
+    expect(within(row).queryByText("Tienda Nube")).not.toBeInTheDocument();
+  });
+
   it("test_drive_sync_log_renders_an_empty_state_row_without_losing_the_filters", () => {
     renderTable([]);
     expect(screen.queryAllByTestId("drive-sync-event-row")).toHaveLength(0);

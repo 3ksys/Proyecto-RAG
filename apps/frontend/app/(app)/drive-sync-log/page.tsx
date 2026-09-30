@@ -20,6 +20,7 @@ import { DriveSyncEventsTableSection } from "@/components/molecules/DriveSyncEve
 import { formatEventMoment } from "@/components/molecules/DriveSyncEventsTable";
 import { describeSyncSchedule } from "@/lib/driveSyncSchedule";
 import { AdminSubjectGate } from "@/components/organisms/AdminSubjectGate";
+import type { DriveSyncRunHealth } from "@/types/api";
 
 /**
  * Bitácora de sincronización de Drive — pantalla hermana de `/sources` (D7).
@@ -70,26 +71,30 @@ import { AdminSubjectGate } from "@/components/organisms/AdminSubjectGate";
  * sacados de TODO el conjunto resuelto: una colección que se desvincula con la
  * página abierta no pierde su nombre.
  *
- * EL ENCABEZADO DE CORRIDA SE DERIVA DEL EVENTO MÁS NUEVO DE LA PRIMERA PÁGINA,
- * y desaparece en cuanto la página deja de ser la primera de la secuencia
- * COMPLETA. Es una desviación declarada del spec, que asume "una respuesta
- * con eventos **y** con el resumen de la última corrida": ese resumen NO viaja
- * en la respuesta —el endpoint devuelve `{events, next_cursor}` y nada más— y
- * no existe endpoint de corridas. Las alternativas eran inventar un endpoint
- * (fuera del alcance del clúster) o mostrar un resumen derivado; se eligió lo
- * segundo, diciendo sólo lo que los datos sostienen. Con UNA colección resuelta
- * cuenta los eventos de esa corrida en la página; con dos o más NO los cuenta:
- * la corrida es por unidad de Drive, no por colección, y el conteo mezclaría
- * colecciones (P4).
+ * "ÚLTIMA CORRIDA" SALE DE `run_health`, NUNCA DEL EVENTO MÁS NUEVO
+ * (drive-sync-aislar-cambio-y-alertar). La respuesta trae una entrada por
+ * unidad de Drive de la selección, leída de `drive_sync_runs`; el encabezado
+ * muestra la de `last_run_at` más reciente —no la primera: vienen ordenadas por
+ * `drive_id`— y dice si fue correcta o fallida. Derivarlo de `events[0]` no
+ * vuelve: durante el incidente del 2026-09-29 el evento más nuevo era de una
+ * corrida vieja y la tarjeta se veía sana con la unidad caída. Como describe la
+ * UNIDAD y no la página, se ve también en páginas viejas, con filtro y en el
+ * bucket; sólo se oculta con `run_health` vacío.
  *
- * DOS EJES LO INVALIDAN, NO UNO. Al pedir una página más vieja su evento más
- * nuevo ya no es la última corrida; y con un filtro activo —por archivo, o el
- * bucket de eventos fuera de toda carpeta— `events[0]` es el más nuevo DEL
- * SUBCONJUNTO, que si ese archivo no participó de la corrida más reciente es
- * una corrida vieja rotulada "Última corrida". Los handlers de cambio de
- * consulta vacían la pila, así que mirar sólo la pila volvía a montar el
- * encabezado. El tamaño de página queda AFUERA a propósito: vacía la pila pero
- * no recorta el conjunto, así que `events[0]` sigue siendo el más nuevo real.
+ * EL CONTEO ES LO ÚNICO CONDICIONAL. Con UNA colección resuelta, en la primera
+ * página y sin filtro ni bucket, agrega cuántos eventos de la página son de ESA
+ * corrida (`run_id === last_run_id`). Con dos o más NO cuenta: la corrida es por
+ * unidad de Drive, no por colección, y el conteo mezclaría colecciones (P4). Una
+ * página vieja o un subconjunto filtrado no contienen "los eventos de la
+ * corrida", así que ahí contar sería un número que miente.
+ *
+ * EL AVISO DE CORRIDAS FALLIDAS SEGUIDAS (`role="alert"`) tiene una línea por
+ * cada entrada con `alerting` —el umbral lo decide el SERVIDOR con la misma
+ * constante que el worker, nunca un número de acá— y se ve en cualquier página,
+ * filtro o bucket. No lleva enlaces ni botones.
+ *
+ * LOS DOS SE DERIVAN EN EL RENDER de la misma consulta: misma clave, mismo
+ * polling, sin efectos y sin `onSuccess`. No hay nada que limpiar al desmontar.
  *
  * LA GUARDA DEL REFRESCO VIVE EN EL CONTROL, NO EN EL `enabled` DEL HOOK.
  * Un `refetch()` manual de TanStack Query CORRE IGUAL con `enabled` en falso:
@@ -288,19 +293,31 @@ function DriveSyncLogPageContent() {
   }
 
   /**
-   * El evento más nuevo de la página sólo describe la ÚLTIMA corrida cuando la
-   * página es la primera de la secuencia COMPLETA: primera página Y sin filtro.
-   * Un filtro recorta el conjunto, así que su evento más nuevo puede ser de una
-   * corrida vieja, y rotularlo "Última corrida" es exactamente la mentira que
-   * el ocultamiento existe para evitar. Ver el docstring del módulo.
+   * `run_health` describe las UNIDADES de la selección, no la página: no cambia
+   * con el cursor, el filtro ni el bucket. Todo lo de abajo se deriva en el
+   * render de la misma respuesta. Ver el docstring del módulo.
+   */
+  const runHealth = query.data?.run_health ?? [];
+  const alertingDrives = runHealth.filter((entry) => entry.alerting);
+  const lastRun = mostRecentRun(runHealth);
+
+  /**
+   * El conteo de "en esta página" sólo vale donde la página contiene la corrida
+   * entera: primera página, sin filtro por archivo ni bucket, y una sola
+   * colección. El tamaño de página queda AFUERA: vacía la pila pero no recorta
+   * el conjunto.
    */
   const queryIsNarrowed = fileFilter.trim() !== "" || unattributed;
-  const newestEvent =
-    cursorStack.length === 0 && !queryIsNarrowed ? events[0] : undefined;
-  const countsEventsOfTheRun = selectedIds.length === 1;
-  const eventsOfNewestRun = newestEvent
-    ? events.filter((event) => event.run_id === newestEvent.run_id).length
+  const countsEventsOfTheRun =
+    selectedIds.length === 1 && cursorStack.length === 0 && !queryIsNarrowed;
+  const eventsOfLastRun = lastRun
+    ? events.filter((event) => event.run_id === lastRun.last_run_id).length
     : 0;
+
+  /** Los nombres de las colecciones de una unidad, con el id como respaldo. */
+  function namesOf(collectionIds: string[]): string {
+    return collectionIds.map((id) => collectionNames[id] ?? id).join(", ");
+  }
 
   const scheduleText = query.data ? describeSyncSchedule(query.data.sync_schedule) : null;
 
@@ -327,10 +344,10 @@ function DriveSyncLogPageContent() {
               : "Qué pasó con cada archivo de Drive de las colecciones que elijas, del más reciente al más antiguo."}
           </p>
           {/*
-            FUERA de la condición de `newestEvent`: un filtro, una página vieja
-            o el bucket sin colección ocultan "Última corrida", y la frecuencia
-            sigue siendo cierta. Sólo con respuesta: sin una selección válida no
-            hay petición y no se afirma nada.
+            FUERA de la condición de "Última corrida": ése sale de `run_health`
+            y puede venir vacío, y la frecuencia sigue siendo cierta. Sólo con
+            respuesta: sin una selección válida no hay petición y no se afirma
+            nada.
           */}
           {scheduleText ? (
             <p className="text-sm text-muted-foreground">{scheduleText}</p>
@@ -376,7 +393,24 @@ function DriveSyncLogPageContent() {
         </div>
       ) : null}
 
-      {newestEvent ? (
+      {alertingDrives.length > 0 ? (
+        <div
+          role="alert"
+          data-testid="drive-sync-run-health-alert"
+          className="rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive"
+        >
+          {alertingDrives.map((entry) => (
+            <p key={entry.drive_id} data-testid="drive-sync-run-health-alert-line">
+              {`${entry.consecutive_failures} corridas fallidas seguidas`}
+              {entry.failing_since ? ` desde ${formatEventMoment(entry.failing_since)}` : null}
+              {` en ${namesOf(entry.collection_ids)}.`}
+              {entry.last_error_code ? ` Último error: ${entry.last_error_code}.` : null}
+            </p>
+          ))}
+        </div>
+      ) : null}
+
+      {lastRun ? (
         <section
           data-testid="drive-sync-run-header"
           aria-label="Última corrida"
@@ -384,10 +418,11 @@ function DriveSyncLogPageContent() {
         >
           <h2 className="text-sm font-medium text-foreground">Última corrida</h2>
           <p className="text-sm text-muted-foreground">
-            {formatEventMoment(newestEvent.occurred_at)} · identificador{" "}
-            {newestEvent.run_id}
+            {formatEventMoment(lastRun.last_run_at)} ·{" "}
+            {lastRun.last_outcome === "ok" ? "correcta" : "fallida"} · identificador{" "}
+            {lastRun.last_run_id}
             {countsEventsOfTheRun
-              ? ` · ${eventsOfNewestRun} evento${eventsOfNewestRun === 1 ? "" : "s"} en esta página`
+              ? ` · ${eventsOfLastRun} evento${eventsOfLastRun === 1 ? "" : "s"} en esta página`
               : null}
           </p>
         </section>
@@ -451,4 +486,19 @@ function DriveSyncLogPageContent() {
       )}
     </main>
   );
+}
+
+/**
+ * La corrida más reciente entre las unidades: la de `last_run_at` mayor. NO la
+ * primera de la lista, que viene ordenada por `drive_id`. `undefined` sin
+ * entradas.
+ */
+function mostRecentRun(runHealth: DriveSyncRunHealth[]): DriveSyncRunHealth | undefined {
+  let latest: DriveSyncRunHealth | undefined;
+  for (const entry of runHealth) {
+    if (latest === undefined || Date.parse(entry.last_run_at) > Date.parse(latest.last_run_at)) {
+      latest = entry;
+    }
+  }
+  return latest;
 }

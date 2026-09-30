@@ -34,7 +34,8 @@ import type { CollectionSelection } from "@/lib/collectionSelection";
 import { authStore } from "@/stores/authStore";
 import { EVENT_COPY } from "@/lib/driveSyncEventCopy";
 import { DRIVE_SYNC_EVENTS_POLL_INTERVAL_MS } from "@/lib/api/useDriveSyncEvents";
-import type { DriveSyncEvent, DriveSyncEventPage } from "@/types/api";
+import type { DriveSyncEvent, DriveSyncEventPage, DriveSyncRunHealth } from "@/types/api";
+import { formatEventMoment } from "@/components/molecules/DriveSyncEventsTable";
 
 const mockApiClient = vi.mocked(apiClient);
 const mockUseCollections = vi.mocked(useCollections);
@@ -57,6 +58,25 @@ function buildEvent(overrides: Partial<DriveSyncEvent> = {}): DriveSyncEvent {
   };
 }
 
+/**
+ * Una entrada de `run_health` SANA por default: `alerting` falso, así que la
+ * pantalla no monta ningún `alert` salvo que el test lo pida.
+ */
+function buildHealth(overrides: Partial<DriveSyncRunHealth> = {}): DriveSyncRunHealth {
+  return {
+    drive_id: "drive-a",
+    collection_ids: ["col-1", "col-2"],
+    consecutive_failures: 0,
+    failing_since: null,
+    last_error_code: null,
+    last_run_id: "run-2026-09-18",
+    last_run_at: "2026-09-18T12:05:00Z",
+    last_outcome: "ok",
+    alerting: false,
+    ...overrides,
+  };
+}
+
 const PAGE: DriveSyncEventPage = {
   events: [
     buildEvent({ id: "ev-2", seq: 2, occurred_at: "2026-09-18T12:15:00Z" }),
@@ -71,6 +91,8 @@ const PAGE: DriveSyncEventPage = {
   ],
   next_cursor: "Y3Vyc29yLTE=",
   sync_schedule: { enabled: true, minutes_past_hour: [5, 20, 35, 50] },
+  // `last_run_id` es el de sus eventos: el conteo de "en esta página" lo lee.
+  run_health: [buildHealth()],
 };
 
 const COLLECTIONS = [
@@ -854,19 +876,26 @@ describe("drive-sync-log - cuando `GET /collections` falla", () => {
 // ---------------------------------------------------------------------------
 
 describe("drive-sync-log - la frecuencia del sincronizador", () => {
-  it("test_drive_sync_log_shows_the_schedule_even_without_the_run_header", async () => {
-    // El texto va FUERA de la condicion del encabezado: un filtro por archivo
-    // oculta "Ultima corrida", y la frecuencia tiene que seguir visible.
+  it("test_drive_sync_log_keeps_run_header_and_schedule_under_a_filter_without_the_count", async () => {
+    // "Última corrida" sale de `run_health`, que describe la UNIDAD y no la
+    // página: un filtro por archivo ya no la oculta. Lo único condicional es el
+    // conteo de "en esta página", que sólo vale en la primera página, sin
+    // filtro ni bucket y con UNA colección. La frecuencia sigue visible.
+    rememberSelection(["col-1"]);
     render(<DriveSyncLogPage />);
-    await waitFor(() =>
-      expect(screen.getByTestId("drive-sync-run-header")).toBeInTheDocument()
-    );
+    const firstPage = await screen.findByTestId("drive-sync-run-header");
+    expect(firstPage.textContent).toMatch(/2 eventos en esta página/);
 
     await userEvent.type(screen.getByLabelText(/Filtrar por Archivo/i), "abc");
+    await waitFor(() => {
+      const urls = mockApiClient.mock.calls.map((call) => call[0] as string);
+      expect(urls.some((url) => url.includes("file_id=abc"))).toBe(true);
+    });
 
-    await waitFor(() =>
-      expect(screen.queryByTestId("drive-sync-run-header")).not.toBeInTheDocument()
-    );
+    const filtered = await screen.findByTestId("drive-sync-run-header");
+    expect(filtered.textContent).toContain("Última corrida");
+    expect(filtered.textContent).toContain("run-2026-09-18");
+    expect(filtered.textContent).not.toMatch(/en esta página/);
     expect(
       screen.getByText("Corre cada 15 min (a los :05, :20, :35 y :50)")
     ).toBeInTheDocument();
@@ -887,7 +916,8 @@ describe("drive-sync-log - la frecuencia del sincronizador", () => {
   });
 
   it("test_drive_sync_log_says_nothing_about_the_schedule_without_a_response", () => {
-    // Con la seleccion vacia no hay peticion, y sin respuesta no se afirma nada.
+    // Con la seleccion vacia no hay peticion, y sin respuesta no se afirma nada:
+    // ni frecuencia, ni "Última corrida" (que sale de `run_health`), ni aviso.
     rememberSelection([]);
 
     render(<DriveSyncLogPage />);
@@ -895,5 +925,232 @@ describe("drive-sync-log - la frecuencia del sincronizador", () => {
     expect(mockApiClient).not.toHaveBeenCalled();
     expect(screen.queryByText(/Corre cada/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/sincronización automática/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("drive-sync-run-header")).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// drive-sync-aislar-cambio-y-alertar — run_health: el aviso y "Última corrida"
+// ---------------------------------------------------------------------------
+
+const FAILING_SINCE = "2026-09-29T11:50:00Z";
+
+/** Una página cuyos eventos son de `run-2026-09-18` y con el `run_health` dado. */
+function pageWithHealth(runHealth: DriveSyncRunHealth[]): DriveSyncEventPage {
+  return { ...PAGE, run_health: runHealth };
+}
+
+function failingHealth(overrides: Partial<DriveSyncRunHealth> = {}): DriveSyncRunHealth {
+  return buildHealth({
+    consecutive_failures: 2,
+    failing_since: FAILING_SINCE,
+    last_error_code: "DriveUnavailable",
+    last_run_id: "run-fallida",
+    last_run_at: "2026-09-29T12:05:00Z",
+    last_outcome: "failed",
+    alerting: true,
+    ...overrides,
+  });
+}
+
+function healthAlert(): HTMLElement {
+  return screen.getByTestId("drive-sync-run-health-alert");
+}
+
+describe("drive-sync-log - el aviso de corridas fallidas seguidas", () => {
+  it("test_drive_sync_log_alerts_consecutive_failures_with_role_alert", async () => {
+    mockApiClient.mockResolvedValue(
+      pageWithHealth([failingHealth({ collection_ids: ["col-1"] })])
+    );
+
+    render(<DriveSyncLogPage />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toBe(healthAlert());
+    expect(alert.textContent).toBe(
+      `2 corridas fallidas seguidas desde ${formatEventMoment(FAILING_SINCE)} en Tienda Nube.` +
+        " Último error: DriveUnavailable."
+    );
+    // Sin enlaces ni botones: el aviso informa, no navega ni muta.
+    expect(within(alert).queryByRole("link")).not.toBeInTheDocument();
+    expect(within(alert).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("test_drive_sync_log_alert_renders_one_line_per_failing_drive", async () => {
+    mockApiClient.mockResolvedValue(
+      pageWithHealth([
+        failingHealth({ drive_id: "drive-a", collection_ids: ["col-1"] }),
+        // El id sin nombre conocido cae al id; y sin código no hay "Último error".
+        failingHealth({
+          drive_id: "drive-b",
+          collection_ids: ["col-2", "col-sin-nombre"],
+          consecutive_failures: 3,
+          last_error_code: null,
+        }),
+        buildHealth({ drive_id: "drive-c", collection_ids: ["col-3"] }),
+      ])
+    );
+
+    render(<DriveSyncLogPage />);
+
+    await screen.findByRole("alert");
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    const lines = within(healthAlert()).getAllByTestId("drive-sync-run-health-alert-line");
+    expect(lines.map((line) => line.textContent)).toEqual([
+      `2 corridas fallidas seguidas desde ${formatEventMoment(FAILING_SINCE)} en Tienda Nube.` +
+        " Último error: DriveUnavailable.",
+      `3 corridas fallidas seguidas desde ${formatEventMoment(FAILING_SINCE)} en Manuales, col-sin-nombre.`,
+    ]);
+    expect(healthAlert().textContent).not.toContain("col-3");
+  });
+
+  it("test_drive_sync_log_alert_stays_on_older_pages_filters_and_the_bucket", async () => {
+    mockApiClient.mockResolvedValue(
+      pageWithHealth([failingHealth({ collection_ids: ["col-1"] })])
+    );
+    render(<DriveSyncLogPage />);
+    await screen.findByTestId("drive-sync-run-health-alert");
+
+    // Página 2: la respuesta NUEVA es la que manda, así que se espera su petición.
+    await userEvent.click(screen.getByRole("button", { name: /más antiguos/i }));
+    await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(2));
+    expect(await screen.findByTestId("drive-sync-run-health-alert")).toBeInTheDocument();
+
+    // Con filtro por archivo.
+    await userEvent.type(screen.getByLabelText(/Filtrar por Archivo/i), "abc");
+    await waitFor(() => {
+      const urls = mockApiClient.mock.calls.map((call) => call[0] as string);
+      expect(urls.some((url) => url.includes("file_id=abc"))).toBe(true);
+    });
+    expect(await screen.findByTestId("drive-sync-run-health-alert")).toBeInTheDocument();
+
+    // En el bucket sin colección.
+    await userEvent.click(screen.getByLabelText("Fuera de toda carpeta vinculada"));
+    await waitFor(() => {
+      const urls = mockApiClient.mock.calls.map((call) => call[0] as string);
+      expect(urls.some((url) => url.includes("unattributed=true"))).toBe(true);
+    });
+    expect(await screen.findByTestId("drive-sync-run-health-alert")).toBeInTheDocument();
+  });
+
+  it("test_drive_sync_log_shows_no_alert_while_every_drive_is_healthy", async () => {
+    // El default de PAGE es una entrada sana: ningún `alert` en la pantalla.
+    render(<DriveSyncLogPage />);
+    await screen.findByTestId("drive-sync-run-header");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("drive-sync-run-health-alert")).not.toBeInTheDocument();
+  });
+});
+
+describe("drive-sync-log - la última corrida sale de run_health", () => {
+  it("test_drive_sync_log_run_header_comes_from_run_health_not_the_newest_event", async () => {
+    // Los eventos de la página son de `run-2026-09-18`; la última corrida de la
+    // unidad es otra, fallida. Es el incidente del 2026-09-29: el evento más
+    // nuevo era de una corrida vieja y la tarjeta se veía sana.
+    const lastRunAt = "2026-09-29T12:05:00Z";
+    mockApiClient.mockResolvedValue(
+      pageWithHealth([failingHealth({ last_run_id: "run-B", last_run_at: lastRunAt })])
+    );
+
+    render(<DriveSyncLogPage />);
+
+    const header = await screen.findByTestId("drive-sync-run-header");
+    expect(header.textContent).toContain(
+      `${formatEventMoment(lastRunAt)} · fallida · identificador run-B`
+    );
+    expect(header.textContent).not.toContain("run-2026-09-18");
+  });
+
+  it("test_drive_sync_log_run_header_counts_the_events_of_the_run_it_shows", async () => {
+    // D9: el conteo es de `last_run_id`, no del `run_id` de `events[0]`. Con
+    // dos eventos de la corrida vieja arriba y uno de la mostrada, contar por
+    // `events[0]` diría "2" junto al identificador de la otra corrida.
+    rememberSelection(["col-1"]);
+    mockApiClient.mockResolvedValue({
+      ...PAGE,
+      events: [
+        buildEvent({ id: "ev-3", seq: 3, run_id: "run-A", occurred_at: "2026-09-29T12:30:00Z" }),
+        buildEvent({ id: "ev-2", seq: 2, run_id: "run-A", occurred_at: "2026-09-29T12:25:00Z" }),
+        buildEvent({ id: "ev-1", seq: 1, run_id: "run-B", occurred_at: "2026-09-29T12:10:00Z" }),
+      ],
+      run_health: [
+        buildHealth({ collection_ids: ["col-1"], last_run_id: "run-B", last_run_at: "2026-09-29T12:05:00Z" }),
+      ],
+    });
+
+    render(<DriveSyncLogPage />);
+
+    const header = await screen.findByTestId("drive-sync-run-header");
+    expect(header.textContent).toContain("identificador run-B");
+    expect(header.textContent).toMatch(/ · 1 evento en esta página$/);
+  });
+
+  it("test_drive_sync_log_run_header_picks_the_most_recent_run_across_drives", async () => {
+    // Ordenadas por `drive_id`, la PRIMERA es la más vieja: tomar `[0]` mostraría
+    // la corrida equivocada.
+    mockApiClient.mockResolvedValue(
+      pageWithHealth([
+        buildHealth({
+          drive_id: "drive-a",
+          collection_ids: ["col-1"],
+          last_run_id: "run-vieja",
+          last_run_at: "2026-09-29T10:05:00Z",
+        }),
+        buildHealth({
+          drive_id: "drive-b",
+          collection_ids: ["col-2"],
+          last_run_id: "run-nueva",
+          last_run_at: "2026-09-29T12:20:00Z",
+        }),
+      ])
+    );
+
+    render(<DriveSyncLogPage />);
+
+    const header = await screen.findByTestId("drive-sync-run-header");
+    expect(header.textContent).toContain(
+      `${formatEventMoment("2026-09-29T12:20:00Z")} · correcta · identificador run-nueva`
+    );
+    expect(header.textContent).not.toContain("run-vieja");
+  });
+
+  it("test_drive_sync_log_hides_the_run_header_without_run_health", async () => {
+    mockApiClient.mockResolvedValue(pageWithHealth([]));
+
+    render(<DriveSyncLogPage />);
+
+    // Los eventos SÍ llegaron: la ausencia es por `run_health`, no por la carga.
+    await waitFor(() =>
+      expect(screen.getAllByTestId("drive-sync-event-row")).toHaveLength(2)
+    );
+    expect(screen.queryByTestId("drive-sync-run-header")).not.toBeInTheDocument();
+    expect(screen.queryByText("Última corrida")).not.toBeInTheDocument();
+  });
+
+  it("test_drive_sync_log_run_header_count_only_on_the_first_unfiltered_page", async () => {
+    // La regla del conteo en los otros dos ejes: página vieja y bucket.
+    rememberSelection(["col-1"]);
+    const view = render(<DriveSyncLogPage />);
+    expect((await screen.findByTestId("drive-sync-run-header")).textContent).toMatch(
+      /2 eventos en esta página/
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: /más antiguos/i }));
+    await waitFor(() => expect(mockApiClient).toHaveBeenCalledTimes(2));
+    const older = await screen.findByTestId("drive-sync-run-header");
+    expect(older.textContent).toContain("run-2026-09-18");
+    expect(older.textContent).not.toMatch(/en esta página/);
+    view.unmount();
+
+    render(<DriveSyncLogPage />);
+    await screen.findByTestId("drive-sync-run-header");
+    await userEvent.click(screen.getByLabelText("Fuera de toda carpeta vinculada"));
+    await waitFor(() => {
+      const urls = mockApiClient.mock.calls.map((call) => call[0] as string);
+      expect(urls.some((url) => url.includes("unattributed=true"))).toBe(true);
+    });
+    const bucket = await screen.findByTestId("drive-sync-run-header");
+    expect(bucket.textContent).toContain("run-2026-09-18");
+    expect(bucket.textContent).not.toMatch(/en esta página/);
   });
 });
