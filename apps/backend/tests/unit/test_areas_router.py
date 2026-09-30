@@ -448,3 +448,371 @@ def test_delete_areas_malformed_area_id_returns_422_without_touching_the_databas
         must_not_open.assert_not_called()
     finally:
         _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# lote-chico-rutas-y-errores, U1 — every other id path param of `areas.py` and
+# `roles_permissions.py` is a 422 at the edge, not a `DataError` (500) in SQL
+# ---------------------------------------------------------------------------
+
+_VALID_ID = str(uuid.uuid4())
+_PLATFORM_BODY = {
+    "crear_proyectos": True,
+    "compartir_conversaciones": True,
+    "gestionar_fuentes_propias": True,
+    "marcar_no_relevante": True,
+    "ver_consumo": True,
+}
+
+#: (method, path with `{bad}` where the malformed id goes, JSON body, the
+#: permission that gates the route, the name the 422 MUST cite). Written out
+#: literally so that a route renamed or dropped fails here instead of silently
+#: leaving the parametrization.
+_ID_ROUTES: list[tuple[str, str, dict[str, Any] | None, str, str]] = [
+    ("PATCH", "/areas/{bad}", {"name": "x"}, "crear_editar_eliminar_areas", "area_id"),
+    (
+        "PATCH",
+        "/areas/{bad}/levels/1",
+        {"alias": "x"},
+        "crear_editar_eliminar_areas",
+        "area_id",
+    ),
+    ("POST", "/areas/{bad}/subareas", {"name": "x"}, "crear_editar_subareas", "area_id"),
+    ("PATCH", "/subareas/{bad}", {"name": "x"}, "crear_editar_subareas", "subarea_id"),
+    ("DELETE", "/subareas/{bad}", None, "crear_editar_subareas", "subarea_id"),
+    (
+        "PUT",
+        "/areas/{bad}/folders/P/link",
+        {"drive_link": "https://drive.google.com/drive/folders/x"},
+        "vincular_carpetas_drive",
+        "area_id",
+    ),
+    ("GET", "/areas/{bad}", None, "crear_editar_eliminar_areas", "area_id"),
+    (
+        "PUT",
+        "/areas/{bad}/levels/1/content-access/" + _VALID_ID + "/P",
+        {"granted": True},
+        "configurar_roles_y_permisos",
+        "area_id",
+    ),
+    (
+        "PUT",
+        "/areas/" + _VALID_ID + "/levels/1/content-access/{bad}/P",
+        {"granted": True},
+        "configurar_roles_y_permisos",
+        "target_area_id",
+    ),
+    (
+        "PUT",
+        "/admin/content-access/{bad}/P",
+        {"granted": True},
+        "configurar_roles_y_permisos",
+        "target_area_id",
+    ),
+    (
+        "PUT",
+        "/areas/{bad}/levels/1/platform-permissions",
+        _PLATFORM_BODY,
+        "configurar_roles_y_permisos",
+        "area_id",
+    ),
+    ("GET", "/areas/{bad}/levels/1", None, "configurar_roles_y_permisos", "area_id"),
+]
+
+_BAD_IDS = [
+    pytest.param("not-a-uuid", id="word"),
+    pytest.param("123", id="integer"),
+    pytest.param("3f2504e0-4f89-11d3-9a0c-0305e82c330", id="one-char-short"),
+]
+
+
+def _route_id(route: tuple[str, str, dict[str, Any] | None, str, str]) -> str:
+    return f"{route[0]} {route[1]} [{route[4]}]"
+
+
+@pytest.mark.parametrize("bad_id", _BAD_IDS)
+@pytest.mark.parametrize("route", _ID_ROUTES, ids=_route_id)
+def test_area_routes_malformed_id_returns_422_without_touching_the_database(
+    route: tuple[str, str, dict[str, Any] | None, str, str], bad_id: str
+) -> None:
+    """spec api-endpoints §los-ids-de-ruta-de-areas-y-roles-son-uuid-en-el-borde.
+
+    Typed as ``str``, a malformed id reached ``WHERE id = :id`` against a
+    ``uuid`` column and Postgres raised ``DataError`` -- a 500. The sessionmaker
+    fails if opened: a 422 produced by SQL, or any route still typed ``str``,
+    would be a 500 here, not a 422.
+    """
+    from mobeats_kb.api.dependencies import get_drive_port, get_queue_port, get_sessionmaker
+
+    method, path, body, permission, param = route
+    _override(admin_permissions=(permission,))
+    try:
+        must_not_open = MagicMock(side_effect=AssertionError("the route opened a session"))
+        app.dependency_overrides[get_sessionmaker] = lambda: must_not_open
+        # `PUT .../link` also resolves the Drive and queue ports; they are
+        # dependencies, so they resolve before path validation even though the
+        # handler never runs. Neither may be used.
+        drive = AsyncMock()
+        queue = AsyncMock()
+        app.dependency_overrides[get_drive_port] = lambda: drive
+        app.dependency_overrides[get_queue_port] = lambda: queue
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.request(method, path.format(bad=bad_id), json=body, headers=_BEARER)
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+        assert param in resp.json()["detail"], f"el 422 MUST nombrar {param}: {resp.text}"
+        must_not_open.assert_not_called()
+        assert drive.mock_calls == [] and queue.mock_calls == []
+    finally:
+        _cleanup()
+
+
+@pytest.mark.parametrize("route", _ID_ROUTES, ids=_route_id)
+def test_area_routes_malformed_id_without_permission_returns_403(
+    route: tuple[str, str, dict[str, Any] | None, str, str],
+) -> None:
+    """The authorization dependency runs BEFORE path validation: a caller without
+    the permission learns nothing from the shape of the id (403, never 422).
+
+    The caller IS Admin and holds an unrelated key, so the 403 comes from the
+    missing permission and not from the subject disjunction.
+    """
+    method, path, body, _permission, _param = route
+    _override(admin_permissions=("crear_editar_desactivar_usuarios",))
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.request(method, path.format(bad="not-a-uuid"), json=body, headers=_BEARER)
+        assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
+    finally:
+        _cleanup()
+
+
+def test_matrix_sensitivity_code_matches_the_matrix_map() -> None:
+    """The ``Literal`` the routes validate against and the map they index are one set.
+
+    A code added to the map but not to the ``Literal`` would be rejected with
+    422; one added to the ``Literal`` only would be a ``KeyError`` (500).
+    """
+    from typing import get_args
+
+    from mobeats_kb.domain.value_objects.access import (
+        SENSITIVITY_BY_MATRIX_CODE,
+        MatrixSensitivityCode,
+    )
+
+    assert set(get_args(MatrixSensitivityCode)) == set(SENSITIVITY_BY_MATRIX_CODE)
+
+
+def test_no_area_or_roles_route_types_an_id_path_param_as_str() -> None:
+    """Structural guard: every ``*_id`` path param of these two routers is ``uuid.UUID``.
+
+    The parametrized test above only covers the routes it lists; a NEW route
+    added with ``area_id: str`` would not be in that list. This one walks the
+    real routing table, so it catches it.
+    """
+    from fastapi.routing import APIRoute
+
+    modules = {"mobeats_kb.api.routers.areas", "mobeats_kb.api.routers.roles_permissions"}
+    checked: list[str] = []
+    offenders: list[str] = []
+    for route in app.routes:
+        if not isinstance(route, APIRoute) or route.endpoint.__module__ not in modules:
+            continue
+        for field in route.dependant.path_params:
+            if not field.name.endswith("_id"):
+                continue
+            checked.append(f"{route.path}:{field.name}")
+            if field.field_info.annotation is not uuid.UUID:
+                offenders.append(f"{sorted(route.methods)} {route.path}:{field.name}")
+    assert offenders == [], f"id path params still typed as non-UUID: {offenders}"
+    # Guard against a vacuous pass (the walk found nothing to check).
+    assert len(checked) >= 13, checked
+
+
+# ---------------------------------------------------------------------------
+# lote-chico-rutas-y-errores, U2/U3 — an IntegrityError at INSERT is mapped by
+# SQLSTATE and constraint NAME, never wholesale
+# ---------------------------------------------------------------------------
+
+
+class _FakeDbError(Exception):
+    """Stands in for asyncpg's error: carries ``sqlstate`` and ``constraint_name``."""
+
+    def __init__(self, sqlstate: str, constraint_name: str | None) -> None:
+        super().__init__(f"{sqlstate} on {constraint_name}")
+        self.sqlstate = sqlstate
+        self.constraint_name = constraint_name
+
+
+class _InsertFailingConnection(_SpyConnection):
+    """Serves the SELECTs from the queue, then raises on the first INSERT."""
+
+    def __init__(self, results: list[list[Any]], error: BaseException) -> None:
+        super().__init__(results)
+        self._error = error
+
+    async def execute(self, statement: Any, parameters: Any = None) -> _FakeResult:
+        if str(statement).lstrip().upper().startswith("INSERT"):
+            self.executions.append((str(statement), parameters))
+            raise self._error
+        return await super().execute(statement, parameters)
+
+
+def _integrity_error(sqlstate: str, constraint: str | None) -> Any:
+    from sqlalchemy.exc import IntegrityError
+
+    return IntegrityError("INSERT ...", {}, _FakeDbError(sqlstate, constraint))
+
+
+_LEVEL_ROW = _Row(id=str(uuid.uuid4()), area_id=_AREA_TECH)
+_TARGET_ROW = _Row(id=_AREA_MKT, name="Marketing")
+
+#: (label, method, path, body, the SELECT rows served before the INSERT, the
+#: foreign keys whose violation means "a referenced row vanished").
+_GRANT_WRITES: list[tuple[str, str, str, dict[str, Any], list[list[Any]], tuple[str, ...]]] = [
+    (
+        "level-content-access",
+        "PUT",
+        f"/areas/{_AREA_TECH}/levels/1/content-access/{_AREA_MKT}/P",
+        {"granted": True},
+        [[_LEVEL_ROW], [_TARGET_ROW]],
+        (
+            "level_area_access_area_id_org_id_fkey",
+            "level_area_access_subject_level_id_org_id_fkey",
+        ),
+    ),
+    (
+        "admin-content-access",
+        "PUT",
+        f"/admin/content-access/{_AREA_MKT}/P",
+        {"granted": True},
+        [[_TARGET_ROW]],
+        ("level_area_access_area_id_org_id_fkey",),
+    ),
+    (
+        "level-platform-permissions",
+        "PUT",
+        f"/areas/{_AREA_TECH}/levels/1/platform-permissions",
+        _PLATFORM_BODY,
+        [[_LEVEL_ROW]],
+        ("platform_permission_grants_subject_level_id_org_id_fkey",),
+    ),
+]
+
+
+def _send_with_failing_insert(
+    write: tuple[str, str, str, dict[str, Any], list[list[Any]], tuple[str, ...]],
+    error: BaseException,
+    permission: str = "configurar_roles_y_permisos",
+) -> Any:
+    from mobeats_kb.api.dependencies import get_sessionmaker
+
+    _label, method, path, body, rows, _constraints = write
+    _override(admin_permissions=(permission,))
+    spy = _InsertFailingConnection(rows, error)
+    app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+    client = TestClient(app, raise_server_exceptions=False)
+    return client.request(method, path, json=body, headers=_BEARER)
+
+
+def _grant_write_ids(write: tuple[Any, ...]) -> str:
+    return str(write[0])
+
+
+@pytest.mark.parametrize("write", _GRANT_WRITES, ids=_grant_write_ids)
+def test_put_grant_maps_a_vanished_reference_to_404(write: tuple[Any, ...]) -> None:
+    """spec api-endpoints §una-escritura-de-grants-en-carrera-con-el-borrado-del-area-es-404.
+
+    Every allowlisted foreign key of the route is exercised, so dropping one
+    name from the allowlist turns its row red.
+    """
+    try:
+        for constraint in write[5]:
+            resp = _send_with_failing_insert(write, _integrity_error("23503", constraint))
+            assert resp.status_code == 404, f"{constraint}: {resp.status_code} {resp.text}"
+            assert _PROBLEM_CT in resp.headers.get("content-type", "")
+            assert "fkey" not in resp.text, "the constraint name never reaches the client"
+    finally:
+        _cleanup()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(("23505", "level_area_access_level_uq"), id="unique-violation"),
+        pytest.param(("23503", "some_other_table_fkey"), id="unlisted-foreign-key"),
+        pytest.param(("23503", None), id="foreign-key-without-a-name"),
+        pytest.param(("23514", "level_area_access_subject_shape"), id="check-violation"),
+    ],
+)
+@pytest.mark.parametrize("write", _GRANT_WRITES, ids=_grant_write_ids)
+def test_put_content_access_reraises_a_non_foreign_key_integrity_error(
+    write: tuple[Any, ...], error: tuple[str, str | None]
+) -> None:
+    """Only a vanished reference is a 404. Anything else stays a legitimate 500:
+    a blanket ``except IntegrityError`` would dress an unforeseen defect up as
+    "not found" -- the same lie ``create_subarea`` told with its 409.
+
+    The name covers the platform-permissions write too: same helper, same rule.
+    """
+    try:
+        resp = _send_with_failing_insert(write, _integrity_error(*error))
+        assert resp.status_code == 500, f"{error}: {resp.status_code} {resp.text}"
+    finally:
+        _cleanup()
+
+
+_CREATE_SUBAREA: tuple[str, str, str, dict[str, Any], list[list[Any]], tuple[str, ...]] = (
+    "create-subarea",
+    "POST",
+    f"/areas/{_AREA_TECH}/subareas",
+    {"name": "Nueva"},
+    [[_Row(id=_AREA_TECH, name="Tecnologia")]],
+    ("subareas_area_id_org_id_fkey",),
+)
+
+
+def test_create_subarea_duplicate_name_is_409() -> None:
+    """spec api-endpoints §subareas-crud-sin-impacto-de-acceso: 23505 is the name clash."""
+    try:
+        resp = _send_with_failing_insert(
+            _CREATE_SUBAREA,
+            _integrity_error("23505", "subareas_org_id_area_id_name_key"),
+            permission="crear_editar_subareas",
+        )
+        assert resp.status_code == 409, resp.text
+    finally:
+        _cleanup()
+
+
+def test_create_subarea_racing_an_area_delete_is_404_not_409() -> None:
+    """The Area vanished between the SELECT and the INSERT: that is not a name
+    clash, and a 409 "a subarea with this name already exists" would send the
+    Admin looking for a duplicate that does not exist."""
+    try:
+        resp = _send_with_failing_insert(
+            _CREATE_SUBAREA,
+            _integrity_error("23503", "subareas_area_id_org_id_fkey"),
+            permission="crear_editar_subareas",
+        )
+        assert resp.status_code == 404, resp.text
+    finally:
+        _cleanup()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(("23503", "subareas_org_id_fkey"), id="unlisted-foreign-key"),
+        pytest.param(("23514", "some_check"), id="check-violation"),
+    ],
+)
+def test_create_subarea_reraises_any_other_integrity_error(error: tuple[str, str]) -> None:
+    try:
+        resp = _send_with_failing_insert(
+            _CREATE_SUBAREA, _integrity_error(*error), permission="crear_editar_subareas"
+        )
+        assert resp.status_code == 500, resp.text
+    finally:
+        _cleanup()

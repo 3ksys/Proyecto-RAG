@@ -775,7 +775,9 @@ def test_delete_areas_makes_a_concurrent_writer_wait_for_its_row_locks(
     Both sides run as ``mobeats_app`` under RLS. Removing the ``FOR UPDATE``
     MUST turn this red: the writer would not wait.
     """
-    from mobeats_kb.api.routers.areas import _sqlstate
+    from mobeats_kb.infrastructure.persistence.postgres.integrity_errors import (
+        sqlstate as _sqlstate,
+    )
 
     client = make_client(_PERMISSIONS)
     area = _create_area(client, f"En Carrera {outcome}")
@@ -841,3 +843,219 @@ def test_delete_areas_makes_a_concurrent_writer_wait_for_its_row_locks(
         _assert_blocked(resp, "documentos", owner_engine, area)
         assert writer_error is None, writer_error
         assert assigned == 1
+
+
+# ---------------------------------------------------------------------------
+# lote-chico-rutas-y-errores, U2/U3 — a write that references the Area while
+# DELETE /areas holds its row locks ends in 404, never 500 (nor a lying 409)
+# ---------------------------------------------------------------------------
+
+_CONFIGURE_ROLES = "configurar_roles_y_permisos"
+_RACE_PERMISSIONS = (*_PERMISSIONS, _CONFIGURE_ROLES, _ws._MANAGE_SUBAREAS)
+
+
+async def _saw_a_lock_wait(write_owner_url: str, statement_prefix: str) -> bool:
+    """Poll until a backend running ``statement_prefix...`` is WAITING on a lock.
+
+    ``AUTOCOMMIT`` for the same reason as ``_race_a_level_assignment``: inside a
+    transaction ``pg_stat_activity`` is snapshotted once and the poll would
+    keep reading a stale state.
+    """
+    monitor = create_async_engine(
+        write_owner_url, poolclass=sa.pool.NullPool, isolation_level="AUTOCOMMIT"
+    )
+    try:
+        async with monitor.connect() as watch:
+            for _ in range(200):  # ~10 s
+                waiting = (
+                    await watch.execute(
+                        sa.text(
+                            "SELECT COUNT(*) FROM pg_stat_activity "
+                            "WHERE wait_event_type = 'Lock' AND query LIKE :prefix"
+                        ),
+                        {"prefix": f"{statement_prefix}%"},
+                    )
+                ).scalar_one()
+                if waiting:
+                    return True
+                await asyncio.sleep(0.05)
+    finally:
+        await monitor.dispose()
+    return False
+
+
+def _race_a_write_against_the_delete(
+    client: Any,
+    *,
+    area_id: str,
+    write_owner_url: str,
+    method: str,
+    path: str,
+    body: dict[str, Any],
+    statement_prefix: str,
+) -> tuple[Any, Any, bool]:
+    """Pause ``DELETE /areas/{area_id}`` holding its row locks, send the write,
+    see it WAIT on those locks at its INSERT (its reads are plain MVCC reads, so
+    it gets that far), then let the DELETE commit.
+
+    Returns ``(delete_response, write_response, write_waited)``. Without the
+    observed wait the test would not prove the race it names: the write could
+    have simply run before or after the delete.
+    """
+    paused = threading.Event()
+    release = threading.Event()
+
+    def _pause_after_the_last_lock(
+        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
+    ) -> None:
+        del conn, cursor, parameters, context, executemany
+        if _is_last_row_lock(statement):
+            paused.set()
+            release.wait(timeout=30)
+
+    deletes: list[Any] = []
+    writes: list[Any] = []
+    delete = threading.Thread(
+        target=lambda: deletes.append(client.delete(f"/areas/{area_id}", headers=_BEARER))
+    )
+    write = threading.Thread(
+        target=lambda: writes.append(client.request(method, path, json=body, headers=_BEARER))
+    )
+    sa.event.listen(sa.engine.Engine, "after_cursor_execute", _pause_after_the_last_lock)
+    try:
+        delete.start()
+        assert paused.wait(timeout=30), "setup: the DELETE never reached its last row lock"
+        write.start()
+        waited = asyncio.run(_saw_a_lock_wait(write_owner_url, statement_prefix))
+    finally:
+        release.set()
+        delete.join(timeout=60)
+        write.join(timeout=60)
+        sa.event.remove(sa.engine.Engine, "after_cursor_execute", _pause_after_the_last_lock)
+
+    assert deletes and writes, "a request never finished"
+    return deletes[0], writes[0], waited
+
+
+def _assert_the_write_lost_the_race(
+    delete_resp: Any, write_resp: Any, waited: bool, owner_engine: AsyncEngine, area_id: str
+) -> None:
+    assert waited, "the write MUST have waited on the DELETE's row locks (else no race)"
+    assert delete_resp.status_code == 204, delete_resp.text
+    assert write_resp.status_code == 404, f"{write_resp.status_code}: {write_resp.text}"
+    assert write_resp.headers["content-type"].startswith("application/problem+json")
+    assert "fkey" not in write_resp.text, "the constraint name never reaches the client"
+    assert _count(owner_engine, "SELECT COUNT(*) FROM areas WHERE id = :a", {"a": area_id}) == 0
+
+
+@pytest.mark.parametrize("side", ["target", "subject"])
+def test_put_level_content_access_racing_an_area_delete_returns_404_not_500(
+    make_client: Any, owner_engine: AsyncEngine, write_owner_url: str, side: str
+) -> None:
+    """spec api-endpoints §una-escritura-de-grants-en-carrera-con-el-borrado-del-area-es-404.
+
+    ``target``: the deleted Area is the grant's TARGET
+    (``level_area_access_area_id_org_id_fkey``). ``subject``: the deleted Area
+    owns the Level that is the grant's SUBJECT
+    (``level_area_access_subject_level_id_org_id_fkey``). Both names are the
+    ones Postgres assigned, and only a real database proves that.
+    """
+    client = make_client(_RACE_PERMISSIONS)
+    doomed = _create_area(client, f"Borrada En Carrera {side}")
+    other = _create_area(client, f"Sobrevive {side}")
+    subject, target = (other, doomed) if side == "target" else (doomed, other)
+
+    delete_resp, write_resp, waited = _race_a_write_against_the_delete(
+        client,
+        area_id=doomed["id"],
+        write_owner_url=write_owner_url,
+        method="PUT",
+        path=f"/areas/{subject['id']}/levels/1/content-access/{target['id']}/P",
+        body={"granted": True},
+        statement_prefix="INSERT INTO level_area_access",
+    )
+
+    _assert_the_write_lost_the_race(delete_resp, write_resp, waited, owner_engine, doomed["id"])
+
+
+def test_put_admin_content_access_racing_an_area_delete_returns_404_not_500(
+    make_client: Any, owner_engine: AsyncEngine, write_owner_url: str
+) -> None:
+    """Same race, Admin subject. The seeded Admin grant is revoked first: with
+    it present the INSERT's ``ON CONFLICT DO NOTHING`` would skip the foreign
+    key check and there would be no race to observe."""
+    client = make_client(_RACE_PERMISSIONS)
+    doomed = _create_area(client, "Borrada En Carrera Admin")
+    revoke = client.put(
+        f"/admin/content-access/{doomed['id']}/P", json={"granted": False}, headers=_BEARER
+    )
+    assert revoke.status_code == 200, f"setup: {revoke.text}"
+
+    delete_resp, write_resp, waited = _race_a_write_against_the_delete(
+        client,
+        area_id=doomed["id"],
+        write_owner_url=write_owner_url,
+        method="PUT",
+        path=f"/admin/content-access/{doomed['id']}/P",
+        body={"granted": True},
+        statement_prefix="INSERT INTO level_area_access",
+    )
+
+    _assert_the_write_lost_the_race(delete_resp, write_resp, waited, owner_engine, doomed["id"])
+
+
+def test_put_level_platform_permissions_racing_an_area_delete_returns_404_not_500(
+    make_client: Any, owner_engine: AsyncEngine, write_owner_url: str
+) -> None:
+    """Sibling write, ``platform_permission_grants_subject_level_id_org_id_fkey``.
+    One key is disabled first so the racing PUT really INSERTs (the other four
+    rows exist and ``ON CONFLICT DO NOTHING`` would skip their check)."""
+    client = make_client(_RACE_PERMISSIONS)
+    doomed = _create_area(client, "Borrada En Carrera Plataforma")
+    keys = (
+        "crear_proyectos",
+        "compartir_conversaciones",
+        "gestionar_fuentes_propias",
+        "marcar_no_relevante",
+        "ver_consumo",
+    )
+    setup = client.put(
+        f"/areas/{doomed['id']}/levels/1/platform-permissions",
+        json={**dict.fromkeys(keys, True), "crear_proyectos": False},
+        headers=_BEARER,
+    )
+    assert setup.status_code == 200, f"setup: {setup.text}"
+
+    delete_resp, write_resp, waited = _race_a_write_against_the_delete(
+        client,
+        area_id=doomed["id"],
+        write_owner_url=write_owner_url,
+        method="PUT",
+        path=f"/areas/{doomed['id']}/levels/1/platform-permissions",
+        body=dict.fromkeys(keys, True),
+        statement_prefix="INSERT INTO platform_permission_grants",
+    )
+
+    _assert_the_write_lost_the_race(delete_resp, write_resp, waited, owner_engine, doomed["id"])
+
+
+def test_create_subarea_racing_an_area_delete_returns_404_not_409(
+    make_client: Any, owner_engine: AsyncEngine, write_owner_url: str
+) -> None:
+    """spec api-endpoints §subareas-crud-sin-impacto-de-acceso. Before this change
+    the blanket ``except IntegrityError`` answered 409 "a subarea with this name
+    already exists" for ``subareas_area_id_org_id_fkey``: a lie."""
+    client = make_client(_RACE_PERMISSIONS)
+    doomed = _create_area(client, "Borrada En Carrera Subarea")
+
+    delete_resp, write_resp, waited = _race_a_write_against_the_delete(
+        client,
+        area_id=doomed["id"],
+        write_owner_url=write_owner_url,
+        method="POST",
+        path=f"/areas/{doomed['id']}/subareas",
+        body={"name": "Nueva"},
+        statement_prefix="INSERT INTO subareas",
+    )
+
+    _assert_the_write_lost_the_race(delete_resp, write_resp, waited, owner_engine, doomed["id"])

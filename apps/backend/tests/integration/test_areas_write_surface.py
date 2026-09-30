@@ -59,10 +59,14 @@ from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.drive_port import (
     ChangePage,
     DriveAccessDenied,
+    DriveCredentialError,
     DriveError,
     DriveFile,
+    DriveLinkNotParseable,
+    DriveNotFound,
     DrivePort,
     DriveTarget,
+    DriveUnavailable,
     FilePage,
 )
 from mobeats_kb.ports.identity_port import AccessProfile, ResolvedIdentity
@@ -1288,6 +1292,9 @@ def test_put_folder_link_invalid_sensitivity_returns_422(make_client: Any) -> No
     assert drive.resolve_link_calls == [], (
         "una sensitivity fuera de P/R/C MUST cortar antes de gastar una llamada a Drive"
     )
+    # Validacion del borde (`Literal`), no un `HTTPException(422)` cuyo detail el
+    # handler enmascara como "HTTP Error": el Admin sabe que campo esta mal.
+    assert "sensitivity" in resp.json()["detail"], resp.text
 
 
 def test_put_folder_link_calls_drive_to_validate_the_link(make_client: Any) -> None:
@@ -2043,7 +2050,7 @@ def test_get_area_detail_unknown_area_returns_404(make_client: Any) -> None:
 # cadena que ningun test ejercita entera es la otra:
 #
 #     HTTP 404/403/5xx  ->  HttpDriveAdapter._translate  ->  DriveError tipado
-#                       ->  _DRIVE_ERROR_RESPONSES        ->  422 / 503
+#                       ->  _DRIVE_REJECTION_CODES        ->  422 / 503
 #                       ->  la fila de `collections`
 #
 # Un doble del port no puede cubrirla porque empieza despues del primer paso.
@@ -2122,7 +2129,7 @@ def test_put_folder_link_over_http_leaves_no_linked_row_when_drive_answers_404(
 def test_put_folder_link_over_http_answers_503_and_leaves_no_row_when_drive_is_down(
     make_client: Any, owner_engine: AsyncEngine, httpx_mock: Any
 ) -> None:
-    """Un 5xx es INDETERMINADO: 503, nunca 422 (``_DRIVE_ERROR_RESPONSES``).
+    """Un 5xx es INDETERMINADO: 503, nunca 422 (``_DRIVE_REJECTION_CODES``).
 
     La distincion solo es observable extremo a extremo: el adapter la produce
     (``_translate``: 429 y >=500 -> ``DriveUnavailable``) y el router la
@@ -2153,21 +2160,21 @@ def test_put_folder_link_over_http_answers_503_and_leaves_no_row_when_drive_is_d
     # LO QUE ESTE TEST **NO** PUEDE AFIRMAR, y conviene decirlo donde se lee.
     #
     # Mutando la rama 5xx de `_translate` (ronda 5 de la tarea 4.5) este endpoint
-    # SIGUE contestando 503: `_drive_error_response` cae a 503 tambien para un
+    # SIGUE contestando 503: `_drive_rejection_code` cae a 503 tambien para un
     # `DriveError` que nadie clasifico, asi que el status no distingue "5xx bien
     # clasificado" de "error desconocido atrapado por el respaldo". Quien mata
     # esa mutacion es `tests/unit/test_drive_adapter.py`
     # (`..._translates_http_status_into_a_typed_domain_error[503-DriveUnavailable]`).
     #
-    # El texto tampoco sirve de testigo: `_http_exception_handler` NUNCA reenvia
-    # el `detail` de una `HTTPException` —lo reemplaza por una tabla blanca por
-    # status— y ni 422 ni 503 figuran en esa tabla, asi que los CINCO mensajes de
-    # `_DRIVE_ERROR_RESPONSES` llegan al Admin como `"HTTP Error"`. Es deliberado
-    # (no filtrar internals) y esta reportado como hallazgo 63, no se arregla aca.
+    # El motivo SI es observable desde lote-chico-rutas-y-errores (hallazgo 63):
+    # el rechazo viaja como `DriveLinkRejectedError` con su `type` y un `code`
+    # cerrado, por un handler propio que no pasa por `_http_exception_handler`
+    # (el que enmascaraba el detail como "HTTP Error"). Lo fija
+    # `test_put_folder_link_drive_rejection_carries_type_and_code`.
     #
-    # Lo que si es observable y es un MUST: la respuesta NO lleva diagnostico
-    # crudo de Drive.
+    # Y sigue siendo un MUST: la respuesta NO lleva diagnostico crudo de Drive.
     body = resp.json()
+    assert body["code"] == "unavailable", body
     assert "Backend Error" not in resp.text, (
         "el diagnostico crudo de Drive nunca viaja al cliente (design §RBAC)"
     )
@@ -2180,6 +2187,50 @@ def test_put_folder_link_over_http_answers_503_and_leaves_no_row_when_drive_is_d
     assert row.drive_link is None
     assert row.drive_id is None and row.drive_folder_id is None
     assert row.drive_sync_state is None
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_status", "expected_code"),
+    [
+        pytest.param(DriveLinkNotParseable("raw: no id"), 422, "not_parseable", id="not_parseable"),
+        pytest.param(DriveNotFound("raw: 404 File not found"), 422, "not_found", id="not_found"),
+        pytest.param(DriveAccessDenied("raw: 403 forbidden"), 422, "access_denied", id="denied"),
+        pytest.param(
+            DriveCredentialError("raw: WIF token exchange failed"),
+            503,
+            "credential_error",
+            id="credential_error",
+        ),
+        pytest.param(DriveUnavailable("raw: 503 Backend Error"), 503, "unavailable", id="down"),
+    ],
+)
+def test_put_folder_link_drive_rejection_carries_type_and_code(
+    make_client: Any, error: DriveError, expected_status: int, expected_code: str
+) -> None:
+    """spec api-endpoints §put-carpetas-vincula-o-cambia-el-link-de-drive,
+    Scenario: el rechazo de Drive lleva un type propio y un code cerrado.
+
+    Before this change the five reasons arrived as ``"HTTP Error"`` (hallazgo
+    63) and the modal could only say "HTTP 422". The ``code`` is what the
+    frontend translates; the raw Drive text still never travels.
+    """
+    client = make_client(
+        (_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT), drive=_FakeDrivePort(error=error)
+    )
+    area = client.post("/areas", json={"name": f"Rechazo {expected_code}"}, headers=_BEARER).json()
+
+    resp = client.put(
+        f"/areas/{area['id']}/folders/R/link",
+        json={"drive_link": "https://drive.google.com/drive/folders/rechazada"},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == expected_status, resp.text
+    assert resp.headers["content-type"].startswith("application/problem+json")
+    body = resp.json()
+    assert body["type"] == "https://mobeats.io/problems/drive-link-rejected", body
+    assert body["code"] == expected_code, body
+    assert "raw:" not in resp.text, "el diagnostico crudo de Drive nunca viaja al cliente"
 
 
 # ---------------------------------------------------------------------------
@@ -2265,6 +2316,46 @@ def test_linking_a_drive_folder_already_linked_elsewhere_is_a_conflict_not_a_500
     assert restringido["linked"] is False, "el rollback deja la fila como estaba, sin vincular"
     row = _read_folder_row(owner_engine, restringido["id"])
     assert row.drive_folder_id is None and row.drive_sync_state is None
+
+
+def test_duplicate_drive_folder_conflict_names_the_area_and_sensitivity_where_it_is_linked(
+    make_client: Any,
+) -> None:
+    """vincular-carpeta-mensaje-de-duplicado: el 409 dice DONDE ya esta vinculada.
+
+    Antes el 409 viajaba como ``HTTPException`` y el handler global le enmascaraba
+    el ``detail`` a ``"Conflict."`` con ``type="about:blank"``: el cliente no podia
+    distinguirlo de cualquier otro conflicto y el modal decia "Intenta de nuevo",
+    que es falso — reintentar nunca funciona.
+
+    DOS AREAS DISTINTAS Y DOS SENSIBILIDADES DISTINTAS, a proposito: con la misma
+    Area (el test de arriba), devolver el Area PROPIA en vez de la que ya tiene el
+    vinculo pasaria en verde. Aca el vinculo existente esta en ``Ventas`` /
+    Confidencial y el intento es sobre ``Compras`` / Restringido.
+    """
+    client = make_client((_MANAGE_AREAS, _LINK_DRIVE_FOLDERS, _ASSIGN_SUBJECT))
+    ventas = client.post("/areas", json={"name": "Ventas"}, headers=_BEARER).json()
+    compras = client.post("/areas", json={"name": "Compras"}, headers=_BEARER).json()
+    link = "https://drive.google.com/drive/folders/la-compartida"
+
+    first = client.put(
+        f"/areas/{ventas['id']}/folders/C/link", json={"drive_link": link}, headers=_BEARER
+    )
+    assert first.status_code == 200, f"setup failed: {first.text}"
+
+    second = client.put(
+        f"/areas/{compras['id']}/folders/R/link", json={"drive_link": link}, headers=_BEARER
+    )
+
+    assert second.status_code == 409, f"Expected 409, got {second.status_code}: {second.text}"
+    assert second.headers["content-type"].startswith("application/problem+json")
+    body = second.json()
+    assert body["type"] == "https://mobeats.io/problems/drive-folder-already-linked", body
+    assert body["linked_area_name"] == "Ventas", body
+    assert body["linked_sensitivity"] == "confidencial", body
+    assert body["detail"] == (
+        "That Drive folder is already linked to another folder of this organization."
+    ), body
 
 
 def test_relinking_invalidates_the_cached_attribution_of_both_folders(

@@ -899,6 +899,16 @@ eventos escritos. Por la misma razón, el encabezado **MUST NOT** renderizar un 
 relleno (`—`) cuando no hay colección: un guión donde va un nombre se lee como "esta colección no
 tiene nombre".
 
+**Mientras la página carga, o si falla, la tabla MUST NOT afirmar que no hay eventos.** Sin
+`placeholderData` —la regla de arriba lo prohíbe— toda clave nueva (una selección, una tecla del
+filtro por archivo, una página) arranca sin datos. La tabla MUST recibir el estado de la consulta
+(`loading`, `error` o `ready`) y, sin filas, MUST mostrar una fila de carga (`Cargando…`, con el
+`Spinner`) en `loading` y una fila que no afirma nada sobre los datos en `error` —el fallo ya lo
+anuncia la pantalla—. "No hay eventos de sincronización para mostrar" MUST aparecer sólo en `ready`.
+Las filas que ya se tienen MUST seguir visibles en cualquier estado (un refetch fallido conserva sus
+datos). (Previously: con `events = data?.events ?? []`, la tabla decía "No hay eventos" durante toda
+carga y también debajo del aviso de fallo.)
+
 **Un cambio de selección hecho por el usuario MUST vaciar la pila de cursores**, igual que el filtro
 de archivo, el tamaño de página y el bucket sin colección: la página "más recientes" de otra
 selección no es la anterior de ésta. **La razón ya no es de corrección**: con el orden total global
@@ -976,6 +986,28 @@ porque un cursor tomado sobre una secuencia apuntaba a una posición que en otra
 - **WHEN** se piden las dos
 - **THEN** la URL y la clave de caché son iguales, y la URL repite `collection_id` por cada id
 - _Verificación vitest:_ `test_use_drive_sync_events_keys_the_same_set_the_same_way_in_any_order` y `test_use_drive_sync_events_requests_the_multi_collection_keyset_page` — **EXISTENTE** (el segundo reemplaza a test_use_drive_sync_events_requests_the_collection_scoped_keyset_page, sin backticks a propósito: nombre RETIRADO que ningún spec cita)
+
+#### Scenario: mientras la página carga no se afirma que no hay eventos
+
+- **GIVEN** una selección pedible y una respuesta de `GET /drive-sync-events` que todavía no llegó
+- **WHEN** se renderiza la pantalla
+- **THEN** la tabla muestra la fila `drive-sync-events-loading-row` con "Cargando…"
+- **AND** el texto "No hay eventos de sincronización para mostrar" **no** aparece
+- _Verificación vitest:_ `test_drive_sync_log_does_not_claim_there_are_no_events_while_the_page_loads`
+  (`drive-sync-log-page.test.tsx`) y
+  `test_drive_sync_events_table_renders_a_loading_row_instead_of_the_empty_state_while_loading`
+  (`DriveSyncEventsTable.test.tsx`)
+
+#### Scenario: si la página falla no se afirma que no hay eventos
+
+- **GIVEN** una selección pedible y un `GET /drive-sync-events` que falla después de los reintentos
+- **WHEN** se renderiza la pantalla
+- **THEN** se anuncia "No se pudo leer la bitácora de sincronización" y la tabla muestra la fila
+  `drive-sync-events-error-row`
+- **AND** el texto "No hay eventos de sincronización para mostrar" **no** aparece
+- _Verificación vitest:_ `test_drive_sync_log_does_not_claim_there_are_no_events_when_the_page_fails`
+  (`drive-sync-log-page.test.tsx`), `test_drive_sync_events_table_makes_no_empty_claim_when_the_page_failed`
+  y `test_drive_sync_events_table_keeps_rows_it_already_has_whatever_the_status` (`DriveSyncEventsTable.test.tsx`)
 
 ### Requirement: ningun-control-de-la-bitacora-dispara-una-peticion-sin-coleccion
 

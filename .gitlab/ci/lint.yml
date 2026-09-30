@@ -51,6 +51,9 @@ lint:frontend:
     - npm install --no-audit --no-fund
     - npm run lint
     - npm run typecheck
+    # Los specs de Playwright quedan fuera del tsconfig raiz y `playwright test` solo
+    # transpila: sin este paso un import roto en tests/e2e no lo ve ningun gate.
+    - npm run typecheck:e2e
   rules:
     # dev/main (integración: son merge commits donde rules:changes es flaky) → SIEMPRE corre el gate.
     - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "main"'

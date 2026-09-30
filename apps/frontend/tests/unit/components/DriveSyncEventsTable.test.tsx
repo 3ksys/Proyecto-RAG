@@ -26,6 +26,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { DriveSyncEventsTable } from "@/components/molecules/DriveSyncEventsTable";
+import type { DriveSyncEventsStatus } from "@/components/molecules/DriveSyncEventsTable";
 import { EVENT_COPY } from "@/lib/driveSyncEventCopy";
 import type { DriveSyncEvent } from "@/types/api";
 
@@ -52,7 +53,8 @@ const NOOP = () => {};
 function renderTable(
   events: DriveSyncEvent[],
   onFileFilterChange = NOOP,
-  collectionNames: Record<string, string> = { "col-1": "Tienda Nube" }
+  collectionNames: Record<string, string> = { "col-1": "Tienda Nube" },
+  status: DriveSyncEventsStatus = "ready"
 ) {
   return render(
     <DriveSyncEventsTable
@@ -60,9 +62,51 @@ function renderTable(
       collectionNames={collectionNames}
       fileFilter=""
       onFileFilterChange={onFileFilterChange}
+      status={status}
     />
   );
 }
+
+// ---------------------------------------------------------------------------
+// lote-chico-rutas-y-errores U4 — "no hay eventos" es una afirmacion sobre los
+// datos, y solo se puede hacer cuando los datos LLEGARON
+// ---------------------------------------------------------------------------
+
+const EMPTY_CLAIM = /No hay eventos de sincronización para mostrar/i;
+
+describe("DriveSyncEventsTable — the empty claim needs data", () => {
+  it("test_drive_sync_events_table_renders_a_loading_row_instead_of_the_empty_state_while_loading", () => {
+    renderTable([], NOOP, undefined, "loading");
+
+    const row = screen.getByTestId("drive-sync-events-loading-row");
+    expect(row).toHaveTextContent("Cargando…");
+    expect(within(row).getByRole("status")).toBeInTheDocument();
+    expect(screen.queryByText(EMPTY_CLAIM)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("drive-sync-events-empty-row")).not.toBeInTheDocument();
+  });
+
+  it("test_drive_sync_events_table_makes_no_empty_claim_when_the_page_failed", () => {
+    renderTable([], NOOP, undefined, "error");
+
+    expect(screen.getByTestId("drive-sync-events-error-row")).toBeInTheDocument();
+    expect(screen.queryByText(EMPTY_CLAIM)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("drive-sync-events-loading-row")).not.toBeInTheDocument();
+  });
+
+  it("test_drive_sync_events_table_claims_empty_only_when_ready", () => {
+    renderTable([], NOOP, undefined, "ready");
+
+    expect(screen.getByTestId("drive-sync-events-empty-row")).toHaveTextContent(EMPTY_CLAIM);
+    expect(screen.queryByTestId("drive-sync-events-loading-row")).not.toBeInTheDocument();
+  });
+
+  it("test_drive_sync_events_table_keeps_rows_it_already_has_whatever_the_status", () => {
+    // A failed background refetch keeps its data (TanStack): hiding rows the
+    // user is reading would be a second kind of lie.
+    renderTable([buildEvent()], NOOP, undefined, "error");
+    expect(screen.getAllByTestId("drive-sync-event-row")).toHaveLength(1);
+  });
+});
 
 // ---------------------------------------------------------------------------
 // 6.5 — las dos filas, en orden cronológico descendente

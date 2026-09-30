@@ -381,6 +381,9 @@ def test_put_content_access_invalid_sensitivity_returns_422(make_client: Any) ->
         headers=_BEARER,
     )
     assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+    # Edge validation (a `Literal` path param), not an `HTTPException(422)` whose
+    # detail the handler masks as "HTTP Error": the client learns which field.
+    assert "sensitivity" in resp.json()["detail"], resp.text
 
 
 # ---------------------------------------------------------------------------

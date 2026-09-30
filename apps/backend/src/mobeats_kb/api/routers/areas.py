@@ -97,6 +97,7 @@ from mobeats_kb.api.schemas.areas import (
     CreateAreaRequest,
     CreateAreaResponse,
     CreateSubareaRequest,
+    DriveFolderAlreadyLinkedProblem,
     ListAreasResponse,
     PatchAreaRequest,
     PatchAreaResponse,
@@ -115,14 +116,27 @@ from mobeats_kb.application.services.area_deletion import (
     AreaInUseError,
     reason_for_violated_constraint,
 )
+from mobeats_kb.application.services.drive_folder_link import DriveFolderAlreadyLinkedError
+from mobeats_kb.application.services.drive_link_rejection import (
+    DriveLinkRejectedCode,
+    DriveLinkRejectedError,
+)
 from mobeats_kb.application.use_cases.verify_drive_link import VerifyDriveLinkUseCase
 from mobeats_kb.domain.value_objects.access import (
     PLATFORM_PERMISSION_KEYS,
     SENSITIVITY_BY_MATRIX_CODE,
+    MatrixSensitivityCode,
     Sensitivity,
 )
 from mobeats_kb.infrastructure.persistence.postgres.drive_sync_repository import (
     INVALIDATE_FOLDER_SUBTREE_SQL,
+)
+from mobeats_kb.infrastructure.persistence.postgres.integrity_errors import (
+    FOREIGN_KEY_VIOLATION,
+    UNIQUE_VIOLATION,
+    is_foreign_key_violation_of,
+    sqlstate,
+    violated_constraint,
 )
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
@@ -476,60 +490,31 @@ _DRIVE_SYNC_STATE_PENDING = "pendiente"
 #: disfraza de conflicto de negocio.
 _DRIVE_FOLDER_UNIQUE_INDEX = "ux_collections_drive_folder"
 
-#: RISK-004 hecho mensaje. El Admin necesita saber QUE hacer, y lo unico que
-#: puede hacer es desvincular la otra carpeta primero — por eso el detalle lo
-#: dice en vez de limitarse a rechazar. NO nombra cual es la otra carpeta:
-#: podria pertenecer a un Area que este llamante no tiene permiso de ver.
-_DUPLICATE_DRIVE_FOLDER_DETAIL = (
-    "That Drive folder is already linked to another folder of this organization. "
-    "Unlink it there first."
+#: DONDE ya esta vinculada la carpeta de Drive (vincular-carpeta-mensaje-de-
+#: duplicado). Corre en una transaccion NUEVA despues del rollback, bajo el mismo
+#: GUC de tenant: el indice es por `(org_id, drive_folder_id)`, asi que RLS deja
+#: ver exactamente la fila que lo violo. `c.id <> :id` excluye la propia por si
+#: una carrera la dejo con ese mismo `drive_folder_id`.
+#:
+#: Nombrar el Area NO es una fuga: la ruta exige `vincular_carpetas_drive`, un
+#: permiso de administracion de la org, y ese llamante ya ve todas las Areas y
+#: sus carpetas por `GET /areas` y `GET /areas/{area_id}`. (Este comentario decia
+#: lo contrario, "podria pertenecer a un Area que este llamante no tiene permiso
+#: de ver"; no se sostiene para un permiso de alcance organizacion.)
+_SELECT_DRIVE_FOLDER_OWNER_SQL = text(
+    "SELECT a.name AS area_name, c.sensitivity AS sensitivity "
+    "FROM collections AS c JOIN areas AS a ON a.id = c.area_id "
+    "WHERE c.drive_folder_id = :drive_folder_id AND c.id <> :id "
+    "LIMIT 1"
 )
 
 
-def _violated_constraint(exc: IntegrityError) -> str | None:
-    """El nombre de la restriccion que se violo, o None.
-
-    SE CAMINA LA CADENA DE CAUSAS, y no es defensa decorativa: SQLAlchemy envuelve
-    el error de asyncpg en su propio ``IntegrityError`` de DBAPI, asi que
-    ``exc.orig`` NO es el ``UniqueViolationError`` y no tiene ``constraint_name``
-    — el dato vive un nivel mas abajo. Leerlo directo de ``exc.orig`` devuelve
-    None siempre y la rama que lo consulta queda muerta en silencio (medido: la
-    primera version de esta correccion respondia 500).
-
-    Por el NOMBRE y no por el texto del mensaje: el nombre es un identificador que
-    este repo controla y que una migracion puede renombrar a la vista; el mensaje
-    es prosa de Postgres, traducible y versionada.
-    """
-    cause: BaseException | None = exc.orig
-    while cause is not None:
-        name = getattr(cause, "constraint_name", None)
-        if name:
-            return str(name)
-        cause = cause.__cause__
-    return None
-
-
-#: SQLSTATE de una violacion de FK. Es la unica clase de `IntegrityError` que el
-#: borrado de un Area traduce a 409; cualquier otra sigue siendo un 500.
-_FOREIGN_KEY_VIOLATION = "23503"
-
-
-def _sqlstate(exc: IntegrityError) -> str | None:
-    """El SQLSTATE del error, caminando la cadena de causas.
-
-    Misma razon que ``_violated_constraint``: el dato vive en el error de
-    asyncpg (``sqlstate``) o en el adaptador de SQLAlchemy (``pgcode``), un
-    nivel por debajo de ``exc.orig`` segun la version, asi que se busca en toda
-    la cadena en vez de suponer donde esta.
-    """
-    cause: BaseException | None = exc.orig
-    while cause is not None:
-        for attribute in ("sqlstate", "pgcode"):
-            value = getattr(cause, attribute, None)
-            if value:
-                return str(value)
-        cause = cause.__cause__
-    return None
+#: La FK de ``subareas`` hacia ``areas`` (nombre asignado por Postgres,
+#: ``b5c6d7e8f9a0``). Su violacion en ``POST /areas/{area_id}/subareas`` es un
+#: ``DELETE /areas`` que gano la carrera entre el SELECT y el INSERT: el Area ya
+#: no existe, asi que es 404 y no el 409 de "nombre repetido". La fija
+#: ``test_create_subarea_racing_an_area_delete_returns_404_not_409``.
+_SUBAREA_AREA_FOREIGN_KEYS = frozenset({"subareas_area_id_org_id_fkey"})
 
 
 #: Nombre de la funcion arq que el clúster F registra en `worker_settings.py`.
@@ -537,35 +522,33 @@ def _sqlstate(exc: IntegrityError) -> str | None:
 #: lados o el job se encola a una cola que nadie consume -- y arq no avisa.
 _INITIAL_SYNC_TASK = "initial_sync"
 
-#: Traduccion TIPO -> HTTP. La distincion no es cosmetica y por eso no colapsa a
-#: un solo codigo:
-#:
-#: - 422 = "el link que mandaste no sirve". El cliente puede arreglarlo.
-#: - 503 = "nosotros no pudimos averiguarlo". El cliente NO puede arreglarlo, y
-#:   decirle 422 lo mandaria a revisar un link que probablemente este perfecto.
+#: Traduccion TIPO -> ``code`` del rechazo. El status (422 si el cliente puede
+#: arreglarlo, 503 si nosotros no pudimos averiguarlo) lo deriva el handler de
+#: ``DriveLinkRejectedError`` a partir del ``code``, asi que la distincion vive
+#: en un solo lugar (``CLIENT_FIXABLE_CODES``).
 #:
 #: `DriveUnavailable` es INDETERMINADO (5xx/timeout/cuota): un indeterminado
 #: reportado como "link invalido" es una afirmacion que no tenemos.
-_DRIVE_ERROR_RESPONSES: dict[type[DriveError], tuple[int, str]] = {
-    DriveLinkNotParseable: (422, "El link no es un link de carpeta de Google Drive."),
-    DriveNotFound: (422, "La carpeta no existe o no es visible para la cuenta de servicio."),
-    DriveAccessDenied: (422, "La cuenta de servicio no tiene acceso de lectura a esa carpeta."),
-    DriveCredentialError: (503, "No se pudo verificar el link: la credencial de Drive falló."),
-    DriveUnavailable: (503, "No se pudo verificar el link: Drive no respondió. Reintentá."),
+_DRIVE_REJECTION_CODES: dict[type[DriveError], DriveLinkRejectedCode] = {
+    DriveLinkNotParseable: DriveLinkRejectedCode.NOT_PARSEABLE,
+    DriveNotFound: DriveLinkRejectedCode.NOT_FOUND,
+    DriveAccessDenied: DriveLinkRejectedCode.ACCESS_DENIED,
+    DriveCredentialError: DriveLinkRejectedCode.CREDENTIAL_ERROR,
+    DriveUnavailable: DriveLinkRejectedCode.UNAVAILABLE,
 }
 
 
-def _drive_error_response(exc: DriveError) -> tuple[int, str]:
-    """Return ``(status, detail)`` for a Drive failure, fail-CLOSED by default.
+def _drive_rejection_code(exc: DriveError) -> DriveLinkRejectedCode:
+    """Return the rejection ``code`` for a Drive failure, fail-CLOSED by default.
 
     Lookup is by EXACT type, never by ``isinstance``: ninguna de las hojas de la
     taxonomia hereda de otra hoja, asi que una cadena de ``isinstance`` solo
     podria introducir el error que los tipos existen para impedir (tragarse un
-    403 dentro de un ``except DriveNotFound``). Un tipo desconocido cae en 503,
-    no en 422: afirmar "tu link esta mal" sobre una causa que no reconocemos
-    seria inventar un diagnostico.
+    403 dentro de un ``except DriveNotFound``). Un tipo desconocido cae en
+    ``unavailable`` (503), no en un 422: afirmar "tu link esta mal" sobre una
+    causa que no reconocemos seria inventar un diagnostico.
     """
-    return _DRIVE_ERROR_RESPONSES.get(type(exc), (503, "No se pudo verificar el link de Drive."))
+    return _DRIVE_REJECTION_CODES.get(type(exc), DriveLinkRejectedCode.UNAVAILABLE)
 
 
 # A-FE.7 — GET /areas/{area_id} (api-endpoints §get-detalle-de-area).
@@ -693,7 +676,7 @@ async def create_area(
     },
 )
 async def rename_area(
-    area_id: str,
+    area_id: uuid.UUID,
     body: PatchAreaRequest,
     claims: Claims = Depends(require_org(_MANAGE_AREAS)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
@@ -704,15 +687,15 @@ async def rename_area(
             conn = await session.connection()
             await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-            existing = (await conn.execute(_SELECT_AREA_SQL, {"id": area_id})).first()
+            existing = (await conn.execute(_SELECT_AREA_SQL, {"id": str(area_id)})).first()
             if existing is None:
                 raise HTTPException(404, detail="No such area.")
 
-            await conn.execute(_UPDATE_AREA_NAME_SQL, {"id": area_id, "name": body.name})
+            await conn.execute(_UPDATE_AREA_NAME_SQL, {"id": str(area_id), "name": body.name})
     except IntegrityError as exc:
         raise HTTPException(409, detail=_DUPLICATE_AREA_NAME_DETAIL) from exc
 
-    return PatchAreaResponse(id=area_id, name=body.name)
+    return PatchAreaResponse(id=str(area_id), name=body.name)
 
 
 @router.patch(
@@ -732,7 +715,7 @@ async def rename_area(
     },
 )
 async def patch_level_alias(
-    area_id: str,
+    area_id: uuid.UUID,
     level_number: int,
     body: PatchLevelAliasRequest,
     claims: Claims = Depends(require_org(_MANAGE_AREAS)),
@@ -760,7 +743,7 @@ async def patch_level_alias(
 
         existing = (
             await conn.execute(
-                _SELECT_LEVEL_SQL, {"area_id": area_id, "level_number": level_number}
+                _SELECT_LEVEL_SQL, {"area_id": str(area_id), "level_number": level_number}
             )
         ).first()
         if existing is None:
@@ -768,7 +751,7 @@ async def patch_level_alias(
 
         await conn.execute(
             _UPDATE_LEVEL_ALIAS_SQL,
-            {"area_id": area_id, "level_number": level_number, "alias": body.alias},
+            {"area_id": str(area_id), "level_number": level_number, "alias": body.alias},
         )
 
     return PatchLevelAliasResponse(id=str(existing.id), level_number=level_number, alias=body.alias)
@@ -830,9 +813,10 @@ async def delete_area(
 
     ``area_id`` es ``uuid.UUID`` en la firma para que un id mal formado sea un
     422 en el borde y no un ``DataError`` (500) contra la columna ``uuid``; hacia
-    SQL viaja como texto canonico (mismo arreglo que ``users.py``). Las demas
-    rutas ``/areas/{area_id}`` y ``/subareas/{subarea_id}`` siguen en ``str``:
-    deuda declarada, fuera de este cambio.
+    SQL viaja como texto canonico (mismo arreglo que ``users.py``). Todas las
+    demas rutas de este router y de ``roles_permissions.py`` siguen la misma
+    regla (lote-chico-rutas-y-errores); la fija
+    ``test_no_area_or_roles_route_types_an_id_path_param_as_str``.
     """
     try:
         async with sm() as session, session.begin():
@@ -858,9 +842,9 @@ async def delete_area(
             await conn.execute(_DELETE_AREA_FOLDERS_SQL, params)
             await conn.execute(_DELETE_AREA_SQL, params)
     except IntegrityError as exc:
-        if _sqlstate(exc) != _FOREIGN_KEY_VIOLATION:
+        if sqlstate(exc) != FOREIGN_KEY_VIOLATION:
             raise  # not a link: a legitimate 500, unchanged
-        constraint = _violated_constraint(exc)
+        constraint = violated_constraint(exc)
         # Server-side only: the constraint name never reaches the client.
         logger.warning(
             "delete_area: foreign key %s blocked the delete of an area the evaluation "
@@ -883,7 +867,7 @@ async def delete_area(
     },
 )
 async def create_subarea(
-    area_id: str,
+    area_id: uuid.UUID,
     body: CreateSubareaRequest,
     claims: Claims = Depends(require_org(_MANAGE_SUBAREAS)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
@@ -895,7 +879,7 @@ async def create_subarea(
             conn = await session.connection()
             await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-            area = (await conn.execute(_SELECT_AREA_SQL, {"id": area_id})).first()
+            area = (await conn.execute(_SELECT_AREA_SQL, {"id": str(area_id)})).first()
             if area is None:
                 raise HTTPException(404, detail="No such area.")
 
@@ -904,14 +888,22 @@ async def create_subarea(
                 {
                     "id": subarea_id,
                     "org_id": claims.org_id,
-                    "area_id": area_id,
+                    "area_id": str(area_id),
                     "name": body.name,
                 },
             )
     except IntegrityError as exc:
-        raise HTTPException(409, detail=_DUPLICATE_SUBAREA_NAME_DETAIL) from exc
+        # Por SQLSTATE y nombre, nunca en bloque: el `except IntegrityError` a
+        # secas de antes contestaba 409 "nombre repetido" tambien cuando el Area
+        # habia sido borrada en el medio (23503), y cualquier otra violacion
+        # imprevista se disfrazaba igual de conflicto de negocio.
+        if sqlstate(exc) == UNIQUE_VIOLATION:
+            raise HTTPException(409, detail=_DUPLICATE_SUBAREA_NAME_DETAIL) from exc
+        if is_foreign_key_violation_of(exc, _SUBAREA_AREA_FOREIGN_KEYS):
+            raise HTTPException(404, detail="No such area.") from exc
+        raise
 
-    return SubareaWriteOut(id=subarea_id, area_id=area_id, name=body.name)
+    return SubareaWriteOut(id=subarea_id, area_id=str(area_id), name=body.name)
 
 
 @router.patch(
@@ -926,7 +918,7 @@ async def create_subarea(
     },
 )
 async def rename_subarea(
-    subarea_id: str,
+    subarea_id: uuid.UUID,
     body: PatchSubareaRequest,
     claims: Claims = Depends(require_org(_MANAGE_SUBAREAS)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
@@ -937,15 +929,16 @@ async def rename_subarea(
             conn = await session.connection()
             await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-            existing = (await conn.execute(_SELECT_SUBAREA_SQL, {"id": subarea_id})).first()
+            params = {"id": str(subarea_id)}
+            existing = (await conn.execute(_SELECT_SUBAREA_SQL, params)).first()
             if existing is None:
                 raise HTTPException(404, detail="No such subarea.")
 
-            await conn.execute(_UPDATE_SUBAREA_NAME_SQL, {"id": subarea_id, "name": body.name})
+            await conn.execute(_UPDATE_SUBAREA_NAME_SQL, {**params, "name": body.name})
     except IntegrityError as exc:
         raise HTTPException(409, detail=_DUPLICATE_SUBAREA_NAME_DETAIL) from exc
 
-    return SubareaWriteOut(id=subarea_id, area_id=str(existing.area_id), name=body.name)
+    return SubareaWriteOut(id=str(subarea_id), area_id=str(existing.area_id), name=body.name)
 
 
 @router.delete(
@@ -959,7 +952,7 @@ async def rename_subarea(
     },
 )
 async def delete_subarea(
-    subarea_id: str,
+    subarea_id: uuid.UUID,
     claims: Claims = Depends(require_org(_MANAGE_SUBAREAS)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> None:
@@ -975,12 +968,13 @@ async def delete_subarea(
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-        existing = (await conn.execute(_SELECT_SUBAREA_SQL, {"id": subarea_id})).first()
+        params = {"id": str(subarea_id)}
+        existing = (await conn.execute(_SELECT_SUBAREA_SQL, params)).first()
         if existing is None:
             raise HTTPException(404, detail="No such subarea.")
 
-        await conn.execute(_CLEAR_USER_SUBAREA_REFERENCE_SQL, {"id": subarea_id})
-        await conn.execute(_DELETE_SUBAREA_SQL, {"id": subarea_id})
+        await conn.execute(_CLEAR_USER_SUBAREA_REFERENCE_SQL, params)
+        await conn.execute(_DELETE_SUBAREA_SQL, params)
 
 
 @router.put(
@@ -991,6 +985,10 @@ async def delete_subarea(
     responses={
         **_AUTH_RESPONSES,
         404: {"model": ProblemDetail, "description": "No such area/folder for this organization"},
+        409: {
+            "model": DriveFolderAlreadyLinkedProblem,
+            "description": "That Drive folder is already linked to another folder of the org",
+        },
         422: {
             "model": ProblemDetail,
             "description": "sensitivity outside P/R/C, or a link Drive refused",
@@ -1002,8 +1000,8 @@ async def delete_subarea(
     },
 )
 async def put_folder_link(
-    area_id: str,
-    sensitivity: str,
+    area_id: uuid.UUID,
+    sensitivity: MatrixSensitivityCode,
     body: PutFolderLinkRequest,
     claims: Claims = Depends(require_org(_LINK_DRIVE_FOLDERS)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
@@ -1044,9 +1042,10 @@ async def put_folder_link(
     MUST poder invocarse sin restriccion sobre una carpeta ya vinculada, para
     CAMBIAR el link (UC-A2): no hay ninguna verificacion de estado previo.
     """
-    sensitivity_enum = SENSITIVITY_BY_MATRIX_CODE.get(sensitivity)
-    if sensitivity_enum is None:
-        raise HTTPException(422, detail="sensitivity must be one of P, R, C")
+    # `sensitivity` es `Literal["P", "R", "C"]`: una fuera de ese conjunto es 422
+    # de la validacion del borde, que corre ANTES de este cuerpo y por lo tanto
+    # antes de cualquier llamada a Drive (el orden que la spec exige).
+    sensitivity_enum = SENSITIVITY_BY_MATRIX_CODE[sensitivity]
 
     # --- Paso 1: 404 ANTES de gastar una llamada a Drive --------------------- #
     # Esta lectura es una transaccion propia y corta, y se cierra antes del
@@ -1059,7 +1058,7 @@ async def put_folder_link(
         folder = (
             await conn.execute(
                 _SELECT_FOLDER_SQL,
-                {"area_id": area_id, "sensitivity": sensitivity_enum.value},
+                {"area_id": str(area_id), "sensitivity": sensitivity_enum.value},
             )
         ).first()
     if folder is None:
@@ -1070,10 +1069,10 @@ async def put_folder_link(
     try:
         target = await verify.execute(body.drive_link)
     except DriveError as exc:
-        status_code, detail = _drive_error_response(exc)
         # El diagnostico crudo de Drive NUNCA viaja al cliente (design §RBAC /
         # `api-endpoints`: la respuesta no expone diagnostico ni configuracion
-        # de la credencial). Va al log, donde lo lee quien opera.
+        # de la credencial). Va al log, donde lo lee quien opera; al cliente
+        # solo le llega el `code` cerrado.
         logger.warning(
             "put_folder_link_verification_failed: area_id=%s sensitivity=%s cause=%s: %s",
             area_id,
@@ -1081,7 +1080,7 @@ async def put_folder_link(
             type(exc).__name__,
             exc,
         )
-        raise HTTPException(status_code, detail=detail) from exc
+        raise DriveLinkRejectedError(_drive_rejection_code(exc)) from exc
 
     # --- Paso 3: link e identidad, en una sola sentencia --------------------- #
     try:
@@ -1137,9 +1136,27 @@ async def put_folder_link(
         #
         # El rollback ya deshizo el UPDATE y las invalidaciones: el estado
         # anterior queda intacto, que es lo correcto — no se vinculo nada.
-        if _violated_constraint(exc) != _DRIVE_FOLDER_UNIQUE_INDEX:
+        if violated_constraint(exc) != _DRIVE_FOLDER_UNIQUE_INDEX:
             raise
-        raise HTTPException(409, detail=_DUPLICATE_DRIVE_FOLDER_DETAIL) from exc
+        # La violacion exige un `drive_folder_id` no nulo, o sea `target` resuelto.
+        folder_id = target.folder_id if target is not None else None
+        owner = None
+        if folder_id is not None:
+            async with sm() as session, session.begin():
+                conn = await session.connection()
+                await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+                owner = (
+                    await conn.execute(
+                        _SELECT_DRIVE_FOLDER_OWNER_SQL,
+                        {"drive_folder_id": folder_id, "id": folder.id},
+                    )
+                ).first()
+        # Sin fila es la carrera: el conflicto fue real pero ya no se puede ubicar,
+        # y el 409 viaja sin los dos miembros de extension.
+        raise DriveFolderAlreadyLinkedError(
+            area_name=owner.area_name if owner is not None else None,
+            sensitivity=owner.sensitivity if owner is not None else None,
+        ) from exc
 
     # --- Paso 4: el atajo. Perderlo NO pierde el vinculo --------------------- #
     # Gateado por DRIVE_SYNC_ENABLED (D25): el flag apaga los DOS disparadores,
@@ -1172,7 +1189,7 @@ async def put_folder_link(
 
     return PutFolderLinkResponse(
         id=str(folder.id),
-        area_id=area_id,
+        area_id=str(area_id),
         sensitivity=sensitivity_enum.value,
         drive_link=body.drive_link,
     )
@@ -1189,7 +1206,7 @@ async def put_folder_link(
     },
 )
 async def get_area_detail(
-    area_id: str,
+    area_id: uuid.UUID,
     claims: Claims = Depends(require_org(_MANAGE_AREAS)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> AreaDetailResponse:
@@ -1215,14 +1232,13 @@ async def get_area_detail(
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
-        area = (await conn.execute(_SELECT_AREA_SQL, {"id": area_id})).first()
+        area = (await conn.execute(_SELECT_AREA_SQL, {"id": str(area_id)})).first()
         if area is None:
             raise HTTPException(404, detail="No such area.")
 
-        folder_rows = (await conn.execute(_SELECT_AREA_FOLDERS_SQL, {"area_id": area_id})).all()
-        subarea_rows = (
-            await conn.execute(_SELECT_SUBAREAS_FOR_AREA_SQL, {"area_id": area_id})
-        ).all()
+        params = {"area_id": str(area_id)}
+        folder_rows = (await conn.execute(_SELECT_AREA_FOLDERS_SQL, params)).all()
+        subarea_rows = (await conn.execute(_SELECT_SUBAREAS_FOR_AREA_SQL, params)).all()
 
     folders_by_sensitivity = {str(row.sensitivity): row for row in folder_rows}
     folders = [

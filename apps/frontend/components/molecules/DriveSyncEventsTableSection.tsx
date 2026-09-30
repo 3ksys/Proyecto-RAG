@@ -31,12 +31,15 @@
 
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { DriveSyncEventsTable } from "@/components/molecules/DriveSyncEventsTable";
+import type { DriveSyncEventsStatus } from "@/components/molecules/DriveSyncEventsTable";
 import { DRIVE_SYNC_EVENTS_PAGE_SIZE_OPTIONS } from "@/lib/api/useDriveSyncEvents";
 import type { DriveSyncEvent } from "@/types/api";
 
 export interface DriveSyncEventsTableSectionProps {
   /** La página tal cual la devolvió el servidor. */
   events: DriveSyncEvent[];
+  /** Si la página llegó; ver `DriveSyncEventsStatus`. */
+  status: DriveSyncEventsStatus;
   /** Nombre por id de colección; ver `DriveSyncEventsTable`. */
   collectionNames: Record<string, string>;
   fileFilter: string;
@@ -62,6 +65,7 @@ const PAGER_BUTTON_CLASSES =
 
 export function DriveSyncEventsTableSection({
   events,
+  status,
   collectionNames,
   fileFilter,
   onFileFilterChange,
@@ -103,6 +107,7 @@ export function DriveSyncEventsTableSection({
       </div>
       <DriveSyncEventsTable
         events={events}
+        status={status}
         collectionNames={collectionNames}
         fileFilter={fileFilter}
         onFileFilterChange={onFileFilterChange}

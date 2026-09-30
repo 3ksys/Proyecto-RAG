@@ -21,6 +21,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { DriveSyncEventsTableSection } from "@/components/molecules/DriveSyncEventsTableSection";
+import type { DriveSyncEventsStatus } from "@/components/molecules/DriveSyncEventsTable";
 import type { DriveSyncEvent } from "@/types/api";
 
 function buildEvent(overrides: Partial<DriveSyncEvent> = {}): DriveSyncEvent {
@@ -50,6 +51,7 @@ interface Overrides {
   onPageSizeChange?: (size: number) => void;
   unattributed?: boolean;
   onUnattributedChange?: (value: boolean) => void;
+  status?: DriveSyncEventsStatus;
 }
 
 function renderSection(overrides: Overrides = {}) {
@@ -67,9 +69,20 @@ function renderSection(overrides: Overrides = {}) {
       onNewerPage={overrides.onNewerPage ?? (() => {})}
       unattributed={overrides.unattributed ?? false}
       onUnattributedChange={overrides.onUnattributedChange ?? (() => {})}
+      status={overrides.status ?? "ready"}
     />
   );
 }
+
+describe("DriveSyncEventsTableSection — status reaches the table", () => {
+  it("test_drive_sync_events_section_passes_the_loading_status_to_the_table", () => {
+    renderSection({ events: [], status: "loading" });
+    expect(screen.getByTestId("drive-sync-events-loading-row")).toBeInTheDocument();
+    expect(
+      screen.queryByText(/No hay eventos de sincronización para mostrar/i)
+    ).not.toBeInTheDocument();
+  });
+});
 
 describe("DriveSyncEventsTableSection — paginación keyset", () => {
   it("test_drive_sync_log_pager_never_shows_an_invented_total", () => {
@@ -110,6 +123,7 @@ describe("DriveSyncEventsTableSection — paginación keyset", () => {
         onNewerPage={onNewerPage}
         unattributed={false}
         onUnattributedChange={() => {}}
+        status="ready"
       />
     );
     await userEvent.click(screen.getByRole("button", { name: /más recientes/i }));

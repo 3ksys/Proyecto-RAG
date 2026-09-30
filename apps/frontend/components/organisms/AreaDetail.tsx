@@ -100,12 +100,12 @@ export function AreaDetail({ areaId }: AreaDetailProps) {
     }
   }
 
+  // El rechazo viaja INTACTO (RELIABILITY-001): el texto lo arma el modal con
+  // `driveLinkErrorMessage`, que lee `problem.type`, `problem.code` y la marca
+  // `timeout`. Envolverlo en un `Error` nuevo tiraba los tres, así que ningún
+  // mapeo era alcanzable y un timeout se anunciaba como fallo.
   async function handleLinkFolder(input: { areaId: string; sensitivity: string; driveLink: string }) {
-    try {
-      await linkFolderMutation.mutateAsync(input);
-    } catch {
-      throw new Error("No se pudo vincular la carpeta. Intentá de nuevo.");
-    }
+    await linkFolderMutation.mutateAsync(input);
   }
 
   function openDeleteDialog() {

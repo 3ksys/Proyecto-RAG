@@ -433,6 +433,43 @@ function headerBlock(): HTMLElement {
 }
 
 describe("drive-sync-log - el selector propio y los estados honestos", () => {
+  // lote-chico-rutas-y-errores U4. Sin `placeholderData` (el spec lo prohibe:
+  // pintaria los eventos de la seleccion anterior), cada clave nueva —una
+  // seleccion, una tecla del filtro, una pagina— arranca sin datos, y la tabla
+  // decia "No hay eventos" mientras la respuesta estaba en camino.
+  it("test_drive_sync_log_does_not_claim_there_are_no_events_while_the_page_loads", async () => {
+    mockApiClient.mockReturnValue(new Promise(() => {}));
+
+    render(<DriveSyncLogPage />);
+
+    expect(await screen.findByTestId("drive-sync-events-loading-row")).toBeInTheDocument();
+    expect(mockApiClient).toHaveBeenCalled();
+    expect(
+      screen.queryByText(/No hay eventos de sincronización para mostrar/i)
+    ).not.toBeInTheDocument();
+  });
+
+  it("test_drive_sync_log_does_not_claim_there_are_no_events_when_the_page_fails", async () => {
+    vi.useFakeTimers();
+    try {
+      mockApiClient.mockRejectedValue(new Error("HTTP 500: boom"));
+
+      render(<DriveSyncLogPage />);
+      // Past TanStack's default retries (1 s + 2 s + 4 s), so the query IS in error.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+
+      expect(screen.getByText(/No se pudo leer la bitácora de sincronización/i)).toBeInTheDocument();
+      expect(screen.getByTestId("drive-sync-events-error-row")).toBeInTheDocument();
+      expect(
+        screen.queryByText(/No hay eventos de sincronización para mostrar/i)
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("test_drive_sync_log_without_a_collection_asks_for_one_instead_of_claiming_there_are_no_events", async () => {
     rememberSelection([]);
 
@@ -670,7 +707,13 @@ const SHARED_SELECTOR_PAGES = [
 
 /** El aviso de descarte: `role="status"`, nunca `alert`. */
 function dropNotice(): HTMLElement | null {
-  return screen.queryByRole("status");
+  // The events table's loading spinner is ALSO a `status` while the page loads
+  // (lote-chico-rutas-y-errores U4); the notice is the one outside it.
+  return (
+    screen
+      .queryAllByRole("status")
+      .find((el) => el.closest('[data-testid="drive-sync-events-loading-row"]') === null) ?? null
+  );
 }
 
 describe("drive-sync-log - solo colecciones con carpeta vinculada", () => {

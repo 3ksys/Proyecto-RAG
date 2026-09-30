@@ -247,6 +247,9 @@ function DriveSyncLogPageContent() {
 
   const events = query.data?.events ?? [];
   const nextCursor = query.data?.next_cursor ?? null;
+  // `[]` de arriba es "todavia no hay datos", no "no hay eventos": la tabla sólo
+  // puede afirmar lo segundo en `ready` (lote-chico-rutas-y-errores U4).
+  const eventsStatus = query.isLoading ? "loading" : query.isError ? "error" : "ready";
 
   /**
    * Un cursor tomado con otro filtro o con otro tamaño de página es la
@@ -464,6 +467,7 @@ function DriveSyncLogPageContent() {
       {selectionIsRequestable ? (
         <DriveSyncEventsTableSection
           events={events}
+          status={eventsStatus}
           collectionNames={collectionNames}
           fileFilter={fileFilter}
           onFileFilterChange={handleFileFilterChange}

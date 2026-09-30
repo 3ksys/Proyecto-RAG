@@ -44,6 +44,7 @@
 
 import { Table, TableHeader, TableBody, TableRow, TableHead } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import { Spinner } from "@/components/atoms/Spinner";
 import { EVENT_COPY } from "@/lib/driveSyncEventCopy";
 import type { DriveSyncEvent, DriveSyncEventSeverity } from "@/types/api";
 
@@ -158,9 +159,24 @@ function formatPayload(payload: Record<string, unknown>): string {
 // DriveSyncEventsTable
 // ---------------------------------------------------------------------------
 
+/**
+ * Qué se sabe de `events` (lote-chico-rutas-y-errores U4). "No hay eventos" es
+ * una afirmación sobre los DATOS: sólo se puede hacer en `ready`. Sin
+ * `placeholderData` —el spec lo prohíbe, pintaría la selección anterior— toda
+ * clave nueva (selección, tecla del filtro, página) arranca en `loading` sin
+ * datos, y antes eso se dibujaba como "no hay eventos".
+ */
+export type DriveSyncEventsStatus = "loading" | "error" | "ready";
+
 export interface DriveSyncEventsTableProps {
   /** La página que devolvió el servidor, en su orden. Este componente no reordena. */
   events: DriveSyncEvent[];
+  /**
+   * Si la página llegó. Con filas ya presentes se muestran igual en cualquier
+   * estado (un refetch fallido conserva sus datos); sin filas, `loading` y
+   * `error` reemplazan al estado vacío en vez de afirmarlo.
+   */
+  status: DriveSyncEventsStatus;
   /**
    * Nombre por id de colección, armado con TODO el conjunto resuelto y no sólo
    * con las vinculadas: una colección que se desvincula con la página abierta
@@ -178,6 +194,7 @@ export function DriveSyncEventsTable({
   collectionNames,
   fileFilter,
   onFileFilterChange,
+  status,
 }: DriveSyncEventsTableProps) {
   return (
     <div className="w-full overflow-hidden rounded-lg shadow-m3-1">
@@ -218,7 +235,30 @@ export function DriveSyncEventsTable({
           </TableRow>
         </TableHeader>
         <TableBody>
-          {events.length === 0 ? (
+          {events.length === 0 && status === "loading" ? (
+            <TableRow data-testid="drive-sync-events-loading-row">
+              <td colSpan={COLUMNS.length} className="p-8">
+                <div className="flex items-center justify-center gap-2">
+                  <Spinner label="Cargando eventos de sincronización..." />
+                  <span className="text-xs text-muted-foreground">Cargando…</span>
+                </div>
+              </td>
+            </TableRow>
+          ) : events.length === 0 && status === "error" ? (
+            /*
+              Sin `role="alert"`: la página ya anuncia el fallo encima de la
+              tabla. Esta fila sólo ocupa el lugar donde antes se afirmaba que
+              no había eventos.
+            */
+            <TableRow data-testid="drive-sync-events-error-row">
+              <td
+                colSpan={COLUMNS.length}
+                className="p-8 text-center text-sm text-muted-foreground"
+              >
+                No se pudieron cargar los eventos.
+              </td>
+            </TableRow>
+          ) : events.length === 0 ? (
             <TableRow data-testid="drive-sync-events-empty-row">
               <td
                 colSpan={COLUMNS.length}
