@@ -4,7 +4,6 @@
     "openspec/specs/areas-folders-levels/spec.md::test_area_folders_are_fixed_and_immutable",
     "openspec/specs/areas-folders-levels/spec.md::test_subarea_crud_does_not_change_resolved_access",
     "openspec/specs/areas-folders-levels/spec.md::test_subarea_does_not_filter_retrieval",
-    "openspec/specs/chat-query/spec.md::test_sidebar_history_labels_every_row_from_its_own_payload",
     "openspec/specs/chunking-bge-tokenizer/spec.md::test_b3_suite_passes_after_bge_token_counter_addition",
     "openspec/specs/embedding-port-ollama-adapter/spec.md::test_lint_imports_forbids_http_client_outside_adapter",
     "openspec/specs/frontend-design-system/spec.md::test_sidebar_never_marks_more_than_one_item_current_when_hrefs_collide",
