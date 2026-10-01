@@ -19,7 +19,9 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
+// rebrand-tekiio-ui B8: rows/cards below read their copy through next-intl.
+import { renderWithIntl as render } from "@/tests/unit/helpers/intl";
 import userEvent from "@testing-library/user-event";
 import { collectionStore } from "@/stores/collectionStore";
 import { ConversationListItemClient } from "@/components/molecules/ConversationListItemClient";

@@ -23,10 +23,21 @@
 import { readFileSync } from "fs";
 import { resolve } from "path";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render as rtlRender, screen } from "@testing-library/react";
 import React from "react";
 import { ROOT } from "@/tests/unit/helpers/tsxScan";
 import type { ConversationDetail } from "@/types/api";
+import { IntlProvider } from "@/tests/unit/helpers/intl";
+
+// rebrand-tekiio-ui B7: the route now mounts the "Área de consulta" selector (next-intl
+// copy) and navigates when it changes (useRouter), so both get a test double.
+function render(ui: React.ReactElement) {
+  return rtlRender(ui, { wrapper: IntlProvider });
+}
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
 
 vi.mock("@/lib/api/useQueryKnowledge");
 vi.mock("@/lib/auth/useAuth");

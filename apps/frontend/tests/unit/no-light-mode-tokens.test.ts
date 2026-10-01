@@ -7,14 +7,14 @@
  * modo claro en el archivo"). This design is dark-only by product decision; none of
  * those light tokens may ever be consumed.
  *
- * Discriminates by NAME, not by hex. `M3/sys/light/secondary-container` (#C7E1F1)
- * shares its exact hex with `Schemes/On Secondary Container`, the legitimate DARK
- * token this batch lands as `--on-secondary-container` (design.md Decision 2, row 1,
- * `tests/unit/tokens.test.ts`). A hex-only denylist would flag that legitimate landing
- * as an offense, so `#C7E1F1`/`#c7e1f1` is deliberately EXCLUDED from
- * `LIGHT_MODE_ONLY_HEXES` below. The two hexes that do NOT collide with any dark token
- * this repo ships (`#171C1E`, `#20B7C6`) stay denylisted as a second line of defense
- * alongside the name-literal check.
+ * Discriminates by NAME, not by hex. A light-theme hex can coincide with the hex of a
+ * legitimate DARK token: batch #2a hit exactly that with `M3/sys/light/secondary-container`
+ * (#C7E1F1), which then matched the shipped `--on-secondary-container`. `rebrand-tekiio-ui`
+ * retired that dark value (now #cae1dd), but the hazard is structural, not tied to one
+ * hex: a hex-only denylist would block legitimate work the next time a dark token lands on
+ * a light-theme hex. So the name literal is the criterion, and the denylist below only
+ * carries hexes that never collide with a dark token this repo ships (`#171C1E`,
+ * `#20B7C6`) as a second line of defense.
  *
  * Modeled on `no-hardcoded-colors.test.ts`: every "zero offenders" assertion is
  * anchored against a non-zero scanned-file/input count, so a scope regression (e.g.
@@ -29,8 +29,8 @@ const LIGHT_MODE_NAME_LITERAL = "M3/sys/light";
 
 /**
  * Hexes that are exclusively light-mode and never collide with a dark token this repo
- * ships. Deliberately EXCLUDES `#C7E1F1`/`#c7e1f1` — see the file header for why a
- * hex-only denylist cannot use that value.
+ * ships. A light-theme hex that DOES collide with a dark token must never be added here —
+ * see the file header for why a hex-only denylist cannot carry it.
  */
 const LIGHT_MODE_ONLY_HEXES = ["#171C1E", "#20B7C6"];
 
@@ -67,17 +67,19 @@ describe("no-light-mode-tokens — M3 dark-only guard (design.md Decision 1)", (
     expect(offenders).toEqual([]);
   });
 
-  it("test_guard_does_not_flag_dark_token_sharing_a_light_theme_hex: the hex denylist excludes #C7E1F1 (shared with the legitimate --on-secondary-container this batch lands) while still catching the two non-colliding light-only hexes", () => {
-    // The denylist itself never carries the colliding hex, in either case.
-    expect(LIGHT_MODE_ONLY_HEXES).not.toContain("#C7E1F1");
-    expect(LIGHT_MODE_ONLY_HEXES).not.toContain("#c7e1f1");
+  it("test_guard_does_not_flag_dark_token_sharing_a_light_theme_hex: a dark token whose hex coincides with a light-theme variable's hex is not flagged, while the two non-colliding light-only hexes are still caught", () => {
+    // Fixture, not a value of the tree: a hypothetical dark token that landed on the same
+    // hex as some `M3/sys/light/...` variable. The guard must judge it by name, not by hex.
+    const COLLIDING_HEX_FIXTURE = "#5E7A8C";
+    const fixtureDeclaration = `--fixture-dark-token: 203 20% 46%; /* ${COLLIDING_HEX_FIXTURE} */`;
 
-    // The legitimate dark token this batch lands (design.md Decision 2, row 1) is never
-    // flagged, in either hex case.
-    expect(containsDeniedLightHex("Schemes/On Secondary Container #c7e1f1")).toBe(false);
-    expect(
-      containsDeniedLightHex("--on-secondary-container: 203 60% 86%; /* #C7E1F1 */")
-    ).toBe(false);
+    // The colliding hex is never in the denylist, in either case...
+    expect(LIGHT_MODE_ONLY_HEXES.map((hex) => hex.toLowerCase())).not.toContain(
+      COLLIDING_HEX_FIXTURE.toLowerCase()
+    );
+    // ...so the dark token declaring it is not flagged, in either case.
+    expect(containsDeniedLightHex(fixtureDeclaration)).toBe(false);
+    expect(containsDeniedLightHex(fixtureDeclaration.toLowerCase())).toBe(false);
 
     // The two non-colliding light-only hexes ARE caught, in either case.
     expect(containsDeniedLightHex("M3/sys/light/on-surface #171C1E")).toBe(true);

@@ -85,6 +85,23 @@ import { SourcesDrawer } from "@/components/organisms/SourcesDrawer";
 import { AnswerFeedbackControls } from "@/components/molecules/AnswerFeedbackControls";
 import { deriveQueryPhase } from "@/lib/chat/queryPhase";
 import type { ConversationTurn, QueryResponse, QuerySource, QueryUsage } from "@/types/api";
+import type { ChatScope } from "@/lib/chat/scopeSelection";
+
+/**
+ * What the chat routes' "Área de consulta" control needs from the panel (rebrand-tekiio-ui
+ * B7): the scope the NEXT question will actually carry — the URL's for a detached new
+ * chat, the persisted row's for an existing conversation — and whether it may change.
+ * The panel exposes state only; the page owns the control and the navigation, because
+ * this panel knows no route shapes.
+ */
+export interface ChatScopeControlState {
+  scope: ChatScope;
+  isPending: boolean;
+  /** An active conversation is attached (resumed, routed, or adopted from a reply). */
+  hasConversation: boolean;
+  /** False while an existing conversation's own scope is still loading. */
+  isScopeResolved: boolean;
+}
 
 // ---------------------------------------------------------------------------
 // Follow-up prompts — captured design copy (reference/figma-context.md,
@@ -111,7 +128,7 @@ const FOLLOW_UP_PROMPTS = [
  */
 function UserQuestionBubble({ children }: { children: React.ReactNode }) {
   return (
-    <div className="self-end max-w-xl rounded-2xl bg-accent px-4 py-2 text-sm text-accent-foreground">
+    <div className="self-end max-w-xl rounded-m3-xl bg-secondary px-5 py-2.5 text-body-lg text-on-secondary-container">
       {children}
     </div>
   );
@@ -295,6 +312,11 @@ interface ChatPanelProps {
    * one-time act tied to activating the bar, not a persisted per-turn value.
    */
   attachProjectId?: string | null;
+  /**
+   * Renders the routes' top row (rebrand-tekiio-ui B7) from the panel's scope state —
+   * see `ChatScopeControlState`. Optional: the panel renders no row without it.
+   */
+  renderScopeControl?: (state: ChatScopeControlState) => React.ReactNode;
 }
 
 export function ChatPanel({
@@ -304,6 +326,7 @@ export function ChatPanel({
   scopeKind = "general",
   areaId = null,
   attachProjectId = null,
+  renderScopeControl,
 }: ChatPanelProps) {
   const [history, setHistory] = useState<ChatMessage[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
@@ -683,8 +706,21 @@ export function ChatPanel({
   // removing `relative` leaves `chat-single-scroller.spec.ts` green (mutated
   // against this tree). It starts to matter the day an `sr-only` descendant is
   // added — a message control with a hidden label, say.
+  // The scope the next question carries — the SAME values `handleSubmit` sends — so the
+  // selector can never show one scope while the query travels with another.
+  const scopeControlState: ChatScopeControlState = {
+    scope:
+      effectiveScopeKind === "area" && effectiveAreaId
+        ? { scopeKind: "area", areaId: effectiveAreaId }
+        : { scopeKind: "general", areaId: null },
+    isPending,
+    hasConversation: activeConversationId !== null,
+    isScopeResolved: !isConversationScopeUnresolved && !isHistoryLoading,
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-col gap-4">
+      {renderScopeControl?.(scopeControlState)}
       <div
         ref={transcriptRef}
         data-testid="chat-transcript"

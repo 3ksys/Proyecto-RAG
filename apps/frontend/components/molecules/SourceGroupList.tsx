@@ -74,10 +74,10 @@ function SourceCard({ group }: { group: SourceGroup }) {
       onFocus={() => setIsFocused(true)}
       onBlur={() => setIsFocused(false)}
       className={cn(
-        "flex items-start gap-3 rounded-m3-lg border p-3 transition-colors",
+        "flex items-start gap-2.5 rounded-lg border py-2 pl-2 pr-4 transition-colors",
         isActive
           ? "border-transparent bg-card text-foreground"
-          : "border-border bg-transparent text-muted-foreground"
+          : "border-input bg-transparent text-muted-foreground"
       )}
     >
       {/* Numbered badge — always visible in both states (see Supuesto B above) */}
@@ -92,13 +92,13 @@ function SourceCard({ group }: { group: SourceGroup }) {
       <div className="flex min-w-0 flex-1 flex-col">
         <span
           className={cn(
-            "line-clamp-2 text-title-md",
+            "line-clamp-2 text-body-md",
             isActive ? "text-foreground" : "text-muted-foreground"
           )}
         >
           {group.title}
         </span>
-        <span className="mt-0.5 text-label-sm text-muted-foreground">
+        <span className="mt-0.5 text-body-sm text-muted-foreground">
           {fragmentLabel}
         </span>
       </div>

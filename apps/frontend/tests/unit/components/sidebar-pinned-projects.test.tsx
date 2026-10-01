@@ -23,7 +23,9 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
+// rebrand-tekiio-ui B8: rows/cards below read their copy through next-intl.
+import { renderWithIntl as render } from "@/tests/unit/helpers/intl";
 import { authStore } from "@/stores/authStore";
 import { AppSidebarClient } from "@/components/organisms/AppSidebarClient";
 import { useConversations } from "@/lib/api/useConversations";

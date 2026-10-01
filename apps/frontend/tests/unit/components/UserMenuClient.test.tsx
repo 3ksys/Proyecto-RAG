@@ -168,6 +168,20 @@ describe("UserMenuClient — avatar fill (D5)", () => {
     expect(btn.className).not.toMatch(/\bbg-accent\b/);
     expect(btn.className).not.toMatch(/\btext-accent-foreground\b/);
   });
+
+  // rebrand-tekiio-ui B1, frontend-home §avatar-reuses-module-card-chip-pair: a 36px
+  // circle (w-9/h-9) with 14 Semibold initials (title-sm), replacing the 32px/text-sm one.
+  it("test_avatar_is_a_36px_circle_with_title_sm_initials", () => {
+    mockUseAuth.mockReturnValue(
+      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+    );
+    render(<UserMenuClient />);
+    const btn = screen.getByRole("button", { name: /abrir menú de usuario/i });
+    const tokens = btn.className.split(/\s+/);
+    expect(tokens).toEqual(expect.arrayContaining(["w-9", "h-9", "rounded-full", "text-title-sm"]));
+    expect(tokens).not.toContain("w-8");
+    expect(tokens).not.toContain("text-sm");
+  });
 });
 
 // ---------------------------------------------------------------------------

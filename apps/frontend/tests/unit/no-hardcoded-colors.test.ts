@@ -89,6 +89,31 @@ describe("no-hardcoded-colors — WU-3 literal-to-token patch", () => {
     expect(offenders).toEqual([]);
   });
 
+  // rebrand-tekiio-ui — frontend-design-system §rebrand-token-set-y-state-layers.
+  // Scenario: ninguna state layer se escribe como hex con alfa. Figma's generated code
+  // spells the four state layers as hex-with-alpha and wraps every colour in a
+  // `var(--x, #hex)` light-theme fallback; both MUST stay out of the components.
+  it("test_state_layers_are_token_opacity_not_hex_literals", () => {
+    const STATE_LAYER_HEX_RE = /#(?:a8bebb29|cbf8ff29|938f9914|e6e0e91a)\b/i;
+    const VAR_FALLBACK_RE = /var\(--[\w-]+,\s*#[0-9a-f]{3,8}\)/i;
+    // Positive controls: the two patterns DO match what they exist to catch, so an
+    // empty offender list below is a real absence and not a regex that matches nothing.
+    expect(STATE_LAYER_HEX_RE.test('className="bg-[#a8bebb29]"')).toBe(true);
+    expect(VAR_FALLBACK_RE.test("bg-[var(--secondary,#a8bebb)]")).toBe(true);
+
+    const offenders: string[] = [];
+    for (const absPath of allTsxFiles) {
+      const lines = readFileSync(absPath, "utf-8").split("\n");
+      lines.forEach((line, idx) => {
+        if (STATE_LAYER_HEX_RE.test(line) || VAR_FALLBACK_RE.test(line)) {
+          offenders.push(`${relPath(absPath)}:${idx + 1}`);
+        }
+      });
+    }
+    expect(allTsxFiles.length).toBeGreaterThan(0);
+    expect(offenders).toEqual([]);
+  });
+
   it("test_allowlist_entries_stay_accurate: every allowlisted line still carries the literal it excuses (no stale entries)", () => {
     const staleEntries: string[] = [];
 

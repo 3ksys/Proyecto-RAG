@@ -76,22 +76,22 @@ export function AnswerFeedbackControls({
 }: AnswerFeedbackControlsProps) {
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-1">
+      <div data-testid="feedback-row" className="flex items-center gap-4">
         <IconTooltipButton
           description="Marcar como útil"
-          icon={<ThumbsUp className="h-4 w-4" aria-hidden="true" />}
+          icon={<ThumbsUp className="h-5 w-5" aria-hidden="true" />}
           onClick={() => onVote("up")}
           pressed={value === "up"}
         />
         <IconTooltipButton
           description="Marcar como no relevante"
-          icon={<ThumbsDown className="h-4 w-4" aria-hidden="true" />}
+          icon={<ThumbsDown className="h-5 w-5" aria-hidden="true" />}
           onClick={() => onVote("down")}
           pressed={value === "down"}
         />
         <IconTooltipButton
           description="Confianza y consumo"
-          icon={<Info className="h-4 w-4" aria-hidden="true" />}
+          icon={<Info className="h-5 w-5" aria-hidden="true" />}
           tooltipContent={
             <div className="flex flex-col gap-1">
               <ConfidenceBadge confidence={confidence} />

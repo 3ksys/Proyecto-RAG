@@ -47,15 +47,28 @@ describe("Root layout — Tekiio branding (T1-04 / T1-05)", () => {
     expect(layout).toMatch(/next\/font\/google/);
   });
 
-  it("test_layout_applies_wix_madefor_text_to_body: body/label font is Wix_Madefor_Text, Familjen_Grotesk stays for display", () => {
-    expect(layout).toMatch(/Wix_Madefor_Text/);
-    expect(layout).not.toMatch(/\bInter\b/);
-    expect(layout).toMatch(/Familjen_Grotesk/);
-    // Variable font axis — no `weight` array (smaller payload, covers 400/500/600).
-    const wixFontCall = layout.match(/Wix_Madefor_Text\(\{[^}]*\}\)/);
-    expect(wixFontCall).not.toBeNull();
-    expect(wixFontCall?.[0]).not.toMatch(/weight\s*:/);
-    expect(wixFontCall?.[0]).toMatch(/variable:\s*["']--font-sans["']/);
+  it("test_layout_applies_inter_to_body_and_space_grotesk_to_display: Inter carries --font-sans, Space Grotesk carries --font-display, and neither retired font is still loaded", () => {
+    // rebrand-tekiio-ui replaces Wix_Madefor_Text (body) and Familjen_Grotesk (display).
+    expect(layout).not.toMatch(/Wix_Madefor_Text/);
+    expect(layout).not.toMatch(/Familjen_Grotesk/);
+
+    const interCall = layout.match(/\bInter\(\{[^}]*\}\)/);
+    const spaceGroteskCall = layout.match(/\bSpace_Grotesk\(\{[^}]*\}\)/);
+    expect(interCall).not.toBeNull();
+    expect(spaceGroteskCall).not.toBeNull();
+    expect(interCall?.[0]).toMatch(/variable:\s*["']--font-sans["']/);
+    expect(spaceGroteskCall?.[0]).toMatch(/variable:\s*["']--font-display["']/);
+    // Variable font axis — no `weight` array (smaller payload, one file covers every weight).
+    expect(interCall?.[0]).not.toMatch(/weight\s*:/);
+    expect(spaceGroteskCall?.[0]).not.toMatch(/weight\s*:/);
+
+    // Both font variables reach the <html> element, so `font-sans`/`font-display` resolve.
+    const htmlClassName = layout.match(/<html[\s\S]*?className=\{`([^`]*)`\}/);
+    expect(htmlClassName).not.toBeNull();
+    const assignedTo = (fontFn: string) =>
+      layout.match(new RegExp(`const\\s+(\\w+)\\s*=\\s*${fontFn}\\(`))?.[1];
+    expect(htmlClassName?.[1]).toContain(`\${${assignedTo("Inter")}.variable}`);
+    expect(htmlClassName?.[1]).toContain(`\${${assignedTo("Space_Grotesk")}.variable}`);
   });
 
   // Fase 7 (WU-7), task 7.1 — design.md "Correcciones verificadas": app/page.tsx and

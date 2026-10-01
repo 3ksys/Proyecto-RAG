@@ -41,7 +41,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Plus } from "lucide-react";
 import { useAreaDetail } from "@/lib/api/useAreaDetail";
 import { useCreateSubarea } from "@/lib/api/useCreateSubarea";
 import { useDeleteArea } from "@/lib/api/useDeleteArea";
@@ -173,16 +173,17 @@ export function AreaDetail({ areaId }: AreaDetailProps) {
 
   return (
     <main className="flex min-h-full flex-col gap-6 py-8">
+      {/* rebrand-tekiio-ui: a Secondary text button (arrow_back 20, 14 Medium). */}
       <Link
         href="/areas"
-        className="flex w-fit items-center gap-1 text-sm text-foreground hover:underline"
+        className="flex w-fit items-center gap-2 rounded-xl py-2.5 text-label-lg text-accent hover:underline"
       >
-        <ArrowLeft className="size-4" aria-hidden="true" />
+        <ArrowLeft className="size-5" aria-hidden="true" />
         Volver a áreas
       </Link>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-medium text-foreground">{detail.name}</h1>
+        <h1 className="text-headline-md text-foreground">{detail.name}</h1>
         {canDeleteArea && (
           <button
             type="button"
@@ -194,6 +195,8 @@ export function AreaDetail({ areaId }: AreaDetailProps) {
         )}
       </div>
 
+      <section className="flex flex-col gap-4 rounded-lg bg-card p-4 shadow-container">
+      <h2 className="text-title-lg text-foreground">Carpetas</h2>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         {FIXED_FOLDERS.map((folder) => {
           const detailFolder = detail.folders.find(
@@ -209,35 +212,39 @@ export function AreaDetail({ areaId }: AreaDetailProps) {
           );
         })}
       </div>
+      </section>
 
-      <div className="flex flex-col gap-3">
+      <section className="flex flex-col gap-4 rounded-lg bg-card p-4 shadow-container">
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-medium text-foreground">Subáreas</h2>
+          <h2 className="text-title-lg text-foreground">Subáreas</h2>
+          {/* Primary text button (Figma 2422:45947). The modal it opens keeps its
+              "Nueva subárea" title. */}
           <button
             type="button"
             onClick={() => setNewSubareaOpen(true)}
-            className="rounded-xl bg-accent px-4 py-2 text-sm font-medium text-accent-foreground"
+            className="flex items-center gap-2 rounded-xl px-3 py-2.5 text-label-lg text-primary hover:bg-primary/10 focus:outline-none focus:ring-2 focus:ring-ring"
           >
-            Nueva subárea
+            <Plus className="size-5" aria-hidden="true" />
+            Agregar subárea
           </button>
         </div>
 
         {detail.subareas.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Esta área todavía no tiene sub-áreas.</p>
+          <p className="text-body-md text-muted-foreground">Esta área todavía no tiene sub-áreas.</p>
         ) : (
-          <ul className="flex flex-col gap-2">
+          <ul className="flex flex-col">
             {detail.subareas.map((subarea) => (
               <li
                 key={subarea.id}
                 data-testid="area-subarea-row"
-                className="rounded-lg border border-border bg-card p-3 text-sm text-card-foreground"
+                className="flex min-h-[52px] items-center border-b border-muted px-4 text-label-lg text-card-foreground"
               >
                 {subarea.name}
               </li>
             ))}
           </ul>
         )}
-      </div>
+      </section>
 
       {canDeleteArea && (
         <DeleteAreaDialog

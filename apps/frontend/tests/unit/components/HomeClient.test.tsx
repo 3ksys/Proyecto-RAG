@@ -22,7 +22,16 @@
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render as rtlRender, screen } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { IntlProvider } from "@/tests/unit/helpers/intl";
+
+// rebrand-tekiio-ui B8: the "Tu área" chip copy comes from messages/{es,en}.json.
+function render(ui: ReactElement, locale: "es" | "en" = "es") {
+  return rtlRender(ui, {
+    wrapper: ({ children }) => <IntlProvider locale={locale}>{children}</IntlProvider>,
+  });
+}
 import { authStore } from "@/stores/authStore";
 import { HomeClient } from "@/components/organisms/HomeClient";
 import type { Claims } from "@/types/api";
@@ -104,6 +113,20 @@ describe("HomeClient — claims.area_access -> ScopeCardList integration", () =>
   });
 
   // Scenario: un sujeto sin ningún acceso todavía ve solo la tarjeta General
+  // rebrand-tekiio-ui B8: the chip copy is catalogue copy, so the en locale reads it in
+  // English — a literal left in HomeClient would still say "Tu área" here.
+  it("test_own_area_chip_copy_comes_from_the_catalogue", () => {
+    authenticate({
+      ...BASE_CLAIMS,
+      area_access: [
+        { area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"], is_own_area: true },
+      ],
+    });
+    render(<HomeClient />, "en");
+    expect(screen.getByRole("link", { name: /Tecnología/i })).toHaveTextContent("Your area");
+    expect(screen.queryByText("Tu área")).not.toBeInTheDocument();
+  });
+
   it("test_home_with_empty_access_renders_only_the_general_card", () => {
     authenticate({ ...BASE_CLAIMS, area_access: [] });
 
@@ -175,5 +198,82 @@ describe("HomeClient — claims.area_access -> ScopeCardList integration", () =>
     render(<HomeClient />);
 
     expect(screen.getAllByTestId("module-card-arrow")).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// rebrand-tekiio-ui B3 — frontend-home §home-contrato-visual-del-rebrand and
+// §area-card-navigates-to-chat-with-scope-preselected. Class tokens compared whole.
+// ---------------------------------------------------------------------------
+
+function classTokens(el: Element | null): string[] {
+  return (el?.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
+}
+
+const TWO_AREAS = [
+  { area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"], is_own_area: true },
+  { area_id: "a-2", area_name: "Marketing", sensitivities: ["publico_interno"], is_own_area: false },
+];
+
+describe("HomeClient — rebrand visual contract", () => {
+  // Scenario: General ocupa la fila completa
+  it("test_general_card_spans_the_full_grid_row", () => {
+    authenticate({ ...BASE_CLAIMS, area_access: TWO_AREAS });
+    render(<HomeClient />);
+
+    const general = screen.getByRole("link", { name: /^General/ });
+    expect(classTokens(general)).toContain("col-span-full");
+    expect(classTokens(general.parentElement)).toContain("grid");
+    expect(classTokens(general.parentElement)).toContain("lg:grid-cols-3");
+    for (const name of [/Tecnología/, /Marketing/]) {
+      expect(classTokens(screen.getByRole("link", { name }))).not.toContain("col-span-full");
+    }
+    // General: On Secondary Fixed fill, 1.5px On Primary border, title-lg + title-md copy.
+    expect(classTokens(general)).toEqual(
+      expect.arrayContaining(["bg-on-secondary-fixed", "border-[1.5px]", "border-primary-foreground"])
+    );
+    expect(classTokens(screen.getByText("General"))).toContain("text-title-lg");
+    expect(classTokens(screen.getByText("Consultá el corpus general de la organización"))).toContain(
+      "text-title-md"
+    );
+  });
+
+  // Scenario: la tarjeta del área propia lleva borde y chip On Primary Container
+  it("test_own_area_card_has_on_primary_container_border_and_tu_area_chip", () => {
+    authenticate({ ...BASE_CLAIMS, area_access: TWO_AREAS });
+    const { container } = render(<HomeClient />);
+
+    const own = classTokens(screen.getByRole("link", { name: /Tecnología/ }));
+    const other = classTokens(screen.getByRole("link", { name: /Marketing/ }));
+    expect(own).toContain("border-on-primary-container");
+    expect(other).not.toContain("border-on-primary-container");
+    expect(other).toEqual(expect.arrayContaining(["bg-card", "border-accent-foreground"]));
+
+    const chip = screen.getByText("Tu área");
+    expect(chip.textContent).toBe("Tu área");
+    expect(classTokens(chip)).toEqual(
+      expect.arrayContaining(["bg-on-primary-container/16", "text-on-primary-container", "text-label-md"])
+    );
+    expect(container.textContent).not.toContain("Tú area");
+  });
+
+  // Scenario: toda card lleva la flecha trailing y solo General lleva el chip
+  it("test_scope_cards_have_trailing_arrow_and_only_general_has_icon_tile", () => {
+    authenticate({ ...BASE_CLAIMS, area_access: TWO_AREAS });
+    render(<HomeClient />);
+
+    const links = screen.getAllByRole("link");
+    expect(links).toHaveLength(3);
+    for (const link of links) {
+      expect(link.lastElementChild).toHaveAttribute("data-testid", "module-card-arrow");
+    }
+    const tiles = screen.getAllByTestId("scope-card-icon-tile");
+    expect(tiles).toHaveLength(1);
+    expect(screen.getByRole("link", { name: /^General/ })).toContainElement(tiles[0]);
+    expect(classTokens(tiles[0])).toEqual(expect.arrayContaining(["bg-accent/16", "rounded-xl"]));
+    // The retired chip pair must not come back on any card.
+    for (const link of links) {
+      expect(link.querySelector(".bg-secondary")).toBeNull();
+    }
   });
 });

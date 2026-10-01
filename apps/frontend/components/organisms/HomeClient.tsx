@@ -32,6 +32,7 @@
 
 "use client";
 
+import { useTranslations } from "next-intl";
 import { useAuth } from "@/lib/auth/useAuth";
 import { getDisplayName } from "@/lib/auth/displayName";
 import { GreetingHeader } from "@/components/molecules/GreetingHeader";
@@ -39,6 +40,7 @@ import { ScopeCardList, type ScopeCard } from "@/components/molecules/ScopeCardL
 
 export function HomeClient() {
   const { claims } = useAuth();
+  const t = useTranslations("home");
 
   const name = getDisplayName(claims?.name, claims?.email, claims?.sub);
 
@@ -57,13 +59,13 @@ export function HomeClient() {
         label: area.area_name,
         description: `Consultá el contenido de ${area.area_name}`,
         href: `/chat?new=1&scope=area&area_id=${area.area_id}`,
-        badge: area.is_own_area ? "Tu área" : undefined,
+        badge: area.is_own_area ? t("ownArea") : undefined,
       })
     ),
   ];
 
   return (
-    <div className="flex min-h-full flex-col items-center justify-center gap-10 py-8">
+    <div className="flex min-h-full flex-col items-center justify-center gap-10 pb-20 pt-8">
       <GreetingHeader name={name} />
       <ScopeCardList cards={cards} />
     </div>

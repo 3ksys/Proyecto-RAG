@@ -163,9 +163,11 @@ export function PersonalProjectsPanel() {
           <button
             type="button"
             onClick={() => setIsNewProjectOpen(true)}
-            className="flex items-center gap-2 rounded-md border border-input px-4 py-2 text-sm font-medium text-foreground shadow-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            // rebrand-tekiio-ui: the Secondary pair (--accent carries M3 Secondary), not
+            // the outlined button E.1 shipped.
+            className="flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-label-lg text-accent-foreground hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <Plus className="h-4 w-4" aria-hidden="true" />
+            <Plus className="h-5 w-5" aria-hidden="true" />
             Nuevo proyecto
           </button>
         )}
@@ -194,7 +196,8 @@ export function PersonalProjectsPanel() {
       )}
 
       {projects.length > 0 && (
-        <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        // 4 columns on desktop, gap 24 (Figma 2392:16824); fewer below.
+        <ul className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {projects.map((project) => (
             <li key={project.id}>
               <PersonalProjectRow

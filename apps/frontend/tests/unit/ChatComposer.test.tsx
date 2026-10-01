@@ -84,6 +84,39 @@ describe("ChatComposer", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  // rebrand-tekiio-ui — chat-query §chat-contrato-visual-del-rebrand.
+  // Scenario: el botón Enviar deshabilitado usa la state layer, no opacidad del botón entero
+  it("test_disabled_send_button_uses_on_surface_state_layer", () => {
+    render(<ChatComposer isPending={false} onSubmit={vi.fn()} />);
+    const btn = screen.getByRole("button", { name: /enviar/i });
+    expect(btn).toBeDisabled();
+    expect(btn).toHaveTextContent("Enviar");
+    // On Surface state layer at 10% as the fill, content at 38%; 102x48, radius 12.
+    expect(btn).toHaveClass("bg-foreground/10", "text-foreground/38", "h-12", "w-[102px]", "rounded-xl");
+    expect(btn).not.toHaveClass("bg-accent");
+    // NOT the whole button faded: that would also fade the state layer itself.
+    expect(btn.className).not.toMatch(/opacity-/);
+  });
+
+  it("test_enabled_send_button_uses_the_secondary_pair", async () => {
+    const user = userEvent.setup();
+    render(<ChatComposer isPending={false} onSubmit={vi.fn()} />);
+    await user.type(screen.getByRole("textbox", { name: /pregunta/i }), "una pregunta");
+    const btn = screen.getByRole("button", { name: /enviar/i });
+    expect(btn).not.toBeDisabled();
+    expect(btn).toHaveClass("bg-accent", "text-accent-foreground", "rounded-xl", "text-label-lg");
+    expect(btn).not.toHaveClass("bg-foreground/10");
+    expect(btn.className).not.toMatch(/\bbg-cta\b/);
+  });
+
+  it("test_composer_field_is_outlined_50_high_radius_4_with_placeholder_at_50", () => {
+    render(<ChatComposer isPending={false} onSubmit={vi.fn()} />);
+    const input = screen.getByRole("textbox", { name: /pregunta/i });
+    expect(input).toHaveClass("h-[50px]", "rounded-sm", "border-input", "placeholder:text-foreground/50");
+    // The primitive's own 28px radius must be REPLACED, not left next to the override.
+    expect(input).not.toHaveClass("rounded-m3-xl");
+  });
+
   it("test_submit_control_is_disabled_while_isPending", () => {
     const onSubmit = vi.fn();
     render(<ChatComposer isPending={true} onSubmit={onSubmit} />);

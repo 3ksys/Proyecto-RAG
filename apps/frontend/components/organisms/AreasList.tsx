@@ -90,8 +90,8 @@ export function AreasList() {
   return (
     <main className="flex min-h-full flex-col gap-6 py-8">
       <div>
-        <h1 className="text-2xl font-medium text-foreground">Áreas</h1>
-        <p className="text-base text-foreground">
+        <h1 className="text-headline-md text-foreground">Áreas</h1>
+        <p className="text-title-md text-foreground">
           Visualiza y administra las áreas de la organización
         </p>
       </div>
@@ -118,6 +118,8 @@ export function AreasList() {
       )}
 
       {!isLoading && !isError && (
+        // Surface container, radius 8, p16, container shadow (rebrand-tekiio-ui).
+        <div className="rounded-lg bg-card p-4 shadow-container">
         <table className="w-full border-collapse">
           <thead>
             <tr>
@@ -128,7 +130,7 @@ export function AreasList() {
                     key={column.key}
                     scope="col"
                     aria-sort={ariaSortFor(true, direction)}
-                    className="p-4 text-left text-xs font-medium text-muted-foreground"
+                    className="border-b border-border px-4 py-5 text-left text-label-md text-muted-foreground"
                   >
                     <SortHeaderButton
                       label={column.label}
@@ -138,7 +140,7 @@ export function AreasList() {
                   </th>
                 );
               })}
-              <th className="w-[64px] p-4" />
+              <th className="w-[64px] border-b border-border p-4" />
             </tr>
           </thead>
           <tbody>
@@ -147,6 +149,7 @@ export function AreasList() {
             ))}
           </tbody>
         </table>
+        </div>
       )}
 
       <NewAreaModal

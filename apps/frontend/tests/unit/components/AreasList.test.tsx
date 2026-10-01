@@ -93,6 +93,81 @@ describe("AreasList — composition", () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// rebrand-tekiio-ui B4 — areas-folders-levels §lista-de-areas-contrato-visual-del-rebrand
+// and frontend-design-system §rebrand-escala-tipografica-space-grotesk-inter.
+// ---------------------------------------------------------------------------
+
+function classTokens(el: Element | null): string[] {
+  return (el?.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
+}
+
+describe("AreasList — rebrand visual contract", () => {
+  // Scenario: el estado de conexión se colorea por cantidad de carpetas vinculadas
+  it("test_areas_list_connection_status_colors_by_linked_folder_count", () => {
+    const [base] = buildAreas();
+    setupMocks({
+      areas: [
+        { ...base, id: "a-3", name: "Tres", folders_linked_count: 3 },
+        { ...base, id: "a-2", name: "Dos", folders_linked_count: 2 },
+        { ...base, id: "a-0", name: "Cero", folders_linked_count: 0 },
+      ],
+    });
+    render(<AreasList />);
+
+    const toneOf = (areaId: string) => {
+      const row = screen
+        .getAllByTestId("area-table-row")
+        .find((r) => r.getAttribute("data-area-id") === areaId)!;
+      const dot = within(row).getByTestId("connection-status-dot");
+      const text = dot.parentElement!;
+      const dotTone = classTokens(dot).find((t) => t.startsWith("bg-"));
+      const textTone = classTokens(text).find((t) => /^text-(success|warning|destructive)$/.test(t));
+      return { dotTone, textTone, dotIsSixPx: classTokens(dot).includes("size-1.5") };
+    };
+    expect(toneOf("a-3")).toEqual({ dotTone: "bg-success", textTone: "text-success", dotIsSixPx: true });
+    expect(toneOf("a-2")).toEqual({ dotTone: "bg-warning", textTone: "text-warning", dotIsSixPx: true });
+    expect(toneOf("a-0")).toEqual({ dotTone: "bg-destructive", textTone: "text-destructive", dotIsSixPx: true });
+  });
+
+  // Scenario: Nueva área usa el par Secondary
+  it("test_new_area_button_uses_secondary_pair", () => {
+    render(<AreasList />);
+    expect(classTokens(screen.getByRole("button", { name: "Nueva área" }))).toEqual(
+      expect.arrayContaining(["bg-accent", "text-accent-foreground", "rounded-xl", "text-label-lg"])
+    );
+  });
+
+  // Scenario: los títulos de página usan headline-md en la fuente display (Áreas)
+  it("test_page_titles_use_headline_md_display", () => {
+    render(<AreasList />);
+    const title = screen.getByRole("heading", { level: 1, name: "Áreas" });
+    expect(classTokens(title)).toContain("text-headline-md");
+    expect(classTokens(title)).not.toContain("text-2xl");
+    expect(classTokens(screen.getByText(/Visualiza y administra/))).toContain("text-title-md");
+  });
+
+  it("test_areas_list_table_sits_in_a_surface_container_with_shadow", () => {
+    render(<AreasList />);
+    const container = screen.getByRole("table").parentElement;
+    expect(classTokens(container)).toEqual(
+      expect.arrayContaining(["bg-card", "rounded-lg", "p-4", "shadow-container"])
+    );
+  });
+
+  it("test_areas_filter_bar_has_leading_search_icon_and_floating_select_label", () => {
+    render(<AreasList />);
+    const search = screen.getByRole("textbox", { name: "Buscar" });
+    const searchBox = search.parentElement!;
+    expect(searchBox.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+    expect(classTokens(search)).toEqual(expect.arrayContaining(["h-[50px]", "rounded", "border-input"]));
+    const select = screen.getByRole("combobox", { name: "Estado de conexión" });
+    expect(classTokens(select)).toContain("h-[50px]");
+    const label = document.querySelector('label[for="areas-filter-connection"]');
+    expect(classTokens(label)).toContain("absolute");
+  });
+});
+
 describe("AreasList — buscador", () => {
   it("test_areas_list_filters_by_search_term", async () => {
     const user = userEvent.setup();

@@ -9,7 +9,7 @@
  * filtro.
  */
 
-import { Plus } from "lucide-react";
+import { Plus, Search } from "lucide-react";
 import type { ConnectionStatusFilter } from "@/lib/areas/areasFilter";
 
 const CONNECTION_STATUS_OPTIONS: Array<{ value: ConnectionStatusFilter; label: string }> = [
@@ -37,10 +37,16 @@ export function AreasFilterBar({
   return (
     <div className="flex items-center justify-between gap-6">
       <div className="flex flex-wrap items-end gap-6">
-        <div className="flex flex-col gap-1">
-          <label htmlFor="areas-filter-search" className="text-xs text-muted-foreground">
-            Buscar
-          </label>
+        {/* Outlined search with a leading icon (Figma 2411:33336); the label stays for
+            assistive tech only. */}
+        <label htmlFor="areas-filter-search" className="sr-only">
+          Buscar
+        </label>
+        <div className="relative">
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute left-3 top-1/2 size-6 -translate-y-1/2 text-muted-foreground"
+          />
           <input
             id="areas-filter-search"
             type="text"
@@ -48,12 +54,16 @@ export function AreasFilterBar({
             placeholder="Buscar área"
             value={searchTerm}
             onChange={(e) => onSearchTermChange(e.target.value)}
-            className="rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+            className="h-[50px] w-[425px] max-w-full rounded border border-input bg-background pl-12 pr-4 text-body-lg text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
           />
         </div>
 
-        <div className="flex flex-col gap-1">
-          <label htmlFor="areas-filter-connection" className="text-xs text-muted-foreground">
+        {/* Outlined select with its label floating on the top border. */}
+        <div className="relative">
+          <label
+            htmlFor="areas-filter-connection"
+            className="absolute -top-2 left-3 bg-background px-1 text-body-sm text-muted-foreground"
+          >
             Estado de conexión
           </label>
           <select
@@ -63,7 +73,7 @@ export function AreasFilterBar({
             onChange={(e) =>
               onConnectionStatusFilterChange(e.target.value as ConnectionStatusFilter)
             }
-            className="rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+            className="h-[50px] w-[210px] rounded border border-input bg-background px-4 text-body-lg text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
           >
             {CONNECTION_STATUS_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
@@ -77,7 +87,7 @@ export function AreasFilterBar({
       <button
         type="button"
         onClick={onNewArea}
-        className="flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-medium text-accent-foreground"
+        className="flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-label-lg text-accent-foreground"
       >
         <Plus className="size-5" aria-hidden="true" />
         Nueva área

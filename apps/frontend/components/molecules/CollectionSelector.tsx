@@ -64,7 +64,7 @@ export function CollectionSelector({
 
   return (
     <select
-      className="rounded-md border border-input bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+      className="h-10 rounded-sm border border-input bg-background px-3 text-label-lg text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
       value={hasSelection ? (activeCollectionId as string) : ""}
       onChange={(e) => {
         if (e.target.value !== "") onSelect(e.target.value);

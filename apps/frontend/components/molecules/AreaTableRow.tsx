@@ -16,18 +16,30 @@
 
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
-import { connectionStatusLabel } from "@/lib/areas/areasFilter";
+import { connectionStatus, connectionStatusLabel } from "@/lib/areas/areasFilter";
 import type { Area } from "@/types/api";
+
+/**
+ * rebrand-tekiio-ui (areas-folders-levels §lista-de-areas-contrato-visual-del-rebrand): the
+ * connection status is a 6px dot plus 14 Medium text, BOTH in the same colour — Success at
+ * 3/3, Warning at 1-2, Error at 0. One entry per status so dot and text cannot diverge.
+ */
+const STATUS_TONE: Record<ReturnType<typeof connectionStatus>, { text: string; dot: string }> = {
+  complete: { text: "text-success", dot: "bg-success" },
+  partial: { text: "text-warning", dot: "bg-warning" },
+  none: { text: "text-destructive", dot: "bg-destructive" },
+};
 
 export interface AreaTableRowProps {
   area: Area;
 }
 
 export function AreaTableRow({ area }: AreaTableRowProps) {
+  const tone = STATUS_TONE[connectionStatus(area)];
   return (
     <tr data-testid="area-table-row" data-area-id={area.id}>
       {/* Nombre — enlaza al detalle. */}
-      <td className="border-b border-muted p-4 align-top text-sm text-foreground [word-break:break-word]">
+      <td className="border-b border-muted p-4 align-top text-body-md text-foreground [word-break:break-word]">
         <Link
           href={`/areas/${area.id}`}
           className="rounded-sm font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -37,13 +49,20 @@ export function AreaTableRow({ area }: AreaTableRowProps) {
       </td>
 
       {/* Subáreas — conteo. */}
-      <td className="border-b border-muted p-4 align-top text-sm text-foreground">
+      <td className="border-b border-muted p-4 align-top text-body-md text-foreground">
         {area.subareas.length}
       </td>
 
       {/* Estado de conexión — "X de 3", nunca un booleano. */}
-      <td className="border-b border-muted p-4 align-top text-sm text-foreground">
-        {connectionStatusLabel(area)}
+      <td className="border-b border-muted p-4 align-top">
+        <span className={`inline-flex items-center gap-2 text-label-lg ${tone.text}`}>
+          <span
+            data-testid="connection-status-dot"
+            aria-hidden="true"
+            className={`size-1.5 shrink-0 rounded-full ${tone.dot}`}
+          />
+          {connectionStatusLabel(area)}
+        </span>
       </td>
 
       {/* → — mismo destino que el nombre. */}

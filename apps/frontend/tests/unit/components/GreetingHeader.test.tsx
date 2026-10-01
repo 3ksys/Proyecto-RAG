@@ -46,4 +46,18 @@ describe("GreetingHeader", () => {
 
     expect(screen.queryByText(/módulo/i)).not.toBeInTheDocument();
   });
+
+  // rebrand-tekiio-ui B3, frontend-home §home-contrato-visual-del-rebrand: the greeting
+  // is headline-lg display (Medium — no font-semibold override), the subtitle title-lg
+  // display REGULAR. `text-<style>` sets the family, so no `font-display` either.
+  it("test_greeting_uses_headline_lg_and_regular_title_lg_subtitle", () => {
+    render(<GreetingHeader name="Mara" />);
+
+    const heading = (screen.getByRole("heading", { level: 1 }).getAttribute("class") ?? "").split(/\s+/);
+    expect(heading).toContain("text-headline-lg");
+    expect(heading).not.toContain("font-semibold");
+    expect(heading).not.toContain("font-display");
+    const subtitle = (screen.getByText("¿Qué necesitás hacer hoy?").getAttribute("class") ?? "").split(/\s+/);
+    expect(subtitle).toEqual(expect.arrayContaining(["text-title-lg", "font-normal"]));
+  });
 });

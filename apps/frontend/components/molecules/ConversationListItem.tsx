@@ -45,9 +45,17 @@
  * name/`textContent` to include the subtitle, breaking every existing
  * `getByRole("link", { name: title })` assertion across this codebase — a
  * sibling keeps the Link's own name exactly `title`, unchanged.
+ *
+ * rebrand-tekiio-ui B8: the General row reads `Todas` (user decision, 2026-10-01 —
+ * the chat UI follows Figma, deliberately departing from the requirements doc §6.5.5),
+ * through the SAME catalogue key as the "Área de consulta" selector
+ * (`chat.scope.all`), so the history and the selector cannot name one scope two ways.
+ * Reading the catalogue makes this the one hook the molecule calls; it still reads no
+ * store and fetches nothing.
  */
 
 import Link from "next/link";
+import { useTranslations } from "next-intl";
 import { cn } from "@/lib/utils";
 
 interface ConversationListItemProps {
@@ -59,10 +67,10 @@ interface ConversationListItemProps {
   isSelected: boolean;
   /**
    * The row's own scope kind, straight from `Conversation.scope_kind`. Drives
-   * the area-label render rule TOTALLY: `"general"` always renders the literal
-   * `General` (never `Todas` — the Figma frame is outdated, §6.2 fixed the
-   * name), `"area"` renders `areaName` verbatim. REQUIRED, not optional: the
-   * rule has no "unknown" branch.
+   * the area-label render rule TOTALLY: `"general"` always renders the General
+   * mode's chat label, `Todas` (`chat.scope.all`; never `General`), `"area"`
+   * renders `areaName` verbatim. REQUIRED, not optional: the rule has no
+   * "unknown" branch.
    */
   scopeKind: "general" | "area";
   /**
@@ -70,7 +78,7 @@ interface ConversationListItemProps {
    * `string | null`, NEVER derived from `project_id` or from the client's
    * active project — that would be the lying row this requirement rejects.
    * Read ONLY when `scopeKind === "area"`; ignored for `"general"` (where the
-   * label is always the literal `General`, even if this happened to be set).
+   * label is always `Todas`, even if this happened to be set).
    */
   areaName: string | null;
 }
@@ -82,22 +90,26 @@ export function ConversationListItem({
   scopeKind,
   areaName,
 }: ConversationListItemProps) {
-  const areaLabel = scopeKind === "general" ? "General" : areaName;
+  const t = useTranslations("chat.scope");
+  const areaLabel = scopeKind === "general" ? t("all") : areaName;
   return (
     <div className="w-full">
       <Link
         href={`/chat/${id}`}
         aria-current={isSelected ? "page" : undefined}
         className={cn(
-          "block w-full truncate rounded-md px-3 py-2 pr-8 text-left text-sm",
+          // rebrand-tekiio-ui: 14 Medium (label-lg) in On Surface Variant; the
+          // selected pair is unchanged (AppNav's composited active pair).
+          "block w-full truncate rounded-md px-3 py-2 pr-8 text-left text-label-lg",
           isSelected
             ? "bg-accent/20 text-foreground font-semibold"
-            : "text-nav-foreground/70 hover:text-foreground hover:bg-accent/10"
+            : "text-muted-foreground hover:text-foreground hover:bg-accent/10"
         )}
       >
         {title}
       </Link>
-      <p className="truncate px-3 text-xs text-nav-foreground/50">{areaLabel}</p>
+      {/* Meta line: 12 Regular (body-sm) in Outline. */}
+      <p className="truncate px-3 text-body-sm text-input">{areaLabel}</p>
     </div>
   );
 }

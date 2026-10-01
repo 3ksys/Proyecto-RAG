@@ -234,9 +234,11 @@ describe("Proyectos — the list", () => {
     expect(screen.getByText("Última actualización")).toBeInTheDocument();
   });
 
-  // E.1: "+ Nuevo proyecto" is a secondary (bordered) button, not the primary
-  // `bg-accent` fill the screen used to render.
-  it("renders 'Nuevo proyecto' as a secondary button, not the primary accent fill", async () => {
+  // rebrand-tekiio-ui (personal-projects §pantalla-de-proyectos-contrato-visual-del-rebrand)
+  // INVERTS the E.1 test that stood here ("a secondary (bordered) button, not the primary
+  // `bg-accent` fill"): under the rebrand role convention `bg-accent` IS the M3 Secondary
+  // role, and the spec requires the Secondary pair. The old name would now lie.
+  it("test_new_project_button_uses_secondary_pair", async () => {
     renderPage();
 
     const button = await screen.findByRole(
@@ -244,8 +246,51 @@ describe("Proyectos — the list", () => {
       { name: /nuevo proyecto/i },
       ASYNC_TIMEOUT
     );
-    expect(button.className).toMatch(/\bborder\b/);
-    expect(button.className).not.toMatch(/bg-accent\b/);
+    const tokens = button.className.split(/\s+/);
+    expect(tokens).toEqual(
+      expect.arrayContaining(["bg-accent", "text-accent-foreground", "rounded-xl", "text-label-lg"])
+    );
+    expect(tokens).not.toContain("border");
+  });
+
+  // Scenario: la grilla usa 4 columnas en escritorio
+  it("test_projects_grid_uses_four_columns_on_desktop", async () => {
+    renderPage();
+
+    await screen.findByText(PINNED.name, {}, ASYNC_TIMEOUT);
+    const tokens = screen.getByRole("list").className.split(/\s+/);
+    const columns = tokens
+      .map((t) => /^(?:(\w+):)?grid-cols-(\d+)$/.exec(t))
+      .filter((m): m is RegExpExecArray => m !== null)
+      .map((m) => ({ breakpoint: m[1] ?? "base", count: Number(m[2]) }));
+    expect(columns).toContainEqual({ breakpoint: "xl", count: 4 });
+    expect(Math.max(...columns.map((c) => c.count))).toBe(4);
+    expect(columns).toContainEqual({ breakpoint: "base", count: 1 });
+    expect(tokens).toContain("gap-6");
+  });
+
+  // Scenario: los títulos de página usan headline-md en la fuente display (Proyectos)
+  it("test_page_titles_use_headline_md_display", async () => {
+    renderPage();
+
+    const title = screen.getByRole("heading", { level: 1, name: "Proyectos" });
+    const tokens = title.className.split(/\s+/);
+    expect(tokens).toContain("text-headline-md");
+    expect(tokens).not.toContain("text-2xl");
+  });
+
+  // Scenario: el pin aparece solo en proyectos fijados
+  it("test_project_card_shows_pin_only_when_pinned", async () => {
+    renderPage();
+
+    await screen.findByText(PINNED.name, {}, ASYNC_TIMEOUT);
+    const [pinnedCard, unpinnedCard] = screen.getAllByRole("listitem");
+    expect(within(pinnedCard).getByText(PINNED.name)).toBeInTheDocument();
+    const pin = within(pinnedCard).getByTestId("personal-project-pin-glyph");
+    // push_pin 20 (Figma 2392:16824).
+    expect(pin.getAttribute("class")?.split(/\s+/)).toEqual(expect.arrayContaining(["h-5", "w-5"]));
+    expect(within(unpinnedCard).getByText(UNPINNED.name)).toBeInTheDocument();
+    expect(within(unpinnedCard).queryByTestId("personal-project-pin-glyph")).toBeNull();
   });
 
   it("orders the list by updated_at even when the payload arrives in another order", async () => {

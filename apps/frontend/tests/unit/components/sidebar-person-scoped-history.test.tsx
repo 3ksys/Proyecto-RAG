@@ -18,7 +18,9 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, waitFor, act } from "@testing-library/react";
+import { screen, waitFor, act } from "@testing-library/react";
+// rebrand-tekiio-ui B8: rows/cards below read their copy through next-intl.
+import { renderWithIntl as render } from "@/tests/unit/helpers/intl";
 import userEvent from "@testing-library/user-event";
 
 /**
@@ -418,6 +420,56 @@ describe("sidebar person-scoped history", () => {
     expect(listCalls).toHaveLength(1);
   });
 
+  // Scenario: y las veinte filas están rotuladas — the POSITIVE half of the test above:
+  // a screen that requests nothing satisfies "no request per row" trivially, including
+  // one that renders no label at all. Twenty rows with DISTINCT areas (and General rows
+  // between them), so a label taken from any shared source shows up as a mismatch.
+  it("test_sidebar_history_labels_every_row_from_its_own_payload", async () => {
+    serverHistory = Array.from({ length: 20 }, (_, index) =>
+      index % 4 === 0
+        ? {
+            id: `c-${index}`,
+            title: `Conversacion ${index}`,
+            updated_at: "2026-08-22T10:00:00Z",
+            message_count: 1,
+            project_id: null,
+            scope_kind: "general" as const,
+            area_id: null,
+            area_name: null,
+          }
+        : {
+            id: `c-${index}`,
+            title: `Conversacion ${index}`,
+            updated_at: "2026-08-22T10:00:00Z",
+            message_count: 1,
+            project_id: null,
+            scope_kind: "area" as const,
+            area_id: `area-${index}`,
+            area_name: `Area numero ${index}`,
+          }
+    );
+
+    render(
+      <Harness queryClient={makeQueryClient()}>
+        <AppSidebarClient />
+      </Harness>
+    );
+
+    await screen.findByRole("link", { name: "Conversacion 19" }, ASYNC_TIMEOUT);
+    for (const conversation of serverHistory) {
+      const link = screen.getByRole("link", { name: conversation.title });
+      const label = link.parentElement?.querySelector("p")?.textContent;
+      expect({ id: conversation.id, label }).toEqual({
+        id: conversation.id,
+        label: conversation.scope_kind === "general" ? "Todas" : conversation.area_name,
+      });
+    }
+    const listCalls = vi
+      .mocked(apiClient)
+      .mock.calls.filter((call) => String(call[0]).startsWith("/conversations"));
+    expect(listCalls).toHaveLength(1);
+  });
+
   // RETIRED/REPOINTED (B2): this test used to assert
   // `test_conversation_list_item_renders_no_area_label_without_contract_support`
   // — that the row rendered NO area label, because the listing projection did
@@ -485,7 +537,10 @@ describe("sidebar history — UC-P3 over the real contract", () => {
       ASYNC_TIMEOUT
     );
     expect(row.textContent).toBe(GROUPED_CONVERSATION.title);
-    expect(screen.queryByText("Todas")).not.toBeInTheDocument();
+    // rebrand-tekiio-ui B8: a General row's area label is `Todas` — the mode's label,
+    // not the project's name nor the active collection.
+    expect(row.parentElement?.querySelector("p")?.textContent).toBe("Todas");
+    expect(screen.queryByText("General")).not.toBeInTheDocument();
     expect(screen.queryByText("pp-1")).not.toBeInTheDocument();
     expect(
       screen.queryByText("Proyecto personal de prueba", {

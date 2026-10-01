@@ -14,7 +14,9 @@
 import { readFileSync } from "fs";
 import { resolve } from "path";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, within, act } from "@testing-library/react";
+import { screen, within, act } from "@testing-library/react";
+// rebrand-tekiio-ui B8: rows/cards below read their copy through next-intl.
+import { renderWithIntl as render } from "@/tests/unit/helpers/intl";
 import { authStore } from "@/stores/authStore";
 import { makeJwt } from "@/tests/unit/helpers/jwt";
 

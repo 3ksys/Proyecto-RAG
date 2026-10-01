@@ -71,7 +71,7 @@ export function ChatComposer({ isPending, disabled = false, onSubmit }: ChatComp
   return (
     <form
       onSubmit={handleSubmit}
-      className="flex items-center gap-2"
+      className="flex items-center gap-4"
       aria-label="Formulario de pregunta"
     >
       <TextField
@@ -82,15 +82,21 @@ export function ChatComposer({ isPending, disabled = false, onSubmit }: ChatComp
         placeholder="Escribí tu pregunta..."
         disabled={isDisabled}
         containerClassName="flex-1"
+        className="h-[50px] rounded-sm border-input placeholder:text-foreground/50"
       />
 
       <button
         type="submit"
         disabled={isSubmitDisabled}
+        // chat-query §chat-contrato-visual-del-rebrand: 102x48, radius 12. Enabled is the
+        // Secondary pair; disabled paints the On Surface state layer at 10% with the content
+        // at 38% — NOT `opacity-50` on the whole button, which would fade the layer too.
         className={cn(
-          "inline-flex items-center gap-2 rounded-md bg-cta px-4 py-2 text-sm font-medium text-cta-foreground",
-          "hover:bg-cta-hover focus:outline-none focus:ring-2 focus:ring-ring",
-          "disabled:opacity-50 disabled:cursor-not-allowed"
+          "inline-flex h-12 w-[102px] shrink-0 items-center justify-center rounded-xl text-label-lg",
+          "focus:outline-none focus:ring-2 focus:ring-ring",
+          isSubmitDisabled
+            ? "cursor-not-allowed bg-foreground/10 text-foreground/38"
+            : "bg-accent text-accent-foreground hover:bg-accent/90"
         )}
         aria-label="Enviar"
       >

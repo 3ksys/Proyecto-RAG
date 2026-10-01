@@ -97,21 +97,22 @@ export function PersonalProjectRow({
   return (
     <div
       ref={containerRef}
-      className="relative flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
+      // rebrand-tekiio-ui: Surface, 1px On Secondary border, radius 12, px20 py24 gap 16.
+      className="relative flex flex-col gap-4 rounded-xl border border-accent-foreground bg-card px-5 py-6"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <Link
             href={`/projects/${project.id}`}
             data-testid="personal-project-name"
-            className="min-w-0 truncate rounded-sm text-sm font-medium text-card-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="min-w-0 truncate rounded-sm text-title-lg text-card-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {project.name}
           </Link>
           {project.pinned && (
             <Pin
               data-testid="personal-project-pin-glyph"
-              className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+              className="h-5 w-5 shrink-0 text-muted-foreground"
               aria-hidden="true"
             />
           )}
@@ -126,7 +127,7 @@ export function PersonalProjectRow({
           aria-label={`Más opciones para "${project.name}"`}
           className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
         >
-          <MoreVertical className="h-4 w-4" aria-hidden="true" />
+          <MoreVertical className="h-6 w-6" aria-hidden="true" />
         </button>
 
         {menuOpen && (
@@ -151,7 +152,7 @@ export function PersonalProjectRow({
 
       <LastUpdatedLabel
         updatedAt={project.updated_at}
-        className="text-xs text-muted-foreground"
+        className="text-body-lg text-input"
       />
     </div>
   );

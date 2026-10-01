@@ -88,6 +88,48 @@ describe("SourcesDrawer — pure, controlled organism", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  // rebrand-tekiio-ui — support-agent-answer-experience §panel-de-fuentes-contrato-visual-del-rebrand
+  // Scenario: el título del panel usa headline-sm display
+  it("test_sources_drawer_title_uses_headline_sm_display", async () => {
+    const user = userEvent.setup();
+    render(<Harness sources={THREE_SOURCES} />);
+    await user.click(screen.getByRole("button", { name: /fundamentado/i }));
+    const dialog = await screen.findByRole("dialog");
+
+    const title = screen.getByText("Fuentes");
+    expect(title).toHaveClass("text-headline-sm", "text-foreground");
+    expect(title.className).not.toMatch(/\btext-lg\b|font-semibold/);
+
+    // The panel: 489 wide on Surface, Surface Variant left border, side shadow; the
+    // primitive's sm:max-w-sm cap would otherwise clamp it to 384px.
+    expect(dialog).toHaveClass("w-[489px]", "bg-card", "border-muted", "shadow-sources-panel");
+    expect(dialog).not.toHaveClass("sm:max-w-sm");
+    expect(dialog).not.toHaveClass("bg-background");
+  });
+
+  // Scenario: cada ítem lleva borde Outline y su conteo de fragmentos
+  it("test_sources_drawer_items_have_outline_border_and_fragment_count", async () => {
+    const user = userEvent.setup();
+    const sources: QuerySource[] = [
+      { source_url: "s3://bucket/uno.pdf", chunk_index: 0 },
+      { source_url: "s3://bucket/tres.pdf", chunk_index: 0 },
+      { source_url: "s3://bucket/tres.pdf", chunk_index: 1 },
+      { source_url: "s3://bucket/tres.pdf", chunk_index: 2 },
+    ];
+    render(<Harness sources={sources} />);
+    await user.click(screen.getByRole("button", { name: /fundamentado/i }));
+    await screen.findByRole("dialog");
+
+    const items = screen.getAllByTestId("source-group");
+    expect(items).toHaveLength(2);
+    for (const item of items) {
+      expect(item).toHaveClass("border", "border-input", "rounded-lg");
+    }
+    for (const label of ["1 fragmento", "3 fragmentos"]) {
+      expect(screen.getByText(label)).toHaveClass("text-body-sm", "text-muted-foreground");
+    }
+  });
+
   it("test_source_drawer_closes_on_escape_or_close_button_and_returns_focus", async () => {
     const user = userEvent.setup();
     render(<Harness sources={THREE_SOURCES} />);

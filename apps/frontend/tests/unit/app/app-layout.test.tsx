@@ -11,7 +11,9 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
+// rebrand-tekiio-ui B8: rows/cards below read their copy through next-intl.
+import { renderWithIntl as render } from "@/tests/unit/helpers/intl";
 import { authStore } from "@/stores/authStore";
 import { toastStore } from "@/stores/toastStore";
 import { makeJwt } from "@/tests/unit/helpers/jwt";

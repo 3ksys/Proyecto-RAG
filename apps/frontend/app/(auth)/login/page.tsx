@@ -95,8 +95,9 @@ export default function LoginPage() {
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-background px-4 py-8">
-      <div className="relative w-full max-w-lg">
-        {/* Decorative halo (Figma "Ellipse 1", 476px, fill Schemes/Secondary).
+      <div className="relative w-[611px] max-w-full">
+        {/* Decorative halo (Figma "Ellipse 1", 476px, fill Schemes/Secondary at 50%,
+            heavy blur — rebrand-tekiio-ui; it replaced the old `bg-cta` 10% halo).
             aria-hidden + pointer-events-none: it is ornament, so it must not enter
             the accessibility tree nor intercept a click aimed at the card. It sits
             BEFORE the card in DOM order rather than using a negative z-index —
@@ -104,17 +105,17 @@ export default function LoginPage() {
             invisible. */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 top-1/2 h-[476px] w-[476px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-cta/10 blur-3xl"
+          className="pointer-events-none absolute left-1/2 top-1/2 h-[476px] w-[476px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent/50 blur-[150px]"
         />
 
-        <section className="relative flex flex-col gap-6 rounded-[20px] bg-card p-10">
+        <section className="relative flex w-[611px] max-w-full flex-col gap-6 rounded-[20px] bg-card p-10">
           <TekiioWordmark height={30} />
 
           <div className="flex flex-col gap-2">
-            <h1 className="font-display text-headline-lg text-card-foreground">
+            <h1 className="text-headline-lg text-card-foreground">
               {t("productName")}
             </h1>
-            <p className="text-title-lg text-muted-foreground">{t("loginSubtitle")}</p>
+            <p className="text-title-lg font-normal text-input">{t("loginSubtitle")}</p>
           </div>
 
           <hr className="border-border" />
@@ -135,13 +136,13 @@ export default function LoginPage() {
 
             <button
               onClick={() => login()}
-              className="flex w-full items-center justify-center gap-2 rounded-md bg-cta px-6 py-4 text-title-md text-cta-foreground hover:bg-cta-hover focus:outline-none focus:ring-2 focus:ring-ring"
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-6 py-4 text-title-md text-accent-foreground hover:bg-accent/90 focus:outline-none focus:ring-2 focus:ring-ring"
             >
               <ArrowRight aria-hidden="true" className="h-6 w-6" />
               {t("loginWith")}
             </button>
 
-            <p className="flex items-center justify-center gap-2 text-label-lg text-muted-foreground">
+            <p className="flex items-center justify-center gap-2 text-label-lg text-input">
               <Lock aria-hidden="true" className="h-4 w-4" />
               {t("accessRestricted")}
             </p>

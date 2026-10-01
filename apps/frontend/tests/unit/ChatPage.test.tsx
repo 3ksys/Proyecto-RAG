@@ -29,11 +29,12 @@
 import { readFileSync, existsSync } from "fs";
 import { resolve } from "path";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render as rtlRender, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
 import { ROOT } from "@/tests/unit/helpers/tsxScan";
-import type { QueryResponse } from "@/types/api";
+import type { ConversationDetail, QueryResponse } from "@/types/api";
+import { IntlProvider } from "@/tests/unit/helpers/intl";
 
 // Mock dependencies that are organisms with side effects — same shape as the retired
 // ChatPageLayout.test.tsx, minus `useSources` (ChatPanel never called it; that hook
@@ -150,6 +151,12 @@ import ChatConversationPage from "@/app/(app)/chat/[conversationId]/page";
 
 type UseQueryKnowledgeReturn = ReturnType<typeof useQueryKnowledge>;
 
+// rebrand-tekiio-ui B7: the "Área de consulta" selector reads its copy through
+// next-intl, so both chat routes render inside the REAL provider and catalogue.
+function render(ui: React.ReactElement) {
+  return rtlRender(ui, { wrapper: IntlProvider });
+}
+
 function mockQueryKnowledge(overrides: Partial<UseQueryKnowledgeReturn> = {}) {
   vi.mocked(useQueryKnowledge).mockReturnValue({
     mutate: vi.fn(),
@@ -177,9 +184,20 @@ const AUTH_CLAIMS = {
   exp: 9999999999,
 };
 
+/**
+ * areaAccess — the session's granted areas (`claims.area_access`), mutable and reset
+ * per test like `projects` below. Empty by default: no pre-B7 test declares one.
+ */
+let areaAccess: {
+  area_id: string;
+  area_name: string;
+  sensitivities: string[];
+  is_own_area: boolean;
+}[] = [];
+
 function mockAuth() {
   vi.mocked(useAuth).mockReturnValue({
-    claims: AUTH_CLAIMS,
+    claims: { ...AUTH_CLAIMS, area_access: areaAccess },
     isAuthed: true,
     status: "authed",
     login: async () => {},
@@ -330,6 +348,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     searchParams = new URLSearchParams();
     activeCollectionId = "proj-test";
     projects = [{ id: "proj-test", name: "Test Project" }];
+    areaAccess = [];
     // Default: a resolved prefetch, so tests that only care about the navigation do
     // not have to drive the promise themselves.
     queryClientSpies.prefetchQuery.mockResolvedValue(undefined);
@@ -1013,5 +1032,248 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     expect(toastStore.getState().message).toMatch(
       /no se pudo agregar la conversación al proyecto/i
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// rebrand-tekiio-ui B7 — the "Área de consulta" selector on both chat routes.
+//
+// chat-query §selector-area-de-consulta-single-select, §...-en-una-consulta-nueva and
+// §...-en-una-conversacion-existente. The router is a spy, so a URL change is simulated
+// the way Next would deliver it: `searchParams` is reassigned and the page re-rendered.
+// ---------------------------------------------------------------------------
+
+const TWO_AREAS = [
+  { area_id: "a-1", area_name: "Tecnología", sensitivities: ["publico_interno"], is_own_area: true },
+  { area_id: "a-2", area_name: "Marketing", sensitivities: ["publico_interno"], is_own_area: false },
+];
+
+function conversation(scope: { scope_kind: "general" | "area"; area_id: string | null }): ConversationDetail {
+  return {
+    id: "c-1",
+    title: "conversación persistida",
+    updated_at: "2026-09-30T00:00:00Z",
+    ...scope,
+    turns: [
+      {
+        id: "turn-1",
+        turn_index: 0,
+        question: "pregunta persistida",
+        answer: "respuesta persistida",
+        confidence: 0.9,
+        retrieval_agreement: 0.9,
+        sources: [],
+        usage: null,
+        created_at: "2026-09-30T00:00:00Z",
+      },
+    ],
+  };
+}
+
+function mockPersistedConversation(scope: { scope_kind: "general" | "area"; area_id: string | null }) {
+  vi.mocked(useConversationTurns).mockReturnValue({
+    data: conversation(scope),
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn(),
+  } as unknown as ReturnType<typeof useConversationTurns>);
+}
+
+function scopeTrigger() {
+  return screen.getByRole("button", { name: /Área de consulta/ });
+}
+
+async function chooseScope(name: string) {
+  const user = userEvent.setup();
+  await user.click(scopeTrigger());
+  await user.click(within(screen.getByRole("listbox")).getByRole("option", { name }));
+}
+
+function hrefParams(href: string): Record<string, string> {
+  const [path, query = ""] = href.split("?");
+  return { path, ...Object.fromEntries(new URLSearchParams(query)) };
+}
+
+describe("chat routes — Área de consulta selector (rebrand-tekiio-ui B7)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    searchParams = new URLSearchParams();
+    activeCollectionId = "proj-test";
+    projects = [{ id: "proj-test", name: "Test Project" }];
+    areaAccess = TWO_AREAS;
+    queryClientSpies.prefetchQuery.mockResolvedValue(undefined);
+    mockQueryKnowledge();
+    mockAuth();
+    mockConversationHistoryHooks();
+    vi.mocked(useAssignConversationToProject).mockReturnValue({
+      mutate: vi.fn(),
+      isPending: false,
+    } as unknown as ReturnType<typeof useAssignConversationToProject>);
+  });
+
+  // Scenario: Todas equivale a scope general
+  it("test_area_selector_todas_maps_to_general_scope_both_ways", async () => {
+    searchParams = new URLSearchParams("new=1&scope=area&area_id=a-1");
+    const mutate = vi.fn();
+    mockQueryKnowledge({ mutate });
+    const { rerender } = render(<ChatPage />);
+
+    await chooseScope("Todas");
+    expect(routerSpies.replace).toHaveBeenCalledTimes(1);
+    expect(hrefParams(routerSpies.replace.mock.calls[0][0] as string)).toEqual({
+      path: "/chat",
+      new: "1",
+      scope: "general",
+    });
+
+    // The way back: the URL the selector wrote shows `Todas`, and the query is General.
+    searchParams = new URLSearchParams("new=1&scope=general");
+    rerender(<ChatPage />);
+    expect(scopeTrigger()).toHaveTextContent("Todas");
+    await submitQuestion("¿qué es un acorde?");
+    const [body] = mutate.mock.calls[0] as [Record<string, unknown>];
+    expect(body.scope_kind).toBe("general");
+    expect(body).not.toHaveProperty("area_id");
+  });
+
+  // Scenario: la tarjeta de área llega preseleccionada
+  it("test_area_selector_reflects_the_scope_from_the_home_card_url", () => {
+    searchParams = new URLSearchParams("new=1&scope=area&area_id=a-1");
+    render(<ChatPage />);
+    expect(scopeTrigger()).toHaveTextContent("Tecnología");
+    expect(scopeTrigger()).not.toHaveTextContent("Todas");
+  });
+
+  // Scenario: elegir otra área en una consulta nueva reescribe la URL y la primera pregunta la usa
+  it("test_choosing_an_area_on_a_new_chat_rewrites_url_and_scopes_the_first_query", async () => {
+    searchParams = new URLSearchParams("new=1&scope=general&attach_project_id=p-9");
+    const mutate = vi.fn();
+    mockQueryKnowledge({ mutate });
+    const { rerender } = render(<ChatPage />);
+
+    await chooseScope("Marketing");
+    expect(routerSpies.push).not.toHaveBeenCalled();
+    expect(hrefParams(routerSpies.replace.mock.calls[0][0] as string)).toEqual({
+      path: "/chat",
+      new: "1",
+      scope: "area",
+      area_id: "a-2",
+      attach_project_id: "p-9",
+    });
+
+    searchParams = new URLSearchParams(
+      (routerSpies.replace.mock.calls[0][0] as string).split("?")[1]
+    );
+    rerender(<ChatPage />);
+    await submitQuestion("¿qué cubre marketing?");
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ scope_kind: "area", area_id: "a-2", attach_project_id: "p-9" })
+    );
+  });
+
+  // Scenario: con una consulta en vuelo, el selector no cambia
+  it("test_area_selector_is_disabled_while_a_query_is_in_flight", async () => {
+    searchParams = new URLSearchParams("new=1&scope=general");
+    mockQueryKnowledge({ isPending: true });
+    render(<ChatPage />);
+
+    expect(scopeTrigger()).toBeDisabled();
+    await userEvent.setup().click(scopeTrigger());
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(routerSpies.replace).not.toHaveBeenCalled();
+    expect(routerSpies.push).not.toHaveBeenCalled();
+  });
+
+  // Scenario: un area_id fuera de area_access no se rotula como Todas
+  it("test_area_selector_does_not_label_an_unknown_area_as_todas", () => {
+    searchParams = new URLSearchParams("new=1&scope=area&area_id=a-9");
+    render(<ChatPage />);
+    expect(scopeTrigger()).not.toHaveTextContent("Todas");
+    expect(scopeTrigger()).toHaveTextContent("Área no disponible");
+  });
+
+  // Scenario: el selector muestra el scope persistido
+  it("test_area_selector_shows_the_persisted_scope_of_an_existing_conversation", () => {
+    mockPersistedConversation({ scope_kind: "area", area_id: "a-1" });
+    render(<ChatConversationPage params={{ conversationId: "c-1" }} />);
+    expect(scopeTrigger()).toHaveTextContent("Tecnología");
+    expect(screen.getByText("Tecnología")).toHaveClass("text-input");
+  });
+
+  // Scenario: elegir otra área abre una conversación nueva y no toca la actual
+  it("test_changing_area_in_an_existing_conversation_starts_a_new_one", async () => {
+    mockPersistedConversation({ scope_kind: "area", area_id: "a-1" });
+    const mutate = vi.fn();
+    mockQueryKnowledge({ mutate });
+    render(<ChatConversationPage params={{ conversationId: "c-1" }} />);
+
+    await chooseScope("Marketing");
+    expect(routerSpies.push).toHaveBeenCalledExactlyOnceWith("/chat?new=1&scope=area&area_id=a-2");
+    expect(routerSpies.replace).not.toHaveBeenCalled();
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  // Scenario: un seguimiento usa el scope persistido
+  it("test_follow_up_in_existing_conversation_uses_persisted_scope", async () => {
+    mockPersistedConversation({ scope_kind: "general", area_id: null });
+    // The URL names an area: a follow-up MUST ignore it in favour of the row.
+    searchParams = new URLSearchParams("scope=area&area_id=a-2");
+    const mutate = vi.fn();
+    mockQueryKnowledge({ mutate });
+    render(<ChatConversationPage params={{ conversationId: "c-1" }} />);
+
+    expect(scopeTrigger()).toHaveTextContent("Todas");
+    await submitQuestion("una de seguimiento");
+    const [body] = mutate.mock.calls[0] as [Record<string, unknown>];
+    expect(body.conversation_id).toBe("c-1");
+    expect(body.scope_kind).toBe("general");
+    expect(body).not.toHaveProperty("area_id");
+  });
+
+  // Scenario: elegir el scope vigente no navega
+  it("test_choosing_the_current_area_does_not_navigate", async () => {
+    mockPersistedConversation({ scope_kind: "area", area_id: "a-1" });
+    render(<ChatConversationPage params={{ conversationId: "c-1" }} />);
+    await chooseScope("Tecnología");
+    expect(routerSpies.push).not.toHaveBeenCalled();
+    expect(routerSpies.replace).not.toHaveBeenCalled();
+  });
+
+  // Scenario: los dos selectores coexisten y son independientes
+  it("test_chat_collection_and_area_selectors_coexist_independently", async () => {
+    searchParams = new URLSearchParams("new=1&scope=general");
+    projects = [
+      { id: "proj-1", name: "Colección Uno" },
+      { id: "proj-2", name: "Colección Dos" },
+    ];
+    activeCollectionId = "proj-1";
+    const setActiveCollectionId = vi.fn();
+    const store = await import("@/stores/collectionStore");
+    vi.spyOn(store.collectionStore, "getState").mockReturnValue({
+      setActiveCollectionId,
+    } as unknown as ReturnType<typeof store.collectionStore.getState>);
+    const user = userEvent.setup();
+    const { rerender } = render(<ChatPage />);
+
+    const collection = screen.getByRole("combobox", { name: /colección/i });
+    // Both controls live in the same top row.
+    expect(collection.closest("[data-testid='chat-scope-bar']")).toBe(
+      scopeTrigger().closest("[data-testid='chat-scope-bar']")
+    );
+    expect(collection.closest("[data-testid='chat-scope-bar']")).not.toBeNull();
+
+    await user.selectOptions(collection, "proj-2");
+    expect(setActiveCollectionId).toHaveBeenCalledExactlyOnceWith("proj-2");
+    // Changing the collection did not touch the area.
+    expect(routerSpies.replace).not.toHaveBeenCalled();
+    expect(scopeTrigger()).toHaveTextContent("Todas");
+
+    activeCollectionId = "proj-2";
+    rerender(<ChatPage />);
+    await chooseScope("Marketing");
+    expect(routerSpies.replace).toHaveBeenCalledTimes(1);
+    // Changing the area did not touch the collection.
+    expect(setActiveCollectionId).toHaveBeenCalledTimes(1);
+    expect(collection).toHaveValue("proj-2");
   });
 });

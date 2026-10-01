@@ -36,7 +36,7 @@ import { PersonalProjectsPanel } from "@/components/organisms/PersonalProjectsPa
 export default function ProjectsPage() {
   return (
     <main className="flex min-h-full flex-col gap-6 py-8">
-      <h1 className="text-2xl font-medium text-foreground">Proyectos</h1>
+      <h1 className="text-headline-md text-foreground">Proyectos</h1>
 
       <PersonalProjectsPanel />
     </main>

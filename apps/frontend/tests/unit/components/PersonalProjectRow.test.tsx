@@ -63,6 +63,23 @@ describe("PersonalProjectRow — card", () => {
     expect(screen.queryByTestId("personal-project-pin-glyph")).not.toBeInTheDocument();
   });
 
+  // rebrand-tekiio-ui, personal-projects §pantalla-de-proyectos-contrato-visual-del-rebrand:
+  // Surface card, 1px On Secondary border, radius 12; title-lg title, more_vert 24, date
+  // body-lg in Outline.
+  it("test_project_card_follows_rebrand_contract", () => {
+    const { container } = renderRow();
+    const card = (container.firstElementChild?.getAttribute("class") ?? "").split(/\s+/);
+    expect(card).toEqual(
+      expect.arrayContaining(["bg-card", "border", "border-accent-foreground", "rounded-xl", "px-5", "py-6", "gap-4"])
+    );
+    const title = (screen.getByTestId("personal-project-name").getAttribute("class") ?? "").split(/\s+/);
+    expect(title).toContain("text-title-lg");
+    const date = (screen.getByText("15/08/2026").getAttribute("class") ?? "").split(/\s+/);
+    expect(date).toEqual(expect.arrayContaining(["text-body-lg", "text-input"]));
+    const kebabIcon = screen.getByRole("button", { name: /Más opciones/ }).querySelector("svg");
+    expect(kebabIcon?.getAttribute("class")?.split(/\s+/)).toEqual(expect.arrayContaining(["h-6", "w-6"]));
+  });
+
   it("test_personal_project_row_shows_a_pin_glyph_beside_the_name_when_pinned", () => {
     renderRow({ project: project({ pinned: true }) });
     expect(screen.getByTestId("personal-project-pin-glyph")).toBeInTheDocument();

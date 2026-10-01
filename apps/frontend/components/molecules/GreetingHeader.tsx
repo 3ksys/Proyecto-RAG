@@ -22,7 +22,11 @@
  * change): the block is centred (`items-center text-center`) — the frame's greeting
  * sits centred inside the region below the topbar, not left-aligned as before.
  *
- * Spec requirement: home-greeting-and-scope-cards
+ * rebrand-tekiio-ui (frontend-home §home-contrato-visual-del-rebrand): the greeting is
+ * `headline-lg` (Space Grotesk Medium 32/40) and the subtitle `title-lg` REGULAR. Each
+ * `text-<style>` sets its own family, so `font-display` is no longer written here.
+ *
+ * Spec requirement: home-greeting-and-scope-cards, home-contrato-visual-del-rebrand
  */
 
 interface GreetingHeaderProps {
@@ -32,10 +36,10 @@ interface GreetingHeaderProps {
 export function GreetingHeader({ name }: GreetingHeaderProps) {
   return (
     <div className="flex flex-col items-center gap-1 text-center">
-      <h1 className="text-headline-md font-display font-semibold text-foreground">
+      <h1 className="text-headline-lg text-foreground">
         ¡Hola, {name}!
       </h1>
-      <p className="text-headline-sm text-foreground">¿Qué necesitás hacer hoy?</p>
+      <p className="text-title-lg font-normal text-foreground">¿Qué necesitás hacer hoy?</p>
     </div>
   );
 }

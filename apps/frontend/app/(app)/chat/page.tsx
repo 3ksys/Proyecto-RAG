@@ -76,8 +76,14 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { collectionStore, useActiveCollectionId } from "@/stores/collectionStore";
-import { CollectionSelector } from "@/components/molecules/CollectionSelector";
-import { ChatPanel } from "@/components/organisms/ChatPanel";
+import { ChatPanel, type ChatScopeControlState } from "@/components/organisms/ChatPanel";
+import { ChatScopeBar } from "@/components/organisms/ChatScopeBar";
+import { useAuth } from "@/lib/auth/useAuth";
+import {
+  isScopeSelectorDisabled,
+  resolveScopeSelection,
+  type ChatScope,
+} from "@/lib/chat/scopeSelection";
 import { useCollections } from "@/lib/api/useCollections";
 import { conversationTurnsQueryOptions } from "@/lib/api/useConversationTurns";
 import { useAssignConversationToProject } from "@/lib/api/useAssignConversationToProject";
@@ -152,6 +158,13 @@ function ChatPageContent() {
   // `null` on every other path (see the resolver's own doc above).
   const attachProjectId = resolveAttachProjectIdFromUrl(searchParams);
   const { mutate: assignConversationToProject } = useAssignConversationToProject();
+  // rebrand-tekiio-ui B7: the "Área de consulta" options — `claims.area_access`, in the
+  // home cards' order, and nothing else (never `GET /areas`, Admin-gated).
+  const { claims } = useAuth();
+  const scopeAreas = (claims?.area_access ?? []).map((area) => ({
+    areaId: area.area_id,
+    areaName: area.area_name,
+  }));
 
   // PR2b: los ids salen de `GET /collections` —el conjunto RESUELTO en
   // Postgres— y no de `claims.project_ids`, que se retiro con
@@ -174,6 +187,30 @@ function ChatPageContent() {
 
   function handleCollectionSelect(id: string) {
     collectionStore.getState().setActiveCollectionId(id);
+  }
+
+  /**
+   * "Área de consulta" changed (chat-query §selector-area-de-consulta-en-una-consulta-
+   * nueva / -en-una-conversacion-existente). A blank `?new=1` chat rewrites its own URL
+   * (`replace`: the URL stays the single source of the preselected scope, keeping `new=1`
+   * and `attach_project_id`); a chat holding a conversation opens a NEW one (`push`) and
+   * never re-scopes the conversation on screen. The rule is `resolveScopeSelection`'s.
+   *
+   * Nothing here can race a resolving `/query`: the selector is disabled while one is in
+   * flight and on a `?new=1` tab that already adopted its conversation
+   * (`isScopeSelectorDisabled`), so no navigation from this handler can be overtaken by
+   * `handleConversationAdopted`'s canonicalizing replace, and no state of a previous
+   * conversation is written to — this handler only navigates.
+   */
+  function handleScopeSelect(state: ChatScopeControlState, next: ChatScope) {
+    const navigation = resolveScopeSelection(
+      state.scope,
+      next,
+      { isDetachedNewChat, hasConversation: state.hasConversation },
+      searchParams
+    );
+    if (navigation.kind === "replace") router.replace(navigation.href);
+    else if (navigation.kind === "push") router.push(navigation.href);
   }
 
   // Is this page still on screen? Read by `handleConversationAdopted` below, which
@@ -359,36 +396,6 @@ function ChatPageContent() {
   // Verified in a real browser by `tests/e2e/chat-single-scroller.spec.ts`.
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden py-4 md:py-6">
-      {/* Header row: project selector */}
-      <div className="flex items-center gap-4 shrink-0">
-        <h1 className="text-lg font-bold text-foreground hidden md:block">Chat</h1>
-
-        {/* Collection selector — shown when multiple collections */}
-        {collectionIds.length > 1 && (
-          <section aria-label="Selección de colección" className="flex items-center gap-2">
-            <label className="text-sm font-medium text-muted-foreground whitespace-nowrap">
-              Colección:
-            </label>
-            <CollectionSelector
-              collectionIds={collectionIds}
-              activeCollectionId={activeCollectionId}
-              onSelect={handleCollectionSelect}
-              collectionNames={collectionNames}
-            />
-          </section>
-        )}
-
-        {/* Single collection label */}
-        {activeCollectionId && collectionIds.length === 1 && (
-          <p className="text-sm text-muted-foreground">
-            Colección:{" "}
-            <span className="font-medium text-foreground">
-              {collectionNames[activeCollectionId] ?? activeCollectionId}
-            </span>
-          </p>
-        )}
-      </div>
-
       {/* Single column: ChatPanel directly, no two-pane wrapper (Fase 8/WU-8).
           UNCONDITIONAL (A5, las-rutas-de-chat-no-se-gatean-con-una-coleccion-
           seleccionada): the precondition of the chat routes is the SESSION, the same
@@ -401,6 +408,21 @@ function ChatPageContent() {
           scopeKind={scopeKind}
           areaId={areaId}
           attachProjectId={attachProjectId}
+          // rebrand-tekiio-ui B7: the top row ("Área de consulta" + "Colección") replaces
+          // the old "Chat" header row, fed by the panel's effective scope.
+          renderScopeControl={(state) => (
+            <ChatScopeBar
+              areas={scopeAreas}
+              scope={state.scope}
+              scopeTone={state.hasConversation ? "muted" : "default"}
+              scopeDisabled={isScopeSelectorDisabled({ ...state, isDetachedNewChat })}
+              onScopeSelect={(next) => handleScopeSelect(state, next)}
+              collectionIds={collectionIds}
+              activeCollectionId={activeCollectionId}
+              collectionNames={collectionNames}
+              onCollectionSelect={handleCollectionSelect}
+            />
+          )}
         />
       </div>
     </div>

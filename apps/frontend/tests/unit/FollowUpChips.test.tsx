@@ -2,7 +2,7 @@
  * FollowUpChips.test.tsx — Strict TDD RED tests (T3-08).
  *
  * Pure molecule:
- *   props: prompts (string[]) + onPick (fn) + layout? ("wrap" | "two-plus-one")
+ *   props: prompts (string[]) + onPick (fn) + layout? ("wrap" | "centered")
  *   renders clickable chips; clicking a chip calls onPick with that prompt text.
  *
  * Tests:
@@ -11,7 +11,13 @@
  *   test_clicking_chip_calls_onPick_with_prompt
  *   test_no_chips_when_prompts_empty
  *   test_multiple_chips_each_call_correct_prompt
- *   test_layout_two_plus_one_splits_first_two_and_rest_into_separate_dom_groupings
+ *   test_centered_layout_keeps_every_chip_in_one_centered_wrapping_group
+ *   test_follow_up_chips_use_the_suggestion_chip_style
+ *
+ * rebrand-tekiio-ui retires `layout="two-plus-one"` (its only consumer, the empty state,
+ * now wraps all three chips in ONE centered group — support-agent-answer-experience
+ * §empty-state-renders-icon-copy-and-suggestion-chips) and replaces it with "centered".
+ * History of the retired layout, kept for the reader:
  *
  * Fase 5 (WU-6) adds the `layout="two-plus-one"` prop (design.md Decision 3 reuse table):
  * two DOM groupings — first with the leading pair, second with the rest — matching the
@@ -79,29 +85,38 @@ describe("FollowUpChips — pure molecule", () => {
     expect(onPick).toHaveBeenCalledTimes(2);
   });
 
-  it("test_layout_two_plus_one_splits_first_two_and_rest_into_separate_dom_groupings", () => {
-    render(
-      <FollowUpChips
-        prompts={SAMPLE_PROMPTS}
-        onPick={vi.fn()}
-        layout="two-plus-one"
-      />
-    );
+  it("test_centered_layout_keeps_every_chip_in_one_centered_wrapping_group", () => {
+    render(<FollowUpChips prompts={SAMPLE_PROMPTS} onPick={vi.fn()} layout="centered" />);
 
     const chips = SAMPLE_PROMPTS.map((prompt) => screen.getByText(prompt));
-
-    // First two chips share one DOM grouping; the third is in a separate one.
-    expect(chips[0].parentElement).toBe(chips[1].parentElement);
-    expect(chips[0].parentElement).not.toBe(chips[2].parentElement);
-    expect(chips[0].parentElement?.children).toHaveLength(2);
-    expect(chips[2].parentElement?.children).toHaveLength(1);
+    const group = chips[0].parentElement;
+    expect(chips[1].parentElement).toBe(group);
+    expect(chips[2].parentElement).toBe(group);
+    expect(group).toHaveClass("flex-wrap", "justify-center");
   });
 
-  it("test_default_layout_is_a_single_wrap_grouping_unlike_two_plus_one", () => {
+  it("test_default_layout_is_a_single_wrap_grouping_not_centered", () => {
     render(<FollowUpChips prompts={SAMPLE_PROMPTS} onPick={vi.fn()} />);
 
     const chips = SAMPLE_PROMPTS.map((prompt) => screen.getByText(prompt));
-    // Default ("wrap") keeps every chip in the same single grouping.
+    // Default ("wrap") keeps every chip in the same single grouping, left-aligned under
+    // the answer it follows.
     expect(chips[0].parentElement).toBe(chips[2].parentElement);
+    expect(chips[0].parentElement).toHaveClass("flex-wrap");
+    expect(chips[0].parentElement).not.toHaveClass("justify-center");
+  });
+
+  // chat-query §chat-contrato-visual-del-rebrand: the follow-ups MUST use the same chip
+  // style as the empty state's suggestions (one Chip, both layouts).
+  it("test_follow_up_chips_use_the_suggestion_chip_style", () => {
+    render(<FollowUpChips prompts={SAMPLE_PROMPTS} onPick={vi.fn()} />);
+    for (const prompt of SAMPLE_PROMPTS) {
+      expect(screen.getByRole("button", { name: prompt })).toHaveClass(
+        "bg-secondary",
+        "text-on-secondary-container",
+        "h-8",
+        "rounded-[20px]"
+      );
+    }
   });
 });
