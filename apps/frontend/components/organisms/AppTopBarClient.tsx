@@ -11,14 +11,19 @@
  * `AppSidebarClient`'s own `isChatRoute` gate for the identical prefix), composes
  * `ConversationTitleClient` into `AppTopBar.leftSlot`.
  *
- * B.8 (figma-migration-ledger.json, batch B "Asistente de Proyecto", frame
- * `1873:17376`, "navbar tipo=solo proyecto"): on the project-assistant route
- * (`pathname.startsWith("/project-assistant")`, same shape as the /chat gate
- * above), composes `ProjectTitleClient` instead — "Proyecto: {name}" with no
- * conversation title. Off both routes, `leftSlot` stays `undefined` —
- * `AppTopBar` already renders nothing when it is falsy.
+ * Off the conversation route, `leftSlot` stays `undefined` — `AppTopBar` already
+ * renders nothing when it is falsy.
  *
- * Spec requirement: navbar-replaces-legacy-header, navbar-conversation-title-renders-in-left-slot
+ * hide-chat-collection-selector: the project-assistant route used to compose
+ * `ProjectTitleClient` here ("Proyecto: {name}", B.8, "navbar tipo=solo proyecto"),
+ * named from `activeCollectionId`. It was removed together with its component: it named
+ * a collection that changes nothing on that screen (`ProjectAssistantPanel` is a mock),
+ * and the only control that could change it was the chat "Colección" dropdown, removed
+ * in the same change. `activeCollectionId` is still read below for `roleLabel`, which
+ * ignores it by design (see `lib/auth/roleLabel.ts`).
+ *
+ * Spec requirement: navbar-replaces-legacy-header, navbar-conversation-title-renders-in-left-slot,
+ *   la-barra-superior-del-asistente-de-proyecto-no-nombra-una-coleccion
  * Design: design.md Decision 3, Decision 4
  */
 
@@ -32,7 +37,6 @@ import { getDisplayName } from "@/lib/auth/displayName";
 import { roleLabel as deriveRoleLabel } from "@/lib/auth/roleLabel";
 import { AppTopBar } from "@/components/organisms/AppTopBar";
 import { ConversationTitleClient } from "@/components/organisms/ConversationTitleClient";
-import { ProjectTitleClient } from "@/components/organisms/ProjectTitleClient";
 
 export function AppTopBarClient() {
   const { claims } = useAuth();
@@ -42,16 +46,8 @@ export function AppTopBarClient() {
   const name = getDisplayName(claims?.name, claims?.email, claims?.sub);
   const label = deriveRoleLabel(claims, activeCollectionId);
   const isChatRoute = pathname.startsWith("/chat");
-  // B.8 (figma-migration-ledger.json, batch B): mirrors `isChatRoute`'s own shape
-  // for the project-assistant route's "tipo=solo proyecto" navbar variant.
-  const isProjectAssistantRoute = pathname.startsWith("/project-assistant");
 
-  let leftSlot: React.ReactNode;
-  if (isChatRoute) {
-    leftSlot = <ConversationTitleClient />;
-  } else if (isProjectAssistantRoute) {
-    leftSlot = <ProjectTitleClient />;
-  }
+  const leftSlot: React.ReactNode = isChatRoute ? <ConversationTitleClient /> : undefined;
 
   return <AppTopBar name={name} roleLabel={label} leftSlot={leftSlot} />;
 }

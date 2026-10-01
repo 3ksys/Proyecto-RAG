@@ -1,8 +1,17 @@
 /**
  * chat/page.tsx — Chat route (F2) — single-column layout (Fase 8/WU-8).
  *
- * Client component: reads claims from authStore via useAuth hook,
- * manages activeCollectionId via collectionStore.
+ * Client component: reads claims from authStore via useAuth hook, and READS (never
+ * writes) activeCollectionId from collectionStore — see `handleConversationAdopted`.
+ *
+ * hide-chat-collection-selector: the page no longer renders a "Colección" control, no
+ * longer calls `GET /collections`, and no longer auto-selects the first collection.
+ * `collection_id` never leaves the client, so the control looked like it narrowed
+ * retrieval and did not; the auto-select only fed that control, and its one remaining
+ * effect was harmful (a question issued while the selection was still `null` resolved
+ * after the auto-select wrote an id, so the issuing-context check bailed and the
+ * `?new=1` tab never canonicalized). Spec: chat-query
+ * §el-chat-no-ofrece-ningun-control-de-coleccion.
  *
  * Layout: a single column centered on the answer — `ChatPanel` renders directly, with
  * no two-pane wrapper. The old `ChatTwoPaneLayout` + `DocumentsSidebar` (left rail,
@@ -61,7 +70,7 @@
  * own project prompt, because its content lives under `/collections/{collection_id}/sources`
  * — a route that is still nested and still gated by membership.
  *
- * Spec: selector-de-coleccion-se-puebla-del-conjunto-resuelto-y-no-gatea-el-chat,
+ * Spec: el-chat-no-ofrece-ningun-control-de-coleccion,
  *       las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada,
  *       chat-route-single-column-without-two-pane-layout,
  *       conversation-route-intent-resolves-panel-state,
@@ -75,7 +84,7 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
-import { collectionStore, useActiveCollectionId } from "@/stores/collectionStore";
+import { useActiveCollectionId } from "@/stores/collectionStore";
 import { ChatPanel, type ChatScopeControlState } from "@/components/organisms/ChatPanel";
 import { ChatScopeBar } from "@/components/organisms/ChatScopeBar";
 import { useAuth } from "@/lib/auth/useAuth";
@@ -84,7 +93,6 @@ import {
   resolveScopeSelection,
   type ChatScope,
 } from "@/lib/chat/scopeSelection";
-import { useCollections } from "@/lib/api/useCollections";
 import { conversationTurnsQueryOptions } from "@/lib/api/useConversationTurns";
 import { useAssignConversationToProject } from "@/lib/api/useAssignConversationToProject";
 import { toastStore } from "@/stores/toastStore";
@@ -141,7 +149,6 @@ export default function ChatPage() {
 
 function ChatPageContent() {
   const activeCollectionId = useActiveCollectionId();
-  const { data: collections } = useCollections();
   const searchParams = useSearchParams();
   const router = useRouter();
   // The ROOT client mounted by app/providers.tsx (single-query-client-for-app). Read,
@@ -165,29 +172,6 @@ function ChatPageContent() {
     areaId: area.area_id,
     areaName: area.area_name,
   }));
-
-  // PR2b: los ids salen de `GET /collections` —el conjunto RESUELTO en
-  // Postgres— y no de `claims.project_ids`, que se retiro con
-  // `role_grants`. Es la misma fuente de la que ya salian los NOMBRES en
-  // este mismo componente, asi que desaparece la posibilidad de que la
-  // lista de ids y la de nombres discrepen.
-  const collectionIds = (collections ?? []).map((collection) => collection.id);
-
-  const collectionNames: Record<string, string> = {};
-  for (const c of collections ?? []) {
-    collectionNames[c.id] = c.name;
-  }
-
-  // Auto-select the first collection when nothing is selected yet
-  useEffect(() => {
-    if (!activeCollectionId && collectionIds.length > 0) {
-      collectionStore.getState().setActiveCollectionId(collectionIds[0]);
-    }
-  }, [activeCollectionId, collectionIds]);
-
-  function handleCollectionSelect(id: string) {
-    collectionStore.getState().setActiveCollectionId(id);
-  }
 
   /**
    * "Área de consulta" changed (chat-query §selector-area-de-consulta-en-una-consulta-
@@ -278,9 +262,15 @@ function ChatPageContent() {
    *   - still mounted (`isMountedRef`), and
    *   - IF a project is selected at all, the one that issued the query is still the
    *     active one. `ChatPanel` is re-rendered, not remounted, when only `collectionId`
-   *     changes, so a query issued before a `CollectionSelector` switch resolves after
-   *     it, and dragging the URL onto a conversation the user issued under another
-   *     context is the same yank the mounted check prevents.
+   *     changes, so a query issued before a collection switch resolves after it, and
+   *     dragging the URL onto a conversation the user issued under another context is
+   *     the same yank the mounted check prevents.
+   *
+   *     (hide-chat-collection-selector: NO production path changes the active
+   *     collection any more — the dropdown and the auto-select are gone and
+   *     `collectionStore.clear()` has no caller — so this check cannot fire today. It
+   *     is KEPT, not deleted, because it is a ratified MUST and is free while inert;
+   *     the later area + multi-collection design decides its fate.)
    *
    *     (Correction A5: this bullet used to justify itself by claiming the page would
    *     otherwise prefetch `['conversation', <new project>, <old project's
@@ -408,8 +398,8 @@ function ChatPageContent() {
           scopeKind={scopeKind}
           areaId={areaId}
           attachProjectId={attachProjectId}
-          // rebrand-tekiio-ui B7: the top row ("Área de consulta" + "Colección") replaces
-          // the old "Chat" header row, fed by the panel's effective scope.
+          // rebrand-tekiio-ui B7: the top row ("Área de consulta") replaces the old
+          // "Chat" header row, fed by the panel's effective scope.
           renderScopeControl={(state) => (
             <ChatScopeBar
               areas={scopeAreas}
@@ -417,10 +407,6 @@ function ChatPageContent() {
               scopeTone={state.hasConversation ? "muted" : "default"}
               scopeDisabled={isScopeSelectorDisabled({ ...state, isDetachedNewChat })}
               onScopeSelect={(next) => handleScopeSelect(state, next)}
-              collectionIds={collectionIds}
-              activeCollectionId={activeCollectionId}
-              collectionNames={collectionNames}
-              onCollectionSelect={handleCollectionSelect}
             />
           )}
         />

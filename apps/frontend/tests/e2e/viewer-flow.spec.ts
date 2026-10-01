@@ -106,12 +106,9 @@ test.describe("viewer flow", () => {
     await page.goto("/chat", { waitUntil: "networkidle" });
     await expect(page).toHaveURL("/chat", { timeout: 20000 });
 
-    // Wait for CollectionSelector to be populated with the viewer's projects
-    const projectCombobox = page.getByRole("combobox");
-    await expect(projectCombobox).toBeVisible({ timeout: 15000 });
-    await projectCombobox.selectOption("proj-1");
+    // hide-chat-collection-selector: chat renders no collection control any more, so there is nothing to select; the composer below is the anchor.
 
-    // Wait for ChatPanel to render (it renders after project is selected)
+    // Wait for ChatPanel to render (A5: it mounts with or without a collection)
     const questionInput = page.getByPlaceholder("Escribí tu pregunta...");
     await expect(questionInput).toBeVisible({ timeout: 10000 });
     await questionInput.fill("pregunta de prueba");
@@ -134,9 +131,9 @@ test.describe("viewer flow", () => {
     // (design.md Decisión 6 of `figma-support-agent-migration`, Fase 8/WU-8) — this
     // assertion has the exact same defect Decisión 6 already documented for
     // `analyst-flow.spec.ts`, just in a file that batch's own task list (8.6) did not
-    // name. Fixed here too so it does not become a silent trap once the pre-existing
-    // `projectIds.length > 1` combobox gate (the cause this test fails on today) is
-    // eventually fixed and this line becomes reachable.
+    // name. Fixed here too so it does not become a silent trap. The `projectIds.length > 1`
+    // combobox gate that used to make this line unreachable was removed by
+    // `hide-chat-collection-selector`.
     await page.getByRole("button", { name: "Confianza y consumo" }).focus();
     await expect(page.getByTestId("confidence-badge")).toBeVisible();
     // confidence 0.0 -> Baja/red, not hidden

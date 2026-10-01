@@ -46,10 +46,7 @@ test.describe("analyst flow", () => {
     // Wait for the page to load — use long timeout to account for dev server warm-up
     await expect(page).toHaveURL("/chat", { timeout: 30000 });
 
-    // Select the project (proj-1 is in the analyst's project_ids)
-    const projectSelector = page.getByRole("combobox");
-    await expect(projectSelector).toBeVisible();
-    await projectSelector.selectOption("proj-1");
+    // hide-chat-collection-selector: chat renders no collection control any more, so there is nothing to select; the composer below is the anchor.
 
     // Type the question and submit
     const questionInput = page.getByPlaceholder("Escribí tu pregunta...");
@@ -108,10 +105,7 @@ test.describe("analyst flow", () => {
     await page.goto("/chat");
     await expect(page).toHaveURL("/chat", { timeout: 30000 });
 
-    // Select project and ask question
-    const combobox = page.getByRole("combobox");
-    await expect(combobox).toBeVisible({ timeout: 15000 });
-    await combobox.selectOption("proj-1");
+    // hide-chat-collection-selector: chat renders no collection control any more, so there is nothing to select; the composer below is the anchor.
 
     const questionInput = page.getByPlaceholder("Escribí tu pregunta...");
     await expect(questionInput).toBeVisible({ timeout: 10000 });
@@ -172,10 +166,7 @@ test.describe("analyst flow", () => {
     await page.goto("/chat");
     await expect(page).toHaveURL("/chat", { timeout: 30000 });
 
-    // Select project and send a question to trigger the API call
-    const combobox = page.getByRole("combobox");
-    await expect(combobox).toBeVisible();
-    await combobox.selectOption("proj-1");
+    // hide-chat-collection-selector: chat renders no collection control any more, so there is nothing to select; the composer below is the anchor.
 
     const questionInput = page.getByPlaceholder("Escribí tu pregunta...");
     await expect(questionInput).toBeVisible();
@@ -219,9 +210,8 @@ test.describe("analyst flow", () => {
 
     await page.goto("/chat");
     await expect(page).toHaveURL("/chat", { timeout: 30000 });
-    // A single-project token auto-selects (chat/page.tsx's own effect) — no combobox
-    // needed. Wait for ChatPanel's composer instead, which only mounts once
-    // activeCollectionId resolves.
+    // No collection control in chat (hide-chat-collection-selector) and no collection
+    // precondition on the route (A5). Wait for ChatPanel's composer.
     await expect(page.getByPlaceholder("Escribí tu pregunta...")).toBeVisible({
       timeout: 15000,
     });

@@ -696,12 +696,13 @@ const UNLINKED = { id: "col-2", name: "Manuales", has_linked_drive_folder: false
  * Los contenedores que montan los selectores COMPARTIDOS. Si alguno filtrara
  * por el booleano de vinculo, el filtro habria dejado de ser exclusivo de la
  * bitacora y `/sources` perderia colecciones legitimas.
+ *
+ * hide-chat-collection-selector: las dos rutas de chat y `CollectionSelector` salieron
+ * de la lista: el chat ya no monta ningun selector de coleccion y el componente se
+ * borro, asi que no queda selector compartido que filtrar ahi.
  */
 const SHARED_SELECTOR_PAGES = [
   "app/(app)/sources/page.tsx",
-  "app/(app)/chat/page.tsx",
-  "app/(app)/chat/[conversationId]/page.tsx",
-  "components/molecules/CollectionSelector.tsx",
   "components/molecules/CollectionMultiSelector.tsx",
 ];
 
@@ -742,7 +743,7 @@ describe("drive-sync-log - solo colecciones con carpeta vinculada", () => {
       (rel) => [rel, readFileSync(resolve(process.cwd(), rel), "utf-8")] as const
     );
     // Anclaje anti-vacuidad: un barrido que no leyo nada pasa siempre.
-    expect(shared).toHaveLength(5);
+    expect(shared).toHaveLength(2);
     for (const [rel, source] of shared) {
       expect(source.length, rel).toBeGreaterThan(500);
       expect(source, rel).not.toContain("has_linked_drive_folder");

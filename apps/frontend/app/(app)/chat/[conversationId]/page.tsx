@@ -6,9 +6,11 @@
  * renders THAT conversation's transcript — never the most-recently-updated one
  * (`bare-chat-resumes-latest-conversation`, unmodified, belongs to bare `/chat` only).
  *
- * Client component: mirrors `chat/page.tsx`'s auth/project-selector shell verbatim
- * (same claims -> activeCollectionId resolution, same single-QueryClient-for-app note
- * below) so the two routes present identically — they differ ONLY in how each
+ * Client component: mirrors `chat/page.tsx`'s shell verbatim (same READ-only
+ * activeCollectionId, same single-QueryClient-for-app note below) so the two routes
+ * present identically. hide-chat-collection-selector: like `chat/page.tsx`, this route
+ * renders no "Colección" control, calls no `GET /collections` and never writes the
+ * active collection — see that file's header for why — they differ ONLY in how each
  * resolves `ChatPanel.conversationId`: this one from the dynamic route segment, that
  * one from resume-latest or `?new=1`. Kept self-contained rather than factored into a
  * shared component so this unit's own rollback plan holds exactly (delete this file,
@@ -32,17 +34,15 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { collectionStore, useActiveCollectionId } from "@/stores/collectionStore";
+import { useActiveCollectionId } from "@/stores/collectionStore";
 import { ChatPanel, type ChatScopeControlState } from "@/components/organisms/ChatPanel";
 import { ChatScopeBar } from "@/components/organisms/ChatScopeBar";
-import { useCollections } from "@/lib/api/useCollections";
 import { useAuth } from "@/lib/auth/useAuth";
 import {
   isScopeSelectorDisabled,
   resolveScopeSelection,
   type ChatScope,
 } from "@/lib/chat/scopeSelection";
-import { useEffect } from "react";
 
 interface ChatConversationPageProps {
   params: {
@@ -58,7 +58,6 @@ export default function ChatConversationPage({ params }: ChatConversationPagePro
 
 function ChatConversationPageContent({ conversationId }: { conversationId: string }) {
   const activeCollectionId = useActiveCollectionId();
-  const { data: collections } = useCollections();
   const router = useRouter();
   const searchParams = useSearchParams();
   // rebrand-tekiio-ui B7 — same options as chat/page.tsx: `claims.area_access` only.
@@ -67,29 +66,6 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
     areaId: area.area_id,
     areaName: area.area_name,
   }));
-
-  // PR2b: los ids salen de `GET /collections` —el conjunto RESUELTO en
-  // Postgres— y no de `claims.project_ids`, que se retiro con
-  // `role_grants`. Es la misma fuente de la que ya salian los NOMBRES en
-  // este mismo componente, asi que desaparece la posibilidad de que la
-  // lista de ids y la de nombres discrepen.
-  const collectionIds = (collections ?? []).map((collection) => collection.id);
-
-  const collectionNames: Record<string, string> = {};
-  for (const c of collections ?? []) {
-    collectionNames[c.id] = c.name;
-  }
-
-  // Auto-select the first collection when nothing is selected yet (mirrors chat/page.tsx)
-  useEffect(() => {
-    if (!activeCollectionId && collectionIds.length > 0) {
-      collectionStore.getState().setActiveCollectionId(collectionIds[0]);
-    }
-  }, [activeCollectionId, collectionIds]);
-
-  function handleCollectionSelect(id: string) {
-    collectionStore.getState().setActiveCollectionId(id);
-  }
 
   // "Área de consulta" on an EXISTING conversation: a different area opens a new chat
   // (`push` to the home cards' URL contract) and never re-scopes this one; the same area
@@ -134,10 +110,6 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
               scopeTone="muted"
               scopeDisabled={isScopeSelectorDisabled({ ...state, isDetachedNewChat: false })}
               onScopeSelect={(next) => handleScopeSelect(state, next)}
-              collectionIds={collectionIds}
-              activeCollectionId={activeCollectionId}
-              collectionNames={collectionNames}
-              onCollectionSelect={handleCollectionSelect}
             />
           )}
         />

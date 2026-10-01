@@ -409,6 +409,10 @@ const ME_RESPONSES: Record<MockRole, MeResponse> = {
 /**
  * mockCollectionsEndpoint — intercepta `GET /collections`.
  *
+ * hide-chat-collection-selector: las rutas de chat YA NO llaman `GET /collections` (el
+ * `CollectionSelector` se retiro); el stub sigue haciendo falta para `/sources`. El
+ * parrafo siguiente es la historia de por que se agrego, cuando el chat si lo consumia.
+ *
  * POR QUE HACE FALTA, y por que no se noto antes: `chat/page.tsx` monta el
  * `CollectionSelector` SOLO cuando `collectionIds.length > 1`. Sin este stub la lista
  * viene vacia, el selector nunca se renderiza, y cuatro tests fallan buscando

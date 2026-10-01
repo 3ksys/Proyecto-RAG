@@ -33,8 +33,7 @@ test.describe("conversation rename", () => {
     // defaults (conversationId "conv-mock-001", title "Conversación mock") already
     // match what this test needs, so no per-spec call/options are required.
 
-    // A single-project token auto-selects (chat/[conversationId]/page.tsx's own
-    // effect, mirroring chat/page.tsx) — no combobox needed.
+    // No collection control in chat (hide-chat-collection-selector) — nothing to select.
     await page.goto("/chat/conv-mock-001");
     await expect(page).toHaveURL("/chat/conv-mock-001", { timeout: 30000 });
 
