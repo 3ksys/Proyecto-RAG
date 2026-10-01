@@ -46,16 +46,16 @@ export function EmptyQueryState({ onSubmit }: EmptyQueryStateProps) {
       <span
         data-testid="empty-state-icon"
         aria-hidden="true"
-        className="flex h-11 w-11 items-center justify-center rounded-full bg-secondary text-secondary-foreground"
+        className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent-foreground p-2.5 text-accent"
       >
-        <TextSearch className="h-5 w-5" />
+        <TextSearch className="h-6 w-6" />
       </span>
 
       <div className="flex flex-col gap-1">
-        <p className="text-sm font-medium text-foreground">
+        <p className="text-title-lg text-foreground">
           Escribí tu consulta para empezar
         </p>
-        <p className="text-sm text-muted-foreground">
+        <p className="text-label-lg text-muted-foreground">
           Preguntá lo que quieras sobre la información a la que tenés acceso.
         </p>
       </div>
@@ -63,7 +63,7 @@ export function EmptyQueryState({ onSubmit }: EmptyQueryStateProps) {
       <FollowUpChips
         prompts={SUGGESTION_PROMPTS}
         onPick={onSubmit}
-        layout="two-plus-one"
+        layout="centered"
       />
     </div>
   );

@@ -71,6 +71,7 @@ import { useLinkFolder } from "@/lib/api/useLinkFolder";
 import { useCan } from "@/lib/auth/useCan";
 import { apiClient, ApiError, ApiTimeoutError } from "@/lib/api/client";
 import type { AreaDetailResponse } from "@/types/api";
+import { IntlProvider } from "@/tests/unit/helpers/intl";
 
 const mockUseAreaDetail = vi.mocked(useAreaDetail);
 const mockUseCreateSubarea = vi.mocked(useCreateSubarea);
@@ -82,7 +83,11 @@ let queryClient: QueryClient;
 
 function render(ui: ReactElement) {
   function Wrapper({ children }: { children: ReactNode }) {
-    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+    return (
+      <IntlProvider>
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      </IntlProvider>
+    );
   }
   return rtlRender(ui, { wrapper: Wrapper });
 }
@@ -167,6 +172,109 @@ describe("AreaDetail — composition", () => {
     render(<AreaDetail areaId="a-tech" />);
     const backLink = screen.getByRole("link", { name: /volver a áreas/i });
     expect(backLink).toHaveAttribute("href", "/areas");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// rebrand-tekiio-ui B4 — areas-folders-levels §detalle-de-area-contrato-visual-del-rebrand.
+// The fixture has Confidencial linked and the other two pending.
+// ---------------------------------------------------------------------------
+
+function classTokens(el: Element | null): string[] {
+  return (el?.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
+}
+
+describe("AreaDetail — rebrand visual contract", () => {
+  // Scenario: los títulos de página usan headline-md en la fuente display (detalle)
+  it("test_page_titles_use_headline_md_display", () => {
+    render(<AreaDetail areaId="a-tech" />);
+    const title = screen.getByRole("heading", { level: 1, name: "Tecnología" });
+    expect(classTokens(title)).toContain("text-headline-md");
+    expect(classTokens(title)).not.toContain("text-2xl");
+  });
+
+  // Scenario: el badge y la acción dependen de si la carpeta está vinculada
+  it("test_area_detail_folder_card_badge_and_action_follow_link_state", () => {
+    render(<AreaDetail areaId="a-tech" />);
+    const cards = screen.getAllByTestId("area-folder-card");
+    expect(cards).toHaveLength(3);
+
+    const linked = cards[2];
+    expect(within(linked).getByTestId("area-folder-card-status")).toHaveTextContent("Vinculada");
+    const change = within(linked).getByRole("button", { name: /Cambiar/ });
+    expect(classTokens(change)).toEqual(
+      expect.arrayContaining(["w-full", "border", "border-on-primary-container", "text-on-primary-container", "rounded-xl"])
+    );
+
+    for (const pending of [cards[0], cards[1]]) {
+      expect(within(pending).getByTestId("area-folder-card-status")).toHaveTextContent("Pendiente");
+      const link = within(pending).getByRole("button", { name: /Vincular carpeta/ });
+      expect(classTokens(link)).toEqual(expect.arrayContaining(["bg-primary", "text-primary-foreground"]));
+      expect(within(pending).queryByRole("button", { name: /Cambiar/ })).toBeNull();
+    }
+  });
+
+  // Scenario: los badges usan los pares de contenedor
+  it("test_area_detail_badges_use_container_token_pairs", () => {
+    render(<AreaDetail areaId="a-tech" />);
+    const statuses = screen.getAllByTestId("area-folder-card-status");
+    expect(classTokens(statuses[2])).toEqual(
+      expect.arrayContaining(["bg-success-container", "text-on-success-container", "rounded-[20px]"])
+    );
+    for (const pending of [statuses[0], statuses[1]]) {
+      expect(classTokens(pending)).toEqual(
+        expect.arrayContaining(["bg-warning-container", "text-on-warning-container", "rounded-[20px]"])
+      );
+    }
+    for (const card of screen.getAllByTestId("area-folder-card")) {
+      expect(classTokens(card)).toEqual(
+        expect.arrayContaining(["bg-input/8", "rounded-lg", "shadow-folder-card"])
+      );
+    }
+  });
+
+  // Scenario: cada card muestra el copy fijo de su nivel de sensibilidad. The copy is
+  // NOT area data (decision 2026-10-01): it is fixed per level and lives in
+  // messages/{es,en}.json, so the expected strings are the Figma copy verbatim, and the
+  // en half proves the key exists in both catalogues (a missing key renders raw).
+  it("test_area_detail_folder_cards_show_the_fixed_description_per_sensitivity_level", () => {
+    render(<AreaDetail areaId="a-tech" />);
+    const expected = [
+      "Documentación que puede consultar cualquier persona de Tekiio, sin restricciones dentro de la empresa.",
+      "Información sensible del área, visible solo para roles con acceso habilitado, por ej. datos de clientes, propuestas o configuraciones internas.",
+      "Información crítica o de alto riesgo si se filtra, por ej. contratos, datos financieros o información legal. Acceso limitado al nivel más alto del área.",
+    ];
+    const cards = screen.getAllByTestId("area-folder-card");
+    expect(cards).toHaveLength(3);
+    cards.forEach((card, i) => {
+      const description = within(card).getByTestId("area-folder-card-description");
+      expect(description).toHaveTextContent(expected[i]);
+      expect(classTokens(description)).toEqual(
+        expect.arrayContaining(["text-body-md", "text-foreground"])
+      );
+    });
+    // The three descriptions differ: a single shared string would satisfy a
+    // per-card "has some description" check while losing the per-level copy.
+    expect(new Set(cards.map((c) => c.textContent)).size).toBe(3);
+  });
+
+  it("test_area_detail_back_link_and_subareas_follow_rebrand_contract", () => {    render(<AreaDetail areaId="a-tech" />);
+    expect(classTokens(screen.getByRole("link", { name: /volver a áreas/i }))).toEqual(
+      expect.arrayContaining(["text-accent", "text-label-lg"])
+    );
+    const add = classTokens(screen.getByRole("button", { name: "Agregar subárea" }));
+    expect(add).toContain("text-primary");
+    expect(add).not.toContain("bg-accent");
+    for (const row of screen.getAllByTestId("area-subarea-row")) {
+      expect(classTokens(row)).toEqual(expect.arrayContaining(["min-h-[52px]", "border-b", "border-muted"]));
+    }
+    for (const name of ["Carpetas", "Subáreas"]) {
+      const heading = screen.getByRole("heading", { level: 2, name });
+      expect(classTokens(heading)).toContain("text-title-lg");
+      expect(classTokens(heading.closest("section"))).toEqual(
+        expect.arrayContaining(["bg-card", "rounded-lg", "p-4", "shadow-container"])
+      );
+    }
   });
 });
 
@@ -390,7 +498,9 @@ describe("AreaDetail — Nueva subárea wired to POST /areas/{area_id}/subareas"
     setupMocks({ createSubareaMutate: mutateAsync });
     render(<AreaDetail areaId="a-tech" />);
 
-    await user.click(screen.getByRole("button", { name: "Nueva subárea" }));
+    // rebrand-tekiio-ui: the trigger reads "Agregar subárea" (Figma 2422:45947); the
+    // modal it opens keeps its "Nueva subárea" title.
+    await user.click(screen.getByRole("button", { name: "Agregar subárea" }));
     await user.type(screen.getByLabelText("Nombre"), "Seguridad");
     await user.click(screen.getByTestId("new-subarea-modal-submit-btn"));
 

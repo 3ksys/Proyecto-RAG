@@ -27,7 +27,9 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { screen, fireEvent, waitFor } from "@testing-library/react";
+// rebrand-tekiio-ui B8: rows/cards below read their copy through next-intl.
+import { renderWithIntl as render } from "@/tests/unit/helpers/intl";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { collectionStore } from "@/stores/collectionStore";

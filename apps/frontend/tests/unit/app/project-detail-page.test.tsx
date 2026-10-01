@@ -42,7 +42,9 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
+// rebrand-tekiio-ui B8: rows/cards below read their copy through next-intl.
+import { renderWithIntl as render } from "@/tests/unit/helpers/intl";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -343,16 +345,17 @@ describe("project detail screen", () => {
   // `scope_kind`/`area_id`/`area_name`. That contract now exists end-to-end, so
   // asserting the label's ABSENCE would affirm behaviour the code no longer
   // has. Both fixture rows are `scope_kind: "general"`, so the correct current
-  // behaviour is that EVERY row shows the literal `General` — never derived
+  // behaviour is that EVERY row shows the General mode's label — never derived
   // from `project_id`, which both rows also carry (this screen's whole point).
-  it("project detail shows each row's own area label, General for both fixture rows", async () => {
+  // rebrand-tekiio-ui B8: that label is `Todas` (user decision, 2026-10-01).
+  it("project detail shows each row's own area label, Todas for both fixture rows", async () => {
     stubBackend();
     renderDetail();
 
     const list = await screen.findByRole("list", { name: /conversaciones/i }, ASYNC_TIMEOUT);
 
-    expect(within(list).getAllByText("General")).toHaveLength(2);
-    expect(within(list).queryByText("Todas")).not.toBeInTheDocument();
+    expect(within(list).getAllByText("Todas")).toHaveLength(2);
+    expect(within(list).queryByText("General")).not.toBeInTheDocument();
   });
 
   it("project detail says so when the project has no conversations", async () => {

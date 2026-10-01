@@ -28,9 +28,9 @@ interface UserIdentityBlockProps {
 export function UserIdentityBlock({ name, roleLabel }: UserIdentityBlockProps) {
   return (
     <div className="flex flex-col items-end text-right leading-tight">
-      <span className="text-sm font-semibold text-foreground">{name}</span>
+      <span className="text-title-sm text-foreground">{name}</span>
       {roleLabel !== null && (
-        <span className="text-xs text-muted-foreground">Rol: {roleLabel}</span>
+        <span className="text-label-md text-muted-foreground">Rol: {roleLabel}</span>
       )}
     </div>
   );

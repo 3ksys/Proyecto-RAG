@@ -286,3 +286,27 @@ que es la degradación que esta barra tenía hasta esta corrección.
 - THEN se muestra un toast de error y la conversación queda sin agrupar de forma visible, nunca en
   silencio
 - _Verificación vitest:_ `test_assign_conversation_to_project_error_shows_toast` (`ChatPage.test.tsx`).
+
+### Requirement: pantalla-de-proyectos-contrato-visual-del-rebrand
+
+La pantalla de Proyectos MUST renderizar el título en `headline-md` display, el select "Ordenar por"
+existente y el botón "Nuevo proyecto" con el par Secondary. Las cards MUST disponerse en una grilla
+de **4 columnas** en el ancho de escritorio, con menos columnas en anchos menores. Cada card MUST
+ser Surface con borde de 1px On Secondary y radio 12, título en `title-lg` display, el ícono
+`push_pin` solo cuando el proyecto está fijado, el menú `more_vert` y la fecha en body-lg color
+Outline.
+
+#### Scenario: la grilla usa 4 columnas en escritorio
+
+- **GIVEN** la pantalla con 5 proyectos
+- **WHEN** renderiza
+- **THEN** el contenedor de la grilla declara 4 columnas en su breakpoint de escritorio y menos en
+  los menores
+- _Verificación vitest:_ `test_projects_grid_uses_four_columns_on_desktop` — **a crear**
+
+#### Scenario: el pin aparece solo en proyectos fijados
+
+- **GIVEN** un proyecto fijado y otro no
+- **WHEN** la grilla renderiza
+- **THEN** solo la card del fijado contiene el ícono `push_pin`
+- _Verificación vitest:_ `test_project_card_shows_pin_only_when_pinned` — **a crear**

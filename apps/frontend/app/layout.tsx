@@ -1,20 +1,21 @@
 import type { Metadata } from "next";
-import { Familjen_Grotesk, Wix_Madefor_Text } from "next/font/google";
+import { Inter, Space_Grotesk } from "next/font/google";
 import { getLocale, getMessages, getTimeZone } from "next-intl/server";
 import "./globals.css";
 import Providers from "./providers";
 
-// ---- Fonts ----
-// Familjen Grotesk → display headings (wordmark, H1, H2)
-const familjenGrotesk = Familjen_Grotesk({
+// ---- Fonts (rebrand-tekiio-ui) ----
+// Space Grotesk → display: M3 Headline L/M/S and Title Large. Replaces Familjen Grotesk.
+// Variable font axis (no `weight` array) — one file covers every weight the scale uses.
+const spaceGrotesk = Space_Grotesk({
   subsets: ["latin"],
   variable: "--font-display",
   display: "swap",
 });
 
-// Wix Madefor Text → body / label text (M3 typography, batch #1). Variable font axis
-// (no `weight` array) — smaller payload, covers 400/500/600 in one file.
-const wixMadeforText = Wix_Madefor_Text({
+// Inter → body / label / the rest of the M3 scale. Replaces Wix Madefor Text. Variable
+// font axis, same reason as above.
+const inter = Inter({
   subsets: ["latin"],
   variable: "--font-sans",
   display: "swap",
@@ -37,7 +38,7 @@ export default async function RootLayout({
   return (
     <html
       lang={locale}
-      className={`${familjenGrotesk.variable} ${wixMadeforText.variable}`}
+      className={`${spaceGrotesk.variable} ${inter.variable}`}
     >
       <body className="antialiased">
         <Providers locale={locale} messages={messages} timeZone={timeZone ?? "America/Argentina/Buenos_Aires"}>

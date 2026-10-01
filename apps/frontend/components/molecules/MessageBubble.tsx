@@ -40,6 +40,7 @@ import React from "react";
 import ReactMarkdown from "react-markdown";
 import type { Components, ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { ChevronRight, TextSearch } from "lucide-react";
 import { renderAnswerWithCitations } from "@/lib/citations";
 import type { AnswerSegment } from "@/lib/citations";
 import { ConfidenceBadge } from "@/components/atoms/ConfidenceBadge";
@@ -69,11 +70,11 @@ function CitationChip({ n, sourceUrl }: { n: number; sourceUrl: string }) {
       target="_blank"
       rel="noopener noreferrer"
       data-testid={`cite-chip-${n}`}
-      className="inline-flex items-center"
+      // rebrand-tekiio-ui (chat-query §render-answer-y-sources-como-citaciones): a round
+      // Secondary badge in the text flow, no superscript.
+      className="mx-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 align-middle text-label-sm text-accent-foreground transition-colors hover:bg-accent/90"
     >
-      <sup className="ml-0.5 inline-flex h-4 min-w-[1rem] cursor-pointer items-center justify-center rounded bg-primary/20 px-1 text-[10px] font-bold text-primary hover:bg-primary/30 transition-colors">
-        {n}
-      </sup>
+      {n}
     </a>
   );
 }
@@ -213,7 +214,8 @@ export function MessageBubble({
   const mdComponents = makeMarkdownComponents(sources);
 
   return (
-    <div className="flex flex-col gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
+    // rebrand-tekiio-ui: the answer has NO card — text straight on the page background.
+    <div className="flex flex-col gap-2 px-5 py-2.5">
       {/* "Fundamentado en N fuentes" pill — ABOVE answer, only when sources > 0.
           onOpenSources omitted => plain span (today's DOM); provided => button that
           opens the SourcesDrawer (Fase 7/WU-7b, design.md Decisión 3/4). */}
@@ -223,21 +225,23 @@ export function MessageBubble({
             type="button"
             data-testid="fuentes-pill"
             onClick={onOpenSources}
-            className="inline-flex w-fit items-center gap-1 rounded-full bg-success/15 px-3 py-0.5 text-xs font-medium text-success hover:bg-success/25 transition-colors"
+            className="inline-flex w-fit items-center gap-1 rounded-lg text-label-lg text-accent transition-colors hover:bg-accent/8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            {pilLabel} ›
+            <TextSearch className="h-5 w-5" aria-hidden="true" />
+            {pilLabel}
+            <ChevronRight className="h-4 w-4" aria-hidden="true" />
           </button>
         ) : (
           <span
             data-testid="fuentes-pill"
-            className="inline-flex w-fit items-center rounded-full bg-success/15 px-3 py-0.5 text-xs font-medium text-success"
+            className="inline-flex w-fit items-center gap-1 text-label-lg text-accent"
           >
             {pilLabel}
           </span>
         ))}
 
       {/* Answer — rendered as markdown with citation chips inline */}
-      <div className="prose prose-sm max-w-none text-foreground leading-relaxed">
+      <div className="prose prose-sm max-w-none text-body-lg text-foreground">
         {answer ? (
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
             {answer}

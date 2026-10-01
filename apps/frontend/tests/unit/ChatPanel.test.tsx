@@ -21,7 +21,8 @@
  *   test_processing_bubble_renders_spinner_atom_not_animated_dots
  *   test_at_most_one_role_status_element_while_pending
  *   test_empty_phase_mounts_empty_query_state (Fase 7)
- *   test_user_question_bubble_uses_accent_token_pair_not_nav (Fase 7)
+ *   test_user_question_bubble_uses_secondary_container_pair (rebrand-tekiio-ui; replaces
+ *     test_user_question_bubble_uses_accent_token_pair_not_nav)
  *   test_clicking_a_messages_pill_opens_drawer_with_only_that_messages_sources (Fase 7)
  *   test_follow_up_chips_use_captured_design_copy_not_the_t3_09_placeholder (Fase 7)
  *   test_feedback_confirmation_and_processing_spinner_together_never_exceed_one_role_status (Fase 7)
@@ -1040,7 +1041,10 @@ describe("ChatPanel", () => {
     });
   });
 
-  it("test_user_question_bubble_uses_accent_token_pair_not_nav", async () => {
+  // chat-query §user-question-bubble-uses-accent-token-pair (MODIFIED by rebrand-tekiio-ui):
+  // the bubble moves to the Secondary Container pair, radius 28, body-lg. The negative
+  // half keeps both retired pairs out: bg-accent is now the light Secondary FILL.
+  it("test_user_question_bubble_uses_secondary_container_pair", async () => {
     mockHookWithAsyncSubmit(FULL_RESPONSE);
     render(<ChatPanel collectionId="p1" />);
     await submitQuestion("una pregunta de prueba");
@@ -1049,7 +1053,14 @@ describe("ChatPanel", () => {
       expect(screen.getByText("una pregunta de prueba")).toBeInTheDocument()
     );
     const bubble = screen.getByText("una pregunta de prueba");
-    expect(bubble).toHaveClass("bg-accent", "text-accent-foreground");
+    expect(bubble).toHaveClass(
+      "bg-secondary",
+      "text-on-secondary-container",
+      "rounded-m3-xl",
+      "text-body-lg",
+      "self-end"
+    );
+    expect(bubble).not.toHaveClass("bg-accent");
     expect(bubble.className).not.toMatch(/\bbg-nav\b/);
     expect(bubble.className).not.toMatch(/text-nav-foreground/);
   });

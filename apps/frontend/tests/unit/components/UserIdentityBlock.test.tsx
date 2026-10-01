@@ -48,4 +48,16 @@ describe("UserIdentityBlock", () => {
     expect(nameIndex).toBeGreaterThanOrEqual(0);
     expect(roleIndex).toBeGreaterThan(nameIndex);
   });
+
+  // rebrand-tekiio-ui B1, frontend-app-shell §shell-contrato-visual-del-rebrand:
+  // name 14 Semibold (title-sm), role 12 Medium (label-md) On Surface Variant.
+  it("test_user_identity_block_uses_rebrand_typography", () => {
+    render(<UserIdentityBlock name="Ana García" roleLabel="Analista" />);
+
+    const name = (screen.getByText("Ana García").getAttribute("class") ?? "").split(/\s+/);
+    expect(name).toContain("text-title-sm");
+    const role = (screen.getByText(/Rol: Analista/).getAttribute("class") ?? "").split(/\s+/);
+    expect(role).toContain("text-label-md");
+    expect(role).toContain("text-muted-foreground");
+  });
 });

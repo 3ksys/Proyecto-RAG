@@ -9,11 +9,21 @@
    Background       → --background        (#0f0f0f)
    Surface          → --card / --popover   (#1e1f20)
    On Surface       → --foreground         (#dee3e6)
-   Primary          → --primary            (#afe9ef)
-   On Primary       → --primary-foreground (#11646c — never white; 4.92:1 shipped, the
-                      tightest pair — 5.13:1 in exact hex, see note below)
-   Secondary        → --accent             (#9fcbf2)
-   Secondary Cont.  → --secondary          (#0d3750)
+   Primary          → --primary            (#89f0ff)
+   On Primary       → --primary-foreground (#005962 — never white; 6.26:1)
+   Secondary        → --accent             (#a8bebb — the filled-button colour)
+   On Secondary     → --accent-foreground  (#112524)
+   Secondary Cont.  → --secondary          (#1f3331; --secondary-foreground is the
+                      Secondary colour #a8bebb used as text on its container)
+
+   Role convention (rebrand-tekiio-ui, accepted 2026-10-01): the variable NAMES are kept and
+   the M3 ROLE is the contract — --accent carries Secondary, --secondary carries Secondary
+   Container. Repainting --secondary with the light Secondary fill would turn every
+   `bg-secondary` consumer (avatar, card chip) into a light block.
+
+   Rebrand triplets carry ONE decimal so each renders the exact Figma hex; whole-number
+   triplets drifted by up to 3 steps per channel (`185 73% 25%` rendered #11676e, not
+   #11646c). `token-contrast.test.ts` asserts the rendered hex.
    Success          → --success            (#a2ecd8)
    Outline          → --input              (#8a9296 — form controls, >=3:1)
    Outline Variant  → --border             (#40484c — decorative border only, <3:1)
@@ -21,10 +31,9 @@
                       role: a real background surface, e.g. `bg-muted`/`hover:bg-muted`
                       on badges, dialog buttons, and the chat composer — NOT decorative)
 
-   `--destructive`/`--warning` have no Figma-exported M3 Error/Warning scheme: values below
-   are DERIVED from the M3 baseline dark Error/Warning ramps, registered as a pending
-   product decision (see design.md Decision 1) — not blocking, 33 live consumers need a
-   value today.
+   `--destructive` has no Figma-exported M3 Error scheme: its values are DERIVED from the M3
+   baseline dark Error ramp (design.md Decision 1). `--warning` is the rebrand Figma value
+   #f7dda4; Figma defines no solid On Warning, so `--warning-foreground` stays DERIVED.
 
    `--nav`/`--cta*`/`--danger*` are transitional aliases kept for batch #1 live consumers.
    Every one of them resolves via var() indirection to its M3 successor (never a
@@ -50,28 +59,21 @@
   --popover: 210 3% 12%;
   --popover-foreground: 203 14% 89%;
 
-  /* ---- Primary ----
-   * Tightest on-colour pair in the system. The M3 hex pair #afe9ef/#11646c computes to
-   * 5.13:1, but these HSL components are rounded to whole degrees/percents and Tailwind
-   * ships `hsl(var(--x))`, so what actually renders is #aee9ef/#11676e — 4.92:1.
-   * Still clears the 4.5:1 normative floor, with 0.42 of margin. Every other on-colour
-   * pair sits between 6.2:1 and 14.8:1, so this is the one to re-measure if anyone
-   * retints the primary. `token-contrast.test.ts` asserts the shipped HSL, not the hex.
-   */
-  --primary: 186 67% 81%;             /* #afe9ef Primary */
-  --primary-foreground: 185 73% 25%;  /* #11646c On Primary — 4.92:1 shipped, never white */
+  /* ---- Primary (rebrand-tekiio-ui; was #afe9ef / #11646c) ---- */
+  --primary: 187.6 100% 76.9%;        /* #89f0ff Primary */
+  --primary-foreground: 185.5 100% 19.2%; /* #005962 On Primary — 6.26:1, never white */
 
-  /* ---- Secondary (Secondary Container bg / Secondary fg) ---- */
-  --secondary: 202 72% 18%;           /* #0d3750 Secondary Container */
-  --secondary-foreground: 208 76% 79%; /* #9fcbf2 Secondary */
+  /* ---- Secondary Container role (bg) / Secondary role as text (fg) ---- */
+  --secondary: 174 24% 16%;           /* #1f3331 Secondary Container */
+  --secondary-foreground: 171.8 14.5% 70.2%; /* #a8bebb Secondary — 6.8:1 on its container */
 
   /* ---- Muted (Surface Variant / On Surface Variant) ---- */
   --muted: 200 9% 27%;                /* #40484c Surface Variant */
   --muted-foreground: 270 11% 79%;    /* #cac4d0 On Surface Variant */
 
-  /* ---- Accent (Secondary fill / On Secondary text) ---- */
-  --accent: 208 76% 79%;              /* #9fcbf2 Secondary */
-  --accent-foreground: 202 74% 13%;   /* #09293b On Secondary */
+  /* ---- Accent = Secondary role (filled-button fill / On Secondary text) ---- */
+  --accent: 171.8 14.5% 70.2%;        /* #a8bebb Secondary */
+  --accent-foreground: 177 37% 10.6%; /* #112524 On Secondary — 7.99:1 */
 
   /* ---- Destructive — DERIVED (M3 baseline dark Error scheme, no Figma export) ---- */
   --destructive: 5 100% 84%;          /* #ffb4ab */
@@ -80,7 +82,7 @@
   /* ---- Border / Input / Ring ---- */
   --border: 200 9% 27%;               /* #40484c Outline Variant — decorative only, <3:1 */
   --input: 200 5% 56%;                /* #8a9296 Outline — form controls, >=3:1 */
-  --ring: 186 67% 81%;                /* Primary — high-contrast focus */
+  --ring: 187.6 100% 76.9%;           /* #89f0ff Primary — high-contrast focus */
 
   /* ---- Radius ---- */
   --radius: 0.5rem;
@@ -88,7 +90,7 @@
   /* ---- Semantic badges ---- */
   --success: 164 66% 78%;             /* #a2ecd8 Success */
   --success-foreground: 164 73% 20%;  /* #0e5844 On Success */
-  --warning: 41 85% 69%;              /* #f3c96b — DERIVED, amber tone-80 */
+  --warning: 41.2 83.8% 80.6%;        /* #f7dda4 — rebrand Figma value (was the derived #f3c96b) */
   --warning-foreground: 37 100% 13%;  /* #432c00 — DERIVED, amber tone-20 */
   --danger: var(--destructive);
   --danger-foreground: var(--destructive-foreground);
@@ -98,16 +100,36 @@
   --nav-foreground: var(--card-foreground);
   --cta: var(--primary);
   --cta-foreground: var(--primary-foreground);
-  --cta-hover: 186 67% 72%;           /* DERIVED — Primary L-9, visible hover delta */
+  --cta-hover: 187.6 100% 67.9%;      /* DERIVED — Primary L-9 (76.9% → 67.9%), visible hover delta */
 
   /* ---- Batch #2a addition (design.md Decision 2, row 1) ----
-   * Schemes/On Secondary Container #c7e1f1. Pairs with --accent-foreground (#09293b,
-   * On Secondary) for ~11.1:1 (token-contrast.test.ts asserts the shipped HSL, not the
-   * hex — same rounding note as --primary above). Consumer: the numbered badge on the
+   * Schemes/On Secondary Container — #cae1dd since rebrand-tekiio-ui (batch #2a captured
+   * #c7e1f1). Pairs with --accent-foreground (#112524, On Secondary) for ~11.5:1 and sits
+   * on --secondary (Secondary Container) at ~9.8:1. Consumer: the numbered badge on the
    * source card (Fase 6/WU-7a); 6 other tokens captured in this batch are NOT landed —
    * see the ledger in token-ledger.test.ts (design.md Decision 2).
    */
-  --on-secondary-container: 203 60% 86%; /* #c7e1f1 On Secondary Container */
+  --on-secondary-container: 169.6 27.7% 83.7%; /* #cae1dd On Secondary Container */
+
+  /* ---- Rebrand role additions (rebrand-tekiio-ui, spec rebrand-token-set-y-state-layers) ----
+   * Each lands with the screen that consumes it (no-dead-css-ledger).
+   * On Secondary Fixed: batch #2a captured #10181d and never landed it; the rebrand value
+   * is the General home card fill. On Primary Container: the own-area card border and the
+   * "Tu área" chip text (on its own 16% state layer, ~9:1 over Surface).
+   */
+  --on-secondary-fixed: 174 71.4% 5.5%;      /* #041816 On Secondary Fixed */
+  --on-primary-container: 188.1 100% 89.8%;  /* #cbf8ff On Primary Container */
+
+  /* Status containers — the area-detail folder badges ("Vinculada" / "Pendiente").
+   * The TEXT colours are Figma's; the two CONTAINER fills deliberately are NOT
+   * (spec rebrand-pares-on-color-cumplen-contraste, user decision 2026-10-01): Figma's
+   * #147b5f gave ~4.39:1 and #a47408 ~3.56:1 under 14px Medium text, below WCAG AA, so
+   * only the fills were darkened. Design was to be notified to align the Figma file.
+   */
+  --success-container: 163.9 76.9% 23.7%;    /* #0e6b52 — replaces Figma #147b5f (WCAG, ~5.45:1) */
+  --on-success-container: 164.6 59.3% 88.4%; /* #d0f3ea On Success Container (Figma) */
+  --warning-container: 42.3 100% 23.9%;      /* #7a5600 — replaces Figma #a47408 (WCAG, ~5.72:1) */
+  --on-warning-container: 42 76.9% 89.8%;    /* #f9edd1 On Warning Container (Figma) */
 }
 
 body {

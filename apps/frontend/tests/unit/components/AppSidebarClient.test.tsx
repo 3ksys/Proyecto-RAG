@@ -55,7 +55,9 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
+// rebrand-tekiio-ui B8: rows/cards below read their copy through next-intl.
+import { renderWithIntl as render } from "@/tests/unit/helpers/intl";
 import { authStore } from "@/stores/authStore";
 import { collectionStore } from "@/stores/collectionStore";
 import { AppSidebarClient } from "@/components/organisms/AppSidebarClient";
@@ -233,9 +235,13 @@ describe("AppSidebarClient", () => {
     render(<AppSidebarClient />);
 
     expect(screen.getByText("AGENTE DE SOPORTE")).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: /Nueva consulta/i })
-    ).toHaveAttribute("href", "/chat?new=1");
+    const newQuery = screen.getByRole("link", { name: /Nueva consulta/i });
+    expect(newQuery).toHaveAttribute("href", "/chat?new=1");
+    // rebrand-tekiio-ui B1: On Surface, never accent. Whole class tokens — a regex
+    // would also match `hover:text-foreground`.
+    const tokens = (newQuery.getAttribute("class") ?? "").split(" ").filter(Boolean);
+    expect(tokens).toContain("text-foreground");
+    expect(tokens.filter((t) => /(^|:)text-accent/.test(t))).toEqual([]);
     expect(
       screen.getByRole("link", { name: "Como configuro una nota de credito" })
     ).toBeInTheDocument();

@@ -56,7 +56,10 @@ export function SourcesDrawer({ sources, open, onOpenChange }: SourcesDrawerProp
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
-        className="shadow-m3-2 overflow-y-auto"
+        // support-agent-answer-experience §panel-de-fuentes-contrato-visual-del-rebrand:
+        // 489 wide on Surface, Surface Variant left border, side shadow. `sm:max-w-none`
+        // lifts the primitive's 384px cap, which would otherwise win over the width.
+        className="flex w-[489px] max-w-full flex-col gap-5 overflow-y-auto border-muted bg-card px-6 pt-6 shadow-sources-panel sm:max-w-none"
         onOpenAutoFocus={() => {
           // Do NOT preventDefault — Radix still moves focus into the dialog as usual.
           // Just remember what had focus right before that happens (see file header).
@@ -68,12 +71,12 @@ export function SourcesDrawer({ sources, open, onOpenChange }: SourcesDrawerProp
         }}
       >
         <SheetHeader>
-          <SheetTitle>Fuentes</SheetTitle>
+          <SheetTitle className="text-headline-sm font-medium text-foreground">Fuentes</SheetTitle>
           <SheetDescription>
             Estos son los fragmentos que la IA utilizó para construir la respuesta
           </SheetDescription>
         </SheetHeader>
-        <div className="mt-4">
+        <div>
           {/* showHeading=false: the SheetTitle above already says "Fuentes" */}
           <SourceGroupList sources={sources} showHeading={false} />
         </div>

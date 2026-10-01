@@ -59,7 +59,7 @@ export function SidebarPinnedProjects({
     >
       <h2
         id="sidebar-projects-heading"
-        className="px-6 pb-2 pt-5 text-xs font-semibold uppercase tracking-wide text-muted-foreground"
+        className="px-6 pb-2 pt-5 text-label-md font-semibold uppercase text-input"
       >
         PROYECTOS
       </h2>
@@ -74,7 +74,7 @@ export function SidebarPinnedProjects({
             <li key={project.id} data-testid="sidebar-pinned-project">
               <Link
                 href={`/projects/${project.id}`}
-                className="block truncate rounded-md px-3 py-2 text-sm text-nav-foreground hover:bg-accent/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex min-h-9 items-center truncate rounded-md px-3 py-2 text-label-lg text-muted-foreground hover:bg-accent/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {project.name}
               </Link>

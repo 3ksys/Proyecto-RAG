@@ -112,7 +112,9 @@ function HomeWordmark() {
         aria-label="Ir al inicio"
         className="inline-flex rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <TekiioWordmark height={28} className="select-none text-foreground" />
+        {/* 87x25 in the sidebar (brand-mark-tokenization-exception); the width
+            follows from the lockup's aspect ratio. */}
+        <TekiioWordmark height={25} className="select-none" />
       </Link>
     </div>
   );
@@ -165,16 +167,16 @@ export function AppSidebar({
 
         <div className="flex flex-1 flex-col overflow-hidden">
           <div className="px-4 pb-2 pt-5">
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <h2 className="text-label-md font-semibold uppercase text-input">
               AGENTE DE SOPORTE
             </h2>
           </div>
 
           <Link
             href="/chat?new=1"
-            className="mx-2 mb-2 flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-accent hover:bg-accent/10"
+            className="mx-2 mb-2 flex min-h-12 items-center gap-3 rounded-md px-4 py-2.5 text-label-lg text-foreground hover:bg-accent/10"
           >
-            <Plus className="h-4 w-4" aria-hidden="true" />
+            <Plus className="h-5 w-5" aria-hidden="true" />
             Nueva consulta
           </Link>
 
@@ -232,15 +234,15 @@ export function AppSidebar({
 
       <Link
         href="/chat?new=1"
-        className="mx-4 mb-2 flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-accent hover:bg-accent/10"
+        className="mx-2 flex min-h-12 items-center gap-3 rounded-md px-4 py-2.5 text-label-lg text-foreground hover:bg-accent/10"
       >
-        <Plus className="h-4 w-4" aria-hidden="true" />
+        <Plus className="h-5 w-5" aria-hidden="true" />
         Nueva consulta
       </Link>
 
       <Link
         href="/projects"
-        className="mx-4 mb-4 flex items-center rounded-md px-3 py-2 text-sm font-medium text-nav-foreground hover:bg-accent/10 hover:text-foreground"
+        className="mx-2 mb-4 flex min-h-12 items-center rounded-md px-4 py-2.5 text-label-lg text-foreground hover:bg-accent/10"
       >
         Proyectos
       </Link>
@@ -256,7 +258,7 @@ export function AppSidebar({
 
       <div className="flex flex-1 flex-col overflow-hidden">
         <div className="px-6 pb-2 pt-5">
-          <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          <h2 className="text-label-md font-semibold uppercase text-input">
             CONSULTAS
           </h2>
         </div>

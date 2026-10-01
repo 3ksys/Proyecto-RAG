@@ -23,7 +23,7 @@
 interface FollowUpChipsProps {
   prompts: string[];
   onPick: (prompt: string) => void;
-  layout?: "wrap" | "two-plus-one";
+  layout?: "wrap" | "centered";
 }
 
 function Chip({
@@ -37,7 +37,7 @@ function Chip({
     <button
       type="button"
       onClick={() => onPick(prompt)}
-      className="rounded-full border border-primary/30 bg-primary/5 px-3 py-1.5 text-xs text-primary hover:bg-primary/15 hover:border-primary/50 transition-colors text-left"
+      className="h-8 rounded-[20px] bg-secondary px-3 py-1.5 text-left text-title-md text-on-secondary-container transition-colors hover:bg-on-secondary-container/8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       {prompt}
     </button>
@@ -56,26 +56,15 @@ export function FollowUpChips({
 }: FollowUpChipsProps) {
   if (prompts.length === 0) return null;
 
-  if (layout === "two-plus-one") {
-    const firstRow = prompts.slice(0, 2);
-    const secondRow = prompts.slice(2);
-
+  // "centered" (rebrand-tekiio-ui): ONE wrapping group, centered, gap 12 vertical / 20
+  // horizontal, max 1190 wide — the empty state's suggestions. Replaces the retired
+  // "two-plus-one" (two DOM rows), whose only consumer was that same empty state.
+  if (layout === "centered") {
     return (
-      <div className="flex flex-col items-center gap-2 mt-2">
-        {firstRow.length > 0 && (
-          <div className="flex flex-wrap justify-center gap-2">
-            {firstRow.map((prompt) => (
-              <Chip key={prompt} prompt={prompt} onPick={onPick} />
-            ))}
-          </div>
-        )}
-        {secondRow.length > 0 && (
-          <div className="flex flex-wrap justify-center gap-2">
-            {secondRow.map((prompt) => (
-              <Chip key={prompt} prompt={prompt} onPick={onPick} />
-            ))}
-          </div>
-        )}
+      <div className="mt-2 flex max-w-[1190px] flex-wrap justify-center gap-x-5 gap-y-3">
+        {prompts.map((prompt) => (
+          <Chip key={prompt} prompt={prompt} onPick={onPick} />
+        ))}
       </div>
     );
   }

@@ -32,6 +32,18 @@ function optionLabels(select: HTMLElement): string[] {
 }
 
 describe("CollectionSelector", () => {
+  // rebrand-tekiio-ui (chat-query §selector-de-coleccion-...): the selector adopts the
+  // rebrand tokens and type scale, beside "Área de consulta", and its native-select
+  // `bg-*` stays unconditional on its own tag (native-control-themed-background).
+  it("test_collection_selector_adopts_the_rebrand_type_scale", () => {
+    render(
+      <CollectionSelector collectionIds={["p1", "p2"]} activeCollectionId="p1" onSelect={vi.fn()} />
+    );
+    const select = screen.getByRole("combobox");
+    expect(select).toHaveClass("text-label-lg", "rounded-sm", "border-input", "bg-background", "h-10");
+    expect(select).not.toHaveClass("text-sm");
+  });
+
   it("test_collection_selector_renders_the_resolved_collection_ids", () => {
     render(
       <CollectionSelector

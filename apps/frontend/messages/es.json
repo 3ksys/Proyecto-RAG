@@ -37,7 +37,12 @@
       "noData": "Sin dato"
     },
     "sources": "Fuentes",
-    "chunk": "Fragmento"
+    "chunk": "Fragmento",
+    "scope": {
+      "label": "Área de consulta:",
+      "all": "Todas",
+      "unavailable": "Área no disponible"
+    }
   },
   "sources": {
     "title": "Fuentes de conocimiento",
@@ -64,6 +69,16 @@
       "processing": "Procesando",
       "done": "Listo",
       "error": "Error"
+    }
+  },
+  "home": {
+    "ownArea": "Tu área"
+  },
+  "areas": {
+    "folderDescription": {
+      "publico_interno": "Documentación que puede consultar cualquier persona de Tekiio, sin restricciones dentro de la empresa.",
+      "restringido": "Información sensible del área, visible solo para roles con acceso habilitado, por ej. datos de clientes, propuestas o configuraciones internas.",
+      "confidencial": "Información crítica o de alto riesgo si se filtra, por ej. contratos, datos financieros o información legal. Acceso limitado al nivel más alto del área."
     }
   },
   "errors": {

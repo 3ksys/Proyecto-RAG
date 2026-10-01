@@ -97,7 +97,9 @@ describe("SourceGroupList", () => {
     const card = screen.getByTestId("source-group");
 
     // Rest state (Figma "Atenuada"): visible border, dimmed text — no solid fill yet.
-    expect(card.className).toMatch(/border-border/);
+    // rebrand-tekiio-ui: the visible rest border is Outline (support-agent-answer-experience
+    // §panel-de-fuentes-contrato-visual-del-rebrand), was Surface Variant.
+    expect(card.className).toMatch(/\bborder-input\b/);
     expect(card.className).toMatch(/text-muted-foreground/);
     expect(card.className).not.toMatch(/bg-card\b/);
 

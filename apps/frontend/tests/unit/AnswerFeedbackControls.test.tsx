@@ -224,4 +224,17 @@ describe("AnswerFeedbackControls — pure molecule", () => {
     );
     expect(screen.getByRole("status")).toBeInTheDocument();
   });
+
+  // rebrand-tekiio-ui, chat-query §chat-contrato-visual-del-rebrand: "Los controles de
+  // feedback MUST ser íconos de 20 separados 16".
+  it("test_feedback_controls_are_20px_icons_16_apart", () => {
+    render(
+      <AnswerFeedbackControls confidence={0.8} usage={null} value={null} onVote={vi.fn()} />
+    );
+    const row = screen.getByTestId("feedback-row");
+    expect(row).toHaveClass("gap-4");
+    const icons = row.querySelectorAll("svg");
+    expect(icons).toHaveLength(3);
+    icons.forEach((icon) => expect(icon).toHaveClass("h-5", "w-5"));
+  });
 });

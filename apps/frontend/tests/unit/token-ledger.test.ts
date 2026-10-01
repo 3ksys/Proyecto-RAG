@@ -107,7 +107,7 @@ describe("token-ledger — no dead CSS", () => {
   });
 
   it("test_cta_hover_derived_literal_has_live_consumer: --cta-hover is a DERIVED literal (not a var() alias, so extractAliases cannot see it) but is still a batch #1 transitional value and must keep >=1 live consumer (lote 13, finding #15)", () => {
-    expect(css).toMatch(/--cta-hover:\s*186\s+67%\s+72%/);
+    expect(css).toMatch(/--cta-hover:\s*187\.6\s+100%\s+67\.9%/);
     expect(hasLiveConsumer("cta-hover", tsxFiles)).toBe(true);
   });
 
@@ -145,11 +145,6 @@ const BATCH_2A_LEDGER: Batch2aLedgerEntry[] = [
       "indistinguishable from --foreground (#dee3e6); lands once a node proves a genuinely distinct use",
   },
   {
-    token: "Schemes/On Secondary Fixed",
-    capturedValue: "#10181d",
-    reason: "no consumer in #2a; the ModuleCard corrective brings it together with its consumer",
-  },
-  {
     token: "space-025",
     capturedValue: "2px",
     reason: "Tailwind's default spacing scale already gives 2px (0.5); a custom key would be dead config",
@@ -171,6 +166,16 @@ const BATCH_2A_LEDGER: Batch2aLedgerEntry[] = [
       "expressed as bg-foreground/10; #e6e0e9 is M3's baseline on-surface, not this repo's (#dee3e6) — " +
       "declaring it would create a near-duplicate on-surface token, the exact drift the token layer exists to avoid",
   },
+  {
+    // rebrand-tekiio-ui: landed with batch #2a for the sources drawer, its ONLY consumer.
+    // The rebrand moves that drawer to the side shadow `sources-panel`
+    // (support-agent-answer-experience §panel-de-fuentes-contrato-visual-del-rebrand), so
+    // the key is removed with it — the `m3-xl` rule: orphaned keys go, never exempted.
+    token: "M3/Elevation Light/2",
+    capturedValue: "0 2px 6px 2px #00000026, 0 1px 2px 0 #0000004D",
+    reason:
+      "retired by rebrand-tekiio-ui: its only consumer (SourcesDrawer) now uses the sources-panel side shadow",
+  },
 ];
 
 describe("token-ledger — batch #2a additions (design.md Decision 2)", () => {
@@ -182,7 +187,10 @@ describe("token-ledger — batch #2a additions (design.md Decision 2)", () => {
     config = readFile("tailwind.config.ts");
   });
 
-  it("test_batch_2a_tokens_without_a_consumer_are_ledgered_not_landed: the 6 tokens without a real #2a consumer are recorded with a non-empty reason, and none of them was landed as a new CSS variable or Tailwind config key", () => {
+  // `Schemes/On Secondary Fixed` LEFT this ledger with rebrand-tekiio-ui: it lands at the
+  // rebrand value #041816 (not the captured #10181d) with the General home card as its
+  // consumer, so it is now asserted in BATCH_2A_LANDED_KEYS below instead.
+  it("test_batch_2a_tokens_without_a_consumer_are_ledgered_not_landed: the tokens without a real consumer are recorded with a non-empty reason, and none of them was landed as a new CSS variable or Tailwind config key", () => {
     expect(BATCH_2A_LEDGER).toHaveLength(6);
     for (const entry of BATCH_2A_LEDGER) {
       expect(entry.reason.length).toBeGreaterThan(0);
@@ -190,12 +198,12 @@ describe("token-ledger — batch #2a additions (design.md Decision 2)", () => {
 
     // None of the 6 ledgered tokens leaked into globals.css as a landed CSS variable.
     expect(css).not.toMatch(/--on-background\s*:/);
-    expect(css).not.toMatch(/--on-secondary-fixed\s*:/);
     expect(css).not.toMatch(/--opacity-10\s*:/);
 
     // None of the 6 ledgered tokens leaked into tailwind.config.ts as a new config key.
     expect(config).not.toMatch(/space-025|space-050|space-250/);
-    expect(config).not.toMatch(/on-background|on-secondary-fixed/);
+    expect(config).not.toMatch(/on-background/);
+    expect(config).not.toMatch(/"m3-2"/);
   });
 });
 
@@ -259,15 +267,25 @@ describe("token-ledger — the guard must not count prose as a consumer (RELI-00
  * Each key is also the suffix of the Tailwind utility it produces
  * (`bg-on-secondary-container`, `rounded-m3-xl`, `text-title-lg`, `shadow-m3-2`, ...), so
  * `hasLiveConsumer` — which matches `[\w-]*-<key>` — works unchanged for all seven.
+ *
+ * `m3-xl` under rebrand-tekiio-ui (spec `m3-batch2a-token-additions`, "Baja de m3-xl"): the
+ * chat composer moves to a 4px outlined field, so the spec required dropping the key if
+ * that left it orphaned. It does not: on 2026-10-01 `rounded-m3-xl` still had live
+ * consumers outside the composer (`components/ui/text-field.tsx`, `MemberSubjectFields`,
+ * `PersonalProjectsPanel`, `NewAreaSourceModal`, `ProjectAssistantAnsweredState`,
+ * `ProjectAssistantLoadingState`), so the key and this entry STAY. If the last one goes,
+ * `test_every_landed_batch_2a_token_has_a_consumer_or_a_recorded_reason` fails and the key
+ * is deleted with this entry — never exempted in `LANDED_WITHOUT_CONSUMER`.
  */
 const BATCH_2A_LANDED_KEYS = [
   "on-secondary-container",
+  // Row 3, landed by rebrand-tekiio-ui at #041816 (General home card).
+  "on-secondary-fixed",
   "m3-lg",
   "m3-xl",
   "title-lg",
   "title-md",
   "label-sm",
-  "m3-2",
 ];
 
 /**
@@ -285,6 +303,44 @@ const BATCH_2A_LANDED_KEYS = [
 // (figma-migration-ledger.json batch B, item B.1, sub-batch B-ii-a), so this map is
 // empty again — every batch #2a landed key now has a live consumer.
 const LANDED_WITHOUT_CONSUMER: Record<string, string> = {};
+
+/**
+ * Role tokens rebrand-tekiio-ui adds (spec `rebrand-token-set-y-state-layers`). Each lands
+ * in the Batch B unit that also lands its consumer, and joins this list then — a token
+ * listed here without a consumer is exactly the dead CSS `no-dead-css-ledger` forbids.
+ */
+const REBRAND_ROLE_TOKENS = [
+  "on-primary-container",
+  "on-secondary-fixed",
+  "success-container",
+  "on-success-container",
+  "warning-container",
+  "on-warning-container",
+];
+
+describe("token-ledger — rebrand role tokens", () => {
+  let css: string;
+  let config: string;
+  let tsxFiles: string[];
+
+  beforeAll(() => {
+    css = readFile("app/globals.css");
+    config = readFile("tailwind.config.ts");
+    tsxFiles = collectTsxFiles(ROOT);
+  });
+
+  it("test_every_rebrand_token_has_a_live_consumer", () => {
+    const report = REBRAND_ROLE_TOKENS.map((token) => ({
+      token,
+      declared: new RegExp(`--${token}\\s*:`).test(css),
+      mapped: config.includes(`hsl(var(--${token}))`),
+      consumed: hasLiveConsumer(token, tsxFiles),
+    }));
+    expect(report).toEqual(
+      REBRAND_ROLE_TOKENS.map((token) => ({ token, declared: true, mapped: true, consumed: true }))
+    );
+  });
+});
 
 describe("token-ledger — landed batch #2a tokens (VER-001)", () => {
   let tsxFiles: string[];

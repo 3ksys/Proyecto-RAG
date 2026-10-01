@@ -31,10 +31,17 @@
 
 "use client";
 
+import { useRouter, useSearchParams } from "next/navigation";
 import { collectionStore, useActiveCollectionId } from "@/stores/collectionStore";
-import { CollectionSelector } from "@/components/molecules/CollectionSelector";
-import { ChatPanel } from "@/components/organisms/ChatPanel";
+import { ChatPanel, type ChatScopeControlState } from "@/components/organisms/ChatPanel";
+import { ChatScopeBar } from "@/components/organisms/ChatScopeBar";
 import { useCollections } from "@/lib/api/useCollections";
+import { useAuth } from "@/lib/auth/useAuth";
+import {
+  isScopeSelectorDisabled,
+  resolveScopeSelection,
+  type ChatScope,
+} from "@/lib/chat/scopeSelection";
 import { useEffect } from "react";
 
 interface ChatConversationPageProps {
@@ -52,6 +59,14 @@ export default function ChatConversationPage({ params }: ChatConversationPagePro
 function ChatConversationPageContent({ conversationId }: { conversationId: string }) {
   const activeCollectionId = useActiveCollectionId();
   const { data: collections } = useCollections();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  // rebrand-tekiio-ui B7 — same options as chat/page.tsx: `claims.area_access` only.
+  const { claims } = useAuth();
+  const scopeAreas = (claims?.area_access ?? []).map((area) => ({
+    areaId: area.area_id,
+    areaName: area.area_name,
+  }));
 
   // PR2b: los ids salen de `GET /collections` —el conjunto RESUELTO en
   // Postgres— y no de `claims.project_ids`, que se retiro con
@@ -76,6 +91,20 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
     collectionStore.getState().setActiveCollectionId(id);
   }
 
+  // "Área de consulta" on an EXISTING conversation: a different area opens a new chat
+  // (`push` to the home cards' URL contract) and never re-scopes this one; the same area
+  // navigates nowhere. Rule and rationale: `lib/chat/scopeSelection.ts`.
+  function handleScopeSelect(state: ChatScopeControlState, next: ChatScope) {
+    const navigation = resolveScopeSelection(
+      state.scope,
+      next,
+      { isDetachedNewChat: false, hasConversation: state.hasConversation },
+      searchParams
+    );
+    if (navigation.kind === "replace") router.replace(navigation.href);
+    else if (navigation.kind === "push") router.push(navigation.href);
+  }
+
   // Bounded to the shell's `<main>` (`h-full`), never to the viewport — same fix and
   // same reason as `chat/page.tsx` (which this route mirrors verbatim): `min-h-screen`
   // made the page taller than the `100vh - 70px` box it lives in. Guarded by
@@ -86,34 +115,6 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
   // the root is `overflow-hidden`.
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 overflow-hidden py-4 md:py-6">
-      {/* Header row: project selector — same shell as chat/page.tsx */}
-      <div className="flex items-center gap-4 shrink-0">
-        <h1 className="text-lg font-bold text-foreground hidden md:block">Chat</h1>
-
-        {collectionIds.length > 1 && (
-          <section aria-label="Selección de colección" className="flex items-center gap-2">
-            <label className="text-sm font-medium text-muted-foreground whitespace-nowrap">
-              Colección:
-            </label>
-            <CollectionSelector
-              collectionIds={collectionIds}
-              activeCollectionId={activeCollectionId}
-              onSelect={handleCollectionSelect}
-              collectionNames={collectionNames}
-            />
-          </section>
-        )}
-
-        {activeCollectionId && collectionIds.length === 1 && (
-          <p className="text-sm text-muted-foreground">
-            Colección:{" "}
-            <span className="font-medium text-foreground">
-              {collectionNames[activeCollectionId] ?? activeCollectionId}
-            </span>
-          </p>
-        )}
-      </div>
-
       {/* Single column: ChatPanel directly, no two-pane wrapper — pinned to the
           route's own conversationId, never resume-latest.
 
@@ -123,7 +124,23 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
           answered "Seleccioná un proyecto para comenzar." — one screen contradicting
           itself, with an instruction the empty-set titleholder cannot carry out. */}
       <div className="flex-1 min-h-0">
-        <ChatPanel collectionId={activeCollectionId} conversationId={conversationId} />
+        <ChatPanel
+          collectionId={activeCollectionId}
+          conversationId={conversationId}
+          renderScopeControl={(state) => (
+            <ChatScopeBar
+              areas={scopeAreas}
+              scope={state.scope}
+              scopeTone="muted"
+              scopeDisabled={isScopeSelectorDisabled({ ...state, isDetachedNewChat: false })}
+              onScopeSelect={(next) => handleScopeSelect(state, next)}
+              collectionIds={collectionIds}
+              activeCollectionId={activeCollectionId}
+              collectionNames={collectionNames}
+              onCollectionSelect={handleCollectionSelect}
+            />
+          )}
+        />
       </div>
     </div>
   );

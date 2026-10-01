@@ -41,52 +41,90 @@
  * Reuses the generic `Badge` atom (`components/ui/badge.tsx`, `variant="secondary"`)
  * — same token pair already verified for contrast elsewhere, no new token.
  *
- * Spec requirement: module-card-navigates-to-chat, home-cards-son-general-y-una-por-area
+ * rebrand-tekiio-ui (frontend-home §area-card-navigates-to-chat-with-scope-preselected,
+ * §home-contrato-visual-del-rebrand) REPLACES the centred layout above: every card is a
+ * horizontal row with the arrow TRAILING (last child). Two variants:
+ *   - `general`: On Secondary Fixed fill, 1.5px On Primary border, the icon tile (Secondary
+ *     state layer at 16%), `title-lg` title and `title-md` description.
+ *   - `area` (default): Surface, 1px On Secondary border, title only. With `badge` (the
+ *     subject's own área — "Tu área" is the only badge any caller passes) the border turns
+ *     On Primary Container and the chip is On Primary Container text on its own 16% layer.
+ * The `Badge`/`bg-secondary` chip pair above is retired from this card.
+ *
+ * Spec requirement: module-card-navigates-to-chat, home-cards-son-general-y-una-por-area,
+ * home-contrato-visual-del-rebrand
  */
 
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { Badge } from "@/components/ui/badge";
 
 interface ModuleCardProps {
   label: string;
-  description: string;
+  /** Rendered under the label; the `general` card is the only one the home passes it to. */
+  description?: string;
   href: string;
-  icon: React.ReactNode;
+  /** Rendered inside the icon tile when present (the `general` card only). */
+  icon?: React.ReactNode;
   className?: string;
-  /** Rendered next to `label` when present — e.g. "Tu área". */
+  /** Rendered next to `label` when present — "Tu área", on the subject's own área. */
   badge?: string;
+  variant?: "general" | "area";
 }
 
-export function ModuleCard({ label, description, href, icon, className, badge }: ModuleCardProps) {
+export function ModuleCard({
+  label,
+  description,
+  href,
+  icon,
+  className,
+  badge,
+  variant = "area",
+}: ModuleCardProps) {
+  const isGeneral = variant === "general";
   return (
     <Link
       href={href}
       className={cn(
-        "flex min-h-[207px] flex-col items-center gap-3 rounded-2xl border border-border bg-card p-6 text-center",
-        "shadow-sm transition-shadow",
+        "flex items-center rounded-xl pl-5 pr-8 transition-shadow",
+        isGeneral
+          ? "gap-8 border-[1.5px] border-primary-foreground bg-on-secondary-fixed py-6"
+          : cn(
+              "min-h-[78px] gap-4 border bg-card py-4",
+              badge ? "border-on-primary-container" : "border-accent-foreground"
+            ),
         // Property 1=Variant2 assumption — see file header.
-        "hover:shadow-m3-1 hover:border-ring",
+        "hover:shadow-m3-1",
         "focus-visible:outline-none focus-visible:shadow-m3-1 focus-visible:ring-2 focus-visible:ring-ring",
         className
       )}
     >
-      <span
-        className="flex h-12 w-12 items-center justify-center rounded-xl bg-secondary text-secondary-foreground"
-        aria-hidden="true"
-      >
-        {icon}
+      {icon && (
+        <span
+          data-testid="scope-card-icon-tile"
+          className="flex shrink-0 items-center justify-center rounded-xl bg-accent/16 p-2.5 text-accent"
+          aria-hidden="true"
+        >
+          {icon}
+        </span>
+      )}
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="flex items-center gap-2">
+          <span className="text-title-lg text-foreground">{label}</span>
+          {badge && (
+            <span className="rounded-[20px] bg-on-primary-container/16 px-3 py-0.5 text-label-md text-on-primary-container">
+              {badge}
+            </span>
+          )}
+        </span>
+        {description && (
+          <span className="text-title-md text-muted-foreground">{description}</span>
+        )}
       </span>
-      <span className="flex items-center gap-2">
-        <span className="text-headline-sm font-semibold text-foreground">{label}</span>
-        {badge && <Badge variant="secondary">{badge}</Badge>}
-      </span>
-      <span className="text-body-md text-muted-foreground">{description}</span>
       <ArrowRight
         aria-hidden="true"
         data-testid="module-card-arrow"
-        className="mt-auto h-5 w-5 text-muted-foreground"
+        className="h-6 w-6 shrink-0 text-foreground"
       />
     </Link>
   );

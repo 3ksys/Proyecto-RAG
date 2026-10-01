@@ -141,9 +141,10 @@ export function UserMenuClient() {
         className={[
           // Circle: Secondary Container pair (D5) — same treatment as the module-card
           // icon chip (`ModuleCard.tsx`), not a third ad-hoc fill.
-          "w-8 h-8 rounded-full flex items-center justify-center",
+          // 36px circle, 14 Semibold initials (rebrand-tekiio-ui).
+          "w-9 h-9 rounded-full flex items-center justify-center",
           "bg-secondary text-secondary-foreground",
-          "font-semibold text-sm select-none cursor-pointer",
+          "text-title-sm select-none cursor-pointer",
           // Focus ring
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
           "focus-visible:ring-accent focus-visible:ring-offset-nav",

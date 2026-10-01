@@ -15,10 +15,16 @@
  * to cover a roleless session (4R finding C3) does not apply to an axis that
  * has no "no access" shape.
  *
- * Spec requirement: home-cards-son-general-y-una-por-area, module-card-navigates-to-chat
+ * rebrand-tekiio-ui (frontend-home §home-contrato-visual-del-rebrand): a 3-column grid
+ * (400px columns, gap 32 on desktop) in which `General` spans the whole row. Only
+ * `General` gets an icon tile and a description; área cards are a single horizontal row
+ * (title + arrow), so their description is not passed down.
+ *
+ * Spec requirement: home-cards-son-general-y-una-por-area,
+ * area-card-navigates-to-chat-with-scope-preselected, home-contrato-visual-del-rebrand
  */
 
-import { Layers, Building2 } from "lucide-react";
+import { Search } from "lucide-react";
 import { ModuleCard } from "@/components/molecules/ModuleCard";
 
 export interface ScopeCard {
@@ -37,21 +43,28 @@ interface ScopeCardListProps {
 
 export function ScopeCardList({ cards }: ScopeCardListProps) {
   return (
-    <div className="flex flex-wrap justify-center gap-8">
-      {cards.map((card) => {
-        const Icon = card.kind === "general" ? Layers : Building2;
-        return (
+    <div className="grid w-full max-w-[1264px] grid-cols-1 gap-8 sm:grid-cols-2 lg:grid-cols-3">
+      {cards.map((card) =>
+        card.kind === "general" ? (
           <ModuleCard
             key={card.id}
+            variant="general"
             label={card.label}
             description={card.description}
             href={card.href}
-            icon={<Icon className="h-5 w-5" aria-hidden="true" />}
-            badge={card.badge}
-            className="w-full sm:w-[400px]"
+            icon={<Search className="h-6 w-6" aria-hidden="true" />}
+            className="col-span-full"
           />
-        );
-      })}
+        ) : (
+          <ModuleCard
+            key={card.id}
+            variant="area"
+            label={card.label}
+            href={card.href}
+            badge={card.badge}
+          />
+        )
+      )}
     </div>
   );
 }

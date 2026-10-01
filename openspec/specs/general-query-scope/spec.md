@@ -113,6 +113,13 @@ Un request cuyo scope no se pueda resolver MUST rechazarse. Un request cuyo scop
 conjunto vacío MUST aceptarse y devolver 0 chunks: **scope irresoluble** y **scope vacío** son
 casos distintos y MUST NOT colapsarse.
 
+El selector "Área de consulta" del chat MUST listar la opción del modo General —rotulada `Todas`
+por decisión del usuario del 2026-10-01— más las áreas de `area_access` y ninguna otra (`chat-query §selector-area-de-consulta-single-select`). La propiedad tiene dos puntos
+de falla y cada uno MUST tener su verificador: la construcción del mapa por área en
+`resolve_access` (servidor) y el render del selector (cliente).
+(Previously: el escenario del selector cerraba con una errata que declaraba el selector
+inexistente y diferido a PR6a, y solo lo verificaba del lado del servidor.)
+
 #### Scenario: el guardrail de require() sigue verde
 
 - **GIVEN** el conjunto de endpoints protegidos tras el cambio
@@ -132,25 +139,11 @@ casos distintos y MUST NOT colapsarse.
 
 - **GIVEN** un usuario con acceso a 2 de las 9 áreas
 - **WHEN** se despliega el selector "Área de consulta"
-- **THEN** lista esas 2 áreas más la opción General
+- **THEN** lista esas 2 áreas más la opción del modo General (`Todas`)
 - **AND** no lista las 7 restantes
 - _Verificación pytest:_ `test_an_area_without_any_granted_sensitivity_is_absent_from_the_map`
-  (`tests/unit/services/test_access_resolution.py:569`)
-- _Errata (lote 6/B3):_ acá decía `_Verificación vitest:_ 'the area selector lists only areas with
-  at least one enabled folder' — **a crear**`, y esa cita era **deshonesta**: nombraba como deuda
-  un test que no se puede escribir. Verificado en el árbol: el selector **"Área de consulta" no
-  existe** —las tres únicas apariciones de ese nombre son comentarios que lo declaran pendiente
-  (`app/(app)/chat/page.tsx:55`, `types/api.ts:50`,
-  `tests/unit/lib/api/useQueryKnowledge.test.ts:397`)— y es trabajo de **PR6a**, registrado como
-  tal en `tasks.md:569-571`. Además **el frontend no filtra nada**: `HomeClient.tsx:53` hace
-  `.map()` sobre `claims.area_access`, que el backend ya devuelve **disperso**. Por eso el fixture
-  negativo del escenario es inconstruible — un área sin ninguna carpeta habilitada sencillamente
-  **no viaja en el payload**, así que el vitest sería vacuo por construcción: pasaría con la
-  implementación correcta y con la incorrecta.
-  El escenario **sigue siendo normativo** y no se retira; lo que cambia es **dónde** se falsea.
-  El único punto donde la propiedad puede fallar es la construcción del mapa por área en
-  `resolve_access` (la regla *"las áreas del mapa son las de `granted`, no las de `collections`"*,
-  `access_resolution.py:159-163`), y ahí SÍ hay un test que la falsea, el citado arriba.
-  El **selector** en sí queda **diferido a PR6a**, con el mismo tratamiento que `D.4` y `E.4`
-  (`tasks.md:992`, `tasks.md:1032`): unidad de UI pendiente, no cerrada por este ciclo. Cuando
-  exista, este escenario recupera su verificación de vitest y esta errata se reemplaza por ella.
+  (`tests/unit/services/test_access_resolution.py`) — el mapa disperso que viaja en `area_access`
+- _Verificación vitest:_ `test_area_selector_lists_todas_plus_granted_areas_only`
+  (`AreaScopeSelector.test.tsx`) — **a crear**. No es vacuo como lo era antes: su fixture pasa un
+  `area_access` de 2 áreas junto a un catálogo de organización de 9 disponible para el test, y
+  falla con una implementación que liste el catálogo en vez de `area_access`.

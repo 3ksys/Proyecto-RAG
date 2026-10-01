@@ -37,7 +37,12 @@
       "noData": "No data"
     },
     "sources": "Sources",
-    "chunk": "Chunk"
+    "chunk": "Chunk",
+    "scope": {
+      "label": "Query area:",
+      "all": "All",
+      "unavailable": "Area unavailable"
+    }
   },
   "sources": {
     "title": "Knowledge sources",
@@ -64,6 +69,16 @@
       "processing": "Processing",
       "done": "Done",
       "error": "Error"
+    }
+  },
+  "home": {
+    "ownArea": "Your area"
+  },
+  "areas": {
+    "folderDescription": {
+      "publico_interno": "Documentation anyone at Tekiio can consult, with no restrictions inside the company.",
+      "restringido": "Sensitive area information, visible only to roles with access enabled, e.g. client data, proposals or internal configurations.",
+      "confidencial": "Critical or high-risk information if leaked, e.g. contracts, financial data or legal information. Access limited to the area's highest level."
     }
   },
   "errors": {

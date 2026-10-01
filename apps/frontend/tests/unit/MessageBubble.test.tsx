@@ -230,4 +230,69 @@ describe("MessageBubble", () => {
     render(<MessageBubble answer="resp" sources={[]} confidence={0.8} />);
     expect(screen.getByTestId("confidence-badge")).toBeInTheDocument();
   });
+
+  // ---------------------------------------------------------------------------
+  // rebrand-tekiio-ui — chat-query §render-answer-y-sources-como-citaciones and
+  // §chat-contrato-visual-del-rebrand.
+  // ---------------------------------------------------------------------------
+
+  // Scenario: la cita inline es un badge Secondary enlazado, sin superíndice
+  it("test_citation_chip_is_a_secondary_badge_and_answer_has_no_card", () => {
+    const { container } = render(
+      <MessageBubble
+        answer="Un acorde [source: a.pdf] es un conjunto de notas."
+        sources={[{ source_url: "s3://b/a.pdf", chunk_index: 0 }]}
+        confidence={0.8}
+      />
+    );
+    const chip = screen.getByTestId("cite-chip-1");
+    expect(chip.tagName).toBe("A");
+    expect(chip).toHaveAttribute("target", "_blank");
+    expect(chip).toHaveClass(
+      "bg-accent",
+      "text-accent-foreground",
+      "text-label-sm",
+      "min-w-4",
+      "rounded-full"
+    );
+    // No superscript anywhere: neither wrapping the chip nor inside it.
+    expect(chip.closest("sup")).toBeNull();
+    expect(chip.querySelector("sup")).toBeNull();
+
+    // The answer surface has no card: no fill, no border, no shadow on the root.
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.className).not.toMatch(/\bbg-card\b|\bbg-secondary\b|\bshadow-|\bborder\b/);
+    // ...and the markdown body reads in body-lg directly on the page.
+    expect(chip.closest(".text-body-lg")).not.toBeNull();
+  });
+
+  // Scenario: la affordance de fuentes usa el color Secondary
+  it("test_fundamentado_affordance_uses_secondary_color", async () => {
+    const user = userEvent.setup();
+    const onOpenSources = vi.fn();
+    render(
+      <MessageBubble
+        answer="resp"
+        sources={[
+          { source_url: "s3://b/a.pdf", chunk_index: 0 },
+          { source_url: "s3://b/b.pdf", chunk_index: 1 },
+          { source_url: "s3://b/c.pdf", chunk_index: 2 },
+        ]}
+        confidence={0.5}
+        onOpenSources={onOpenSources}
+      />
+    );
+    const pill = screen.getByRole("button", { name: /Fundamentado en 3 fuentes/ });
+    expect(pill).toHaveClass("text-accent", "text-label-lg");
+    // The retired look was a Success-tinted pill.
+    expect(pill.className).not.toMatch(/\bbg-success|\btext-success\b/);
+    // Leading manage_search icon (20) and a trailing chevron (16), both decorative.
+    const icons = pill.querySelectorAll("svg");
+    expect(icons).toHaveLength(2);
+    expect(icons[0]).toHaveClass("h-5", "w-5");
+    expect(icons[1]).toHaveClass("h-4", "w-4");
+    // Behaviour unchanged: it still opens the drawer.
+    await user.click(pill);
+    expect(onOpenSources).toHaveBeenCalledTimes(1);
+  });
 });
