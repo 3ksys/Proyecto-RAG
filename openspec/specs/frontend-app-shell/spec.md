@@ -1148,7 +1148,7 @@ criterio que la asignación de Área y Nivel. Tras un error, el modal MUST queda
 En `/chat` y `/chat/[conversationId]` MUST existir **un solo** elemento que scrollea: la
 **transcripción** de `ChatPanel` (mensajes, estados de carga y error, y el ancla del final). El
 compositor MUST quedar **fuera** de la transcripción, siempre visible debajo de ella, y el
-encabezado de la página (selector de colección) MUST quedar fijo arriba. **Ni el documento ni el
+encabezado de la página (selector "Área de consulta") MUST quedar fijo arriba. **Ni el documento ni el
 `<main>` del shell** MUST desbordar ni moverse en esas rutas. El documento se nombra aparte porque es
 lo que se movía: un descendiente `sr-only` (posición absoluta sin ancestro posicionado) escapaba del
 scroller y estiraba el documento, y `scrollIntoView` lo desplazaba con el `<main>` quieto. Con el
@@ -1206,6 +1206,8 @@ y **empezar desde arriba** cuando desborda (sin cortar el inicio).
 - **THEN** no usa `justify-center` en el contenedor que scrollea, y el hijo se centra con márgenes automáticos
 - _Verificación vitest:_ `test_project_assistant_panel_content_starts_at_the_top_when_it_overflows` (textual: jsdom no calcula layout)
 
+(Previously, `hide-chat-collection-selector`: el encabezado se describía como *"(selector de colección)"*; el chat ya no tiene ese control y su encabezado es el selector "Área de consulta".)
+
 ### Requirement: shell-contrato-visual-del-rebrand
 
 El sidebar MUST conservar su ancho de 309px sobre Surface y renderizar el wordmark a 87×25. Los
@@ -1229,3 +1231,24 @@ Variant. Ninguna de estas reglas cambia qué se lista ni a dónde navega.
 - **WHEN** se inspecciona el `svg` de `TekiioWordmark`
 - **THEN** su ancho y alto declarados son 87 y 25
 - _Verificación vitest:_ `test_sidebar_wordmark_renders_at_87_by_25` — **a crear**
+
+### Requirement: la-barra-superior-del-asistente-de-proyecto-no-nombra-una-coleccion
+
+En `/project-assistant`, `AppTopBarClient` **MUST NOT** componer en `AppTopBar.leftSlot` ningún
+rótulo de proyecto ni de colección: ni "Proyecto: {nombre}", ni el nombre de la colección activa,
+ni su id crudo. Fuera de `/chat`, `leftSlot` **MUST** quedar vacío.
+
+**Por qué.** El rótulo nombraba la colección activa del chat en una pantalla mock que no la usa, y
+con el selector del chat retirado nada podía cambiarla.
+
+#### Scenario: la barra superior del asistente de proyecto no muestra ningún rótulo de colección
+
+- **GIVEN** un usuario autenticado con una colección activa `p-1` llamada "Ripio"
+- **WHEN** se renderiza la barra superior en `/project-assistant`
+- **THEN** la barra se renderiza con el nombre del usuario
+- **AND** no aparece "Proyecto:", ni "Ripio", ni "p-1"
+- _Verificación vitest:_ `test_project_assistant_top_bar_renders_no_collection_label`
+  (`tests/unit/components/AppTopBarClient.test.tsx`) — reemplaza a
+  `test_navbar_left_slot_renders_project_title_on_the_project_assistant_route` y a
+  "does not render a project title outside the project-assistant route", que afirmaban el rótulo
+  retirado; `tests/unit/components/ProjectTitleClient.test.tsx` se borra con su componente.

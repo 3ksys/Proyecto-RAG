@@ -1064,10 +1064,14 @@ el frontend: el "vinculado legacy" (texto de link sin identidad resuelta) que el
 propósito tampoco MUST aparecer acá, porque produce la misma pantalla vacía que este requirement
 existe para quitar. La señal MUST viajar desde el servidor; ver el delta de `api-endpoints`.
 
-**Este filtro es exclusivo de la bitácora.** `/sources` y las rutas de chat **MUST** seguir
-ofreciendo el conjunto resuelto completo: ahí una colección sin carpeta es una colección legítima a
-la que se le van a cargar fuentes, y filtrarla sería una regresión de
-`selector-de-coleccion-se-puebla-del-conjunto-resuelto-y-no-gatea-el-chat`.
+**Este filtro es exclusivo de la bitácora.** `/sources` **MUST** seguir ofreciendo el conjunto
+resuelto completo: ahí una colección sin carpeta es una colección legítima a la que se le van a
+cargar fuentes, y filtrarla sería una regresión de
+`sources-management §seleccion-multiple-de-colecciones-en-fuentes`. Las rutas de chat ya no ofrecen
+ninguna colección (`chat-query §el-chat-no-ofrece-ningun-control-de-coleccion`).
+(Previously: *"`/sources` y las rutas de chat MUST seguir ofreciendo el conjunto resuelto completo
+[...] una regresión de `selector-de-coleccion-se-puebla-del-conjunto-resuelto-y-no-gatea-el-chat`"*;
+ese requirement y el selector del chat se retiraron en `hide-chat-collection-selector`.)
 
 Dos bordes MUST estar cubiertos, porque los dos son alcanzables el primer día:
 
