@@ -210,4 +210,30 @@ describe("app/(app)/layout — shell", () => {
     expect(headerWrapper.parentElement).toBe(container);
     expect(headerWrapper).toHaveClass("px-6");
   });
+
+  // chat-markdown-y-desborde (frontend-app-shell §el-documento-nunca-desborda-en-horizontal):
+  // the content column is a ROW flex item, so without `min-w-0` its automatic minimum
+  // width is its min-content width. One unbreakable token in a page (a long filename in
+  // a chat answer) then widened the column past the window and the whole document
+  // scrolled sideways, clipping the sidebar. jsdom has no layout; the geometry is
+  // measured by tests/e2e/chat-no-horizontal-overflow.spec.ts.
+  it("test_the_content_column_may_shrink_below_its_content_width", () => {
+    authStore.setState({
+      accessToken: VALID_JWT,
+      status: "authed",
+      claims: { sub: "u-1", org_id: "org-1", jti: "jti-xyz", exp: 9999999999, name: "Ana García" },
+    });
+
+    render(
+      <AppLayout>
+        <div data-testid="protected-content">secret</div>
+      </AppLayout>
+    );
+
+    const scroller = screen.getByTestId("protected-content").parentElement as HTMLElement;
+    const column = scroller.parentElement as HTMLElement;
+    expect(column).toHaveClass("flex-1", "min-w-0");
+    // The scroller itself is a column-flex item: it must not re-introduce a min width.
+    expect(scroller).toHaveClass("min-w-0");
+  });
 });
