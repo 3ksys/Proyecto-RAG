@@ -87,8 +87,9 @@ vi.mock("next/navigation", () => ({
 // chat-url-canonicalization / RELI-002: the active project must be able to CHANGE
 // mid-test, so the mocked store hook reads a mutable module-level variable (reset in
 // `beforeEach`) instead of returning a frozen literal — same convention as
-// `searchParams` above. A real `CollectionSelector` switch ends in exactly this: the
-// store hook returns a different id and the page re-renders. It does NOT remount
+// `searchParams` above. A collection switch ends in exactly this: the store hook
+// returns a different id and the page re-renders. (hide-chat-collection-selector: no
+// production control performs that switch any more; the page logic is still tested.)
 // `ChatPanel` (the page puts no `key` on it), which is what makes an in-flight
 // `/query` outlive the switch.
 //
@@ -100,11 +101,12 @@ vi.mock("@/stores/collectionStore", () => ({
   useActiveCollectionId: () => activeCollectionId,
   collectionStore: { getState: () => ({ setActiveCollectionId: vi.fn() }) },
 }));
-// A5: the selector's list comes from the RESOLVED set (`GET /collections`), and the
-// EMPTY catalogue is a LEGAL configuration, so this mock is mutable and reset per
-// test — same convention as `activeCollectionId` above. A frozen one-project literal is
-// exactly what hid the closed screen: with a project available, the gated page and
-// the ungated one behave identically.
+// A5: the EMPTY catalogue is a LEGAL configuration, so this mock is mutable and reset
+// per test — same convention as `activeCollectionId` above.
+// hide-chat-collection-selector: neither chat page calls `useCollections` any more. The
+// mock is KEPT so that `test_chat_renders_no_collection_selector` has a non-empty
+// catalogue to NOT render — and so a regression that re-imports the hook gets data
+// instead of a missing-QueryClient crash that would fail for the wrong reason.
 let projects: { id: string; name: string }[] = [
   { id: "proj-test", name: "Test Project" },
 ];
@@ -172,10 +174,8 @@ function mockQueryKnowledge(overrides: Partial<UseQueryKnowledgeReturn> = {}) {
 /**
  * AUTH_CLAIMS — the session's claims, WITHOUT `project_ids` (PR2b retired it from
  * `MeResponse` and from `Claims`). Named so
- * `test_chat_pages_populate_the_selector_from_the_projects_endpoint` can assert its
- * own GIVEN instead of assuming it: if the field ever came back into the fixture,
- * that control would silently stop distinguishing "read from the server" from "read
- * from the claims".
+ * the deleted `test_chat_pages_populate_the_selector_from_the_projects_endpoint` could
+ * assert its own GIVEN instead of assuming it. Kept as the shared session fixture.
  */
 const AUTH_CLAIMS = {
   sub: "user-1",
@@ -742,8 +742,9 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     const { rerender } = render(<ChatPage />);
     await submitQuestion("¿qué es un acorde?");
 
-    // What a `CollectionSelector` switch does, minus the click: the store hook now
-    // returns a different id and the page re-renders.
+    // What a collection switch did (the dropdown was removed by
+    // hide-chat-collection-selector), minus the click: the store hook now returns a
+    // different id and the page re-renders.
     activeCollectionId = "proj-switched";
     rerender(<ChatPage />);
 
@@ -816,29 +817,9 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     expect(screen.queryByText(PROMPT)).not.toBeInTheDocument();
   });
 
-  it("test_chat_pages_populate_the_selector_from_the_projects_endpoint", () => {
-    // NEGATIVE CONTROL of the SOURCE (A5). `claims.project_ids` was retired by PR2b,
-    // so reading it yields `undefined`; falling back to `[]` renders a screen
-    // INDISTINGUISHABLE from the correct one whenever the real catalogue is also
-    // empty — which is precisely the case A5 fixes. Two server-side projects against
-    // claims that carry none is the only shape that tells the two apart.
-    projects = [
-      { id: "proj-server-1", name: "Proyecto Uno" },
-      { id: "proj-server-2", name: "Proyecto Dos" },
-    ];
-    activeCollectionId = "proj-server-1";
-    // The GIVEN, asserted rather than assumed (see `AUTH_CLAIMS`).
-    expect(AUTH_CLAIMS).not.toHaveProperty("project_ids");
-
-    const bare = render(<ChatPage />);
-    expect(screen.getByText("Proyecto Uno")).toBeInTheDocument();
-    expect(screen.getByText("Proyecto Dos")).toBeInTheDocument();
-    bare.unmount();
-
-    render(<ChatConversationPage params={{ conversationId: "conv-adopted-1" }} />);
-    expect(screen.getByText("Proyecto Uno")).toBeInTheDocument();
-    expect(screen.getByText("Proyecto Dos")).toBeInTheDocument();
-  });
+  // hide-chat-collection-selector: `test_chat_pages_populate_the_selector_from_the_projects_endpoint`
+  // was DELETED with the selector it asserted (its options no longer exist anywhere in chat).
+  // Its inverse is `test_chat_renders_no_collection_selector`.
 
   it("test_new_param_url_is_canonicalized_with_no_project_selected", async () => {
     // THE SECOND ORDER, and the half that keeps the fix from being half a fix.
@@ -1239,41 +1220,76 @@ describe("chat routes — Área de consulta selector (rebrand-tekiio-ui B7)", ()
     expect(routerSpies.replace).not.toHaveBeenCalled();
   });
 
-  // Scenario: los dos selectores coexisten y son independientes
-  it("test_chat_collection_and_area_selectors_coexist_independently", async () => {
-    searchParams = new URLSearchParams("new=1&scope=general");
-    projects = [
-      { id: "proj-1", name: "Colección Uno" },
-      { id: "proj-2", name: "Colección Dos" },
+  // hide-chat-collection-selector: `test_chat_collection_and_area_selectors_coexist_independently`
+  // was DELETED: one of the two "coexisting" controls no longer exists.
+
+  // -------------------------------------------------------------------------
+  // hide-chat-collection-selector (chat-query
+  // §el-chat-no-ofrece-ningun-control-de-coleccion). `collection_id` never leaves
+  // the client (`useQueryKnowledge.ts`), so a "Colección" control next to "Área de
+  // consulta" looked like a retrieval filter and was not one.
+  // -------------------------------------------------------------------------
+
+  // Scenario: el chat no renderiza ningún control de colección
+  it("test_chat_renders_no_collection_selector", () => {
+    // Two collections is the shape that rendered the dropdown; one is the shape that
+    // rendered the plain "Colección: {name}" label. Both routes, both shapes.
+    const catalogues = [
+      [
+        { id: "proj-1", name: "Catálogo Uno" },
+        { id: "proj-2", name: "Catálogo Dos" },
+      ],
+      [{ id: "proj-1", name: "Catálogo Uno" }],
     ];
-    activeCollectionId = "proj-1";
+    for (const catalogue of catalogues) {
+      projects = catalogue;
+      activeCollectionId = "proj-1";
+      for (const route of ["bare", "detail"] as const) {
+        const view = render(
+          route === "bare" ? (
+            <ChatPage />
+          ) : (
+            <ChatConversationPage params={{ conversationId: "c-1" }} />
+          )
+        );
+        // Anchor: the scope bar IS on screen, so the negatives are not vacuous.
+        const bar = screen.getByTestId("chat-scope-bar");
+        expect(within(bar).getByRole("button", { name: /Área de consulta/ })).toBeInTheDocument();
+        expect(screen.queryAllByRole("combobox", { name: /colecci/i })).toHaveLength(0);
+        expect(screen.queryAllByText(/Colección/i)).toHaveLength(0);
+        expect(screen.queryAllByText(/Catálogo Uno|Catálogo Dos/)).toHaveLength(0);
+        view.unmount();
+      }
+    }
+  });
+
+  // Scenario: el chat no escribe la colección activa
+  it("test_chat_pages_never_write_the_active_collection", async () => {
+    // The auto-select of the first collection existed to feed the dropdown. With the
+    // dropdown gone its only remaining effect was harmful: a question issued while the
+    // selection was still `null` resolved AFTER the auto-select wrote the first id, the
+    // issuing-context check saw `null !== "proj-1"`, and the `?new=1` tab never
+    // canonicalized.
+    projects = [
+      { id: "proj-1", name: "Catálogo Uno" },
+      { id: "proj-2", name: "Catálogo Dos" },
+    ];
+    activeCollectionId = null;
     const setActiveCollectionId = vi.fn();
     const store = await import("@/stores/collectionStore");
-    vi.spyOn(store.collectionStore, "getState").mockReturnValue({
+    const spy = vi.spyOn(store.collectionStore, "getState").mockReturnValue({
       setActiveCollectionId,
     } as unknown as ReturnType<typeof store.collectionStore.getState>);
-    const user = userEvent.setup();
-    const { rerender } = render(<ChatPage />);
+    try {
+      const bare = render(<ChatPage />);
+      expect(screen.getByTestId("chat-scope-bar")).toBeInTheDocument();
+      bare.unmount();
+      render(<ChatConversationPage params={{ conversationId: "c-1" }} />);
+      expect(screen.getByTestId("chat-scope-bar")).toBeInTheDocument();
 
-    const collection = screen.getByRole("combobox", { name: /colección/i });
-    // Both controls live in the same top row.
-    expect(collection.closest("[data-testid='chat-scope-bar']")).toBe(
-      scopeTrigger().closest("[data-testid='chat-scope-bar']")
-    );
-    expect(collection.closest("[data-testid='chat-scope-bar']")).not.toBeNull();
-
-    await user.selectOptions(collection, "proj-2");
-    expect(setActiveCollectionId).toHaveBeenCalledExactlyOnceWith("proj-2");
-    // Changing the collection did not touch the area.
-    expect(routerSpies.replace).not.toHaveBeenCalled();
-    expect(scopeTrigger()).toHaveTextContent("Todas");
-
-    activeCollectionId = "proj-2";
-    rerender(<ChatPage />);
-    await chooseScope("Marketing");
-    expect(routerSpies.replace).toHaveBeenCalledTimes(1);
-    // Changing the area did not touch the collection.
-    expect(setActiveCollectionId).toHaveBeenCalledTimes(1);
-    expect(collection).toHaveValue("proj-2");
+      expect(setActiveCollectionId).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

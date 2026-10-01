@@ -199,127 +199,6 @@ llevar el campo.
 
 > **El instrumento de los dos primeros escenarios es el typecheck, NO vitest.** Sus cláusulas `THEN` afirman la forma de una interfaz de TypeScript, y las interfaces se borran en compilación: un test de vitest no puede leerlas en runtime. Las citas anteriores nombraban tres tests de vitest que nunca existieron — no por un olvido, sino porque no podían hacer el trabajo. Este repo no usa `expectTypeOf` ni `assertType` en ninguna parte. Los requirements SÍ están verificados: `tsc --noEmit` corre en cada pipeline. Si alguna vez hace falta afirmar una forma de tipo desde la suite, eso exige adoptar el testeo de tipos de vitest primero, y esa es una decisión aparte.
 
-### Requirement: selector-de-coleccion-se-puebla-del-conjunto-resuelto-y-no-gatea-el-chat
-
-El componente `CollectionSelector` MUST ser puro: recibe `collectionIds: string[]`,
-`activeCollectionId: string | null` y `onSelect: (id: string) => void` por props. MUST NOT leer el store
-ni hacer fetch internamente.
-
-**La lista MUST salir del conjunto RESUELTO en el servidor** —`GET /collections`, vía
-`lib/api/useCollections`— y MUST NOT salir de `claims.project_ids`, que ya no existe. Es la misma fuente
-de la que ya salían los NOMBRES en esa misma página, así que desaparece la posibilidad de que la
-lista de ids y la de nombres discrepen.
-
-El `collectionStore` MUST persistir el `activeCollectionId` entre renders (Zustand).
-
-**SIN COLECCIÓN ELEGIDA, EL SELECTOR MUST MOSTRAR UNA OPCIÓN VACÍA DE PLACEHOLDER** con el texto
-**"Elegí una colección"**, y **MUST NOT** mostrar como elegida a ninguna colección. "Sin colección
-elegida" incluye dos casos: `activeCollectionId` nulo, y un `activeCollectionId` que **no está** en
-la lista recibida (por ejemplo, una colección persistida en el store que la pantalla filtra).
-
-El placeholder **MUST NOT** poder elegirse como colección: elegirlo **MUST NOT** invocar `onSelect`,
-y en particular **MUST NOT** invocarlo con la cadena vacía. **Con una colección elegida** que está en
-la lista, el placeholder **MUST NOT** ofrecerse y las opciones son exactamente las colecciones.
-
-**Elegir la primera colección de la lista MUST invocar `onSelect` con su id**, igual que cualquier
-otra.
-
-**LA COPY VISIBLE DEL SELECTOR MUST DECIR "COLECCIÓN", NO "PROYECTO".** Alcanza a su rótulo, a su
-`aria-label`, a su mensaje de lista vacía y a su placeholder. Es deriva de nomenclatura del renombre
-ADR-040, no una decisión.
-
-**Y "proyecto" NO se borra del producto.** `personal-projects` es una capability distinta y viva —el
-agrupador **estrictamente personal** de conversaciones—, con su propia pantalla, su propio endpoint y
-su propio rótulo "Proyectos". Este requirement alcanza **sólo** al selector de colección y a la copy
-que lo acompaña; tocar los textos de proyectos personales sería un renombre semánticamente falso.
-Lo mismo vale para el nombre del módulo `projects.py` y para las rutas de API: **MUST NOT**
-renombrarse en este cambio.
-
-Cuando se lo renderiza con una lista vacía, `CollectionSelector` MUST mostrar un mensaje informativo
-que nombre **colecciones** (o su equivalente i18n).
-
-**Y con la lista vacía, ni el selector ni la página que lo monta MUST deshabilitar el submit de la
-pregunta ni ocultar la conversación (A5).** El conjunto vacío es una configuración **legal**
-(`general-query-scope §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error`,
-`conversation-endpoints §el-titular-de-conjunto-vacio-alcanza-su-propio-historial`), no un estado de
-error, y la consulta en modo General no necesita ninguna colección. La regla de pantalla completa
-está en `§las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada`.
-
-**Ubicación y coexistencia.** En las rutas de chat, el selector de colección MUST mostrarse en la
-barra superior **junto a** "Área de consulta" (`§selector-area-de-consulta-single-select`), y solo
-cuando el usuario tiene más de una colección. Los dos controles son independientes: cambiar uno
-MUST NOT cambiar el valor del otro. El selector de colección MUST adoptar los tokens y la escala
-tipográfica del rebrand sin cambiar su comportamiento.
-
-El selector **es un `<select>` nativo**, así que MUST conservar su clase `bg-*` **incondicional en su
-propio tag**: el escaneo de `native-control-themed-background` es textual y un `bg-*` movido a una
-constante o a una condición es invisible para el guard. Agregar el placeholder o reestilizarlo no es
-excusa para tocar esa propiedad.
-(Previously: el requirement declaraba *"El rediseño del selector de scope hacia 'Área de consulta'
-sigue siendo PR6a y NO entra acá"*, y el selector vivía en una fila de encabezado propia de la
-página con el título "Chat".)
-
-#### Scenario: CollectionSelector renderiza las colecciones del conjunto resuelto
-
-- **GIVEN** `<CollectionSelector collectionIds={['proj-1', 'proj-2']} activeCollectionId="proj-1" onSelect={vi.fn()} />`
-- **WHEN** se renderiza el componente
-- **THEN** aparecen exactamente dos opciones: "proj-1" y "proj-2", sin placeholder
-- **AND** "proj-1" está marcado como seleccionado (aria-selected o valor del select)
-- _Verificación vitest:_ `test_collection_selector_renders_the_resolved_collection_ids` — **EXISTENTE**
-
-#### Scenario: CollectionSelector llama onSelect al cambiar la selección
-
-- **GIVEN** `<CollectionSelector collectionIds={['p1', 'p2']} activeCollectionId="p1" onSelect={spy} />`
-- **WHEN** el usuario selecciona "p2"
-- **THEN** `spy` es llamado con `"p2"`
-- _Verificación vitest:_ `test_collection_selector_calls_on_select_with_new_id` — **EXISTENTE**
-
-#### Scenario: sin colección elegida, el selector muestra el placeholder y ninguna colección
-
-- **GIVEN** `<CollectionSelector collectionIds={['p1', 'p2']} activeCollectionId={null} onSelect={spy} />`,
-  y por separado el mismo con `activeCollectionId="p9"` (ausente de la lista)
-- **WHEN** se renderiza
-- **THEN** la opción mostrada es "Elegí una colección", y ni "p1" ni "p2" figura como seleccionada
-- _Verificación vitest:_ `test_collection_selector_without_a_selection_shows_the_placeholder`
-
-#### Scenario: sin colección elegida, elegir la primera colección dispara onSelect
-
-- **GIVEN** `<CollectionSelector collectionIds={['p1', 'p2']} activeCollectionId={null} onSelect={spy} />`
-- **WHEN** el usuario selecciona "p1"
-- **THEN** `spy` es llamado exactamente una vez con `"p1"`
-- _Verificación vitest:_ `test_collection_selector_selecting_the_first_collection_calls_on_select`
-
-#### Scenario: el placeholder no se puede elegir como colección
-
-- **GIVEN** el selector sin colección elegida
-- **WHEN** se intenta elegir el placeholder
-- **THEN** `onSelect` no es llamado, ni con `""` ni con ningún otro valor
-- _Verificación vitest:_ `test_collection_selector_placeholder_never_calls_on_select`
-
-#### Scenario: CollectionSelector con lista vacía informa, y NO deshabilita nada (A5)
-
-- **GIVEN** `<CollectionSelector collectionIds={[]} activeCollectionId={null} onSelect={vi.fn()} />`
-- **WHEN** se renderiza
-- **THEN** el componente muestra el mensaje de "sin colecciones"
-- **AND** no deshabilita ni oculta ningún control ajeno a él mismo
-- _Verificación vitest:_ `test_collection_selector_empty_informs_without_disabling_submit` — **EXISTENTE**
-
-#### Scenario: la copy visible del selector no dice "proyecto"
-
-- **GIVEN** el selector renderizado con lista poblada, con lista vacía y sin colección elegida
-- **WHEN** se inspeccionan su `aria-label`, su rótulo, su mensaje de vacío y su placeholder
-- **THEN** ninguno contiene "proyecto" ni "proyectos"
-- **AND** el control sigue siendo alcanzable por un `aria-label` que nombra colección
-- _Verificación vitest:_ `test_collection_selector_copy_says_collection_not_project` — **EXISTENTE**
-
-#### Scenario: los dos selectores coexisten y son independientes
-
-- **GIVEN** un usuario con dos colecciones y dos áreas, en `/chat?new=1`
-- **WHEN** elige otra colección y después otra área
-- **THEN** los dos controles están en la barra superior a la vez
-- **AND** cambiar la colección no altera el área elegida, ni viceversa
-- _Verificación vitest:_ `test_chat_collection_and_area_selectors_coexist_independently` (`ChatPage.test.tsx`) — **a crear**
-
 ### Requirement: use-query-knowledge-mutation-solo-en-lib-api
 
 El hook `useQueryKnowledge` MUST vivir exclusivamente en `lib/api/useQueryKnowledge.ts`. MUST usar
@@ -714,12 +593,15 @@ Esta frontera es verificable estáticamente. Un análisis de imports que encuent
 ### Requirement: e2e-flujo-chat-completo-analyst (modificado por `figma-conversation-domain`)
 
 El test E2E MUST verificar el flujo completo del chat para `analyst`: login mock OIDC → `/chat`
-resuelve un `activeCollectionId` → el usuario escribe y envía una pregunta → aparece el `Spinner` →
+→ el usuario escribe y envía una pregunta → aparece el `Spinner` →
 aparece la respuesta con `answer`, al menos una tarjeta enlazada de fuente (producida por
 `SourceGroupList` o, si el drawer está conectado, accesible al abrir el pill "Fundamentado en N
 fuentes") y el `ConfidenceBadge`. El test MUST usar un backend de test que responda `POST /query`
 con `conversation_id` y `message_id` (además de `answer`/`sources`/`confidence`) para que
 `ChatPanel` pueda adoptar la identidad de turno para seguimiento.
+
+(Previously, `hide-chat-collection-selector`: el flujo incluía *"`/chat` resuelve un `activeCollectionId`"* y el WHEN
+*"selecciona proyecto"*; el chat ya no ofrece ni autoselecciona colección.)
 
 (Previously: exigía "al menos una `SourceCitation`" y un `<a>` verificado directamente en el
 bubble; el componente no existe y la fuente puede vivir detrás del drawer.)
@@ -728,7 +610,7 @@ bubble; el componente no existe y la fuente puede vivir detrás del drawer.)
 
 - GIVEN mock OIDC con `roles: {'proj-test': 'analyst'}`, `project_ids: ['proj-test']`
 - AND mock backend que retorna `{ answer: '...', sources: [{source_url:'https://...', chunk_index:1}], confidence: 0.75, conversation_id: 'c-1', message_id: 'm-1', status: 'ok' }`
-- WHEN el usuario navega, selecciona proyecto, escribe y envía una pregunta
+- WHEN el usuario navega, escribe y envía una pregunta (no hay ningún control de colección que elegir)
 - THEN aparece el `Spinner`, luego la respuesta, y una fuente enlazada es alcanzable (inline o vía
   el pill "Fundamentado en N fuentes" que abre el drawer)
 - AND el `ConfidenceBadge` muestra "Alta"
@@ -1040,9 +922,14 @@ cambiar de proyecto dentro de ella. La página MUST por lo tanto verificar AL RE
   puede irse durante él, así que un solo chequeo previo no alcanza.
 - **Proyecto cambiado.** Si el usuario tiene un proyecto seleccionado y el que emitió la consulta ya
   no es el `activeCollectionId` vigente, MUST NOT prefetchear ni navegar. `ChatPanel` se RE-RENDERIZA
-  (no se remonta) cuando solo cambia `collectionId`, de modo que una consulta emitida antes de un switch
-  del `CollectionSelector` resuelve después, y arrastrar el URL a una conversación que el usuario emitió
+  (no se remonta) cuando solo cambia `collectionId`, de modo que una consulta emitida antes de un cambio
+  de colección resuelve después, y arrastrar el URL a una conversación que el usuario emitió
   bajo otro contexto es la misma clase de tirón que la guarda de desmontaje impide.
+  (`hide-chat-collection-selector`: hoy **ningún** camino de producción cambia la colección activa
+  —se retiraron el desplegable y la autoselección, y `collectionStore.clear()` no tiene llamador—, así
+  que esta guarda no puede dispararse desde la UI. El MUST se **conserva**: es gratis mientras esté
+  inerte, y su destino lo decide el diseño posterior de área + múltiples colecciones, que es el que
+  puede volver a hacer cambiable el contexto.)
   (Corrección A5: este bullet justificaba la guarda diciendo que sin ella la página prefetchearía
   `['conversation', <proyecto nuevo>, <conversación del proyecto viejo>]`. **Esa clave cruzada no
   existe** — la clave es `['conversation', conversationId]` y no lleva proyecto, así que el prefetch
@@ -1193,6 +1080,8 @@ como *"hay proyecto y coincide"* los pasa a los tres y falla sólo acá.
   remonta el panel con `conversationId={null}`
 - THEN el transcript anterior desaparece y el composer queda vacío
 - _Verificación vitest:_ `test_new_conversation_intent_after_a_canonicalized_url_yields_a_clean_panel`
+
+(Previously: el bullet "Proyecto cambiado" decía *"una consulta emitida antes de un switch del `CollectionSelector` resuelve después"*; el componente se borró en `hide-chat-collection-selector`.)
 
 ### Requirement: chat-composer-drops-new-chat-button (agregado por `figma-conversation-chrome`)
 
@@ -2233,3 +2122,38 @@ comportamiento normado del composer ni de las respuestas.
 - **WHEN** se inspecciona `Fundamentado en 3 fuentes`
 - **THEN** lleva `text-accent` (rol Secondary) y conserva su comportamiento de abrir el drawer
 - _Verificación vitest:_ `test_fundamentado_affordance_uses_secondary_color` — **a crear**
+
+### Requirement: el-chat-no-ofrece-ningun-control-de-coleccion
+
+`app/(app)/chat/page.tsx` y `app/(app)/chat/[conversationId]/page.tsx` **MUST NOT** renderizar
+ningún control ni rótulo de colección: ni un selector (`<select>`/combobox) ni el texto
+"Colección: {nombre}" que se mostraba con una sola colección. La barra superior del chat
+(`ChatScopeBar`) **MUST** contener sólo el selector "Área de consulta"
+(`§selector-area-de-consulta-single-select`).
+
+Las dos rutas **MUST NOT** escribir la colección activa (`collectionStore.setActiveCollectionId`):
+ni por elección del usuario ni por autoselección de la primera colección. **MAY** leer
+`activeCollectionId` como identidad de cliente del contexto emisor de una consulta
+(`§new-chat-url-is-canonicalized-after-first-answer`); ese valor no viaja en el body de `/query`
+(`§use-query-knowledge-mutation-solo-en-lib-api`).
+
+Las dos rutas **MUST NOT** llamar `GET /collections` para el chat: no queda nada en pantalla que
+dependa de esa lista.
+
+**Por qué.** El selector "Colección" del chat no afecta la recuperación: `collection_id` nunca sale del cliente (`apps/frontend/lib/api/useQueryKnowledge.ts:70-71`) y `POST /query` recibe sólo `scope_kind` + `area_id`, así que la respuesta sale de todas las carpetas del scope elegido sea cual sea la colección del desplegable. Mostrarlo junto a "Área de consulta" hacía creer que filtraba. Decisión del usuario, 2026-10-01: se **retira** el control; el filtrado por área + múltiples colecciones se diseña más adelante, en un cambio Grande junto con la selección de varias áreas.
+
+#### Scenario: el chat no renderiza ningún control de colección
+
+- **GIVEN** un usuario con dos colecciones, y por separado con una sola, y una colección activa
+- **WHEN** se renderizan `/chat` y `/chat/{id}`
+- **THEN** la barra superior muestra el selector "Área de consulta"
+- **AND** no hay ningún combobox cuyo nombre accesible diga "colección", ningún texto "Colección" y
+  ningún nombre de colección en pantalla
+- _Verificación vitest:_ `test_chat_renders_no_collection_selector` (`ChatPage.test.tsx`)
+
+#### Scenario: el chat no escribe la colección activa
+
+- **GIVEN** un usuario con dos colecciones y ninguna colección activa
+- **WHEN** se renderizan `/chat` y `/chat/{id}`
+- **THEN** `setActiveCollectionId` no es llamado
+- _Verificación vitest:_ `test_chat_pages_never_write_the_active_collection` (`ChatPage.test.tsx`)

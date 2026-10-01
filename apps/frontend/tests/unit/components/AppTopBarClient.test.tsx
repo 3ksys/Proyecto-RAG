@@ -53,10 +53,11 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/api/useConversations");
 vi.mock("@/lib/api/useLatestConversation");
 vi.mock("@/lib/api/useRenameConversation");
-// B.8: AppTopBarClient composes ProjectTitleClient on the project-assistant
-// route; that component calls useCollections for real, so it needs mocking here
-// too — same "mock the DATA hook, not the component" convention as the three
-// mocks above.
+// hide-chat-collection-selector: AppTopBarClient no longer composes the retired
+// ProjectTitleClient, so nothing here calls useCollections. The mock is KEPT so
+// `test_project_assistant_top_bar_renders_no_collection_label` can seed a named
+// collection to NOT render, and so a regression that re-imports the hook gets data
+// instead of a missing-QueryClient crash.
 vi.mock("@/lib/api/useCollections");
 
 beforeEach(() => {
@@ -167,12 +168,30 @@ describe("AppTopBarClient", () => {
   });
 
   // -------------------------------------------------------------------------
-  // B.8 (figma-migration-ledger.json, batch B "Asistente de Proyecto"): new
-  // tests only — every test above stays exactly as written.
+  // hide-chat-collection-selector (frontend-app-shell
+  // §la-barra-superior-del-asistente-de-proyecto-no-nombra-una-coleccion).
+  //
+  // REPLACES the two B.8 tests (`test_navbar_left_slot_renders_project_title_on_
+  // the_project_assistant_route` and "does not render a project title outside the
+  // project-assistant route"): they asserted the "Proyecto: {name}" label that
+  // `ProjectTitleClient` rendered from `activeCollectionId`. That label named a
+  // collection that changes nothing — `ProjectAssistantPanel` is a mock — and the
+  // only control that could change it was the chat "Colección" dropdown this
+  // change removes, so it would have stayed pinned to the first collection.
   // -------------------------------------------------------------------------
 
-  it("test_navbar_left_slot_renders_project_title_on_the_project_assistant_route: leftSlot receives ProjectTitleClient on /project-assistant, not ConversationTitleClient", () => {
+  it("test_project_assistant_top_bar_renders_no_collection_label", () => {
+    authenticate({
+      sub: "u-1",
+      org_id: "org-1",
+      name: "Ana García",
+      jti: "jti-xyz",
+      exp: 9999999999,
+    });
+    // The GIVEN that used to produce the label, asserted rather than assumed: an
+    // active collection whose name resolves.
     collectionStore.getState().setActiveCollectionId("p-1");
+    expect(collectionStore.getState().activeCollectionId).toBe("p-1");
     vi.mocked(useCollections).mockReturnValue({
       data: [{ id: "p-1", name: "Ripio" }],
       isLoading: false,
@@ -181,20 +200,12 @@ describe("AppTopBarClient", () => {
 
     render(<AppTopBarClient />);
 
-    expect(screen.getByText(/Proyecto:/)).toBeInTheDocument();
-    expect(screen.getByText("Ripio")).toBeInTheDocument();
-  });
-
-  it("does not render a project title outside the project-assistant route", () => {
-    collectionStore.getState().setActiveCollectionId("p-1");
-    vi.mocked(useCollections).mockReturnValue({
-      data: [{ id: "p-1", name: "Ripio" }],
-      isLoading: false,
-    } as unknown as ReturnType<typeof useCollections>);
-    mockUsePathname.mockReturnValue("/chat");
-
-    render(<AppTopBarClient />);
-
+    // Anchor: the bar itself rendered, so the negatives below are not vacuous.
+    expect(screen.getByRole("banner")).toBeInTheDocument();
+    expect(screen.getByText("Ana García")).toBeInTheDocument();
+    // Neither the label nor the collection's name, nor its raw id fallback.
     expect(screen.queryByText(/Proyecto:/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Ripio")).not.toBeInTheDocument();
+    expect(screen.queryByText("p-1")).not.toBeInTheDocument();
   });
 });

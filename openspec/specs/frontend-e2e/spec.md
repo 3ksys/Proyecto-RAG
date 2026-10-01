@@ -201,7 +201,7 @@ ejercer el flujo PKCE real (redirect completo) para validar el callback una vez.
 ### Requirement: flujo-oidc-completo-analyst
 
 Un usuario con rol `analyst` en el proyecto activo MUST poder completar el flujo completo:
-login OIDC via PKCE → seleccion de proyecto → envio de pregunta → visualizacion de la
+login OIDC via PKCE → envio de pregunta → visualizacion de la
 respuesta del backend (`answer`, `sources` citados con `source_url` y `chunk_index`,
 `confidence` como numero visible). Este test MUST ejercer el flujo PKCE real (redirect
 browser a `/authorize` del mock OIDC → callback a `/auth/callback`) al menos una vez para
@@ -223,14 +223,15 @@ concedido (`useCan("gestionar_fuentes_propias")` → `true`)"*.)
 - **AND** el backend de test configurado para responder a `POST /query` con `{ answer: "Un acorde es la combinacion de tres o mas notas", sources: [{ source_url: "s3://mobeats-kb/teoria-musical.pdf", chunk_index: 2 }], confidence: 0.82, status: "ok" }`
 - **WHEN** el browser navega a `/login`
 - **AND** completa el flujo PKCE (redirect → mock OIDC authorize → callback)
-- **AND** selecciona el proyecto `proj-1` en el `CollectionSelector`
 - **AND** escribe `"que es un acorde?"` en el input del `ChatComposer` y hace submit
 - **THEN** el `ChatPanel` muestra el texto `"Un acorde es la combinacion de tres o mas notas"`
 - **AND** muestra al menos un elemento que contiene `"s3://mobeats-kb/teoria-musical.pdf"` (source_url) y el numero `2` (chunk_index)
 - **AND** muestra el numero `0.82` o su representacion porcentual visible (el `ConfidenceBadge` renderiza el valor de `confidence`)
 - _Verificacion playwright:_ `analyst_login_oidc_pregunta_ve_respuesta_con_fuentes_y_confidence`
-  (con una sola colección, el paso "selecciona `proj-1`" es justamente el caso que el `<select>` sin
-  placeholder no disparaba; ver `chat-query §selector-de-coleccion-se-puebla-del-conjunto-resuelto-y-no-gatea-el-chat`)
+  (`hide-chat-collection-selector`: el paso *"selecciona el proyecto `proj-1` en el `CollectionSelector`"* se
+  retiró del scenario y del test: el chat ya no tiene control de colección, ver
+  `chat-query §el-chat-no-ofrece-ningun-control-de-coleccion`. Ese paso era además la causa del
+  timeout `getByRole("combobox")` registrado en `chat-query §e2e-regression-gate-against-pre-change-control`.)
 
 #### Scenario: el ConfidenceBadge muestra color verde para confidence >= 0.7
 

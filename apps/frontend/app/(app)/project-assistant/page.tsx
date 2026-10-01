@@ -11,10 +11,12 @@
  * Sub-batch B-ii-a adds the real "tus consultas" screen content — the EMPTY
  * (project-picker, B.1) and LOADING (B.2) states, via `ProjectAssistantPanel` (a MOCK
  * organism: no data fetching, no mutations). B.3 (answered), B.4 (sources drawer),
- * and B.5 (tooltip fragment) remain out of scope. The navbar `tipo=solo proyecto`
- * variant (`ProjectTitleClient`, via `AppTopBarClient`) and the sidebar
- * `tipo=Asistente de Proyecto` variant (`AppSidebar`, via `AppSidebarClient`) were
- * already built in sub-batch B-i and are untouched here.
+ * and B.5 (tooltip fragment) remain out of scope. The sidebar
+ * `tipo=Asistente de Proyecto` variant (`AppSidebar`, via `AppSidebarClient`) was
+ * already built in sub-batch B-i and is untouched here. (The navbar
+ * `tipo=solo proyecto` variant, `ProjectTitleClient`, was removed by
+ * hide-chat-collection-selector: it named the chat's active collection, which this
+ * mock screen does not use — see `AppTopBarClient.tsx`.)
  *
  * Spec: none yet (no formal sdd-spec artifact backs this ledger-tracked batch —
  * see apply-progress for the artifact-availability note).

@@ -1328,7 +1328,8 @@ describe("ChatPanel", () => {
 
   // RELI-002 — the announced project is the ISSUING one, not the current prop.
   //
-  // A `CollectionSelector` switch re-renders this panel with a new `collectionId`; it does
+  // A collection switch re-renders this panel with a new `collectionId` (no production
+  // control performs one since hide-chat-collection-selector; the contract stands); it does
   // NOT remount it (the page puts no `key` on it), so a `/query` still in flight keeps
   // running and TanStack hands it THIS render's `onSuccess`
   // (`mutationObserver.js:34-35` -> `mutation.js:123`). Reading `collectionId` from the

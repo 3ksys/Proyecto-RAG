@@ -83,9 +83,7 @@ async function expectASingleScroller(page: Page, route: string): Promise<void> {
   await page.goto(route);
   await expect(page).toHaveURL(route, { timeout: 30000 });
 
-  const combobox = page.getByRole("combobox");
-  await expect(combobox).toBeVisible();
-  await combobox.selectOption("proj-1");
+  // hide-chat-collection-selector: chat renders no collection control any more, so there is nothing to select; the composer below is the anchor.
 
   // The resumed history is on screen before the new question.
   await expect(page.getByText("Pregunta larga numero 5")).toBeVisible({ timeout: 15000 });

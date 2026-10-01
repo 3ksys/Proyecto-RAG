@@ -6,8 +6,9 @@
  * WHY THIS IS A NEW HOOK AND NOT A REUSE OF `useCollections`
  * --------------------------------------------------------
  * `useCollections` serves `GET /collections`, which returns COLLECTIONS, and it
- * has five product call sites (`sources/page.tsx`, `CreateSourceModal`,
- * `ProjectTitleClient`, `chat/page.tsx`, `chat/[conversationId]/page.tsx`).
+ * had five product call sites (`sources/page.tsx`, `CreateSourceModal`,
+ * `ProjectTitleClient`, `chat/page.tsx`, `chat/[conversationId]/page.tsx`); the last
+ * three were removed by hide-chat-collection-selector.
  * `CollectionInfo` and a personal project `{id, name}` shared the SAME SHAPE
  * until `has_linked_drive_folder` was added, so re-pointing any of them COMPILED
  * CLEAN and left the sources screen offering personal projects as an upload
