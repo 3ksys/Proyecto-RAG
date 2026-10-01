@@ -143,14 +143,20 @@ function injectCitations(
 type AnyHtmlProps = React.HTMLAttributes<HTMLElement> &
   ExtraProps & { children?: React.ReactNode };
 
+/** Keeps react-markdown's own classes (`language-*`, gfm task-list classes) next to ours. */
+function mergeClass(ours: string | undefined, theirs: string | undefined): string | undefined {
+  return [ours, theirs].filter(Boolean).join(" ") || undefined;
+}
+
 function makeCitationWrapper(
   Tag: keyof React.JSX.IntrinsicElements,
-  sources: QuerySource[]
+  sources: QuerySource[],
+  className?: string
 ): React.FC<AnyHtmlProps> {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const Wrapped: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) => {
     const injected = injectCitations(children, sources, Tag as string);
-    return React.createElement(Tag, rest, injected);
+    return React.createElement(Tag, { ...rest, className: mergeClass(className, rest.className) }, injected);
   };
   Wrapped.displayName = `CitationWrapped_${Tag}`;
   return Wrapped;
@@ -168,19 +174,67 @@ function makeCitationWrapper(
  * of each element's specific prop type, which TypeScript's strict assignability
  * rejects — but at runtime the DOM elements only care about the subset they know.
  */
+/**
+ * Typographic hierarchy, declared per element (chat-markdown-y-desborde, chat-query
+ * §render-answer-y-sources-como-citaciones). The container used to say `prose
+ * prose-sm`, but `@tailwindcss/typography` is not installed: `prose` was a no-op and
+ * Tailwind's preflight stripped heading sizes and list bullets. Headings are bold at
+ * body size (Figma: Inter, not Wix Madefor). Tokens only — no color literals.
+ */
+const HEADING_CLASS = "mb-1 mt-4 text-body-lg font-bold first:mt-0";
+const LIST_CLASS = "mb-2 pl-6 marker:text-muted-foreground last:mb-0";
+const CELL_CLASS = "border border-border px-2 py-1 text-left align-top";
+
+/** Plain (citation-free) element with a fixed class; `node` is react-markdown's hast node. */
+function makeStyled(Tag: keyof React.JSX.IntrinsicElements, className: string): React.FC<AnyHtmlProps> {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const Styled: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) =>
+    React.createElement(Tag, { ...rest, className: mergeClass(className, rest.className) }, children);
+  Styled.displayName = `Styled_${Tag}`;
+  return Styled;
+}
+
+/** A wide table scrolls inside its own wrapper instead of widening the answer. */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+const ScrollableTable: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) => (
+  <div className="mb-2 overflow-x-auto last:mb-0">
+    <table {...(rest as React.TableHTMLAttributes<HTMLTableElement>)} className="border-collapse">
+      {children}
+    </table>
+  </div>
+);
+
 function makeMarkdownComponents(sources: QuerySource[]): Components {
   return {
-    p: makeCitationWrapper("p", sources) as Components["p"],
-    li: makeCitationWrapper("li", sources) as Components["li"],
-    h1: makeCitationWrapper("h1", sources) as Components["h1"],
-    h2: makeCitationWrapper("h2", sources) as Components["h2"],
-    h3: makeCitationWrapper("h3", sources) as Components["h3"],
-    h4: makeCitationWrapper("h4", sources) as Components["h4"],
-    h5: makeCitationWrapper("h5", sources) as Components["h5"],
-    h6: makeCitationWrapper("h6", sources) as Components["h6"],
-    td: makeCitationWrapper("td", sources) as Components["td"],
-    th: makeCitationWrapper("th", sources) as Components["th"],
-    blockquote: makeCitationWrapper("blockquote", sources) as Components["blockquote"],
+    p: makeCitationWrapper("p", sources, "mb-2 last:mb-0") as Components["p"],
+    li: makeCitationWrapper("li", sources, "mt-1") as Components["li"],
+    h1: makeCitationWrapper("h1", sources, HEADING_CLASS) as Components["h1"],
+    h2: makeCitationWrapper("h2", sources, HEADING_CLASS) as Components["h2"],
+    h3: makeCitationWrapper("h3", sources, HEADING_CLASS) as Components["h3"],
+    h4: makeCitationWrapper("h4", sources, HEADING_CLASS) as Components["h4"],
+    h5: makeCitationWrapper("h5", sources, HEADING_CLASS) as Components["h5"],
+    h6: makeCitationWrapper("h6", sources, HEADING_CLASS) as Components["h6"],
+    td: makeCitationWrapper("td", sources, CELL_CLASS) as Components["td"],
+    th: makeCitationWrapper("th", sources, `${CELL_CLASS} font-bold`) as Components["th"],
+    blockquote: makeCitationWrapper(
+      "blockquote",
+      sources,
+      "mb-2 border-l-2 border-border pl-3 text-muted-foreground last:mb-0"
+    ) as Components["blockquote"],
+    ul: makeStyled("ul", `list-disc ${LIST_CLASS}`) as Components["ul"],
+    ol: makeStyled("ol", `list-decimal ${LIST_CLASS}`) as Components["ol"],
+    strong: makeStyled("strong", "font-bold") as Components["strong"],
+    em: makeStyled("em", "italic") as Components["em"],
+    // Inline code is tinted; inside a `pre` the block already carries the tint.
+    code: makeStyled("code", "rounded bg-muted px-1") as Components["code"],
+    pre: makeStyled(
+      "pre",
+      "mb-2 overflow-x-auto rounded-lg bg-muted p-3 last:mb-0 [&>code]:bg-transparent [&>code]:px-0"
+    ) as Components["pre"],
+    table: ScrollableTable as Components["table"],
+    // `href` is whatever react-markdown's default `urlTransform` left (a `javascript:`
+    // URL is emptied); only the styling is added — nothing new is allowed.
+    a: makeStyled("a", "text-primary underline") as Components["a"],
   };
 }
 
@@ -215,7 +269,9 @@ export function MessageBubble({
 
   return (
     // rebrand-tekiio-ui: the answer has NO card — text straight on the page background.
-    <div className="flex flex-col gap-2 px-5 py-2.5">
+    // `min-w-0` here and on the answer + `break-words` (chat-markdown-y-desborde): a long
+    // unbroken filename wraps instead of pushing the width.
+    <div className="flex min-w-0 flex-col gap-2 px-5 py-2.5">
       {/* "Fundamentado en N fuentes" pill — ABOVE answer, only when sources > 0.
           onOpenSources omitted => plain span (today's DOM); provided => button that
           opens the SourcesDrawer (Fase 7/WU-7b, design.md Decisión 3/4). */}
@@ -241,7 +297,7 @@ export function MessageBubble({
         ))}
 
       {/* Answer — rendered as markdown with citation chips inline */}
-      <div className="prose prose-sm max-w-none text-body-lg text-foreground">
+      <div className="min-w-0 break-words text-body-lg text-foreground">
         {answer ? (
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
             {answer}

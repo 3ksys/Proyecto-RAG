@@ -60,11 +60,21 @@ export default function AppLayout({
           §la-barra-de-scroll-del-area-de-contenido-queda-en-el-borde-de-la-ventana, the
           bounded-page exception).
         */}
-        <div className="flex flex-1 flex-col pt-4">
+        {/*
+          `min-w-0` on the column AND on `<main>` (chat-markdown-y-desborde,
+          frontend-app-shell §el-documento-nunca-desborda-en-horizontal). This column is a
+          ROW flex item, so its automatic minimum width is its min-content width: one
+          unbreakable token in a page (a long filename in a chat answer, a wide table)
+          raised it past the space left by the sidebar and the DOCUMENT overflowed
+          sideways, clipping the sidebar (measured: 2275px in a 1280px window). Being
+          `overflow-y-auto` does not exempt `<main>`: a scroll container still reports
+          its content's min-content size to its flex parent.
+        */}
+        <div className="flex min-w-0 flex-1 flex-col pt-4">
           <div className="px-6">
             <AppTopBarClient />
           </div>
-          <main className="flex-1 overflow-y-auto px-6">{children}</main>
+          <main className="min-w-0 flex-1 overflow-y-auto px-6">{children}</main>
         </div>
       </div>
       {/* Mounted exactly ONCE, at the shell level — identity-authz-and-areas, task

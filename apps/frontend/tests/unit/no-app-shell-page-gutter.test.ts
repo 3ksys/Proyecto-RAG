@@ -353,7 +353,9 @@ describe("no-app-shell-page-gutter — the content gutter is declared exactly on
     // `px-6` on the container pushes the scroller, and its scrollbar, 24px off the edge.
     expect(shellCode).toMatch(/<main className="[^"]*\boverflow-y-auto\b[^"]*\bpx-6\b[^"]*">/);
     expect(shellCode).toMatch(/<div className="px-6">\s*<AppTopBarClient \/>\s*<\/div>/);
-    expect(shellCode).toMatch(/<div className="flex flex-1 flex-col pt-4">/);
+    // `min-w-0` joined the container in chat-markdown-y-desborde (frontend-app-shell
+    // §el-documento-nunca-desborda-en-horizontal); still no side padding on it.
+    expect(shellCode).toMatch(/<div className="flex min-w-0 flex-1 flex-col pt-4">/);
     expect(shellCode).not.toMatch(/<div className="[^"]*\bflex-col\b[^"]*\bpx-6\b[^"]*">/);
   });
 });
