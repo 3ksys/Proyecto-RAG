@@ -39,6 +39,19 @@ describe("Root layout — Tekiio branding (T1-04 / T1-05)", () => {
     expect(hasVariable).toBe(true);
   });
 
+  // chat-shell-unificado, unit 4: `<meta name="color-scheme" content="dark">`,
+  // so the browser paints native controls dark before globals.css loads. Next 14
+  // moved `colorScheme` from `metadata` to the `viewport` export (it warns on the
+  // old place), so it MUST live there.
+  it("test_root_layout_declares_a_dark_color_scheme_in_the_viewport_export", () => {
+    expect(layout).toMatch(
+      /export\s+const\s+viewport\s*:\s*Viewport\s*=\s*\{[^}]*colorScheme\s*:\s*["']dark["']/
+    );
+    const metadataBlock = layout.match(/export\s+const\s+metadata[^{]*\{([^}]*)\}/);
+    expect(metadataBlock).not.toBeNull();
+    expect(metadataBlock?.[1]).not.toMatch(/colorScheme/);
+  });
+
   it("T1-05: must NOT hardcode Arial in layout.tsx", () => {
     expect(layout).not.toMatch(/Arial/i);
   });

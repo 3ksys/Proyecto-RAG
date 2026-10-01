@@ -94,7 +94,7 @@ describe("app/(app)/layout — shell", () => {
     // No sidebar wordmark, no topbar identity, no page content — AuthGuard wraps
     // the WHOLE shell, so status !== 'authed' renders null/spinner for everything.
     expect(screen.queryByRole("img", { name: "Tekiio" })).not.toBeInTheDocument();
-    expect(screen.queryByText("AGENTE DE SOPORTE")).not.toBeInTheDocument();
+    expect(screen.queryByText("CONSULTAS")).not.toBeInTheDocument();
     expect(screen.queryByTestId("protected-content")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /abrir menú de usuario/i })
@@ -124,13 +124,10 @@ describe("app/(app)/layout — shell", () => {
     );
 
     expect(screen.getByRole("img", { name: "Tekiio" })).toBeInTheDocument();
-    // This file mocks `usePathname` as "/chat", and the sidebar now switches variant
-    // by pathname: /chat renders `tipo=Agente de Soporte`, whose section label is
-    // "AGENTE DE SOPORTE". "TUS MÓDULOS" belongs to the inicio variant. The modules
-    // themselves are still present on /chat — they render in the icon rail with their
-    // labels visually hidden — so asserting the section label of the variant this
-    // pathname actually produces is the honest chrome check.
-    expect(screen.getByText("AGENTE DE SOPORTE")).toBeInTheDocument();
+    // This file mocks `usePathname` as "/chat". Since chat-shell-unificado the
+    // sidebar no longer switches variant there: /chat renders the same shell as
+    // every other route, so its CONSULTAS section header is the chrome check.
+    expect(screen.getByText("CONSULTAS")).toBeInTheDocument();
     expect(screen.getByTestId("protected-content")).toBeInTheDocument();
   });
 

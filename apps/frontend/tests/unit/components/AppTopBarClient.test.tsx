@@ -19,8 +19,8 @@
  * — this file tests rendering given a resolved session, not the resolution flow.
  *
  * figma-conversation-chrome, slice a, unit 9 (navbar-conversation-title-renders-in-
- * left-slot): `AppTopBarClient` now reads `usePathname()` (mirroring
- * `AppSidebarClient`'s own `isChatRoute` gate for the same `/chat` prefix) and only
+ * left-slot): `AppTopBarClient` now reads `usePathname()` (the `/chat` prefix; the
+ * sidebar's own gate on it was retired by chat-shell-unificado) and only
  * composes `ConversationTitleClient` into `AppTopBar.leftSlot` on a conversation
  * route. `usePathname`/`useSearchParams` are `vi.hoisted` mocks (same pattern as
  * `AppSidebarClient.test.tsx`) defaulting to `"/"` and an empty query string, so

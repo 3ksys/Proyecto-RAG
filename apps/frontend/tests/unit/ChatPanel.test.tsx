@@ -24,7 +24,8 @@
  *   test_user_question_bubble_uses_secondary_container_pair (rebrand-tekiio-ui; replaces
  *     test_user_question_bubble_uses_accent_token_pair_not_nav)
  *   test_clicking_a_messages_pill_opens_drawer_with_only_that_messages_sources (Fase 7)
- *   test_follow_up_chips_use_captured_design_copy_not_the_t3_09_placeholder (Fase 7)
+ *   test_an_answered_turn_renders_no_static_follow_up_chips (chat-shell-unificado; replaces
+ *     test_follow_up_chips_use_captured_design_copy_not_the_t3_09_placeholder)
  *   test_feedback_confirmation_and_processing_spinner_together_never_exceed_one_role_status (Fase 7)
  *
  * Fase 4 (WU-5) pulled forward a narrow slice of what tasks.md assigns to Fase 7 (WU-7b):
@@ -55,7 +56,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
 
@@ -1057,9 +1058,11 @@ describe("ChatPanel", () => {
       "bg-secondary",
       "text-on-secondary-container",
       "rounded-m3-xl",
-      "text-body-lg",
-      "self-end"
+      "text-body-lg"
     );
+    // chat-shell-unificado: right alignment moved from the bubble (`self-end`) to
+    // its question row (`justify-end`), which is what spans the transcript width.
+    expect(bubble.closest("[data-testid='transcript-turn-question']")).toHaveClass("justify-end");
     expect(bubble).not.toHaveClass("bg-accent");
     expect(bubble.className).not.toMatch(/\bbg-nav\b/);
     expect(bubble.className).not.toMatch(/text-nav-foreground/);
@@ -1109,24 +1112,36 @@ describe("ChatPanel", () => {
     expect(dialog).not.toHaveTextContent("two.pdf");
   });
 
-  it("test_follow_up_chips_use_captured_design_copy_not_the_t3_09_placeholder", async () => {
+  // chat-shell-unificado (decisión del usuario, 2026-10-01) RETIRES
+  // test_follow_up_chips_use_captured_design_copy_not_the_t3_09_placeholder: the
+  // follow-ups were a hardcoded set (three "conciliación bancaria" questions from
+  // Figma copy) shown under EVERY answer, derived from nothing in the
+  // conversation. Neither `QueryResponse` nor `ConversationTurn` carries a
+  // suggestions field, so there is nothing real to render: no chip at all.
+  it("test_an_answered_turn_renders_no_static_follow_up_chips", async () => {
     mockHookWithAsyncSubmit(FULL_RESPONSE);
     render(<ChatPanel collectionId="p1" />);
     await submitQuestion("una pregunta");
+    // Positive anchor: the turn really answered, so an absent chip is not an
+    // unrendered transcript.
     await waitFor(() =>
       expect(screen.getByText(FULL_RESPONSE.answer as string)).toBeInTheDocument()
     );
 
-    // Captured copy (reference/figma-context.md, `1873:18714`/`18715`/`18716`).
-    expect(
-      screen.getByText(
-        "¿Cómo se configura la conciliación bancaria en NetSuite?"
-      )
-    ).toBeInTheDocument();
-    // The old T3-09 placeholder copy MUST be gone.
-    expect(
-      screen.queryByText(/¿Podés ampliar esta respuesta con más detalle\?/)
-    ).not.toBeInTheDocument();
+    for (const retired of [
+      "¿Cómo se configura la conciliación bancaria en NetSuite?",
+      "¿Qué roles tienen acceso a la conciliación bancaria?",
+      "¿NetSuite permite conciliación automática con el banco?",
+    ]) {
+      expect(screen.queryByText(retired)).not.toBeInTheDocument();
+    }
+    // No chip-shaped button of any copy below the answer either (the chip pair
+    // FollowUpChips paints).
+    const transcript = screen.getByTestId("chat-transcript");
+    const chipButtons = Array.from(transcript.querySelectorAll("button")).filter((button) =>
+      button.className.split(/\s+/).includes("rounded-[20px]")
+    );
+    expect(chipButtons).toHaveLength(0);
   });
 
   it("test_feedback_confirmation_and_processing_spinner_together_never_exceed_one_role_status", async () => {
@@ -1972,5 +1987,380 @@ describe("ChatPanel — one scroller", () => {
 
     expect(onConversationAdopted).toHaveBeenCalledWith("conv-full-response", "p1", null);
     expect(await screen.findByText("Un acorde es un conjunto de notas.")).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// chat-shell-unificado, unit 2 — the question of each turn stays pinned at the
+// top of the transcript while its answer is being read (like VS Code / Claude
+// Code chat). jsdom computes no layout, so what is asserted here is the
+// STRUCTURE that makes CSS do the pinning, the "stuck" state driven by an
+// IntersectionObserver sentinel, and the click -> `scrollTo` contract. The
+// geometry (the pinned bar's top equals the scroller's top, its own turn's end
+// pushes it away, and it never oscillates) is owned by the e2e
+// `tests/e2e/chat-pinned-question.spec.ts` and
+// `tests/e2e/chat-pinned-question-no-oscillation.spec.ts`.
+//
+// RELIABILITY-001 (correction): the pinned question is an OVERLAY that takes
+// no in-flow space. The in-flow bubble never changes when the turn sticks —
+// changing its height re-triggered Chromium scroll anchoring, which re-exposed
+// the sentinel, forever.
+// ---------------------------------------------------------------------------
+
+const PINNED_CONVERSATION: ConversationDetail = {
+  id: "conv-pin",
+  title: "conversación fijada",
+  updated_at: "2026-10-01T00:00:00Z",
+  scope_kind: "general",
+  area_id: null,
+  turns: [
+    {
+      id: "turn-a",
+      turn_index: 0,
+      question: "pregunta fijada uno",
+      answer: "respuesta larga uno",
+      confidence: 0.9,
+      retrieval_agreement: 0.9,
+      sources: [],
+      usage: null,
+      created_at: "2026-10-01T00:00:00Z",
+    },
+    {
+      id: "turn-b",
+      turn_index: 1,
+      question: "pregunta fijada dos",
+      answer: "respuesta larga dos",
+      confidence: 0.9,
+      retrieval_agreement: 0.9,
+      sources: [],
+      usage: null,
+      created_at: "2026-10-01T00:00:01Z",
+    },
+  ],
+};
+
+/** A controllable IntersectionObserver: jsdom ships none. */
+class FakeIntersectionObserver {
+  static instances: FakeIntersectionObserver[] = [];
+  readonly targets: Element[] = [];
+  disconnected = false;
+  constructor(
+    readonly callback: IntersectionObserverCallback,
+    readonly options: IntersectionObserverInit = {}
+  ) {
+    FakeIntersectionObserver.instances.push(this);
+  }
+  observe(target: Element) {
+    this.targets.push(target);
+  }
+  unobserve() {}
+  disconnect() {
+    this.disconnected = true;
+  }
+  takeRecords(): IntersectionObserverEntry[] {
+    return [];
+  }
+}
+
+/** The wrapper of the turn whose question is `question`. */
+function turnOf(question: string): HTMLElement {
+  const turn = screen.getByText(question).closest("[data-testid='transcript-turn']");
+  if (!turn) throw new Error(`no turn for ${question}`);
+  return turn as HTMLElement;
+}
+
+/**
+ * Delivers one observer entry for the sentinel of the turn whose question is
+ * `question`: the sentinel's top is `sentinelTop` against a root whose top is
+ * `rootTop`, and `isIntersecting` is what a real observer reports.
+ */
+function reportSentinel(
+  question: string,
+  sentinelTop: number,
+  rootTop: number,
+  isIntersecting: boolean
+) {
+  const sentinel = turnOf(question).querySelector("[data-testid='transcript-turn-sentinel']");
+  if (!sentinel) throw new Error(`no sentinel for ${question}`);
+  const observer = FakeIntersectionObserver.instances.find(
+    (instance) => !instance.disconnected && instance.targets.includes(sentinel)
+  );
+  if (!observer) throw new Error(`no live observer watches the sentinel of ${question}`);
+  const entry = {
+    target: sentinel,
+    isIntersecting,
+    boundingClientRect: { top: sentinelTop } as DOMRectReadOnly,
+    rootBounds: { top: rootTop } as DOMRectReadOnly,
+  } as IntersectionObserverEntry;
+  act(() => observer.callback([entry], observer as unknown as IntersectionObserver));
+}
+
+/** The pinned bar's control for `question` — its accessible name carries the question. */
+const PINNED_NAME = (question: string) =>
+  new RegExp(`^Ir al inicio de la consulta: .*${question}`);
+
+describe("ChatPanel — pinned question per turn", () => {
+  let scrollToCalls: { target: Element; args: unknown }[];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    FakeIntersectionObserver.instances = [];
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    mockHook({});
+    mockLatestConversation();
+    mockConversations();
+    mockConversationTurns({ data: PINNED_CONVERSATION, isLoading: false });
+    scrollToCalls = [];
+    vi.spyOn(Element.prototype, "scrollTo").mockImplementation(function (
+      this: Element,
+      ...args: unknown[]
+    ) {
+      scrollToCalls.push({ target: this, args: args[0] });
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("test_each_turn_overlays_its_pinned_question_without_taking_in_flow_space", () => {
+    render(<ChatPanel collectionId="p1" conversationId="conv-pin" />);
+    const transcript = screen.getByTestId("chat-transcript");
+
+    for (const [question, answer] of [
+      ["pregunta fijada uno", "respuesta larga uno"],
+      ["pregunta fijada dos", "respuesta larga dos"],
+    ]) {
+      // Exactly one copy of the question text: the in-flow bubble.
+      expect(screen.getAllByText(question)).toHaveLength(1);
+      const row = screen.getByText(question).closest("[data-testid='transcript-turn-question']");
+      // The in-flow row is NOT sticky: pinning it changed its height in flow.
+      expect(row).toHaveClass("flex", "justify-end");
+      expect(row?.className).not.toMatch(/\bsticky\b/);
+      const turn = row?.parentElement;
+      expect(turn).toHaveAttribute("data-testid", "transcript-turn");
+      expect(turn?.parentElement).toBe(transcript);
+      expect(turn).toContainElement(screen.getByText(answer));
+      // The pinned overlay: an absolutely positioned track spanning the turn
+      // (zero in-flow space, so showing or hiding the bar cannot move the
+      // reading position), above the turn's content, never a scroll anchor,
+      // transparent to the pointer except where the bar paints.
+      const track = turn?.querySelector("[data-testid='transcript-turn-pinned']");
+      expect(track?.parentElement).toBe(turn);
+      expect(track).toHaveClass(
+        "pointer-events-none",
+        "absolute",
+        "inset-0",
+        "z-10",
+        "[overflow-anchor:none]"
+      );
+    }
+    const turns = screen.getAllByTestId("transcript-turn");
+    expect(turns).toHaveLength(2);
+    expect(turns[0]).not.toContainElement(screen.getByText("respuesta larga dos"));
+    // Still ONE scroller: neither the turn, the row nor the overlay scrolls.
+    for (const element of [
+      ...turns,
+      ...screen.getAllByTestId("transcript-turn-question"),
+      ...screen.getAllByTestId("transcript-turn-pinned"),
+    ]) {
+      expect(element.className).not.toMatch(/overflow-(y-)?(auto|scroll)/);
+    }
+  });
+
+  it("test_an_unstuck_question_is_plain_text_shown_in_full", () => {
+    render(<ChatPanel collectionId="p1" conversationId="conv-pin" />);
+
+    // Sentinel inside the viewport: the turn's top has not reached the top.
+    reportSentinel("pregunta fijada uno", 140, 100, true);
+
+    const bubble = screen.getByText("pregunta fijada uno");
+    expect(bubble.tagName).not.toBe("BUTTON");
+    expect(bubble).not.toHaveClass("line-clamp-2");
+    expect(screen.queryByTestId("transcript-turn-pinned-bar")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Ir al inicio/ })).not.toBeInTheDocument();
+  });
+
+  it("test_a_sentinel_below_the_viewport_does_not_stick_the_question", () => {
+    // Triangulation: NOT intersecting is not enough — a turn far BELOW the
+    // viewport is not intersecting either, and it is not stuck.
+    render(<ChatPanel collectionId="p1" conversationId="conv-pin" />);
+
+    reportSentinel("pregunta fijada dos", 900, 100, false);
+
+    expect(screen.getByText("pregunta fijada dos").tagName).not.toBe("BUTTON");
+    expect(screen.queryByTestId("transcript-turn-pinned-bar")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Ir al inicio/ })).not.toBeInTheDocument();
+  });
+
+  it("test_a_stuck_turn_shows_an_opaque_pinned_bar_with_its_question_clamped_to_two_lines", () => {
+    render(<ChatPanel collectionId="p1" conversationId="conv-pin" />);
+    const transcript = screen.getByTestId("chat-transcript");
+
+    // The sentinel is observed against THE transcript, not the viewport.
+    expect(FakeIntersectionObserver.instances.length).toBeGreaterThan(0);
+    expect(FakeIntersectionObserver.instances.every((i) => i.options.root === transcript)).toBe(
+      true
+    );
+
+    // The reader scrolled into turn one: its top is above the transcript's top.
+    reportSentinel("pregunta fijada uno", 40, 100, false);
+
+    const turn = turnOf("pregunta fijada uno");
+    const bar = within(turn).getByTestId("transcript-turn-pinned-bar");
+    // The bar sticks inside its turn's overlay track, full width, on the page
+    // backdrop the answer text can never show through, bubble on the right.
+    expect(bar.parentElement).toHaveAttribute("data-testid", "transcript-turn-pinned");
+    expect(bar).toHaveClass("pointer-events-auto", "sticky", "top-0", "bg-background", "justify-end");
+    const button = within(bar).getByRole("button", { name: PINNED_NAME("pregunta fijada uno") });
+    // The compact bubble is clamped to two lines and paints the question from
+    // an attribute (CSS generated content), so the question's TEXT still exists
+    // once in the DOM — find-in-page and screen readers meet it once.
+    const clamp = button.querySelector(".line-clamp-2");
+    expect(clamp).toHaveAttribute("data-question", "pregunta fijada uno");
+    expect(clamp).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getAllByText("pregunta fijada uno")).toHaveLength(1);
+    // Only the stuck turn changed: turn two has no bar.
+    expect(
+      within(turnOf("pregunta fijada dos")).queryByTestId("transcript-turn-pinned-bar")
+    ).not.toBeInTheDocument();
+
+    // Scrolling back above the turn releases it.
+    reportSentinel("pregunta fijada uno", 140, 100, true);
+    expect(screen.queryByTestId("transcript-turn-pinned-bar")).not.toBeInTheDocument();
+  });
+
+  it("test_the_in_flow_bubble_never_changes_when_the_turn_sticks", () => {
+    // RELIABILITY-001: sticking must change NOTHING in flow — not the element,
+    // not its tag, not a class that could alter its size.
+    render(<ChatPanel collectionId="p1" conversationId="conv-pin" />);
+    const before = screen.getByText("pregunta fijada uno");
+    const tag = before.tagName;
+    const className = before.className;
+    const rowClassName = (before.closest("[data-testid='transcript-turn-question']") as HTMLElement)
+      .className;
+
+    reportSentinel("pregunta fijada uno", 40, 100, false);
+    expect(within(turnOf("pregunta fijada uno")).getByTestId("transcript-turn-pinned-bar")).toBeInTheDocument();
+    const stuck = screen.getByText("pregunta fijada uno");
+    expect(stuck).toBe(before);
+    expect(stuck.tagName).toBe(tag);
+    expect(stuck.className).toBe(className);
+    expect(stuck).not.toHaveClass("line-clamp-2");
+    expect(
+      (stuck.closest("[data-testid='transcript-turn-question']") as HTMLElement).className
+    ).toBe(rowClassName);
+
+    reportSentinel("pregunta fijada uno", 140, 100, true);
+    expect(screen.getByText("pregunta fijada uno")).toBe(before);
+    expect(before.className).toBe(className);
+  });
+
+  it("test_the_pinned_bar_accessible_name_carries_its_own_question", () => {
+    // RELIABILITY-002: the stuck control used to be named only "Ir al inicio de
+    // esta consulta", which hid WHICH question a screen-reader user was on.
+    render(<ChatPanel collectionId="p1" conversationId="conv-pin" />);
+
+    reportSentinel("pregunta fijada dos", 40, 100, false);
+
+    const button = screen.getByRole("button", { name: PINNED_NAME("pregunta fijada dos") });
+    expect(button).toHaveAccessibleName("Ir al inicio de la consulta: pregunta fijada dos");
+    // Triangulation: the name is the turn's OWN question, not a fixed string.
+    expect(
+      screen.queryByRole("button", { name: PINNED_NAME("pregunta fijada uno") })
+    ).not.toBeInTheDocument();
+  });
+
+  it("test_clicking_the_stuck_question_scrolls_the_transcript_to_its_turn_start", async () => {
+    const user = userEvent.setup();
+    render(<ChatPanel collectionId="p1" conversationId="conv-pin" />);
+    const transcript = screen.getByTestId("chat-transcript");
+    const turn = turnOf("pregunta fijada dos");
+    // Transcript at y=100 scrolled by 700; turn two's top is 250px above it.
+    transcript.scrollTop = 700;
+    vi.spyOn(transcript, "getBoundingClientRect").mockReturnValue({ top: 100 } as DOMRect);
+    vi.spyOn(turn, "getBoundingClientRect").mockReturnValue({ top: -150 } as DOMRect);
+
+    reportSentinel("pregunta fijada dos", -150, 100, false);
+    scrollToCalls = [];
+    await user.click(screen.getByRole("button", { name: PINNED_NAME("pregunta fijada dos") }));
+
+    // 700 + (-150 - 100) = 450: the turn's top lands on the transcript's top.
+    expect(scrollToCalls).toEqual([{ target: transcript, args: { top: 450, behavior: "smooth" } }]);
+    // Focus moves to the turn, so a keyboard user is not dropped on <body>
+    // when the bar goes away.
+    expect(turn).toHaveFocus();
+  });
+
+  it("test_the_stuck_question_is_keyboard_operable_and_honours_reduced_motion", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }))
+    );
+    render(<ChatPanel collectionId="p1" conversationId="conv-pin" />);
+    const transcript = screen.getByTestId("chat-transcript");
+    const turn = turnOf("pregunta fijada uno");
+    transcript.scrollTop = 300;
+    vi.spyOn(transcript, "getBoundingClientRect").mockReturnValue({ top: 100 } as DOMRect);
+    vi.spyOn(turn, "getBoundingClientRect").mockReturnValue({ top: 20 } as DOMRect);
+
+    reportSentinel("pregunta fijada uno", 20, 100, false);
+    scrollToCalls = [];
+    screen.getByRole("button", { name: PINNED_NAME("pregunta fijada uno") }).focus();
+    await user.keyboard("{Enter}");
+
+    // 300 + (20 - 100) = 220, jumped instead of animated.
+    expect(scrollToCalls).toEqual([{ target: transcript, args: { top: 220, behavior: "auto" } }]);
+  });
+
+  it("test_unsticking_while_the_pinned_bar_has_focus_moves_focus_to_the_turn", () => {
+    // RELIABILITY-003: the turn can unstick by a path other than the bar's own
+    // click (PageUp, arrows, auto-scroll, a turn above resizing). The bar then
+    // goes away; focus must land on the turn, never fall to <body>.
+    render(<ChatPanel collectionId="p1" conversationId="conv-pin" />);
+    reportSentinel("pregunta fijada uno", 40, 100, false);
+    screen.getByRole("button", { name: PINNED_NAME("pregunta fijada uno") }).focus();
+
+    reportSentinel("pregunta fijada uno", 140, 100, true);
+
+    expect(screen.queryByTestId("transcript-turn-pinned-bar")).not.toBeInTheDocument();
+    expect(turnOf("pregunta fijada uno")).toHaveFocus();
+  });
+
+  it("test_unsticking_never_steals_focus_from_outside_the_pinned_bar", () => {
+    // Triangulation: the rescue is for focus INSIDE the bar only — a reader
+    // typing in the composer while a turn unsticks keeps typing there.
+    render(<ChatPanel collectionId="p1" conversationId="conv-pin" />);
+    reportSentinel("pregunta fijada uno", 40, 100, false);
+    const input = screen.getByRole("textbox", { name: /pregunta/i });
+    input.focus();
+
+    reportSentinel("pregunta fijada uno", 140, 100, true);
+
+    expect(input).toHaveFocus();
+  });
+
+  it("test_the_pending_question_is_pinned_like_any_other_turn", async () => {
+    const control = mockHookWithManuallyResolvedPending();
+    mockConversationTurns();
+    render(<ChatPanel collectionId="p1" />);
+
+    await submitQuestion("pregunta en vuelo");
+
+    const turn = turnOf("pregunta en vuelo");
+    expect(turn).toContainElement(screen.getByRole("status"));
+    expect(within(turn).getByTestId("transcript-turn-pinned")).toHaveClass("absolute", "inset-0");
+    reportSentinel("pregunta en vuelo", 40, 100, false);
+    expect(
+      within(turn).getByRole("button", { name: PINNED_NAME("pregunta en vuelo") })
+    ).toBeInTheDocument();
+    act(() => control.resolve(FULL_RESPONSE));
   });
 });

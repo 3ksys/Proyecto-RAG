@@ -19,8 +19,8 @@
  * figma-conversation-chrome, slice a, unit 1 (chat-composer-drops-new-chat-button): the
  * "＋ Nuevo chat" control (and the `onNewChat`/`canClear` props that fed it) is REMOVED.
  * It is not a like-for-like relocation: the equivalent product action is now
- * "+ Nueva consulta" in the sidebar (sidebar-agente-de-soporte-variant-renders-
- * conversation-list, `frontend-app-shell`), reached via `/chat?new=1`. The detach
+ * "+ Nueva consulta" in the sidebar (sidebar-consultas-shell, `frontend-app-shell`),
+ * reached via `/chat?new=1`. The detach
  * semantics the old button used to trigger (`conversation_id: null` on the next
  * `/query`) move to that route intent (conversation-route-intent-resolves-panel-state,
  * shipped in a later slice) — this component no longer owns any part of that flow.

@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter, Space_Grotesk } from "next/font/google";
 import { getLocale, getMessages, getTimeZone } from "next-intl/server";
 import "./globals.css";
@@ -24,6 +24,13 @@ const inter = Inter({
 export const metadata: Metadata = {
   title: "Tekiio Knowledge Base",
   description: "Plataforma de gestión del conocimiento potenciada por IA.",
+};
+
+// chat-shell-unificado: `<meta name="color-scheme" content="dark">`, so native
+// controls render dark before globals.css (`:root { color-scheme: dark }`) loads.
+// Next 14 reads `colorScheme` from the `viewport` export, not from `metadata`.
+export const viewport: Viewport = {
+  colorScheme: "dark",
 };
 
 export default async function RootLayout({

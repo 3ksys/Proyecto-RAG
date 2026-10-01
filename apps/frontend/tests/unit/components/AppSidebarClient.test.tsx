@@ -49,9 +49,11 @@
  * "/" so every pre-existing test below (all written against the `tipo=inicio` variant)
  * keeps passing unmodified.
  *
- * Spec requirement: sidebar-consultas-shell, module-visibility-role-scoped,
- * sidebar-agente-de-soporte-variant-renders-conversation-list,
- * chat-module-rail-double-highlight-declared-deviation
+ * chat-shell-unificado (2026-10-01): the `/chat` variant and its rail are RETIRED —
+ * every route renders the same `inicio` shell. See the block above the
+ * `test_sidebar_renders_the_same_inicio_shell_under_chat_routes` test.
+ *
+ * Spec requirement: sidebar-consultas-shell
  */
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
@@ -211,39 +213,96 @@ describe("AppSidebarClient", () => {
   });
 
   // -------------------------------------------------------------------------
-  // figma-conversation-chrome, slice a, unit 7 — tipo=Agente de Soporte variant
+  // chat-shell-unificado (decisión del usuario, 2026-10-01): `/chat` y
+  // `/chat/{id}` renderizan el MISMO sidebar que el resto del shell. La variante
+  // `tipo=Agente de Soporte` (icon rail + panel "AGENTE DE SOPORTE") se retiró;
+  // RETIRA `test_app_sidebar_client_renders_agente_de_soporte_variant_under_chat_route`,
+  // `test_sidebar_agente_de_soporte_variant_shows_no_backoffice_destinations`,
+  // `test_chat_module_rail_highlights_exactly_one_module_now_that_hrefs_differ`
+  // y `test_sidebar_agente_de_soporte_variant_keeps_the_wordmark` — los cuatro
+  // afirmaban la variante o su rail. Lo que el usuario tenía en /chat (wordmark,
+  // `+ Nueva consulta`, historial por persona con la fila activa resaltada y sus
+  // tres estados) sigue afirmado acá y en los tests de estado de abajo, que ahora
+  // corren contra el shell unificado bajo /chat.
   // -------------------------------------------------------------------------
 
-  it("test_app_sidebar_client_renders_agente_de_soporte_variant_under_chat_route", () => {
-    mockUsePathname.mockReturnValue("/chat");
-    collectionStore.getState().setActiveCollectionId("p-1");
-    const conversations: Conversation[] = [
-      {
-        id: "c-1",
-        title: "Como configuro una nota de credito",
-        updated_at: "2026-08-20T00:00:00Z",
-        message_count: 2,
-        project_id: null,
-        scope_kind: "general",
-        area_id: null,
-        area_name: null,
-      },
-    ];
-    mockConversations({ data: conversations, isLoading: false });
-    authenticateWithRecognizedRole("u-5");
+  it.each(["/chat", "/chat/c-1"])(
+    "test_sidebar_renders_the_same_inicio_shell_under_chat_routes (%s)",
+    (pathname) => {
+      mockUsePathname.mockReturnValue(pathname);
+      const conversations: Conversation[] = [
+        {
+          id: "c-1",
+          title: "Como configuro una nota de credito",
+          updated_at: "2026-08-20T00:00:00Z",
+          message_count: 2,
+          project_id: null,
+          scope_kind: "general",
+          area_id: null,
+          area_name: null,
+        },
+      ];
+      mockConversations({ data: conversations, isLoading: false });
+      authenticateWithRecognizedRole("u-5");
+
+      render(<AppSidebarClient />);
+
+      // The same shell every other route gets.
+      expect(screen.getByRole("img", { name: "Tekiio" })).toBeInTheDocument();
+      const newQuery = screen.getByRole("link", { name: /Nueva consulta/i });
+      expect(newQuery).toHaveAttribute("href", "/chat?new=1");
+      const tokens = (newQuery.getAttribute("class") ?? "").split(" ").filter(Boolean);
+      expect(tokens).toContain("text-foreground");
+      expect(tokens.filter((t) => /(^|:)text-accent/.test(t))).toEqual([]);
+      expect(screen.getByRole("link", { name: /^Proyectos$/i })).toHaveAttribute(
+        "href",
+        "/projects"
+      );
+      expect(screen.getByText("PROYECTOS")).toBeInTheDocument();
+      expect(screen.getByText("CONSULTAS")).toBeInTheDocument();
+      expect(
+        screen.getByRole("link", { name: "Como configuro una nota de credito" })
+      ).toBeInTheDocument();
+
+      // And none of the retired variant: no section label, no module rail, no
+      // vertical separator.
+      expect(screen.queryByText("AGENTE DE SOPORTE")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("link", { name: /Agente de Soporte|Asistente de Proyecto/i })
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("separator")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("link", { name: /Fuentes|Usuarios|Roles y permisos/i })
+      ).not.toBeInTheDocument();
+    }
+  );
+
+  it("test_sidebar_inicio_conversation_row_under_chat_keeps_its_kebab_menu", () => {
+    // The row is the SAME `ConversationListItemClient` both variants rendered;
+    // asserting its menu trigger under /chat proves the unification did not swap
+    // it for a plainer row (rename/delete/project live behind this trigger).
+    mockUsePathname.mockReturnValue("/chat/c-1");
+    mockConversations({
+      data: [
+        {
+          id: "c-1",
+          title: "Consulta con menu",
+          updated_at: "2026-08-20T00:00:00Z",
+          message_count: 1,
+          project_id: null,
+          scope_kind: "general",
+          area_id: null,
+          area_name: null,
+        },
+      ],
+      isLoading: false,
+    });
+    authenticateWithRecognizedRole("u-12");
 
     render(<AppSidebarClient />);
 
-    expect(screen.getByText("AGENTE DE SOPORTE")).toBeInTheDocument();
-    const newQuery = screen.getByRole("link", { name: /Nueva consulta/i });
-    expect(newQuery).toHaveAttribute("href", "/chat?new=1");
-    // rebrand-tekiio-ui B1: On Surface, never accent. Whole class tokens — a regex
-    // would also match `hover:text-foreground`.
-    const tokens = (newQuery.getAttribute("class") ?? "").split(" ").filter(Boolean);
-    expect(tokens).toContain("text-foreground");
-    expect(tokens.filter((t) => /(^|:)text-accent/.test(t))).toEqual([]);
     expect(
-      screen.getByRole("link", { name: "Como configuro una nota de credito" })
+      screen.getByRole("button", { name: 'Más opciones para "Consulta con menu"' })
     ).toBeInTheDocument();
   });
 
@@ -302,61 +361,7 @@ describe("AppSidebarClient", () => {
     ).toBeInTheDocument();
   });
 
-  it("test_sidebar_agente_de_soporte_variant_shows_no_backoffice_destinations", () => {
-    mockUsePathname.mockReturnValue("/chat");
-    collectionStore.getState().setActiveCollectionId("p-1");
-    mockConversations({ data: [], isLoading: false });
-    authenticateWithRecognizedRole("u-9");
-
-    render(<AppSidebarClient />);
-
-    expect(
-      screen.queryByRole("link", { name: /Fuentes|Usuarios|Roles y permisos/i })
-    ).not.toBeInTheDocument();
-
-    // Positive anchor (mirrors lote 12, finding F4, applied to the new variant): a
-    // pure absence check alone looks identical whether the fixture actually
-    // authenticated or silently no-op'd. Asserting the rail DID render proves this
-    // fixture is load-bearing, not a no-op that would pass the absence check either
-    // way.
-    expect(
-      screen.getByRole("link", { name: /Agente de Soporte/i })
-    ).toBeInTheDocument();
-  });
-
-  it("test_chat_module_rail_highlights_exactly_one_module_now_that_hrefs_differ", () => {
-    // REPLACES test_chat_module_rail_shows_both_icons_active_when_hrefs_collide.
-    //
-    // That test pinned `chat-module-rail-double-highlight-declared-deviation`, a
-    // declared divergence from Figma caused by two modules sharing href "/chat".
-    // The requirement named its own only compliant fix -- "per-module routing
-    // (distinct hrefs para distinct modules)" -- and B.7 landed exactly that, so
-    // the collision no longer exists and the old assertion cannot hold. It was
-    // NOT edited to make a build pass: the deviation it documented is gone, which
-    // is why the requirement itself was rewritten in the same change.
-    //
-    // `aria-current-exclusivity` (frontend-design-system:396-404) is untouched and
-    // still governs: at most one nav element may carry aria-current="page". What
-    // changed is that the match is no longer ambiguous, so the support agent now
-    // legitimately claims it instead of exclusivity suppressing it for both.
-    mockUsePathname.mockReturnValue("/chat");
-    collectionStore.getState().setActiveCollectionId("p-1");
-    mockConversations({ data: [], isLoading: false });
-    authenticateWithRecognizedRole("u-10");
-
-    render(<AppSidebarClient />);
-
-    const supportLink = screen.getByRole("link", { name: /Agente de Soporte/i });
-    const projectLink = screen.getByRole("link", { name: /Asistente de Proyecto/i });
-
-    expect(supportLink.className).toMatch(/bg-accent\/20/);
-    expect(supportLink).toHaveAttribute("aria-current", "page");
-
-    expect(projectLink.className).not.toMatch(/bg-accent\/20/);
-    expect(projectLink).not.toHaveAttribute("aria-current", "page");
-  });
-
-  it("highlights the conversation row matching the routes conversation id segment (sidebar-agente-de-soporte-variant-renders-conversation-list: row selection MUST match the current route)", () => {
+  it("highlights the conversation row matching the routes conversation id segment (sidebar-consultas-shell: row selection MUST match the current route)", () => {
     mockUsePathname.mockReturnValue("/chat/c-2");
     collectionStore.getState().setActiveCollectionId("p-1");
     const conversations: Conversation[] = [
@@ -394,22 +399,6 @@ describe("AppSidebarClient", () => {
     ).not.toHaveAttribute("aria-current");
   });
 
-  it("test_sidebar_agente_de_soporte_variant_keeps_the_wordmark", () => {
-    // Figma variant `1080:21062` places the wordmark across the FULL width above the
-    // rail/panel split, the same as `tipo=inicio`. The first implementation of this
-    // variant dropped it, which would have made the logo vanish on entering /chat.
-    // Asserted here because a variant switch that silently loses a shell element is
-    // exactly the regression no typecheck and no snapshot-free unit test would catch.
-    mockUsePathname.mockReturnValue("/chat");
-    collectionStore.getState().setActiveCollectionId("p-1");
-    mockConversations({ data: [], isLoading: false });
-    authenticateWithRecognizedRole("u-9");
-
-    render(<AppSidebarClient />);
-
-    expect(screen.getByRole("img", { name: "Tekiio" })).toBeInTheDocument();
-  });
-
   // -------------------------------------------------------------------------
   // RETIRED (PR6-C, C.4): every test below asserted the `tipo=asistente-de-
   // proyecto` sidebar variant (Figma `1868:17219`), which is DELETED in Figma
@@ -419,12 +408,7 @@ describe("AppSidebarClient", () => {
   // above (pathname-agnostic — it does not special-case `/project-assistant`
   // anymore, which IS the point: there is no third branch left to test).
   //
-  // `test_module_rail_no_longer_double_highlights_now_that_hrefs_differ` is
-  // NOT retired: it asserts the `/chat` rail's exclusivity, independent of the
-  // asistente-de-proyecto variant. Its assertions are already covered by
-  // `test_chat_module_rail_highlights_exactly_one_module_now_that_hrefs_differ`
-  // above (same route, same two links, same exclusivity), so it is not
-  // duplicated here — only the two tests that exercised
-  // `/project-assistant`'s special-cased rendering are gone.
+  // The `/chat` rail-exclusivity tests that survived PR6-C are retired too, by
+  // chat-shell-unificado: the rail itself no longer exists.
   // -------------------------------------------------------------------------
 });

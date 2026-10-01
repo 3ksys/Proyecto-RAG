@@ -76,6 +76,18 @@ describe("Tekiio token layer — globals.css", () => {
     expect(css).not.toMatch(/@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)/);
   });
 
+  // chat-shell-unificado, unit 4: the app is dark-only, so native controls
+  // (scrollbars, form controls) must render dark too — the transcript's
+  // scrollbar was white. Declared ONCE on :root, unconditionally: no
+  // prefers-color-scheme branch (T1-02 above), and never `light` alongside it.
+  it("test_root_declares_a_dark_only_color_scheme_for_native_controls", () => {
+    const rootBlock = css.match(/(^|\n)\s*:root\s*\{([^}]*)\}/);
+    expect(rootBlock).not.toBeNull();
+    expect(rootBlock?.[2]).toMatch(/(^|[;{\s])color-scheme\s*:\s*dark\s*;/);
+    const declarations = css.match(/color-scheme\s*:[^;]*;/g) ?? [];
+    expect(declarations).toEqual([expect.stringMatching(/^color-scheme\s*:\s*dark\s*;$/)]);
+  });
+
   it("T1-03: must define --primary CSS variable", () => {
     expect(css).toMatch(/--primary\s*:/);
   });

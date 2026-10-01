@@ -1,79 +1,58 @@
 /**
  * AppSidebar.tsx — Pure `sidebar-consultas` structural organism.
  *
- * Renders one of two variants, selected by the caller (`AppSidebarClient`, which
- * reads `usePathname()`):
+ * ONE sidebar for every route of the shell (Figma `1080:21062`, 309x916, the
+ * `tipo=inicio` frame REDESIGNED by Bloque C of `areas-niveles-proyectos-mvp1`):
+ * wordmark + `+ Nueva consulta` + a `Proyectos` link + a PROYECTOS section
+ * (pinned personal projects) + a CONSULTAS section (the person-scoped
+ * conversation history). Sin filtro de rol: ningún destino de backoffice vive
+ * acá, sigue siendo responsabilidad del menú de usuario.
  *
- *   - `tipo=inicio` (default, Figma `1080:21062`, 309x916, REDESIGNED by Bloque C
- *     of `areas-niveles-proyectos-mvp1`): wordmark + `+ Nueva consulta` + a
- *     `Proyectos` link + a PROYECTOS section (pinned personal projects) + a
- *     CONSULTAS section (the person-scoped conversation history, same origin as
- *     `agente-de-soporte`'s list). Retires the OLD `tipo=inicio` entirely — a
- *     "TUS MÓDULOS" header + one `AppNav` entry per visible module — which the
- *     Figma V2 replaced (`sidebar-consultas-shell`, modificado por Bloque C). Sin
- *     filtro de rol: ningún destino de backoffice vive acá, sigue siendo
- *     responsabilidad del menú de usuario.
+ * RETIRED (chat-shell-unificado, decisión del usuario 2026-10-01):
+ * `tipo=agente-de-soporte` — the `/chat` variant with an icon rail (one `AppNav`
+ * icon per visible module), a vertical separator and an "AGENTE DE SOPORTE"
+ * panel. Its conversation list was the SAME history, rendered by the SAME
+ * `ConversationListItemClient` row with the SAME three-state gating, so `/chat`
+ * loses nothing by rendering this shell: what the rail added was the module
+ * icons, and the only destination they reached that this shell does not is
+ * `/project-assistant` (recorded as a follow-up in the change's tasks.md).
+ * With the variant gone, the `items`/`activePath`/`variant` props had no reader
+ * and are removed with it.
  *
- *   - `tipo=agente-de-soporte` (Figma `1873:18636`/`1080:21062`, figma-conversation-
- *     chrome slice a, unit 7, UNTOUCHED by Bloque C): an icon rail — the SAME
- *     module registry and `AppNav` active-match logic — a vertical separator, and
- *     a panel ("AGENTE DE SOPORTE" section header; a "Nueva consulta" control
- *     linking to `/chat?new=1`; the conversation list). `project-assistant` has
- *     its own route (`lib/navigation/modules.ts`), so the rail's two icons never
- *     collide on `aria-current` (chat-module-rail-double-highlight-declared-
- *     deviation, resolved by B.7).
+ * RETIRED earlier (Bloque C, C.4): `tipo=asistente-de-proyecto` (Figma
+ * `1868:17219`), deleted in the Figma V2 file.
  *
- * RETIRED (Bloque C, C.4): `tipo=asistente-de-proyecto` (Figma `1868:17219`,
- * figma-migration-ledger.json batch B, item B.6) — that frame is DELETED in the
- * Figma V2 file. `/project-assistant` now renders the SAME redesigned `inicio`
- * shell as every other non-`/chat` route; `ProjectAssistantConversationItem.tsx`
- * (its only consumer besides its own test) is deleted alongside it.
+ * Pure — the conversation list's three load states (unresolved session /
+ * loading / resolved-and-empty) are computed in `AppSidebarClient`, the same
+ * purity split `AppTopBar`/`AppTopBarClient` follow.
  *
- * Pure — module-visibility filtering (`visibleModules`, `agente-de-soporte` only)
- * and the conversation list's three load states (unresolved session / loading /
- * resolved-and-empty) are computed in `AppSidebarClient`, the same purity split
- * `AppTopBar`/`AppTopBarClient` follow.
- *
- * Spec requirement: sidebar-consultas-shell,
- * sidebar-agente-de-soporte-variant-renders-conversation-list,
- * chat-module-rail-double-highlight-declared-deviation
- * Design: design.md Decision 3, Decision 5
+ * Spec requirement: sidebar-consultas-shell, shell-contrato-visual-del-rebrand
  */
 
 import Link from "next/link";
 import { Plus } from "lucide-react";
 import { TekiioWordmark } from "@/components/atoms/TekiioWordmark";
-import { AppNav, type NavItem } from "@/components/molecules/AppNav";
 import { ConversationListItemClient } from "@/components/molecules/ConversationListItemClient";
 import { SidebarPinnedProjects } from "@/components/molecules/SidebarPinnedProjects";
 import { cn } from "@/lib/utils";
 import type { Conversation, PersonalProject } from "@/types/api";
 
 interface AppSidebarProps {
-  items: NavItem[];
-  activePath: string;
   className?: string;
-  /** Structural variant to render. Defaults to "inicio" — todays exact behavior. */
-  variant?: "inicio" | "agente-de-soporte";
   /**
-   * The person-scoped conversation history. Consumed by BOTH `inicio` (CONSULTAS
-   * section) and `agente-de-soporte` (its own panel) — same origin, same three-
-   * state gating, since Bloque C.
+   * The person-scoped conversation history, rendered by the CONSULTAS section.
    */
   conversations?: Conversation[];
   activeConversationId?: string | null;
   isConversationsLoading?: boolean;
   /**
-   * Whether the precondition this variant's list depends on has RESOLVED — a
+   * Whether the precondition the conversation list depends on has RESOLVED — a
    * THIRD state, distinct from a resolved-and-empty conversation list.
    *
-   * The precondition differs per variant, which is why this prop does not name
-   * one: `agente-de-soporte` lists the person's own history, so its
-   * precondition is the SESSION; `asistente-de-proyecto` lists a project's
-   * conversations, so its precondition is the active project id. Naming it
-   * `isProjectResolved` — as it was before PR3c — would tell the next reader to
-   * re-attach the support-agent history to the active project, which is exactly
-   * the defect this change removes.
+   * The list is the person's own history, so its precondition is the SESSION.
+   * Naming it `isProjectResolved` — as it was before PR3c — would tell the next
+   * reader to re-attach the history to the active project, which is exactly the
+   * defect PR3c removed.
    */
   isPreconditionResolved?: boolean;
   /**
@@ -92,9 +71,8 @@ interface AppSidebarProps {
 /**
  * HomeWordmark — the brand lockup, and the app's home affordance.
  *
- * All three variants render this identically, so it lives here ONCE. The three inline
- * copies it replaces each carried a comment asking the next reader to keep them in sync
- * by hand; a single element makes that structural instead of a request.
+ * Kept as its own element from when three variants each rendered it; with one variant
+ * left it still names the home affordance in one place.
  *
  * The accessible name sits on the `Link`, not on the wordmark's own `aria-label="Tekiio"`:
  * a link named only after the brand tells a screen-reader user what it IS, never where it
@@ -121,103 +99,16 @@ function HomeWordmark() {
 }
 
 export function AppSidebar({
-  items,
-  activePath,
   className,
-  variant = "inicio",
   conversations = [],
   activeConversationId = null,
   isConversationsLoading = false,
   isPreconditionResolved = false,
   pinnedProjects,
 }: AppSidebarProps) {
-  if (variant === "agente-de-soporte") {
-    // Resolved-and-empty and unresolved-session are two DISTINCT states (spec: an
-    // unresolved session must not render as if it were a resolved, empty list) —
-    // neither the empty-state copy nor the list renders until the session is
-    // resolved AND the query is done loading.
-    const showEmptyState =
-      isPreconditionResolved && !isConversationsLoading && conversations.length === 0;
-    const showConversations =
-      isPreconditionResolved && !isConversationsLoading && conversations.length > 0;
-
-    return (
-      <aside
-        className={cn(
-          "flex h-full w-[309px] shrink-0 flex-col border-r border-border bg-card",
-          className
-        )}
-      >
-        {/* The wordmark spans the FULL width above the rail/panel split, exactly as
-            in `tipo=inicio`. Figma variant `1080:21062` shows it, and omitting it
-            would make the logo vanish on entering /chat — a visible regression the
-            variant switch must not introduce. */}
-        <HomeWordmark />
-
-        <div className="flex min-h-0 flex-1">
-        <div className="flex flex-col items-center gap-2 px-2 py-5">
-          <AppNav items={items} activePath={activePath} orientation="vertical" iconOnly />
-        </div>
-
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          className="w-px shrink-0 bg-border"
-        />
-
-        <div className="flex flex-1 flex-col overflow-hidden">
-          <div className="px-4 pb-2 pt-5">
-            <h2 className="text-label-md font-semibold uppercase text-input">
-              AGENTE DE SOPORTE
-            </h2>
-          </div>
-
-          <Link
-            href="/chat?new=1"
-            className="mx-2 mb-2 flex min-h-12 items-center gap-3 rounded-md px-4 py-2.5 text-label-lg text-foreground hover:bg-accent/10"
-          >
-            <Plus className="h-5 w-5" aria-hidden="true" />
-            Nueva consulta
-          </Link>
-
-          <div className="flex flex-1 flex-col gap-1 overflow-y-auto px-2">
-            {showEmptyState && (
-              <p className="px-3 py-4 text-sm text-muted-foreground">
-                Todavia no tenes consultas. Inicia una nueva para verla aca.
-              </p>
-            )}
-            {showConversations &&
-              conversations.map((conversation) => (
-                // F.25: each row's chevron/kebab menu (Renombrar/Eliminar) lives in
-                // ConversationListItemClient — a like-for-like swap, same props, so
-                // AppSidebar stays hook-free (it is not adding a hook, only
-                // delegating to a richer child, exactly as it already does for
-                // AppNav's module items).
-                <ConversationListItemClient
-                  key={conversation.id}
-                  id={conversation.id}
-                  title={conversation.title}
-                  isSelected={conversation.id === activeConversationId}
-                  // UC-P3: the row's OWN grouper, forwarded verbatim from the
-                  // contract. Passing anything else here — the active project,
-                  // a derived value — is the lying row the spec forbids, and
-                  // `AppSidebar` stays pure by only forwarding it.
-                  projectId={conversation.project_id}
-                  scopeKind={conversation.scope_kind}
-                  areaName={conversation.area_name}
-                />
-              ))}
-          </div>
-        </div>
-        </div>
-      </aside>
-    );
-  }
-
-  // Default variant: "inicio" — REDESIGNED (Bloque C, `sidebar-consultas-shell`).
-  // Same three-state gating as `agente-de-soporte`'s CONSULTAS panel (same list,
-  // same origin, no project filter): a resolved-and-empty list and an unresolved
-  // session must not render identically.
+  // `sidebar-consultas-shell`: a resolved-and-empty list and an unresolved
+  // session must not render identically (no project filter — the person's own
+  // history).
   const showEmptyState =
     isPreconditionResolved && !isConversationsLoading && conversations.length === 0;
   const showConversations =
