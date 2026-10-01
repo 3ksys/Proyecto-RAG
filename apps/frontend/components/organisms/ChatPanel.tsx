@@ -25,8 +25,8 @@
  *       not `bg-nav` — extracted into `UserQuestionBubble` so both render sites (the
  *       history bubble and the "Procesando" row's pending-question echo) share one
  *       definition, not two copies that could drift
- *     - follow-up chips use the captured design copy (`reference/figma-context.md`
- *       `1873:18714`/`18715`/`18716`), not the T3-09 placeholder text
+ *     - (follow-up chips RETIRED by chat-shell-unificado — see the note above
+ *       `UserQuestionBubble`)
  *     - `onContextChange` is REMOVED (design.md Decisión 3) — the sources drawer
  *       supersedes the old two-pane `DocumentsSidebar` context-highlighting UX this
  *       callback existed to feed. `ChatTwoPaneLayout.tsx` (deleted wholesale in Fase 8,
@@ -72,13 +72,12 @@
 
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, type RefObject } from "react";
 import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
 import { useConversationTurns } from "@/lib/api/useConversationTurns";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
 import { ChatComposer } from "@/components/organisms/ChatComposer";
 import { MessageBubble } from "@/components/molecules/MessageBubble";
-import { FollowUpChips } from "@/components/molecules/FollowUpChips";
 import { Spinner } from "@/components/atoms/Spinner";
 import { EmptyQueryState } from "@/components/molecules/EmptyQueryState";
 import { SourcesDrawer } from "@/components/organisms/SourcesDrawer";
@@ -104,31 +103,217 @@ export interface ChatScopeControlState {
 }
 
 // ---------------------------------------------------------------------------
-// Follow-up prompts — captured design copy (reference/figma-context.md,
-// `1873:18714`/`18715`/`18716`, "estado respondido"). These are STILL a static,
-// hardcoded set (T3-09's original placeholder problem is not solved by this batch —
-// nothing here derives follow-ups from the actual conversation); only the TEXT
-// changed, from generic T3-09 placeholders to the copy Figma actually captured for
-// this exact spot. Deliberately different from `EmptyQueryState`'s own
-// SUGGESTION_PROMPTS (Fase 5/WU-6) — Figma captures two distinct sets for the two
-// distinct states ("vacío" vs "respondido").
+// No follow-up chips (chat-shell-unificado, decisión del usuario 2026-10-01).
+// The transcript used to render a hardcoded FOLLOW_UP_PROMPTS set (three
+// "conciliación bancaria" questions from Figma copy) under EVERY answer, derived
+// from nothing in the conversation. Neither `QueryResponse` nor
+// `ConversationTurn` carries a suggestions field, so there is nothing real to
+// show: no chip renders after an answer. `FollowUpChips` survives for
+// `EmptyQueryState`'s entry prompts, which are intentional. Generating real
+// follow-ups is a backend follow-up of this change.
 // ---------------------------------------------------------------------------
 
-const FOLLOW_UP_PROMPTS = [
-  "¿Cómo se configura la conciliación bancaria en NetSuite?",
-  "¿Qué roles tienen acceso a la conciliación bancaria?",
-  "¿NetSuite permite conciliación automática con el banco?",
-];
+/** The bubble's own look, shared by the in-flow bubble and the pinned bar's compact one. */
+const USER_QUESTION_BUBBLE_CLASSES =
+  "max-w-xl rounded-m3-xl bg-secondary px-5 py-2.5 text-body-lg text-on-secondary-container";
 
 /**
- * UserQuestionBubble — the accent-token pill for a user's question (Decisión 7).
- * Extracted so the two render sites (history + the pending-question echo in the
- * "Procesando" row) share ONE definition — verifying either one via
- * `test_user_question_bubble_uses_accent_token_pair_not_nav` verifies both.
+ * UserQuestionBubble — the secondary-container pill for a user's question.
+ * Extracted so every render site (history, a failed turn, the pending-question
+ * echo in the "Procesando" row) shares ONE definition — verifying one via
+ * `test_user_question_bubble_uses_secondary_container_pair` verifies all.
+ *
+ * chat-shell-unificado (RELIABILITY-001): this in-flow bubble is ALWAYS plain
+ * text shown in full, whatever the turn's pinned state. Pinning is drawn by
+ * `PinnedQuestionBar`, an overlay; nothing about pinning may touch this
+ * element, because any change to its in-flow height re-triggers scroll
+ * anchoring (see `TranscriptTurn`).
  */
 function UserQuestionBubble({ children }: { children: React.ReactNode }) {
+  return <div className={USER_QUESTION_BUBBLE_CLASSES}>{children}</div>;
+}
+
+/**
+ * PinnedQuestionBar — what the reader sees at the top of the transcript while a
+ * turn is stuck: a full-width bar on the page backdrop (`bg-background`, so the
+ * answer scrolling under it never shows through) holding a compact copy of the
+ * bubble, clamped to two lines, that is a native `<button>` taking the reader
+ * back to the turn's start.
+ *
+ * Accessible name: `Ir al inicio de la consulta: {question}` (RELIABILITY-002 —
+ * a name without the question hid WHICH turn a screen-reader user was on). The
+ * visible text is CSS generated content (`attr(data-question)`) on an
+ * `aria-hidden` span: the label already carries the question, so it is not
+ * announced twice, and the question's TEXT still exists once in the DOM (the
+ * in-flow bubble) — find-in-page and copy meet it once.
+ */
+function PinnedQuestionBar({
+  question,
+  barRef,
+  onGoToTurnStart,
+}: {
+  question: string;
+  barRef: RefObject<HTMLDivElement>;
+  onGoToTurnStart: () => void;
+}) {
   return (
-    <div className="self-end max-w-xl rounded-m3-xl bg-secondary px-5 py-2.5 text-body-lg text-on-secondary-container">
+    <div
+      ref={barRef}
+      data-testid="transcript-turn-pinned-bar"
+      className="pointer-events-auto sticky top-0 flex justify-end bg-background pb-2"
+    >
+      <button
+        type="button"
+        aria-label={`Ir al inicio de la consulta: ${question}`}
+        onClick={onGoToTurnStart}
+        className={`${USER_QUESTION_BUBBLE_CLASSES} text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+      >
+        <span
+          aria-hidden="true"
+          data-question={question}
+          className="line-clamp-2 before:content-[attr(data-question)]"
+        />
+      </button>
+    </div>
+  );
+}
+
+function ProcessingRow() {
+  return (
+    <div className="flex items-center gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
+      <Spinner label="Procesando consulta..." />
+      <span className="text-xs text-muted-foreground">Procesando…</span>
+    </div>
+  );
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+/**
+ * TranscriptTurn — one turn of the transcript (the question and whatever answers
+ * it), with the question PINNED at the top of the transcript while the reader is
+ * inside the turn (chat-shell-unificado, unit 2; like VS Code / Claude Code chat).
+ *
+ * The pinning is pure CSS, drawn as an OVERLAY that takes no in-flow space:
+ * an absolutely positioned track spans the whole turn (`absolute inset-0`), and
+ * the bar inside it is `position: sticky; top: 0`. The track is the bar's
+ * containing block, so the bar sticks while any part of the turn is under the
+ * transcript's top edge and is pushed away by the turn's own bottom — the next
+ * turn's bar then takes its place. No scroll listener exists for it. The track
+ * is `pointer-events-none` (only the bar itself is hit-testable), `z-10` above
+ * the turn's content; popovers and tooltips are portaled, so they stay above.
+ *
+ * Why an overlay (RELIABILITY-001). The question used to BE the sticky row and
+ * shrink to two lines when it stuck. Changing an in-flow height inside the
+ * scroller makes Chromium's scroll anchoring move `scrollTop` by exactly that
+ * delta, which re-exposed the sentinel, which unstuck the row, which grew it
+ * back — a loop on every frame with no input. Now sticking changes NOTHING in
+ * flow: the in-flow bubble is always the same element with the same classes,
+ * and the bar mounts inside an absolutely positioned box. `[overflow-anchor:
+ * none]` on the track keeps the browser from ever choosing the overlay as its
+ * scroll anchor.
+ *
+ * "Stuck" is a STATE the bar needs, read from an IntersectionObserver on a 1px
+ * sentinel at the turn's top, rooted on the transcript: the turn is stuck when
+ * the sentinel has left the transcript THROUGH ITS TOP — not intersecting AND
+ * above the root's top, because a turn below the viewport is not intersecting
+ * either. Without an IntersectionObserver (jsdom) the turn simply never sticks.
+ *
+ * Focus (RELIABILITY-003). The turn can unstick by any path — the bar's click,
+ * PageUp, arrows, the auto-scroll, a turn above resizing — and all of them reach
+ * this component through the observer. If focus is inside the bar at that
+ * moment it moves to the turn BEFORE the bar unmounts, so a keyboard user is
+ * never dropped on <body>.
+ *
+ * Nothing here scrolls: neither the wrapper nor the track is a scroller, so the
+ * transcript stays the only one (`el-chat-tiene-un-solo-scroller`).
+ */
+function TranscriptTurn({
+  question,
+  scrollerRef,
+  children,
+}: {
+  question: string;
+  scrollerRef: RefObject<HTMLDivElement>;
+  children: React.ReactNode;
+}) {
+  const turnRef = useRef<HTMLDivElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const [isStuck, setIsStuck] = useState(false);
+
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    const root = scrollerRef.current;
+    if (!sentinel || !root || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        const rootTop = entry.rootBounds?.top ?? root.getBoundingClientRect().top;
+        const stuck = !entry.isIntersecting && entry.boundingClientRect.top < rootTop;
+        // Rescue focus while the bar still exists: once it unmounts the
+        // browser would already have moved focus to <body>.
+        if (!stuck && barRef.current?.contains(document.activeElement)) {
+          turnRef.current?.focus({ preventScroll: true });
+        }
+        setIsStuck(stuck);
+      },
+      { root, threshold: 0 }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [scrollerRef]);
+
+  function goToTurnStart() {
+    const scroller = scrollerRef.current;
+    const turn = turnRef.current;
+    if (!scroller || !turn) return;
+    const top =
+      scroller.scrollTop +
+      (turn.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+    // `Element.scrollTo` on the transcript, never `scrollIntoView` (it scrolls
+    // every scrollable ancestor — see the auto-scroll effect in ChatPanel).
+    scroller.scrollTo({ top, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    // The bar goes away once the turn is unstuck; focusing the turn keeps a
+    // keyboard user from being dropped on <body>.
+    turn.focus({ preventScroll: true });
+  }
+
+  return (
+    <div
+      ref={turnRef}
+      tabIndex={-1}
+      data-testid="transcript-turn"
+      className="relative flex flex-col gap-2 focus:outline-none"
+    >
+      <div
+        ref={sentinelRef}
+        aria-hidden="true"
+        data-testid="transcript-turn-sentinel"
+        className="pointer-events-none absolute inset-x-0 top-0 h-px"
+      />
+      <div
+        data-testid="transcript-turn-pinned"
+        className="pointer-events-none absolute inset-0 z-10 [overflow-anchor:none]"
+      >
+        {isStuck ? (
+          <PinnedQuestionBar
+            question={question}
+            barRef={barRef}
+            onGoToTurnStart={goToTurnStart}
+          />
+        ) : null}
+      </div>
+      <div data-testid="transcript-turn-question" className="flex justify-end">
+        <UserQuestionBubble>{question}</UserQuestionBubble>
+      </div>
       {children}
     </div>
   );
@@ -655,12 +840,13 @@ export function ChatPanel({
   });
 
   function handleSubmit(question: string) {
-    // RESI-001, fifth path. Five call sites reach this function -- the composer
-    // (`onSubmit`), `EmptyQueryState`'s suggestion chips, the retry button on a
-    // failed turn, and `FollowUpChips` -- and only ONE of them sits behind the
-    // composer's `disabled`. Gating HERE is what makes the property hold for
-    // all five instead of for the one, which is precisely where the previous
-    // round's phase-by-phase reasoning had its hole.
+    // RESI-001, fifth path. Several call sites reach this function -- the
+    // composer (`onSubmit`), `EmptyQueryState`'s suggestion chips, and the retry
+    // button on a failed turn (the after-answer `FollowUpChips` was a fourth until
+    // chat-shell-unificado) -- and only ONE of them sits behind the composer's
+    // `disabled`. Gating HERE is what makes the property hold for all of them
+    // instead of for the one, which is precisely where the previous round's
+    // phase-by-phase reasoning had its hole.
     if (isConversationScopeUnresolved) return;
     setPendingQuestion(question);
     mutate({
@@ -769,8 +955,7 @@ export function ChatPanel({
         )}
 
         {/* Message history */}
-        {history.map((msg, idx) => {
-          const isLatest = idx === history.length - 1;
+        {history.map((msg) => {
           const sources = msg.response.sources;
           const confidence = msg.response.retrieval_agreement ?? msg.response.confidence;
 
@@ -781,8 +966,7 @@ export function ChatPanel({
           // is a per-turn data state, not an HTTP error.
           if (msg.response.answer === null) {
             return (
-              <div key={msg.id} className="flex flex-col gap-2">
-                <UserQuestionBubble>{msg.question}</UserQuestionBubble>
+              <TranscriptTurn key={msg.id} question={msg.question} scrollerRef={transcriptRef}>
                 <div className="flex flex-col gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
                   <p className="text-sm text-muted-foreground">
                     No se pudo generar una respuesta para esta pregunta.
@@ -795,15 +979,14 @@ export function ChatPanel({
                     Reintentar
                   </button>
                 </div>
-              </div>
+              </TranscriptTurn>
             );
           }
 
           return (
-            <div key={msg.id} className="flex flex-col gap-2">
-              {/* User question — accent token pair (Decisión 7), not bg-nav */}
-              <UserQuestionBubble>{msg.question}</UserQuestionBubble>
-              {/* Assistant answer */}
+            // The user question (pinned at the top while this turn is read),
+            // then the assistant answer.
+            <TranscriptTurn key={msg.id} question={msg.question} scrollerRef={transcriptRef}>
               <MessageBubble
                 answer={msg.response.answer}
                 sources={sources}
@@ -823,15 +1006,7 @@ export function ChatPanel({
                   />
                 }
               />
-              {/* Follow-up chips below the latest answer only (T3-09 wiring; captured
-                  design copy, Fase 7/WU-7b) */}
-              {isLatest && !isPending && (
-                <FollowUpChips
-                  prompts={FOLLOW_UP_PROMPTS}
-                  onPick={handleSubmit}
-                />
-              )}
-            </div>
+            </TranscriptTurn>
           );
         })}
 
@@ -839,15 +1014,17 @@ export function ChatPanel({
             test_spinner_visible_when_is_pending_true (which never submits, so
             pendingQuestion === null) still finds exactly one role="status". The pending
             question echo is a separate condition on pendingQuestion, nested inside. */}
-        {queryPhase === "processing" && (
-          <div className="flex flex-col gap-2">
-            {pendingQuestion && <UserQuestionBubble>{pendingQuestion}</UserQuestionBubble>}
-            <div className="flex items-center gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
-              <Spinner label="Procesando consulta..." />
-              <span className="text-xs text-muted-foreground">Procesando…</span>
+        {queryPhase === "processing" &&
+          (pendingQuestion ? (
+            // The in-flight question pins like any answered turn's.
+            <TranscriptTurn question={pendingQuestion} scrollerRef={transcriptRef}>
+              <ProcessingRow />
+            </TranscriptTurn>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <ProcessingRow />
             </div>
-          </div>
-        )}
+          ))}
 
         {/* Error toast */}
         {error && !isPending && !is401(error) && (

@@ -4,8 +4,8 @@
  * figma-conversation-chrome, slice a, unit 9 (navbar-conversation-title-renders-in-
  * left-slot, conversation-title-fallback-renders-verbatim-english-declared-deviation).
  * Composed into `AppTopBar.leftSlot` by `AppTopBarClient` on conversation routes
- * (`pathname.startsWith("/chat")`, mirroring `AppSidebarClient`'s own `isChatRoute`
- * gate for the identical prefix).
+ * (`pathname.startsWith("/chat")`; the sidebar no longer has a gate of its own on
+ * that prefix since chat-shell-unificado).
  *
  * Which conversation is "active" mirrors `AppSidebarClient.tsx`'s own derivation
  * (apply-progress.md, slice 2, design decision 2): a `/chat/{id}` pathname segment

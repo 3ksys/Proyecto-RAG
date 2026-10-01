@@ -5,7 +5,7 @@
  * Truncation to one line, selected state (reusing AppNav's already-pinned active
  * pair), and the declared-deviation verbatim fallback title.
  *
- * Spec: sidebar-agente-de-soporte-variant-renders-conversation-list,
+ * Spec: sidebar-consultas-shell,
  *       conversation-title-fallback-renders-verbatim-english-declared-deviation
  */
 

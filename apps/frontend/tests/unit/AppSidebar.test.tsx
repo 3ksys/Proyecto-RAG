@@ -13,10 +13,11 @@
  * BORRADO in Figma V2 — C.4 of this same cluster removes the variant itself
  * from `AppSidebar.tsx`).
  *
- * KEPT UNCHANGED: `tipo=Agente de Soporte` is untouched by this delta (spec:
- * "El primero se toca sólo en lo que respecta al origen de la lista..."); its
- * own tests live in `tests/unit/components/AppSidebarClient.test.tsx` and are
- * not duplicated here.
+ * chat-shell-unificado (2026-10-01): `tipo=Agente de Soporte` is RETIRED too —
+ * one sidebar for every route. The two loops that rendered "every variant"
+ * (wordmark link, wordmark size) now render the only one, and the
+ * "AGENTE DE SOPORTE" half of the section-header test is gone with its header.
+ * The `items`/`activePath`/`variant` props are gone from `AppSidebar`.
  *
  * Spec requirement: sidebar-consultas-shell
  */
@@ -29,24 +30,17 @@ import { AppSidebar } from "@/components/organisms/AppSidebar";
 
 describe("AppSidebar", () => {
   it("test_wordmark_links_to_home_in_every_variant", () => {
-    const variants = ["inicio", "agente-de-soporte"] as const;
+    // Name kept (cited by specs); there is one variant left.
+    render(<AppSidebar />);
 
-    for (const variant of variants) {
-      const { unmount } = render(
-        <AppSidebar items={[]} activePath="/chat" variant={variant} />
-      );
-
-      const home = screen.getByRole("link", { name: /inicio/i });
-      expect(home).toHaveAttribute("href", "/");
-      expect(home).toContainElement(screen.getByRole("img", { name: "Tekiio" }));
-
-      unmount();
-    }
+    const home = screen.getByRole("link", { name: /inicio/i });
+    expect(home).toHaveAttribute("href", "/");
+    expect(home).toContainElement(screen.getByRole("img", { name: "Tekiio" }));
   });
 
   // Scenario: fuera de /chat, el sidebar muestra Nueva consulta, Proyectos, y las dos secciones
   it("test_sidebar_consultas_renders_the_redesigned_inicio_variant", () => {
-    render(<AppSidebar items={[]} activePath="/areas" />);
+    render(<AppSidebar />);
 
     expect(screen.getByRole("img", { name: "Tekiio" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Nueva consulta/i })).toHaveAttribute(
@@ -62,7 +56,7 @@ describe("AppSidebar", () => {
 
   // Scenario: sigue sin haber ningún destino de backoffice en esta variante
   it("test_sidebar_inicio_shows_no_backoffice_destinations", () => {
-    render(<AppSidebar items={[]} activePath="/areas" />);
+    render(<AppSidebar />);
 
     expect(
       screen.queryByRole("link", { name: /Fuentes|Usuarios|Roles y permisos/i })
@@ -71,7 +65,7 @@ describe("AppSidebar", () => {
 
   // Retira "TUS MÓDULOS" — no queda ningún rastro del header viejo.
   it("test_sidebar_inicio_no_longer_renders_tus_modulos_or_a_module_nav", () => {
-    render(<AppSidebar items={[]} activePath="/areas" />);
+    render(<AppSidebar />);
 
     expect(screen.queryByText("TUS MÓDULOS")).not.toBeInTheDocument();
     expect(
@@ -82,8 +76,6 @@ describe("AppSidebar", () => {
   it("test_sidebar_inicio_renders_conversation_rows_when_resolved", () => {
     render(
       <AppSidebar
-        items={[]}
-        activePath="/areas"
         isPreconditionResolved
         conversations={[
           {
@@ -110,8 +102,6 @@ describe("AppSidebar", () => {
   it("test_sidebar_inicio_conversation_rows_show_area_subtitle", () => {
     render(
       <AppSidebar
-        items={[]}
-        activePath="/areas"
         isPreconditionResolved
         conversations={[
           {
@@ -146,14 +136,14 @@ describe("AppSidebar", () => {
 
   it("test_sidebar_inicio_renders_empty_state_when_resolved_and_empty", () => {
     render(
-      <AppSidebar items={[]} activePath="/areas" isPreconditionResolved conversations={[]} />
+      <AppSidebar isPreconditionResolved conversations={[]} />
     );
 
     expect(screen.getByText(/no tenes consultas|no tenés consultas/i)).toBeInTheDocument();
   });
 
   it("renders zero conversation rows when the module list is empty (fail closed on the old shape, no crash)", () => {
-    render(<AppSidebar items={[]} activePath="/areas" />);
+    render(<AppSidebar />);
 
     expect(screen.getByRole("img", { name: "Tekiio" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /inicio/i })).toBeInTheDocument();
@@ -168,7 +158,7 @@ describe("AppSidebar", () => {
 
   // Scenario: Nueva consulta y Proyectos usan On Surface, no accent
   it("test_sidebar_primary_items_use_on_surface_not_accent", () => {
-    render(<AppSidebar items={[]} activePath="/areas" />);
+    render(<AppSidebar />);
 
     for (const name of [/Nueva consulta/i, /^Proyectos$/i]) {
       const tokens = classTokens(screen.getByRole("link", { name }));
@@ -181,36 +171,26 @@ describe("AppSidebar", () => {
   // Scenario: los encabezados de sección usan el tratamiento Outline uppercase
   it("test_sidebar_section_headers_use_outline_uppercase_treatment", () => {
     const { unmount } = render(
-      <AppSidebar items={[]} activePath="/areas" pinnedProjects={[]} />
+      <AppSidebar pinnedProjects={[]} />
     );
     for (const header of [screen.getByText("PROYECTOS"), screen.getByText("CONSULTAS")]) {
       expectOutlineSectionHeader(header);
     }
     unmount();
-
-    render(<AppSidebar items={[]} activePath="/chat" variant="agente-de-soporte" />);
-    expectOutlineSectionHeader(screen.getByText("AGENTE DE SOPORTE"));
   });
 
   // Scenario: el wordmark del sidebar mide 87×25
   it("test_sidebar_wordmark_renders_at_87_by_25", () => {
-    for (const variant of ["inicio", "agente-de-soporte"] as const) {
-      const { unmount } = render(
-        <AppSidebar items={[]} activePath="/chat" variant={variant} />
-      );
-      const svg = screen.getByRole("img", { name: "Tekiio" });
-      expect(svg).toHaveAttribute("width", "87");
-      expect(svg).toHaveAttribute("height", "25");
-      unmount();
-    }
+    render(<AppSidebar />);
+    const svg = screen.getByRole("img", { name: "Tekiio" });
+    expect(svg).toHaveAttribute("width", "87");
+    expect(svg).toHaveAttribute("height", "25");
   });
 
   // §shell-contrato-visual-del-rebrand: project rows are 14 Medium On Surface Variant.
   it("test_sidebar_pinned_project_rows_use_label_lg_on_surface_variant", () => {
     render(
       <AppSidebar
-        items={[]}
-        activePath="/areas"
         pinnedProjects={[
           { id: "p-1", name: "Cierre contable", pinned: true, updated_at: "2026-09-01T00:00:00Z" },
         ]}

@@ -18,7 +18,7 @@
  * figma-conversation-chrome, slice a, unit 1 (chat-composer-drops-new-chat-button):
  * the "＋ Nuevo chat" control and its transitional deviation requirement are RETIRED
  * this slice — the sidebar's "Nueva consulta" action (unit 6/7,
- * sidebar-agente-de-soporte-variant-renders-conversation-list) is its replacement.
+ * sidebar-consultas-shell since chat-shell-unificado) is its replacement.
  * `test_chat_composer_does_not_render_new_chat_button` replaces the two tests that used
  * to pin the button's presence and its deviation comment.
  */
@@ -209,7 +209,7 @@ describe("ChatComposer", () => {
   // slice a, unit 1). Retires the two tests that used to pin the button's presence
   // and its deviation comment (new-chat-button-detaches-conversation-transitional-
   // deviation, REMOVED this same slice — the sidebar's "Nueva consulta" control is
-  // its replacement, sidebar-agente-de-soporte-variant-renders-conversation-list).
+  // its replacement, sidebar-consultas-shell since chat-shell-unificado).
   //
   // GREEN note: `onNewChat`/`canClear` were passed explicitly for the RED run against
   // the pre-deletion component (the exact props that used to render the button), which

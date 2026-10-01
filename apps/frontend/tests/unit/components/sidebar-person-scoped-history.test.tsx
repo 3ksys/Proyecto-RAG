@@ -12,7 +12,8 @@
  * because `/query` creates it with `collection_id IS NULL` and the sidebar asked
  * for one collection's rows.
  *
- * Spec: sidebar-agente-de-soporte-variant-renders-conversation-list
+ * Spec: sidebar-consultas-shell (absorbed the retired
+ * sidebar-agente-de-soporte-variant-renders-conversation-list in chat-shell-unificado)
  * (frontend-app-shell delta), conversation-mutations-invalidate-sidebar-list-query
  * (chat-query delta).
  */

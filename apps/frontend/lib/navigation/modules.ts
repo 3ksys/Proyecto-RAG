@@ -14,8 +14,9 @@
  *
  * Spec requirement: (none — the requirement that used to govern this,
  * `module-visibility-role-scoped`, was REMOVED by `frontend-home`'s PR6-C
- * delta; this registry's remaining use on the icon rail has no spec of its
- * own beyond `sidebar-agente-de-soporte-variant-renders-conversation-list`)
+ * delta; its last consumer, the `/chat` icon rail, was retired by
+ * chat-shell-unificado, so this registry has no production consumer today —
+ * see that change's tasks.md follow-up F2)
  */
 
 import type { LucideIcon } from "lucide-react";

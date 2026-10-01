@@ -7,8 +7,8 @@
  * the pure `AppTopBar`. Mirrors `AppSidebarClient`'s role for `AppSidebar`.
  *
  * figma-conversation-chrome, slice a, unit 9 (navbar-conversation-title-renders-in-
- * left-slot): on a conversation route (`pathname.startsWith("/chat")`, mirroring
- * `AppSidebarClient`'s own `isChatRoute` gate for the identical prefix), composes
+ * left-slot): on a conversation route (`pathname.startsWith("/chat")`; the sidebar
+ * stopped switching on that prefix in chat-shell-unificado), composes
  * `ConversationTitleClient` into `AppTopBar.leftSlot`.
  *
  * Off the conversation route, `leftSlot` stays `undefined` — `AppTopBar` already

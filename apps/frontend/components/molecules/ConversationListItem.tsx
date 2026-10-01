@@ -28,7 +28,7 @@
  * backend constant changes — a string-equality coupling no compiler or test
  * enforces. Rendering verbatim keeps one source of truth.
  *
- * Spec requirement: sidebar-agente-de-soporte-variant-renders-conversation-list,
+ * Spec requirement: sidebar-consultas-shell,
  * conversation-title-fallback-renders-verbatim-english-declared-deviation
  *
  * F.25 (conversation chevron/kebab menu): `ConversationListItemClient.tsx` now

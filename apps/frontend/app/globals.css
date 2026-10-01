@@ -49,6 +49,11 @@
    ============================================================ */
 
 :root {
+  /* Dark-only app (no prefers-color-scheme branch, tokens.test T1-02): native
+     controls — scrollbars, form controls — must render dark too; without this the
+     transcript's scrollbar painted white over the dark surface (chat-shell-unificado). */
+  color-scheme: dark;
+
   /* ---- Base — Background / On Surface ---- */
   --background: 0 0% 6%;              /* #0f0f0f */
   --foreground: 203 14% 89%;          /* #dee3e6 On Surface */
