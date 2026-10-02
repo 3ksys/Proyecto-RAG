@@ -45,9 +45,10 @@ import os
 import re
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import sqlalchemy as sa
@@ -89,6 +90,12 @@ _DOWN_REVISION = "f5a6b7c8d9e0"
 #: be produced by an incidental database error (same device as
 #: ``test_collections_rename_downgrade_guard``).
 _REFUSAL_MARKER = "REFUSING TO DOWNGRADE"
+
+#: The runbook the refusal sends the operator to (RESILIENCE-001, option B). It
+#: is asserted to EXIST, so a moved or deleted runbook breaks this test instead
+#: of leaving the refusal pointing at nothing.
+_RUNBOOK = "docs/setup/consulta-multi-area-coleccion-deploy-runbook.md"
+_REPO_ROOT = Path(__file__).resolve().parents[4]
 
 #: The counts line the upgrade logs (design D6). Parsed, not substring-matched:
 #: a bare ``"2"`` is a substring of half the timestamps in an Alembic log.
@@ -155,7 +162,9 @@ async def clean_slate(owner_engine_url: str) -> AsyncIterator[None]:
 # ---------------------------------------------------------------------------
 
 
-def _run_alembic(verb: str, target: str, database_url: str) -> subprocess.CompletedProcess[str]:
+def _run_alembic(
+    verb: str, target: str, database_url: str, *, timeout: float = 180
+) -> subprocess.CompletedProcess[str]:
     """Run ``alembic <verb> <target>`` the way production does (a subprocess)."""
     return subprocess.run(  # noqa: S603, ASYNC221
         [sys.executable, "-m", "alembic", verb, target],
@@ -163,7 +172,7 @@ def _run_alembic(verb: str, target: str, database_url: str) -> subprocess.Comple
         env={**os.environ, "DATABASE_URL": database_url},
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=timeout,
     )
 
 
@@ -747,6 +756,11 @@ async def _assert_refused_and_untouched(
         "the refusal MUST name HOW MANY conversations are in the way.\n"
         f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
     )
+    assert _RUNBOOK in combined, (
+        f"the refusal MUST send the operator to the runbook {_RUNBOOK!r}.\n"
+        f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+    )
+    assert (_REPO_ROOT / _RUNBOOK).is_file(), f"the refusal points at a missing {_RUNBOOK}"
     assert await _current_revision(owner_conn) == _REVISION, (
         "a refused downgrade moved the schema anyway"
     )
@@ -858,3 +872,169 @@ async def test_downgrade_rebuilds_the_single_area_pair_when_every_scope_is_repre
     assert await _scope_kind_of(owner_conn, area_conv) == "selection"
     assert await _entries_of(owner_conn, general_conv) == []
     assert await _scope_kind_of(owner_conn, general_conv) == "general"
+
+
+# ---------------------------------------------------------------------------
+# RESILIENCE-001 (option B) — the ACCESS EXCLUSIVE steps fail FAST behind a lock
+# ---------------------------------------------------------------------------
+#
+# Both directions take ACCESS EXCLUSIVE on ``areas`` (``NO FORCE`` inside
+# ``_without_rls``), and a lock request that WAITS also blocks every request
+# queued behind it — so one long ``/query`` transaction that merely READ
+# ``areas`` would turn the migration into a growing outage of the whole API.
+# ``lock_timeout`` bounds that wait; the single transaction makes the failure a
+# clean, total rollback. The holder below is that ``/query``: an open
+# transaction with a plain ``SELECT`` on ``areas`` (ACCESS SHARE).
+
+#: How long a run may take before "fail fast" is a lie: the migration's own
+#: bound (``_LOCK_TIMEOUT`` there) plus the subprocess start-up, and far below
+#: what an unbounded wait takes.
+_FAIL_FAST_BUDGET_S = 40.0
+
+#: The subprocess timeout for these two tests: an unbounded wait (no
+#: ``lock_timeout``) is reported as a failed assertion, not as a hung suite.
+_HUNG_AFTER_S = 60.0
+
+#: The ``FORCE`` flags a rolled-back run MUST leave as they were.
+_FORCE_FLAGS_SQL = sa.text(
+    "SELECT relname, relforcerowsecurity FROM pg_class WHERE relkind = 'r' "
+    "AND relname = ANY(:tables) ORDER BY relname"
+)
+_FORCE_TABLES = ["areas", "collections", "conversation_messages", "conversations", "sources"]
+
+
+async def _hold_areas_like_a_long_query(url: str) -> tuple[Any, AsyncConnection]:
+    """Open a transaction that has READ ``areas`` and stays open (ACCESS SHARE)."""
+    engine = create_async_engine(url, poolclass=sa.pool.NullPool)
+    holder = await engine.connect()
+    await holder.execute(sa.text("SELECT count(*) FROM areas"))
+    return engine, holder
+
+
+async def _release(engine: Any, holder: AsyncConnection) -> None:
+    await holder.rollback()
+    await holder.close()
+    await engine.dispose()
+
+
+def _run_alembic_against_a_lock(
+    verb: str, target: str, url: str
+) -> tuple[subprocess.CompletedProcess[str], float]:
+    started = time.monotonic()
+    try:
+        result = _run_alembic(verb, target, url, timeout=_HUNG_AFTER_S)
+    except subprocess.TimeoutExpired:
+        pytest.fail(
+            f"alembic {verb} {target} WAITED {_HUNG_AFTER_S:.0f}s behind a lock on areas "
+            "instead of failing fast: no lock_timeout bounds the ACCESS EXCLUSIVE steps"
+        )
+    return result, time.monotonic() - started
+
+
+def _assert_failed_on_the_lock_timeout(
+    result: subprocess.CompletedProcess[str], elapsed: float, label: str
+) -> None:
+    combined = f"{result.stdout}\n{result.stderr}"
+    assert result.returncode != 0, (
+        f"{label} MUST fail while a transaction holds areas; it exited 0.\n"
+        f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+    )
+    assert "lock timeout" in combined.lower(), (
+        f"{label} MUST fail on the lock_timeout, not on something else.\n"
+        f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+    )
+    assert elapsed < _FAIL_FAST_BUDGET_S, f"{label} took {elapsed:.1f}s: that is not failing fast"
+
+
+async def _force_flags(conn: AsyncConnection) -> list[tuple[str, bool]]:
+    rows = (await conn.execute(_FORCE_FLAGS_SQL, {"tables": _FORCE_TABLES})).fetchall()
+    return [(str(r[0]), bool(r[1])) for r in rows]
+
+
+async def _column_exists(conn: AsyncConnection, table: str, column: str) -> bool:
+    return bool(
+        (
+            await conn.execute(
+                sa.text(
+                    "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+                    "WHERE table_name = :t AND column_name = :c)"
+                ),
+                {"t": table, "c": column},
+            )
+        ).scalar_one()
+    )
+
+
+async def test_upgrade_fails_fast_behind_a_lock_on_areas_and_leaves_the_schema_untouched(
+    owner_conn: AsyncConnection, owner_engine_url: str
+) -> None:
+    """RESILIENCE-001: a blocked upgrade fails on the lock_timeout and rolls back whole."""
+    _require_alembic_ok(_run_alembic("downgrade", _DOWN_REVISION, owner_engine_url), "downgrade")
+    await _seed_org(owner_conn, ORG_C)
+    a1 = await _seed_area(owner_conn, ORG_C, "A1")
+    legacy = await _seed_legacy_conversation(
+        owner_conn, ORG_C, OWNER_C, area_id=a1, title="legacy area"
+    )
+    await owner_conn.commit()
+    flags_before = await _force_flags(owner_conn)
+    await owner_conn.commit()
+
+    engine, holder = await _hold_areas_like_a_long_query(owner_engine_url)
+    try:
+        result, elapsed = _run_alembic_against_a_lock("upgrade", _REVISION, owner_engine_url)
+    finally:
+        await _release(engine, holder)
+
+    _assert_failed_on_the_lock_timeout(result, elapsed, "the upgrade")
+    assert await _current_revision(owner_conn) == _DOWN_REVISION
+    assert (
+        await owner_conn.execute(sa.text("SELECT to_regclass('conversation_scope_entries')"))
+    ).scalar_one() is None, "a failed upgrade left conversation_scope_entries behind"
+    assert not await _column_exists(owner_conn, "conversation_messages", "source_collection_ids")
+    assert await _column_exists(owner_conn, "conversations", "area_id"), (
+        "a failed upgrade dropped conversations.area_id"
+    )
+    row = (
+        await owner_conn.execute(
+            sa.text("SELECT scope_kind, area_id::text FROM conversations WHERE id = :c"),
+            {"c": legacy},
+        )
+    ).one()
+    assert tuple(row) == ("area", a1), f"the legacy row changed: {tuple(row)!r}"
+    assert await _force_flags(owner_conn) == flags_before, "FORCE flags were not restored"
+    await owner_conn.commit()
+
+    # Positive control: with the lock gone the same upgrade goes through.
+    _require_alembic_ok(_run_alembic("upgrade", _REVISION, owner_engine_url), "upgrade (no lock)")
+    assert await _entries_of(owner_conn, legacy) == [(0, a1, None)]
+
+
+async def test_downgrade_fails_fast_behind_a_lock_on_areas_and_leaves_the_schema_untouched(
+    owner_conn: AsyncConnection, owner_engine_url: str
+) -> None:
+    """RESILIENCE-001: the downgrade is bounded the same way, and the failure is NOT a refusal."""
+    await _seed_org(owner_conn, ORG_C)
+    a1 = await _seed_area(owner_conn, ORG_C, "A1")
+    conv = await _seed_selection_conversation(
+        owner_conn, ORG_C, OWNER_C, [(a1, None)], "one whole area"
+    )
+    await owner_conn.commit()
+    flags_before = await _force_flags(owner_conn)
+    await owner_conn.commit()
+
+    engine, holder = await _hold_areas_like_a_long_query(owner_engine_url)
+    try:
+        result, elapsed = _run_alembic_against_a_lock("downgrade", _DOWN_REVISION, owner_engine_url)
+    finally:
+        await _release(engine, holder)
+
+    _assert_failed_on_the_lock_timeout(result, elapsed, "the downgrade")
+    assert _REFUSAL_MARKER not in f"{result.stdout}\n{result.stderr}", (
+        "every scope here is representable: the failure MUST be the lock, not the refusal"
+    )
+    assert await _current_revision(owner_conn) == _REVISION
+    assert await _entries_of(owner_conn, conv) == [(0, a1, None)]
+    assert await _scope_kind_of(owner_conn, conv) == "selection"
+    assert await _column_exists(owner_conn, "conversation_messages", "source_collection_ids")
+    assert await _force_flags(owner_conn) == flags_before, "FORCE flags were not restored"
+    await owner_conn.commit()

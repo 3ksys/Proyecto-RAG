@@ -90,6 +90,8 @@ import {
 import { chatQueryDraftStore } from "@/stores/chatQueryDraftStore";
 import { deriveQueryPhase } from "@/lib/chat/queryPhase";
 import type {
+  ConversationDetailScope,
+  ConversationScopeEntry,
   ConversationTurn,
   QueryResponse,
   QuerySource,
@@ -104,6 +106,16 @@ import {
   isSelectionSendable,
   type QuerySelection,
 } from "@/lib/chat/querySelection";
+
+/**
+ * A conversation's persisted scope as the panel reads it: the detail's (whose entries
+ * also carry `available`) or, for resume-latest before the detail lands, the listing
+ * row's. Typed at the common shape so nothing can read availability off it.
+ */
+interface PersistedScope {
+  kind: ScopeKind;
+  entries: ReadonlyArray<ConversationScopeEntry>;
+}
 
 /**
  * What the chat routes' "Área de consulta" control needs from the panel (rebrand-tekiio-ui
@@ -124,7 +136,12 @@ export interface ChatScopeControlState {
    * `area_access` keeps its name here, so it is never labelled "Área no disponible".
    */
   entryNames: ReadonlyArray<{ areaId: string; areaName: string }>;
-  /** The detail's entries with `available: false`. */
+  /**
+   * The area ids of the DETAIL's entries with `available: false`
+   * (`GET /conversations/{id}`), on `/chat/{id}` and on bare `/chat` resuming the
+   * latest alike. Never read off a listing row, which carries no availability; empty
+   * until the detail is loaded.
+   */
   unavailableAreaIds: string[];
   isPending: boolean;
   /** An active conversation is attached (resumed, routed, or adopted from a reply). */
@@ -720,7 +737,8 @@ export function ChatPanel({
   //   - resume-latest (`conversationId === undefined`): `useLatestConversation`
   //     is already called above for D2's own purpose (resolving which id to
   //     adopt) and its `data` IS that exact conversation's row — reading
-  //     `scope_kind`/`area_id` off it is not an extra fetch.
+  //     `scope_kind`/`scope_entries` off it is not an extra fetch. It is only the
+  //     placeholder until the detail below loads (see "Availability" further down).
   //   - an explicit existing conversation (`/chat/{id}`, a string prop): read
   //     off `turnsQuery.data` (`GET /conversations/{id}`, widened to carry
   //     `scope_kind`/`area_id` alongside the turns) instead of the person-
@@ -736,28 +754,27 @@ export function ChatPanel({
   //
   // consulta-multi-area-coleccion: the persisted scope is General or an ordered
   // selection of area entries — a listing row carries it as `scope_kind` +
-  // `scope_entries`, the detail as `scope` — and both are read into ONE
+  // `scope_entries`, the detail as `scope` — and either is read into ONE
   // `QuerySelection`. A follow-up no longer SENDS it (`useQueryKnowledge` drops the
   // scope whenever `conversation_id` is set; the server re-authorizes the persisted
   // one), but it is still what the "Área de consulta" control shows.
+  //
+  // Availability (`entries[].available`) exists ONLY on the detail: it is computed on
+  // each read with the reader's profile, and a listing row does not carry it. So the
+  // detail is THE source of the persisted scope on both routes once it is loaded —
+  // `turnsQuery` is keyed by `activeConversationId`, which resume-latest sets to the
+  // row's own id, so it is the same conversation. The listing row is only a
+  // placeholder for the kind and the entry names until that detail lands; it is never
+  // read for availability (reading it there marked nothing and never shut the
+  // composer on bare `/chat`).
   const latestRow = latestConversationQuery.data;
-  const resolvedPersistedScope:
-    | {
-        kind: ScopeKind;
-        entries: ReadonlyArray<{
-          area_id: string;
-          area_name: string;
-          sensitivities: string[] | null;
-          available?: boolean;
-        }>;
-      }
-    | undefined = shouldResumeLatest
-    ? latestRow
+  const detailScope: ConversationDetailScope | undefined = turnsQuery.data?.scope;
+  const listingPlaceholderScope: PersistedScope | undefined =
+    shouldResumeLatest && latestRow
       ? { kind: latestRow.scope_kind, entries: latestRow.scope_entries }
-      : undefined
-    : turnsQuery.data
-      ? { kind: turnsQuery.data.scope.kind, entries: turnsQuery.data.scope.entries }
       : undefined;
+  const resolvedPersistedScope: PersistedScope | undefined =
+    detailScope ?? listingPlaceholderScope;
   const isDetachedNewConversation = conversationId === null;
   // consulta-multi-area-coleccion: with no conversation the scope is the DRAFT's (the
   // `selection` prop); with one it is the persisted scope, read-only — or, for the
@@ -772,17 +789,19 @@ export function ChatPanel({
         ? createdSelectionRef.current
         : GENERAL_SELECTION;
   const persistedEntries = isNewQuery ? [] : (resolvedPersistedScope?.entries ?? []);
-  const unavailableAreaIds = persistedEntries
-    .filter((entry) => entry.available === false)
+  // Availability is read off the DETAIL only (see above): empty until it loads.
+  const detailEntries = isNewQuery ? [] : (detailScope?.entries ?? []);
+  const unavailableAreaIds = detailEntries
+    .filter((entry) => !entry.available)
     .map((entry) => entry.area_id);
   // P4 (design.md D10): a selection with NO available entry left would be rejected, so
   // the composer shuts with the clear message. General is never shut: it re-authorizes
   // on every question, even for a reader who is `blocked`.
   const hasNoAvailableEntry =
     !isNewQuery &&
-    resolvedPersistedScope?.kind === "selection" &&
-    persistedEntries.length > 0 &&
-    persistedEntries.every((entry) => entry.available === false);
+    detailScope?.kind === "selection" &&
+    detailEntries.length > 0 &&
+    detailEntries.every((entry) => !entry.available);
   // `turnsQuery` is keyed by the conversation id, so a blocked read of ANOTHER
   // conversation can never land here.
   const isBlocked = !isNewQuery && turnsQuery.data?.access_state === "blocked";

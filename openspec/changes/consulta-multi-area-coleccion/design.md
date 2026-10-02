@@ -357,6 +357,16 @@ entrada, recrea `area_id`/`collection_id` (esta vacía: los valores legacy se pi
 el CHECK viejo, y descarta la tabla y `source_collection_ids` (vuelve el snapshot). Un solo PR con
 `size:exception`.
 
+**Rollout (RESILIENCE-001, opción B — decisión Q4 en `exploration.md`).** El borrado de
+`area_id`/`collection_id` va en el mismo paso (convención del repo, solo `dev`), así que el código
+anterior no funciona contra el schema nuevo: **fix forward**, nunca volver a la imagen anterior
+tras migrar, y el downgrade no es la vía de recuperación (su mensaje de rechazo apunta al
+runbook). Los dos sentidos fijan `SET LOCAL lock_timeout = '5s'` al empezar: un lock `ACCESS EXCLUSIVE` bloqueado por un `/query` largo falla en segundos y revierte
+la transacción entera, en vez de encolar el tráfico detrás. Sin `statement_timeout`: el backfill se
+mide antes (tarea 2.5). Procedimiento completo: `docs/setup/consulta-multi-area-coleccion-deploy-runbook.md`. Lo verifican
+`test_upgrade_fails_fast_behind_a_lock_on_areas_and_leaves_the_schema_untouched` y
+`test_downgrade_fails_fast_behind_a_lock_on_areas_and_leaves_the_schema_untouched`.
+
 ## Las tres preguntas del repo
 
 1. **¿Qué pierde el usuario?** Las del proposal, más dos que este design fija: el título original de una

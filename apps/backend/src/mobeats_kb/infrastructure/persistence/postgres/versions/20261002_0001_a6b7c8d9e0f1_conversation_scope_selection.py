@@ -63,6 +63,34 @@ with it enabled would stamp every legacy area conversation with the deploy
 time and move all of them to the top of their owners' activity lists — a
 visible change of meaning on a migration that promises none.
 
+EVERY LOCK WAIT IS BOUNDED: ``lock_timeout = 5s`` (RESILIENCE-001)
+-----------------------------------------------------------------
+Both directions take ACCESS EXCLUSIVE on all of ``_DATA_TABLES`` (the ``NO
+FORCE`` of ``_without_rls``, the ``ALTER TABLE``s). Such a request does not
+only WAIT for a transaction that already touched the table — a ``/query``
+holds its transaction across the whole RAG pipeline, LLM call included — it
+also blocks every request queued BEHIND it, so an unbounded wait turns one
+slow question into an outage of the whole API that grows for as long as the
+migration waits. ``SET LOCAL lock_timeout`` at the start of each direction
+makes any such wait fail in 5 s with "canceling statement due to lock
+timeout"; the single transaction rolls back whole (nothing half-applied) and
+the deploy aborts before ``helm upgrade``. The operator retries in a quieter
+moment (``docs/setup/consulta-multi-area-coleccion-deploy-runbook.md``). 5 s is
+the repo's existing bound for a lock wait in the request path
+(``Settings.delete_lock_timeout_ms = 5000``); it is long enough to get past an
+ordinary short transaction and short enough that the queue behind the
+migration stays a blip. ``SET LOCAL`` lasts until the end of the run's single
+transaction, so a later revision applied in the same run inherits it — which
+only bounds its lock WAITS too (never how long a statement runs), the same
+posture.
+
+There is deliberately NO ``statement_timeout``. It could not strand a half
+state either (same single transaction), but the backfill is the one step whose
+duration grows with the data, and a cap on it would turn a slow-but-correct
+backfill into a deploy that fails deterministically on every retry, with a
+code change as the only way out. Its size is measured BEFORE the deploy
+instead (``scripts/measure_scope_selection_backfill.py``, task 2.5).
+
 CONTRACT OF ROLLBACK
 --------------------
 ``downgrade()`` REFUSES — before touching anything, with a marker, the cause
@@ -76,7 +104,8 @@ drops the entry table and ``source_collection_ids`` (the snapshot in
 ``sources`` rules again). Consequence worth knowing: after a downgrade every
 conversation has ``collection_id IS NULL``, so ``a4b5c6d7e8f9``'s guard
 refuses to go further down — which it already did for every conversation
-created since PR3c.
+created since PR3c. The downgrade is NOT the recovery path after a deploy: the
+runbook's rule is fix forward (``docs/setup/consulta-multi-area-coleccion-deploy-runbook.md``).
 """
 
 from __future__ import annotations
@@ -133,6 +162,14 @@ _TWO_AXIS_PREDICATE = """(
 #: Marker of the refusal. A test matches it literally so that "this migration
 #: refused" cannot be confused with "the database raised something".
 _REFUSAL_MARKER = "REFUSING TO DOWNGRADE"
+
+#: Where the refusal sends the operator: fix forward, and what a downgrade can
+#: and cannot do (RESILIENCE-001, option B).
+_RUNBOOK = "docs/setup/consulta-multi-area-coleccion-deploy-runbook.md"
+
+#: The bound on every lock wait of this revision (see the docstring).
+_LOCK_TIMEOUT = "5s"
+_SET_LOCK_TIMEOUT_SQL = f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'"
 
 
 @contextmanager
@@ -274,6 +311,7 @@ _COUNT_PROVENANCE_SQL = sa.text(
 
 
 def upgrade() -> None:
+    op.execute(_SET_LOCK_TIMEOUT_SQL)
     conn = op.get_bind()
 
     # ---- 1. the child table, its RLS and its grant -------------------------- #
@@ -333,6 +371,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute(_SET_LOCK_TIMEOUT_SQL)
     conn = op.get_bind()
 
     with _without_rls(conn):
@@ -355,8 +394,9 @@ def downgrade() -> None:
             raise RuntimeError(
                 f"{_REFUSAL_MARKER} below a6b7c8d9e0f1: {several} conversation(s) with several "
                 f"entries and {explicit} conversation(s) with explicit folders cannot be "
-                "expressed as the old (scope_kind, area_id) pair. Nothing was changed. Delete or "
-                "re-scope those conversations first, or stay on this revision."
+                "expressed as the old (scope_kind, area_id) pair. Nothing was changed. Do not "
+                f"downgrade a deployed environment: fix forward, see {_RUNBOOK} (it also covers "
+                "deleting or re-scoping those conversations, and what that loses)."
             )
 
         # ---- the old pair comes back ---------------------------------------- #

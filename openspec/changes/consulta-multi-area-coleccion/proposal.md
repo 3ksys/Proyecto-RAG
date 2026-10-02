@@ -161,9 +161,18 @@ Fuentes, se generaliza; si no, molécula nueva), solo lectura en conversación e
 
 ## Rollback Plan
 
-- Revertir el PR. El downgrade **se niega** (patrón `test_collections_rename_downgrade_guard`) si
-  hay filas no representables como `(scope_kind, area_id)`: varias entradas o subconjunto de
-  carpetas. Si todas son representables, reconstruye el par desde la tabla hija.
+- **Fix forward, no rollback** (RESILIENCE-001, opción B; decisión Q4 en `exploration.md`). El
+  procedimiento operativo vive en `docs/setup/consulta-multi-area-coleccion-deploy-runbook.md`: medir el backfill antes (tarea 2.5), deploy en una
+  ventana sin uso avisada, y **nunca** volver a la imagen anterior después de que la migración
+  commiteó (código viejo contra schema nuevo; `/health` no lo detecta). Un fallo transitorio se
+  reintenta; un bug se corrige con un commit nuevo.
+  (Antes: "Revertir el PR" + downgrade.)
+- La migración fija `lock_timeout = 5s` en los dos sentidos: bloqueada por una transacción larga,
+  falla rápido y se revierte entera en vez de encolar todo el tráfico detrás de sus locks.
+- El downgrade **no** es la vía de recuperación. **Se niega** (patrón
+  `test_collections_rename_downgrade_guard`) si hay filas no representables como
+  `(scope_kind, area_id)`: varias entradas o subconjunto de carpetas, y el mensaje apunta al
+  runbook. Si todas son representables, reconstruye el par desde la tabla hija.
 - `conversations.collection_id` vuelve nullable y **vacía**: los valores legacy se pierden. Se
   declara; no hay lector semántico (C5).
 - La procedencia por turno se descarta en el downgrade; el snapshot vuelve a regir.

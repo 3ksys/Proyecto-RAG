@@ -171,6 +171,33 @@ confirmar que el reemplazo matcheó (OK/MISS), distinguir exit 1 (fallo real) de
 - [ ] G3 Frontend: `npm run test:coverage` en background (~15 min), verificar conteo de archivos; después, `npx playwright test` (mock backend).
 - [ ] G4 `python scripts/check-spec-citations.py`; `task ci:validate`; `git diff --stat` proporcional (CRLF). Si un gate toca un archivo mutado, repetir su ronda de BM.
 
+## C1/C2 correction (transacción única de corrección del 4R; 2 unidades)
+
+Ledger congelado: solo los dos CRITICAL corroborados. Las filas WARNING/SUGGESTION son `info` y no
+se tocan acá.
+
+- [x] C1 — RELIABILITY-001 (+ READABILITY-002): en `/chat` reanudando la última conversación, la
+  disponibilidad salía de la fila del LISTADO (sin `available`), así que nunca se marcaba una
+  entrada ni se cerraba el composer. Ahora `ChatPanel.tsx` lee `available` SOLO del detalle
+  (`turnsQuery.data.scope`) en las dos rutas; la fila del listado queda como placeholder de tipo y
+  nombres hasta que llega el detalle. Se quitó el ensanchamiento `available?: boolean` (tipo común
+  `PersistedScope`) y se corrigió el doc de `ChatScopeControlState.unavailableAreaIds`. RED
+  (`ChatPage.test.tsx`, ruta `/chat` desnuda): `test_resuming_the_latest_conversation_disables_the_composer_when_no_entry_is_available`,
+  `test_resuming_the_latest_conversation_marks_only_the_revoked_entry`,
+  `test_resuming_the_latest_general_conversation_keeps_the_composer_enabled_when_blocked`.
+  Además: `prefer-const` preexistente en HEAD (`test_a_late_blocked_detail_does_not_replace_the_current_screen`)
+  rompía `npm run lint` del mismo archivo; se reemplazó el `let` por un holder.
+- [x] C2 — RESILIENCE-001, opción B (Q4 en `exploration.md`): `SET LOCAL lock_timeout = '5s'` al
+  empezar `upgrade()` y `downgrade()` de `a6b7c8d9e0f1` (sin `statement_timeout`, razonado en el
+  docstring); el rechazo del downgrade apunta al runbook
+  `docs/setup/consulta-multi-area-coleccion-deploy-runbook.md` (fix forward, nunca volver a la
+  imagen anterior tras migrar, límites del downgrade, conteos del Job, medición 2.5 antes del
+  deploy), indexado en `docs/setup/README.md`. `proposal.md` (Rollback Plan) y `design.md`
+  (Migración / rollout) apuntan al runbook. RED (`test_conversation_scope_selection_migration.py`):
+  `test_upgrade_fails_fast_behind_a_lock_on_areas_and_leaves_the_schema_untouched`,
+  `test_downgrade_fails_fast_behind_a_lock_on_areas_and_leaves_the_schema_untouched`, y la
+  aserción de runbook en `_assert_refused_and_untouched` (los dos tests de rechazo).
+
 ## Post-apply (no es tarea de apply)
 
 Review **4R** (risk, resilience, readability, reliability) vía `review/start(target)`: árbol sin

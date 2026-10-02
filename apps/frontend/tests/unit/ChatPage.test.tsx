@@ -35,6 +35,7 @@ import React from "react";
 import { ROOT } from "@/tests/unit/helpers/tsxScan";
 import type {
   AccessState,
+  Conversation,
   ConversationDetail,
   ConversationDetailScopeEntry,
   QueryResponse,
@@ -1130,6 +1131,47 @@ function mockPersistedConversation(
   } as unknown as ReturnType<typeof useConversationTurns>);
 }
 
+/**
+ * Bare `/chat` resuming the latest conversation. The LISTING row names it and carries
+ * its scope WITHOUT `available` (the real `Conversation` shape — availability is not
+ * computed for a list); the DETAIL for that same id, the only source of `available`,
+ * is loaded. Anything read off the row for availability reads `undefined`.
+ */
+function mockResumedLatestConversation(
+  entries: ConversationDetailScopeEntry[] | "general",
+  accessState: AccessState
+) {
+  const detail = conversation(entries, accessState);
+  const row: Conversation = {
+    id: detail.id,
+    title: detail.title,
+    updated_at: detail.updated_at,
+    message_count: detail.turns.length,
+    project_id: null,
+    scope_kind: detail.scope.kind,
+    scope_entries: detail.scope.entries.map(({ area_id, area_name, sensitivities }) => ({
+      area_id,
+      area_name,
+      sensitivities,
+    })),
+    access_state: accessState,
+  };
+  vi.mocked(useLatestConversation).mockReturnValue({
+    data: row,
+    isLoading: false,
+    isError: false,
+  } as unknown as ReturnType<typeof useLatestConversation>);
+  vi.mocked(useConversationTurns).mockImplementation(
+    (id) =>
+      ({
+        data: id === detail.id ? detail : undefined,
+        isLoading: false,
+        isError: false,
+        refetch: vi.fn(),
+      }) as unknown as ReturnType<typeof useConversationTurns>
+  );
+}
+
 function scopeTrigger() {
   return screen.getByRole("button", { name: /Área de consulta/ });
 }
@@ -1331,6 +1373,68 @@ describe("chat routes — Área de consulta selector (consulta-multi-area-colecc
     expect(mutate).not.toHaveBeenCalled();
   });
 
+  // The same two scenarios on bare `/chat` resuming the latest conversation (spec:
+  // "`/chat/{id}`, o `/chat` reanudando la última" — availability is read from
+  // `detail.scope`). The listing row that names the conversation has no `available`,
+  // so reading it from the row would never mark an entry nor shut the composer.
+
+  // Scenario: sin ninguna entrada disponible el composer se deshabilita (reanudando)
+  it("test_resuming_the_latest_conversation_disables_the_composer_when_no_entry_is_available", async () => {
+    const mutate = vi.fn();
+    mockQueryKnowledge({ mutate });
+    mockResumedLatestConversation(
+      [
+        { ...WHOLE_TECH, available: false },
+        { ...MARKETING_CONFIDENCIAL, available: false },
+      ],
+      "blocked"
+    );
+    render(<ChatPage />);
+
+    // Anchor: the latest conversation WAS adopted and its detail read.
+    expect(vi.mocked(useConversationTurns)).toHaveBeenLastCalledWith("c-1");
+    expect(screen.getByLabelText("Pregunta")).toBeDisabled();
+    expect(screen.getByText(NO_AVAILABLE_SCOPE)).toBeInTheDocument();
+    await userEvent.setup().click(scopeTrigger());
+    const listbox = within(screen.getByRole("listbox"));
+    expect(listbox.getByRole("option", { name: "Tecnología (no disponible)" })).toBeInTheDocument();
+    expect(
+      listbox.getByRole("option", { name: "Marketing · Confidencial (no disponible)" })
+    ).toBeInTheDocument();
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  // Scenario: una entrada no disponible se marca como tal (reanudando)
+  it("test_resuming_the_latest_conversation_marks_only_the_revoked_entry", async () => {
+    areaAccess = [TWO_AREAS[0]];
+    mockResumedLatestConversation(
+      [WHOLE_TECH, { ...WHOLE_MARKETING, available: false }],
+      "partial"
+    );
+    render(<ChatPage />);
+
+    expect(vi.mocked(useConversationTurns)).toHaveBeenLastCalledWith("c-1");
+    expect(scopeTrigger()).toHaveTextContent("Tecnología + 1");
+    await userEvent.setup().click(scopeTrigger());
+    const listbox = within(screen.getByRole("listbox"));
+    expect(listbox.getByRole("option", { name: "Tecnología" })).toBeInTheDocument();
+    expect(listbox.getByRole("option", { name: "Marketing (no disponible)" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Pregunta")).toBeEnabled();
+    expect(screen.queryByText(NO_AVAILABLE_SCOPE)).not.toBeInTheDocument();
+  });
+
+  // General re-authorizes on every question: enabled even when the reader is blocked.
+  it("test_resuming_the_latest_general_conversation_keeps_the_composer_enabled_when_blocked", () => {
+    mockResumedLatestConversation("general", "blocked");
+    render(<ChatPage />);
+
+    expect(vi.mocked(useConversationTurns)).toHaveBeenLastCalledWith("c-1");
+    // The blocked detail IS on screen, so the enabled composer is not a pre-load state.
+    expect(screen.getByText(HIDDEN_NOTICE)).toBeInTheDocument();
+    expect(screen.getByLabelText("Pregunta")).toBeEnabled();
+    expect(screen.queryByText(NO_AVAILABLE_SCOPE)).not.toBeInTheDocument();
+  });
+
   // --- 4.9: reset by navigation INTENT, and the late first-turn answer -------
 
   // Scenario: Nueva consulta sobre la misma URL reinicia la selección
@@ -1474,13 +1578,14 @@ describe("chat routes — Área de consulta selector (consulta-multi-area-colecc
     expect(screen.getByText(HIDDEN_NOTICE)).toBeInTheDocument();
     control.unmount();
 
-    let c1: ConversationDetail | undefined;
+    // A holder, not a `let`: the mock reads it before the late read lands.
+    const late: { c1?: ConversationDetail } = {};
     const c2 = conversation([WHOLE_MARKETING], "ok", "c-2");
     vi.mocked(useConversationTurns).mockImplementation(
       (id) =>
         ({
-          data: id === "c-1" ? c1 : c2,
-          isLoading: id === "c-1" && c1 === undefined,
+          data: id === "c-1" ? late.c1 : c2,
+          isLoading: id === "c-1" && late.c1 === undefined,
           isError: false,
           refetch: vi.fn(),
         }) as unknown as ReturnType<typeof useConversationTurns>
@@ -1488,7 +1593,7 @@ describe("chat routes — Área de consulta selector (consulta-multi-area-colecc
     const view = render(<ChatConversationPage params={{ conversationId: "c-1" }} />);
     view.rerender(<ChatConversationPage params={{ conversationId: "c-2" }} />);
     // c-1's read lands, blocked, after the person already moved on to c-2.
-    c1 = conversation([{ ...WHOLE_TECH, available: false }], "blocked");
+    late.c1 = conversation([{ ...WHOLE_TECH, available: false }], "blocked");
     view.rerender(<ChatConversationPage params={{ conversationId: "c-2" }} />);
 
     expect(screen.queryByText(HIDDEN_NOTICE)).not.toBeInTheDocument();
