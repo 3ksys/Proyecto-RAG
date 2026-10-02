@@ -31,37 +31,77 @@
  * so a client still sending it gets a valid request that silently resolves to
  * General — a WIDER scope than intended, with nothing saying so. A field that
  * looks like it decides something and does not is worse than an absent one.
+ *
+ * GENERAL OR A SELECTION OF AREA ENTRIES (consulta-multi-area-coleccion, D2)
+ * ---------------------------------------------------------------------------
+ * A discriminated union over `scope_kind`, so the illegal shapes are
+ * UNREPRESENTABLE rather than merely refused: General with entries, an empty
+ * selection, and a follow-up that declares a scope. The legacy
+ * `scope_kind: "area"` + `area_id` pair is gone (the server answers it 403).
+ *
+ * - New conversation (`conversation_id: null`): `scope_kind` is REQUIRED. Absent
+ *   still resolves to General server-side, and that is exactly why the client
+ *   never omits it: an accidental General and a chosen one must be
+ *   distinguishable in the request itself.
+ * - Follow-up (`conversation_id` set): NO scope field at all. The server reads
+ *   and re-authorizes the persisted one (`query-scope-selection
+ *   §la-seleccion-persistida-manda-en-cada-repregunta`); a scope here would be a
+ *   field that looks like it decides something and does not.
+ *
+ * Spec: chat-query §types-api-espeja-contrato-backend-frozen,
+ *       frontend-auth §tipos-ts-espejan-contrato-backend-frozen
  */
-export interface QueryRequest {
-  /**
-   * The declared query scope: `"area"` (with `area_id`) or `"general"`.
-   *
-   * ABSENT RESOLVES TO GENERAL, server-side. `useQueryKnowledge` sends
-   * `"general"` EXPLICITLY anyway, so an accidental General and a chosen one
-   * are distinguishable in the request itself.
-   */
-  scope_kind?: "area" | "general";
-  /**
-   * The area to scope this query to. Required if and only if
-   * `scope_kind === "area"`. The two illegal shapes — an area naming no area, a
-   * General claiming one — are refused with 403 (an unresolvable scope is a
-   * negative AUTHORIZATION decision), NOT 422.
-   *
-   * Nothing sends this yet: it needs the "Área de consulta" selector
-   * (`general-query-scope`), which is PR6a.
-   */
-  area_id?: string;
+export type QueryRequest = QueryRequestGeneral | QueryRequestSelection | QueryRequestFollowUp;
+
+interface QueryRequestBase {
   question: string;
   /** Number of source chunks to retrieve. Default 10, bounded 1..100. */
   top_k?: number;
-  /**
-   * Active conversation id, or `null` to create a new conversation
-   * (figma-conversation-domain, slice b). Always sent explicitly:
-   * `useQueryKnowledge` sends `null` for the first question of a panel
-   * session and the server-assigned `conversation_id` from the previous
-   * response for every follow-up.
-   */
-  conversation_id: string | null;
+}
+
+/** A new conversation scoped to General — every area the caller can read. */
+export interface QueryRequestGeneral extends QueryRequestBase {
+  scope_kind: "general";
+  entries?: never;
+  /** `null`: the first question of a panel session creates the conversation. */
+  conversation_id: null;
+}
+
+/** A new conversation scoped to an explicit, ordered, non-empty list of area entries. */
+export interface QueryRequestSelection extends QueryRequestBase {
+  scope_kind: "selection";
+  entries: [ScopeEntryIn, ...ScopeEntryIn[]];
+  conversation_id: null;
+}
+
+/** A follow-up: the server-assigned id of the previous response, and no scope. */
+export interface QueryRequestFollowUp extends QueryRequestBase {
+  scope_kind?: never;
+  entries?: never;
+  conversation_id: string;
+}
+
+/**
+ * One entry of a selection on the wire: an area plus either `null` (the WHOLE
+ * area, dynamic — it follows the area's current grants) or a non-empty list of
+ * folder sensitivities (explicit and static, P8). The literals are the DDL's
+ * (`publico_interno` | `restringido` | `confidencial`) and the type stays
+ * `string[]` for the same reason `AreaAccessEntry.sensitivities` does: the
+ * catalogue belongs to the backend. Never a collection id (P1, D7).
+ */
+export interface ScopeEntryIn {
+  area_id: string;
+  sensitivities: string[] | null;
+}
+
+/**
+ * What part of a persisted selection was unavailable when a follow-up was asked
+ * (D10). `null` on the response when nothing degraded. Counts only: the notice
+ * never names a folder the reader lost.
+ */
+export interface ScopeNotice {
+  unavailable_folder_count: number;
+  unavailable_area_count: number;
 }
 
 /**
@@ -119,6 +159,12 @@ export interface QueryResponse {
   conversation_id: string;
   /** Id of the persisted turn/message. figma-conversation-domain, slice b. */
   message_id: string;
+  /**
+   * The degradation notice of a follow-up whose persisted selection lost part
+   * of its access (D10) — `null` when nothing is missing, and always `null` for
+   * General. Not persisted on the turn: it describes access at asking time.
+   */
+  scope_notice: ScopeNotice | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -153,18 +199,21 @@ export interface QueryResponse {
  * There is deliberately no `collection_id` here: nothing reads it from a list
  * row, and adding it for symmetry would be inert structure.
  *
- * `scope_kind`/`area_id`/`area_name` (B2) — THE ROW'S OWN ACCESS AXIS, ADDED
- * FOR THE PER-ROW AREA LABEL
+ * `scope_kind`/`scope_entries` — THE ROW'S OWN ACCESS AXIS, FOR THE PER-ROW
+ * LABEL (consulta-multi-area-coleccion, D9 / P7)
  * ---------------------------------------------------------------------------
- * `scope_kind` is `"general" | "area"` and is REQUIRED, never optional: the
- * render rule (`General` vs. `area_name`) is total over this value, and a
- * missing key would make the branch unreachable rather than false.
+ * `scope_kind` is the closed `"general" | "selection"` and is REQUIRED: the
+ * label rule (`scopeLabel`, `lib/chat/querySelection.ts`) is total over it.
+ * `scope_entries` is REQUIRED too, `[]` for General — an absent key would make
+ * "this is General" indistinguishable from "the server did not send it", the
+ * same reasoning as `project_id` above. Each entry's `area_name` is resolved
+ * server-side in the listing statement; the client MUST NOT resolve it from
+ * `GET /areas` (Admin-gated) nor derive it from `project_id`.
  *
- * `area_name: string | null`, NEVER OPTIONAL, same reasoning as `project_id`
- * above: an absent key would be indistinguishable from "the server forgot to
- * send it", and `null` is the CORRECT value for a General row — not a
- * fallback the client invents. The label MUST read this field directly and
- * MUST NOT derive one from `project_id` or from the active project.
+ * `access_state` is computed server-side over EVERY turn of the conversation.
+ * A `"blocked"` row stays listed with its ORIGINAL title; the
+ * "(Conversación no disponible)" marker is presentation the client appends
+ * (Q3) — it never travels and is never persisted.
  */
 export interface Conversation {
   id: string;
@@ -172,9 +221,42 @@ export interface Conversation {
   updated_at: string;
   message_count: number;
   project_id: string | null;
-  scope_kind: "general" | "area";
-  area_id: string | null;
-  area_name: string | null;
+  scope_kind: ScopeKind;
+  scope_entries: ConversationScopeEntry[];
+  access_state: AccessState;
+}
+
+/** The persisted scope discriminator of a conversation. */
+export type ScopeKind = "general" | "selection";
+
+/**
+ * `ok`: no turn hidden; `partial`: some hidden and some visible; `blocked`: at
+ * least one turn and none visible (conversation-endpoints
+ * §la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector).
+ */
+export type AccessState = "ok" | "partial" | "blocked";
+
+/** One persisted entry of a conversation's selection, in persisted order. */
+export interface ConversationScopeEntry {
+  area_id: string;
+  area_name: string;
+  /** `null` = the whole area; otherwise the explicit folders (DDL literals). */
+  sensitivities: string[] | null;
+}
+
+/**
+ * A detail scope entry: the same entry plus `available`, computed on EACH read
+ * with the reader's profile (D10). Drives the read-only selector and whether
+ * the composer is enabled.
+ */
+export interface ConversationDetailScopeEntry extends ConversationScopeEntry {
+  available: boolean;
+}
+
+/** The persisted scope of a conversation, as `GET /conversations/{id}` returns it. */
+export interface ConversationDetailScope {
+  kind: ScopeKind;
+  entries: ConversationDetailScopeEntry[];
 }
 
 /**
@@ -197,8 +279,18 @@ export interface ListConversationsResponse {
  * `retrieval_agreement` are always present on a persisted turn (unlike the
  * live QueryResponse, where `retrieval_agreement` may be `undefined` during
  * a partial-deploy window).
+ *
+ * A DISCRIMINATED UNION ON `hidden` (consulta-multi-area-coleccion, D8): a turn
+ * citing a folder the reader can no longer read comes back as a marker in its
+ * own place — `id`, `turn_index`, `created_at`, `hidden: true` and every content
+ * field `null`, nulled in SQL so it never leaves the database. Typing the marker
+ * separately makes a hidden turn WITH content unrepresentable, and forces every
+ * renderer to discriminate before reading `question`/`answer`.
  */
-export interface ConversationTurn {
+export type ConversationTurn = VisibleConversationTurn | HiddenConversationTurn;
+
+export interface VisibleConversationTurn {
+  hidden: false;
   id: string;
   turn_index: number;
   question: string;
@@ -210,26 +302,35 @@ export interface ConversationTurn {
   created_at: string;
 }
 
+export interface HiddenConversationTurn {
+  hidden: true;
+  id: string;
+  turn_index: number;
+  question: null;
+  answer: null;
+  confidence: null;
+  retrieval_agreement: null;
+  sources: null;
+  usage: null;
+  created_at: string;
+}
+
 /**
  * Response body for GET /conversations/{conversation_id}.
  *
- * `scope_kind`/`area_id` — THE CONVERSATION'S OWN PERSISTED ACCESS AXIS, added
- * to close the "unknown scope resolves to General" window a client hitting
- * `/chat/{id}` directly (bookmark, pasted link, refresh) could otherwise hit:
- * without a field on THIS response, a caller has no source to read the scope
- * from except the person-history LISTING cache, which may not be warm yet.
- *
- * Both fields are REQUIRED, never optional, same reasoning as `Conversation`
- * above: `area_id: string | null` with an explicit `null` for a General
- * conversation is what lets a client distinguish "no area" from "the server
- * did not send it" — an absent key would collapse both into `undefined`.
+ * `scope` — THE CONVERSATION'S OWN PERSISTED SCOPE, read from THIS response so a
+ * client hitting `/chat/{id}` directly (bookmark, pasted link, refresh) never
+ * has to guess it from the listing cache. `scope.entries[].available` is
+ * computed on each read (D10). `access_state` is computed over every turn, not
+ * the page: a `"blocked"` detail is HTTP 200 with no turn content.
+ * (Previously: `scope_kind: "general" | "area"` plus `area_id: string | null`.)
  */
 export interface ConversationDetail {
   id: string;
   title: string;
   updated_at: string;
-  scope_kind: "general" | "area";
-  area_id: string | null;
+  access_state: AccessState;
+  scope: ConversationDetailScope;
   turns: ConversationTurn[];
 }
 

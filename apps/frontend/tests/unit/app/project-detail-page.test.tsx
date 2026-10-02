@@ -97,8 +97,8 @@ const IN_PROJECT_A: Conversation = {
   message_count: 5,
   project_id: PROJECT.id,
   scope_kind: "general",
-  area_id: null,
-  area_name: null,
+  scope_entries: [],
+  access_state: "ok",
 };
 const IN_PROJECT_B: Conversation = {
   id: "conv-b",
@@ -107,8 +107,8 @@ const IN_PROJECT_B: Conversation = {
   message_count: 2,
   project_id: PROJECT.id,
   scope_kind: "general",
-  area_id: null,
-  area_name: null,
+  scope_entries: [],
+  access_state: "ok",
 };
 const IN_OTHER_PROJECT: Conversation = {
   id: "conv-other",
@@ -117,8 +117,8 @@ const IN_OTHER_PROJECT: Conversation = {
   message_count: 9,
   project_id: "pp-2",
   scope_kind: "general",
-  area_id: null,
-  area_name: null,
+  scope_entries: [],
+  access_state: "ok",
 };
 const UNGROUPED: Conversation = {
   id: "conv-ungrouped",
@@ -127,8 +127,8 @@ const UNGROUPED: Conversation = {
   message_count: 1,
   project_id: null,
   scope_kind: "general",
-  area_id: null,
-  area_name: null,
+  scope_entries: [],
+  access_state: "ok",
 };
 
 const WHOLE_HISTORY = [UNGROUPED, IN_OTHER_PROJECT, IN_PROJECT_A, IN_PROJECT_B];

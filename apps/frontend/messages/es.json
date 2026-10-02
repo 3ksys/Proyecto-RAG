@@ -41,7 +41,18 @@
     "scope": {
       "label": "Área de consulta:",
       "all": "Todas",
-      "unavailable": "Área no disponible"
+      "unavailable": "Área no disponible",
+      "none": "Ninguna área",
+      "emptySelection": "Elegí al menos un área",
+      "entryUnavailable": "(no disponible)",
+      "folders": {
+        "publico_interno": "Público interno",
+        "restringido": "Restringido",
+        "confidencial": "Confidencial"
+      }
+    },
+    "history": {
+      "blockedMarker": "(Conversación no disponible)"
     }
   },
   "sources": {

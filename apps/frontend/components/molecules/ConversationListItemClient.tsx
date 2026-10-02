@@ -48,6 +48,7 @@ import { ShareConversationFlow } from "@/components/molecules/ShareConversationF
 import { ConversationProjectPickerFlow } from "@/components/molecules/ConversationProjectPickerFlow";
 import { ConversationRemoveFromProjectFlow } from "@/components/molecules/ConversationRemoveFromProjectFlow";
 import { useCan } from "@/lib/auth/useCan";
+import type { AccessState, ConversationScopeEntry, ScopeKind } from "@/types/api";
 
 export interface ConversationListItemClientProps {
   /** Conversation id — used both as the route target and the selection key. */
@@ -75,14 +76,16 @@ export interface ConversationListItemClientProps {
    */
   projectId: string | null;
   /**
-   * The row's own scope kind and resolved area name, forwarded verbatim to
-   * `ConversationListItem` (B2,
+   * The row's own scope axis and access state, forwarded verbatim to
+   * `ConversationListItem` (P7, Q3,
    * `chat-query §sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve`).
    * Same non-derivation rule as `projectId` above: this wrapper stays pure and
-   * only passes the row's own fields through.
+   * only passes the row's own fields through. The blocked marker is the row's
+   * presentation; the rename field still starts from the ORIGINAL `title`.
    */
-  scopeKind: "general" | "area";
-  areaName: string | null;
+  scopeKind: ScopeKind;
+  scopeEntries: ConversationScopeEntry[];
+  accessState: AccessState;
 }
 
 export function ConversationListItemClient({
@@ -91,7 +94,8 @@ export function ConversationListItemClient({
   isSelected,
   projectId,
   scopeKind,
-  areaName,
+  scopeEntries,
+  accessState,
 }: ConversationListItemClientProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -164,7 +168,8 @@ export function ConversationListItemClient({
             title={displayTitle}
             isSelected={isSelected}
             scopeKind={scopeKind}
-            areaName={areaName}
+            scopeEntries={scopeEntries}
+            accessState={accessState}
           />
           <button
             type="button"

@@ -116,7 +116,7 @@ describe("ConversationTitleClient", () => {
   it("test_navbar_renders_active_conversation_title_in_left_slot", () => {
     mockUsePathname.mockReturnValue("/chat/c-1");
     mockConversationsList([
-      { id: "c-1", title: "Acordes de guitarra", updated_at: "2026-08-21T10:00:00Z", message_count: 2, project_id: null, scope_kind: "general", area_id: null, area_name: null },
+      { id: "c-1", title: "Acordes de guitarra", updated_at: "2026-08-21T10:00:00Z", message_count: 2, project_id: null, scope_kind: "general", scope_entries: [], access_state: "ok" },
     ]);
 
     render(<ConversationTitleClient />);
@@ -126,7 +126,7 @@ describe("ConversationTitleClient", () => {
 
   it("test_activating_navbar_title_switches_to_edit_mode", () => {
     mockConversationsList([
-      { id: "c-1", title: "Acordes de guitarra", updated_at: "2026-08-21T10:00:00Z", message_count: 2, project_id: null, scope_kind: "general", area_id: null, area_name: null },
+      { id: "c-1", title: "Acordes de guitarra", updated_at: "2026-08-21T10:00:00Z", message_count: 2, project_id: null, scope_kind: "general", scope_entries: [], access_state: "ok" },
     ]);
 
     render(<ConversationTitleClient />);
@@ -155,7 +155,7 @@ describe("ConversationTitleClient", () => {
 
   it("test_navbar_conversation_title_renders_fallback_title_verbatim_in_english", () => {
     mockConversationsList([
-      { id: "c-1", title: "Untitled conversation", updated_at: "2026-08-21T10:00:00Z", message_count: 0, project_id: null, scope_kind: "general", area_id: null, area_name: null },
+      { id: "c-1", title: "Untitled conversation", updated_at: "2026-08-21T10:00:00Z", message_count: 0, project_id: null, scope_kind: "general", scope_entries: [], access_state: "ok" },
     ]);
 
     render(<ConversationTitleClient />);
@@ -169,7 +169,7 @@ describe("ConversationTitleClient", () => {
 
   it("test_navbar_rename_enter_commits_new_title", () => {
     mockConversationsList([
-      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null, scope_kind: "general", area_id: null, area_name: null },
+      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null, scope_kind: "general", scope_entries: [], access_state: "ok" },
     ]);
     const mutate = mockRename();
 
@@ -203,7 +203,7 @@ describe("ConversationTitleClient", () => {
     // theirs behind a project they do not have.
     collectionStore.setState({ activeCollectionId: null });
     mockConversationsList([
-      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null, scope_kind: "general", area_id: null, area_name: null },
+      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null, scope_kind: "general", scope_entries: [], access_state: "ok" },
     ]);
     const mutate = mockRename();
 
@@ -230,7 +230,7 @@ describe("ConversationTitleClient", () => {
 
   it("test_navbar_rename_blur_commits_edited_title", () => {
     mockConversationsList([
-      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null, scope_kind: "general", area_id: null, area_name: null },
+      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null, scope_kind: "general", scope_entries: [], access_state: "ok" },
     ]);
     const mutate = mockRename();
 
@@ -248,7 +248,7 @@ describe("ConversationTitleClient", () => {
 
   it("test_navbar_rename_escape_cancels_without_request", () => {
     mockConversationsList([
-      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null, scope_kind: "general", area_id: null, area_name: null },
+      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null, scope_kind: "general", scope_entries: [], access_state: "ok" },
     ]);
     const mutate = mockRename();
 
@@ -265,7 +265,7 @@ describe("ConversationTitleClient", () => {
 
   it("test_navbar_rename_empty_title_cancels_instead_of_erroring", () => {
     mockConversationsList([
-      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null, scope_kind: "general", area_id: null, area_name: null },
+      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null, scope_kind: "general", scope_entries: [], access_state: "ok" },
     ]);
     const mutate = mockRename();
 
@@ -282,7 +282,7 @@ describe("ConversationTitleClient", () => {
 
   it("test_navbar_rename_input_caps_at_eighty_characters", () => {
     mockConversationsList([
-      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null, scope_kind: "general", area_id: null, area_name: null },
+      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null, scope_kind: "general", scope_entries: [], access_state: "ok" },
     ]);
     mockRename();
 
@@ -314,14 +314,14 @@ describe("ConversationTitleClient", () => {
 
     const { apiClient } = await import("@/lib/api/client");
     const beforeRename: Conversation[] = [
-      { id: "c-3", title: "Third", updated_at: "2026-08-21T12:00:00Z", message_count: 1, project_id: null, scope_kind: "general", area_id: null, area_name: null },
-      { id: "c-2", title: "Second", updated_at: "2026-08-21T11:00:00Z", message_count: 1, project_id: null, scope_kind: "general", area_id: null, area_name: null },
-      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null, scope_kind: "general", area_id: null, area_name: null },
+      { id: "c-3", title: "Third", updated_at: "2026-08-21T12:00:00Z", message_count: 1, project_id: null, scope_kind: "general", scope_entries: [], access_state: "ok" },
+      { id: "c-2", title: "Second", updated_at: "2026-08-21T11:00:00Z", message_count: 1, project_id: null, scope_kind: "general", scope_entries: [], access_state: "ok" },
+      { id: "c-1", title: "Old title", updated_at: "2026-08-21T10:00:00Z", message_count: 1, project_id: null, scope_kind: "general", scope_entries: [], access_state: "ok" },
     ];
     const afterRename: Conversation[] = [
-      { id: "c-1", title: "New title", updated_at: "2026-08-21T13:00:00Z", message_count: 1, project_id: null, scope_kind: "general", area_id: null, area_name: null },
-      { id: "c-3", title: "Third", updated_at: "2026-08-21T12:00:00Z", message_count: 1, project_id: null, scope_kind: "general", area_id: null, area_name: null },
-      { id: "c-2", title: "Second", updated_at: "2026-08-21T11:00:00Z", message_count: 1, project_id: null, scope_kind: "general", area_id: null, area_name: null },
+      { id: "c-1", title: "New title", updated_at: "2026-08-21T13:00:00Z", message_count: 1, project_id: null, scope_kind: "general", scope_entries: [], access_state: "ok" },
+      { id: "c-3", title: "Third", updated_at: "2026-08-21T12:00:00Z", message_count: 1, project_id: null, scope_kind: "general", scope_entries: [], access_state: "ok" },
+      { id: "c-2", title: "Second", updated_at: "2026-08-21T11:00:00Z", message_count: 1, project_id: null, scope_kind: "general", scope_entries: [], access_state: "ok" },
     ];
 
     vi.mocked(apiClient)

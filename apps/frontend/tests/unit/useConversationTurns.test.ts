@@ -57,11 +57,12 @@ const MOCK_DETAIL: ConversationDetail = {
   id: "conv-1",
   title: "First conversation",
   updated_at: "2026-08-21T00:01:00Z",
-  scope_kind: "general",
-  area_id: null,
+  access_state: "ok",
+  scope: { kind: "general", entries: [] },
   turns: [
     {
       id: "turn-1",
+      hidden: false,
       turn_index: 0,
       question: "¿qué es un acorde?",
       answer: "Un acorde es un conjunto de notas.",

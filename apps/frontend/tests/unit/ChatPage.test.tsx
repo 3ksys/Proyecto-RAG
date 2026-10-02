@@ -218,6 +218,7 @@ const ANSWER: QueryResponse = {
   usage: null,
   conversation_id: "conv-adopted-1",
   message_id: "msg-adopted-1",
+  scope_notice: null,
 };
 
 /**
@@ -484,7 +485,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     await submitQuestion("¿qué es un acorde?");
 
     expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "area", area_id: "a-1" })
+      expect.objectContaining({ selection: { kind: "selection", entries: [{ areaId: "a-1", sensitivities: "all" }] } })
     );
   });
 
@@ -497,7 +498,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     await submitQuestion("¿qué es un acorde?");
 
     expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "general" })
+      expect.objectContaining({ selection: { kind: "general" } })
     );
     // Negative half: a fix that always attaches an area_id (e.g. a stale one
     // left over from a previous card) would still pass the assertion above.
@@ -1029,15 +1030,27 @@ const TWO_AREAS = [
   { area_id: "a-2", area_name: "Marketing", sensitivities: ["publico_interno"], is_own_area: false },
 ];
 
+// consulta-multi-area-coleccion B4a: the helper keeps its single-area call shape and
+// builds the NEW detail contract (`scope.kind` + `scope.entries[].available`). The
+// selector tests below are rewritten for the multi-area selector in B4b (4.7/4.8).
 function conversation(scope: { scope_kind: "general" | "area"; area_id: string | null }): ConversationDetail {
+  const name = TWO_AREAS.find((a) => a.area_id === scope.area_id)?.area_name ?? "Área persistida";
   return {
     id: "c-1",
     title: "conversación persistida",
     updated_at: "2026-09-30T00:00:00Z",
-    ...scope,
+    access_state: "ok",
+    scope:
+      scope.scope_kind === "area" && scope.area_id
+        ? {
+            kind: "selection",
+            entries: [{ area_id: scope.area_id, area_name: name, sensitivities: null, available: true }],
+          }
+        : { kind: "general", entries: [] },
     turns: [
       {
         id: "turn-1",
+        hidden: false,
         turn_index: 0,
         question: "pregunta persistida",
         answer: "respuesta persistida",
@@ -1113,7 +1126,7 @@ describe("chat routes — Área de consulta selector (rebrand-tekiio-ui B7)", ()
     expect(scopeTrigger()).toHaveTextContent("Todas");
     await submitQuestion("¿qué es un acorde?");
     const [body] = mutate.mock.calls[0] as [Record<string, unknown>];
-    expect(body.scope_kind).toBe("general");
+    expect(body.selection).toEqual({ kind: "general" });
     expect(body).not.toHaveProperty("area_id");
   });
 
@@ -1148,7 +1161,7 @@ describe("chat routes — Área de consulta selector (rebrand-tekiio-ui B7)", ()
     rerender(<ChatPage />);
     await submitQuestion("¿qué cubre marketing?");
     expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "area", area_id: "a-2", attach_project_id: "p-9" })
+      expect.objectContaining({ selection: { kind: "selection", entries: [{ areaId: "a-2", sensitivities: "all" }] }, attach_project_id: "p-9" })
     );
   });
 
@@ -1207,7 +1220,7 @@ describe("chat routes — Área de consulta selector (rebrand-tekiio-ui B7)", ()
     await submitQuestion("una de seguimiento");
     const [body] = mutate.mock.calls[0] as [Record<string, unknown>];
     expect(body.conversation_id).toBe("c-1");
-    expect(body.scope_kind).toBe("general");
+    expect(body.selection).toEqual({ kind: "general" });
     expect(body).not.toHaveProperty("area_id");
   });
 

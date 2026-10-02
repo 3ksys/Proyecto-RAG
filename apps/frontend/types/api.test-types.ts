@@ -34,6 +34,8 @@ import type {
   Conversation,
   ConversationDetail,
   ConversationTurn,
+  AreaAccessEntry,
+  ScopeNotice,
 } from "./api";
 
 // ---------------------------------------------------------------------------
@@ -46,22 +48,42 @@ const queryReq: QueryRequest = {
   conversation_id: null,
 };
 
-// An area-scoped request carries its area beside the kind.
-const queryReqArea: QueryRequest = {
-  scope_kind: "area",
-  area_id: "area-1",
+// consulta-multi-area-coleccion (D2): a selection carries its entries beside the
+// kind — an entry is `sensitivities: null` (the whole area, dynamic) or a
+// non-empty list of DDL literals (explicit folders). Never a collection id.
+const queryReqSelection: QueryRequest = {
+  scope_kind: "selection",
+  entries: [
+    { area_id: "a-1", sensitivities: null },
+    { area_id: "a-2", sensitivities: ["confidencial"] },
+  ],
   question: "What is the project status?",
   conversation_id: null,
 };
-void queryReqArea;
 
 // QueryRequest minimal (top_k is optional; conversation_id is required —
-// explicit null for a brand-new conversation, figma-conversation-domain 1.1/1.2)
-// `scope_kind` is optional too: absent resolves to General server-side.
+// explicit null for a brand-new conversation, figma-conversation-domain 1.1/1.2).
+// A NEW conversation declares its scope: the union makes an undeclared one
+// unrepresentable on the client, even though the server would read it as General.
 const queryReqMinimal: QueryRequest = {
+  scope_kind: "general",
   question: "Hello",
   conversation_id: null,
 };
+
+// NEGATIVE fixtures — QueryRequest vuelve irrepresentable General con entradas
+// (frontend-auth §tipos-ts-espejan-contrato-backend-frozen). One line each so the
+// error lands on the line right after the directive.
+// @ts-expect-error general cannot carry entries
+const _badGeneralWithEntries: QueryRequest = { scope_kind: "general", entries: [{ area_id: "a-1", sensitivities: null }], question: "q", conversation_id: null };
+// @ts-expect-error a selection cannot be empty
+const _badEmptySelection: QueryRequest = { scope_kind: "selection", entries: [], question: "q", conversation_id: null };
+// @ts-expect-error a follow-up carries no scope, the server reads the persisted one
+const _badFollowUpWithScope: QueryRequest = { scope_kind: "general", question: "q", conversation_id: "c-1" };
+// @ts-expect-error the legacy area scope kind is no longer legal
+const _badLegacyAreaScope: QueryRequest = { scope_kind: "area", area_id: "a-1", question: "q", conversation_id: null };
+// @ts-expect-error an entry is named by area and sensitivity, never by collection id
+const _badEntryWithCollectionId: QueryRequest = { scope_kind: "selection", entries: [{ area_id: "a-1", sensitivities: null, collection_id: "col-1" }], question: "q", conversation_id: null };
 
 // PR3c unidad 3.5 — `project_id` is NOT a POST /query body field. Same guard as
 // CreateSourceRequest below: the whole point of removing it is that a leftover
@@ -114,6 +136,7 @@ const queryResp: QueryResponse = {
   usage: queryUsage,
   conversation_id: "conv-legacy-1",
   message_id: "msg-legacy-1",
+  scope_notice: null,
 };
 
 const queryRespNull: QueryResponse = {
@@ -124,6 +147,7 @@ const queryRespNull: QueryResponse = {
   usage: null,
   conversation_id: "conv-legacy-2",
   message_id: "msg-legacy-2",
+  scope_notice: null,
 };
 
 const queryRespLowConf: QueryResponse = {
@@ -134,6 +158,7 @@ const queryRespLowConf: QueryResponse = {
   usage: null,
   conversation_id: "conv-legacy-3",
   message_id: "msg-legacy-3",
+  scope_notice: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -146,8 +171,8 @@ const queryReqWithConversation: QueryRequest = {
   conversation_id: null,
 };
 
+// A follow-up carries NO scope (D2/D3): the server reads the persisted one.
 const queryReqFollowUp: QueryRequest = {
-  scope_kind: "general",
   question: "And after that?",
   conversation_id: "conv-1",
 };
@@ -160,7 +185,25 @@ const queryRespWithIdentity: QueryResponse = {
   usage: queryUsage,
   conversation_id: "conv-1",
   message_id: "msg-1",
+  scope_notice: null,
 };
+
+// A degraded follow-up reports how much of the persisted scope was unavailable (D10).
+const scopeNotice: ScopeNotice = { unavailable_folder_count: 1, unavailable_area_count: 0 };
+const queryRespDegraded: QueryResponse = { ...queryRespWithIdentity, scope_notice: scopeNotice };
+
+// test_query_response_type_requires_conversation_and_message_ids (compile-time).
+// @ts-expect-error QueryResponse must carry conversation_id
+const _badQueryRespNoConversationId: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: null, usage: null, message_id: "m", scope_notice: null };
+// @ts-expect-error QueryResponse must carry message_id
+const _badQueryRespNoMessageId: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: null, usage: null, conversation_id: "c", scope_notice: null };
+// @ts-expect-error QueryResponse must carry scope_notice, null when nothing degraded
+const _badQueryRespNoScopeNotice: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: null, usage: null, conversation_id: "c", message_id: "m" };
+
+// test_area_access_type_requires_sensitivities (compile-time).
+const areaAccess: AreaAccessEntry = { area_id: "a-1", area_name: "Tecnología", sensitivities: ["publico_interno", "confidencial"], is_own_area: true };
+// @ts-expect-error AreaAccessEntry must carry sensitivities
+const _badAreaAccessNoSensitivities: AreaAccessEntry = { area_id: "a-1", area_name: "Tecnología", is_own_area: true };
 
 // ---------------------------------------------------------------------------
 // Conversation / ConversationDetail / ConversationTurn — figma-conversation-domain 1.1/1.2
@@ -175,8 +218,8 @@ const conversation: Conversation = {
   message_count: 2,
   project_id: "pp-1",
   scope_kind: "general",
-  area_id: null,
-  area_name: null,
+  scope_entries: [],
+  access_state: "ok",
 };
 
 // An UNGROUPED conversation carries an EXPLICIT null, not an absent key. That is
@@ -190,9 +233,35 @@ const conversationUngrouped: Conversation = {
   message_count: 0,
   project_id: null,
   scope_kind: "general",
-  area_id: null,
-  area_name: null,
+  scope_entries: [],
+  access_state: "ok",
 };
+
+// A selection row carries its entries in the persisted order, each with the area
+// name resolved server-side (P7); `null` sensitivities is the whole area.
+const conversationSelection: Conversation = {
+  id: "conv-5",
+  title: "Mixed scope",
+  updated_at: "2026-10-02T00:00:00Z",
+  message_count: 3,
+  project_id: null,
+  scope_kind: "selection",
+  scope_entries: [
+    { area_id: "a-1", area_name: "Tecnología", sensitivities: null },
+    { area_id: "a-2", area_name: "Marketing", sensitivities: ["confidencial"] },
+  ],
+  access_state: "blocked",
+};
+
+// NEGATIVE fixtures — Conversation must carry the scope axis, with closed unions.
+// @ts-expect-error Conversation must carry the scope axis
+const _badConversationNoEntries: Conversation = { id: "c", title: "x", updated_at: "2026-10-02T00:00:00Z", message_count: 0, project_id: null, scope_kind: "general", access_state: "ok" };
+// @ts-expect-error Conversation scope_kind is closed, "area" is retired
+const _badConversationAreaKind: Conversation = { id: "c", title: "x", updated_at: "2026-10-02T00:00:00Z", message_count: 0, project_id: null, scope_kind: "area", scope_entries: [], access_state: "ok" };
+// @ts-expect-error a scope entry must carry its area_name
+const _badConversationEntryNoName: Conversation = { id: "c", title: "x", updated_at: "2026-10-02T00:00:00Z", message_count: 0, project_id: null, scope_kind: "selection", scope_entries: [{ area_id: "a-1", sensitivities: null }], access_state: "ok" };
+// @ts-expect-error access_state is closed, "hidden" is not a state
+const _badConversationAccessState: Conversation = { id: "c", title: "x", updated_at: "2026-10-02T00:00:00Z", message_count: 0, project_id: null, scope_kind: "general", scope_entries: [], access_state: "hidden" };
 
 // NEGATIVE fixture — `project_id` is REQUIRED. Kept on ONE line so the type
 // error lands on the line immediately after the directive.
@@ -206,6 +275,7 @@ const _badConversationUndefinedProjectId: Conversation = { id: "conv-4", title: 
 
 // ConversationTurn — answer is nullable (RAG failure), both confidence fields present.
 const conversationTurnAnswered: ConversationTurn = {
+  hidden: false,
   id: "turn-1",
   turn_index: 0,
   question: "What is a chord?",
@@ -218,6 +288,7 @@ const conversationTurnAnswered: ConversationTurn = {
 };
 
 const conversationTurnNullAnswer: ConversationTurn = {
+  hidden: false,
   id: "turn-2",
   turn_index: 1,
   question: "What about tabular aggregation?",
@@ -229,21 +300,53 @@ const conversationTurnNullAnswer: ConversationTurn = {
   created_at: "2026-08-21T00:01:00Z",
 };
 
+// The hidden-turn marker (conversation-endpoints §la-lectura-de-una-conversacion-
+// re-evalua-el-acceso-actual-del-lector): its place and its id, no content at all.
+const conversationTurnHidden: ConversationTurn = {
+  hidden: true,
+  id: "turn-3",
+  turn_index: 2,
+  created_at: "2026-08-21T00:02:00Z",
+  question: null,
+  answer: null,
+  sources: null,
+  usage: null,
+  confidence: null,
+  retrieval_agreement: null,
+};
+
+// @ts-expect-error hidden turn carries no content
+const _badHiddenTurnWithContent: ConversationTurn = { hidden: true, id: "t", turn_index: 0, created_at: "2026-08-21T00:00:00Z", question: null, answer: "texto", sources: null, usage: null, confidence: null, retrieval_agreement: null };
+
+// After discriminating on `hidden === false`, `answer` is `string | null` again.
+function visibleAnswer(turn: ConversationTurn): string | null {
+  return turn.hidden === false ? turn.answer : null;
+}
+
 const conversationDetail: ConversationDetail = {
   id: "conv-1",
   title: "First conversation",
   updated_at: "2026-08-21T00:01:00Z",
-  scope_kind: "general",
-  area_id: null,
-  turns: [conversationTurnAnswered, conversationTurnNullAnswer],
+  access_state: "partial",
+  scope: {
+    kind: "selection",
+    entries: [
+      { area_id: "a-1", area_name: "Tecnología", sensitivities: null, available: true },
+      { area_id: "a-2", area_name: "Marketing", sensitivities: ["confidencial"], available: false },
+    ],
+  },
+  turns: [conversationTurnAnswered, conversationTurnNullAnswer, conversationTurnHidden],
 };
+
+// @ts-expect-error a detail scope entry must carry available
+const _badDetailEntryNoAvailable: ConversationDetail = { id: "c", title: "x", updated_at: "2026-08-21T00:00:00Z", access_state: "ok", scope: { kind: "selection", entries: [{ area_id: "a-1", area_name: "T", sensitivities: null }] }, turns: [] };
 
 // NEGATIVE fixture — ConversationTurn.confidence must be number|null, never a
 // string (mirrors both confidence fields). Kept on ONE line so the type error
 // lands on the line immediately after the directive (see comment convention
 // above for _badQueryUsage).
 // @ts-expect-error confidence must not be a string
-const _badConversationTurnConfidence: ConversationTurn = { id: "turn-x", turn_index: 0, question: "q", answer: "a", confidence: "high", retrieval_agreement: 0.5, sources: [], usage: null, created_at: "2026-08-21T00:00:00Z" };
+const _badConversationTurnConfidence: ConversationTurn = { hidden: false, id: "turn-x", turn_index: 0, question: "q", answer: "a", confidence: "high", retrieval_agreement: 0.5, sources: [], usage: null, created_at: "2026-08-21T00:00:00Z" };
 
 // ---------------------------------------------------------------------------
 // ValidateRequest — correct shape
@@ -417,14 +520,14 @@ const _badQuerySource: QuerySource = { chunk_index: 0 };
 
 // confidence is number | null, never string
 // @ts-expect-error confidence must not be a string
-const _badQueryResp: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: "high", usage: null, conversation_id: "c", message_id: "m" };
+const _badQueryResp: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: "high", usage: null, conversation_id: "c", message_id: "m", scope_notice: null };
 
 // usage.cost_usd is number, never string. All other usage fields are valid;
 // the ONLY error is cost_usd being a string. Kept on ONE line so the type error
 // lands on the line immediately after the directive (multiline literals shift the
 // error onto the offending property line, leaving the directive unused).
 // @ts-expect-error usage.cost_usd must not be a string
-const _badQueryUsage: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: 0.5, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, cost_usd: "caro", model: null }, conversation_id: "c", message_id: "m" };
+const _badQueryUsage: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: 0.5, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, cost_usd: "caro", model: null }, conversation_id: "c", message_id: "m", scope_notice: null };
 
 // ---------------------------------------------------------------------------
 // SourceStatus — valid union literal values (T2-04)
@@ -546,6 +649,28 @@ const _badSourceSummaryChunkCountString: SourceSummary = { name: "x", type: "man
 export {
   queryReq,
   queryReqMinimal,
+  queryReqSelection,
+  _badGeneralWithEntries,
+  _badEmptySelection,
+  _badFollowUpWithScope,
+  _badLegacyAreaScope,
+  _badEntryWithCollectionId,
+  scopeNotice,
+  queryRespDegraded,
+  _badQueryRespNoConversationId,
+  _badQueryRespNoMessageId,
+  _badQueryRespNoScopeNotice,
+  areaAccess,
+  _badAreaAccessNoSensitivities,
+  conversationSelection,
+  _badConversationNoEntries,
+  _badConversationAreaKind,
+  _badConversationEntryNoName,
+  _badConversationAccessState,
+  conversationTurnHidden,
+  _badHiddenTurnWithContent,
+  visibleAnswer,
+  _badDetailEntryNoAvailable,
   queryReqWithConversation,
   queryReqFollowUp,
   queryRespWithIdentity,

@@ -365,6 +365,7 @@ const FULL_RESPONSE: QueryResponse = {
   },
   conversation_id: "conv-full-response",
   message_id: "msg-full-response",
+  scope_notice: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -437,11 +438,12 @@ describe("ChatPanel", () => {
     id: "conv-1",
     title: "conversación de prueba",
     updated_at: "2026-08-20T00:00:00Z",
-    scope_kind: "general",
-    area_id: null,
+    access_state: "ok",
+    scope: { kind: "general", entries: [] },
     turns: [
       {
         id: "turn-1",
+        hidden: false,
         turn_index: 0,
         question: "primera pregunta del servidor",
         answer: "primera respuesta del servidor",
@@ -453,6 +455,7 @@ describe("ChatPanel", () => {
       },
       {
         id: "turn-2",
+        hidden: false,
         turn_index: 1,
         question: "segunda pregunta del servidor",
         answer: "segunda respuesta del servidor",
@@ -604,11 +607,12 @@ describe("ChatPanel", () => {
         id: "conv-1",
         title: "conversación con fallo",
         updated_at: "2026-08-20T00:00:00Z",
-        scope_kind: "general",
-        area_id: null,
+        access_state: "ok",
+        scope: { kind: "general", entries: [] },
         turns: [
           {
             id: "turn-failed",
+            hidden: false,
             turn_index: 0,
             question: "¿qué es un acorde?",
             answer: null,
@@ -638,7 +642,9 @@ describe("ChatPanel", () => {
       collection_id: "p1",
       question: "¿qué es un acorde?",
       conversation_id: "conv-1",
-      scope_kind: "general",
+      // The persisted scope is passed through; `useQueryKnowledge` keeps it out of a
+      // follow-up's body (pinned by `test_follow_up_body_carries_no_scope`).
+      selection: { kind: "general" },
     });
   });
 
@@ -693,11 +699,12 @@ describe("ChatPanel", () => {
       id: "conv-1",
       title: "conversación votada",
       updated_at: "2026-08-20T00:00:00Z",
-      scope_kind: "general",
-      area_id: null,
+      access_state: "ok",
+      scope: { kind: "general", entries: [] },
       turns: [
         {
           id: "turn-voted",
+          hidden: false,
           turn_index: 0,
           question: "pregunta votada",
           answer: "respuesta votada",
@@ -739,6 +746,7 @@ describe("ChatPanel", () => {
       usage: null,
       conversation_id: "conv-no-context",
       message_id: "msg-no-context",
+      scope_notice: null,
     };
     mockHook({ isPending: false, isSuccess: true, data: noContextResponse });
     render(<ChatPanel collectionId="p1" />);
@@ -771,6 +779,7 @@ describe("ChatPanel", () => {
       usage: null,
       conversation_id: "conv-null-conf",
       message_id: "msg-null-conf",
+      scope_notice: null,
     };
     mockHook({ isPending: false, isSuccess: true, data: nullConfResponse });
     render(<ChatPanel collectionId="p1" />);
@@ -917,6 +926,7 @@ describe("ChatPanel", () => {
       usage: null,
       conversation_id: "conv-both-fields",
       message_id: "msg-both-fields",
+      scope_notice: null,
     });
     render(<ChatPanel collectionId="p1" />);
     await submitQuestion("pregunta de prueba");
@@ -988,6 +998,7 @@ describe("ChatPanel", () => {
       usage: null,
       conversation_id: "conv-aggregate-refusal",
       message_id: "msg-aggregate-refusal",
+      scope_notice: null,
     });
     render(<ChatPanel collectionId="p1" />);
     await submitQuestion("¿Cuál es el total de débitos del período?");
@@ -1038,7 +1049,7 @@ describe("ChatPanel", () => {
       collection_id: "p1",
       question: prompt,
       conversation_id: null,
-      scope_kind: "general",
+      selection: { kind: "general" },
     });
   });
 
@@ -1079,6 +1090,7 @@ describe("ChatPanel", () => {
         usage: null,
         conversation_id: "conv-pills",
         message_id: "msg-pills-1",
+        scope_notice: null,
       },
       {
         answer: "segunda respuesta",
@@ -1088,6 +1100,7 @@ describe("ChatPanel", () => {
         usage: null,
         conversation_id: "conv-pills",
         message_id: "msg-pills-2",
+        scope_notice: null,
       },
     ]);
     render(<ChatPanel collectionId="p1" />);
@@ -1190,11 +1203,12 @@ describe("ChatPanel", () => {
     id: "conv-resumed",
     title: "conversación retomada",
     updated_at: "2026-08-21T00:00:00Z",
-    scope_kind: "general",
-    area_id: null,
+    access_state: "ok",
+    scope: { kind: "general", entries: [] },
     turns: [
       {
         id: "turn-resumed",
+        hidden: false,
         turn_index: 0,
         question: "pregunta retomada",
         answer: "respuesta retomada",
@@ -1214,8 +1228,8 @@ describe("ChatPanel", () => {
     message_count: 1,
     project_id: null,
     scope_kind: "general",
-    area_id: null,
-    area_name: null,
+    scope_entries: [],
+    access_state: "ok",
   };
 
   it("test_prop_change_from_resume_latest_to_null_clears_history", () => {
@@ -1428,8 +1442,8 @@ describe("ChatPanel", () => {
         id: FULL_RESPONSE.conversation_id as string,
         title: "conversación ya fijada",
         updated_at: "2026-08-20T00:00:00Z",
-        scope_kind: "general",
-        area_id: null,
+        access_state: "ok",
+        scope: { kind: "general", entries: [] },
         turns: [],
       },
       isLoading: false,
@@ -1556,8 +1570,11 @@ describe("ChatPanel", () => {
         id: "conv-1",
         title: "Consulta de área",
         updated_at: "2026-08-20T00:00:00Z",
-        scope_kind: "area",
-        area_id: "a-1",
+        access_state: "ok",
+        scope: {
+          kind: "selection",
+          entries: [{ area_id: "a-1", area_name: "Tecnología", sensitivities: null, available: true }],
+        },
         turns: [],
       },
       isLoading: false,
@@ -1567,7 +1584,7 @@ describe("ChatPanel", () => {
     await submitQuestion("¿y en el siguiente turno?");
 
     expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "area", area_id: "a-1" })
+      expect.objectContaining({ selection: { kind: "selection", entries: [{ areaId: "a-1", sensitivities: "all" }] } })
     );
   });
 
@@ -1579,8 +1596,8 @@ describe("ChatPanel", () => {
         id: "conv-2",
         title: "Consulta general",
         updated_at: "2026-08-20T00:00:00Z",
-        scope_kind: "general",
-        area_id: null,
+        access_state: "ok",
+        scope: { kind: "general", entries: [] },
         turns: [],
       },
       isLoading: false,
@@ -1590,7 +1607,7 @@ describe("ChatPanel", () => {
     await submitQuestion("¿y en el siguiente turno?");
 
     expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "general" })
+      expect.objectContaining({ selection: { kind: "general" } })
     );
     const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
     expect(callArgs).not.toHaveProperty("area_id");
@@ -1617,8 +1634,11 @@ describe("ChatPanel", () => {
         id: "conv-cold-cache",
         title: "Consulta de área",
         updated_at: "2026-08-20T00:00:00Z",
-        scope_kind: "area",
-        area_id: "a-9",
+        access_state: "ok",
+        scope: {
+          kind: "selection",
+          entries: [{ area_id: "a-9", area_name: "Área nueve", sensitivities: null, available: true }],
+        },
         turns: [],
       },
       isLoading: false,
@@ -1628,7 +1648,7 @@ describe("ChatPanel", () => {
     await submitQuestion("¿y ahora?");
 
     expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "area", area_id: "a-9" })
+      expect.objectContaining({ selection: { kind: "selection", entries: [{ areaId: "a-9", sensitivities: "all" }] } })
     );
   });
 
@@ -1641,8 +1661,8 @@ describe("ChatPanel", () => {
         id: "conv-cold-cache-general",
         title: "Consulta general",
         updated_at: "2026-08-20T00:00:00Z",
-        scope_kind: "general",
-        area_id: null,
+        access_state: "ok",
+        scope: { kind: "general", entries: [] },
         turns: [],
       },
       isLoading: false,
@@ -1652,7 +1672,7 @@ describe("ChatPanel", () => {
     await submitQuestion("¿y ahora?");
 
     expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "general" })
+      expect.objectContaining({ selection: { kind: "general" } })
     );
     const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
     expect(callArgs).not.toHaveProperty("area_id");
@@ -1693,9 +1713,9 @@ describe("ChatPanel", () => {
         updated_at: "2026-08-21T00:00:00Z",
         message_count: 1,
         project_id: null,
-        scope_kind: "area",
-        area_id: "a-2",
-        area_name: "Marketing",
+        scope_kind: "selection",
+        scope_entries: [{ area_id: "a-2", area_name: "Marketing", sensitivities: null }],
+        access_state: "ok",
       },
       isLoading: false,
     });
@@ -1705,7 +1725,7 @@ describe("ChatPanel", () => {
     await submitQuestion("¿seguimos con esto?");
 
     expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "area", area_id: "a-2" })
+      expect.objectContaining({ selection: { kind: "selection", entries: [{ areaId: "a-2", sensitivities: "all" }] } })
     );
   });
 
@@ -1720,8 +1740,8 @@ describe("ChatPanel", () => {
         message_count: 1,
         project_id: null,
         scope_kind: "general",
-        area_id: null,
-        area_name: null,
+        scope_entries: [],
+        access_state: "ok",
       },
       isLoading: false,
     });
@@ -1730,7 +1750,7 @@ describe("ChatPanel", () => {
     await submitQuestion("¿seguimos con esto?");
 
     expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "general" })
+      expect.objectContaining({ selection: { kind: "general" } })
     );
     const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
     expect(callArgs).not.toHaveProperty("area_id");
@@ -2011,11 +2031,12 @@ const PINNED_CONVERSATION: ConversationDetail = {
   id: "conv-pin",
   title: "conversación fijada",
   updated_at: "2026-10-01T00:00:00Z",
-  scope_kind: "general",
-  area_id: null,
+  access_state: "ok",
+  scope: { kind: "general", entries: [] },
   turns: [
     {
       id: "turn-a",
+      hidden: false,
       turn_index: 0,
       question: "pregunta fijada uno",
       answer: "respuesta larga uno",
@@ -2027,6 +2048,7 @@ const PINNED_CONVERSATION: ConversationDetail = {
     },
     {
       id: "turn-b",
+      hidden: false,
       turn_index: 1,
       question: "pregunta fijada dos",
       answer: "respuesta larga dos",

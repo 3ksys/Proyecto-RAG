@@ -162,11 +162,11 @@ export function AppSidebar({
           )}
           {showConversations &&
             conversations.map((conversation) => (
-              // B2 CLOSED THE GAP declared here previously (PR6-C): the contract now
-              // carries `scope_kind`/`area_id`/`area_name` on both sides of the wire
-              // (`sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve`,
-              // `chat-query` spec), so the row forwards them straight through —
-              // never derived from `claims.area_access` or from `project_id`.
+              // The contract carries the row's own scope axis — `scope_kind` +
+              // `scope_entries` with area names resolved server-side — and its
+              // `access_state` (`sidebar-area-label-se-lee-de-la-fila-y-general-no-se-
+              // resuelve`, `chat-query` spec), so the row forwards them straight
+              // through — never derived from `claims.area_access` or `project_id`.
               <ConversationListItemClient
                 key={conversation.id}
                 id={conversation.id}
@@ -174,7 +174,8 @@ export function AppSidebar({
                 isSelected={conversation.id === activeConversationId}
                 projectId={conversation.project_id}
                 scopeKind={conversation.scope_kind}
-                areaName={conversation.area_name}
+                scopeEntries={conversation.scope_entries}
+                accessState={conversation.access_state}
               />
             ))}
         </div>

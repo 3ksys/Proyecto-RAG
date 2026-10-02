@@ -83,7 +83,15 @@ import { EmptyQueryState } from "@/components/molecules/EmptyQueryState";
 import { SourcesDrawer } from "@/components/organisms/SourcesDrawer";
 import { AnswerFeedbackControls } from "@/components/molecules/AnswerFeedbackControls";
 import { deriveQueryPhase } from "@/lib/chat/queryPhase";
-import type { ConversationTurn, QueryResponse, QuerySource, QueryUsage } from "@/types/api";
+import type {
+  ConversationTurn,
+  QueryResponse,
+  QuerySource,
+  QueryUsage,
+  ScopeKind,
+  VisibleConversationTurn,
+} from "@/types/api";
+import { fromEntryScope, fromPersistedScope, type QuerySelection } from "@/lib/chat/querySelection";
 import type { ChatScope } from "@/lib/chat/scopeSelection";
 
 /**
@@ -94,6 +102,9 @@ import type { ChatScope } from "@/lib/chat/scopeSelection";
  * this panel knows no route shapes.
  */
 export interface ChatScopeControlState {
+  /** The scope the next question carries, as the multi-area model (D12). */
+  selection: QuerySelection;
+  /** Legacy single-area view of `selection` for the single-select control (B4b retires it). */
   scope: ChatScope;
   isPending: boolean;
   /** An active conversation is attached (resumed, routed, or adopted from a reply). */
@@ -349,7 +360,17 @@ interface ChatMessage {
   response: ChatMessageResponse;
 }
 
-function turnToChatMessage(turn: ConversationTurn): ChatMessage {
+/**
+ * consulta-multi-area-coleccion: `ConversationTurn` is now a union on `hidden`, and a
+ * hidden marker carries no content to map. BRIDGE until unit 4.10 (B4b) renders the
+ * access notice IN PLACE of each hidden turn: for now they are left out of the
+ * transcript rather than rendered as an empty turn.
+ */
+function isVisibleTurn(turn: ConversationTurn): turn is VisibleConversationTurn {
+  return turn.hidden === false;
+}
+
+function turnToChatMessage(turn: VisibleConversationTurn): ChatMessage {
   return {
     id: turn.id,
     question: turn.question,
@@ -664,21 +685,33 @@ export function ChatPanel({
   //     (`isHistoryLoading` below), so sourcing the scope from it means the
   //     composer is disabled for exactly as long as the scope is unknown —
   //     the window does not narrow, it closes.
-  const resolvedConversationRow: { scope_kind: "general" | "area"; area_id: string | null } | undefined =
-    shouldResumeLatest
-      ? latestConversationQuery.data ?? undefined
-      : turnsQuery.data ?? undefined;
+  //
+  // consulta-multi-area-coleccion: the persisted scope is General or an ordered
+  // selection of area entries — a listing row carries it as `scope_kind` +
+  // `scope_entries`, the detail as `scope` — and both are read into ONE
+  // `QuerySelection`. A follow-up no longer SENDS it (`useQueryKnowledge` drops the
+  // scope whenever `conversation_id` is set; the server re-authorizes the persisted
+  // one), but it is still what the "Área de consulta" control shows.
+  const latestRow = latestConversationQuery.data;
+  const resolvedPersistedScope:
+    | { kind: ScopeKind; entries: ReadonlyArray<{ area_id: string; sensitivities: string[] | null }> }
+    | undefined = shouldResumeLatest
+    ? latestRow
+      ? { kind: latestRow.scope_kind, entries: latestRow.scope_entries }
+      : undefined
+    : turnsQuery.data
+      ? { kind: turnsQuery.data.scope.kind, entries: turnsQuery.data.scope.entries }
+      : undefined;
   const isDetachedNewConversation = conversationId === null;
-  const effectiveScopeKind: "area" | "general" = isDetachedNewConversation
-    ? scopeKind
-    : resolvedConversationRow?.scope_kind === "area"
-      ? "area"
-      : "general";
-  const effectiveAreaId: string | null = isDetachedNewConversation
-    ? areaId
-    : effectiveScopeKind === "area"
-      ? (resolvedConversationRow?.area_id ?? null)
-      : null;
+  const effectiveSelection: QuerySelection = isDetachedNewConversation
+    ? fromEntryScope(
+        scopeKind === "area" && areaId
+          ? { scopeKind: "area", areaId }
+          : { scopeKind: "general", areaId: null }
+      )
+    : resolvedPersistedScope
+      ? fromPersistedScope(resolvedPersistedScope.kind, resolvedPersistedScope.entries)
+      : { kind: "general" };
   // nueva-consulta-en-proyecto-personal — gated the same way as scope/area
   // above: only a brand-new, detached conversation may carry a grouping
   // intent. A resumed or explicitly-routed conversation was already grouped
@@ -721,7 +754,7 @@ export function ChatPanel({
   const isConversationScopeUnresolved =
     activeConversationId !== null &&
     activeConversationId !== conversationCreatedHereRef.current &&
-    resolvedConversationRow === undefined;
+    resolvedPersistedScope === undefined;
 
   // Seed/replace the visible history from the server (conversation-turns-load-from-
   // server-on-mount). No active conversation -> empty transcript (covers both the
@@ -734,7 +767,7 @@ export function ChatPanel({
       return;
     }
     if (turnsQuery.data) {
-      setHistory(turnsQuery.data.turns.map(turnToChatMessage));
+      setHistory(turnsQuery.data.turns.filter(isVisibleTurn).map(turnToChatMessage));
     }
   }, [activeConversationId, turnsQuery.data]);
 
@@ -853,17 +886,11 @@ export function ChatPanel({
       collection_id: collectionId,
       question,
       conversation_id: activeConversationId,
-      // EFFECTIVE, not the raw prop — see `effectiveScopeKind`/`effectiveAreaId`
-      // above. A brand-new detached conversation uses the preselected props; an
-      // existing one (resumed or explicitly routed) uses ITS OWN persisted
-      // scope, so a follow-up question never silently drifts to a different
-      // scope than the conversation it is appended to.
-      scope_kind: effectiveScopeKind,
-      // Mirrors useQueryKnowledge's own "area_id travels iff scope is area"
-      // contract at the call site too — not load-bearing (the hook already
-      // enforces it), but it keeps this panel from ever declaring an area_id
-      // the scope_kind it sends does not name.
-      ...(effectiveScopeKind === "area" ? { area_id: effectiveAreaId } : {}),
+      // EFFECTIVE, not the raw prop — see `effectiveSelection` above. A brand-new
+      // detached conversation uses the preselected entry; an existing one passes
+      // ITS OWN persisted scope, which `useQueryKnowledge` never puts in a
+      // follow-up's body (the server reads the persisted one).
+      selection: effectiveSelection,
       // nueva-consulta-en-proyecto-personal — omitted entirely (not sent as
       // `null`) when there is no project to group into, so every pre-existing
       // exact-shape assertion on this call (no bar activated) is untouched.
@@ -895,9 +922,14 @@ export function ChatPanel({
   // The scope the next question carries — the SAME values `handleSubmit` sends — so the
   // selector can never show one scope while the query travels with another.
   const scopeControlState: ChatScopeControlState = {
+    selection: effectiveSelection,
+    // BRIDGE until B4b (4.7/4.8) moves `ChatScopeBar` to `AreaFolderScopeSelector`:
+    // the single-select control still reads a `ChatScope`, so it shows the FIRST
+    // entry's area. Exact for General and for one whole area; a multi-entry scope
+    // reads as its first area until then.
     scope:
-      effectiveScopeKind === "area" && effectiveAreaId
-        ? { scopeKind: "area", areaId: effectiveAreaId }
+      effectiveSelection.kind === "selection" && effectiveSelection.entries[0]
+        ? { scopeKind: "area", areaId: effectiveSelection.entries[0].areaId }
         : { scopeKind: "general", areaId: null },
     isPending,
     hasConversation: activeConversationId !== null,

@@ -200,8 +200,8 @@ describe("AppSidebarClient", () => {
         message_count: 1,
         project_id: null,
         scope_kind: "general",
-        area_id: null,
-        area_name: null,
+        scope_entries: [],
+        access_state: "ok",
       },
     ];
     mockConversations({ data: conversations, isLoading: false });
@@ -238,8 +238,8 @@ describe("AppSidebarClient", () => {
           message_count: 2,
           project_id: null,
           scope_kind: "general",
-          area_id: null,
-          area_name: null,
+          scope_entries: [],
+          access_state: "ok",
         },
       ];
       mockConversations({ data: conversations, isLoading: false });
@@ -291,8 +291,8 @@ describe("AppSidebarClient", () => {
           message_count: 1,
           project_id: null,
           scope_kind: "general",
-          area_id: null,
-          area_name: null,
+          scope_entries: [],
+          access_state: "ok",
         },
       ],
       isLoading: false,
@@ -372,8 +372,8 @@ describe("AppSidebarClient", () => {
         message_count: 1,
         project_id: null,
         scope_kind: "general",
-        area_id: null,
-        area_name: null,
+        scope_entries: [],
+        access_state: "ok",
       },
       {
         id: "c-2",
@@ -382,8 +382,8 @@ describe("AppSidebarClient", () => {
         message_count: 3,
         project_id: null,
         scope_kind: "general",
-        area_id: null,
-        area_name: null,
+        scope_entries: [],
+        access_state: "ok",
       },
     ];
     mockConversations({ data: conversations, isLoading: false });

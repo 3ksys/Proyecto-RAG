@@ -24,6 +24,9 @@ import {
   conversationDetail,
   conversationTurnAnswered,
   conversationTurnNullAnswer,
+  conversationTurnHidden,
+  conversationSelection,
+  queryReqSelection,
   syncStatuses,
   sourceSummarySynced,
   googleDriveConfigWithFileIdentity,
@@ -161,8 +164,8 @@ describe("types/api.ts — fixture runtime checks (task 0.4)", () => {
     expect(conversation.title).toBe("First conversation");
     expect(conversation.message_count).toBe(2);
 
-    // ConversationDetail carries turns[].
-    expect(conversationDetail.turns).toHaveLength(2);
+    // ConversationDetail carries turns[] — two visible and the hidden marker.
+    expect(conversationDetail.turns).toHaveLength(3);
 
     // ConversationTurn: answer is nullable, both confidence fields present.
     expect(conversationTurnAnswered.answer).toBe("A chord is a set of notes.");
@@ -205,6 +208,34 @@ describe("Conversation — the personal grouper travels in the row", () => {
     // nothing", which is the state UC-P3 decides on.
     expect("project_id" in conversationUngrouped).toBe(true);
     expect(conversationUngrouped.project_id).toBeNull();
+  });
+});
+
+describe("consulta-multi-area-coleccion — the fixtures carry the new scope contract", () => {
+  // Runtime halves of the `@ts-expect-error` fixtures in api.test-types.ts: tsc
+  // erases, so only an executed check proves the FIXTURES moved to the new shape.
+  it("a General row carries an explicit empty scope_entries, not an absent key", () => {
+    expect("scope_entries" in conversation).toBe(true);
+    expect(conversation.scope_entries).toEqual([]);
+    expect("area_id" in conversation).toBe(false);
+  });
+
+  it("a selection request names areas and sensitivities, never a collection id", () => {
+    expect(queryReqSelection.scope_kind).toBe("selection");
+    expect(JSON.stringify(queryReqSelection)).not.toContain("collection");
+    expect(conversationSelection.scope_entries.map((e) => e.area_name)).toEqual([
+      "Tecnología",
+      "Marketing",
+    ]);
+  });
+
+  it("the hidden-turn marker keeps its place and carries no content", () => {
+    expect(conversationTurnHidden.hidden).toBe(true);
+    expect(conversationTurnHidden.turn_index).toBe(2);
+    expect(conversationTurnHidden.question).toBeNull();
+    expect(conversationTurnHidden.answer).toBeNull();
+    expect(conversationTurnHidden.sources).toBeNull();
+    expect(conversationDetail.turns.map((t) => t.hidden)).toEqual([false, false, true]);
   });
 });
 

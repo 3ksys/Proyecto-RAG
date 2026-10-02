@@ -41,7 +41,18 @@
     "scope": {
       "label": "Query area:",
       "all": "All",
-      "unavailable": "Area unavailable"
+      "unavailable": "Area unavailable",
+      "none": "No area",
+      "emptySelection": "Choose at least one area",
+      "entryUnavailable": "(unavailable)",
+      "folders": {
+        "publico_interno": "Internal public",
+        "restringido": "Restricted",
+        "confidencial": "Confidential"
+      }
+    },
+    "history": {
+      "blockedMarker": "(Conversation unavailable)"
     }
   },
   "sources": {

@@ -33,6 +33,7 @@ vi.mock("@/lib/api/client", () => ({
 import { apiClient } from "@/lib/api/client";
 import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
 import type { QueryResponse } from "@/types/api";
+import type { QuerySelection } from "@/lib/chat/querySelection";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -56,6 +57,7 @@ const MOCK_RESPONSE: QueryResponse = {
   usage: null,
   conversation_id: "conv-1",
   message_id: "msg-1",
+  scope_notice: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -294,8 +296,9 @@ describe("useQueryKnowledge", () => {
       "/query",
       {
         method: "POST",
+        // consulta-multi-area-coleccion: a follow-up carries NO scope — the server
+        // reads and re-authorizes the persisted one (D3).
         body: JSON.stringify({
-          scope_kind: "general",
           question: "¿y después?",
           top_k: 10,
           conversation_id: "conv-1",
@@ -447,23 +450,20 @@ describe("useQueryKnowledge", () => {
   });
 
   // -------------------------------------------------------------------------
-  // RELI-001 — line 183's `resolvedScopeKind === "area" ? { area_id } : {}`
-  // is the ONLY place in the frontend that builds `/query`'s body, and until
-  // now nothing exercised it with `scope_kind: "area"` against the REAL
-  // `mutationFn` (every component test mocks this hook entirely). These two
-  // are a deliberate PAIR, same shape as the "general" pair above (`test_
-  // query_body_declares_general_scope_explicitly` / `test_query_body_does_
-  // not_carry_a_scalar_collection_id`): one asserts what an Area query DOES
-  // send, the other asserts what a General query does NOT send even when the
-  // caller (incorrectly) also passes an `area_id`. Together they kill both
-  // directions of the line-183 mutation this unit's correction brief names:
-  // inverting the condition to `!== "area"` fails the first (an Area body
-  // would lose `area_id`) and fails the second (a General body would gain
-  // one); deleting the ternary and always sending `area_id` fails the second
-  // alone.
+  // consulta-multi-area-coleccion (D2) — `mutationFn` is the ONLY place in the
+  // frontend that builds `/query`'s body, and every component test mocks this hook
+  // entirely, so these run the REAL `mutationFn`. A deliberate PAIR again: one
+  // asserts what a selection DOES send, the other what a General query does NOT
+  // send even when the caller (incorrectly) also passes entries. Replaces the
+  // RELI-001 pair over the retired `scope_kind: "area"` + `area_id`.
   // -------------------------------------------------------------------------
 
-  it("test_query_body_sends_area_id_when_scope_kind_is_area", async () => {
+  function bodyOfFirstCall(): Record<string, unknown> {
+    const [, init] = vi.mocked(apiClient).mock.calls[0] as [string, RequestInit, number];
+    return JSON.parse(init.body as string);
+  }
+
+  it("test_query_body_sends_the_selection_as_area_entries", async () => {
     vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
 
     const { result } = renderHook(() => useQueryKnowledge(), {
@@ -473,22 +473,30 @@ describe("useQueryKnowledge", () => {
     await act(async () => {
       result.current.mutate({
         collection_id: "p1",
-        question: "¿qué cubre esta área?",
+        question: "¿qué cubre esta selección?",
         conversation_id: null,
-        scope_kind: "area",
-        area_id: "area-1",
+        selection: {
+          kind: "selection",
+          entries: [
+            { areaId: "a-1", sensitivities: "all" },
+            { areaId: "a-2", sensitivities: ["restringido", "confidencial"] },
+          ],
+        },
       });
     });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-    const [, init] = vi.mocked(apiClient).mock.calls[0] as [string, RequestInit, number];
-    const body = JSON.parse(init.body as string);
-    expect(body.scope_kind).toBe("area");
-    expect(body.area_id).toBe("area-1");
+    const body = bodyOfFirstCall();
+    expect(body.scope_kind).toBe("selection");
+    expect(body.entries).toEqual([
+      { area_id: "a-1", sensitivities: null },
+      { area_id: "a-2", sensitivities: ["restringido", "confidencial"] },
+    ]);
+    expect(JSON.stringify(body)).not.toMatch(/collection/);
   });
 
-  it("test_query_body_omits_area_id_for_general_scope_even_if_the_caller_passed_one", async () => {
+  it("test_query_body_omits_entries_for_general_scope_even_if_the_caller_passed_them", async () => {
     vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
 
     const { result } = renderHook(() => useQueryKnowledge(), {
@@ -500,19 +508,62 @@ describe("useQueryKnowledge", () => {
         collection_id: "p1",
         question: "q",
         conversation_id: null,
-        scope_kind: "general",
-        // A caller bug per QueryInput.area_id's own docstring — the hook must
-        // not let it leak into the request body regardless.
-        area_id: "area-should-not-travel",
+        // A caller bug the type forbids — the hook must not let it leak regardless.
+        selection: {
+          kind: "general",
+          entries: [{ areaId: "a-1", sensitivities: "all" }],
+        } as unknown as QuerySelection,
       });
     });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-    const [, init] = vi.mocked(apiClient).mock.calls[0] as [string, RequestInit, number];
-    const body = JSON.parse(init.body as string);
+    const body = bodyOfFirstCall();
     expect(body.scope_kind).toBe("general");
-    expect(body).not.toHaveProperty("area_id");
+    expect(body).not.toHaveProperty("entries");
+  });
+
+  it("test_follow_up_body_carries_no_scope", async () => {
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      result.current.mutate({
+        collection_id: "p1",
+        question: "¿y después?",
+        conversation_id: "c-1",
+        // Present in the mutation INPUT, and still never in the body.
+        selection: {
+          kind: "selection",
+          entries: [{ areaId: "a-1", sensitivities: "all" }],
+        },
+      });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(Object.keys(bodyOfFirstCall()).sort()).toEqual(["conversation_id", "question", "top_k"]);
+  });
+
+  it("test_an_empty_selection_never_emits_a_request", async () => {
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      result.current.mutate({
+        collection_id: "p1",
+        question: "q",
+        conversation_id: null,
+        selection: { kind: "selection", entries: [] },
+      });
+    });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(apiClient).not.toHaveBeenCalled();
   });
 
   it("test_no_component_imports_api_client_directly", async () => {

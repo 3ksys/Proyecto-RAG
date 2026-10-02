@@ -85,8 +85,8 @@ describe("AppSidebar", () => {
             message_count: 2,
             project_id: null,
             scope_kind: "general",
-            area_id: null,
-            area_name: null,
+            scope_entries: [],
+            access_state: "ok",
           },
         ]}
       />
@@ -110,9 +110,9 @@ describe("AppSidebar", () => {
             updated_at: "2026-08-20T00:00:00Z",
             message_count: 2,
             project_id: null,
-            scope_kind: "area",
-            area_id: "area-tec",
-            area_name: "Tecnología",
+            scope_kind: "selection",
+            scope_entries: [{ area_id: "area-tec", area_name: "Tecnología", sensitivities: null }],
+            access_state: "ok",
           },
           {
             id: "c-general",
@@ -121,8 +121,8 @@ describe("AppSidebar", () => {
             message_count: 1,
             project_id: null,
             scope_kind: "general",
-            area_id: null,
-            area_name: null,
+            scope_entries: [],
+            access_state: "ok",
           },
         ]}
       />
