@@ -520,7 +520,8 @@ DEFAULT `'general'`— y `area_id`, atadas por `conversations_scope_shape` y con
 - **GIVEN** las migraciones aplicadas y el guard `LEGAL_KINDS`
 - **WHEN** se compara el CHECK de `scope_kind` con `LEGAL_KINDS`
 - **THEN** los dos son exactamente `{'general', 'selection'}` y el DEFAULT es `'general'`
-- _Verificación pytest:_ `test_conversation_scope` (unit, contra el texto de la migración nueva) —
+- _Verificación pytest:_ `test_the_legal_shapes_are_exactly_the_ones_the_database_check_allows`
+  (`tests/unit/test_conversation_scope.py`, contra el texto de la migración nueva) —
   test EXISTENTE, **modificado**; mata al mutante que agrega o quita un kind en un solo lado
 
 #### Scenario: una conversación creada sin declarar scope nace General

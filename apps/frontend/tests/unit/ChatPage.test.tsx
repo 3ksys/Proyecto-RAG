@@ -29,7 +29,7 @@
 import { readFileSync, existsSync } from "fs";
 import { resolve } from "path";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render as rtlRender, screen, waitFor, within } from "@testing-library/react";
+import { act, render as rtlRender, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
 import { ROOT } from "@/tests/unit/helpers/tsxScan";
@@ -1237,6 +1237,79 @@ describe("chat routes — Área de consulta selector (consulta-multi-area-colecc
         attach_project_id: "p-9",
       })
     );
+  });
+
+  // Scenario: la consulta de la barra no lleva el proyecto en su alcance (personal-projects)
+  //
+  // Two halves, because the project id has two places it could leak from. The page's
+  // `mutate` variables carry `attach_project_id` ON PURPOSE (the grouping PUT reads it
+  // back), so asserting on them alone could not tell "kept client-side" from "sent".
+  // The second half therefore runs the REAL `useQueryKnowledge` on exactly the
+  // variables the bar flow emitted, and reads the bytes `fetch` received for
+  // `POST /query`. A body that gained a project id — under any key — fails here.
+  it("test_project_bar_query_carries_no_project_in_its_scope", async () => {
+    // The URL the project detail's new-query bar navigates to.
+    searchParams = new URLSearchParams("new=1&attach_project_id=p-9");
+    const mutate = vi.fn();
+    mockQueryKnowledge({ mutate });
+    render(<ChatPage />);
+
+    await toggleOption("Tecnología");
+    await submitQuestion("¿qué cubre tecnología?");
+    expect(mutate).toHaveBeenCalledTimes(1);
+    const [variables] = mutate.mock.calls[0] as [QueryInput];
+    // The scope is the draft's selection only: nothing project-shaped inside it.
+    expect(variables.selection).toEqual({
+      kind: "selection",
+      entries: [{ areaId: "a-1", sensitivities: "all" }],
+    });
+    // Non-vacuity of the second half: the id IS present client-side, so its absence
+    // from the body below is a real filtering, not a value that was never there.
+    expect(variables.attach_project_id).toBe("p-9");
+
+    const actualHook = await vi.importActual<typeof import("@/lib/api/useQueryKnowledge")>(
+      "@/lib/api/useQueryKnowledge"
+    );
+    const actualQuery = await vi.importActual<typeof import("@tanstack/react-query")>(
+      "@tanstack/react-query"
+    );
+    const client = new actualQuery.QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ conversation_id: "conv-bar" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    try {
+      const { result } = renderHook(() => actualHook.useQueryKnowledge(), {
+        wrapper: ({ children }: { children: React.ReactNode }) => (
+          <actualQuery.QueryClientProvider client={client}>{children}</actualQuery.QueryClientProvider>
+        ),
+      });
+      act(() => {
+        result.current.mutate(variables);
+      });
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+
+      const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+      expect(url).toMatch(/\/query$/);
+      const raw = String(init.body);
+      expect(JSON.parse(raw)).toEqual({
+        scope_kind: "selection",
+        entries: [{ area_id: "a-1", sensitivities: null }],
+        question: "¿qué cubre tecnología?",
+        top_k: 10,
+        conversation_id: null,
+      });
+      // Belt and braces against a renamed key: neither id appears anywhere in the bytes.
+      expect(raw).not.toContain("p-9");
+      expect(raw).not.toContain("proj-test");
+      expect(raw).not.toMatch(/project|collection/);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   // Scenario: la URL de una tarjeta no cambia al sumar áreas (frontend-home)

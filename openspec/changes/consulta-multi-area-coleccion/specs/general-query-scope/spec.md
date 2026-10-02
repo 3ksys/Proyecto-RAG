@@ -116,10 +116,11 @@ PR6a, y solo lo verificaba del lado del servidor.)
 - **AND** no lista las 7 restantes
 - _Verificación pytest:_ `test_an_area_without_any_granted_sensitivity_is_absent_from_the_map`
   (`tests/unit/services/test_access_resolution.py`) — el mapa disperso que viaja en `area_access`
-- _Verificación vitest:_ `test_area_selector_lists_todas_plus_granted_areas_only`
-  (`AreaScopeSelector.test.tsx`) — **a crear**. No es vacuo como lo era antes: su fixture pasa un
-  `area_access` de 2 áreas junto a un catálogo de organización de 9 disponible para el test, y
-  falla con una implementación que liste el catálogo en vez de `area_access`.
+- _Verificación vitest:_ `test_area_selector_lists_todas_plus_granted_areas_and_enabled_folders_only`
+  (`AreaFolderScopeSelector.test.tsx`). No es vacuo como lo era antes: su fixture pasa un
+  `area_access` de 2 áreas junto a un catálogo de organización de 9 mockeado en `useAreas`, y
+  falla con una implementación que liste el catálogo en vez de `area_access` (asserta la lista
+  exacta, la ausencia de `Finanzas` y que `useAreas` no se llama).
 
 #### Scenario: el selector no ofrece carpetas que el Nivel no habilita
 

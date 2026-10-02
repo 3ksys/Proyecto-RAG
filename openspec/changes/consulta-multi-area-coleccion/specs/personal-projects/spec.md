@@ -56,7 +56,8 @@ exactamente sus dos valores, `area` y `general`."*)
 - GIVEN la usuaria activó la barra, sumó `Tecnología` en el selector y escribió una pregunta
 - WHEN se emite el `POST /query`
 - THEN el body lleva la selección `[Tecnología:toda]` y ningún `project_id` ni identificador de proyecto
-- _Verificación vitest:_ `test_project_bar_query_carries_no_project_in_its_scope` (`ChatPage.test.tsx`) — **a crear**
+- _Verificación vitest:_ `test_project_bar_query_carries_no_project_in_its_scope` (`ChatPage.test.tsx`) — corre el
+  `useQueryKnowledge` real sobre las variables que emitió la barra y asserta los bytes del `POST /query`
 
 #### Scenario: activar la barra dos veces sobre la misma URL inicia dos chats distintos
 

@@ -166,10 +166,10 @@ confirmar que el reemplazo matcheó (OK/MISS), distinguir exit 1 (fallo real) de
 
 ## Gates (una vez; verbatim de `.gitlab/ci/lint.yml` y `test.yml`; nunca dos suites pesadas a la vez)
 
-- [ ] G1 `cd apps/backend` → `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src`, `uv run lint-imports`; `cd apps/frontend` → `npm run lint`, `npm run typecheck`, `npm run typecheck:e2e`. (Antes de BM.)
-- [ ] G2 Backend: `docker version`; `KB_REQUIRE_INTEGRATION=1`; `uv run pytest -v -m "not memory" --no-cov` partido por lista ordenada de archivos (cada tramo < 10 min, exit leído sin pipe, 0 skips); luego aislado `uv run pytest -v -o addopts="" -m memory`.
-- [ ] G3 Frontend: `npm run test:coverage` en background (~15 min), verificar conteo de archivos; después, `npx playwright test` (mock backend).
-- [ ] G4 `python scripts/check-spec-citations.py`; `task ci:validate`; `git diff --stat` proporcional (CRLF). Si un gate toca un archivo mutado, repetir su ronda de BM.
+- [x] G1 `cd apps/backend` → `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy src`, `uv run lint-imports`; `cd apps/frontend` → `npm run lint`, `npm run typecheck`, `npm run typecheck:e2e`. (Antes de BM.) — hecho en FINAL verify (`verify-report.md`): ruff/format (469)/mypy (210)/lint-imports (3 contratos) y lint/typecheck/typecheck:e2e en 0.
+- [x] G2 Backend: `docker version`; `KB_REQUIRE_INTEGRATION=1`; `uv run pytest -v -m "not memory" --no-cov` partido por lista ordenada de archivos (cada tramo < 10 min, exit leído sin pipe, 0 skips); luego aislado `uv run pytest -v -o addopts="" -m memory`. — hecho en FINAL verify (`verify-report.md`): 3317 passed, 1 skip preexistente permitido, 0 failed en 5 tramos; memory 16 passed; 220/220 archivos colectados.
+- [x] G3 Frontend: `npm run test:coverage` en background (~15 min), verificar conteo de archivos; después, `npx playwright test` (mock backend). — hecho en FINAL verify (`verify-report.md`): 199/199 archivos, 2095 passed, 2 skips preexistentes; coverage 93,5/88,09/93,43/95,07; playwright 30 passed en 11/11 archivos.
+- [x] G4 `python scripts/check-spec-citations.py`; `task ci:validate`; `git diff --stat` proporcional (CRLF). Si un gate toca un archivo mutado, repetir su ronda de BM. — hecho en FINAL verify (`verify-report.md`): citas rojas esperadas (17 nuevas, todas en requirements MODIFIED/REMOVED; resuelven al archivar salvo W1, re-apuntada después); `ci:validate` rojo sólo por esas mismas 17.
 
 ## C1/C2 correction (transacción única de corrección del 4R; 2 unidades)
 
