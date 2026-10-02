@@ -705,6 +705,25 @@ def test_reauthorize_two_lost_folders_count_two_not_one(rbac: RbacService) -> No
     assert result.collection_ids == (_MKT_C, _TEC_P)
 
 
+def test_reauthorize_counts_lost_folders_not_entries_that_lost_any(rbac: RbacService) -> None:
+    """ONE entry losing TWO folders counts 2: the count is folders, not entries.
+
+    ``test_reauthorize_two_lost_folders_count_two_not_one`` loses one folder in
+    each of two entries, where "folders lost" and "entries that lost any" are
+    both 2. Here ``MKT:{P,R,C}`` loses ``P`` and ``R`` (only ``C`` is granted)
+    and ``TEC:{P}`` loses nothing: folders lost = 2, entries that lost any = 1.
+    """
+    result = rbac.reauthorize_persisted_scope(
+        profile=_multi_area_member(),
+        scope=ConversationScope.selection((_folders(_MKT, _P, _R, _C), _folders(_TEC, _P))),
+    )
+
+    assert result.unavailable_folder_count == 2
+    assert result.unavailable_area_count == 0
+    assert result.collection_ids == (_MKT_C, _TEC_P)
+    assert result.is_degraded is True
+
+
 def test_reauthorize_with_nothing_available_raises_scope_revoked(rbac: RbacService) -> None:
     """No part left: the TYPED refusal, not an empty 200 that looks valid."""
     with pytest.raises(ScopeRevokedError):

@@ -165,6 +165,42 @@ def test_an_unknown_sensitivity_is_rejected() -> None:
         ScopeEntry(area_id=_TEC, sensitivities=frozenset({"secreto"}))  # type: ignore[arg-type]
 
 
+def test_a_mixed_set_with_an_unknown_sensitivity_is_rejected_not_trimmed() -> None:
+    """``{publico_interno, secreto}`` is ILLEGAL, never an entry with only ``publico_interno``.
+
+    The all-unknown case above cannot tell "reject" from "drop the unknowns":
+    dropping ``secreto`` from ``{secreto}`` leaves an empty set, which the
+    empty-entry guard rejects anyway. Only a MIXED set separates them — a
+    trimming constructor would silently narrow what the caller declared.
+    Checked at the wire too, since ``from_wire`` delegates the conversion.
+    """
+    with pytest.raises(ValidationError):
+        ScopeEntry(
+            area_id=_TEC,
+            sensitivities=frozenset({"publico_interno", "secreto"}),  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValidationError):
+        ConversationScope.from_wire(
+            kind="selection",
+            entries=[{"area_id": _TEC, "sensitivities": ["publico_interno", "secreto"]}],
+        )
+    # Positive control: the known half alone is a legal explicit entry.
+    assert ScopeEntry(area_id=_TEC, sensitivities=frozenset({P})).sensitivities == frozenset({P})
+
+
+@pytest.mark.parametrize("kind", ["area", "galaxy"])
+def test_conversation_scope_rejects_an_illegal_kind_when_built_directly(kind: str) -> None:
+    """The CONSTRUCTOR guards ``kind`` too, not only ``from_wire``.
+
+    ``from_wire`` checks ``LEGAL_KINDS`` before building, so every wire test
+    stays green if ``__post_init__`` stops checking. A direct construction —
+    the path any internal caller (the repository rehydrating a row) takes —
+    is what that guard exists for. ``"area"`` is the legacy kind (D2).
+    """
+    with pytest.raises(ValidationError):
+        ConversationScope(kind=kind, entries=(_whole(_TEC),))  # type: ignore[arg-type]
+
+
 def test_an_entry_with_a_blank_area_id_is_rejected() -> None:
     """A falsy identity is INVALID, not "absent" — an entry that names no area."""
     with pytest.raises(ValidationError):
