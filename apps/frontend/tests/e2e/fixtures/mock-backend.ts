@@ -202,13 +202,18 @@ export async function mockConversationEndpoints(
 
     // PATCH always targets the detail route (there is no bare-list PATCH) — echo the
     // edited title back in a fixed conversation payload, per
-    // e2e-mock-backend-stubs-conversation-routes.
+    // e2e-mock-backend-stubs-conversation-routes. The backend answers with the full
+    // list-row shape (ConversationSummaryOut: 8 fields), so the mock echoes the same
+    // row with only the title and updated_at changed.
     if (method === "PATCH" && isDetail) {
       const body = request.postDataJSON() as { title?: string } | null;
+      const row =
+        conversations.find((c) => c.id === conversationId) ?? conversations[0];
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
+          ...row,
           id: conversationId,
           title: body?.title ?? title,
           updated_at: new Date().toISOString(),
