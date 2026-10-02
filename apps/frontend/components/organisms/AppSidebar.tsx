@@ -35,6 +35,8 @@ import { TekiioWordmark } from "@/components/atoms/TekiioWordmark";
 import { ConversationListItemClient } from "@/components/molecules/ConversationListItemClient";
 import { SidebarPinnedProjects } from "@/components/molecules/SidebarPinnedProjects";
 import { cn } from "@/lib/utils";
+import { chatQueryDraftStore } from "@/stores/chatQueryDraftStore";
+import { GENERAL_SCOPE } from "@/lib/chat/scopeSelection";
 import type { Conversation, PersonalProject } from "@/types/api";
 
 interface AppSidebarProps {
@@ -123,8 +125,12 @@ export function AppSidebar({
     >
       <HomeWordmark />
 
+      {/* consulta-multi-area-coleccion D13: the reset hangs off the INTENT. On
+          `/chat?new=1` this `<Link>` changes no route, so its click starts the new
+          draft (back to `Todas`) — the "Nueva consulta" defect reported twice. */}
       <Link
         href="/chat?new=1"
+        onClick={() => chatQueryDraftStore.getState().startNewQuery(GENERAL_SCOPE)}
         className="mx-2 flex min-h-12 items-center gap-3 rounded-md px-4 py-2.5 text-label-lg text-foreground hover:bg-accent/10"
       >
         <Plus className="h-5 w-5" aria-hidden="true" />

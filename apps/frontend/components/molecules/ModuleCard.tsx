@@ -70,6 +70,12 @@ interface ModuleCardProps {
   /** Rendered next to `label` when present — "Tu área", on the subject's own área. */
   badge?: string;
   variant?: "general" | "area";
+  /**
+   * Runs on activation, before the navigation. The home cards start a new query draft
+   * here (consulta-multi-area-coleccion D13): a `<Link>` to the URL already on screen
+   * changes no route, so the click is the only signal of the intent.
+   */
+  onClick?: () => void;
 }
 
 export function ModuleCard({
@@ -80,11 +86,13 @@ export function ModuleCard({
   className,
   badge,
   variant = "area",
+  onClick,
 }: ModuleCardProps) {
   const isGeneral = variant === "general";
   return (
     <Link
       href={href}
+      onClick={onClick}
       className={cn(
         "flex items-center rounded-xl pl-5 pr-8 transition-shadow",
         isGeneral

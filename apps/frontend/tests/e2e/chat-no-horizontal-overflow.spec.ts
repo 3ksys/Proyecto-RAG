@@ -62,14 +62,15 @@ test.describe("chat has no horizontal overflow", () => {
           message_count: 1,
           project_id: null,
           scope_kind: "general",
-          area_id: null,
-          area_name: null,
+          scope_entries: [],
+          access_state: "ok",
         },
       ],
       title: "Conversación con nombres largos",
       turns: [
         {
           id: "turn-1",
+          hidden: false as const,
           turn_index: 0,
           question: "Cómo conecto NetSuite",
           answer: ANSWER,

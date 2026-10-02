@@ -32,6 +32,7 @@ const LONG_PARAGRAPH =
 
 const TURNS = Array.from({ length: 4 }, (_, index) => ({
   id: `turn-${index + 1}`,
+  hidden: false as const,
   turn_index: index,
   question: `Pregunta fijable numero ${index + 1}`,
   answer: `Respuesta ${index + 1}. ${LONG_PARAGRAPH.repeat(30)}`,
@@ -109,8 +110,8 @@ test.describe("chat pinned question", () => {
           message_count: TURNS.length,
           project_id: null,
           scope_kind: "general",
-          area_id: null,
-          area_name: null,
+          scope_entries: [],
+          access_state: "ok",
         },
       ],
       title: "Conversación fijable",

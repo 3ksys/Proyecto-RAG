@@ -82,6 +82,12 @@ import { Spinner } from "@/components/atoms/Spinner";
 import { EmptyQueryState } from "@/components/molecules/EmptyQueryState";
 import { SourcesDrawer } from "@/components/organisms/SourcesDrawer";
 import { AnswerFeedbackControls } from "@/components/molecules/AnswerFeedbackControls";
+import {
+  AccessUnavailableNotice,
+  NoAvailableScopeMessage,
+  ScopeDegradedNotice,
+} from "@/components/molecules/ChatAccessNotices";
+import { chatQueryDraftStore } from "@/stores/chatQueryDraftStore";
 import { deriveQueryPhase } from "@/lib/chat/queryPhase";
 import type {
   ConversationTurn,
@@ -89,23 +95,37 @@ import type {
   QuerySource,
   QueryUsage,
   ScopeKind,
+  ScopeNotice,
   VisibleConversationTurn,
 } from "@/types/api";
-import { fromEntryScope, fromPersistedScope, type QuerySelection } from "@/lib/chat/querySelection";
-import type { ChatScope } from "@/lib/chat/scopeSelection";
+import {
+  GENERAL_SELECTION,
+  fromPersistedScope,
+  isSelectionSendable,
+  type QuerySelection,
+} from "@/lib/chat/querySelection";
 
 /**
  * What the chat routes' "Área de consulta" control needs from the panel (rebrand-tekiio-ui
- * B7): the scope the NEXT question will actually carry — the URL's for a detached new
- * chat, the persisted row's for an existing conversation — and whether it may change.
- * The panel exposes state only; the page owns the control and the navigation, because
- * this panel knows no route shapes.
+ * B7, consulta-multi-area-coleccion D12): the scope of the conversation on screen — the
+ * draft's for a new query, the persisted one for an existing conversation — and whether
+ * it may change. The panel exposes state only; the page owns the control and the draft.
  */
 export interface ChatScopeControlState {
-  /** The scope the next question carries, as the multi-area model (D12). */
+  /** The draft's selection (new query) or the persisted scope (existing conversation). */
   selection: QuerySelection;
-  /** Legacy single-area view of `selection` for the single-select control (B4b retires it). */
-  scope: ChatScope;
+  /**
+   * An existing conversation (P5): its scope is shown, never edited. True as soon as
+   * the panel holds a conversation, including the one a `?new=1` tab just adopted.
+   */
+  readOnly: boolean;
+  /**
+   * The persisted entries' own area names, read off the row. An area revoked from
+   * `area_access` keeps its name here, so it is never labelled "Área no disponible".
+   */
+  entryNames: ReadonlyArray<{ areaId: string; areaName: string }>;
+  /** The detail's entries with `available: false`. */
+  unavailableAreaIds: string[];
   isPending: boolean;
   /** An active conversation is attached (resumed, routed, or adopted from a reply). */
   hasConversation: boolean;
@@ -350,6 +370,7 @@ interface ChatMessageResponse {
 }
 
 interface ChatMessage {
+  hidden?: false;
   /**
    * The server-assigned turn id (string) — figma-conversation-domain, slice b.
    * Was `number` (`Date.now()`) before this slice; now either the persisted turn's
@@ -358,16 +379,30 @@ interface ChatMessage {
   id: string;
   question: string;
   response: ChatMessageResponse;
+  /**
+   * The degradation notice of the response just received (D10). Not persisted, so a
+   * turn loaded from history never carries one.
+   */
+  scopeNotice?: ScopeNotice | null;
 }
 
 /**
- * consulta-multi-area-coleccion: `ConversationTurn` is now a union on `hidden`, and a
- * hidden marker carries no content to map. BRIDGE until unit 4.10 (B4b) renders the
- * access notice IN PLACE of each hidden turn: for now they are left out of the
- * transcript rather than rendered as an empty turn.
+ * A turn the reader can no longer see (consulta-multi-area-coleccion, D8): it keeps
+ * its place in the transcript, and nothing else — the server sent no content for it.
  */
-function isVisibleTurn(turn: ConversationTurn): turn is VisibleConversationTurn {
-  return turn.hidden === false;
+interface HiddenTranscriptItem {
+  hidden: true;
+  id: string;
+}
+
+type TranscriptItem = ChatMessage | HiddenTranscriptItem;
+
+function isHiddenItem(item: TranscriptItem): item is HiddenTranscriptItem {
+  return item.hidden === true;
+}
+
+function turnToTranscriptItem(turn: ConversationTurn): TranscriptItem {
+  return turn.hidden ? { hidden: true, id: turn.id } : turnToChatMessage(turn);
 }
 
 function turnToChatMessage(turn: VisibleConversationTurn): ChatMessage {
@@ -388,6 +423,7 @@ function responseToChatMessage(question: string, data: QueryResponse): ChatMessa
   return {
     id: data.message_id,
     question,
+    scopeNotice: data.scope_notice,
     response: {
       answer: data.answer,
       sources: data.sources,
@@ -405,6 +441,22 @@ function responseToChatMessage(question: string, data: QueryResponse): ChatMessa
 function is401(error: Error): boolean {
   const maybeApiErr = error as Error & { status?: unknown };
   return maybeApiErr.status === 401;
+}
+
+/**
+ * The 403 of a follow-up whose persisted selection has NO available part left (P4,
+ * `query-scope-selection`): its own problem `type`, distinct from the generic 403, so
+ * the chat can explain it instead of echoing a server detail.
+ */
+export const SCOPE_REVOKED_PROBLEM_TYPE = "https://mobeats.io/problems/scope-revoked";
+
+function isScopeRevoked(error: Error): boolean {
+  const maybeApiErr = error as Error & { status?: unknown; type?: unknown };
+  return (
+    error.name === "ApiError" &&
+    maybeApiErr.status === 403 &&
+    maybeApiErr.type === SCOPE_REVOKED_PROBLEM_TYPE
+  );
 }
 
 function resolveErrorMessage(error: Error): string {
@@ -475,44 +527,37 @@ interface ChatPanelProps {
    *
    * Optional, so existing callers that pass only `collectionId` (and
    * `/chat/{id}`, which is already canonical) keep working untouched.
+   *
+   * The FOURTH argument is the draft that issued the first turn (`issuing_draft_id`,
+   * design.md D14), so the page can re-check it against the CURRENT draft on both
+   * sides of its prefetch `await`. `null` when the panel was given no `draftId`.
    */
   onConversationAdopted?: (
     conversationId: string,
     collectionId: string | null,
-    attachProjectId: string | null
+    attachProjectId: string | null,
+    issuingDraftId: string | null
   ) => void;
   /**
-   * The PRESELECTED query scope for a BRAND-NEW, DETACHED conversation only
-   * (PR6-C, closes the defect where clicking an Area card on the home screen
-   * queried General instead). Read ONLY when this panel has no conversation to
-   * resume or continue — i.e. the `conversationId` prop is explicitly `null`
-   * (the `?new=1` route intent). `chat/page.tsx` resolves it from the URL's
-   * `scope`/`area_id` params, which is the only place the scope legitimately
-   * comes from a URL: there is no persisted row yet to read it from.
-   *
-   * general-query-scope §el-scope-de-conversacion-es-un-valor-persistido MUST
-   * NOT be derived once a conversation exists. That is why this prop does
-   * NOT govern a resumed-latest or an explicitly-routed existing conversation
-   * (`/chat/{id}`) — see `resolveEffectiveScope` below, which reads THEIR scope
-   * from the conversation's own row instead of from this prop.
-   *
-   * Defaults to `"general"`, same conservative default `useQueryKnowledge`
-   * documents for an undeclared scope.
+   * The selection of a NEW query — the draft (`chatQueryDraftStore`, design.md D13)
+   * the page owns. Read ONLY while this panel holds no conversation: once one exists
+   * its scope is the persisted one (general-query-scope
+   * §el-scope-de-conversacion-es-un-valor-persistido), shown read-only, and a
+   * follow-up sends no scope at all. Defaults to General.
    */
-  scopeKind?: "area" | "general";
+  selection?: QuerySelection;
   /**
-   * The area for a brand-new, detached conversation's preselected scope. Same
-   * "only when `conversationId === null`" scope as `scopeKind` above — read
-   * ONLY when `scopeKind === "area"`, mirroring `useQueryKnowledge`'s own
-   * "area_id travels iff the scope is area" contract instead of duplicating
-   * the check and risking the two drifting apart.
+   * The identity of the new-query INTENT this panel was mounted for (D13/D14). Sent as
+   * the first turn's client-only `issuing_draft_id`; the hook-level `onSuccess`
+   * compares it against `chatQueryDraftStore.getState().draftId` at resolve time.
+   * Omitted by routes that never start a draft (`/chat/{id}`).
    */
-  areaId?: string | null;
+  draftId?: string;
   /**
    * The personal project the "Nueva consulta para este proyecto" bar wants the
    * resulting conversation grouped into (nueva-consulta-en-proyecto-personal).
-   * Same "only for a BRAND-NEW, DETACHED conversation" scope as `scopeKind`/
-   * `areaId` above: read only when `conversationId === null` (the `?new=1`
+   * Only for a BRAND-NEW, DETACHED conversation: read only when
+   * `conversationId === null` (the `?new=1`
    * intent). A follow-up turn on an already-adopted conversation, or one
    * resumed/routed to explicitly, never re-attaches — the grouping is a
    * one-time act tied to activating the bar, not a persisted per-turn value.
@@ -529,12 +574,12 @@ export function ChatPanel({
   collectionId,
   conversationId,
   onConversationAdopted,
-  scopeKind = "general",
-  areaId = null,
+  selection = GENERAL_SELECTION,
+  draftId,
   attachProjectId = null,
   renderScopeControl,
 }: ChatPanelProps) {
-  const [history, setHistory] = useState<ChatMessage[]>([]);
+  const [history, setHistory] = useState<TranscriptItem[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
   // frontend-app-shell §el-chat-tiene-un-solo-scroller: the transcript is the ONLY
   // element that scrolls, and scrolling it to its end moves nothing else.
@@ -605,6 +650,9 @@ export function ChatPanel({
   // already scheduled a re-render via `setActiveConversationId`, and on its own
   // it must never cause one.
   const conversationCreatedHereRef = useRef<string | null>(null);
+  // The selection that conversation was created with — what the server accepted, and
+  // what its read-only selector shows until (or unless) its own row is read.
+  const createdSelectionRef = useRef<QuerySelection>(GENERAL_SELECTION);
 
   const [prevConversationIdProp, setPrevConversationIdProp] = useState(conversationId);
   if (conversationId !== prevConversationIdProp) {
@@ -694,7 +742,15 @@ export function ChatPanel({
   // one), but it is still what the "Área de consulta" control shows.
   const latestRow = latestConversationQuery.data;
   const resolvedPersistedScope:
-    | { kind: ScopeKind; entries: ReadonlyArray<{ area_id: string; sensitivities: string[] | null }> }
+    | {
+        kind: ScopeKind;
+        entries: ReadonlyArray<{
+          area_id: string;
+          area_name: string;
+          sensitivities: string[] | null;
+          available?: boolean;
+        }>;
+      }
     | undefined = shouldResumeLatest
     ? latestRow
       ? { kind: latestRow.scope_kind, entries: latestRow.scope_entries }
@@ -703,15 +759,33 @@ export function ChatPanel({
       ? { kind: turnsQuery.data.scope.kind, entries: turnsQuery.data.scope.entries }
       : undefined;
   const isDetachedNewConversation = conversationId === null;
-  const effectiveSelection: QuerySelection = isDetachedNewConversation
-    ? fromEntryScope(
-        scopeKind === "area" && areaId
-          ? { scopeKind: "area", areaId }
-          : { scopeKind: "general", areaId: null }
-      )
+  // consulta-multi-area-coleccion: with no conversation the scope is the DRAFT's (the
+  // `selection` prop); with one it is the persisted scope, read-only — or, for the
+  // conversation this panel just created and whose row is not read yet, the selection
+  // the server accepted for it.
+  const isNewQuery = activeConversationId === null;
+  const effectiveSelection: QuerySelection = isNewQuery
+    ? selection
     : resolvedPersistedScope
       ? fromPersistedScope(resolvedPersistedScope.kind, resolvedPersistedScope.entries)
-      : { kind: "general" };
+      : activeConversationId === conversationCreatedHereRef.current
+        ? createdSelectionRef.current
+        : GENERAL_SELECTION;
+  const persistedEntries = isNewQuery ? [] : (resolvedPersistedScope?.entries ?? []);
+  const unavailableAreaIds = persistedEntries
+    .filter((entry) => entry.available === false)
+    .map((entry) => entry.area_id);
+  // P4 (design.md D10): a selection with NO available entry left would be rejected, so
+  // the composer shuts with the clear message. General is never shut: it re-authorizes
+  // on every question, even for a reader who is `blocked`.
+  const hasNoAvailableEntry =
+    !isNewQuery &&
+    resolvedPersistedScope?.kind === "selection" &&
+    persistedEntries.length > 0 &&
+    persistedEntries.every((entry) => entry.available === false);
+  // `turnsQuery` is keyed by the conversation id, so a blocked read of ANOTHER
+  // conversation can never land here.
+  const isBlocked = !isNewQuery && turnsQuery.data?.access_state === "blocked";
   // nueva-consulta-en-proyecto-personal — gated the same way as scope/area
   // above: only a brand-new, detached conversation may carry a grouping
   // intent. A resumed or explicitly-routed conversation was already grouped
@@ -767,7 +841,7 @@ export function ChatPanel({
       return;
     }
     if (turnsQuery.data) {
-      setHistory(turnsQuery.data.turns.filter(isVisibleTurn).map(turnToChatMessage));
+      setHistory(turnsQuery.data.turns.map(turnToTranscriptItem));
     }
   }, [activeConversationId, turnsQuery.data]);
 
@@ -799,6 +873,22 @@ export function ChatPanel({
       // announce — the page that would act on it is gone too (its own handler
       // bails on the same condition).
       if (!isMountedRef.current) return;
+      // chat-query §la-respuesta-del-primer-turno-no-escribe-la-seleccion-de-otra-
+      // pantalla. The answer belongs to the conversation this panel held when the
+      // question was ISSUED (`variables`); if the panel is on another one now, it is
+      // not this screen's to append, adopt or navigate on.
+      if (variables.conversation_id !== activeConversationId) return;
+      // D14: and a first turn belongs to the draft that issued it. Compared against
+      // the CURRENT draft (`getState()`), never a value captured in this closure: a
+      // "Nueva consulta" or a home card in between started another intent. The
+      // `["conversations"]` invalidation already ran in the hook, so the sidebar
+      // still lists the conversation the late answer created.
+      if (
+        variables.issuing_draft_id !== undefined &&
+        variables.issuing_draft_id !== chatQueryDraftStore.getState().draftId
+      ) {
+        return;
+      }
       if (pendingQuestion) {
         setHistory((prev) => [
           ...prev,
@@ -823,6 +913,7 @@ export function ChatPanel({
       // `isConversationScopeUnresolved` needs to know. Gating it on the
       // attachment would leave the flag unset for the second and later turns
       // of a conversation reached by URL, which is the opposite of the truth.
+      if (isNewAttachment) createdSelectionRef.current = variables.selection ?? GENERAL_SELECTION;
       conversationCreatedHereRef.current = data.conversation_id;
       setActiveConversationId(data.conversation_id);
       if (isNewAttachment) {
@@ -833,7 +924,8 @@ export function ChatPanel({
         onConversationAdopted?.(
           data.conversation_id,
           variables.collection_id,
-          variables.attach_project_id ?? null
+          variables.attach_project_id ?? null,
+          variables.issuing_draft_id ?? null
         );
       }
     },
@@ -886,11 +978,11 @@ export function ChatPanel({
       collection_id: collectionId,
       question,
       conversation_id: activeConversationId,
-      // EFFECTIVE, not the raw prop — see `effectiveSelection` above. A brand-new
-      // detached conversation uses the preselected entry; an existing one passes
-      // ITS OWN persisted scope, which `useQueryKnowledge` never puts in a
-      // follow-up's body (the server reads the persisted one).
-      selection: effectiveSelection,
+      // Only a NEW query carries a scope (the draft's selection) and the draft that
+      // issued it. A follow-up sends NO scope: the server reads and re-authorizes the
+      // persisted one (consulta-multi-area-coleccion).
+      ...(isNewQuery ? { selection: effectiveSelection } : {}),
+      ...(isNewQuery && draftId !== undefined ? { issuing_draft_id: draftId } : {}),
       // nueva-consulta-en-proyecto-personal — omitted entirely (not sent as
       // `null`) when there is no project to group into, so every pre-existing
       // exact-shape assertion on this call (no bar activated) is untouched.
@@ -904,7 +996,10 @@ export function ChatPanel({
     setFeedback((prev) => ({ ...prev, [messageId]: vote }));
   }
 
-  const openMessage = history.find((m) => m.id === openSourcesForMessageId) ?? null;
+  const openMessage =
+    history.find(
+      (m): m is ChatMessage => !isHiddenItem(m) && m.id === openSourcesForMessageId
+    ) ?? null;
 
   // Bounded to its parent (`h-full min-h-0`): the transcript takes the remaining
   // height and scrolls, the composer sits below it and never scrolls away.
@@ -923,14 +1018,12 @@ export function ChatPanel({
   // selector can never show one scope while the query travels with another.
   const scopeControlState: ChatScopeControlState = {
     selection: effectiveSelection,
-    // BRIDGE until B4b (4.7/4.8) moves `ChatScopeBar` to `AreaFolderScopeSelector`:
-    // the single-select control still reads a `ChatScope`, so it shows the FIRST
-    // entry's area. Exact for General and for one whole area; a multi-entry scope
-    // reads as its first area until then.
-    scope:
-      effectiveSelection.kind === "selection" && effectiveSelection.entries[0]
-        ? { scopeKind: "area", areaId: effectiveSelection.entries[0].areaId }
-        : { scopeKind: "general", areaId: null },
+    readOnly: !isNewQuery,
+    entryNames: persistedEntries.map((entry) => ({
+      areaId: entry.area_id,
+      areaName: entry.area_name,
+    })),
+    unavailableAreaIds,
     isPending,
     hasConversation: activeConversationId !== null,
     isScopeResolved: !isConversationScopeUnresolved && !isHistoryLoading,
@@ -958,7 +1051,12 @@ export function ChatPanel({
         )}
 
         {/* Empty phase — EmptyQueryState (Fase 5/WU-6), mounted here (Fase 7/WU-7b) */}
-        {queryPhase === "empty" && <EmptyQueryState onSubmit={handleSubmit} />}
+        {queryPhase === "empty" && !isBlocked && <EmptyQueryState onSubmit={handleSubmit} />}
+
+        {/* A `blocked` conversation (D8): the WHOLE transcript is the access notice —
+            once, in place of every hidden turn, and never the empty state of a new
+            query. An answer asked after it (General re-authorizes) renders below. */}
+        {isBlocked && <AccessUnavailableNotice />}
 
         {/* RESI-001 — the history/scope fetch failed and no history is known yet.
             Deliberately NOT EmptyQueryState: its suggestion chips call `onSubmit`
@@ -988,6 +1086,13 @@ export function ChatPanel({
 
         {/* Message history */}
         {history.map((msg) => {
+          // A hidden turn keeps its place and shows ONLY the notice: no question,
+          // answer, citations, feedback or retry (chat-query
+          // §el-chat-muestra-los-avisos-de-acceso). In a blocked conversation the
+          // single notice above already stands for all of them.
+          if (isHiddenItem(msg)) {
+            return isBlocked ? null : <AccessUnavailableNotice key={msg.id} />;
+          }
           const sources = msg.response.sources;
           const confidence = msg.response.retrieval_agreement ?? msg.response.confidence;
 
@@ -1038,6 +1143,7 @@ export function ChatPanel({
                   />
                 }
               />
+              {msg.scopeNotice && <ScopeDegradedNotice notice={msg.scopeNotice} />}
             </TranscriptTurn>
           );
         })}
@@ -1059,7 +1165,11 @@ export function ChatPanel({
           ))}
 
         {/* Error toast */}
-        {error && !isPending && !is401(error) && (
+        {/* P4: the follow-up was rejected because no part of the persisted selection
+            is available any more — its own message, not the server detail. */}
+        {error && !isPending && isScopeRevoked(error) && <NoAvailableScopeMessage asAlert />}
+
+        {error && !isPending && !is401(error) && !isScopeRevoked(error) && (
           <div
             role="alert"
             className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive"
@@ -1083,7 +1193,8 @@ export function ChatPanel({
           drawer, feedback) must NOT be thrown away by every intent change, and
           `activeConversationId` changing internally from a mutation response must
           NOT remount this either — only the PROP identity does. */}
-      <div className="shrink-0">
+      <div className="flex shrink-0 flex-col gap-2">
+        {hasNoAvailableEntry && <NoAvailableScopeMessage />}
         <ChatComposer
           key={String(conversationId)}
           isPending={isPending}
@@ -1110,7 +1221,11 @@ export function ChatPanel({
           // impossible, and this makes it VISIBLY impossible rather than a click
           // that silently does nothing.
           disabled={
-            isHistoryLoading || queryPhase === "error" || isConversationScopeUnresolved
+            isHistoryLoading ||
+            queryPhase === "error" ||
+            isConversationScopeUnresolved ||
+            hasNoAvailableEntry ||
+            (isNewQuery && !isSelectionSendable(effectiveSelection))
           }
           onSubmit={handleSubmit}
         />

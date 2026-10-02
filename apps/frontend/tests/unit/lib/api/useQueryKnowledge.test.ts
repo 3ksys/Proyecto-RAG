@@ -548,6 +548,35 @@ describe("useQueryKnowledge", () => {
     expect(Object.keys(bodyOfFirstCall()).sort()).toEqual(["conversation_id", "question", "top_k"]);
   });
 
+  // D14: `issuing_draft_id` is client-only, like `collection_id` — the first-turn
+  // guard reads it off the mutation's `variables`, and the server never sees it.
+  it("test_issuing_draft_id_never_reaches_the_body", async () => {
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      result.current.mutate({
+        collection_id: "p1",
+        question: "¿qué es un acorde?",
+        conversation_id: null,
+        selection: { kind: "general" },
+        issuing_draft_id: "draft-7",
+      });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(Object.keys(bodyOfFirstCall()).sort()).toEqual([
+      "conversation_id",
+      "question",
+      "scope_kind",
+      "top_k",
+    ]);
+  });
+
   it("test_an_empty_selection_never_emits_a_request", async () => {
     const { result } = renderHook(() => useQueryKnowledge(), {
       wrapper: makeWrapper(),

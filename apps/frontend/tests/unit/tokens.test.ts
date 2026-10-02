@@ -228,7 +228,8 @@ describe("Tekiio token layer — tailwind.config.ts", () => {
   });
 
   // exploration.md "Radii / shadows": the sources panel side shadow and the menu
-  // elevation 3, each landed with its consumer (SourcesDrawer, AreaScopeSelector).
+  // elevation 3, each landed with its consumer (SourcesDrawer, the chat scope selector —
+  // today `AreaFolderScopeSelector`).
   it("test_rebrand_sources_panel_and_menu_shadows", () => {
     const boxShadow = (tailwindConfig.theme?.extend as Record<string, Record<string, string>>).boxShadow;
     expect(boxShadow["sources-panel"]).toBe("-8px 0 6px #0000000D, -4px 0 2px #0000001A");

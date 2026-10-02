@@ -53,6 +53,11 @@
     },
     "history": {
       "blockedMarker": "(Conversación no disponible)"
+    },
+    "access": {
+      "hiddenTurn": "Contenido no disponible con tu acceso actual",
+      "degraded": "Esta respuesta no incluye {folders, plural, one {# carpeta} other {# carpetas}} y {areas, plural, one {# área} other {# áreas}} de la selección: ya no tenés acceso.",
+      "noAvailableScope": "Ya no tenés acceso a ninguna carpeta de esta consulta. Para seguir, abrí una nueva consulta."
     }
   },
   "sources": {

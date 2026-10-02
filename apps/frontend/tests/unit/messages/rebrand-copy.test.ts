@@ -5,7 +5,8 @@
  * catalogue and absent from the other degrades silently at runtime. This pins every key
  * the change adds in BOTH locales, and the values the specs fix verbatim.
  *
- * Spec: chat-query §selector-area-de-consulta-single-select,
+ * Spec: chat-query §selector-area-de-consulta-multiseleccion (replaces the REMOVED
+ *       single-select requirement; same `chat.scope` keys),
  *       §sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve,
  *       areas-folders-levels §detalle-de-area-contrato-visual-del-rebrand,
  *       frontend-home (own-area chip)

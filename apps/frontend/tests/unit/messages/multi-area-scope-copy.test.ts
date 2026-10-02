@@ -1,6 +1,6 @@
 /**
  * multi-area-scope-copy.test.ts — the copy consulta-multi-area-coleccion adds to
- * messages/{es,en}.json (units 4.4 and 4.6).
+ * messages/{es,en}.json (units 4.4, 4.6 and 4.10).
  *
  * next-intl renders the RAW KEY when a translation is missing, so a key present in one
  * catalogue and absent from the other degrades silently at runtime. This pins every key
@@ -22,6 +22,9 @@ const KEYS = [
   "chat.scope.folders.restringido",
   "chat.scope.folders.confidencial",
   "chat.history.blockedMarker",
+  "chat.access.hiddenTurn",
+  "chat.access.degraded",
+  "chat.access.noAvailableScope",
 ];
 
 function lookup(messages: unknown, key: string): unknown {
@@ -47,5 +50,6 @@ describe("consulta-multi-area-coleccion copy in messages/{es,en}.json", () => {
     expect(lookup(es, "chat.scope.folders.restringido")).toBe("Restringido");
     expect(lookup(es, "chat.scope.folders.confidencial")).toBe("Confidencial");
     expect(lookup(es, "chat.history.blockedMarker")).toBe("(Conversación no disponible)");
+    expect(lookup(es, "chat.access.hiddenTurn")).toBe("Contenido no disponible con tu acceso actual");
   });
 });

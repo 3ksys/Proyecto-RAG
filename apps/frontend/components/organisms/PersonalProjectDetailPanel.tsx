@@ -105,6 +105,8 @@ import { LastUpdatedLabel } from "@/components/atoms/LastUpdatedLabel";
 import { ConversationListItemClient } from "@/components/molecules/ConversationListItemClient";
 import { usePersonalProject } from "@/lib/api/usePersonalProject";
 import { useProjectConversations } from "@/lib/api/useProjectConversations";
+import { chatQueryDraftStore } from "@/stores/chatQueryDraftStore";
+import { GENERAL_SCOPE } from "@/lib/chat/scopeSelection";
 
 export interface PersonalProjectDetailPanelProps {
   /** The personal project id, straight from the route segment. */
@@ -130,6 +132,9 @@ export function PersonalProjectDetailPanel({
    * second time.
    */
   function handleNewQueryForProject() {
+    // consulta-multi-area-coleccion D13: every activation is a NEW query draft, its
+    // selection back to `Todas` — the project groups, it is never a scope.
+    chatQueryDraftStore.getState().startNewQuery(GENERAL_SCOPE);
     router.push(`/chat?new=1&attach_project_id=${projectId}`);
   }
 

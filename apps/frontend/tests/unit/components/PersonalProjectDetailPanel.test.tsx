@@ -24,6 +24,7 @@ import { screen } from "@testing-library/react";
 import { renderWithIntl as render } from "@/tests/unit/helpers/intl";
 import userEvent from "@testing-library/user-event";
 import { PersonalProjectDetailPanel } from "@/components/organisms/PersonalProjectDetailPanel";
+import { chatQueryDraftStore } from "@/stores/chatQueryDraftStore";
 import { usePersonalProject } from "@/lib/api/usePersonalProject";
 import { useProjectConversations } from "@/lib/api/useProjectConversations";
 import type { PersonalProject, Conversation } from "@/types/api";
@@ -85,8 +86,19 @@ describe("PersonalProjectDetailPanel — 'Nueva consulta para este proyecto' bar
     const bar = screen.getByRole("button", {
       name: /nueva consulta para este proyecto/i,
     });
+    // consulta-multi-area-coleccion: each activation is also a NEW draft of the query
+    // (`chatQueryDraftStore`), reset to `Todas` — the panel remounts on its `draftId`.
+    chatQueryDraftStore.getState().setSelection({
+      kind: "selection",
+      entries: [{ areaId: "a-1", sensitivities: "all" }],
+    });
+    const before = chatQueryDraftStore.getState().draftId;
     await user.click(bar);
+    const first = chatQueryDraftStore.getState();
+    expect(first.draftId).not.toBe(before);
+    expect(first.selection).toEqual({ kind: "general" });
     await user.click(bar);
+    expect(chatQueryDraftStore.getState().draftId).not.toBe(first.draftId);
 
     expect(routerSpies.push).toHaveBeenCalledTimes(2);
     expect(routerSpies.push).toHaveBeenNthCalledWith(

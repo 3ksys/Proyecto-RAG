@@ -7,12 +7,29 @@
 // CreateSourceResponse, ListConversationsResponse, ConversationDetail,
 // MeResponse).
 //
+// consulta-multi-area-coleccion: the shapes are TYPED against `types/api.ts` (they
+// used to be untyped literals, which is how this file kept the retired single-area
+// `scope_kind`/`area_id` shape after the client moved on). `POST /query` answers with
+// `scope_notice`; the list rows carry `scope_kind` + `scope_entries` + `access_state`;
+// the detail carries `access_state` and `scope.entries[].available`; every turn
+// carries `hidden`. Sensitivities are the DDL literals.
+//
 // Spec: MOCK BACKEND — intercept the API calls with page.route
 // Frozen contract: query.py (QueryResponse), sources.py (CreateSourceResponse)
 // Req: e2e-mock-backend-stubs-conversation-routes
 
 import { Page } from "@playwright/test";
-import type { CollectionInfo, MeResponse } from "@/types/api";
+import type {
+  CollectionInfo,
+  Conversation,
+  ConversationDetail,
+  ConversationDetailScope,
+  ConversationTurn,
+  AccessState,
+  MeResponse,
+  QueryResponse,
+  ScopeNotice,
+} from "@/types/api";
 
 export interface QueryMockOptions {
   answer?: string;
@@ -21,6 +38,7 @@ export interface QueryMockOptions {
   status?: string;
   conversation_id?: string;
   message_id?: string;
+  scope_notice?: ScopeNotice | null;
 }
 
 export interface SourceMockOptions {
@@ -46,21 +64,25 @@ export async function mockQueryEndpoint(
     status = "ok",
     conversation_id = "conv-mock-001",
     message_id = "msg-mock-001",
+    scope_notice = null,
   } = options;
 
   await page.route("**/query", async (route, request) => {
     if (request.method() === "POST") {
+      const body: QueryResponse = {
+        answer,
+        sources,
+        confidence,
+        status,
+        usage: null,
+        conversation_id,
+        message_id,
+        scope_notice,
+      };
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({
-          answer,
-          sources,
-          confidence,
-          status,
-          conversation_id,
-          message_id,
-        }),
+        body: JSON.stringify(body),
       });
     } else {
       await route.continue();
@@ -99,27 +121,19 @@ export async function mockSourcesEndpoint(
 export interface ConversationMockOptions {
   conversationId?: string;
   title?: string;
-  conversations?: Array<{
-    id: string;
-    title: string;
-    updated_at: string;
-    message_count: number;
-    project_id?: string | null;
-    scope_kind?: "general" | "area";
-    area_id?: string | null;
-    area_name?: string | null;
-  }>;
-  turns?: Array<{
-    id: string;
-    turn_index: number;
-    question: string;
-    answer: string | null;
-    confidence: number | null;
-    retrieval_agreement: number | null;
-    sources: Array<{ source_url: string; chunk_index: number }>;
-    usage: unknown;
-    created_at: string;
-  }>;
+  /** The list rows (`GET /conversations`), exactly as the contract types them. */
+  conversations?: Conversation[];
+  /** The detail's turns; a `hidden: true` turn carries no content (D8). */
+  turns?: ConversationTurn[];
+  /**
+   * The detail's `access_state`. Defaults to the matching list row's, then `"ok"`.
+   */
+  accessState?: AccessState;
+  /**
+   * The detail's `scope`. Defaults to the matching list row's entries, each
+   * `available: true`.
+   */
+  detailScope?: ConversationDetailScope;
 }
 
 // mockConversationEndpoints — intercepts the conversation routes
@@ -163,11 +177,13 @@ export async function mockConversationEndpoints(
         message_count: 0,
         project_id: null,
         scope_kind: "general",
-        area_id: null,
-        area_name: null,
+        scope_entries: [],
+        access_state: "ok",
       },
     ],
     turns = [],
+    accessState,
+    detailScope,
   } = options;
 
   // Shared handler for the conversation GET/PATCH routes — dispatches on the URL's
@@ -208,21 +224,25 @@ export async function mockConversationEndpoints(
     }
 
     if (isDetail) {
-      // scope_kind/area_id mirror the matching row in `conversations` when one
-      // exists (same id), defaulting to General — matches the real contract
-      // widened for general-query-scope §el-scope-de-conversacion-es-un-valor-persistido.
+      // The scope and access state mirror the matching row in `conversations` when
+      // one exists (same id), defaulting to General / "ok" — the detail contract of
+      // conversation-endpoints §detalle-de-conversacion-con-turnos-acotados-por-limit.
       const ownRow = conversations.find((c) => c.id === conversationId);
+      const detail: ConversationDetail = {
+        id: conversationId,
+        title,
+        updated_at: new Date().toISOString(),
+        access_state: accessState ?? ownRow?.access_state ?? "ok",
+        scope: detailScope ?? {
+          kind: ownRow?.scope_kind ?? "general",
+          entries: (ownRow?.scope_entries ?? []).map((entry) => ({ ...entry, available: true })),
+        },
+        turns,
+      };
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({
-          id: conversationId,
-          title,
-          updated_at: new Date().toISOString(),
-          scope_kind: ownRow?.scope_kind ?? "general",
-          area_id: ownRow?.area_id ?? null,
-          turns,
-        }),
+        body: JSON.stringify(detail),
       });
     } else {
       // Honors `limit` the way the endpoint does: the resume-latest request is
@@ -317,7 +337,7 @@ const ME_RESPONSES: Record<MockRole, MeResponse> = {
       {
         area_id: "area-1",
         area_name: "Teoría Musical",
-        sensitivities: ["publica", "interna", "confidencial"],
+        sensitivities: ["publico_interno", "restringido", "confidencial"],
         is_own_area: true,
       },
     ],
@@ -340,7 +360,7 @@ const ME_RESPONSES: Record<MockRole, MeResponse> = {
       {
         area_id: "area-1",
         area_name: "Teoría Musical",
-        sensitivities: ["publica", "interna"],
+        sensitivities: ["publico_interno", "restringido"],
         is_own_area: true,
       },
     ],
@@ -363,7 +383,7 @@ const ME_RESPONSES: Record<MockRole, MeResponse> = {
       {
         area_id: "area-2",
         area_name: "Aseguramiento de Calidad",
-        sensitivities: ["publica"],
+        sensitivities: ["publico_interno"],
         is_own_area: true,
       },
     ],
@@ -386,7 +406,7 @@ const ME_RESPONSES: Record<MockRole, MeResponse> = {
       {
         area_id: "area-1",
         area_name: "Teoría Musical",
-        sensitivities: ["publica"],
+        sensitivities: ["publico_interno"],
         is_own_area: true,
       },
     ],

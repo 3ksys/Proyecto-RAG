@@ -121,12 +121,21 @@ export interface QueryInput {
    * READ ONLY WHEN `conversation_id === null`. A follow-up sends NO scope: the
    * server reads and re-authorizes the persisted one, so a scope in its body
    * would look like it decides something and would not. A caller may still pass
-   * one (the panel passes the persisted row's); it never travels.
+   * one; it never travels (the panel no longer does).
    *
    * An EMPTY selection is never sent: the mutation rejects without a request
    * (the composer is disabled for it, "Elegí al menos un área").
    */
   selection?: QuerySelection;
+  /**
+   * The draft of the NEW query that issued this mutation (`chatQueryDraftStore`,
+   * design.md D14). CLIENT-SIDE ONLY, like `collection_id`: it never travels in the
+   * body. The first-turn guard compares it, at RESOLVE time, against the draft that
+   * is current THEN (`chatQueryDraftStore.getState().draftId`) — never against a
+   * value captured in a closure — and drops the answer when "Nueva consulta" or a
+   * home card started another draft in between. Omitted for follow-ups.
+   */
+  issuing_draft_id?: string;
   /**
    * The personal project to GROUP the resulting conversation into, once it
    * receives a server-assigned id — nueva-consulta-en-proyecto-personal

@@ -33,16 +33,11 @@
 
 "use client";
 
-import { useRouter, useSearchParams } from "next/navigation";
 import { useActiveCollectionId } from "@/stores/collectionStore";
-import { ChatPanel, type ChatScopeControlState } from "@/components/organisms/ChatPanel";
+import { ChatPanel } from "@/components/organisms/ChatPanel";
 import { ChatScopeBar } from "@/components/organisms/ChatScopeBar";
 import { useAuth } from "@/lib/auth/useAuth";
-import {
-  isScopeSelectorDisabled,
-  resolveScopeSelection,
-  type ChatScope,
-} from "@/lib/chat/scopeSelection";
+import { isScopeSelectorDisabled } from "@/lib/chat/scopeSelection";
 
 interface ChatConversationPageProps {
   params: {
@@ -58,28 +53,17 @@ export default function ChatConversationPage({ params }: ChatConversationPagePro
 
 function ChatConversationPageContent({ conversationId }: { conversationId: string }) {
   const activeCollectionId = useActiveCollectionId();
-  const router = useRouter();
-  const searchParams = useSearchParams();
   // rebrand-tekiio-ui B7 — same options as chat/page.tsx: `claims.area_access` only.
   const { claims } = useAuth();
   const scopeAreas = (claims?.area_access ?? []).map((area) => ({
     areaId: area.area_id,
     areaName: area.area_name,
+    sensitivities: area.sensitivities,
   }));
 
-  // "Área de consulta" on an EXISTING conversation: a different area opens a new chat
-  // (`push` to the home cards' URL contract) and never re-scopes this one; the same area
-  // navigates nowhere. Rule and rationale: `lib/chat/scopeSelection.ts`.
-  function handleScopeSelect(state: ChatScopeControlState, next: ChatScope) {
-    const navigation = resolveScopeSelection(
-      state.scope,
-      next,
-      { isDetachedNewChat: false, hasConversation: state.hasConversation },
-      searchParams
-    );
-    if (navigation.kind === "replace") router.replace(navigation.href);
-    else if (navigation.kind === "push") router.push(navigation.href);
-  }
+  // "Área de consulta" on an EXISTING conversation is READ-ONLY (P5,
+  // consulta-multi-area-coleccion): it shows the persisted scope and marks the entries
+  // no longer available; another scope is a new query ("+ Nueva consulta").
 
   // Bounded to the shell's `<main>` (`h-full`), never to the viewport — same fix and
   // same reason as `chat/page.tsx` (which this route mirrors verbatim): `min-h-screen`
@@ -106,10 +90,11 @@ function ChatConversationPageContent({ conversationId }: { conversationId: strin
           renderScopeControl={(state) => (
             <ChatScopeBar
               areas={scopeAreas}
-              scope={state.scope}
-              scopeTone="muted"
-              scopeDisabled={isScopeSelectorDisabled({ ...state, isDetachedNewChat: false })}
-              onScopeSelect={(next) => handleScopeSelect(state, next)}
+              value={state.selection}
+              readOnly={state.readOnly}
+              entryNames={state.entryNames}
+              unavailableAreaIds={state.unavailableAreaIds}
+              disabled={isScopeSelectorDisabled(state)}
             />
           )}
         />
