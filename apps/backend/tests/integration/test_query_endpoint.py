@@ -1071,7 +1071,7 @@ def test_admin_can_query_an_area_created_by_post_areas(
 
     Scenario "el Admin consulta en el chat un area creada por la UI". El area
     nace por ``POST /areas`` (no sembrada a mano), la carpeta recibe un chunk, y
-    el Admin consulta con ``scope_kind="area"``. El perfil del Admin sale de
+    el Admin consulta con una seleccion de esa area completa. El perfil del Admin sale de
     ``PostgresIdentityAdapter._access_profile`` contra la base
     (``tests/support/admin_subject.py``): si ``POST /areas`` no sembrara sus
     filas —o la resolucion las ignorara— el area no estaria en su
@@ -1168,8 +1168,10 @@ def test_admin_can_query_an_area_created_by_post_areas(
         resp = client.post(
             "/query",
             json={
-                "scope_kind": "area",
-                "area_id": area["id"],
+                # consulta-multi-area-coleccion D2: a one-entry selection of the
+                # whole area replaces the retired `scope_kind: "area"`.
+                "scope_kind": "selection",
+                "entries": [{"area_id": area["id"], "sensitivities": None}],
                 "question": "Como es el cierre mensual?",
             },
             headers=bearer,

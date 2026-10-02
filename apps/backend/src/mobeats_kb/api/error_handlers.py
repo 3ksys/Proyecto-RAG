@@ -68,6 +68,7 @@ from mobeats_kb.application.services.drive_link_rejection import (
     DriveLinkRejectedCode,
     DriveLinkRejectedError,
 )
+from mobeats_kb.application.services.rbac import ScopeRevokedError
 from mobeats_kb.application.services.source_naming import (
     DuplicateSourceNameError,
     StaleOverwriteConflictError,
@@ -402,6 +403,42 @@ async def _stale_overwrite_conflict_error_handler(
 
 
 # ---------------------------------------------------------------------------
+# 403 — a follow-up whose persisted selection kept nothing (consulta-multi-
+# area-coleccion, design D3, P4)
+# ---------------------------------------------------------------------------
+
+#: The SAME text for every revoked follow-up: the frontend builds its message
+#: from ``type``, and a per-case ``detail`` would name what was lost.
+_SCOPE_REVOKED_DETAIL = (
+    "None of the areas or folders of this conversation is available with your current access."
+)
+
+
+async def _scope_revoked_error_handler(request: Request, exc: ScopeRevokedError) -> JSONResponse:
+    """403 with its OWN ``type`` for a follow-up whose scope kept no available part.
+
+    ``ScopeRevokedError`` subclasses ``ForbiddenError``, so without this
+    registration it would still be a 403 — but with the generic
+    ``about:blank`` type, indistinguishable from an illegal shape or a foreign
+    entry, and the client could not show the clear P4 message. Starlette
+    dispatches by MRO, so this more specific registration wins.
+
+    SECURITY: only the owner of the conversation reaches this branch (``find_own``
+    is RLS-scoped), and the body still names nothing: no area, no folder, no
+    count. The reason goes to the log only.
+    """
+    logger.info("query: persisted scope revoked on %s: %s", request.url.path, exc)
+    problem = ProblemDetail(
+        type="https://mobeats.io/problems/scope-revoked",
+        title="Forbidden",
+        status=status.HTTP_403_FORBIDDEN,
+        detail=_SCOPE_REVOKED_DETAIL,
+        instance=request.url.path,
+    )
+    return _problem_response(problem)
+
+
+# ---------------------------------------------------------------------------
 # 410 — a conversation vanished mid-generation (conversation-hard-delete, D3)
 # ---------------------------------------------------------------------------
 
@@ -681,6 +718,9 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(AuthError, _auth_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(IdentityResolutionError, _identity_resolution_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(ForbiddenError, _forbidden_error_handler)  # type: ignore[arg-type]
+    # A subclass of ForbiddenError with its own problem `type` (consulta-multi-
+    # area-coleccion D3); Starlette picks the most specific class by MRO.
+    app.add_exception_handler(ScopeRevokedError, _scope_revoked_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, _validation_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)  # type: ignore[arg-type]
     # The two 409 registrations below carry `# type: ignore[arg-type]`, so mypy

@@ -50,6 +50,8 @@ import pytest
 import sqlalchemy as sa
 import sqlalchemy.exc as sa_exc
 
+from mobeats_kb.application.services.rbac import RbacService
+from mobeats_kb.domain.value_objects.scope import ConversationScope as _PersistedScope
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.conversation_repository_port import (
     ConversationRef,
@@ -242,6 +244,7 @@ async def _call_handler(
     scope: Any = None,
     collection_ids: tuple[str, ...] = (_PROJECT,),
     sm: Any = None,
+    profile: Any = None,
 ) -> Any:
     """Invoke the handler with every infrastructure edge patched out.
 
@@ -271,7 +274,7 @@ async def _call_handler(
         # REQUIRED desde `ef7f623`, que expuso el AccessProfile resuelto para que un
         # router pueda gatear por permiso nombrado. Mismos `collection_ids` que el
         # `require_scope()` real entregaria: los dos salen de una sola resolucion.
-        profile=AccessProfile(collection_ids=collection_ids),
+        profile=profile if profile is not None else AccessProfile(collection_ids=collection_ids),
     )
 
     with (
@@ -284,6 +287,7 @@ async def _call_handler(
         return await query_knowledge_base(
             body=body,
             authorized=authorized,
+            rbac=RbacService(),
             sm=sm if sm is not None else _make_sm(calls),
             llm=MagicMock(),
             fast_llm=MagicMock(),
@@ -351,7 +355,10 @@ async def test_returned_ids_come_from_the_database_not_from_the_request() -> Non
     MUST carry the canonical ``id::text`` the repository returned instead.
     """
     calls: list[str] = []
-    repo = _RecordingRepo(calls, find_own_result=ConversationRef(id=_DB_CONVERSATION_ID))
+    repo = _RecordingRepo(
+        calls,
+        find_own_result=ConversationRef(id=_DB_CONVERSATION_ID, scope=_PersistedScope.general()),
+    )
     uc = _make_uc(calls, result=_uc_result())
     non_canonical = _EXISTING_CONVERSATION.replace("-", "").upper()
 
@@ -411,7 +418,10 @@ async def test_existing_conversation_resolves_first_and_touches_last() -> None:
     the immediately following COMMIT.
     """
     calls: list[str] = []
-    repo = _RecordingRepo(calls, find_own_result=ConversationRef(id=_DB_CONVERSATION_ID))
+    repo = _RecordingRepo(
+        calls,
+        find_own_result=ConversationRef(id=_DB_CONVERSATION_ID, scope=_PersistedScope.general()),
+    )
     uc = _make_uc(calls, result=_uc_result())
 
     await _call_handler(
@@ -450,7 +460,9 @@ async def test_the_guc_is_set_before_any_conversation_sql() -> None:
         calls: list[str] = []
         repo = _RecordingRepo(
             calls,
-            find_own_result=ConversationRef(id=_DB_CONVERSATION_ID),
+            find_own_result=ConversationRef(
+                id=_DB_CONVERSATION_ID, scope=_PersistedScope.general()
+            ),
         )
         uc = _make_uc(calls, result=_uc_result())
 
@@ -696,7 +708,8 @@ async def test_the_written_rows_take_org_and_owner_from_the_claims() -> None:
     # true and load-bearing: the row claims NO collection. It is not dropped —
     # "where did this column's value come from" is exactly what this test is
     # about, and "from nowhere, on purpose" is an answer worth pinning.
-    assert conversation.collection_id is None
+    # Since unit 2.6 the entity has no `collection_id` FIELD at all.
+    assert not hasattr(conversation, "collection_id")
 
     message = repo.inserted_messages[0]
     assert str(message.org_id) == _ORG
@@ -1100,7 +1113,7 @@ def test_the_request_body_no_longer_carries_a_collection_id() -> None:
         "axis and stopped filtering the retrieval, so keeping it would be a field "
         "that lies about what it does"
     )
-    assert "scope_kind" in fields and "area_id" in fields, (
+    assert "scope_kind" in fields and "entries" in fields, (
         f"the body MUST be able to declare its scope; got {sorted(fields)!r}"
     )
 
@@ -1180,7 +1193,7 @@ async def test_the_created_conversation_persists_the_scope_that_authorized_it() 
     (the two are observable separately and nothing compares them), and inventing
     a ``collection_id`` is the "lying row" ADR-040 rejected.
     """
-    from mobeats_kb.domain.value_objects.scope import ConversationScope
+    from mobeats_kb.domain.value_objects.scope import ConversationScope, ScopeEntry
 
     calls: list[str] = []
     repo = _RecordingRepo(calls)
@@ -1191,14 +1204,14 @@ async def test_the_created_conversation_persists_the_scope_that_authorized_it() 
         body=_make_body(),
         uc=_make_uc(calls, result=_uc_result()),
         repo=repo,
-        scope=ConversationScope.area(area),
+        scope=ConversationScope.selection((ScopeEntry(area_id=area, sensitivities=None),)),
     )
 
     written = repo.inserted_conversations[0]
-    assert written.scope == ConversationScope.area(area), (
-        f"the row MUST carry the scope the dependency authorized; got {written.scope!r}"
-    )
-    assert written.collection_id is None, (
+    assert written.scope == ConversationScope.selection(
+        (ScopeEntry(area_id=area, sensitivities=None),)
+    ), f"the row MUST carry the scope the dependency authorized; got {written.scope!r}"
+    assert not hasattr(written, "collection_id"), (
         "/query MUST NOT invent a collection_id -- an area spans N folders (design.md Addendum 2)"
     )
 
@@ -1225,8 +1238,8 @@ async def test_a_general_request_persists_general_and_no_area() -> None:
 
     written = repo.inserted_conversations[0]
     assert written.scope.kind == "general"
-    assert written.scope.area_id is None
-    assert written.collection_id is None
+    assert written.scope.entries == ()
+    assert not hasattr(written, "collection_id")
 
 
 @pytest.mark.asyncio
@@ -1261,3 +1274,213 @@ async def test_the_handler_no_longer_probes_a_collection_row() -> None:
         f"is retired with the axis it verified; it executed {conn.execute.await_count} "
         "statement(s)"
     )
+
+
+# ---------------------------------------------------------------------------
+# consulta-multi-area-coleccion 3.3/3.4 — step 4c re-authorization (design D3)
+# ---------------------------------------------------------------------------
+
+_AREA_A = "aaaaaaaa-0000-0000-0000-00000000000a"
+_AREA_B = "bbbbbbbb-0000-0000-0000-00000000000b"
+_COL_A = "aaaaaaaa-1111-1111-1111-11111111111a"
+_COL_B = "bbbbbbbb-1111-1111-1111-11111111111b"
+
+
+def _profile_over(area_map: dict[str, tuple[str, ...]], folders: dict[Any, tuple[str, ...]]) -> Any:
+    """An ``AccessProfile`` whose three views come from the same two maps."""
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    return AccessProfile(
+        collection_ids=tuple(sorted({c for ids in area_map.values() for c in ids})),
+        area_collection_ids=area_map,
+        folder_collection_ids=folders,
+    )
+
+
+def _capturing_uc(calls: list[str], seen: dict[str, Any], result: dict[str, Any]) -> Any:
+    async def _execute(**kwargs: Any) -> dict[str, Any]:
+        calls.append(_GENERATE)
+        seen.update(kwargs)
+        return result
+
+    uc = MagicMock()
+    uc.execute = _execute
+    return uc
+
+
+def _persisted(*entries: Any) -> Any:
+    return _PersistedScope.selection(tuple(entries))
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_retrieves_from_the_reauthorized_persisted_scope_only() -> None:
+    """The follow-up retrieves from the PERSISTED scope, never from ``authorized``.
+
+    Step 0 authorizes an innocuous General on a follow-up (P5), so
+    ``authorized.collection_ids`` is the caller's whole readable set {A, B}. The
+    conversation was created over A alone: retrieving from {A, B} would widen
+    it silently. ONE local ``collection_ids`` is assigned in both branches, and
+    this is the test that kills "use ``authorized.collection_ids`` in the
+    follow-up branch".
+    """
+    from mobeats_kb.domain.value_objects.scope import ScopeEntry
+
+    calls: list[str] = []
+    seen: dict[str, Any] = {}
+    repo = _RecordingRepo(
+        calls,
+        find_own_result=ConversationRef(
+            id=_DB_CONVERSATION_ID, scope=_persisted(ScopeEntry(area_id=_AREA_A))
+        ),
+    )
+    profile = _profile_over({_AREA_A: (_COL_A,), _AREA_B: (_COL_B,)}, {})
+
+    response = await _call_handler(
+        calls=calls,
+        body=_make_body(conversation_id=_EXISTING_CONVERSATION),
+        uc=_capturing_uc(calls, seen, _uc_result()),
+        repo=repo,
+        collection_ids=(_COL_A, _COL_B),
+        profile=profile,
+    )
+
+    assert seen["collection_ids"] == (_COL_A,), (
+        f"a follow-up MUST retrieve from its persisted scope only; got {seen['collection_ids']!r}"
+    )
+    assert response.scope_notice is None
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_follow_up_spends_no_generation_and_writes_nothing() -> None:
+    """No available part -> ``ScopeRevokedError`` BEFORE step 5, and the block rolls back."""
+    from mobeats_kb.application.services.rbac import ScopeRevokedError
+    from mobeats_kb.domain.value_objects.scope import ScopeEntry
+
+    calls: list[str] = []
+    repo = _RecordingRepo(
+        calls,
+        find_own_result=ConversationRef(
+            id=_DB_CONVERSATION_ID,
+            scope=_persisted(
+                ScopeEntry(area_id=_AREA_A, sensitivities=frozenset({"confidencial"}))  # type: ignore[arg-type]
+            ),
+        ),
+    )
+    profile = _profile_over({_AREA_B: (_COL_B,)}, {})
+
+    with pytest.raises(ScopeRevokedError):
+        await _call_handler(
+            calls=calls,
+            body=_make_body(conversation_id=_EXISTING_CONVERSATION),
+            uc=_capturing_uc(calls, {}, _uc_result()),
+            repo=repo,
+            collection_ids=(_COL_B,),
+            profile=profile,
+        )
+
+    assert calls == [_GUC, _FIND_OWN, _TXN_EXIT_ERROR], (
+        f"a revoked follow-up MUST NOT generate nor write (nor touch); got {calls}"
+    )
+    assert repo.inserted_messages == [] and repo.touched == []
+
+
+@pytest.mark.asyncio
+async def test_a_degraded_follow_up_answers_with_a_counts_only_scope_notice() -> None:
+    from mobeats_kb.api.schemas.query import ScopeNotice
+    from mobeats_kb.domain.value_objects.scope import ScopeEntry
+
+    calls: list[str] = []
+    seen: dict[str, Any] = {}
+    repo = _RecordingRepo(
+        calls,
+        find_own_result=ConversationRef(
+            id=_DB_CONVERSATION_ID,
+            scope=_persisted(ScopeEntry(area_id=_AREA_A), ScopeEntry(area_id=_AREA_B)),
+        ),
+    )
+    profile = _profile_over({_AREA_B: (_COL_B,)}, {})
+
+    response = await _call_handler(
+        calls=calls,
+        body=_make_body(conversation_id=_EXISTING_CONVERSATION),
+        uc=_capturing_uc(calls, seen, _uc_result()),
+        repo=repo,
+        collection_ids=(_COL_B,),
+        profile=profile,
+    )
+
+    assert seen["collection_ids"] == (_COL_B,)
+    assert response.scope_notice == ScopeNotice(
+        unavailable_folder_count=0, unavailable_area_count=1
+    )
+    assert _AREA_A not in response.model_dump_json(), "the notice MUST NOT name what was lost"
+
+
+@pytest.mark.asyncio
+async def test_a_new_conversation_never_carries_a_scope_notice() -> None:
+    calls: list[str] = []
+    response = await _call_handler(
+        calls=calls,
+        body=_make_body(),
+        uc=_make_uc(calls, result=_uc_result()),
+        repo=_RecordingRepo(calls),
+    )
+
+    assert response.scope_notice is None
+
+
+@pytest.mark.asyncio
+async def test_the_turn_is_written_with_the_provenance_of_its_citations() -> None:
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+    result = {**_uc_result(), "source_collection_ids": (_COL_A,)}
+
+    await _call_handler(
+        calls=calls, body=_make_body(), uc=_make_uc(calls, result=result), repo=repo
+    )
+
+    assert repo.inserted_messages[0].source_collection_ids == (_COL_A,)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_generation_writes_an_empty_provenance() -> None:
+    """The failed turn cites nothing: ``'{}'``, visible -- never NULL (hidden)."""
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+
+    with pytest.raises(RuntimeError):
+        await _call_handler(
+            calls=calls,
+            body=_make_body(),
+            uc=_make_uc(calls, result=_uc_result(), error=RuntimeError("provider down")),
+            repo=repo,
+        )
+
+    assert repo.inserted_messages[0].source_collection_ids == ()
+
+
+@pytest.mark.asyncio
+async def test_a_cited_result_without_provenance_is_written_uncertain_not_empty() -> None:
+    """Sources but no provenance -> NULL (hidden). ``'{}'`` would expose cited content."""
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+
+    await _call_handler(
+        calls=calls, body=_make_body(), uc=_make_uc(calls, result=_uc_result()), repo=repo
+    )
+
+    assert repo.inserted_messages[0].sources, "precondition: the result cites sources"
+    assert repo.inserted_messages[0].source_collection_ids is None
+
+
+@pytest.mark.asyncio
+async def test_an_uncited_result_without_provenance_is_written_empty() -> None:
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+    result = {**_uc_result(), "sources": []}
+
+    await _call_handler(
+        calls=calls, body=_make_body(), uc=_make_uc(calls, result=result), repo=repo
+    )
+
+    assert repo.inserted_messages[0].source_collection_ids == ()

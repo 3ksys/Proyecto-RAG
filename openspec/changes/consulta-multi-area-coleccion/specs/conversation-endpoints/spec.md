@@ -436,7 +436,12 @@ propiedad opuesta y verificable: que el alcance **no** acote nada.
 - **THEN** la cadena externa del plan es `Limit → … → Index Scan` sobre
   `ix_conversations_owner_activity`, sin ningún nodo `Aggregate`/`HashAggregate` en el medio
 - _Verificación pytest:_ `test_list_conversations_plan_scans_activity_index_without_aggregate_node` —
-  test EXISTENTE, sin cambios (`conversation-persistence` ya lo declara así)
+  test EXISTENTE, sin cambios (`conversation-persistence` ya lo declara así). _Nota de apply
+  (B2b):_ el cuerpo sólo cambió en el diccionario de binds (`readable` entra, el `collection_id`
+  sobrante sale) porque la sentencia ahora liga el conjunto legible; la aserción —cadena externa
+  `Limit → … → Index Scan` sin `Aggregate`— no cambió y sigue verde: las entradas y los conteos
+  de `access_state` son subconsultas escalares (`SubPlan`), evaluadas sólo para las filas que
+  pasan el `LIMIT`. Lo mismo vale para el escenario del índice parcial de arriba.
 
 ### Requirement: detalle-de-conversacion-con-turnos-acotados-por-limit
 

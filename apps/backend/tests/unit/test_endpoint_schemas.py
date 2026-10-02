@@ -98,14 +98,31 @@ def test_query_request_requires_question_and_declared_scope() -> None:
     general = QueryRequest(question="What is X?", scope_kind="general")
     assert general.question == "What is X?"
     assert general.scope_kind == "general"
-    assert general.area_id is None
+    assert general.entries is None
+    # consulta-multi-area-coleccion D2: the scalar `area_id` is gone with the
+    # `area` kind; a selection travels as `entries`.
+    assert "area_id" not in QueryRequest.model_fields
 
-    # `scope_kind='area'` SIN `area_id` NO es un error de validacion aca: un
-    # scope irresoluble es una decision de AUTORIZACION (403), nunca un 422, y
-    # un 422 delataria la forma del scope antes de autorizar. El rechazo lo hace
-    # `require_scope()`, y su escenario vive en los tests del endpoint.
-    half = QueryRequest(question="What is X?", scope_kind="area")
-    assert half.area_id is None
+    # An EMPTY selection is NOT a validation error here: an unresolvable scope
+    # is an AUTHORIZATION decision (403 in `require_scope()`), never a 422 — a
+    # 422 would reveal the scope's shape before authorizing.
+    empty = QueryRequest(question="What is X?", scope_kind="selection", entries=[])
+    assert empty.entries == []
+
+    # A legal selection is accessible as declared, in order.
+    mixed = QueryRequest(
+        question="What is X?",
+        scope_kind="selection",
+        entries=[
+            {"area_id": "a", "sensitivities": None},
+            {"area_id": "b", "sensitivities": ["confidencial"]},
+        ],
+    )
+    assert mixed.entries is not None
+    assert [(e.area_id, e.sensitivities) for e in mixed.entries] == [
+        ("a", None),
+        ("b", ["confidencial"]),
+    ]
 
     # Y la ausencia de `project_id` NO es un error de validacion.
     assert QueryRequest(question="What is X?").question == "What is X?"
@@ -193,7 +210,7 @@ def test_query_response_omits_org_id_and_collection_identifiers() -> None:
     describen chunks concretos y pueden nombrar su origen; lo prohibido es que
     la RESPUESTA declare una coleccion como si fuera el scope.
     """
-    from mobeats_kb.api.schemas.query import QueryResponse
+    from mobeats_kb.api.schemas.query import QueryResponse, ScopeNotice
 
     dumped = QueryResponse(
         answer="una respuesta",
@@ -201,14 +218,46 @@ def test_query_response_omits_org_id_and_collection_identifiers() -> None:
         status="ok",
         conversation_id="33333333-3333-3333-3333-333333333333",
         message_id="44444444-4444-4444-4444-444444444444",
+        scope_notice=ScopeNotice(unavailable_folder_count=1, unavailable_area_count=0),
     ).model_dump()
 
     assert "org_id" not in dumped
-    for forbidden in ("project_id", "collection_id", "area_id", "scope_kind"):
+    # consulta-multi-area-coleccion: the degradation notice is COUNTS only; it
+    # never names an area or a folder, so no identifier rides inside it either.
+    assert set(dumped["scope_notice"]) == {"unavailable_folder_count", "unavailable_area_count"}
+    for forbidden in (
+        "project_id",
+        "collection_id",
+        "collection_ids",
+        "source_collection_ids",
+        "area_id",
+        "scope_kind",
+        "entries",
+    ):
         assert forbidden not in dumped, (
             f"{forbidden!r} MUST NOT viajar en el nivel superior de QueryResponse: "
             "un scope de Area abarca N carpetas y nombrar una seria una fila que miente"
         )
+
+
+def test_query_response_scope_notice_is_null_without_degradation() -> None:
+    """`scope_notice` is PRESENT and null when nothing is missing (not omitted).
+
+    Triangulated with a degraded response, whose notice carries the two counts
+    and nothing else — no names, no ids.
+    """
+    from mobeats_kb.api.schemas.query import QueryResponse, ScopeNotice
+
+    plain = QueryResponse(answer="a", status="ok").model_dump(mode="json")
+    assert "scope_notice" in plain
+    assert plain["scope_notice"] is None
+
+    degraded = QueryResponse(
+        answer="a",
+        status="ok",
+        scope_notice=ScopeNotice(unavailable_folder_count=1, unavailable_area_count=2),
+    ).model_dump(mode="json")
+    assert degraded["scope_notice"] == {"unavailable_folder_count": 1, "unavailable_area_count": 2}
 
 
 def test_query_response_defaults_contract() -> None:

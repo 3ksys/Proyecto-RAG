@@ -311,7 +311,7 @@ Control negativo del anterior, y la parte que un `if not` rompe. Sin él, una im
 - **THEN** HTTP 200, con 0 chunks recuperados y el generador declarando falta de contexto
 - **AND** el status NO es 403 ni 500
 - _Verificación pytest:_ `test_query_on_a_granted_area_with_an_empty_set_returns_200_with_zero_chunks`
-  (`tests/integration/test_query_persists_turn.py:972`) — test EXISTENTE, **cuerpo modificado**
+  (`tests/integration/test_query_persists_turn.py:1060`) — test EXISTENTE, **cuerpo modificado**
 
 #### Scenario: un alcance irresoluble es 403, no 422 ni 500
 
@@ -321,7 +321,7 @@ Control negativo del anterior, y la parte que un `if not` rompe. Sin él, una im
   `scope_kind = 'general'` declarando entradas
 - **THEN** las cuatro respuestas son HTTP 403 en `application/problem+json`
 - **AND** en ninguna se invocó el retrieval ni el LLM
-- _Verificación pytest:_ `test_query_with_an_unresolvable_scope_is_403_not_422_or_500` (`tests/integration/test_query_persists_turn.py:1070`) — test EXISTENTE, **cuerpo modificado**
+- _Verificación pytest:_ `test_query_with_an_unresolvable_scope_is_403_not_422_or_500` (`tests/integration/test_query_persists_turn.py:1158`) — test EXISTENTE, **cuerpo modificado**
 
 #### Scenario: la conversación creada persiste el alcance que autorizó el request
 
@@ -334,7 +334,7 @@ suite: las dos mitades son observables por separado y ningún test las compara.
 - **AND** repetido con `scope_kind = 'general'`, la fila queda General y sin entradas
 - **AND** en los dos casos ninguna fila guarda un identificador de colección — el endpoint no inventa
   una carpeta
-- _Verificación pytest:_ `test_query_persists_the_scope_that_authorized_the_request` (`tests/integration/test_query_persists_turn.py:1148`) — test EXISTENTE, **cuerpo modificado**
+- _Verificación pytest:_ `test_query_persists_the_scope_that_authorized_the_request` (`tests/integration/test_query_persists_turn.py:1243`) — test EXISTENTE, **cuerpo modificado**
 
 #### Scenario: el guardrail de scope declarado deja de ser verde por vacuidad
 
@@ -468,4 +468,4 @@ test que la sostenga y es un MUST que sólo existe en prosa.
 - **THEN** ninguna contiene `org_id`
 - **AND** ninguna contiene `project_id` ni ningún identificador de colección, en ningún nivel de la
   respuesta
-- _Verificación pytest:_ `test_query_response_omits_org_id_and_collection_identifiers` (`tests/integration/test_query_persists_turn.py:1204`, y su gemelo de esquema en `tests/unit/test_endpoint_schemas.py:181`) — test EXISTENTE, **cuerpo modificado** (la selección reemplaza al modo Área)
+- _Verificación pytest:_ `test_query_response_omits_org_id_and_collection_identifiers` (`tests/integration/test_query_persists_turn.py:1291`, y su gemelo de esquema en `tests/unit/test_endpoint_schemas.py:181`) — test EXISTENTE, **cuerpo modificado** (la selección reemplaza al modo Área)

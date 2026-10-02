@@ -152,8 +152,8 @@ async def _seed(owner_url: str) -> None:
             await conn.execute(
                 sa.text(
                     "INSERT INTO conversations "
-                    "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
-                    "VALUES (:id, :o, NULL, :sub, :t, 'general', NULL)"
+                    "(id, org_id, owner_user_id, title, scope_kind) "
+                    "VALUES (:id, :o, :sub, :t, 'general')"
                 ),
                 {
                     "id": _GENERAL_CONVERSATION_ID,
@@ -167,17 +167,22 @@ async def _seed(owner_url: str) -> None:
 
 
 async def _read_general_conversation_scope(owner_url: str) -> tuple[str, str | None]:
-    """Read ``(scope_kind, area_id)`` of the seeded General conversation, by SQL.
+    """Read ``(scope_kind, area)`` of the seeded General conversation, by SQL.
 
-    Read as the OWNER and straight off the row, not through any endpoint: the
+    Read as the OWNER and straight off the tables, not through any endpoint: the
     point is what the MODEL stores, and an endpoint could project a value the
-    table does not hold.
+    table does not hold. Since ``a6b7c8d9e0f1`` the area lives in
+    ``conversation_scope_entries``, so "no area" means NO entry row.
     """
     engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
     try:
         async with engine.begin() as conn:
             result = await conn.execute(
-                sa.text("SELECT scope_kind, area_id FROM conversations WHERE id = :id"),
+                sa.text(
+                    "SELECT c.scope_kind, (SELECT e.area_id FROM conversation_scope_entries e "
+                    "WHERE e.conversation_id = c.id ORDER BY e.position LIMIT 1) "
+                    "FROM conversations c WHERE c.id = :id"
+                ),
                 {"id": _GENERAL_CONVERSATION_ID},
             )
             row = result.fetchone()

@@ -180,13 +180,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require_scope
+from mobeats_kb.api.dependencies.rbac import AuthorizedScope, get_rbac_service, require_scope
 from mobeats_kb.api.schemas.conversations import (
     DETAIL_TURNS_DEFAULT_LIMIT,
     DETAIL_TURNS_MAX_LIMIT,
     LIST_CONVERSATIONS_DEFAULT_LIMIT,
     LIST_CONVERSATIONS_MAX_LIMIT,
     ConversationDetailResponse,
+    ConversationDetailScopeEntryOut,
+    ConversationDetailScopeOut,
+    ConversationScopeEntryOut,
     ConversationSummaryOut,
     ConversationTurnOut,
     ListConversationsResponse,
@@ -196,6 +199,7 @@ from mobeats_kb.api.schemas.conversations import (
 )
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.application.services.access_resolution import is_permission_granted
+from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
     PostgresConversationRepository,
 )
@@ -325,8 +329,9 @@ def _to_summary(summary: ConversationSummary) -> ConversationSummaryOut:
     field a future projection gained — including one that should never leave the
     process. Naming the eight fields makes that impossible by construction, and
     the fact that this function had to be EDITED to let ``project_id`` (and now
-    ``scope_kind``/``area_id``/``area_name``, B2) through is the property being
-    bought: a widened projection is a decision, not a side effect.
+    ``scope_entries``/``access_state``, consulta-multi-area-coleccion D9)
+    through is the property being bought: a widened projection is a decision,
+    not a side effect.
     """
     return ConversationSummaryOut(
         id=summary.id,
@@ -335,8 +340,15 @@ def _to_summary(summary: ConversationSummary) -> ConversationSummaryOut:
         message_count=summary.message_count,
         project_id=summary.project_id,
         scope_kind=summary.scope_kind,
-        area_id=summary.area_id,
-        area_name=summary.area_name,
+        scope_entries=[
+            ConversationScopeEntryOut(
+                area_id=entry.area_id,
+                area_name=entry.area_name,
+                sensitivities=None if entry.sensitivities is None else list(entry.sensitivities),
+            )
+            for entry in summary.scope_entries
+        ],
+        access_state=summary.access_state,
     )
 
 
@@ -369,28 +381,56 @@ def _can_view_usage(profile: AccessProfile) -> bool:
     )
 
 
-def _to_detail(detail: ConversationDetail, *, can_view_usage: bool) -> ConversationDetailResponse:
+def _to_detail(
+    detail: ConversationDetail,
+    *,
+    can_view_usage: bool,
+    profile: AccessProfile,
+    rbac: RbacService,
+) -> ConversationDetailResponse:
     """Map the detail projection, including every turn. Field-by-field, same reason.
 
     ``can_view_usage`` gates ``usage`` per ``_can_view_usage`` above — ``None``
     when the caller lacks ``ver_consumo`` and is not Admin, the persisted value
-    otherwise. Every other field is unconditional.
+    otherwise.
+
+    ``scope.entries[].available`` is computed HERE, on every read, with the
+    reader's profile and ``RbacService.entry_availability`` — the SAME rule the
+    re-authorization of a follow-up applies (design D10), never a second copy.
+    A hidden turn's content arrives already NULL from SQL (D8); this mapping
+    neither decides nor relaxes visibility.
     """
     return ConversationDetailResponse(
         id=detail.id,
         title=detail.title,
         updated_at=detail.updated_at,
-        scope_kind=detail.scope_kind,
-        area_id=detail.area_id,
+        access_state=detail.access_state,
+        scope=ConversationDetailScopeOut(
+            kind=detail.scope_kind,
+            entries=[
+                ConversationDetailScopeEntryOut(
+                    area_id=entry.area_id,
+                    area_name=entry.area_name,
+                    sensitivities=(
+                        None if entry.sensitivities is None else list(entry.sensitivities)
+                    ),
+                    available=rbac.entry_availability(
+                        profile=profile, entry=entry.to_scope_entry()
+                    ).available,
+                )
+                for entry in detail.scope_entries
+            ],
+        ),
         turns=[
             ConversationTurnOut(
                 id=turn.id,
                 turn_index=turn.turn_index,
+                hidden=turn.hidden,
                 question=turn.question,
                 answer=turn.answer,
                 confidence=turn.confidence,
                 retrieval_agreement=turn.retrieval_agreement,
-                sources=list(turn.sources),
+                sources=None if turn.sources is None else list(turn.sources),
                 usage=turn.usage if can_view_usage else None,
                 created_at=turn.created_at,
             )
@@ -399,12 +439,23 @@ def _to_detail(detail: ConversationDetail, *, can_view_usage: bool) -> Conversat
     )
 
 
+def _readable(authorized: AuthorizedScope) -> tuple[str, ...]:
+    """The reader's CURRENT readable set — what every conversation read binds (D8).
+
+    ``profile.collection_ids``, the set General would resolve, and NOT
+    ``authorized.collection_ids``: the latter is the scope authorized for THIS
+    request, while visibility is about what the reader can read at all.
+    """
+    return tuple(authorized.profile.collection_ids)
+
+
 async def _list_conversations(
     *,
     claims: Claims,
     sm: async_sessionmaker[AsyncSession],
     project_id: str | None,
     limit: int,
+    readable: tuple[str, ...],
 ) -> ListConversationsResponse:
     """THE listing. ONE route calls it, and there is only one on purpose.
 
@@ -424,7 +475,7 @@ async def _list_conversations(
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
         repo = PostgresConversationRepository(conn)  # per-request: holds the txn conn
-        summaries = await repo.list_own(project_id=project_id, limit=limit)
+        summaries = await repo.list_own(project_id=project_id, limit=limit, readable=readable)
 
     return ListConversationsResponse(conversations=[_to_summary(s) for s in summaries])
 
@@ -469,20 +520,25 @@ async def list_person_conversations(
     administration permission. This route resolves no ``project_id`` at all —
     its boundary is RLS on ``owner_user_id``.
 
-    ``authorized.collection_ids`` is deliberately NOT used to filter. The
-    authorized set is the CONTENT scope — which chunks a query may read — and
-    the caller's own conversations are not content: a conversation asked
-    against an area whose grant was later revoked is still the caller's own
-    history, and hiding it would be a different (and undeclared) product
-    decision. That set may also be EMPTY and still legal (§5.3), which is
-    precisely the subject A3 exists for. The filter below is the client's, not
-    an authorization axis.
+    THE READER'S CURRENT ACCESS DECIDES ``access_state``, NEVER MEMBERSHIP OF
+    THE LIST (consulta-multi-area-coleccion Q1, design D8/D9). This docstring
+    used to say that hiding a conversation over revoked grants "would be a
+    different (and undeclared) product decision"; Q1 DECLARED it, retroactive
+    and for EVERY conversation, own and received alike. What it declared is
+    turn-level: each row reports ``access_state`` over every turn against
+    ``profile.collection_ids``, and a conversation whose turns are all hidden
+    is ``"blocked"`` — but it STAYS in the list, with its original title and
+    count, because hiding it would also hide the only way to open its notice
+    or delete it. That set may be EMPTY and still legal (§5.3), which is
+    precisely the subject A3 exists for. The ``project_id`` filter below is the
+    client's, not an authorization axis.
     """
     return await _list_conversations(
         claims=authorized.claims,
         sm=sm,
         project_id=project_id,
         limit=limit,
+        readable=_readable(authorized),
     )
 
 
@@ -506,6 +562,7 @@ async def get_conversation(
     ),
     authorized: AuthorizedScope = Depends(require_scope()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+    rbac: RbacService = Depends(get_rbac_service),
 ) -> ConversationDetailResponse:
     """Return the conversation and its MOST RECENT page of turns, in ASC order.
 
@@ -524,17 +581,29 @@ async def get_conversation(
     (A3): reading YOUR OWN conversation cannot be gated on belonging to a
     collection, or the Miembro of §5.3 — whose authorized set is legitimately
     empty — could never open what ``POST /query`` just persisted for them.
+
+    EVERY READ RE-EVALUATES THE READER'S CURRENT ACCESS (D8): turns whose
+    citations the reader cannot read now come back as hidden markers, and a
+    conversation with no visible turn is ``"blocked"`` — still HTTP 200, never
+    403/404, because the row is still the reader's own.
     """
     canonical_id = _canonical_conversation_id(conversation_id)
     async with sm() as session, session.begin():
         conn = await session.connection()
         await set_tenant_guc(conn, authorized.claims)
         repo = PostgresConversationRepository(conn)
-        detail = await repo.get_own_detail(canonical_id, limit, before)
+        detail = await repo.get_own_detail(
+            canonical_id, limit, before, readable=_readable(authorized)
+        )
 
     if detail is None:
         raise HTTPException(404, detail=_NOT_FOUND)
-    return _to_detail(detail, can_view_usage=_can_view_usage(authorized.profile))
+    return _to_detail(
+        detail,
+        can_view_usage=_can_view_usage(authorized.profile),
+        profile=authorized.profile,
+        rbac=rbac,
+    )
 
 
 @router.patch(
@@ -589,7 +658,7 @@ async def rename_conversation(
         conn = await session.connection()
         await set_tenant_guc(conn, authorized.claims)
         repo = PostgresConversationRepository(conn)
-        summary = await repo.rename(canonical_id, body.title)
+        summary = await repo.rename(canonical_id, body.title, readable=_readable(authorized))
 
     if summary is None:
         raise HTTPException(404, detail=_NOT_FOUND)
@@ -705,10 +774,12 @@ async def delete_conversation(
     row's ``collection_id`` would be WORSE than dropping it: ``/query`` binds
     ``None`` for every conversation it creates, so the field would read
     ``None`` for 100% of future deletions — a constant audit column is noise
-    that looks like data. ``(scope_kind, area_id)`` is the honest axis
-    (design.md Addendum 2) and it is always populated. Both come back from the
-    parent delete's ``RETURNING``, so they describe the row that was actually
-    destroyed rather than anything the caller supplied.
+    that looks like data. The row's scope is the honest axis (design.md
+    Addendum 2) and it is always populated: ``scope_kind`` from the parent
+    delete's ``RETURNING`` and ``area_ids`` — the area of EVERY selection entry,
+    in order, ``[]`` for General — from the entry delete's, so both describe
+    what was actually destroyed rather than anything the caller supplied
+    (consulta-multi-area-coleccion 3.9).
     """
     canonical_id = _canonical_conversation_id(conversation_id)
     async with sm() as session, session.begin():
@@ -745,12 +816,12 @@ async def delete_conversation(
             raise HTTPException(404, detail=_NOT_FOUND)
 
     logger.info(
-        "delete_conversation: OK org_id=%s conversation_id=%s scope_kind=%s area_id=%s "
+        "delete_conversation: OK org_id=%s conversation_id=%s scope_kind=%s area_ids=[%s] "
         "turns_deleted=%d",
         authorized.claims.org_id,
         ref.id,
         ref.scope_kind,
-        ref.area_id,
+        ",".join(ref.area_ids),
         ref.turns_deleted,
     )
     return Response(status_code=204)
@@ -818,9 +889,12 @@ async def _share_refusal(
     would pass for a reason other than their name.
 
     The single case the old check refused and this one allows is a sharer
-    sharing a row whose collection THEIR OWN Nivel no longer reaches. That is
-    the accepted, documented snapshot risk of
-    §compartir-es-snapshot-y-el-riesgo-esta-aceptado, not a hole opened quietly.
+    sharing a row whose collection THEIR OWN Nivel no longer reaches. Since
+    consulta-multi-area-coleccion that is no longer an accepted risk: the copy
+    is created, and every later read — the recipient's and the sharer's own —
+    hides the turns its reader can no longer read
+    (§una-conversacion-compartida-se-revoca-retroactivamente-en-cada-lectura).
+    Sharing itself never filters turns: revocation happens on read, not on copy.
 
     It is also the check that made the capability WORK AGAIN. Every conversation
     created since PR3c carries ``collection_id IS NULL`` (design.md Addendum 2:
@@ -952,9 +1026,11 @@ async def share_conversation(
     with no ``{project_id}`` in the path there is no "collection of the path" to
     substitute any more. The wrong value is still reachable by the other route,
     and it is the one ``POST /query`` binds for every row it creates: ``NULL``.
-    ``share_as_copy`` therefore reproduces all three columns of the source's
-    declared scope — ``collection_id`` (legacy rows), ``scope_kind`` and
-    ``area_id`` (every row since PR3c) — from ``source``.
+    ``share_as_copy`` therefore reproduces the source's whole declared scope —
+    ``scope_kind`` and every ``conversation_scope_entries`` row, in order — and
+    each turn's ``source_collection_ids`` verbatim, ``NULL`` included, from
+    ``source`` (consulta-multi-area-coleccion D7; the old ``collection_id`` and
+    ``area_id`` columns were dropped by ``a6b7c8d9e0f1``).
     """
     claims = authorized.claims
     canonical_id = _canonical_conversation_id(conversation_id)

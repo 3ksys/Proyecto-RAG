@@ -1,32 +1,31 @@
-"""Unit: ``ConversationScope`` — el eje de SCOPE de consulta, separado del de autorizacion.
+"""Unit: ``ConversationScope`` — General, or a selection of per-area entries.
 
-Strict TDD — RED primero: ``domain/value_objects/scope.py`` no existe todavia.
+Strict TDD — RED first: ``ScopeEntry``, ``ConversationScope.selection`` and
+``MAX_SCOPE_ENTRIES`` do not exist yet (consulta-multi-area-coleccion, unit 1.1).
 
-Spec: general-query-scope §el-scope-de-conversacion-es-un-valor-persistido
-Spec: general-query-scope §la-autorizacion-de-scope-es-explicita-y-fail-closed
-Design: `design.md` Addendum 1 (el eje de identidad de `conversations`)
-tasks.md: PR3c, unidades 3.4 y 3.5
+Spec: query-scope-selection §el-alcance-es-general-o-una-seleccion-de-entradas-por-area
+Spec: general-query-scope §el-scope-de-conversacion-es-un-valor-persistido (MODIFIED)
+Design: `openspec/changes/consulta-multi-area-coleccion/design.md` D1, D2
 
-LO QUE ESTE VALOR EXISTE PARA IMPEDIR
---------------------------------------
-Que "General" se represente como una AUSENCIA. Hoy el scope viaja como un
-``project_id`` escalar, asi que la unica forma de decir "General" seria
-mandarlo vacio — y una ausencia no se distingue de un campo que alguien se
-olvido de poblar. El spec lo prohibe explicitamente: General MUST exponerse
-"como un valor, no como una ausencia de area", y MUST NOT representarse con una
-fila centinela ni con un identificador reservado que finja ser un area (la
-misma "fila mentirosa" que ADR-040 rechazo al descartar `subareas`).
+WHAT THIS VALUE EXISTS TO PREVENT
+---------------------------------
+Two things, and both are illegal SHAPES rather than unauthorized content:
 
-LAS DOS FORMAS LEGALES SON LAS DEL CHECK DE LA BASE, NO UNA CONVENCION APARTE
------------------------------------------------------------------------------
-``conversations_scope_shape`` (migracion ``b5c6d7e8f9a0``) dice:
+1. General represented as an ABSENCE (an empty selection, a sentinel area). The
+   spec says General MUST be a value of its own, never "a selection that names
+   nothing" nor "a selection that names every area".
+2. An ambiguous selection: the same area twice (``A`` whole plus ``A {C}`` —
+   which one wins?), an entry with no folders, a folder outside the enum. Every
+   one of those is a ``ValidationError`` that the edge turns into a 403, never a
+   silent merge: merging would pick a meaning the caller did not state.
 
-    (scope_kind = 'area'    AND area_id IS NOT NULL)
- OR (scope_kind = 'general' AND area_id IS NULL)
-
-Este valor rechaza EXACTAMENTE las mismas dos combinaciones ilegales, y hay un
-test que lo compara contra el texto de la migracion: dos guardas que dicen lo
-mismo pueden divergir, y la que se olvidaria de actualizar es la de Python.
+THE LEGAL KINDS ARE THE DATABASE CHECK'S, NOT A SEPARATE CONVENTION
+-------------------------------------------------------------------
+``test_the_legal_shapes_are_exactly_the_ones_the_database_check_allows`` reads
+the CHECK of the migration that introduces ``selection`` and compares it with
+``LEGAL_KINDS``. That migration is unit 2.1 (batch B2a): until it exists this
+ONE test is RED by design, and the B1 checkpoint declares it instead of faking
+it green.
 """
 
 from __future__ import annotations
@@ -37,113 +36,269 @@ import re
 import pytest
 
 from mobeats_kb.domain.exceptions import ValidationError
-from mobeats_kb.domain.value_objects.scope import ConversationScope
+from mobeats_kb.domain.value_objects.access import Sensitivity
+from mobeats_kb.domain.value_objects.scope import (
+    MAX_SCOPE_ENTRIES,
+    ConversationScope,
+    ScopeEntry,
+)
 
-_AREA = "3f1c9a5e-0b2d-4d7e-9a1f-8c6b5d4e3f21"
+_TEC = "3f1c9a5e-0b2d-4d7e-9a1f-8c6b5d4e3f21"
+_MKT = "8a2b7c6d-1e0f-4a3b-9c8d-7e6f5a4b3c21"
+
+P = Sensitivity.PUBLICO_INTERNO
+R = Sensitivity.RESTRINGIDO
+C = Sensitivity.CONFIDENCIAL
+
+
+def _whole(area_id: str) -> ScopeEntry:
+    return ScopeEntry(area_id=area_id, sensitivities=None)
+
+
+# --------------------------------------------------------------------------- #
+# The two legal forms                                                         #
+# --------------------------------------------------------------------------- #
 
 
 def test_general_is_a_value_not_an_absence() -> None:
-    """General se nombra; NO es "el area vacia".
+    """General is named; it is NOT "the empty selection".
 
-    Spec escenario: "la respuesta lo expone como un valor, no como una
-    ausencia de area".
+    Spec scenario: "la respuesta lo expone como un valor, no como una ausencia".
     """
     scope = ConversationScope.general()
 
     assert scope.kind == "general"
-    assert scope.area_id is None
+    assert scope.entries == ()
     assert scope.is_general is True
 
 
-def test_an_area_scope_carries_its_area() -> None:
-    scope = ConversationScope.area(_AREA)
+def test_a_mixed_selection_keeps_its_entries_and_their_order() -> None:
+    """P8: a whole area and an explicit folder subset combine, in the sent order.
 
-    assert scope.kind == "area"
-    assert scope.area_id == _AREA
-    assert scope.is_general is False
+    Two orders are asserted: with a single one, "keeps the order" and "sorts by
+    area id" are indistinguishable whenever the fixture happens to be sorted.
+    """
+    tec_whole = _whole(_TEC)
+    mkt_c = ScopeEntry(area_id=_MKT, sensitivities=frozenset({C}))
+
+    forward = ConversationScope.selection((tec_whole, mkt_c))
+    backward = ConversationScope.selection((mkt_c, tec_whole))
+
+    assert forward.kind == "selection"
+    assert forward.is_general is False
+    assert forward.entries == (tec_whole, mkt_c)
+    assert backward.entries == (mkt_c, tec_whole)
+    assert forward.area_ids == (_TEC, _MKT)
+    assert backward.area_ids == (_MKT, _TEC)
 
 
-def test_an_area_scope_with_a_falsy_area_id_is_rejected() -> None:
-    """Una identidad falsy es INVALIDA, no "ausente" — misma postura que
-    ``_resolve_collection_id`` le da a ``collection_id=""``.
+def test_a_whole_area_entry_is_not_an_explicit_entry() -> None:
+    """``None`` (whole area, dynamic — P2) and a folder set (static — P8) differ."""
+    whole = _whole(_TEC)
+    explicit = ScopeEntry(area_id=_TEC, sensitivities=frozenset({P}))
 
-    Sin esta guarda, ``ConversationScope.area("")`` produciria un scope que se
-    lee como de area y no nombra ninguna, o sea la ausencia disfrazada de valor
-    que este tipo existe para impedir.
+    assert whole.is_whole_area is True
+    assert explicit.is_whole_area is False
+    assert whole != explicit
+
+
+def test_every_folder_marked_by_hand_stays_explicit_not_whole_area() -> None:
+    """Same principle as P6 with General: no normalization to "whole area".
+
+    Normalizing would turn a STATIC choice into a DYNAMIC one — the conversation
+    would silently start reading a fourth folder if one existed.
+    """
+    entry = ScopeEntry(area_id=_TEC, sensitivities=frozenset({P, R, C}))
+
+    assert entry.is_whole_area is False
+    assert entry.sensitivity_values == ("publico_interno", "restringido", "confidencial")
+
+
+# --------------------------------------------------------------------------- #
+# Illegal shapes — every one a ValidationError (403 at the edge)              #
+# --------------------------------------------------------------------------- #
+
+
+def test_empty_selection_and_empty_folder_entry_are_rejected() -> None:
+    """A selection with no entries, and an entry with no folders, are both illegal.
+
+    The empty selection would be General disguised as a selection — or, worse,
+    a scope that authorizes nothing and reads as valid. The empty folder set
+    is the same absence one level down.
     """
     with pytest.raises(ValidationError):
-        ConversationScope.area("")
+        ConversationScope.selection(())
+    with pytest.raises(ValidationError):
+        ScopeEntry(area_id=_TEC, sensitivities=frozenset())
 
 
-def test_from_wire_rejects_an_unknown_kind_instead_of_defaulting() -> None:
-    """UN SCOPE IRRESOLUBLE SE RECHAZA; NO DEGRADA A GENERAL.
+def test_general_carrying_entries_is_rejected() -> None:
+    """General combined with entries is illegal, not "General plus a filter"."""
+    with pytest.raises(ValidationError):
+        ConversationScope(kind="general", entries=(_whole(_TEC),))
 
-    Spec: "Un request cuyo scope no se pueda resolver MUST rechazarse. Un
-    request cuyo scope resuelva a un conjunto vacio MUST aceptarse". Degradar
-    un discriminador desconocido a General colapsaria los dos casos que el
-    requirement declara distintos — y lo haria del lado permisivo.
+
+def test_the_same_area_in_two_entries_is_rejected() -> None:
+    """Rejection, not merge: ``A`` whole plus ``A {C}`` is ambiguous.
+
+    Triangulated with two explicit entries too: a guard that only compared
+    whole-vs-explicit would let ``A {P}`` plus ``A {C}`` through.
     """
     with pytest.raises(ValidationError):
-        ConversationScope.from_wire(kind="organizacion", area_id=None)
-
-
-def test_from_wire_rejects_area_without_an_area_id() -> None:
+        ConversationScope.selection(
+            (_whole(_TEC), ScopeEntry(area_id=_TEC, sensitivities=frozenset({C})))
+        )
     with pytest.raises(ValidationError):
-        ConversationScope.from_wire(kind="area", area_id=None)
+        ConversationScope.selection(
+            (
+                ScopeEntry(area_id=_TEC, sensitivities=frozenset({P})),
+                ScopeEntry(area_id=_TEC, sensitivities=frozenset({C})),
+            )
+        )
+    # Positive control: two DIFFERENT areas are legal.
+    assert len(ConversationScope.selection((_whole(_TEC), _whole(_MKT))).entries) == 2
 
 
-def test_from_wire_rejects_general_carrying_an_area_id() -> None:
-    """La mitad que se olvida, y la que produciria la fila mentirosa.
+def test_an_unknown_sensitivity_is_rejected() -> None:
+    """Only the three DDL literals are folders; ``"secreto"`` is not one."""
+    with pytest.raises(ValidationError):
+        ScopeEntry(area_id=_TEC, sensitivities=frozenset({"secreto"}))  # type: ignore[arg-type]
 
-    Una fila ``scope_kind='general'`` con ``area_id`` poblado afirma pertenecer
-    a un area que nadie eligio. La base lo rechaza; este tipo tambien, para que
-    el rechazo no llegue como un 500 de constraint.
+
+def test_an_entry_with_a_blank_area_id_is_rejected() -> None:
+    """A falsy identity is INVALID, not "absent" — an entry that names no area."""
+    with pytest.raises(ValidationError):
+        _whole("")
+
+
+def test_a_repeated_sensitivity_is_deduplicated_not_rejected() -> None:
+    """A folder listed twice is ONE folder: no rejection, no duplicate entry.
+
+    Asserted through the wire parser, which is where a list (the only shape
+    that CAN repeat) arrives; the set-typed constructor cannot even express it.
     """
+    scope = ConversationScope.from_wire(
+        kind="selection",
+        entries=[{"area_id": _TEC, "sensitivities": ["confidencial", "confidencial"]}],
+    )
+
+    assert scope.entries == (ScopeEntry(area_id=_TEC, sensitivities=frozenset({C})),)
+    assert scope.entries[0].sensitivity_values == ("confidencial",)
+
+
+def test_selection_entry_cap_accepts_100_and_rejects_101() -> None:
+    """The cap is verified AT its limit, on both sides (spec: 100 and 101)."""
+    assert MAX_SCOPE_ENTRIES == 100
+
+    def _entries(count: int) -> tuple[ScopeEntry, ...]:
+        return tuple(_whole(f"area-{index:03d}") for index in range(count))
+
+    assert len(ConversationScope.selection(_entries(100)).entries) == 100
     with pytest.raises(ValidationError):
-        ConversationScope.from_wire(kind="general", area_id=_AREA)
+        ConversationScope.selection(_entries(101))
 
 
-def test_from_wire_round_trips_both_legal_shapes() -> None:
-    assert ConversationScope.from_wire(kind="general", area_id=None) == (
+# --------------------------------------------------------------------------- #
+# from_wire — the shape exactly as it arrives in the body of POST /query      #
+# --------------------------------------------------------------------------- #
+
+
+def test_from_wire_parses_a_mixed_selection_in_order() -> None:
+    scope = ConversationScope.from_wire(
+        kind="selection",
+        entries=[
+            {"area_id": _TEC, "sensitivities": None},
+            {"area_id": _MKT, "sensitivities": ["restringido", "confidencial"]},
+        ],
+    )
+
+    assert scope == ConversationScope.selection(
+        (_whole(_TEC), ScopeEntry(area_id=_MKT, sensitivities=frozenset({R, C})))
+    )
+
+
+def test_from_wire_parses_general_with_no_entries() -> None:
+    """General arrives without ``entries``; ``null`` and ``[]`` say the same."""
+    assert ConversationScope.from_wire(kind="general", entries=None) == (
         ConversationScope.general()
     )
-    assert ConversationScope.from_wire(kind="area", area_id=_AREA) == ConversationScope.area(_AREA)
+    assert ConversationScope.from_wire(kind="general", entries=[]) == (ConversationScope.general())
+
+
+@pytest.mark.parametrize("kind", ["organizacion", "area", None])
+def test_from_wire_rejects_an_unknown_kind_including_the_legacy_area(kind: str | None) -> None:
+    """``"area"`` STOPS being legal (D2): a stale client fails visibly.
+
+    ``None`` does not degrade to General here either: an absent discriminator
+    is handled by the dependency, which knows the body had no scope at all.
+    """
+    with pytest.raises(ValidationError):
+        ConversationScope.from_wire(kind=kind, entries=[{"area_id": _TEC, "sensitivities": None}])
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        None,
+        [],
+        "not-a-list",
+        ["not-a-dict"],
+        [{"sensitivities": None}],
+        [{"area_id": 7, "sensitivities": None}],
+        [{"area_id": _TEC, "sensitivities": "confidencial"}],
+        [{"area_id": _TEC, "sensitivities": []}],
+        [{"area_id": _TEC, "sensitivities": ["secreto"]}],
+        [{"area_id": _TEC, "sensitivities": [3]}],
+    ],
+)
+def test_from_wire_rejects_a_malformed_selection(entries: object) -> None:
+    """Every malformed wire shape is a ValidationError, never a TypeError (500)."""
+    with pytest.raises(ValidationError):
+        ConversationScope.from_wire(kind="selection", entries=entries)
+
+
+def test_from_wire_rejects_general_carrying_entries() -> None:
+    with pytest.raises(ValidationError):
+        ConversationScope.from_wire(
+            kind="general", entries=[{"area_id": _TEC, "sensitivities": None}]
+        )
 
 
 def test_the_scope_is_frozen_and_hashable() -> None:
-    """Se usa como clave y se compara por valor; un tipo mutable convertiria
-    "el scope de esta conversacion" en algo que un llamador puede reescribir.
-    """
-    scope = ConversationScope.area(_AREA)
+    """Compared by value and used as a key; a mutable scope is a rewritable one."""
+    scope = ConversationScope.selection((_whole(_TEC),))
 
     with pytest.raises(AttributeError):
-        scope.area_id = "otra"  # type: ignore[misc]
-    assert {ConversationScope.general(), ConversationScope.area(_AREA)} == {
+        scope.entries = ()  # type: ignore[misc]
+    assert {ConversationScope.general(), scope} == {
         ConversationScope.general(),
-        ConversationScope.area(_AREA),
+        ConversationScope.selection((_whole(_TEC),)),
     }
 
 
 def test_the_legal_shapes_are_exactly_the_ones_the_database_check_allows() -> None:
-    """DOS GUARDAS QUE DICEN LO MISMO PUEDEN DIVERGIR, asi que se comparan.
+    """TWO GUARDS THAT SAY THE SAME THING CAN DIVERGE, so they are compared.
 
-    Lee el texto de ``conversations_scope_shape`` de la migracion y confirma
-    que los dos ``scope_kind`` que nombra son exactamente los que este valor
-    acepta. Si alguien agrega un tercer kind al CHECK sin agregarlo aca (o al
-    reves), la validacion de Python y la de la base dejan de coincidir y el
-    sintoma seria un 500 de constraint en vez de un 422.
+    Reads the ``scope_kind IN (...)`` CHECK of the migration that introduces
+    ``selection`` (design "Migración / rollout", step 3) and confirms it names
+    exactly ``LEGAL_KINDS``.
+
+    EXPECTED RED UNTIL UNIT 2.1 (batch B2a) creates that migration — declared at
+    the B1 checkpoint, not faked green.
     """
-    migration = pathlib.Path(
-        "src/mobeats_kb/infrastructure/persistence/postgres/versions/"
-        "20260903_0002_b5c6d7e8f9a0_mvp1_access_model.py"
+    versions = pathlib.Path("src/mobeats_kb/infrastructure/persistence/postgres/versions")
+    candidates = sorted(versions.glob("*_conversation_scope_selection.py"))
+    assert len(candidates) == 1, (
+        f"expected exactly one *_conversation_scope_selection.py migration under {versions}, "
+        f"found {[c.name for c in candidates]} (unit 2.1 creates it)"
     )
-    text = migration.read_text(encoding="utf-8")
+    text = candidates[0].read_text(encoding="utf-8")
+    # Only the UPGRADE half: the downgrade legitimately recreates the old
+    # ('area', 'general') CHECK, and reading it would compare the wrong pair.
+    upgrade_text = text.split("def downgrade", 1)[0]
 
-    # Non-vacuity: si el archivo se renombra, un `findall` vacio dejaria la
-    # asercion de igualdad comparando dos conjuntos vacios.
-    assert "conversations_scope_shape" in text, (
-        f"{migration} ya no declara conversations_scope_shape — este test compara "
-        "contra el texto de la migracion, asi que arreglalo antes de confiar en el."
-    )
-    kinds_in_check = set(re.findall(r"scope_kind = '(\w+)'", text))
-    assert kinds_in_check == set(ConversationScope.LEGAL_KINDS)
+    checks = re.findall(r"scope_kind\s+IN\s*\(([^)]*)\)", upgrade_text)
+    # Non-vacuity: an empty findall would compare two empty sets.
+    assert checks, f"{candidates[0].name} upgrade declares no `scope_kind IN (...)` CHECK"
+    for check in checks:
+        assert set(re.findall(r"'(\w+)'", check)) == set(ConversationScope.LEGAL_KINDS)

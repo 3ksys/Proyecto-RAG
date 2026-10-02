@@ -37,6 +37,13 @@ class RetrievedChunk:
                      Additive, defaulted to "" so every existing construction stays
                      valid. Used ONLY by the aggregate guard to resolve the source's
                      content_type via SourceFormatReaderPort — never otherwise consumed.
+        collection_id: str — UUID of the collection (folder) the chunk was retrieved from
+                     (consulta-multi-area-coleccion D5). Additive and defaulted to "" for
+                     the same reason as ``source_id``. Consumed ONLY by the generator to
+                     compute the turn's server-side provenance; it MUST NOT reach
+                     ``sources``, which is serialized verbatim to the client. An empty
+                     value means "unknown" and widens that provenance to the whole
+                     authorized set — never narrows it.
 
     Frozen so instances are hashable and can be used in sets/dicts.
     """
@@ -47,6 +54,7 @@ class RetrievedChunk:
     chunk_index: int
     score: float
     source_id: str = ""
+    collection_id: str = ""
 
 
 class RetrievalPort(abc.ABC):

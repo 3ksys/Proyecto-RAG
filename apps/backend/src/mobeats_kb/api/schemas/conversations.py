@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -58,6 +58,51 @@ LIST_CONVERSATIONS_MAX_LIMIT = 100
 #: instead, and cursor pagination is explicitly deferred.
 DETAIL_TURNS_DEFAULT_LIMIT = 50
 DETAIL_TURNS_MAX_LIMIT = 100
+
+
+#: ``access_state`` of a conversation for THIS reader (design D8): ``ok`` when no
+#: turn is hidden, ``partial`` when some are, ``blocked`` when it has turns and
+#: none is visible. Computed over EVERY turn, never over a page.
+AccessState = Literal["ok", "partial", "blocked"]
+
+#: The persisted scope discriminator (``query-scope-selection``).
+ScopeKind = Literal["general", "selection"]
+
+
+class ConversationScopeEntryOut(BaseModel):
+    """One persisted entry of a selection, as the listing labels it (design D9, P7).
+
+    ``area_name`` is resolved server-side on every read: the only area catalog
+    (``GET /areas``) is Admin-gated and the sidebar is used by every Miembro.
+    ``sensitivities`` is ``null`` for the whole area, else the explicit folders
+    (DDL literals). NEVER a collection id: those do not travel (D7).
+    """
+
+    area_id: str
+    area_name: str
+    sensitivities: list[str] | None
+
+
+class ConversationDetailScopeEntryOut(ConversationScopeEntryOut):
+    """A detail entry: the listing entry plus ``available`` (design D10).
+
+    ``available`` is computed on EACH read with the reader's profile and the
+    same rules as the re-authorization of a follow-up: it paints the read-only
+    selector and decides whether the composer is enabled.
+    """
+
+    available: bool
+
+
+class ConversationDetailScopeOut(BaseModel):
+    """``scope`` of the detail: ``kind`` plus the entries in persisted order.
+
+    ``entries`` is ``[]`` for General and ALWAYS present — an absent key would
+    be indistinguishable from "the server forgot to send it".
+    """
+
+    kind: ScopeKind
+    entries: list[ConversationDetailScopeEntryOut]
 
 
 class ConversationSummaryOut(BaseModel):
@@ -94,13 +139,15 @@ class ConversationSummaryOut(BaseModel):
     projection on BOTH routes that use this model -- the listing row and the
     rename body -- so the two cannot drift.
 
-    ``scope_kind``/``area_id``/``area_name`` (B2, ``sidebar-area-label-se-lee-de-
-    la-fila-y-general-no-se-resuelve``): the per-row access axis, resolved
-    server-side. ``area_name`` is ``str | None`` and NEVER optional/defaulted —
-    same reasoning as ``project_id`` above: a default would make "General, no
-    area" indistinguishable from "the server forgot to send it", and the
-    client's render rule needs to tell the two apart. The key is ALWAYS present
-    in the JSON, with an explicit ``null`` for a General row — never omitted.
+    ``scope_kind``/``scope_entries`` (consulta-multi-area-coleccion D9): the
+    per-row scope, every entry resolved server-side, in persisted order.
+    ``scope_entries`` is REQUIRED and ``[]`` for General — never omitted, same
+    reasoning as ``project_id`` above. It replaced the single-area
+    ``area_id``/``area_name`` pair, which could not describe several areas.
+
+    ``access_state`` (D8): the row is listed WHATEVER its state — a blocked
+    conversation keeps its ORIGINAL ``title`` and its ``message_count``, and the
+    "(Conversación no disponible)" marker is presentation the client adds (Q3).
     """
 
     id: str
@@ -108,9 +155,9 @@ class ConversationSummaryOut(BaseModel):
     updated_at: datetime
     message_count: int
     project_id: str | None
-    scope_kind: str
-    area_id: str | None
-    area_name: str | None
+    scope_kind: ScopeKind
+    scope_entries: list[ConversationScopeEntryOut]
+    access_state: AccessState
 
 
 class ListConversationsResponse(BaseModel):
@@ -125,7 +172,15 @@ class ListConversationsResponse(BaseModel):
 
 
 class ConversationTurnOut(BaseModel):
-    """One persisted turn.
+    """One persisted turn — or, with ``hidden: true``, its marker (design D8).
+
+    A HIDDEN TURN keeps ``id``, ``turn_index`` and ``created_at`` and carries
+    ``question``, ``answer``, ``confidence``, ``retrieval_agreement``,
+    ``sources`` and ``usage`` as ``null`` — nulled in SQL, so the content never
+    left the database. ``sources`` is ``null`` there and NOT ``[]``: an empty
+    list would claim "no citations", a fact about content the reader may not
+    see. ``hidden`` is ALWAYS present (``false`` on a visible turn), so a
+    renderer must discriminate before reading the content.
 
     ``answer`` is nullable BY DESIGN, not defensively: a turn whose generation
     failed is still persisted, in the same transaction, with ``answer = null``,
@@ -148,11 +203,12 @@ class ConversationTurnOut(BaseModel):
 
     id: str
     turn_index: int
-    question: str
+    hidden: bool
+    question: str | None
     answer: str | None
     confidence: float | None
     retrieval_agreement: float | None
-    sources: list[dict[str, Any]]
+    sources: list[dict[str, Any]] | None
     usage: dict[str, Any] | None
     created_at: datetime
 
@@ -165,26 +221,21 @@ class ConversationDetailResponse(BaseModel):
     conversation at its oldest turns would force the reader to page forward to
     where they left off.
 
-    ``scope_kind``/``area_id`` — THE CONVERSATION'S OWN PERSISTED ACCESS AXIS.
-    Added to close a scope-resolution gap: a client hitting this route directly
-    (bookmark, pasted link, refresh) had no source for the conversation's scope
-    on THIS response, and a follow-up question submitted before the person-
-    history LISTING cache resolved silently fell back to General. This is the
-    SAME response the frontend already awaits to seed the transcript, so
-    widening it closes the window instead of narrowing it.
+    ``scope`` — THE CONVERSATION'S OWN PERSISTED SCOPE, with each entry's
+    ``available`` computed for THIS reader (D10). A client hitting this route
+    directly (bookmark, pasted link, refresh) has no other source for it, and a
+    follow-up submitted before the listing cache resolved used to fall back to
+    General. It replaced the top-level ``scope_kind``/``area_id`` pair.
 
-    ``area_id: str | None`` and NEVER OPTIONAL, same reasoning as
-    ``ConversationSummaryOut.area_name`` above: an absent key would be
-    indistinguishable from "the server forgot to send it", and ``null`` is the
-    CORRECT value for a General conversation, not a fallback the client
-    invents. The key is ALWAYS present in the JSON.
+    ``access_state`` is computed over EVERY turn, not over the page: a
+    ``"blocked"`` detail is still HTTP 200, with every turn a hidden marker.
     """
 
     id: str
     title: str
     updated_at: datetime
-    scope_kind: str
-    area_id: str | None
+    access_state: AccessState
+    scope: ConversationDetailScopeOut
     turns: list[ConversationTurnOut]
 
 

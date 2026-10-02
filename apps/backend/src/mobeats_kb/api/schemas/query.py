@@ -42,19 +42,53 @@ class UsageInfo(BaseModel):
     model: str | None = None
 
 
+class QueryScopeEntry(BaseModel):
+    """One entry of a ``selection`` scope, as it travels (consulta-multi-area-coleccion D2).
+
+    Declared for OpenAPI only. The SHAPE is enforced by the domain
+    (``ConversationScope.from_wire``) inside ``require_scope()``, which runs
+    BEFORE body validation: any constraint added here would be an unreachable
+    422 branch, so the types stay deliberately loose.
+    """
+
+    area_id: str
+    sensitivities: list[str] | None = Field(
+        default=None,
+        description=(
+            "null = the whole area (dynamic: whatever folders the caller's Level "
+            "enables at each question). Otherwise a non-empty subset of "
+            "'publico_interno', 'restringido', 'confidencial' (static). Never a "
+            "collection id."
+        ),
+    )
+
+
+class ScopeNotice(BaseModel):
+    """The degradation notice of a follow-up (consulta-multi-area-coleccion D10, P4).
+
+    COUNTS only: it MUST NOT name the unavailable folders or areas nor carry
+    their ids. Not persisted — it describes the access at the moment of asking.
+    """
+
+    unavailable_folder_count: int
+    unavailable_area_count: int
+
+
 class QueryRequest(BaseModel):
     """Request body for POST /query.
 
     Args:
-        scope_kind: The query SCOPE this request declares -- ``"area"`` for one
-            concrete area, ``"general"`` for every area the subject reaches.
-            ``None`` means "not declared" and resolves to General; see
-            ``_resolve_conversation_scope`` in ``api/dependencies/rbac.py`` for
-            why that default is the conservative one and not a fail-open.
-        area_id: The area, required if and only if ``scope_kind == "area"``.
-            The two illegal shapes -- an area naming no area, a General claiming
-            one -- are refused with 403 by ``require_scope()``, not 422: an
-            unresolvable scope is a negative AUTHORIZATION decision.
+        scope_kind: The query SCOPE this request declares -- ``"general"`` for
+            everything the subject reaches, ``"selection"`` for the listed
+            ``entries``. ``None`` means "not declared" and resolves to General;
+            see ``_resolve_conversation_scope`` in ``api/dependencies/rbac.py``.
+            ``"area"`` is NO LONGER legal (consulta-multi-area-coleccion D2).
+        entries: The selection, present iff ``scope_kind == "selection"``, in
+            order, at most 100 (the cap lives in the domain, not here). Every
+            illegal shape is refused with 403 by ``require_scope()``, not 422:
+            an unresolvable scope is a negative AUTHORIZATION decision. With a
+            ``conversation_id`` a legal scope is IGNORED: the persisted one
+            rules (P5).
         question: The natural language question to answer (design §2.1 field name).
         top_k: Number of source chunks to retrieve (default 10, bounded 1..100).
         conversation_id: OPTIONAL id of an existing conversation of the CALLER to
@@ -94,13 +128,17 @@ class QueryRequest(BaseModel):
     scope_kind: str | None = Field(
         default=None,
         description=(
-            "The query scope: 'area' (with area_id) or 'general'. Absent resolves "
-            "to General. An unresolvable shape is refused with 403, not 422."
+            "The query scope: 'general' or 'selection' (with entries). Absent "
+            "resolves to General. An unresolvable shape is refused with 403, not "
+            "422. Ignored on a follow-up (conversation_id present)."
         ),
     )
-    area_id: str | None = Field(
+    entries: list[QueryScopeEntry] | None = Field(
         default=None,
-        description="The area to scope this query to. Required iff scope_kind == 'area'.",
+        description=(
+            "The selection: one entry per area, in order, at most 100. Present iff "
+            "scope_kind == 'selection'."
+        ),
     )
     question: str
     # Bounded so an invalid value is rejected at the edge (422) instead of reaching
@@ -262,5 +300,13 @@ class QueryResponse(BaseModel):
             "The persisted turn's id (UUID string). Nullable in the schema for "
             "additive compatibility, but always populated on a 200 — including "
             "the failed-generation turn whose `answer` is null."
+        ),
+    )
+    scope_notice: ScopeNotice | None = Field(
+        default=None,
+        description=(
+            "null unless this follow-up lost part of its persisted selection; then "
+            "the COUNT of unavailable explicit folders and whole areas. Never names "
+            "or ids. Not persisted."
         ),
     )

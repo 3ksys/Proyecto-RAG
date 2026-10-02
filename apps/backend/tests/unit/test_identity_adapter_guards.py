@@ -425,3 +425,65 @@ async def test_a_non_unique_integrity_error_during_provisioning_is_not_treated_a
         )
 
     assert getattr(excinfo.value.orig, "sqlstate", None) == sqlstate
+
+
+# ---------------------------------------------------------------------------
+# consulta-multi-area-coleccion, unit 1.2 (design D4): the adapter hands the
+# PER-FOLDER map to ``AccessProfile`` from the same ``resolve_access`` call.
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedConnection:
+    """Answers each SQL constant of ``_access_profile`` with scripted rows."""
+
+    def __init__(self, rows_by_statement: dict[Any, Any]) -> None:
+        self._rows_by_statement = rows_by_statement
+
+    async def execute(self, statement: Any, *_args: object, **_kwargs: object) -> Any:
+        rows = self._rows_by_statement[statement]
+        return SimpleNamespace(
+            first=lambda: rows[0] if rows else None,
+            fetchall=lambda: list(rows),
+        )
+
+
+async def test_access_profile_carries_the_folder_map_from_the_same_resolution() -> None:
+    """``AccessProfile.folder_collection_ids`` is the resolver's map, not a rebuild.
+
+    A granted folder with no classified collection MUST be present with ``()``
+    (available, 0 chunks) and an ungranted one absent — the profile is what
+    ``reauthorize_persisted_scope`` reads, so a missing pass-through would turn
+    every explicit folder entry into "revoked".
+    """
+    from mobeats_kb.infrastructure.persistence.postgres import identity_adapter as module
+
+    area = "33333333-3333-3333-3333-333333333333"
+    connection = _ScriptedConnection(
+        {
+            module._USER_SUBJECT_SQL: [SimpleNamespace(is_admin=True, level_id=None)],
+            module._ACCESS_GRANTS_SQL: [
+                SimpleNamespace(area_id=area, sensitivity="publico_interno"),
+                SimpleNamespace(area_id=area, sensitivity="confidencial"),
+            ],
+            module._PERMISSION_GRANTS_SQL: [],
+            module._CLASSIFIED_COLLECTIONS_SQL: [
+                SimpleNamespace(id="col-p", area_id=area, sensitivity="publico_interno"),
+                SimpleNamespace(id="col-r", area_id=area, sensitivity="restringido"),
+            ],
+            module._AREA_NAMES_SQL: [SimpleNamespace(id=area, name="Tecnologia")],
+        }
+    )
+    adapter = PostgresIdentityAdapter(
+        identity_sessionmaker=_exploding_app_sessionmaker(),
+        app_sessionmaker=_exploding_app_sessionmaker(),
+    )
+
+    profile = await adapter._access_profile(connection, _USER_ID, _ORG_ID)  # type: ignore[arg-type]
+
+    from mobeats_kb.domain.value_objects.access import Sensitivity
+
+    assert profile.folder_collection_ids == {
+        (area, Sensitivity.PUBLICO_INTERNO): ("col-p",),
+        (area, Sensitivity.CONFIDENCIAL): (),
+    }
+    assert profile.area_collection_ids == {area: ("col-p",)}

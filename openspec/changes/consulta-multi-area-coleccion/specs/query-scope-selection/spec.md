@@ -121,7 +121,10 @@ rechazo, una entrada duplicada persistida ni una búsqueda duplicada.
 - **THEN** HTTP 200, la selección persistida tiene una sola carpeta `C` en `Tecnología`
 - **AND** el retrieval recibió la carpeta `Tecnología/C` una sola vez
 - _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
-  `test_a_repeated_sensitivity_is_deduplicated_not_rejected`
+  `test_a_repeated_sensitivity_in_a_query_is_persisted_and_retrieved_once`
+  (`tests/integration/test_query_persists_turn.py`); la regla del constructor la fija el test de
+  dominio `test_a_repeated_sensitivity_is_deduplicated_not_rejected`
+  (`tests/unit/test_conversation_scope.py`)
 
 #### Scenario: el tope de entradas se verifica en su límite
 

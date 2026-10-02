@@ -1,150 +1,239 @@
 """``ConversationScope`` — el eje de SCOPE de consulta, separado del de autorizacion.
 
-Solo stdlib. Sin SDKs externos, como el resto de ``domain/value_objects``.
+Solo stdlib (mas el enum ``Sensitivity`` del propio dominio). Sin SDKs externos,
+como el resto de ``domain/value_objects``.
 
-POR QUE EXISTE UN TIPO Y NO DOS CAMPOS SUELTOS
------------------------------------------------
-``scope_kind`` y ``area_id`` solo tienen sentido juntos: la mitad de sus
-combinaciones es ilegal (un area que no nombra area, un General que reclama
-una). Dos campos sueltos dejan al llamante la obligacion de mantener el
-invariante, y el sintoma de olvidarlo no es un error sino una fila que afirma
-pertenecer a un area que nadie eligio.
+DOS FORMAS: GENERAL, O UNA SELECCION DE ENTRADAS POR AREA (design D1)
+---------------------------------------------------------------------
+``consulta-multi-area-coleccion`` reemplaza la forma ``area`` (UN area concreta)
+por ``selection``: una lista no vacia de ``ScopeEntry``, cada una un area con
+uno de dos tipos:
+
+- **area completa** (``sensitivities is None``) — DINAMICA (P2): en cada
+  pregunta resuelve a las carpetas que el Nivel habilita en ese momento;
+- **carpetas explicitas** (``sensitivities`` = subconjunto no vacio de
+  ``Sensitivity``) — ESTATICA (P8).
+
+Un area legacy es ``selection([A:toda])`` sin perdida, asi que no hay dos formas
+de decir lo mismo (la opcion (b) del D1, descartada).
 
 GENERAL ES UN VALOR, NUNCA UNA AUSENCIA
 ----------------------------------------
-``general-query-scope`` §el-scope-de-conversacion-es-un-valor-persistido lo
-exige: el scope MUST persistirse explicitamente, MUST distinguir "area
-concreta" de "General", y MUST NOT representarse General con una fila
-centinela en la tabla de colecciones ni con un identificador reservado que
-finja ser un area — la misma "fila mentirosa" que ADR-040 rechazo al descartar
-`subareas`. Un ``area_id`` vacio o un ``project_id`` en blanco serian
-exactamente esa ausencia disfrazada de valor.
+``general-query-scope`` §el-scope-de-conversacion-es-un-valor-persistido: General
+MUST NOT representarse con una fila centinela, un identificador reservado ni
+una seleccion que enumere todas las areas. Por eso una seleccion VACIA es una
+forma ilegal y no "General por otro nombre".
 
-LAS DOS FORMAS LEGALES SON LAS DEL CHECK DE LA BASE
-----------------------------------------------------
-``conversations_scope_shape`` (migracion ``b5c6d7e8f9a0``)::
+LAS FORMAS ILEGALES SE RECHAZAN, NUNCA SE FUSIONAN
+---------------------------------------------------
+Todas lanzan ``ValidationError``, que el borde (``require_scope()``) traduce a
+403: un scope irresoluble es una decision de autorizacion negativa
+(``query-scope-selection`` §el-alcance-es-general-o-una-seleccion-de-entradas-por-area).
 
-    (scope_kind = 'area'    AND area_id IS NOT NULL)
- OR (scope_kind = 'general' AND area_id IS NULL)
+- ``scope_kind`` fuera de ``LEGAL_KINDS`` (incluido el ``"area"`` anterior);
+- General con entradas; seleccion sin entradas o con mas de ``MAX_SCOPE_ENTRIES``;
+- la misma area en dos entradas (``A`` completa mas ``A {C}`` es ambiguo:
+  fusionar elegiria un significado que el llamante no declaro);
+- una entrada con ``sensitivities`` vacio o con un valor fuera del enum.
 
-Este tipo rechaza las MISMAS dos combinaciones ilegales, y
-``test_the_legal_shapes_are_exactly_the_ones_the_database_check_allows``
-compara ``LEGAL_KINDS`` contra el texto de la migracion. Dos guardas que dicen
-lo mismo pueden divergir; la que alguien se olvidaria de actualizar es esta, y
-entonces una forma ilegal llegaria al motor y saldria como un 500 de
-constraint en vez de un rechazo del borde.
+Una sensibilidad REPETIDA dentro de una entrada se deduplica (es un conjunto),
+no se rechaza. El orden de las entradas se conserva: es la ``position``
+persistida y la "primera" de la etiqueta P7.
 
-SCOPE IRRESOLUBLE Y SCOPE VACIO NO SE COLAPSAN
------------------------------------------------
-``from_wire`` LANZA ante un discriminador desconocido en vez de degradar a
-General: degradar los uniria del lado permisivo, y el requirement
-§la-autorizacion-de-scope-es-explicita-y-fail-closed los declara distintos —
-un scope que no se puede resolver MUST rechazarse, uno que resuelve a un
-conjunto vacio MUST aceptarse con 0 chunks.
+``LEGAL_KINDS`` TIENE QUE COINCIDIR CON EL CHECK DE LA BASE
+-----------------------------------------------------------
+``test_the_legal_shapes_are_exactly_the_ones_the_database_check_allows`` compara
+``LEGAL_KINDS`` contra el ``scope_kind IN (...)`` de la migracion que introduce
+``selection``. Dos guardas que dicen lo mismo pueden divergir; la que alguien se
+olvidaria de actualizar es esta.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import ClassVar, Final, Literal
 
 from mobeats_kb.domain.exceptions import ValidationError
+from mobeats_kb.domain.value_objects.access import Sensitivity
 
-ScopeKind = Literal["area", "general"]
+ScopeKind = Literal["general", "selection"]
 
-_AREA: Final = "area"
 _GENERAL: Final = "general"
+_SELECTION: Final = "selection"
+
+#: Tope de entradas de una seleccion (design D2). Vive SOLO en el dominio: la
+#: dependencia parsea antes que la validacion del body, asi que un
+#: ``max_length`` en el modelo Pydantic seria una rama 422 inalcanzable.
+MAX_SCOPE_ENTRIES: Final = 100
+
+
+@dataclass(frozen=True, slots=True)
+class ScopeEntry:
+    """Una entrada de una seleccion: un area, completa o con carpetas explicitas.
+
+    Attributes:
+        area_id: el area. Nunca vacia.
+        sensitivities: ``None`` = el area completa, dinamica (P2). Un conjunto no
+            vacio = esas carpetas, estaticas (P8). Se normaliza a
+            ``frozenset[Sensitivity]`` en el constructor, asi que un valor fuera
+            del enum es una forma ilegal y no una carpeta mas.
+    """
+
+    area_id: str
+    sensitivities: frozenset[Sensitivity] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.area_id, str) or not self.area_id:
+            # `not self.area_id` y no `is None`: una cadena vacia es una entrada
+            # que no nombra ningun area, peor que un None porque parece poblada.
+            raise ValidationError(
+                f"una entrada de scope MUST nombrar su area; recibido {self.area_id!r}."
+            )
+        if self.sensitivities is None:
+            return
+        try:
+            normalized = frozenset(Sensitivity(value) for value in self.sensitivities)
+        except (ValueError, TypeError) as exc:
+            raise ValidationError(
+                "una entrada de carpetas explicitas solo admite "
+                f"{tuple(member.value for member in Sensitivity)}."
+            ) from exc
+        if not normalized:
+            raise ValidationError(
+                "una entrada de carpetas explicitas MUST nombrar al menos una; "
+                "para el area completa, sensitivities es null."
+            )
+        object.__setattr__(self, "sensitivities", normalized)
+
+    @property
+    def is_whole_area(self) -> bool:
+        """``True`` para el area completa (dinamica); ``False`` para carpetas explicitas."""
+        return self.sensitivities is None
+
+    @property
+    def sensitivity_values(self) -> tuple[str, ...] | None:
+        """Las carpetas explicitas como literales del DDL, en el ORDEN DEL ENUM.
+
+        ``None`` para el area completa. Ordenadas por el enum y no por el
+        conjunto: un orden que depende del hash convierte una asercion de
+        igualdad —o un ``text[]`` persistido— en una loteria.
+        """
+        if self.sensitivities is None:
+            return None
+        return tuple(member.value for member in Sensitivity if member in self.sensitivities)
 
 
 @dataclass(frozen=True, slots=True)
 class ConversationScope:
-    """El scope de consulta de una conversacion: un area concreta, o General.
+    """El scope de consulta de una conversacion: General, o una seleccion.
 
-    Construir SIEMPRE por ``general()``, ``area()`` o ``from_wire()``: el
-    constructor por defecto tambien valida (``__post_init__``), pero las
-    factories son las que dicen en el call site cual de las dos formas es.
+    Construir por ``general()``, ``selection()`` o ``from_wire()``. El
+    constructor por defecto tambien valida (``__post_init__``).
 
     Attributes:
-        kind: ``"area"`` o ``"general"``. Nunca otra cosa.
-        area_id: el area, presente si y solo si ``kind == "area"``.
+        kind: ``"general"`` o ``"selection"``. Nunca otra cosa.
+        entries: vacio si y solo si ``kind == "general"``; de 1 a
+            ``MAX_SCOPE_ENTRIES`` entradas, cada area una sola vez, en el orden
+            enviado, para una seleccion.
     """
 
     kind: ScopeKind
-    area_id: str | None = None
+    entries: tuple[ScopeEntry, ...] = ()
 
-    #: Los ``scope_kind`` legales, en el mismo orden que el CHECK de la base.
-    LEGAL_KINDS: ClassVar[tuple[str, ...]] = (_AREA, _GENERAL)
+    #: Los ``scope_kind`` legales, los mismos que el CHECK de la base.
+    LEGAL_KINDS: ClassVar[tuple[str, ...]] = (_GENERAL, _SELECTION)
 
     def __post_init__(self) -> None:
         if self.kind not in self.LEGAL_KINDS:
             raise ValidationError(
-                f"scope_kind desconocido: {self.kind!r}. Los unicos legales son "
-                f"{self.LEGAL_KINDS} — el mismo par que el CHECK "
-                f"conversations_scope_shape acepta."
+                f"scope_kind desconocido: {self.kind!r}. Los unicos legales son {self.LEGAL_KINDS}."
             )
-        if self.kind == _AREA and not self.area_id:
-            # `not self.area_id` y no `is None`: una cadena vacia se lee como
-            # un scope de area que no nombra ninguna, que es peor que un None
-            # porque parece poblada.
+        if self.kind == _GENERAL:
+            if self.entries:
+                raise ValidationError("el scope General MUST NOT llevar entradas.")
+            return
+        if not self.entries:
             raise ValidationError(
-                f"un scope de area MUST nombrar su area; recibido area_id={self.area_id!r}."
+                "una seleccion MUST llevar al menos una entrada; para todas las "
+                "areas, el scope es General."
             )
-        if self.kind == _GENERAL and self.area_id is not None:
+        if len(self.entries) > MAX_SCOPE_ENTRIES:
             raise ValidationError(
-                f"el scope General MUST NOT reclamar un area; recibido area_id={self.area_id!r}."
+                f"una seleccion admite como maximo {MAX_SCOPE_ENTRIES} entradas; "
+                f"recibidas {len(self.entries)}."
+            )
+        area_ids = [entry.area_id for entry in self.entries]
+        if len(set(area_ids)) != len(area_ids):
+            raise ValidationError(
+                "la misma area MUST NOT aparecer en dos entradas: se rechaza, no se fusiona."
             )
 
     @classmethod
     def general(cls) -> ConversationScope:
-        """El scope General: todas las areas donde el sujeto tenga acceso."""
-        return cls(kind=_GENERAL, area_id=None)
-
-    @property
-    def required_area_id(self) -> str:
-        """El area de un scope de area, ya estrechada a ``str``.
-
-        Existe para que el llamante NO repita el chequeo del invariante. Este
-        modulo argumenta arriba que dos guardas que dicen lo mismo pueden
-        divergir; esta property es la unica que estrecha, y su ``assert`` no
-        es una guarda nueva sino la forma de decirle al verificador de tipos
-        lo que ``__post_init__`` ya impone. Solo puede fallar si alguien
-        construyo la instancia burlando el constructor.
-
-        Raises:
-            AssertionError: si se la pide sobre un scope General. Es un error
-                de programacion del llamante, no una entrada invalida — para
-                eso esta ``is_general``.
-        """
-        assert self.area_id is not None, "un scope de area siempre nombra un area"
-        return self.area_id
+        """El scope General: todo lo que el Nivel habilita en cada pregunta."""
+        return cls(kind=_GENERAL)
 
     @classmethod
-    def area(cls, area_id: str) -> ConversationScope:
-        """El scope de UN area concreta."""
-        return cls(kind=_AREA, area_id=area_id)
+    def selection(cls, entries: Iterable[ScopeEntry]) -> ConversationScope:
+        """Una seleccion de entradas por area, en el orden dado."""
+        return cls(kind=_SELECTION, entries=tuple(entries))
 
     @classmethod
-    def from_wire(cls, *, kind: str | None, area_id: str | None) -> ConversationScope:
-        """Parsear el scope tal como llega del cable o de una fila.
+    def from_wire(cls, *, kind: object, entries: object) -> ConversationScope:
+        """Parsear el scope tal como llega del cable (body de ``POST /query``).
 
-        ``kind=None`` NO degrada a General: un discriminador ausente es un
-        scope irresoluble, y el requirement lo separa a proposito de un scope
-        que resuelve vacio.
+        ``kind=None`` NO degrada a General: la ausencia del discriminador la
+        resuelve la dependencia, que sabe si el body declaro un scope o no.
+        Toda forma mal tipada (``entries`` que no es lista, una entrada que no
+        es objeto, un ``area_id`` que no es texto) es ``ValidationError`` y
+        NUNCA ``TypeError``: lo segundo saldria como un 500.
 
         Raises:
-            ValidationError: kind desconocido o ausente, o una de las dos
-                combinaciones que el CHECK de la base rechaza.
+            ValidationError: cualquier forma ilegal (ver el docstring del modulo).
         """
-        if kind is None:
+        if not isinstance(kind, str) or kind not in cls.LEGAL_KINDS:
             raise ValidationError(
-                "el scope de consulta MUST venir declarado; no hay default "
-                "seguro que elegir por el llamante."
+                f"scope_kind desconocido o ausente: {kind!r}. Los unicos legales son "
+                f"{cls.LEGAL_KINDS}."
             )
-        # `kind` llega como `str` del cable; el narrowing a `ScopeKind` lo hace
-        # la validacion de `__post_init__`, que es la unica fuente de verdad.
-        return cls(kind=kind, area_id=area_id)  # type: ignore[arg-type]
+        if entries is None:
+            raw_entries: list[object] = []
+        elif isinstance(entries, list):
+            raw_entries = entries
+        else:
+            raise ValidationError("entries MUST ser una lista de entradas por area.")
+        if kind == _GENERAL:
+            if raw_entries:
+                raise ValidationError("el scope General MUST NOT llevar entradas.")
+            return cls.general()
+        return cls.selection(_entry_from_wire(raw) for raw in raw_entries)
 
     @property
     def is_general(self) -> bool:
         """``True`` para General. Azucar de lectura sobre ``kind``, no un tercer estado."""
         return self.kind == _GENERAL
+
+    @property
+    def area_ids(self) -> tuple[str, ...]:
+        """Las areas de las entradas, en orden. Vacio para General."""
+        return tuple(entry.area_id for entry in self.entries)
+
+
+def _entry_from_wire(raw: object) -> ScopeEntry:
+    """Una entrada del cable: ``{"area_id": str, "sensitivities": list[str] | null}``."""
+    if not isinstance(raw, Mapping):
+        raise ValidationError("cada entrada de una seleccion MUST ser un objeto.")
+    area_id = raw.get("area_id")
+    if not isinstance(area_id, str):
+        raise ValidationError("cada entrada de una seleccion MUST nombrar su area_id.")
+    sensitivities = raw.get("sensitivities")
+    if sensitivities is None:
+        return ScopeEntry(area_id=area_id, sensitivities=None)
+    if not isinstance(sensitivities, list) or not all(
+        isinstance(value, str) for value in sensitivities
+    ):
+        raise ValidationError("sensitivities MUST ser null o una lista de literales.")
+    # `frozenset(str)` y no de `Sensitivity`: la conversion —y su rechazo de un
+    # literal desconocido— la hace UNA sola vez `ScopeEntry.__post_init__`.
+    return ScopeEntry(area_id=area_id, sensitivities=frozenset(sensitivities))

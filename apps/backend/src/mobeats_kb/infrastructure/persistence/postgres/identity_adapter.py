@@ -795,6 +795,9 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             # para impedir: `/me` podria mostrar una sensibilidad que el filtro
             # de una consulta por area no aplica.
             area_collection_ids=resolved.area_collection_ids,
+            # Mismo `resolved`, misma razon: la re-autorizacion de una entrada de
+            # carpetas explicitas lee ESTE mapa (consulta-multi-area-coleccion D4).
+            folder_collection_ids=resolved.folder_collection_ids,
         )
 
     @staticmethod

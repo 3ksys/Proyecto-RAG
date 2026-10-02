@@ -203,7 +203,7 @@ ausencia de escrituras.
 - **AND** repetido con un `area_id` que **sí es fila** pero sobre la que el sujeto no tiene grants, la
   respuesta es **idéntica** — mismo status y mismo cuerpo, sin campo que distinga los dos casos
 - _Verificación pytest:_ `test_post_query_with_phantom_area_id_returns_403_and_writes_nothing` —
-  test EXISTENTE (`tests/integration/test_query_persists_turn.py:754`), **cuerpo modificado**
+  test EXISTENTE (`tests/integration/test_query_persists_turn.py:937`), **cuerpo modificado**
 
 #### Scenario: un área concedida y existente responde 200 y SÍ escribe el turno
 

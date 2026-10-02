@@ -138,6 +138,15 @@ def app(mock_auth: AsyncMock) -> FastAPI:
             "the parent conversation was hard-deleted before the turn INSERT"
         )
 
+    # consulta-multi-area-coleccion, unit 1.6: a follow-up whose persisted
+    # selection kept no available part. Raised with an internal reason that
+    # MUST NOT reach the body.
+    @test_app.get("/scope-revoked")
+    async def scope_revoked() -> None:  # type: ignore[return]
+        from mobeats_kb.application.services.rbac import ScopeRevokedError
+
+        raise ScopeRevokedError("area 9f3 lost confidencial for user X")
+
     # An Area that cannot be deleted (areas-eliminar-y-ordenar, D2). Raised
     # uncaught, as the real DELETE /areas/{area_id} leaves it, so the DEDICATED
     # handler registered by register_exception_handlers is what answers.
@@ -721,6 +730,32 @@ def test_conversation_vanished_error_maps_to_410_with_a_type_distinct_from_409(
     assert gone_body["type"] != conflict_body["type"], (
         f"409 and 410 MUST be distinguishable by `type`, not merely by `status`; "
         f"got the SAME type {gone_body['type']!r} for both"
+    )
+
+
+def test_scope_revoked_error_maps_to_403_with_its_own_type(
+    client: TestClient, mock_auth: AsyncMock
+) -> None:
+    """query-scope-selection §revocacion-entre-turnos-degrada-y-avisa (Rechazo).
+
+    A follow-up with NO available part is a 403 in problem+json whose ``type``
+    is its OWN, distinct from the generic 403 of an illegal shape or a foreign
+    entry — that is what lets the client show the clear P4 message instead of
+    the generic "forbidden". The body MUST NOT echo the internal reason.
+    """
+    mock_auth.verify_token.return_value = _make_claims()
+    generic = _assert_problem_json(
+        client.get("/forbidden", headers=_VALID_BEARER), expected_status=403
+    )
+    revoked = _assert_problem_json(client.get("/scope-revoked"), expected_status=403)
+
+    assert revoked["type"] == "https://mobeats.io/problems/scope-revoked"
+    assert revoked["type"] != generic["type"], (
+        f"the revocation 403 MUST be distinguishable by `type`; both are {generic['type']!r}"
+    )
+    assert revoked["status"] == 403
+    assert "9f3" not in str(revoked) and "confidencial" not in str(revoked), (
+        f"the internal reason leaked into the body: {revoked!r}"
     )
 
 

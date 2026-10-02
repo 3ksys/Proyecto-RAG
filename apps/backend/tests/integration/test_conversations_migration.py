@@ -128,12 +128,17 @@ _PROJECT_ACTIVITY_INDEX = "ix_conversations_project_activity"
 #: y NO 'area' — con 'area' el CHECK ``conversations_scope_shape`` exige
 #: ``area_id NOT NULL`` y rechaza todo INSERT que no nombre las dos columnas,
 #: o sea el unico camino de creacion que existe hasta la unidad 3.5.
+#: ``a6b7c8d9e0f1`` (consulta-multi-area-coleccion, design D7) DROPS
+#: ``collection_id`` and ``area_id`` from ``conversations`` (the scope moved to
+#: ``conversation_scope_entries``) and ADDS ``conversation_messages.
+#: source_collection_ids`` (D5: per-turn provenance, server-only). The entry
+#: table joins the exact set too: it is a third table of the same aggregate,
+#: and an undeclared column there would be the same smell.
 _EXPECTED_COLUMNS = {
     "conversations": frozenset(
         {
             "id",
             "org_id",
-            "collection_id",
             "project_id",
             "owner_user_id",
             "title",
@@ -141,7 +146,16 @@ _EXPECTED_COLUMNS = {
             "updated_at",
             "shared_by_user_id",
             "scope_kind",
+        }
+    ),
+    "conversation_scope_entries": frozenset(
+        {
+            "conversation_id",
+            "org_id",
+            "owner_user_id",
+            "position",
             "area_id",
+            "sensitivities",
         }
     ),
     "conversation_messages": frozenset(
@@ -158,6 +172,7 @@ _EXPECTED_COLUMNS = {
             "sources",
             "usage",
             "created_at",
+            "source_collection_ids",
         }
     ),
 }
@@ -245,13 +260,12 @@ async def org_b_seeded_conversation(owner_engine_url: str) -> dict[str, str]:
             await _seed_org_project(conn, ORG_B, project_b)
             await conn.execute(
                 sa.text(
-                    "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
-                    "VALUES (:id, :org, :proj, :sub, :title)"
+                    "INSERT INTO conversations (id, org_id, owner_user_id, title) "
+                    "VALUES (:id, :org, :sub, :title)"
                 ),
                 {
                     "id": conversation_id,
                     "org": ORG_B,
-                    "proj": project_b,
                     "sub": OWNER_B,
                     "title": "org B's own thread",
                 },
@@ -305,6 +319,45 @@ def _run_alembic(
         text=True,
         timeout=120,
     )
+
+
+#: consulta-multi-area-coleccion: ``a6b7c8d9e0f1`` drops ``conversations.collection_id``
+#: and its downgrade brings the column back EMPTY (declared loss, design
+#: "Migración / rollout"). The revision just below it is where the column exists again.
+_PRE_SCOPE_SELECTION_REVISION = "f5a6b7c8d9e0"
+
+
+async def _downgrade_through_the_collection_guard(
+    target: str, database_url: str
+) -> subprocess.CompletedProcess[str]:
+    """Downgrade to ``target`` across ``a4b5c6d7e8f9``'s collection guard.
+
+    The tests that call this were written when every seeded conversation
+    carried a ``collection_id``, which is what lets ``a4b5c6d7e8f9.downgrade()``
+    run instead of refusing. Since ``a6b7c8d9e0f1`` that column does not survive
+    a round trip, so the seeds cannot carry it any more. This helper stops just
+    below ``a6b7c8d9e0f1``, gives each conversation a collection of ITS OWN org
+    — the legacy shape those tests seeded — and only then continues to
+    ``target``. It does not weaken the guard: a row without a collection in its
+    org would still make the second step refuse, loudly.
+    """
+    first = _run_alembic(_PRE_SCOPE_SELECTION_REVISION, database_url)
+    if first.returncode != 0:
+        return first
+    engine = create_async_engine(database_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                sa.text(
+                    "UPDATE conversations c SET collection_id = ("
+                    "  SELECT k.id FROM collections k WHERE k.org_id = c.org_id "
+                    "  ORDER BY k.id LIMIT 1"
+                    ") WHERE c.collection_id IS NULL"
+                )
+            )
+    finally:
+        await engine.dispose()
+    return _run_alembic(target, database_url)
 
 
 async def _set_gucs(conn: AsyncConnection, org_id: str, owner_user_id: str) -> None:
@@ -774,7 +827,7 @@ async def test_conversation_migration_downgrade_removes_everything_and_upgrade_r
     The module-scoped container persists, so this re-upgrades to head before
     returning — the remaining tests need the full schema.
     """
-    result = _run_alembic(_DOWN_REVISION, owner_engine_url)
+    result = await _downgrade_through_the_collection_guard(_DOWN_REVISION, owner_engine_url)
     if result.returncode != 0:
         pytest.fail(
             f"alembic downgrade {_DOWN_REVISION} failed:\n"
@@ -910,13 +963,12 @@ async def test_conversation_downgrade_loses_persisted_rows_by_design(
             await _set_gucs(conn, ORG_A, OWNER_A)
             await conn.execute(
                 sa.text(
-                    "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
-                    "VALUES (:id, :org, :proj, :sub, :title)"
+                    "INSERT INTO conversations (id, org_id, owner_user_id, title) "
+                    "VALUES (:id, :org, :sub, :title)"
                 ),
                 {
                     "id": conversation_id,
                     "org": ORG_A,
-                    "proj": project_id,
                     "sub": OWNER_A,
                     "title": "Doomed by design",
                 },
@@ -938,7 +990,7 @@ async def test_conversation_downgrade_loses_persisted_rows_by_design(
     finally:
         await engine.dispose()
 
-    down = _run_alembic(_DOWN_REVISION, owner_engine_url)
+    down = await _downgrade_through_the_collection_guard(_DOWN_REVISION, owner_engine_url)
     assert down.returncode == 0, f"downgrade failed: {down.stderr}"
     up = _run_alembic("head", owner_engine_url)
     assert up.returncode == 0, f"re-upgrade failed: {up.stderr}"
@@ -980,7 +1032,7 @@ async def test_hard_delete_migration_is_reversible_and_downgrade_revokes_only_de
     (RED batch B) so their non-vacuity can be proven independently via
     MUTATION M6.
     """
-    down = _run_alembic(_REVISION, owner_engine_url)
+    down = await _downgrade_through_the_collection_guard(_REVISION, owner_engine_url)
     if down.returncode != 0:
         pytest.fail(
             f"alembic downgrade {_REVISION} failed:\nSTDOUT:\n{down.stdout}\nSTDERR:\n{down.stderr}"
@@ -1097,7 +1149,7 @@ async def test_hard_delete_migration_adds_no_policy_and_leaves_qual_unchanged(
     mutation that edited the EXISTING policy's predicate instead of adding a
     new one.
     """
-    down = _run_alembic(_REVISION, owner_engine_url)
+    down = await _downgrade_through_the_collection_guard(_REVISION, owner_engine_url)
     if down.returncode != 0:
         pytest.fail(f"alembic downgrade {_REVISION} failed:\n{down.stdout}\n{down.stderr}")
 

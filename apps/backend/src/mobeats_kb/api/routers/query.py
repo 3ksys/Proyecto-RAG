@@ -7,21 +7,33 @@ specified requirement rather than an implementation detail.
 
 THE ORDER, AND WHY IT IS THIS ONE (design Decision 1)
 -----------------------------------------------------
-  0.   require_scope() -> AuthorizedScope (claims + scope + authorized set); an
-       empty `claims.sub` is refused with 403 inside the factory, and an area
-       absent from the resolved map is refused with 403 there too -- BEFORE the
-       transaction is opened.
+  0.   require_scope() -> AuthorizedScope (claims + scope + authorized set +
+       profile); an empty `claims.sub` is refused with 403 inside the factory,
+       and so is every ILLEGAL scope shape (also on a follow-up). For a NEW
+       conversation the declared selection is authorized WHOLE (P3): one entry
+       not granted -> 403, before the transaction is opened. For a FOLLOW-UP the
+       body's scope is not compared (P5): an innocuous General is authorized
+       and this handler does NOT use its set.
   1.   async with sm() as session: async with session.begin():
   2.   conn = await session.connection()
   3.   await set_tenant_guc(conn, claims)      <- RLS armed before ANY business SQL
   4.   per-request adapters on that connection
-  4c.  RESOLVE the conversation, READ ONLY: a SELECT with NO `FOR UPDATE`;
-       `None` is a 404 before a single token of generation is paid for
+  4c.  NEW conversation: `collection_ids = authorized.collection_ids`.
+       FOLLOW-UP: RESOLVE the conversation, READ ONLY (a SELECT with NO
+       `FOR UPDATE`; `None` is a 404 before a single token is paid for). The
+       row brings its PERSISTED scope, which is RE-AUTHORIZED against the
+       request's profile (`RbacService.reauthorize_persisted_scope`) still
+       inside this transaction and BEFORE step 5: no available part ->
+       `ScopeRevokedError` -> 403 with its own problem `type`, the block rolls
+       back and NOTHING is written (`updated_at` untouched); some parts lost ->
+       `collection_ids = reauthorization.collection_ids` plus a counts-only
+       `scope_notice`. ONE local `collection_ids`, assigned in both branches.
   5.   QueryKnowledgeUseCase(...)
-  6.   result = await uc.execute(...)          <- inside try/except; see below
-  6b.  WRITES, LAST AND CONTIGUOUS: INSERT the conversation (only when new),
-       INSERT the turn, then UPDATE ... updated_at as the LAST statement (only
-       when the conversation already existed). A `ConversationTurnConflictError`
+  6.   result = await uc.execute(collection_ids=collection_ids, ...)  <- try/except
+  6b.  WRITES, LAST AND CONTIGUOUS: INSERT the conversation and its scope
+       entries (only when new), INSERT the turn with its server-only
+       `source_collection_ids`, then UPDATE ... updated_at as the LAST statement
+       (only when the conversation already existed). A `ConversationTurnConflictError`
        from the turn INSERT becomes a 409 here — this handler is the ONLY caller
        of `insert_message`, so if it does not map the error nothing does.
        A `ConversationVanishedError` from the SAME statement (the parent was
@@ -73,8 +85,10 @@ replaced.
 from the body to authorize, and the retrieval was filtered by exactly that one
 id. A scope is 0..N collections -- one area spans its three sensitivity folders,
 and General spans every area the subject reaches -- so a scalar cannot name it.
-The authorized set now arrives on `AuthorizedScope.collection_ids` and is
-handed to the use case VERBATIM. Re-deriving it here from
+For a NEW conversation the authorized set arrives on
+`AuthorizedScope.collection_ids` and is handed to the use case VERBATIM (a
+follow-up uses the set `RbacService.reauthorize_persisted_scope` returns at
+step 4c -- also a service decision, never a handler one). Re-deriving it here from
 `profile.collection_ids` would be authorizing by scope in the handler, which is
 the exact axis this change separates; with the decision and the set coming out
 of the same call, they cannot disagree.
@@ -94,8 +108,16 @@ posture the probe already argued for.
 
 A conversation born here gets NO `collection_id`. An area spans N folders and
 picking one would be the "lying row" ADR-040 rejected; the honest scope is the
-persisted pair `(scope_kind, area_id)`. See design.md Addendum 2 for why the
-column stays nullable instead of being dropped.
+persisted `scope_kind` plus its `conversation_scope_entries` rows (area,
+sensitivities), written in the order the request sent them
+(consulta-multi-area-coleccion D7). The column itself is gone.
+
+A FOLLOW-UP IS ANSWERED FROM ITS PERSISTED SCOPE, NOT FROM THE BODY (D3, P5).
+Step 0 cannot read the row -- it has no transaction -- so it authorizes General
+and the set it returns is deliberately ignored here. Using
+`authorized.collection_ids` in the follow-up branch would widen a conversation
+created over one folder to everything the caller can read: the re-authorized
+set is the only one that reaches retrieval.
 
 SECURITY INVARIANTS
 -------------------
@@ -128,6 +150,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from opentelemetry import trace
+from opentelemetry.trace import Span, Status, StatusCode
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -137,11 +160,16 @@ from mobeats_kb.api.dependencies import (
     get_llm_adapter,
     get_search_adapter,
 )
-from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require_scope
+from mobeats_kb.api.dependencies.rbac import AuthorizedScope, get_rbac_service, require_scope
 from mobeats_kb.api.schemas.problem import ProblemDetail
-from mobeats_kb.api.schemas.query import QueryRequest, QueryResponse
+from mobeats_kb.api.schemas.query import QueryRequest, QueryResponse, ScopeNotice
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.conversation_title import derive_title
+from mobeats_kb.application.services.rbac import (
+    RbacService,
+    ScopeReauthorization,
+    ScopeRevokedError,
+)
 from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
 from mobeats_kb.domain.entities.conversation import Conversation, ConversationMessage
 from mobeats_kb.domain.value_objects.ids import (
@@ -149,6 +177,7 @@ from mobeats_kb.domain.value_objects.ids import (
     ConversationMessageId,
     OrgId,
 )
+from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
     PostgresConversationRepository,
 )
@@ -205,7 +234,81 @@ def _failed_generation_result() -> dict[str, Any]:
     which is exactly the row `ConversationMessage`'s defaults already spell —
     the failed turn is the DESIGNED shape of that entity, not a degraded one.
     """
-    return {"answer": None, "sources": [], "confidence": None, "usage": None}
+    return {
+        "answer": None,
+        "sources": [],
+        "confidence": None,
+        "usage": None,
+        # A failed turn cites nothing: '{}', VISIBLE to every reader (design D5).
+        "source_collection_ids": (),
+    }
+
+
+def _set_scope_attributes(
+    span: Span,
+    *,
+    scope: ConversationScope,
+    reauthorization: ScopeReauthorization | None,
+) -> None:
+    """The ``scope.*`` attributes of ``rag.pipeline`` (design D11).
+
+    ``scope`` is the one that GOVERNS this question: the authorized one for a
+    new conversation, the persisted one for a follow-up -- never the body's.
+    ``scope.area_ids`` lists the areas of the AVAILABLE entries only (all of
+    them on a new conversation), sorted and unique. NO collection id and no
+    ``owner_user_id`` ever reach an attribute: a span leaves the process (D7).
+
+    General emits neither ``scope.area_ids`` nor ``scope.entry_count`` -- the
+    calls are not made at all, because OTel silently DROPS a ``None`` value and
+    an attribute-level check could not tell the two apart.
+    """
+    span.set_attribute("scope.kind", scope.kind)
+    span.set_attribute("scope.reauthorized", reauthorization is not None)
+    if scope.is_general:
+        return
+    if reauthorization is None:
+        available = scope.entries
+    else:
+        available = tuple(part.entry for part in reauthorization.entries if part.available)
+    span.set_attribute("scope.area_ids", sorted({entry.area_id for entry in available}))
+    span.set_attribute("scope.entry_count", len(scope.entries))
+    if reauthorization is not None:
+        unavailable = (
+            reauthorization.unavailable_folder_count + reauthorization.unavailable_area_count
+        )
+        if unavailable > 0:
+            span.set_attribute("scope.unavailable_count", unavailable)
+
+
+def _scope_notice(reauthorization: ScopeReauthorization | None) -> ScopeNotice | None:
+    """COUNTS only, and ``None`` unless a follow-up lost part of its scope (D10)."""
+    if reauthorization is None or not reauthorization.is_degraded:
+        return None
+    return ScopeNotice(
+        unavailable_folder_count=reauthorization.unavailable_folder_count,
+        unavailable_area_count=reauthorization.unavailable_area_count,
+    )
+
+
+def _turn_provenance(result: dict[str, Any]) -> tuple[str, ...] | None:
+    """The ``source_collection_ids`` the turn is written with (design D5). SERVER-ONLY.
+
+    - No citations -> ``()`` (``'{}'``): the turn exposes nothing, every reader sees it.
+    - Citations WITH a provenance from the pipeline -> that provenance.
+    - Citations WITHOUT one (or with an empty one) -> ``None`` (``NULL``): uncertain,
+      HIDDEN for every reader. Never ``'{}'``: that is the one value that would show
+      cited content to readers who cannot read the folder it came from.
+
+    The "a cited chunk with no collection id -> the whole authorized set" fallback
+    lives in the generator (``rag/nodes/generator.py:turn_provenance``), which is
+    the only place that knows both the citations and the set they came out of.
+    """
+    if not result["sources"]:
+        return ()
+    provenance = result.get("source_collection_ids")
+    if not provenance:
+        return None
+    return tuple(provenance)
 
 
 @router.post(
@@ -217,7 +320,12 @@ def _failed_generation_result() -> dict[str, Any]:
         401: {"model": ProblemDetail, "description": "Not authenticated"},
         403: {
             "model": ProblemDetail,
-            "description": ("Forbidden — insufficient role, not a member, or empty subject claim"),
+            "description": (
+                "Forbidden — empty subject claim, an illegal scope shape, a new "
+                "selection with any entry not granted, or (with the problem type "
+                "`https://mobeats.io/problems/scope-revoked`) a follow-up whose "
+                "persisted scope kept no available part"
+            ),
         },
         404: {
             "model": ProblemDetail,
@@ -243,6 +351,7 @@ def _failed_generation_result() -> dict[str, Any]:
 async def query_knowledge_base(
     body: QueryRequest,
     authorized: AuthorizedScope = Depends(require_scope()),
+    rbac: RbacService = Depends(get_rbac_service),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
     llm: LLMPort = Depends(get_llm_adapter),
     fast_llm: LLMPort = Depends(get_fast_llm_adapter),
@@ -263,11 +372,13 @@ async def query_knowledge_base(
     * A generation failure is parked and re-raised AFTER the commit, so the
       failed turn survives with `answer = NULL` and the HTTP response is still
       an error. Database errors are excluded from that path on purpose.
-    * The authorized collection set is `authorized.collection_ids` and is used
-      as-is. An EMPTY set means 0 chunks and never "no filter" -- an area that
-      is granted but classifies no folder is a legitimate scope that answers
-      200 (`general-query-scope §general-con-conjunto-vacio…`), which is why
-      nothing here tests the set for truthiness.
+    * The retrieval set is ONE local `collection_ids`: `authorized.collection_ids`
+      for a new conversation, the RE-AUTHORIZED persisted scope's set for a
+      follow-up (step 4c, before any generation). An EMPTY set means 0 chunks
+      and never "no filter" -- a granted area or folder that classifies no
+      collection is a legitimate scope that answers 200
+      (`general-query-scope §general-con-conjunto-vacio…`), which is why nothing
+      here tests the set for truthiness.
 
     No named permission — a read-only subject can query, and therefore has
     conversations (design D3). The endpoint writes, and it still authorizes with
@@ -287,14 +398,10 @@ async def query_knowledge_base(
         # its source is now strictly stronger, because the value has passed
         # authorization before it reaches the span.
         #
-        # `scope.area_id` is emitted ONLY for an area scope. In General the
-        # attribute is ABSENT, not `None`: `set_attribute(key, None)` is invalid
-        # in OTel, and an absence dressed as a value would read as a missing
-        # field rather than the other legal shape. Same precedent this span
-        # already sets with `rag.faithfulness_score`.
-        span.set_attribute("scope.kind", authorized.scope.kind)
-        if authorized.scope.area_id is not None:
-            span.set_attribute("scope.area_id", authorized.scope.area_id)
+        # The `scope.*` attributes are set at step 4c (`_set_scope_attributes`),
+        # once the GOVERNING scope is known: on a follow-up that is the
+        # persisted one, which only exists inside the transaction. `scope.area_id`
+        # is RETIRED (design D11): a selection names N areas.
         span.set_attribute("org.id", claims.org_id)  # NUNCA del body — invariante de seguridad
 
         t0 = time.perf_counter()
@@ -319,6 +426,11 @@ async def query_knowledge_base(
                 # Nothing is written here, so the transaction is still virtual: no
                 # XID has been assigned and no row is locked while the model runs.
                 new_conversation: Conversation | None = None
+                # The step-4c re-authorization of a follow-up; `None` on a new
+                # conversation. Feeds `scope_notice` and the span, nothing else.
+                reauthorization: ScopeReauthorization | None = None
+                # THE ONE retrieval set, assigned in BOTH branches below (D3).
+                collection_ids: tuple[str, ...]
                 if body.conversation_id is None:
                     # No `POST /conversations` exists by design (D2): a conversation
                     # is born from its first question and can never exist with zero
@@ -328,12 +440,9 @@ async def query_knowledge_base(
                     new_conversation = Conversation(
                         id=ConversationId.generate(),
                         org_id=OrgId(claims.org_id),
-                        # NO collection, and this is the load-bearing `None` of
-                        # unidad 3.5: an area spans N folders — its three
-                        # sensitivity levels — so choosing one to store here
-                        # would be the "lying row" ADR-040 rejected. The scope
-                        # below is the honest one.
-                        collection_id=None,
+                        # NO collection field at all since unit 2.6: an area
+                        # spans N folders, so storing one would be the "lying
+                        # row" ADR-040 rejected. The scope below is the honest one.
                         owner_user_id=claims.sub,
                         title=derive_title(body.question),
                         # Both are DB-generated and NOT persisted from here; the
@@ -349,6 +458,9 @@ async def query_knowledge_base(
                     )
                     conversation_id = str(new_conversation.id)
                     conversation_created = True
+                    # Authorized WHOLE in step 0 (P3), so nothing is re-checked.
+                    collection_ids = authorized.collection_ids
+                    governing_scope = authorized.scope
                 else:
                     existing = await conversations.find_own(body.conversation_id)
                     if existing is None:
@@ -364,6 +476,30 @@ async def query_knowledge_base(
                     # spelling that never existed in the database (RISK-001).
                     conversation_id = existing.id
                     conversation_created = False
+                    governing_scope = existing.scope
+                    # RE-AUTHORIZE THE PERSISTED SCOPE, BEFORE STEP 5 (D3, P4, P5).
+                    # The body's scope is not an input, and neither is
+                    # `authorized.collection_ids` (step 0 authorized an innocuous
+                    # General for a follow-up). Still a READ: the transaction is
+                    # virtual, so the 403 below rolls back nothing but reads.
+                    try:
+                        reauthorization = rbac.reauthorize_persisted_scope(
+                            profile=authorized.profile, scope=existing.scope
+                        )
+                    except ScopeRevokedError:
+                        # No available part: 403 with its own problem `type`
+                        # (`api/error_handlers.py`). Raising leaves the block with
+                        # an exception -> ROLLBACK, so no turn and no touch.
+                        # No `scope.area_ids`: no entry is available.
+                        span.set_attribute("scope.kind", governing_scope.kind)
+                        span.set_attribute("scope.reauthorized", True)
+                        span.set_attribute("scope.entry_count", len(governing_scope.entries))
+                        span.set_attribute("scope.revoked", True)
+                        span.set_status(Status(StatusCode.ERROR, "scope revoked"))
+                        raise
+                    collection_ids = reauthorization.collection_ids
+
+                _set_scope_attributes(span, scope=governing_scope, reauthorization=reauthorization)
 
                 uc = QueryKnowledgeUseCase(
                     embedding=embedding,
@@ -396,7 +532,7 @@ async def query_knowledge_base(
                     # como 0 filas.
                     result = await uc.execute(
                         question=body.question,
-                        collection_ids=authorized.collection_ids,
+                        collection_ids=collection_ids,
                         org_id=claims.org_id,
                         top_k=body.top_k,
                     )
@@ -439,6 +575,9 @@ async def query_knowledge_base(
                             retrieval_agreement=result["confidence"],
                             sources=tuple(result["sources"]),
                             usage=result.get("usage"),
+                            # SERVER-ONLY provenance (D5): read-side visibility, never
+                            # on the wire. Not in QueryResponse below, on purpose.
+                            source_collection_ids=_turn_provenance(result),
                         )
                     )
                 except ConversationTurnConflictError as exc:
@@ -496,4 +635,6 @@ async def query_knowledge_base(
         status="ok",
         conversation_id=conversation_id,
         message_id=inserted.id,
+        # COUNTS only, never names or ids; `None` unless a follow-up degraded (D10).
+        scope_notice=_scope_notice(reauthorization),
     )

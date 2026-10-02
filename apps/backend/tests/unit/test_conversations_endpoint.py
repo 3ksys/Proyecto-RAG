@@ -32,6 +32,7 @@ yet.
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -95,6 +96,9 @@ _RETIRED_NESTED_DETAIL_TEMPLATE = "/collections/{collection_id}/conversations/{c
 #: near-identical names, and the directed set only covered one.
 #: General is the shape `POST /query` writes, so `area_id`/`area_name` are None --
 #: same convention `_DELETED_ROW` below already follows.
+#: consulta-multi-area-coleccion D9 replaced the last two columns: the row now
+#: carries `scope_entries` (a jsonb array, `[]` for General) and the count of
+#: VISIBLE turns the adapter turns into `access_state` (3 of 3: `ok`).
 _SUMMARY_ROW = (
     _CONVERSATION_ID,
     "Onboarding RRHH",
@@ -102,22 +106,24 @@ _SUMMARY_ROW = (
     3,
     None,
     "general",
-    None,
-    None,
+    [],
+    3,
 )
-#: What the PARENT delete's ``RETURNING`` produces. THREE columns since A3:
-#: ``id::text, scope_kind, area_id::text``. The audit line used to carry the
-#: ``project_id`` OF THE PATH, and that segment no longer exists; the row's own
-#: declared scope replaces it. ``area_id`` is None here because the scope is
-#: General, which is the shape ``POST /query`` writes for every row it creates.
-_DELETED_ROW = (_CONVERSATION_ID, "general", None)
-#: The DETAIL header is FIVE columns since `84623f5`: `scope_kind`/`area_id` were
-#: added so a follow-up question inherits the conversation's own persisted scope
-#: instead of falling back to General while the listing cache loads.
-_HEADER_ROW = (_CONVERSATION_ID, "Onboarding RRHH", _STAMP, "general", None)
+#: What the PARENT delete's ``RETURNING`` produces: ``id::text, scope_kind``.
+#: Since ``a6b7c8d9e0f1`` the area comes from the scope-entry DELETE that runs
+#: just before it (canned as ``[]`` — General has no entries), not from the row.
+_DELETED_ROW = (_CONVERSATION_ID, "general")
+#: The DETAIL header is FOUR columns since ``a6b7c8d9e0f1``: ``scope_kind`` stays
+#: on the row and the area moved to the scope entries, read right after the
+#: header (canned as ``[]`` below — General has none) and before the turn page.
+#: consulta-multi-area-coleccion D8 appended the two counts over EVERY turn
+#: (`turn_count`, `visible_count`) that decide `access_state`.
+_HEADER_ROW = (_CONVERSATION_ID, "Onboarding RRHH", _STAMP, "general", 1, 1)
+#: The page row carries `hidden` right after `turn_index` (D8); a visible turn.
 _TURN_ROW = (
     _MESSAGE_ID,
     0,
+    False,
     "¿Qué es un acorde?",
     "un conjunto de notas",
     0.78,
@@ -288,6 +294,11 @@ def _make_client(
     # configuration and the exact subject A3 exists for, so it is also the right
     # default for a mock of a service whose contract returns a tuple.
     rbac.authorize_scope.return_value = ()
+    # `entry_availability` is a PURE rule over the profile (design D10): the
+    # mock delegates to the real one, so `scope.entries[].available` on the
+    # detail is computed exactly as production computes it, never a truthy
+    # `MagicMock`.
+    rbac.entry_availability.side_effect = RbacService().entry_availability
     if raise_forbidden:
         rbac.authorize.side_effect = ForbiddenError("Forbidden")
 
@@ -592,7 +603,7 @@ def test_list_conversations_limit_out_of_range_returns_422(limit: int) -> None:
 @pytest.mark.parametrize("limit", [0, -1, 101, 1000])
 def test_detail_limit_out_of_range_returns_422(limit: int) -> None:
     """spec §Scenario: limit fuera de rango en el detalle responde 422."""
-    client, spy = _make_client(_claims(), results=[[_HEADER_ROW], [_TURN_ROW]])
+    client, spy = _make_client(_claims(), results=[[_HEADER_ROW], [], [_TURN_ROW]])
     try:
         resp = client.get(f"{_DETAIL_PATH}?limit={limit}", headers=_BEARER)
         _assert_problem_json(resp, 422)
@@ -618,7 +629,7 @@ def test_list_and_detail_accept_the_documented_default_limits() -> None:
     finally:
         _cleanup()
 
-    client, spy = _make_client(_claims(), results=[[_HEADER_ROW], [_TURN_ROW]])
+    client, spy = _make_client(_claims(), results=[[_HEADER_ROW], [], [_TURN_ROW]])
     try:
         resp = client.get(_DETAIL_PATH, headers=_BEARER)
         assert resp.status_code == 200, f"the default detail limit must be valid: {resp.text}"
@@ -636,7 +647,7 @@ def test_detail_negative_before_returns_422(before: int) -> None:
     OpenAPI that it does not enforce. Same shape as the two ``limit`` bound tests
     above, including the "no SQL ran at all" half.
     """
-    client, spy = _make_client(_claims(), results=[[_HEADER_ROW], [_TURN_ROW]])
+    client, spy = _make_client(_claims(), results=[[_HEADER_ROW], [], [_TURN_ROW]])
     try:
         resp = client.get(f"{_DETAIL_PATH}?before={before}", headers=_BEARER)
         _assert_problem_json(resp, 422)
@@ -693,7 +704,7 @@ def test_patch_conversation_title_is_trimmed_before_persisting() -> None:
         # EIGHT columns: the rename projects the same shape as the listing since
         # B2 (`48d6edc`) -- see `_RENAME_CONVERSATION_SQL`, whose outer SELECT is
         # identical to `_LIST_CONVERSATIONS_SQL`.
-        results=[[(_CONVERSATION_ID, "Onboarding", _STAMP, 3, None, "general", None, None)]],
+        results=[[(_CONVERSATION_ID, "Onboarding", _STAMP, 3, None, "general", [], 3)]],
     )
     try:
         resp = client.patch(_DETAIL_PATH, json={"title": "  Onboarding  "}, headers=_BEARER)
@@ -767,7 +778,7 @@ def test_conversation_responses_omit_owner_user_id_and_org_id() -> None:
     finally:
         _cleanup()
 
-    client, _ = _make_client(_claims(), results=[[_HEADER_ROW], [_TURN_ROW]])
+    client, _ = _make_client(_claims(), results=[[_HEADER_ROW], [], [_TURN_ROW]])
     try:
         detail_body = client.get(_DETAIL_PATH, headers=_BEARER).json()
     finally:
@@ -799,7 +810,7 @@ def test_detail_turn_carries_both_confidence_fields() -> None:
     an absent field as ``undefined``, the ``confidence !== null`` guard is then
     true, and ``confidence.toFixed(2)`` throws.
     """
-    client, _ = _make_client(_claims(), results=[[_HEADER_ROW], [_TURN_ROW]])
+    client, _ = _make_client(_claims(), results=[[_HEADER_ROW], [], [_TURN_ROW]])
     try:
         body = client.get(_DETAIL_PATH, headers=_BEARER).json()
     finally:
@@ -808,6 +819,143 @@ def test_detail_turn_carries_both_confidence_fields() -> None:
     turn = body["turns"][0]
     assert turn["confidence"] == pytest.approx(0.78)
     assert turn["retrieval_agreement"] == pytest.approx(0.78)
+
+
+# ---------------------------------------------------------------------------
+# consulta-multi-area-coleccion D8/D9/D10 — the frozen read contract
+# ---------------------------------------------------------------------------
+
+_AREA_TEC = "a1111111-1111-1111-1111-111111111111"
+_AREA_MKT = "a2222222-2222-2222-2222-222222222222"
+
+
+def test_list_item_and_rename_body_carry_exactly_the_projection_keys() -> None:
+    """spec §Scenario: listado devuelve la proyección angosta (cuerpo modificado).
+
+    The list row and the PATCH body are ONE schema: ``scope_entries`` and
+    ``access_state`` replaced ``area_id``/``area_name`` on both, and the General
+    row carries ``scope_entries: []`` explicitly.
+    """
+    expected = {
+        "id",
+        "title",
+        "updated_at",
+        "message_count",
+        "project_id",
+        "scope_kind",
+        "scope_entries",
+        "access_state",
+    }
+    client, _ = _make_client(_claims(), results=[[_SUMMARY_ROW]])
+    try:
+        item = client.get(_LIST_PATH, headers=_BEARER).json()["conversations"][0]
+    finally:
+        _cleanup()
+    client, _ = _make_client(_claims(), results=[[_SUMMARY_ROW]])
+    try:
+        patched = client.patch(_DETAIL_PATH, json={"title": "Onboarding RRHH"}, headers=_BEARER)
+    finally:
+        _cleanup()
+
+    assert set(item) == expected, sorted(item)
+    assert set(patched.json()) == expected, sorted(patched.json())
+    assert item["scope_entries"] == [] and item["access_state"] == "ok", item
+
+
+def test_detail_reports_access_state_scope_availability_and_hidden_markers() -> None:
+    """D8 + D10 over the wire, with the reader's REAL availability rule.
+
+    The reader holds ``Tecnología`` whole and nothing of ``Marketing``, so the
+    two entries report ``available`` true and false in persisted order. The
+    page mixes a visible turn and a hidden marker whose six content fields are
+    ``null`` — ``sources`` included, ``null`` and not ``[]``. There is NO
+    top-level ``scope_kind``/``area_id`` any more: the scope is ``scope``.
+    """
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    reader = AccessProfile(
+        is_admin=False,
+        collection_ids=("col-tec",),
+        area_collection_ids={_AREA_TEC: ("col-tec",)},
+    )
+    header = (_CONVERSATION_ID, "Mixta", _STAMP, "selection", 2, 1)
+    entries = [(_AREA_TEC, None, "Tecnología"), (_AREA_MKT, ["confidencial"], "Marketing")]
+    hidden_row = ("m-hidden", 1, True, None, None, None, None, None, None, _STAMP)
+    client, _ = _make_client(
+        _claims_with_access(reader), results=[[header], entries, [hidden_row, _TURN_ROW]]
+    )
+    try:
+        resp = client.get(_DETAIL_PATH, headers=_BEARER)
+    finally:
+        _cleanup()
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert set(body) == {"id", "title", "updated_at", "access_state", "scope", "turns"}, sorted(
+        body
+    )
+    assert body["access_state"] == "partial"
+    assert body["scope"] == {
+        "kind": "selection",
+        "entries": [
+            {
+                "area_id": _AREA_TEC,
+                "area_name": "Tecnología",
+                "sensitivities": None,
+                "available": True,
+            },
+            {
+                "area_id": _AREA_MKT,
+                "area_name": "Marketing",
+                "sensitivities": ["confidencial"],
+                "available": False,
+            },
+        ],
+    }, body["scope"]
+    visible, hidden = body["turns"]
+    assert visible["hidden"] is False and visible["question"] == "¿Qué es un acorde?"
+    assert hidden == {
+        "id": "m-hidden",
+        "turn_index": 1,
+        "hidden": True,
+        "question": None,
+        "answer": None,
+        "confidence": None,
+        "retrieval_agreement": None,
+        "sources": None,
+        "usage": None,
+        "created_at": hidden["created_at"],
+    }, hidden
+
+
+def test_conversation_reads_bind_the_readers_current_readable_set() -> None:
+    """D8: ``:readable`` is ``authorized.profile.collection_ids``, bound on every read.
+
+    Not the request's authorized scope and not a cached value: the reader's
+    CURRENT set, so a revoked folder hides its turns on the very next read.
+    """
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    reader = AccessProfile(is_admin=False, collection_ids=("col-b", "col-a"))
+    cases = (
+        ("list", "get", _LIST_PATH, [[_SUMMARY_ROW]]),
+        ("detail", "get", _DETAIL_PATH, [[_HEADER_ROW], [], [_TURN_ROW]]),
+        ("rename", "patch", _DETAIL_PATH, [[_SUMMARY_ROW]]),
+    )
+    for name, method, path, results in cases:
+        client, spy = _make_client(_claims_with_access(reader), results=results)
+        try:
+            resp = (
+                client.patch(path, json={"title": "t"}, headers=_BEARER)
+                if method == "patch"
+                else client.get(path, headers=_BEARER)
+            )
+        finally:
+            _cleanup()
+        assert resp.status_code == 200, f"{name}: {resp.text}"
+        bound = [p["readable"] for p in spy.business_parameters if p and "readable" in p]
+        assert bound, f"{name}: no statement bound :readable; {spy.business_parameters!r}"
+        assert all(value == ["col-b", "col-a"] for value in bound), f"{name}: {bound!r}"
 
 
 # ---------------------------------------------------------------------------
@@ -835,7 +983,7 @@ def test_detail_turn_carries_both_confidence_fields() -> None:
 #: breakage is unrelated to this gate and out of scope for this change (fixing
 #: the shared constant touches every caller); this local 5-column row sidesteps
 #: it for the three tests below without touching the shared fixture.
-_HEADER_ROW_WITH_SCOPE = (_CONVERSATION_ID, "Onboarding RRHH", _STAMP, "general", None)
+_HEADER_ROW_WITH_SCOPE = (_CONVERSATION_ID, "Onboarding RRHH", _STAMP, "general", 1, 1)
 
 
 def _claims_with_access(access: Any, *, sub: str = "auth0|owner-a") -> Claims:
@@ -872,7 +1020,7 @@ def test_usage_fields_absent_when_permission_is_off() -> None:
     granted = tuple(k for k in PLATFORM_PERMISSION_KEYS if k != "ver_consumo")
     member_without = AccessProfile(is_admin=False, collection_ids=(), platform_permissions=granted)
     client, _ = _make_client(
-        _claims_with_access(member_without), results=[[_HEADER_ROW_WITH_SCOPE], [_TURN_ROW]]
+        _claims_with_access(member_without), results=[[_HEADER_ROW_WITH_SCOPE], [], [_TURN_ROW]]
     )
     try:
         body = client.get(_DETAIL_PATH, headers=_BEARER).json()
@@ -893,7 +1041,7 @@ def test_usage_fields_present_when_permission_is_on() -> None:
         is_admin=False, collection_ids=(), platform_permissions=PLATFORM_PERMISSION_KEYS
     )
     client, _ = _make_client(
-        _claims_with_access(member_with), results=[[_HEADER_ROW_WITH_SCOPE], [_TURN_ROW]]
+        _claims_with_access(member_with), results=[[_HEADER_ROW_WITH_SCOPE], [], [_TURN_ROW]]
     )
     try:
         body = client.get(_DETAIL_PATH, headers=_BEARER).json()
@@ -914,7 +1062,7 @@ def test_usage_fields_present_for_admin_even_without_the_permission() -> None:
 
     admin = AccessProfile(is_admin=True, collection_ids=(), admin_permissions=())
     client, _ = _make_client(
-        _claims_with_access(admin), results=[[_HEADER_ROW_WITH_SCOPE], [_TURN_ROW]]
+        _claims_with_access(admin), results=[[_HEADER_ROW_WITH_SCOPE], [], [_TURN_ROW]]
     )
     try:
         body = client.get(_DETAIL_PATH, headers=_BEARER).json()
@@ -1016,7 +1164,7 @@ def test_conversation_routes_do_not_403_on_collection_membership() -> None:
         _cleanup()
 
     client, _ = _make_client(
-        _claims(project_ids=()), results=[[_HEADER_ROW], [_TURN_ROW]], raise_forbidden=True
+        _claims(project_ids=()), results=[[_HEADER_ROW], [], [_TURN_ROW]], raise_forbidden=True
     )
     try:
         detail = client.get(_DETAIL_PATH, headers=_BEARER)
@@ -1035,7 +1183,7 @@ def test_conversation_routes_do_not_403_on_collection_membership() -> None:
 
     client, _ = _make_client(
         _claims(project_ids=()),
-        results=[[(_CONVERSATION_ID,)], [(), (), ()], [_DELETED_ROW]],
+        results=[[(_CONVERSATION_ID,)], [(), (), ()], [], [_DELETED_ROW]],
         raise_forbidden=True,
     )
     try:
@@ -1069,7 +1217,7 @@ def test_conversation_handlers_set_guc_before_any_conversation_sql() -> None:
     """
     cases = (
         ("list", _LIST_PATH, "get", [[_SUMMARY_ROW]]),
-        ("detail", _DETAIL_PATH, "get", [[_HEADER_ROW], [_TURN_ROW]]),
+        ("detail", _DETAIL_PATH, "get", [[_HEADER_ROW], [], [_TURN_ROW]]),
         ("rename", _DETAIL_PATH, "patch", [[_SUMMARY_ROW]]),
     )
     for name, path, method, results in cases:
@@ -1112,7 +1260,7 @@ def test_conversation_handlers_set_guc_before_any_conversation_sql() -> None:
     # no RETURNING), the parent delete's RETURNING produces one row.
     client, spy = _make_client(
         _claims(),
-        results=[[(_CONVERSATION_ID,)], [(), (), ()], [_DELETED_ROW]],
+        results=[[(_CONVERSATION_ID,)], [(), (), ()], [], [_DELETED_ROW]],
     )
     try:
         resp = client.delete(_DETAIL_PATH, headers=_BEARER)
@@ -1176,7 +1324,7 @@ def test_conversation_handlers_ignore_client_supplied_org_id() -> None:
     # In the delete too: a forged org_id/owner_user_id in the query string MUST NOT
     # change what is bound into the tenant GUCs. `project_id` is unaffected —
     # it comes from the path, which the query string cannot forge.
-    delete_results = [[(_CONVERSATION_ID,)], [(), (), ()], [_DELETED_ROW]]
+    delete_results = [[(_CONVERSATION_ID,)], [(), (), ()], [], [_DELETED_ROW]]
     client, spy_plain_delete = _make_client(_claims(), results=list(delete_results))
     try:
         plain_delete = client.delete(_DETAIL_PATH, headers=_BEARER)
@@ -1370,7 +1518,7 @@ def test_delete_executes_gate_before_any_destructive_statement() -> None:
     """
     client, spy, _begin_ctx = _make_delete_client(
         _claims(),
-        results=[[(_CONVERSATION_ID,)], [(), (), ()], [_DELETED_ROW]],
+        results=[[(_CONVERSATION_ID,)], [(), (), ()], [], [_DELETED_ROW]],
     )
     try:
         resp = client.delete(_DETAIL_PATH, headers=_BEARER)
@@ -1378,11 +1526,16 @@ def test_delete_executes_gate_before_any_destructive_statement() -> None:
     finally:
         _cleanup()
 
-    assert len(spy.business_statements) == 3, (
-        f"expected exactly 3 business statements (gate, child delete, parent delete); got "
-        f"{spy.business_statements!r}"
+    # FOUR since `a6b7c8d9e0f1` (design D7): the scope entries are a second child,
+    # deleted explicitly between the turns and the parent — the FK is NO ACTION.
+    assert len(spy.business_statements) == 4, (
+        f"expected exactly 4 business statements (gate, turn delete, entry delete, parent "
+        f"delete); got {spy.business_statements!r}"
     )
-    gate_sql, child_sql, parent_sql = (s.upper() for s in spy.business_statements)
+    gate_sql, child_sql, entries_sql, parent_sql = (s.upper() for s in spy.business_statements)
+    assert "DELETE" in entries_sql and "CONVERSATION_SCOPE_ENTRIES" in entries_sql, (
+        f"the third business statement MUST be the entry delete: {spy.business_statements[2]!r}"
+    )
     assert "SELECT" in gate_sql and "FOR UPDATE" in gate_sql, (
         f"the first business statement MUST be the gate: {spy.business_statements[0]!r}"
     )
@@ -1390,7 +1543,7 @@ def test_delete_executes_gate_before_any_destructive_statement() -> None:
         f"the second business statement MUST be the child delete: {spy.business_statements[1]!r}"
     )
     assert "DELETE" in parent_sql and "FROM CONVERSATIONS" in parent_sql, (
-        f"the third business statement MUST be the parent delete: {spy.business_statements[2]!r}"
+        f"the fourth business statement MUST be the parent delete: {spy.business_statements[3]!r}"
     )
     delete_indexes = [i for i, sql in enumerate(spy.business_statements) if "DELETE" in sql.upper()]
     assert min(delete_indexes) > 0, (
@@ -1783,14 +1936,22 @@ def test_list_conversations_accepts_no_collection_or_area_parameter() -> None:
         _cleanup()
 
     assert resp.status_code == 200, resp.text
-    assert spy.business_parameters[0] == {"project_id": None, "limit": 7}, (
+    # `readable` is the reader's current readable set (consulta-multi-area-coleccion
+    # D8/D9): it decides each row's `access_state` and filters nothing.
+    assert spy.business_parameters[0] == {
+        "project_id": None,
+        "limit": 7,
+        "readable": [_PROJECT_ID],
+    }, (
         "a collection or area parameter MUST NOT reach the statement: the listing binds only "
-        f"the personal-project filter and the limit; got {spy.business_parameters[0]!r}"
+        f"the personal-project filter, the limit and the readable set; got "
+        f"{spy.business_parameters[0]!r}"
     )
     statement = spy.business_statements[0].lower()
     # `collection_id` MUST NOT appear ANYWHERE: A3 retired that axis from this
-    # route entirely, projection included.
-    assert "collection_id" not in statement, (
+    # route entirely, projection included. Word-bounded: `source_collection_ids`
+    # (the per-turn provenance behind `access_state`) is a different column.
+    assert not re.search(r"collection_id", statement), (
         f"the statement MUST NOT name the retired collection axis (A3.4); got {statement!r}"
     )
     # `area_id`, on the other hand, MUST appear in the PROJECTION since B2

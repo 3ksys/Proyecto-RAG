@@ -48,7 +48,38 @@ the SQL that ships", and neither half depends on how many there are — so it
 survives the correction intact. The count is here to be RECOUNTED, which is the
 only reason a number in a docstring earns its keep.
 
-THE COLUMN IS ``collection_id``; SO IS THE PYTHON FIELD, AS OF ADR-040 PR3a
+THE SCOPE LIVES IN ``conversation_scope_entries`` SINCE ``a6b7c8d9e0f1``
+------------------------------------------------------------------------------
+consulta-multi-area-coleccion (design D7) DROPPED ``conversations.area_id`` and
+``conversations.collection_id``. A conversation's scope is ``scope_kind``
+(``'general'`` | ``'selection'``) on the row plus, for a selection, one entry
+row per area in ``conversation_scope_entries`` (``position``, ``area_id``,
+``sensitivities`` — ``NULL`` = the whole area). Three statements joined the
+module for it — ``_LIST_SCOPE_ENTRIES_SQL``, ``_INSERT_SCOPE_ENTRIES_SQL`` and
+``_DELETE_SCOPE_ENTRIES_SQL`` — so the count above is NINETEEN. No statement
+names ``collection_id`` any more; the two sections below are the history of a
+column that no longer exists and are kept because the identity argument they
+make (``id`` alone, the two delete halves equal) still holds.
+
+The read paths build the domain ``ConversationScope`` through
+``_scope_from_persisted``, which turns a stored shape the domain cannot build
+(a selection with no entries, a General with entries) into
+``ScopeRevokedError``: fail CLOSED as a typed 403, never a 500 and never a
+General fallback, which would WIDEN. The detail and listing projections carry
+every entry with its resolved ``area_name`` (units 2.9/2.10, design D9/D10).
+
+EVERY READ RE-EVALUATES THE READER'S CURRENT ACCESS (design D8)
+------------------------------------------------------------------------------
+The detail page, the detail header and the listing bind ``:readable`` — the
+reader's CURRENT readable collection set — and evaluate each turn with
+``_visible_turn``: visible iff ``source_collection_ids`` is NOT NULL and
+contained in it. A hidden turn's six content columns are nulled by a ``CASE``
+in the statement itself, so the content never leaves the database; the
+counts behind ``access_state`` cover EVERY turn, not the page. This is a
+repository filter and not RLS on purpose: hiding rows by policy would break
+the hard delete (the turn DELETE would not see them) and the share copy.
+
+THE COLUMN WAS ``collection_id``; SO WAS THE PYTHON FIELD, AS OF ADR-040 PR3a
 ------------------------------------------------------------------------------
 Migration ``a4b5c6d7e8f9`` renamed the content grouper ``projects`` to
 ``collections`` and, with it, ``conversations.project_id`` to
@@ -178,12 +209,15 @@ import sqlalchemy as sa
 from sqlalchemy import exc as sa_exc
 
 from mobeats_kb.api.settings import get_settings
+from mobeats_kb.application.services.rbac import ScopeRevokedError
+from mobeats_kb.domain.exceptions import ValidationError
 from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.ports.conversation_repository_port import (
     ConversationDetail,
     ConversationLockTimeoutError,
     ConversationRef,
     ConversationRepositoryPort,
+    ConversationScopeEntryView,
     ConversationShareSource,
     ConversationSummary,
     ConversationTurn,
@@ -193,7 +227,150 @@ from mobeats_kb.ports.conversation_repository_port import (
     InsertedMessageRef,
 )
 
+
+def _scope_from_persisted(
+    conversation_id: str, kind: object, entry_rows: Sequence[Any]
+) -> ConversationScope:
+    """Build the domain scope of a STORED row, failing CLOSED on a shape it cannot build.
+
+    ``entry_rows`` are ``(area_id, sensitivities)`` pairs in ``position`` order,
+    exactly as ``_LIST_SCOPE_ENTRIES_SQL`` returns them. ``from_wire`` is the
+    one constructor that validates every shape (kind, entries, folder
+    literals), so a row that slipped past the database's CHECKs surfaces here.
+
+    A selection with ZERO entries — the shape the domain refuses and no CHECK
+    can forbid (the constraint trigger was discarded, design D7) — or a General
+    WITH entries is mapped to ``ScopeRevokedError``: a typed 403 with nothing
+    retrieved, generated or written (``conversation-persistence``: "un lector
+    que encuentre una seleccion sin entradas MUST fallar cerrado"). Not a 500,
+    and NEVER a fallback to General, which would widen the scope.
+    """
+    try:
+        return ConversationScope.from_wire(
+            kind=kind,
+            entries=[
+                {
+                    "area_id": str(row[0]),
+                    "sensitivities": list(row[1]) if row[1] is not None else None,
+                }
+                for row in entry_rows
+            ],
+        )
+    except ValidationError as exc:
+        raise ScopeRevokedError(
+            f"conversation {conversation_id} has a persisted scope that cannot be built "
+            f"(scope_kind={kind!r}, {len(entry_rows)} entries); refusing instead of guessing."
+        ) from exc
+
+
+#: The three values of ``access_state`` (design D8).
+_ACCESS_OK = "ok"
+_ACCESS_PARTIAL = "partial"
+_ACCESS_BLOCKED = "blocked"
+
+
+def _access_state(*, turn_count: int, visible_count: int) -> str:
+    """``ok`` | ``partial`` | ``blocked`` from the counts over EVERY turn (D8).
+
+    ``blocked`` needs at least one turn and none visible; a conversation with
+    no turns hides nothing and is ``ok``.
+    """
+    if visible_count >= turn_count:
+        return _ACCESS_OK
+    if visible_count == 0:
+        return _ACCESS_BLOCKED
+    return _ACCESS_PARTIAL
+
+
+def _entry_view(
+    area_id: object, sensitivities: Any, area_name: object
+) -> ConversationScopeEntryView:
+    """One resolved entry, from a row or from one element of the aggregated jsonb."""
+    return ConversationScopeEntryView(
+        area_id=str(area_id),
+        area_name=str(area_name),
+        sensitivities=None if sensitivities is None else tuple(str(v) for v in sensitivities),
+    )
+
+
+def _entry_views_from_json(raw: Any) -> tuple[ConversationScopeEntryView, ...]:
+    """The ``scope_entries`` jsonb array of a listing row, in ``position`` order.
+
+    The dialect's jsonb codec hands back Python objects; a ``str`` is accepted
+    too so a codec change cannot turn every label into a crash.
+    """
+    items = json.loads(raw) if isinstance(raw, str) else (raw or [])
+    return tuple(
+        _entry_view(item["area_id"], item["sensitivities"], item["area_name"]) for item in items
+    )
+
+
+def _visible_turn(table: str) -> str:
+    """The visibility predicate of ONE turn against the bound ``:readable`` set (D8).
+
+    ``source_collection_ids IS NOT NULL``: an uncertain legacy turn (Q2) is
+    hidden for EVERY reader — NULL never defaults to visible. ``<@`` is
+    CONTAINMENT, not overlap: every cited collection must be readable now. A
+    turn without citations (``'{}'``) is contained in any set, the empty one
+    included. ``:readable`` is ``authorized.profile.collection_ids``.
+    """
+    return (
+        f"({table}.source_collection_ids IS NOT NULL "
+        f"AND {table}.source_collection_ids <@ CAST(:readable AS uuid[]))"
+    )
+
+
+def _scope_entries_json(conversation: str) -> str:
+    """A correlated scalar subquery: the conversation's entries as ONE jsonb array (D9).
+
+    In ``position`` order, each with its ``area_name`` resolved from ``areas``
+    on every read (a rename shows on the next read, with no backfill), and
+    ``'[]'`` — never NULL, never a dropped row — for a General conversation.
+    Scalar, so it hangs off the plan as a ``SubPlan`` evaluated only for the
+    rows that survive the ``LIMIT``. Joined on ``(id, org_id)``, belt-and-braces
+    with the composite FK.
+    """
+    return (
+        "(SELECT COALESCE(jsonb_agg(jsonb_build_object("  # noqa: S608 - only module constants are interpolated
+        "'area_id', e.area_id::text, 'area_name', a.name, 'sensitivities', e.sensitivities"
+        ") ORDER BY e.position), '[]'::jsonb) "
+        "FROM conversation_scope_entries e "
+        "JOIN areas a ON a.id = e.area_id AND a.org_id = e.org_id "
+        f"WHERE e.conversation_id = {conversation}.id)"
+    )
+
+
+def _visible_turn_count(conversation: str) -> str:
+    """A correlated scalar subquery: how many of the conversation's turns are visible."""
+    return (
+        "(SELECT count(*) FROM conversation_messages m "  # noqa: S608 - only module constants are interpolated
+        f"WHERE m.conversation_id = {conversation}.id AND {_visible_turn('m')})"
+    )
+
+
+def _summary_from_row(row: Any) -> ConversationSummary:
+    """One listing/rename row — the two share the projection, so they share this.
+
+    ``message_count`` counts EVERY turn (hidden ones included: a blocked
+    conversation keeps its count) and ``visible_count`` only feeds
+    ``access_state``; it is not projected.
+    """
+    message_count = int(row[3])
+    return ConversationSummary(
+        id=str(row[0]),
+        title=row[1],
+        updated_at=row[2],
+        message_count=message_count,
+        project_id=row[4],
+        scope_kind=row[5],
+        scope_entries=_entry_views_from_json(row[6]),
+        access_state=_access_state(turn_count=message_count, visible_count=int(row[7])),
+    )
+
+
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from sqlalchemy.ext.asyncio import AsyncConnection
 
     from mobeats_kb.domain.entities.conversation import Conversation, ConversationMessage
@@ -232,8 +409,35 @@ _FK_VIOLATION_SQLSTATE = "23503"
 # derived downstream from that raw string would then be built from a spelling
 # that never existed in the database. Same RISK-001 correction as
 # ``DeletedSourceRef.id``.
+#
+# ``scope_kind`` joins the projection (design D3, step 4c): a follow-up is
+# re-authorized against the ROW's persisted scope, and its entries come from
+# ``_LIST_SCOPE_ENTRIES_SQL`` right after — bound by the canonical id read here.
 _FIND_OWN_CONVERSATION_SQL = sa.text(
-    "SELECT id::text AS id FROM conversations WHERE id = :conversation_id"
+    "SELECT id::text AS id, scope_kind FROM conversations WHERE id = :conversation_id"
+)
+
+# The entries of ONE conversation, in the order the selection was sent (design
+# D7). A separate statement rather than a correlated aggregate in the header
+# reads: the header's first WHERE stays the identity predicate the identity
+# guards read, and the rows come back as plain ``(area_id, sensitivities,
+# area_name)`` triples with no JSON round-trip. Subject to the entry table's
+# two-axis policy, so a foreign conversation's entries are invisible exactly
+# like its row.
+#
+# ``area_name`` joined the projection for the detail's ``scope.entries`` (unit
+# 2.9, D10): resolved on every read, never persisted. The JOIN cannot drop an
+# entry the composite FK guarantees; and if one ever went missing the scope
+# would only NARROW (or, with none left, fail closed in ``_scope_from_persisted``),
+# never widen. ``find_own`` and the share read ignore the third column.
+_LIST_SCOPE_ENTRIES_SQL = sa.text(
+    "SELECT conversation_scope_entries.area_id::text AS area_id, sensitivities, "
+    "a.name AS area_name "
+    "FROM conversation_scope_entries "
+    "JOIN areas a ON a.id = conversation_scope_entries.area_id "
+    "AND a.org_id = conversation_scope_entries.org_id "
+    "WHERE conversation_id = :conversation_id "
+    "ORDER BY position"
 )
 
 # ``created_at``/``updated_at`` are deliberately NOT named: both are
@@ -246,28 +450,43 @@ _FIND_OWN_CONVERSATION_SQL = sa.text(
 # whose ``org_id`` or ``owner_user_id`` disagrees with the GUCs is refused by
 # PostgreSQL rather than by a convention in this file.
 #
-# ``scope_kind``/``area_id`` ARE NAMED EXPLICITLY EVEN THOUGH THE COLUMN HAS A
-# DEFAULT (PR3c unidad 3.5). The migration gives ``scope_kind`` a
-# ``DEFAULT 'general'``, so an INSERT that omitted it would still produce a
-# legal row -- and that is exactly why omitting it would be wrong: an
-# AREA-scoped conversation would silently land as General, which is a WIDER
-# scope, and nothing would say so. Naming both columns makes the DEFAULT what
-# it is meant to be (a backfill for rows written by something older) instead of
-# a fallback this writer relies on.
+# ``scope_kind`` IS NAMED EXPLICITLY EVEN THOUGH THE COLUMN HAS A DEFAULT (PR3c
+# unidad 3.5). The column has ``DEFAULT 'general'``, so an INSERT that omitted
+# it would still produce a legal row -- and that is exactly why omitting it
+# would be wrong: a SELECTION would silently land as General, which is a WIDER
+# scope, and nothing would say so.
 #
-# ``collection_id`` STAYS IN THE STATEMENT AND IS BOUND FROM THE ENTITY, WHICH
-# IS NOT THE SAME AS BEING THE SCOPE. It is LEGACY (design.md Addendum 2):
-# ``/query`` binds ``None`` for every row it creates, and the historical rows
-# keep whatever they had. Hard-binding ``None`` here would make those rows
-# inexpressible -- including the ones whose sensitivity ``find_own_for_share``
-# reads -- so the column is nullable, not gone.
+# ``collection_id`` and ``area_id`` ARE GONE: ``a6b7c8d9e0f1`` dropped both
+# columns (design D7). A selection's areas are written by
+# ``_INSERT_SCOPE_ENTRIES_SQL`` right after this statement, in the same
+# transaction.
 _INSERT_CONVERSATION_SQL = sa.text(
     "INSERT INTO conversations "
-    "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
+    "(id, org_id, owner_user_id, title, scope_kind) "
     "VALUES (CAST(:id AS uuid), CAST(:org_id AS uuid), "
-    "CAST(:collection_id AS uuid), CAST(:owner_user_id AS text), "
-    "CAST(:title AS text), CAST(:scope_kind AS text), CAST(:area_id AS uuid)) "
+    "CAST(:owner_user_id AS text), CAST(:title AS text), CAST(:scope_kind AS text)) "
     "RETURNING id::text"
+)
+
+# The entries of a selection, ONE statement for all of them (design D7, "un
+# INSERT ... unnest"). Three parallel arrays: positions from 0, area ids, and
+# each entry's folders as a comma-joined literal list -- ``NULL`` for the whole
+# area. ``string_to_array`` rebuilds the ``text[]``; the three literals contain
+# no comma, and the shape CHECK refuses anything that is not one of them. A
+# ragged ``text[][]`` cannot be bound, which is why the folders travel joined.
+#
+# ``org_id``/``owner_user_id`` are the CONVERSATION's: the two-axis
+# ``WITH CHECK`` and the composite FK to the parent both refuse a mismatch.
+# Shared by ``insert_conversation`` and ``share_as_copy`` -- the two writers
+# the spec names -- so the copy cannot drift from the original's shape.
+_INSERT_SCOPE_ENTRIES_SQL = sa.text(
+    "INSERT INTO conversation_scope_entries "
+    "(conversation_id, org_id, owner_user_id, position, area_id, sensitivities) "
+    "SELECT CAST(:conversation_id AS uuid), CAST(:org_id AS uuid), "
+    "CAST(:owner_user_id AS text), u.position, u.area_id, "
+    "string_to_array(u.sensitivities, ',') "
+    "FROM unnest(CAST(:positions AS smallint[]), CAST(:area_ids AS uuid[]), "
+    "CAST(:sensitivities AS text[])) AS u(position, area_id, sensitivities)"
 )
 
 # THE MOST LOAD-BEARING STATEMENT IN THIS CHANGE.
@@ -292,7 +511,7 @@ _INSERT_CONVERSATION_SQL = sa.text(
 _INSERT_MESSAGE_SQL = sa.text(
     "INSERT INTO conversation_messages "
     "(id, org_id, owner_user_id, conversation_id, turn_index, question, answer, "
-    "confidence, retrieval_agreement, sources, usage) "
+    "confidence, retrieval_agreement, sources, usage, source_collection_ids) "
     "SELECT CAST(:id AS uuid), "
     "CAST(:org_id AS uuid), "
     "CAST(:owner_user_id AS text), "
@@ -303,7 +522,10 @@ _INSERT_MESSAGE_SQL = sa.text(
     "CAST(:confidence AS double precision), "
     "CAST(:retrieval_agreement AS double precision), "
     "CAST(:sources AS jsonb), "
-    "CAST(:usage AS jsonb) "
+    "CAST(:usage AS jsonb), "
+    # The turn's provenance (consulta-multi-area-coleccion D5): a list binds as
+    # ``uuid[]``, ``None`` as NULL (uncertain -> hidden), ``[]`` as '{}' (no citations).
+    "CAST(:source_collection_ids AS uuid[]) "
     "FROM conversation_messages m "
     "WHERE m.conversation_id = CAST(:conversation_id AS uuid) "
     "RETURNING conversation_messages.id::text, conversation_messages.turn_index"
@@ -401,30 +623,48 @@ _TOUCH_CONVERSATION_SQL = sa.text(
 # `CAST(:project_id AS uuid) IS NULL` arm folds to false during planning and the
 # OR collapses to the equality. The EXPLAIN test is what proves that rather
 # than assuming it.
-# ``LEFT JOIN areas``, NEVER ``INNER`` (B2, ``conversation-persistence
-# §la-proyeccion-de-listado-expone-exactamente-ocho-campos`` /
-# §una-conversacion-general-aparece-en-el-listado-con-area_name-nulo). A
-# General conversation has ``area_id IS NULL`` by construction (the
-# ``conversations_scope_shape`` CHECK), so an INNER JOIN would drop the row
-# from the result set entirely instead of merely leaving ``area_name`` unset —
-# the exact failure mode the row-count scenario exists to catch, because a
-# key-enumeration assertion alone cannot see a row that never arrived.
+# NO OUTER JOIN THAT CAN DROP A ROW (B2, ``conversation-persistence
+# §una-conversacion-general-aparece-en-el-listado-con-area_name-nulo``). A
+# General conversation has NO scope entry, so an INNER join on the entries or
+# on ``areas`` would drop the row from the result set entirely instead of
+# merely leaving ``area_name`` unset -- the exact failure mode the row-count
+# scenario exists to catch, because a key-enumeration assertion alone cannot
+# see a row that never arrived. Hence the scalar subqueries below.
 #
 # ``a.name`` is resolved HERE, on every read, never copied onto
 # ``conversations`` at write time: renaming an area is reflected on the very
 # next listing read with zero backfill, which is what
 # ``test_list_projection_area_name_follows_the_area_rename_without_backfill``
-# pins. Joined on ``(a.id = c.area_id AND a.org_id = c.org_id)`` rather than
-# just ``id`` — belt-and-braces alongside the FK, since RLS already scopes
-# ``c`` to this org.
+# pins. Joined on ``(a.id = e.area_id AND a.org_id = e.org_id)`` rather than
+# just ``id`` -- belt-and-braces alongside the composite FK.
+#
+# THE ENTRIES AND THE ACCESS STATE (consulta-multi-area-coleccion D9). Each row
+# carries ``scope_entries`` (``_scope_entries_json``: every entry, resolved, in
+# ``position`` order, ``'[]'`` for General) and ``visible_count`` (the turns
+# visible to ``:readable``), from which the adapter derives ``access_state``
+# against ``message_count``. ONE statement however many rows and entries — no
+# N+1 (T6).
+#
+# D9 sketched this as a ``LATERAL`` after the ``LIMIT``. It is written as
+# correlated SCALAR subqueries instead, and the property D9 wanted is the same:
+# a scalar subquery hangs off the plan as a ``SubPlan`` evaluated only for the
+# rows the ``LIMIT`` lets through, so the aggregation happens after the page is
+# cut. What the scalar form keeps and a ``LATERAL`` join would lose is the plan
+# SHAPE the two plan tests pin: their outer chain stays ``Limit -> Index Scan``
+# (a ``LATERAL`` puts a Nested Loop above the Limit). The aggregation nodes
+# live on ``SubPlan`` children, which those tests deliberately do not walk.
+#
+# ``readable`` decides ``access_state`` and NOTHING else: no predicate here drops
+# a row, so a blocked conversation stays in the list with its title and count.
 _LIST_CONVERSATIONS_SQL = sa.text(
-    "SELECT c.id::text AS id, c.title, c.updated_at, "
+    "SELECT c.id::text AS id, c.title, c.updated_at, "  # noqa: S608 - only module constants are interpolated
     "(SELECT count(*) FROM conversation_messages m WHERE m.conversation_id = c.id) "
     "AS message_count, "
     "c.project_id::text AS project_id, "
-    "c.scope_kind, c.area_id::text AS area_id, a.name AS area_name "
+    "c.scope_kind, "
+    f"{_scope_entries_json('c')} AS scope_entries, "
+    f"{_visible_turn_count('c')} AS visible_count "
     "FROM conversations c "
-    "LEFT JOIN areas a ON a.id = c.area_id AND a.org_id = c.org_id "
     "WHERE (CAST(:project_id AS uuid) IS NULL "
     "       OR c.project_id = CAST(:project_id AS uuid)) "
     "ORDER BY c.updated_at DESC "
@@ -440,9 +680,23 @@ _LIST_CONVERSATIONS_SQL = sa.text(
 # history listing cache is warm — needs the conversation's OWN declared scope,
 # not a derived or defaulted one. No `LEFT JOIN areas` here: unlike the listing
 # row, this response does not carry a resolved `area_name`.
+#
+# ``a6b7c8d9e0f1``: the area moved to the entries, read by
+# ``_LIST_SCOPE_ENTRIES_SQL`` right after this header.
+#
+# ``turn_count``/``visible_count`` (D8) are counted over EVERY turn — not the
+# page — so ``access_state`` is a property of the conversation. They ride on the
+# header through a ``LATERAL`` over a derived table whose WHERE is the FIRST one
+# in the text, so the identity guard keeps reading the identity predicate. The
+# aggregate always yields one row, so the header exists iff the row is visible.
 _GET_CONVERSATION_SQL = sa.text(
-    "SELECT id::text AS id, title, updated_at, scope_kind, area_id::text AS area_id "
-    "FROM conversations WHERE id = :conversation_id"
+    "SELECT h.id::text AS id, h.title, h.updated_at, h.scope_kind, "  # noqa: S608 - only module constants are interpolated
+    "t.turn_count, t.visible_count "
+    "FROM (SELECT id, title, updated_at, scope_kind "
+    "FROM conversations WHERE id = :conversation_id) h "
+    "CROSS JOIN LATERAL (SELECT count(*) AS turn_count, "
+    f"count(*) FILTER (WHERE {_visible_turn('m')}) AS visible_count "
+    "FROM conversation_messages m WHERE m.conversation_id = h.id) t"
 )
 
 # THE PAGE IS READ ``DESC`` AND REVERSED IN PYTHON, AND THAT IS THE WHOLE POINT.
@@ -457,10 +711,24 @@ _GET_CONVERSATION_SQL = sa.text(
 # ``before`` is an EXCLUSIVE cursor and is optional, so it is expressed as a
 # NULL-tolerant predicate rather than by branching into a ninth statement: one
 # constant, one plan, and no second copy of the projection to drift.
+#
+# A HIDDEN TURN IS A MARKER, NULLED HERE (D8). ``v.visible`` is evaluated once
+# per row; ``hidden`` reports it, and each of the six content columns goes
+# through ``CASE WHEN v.visible`` so a hidden turn's question, answer,
+# citations, consumption and confidence are NULL in the result set itself —
+# they never leave the database. The marker keeps ``id``, ``turn_index`` and
+# ``created_at`` and stays in the window, so ``limit``/``before`` are unchanged.
 _LIST_TURNS_SQL = sa.text(
-    "SELECT id::text AS id, turn_index, question, answer, confidence, "
-    "retrieval_agreement, sources, usage, created_at "
+    "SELECT id::text AS id, turn_index, NOT v.visible AS hidden, "  # noqa: S608 - only module constants are interpolated
+    "CASE WHEN v.visible THEN question END AS question, "
+    "CASE WHEN v.visible THEN answer END AS answer, "
+    "CASE WHEN v.visible THEN confidence END AS confidence, "
+    "CASE WHEN v.visible THEN retrieval_agreement END AS retrieval_agreement, "
+    "CASE WHEN v.visible THEN sources END AS sources, "
+    "CASE WHEN v.visible THEN usage END AS usage, "
+    "created_at "
     "FROM conversation_messages "
+    f"CROSS JOIN LATERAL (SELECT {_visible_turn('conversation_messages')} AS visible) v "
     "WHERE conversation_id = :conversation_id "
     "AND (CAST(:before AS integer) IS NULL OR turn_index < CAST(:before AS integer)) "
     "ORDER BY turn_index DESC "
@@ -484,21 +752,24 @@ _LIST_TURNS_SQL = sa.text(
 # renombrado (PATCH), que devuelve esa misma proyeccion"*). A PATCH answering
 # with four fields while the listing answers with five would put two shapes
 # behind one response model.
-# Same LEFT JOIN reasoning as ``_LIST_CONVERSATIONS_SQL``: a rename of a
-# General conversation (``area_id IS NULL``) must still return a row.
+# Same no-dropped-row reasoning as ``_LIST_CONVERSATIONS_SQL``: a rename of a
+# General conversation (no entries) must still return a row, and the body is
+# the listing projection — the same ``scope_entries`` and ``visible_count``
+# subqueries (D9), so a blocked conversation renames to a ``"blocked"`` body.
 _RENAME_CONVERSATION_SQL = sa.text(
-    "WITH renamed AS ( "
+    "WITH renamed AS ( "  # noqa: S608 - only module constants are interpolated
     "UPDATE conversations SET title = :title "
     "WHERE id = :conversation_id "
-    "RETURNING id, title, updated_at, project_id, scope_kind, area_id, org_id "
+    "RETURNING id, title, updated_at, project_id, scope_kind "
     ") "
     "SELECT r.id::text AS id, r.title, r.updated_at, "
     "(SELECT count(*) FROM conversation_messages m WHERE m.conversation_id = r.id) "
     "AS message_count, "
     "r.project_id::text AS project_id, "
-    "r.scope_kind, r.area_id::text AS area_id, a.name AS area_name "
-    "FROM renamed r "
-    "LEFT JOIN areas a ON a.id = r.area_id AND a.org_id = r.org_id"
+    "r.scope_kind, "
+    f"{_scope_entries_json('r')} AS scope_entries, "
+    f"{_visible_turn_count('r')} AS visible_count "
+    "FROM renamed r"
 )
 
 # THE DELETE GATE (design D1/D2, conversation-hard-delete) — MUST run and MUST
@@ -544,6 +815,18 @@ _DELETE_CONVERSATION_MESSAGES_SQL = sa.text(
     "DELETE FROM conversation_messages WHERE conversation_id = :conversation_id"
 )
 
+# Between the turns and the parent (design D7): the entry FK to
+# ``conversations`` is ``NO ACTION``, never ``CASCADE``, so a parent delete that
+# skipped this statement fails with 23503 instead of orphaning entries. Same
+# predicate shape as the turn delete, under the same gate. ``RETURNING`` feeds
+# the audit line's list of areas (§rastro-de-auditoria-del-borrado-en-una-sola-
+# linea-de-log); ``position`` comes back too because a DELETE's RETURNING has
+# no order of its own, and the list is reported in the selection's order.
+_DELETE_SCOPE_ENTRIES_SQL = sa.text(
+    "DELETE FROM conversation_scope_entries WHERE conversation_id = :conversation_id "
+    "RETURNING position, area_id::text"
+)
+
 # Statement 3 of 3 — the PARENT delete. Repeats the gate's predicate EXACTLY
 # rather than trusting the gate's lock alone, and "exactly" is normative: the
 # two halves of the delete MUST identify the row identically, which is what
@@ -564,8 +847,7 @@ _DELETE_CONVERSATION_MESSAGES_SQL = sa.text(
 # axis, and `test_delete_gate_and_parent_delete_share_the_same_identity_predicate`
 # compares the WHERE clauses, not the select lists.
 _DELETE_CONVERSATION_SQL = sa.text(
-    "DELETE FROM conversations WHERE id = :conversation_id "
-    "RETURNING id::text, scope_kind, area_id::text"
+    "DELETE FROM conversations WHERE id = :conversation_id RETURNING id::text, scope_kind"
 )
 
 # ---- share_as_copy (identity-authz-and-areas, design §7 S3b / D10) -------- #
@@ -592,11 +874,12 @@ _DELETE_CONVERSATION_SQL = sa.text(
 # with the area dropped. Legacy rows carry `collection_id` and a backfilled
 # `'general'`; every row since PR3c carries `NULL` and a real pair, so the three
 # columns are one statement about the row and are read together.
+#
+# ``a6b7c8d9e0f1``: ``collection_id``/``area_id`` are gone. The declared scope is
+# ``scope_kind`` here plus the entries, read by ``_LIST_SCOPE_ENTRIES_SQL`` under
+# the same (sharer's) GUC and copied verbatim by ``share_as_copy``.
 _FIND_OWN_FOR_SHARE_SQL = sa.text(
-    "SELECT id::text AS id, title, collection_id::text AS collection_id, "
-    "scope_kind, area_id::text AS area_id "
-    "FROM conversations "
-    "WHERE id = :conversation_id"
+    "SELECT id::text AS id, title, scope_kind FROM conversations WHERE id = :conversation_id"
 )
 
 # Deliberately UNBOUNDED — no LIMIT. A share is a snapshot of EVERY turn that
@@ -609,9 +892,13 @@ _FIND_OWN_FOR_SHARE_SQL = sa.text(
 # the read order here has no bearing on the values written (see
 # `share_as_copy` below), but ASC keeps the Python-side data in the same
 # order a reader would expect if they ever printed it.
+#
+# ``source_collection_ids`` is read so the copy carries each turn's provenance
+# VERBATIM (``conversation-persistence §la-copia-preserva-la-procedencia``): a
+# ``NULL`` stays ``NULL`` (hidden for the recipient too), ``'{}'`` stays ``'{}'``.
 _LIST_ALL_TURNS_FOR_SHARE_SQL = sa.text(
     "SELECT id::text AS id, turn_index, question, answer, confidence, "
-    "retrieval_agreement, sources, usage "
+    "retrieval_agreement, sources, usage, source_collection_ids::text[] "
     "FROM conversation_messages "
     "WHERE conversation_id = :conversation_id "
     "ORDER BY turn_index ASC"
@@ -636,25 +923,18 @@ _SWITCH_GUC_TO_RECIPIENT_SQL = sa.text(
 # = :owner_user_id` (the recipient) satisfies the policy's WITH CHECK against
 # the now-recipient GUC.
 #
-# `scope_kind`/`area_id` ARE NAMED EXPLICITLY, FOR THE SAME REASON
-# `_INSERT_CONVERSATION_SQL` NAMES THEM, and their absence here was a real
-# defect rather than a stylistic gap. `scope_kind` has DEFAULT `'general'`, so
-# an INSERT that omits the pair does not fail — it SUCCEEDS with a scope the
-# source never declared, and the direction is the wrong one: `'general'` is the
-# WIDER shape ("every area this Nivel reaches" against "this one area"), and the
-# area is dropped on the way. A copy is a snapshot of a conversation, so it
-# reproduces what that conversation SAID about itself; a copy that quietly
-# reclassifies itself is the "lying row" ADR-040 rejected.
-#
-# `_seed_area_conversation`'s counterpart in the tests
-# (`test_shared_copy_preserves_the_source_scope_kind_and_area`) is the killer:
-# drop either column name from this statement and the copy comes back
-# `('general', None)`.
+# `scope_kind` IS NAMED EXPLICITLY, FOR THE SAME REASON
+# `_INSERT_CONVERSATION_SQL` NAMES IT, and its absence here was a real defect
+# rather than a stylistic gap. `scope_kind` has DEFAULT `'general'`, so an INSERT
+# that omits it does not fail — it SUCCEEDS with a scope the source never
+# declared, and the direction is the wrong one: `'general'` is the WIDER shape.
+# A copy is a snapshot of a conversation, so it reproduces what that
+# conversation SAID about itself; its entries follow through
+# `_INSERT_SCOPE_ENTRIES_SQL`, under the recipient's GUC, after this row.
 _INSERT_SHARED_CONVERSATION_SQL = sa.text(
     "INSERT INTO conversations "
-    "(id, org_id, collection_id, owner_user_id, shared_by_user_id, title, scope_kind, area_id) "
-    "VALUES (:id, :org_id, :collection_id, :owner_user_id, :shared_by_user_id, :title, "
-    ":scope_kind, CAST(:area_id AS uuid)) "
+    "(id, org_id, owner_user_id, shared_by_user_id, title, scope_kind) "
+    "VALUES (:id, :org_id, :owner_user_id, :shared_by_user_id, :title, :scope_kind) "
     "RETURNING id::text"
 )
 
@@ -673,9 +953,10 @@ _INSERT_SHARED_CONVERSATION_SQL = sa.text(
 _INSERT_SHARED_TURN_SQL = sa.text(
     "INSERT INTO conversation_messages "
     "(id, org_id, owner_user_id, conversation_id, turn_index, question, answer, "
-    "confidence, retrieval_agreement, sources, usage) "
+    "confidence, retrieval_agreement, sources, usage, source_collection_ids) "
     "VALUES (:id, :org_id, :owner_user_id, :conversation_id, :turn_index, :question, "
-    ":answer, :confidence, :retrieval_agreement, CAST(:sources AS jsonb), CAST(:usage AS jsonb))"
+    ":answer, :confidence, :retrieval_agreement, CAST(:sources AS jsonb), "
+    "CAST(:usage AS jsonb), CAST(:source_collection_ids AS uuid[]))"
 )
 
 
@@ -725,33 +1006,70 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         row = result.fetchone()
         if row is None:
             return None
-        return ConversationRef(id=row[0])
+        conversation_id = str(row[0])
+        entries = await self._read_scope_entries(conversation_id)
+        return ConversationRef(
+            id=conversation_id,
+            scope=_scope_from_persisted(conversation_id, row[1], entries),
+        )
+
+    async def _read_scope_entries(self, conversation_id: str) -> Sequence[Any]:
+        """The ``(area_id, sensitivities)`` rows of one conversation, in ``position`` order."""
+        result = await self._conn.execute(
+            _LIST_SCOPE_ENTRIES_SQL, {"conversation_id": conversation_id}
+        )
+        return result.fetchall()
+
+    async def _write_scope_entries(
+        self, *, conversation_id: str, org_id: str, owner_user_id: str, scope: ConversationScope
+    ) -> None:
+        """Write a selection's entries in one statement, and refuse a short write loudly.
+
+        No-op for General (zero entries by definition). The row count is checked
+        because an ``INSERT ... SELECT`` that yields fewer rows does not raise:
+        a selection stored with fewer entries than it declared resolves a
+        narrower — or, with none, an unreadable — scope.
+        """
+        if scope.is_general:
+            return
+        entries = scope.entries
+        result = await self._conn.execute(
+            _INSERT_SCOPE_ENTRIES_SQL,
+            {
+                "conversation_id": conversation_id,
+                "org_id": org_id,
+                "owner_user_id": owner_user_id,
+                "positions": list(range(len(entries))),
+                "area_ids": [entry.area_id for entry in entries],
+                "sensitivities": [
+                    ",".join(values) if (values := entry.sensitivity_values) is not None else None
+                    for entry in entries
+                ],
+            },
+        )
+        if result.rowcount != len(entries):
+            raise RuntimeError(
+                f"INSERT INTO conversation_scope_entries stored {result.rowcount} scope entries "
+                f"for conversation {conversation_id}, expected {len(entries)}."
+            )
 
     async def insert_conversation(self, conversation: Conversation) -> str:
         """See ``ConversationRepositoryPort.insert_conversation``.
 
         The returned id is read back from ``RETURNING id::text``, not echoed
-        from ``conversation.id`` (RISK-001).
+        from ``conversation.id`` (RISK-001). A selection's entries follow in the
+        same transaction, bound to that canonical id (design D7). The entity has
+        no ``collection_id`` any more (unit 2.6): the column and the field left
+        together, so there is nothing to refuse.
         """
         result = await self._conn.execute(
             _INSERT_CONVERSATION_SQL,
             {
                 "id": str(conversation.id),
                 "org_id": str(conversation.org_id),
-                # `None` and not `str(None)`: the legacy column is NULL for
-                # every row created after PR3c, and `str()` over a `None`
-                # collection_id would bind the four characters "None" into a uuid
-                # column -- a DataError at best, and the kind of stringified
-                # absence that reads as populated at worst.
-                "collection_id": (
-                    str(conversation.collection_id)
-                    if conversation.collection_id is not None
-                    else None
-                ),
                 "owner_user_id": conversation.owner_user_id,
                 "title": conversation.title,
                 "scope_kind": conversation.scope.kind,
-                "area_id": conversation.scope.area_id,
             },
         )
         row = result.fetchone()
@@ -763,7 +1081,14 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                 f"INSERT INTO conversations returned no row for conversation "
                 f"{conversation.id}; the RETURNING clause produced nothing."
             )
-        return str(row[0])
+        conversation_id = str(row[0])
+        await self._write_scope_entries(
+            conversation_id=conversation_id,
+            org_id=str(conversation.org_id),
+            owner_user_id=conversation.owner_user_id,
+            scope=conversation.scope,
+        )
+        return conversation_id
 
     async def insert_message(self, message: ConversationMessage) -> InsertedMessageRef:
         """See ``ConversationRepositoryPort.insert_message``.
@@ -801,6 +1126,13 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             "retrieval_agreement": message.retrieval_agreement,
             "sources": json.dumps(list(message.sources)),
             "usage": json.dumps(message.usage),
+            # SERVER-ONLY provenance (D5), bound verbatim: never defaulted here, so a
+            # turn that carries None persists NULL and one that carries () persists '{}'.
+            "source_collection_ids": (
+                list(message.source_collection_ids)
+                if message.source_collection_ids is not None
+                else None
+            ),
         }
         try:
             result = await self._conn.execute(_INSERT_MESSAGE_SQL, params)
@@ -844,7 +1176,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         return result.fetchone() is not None
 
     async def list_own(
-        self, *, project_id: str | None, limit: int
+        self, *, project_id: str | None, limit: int, readable: tuple[str, ...]
     ) -> tuple[ConversationSummary, ...]:
         """See ``ConversationRepositoryPort.list_own``.
 
@@ -864,28 +1196,17 @@ class PostgresConversationRepository(ConversationRepositoryPort):
 
         ``limit`` is already bounded at the HTTP edge (``gt=0, le=100``); it is
         passed as a bound parameter so an out-of-range value could never reach
-        ``LIMIT`` as text.
+        ``LIMIT`` as text. ``readable`` is bound as a list for ``uuid[]`` and only
+        decides each row's ``access_state`` (D9).
         """
         result = await self._conn.execute(
             _LIST_CONVERSATIONS_SQL,
-            {"project_id": project_id, "limit": limit},
+            {"project_id": project_id, "limit": limit, "readable": list(readable)},
         )
-        return tuple(
-            ConversationSummary(
-                id=str(row[0]),
-                title=row[1],
-                updated_at=row[2],
-                message_count=int(row[3]),
-                project_id=row[4],
-                scope_kind=row[5],
-                area_id=row[6],
-                area_name=row[7],
-            )
-            for row in result.fetchall()
-        )
+        return tuple(_summary_from_row(row) for row in result.fetchall())
 
     async def get_own_detail(
-        self, conversation_id: str, limit: int, before: int | None
+        self, conversation_id: str, limit: int, before: int | None, *, readable: tuple[str, ...]
     ) -> ConversationDetail | None:
         """See ``ConversationRepositoryPort.get_own_detail``.
 
@@ -896,20 +1217,36 @@ class PostgresConversationRepository(ConversationRepositoryPort):
 
         The page arrives ``turn_index`` DESC (the most recent window) and is
         reversed here, so the tuple handed out is ASC as the port promises.
+
+        The entries are validated through ``_scope_from_persisted`` before they
+        are reported: a stored shape the domain cannot build fails CLOSED as
+        ``ScopeRevokedError``, exactly like ``find_own``, instead of reaching
+        the router's availability rule half-built. A hidden turn's content
+        arrives already NULL from the statement (D8); this method only reads
+        ``hidden`` off the row and never decides visibility itself.
         """
+        bound_readable = list(readable)
         header = (
             await self._conn.execute(
                 _GET_CONVERSATION_SQL,
-                {"conversation_id": conversation_id},
+                {"conversation_id": conversation_id, "readable": bound_readable},
             )
         ).fetchone()
         if header is None:
             return None
+        canonical_id = str(header[0])
+        entries = await self._read_scope_entries(canonical_id)
+        _scope_from_persisted(canonical_id, header[3], entries)
 
         page = (
             await self._conn.execute(
                 _LIST_TURNS_SQL,
-                {"conversation_id": conversation_id, "limit": limit, "before": before},
+                {
+                    "conversation_id": conversation_id,
+                    "limit": limit,
+                    "before": before,
+                    "readable": bound_readable,
+                },
             )
         ).fetchall()
 
@@ -917,26 +1254,30 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             ConversationTurn(
                 id=str(row[0]),
                 turn_index=int(row[1]),
-                question=row[2],
-                answer=row[3],
-                confidence=row[4],
-                retrieval_agreement=row[5],
-                sources=list(row[6] or []),
-                usage=row[7],
-                created_at=row[8],
+                hidden=bool(row[2]),
+                question=row[3],
+                answer=row[4],
+                confidence=row[5],
+                retrieval_agreement=row[6],
+                sources=None if row[2] else list(row[7] or []),
+                usage=row[8],
+                created_at=row[9],
             )
             for row in reversed(page)
         )
         return ConversationDetail(
-            id=str(header[0]),
+            id=canonical_id,
             title=header[1],
             updated_at=header[2],
+            access_state=_access_state(turn_count=int(header[4]), visible_count=int(header[5])),
             scope_kind=header[3],
-            area_id=header[4],
+            scope_entries=tuple(_entry_view(entry[0], entry[1], entry[2]) for entry in entries),
             turns=turns,
         )
 
-    async def rename(self, conversation_id: str, title: str) -> ConversationSummary | None:
+    async def rename(
+        self, conversation_id: str, title: str, *, readable: tuple[str, ...]
+    ) -> ConversationSummary | None:
         """See ``ConversationRepositoryPort.rename``.
 
         Returns ``None`` when no visible row matched, which the caller maps to
@@ -944,21 +1285,12 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         """
         result = await self._conn.execute(
             _RENAME_CONVERSATION_SQL,
-            {"conversation_id": conversation_id, "title": title},
+            {"conversation_id": conversation_id, "title": title, "readable": list(readable)},
         )
         row = result.fetchone()
         if row is None:
             return None
-        return ConversationSummary(
-            id=str(row[0]),
-            title=row[1],
-            updated_at=row[2],
-            message_count=int(row[3]),
-            project_id=row[4],
-            scope_kind=row[5],
-            area_id=row[6],
-            area_name=row[7],
-        )
+        return _summary_from_row(row)
 
     async def delete_own(self, conversation_id: str) -> DeletedConversationRef | None:
         """See ``ConversationRepositoryPort.delete_own``.
@@ -1008,6 +1340,12 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             {"conversation_id": conversation_id},
         )
         turns_deleted = children.rowcount
+        deleted_entries = (
+            await self._conn.execute(
+                _DELETE_SCOPE_ENTRIES_SQL,
+                {"conversation_id": conversation_id},
+            )
+        ).fetchall()
 
         try:
             result = await self._conn.execute(
@@ -1038,7 +1376,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             id=str(row[0]),
             turns_deleted=turns_deleted,
             scope_kind=str(row[1]),
-            area_id=str(row[2]) if row[2] is not None else None,
+            area_ids=tuple(str(entry[1]) for entry in sorted(deleted_entries, key=lambda e: e[0])),
         )
 
     async def find_own_for_share(self, conversation_id: str) -> ConversationShareSource | None:
@@ -1048,13 +1386,12 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         this read and the copy: it MUST reject before anything is written, and
         it is a composition-root decision that cannot live inside the adapter.
 
-        ``ConversationScope.from_wire`` and NOT a hand-built pair: it is the one
-        place that rejects the two shapes ``conversations_scope_shape`` also
-        rejects, so a row that somehow violated the CHECK surfaces here as a
-        ``ValidationError`` instead of being copied verbatim into a second bad
-        row. Reading by NAME (``row.scope_kind``) rather than by position,
-        because this projection now has five columns and positional access turns
-        a future column reorder into a silent field swap.
+        The scope is built by ``_scope_from_persisted`` from ``scope_kind`` and
+        the entries (read under the SHARER's GUC): a stored shape the domain
+        cannot build raises ``ScopeRevokedError`` instead of being copied
+        verbatim into a second bad row. Reading by NAME (``row.scope_kind``)
+        rather than by position, so a future column reorder cannot become a
+        silent field swap.
         """
         row = (
             await self._conn.execute(
@@ -1064,11 +1401,12 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         ).fetchone()
         if row is None:
             return None
+        source_id = str(row.id)
+        entries = await self._read_scope_entries(source_id)
         return ConversationShareSource(
-            id=str(row.id),
+            id=source_id,
             title=row.title,
-            collection_id=row.collection_id,
-            scope=ConversationScope.from_wire(kind=row.scope_kind, area_id=row.area_id),
+            scope=_scope_from_persisted(source_id, row.scope_kind, entries),
         )
 
     async def share_as_copy(
@@ -1110,13 +1448,11 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                 {
                     "id": new_conversation_id,
                     "org_id": org_id,
-                    # THE SOURCE ROW's DECLARED SCOPE — all three columns — never
-                    # the request path's and never the column defaults. See
-                    # `ConversationShareSource` on the port for why the copy
-                    # reproduces the row's own statement about itself.
-                    "collection_id": source.collection_id,
+                    # THE SOURCE ROW's DECLARED SCOPE, never the request path's
+                    # and never the column default. See `ConversationShareSource`
+                    # on the port for why the copy reproduces the row's own
+                    # statement about itself; the entries follow below.
                     "scope_kind": source.scope.kind,
-                    "area_id": source.scope.area_id,
                     "owner_user_id": recipient_user_id,
                     "shared_by_user_id": sharer_user_id,
                     "title": title,
@@ -1130,6 +1466,15 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                 f"INSERT INTO conversations returned no row for the share-copy of "
                 f"conversation {conversation_id}; the RETURNING clause produced nothing."
             )
+        copy_id = str(inserted_conversation[0])
+        # The entries, verbatim and in order, owned by the RECIPIENT (the GUC
+        # already switched), after the parent row their FK points at.
+        await self._write_scope_entries(
+            conversation_id=copy_id,
+            org_id=org_id,
+            owner_user_id=recipient_user_id,
+            scope=source.scope,
+        )
 
         if turns:
             turn_params = [
@@ -1149,9 +1494,11 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                     "retrieval_agreement": row[5],
                     "sources": json.dumps(list(row[6] or [])),
                     "usage": json.dumps(row[7]),
+                    # Verbatim, NULL included: never recomputed nor fabricated.
+                    "source_collection_ids": (list(row[8]) if row[8] is not None else None),
                 }
                 for row in turns
             ]
             await self._conn.execute(_INSERT_SHARED_TURN_SQL, turn_params)
 
-        return ConversationRef(id=str(inserted_conversation[0]))
+        return ConversationRef(id=copy_id, scope=source.scope)

@@ -66,7 +66,10 @@ if TYPE_CHECKING:
 
 _SQL_SEMANTIC_SEARCH = sa.text(
     "SELECT id, text, source_url, chunk_index, source_id, "
-    "1 - (embedding <=> CAST(:qvec AS vector)) AS score "
+    "1 - (embedding <=> CAST(:qvec AS vector)) AS score, "
+    # Projected for the turn's server-side provenance (consulta-multi-area-coleccion
+    # D5); appended LAST so the positional mapping below keeps its old indexes.
+    "collection_id "
     "FROM chunks "
     "WHERE deleted_at IS NULL "
     "AND collection_id = ANY(CAST(:cids AS uuid[])) "
@@ -158,6 +161,7 @@ class PgVectorRetrievalAdapter(RetrievalPort):
                 chunk_index=int(row[3]),
                 source_id=str(row[4]) if row[4] is not None else "",
                 score=float(row[5]),
+                collection_id=str(row[6]) if row[6] is not None else "",
             )
             for row in rows
         ]

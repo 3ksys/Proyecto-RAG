@@ -317,7 +317,11 @@ class AuthorizedScope:
 
     Attributes:
         claims: la identidad verificada, igual que devuelven las de si/no.
-        scope: el scope resuelto — un area concreta, o General.
+        scope: el scope AUTORIZADO — General o una seleccion. En una
+            REPREGUNTA (body con ``conversation_id``) es siempre General: el
+            alcance del body no se autoriza ni se usa (P5) y el handler NO lo
+            lee; el que manda es el persistido, re-autorizado en el paso 4c
+            (``RbacService.reauthorize_persisted_scope``).
         collection_ids: las colecciones que este request puede leer. Vacio
             significa 0 chunks, NUNCA "sin filtro".
         profile: el ``AccessProfile`` YA resuelto para autorizar este mismo
@@ -339,18 +343,29 @@ class AuthorizedScope:
 
 
 async def _resolve_conversation_scope(request: Request) -> ConversationScope:
-    """Resolver el scope de consulta del request. Fail-closed ante lo ilegible.
+    """Resolver el scope que este request AUTORIZA. Fail-closed ante lo ilegible.
 
     Orden de resolucion:
 
-    1. Campo ``scope_kind`` del body JSON (mas ``area_id`` cuando lo nombra).
-       Una forma ilegal —discriminador desconocido, ``area`` sin area,
-       ``general`` reclamando una— se rechaza con ``ForbiddenError``, no con
+    1. Campo ``scope_kind`` del body JSON (mas ``entries`` para una seleccion,
+       consulta-multi-area-coleccion D2). Toda forma ilegal —discriminador
+       desconocido o el ``"area"`` anterior, seleccion vacia, General con
+       entradas, entrada sin carpetas o con una fuera del enum, area repetida,
+       mas de ``MAX_SCOPE_ENTRIES``— se rechaza con ``ForbiddenError``, no con
        ``ValidationError``: un scope irresoluble es una decision de
        autorizacion negativa, no un fallo del servidor, y dejar escapar el
-       ``ValidationError`` lo convertiria en un 500.
+       ``ValidationError`` lo convertiria en un 500. El parseo corre SIEMPRE,
+       tambien en una repregunta: todavia no se sabe si el alcance se usara.
 
-    2. Sin ``scope_kind`` en el body -> **General**.
+    2. Sin ``scope_kind`` en el body -> **General** (y unas ``entries`` sin
+       discriminador son General con entradas: forma ilegal, 403).
+
+    3. **Repregunta** (body con ``conversation_id`` no nulo) -> se autoriza
+       **General**, nunca el alcance del body (P5, design D3 paso 0): un
+       alcance de forma legal que nombre un area ajena MUST NOT rechazar la
+       repregunta, y lo que se autorice aca MUST NOT usarse para el retrieval.
+       General es el inocuo: su conjunto es el propio del llamante. El alcance
+       que manda es el PERSISTIDO, re-autorizado por el handler en el paso 4c.
 
     POR QUE EL DEFAULT ES GENERAL Y NO UN RECHAZO, Y POR QUE NO ES EL FAIL-OPEN
     QUE S3 CERRO
@@ -400,15 +415,24 @@ async def _resolve_conversation_scope(request: Request) -> ConversationScope:
         # bloque de abajo, que rechaza.
         return ConversationScope.general()
 
-    if not isinstance(body, dict) or "scope_kind" not in body:
+    if not isinstance(body, dict):
         return ConversationScope.general()
 
     try:
-        return ConversationScope.from_wire(kind=body["scope_kind"], area_id=body.get("area_id"))
+        declared = ConversationScope.from_wire(
+            kind=body["scope_kind"] if "scope_kind" in body else "general",
+            entries=body.get("entries"),
+        )
     except ValidationError as exc:
         # Traducido a 403 a proposito. El mensaje generico es el mismo que el de
         # RbacService: la forma exacta del scope pedido no vuelve al llamante.
         raise ForbiddenError("Forbidden") from exc
+
+    if body.get("conversation_id") is not None:
+        # Repregunta: el body ya paso el parseo de forma, pero no se autoriza
+        # ni se usa (paso 3 del docstring).
+        return ConversationScope.general()
+    return declared
 
 
 def require_scope(permission: str | None = None) -> Callable[..., Awaitable[AuthorizedScope]]:
@@ -445,10 +469,10 @@ def require_scope(permission: str | None = None) -> Callable[..., Awaitable[Auth
        conversacion propia o un 500 de ``WITH CHECK``, y ninguna de las dos
        respuestas es verdadera.
     2. Resuelve el scope del request (``_resolve_conversation_scope``).
-    3. Llama ``rbac.authorize_scope(...)`` — 403 si el area no esta en el mapa
-       resuelto del sujeto, o si falta el permiso nombrado. Un scope que
-       resuelve VACIO se acepta y devuelve 0 chunks: scope irresoluble y scope
-       vacio MUST NOT colapsarse.
+    3. Llama ``rbac.authorize_scope(...)`` — 403 si CUALQUIER entrada de la
+       seleccion no esta autorizada (P3), o si falta el permiso nombrado. Un
+       scope que resuelve VACIO se acepta y devuelve 0 chunks: scope
+       irresoluble y scope vacio MUST NOT colapsarse.
     4. Devuelve ``AuthorizedScope`` con el conjunto que se autorizo.
 
     FAIL-CLOSED, misma postura que las otras cuatro: ninguna excepcion de la

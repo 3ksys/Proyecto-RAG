@@ -388,13 +388,18 @@ async def test_a_user_without_subject_is_allowed_but_admin_with_level_is_not(
     await owner_conn.rollback()
 
 
-async def test_conversations_scope_shape_ties_area_id_to_scope_kind(
+async def test_conversations_scope_kind_check_admits_only_general_and_selection(
     owner_conn: AsyncConnection,
 ) -> None:
-    """``scope_kind='area'`` sin ``area_id`` es una conversacion sin scope resoluble.
+    """``scope_kind='area'`` ya no es una forma legal (consulta-multi-area-coleccion).
 
-    Control positivo incluido: la MISMA fila CON ``area_id`` inserta bien, asi
-    que el rechazo de arriba no puede atribuirse a la forma general de la fila.
+    Re-apuntado desde ``test_conversations_scope_shape_ties_area_id_to_scope_kind``:
+    ``a6b7c8d9e0f1`` retiro ``conversations.area_id`` y ``conversations_scope_shape``
+    (el area vive en ``conversation_scope_entries``, D7), asi que la forma que
+    ese test protegia ya no existe. Lo que queda por proteger es el conjunto de
+    ``scope_kind``: ``'area'`` MUST ser rechazado por el CHECK nuevo. Control
+    positivo incluido: la MISMA fila con ``'selection'`` inserta bien, asi que el
+    rechazo no puede atribuirse a la forma general de la fila.
     """
     org_id, area_id, _level = await _seed_org_with_area(owner_conn)
     user_id = str(uuid.uuid4())
@@ -408,21 +413,22 @@ async def test_conversations_scope_shape_ties_area_id_to_scope_kind(
     with pytest.raises(IntegrityError) as excinfo:
         await owner_conn.execute(
             sa.text(
-                "INSERT INTO conversations (id, org_id, owner_user_id, title, scope_kind, area_id) "
-                "VALUES (:id, :o, :u, 'T', 'area', NULL)"
+                "INSERT INTO conversations (id, org_id, owner_user_id, title, scope_kind) "
+                "VALUES (:id, :o, :u, 'T', 'area')"
             ),
             {"id": str(uuid.uuid4()), "o": org_id, "u": user_id},
         )
-    assert "conversations_scope_shape" in str(excinfo.value)
+    assert "conversations_scope_kind_check" in str(excinfo.value)
     await owner_conn.rollback()
 
     await _set_org(owner_conn, org_id)
+    del area_id
     await owner_conn.execute(
         sa.text(
-            "INSERT INTO conversations (id, org_id, owner_user_id, title, scope_kind, area_id) "
-            "VALUES (:id, :o, :u, 'T', 'area', :a)"
+            "INSERT INTO conversations (id, org_id, owner_user_id, title, scope_kind) "
+            "VALUES (:id, :o, :u, 'T', 'selection')"
         ),
-        {"id": str(uuid.uuid4()), "o": org_id, "u": user_id, "a": area_id},
+        {"id": str(uuid.uuid4()), "o": org_id, "u": user_id},
     )
     await owner_conn.rollback()
 
@@ -567,8 +573,8 @@ async def test_a_conversation_created_without_declaring_a_scope_defaults_to_gene
         sa.text("INSERT INTO users (id, org_id, email, display_name) VALUES (:id, :o, :e, 'U')"),
         {"id": user_id, "o": org_id, "e": f"{uuid.uuid4()}@t.test"},
     )
-    # El INSERT del repositorio de produccion, palabra por palabra: sin
-    # `scope_kind` y sin `area_id`.
+    # Un INSERT que no nombra `scope_kind` (desde `a6b7c8d9e0f1` tampoco existe
+    # `area_id`): el DEFAULT es lo que se mide.
     await owner_conn.execute(
         sa.text(
             "INSERT INTO conversations (id, org_id, owner_user_id, title) "
@@ -579,11 +585,14 @@ async def test_a_conversation_created_without_declaring_a_scope_defaults_to_gene
 
     row = (
         await owner_conn.execute(
-            sa.text("SELECT scope_kind, area_id FROM conversations WHERE id = :id"),
+            sa.text(
+                "SELECT c.scope_kind, (SELECT count(*) FROM conversation_scope_entries e "
+                "WHERE e.conversation_id = c.id) AS entries FROM conversations c WHERE c.id = :id"
+            ),
             {"id": conversation_id},
         )
     ).first()
     assert row is not None
     assert row.scope_kind == "general"
-    assert row.area_id is None
+    assert row.entries == 0, "a General conversation MUST NOT have scope entries"
     await owner_conn.rollback()

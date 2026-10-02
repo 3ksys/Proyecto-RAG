@@ -97,7 +97,8 @@ class QueryKnowledgeUseCase:
             top_k:          Number of chunks to retrieve and rerank.
 
         Returns:
-            Dict with keys: answer (str|None), sources (list[dict]), confidence (float|None).
+            Dict with keys: answer (str|None), sources (list[dict]), confidence (float|None),
+            usage, and source_collection_ids (tuple[str, ...] | None — server-only).
         """
         graph = build_graph(
             llm=self._llm,
@@ -130,9 +131,14 @@ class QueryKnowledgeUseCase:
                 "cost_usd": round(cost, 6),
                 "model": usage_raw.get("model"),
             }
+        provenance = result.get("source_collection_ids")
         return {
             "answer": result.get("answer"),
             "sources": result.get("sources", []),
+            # The turn's server-side provenance (design D5), passed through as the
+            # graph produced it. ``None`` when no node produced it: the router then
+            # persists NULL (uncertain -> hidden) for a cited answer, never '{}'.
+            "source_collection_ids": tuple(provenance) if provenance is not None else None,
             "confidence": result.get("confidence"),
             "usage": usage,
         }

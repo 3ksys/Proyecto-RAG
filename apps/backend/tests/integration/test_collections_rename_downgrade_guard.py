@@ -101,6 +101,16 @@ _DOWN_REVISION = "f3a4b5c6d7e8"
 #: ``test_a_refused_downgrade_rolls_back_the_whole_run``.
 _LAST_MIGRATION_TABLE = "personal_projects"
 
+#: Where every test here SEEDS, below ``head`` on purpose (consulta-multi-area-
+#: coleccion). ``a6b7c8d9e0f1`` drops ``conversations.collection_id`` and its
+#: downgrade brings the column back EMPTY (declared loss), so a row seeded at
+#: ``head`` can never reach this guard WITH a collection and the positive control
+#: below would be unreachable. Seeding at the revision just below it puts the
+#: rows in exactly the schema ``a4b5c6d7e8f9.downgrade()`` sees, which is what
+#: these tests are about; ``a6b7c8d9e0f1``'s own downgrade guard has its tests
+#: in ``test_conversation_scope_selection_migration.py``.
+_SEED_REVISION = "f5a6b7c8d9e0"
+
 #: The phrase the migration's refusal must contain. Kept in ONE place and
 #: matched literally: the point of the marker is that it cannot be produced by
 #: an incidental database error, and two copies of it would drift.
@@ -196,6 +206,7 @@ async def _truncate_everything(url: str) -> None:
 
 
 async def _seed_org(conn: AsyncConnection) -> None:
+    """Seed the org — at ``_SEED_REVISION``, never at ``head`` (see the constant)."""
     await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A})
     await conn.execute(
         sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT DO NOTHING"),
@@ -296,6 +307,7 @@ async def test_downgrade_refuses_when_a_conversation_has_no_collection(
     the traceback, so the substring was present in a run that had no guard at
     all. The marker below appears only in a message this migration authored.
     """
+    _require_alembic_ok(_run_alembic(_SEED_REVISION, owner_engine_url), "downgrade to seed")
     await _seed_org(owner_conn)
     # THREE, not one. The count is asserted verbatim in the message, and "1"
     # is a substring of half the uuids and timestamps in an Alembic traceback —
@@ -371,6 +383,7 @@ async def test_a_refused_downgrade_rolls_back_the_whole_run(
     one transaction, and it is the only assertion here that can tell the two
     designs apart.
     """
+    _require_alembic_ok(_run_alembic(_SEED_REVISION, owner_engine_url), "downgrade to seed")
     await _seed_org(owner_conn)
     await _seed_conversation_with_a_turn(
         owner_conn, collection_id=None, title="General — blocks the run"
@@ -411,6 +424,7 @@ async def test_downgrade_still_completes_when_every_conversation_has_a_collectio
     out the other side under the OLD column name (``project_id``), which is
     what "the downgrade actually ran" means for this migration.
     """
+    _require_alembic_ok(_run_alembic(_SEED_REVISION, owner_engine_url), "downgrade to seed")
     await _seed_org(owner_conn)
     collection_id = await _seed_collection(owner_conn)
     conversation_id, message_id = await _seed_conversation_with_a_turn(

@@ -70,7 +70,7 @@ turno. El emisor conserva su original intacto y la regla se le aplica igual a é
 - **GIVEN** el mismo B, ahora sin acceso `C` en `Tecnología`
 - **WHEN** B hace una consulta **nueva** con `[Tecnología:toda]`
 - **THEN** el resultado no contiene chunks `C`
-- _Verificación pytest:_ `test_snapshot_does_not_grant_new_retrieval_access` (`test_conversation_sharing.py:1807`) — test EXISTENTE; su nombre se conserva porque la propiedad que asevera sobrevive, aunque el modelo deje de ser snapshot
+- _Verificación pytest:_ `test_snapshot_does_not_grant_new_retrieval_access` (`test_conversation_sharing.py:2251`) — test EXISTENTE; su nombre se conserva porque la propiedad que asevera sobrevive, aunque el modelo deje de ser snapshot
 
 ## REMOVED Requirements
 

@@ -46,18 +46,14 @@ AREA_IN_USE_PRIORITY: tuple[AreaInUseCode, ...] = (
     AreaInUseCode.CONVERSACIONES,
 )
 
-#: The two foreign keys from ``conversations`` that can stop the delete. Both
-#: are the names Postgres assigned by default: the ``area_id`` one was declared
-#: unnamed (``20260903_0002``), the ``collection_id`` one was renamed to its
-#: default-looking name (``20260903_0001``). The integration test that deletes
-#: an Area referenced by another owner's conversation is what proves they match
-#: the real database.
-_CONVERSATION_FOREIGN_KEYS = frozenset(
-    {
-        "conversations_collection_id_org_id_fkey",
-        "conversations_area_id_org_id_fkey",
-    }
-)
+#: The foreign key from a conversation's scope to an Area that can stop the
+#: delete. consulta-multi-area-coleccion (design D7): ``a6b7c8d9e0f1`` dropped
+#: ``conversations.area_id`` and ``conversations.collection_id`` with their two
+#: FKs, and a selection names its areas through ``conversation_scope_entries``,
+#: whose area FK is declared WITH this exact name. The integration test that
+#: deletes an Area referenced by another owner's conversation is what proves it
+#: matches the real database.
+_CONVERSATION_FOREIGN_KEYS = frozenset({"conversation_scope_entries_area_id_org_id_fkey"})
 
 
 class AreaInUseError(Exception):
