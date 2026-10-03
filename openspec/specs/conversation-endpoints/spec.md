@@ -202,21 +202,26 @@ Control positivo, sin el cual una guarda que rechace **todo** pasa el escenario 
 `GET /conversations` MUST devolver HTTP 200 con la proyección angosta de la capacidad
 `conversation-persistence`: cada elemento con exactamente `id`, `title`, `updated_at`,
 `message_count`, `project_id` —el agrupador personal, `null` cuando la conversación no está
-agrupada—, `scope_kind`, `area_id` y `area_name` —el eje de scope; los dos últimos `null` en modo
-General—, ordenados por `updated_at DESC` — y el orden lo mantiene la base, no el cliente. El mismo
-esquema es el cuerpo del renombrado (`PATCH`), que devuelve esa misma proyección.
+agrupada—, el **eje de alcance** —`scope_kind` (`"general" | "selection"`) y
+`scope_entries: [{area_id, area_name, sensitivities}]`, vacío en modo General, con `sensitivities`
+`null` para un área completa, en el **orden persistido**— y `access_state`
+(`§la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector`). Ordenados por
+`updated_at DESC` — y el orden lo mantiene la base, no el cliente. El
+mismo esquema es el cuerpo del renombrado (`PATCH`), que devuelve esa misma proyección. MUST NOT
+incluir ningún identificador de colección
+(`query-scope-selection §la-seleccion-viaja-como-pares-area-sensibilidad-y-nunca-como-colecciones`).
 
-**El eje de scope viaja porque la pantalla lo muestra por fila, y sin él no es construible.** El
-historial del sidebar y el detalle de proyecto rotulan **cada** conversación con su área (Figma
-`2395:20846`). `area_name` MUST resolverse del lado del servidor, en la misma consulta, con el
-`LEFT JOIN` que fija `conversation-persistence`: el cliente **no puede** resolverlo contra un
+**El eje de alcance viaja porque la pantalla lo muestra por fila, y sin él no es construible.** El
+historial del sidebar y el detalle de proyecto rotulan **cada** conversación con su alcance (Figma
+`2395:20846`, P7). Cada `area_name` MUST resolverse del lado del servidor, en la misma consulta del
+listado y sin N+1, como fija `conversation-persistence`: el cliente **no puede** resolverlo contra un
 catálogo, porque el único que existe (`GET /areas`) está gateado contra un permiso de Admin
 (`api-endpoints §get-areas-catalogo-asignable-con-niveles-y-subareas`) y el sidebar lo usa todo
 usuario. Resolverlo acá cuesta **cero** requests extra: la etiqueta llega en la misma respuesta que
 la fila.
 
-**`area_name` MUST estar presente siempre, con `null` en modo General.** MUST NOT omitirse ni venir
-ausente: un campo ausente hace indistinguible "no tiene área" de "el servidor no lo mandó", que es
+**`scope_entries` MUST estar presente siempre, vacío en modo General.** MUST NOT omitirse ni
+venir ausente: un campo ausente hace indistinguible "es General" de "el servidor no lo mandó", que es
 el mismo criterio por el que `project_id` es `null` explícito y no opcional.
 
 **El nombre del PROYECTO no viaja, y es deliberado.** La fila lleva `project_id` y el cliente
@@ -230,8 +235,9 @@ El parámetro `limit` MUST tener default y **máximo duro**, siguiendo el preced
 turnos ni paginación por cursor en este lote (Q5, diferido con razón registrada).
 
 **El aislamiento es POR PERSONA.** La lista MUST contener todas las conversaciones cuyo
-`owner_user_id` es el `sub` del solicitante, **cualquiera sea su scope**: de un área concreta, del
-modo General (`collection_id IS NULL`) o agrupadas en un Proyecto personal. La respuesta MUST NOT
+`owner_user_id` es el `sub` del solicitante, **cualquiera sea su alcance**: una selección de una o
+varias áreas, el modo General, o agrupadas en un Proyecto personal — incluidas las bloqueadas por
+`§la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector`. La respuesta MUST NOT
 incluir conversaciones de otro dueño, ni siquiera dentro de la misma organización. Es el *historial
 general del usuario* que UC-P3 y UC-P4 nombran como el lugar al que una conversación **vuelve**
 cuando sale de un proyecto.
@@ -239,18 +245,17 @@ cuando sale de un proyecto.
 **La colección MUST NOT ser un filtro del listado, ni una partición (A3).** El listado MUST NOT
 aceptar ningún parámetro de colección. Dos razones, y la primera basta:
 
-1. **Sólo podría acertar sobre filas legadas.** `/query` es el único llamador de
-   `insert_conversation` y no escribe `collection_id` (Addendum 2), así que el filtro es un eje que
-   envejece hacia cero — la clase R1 de estructura inerte que este repo ya registró.
+1. **No hay columna que filtrar.** `conversations.collection_id` se retiró en
+   `consulta-multi-area-coleccion`; antes ya era un eje que envejecía hacia cero, porque `/query`
+   nunca la escribía (Addendum 2) — la clase R1 de estructura inerte que este repo ya registró.
 2. **No tiene consumidor.** Ninguna pantalla del corpus se organiza por carpeta de sensibilidad. La
    premisa *"la pantalla de un área lo necesita"* era falsa; ver A3.4.
 
 **El área tampoco es un filtro en este cambio, y se declara para que apply no lo invente (A3).** El
-listado MUST NOT aceptar un parámetro de área. El área viaja como **etiqueta por fila**
-(`scope_kind`, `area_id`, `area_name`, arriba), que es lo único que el corpus pide; no hay ningún
-requirement, caso de uso ni frame que pida un historial filtrado por área. Agregarlo ahora sería
-sustituir un eje inerte por otro. Cuando llegue la pantalla que lo pida, entra con ella y con el
-índice que lo sirva.
+listado MUST NOT aceptar un parámetro de área. El área viaja como **etiqueta por fila** (las entradas
+del eje de alcance, arriba), que es lo único que el corpus pide; no hay ningún requirement, caso de
+uso ni frame que pida un historial filtrado por área. Agregarlo ahora sería sustituir un eje inerte
+por otro. Cuando llegue la pantalla que lo pida, entra con ella y con el índice que lo sirva.
 
 **El agrupador personal es el ÚNICO filtro del listado.** MUST aceptar un filtro por proyecto
 personal; presente, MUST devolver sólo las conversaciones agrupadas en ese proyecto; ausente, MUST
@@ -274,16 +279,14 @@ las dos verificables en el corpus:
 **Fuera de alcance, declarado para que apply no lo invente:** no hay filtro de "sin agrupar", no hay
 filtro por colección y no hay filtro por área. Las conversaciones que salen de un proyecto ya vuelven
 al listado sin filtro, que es lo que UC-P3 y UC-P4 piden.
-(Previously: el aislamiento era *"por persona **y** por proyecto"*, el `project_id` del path era
+(Previously: el eje de scope por fila era `scope_kind`, `area_id` y `area_name` —un único área, los
+dos últimos `null` en General—, y el aislamiento mencionaba "el modo General (`collection_id IS
+NULL`)". Antes: el aislamiento era *"por persona **y** por proyecto"*, el `project_id` del path era
 obligatorio y particionaba el resultado —*"dos proyectos ⇒ dos listas disjuntas"*—, y una
 conversación con `collection_id IS NULL` no aparecía en ningún listado de ninguna colección; el
-requirement autorizaba con `Action.READ` sobre la colección del path. Además, cada elemento llevaba
-**exactamente cuatro** campos y el único filtro aceptado era el de colección, de modo que ni el
-agrupamiento de una fila ni el detalle de un proyecto personal eran descubribles por el cliente.
-Luego pasó a **cinco**, con `project_id`, pero seguía sin transportar el eje de scope, así que la
-etiqueta de área por fila no era construible desde el payload. Y hasta A3 el listado aceptaba **dos**
-filtros —colección y proyecto personal— y `GET /projects/{project_id}/conversations` MUST se
-comportaba como el listado filtrado por su path; A3 retira el filtro de colección y esa ruta.)
+requirement autorizaba con `Action.READ` sobre la colección del path. Cada elemento llevaba
+**exactamente cuatro** campos y luego cinco, con `project_id`; y hasta A3 el listado aceptaba **dos**
+filtros —colección y proyecto personal—.)
 
 #### Scenario: listado devuelve la proyección angosta ordenada por actividad
 
@@ -291,32 +294,36 @@ comportaba como el listado filtrado por su path; A3 retira el filtro de colecci�
 - **WHEN** `GET /conversations`
 - **THEN** HTTP 200
 - **AND** cada elemento tiene exactamente las claves `id`, `title`, `updated_at`, `message_count`,
-  `project_id`, `scope_kind`, `area_id`, `area_name`
+  `project_id`, `scope_kind`, `scope_entries` y `access_state`
 - **AND** el orden es `updated_at` descendente
 - _Verificación pytest:_ `test_list_conversations_returns_narrow_projection_ordered_by_updated_at_desc`
-  — test EXISTENTE, **cuerpo modificado** (misma propiedad, ruta nueva, ocho claves)
+  — test EXISTENTE, **cuerpo modificado** (`scope_entries` y `access_state` reemplazan a
+  `area_id`/`area_name`)
 
-#### Scenario: area_name viaja resuelto y la fila General lo trae null sin desaparecer
+#### Scenario: las entradas viajan resueltas y la fila General trae un arreglo vacío
 
-Sin esta pareja, la enumeración de claves de arriba la pasa igual un `area_name` cableado a `null`
+Sin esta pareja, la enumeración de claves de arriba la pasa igual un arreglo cableado a vacío
 —y también la pasa una respuesta a la que le **falta** la fila General, porque el escenario no cuenta
 filas.
 
-- **GIVEN** dos conversaciones propias, una sobre el área `Tecnología` y otra en modo General
+- **GIVEN** dos conversaciones propias, una con `[Tecnología:toda, Marketing:{C}]` y otra en modo General
 - **WHEN** `GET /conversations`
 - **THEN** la respuesta trae **dos** elementos
-- **AND** el de área trae `scope_kind == "area"`, su `area_id` y `area_name == "Tecnología"`
-- **AND** el General trae `scope_kind == "general"`, `area_id: null` y `area_name: null` —la clave
-  **presente**, no ausente
-- _Verificación pytest:_ `test_list_conversations_resolves_area_name_and_keeps_general_rows_with_null`
-  (integración, Postgres real)
+- **AND** la primera trae `scope_kind == "selection"` y dos `scope_entries` en ese orden:
+  `Tecnología` con `sensitivities: null` y `Marketing` con `sensitivities: ["confidencial"]`, cada
+  una con su `area_name` real
+- **AND** la General trae `scope_kind == "general"` y `scope_entries` **presente** y vacío
+- _Verificación pytest (integración, Postgres real — requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_list_conversations_resolves_entry_area_names_and_keeps_general_rows_with_no_entries` —
+  **reapuntado** desde `test_list_conversations_resolves_area_name_and_keeps_general_rows_with_null`
 
-#### Scenario: el JSON declara area_name incluso cuando es null
+#### Scenario: el JSON declara el arreglo de entradas incluso en General
 
 - **GIVEN** una conversación propia en modo General
 - **WHEN** `GET /conversations` y se inspeccionan las claves del elemento en el JSON crudo
-- **THEN** `"area_name"` y `"area_id"` están entre las claves presentes, con valor `null`
-- _Verificación pytest:_ `test_list_conversations_emits_area_keys_as_explicit_null_not_omitted`
+- **THEN** la clave `scope_entries` está presente, con valor `[]`
+- _Verificación pytest:_ `test_list_conversations_emits_the_entries_key_as_an_empty_array_not_omitted`
+  — **reapuntado** desde `test_list_conversations_emits_area_keys_as_explicit_null_not_omitted`
 
 #### Scenario: project_id viaja por fila y distingue agrupada de no agrupada
 
@@ -390,29 +397,39 @@ definición se verifica, y ninguna consulta lo usa.
 
 #### Scenario: una conversación General aparece en el listado de su dueño
 
-Es la razón por la que el eje del listado se mueve, y es el escenario que hace operable a la unidad
+Es la razón por la que el eje del listado se movió, y es el escenario que hace operable a la unidad
 3.5: sin él, `/query` en modo General crea una fila que ninguna pantalla puede volver a producir y el
 usuario la pierde en cuanto recarga.
 
-- **GIVEN** una conversación propia con `scope_kind = 'general'` y `collection_id IS NULL`
+- **GIVEN** una conversación propia en modo General
 - **WHEN** `GET /conversations`
 - **THEN** HTTP 200 y esa conversación está en la lista
 - **AND** el mismo `id` resuelve en el detalle, el `PATCH` de título y el `DELETE`
-- _Verificación pytest:_ `test_a_general_conversation_appears_in_its_owners_list`
+- _Verificación pytest:_ `test_a_general_conversation_appears_in_its_owners_list` — test EXISTENTE,
+  **fixture modificado** (ya no siembra `collection_id`)
 
-#### Scenario: el listado devuelve filas de toda colección y de ninguna, sin partición (A3)
+#### Scenario: el listado devuelve filas de todo alcance, sin partición (A3)
 
-Reemplaza a `la misma persona con dos proyectos obtiene dos listas disjuntas` y a
-`el filtro por colección devuelve sólo las de esa colección`. La propiedad que aquellos fijaban —que
-el eje de colección acotara— se retira con el eje; lo que queda es la propiedad opuesta y verificable:
-que la colección **no** acote nada.
+La propiedad que fijaba la partición por colección se retiró con el eje; lo que queda es la
+propiedad opuesta y verificable: que el alcance **no** acote nada.
 
-- **GIVEN** un JWT cuyo acceso incluye `col-1` y `col-2`, con una conversación propia legada en
-  `col-1`, otra legada en `col-2` y una tercera en modo General con `collection_id IS NULL`
+- **GIVEN** tres conversaciones propias: una con `[Tecnología:toda]`, otra con `[Marketing:{C}]` y una
+  tercera en modo General
 - **WHEN** `GET /conversations`
 - **THEN** HTTP 200 y las **tres** están en la respuesta
-- _Verificación pytest:_ `test_list_conversations_returns_rows_of_every_collection_and_of_none` —
-  **reapuntado** desde `test_list_conversations_is_scoped_per_project`
+- _Verificación pytest:_ `test_list_conversations_returns_rows_of_every_scope_without_partition` —
+  **reapuntado** desde `test_list_conversations_returns_rows_of_every_collection_and_of_none`, cuyo
+  fixture sembraba filas legacy con `collection_id`, columna retirada
+
+#### Scenario: una conversación bloqueada sigue en el listado
+
+- **GIVEN** una conversación propia y una recibida por compartir, cuyos detalles hoy responden
+  bloqueados
+- **WHEN** `GET /conversations`
+- **THEN** las dos aparecen con su `title` original —sin ningún texto agregado por el servidor—, su
+  `message_count` sin cambios y `access_state == "blocked"`
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_a_blocked_conversation_stays_in_the_list_with_its_title_and_count`
 
 #### Scenario: el listado no incluye conversaciones de otro dueño de la misma organización
 
@@ -438,21 +455,36 @@ que la colección **no** acote nada.
 - **THEN** la cadena externa del plan es `Limit → … → Index Scan` sobre
   `ix_conversations_owner_activity`, sin ningún nodo `Aggregate`/`HashAggregate` en el medio
 - _Verificación pytest:_ `test_list_conversations_plan_scans_activity_index_without_aggregate_node` —
-  test EXISTENTE, sin cambios (`conversation-persistence` ya lo declara así)
+  test EXISTENTE, sin cambios (`conversation-persistence` ya lo declara así). _Nota de apply
+  (B2b):_ el cuerpo sólo cambió en el diccionario de binds (`readable` entra, el `collection_id`
+  sobrante sale) porque la sentencia ahora liga el conjunto legible; la aserción —cadena externa
+  `Limit → … → Index Scan` sin `Aggregate`— no cambió y sigue verde: las entradas y los conteos
+  de `access_state` son subconsultas escalares (`SubPlan`), evaluadas sólo para las filas que
+  pasan el `LIMIT`. Lo mismo vale para el escenario del índice parcial de arriba.
 
 ### Requirement: detalle-de-conversacion-con-turnos-acotados-por-limit
 
 `GET /conversations/{conversation_id}` MUST autorizar con `require_scope()` sin permiso nombrado y
 devolver HTTP 200 con la conversación y sus turnos ordenados por `turn_index ASC`. MUST aceptar
 `limit` (con default y máximo duro, mismo criterio que el listado) y `before` para acotar la
-ventana; fuera de rango MUST responder 422.
+ventana; fuera de rango MUST responder 422. Cada turno MUST evaluarse contra el acceso actual del
+lector, y la visibilidad de cada turno y el `access_state` MUST seguir
+`§la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector`.
+
+El detalle MUST traer además `scope`: `kind` (`"general" | "selection"`) y
+`entries: [{area_id, area_name, sensitivities, available}]` en el orden persistido, donde
+`available` se calcula **en cada lectura** con el perfil del lector y las mismas reglas de
+`query-scope-selection §revocacion-entre-turnos-degrada-y-avisa`. Es lo que pinta el selector de
+solo lectura y lo que habilita o no el composer (`chat-query
+§selector-area-de-consulta-en-una-conversacion-existente`).
 (Previously: la ruta era `GET /projects/{project_id}/conversations/{conversation_id}` y autorizaba
 con `Action.READ` —enum retirado por PR2b—; A3 retira el segmento de colección y fija la factory
-vigente.)
+vigente. Hasta `consulta-multi-area-coleccion` todo turno se emitía completo, sin re-evaluar el
+acceso del lector.)
 
-Cada turno MUST emitir **los dos** campos de confianza —`confidence` y `retrieval_agreement`— con el
-mismo valor: `confidence` está deprecado pero **no se puede dejar de emitir**
-(`api/schemas/query.py:84-103` documenta la cadena de fallo exacta y
+Cada turno **visible** MUST emitir **los dos** campos de confianza —`confidence` y
+`retrieval_agreement`— con el mismo valor: `confidence` está deprecado pero **no se puede dejar de
+emitir** (`api/schemas/query.py:84-103` documenta la cadena de fallo exacta y
 `apps/frontend/tests/unit/ChatPanel.test.tsx` la fija). Un turno fallido MUST aparecer con
 `answer: null` en vez de omitirse (Q4).
 
@@ -498,7 +530,7 @@ cantidades, no un conteo absoluto.
 
 #### Scenario: cada turno emite confidence y retrieval_agreement
 
-- **GIVEN** una conversación con un turno persistido con `confidence = 0.78`
+- **GIVEN** una conversación con un turno visible persistido con `confidence = 0.78`
 - **WHEN** se consulta el detalle
 - **THEN** el turno trae `confidence` y `retrieval_agreement`, los dos presentes y con el mismo valor
 - _Verificación pytest:_ `test_detail_turn_emits_both_confidence_and_retrieval_agreement` — test
@@ -523,11 +555,21 @@ cantidades, no un conteo absoluto.
 #### Scenario: el dueño sin ninguna colección autorizada puede abrir lo suyo (A3)
 
 - **GIVEN** un Miembro de área cuyo Nivel no habilita ninguna carpeta —`profile.collection_ids` es
-  vacío— con una conversación propia de dos turnos nacida en modo General
+  vacío— con una conversación propia de dos turnos nacida en modo General, sin citas
 - **WHEN** `GET /conversations/{id}`
-- **THEN** HTTP 200 con los dos turnos — nunca 403
-- _Verificación pytest (integración, Postgres real):_
+- **THEN** HTTP 200 con los dos turnos completos — nunca 403 — y `access_state == "ok"`
+- _Verificación pytest (integración, Postgres real — requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
   `test_owner_with_an_empty_authorized_set_can_open_their_own_conversation`
+
+#### Scenario: el detalle marca cada entrada del alcance como disponible o no
+
+- **GIVEN** una conversación con `[Tecnología:toda, Marketing:{C}]` cuyo lector perdió `(Marketing, C)`
+- **WHEN** `GET /conversations/{id}`
+- **THEN** `scope.kind == "selection"` y `scope.entries` trae `Tecnología` con `available: true` y
+  `Marketing` con `available: false`, en ese orden y con sus `area_name`
+- **AND** al devolverle el grant, la lectura siguiente trae las dos con `available: true`
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_detail_scope_entries_report_availability_computed_on_each_read`
 
 ### Requirement: renombrado-de-conversacion-propia-no-exige-permiso-nombrado
 
@@ -812,11 +854,20 @@ identifique la fila por **`id`** y la acote por los dos GUC de RLS (`org_id` y `
 política `tenant_owner_isolation_conversations`). El `SELECT` aterriza en ninguna fila si falla
 cualquiera de esos ejes — la compuerta devuelve `None` inmediatamente sin ejecutar ningún `DELETE`.
 
-La compuerta MUST NOT filtrar por `collection_id` ni por `project_id`, y **el `DELETE` del padre MUST
-llevar exactamente el mismo predicado de identidad que la compuerta**. La simetría es normativa: es
-la propiedad, no el conteo de ejes, la que impide la pérdida de datos (ver el párrafo siguiente).
-(Previously: la compuerta MUST filtraba sobre "las tres columnas de aislamiento: `id`, `project_id`
-(directo) y los dos GUC", y el `DELETE` del padre repetía ese par.)
+La compuerta MUST NOT filtrar por ningún eje de alcance —ni la selección de la conversación ni la
+procedencia de sus turnos— ni por `project_id`, y **el `DELETE` del padre MUST llevar exactamente el
+mismo predicado de identidad que la compuerta**. La simetría es normativa: es la propiedad, no el
+conteo de ejes, la que impide la pérdida de datos (ver el párrafo siguiente). Las entradas de la
+selección (`conversation_scope_entries`) MUST borrarse con un `DELETE` **explícito**, en la misma
+transacción, **después** del de turnos y **antes** del del padre; su FK hacia `conversations` es
+`NO ACTION` y MUST NOT ser `ON DELETE CASCADE`, de modo que un padre borrado sin borrar sus
+entradas falle con 23503 en vez de dejar huérfanos silenciosos (mismo principio que
+conversation-hard-delete D1). La procedencia de los turnos es una columna del turno y desaparece con
+él.
+(Previously: decía "MUST NOT filtrar por `collection_id` ni por `project_id`" y no mencionaba la
+selección ni la procedencia, que no existían; antes, la compuerta MUST filtraba sobre "las tres
+columnas de aislamiento: `id`, `project_id` (directo) y los dos GUC", y el `DELETE` del padre repetía
+ese par.)
 
 **Por qué sacar el eje de colección NO reintroduce la pérdida de datos que esta compuerta existe para
 impedir.** El peligro que fijó `conversation-hard-delete` —y que su escenario
@@ -850,10 +901,11 @@ sin el `FOR UPDATE`, aunque lo hiciera pasar una simple suite: hay una prueba de
 (la reverse-interleave, `test_delete_blocks_until_inflight_query_turn_commits_then_returns_204`), y ese
 test **MUST NOT** morir cuando se mutea el `FOR UPDATE`.
 
-**Tres statements, no dos.** El borrado sigue siendo compuerta + `DELETE` de turnos + `DELETE` del
-padre. Colapsarlo a dos —borrar turnos y padre sin compuerta previa— sigue siendo una regresión de
-pérdida de datos y no un refactor, por la misma razón de siempre: sin la compuerta, el `DELETE` de
-turnos corre antes de saber si el padre es alcanzable.
+**Compuerta primero, siempre.** El borrado pasa a ser compuerta + `DELETE` de turnos + `DELETE` de
+entradas de la selección + `DELETE` del padre, en ese orden. Colapsarlo —borrar sin compuerta
+previa— sigue siendo una regresión de pérdida de
+datos y no un refactor, por la misma razón de siempre: sin la compuerta, el `DELETE` de turnos corre
+antes de saber si el padre es alcanzable.
 
 404 es **levantada dentro de `session.begin()`** — la transacción se abre y se cierra sólo si la
 compuerta matcheó. Así "compuerta matcheó, luego statement falló, luego commit ocurrió" es imposible:
@@ -872,49 +924,60 @@ todos los statements están en la transacción y si alguno falla el `begin()` au
 - **GIVEN** espías de statements ejecutados
 - **WHEN** se invoca `delete_own` exitosamente
 - **THEN** el primer statement es el `SELECT … FOR UPDATE`
-- **AND** el segundo y tercero son los dos `DELETE`
-- _Verificación pytest:_ `test_delete_executes_gate_before_any_destructive_statement` — test EXISTENTE, sin cambios
+- **AND** los tres siguientes son, en orden, el `DELETE` de turnos, el de entradas de la selección y
+  el del padre
+- _Verificación pytest:_ `test_delete_executes_gate_before_any_destructive_statement` — test EXISTENTE,
+  **aserción modificada** (cuatro statements en vez de tres)
+
+#### Scenario: borrar el padre sin borrar sus entradas falla con 23503
+
+- **GIVEN** una conversación con dos entradas de selección
+- **WHEN** se ejecuta por SQL un `DELETE` del padre y de sus turnos sin borrar las entradas
+- **THEN** el `DELETE` del padre falla con SQLSTATE `23503` y no queda ninguna entrada huérfana
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`; mata al mutante
+  que quita el `DELETE` hijo o agrega `ON DELETE CASCADE`):_
+  `test_deleting_the_parent_without_its_scope_entries_fails_with_23503`
 
 #### Scenario: las dos mitades del borrado llevan el mismo predicado de identidad
 
 Este escenario es la guarda anti-desajuste, y existe porque es la propiedad que reemplaza al eje
-retirado. Un futuro que devuelva `collection_id` a la compuerta sin devolverlo al `DELETE` del padre
-—imposible en la hija— reintroduce exactamente el bug de destruir y responder 404.
+retirado. Un futuro que devuelva un eje de alcance a la compuerta sin devolverlo al `DELETE` del
+padre —imposible en la hija— reintroduce exactamente el bug de destruir y responder 404.
 
 - **GIVEN** los statements de borrado del adaptador de conversación
 - **WHEN** se inspecciona el texto SQL de la compuerta y el del `DELETE` del padre
-- **THEN** los dos identifican la fila por `id` y **ninguno** de los dos nombra `collection_id` ni
-  `project_id`
+- **THEN** los dos identifican la fila por `id` y **ninguno** de los dos nombra `collection_id`,
+  `project_id`, la selección ni la procedencia
 - **AND** el `DELETE` de turnos identifica por `conversation_id` solo
 - _Verificación pytest:_ `test_delete_gate_and_parent_delete_share_the_same_identity_predicate`
 
-#### Scenario: el borrado destruye la fila nombrada y sólo esa, sin importar la colección de ninguna otra (A3)
+#### Scenario: el borrado destruye la fila nombrada y sólo esa, sin importar el alcance de ninguna otra (A3)
 
 Reemplaza a `compuerta con project_id errado no destruye nada y responde 404`: bajo el eje nuevo ese
-`DELETE` ya no es un miss, es un acierto. El escenario se **reapunta** al comportamiento nuevo en vez
-de borrarse, para que el eje siga teniendo un matador. **(A3)**: sin colección en el path, la propiedad
-que hay que matar es que el borrado no arrastre filas vecinas.
+`DELETE` ya no es un miss, es un acierto. **(A3)**: sin colección en el path, la propiedad que hay que
+matar es que el borrado no arrastre filas vecinas.
 
-- **GIVEN** un caller con una conversación propia en `col-1` con tres turnos, otra propia en `col-2`, y
-  una tercera propia en modo General
-- **WHEN** `DELETE /conversations/{id-de-col-1}`
+- **GIVEN** un caller con una conversación propia con `[Tecnología:toda]` y tres turnos, otra propia
+  con `[Marketing:{C}]`, y una tercera propia en modo General
+- **WHEN** `DELETE /conversations/{id-de-la-primera}`
 - **THEN** HTTP 204 sin cuerpo
-- **AND** después de que la transacción cerró, la conversación de `col-1` y sus tres turnos no existen
-- **AND** las de `col-2` y la General siguen existiendo intactas
+- **AND** después de que la transacción cerró, la primera, sus tres turnos y sus entradas de
+  selección no existen
+- **AND** la de `Marketing` —con sus entradas— y la General siguen existiendo intactas
 - _Verificación pytest:_ `test_delete_destroys_only_the_named_conversation_regardless_of_collection`
-  — **reapuntado** desde `test_delete_with_wrong_project_id_destroys_nothing_and_returns_404`
+  — test EXISTENTE, **fixture modificado** (ya no siembra `collection_id`, columna retirada)
 
-#### Scenario: una conversación General sin colección es borrable por su dueño
+#### Scenario: una conversación General es borrable por su dueño
 
-Es la razón por la que el eje se mueve: bajo el par `(id, collection_id)` ninguna fila con
-`collection_id IS NULL` matchea, así que la compuerta devolvía `None` y el dueño recibía 404 sobre su
-propia conversación.
+Es la razón por la que el eje se movió: bajo el par `(id, collection_id)` ninguna fila sin colección
+matcheaba, así que la compuerta devolvía `None` y el dueño recibía 404 sobre su propia conversación.
 
-- **GIVEN** una conversación propia con `scope_kind = 'general'` y `collection_id IS NULL`, con dos turnos
+- **GIVEN** una conversación propia en modo General, con dos turnos
 - **WHEN** `DELETE /conversations/{id}`
 - **THEN** HTTP 204 sin cuerpo
 - **AND** la conversación y sus dos turnos no existen
-- _Verificación pytest:_ `test_delete_a_general_conversation_with_null_collection_returns_204`
+- _Verificación pytest:_ `test_delete_a_general_conversation_returns_204` — **reapuntado** desde
+  `test_delete_a_general_conversation_with_null_collection_returns_204`
 
 #### Scenario: el dueño sin ninguna colección autorizada puede borrar lo suyo (A3)
 
@@ -927,7 +990,7 @@ distingue.
 - **WHEN** `DELETE /conversations/{id}`
 - **THEN** HTTP 204 sin cuerpo — nunca 403
 - **AND** la conversación y sus dos turnos no existen
-- _Verificación pytest (integración, Postgres real):_
+- _Verificación pytest (integración, Postgres real — requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
   `test_owner_with_an_empty_authorized_set_can_delete_their_own_conversation`
 
 ### Requirement: autorizacion-owner-scoped-sin-permiso-nombrado-una-regla-sin-excepciones
@@ -1164,16 +1227,18 @@ por nombre **sin leer el docstring** no puede equivocar el contrato.
 Después de que la transacción de `DELETE /conversations/{conversation_id}` cierra **exitosamente**,
 MUST emitirse **exactamente una** línea de log en nivel **INFO**, espejando la línea de auditoría de
 `delete_source`. El log MUST portar `org_id`, `conversation_id`, `turns_deleted` (el conteo exacto de
-turnos que desaparecieron) y el **scope de la fila borrada** (`scope_kind`, y `area_id` cuando el
-scope es de área). MUST NOT portar `owner_user_id` (se barró de projections y spans por privacidad).
+turnos que desaparecieron) y el **alcance de la fila borrada**: `scope_kind` y la lista de `area_id`
+de sus entradas —vacía en General—. MUST NOT portar `owner_user_id` (se barró de projections y spans
+por privacidad) ni ningún identificador de colección.
 
-**El `project_id` sale del log y lo reemplaza el scope de la fila (A3).** La línea vieja lo tomaba
-del path, y ese segmento ya no existe. Reemplazarlo por el `collection_id` de la fila sería peor que
-omitirlo: es `NULL` en toda fila nueva, así que la línea de auditoría diría `None` para el 100 % de
-los borrados futuros — una columna de auditoría constante es ruido que aparenta ser dato. El
-`(scope_kind, area_id)` de la fila es el eje honesto (Addendum 2) y está poblado siempre.
-(Previously: la ruta era `DELETE /projects/{id}/conversations/{id}` y la línea MUST portaba
-`project_id`, tomado del path.)
+**El `project_id` sale del log y lo reemplaza el alcance de la fila (A3).** La línea vieja lo tomaba
+del path, y ese segmento ya no existe. Reemplazarlo por el `collection_id` de la fila habría sido peor
+que omitirlo —era `NULL` en toda fila nueva, y la columna se retiró en `consulta-multi-area-coleccion`—:
+una columna de auditoría constante es ruido que aparenta ser dato. El alcance de la fila es el eje
+honesto (Addendum 2) y está poblado siempre.
+(Previously: la línea portaba `scope_kind`, y `area_id` cuando el scope era de área —un único área—.
+Antes, la ruta era `DELETE /projects/{id}/conversations/{id}` y la línea MUST portaba `project_id`,
+tomado del path.)
 
 Esta línea se adopta como una **STATED ASSUMPTION** — el usuario **NO HA DECIDIDO** sobre este
 punto (D6). El log no puede responder la pregunta *"quién la borró?"* porque `owner_user_id` está
@@ -1186,21 +1251,21 @@ línea.
 #### Scenario: delete exitoso emite exactamente una línea de auditoría
 
 - **GIVEN** un espía de logs en nivel INFO
-- **WHEN** `DELETE /conversations/{id}` de una conversación propia de área con dos turnos
+- **WHEN** `DELETE /conversations/{id}` de una conversación propia con `[A:toda, B:{C}]` y dos turnos
 - **THEN** se captura exactamente una línea INFO
-- **AND** contiene `org_id`, `conversation_id`, `scope_kind`, `area_id` y `turns_deleted=2`
-- **AND** MUST NOT contener `project_id` ni `owner_user_id`
+- **AND** contiene `org_id`, `conversation_id`, `scope_kind`, los `area_id` `A` y `B`, y `turns_deleted=2`
+- **AND** MUST NOT contener `project_id`, `owner_user_id` ni ningún id de colección
 - _Verificación pytest:_ `test_delete_conversation_logs_one_audit_line_with_org_scope_and_turn_count`
-  — **reapuntado** desde `test_delete_conversation_logs_one_audit_line_with_org_project_id_and_turn_count`
+  — test EXISTENTE, **cuerpo modificado** (dos entradas)
 
-#### Scenario: el borrado de una conversación General audita scope general sin área
+#### Scenario: el borrado de una conversación General audita scope general sin áreas
 
-Control positivo del anterior: sin él, una línea con `area_id` cableado a un valor fijo pasa el
-escenario de arriba igual que la correcta.
+Control positivo del anterior: sin él, una línea con la lista de áreas cableada a un valor fijo pasa
+el escenario de arriba igual que la correcta.
 
-- **GIVEN** un espía de logs en nivel INFO y una conversación propia con `scope_kind = 'general'`
+- **GIVEN** un espía de logs en nivel INFO y una conversación propia en modo General
 - **WHEN** `DELETE /conversations/{id}`
-- **THEN** la línea trae `scope_kind = "general"` y `area_id` nulo
+- **THEN** la línea trae `scope_kind = "general"` y la lista de `area_id` vacía
 - _Verificación pytest:_ `test_delete_of_a_general_conversation_audits_general_scope_with_no_area`
 
 #### Scenario: fallo en gate emite cero líneas de auditoría
@@ -1231,11 +1296,11 @@ ensancha nada, porque la colección del path la elegía el llamante: un sharer c
 en cualquier colección de su conjunto ya podía nombrar esa colección en el path para satisfacer la
 puerta. La resolución por scope dice en voz alta lo que ya era cierto y elimina el oráculo.
 
-**Alternativa más estricta, evaluada y NO adoptada:** resolver el permiso del emisor contra la
-colección de la **fila origen**. Se descarta porque no es expresable para una conversación General
-—`collection_id IS NULL`, no hay contra qué resolver—, y una regla con un agujero en el modo que este
-cambio hace de primera clase es peor que una regla uniforme. Si más adelante se quiere endurecer, es
-un cambio propio con su propio delta.
+**Alternativa más estricta, evaluada y NO adoptada:** resolver el permiso del emisor contra las
+carpetas de la **fila origen**. Se descarta porque no es expresable para una conversación General
+—no nombra carpetas—, y una regla con un agujero en el modo que este cambio hace de primera clase es
+peor que una regla uniforme. Si más adelante se quiere endurecer, es un cambio propio con su propio
+delta.
 (A4: el argumento original la describía como *"simétrico con el acceso del destinatario"*. Esa
 simetría ya no existe —el destinatario no se resuelve contra ninguna colección—, así que la
 alternativa queda descartada por su propia razón y no por paralelismo.)
@@ -1258,20 +1323,27 @@ entrada legal alcanza. Conservarla sería un comentario que compila, más tests 
 razón distinta a su nombre — el defecto que este repo ya pagó tres veces.
 
 **El único caso que la comprobación vieja rechazaba y ésta admite** es un emisor compartiendo una
-fila cuya colección su **propio** Nivel ya no alcanza. Eso es el riesgo de snapshot ya aceptado y
-documentado (`conversation-sharing-area-level §compartir-es-snapshot-y-el-riesgo-esta-aceptado`), no
-un agujero abierto en silencio.
+fila con turnos que su **propio** Nivel ya no alcanza. Ya no es un riesgo aceptado: la copia se crea,
+pero cada lectura del receptor —y del propio emisor— oculta los turnos cuyas citas no puede leer
+(`§la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector`,
+`conversation-sharing-area-level §una-conversacion-compartida-se-revoca-retroactivamente-en-cada-lectura`).
+Compartir MUST NOT re-evaluar ni filtrar turnos en el momento de copiar: la revocación ocurre en la
+lectura, no en la copia.
 
 **LO QUE LA FILA ORIGEN SÍ GOBIERNA ES EL DESTINO DE LA COPIA: ES FIDELIDAD, NO AUTORIZACIÓN (A4).**
-La lectura que resuelve la conversación propia para compartir MUST proyectar el **scope declarado
-completo** de la fila —`collection_id`, `scope_kind` y `area_id`— junto con `id` y `title`, y la copia
-MUST escribir esos tres valores **verbatim**. MUST NOT tomarlos de ningún otro lado, y MUST NOT
-dejarlos a los DEFAULT de columna.
+La lectura que resuelve la conversación propia para compartir MUST proyectar el **alcance declarado
+completo** de la fila —`scope_kind` y **todas** sus entradas, con su tipo y sus sensibilidades—
+junto con `id` y `title`, y la copia MUST escribir ese alcance **verbatim**, en el mismo orden.
+MUST NOT tomarlo de ningún otro lado, y MUST NOT dejarlo a los DEFAULT de columna. Las entradas
+(`conversation_scope_entries`) MUST leerse bajo los GUC del emisor y escribirse con
+`owner_user_id` = receptor, después del padre. Los turnos MUST copiarse con su
+`source_collection_ids` verbatim, `NULL` incluido
+(`conversation-persistence §la-copia-preserva-la-procedencia-de-cada-turno`).
 
 Esa proyección **cambió de razón, no de valor**. Bajo el eje viejo era entrada de autorización; con la
 identidad en `id` solo, el path ya no coincide con la colección de la fila, así que una copia armada
-desde el request aterrizaría en una colección cuyo contenido no lleva: la **fila mentirosa** que el
-ADR-040 rechaza. Con el desanidado no queda ninguna colección en el request que se pueda sustituir,
+desde el request aterrizaría en un alcance cuyo contenido no lleva: la **fila mentirosa** que el
+ADR-040 rechaza. Con el desanidado no queda ningún alcance en el request que se pueda sustituir,
 pero el valor equivocado sigue siendo alcanzable por la otra vía, y ya ocurrió: al no nombrar
 `scope_kind` ni `area_id`, toda copia nacía con el DEFAULT `'general'` y sin área — un scope **más
 ancho** que el de la fila que copia, y sin síntoma hasta que algo lo lee.
@@ -1280,35 +1352,34 @@ ancho** que el de la fila que copia, y sin síntoma hasta que algo lo lee.
 degradación se **reencuadra** en vez de borrarse (ADR-040 Enmienda 1 pto. 2: los tests no se borran,
 se reapuntan a la propiedad). La forma vieja del peligro —el destinatario alcanza menos que el
 emisor— quedó **inconstruible**: exige acceso asimétrico, y mismo Nivel lo prohíbe por la prueba de
-arriba. La forma viva es la misma frase con otro sujeto: **la copia declara un scope más ancho que el
-del original**. Se fija abajo, con su control positivo sobre la rama General.
+arriba. La forma viva es la misma frase con otro sujeto: **la copia declara un alcance más ancho que
+el del original** —General en vez de una selección, o un área completa en vez de carpetas
+explícitas, o menos entradas—. Se fija abajo, con su control positivo sobre la rama General.
 
 **El orden de los tres pasos es normativo (A4).** El endpoint MUST resolver la fila propia **primero**
 (404 si no existe o es ajena), **después** el predicado de Área+Nivel (403), y sólo entonces escribir
 la copia. Bajo el predicado viejo el orden lo forzaba una dependencia de datos —la comprobación
-necesitaba el `collection_id` de la fila—; el predicado nuevo sólo necesita dos `user_id`, así que
+necesitaba la colección de la fila—; el predicado nuevo sólo necesita dos `user_id`, así que
 **nada más que el orden de las líneas lo sostiene**. Invertirlo convierte el endpoint en un oráculo de
 existencia: un 403 le confirmaría al llamante que la conversación de otra persona existe.
 
-Una conversación General (`collection_id IS NULL`, `scope_kind = 'general'`, `area_id IS NULL`) es
-compartible como cualquier otra: el predicado no la consulta, y su scope General MUST sobrevivir la
-copia sin sustituirse por ninguna área.
+Una conversación General es compartible como cualquier otra: el predicado no la consulta, y su modo
+General MUST sobrevivir la copia sin sustituirse por ninguna selección.
 
 Al éxito: MUST crear una conversación nueva con `owner_user_id` = destinatario, `shared_by_user_id` =
-dueño original, `title` verbatim, el scope declarado de la fila origen, y todos los turnos existentes
-copiados preservando `turn_index` (ver
+dueño original, `title` verbatim, el alcance declarado de la fila origen, y todos los turnos
+existentes copiados preservando `turn_index` y su procedencia (ver
 `compartir-copia-preserva-la-secuencia-de-turn-index-sin-reusar-el-writer-normal` en
 `conversation-persistence`). MUST responder HTTP 201 con el `id` de la copia. El original MUST NOT
 modificarse.
-(Previously: la ruta era `POST /projects/{project_id}/conversations/{conversation_id}/share`; el
-endpoint verificaba el acceso efectivo del **destinatario a la colección de la fila origen** —primero
-contra el `project_id` del path, después contra la fila— y esa verificación era el corazón del
-requirement (R11); el requirement exigía proyectar sólo `collection_id`, no el scope declarado
-completo; no fijaba el orden de los tres pasos, porque una dependencia de datos lo garantizaba; y la
-autorización se enunciaba como `Action.READ`, un enum retirado por PR2b. A3 retiró el path y movió la
-puerta a `require_scope("compartir_conversaciones")`; A4 retira la comprobación por colección —PR5 la
-reemplazó en el código por coincidencia exacta de Área y Nivel— y reencuadra la mitad que sobrevive
-como fidelidad del destino de la copia.)
+(Previously: la proyección y la copia nombraban `collection_id`, `scope_kind` y `area_id` —un único
+área—; el párrafo "El único caso…" declaraba ese caso como el riesgo de snapshot aceptado
+(`conversation-sharing-area-level §compartir-es-snapshot-y-el-riesgo-esta-aceptado`, REMOVED en este
+cambio); y la alternativa estricta se descartaba porque una General tenía `collection_id IS NULL`.
+Antes: la ruta era `POST /projects/{project_id}/conversations/{conversation_id}/share`; el endpoint
+verificaba el acceso efectivo del **destinatario a la colección de la fila origen**, no fijaba el
+orden de los tres pasos y la autorización se enunciaba como `Action.READ`. A3 retiró el path y movió
+la puerta a `require_scope("compartir_conversaciones")`; A4 retiró la comprobación por colección.)
 
 #### Scenario: compartir a un destinatario del mismo Área y Nivel crea la copia (A4)
 
@@ -1331,75 +1402,65 @@ implementación que copie primero y valide después devuelve 403 y deja la copia
 - **GIVEN** una conversación propia de A y un destinatario que el predicado de Área+Nivel rechaza
 - **WHEN** A intenta compartir con él
 - **THEN** HTTP 403
-- **AND** cero filas nuevas en `conversations` y `conversation_messages` para ese destinatario
+- **AND** cero filas nuevas en `conversations`, en `conversation_messages` y en la selección para ese
+  destinatario
 - _Verificación pytest (integración, frontera de seguridad — cubierta también por mutación):_
   `test_share_to_a_rejected_recipient_writes_nothing` — **a renombrar** desde
   `test_share_conversation_to_recipient_without_project_access_rejected_and_writes_nothing` (mismo
   cuerpo; el nombre viejo describe el predicado retirado, y su propio docstring ya declara que "el
   nombre es más viejo que el predicado")
 
-#### Scenario: la copia MUST NOT declarar un scope más ancho que el de la fila origen (A4)
+#### Scenario: la copia MUST NOT declarar un alcance más ancho que el de la fila origen (A4)
 
 **Frontera de sensibilidad — es el reencuadre del escenario de degradación, no su reemplazo.** La
-forma vieja del peligro (el destinatario alcanza menos que el emisor) es **inconstruible** bajo
-Área+Nivel: exige acceso asimétrico y mismo Nivel lo prohíbe. La forma viva es la misma frase con otro
-sujeto, y **ya ocurrió en el código**: sin nombrar `scope_kind` ni `area_id`, la copia nacía
-`'general'` sin área, que es el scope **más ancho** de los dos. No tiene síntoma hasta que algo la lee,
-y ningún otro escenario de este requirement lo ve.
+forma viva del peligro **ya ocurrió en el código** con el eje viejo: sin nombrar el alcance, la copia
+nacía `'general'`, que es el más ancho. Con la selección hay más maneras de ensanchar —perder una
+entrada, o convertir carpetas explícitas en área completa— y ningún otro escenario las ve.
 
-- **GIVEN** una conversación propia de A con `scope_kind = 'area'` y `area_id = A1`, y B en la misma
-  Área y el mismo Nivel que A
+- **GIVEN** una conversación propia de A con `[A1:toda, A2:{C}]`, y B en la misma Área y el mismo
+  Nivel que A
 - **WHEN** A hace `POST /conversations/{id}/share` con `recipient_user_id = B`
 - **THEN** HTTP 201
-- **AND** la copia de B tiene `scope_kind = 'area'` y `area_id = A1` — **no** `('general', NULL)`, que
-  es el DEFAULT de columna, o sea "el writer nunca nombró las columnas"
-- _Verificación pytest (integración, frontera de sensibilidad — cubierta también por mutación):_
-  `test_shared_copy_preserves_the_source_scope_kind_and_area` — test EXISTENTE (PR5), sin cambios
+- **AND** la copia de B tiene exactamente `[A1:toda, A2:{C}]`, en ese orden — **no** General, **no**
+  `A2:toda` y **no** una sola entrada
+- _Verificación pytest (integración, frontera de sensibilidad — cubierta también por mutación;
+  requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_ `test_shared_copy_preserves_the_source_scope_kind_and_area`
+  — test EXISTENTE (PR5), **cuerpo modificado** (dos entradas, una de carpetas explícitas)
 
 #### Scenario: una conversación General se copia como General (A4)
 
-Control positivo del anterior, y **no es simetría decorativa**: sin él, un writer que hardcodee
-`('area', <cualquier área>)` pasa el escenario de arriba entero. Es la única rama donde el valor
-correcto es el DEFAULT.
+Control positivo del anterior, y **no es simetría decorativa**: sin él, un writer que hardcodee una
+selección cualquiera pasa el escenario de arriba entero.
 
-- **GIVEN** una conversación propia de A con `scope_kind = 'general'` y `area_id IS NULL`, y B en la
-  misma Área y el mismo Nivel que A
+- **GIVEN** una conversación propia de A en modo General, y B en la misma Área y el mismo Nivel que A
 - **WHEN** A la comparte con B
 - **THEN** HTTP 201
-- **AND** la copia de B tiene `scope_kind = 'general'` y `area_id IS NULL`
+- **AND** la copia de B es General y no tiene ninguna entrada
 - _Verificación pytest (integración):_ `test_share_a_general_conversation_succeeds_for_the_same_area_and_level`
-  — test EXISTENTE (PR5), sin cambios
+  — test EXISTENTE (PR5), **aserción modificada** (sin `area_id`)
 
-#### Scenario: el collection_id de la copia sale de la fila origen (A4)
+#### Scenario: la copia preserva la procedencia de cada turno
 
-Control positivo de la fidelidad en la columna legacy: sin él, una implementación que rechace todo con
-403 lo pasaría, y una que bindee `NULL` —que es lo que `POST /query` hace para cada fila que crea—
-también. **El desanidado le quita el contrafáctico viejo**: sin `{project_id}` en el path ya no hay una
-"colección del path" contra la cual contrastar, así que el valor equivocado a excluir pasa a ser `NULL`.
+- **GIVEN** una conversación propia de A cuyos dos turnos tienen procedencia `{Tecnología/P}` y
+  `{Tecnología/C}`, y B en la misma Área y Nivel
+- **WHEN** A la comparte con B
+- **THEN** los turnos de la copia tienen exactamente esa procedencia, turno por turno
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_share_copy_preserves_the_provenance_of_each_turn` — reemplaza a
+  `test_share_copy_takes_the_collection_id_of_the_source_row`, cuya columna se retiró
 
-- **GIVEN** una conversación propia de A con `collection_id = col-1` (fila legacy), y B en la misma
-  Área y el mismo Nivel que A
-- **WHEN** A hace `POST /conversations/{id-en-col-1}/share` con `recipient_user_id = B`
-- **THEN** HTTP 201
-- **AND** la copia de B tiene `collection_id = col-1` — el de la fila origen, y **no** `NULL`
-- _Verificación pytest (integración):_ `test_share_copy_takes_the_collection_id_of_the_source_row` —
-  **a reapuntar** desde `test_share_copy_takes_collection_id_from_the_source_row_not_the_path`, cuyo
-  cuerpo comparte por el path de `col-2` una fila que vive en `col-1`: con la ruta desanidada ese
-  request **no es expresable**
+#### Scenario: la lectura de la fila origen proyecta su alcance declarado completo (A4)
 
-#### Scenario: la lectura de la fila origen proyecta su scope declarado completo (A4)
-
-Guarda textual sobre la sentencia, no sobre el comportamiento. Existe porque los dos escenarios de
+Guarda textual sobre la sentencia, no sobre el comportamiento. Existe porque los escenarios de
 fidelidad de arriba son de integración y **se auto-saltean sin Docker**: sin esta guarda, quitar
-`scope_kind` de la proyección deja la suite verde en cualquier máquina sin daemon.
+el alcance de la proyección deja la suite verde en cualquier máquina sin daemon.
 
-- **GIVEN** la sentencia que resuelve la conversación propia para compartir
-- **WHEN** se inspecciona su lista de proyección
-- **THEN** proyecta `id`, `title`, `collection_id`, `scope_kind` y `area_id`
+- **GIVEN** la lectura que resuelve la conversación propia para compartir
+- **WHEN** se inspecciona lo que proyecta
+- **THEN** proyecta `id`, `title`, `scope_kind` y las entradas de la selección, y **no** nombra
+  `collection_id`
 - _Verificación pytest (unit):_ `test_the_share_source_read_projects_the_whole_declared_scope_of_the_row`
-  — **a reapuntar** desde `test_the_share_source_read_projects_the_collection_of_the_row`, que hoy sólo
-  asevera `collection_id` y cuyo docstring todavía atribuye la proyección al chequeo del destinatario,
-  razón que PR5 retiró
+  — test EXISTENTE, **aserción modificada** (sin `collection_id`, con las entradas)
 
 #### Scenario: una conversación ajena responde 404 aunque el destinatario también sea inválido (A4)
 
@@ -1418,10 +1479,11 @@ destinatario es válido, así que pasa con las dos órdenes.
 
 - **GIVEN** una copia recién compartida a B
 - **WHEN** B hace `POST /query` con el `conversation_id` de la copia
-- **THEN** el turno nuevo se agrega a la copia de B
+- **THEN** el turno nuevo se agrega a la copia de B, autorizado contra el alcance persistido de la
+  copia y los grants actuales de B
 - **AND** la conversación original de A no gana ningún turno
 - _Verificación pytest:_ `test_recipient_can_continue_shared_copy_without_affecting_original` — test
-  EXISTENTE, sin cambios
+  EXISTENTE, **cuerpo modificado** (la repregunta no envía alcance)
 
 #### Scenario: compartir una conversación ajena responde 404, no 403
 
@@ -1516,10 +1578,15 @@ un scope en su request** o **esté en una lista razonada**, con una razón escri
 mismo mecanismo que `_NO_AUTHORIZATION_DECISION`. Poner un endpoint de contenido en esta factory sin
 declarar scope MUST ser un acto visible y revisable, nunca una omisión silenciosa.
 
-**Las cinco rutas de conversación propia MUST estar en la lista razonada, con esta razón:** el scope
-de una conversación vive en su FILA (`scope_kind`/`area_id`), no en la URL ni en el body, y a la
+**Las cinco rutas de conversación propia MUST estar en la lista razonada, con esta razón:** el alcance
+de una conversación vive en su FILA —su selección persistida—, no en la URL ni en el body, y a la
 altura de una dependencia todavía no hay transacción con la que leerlo; su frontera es la RLS de
-propietario, no el scope. `POST /query` MUST NOT estar en la lista: declara su scope en el body.
+propietario, no el alcance. `POST /query` MUST NOT estar en la lista: declara su alcance en el body
+para la consulta que crea una conversación. Que en una repregunta ese alcance se ignore y mande el
+persistido (`query-scope-selection §la-seleccion-persistida-manda-en-cada-repregunta`) no lo saca de
+la mitad declarante: la declaración existe en su schema y decide la conversación nueva.
+(Previously: la razón de la lista nombraba el scope de la fila como `scope_kind`/`area_id`, y
+`POST /query` declaraba su scope en el body en todos los casos, sin distinguir la repregunta.)
 
 **El conjunto recorrido MUST derivarse de la app registrada**, nunca del inventario: un guardrail
 que lee la lista como fuente de verdad no puede fallar nunca.
@@ -1594,3 +1661,141 @@ uno que hardcodee un total quedaría rojo contra una app correcta sin que ningú
 - **WHEN** se corre el guardrail
 - **THEN** pasa
 - _Verificación pytest:_ `test_a_new_route_registered_in_the_inventory_keeps_the_guardrail_green`
+
+### Requirement: la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector
+
+Trazabilidad: §5.6 (`docs/requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md:313-322`),
+que deja abierta la elección snapshot/retroactiva; el usuario eligió **retroactiva** y la extendió a
+**toda** conversación, propia y recibida (Q1).
+
+En **cada** lectura de una conversación —`GET /conversations/{conversation_id}` y
+`GET /conversations`— el servidor MUST evaluar cada turno contra el **conjunto legible actual del
+lector**: las colecciones que sus grants vigentes le habilitan en el momento de la lectura
+(`profile.collection_ids`, el mismo conjunto que resolvería General). La evaluación MUST NOT
+depender del alcance de la conversación, de quién la creó ni de si es una copia compartida, y MUST
+NOT reutilizar el resultado de una lectura anterior.
+
+La procedencia de cada turno es `conversation_messages.source_collection_ids`
+(`conversation-persistence §cada-turno-persiste-la-procedencia-por-carpeta-de-sus-citas`). Un turno
+es **visible** si y solo si su procedencia **no es `NULL`** y está **contenida** en el conjunto
+legible del lector:
+
+| `source_collection_ids` | Visibilidad |
+|---|---|
+| `'{}'` (sin citas: rechazo, falta de contexto, turno fallido con `answer` nulo — T8) | visible siempre |
+| no vacío | visible sii **todas** sus colecciones están en el conjunto legible del lector |
+| `NULL` (procedencia incierta: turno legacy que el backfill no pudo resolver, Q2) | **oculto** para todo lector |
+
+Una colección borrada deja en la procedencia un id que ningún perfil contiene: el turno queda oculto.
+
+**Turno oculto.** MUST seguir apareciendo en su posición, como marcador con `id`, `turn_index`,
+`created_at` y `hidden: true`, y con `question`, `answer`, `sources`, `usage`, `confidence` y
+`retrieval_agreement` nulos. El contenido MUST nulificarse en la propia consulta SQL, de modo que no
+salga de la base. Ocupa su lugar en la ventana de `limit`/`before` como cualquier otro turno, y el
+cursor `before` sigue siendo válido.
+
+**Estado de acceso.** El detalle y cada fila del listado MUST traer
+`access_state: "ok" | "partial" | "blocked"`, calculado sobre **todos** los turnos de la
+conversación, no sobre la página: `ok` si ningún turno está oculto, `partial` si alguno lo está y
+alguno no, y `blocked` si la conversación tiene al menos un turno y **ninguno** es visible.
+
+**Conversación bloqueada.** Con `access_state: "blocked"` el detalle MUST responder HTTP 200 sin
+contenido de ningún turno. MUST NOT responder 403 ni 404 por esta regla: la fila sigue siendo del
+lector, y renombrarla, borrarla y listarla no cambian
+(`§el-titular-de-conjunto-vacio-alcanza-su-propio-historial`, propiedad de cierre).
+
+**Ocultar no es borrar.** Si el lector recupera el acceso, la lectura siguiente MUST volver a
+mostrar el turno completo.
+
+**El listado no excluye por esta regla.** `GET /conversations` MUST seguir devolviendo toda
+conversación propia —también las recibidas por compartir, que son filas propias del receptor—,
+incluidas las bloqueadas, con su `title` **original** sin modificar y su `message_count` sin cambios.
+La marca visible de conversación bloqueada la agrega el cliente a partir de `access_state`
+(`chat-query §una-conversacion-bloqueada-se-lista-con-su-titulo-y-la-marca-de-no-disponible`).
+**Trade-off aceptado por el usuario** (2026-10-02, `exploration.md` Q3 de spec/design): el título
+original —derivado de la primera pregunta, que puede estar oculta— queda visible; se eligió frente a
+un título neutro.
+
+**Un turno oculto MUST NOT alimentar ninguna repregunta.** Hoy el pipeline RAG no usa historial (C4
+de la propuesta); si alguna vez lo usa, los turnos que este requirement oculta para el lector MUST
+NOT llegar al retrieval ni a la generación de su repregunta.
+
+#### Scenario: un turno propio que cita una carpeta revocada se oculta
+
+- **GIVEN** una conversación propia con tres turnos: el primero cita `Tecnología/P`, el segundo
+  `Tecnología/C` y el tercero `Tecnología/P`
+- **WHEN** el dueño pierde `(Tecnología, C)` y abre el detalle
+- **THEN** HTTP 200, el primero y el tercero vienen completos y el segundo viene con `hidden: true`,
+  su `id`, su `turn_index`, su `created_at` y `question`, `answer` y `sources` nulos
+- **AND** `access_state == "partial"`
+- _Verificación pytest (integración, Postgres real, frontera de seguridad — cubierta también por
+  mutación; requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_an_own_turn_citing_a_revoked_folder_is_hidden_on_read`
+
+#### Scenario: un turno que cita dos carpetas se oculta si falta cualquiera
+
+- **GIVEN** un turno que cita `Tecnología/P` y `Marketing/C`
+- **WHEN** el lector conserva `(Tecnología, P)` y pierde `(Marketing, C)`
+- **THEN** el turno viene oculto — no basta con leer una de sus carpetas
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_a_turn_is_hidden_when_any_of_its_cited_folders_is_unreadable`
+
+#### Scenario: recuperar el acceso vuelve a mostrar el turno
+
+- **GIVEN** el turno oculto del escenario anterior
+- **WHEN** un Admin le devuelve `(Marketing, C)` al lector y éste abre el detalle otra vez
+- **THEN** el turno viene completo, con su pregunta, su respuesta y sus citas
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_regaining_access_shows_the_hidden_turn_again`
+
+#### Scenario: un turno sin citas es siempre visible
+
+- **GIVEN** un turno con `source_collection_ids = '{}'` (falta de contexto) y otro fallido con
+  `answer` nulo y `'{}'`
+- **WHEN** el lector no tiene ninguna carpeta habilitada
+- **THEN** los dos vienen completos y `access_state == "ok"`
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_a_turn_without_citations_is_always_visible`
+
+#### Scenario: sin ningún turno visible la conversación se bloquea con 200
+
+- **GIVEN** una conversación propia cuyos dos turnos citan sólo `Tecnología/C`
+- **WHEN** el dueño pierde `(Tecnología, C)` y abre el detalle
+- **THEN** HTTP 200 con `access_state == "blocked"` y ningún contenido de turno
+- **AND** `GET /conversations` la sigue listando con su `title` original y `access_state == "blocked"`,
+  y `PATCH` y `DELETE` sobre ella responden 2xx
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_a_conversation_with_no_visible_turn_is_blocked_but_stays_listed_and_deletable`
+
+#### Scenario: el estado bloqueado se calcula sobre toda la conversación, no sobre la página
+
+- **GIVEN** una conversación de tres turnos donde sólo el `turn_index` 0 es visible
+- **WHEN** `GET /conversations/{id}?limit=2`
+- **THEN** los dos turnos de la página vienen ocultos y `access_state == "partial"`, no `"blocked"`
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_access_state_is_computed_over_every_turn_not_the_page`
+
+#### Scenario: una procedencia NULL se oculta para todo lector
+
+- **GIVEN** un turno con `source_collection_ids IS NULL` —el backfill de la migración no resolvió su
+  fuente (`conversation-persistence §la-migracion-conserva-el-significado-de-cada-conversacion-legacy`)—
+- **WHEN** lo lee un usuario con acceso a todas las carpetas de la organización
+- **THEN** el turno viene oculto
+- _Verificación pytest (integración, frontera de seguridad — cubierta también por mutación; requiere
+  Docker y `KB_REQUIRE_INTEGRATION=1`):_ `test_a_turn_with_null_provenance_is_hidden_for_every_reader`
+
+#### Scenario: una colección borrada oculta los turnos que la citan
+
+- **GIVEN** un turno con procedencia `{col-X}` y la colección `col-X` borrada después
+- **WHEN** lo lee un usuario con acceso a todas las carpetas que quedan
+- **THEN** el turno viene oculto
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_a_turn_citing_a_deleted_collection_is_hidden`
+
+#### Scenario: los turnos ocultos ocupan su lugar en la ventana
+
+- **GIVEN** una conversación de tres turnos con `turn_index` 0, 1 y 2, el 2 oculto
+- **WHEN** `GET /conversations/{id}?limit=2`
+- **THEN** vienen los turnos 1 (completo) y 2 (oculto), en ese orden
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_hidden_turns_keep_their_place_in_the_detail_window`

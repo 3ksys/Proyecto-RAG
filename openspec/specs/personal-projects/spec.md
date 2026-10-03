@@ -228,9 +228,11 @@ la conversación resultante recibe un id de servidor, MUST agruparla a este proy
 endpoint ya existente `PUT /personal-projects/{project_id}/conversations/{conversation_id}`
 (`attach_conversation`), idempotente por construcción.
 
-Esta barra MUST NOT extender `POST /query`: `QueryRequest.scope_kind` conserva exactamente sus dos
-valores, `area` y `general`. Los proyectos personales solo **agrupan** conversaciones existentes;
-MUST NOT filtrar generación ni recuperación.
+Esta barra MUST NOT extender el alcance de `POST /query`: un proyecto personal MUST NOT ser una
+entrada de la selección ni un valor de `scope_kind`, y el body MUST NOT llevar el `project_id`. El
+alcance de la consulta que la barra abre es el que el usuario elija en el selector "Área de consulta"
+(`Todas` por defecto). Los proyectos personales solo **agrupan** conversaciones existentes; MUST NOT
+filtrar generación ni recuperación.
 
 Una activación repetida de la barra MUST iniciar un chat nuevo **siempre**, incluso si el
 navegador ya está en la URL que la barra apunta. Un `<Link>` a la URL en la que el usuario ya está
@@ -242,6 +244,8 @@ agrupamiento MUST saltearse en silencio — misma degradación aceptada que la g
 existente alrededor de la canonicalización de URL
 (`chat-query §new-chat-url-is-canonicalized-after-first-answer`) — y queda declarada acá
 explícitamente en vez de dejarse como silencio no documentado.
+(Previously: *"Esta barra MUST NOT extender `POST /query`: `QueryRequest.scope_kind` conserva
+exactamente sus dos valores, `area` y `general`."*)
 
 #### Scenario: activar la barra agrupa la conversación resultante al proyecto
 
@@ -255,6 +259,14 @@ explícitamente en vez de dejarse como silencio no documentado.
   (`PersonalProjectDetailPanel.test.tsx`, asserta el href que la barra produce) +
   `test_query_variables_capture_attach_project_id_at_issue_time_not_at_resolve_time`
   (`ChatPage.test.tsx`, asserta el `PUT` de agrupamiento emitido con ese `attach_project_id`).
+
+#### Scenario: la consulta de la barra no lleva el proyecto en su alcance
+
+- GIVEN la usuaria activó la barra, sumó `Tecnología` en el selector y escribió una pregunta
+- WHEN se emite el `POST /query`
+- THEN el body lleva la selección `[Tecnología:toda]` y ningún `project_id` ni identificador de proyecto
+- _Verificación vitest:_ `test_project_bar_query_carries_no_project_in_its_scope` (`ChatPage.test.tsx`) — corre el
+  `useQueryKnowledge` real sobre las variables que emitió la barra y asserta los bytes del `POST /query`
 
 #### Scenario: activar la barra dos veces sobre la misma URL inicia dos chats distintos
 

@@ -6,7 +6,7 @@
 | Por qué hace falta | La migración borra `conversations.area_id` y `conversations.collection_id` en el mismo paso que agrega el alcance por selección. El código anterior deja de funcionar contra el schema nuevo |
 | Regla central | **Fix forward. Nunca volver a la imagen anterior después de que la migración commiteó** |
 | Quién lo corre | Quien dispara el job manual `deploy:dev` |
-| Decisión de origen | RESILIENCE-001, opción B (`openspec/changes/consulta-multi-area-coleccion/exploration.md`, Q4 del 4R) |
+| Decisión de origen | RESILIENCE-001, opción B (`openspec/changes/archive/2026-10-02-consulta-multi-area-coleccion/exploration.md`, Q4 del 4R) |
 
 > **Por qué este runbook vive en `docs/setup/` y no dentro de `openspec/changes/`.** El
 > mensaje de rechazo del downgrade de la migración apunta a esta ruta, y la migración es

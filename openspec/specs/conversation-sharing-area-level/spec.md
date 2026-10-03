@@ -151,36 +151,6 @@ desarrollo).
 
 ---
 
-### Requirement: compartir-es-snapshot-y-el-riesgo-esta-aceptado
-
-El permiso MUST evaluarse **una sola vez, al compartir** (snapshot). Una conversación ya compartida
-MUST permanecer accesible para el receptor aunque después cambie de Área o de Nivel, o aunque su
-Nivel pierda el acceso a las carpetas que sustentan las citas. MUST NOT implementarse revocación
-retroactiva en este ciclo (§5.6, decisión de producto tomada).
-
-> **Riesgo aceptado, documentado y no oculto:** material `Confidencial` puede persistir en el
-> historial de un receptor que hoy ya no podría consultarlo. La alternativa —evaluar procedencia
-> por cita en cada lectura— queda fuera de alcance. Este párrafo existe para que la decisión sea
-> visible en el spec, no solo en la propuesta.
-
-#### Scenario: el receptor conserva la conversación tras cambiar de nivel
-
-- **GIVEN** una conversación compartida de A a B, ambos `Tecnología` Nivel 1
-- **WHEN** un Admin mueve a B al Nivel 2
-- **AND** B abre la conversación compartida
-- **THEN** la conversación sigue siendo accesible con su contenido original
-- _Verificación pytest (integración):_ `test_shared_conversation_survives_recipient_level_change`
-
-#### Scenario: el snapshot no reabre el acceso al material
-
-- **GIVEN** el mismo B, ahora sin acceso `C` en `Tecnología`
-- **WHEN** B hace una consulta **nueva** sobre `Tecnología`
-- **THEN** el resultado no contiene chunks `C`
-- **AND** el acceso preservado se limita a la conversación ya compartida
-- _Verificación pytest:_ `test_snapshot_does_not_grant_new_retrieval_access` (`test_conversation_sharing.py:1807`) — test EXISTENTE
-
----
-
 ### Requirement: sin-permiso-de-compartir-la-accion-no-existe
 
 Si el Nivel del usuario tiene `compartir_conversaciones` destildado, la acción de compartir MUST
@@ -201,3 +171,53 @@ NOT estar disponible en la UI en **ninguna** conversación (UC-R5), y el endpoin
 - **THEN** la respuesta es 403
 - **AND** no queda ninguna compartición registrada
 - _Verificación pytest (integración):_ `test_share_forbidden_when_permission_is_off`
+
+### Requirement: una-conversacion-compartida-se-revoca-retroactivamente-en-cada-lectura
+
+El permiso de compartir MUST evaluarse **al compartir**
+(`§compartir-exige-coincidencia-exacta-de-area-y-nivel`), y el **contenido** de una conversación ya
+compartida MUST re-evaluarse en **cada lectura** contra el acceso ACTUAL del receptor, con la regla
+única de `conversation-endpoints §la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector`:
+los turnos cuyas citas vienen de alguna carpeta que el receptor ya no puede leer se ocultan con el
+aviso "Contenido no disponible con tu acceso actual"; si no le queda ninguno visible, la conversación
+entera queda bloqueada con ese mensaje. Esto MUST valer aunque el receptor cambie de Área o de Nivel,
+o su Nivel pierda carpetas, después de compartir.
+
+La copia compartida MUST NOT conceder ningún acceso de retrieval: una consulta nueva o una repregunta
+del receptor se autorizan contra sus grants actuales
+(`query-scope-selection §la-seleccion-persistida-manda-en-cada-repregunta`), nunca contra lo que el
+emisor podía ver.
+
+Ocultar no es borrar: si el receptor recupera el acceso, la lectura siguiente MUST volver a mostrar el
+turno. El emisor conserva su original intacto y la regla se le aplica igual a él.
+
+#### Scenario: el receptor deja de ver los turnos de una carpeta que su nuevo Nivel no habilita
+
+- **GIVEN** una conversación compartida de A a B, ambos `Tecnología` Nivel 1 con `P` y `C`, con un
+  turno que cita `Tecnología/P` y otro que cita `Tecnología/C`
+- **WHEN** un Admin mueve a B al Nivel 2, que en `Tecnología` sólo habilita `P`
+- **AND** B abre la conversación compartida
+- **THEN** HTTP 200, el turno de `P` viene completo, el de `C` viene con `hidden: true`, y
+  `access_state == "partial"`
+- _Verificación pytest (integración, Postgres real, frontera de seguridad — cubierta también por
+  mutación; requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_shared_conversation_hides_turns_after_recipient_level_change` — **reapuntado** desde
+  `test_shared_conversation_survives_recipient_level_change`, cuya aserción se invierte
+
+#### Scenario: sin ningún turno visible, la compartida queda bloqueada para el receptor
+
+- **GIVEN** la misma conversación con un único turno, que cita `Tecnología/C`
+- **WHEN** B pierde `(Tecnología, C)` y abre la compartida
+- **THEN** HTTP 200 con `access_state == "blocked"` y ningún contenido de turno
+- **AND** en `GET /conversations` de B la copia sigue listada con su título original y
+  `access_state == "blocked"` (el cliente le agrega `(Conversación no disponible)`)
+- **AND** el original de A sigue completo para A, que conserva `(Tecnología, C)`
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_a_shared_conversation_with_no_visible_turn_is_blocked_for_the_recipient_only`
+
+#### Scenario: la copia no reabre el acceso al material
+
+- **GIVEN** el mismo B, ahora sin acceso `C` en `Tecnología`
+- **WHEN** B hace una consulta **nueva** con `[Tecnología:toda]`
+- **THEN** el resultado no contiene chunks `C`
+- _Verificación pytest:_ `test_snapshot_does_not_grant_new_retrieval_access` (`test_conversation_sharing.py:2251`) — test EXISTENTE; su nombre se conserva porque la propiedad que asevera sobrevive, aunque el modelo deje de ser snapshot

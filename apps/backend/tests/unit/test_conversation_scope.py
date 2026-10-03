@@ -5,7 +5,7 @@ Strict TDD — RED first: ``ScopeEntry``, ``ConversationScope.selection`` and
 
 Spec: query-scope-selection §el-alcance-es-general-o-una-seleccion-de-entradas-por-area
 Spec: general-query-scope §el-scope-de-conversacion-es-un-valor-persistido (MODIFIED)
-Design: `openspec/changes/consulta-multi-area-coleccion/design.md` D1, D2
+Design: `openspec/changes/archive/2026-10-02-consulta-multi-area-coleccion/design.md` D1, D2
 
 WHAT THIS VALUE EXISTS TO PREVENT
 ---------------------------------

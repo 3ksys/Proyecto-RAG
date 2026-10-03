@@ -104,16 +104,26 @@ MUST renderizar el mismo sidebar, sin variantes por ruta: el wordmark enlazando 
 sección `PROYECTOS` que MUST ser el listado de proyectos **fijados** del usuario —es el mismo listado
 que `fijar-proyecto-es-personal-y-observable` (`personal-projects`) ya fija, consumido acá—; y una
 sección `CONSULTAS` que MUST ser el historial por persona, donde **cada fila MUST mostrar el
-subtítulo de área** de esa conversación —`Todas` para el modo General (decisión del usuario,
-2026-10-01) o el `area_name` de la fila, gobernado por
-`sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve` (`chat-query`)—.
+subtítulo de alcance** de esa conversación con las reglas de
+`sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve` (`chat-query`, P7): `Todas` para el
+modo General, el `area_name` de una única área completa, `Área · Carpeta[, Carpeta]` para una única
+área con carpetas sueltas, y `Primera + N` para varias entradas, con el detalle en un tooltip. Una
+fila con `access_state: "blocked"` MUST mostrar su título original seguido de
+`(Conversación no disponible)` y conservar su menú de acciones (`chat-query
+§una-conversacion-bloqueada-se-lista-con-su-titulo-y-la-marca-de-no-disponible`, decisión del
+usuario del 2026-10-02).
+
+**Activar `+ Nueva consulta` MUST reiniciar la selección a `Todas` en cada activación**, incluida la
+que ocurre estando ya en `/chat?new=1` (`chat-query
+§la-seleccion-de-una-consulta-nueva-se-reinicia-por-intencion-de-navegacion`): el reinicio cuelga de
+la intención, no del cambio de URL.
 
 **El historial de `CONSULTAS`** (absorbido de `sidebar-agente-de-soporte-variant-renders-conversation-list`,
 retirado por este cambio) MUST originarse de `useConversations()` (`chat-query`), llamado **sin
 argumentos**. MUST ser el historial general del usuario: MUST contener sus conversaciones de
-cualquier área y las del modo General, y MUST NOT estar filtrado por la colección activa
-(`activeCollectionId`). Es el lugar al que UC-P3 y UC-P4 dicen que una conversación **vuelve**
-cuando sale de un proyecto personal
+cualquier alcance —incluidas las bloqueadas por revocación— y las del modo General, y MUST NOT estar
+filtrado por la colección activa (`activeCollectionId`). Es el lugar al que UC-P3 y UC-P4 dicen que
+una conversación **vuelve** cuando sale de un proyecto personal
 (`docs/requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md:106-107`, `:131-132`).
 Cada fila (`ConversationListItemClient`) MUST renderizar el título truncado a una línea con
 ellipsis y conservar su menú de acciones. La fila cuyo id coincide con el `conversationId` de la
@@ -126,10 +136,12 @@ resuelta y vacía—.
 roles y permisos) vive en el sidebar —siguen siendo responsabilidad del menú de usuario—, y el
 sidebar MUST NOT renderizar un riel de módulos (`AppNav`) en ninguna ruta.
 
-(Previously, `chat-shell-unificado`: el requirement regía sólo "en rutas fuera de `/chat`"; bajo
-`/chat` regía `sidebar-agente-de-soporte-variant-renders-conversation-list`, con un icon rail de
-módulos y una etiqueta "AGENTE DE SOPORTE". Antes de eso, `+ Nueva consulta` se pintaba "en color
-accent" (`text-accent`), el subtítulo de una fila General era `General`, y la variante
+(Previously, `consulta-multi-area-coleccion`: el subtítulo era `Todas` para General o el
+`area_name` de la fila —una sola área—, y no se normaba el reinicio de la selección por
+`+ Nueva consulta`. Antes, `chat-shell-unificado`: el requirement regía sólo "en rutas fuera de
+`/chat`"; bajo `/chat` regía `sidebar-agente-de-soporte-variant-renders-conversation-list`, con un
+icon rail de módulos y una etiqueta "AGENTE DE SOPORTE". Antes de eso, `+ Nueva consulta` se pintaba
+"en color accent" (`text-accent`), el subtítulo de una fila General era `General`, y la variante
 `tipo=inicio` renderizaba EXCLUSIVAMENTE la lista de módulos acotada por rol.)
 
 #### Scenario: fuera de /chat, el sidebar muestra Nueva consulta, Proyectos, y las dos secciones
@@ -175,12 +187,30 @@ accent" (`text-accent`), el subtítulo de una fila General era `General`, y la v
 - _Verificación vitest:_ comparte propiedad con `sidebar lists only pinned projects`
   (`personal-projects`)
 
-#### Scenario: cada fila de CONSULTAS lleva el subtítulo de área
+#### Scenario: cada fila de CONSULTAS lleva el subtítulo de alcance
 
-- **GIVEN** un historial con una conversación de `Tecnología` y una de modo General
+- **GIVEN** un historial con una conversación de `Tecnología`, una de `Customer Success · Confidencial`,
+  una con tres entradas cuya primera es `Tecnología`, y una de modo General
 - **WHEN** el sidebar renderiza
-- **THEN** la fila de `Tecnología` lleva el subtítulo `Tecnología` y la de modo General lleva `Todas`
-- _Verificación vitest:_ `test_sidebar_inicio_conversation_rows_show_area_subtitle`
+- **THEN** los subtítulos son `Tecnología`, `Customer Success · Confidencial`, `Tecnología + 2` y `Todas`
+- _Verificación vitest:_ `test_sidebar_inicio_conversation_rows_show_area_subtitle` — test EXISTENTE,
+  **fixture ampliado** a las cuatro formas
+
+#### Scenario: una conversación bloqueada sigue en CONSULTAS con la marca
+
+- **GIVEN** un historial con una conversación `access_state: "blocked"` titulada `Contrato Arcor 2025`
+- **WHEN** el sidebar renderiza
+- **THEN** su fila muestra `Contrato Arcor 2025 (Conversación no disponible)` y expone su menú de acciones
+- _Verificación vitest:_ `test_sidebar_lists_a_blocked_conversation_with_the_unavailable_marker`
+  (`AppSidebarClient.test.tsx`) — **a crear**
+
+#### Scenario: Nueva consulta reinicia la selección aunque la URL no cambie
+
+- **GIVEN** la ruta `/chat?new=1` con dos áreas sumadas en el selector y ninguna pregunta enviada
+- **WHEN** se activa `+ Nueva consulta`
+- **THEN** el selector del chat muestra `Todas`
+- _Verificación vitest:_ comparte propiedad con
+  `test_new_query_on_the_same_url_resets_the_selection_to_todas` (`chat-query`)
 
 #### Scenario: sigue sin haber ningún destino de backoffice
 
