@@ -69,8 +69,8 @@ const IN_PROJECT: Conversation = {
   message_count: 4,
   project_id: "pp-1",
   scope_kind: "general",
-  area_id: null,
-  area_name: null,
+  scope_entries: [],
+  access_state: "ok",
 };
 const IN_OTHER_PROJECT: Conversation = {
   id: "conv-other-project",
@@ -79,8 +79,8 @@ const IN_OTHER_PROJECT: Conversation = {
   message_count: 2,
   project_id: "pp-2",
   scope_kind: "general",
-  area_id: null,
-  area_name: null,
+  scope_entries: [],
+  access_state: "ok",
 };
 const UNGROUPED: Conversation = {
   id: "conv-ungrouped",
@@ -89,8 +89,8 @@ const UNGROUPED: Conversation = {
   message_count: 1,
   project_id: null,
   scope_kind: "general",
-  area_id: null,
-  area_name: null,
+  scope_entries: [],
+  access_state: "ok",
 };
 
 /** A backend stub that HONORS the `project_id` filter. */

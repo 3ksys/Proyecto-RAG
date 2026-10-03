@@ -33,6 +33,14 @@
  * to `"general"` here when the caller omits it (e.g. bare `/chat`, which has no
  * scope in its URL) — same conservative default the backend itself documents.
  *
+ * UPDATED (consulta-multi-area-coleccion, D2): the scope input is now a
+ * `QuerySelection` (`lib/chat/querySelection.ts`) — General, or an ordered list of
+ * area entries (a whole area, or explicit folders by sensitivity) — and the body
+ * carries `scope_kind: "general" | "selection"` plus `entries` for a selection;
+ * `scope_kind: "area"` + `area_id` is retired (the server answers it 403). A
+ * FOLLOW-UP sends no scope at all: the server reads and re-authorizes the
+ * persisted one. The paragraphs above describe the history of the axis.
+ *
  * On success, invalidates ["conversations"] — the COMPLETE prefix, with no
  * second segment (conversation-mutations-invalidate-sidebar-list-query). Under
  * TanStack Query's default non-exact key matching that one call reaches
@@ -64,7 +72,8 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiClient, QUERY_TIMEOUT_MS } from "@/lib/api/client";
-import type { QueryResponse } from "@/types/api";
+import { GENERAL_SELECTION, toWire, type QuerySelection } from "@/lib/chat/querySelection";
+import type { QueryRequest, QueryResponse } from "@/types/api";
 
 // ---------------------------------------------------------------------------
 // Input type for the mutation. NOTE: these are the MUTATION's inputs, not the
@@ -104,22 +113,29 @@ export interface QueryInput {
    */
   conversation_id: string | null;
   /**
-   * The declared query scope — "area" (with `area_id`) or "general".
-   * Optional and defaults to `"general"` when omitted, mirroring the
-   * backend's own documented default (`QueryRequest.scope_kind`, absent
-   * resolves to General) — a caller with no scope to declare (bare `/chat`,
-   * which carries no `scope` URL param) gets the same conservative behavior
-   * it already had before this field existed.
+   * The scope of a NEW conversation (consulta-multi-area-coleccion, D2/D12):
+   * General, or an ordered selection of area entries. Optional and defaults to
+   * General when omitted — declared EXPLICITLY in the body all the same, so an
+   * accidental General and a chosen one are distinguishable in the request.
+   *
+   * READ ONLY WHEN `conversation_id === null`. A follow-up sends NO scope: the
+   * server reads and re-authorizes the persisted one, so a scope in its body
+   * would look like it decides something and would not. A caller may still pass
+   * one; it never travels (the panel no longer does).
+   *
+   * An EMPTY selection is never sent: the mutation rejects without a request
+   * (the composer is disabled for it, "Elegí al menos un área").
    */
-  scope_kind?: "area" | "general";
+  selection?: QuerySelection;
   /**
-   * The area to scope this query to. Only sent when `scope_kind === "area"` —
-   * see the mutationFn below. Passing it alongside `scope_kind: "general"` (or
-   * omitted `scope_kind`) is a caller bug: the body would carry `area_id`
-   * without the `scope_kind` that makes it meaningful, a shape the backend
-   * contract does not describe (`QueryRequest`'s own docstring).
+   * The draft of the NEW query that issued this mutation (`chatQueryDraftStore`,
+   * design.md D14). CLIENT-SIDE ONLY, like `collection_id`: it never travels in the
+   * body. The first-turn guard compares it, at RESOLVE time, against the draft that
+   * is current THEN (`chatQueryDraftStore.getState().draftId`) — never against a
+   * value captured in a closure — and drops the answer when "Nueva consulta" or a
+   * home card started another draft in between. Omitted for follow-ups.
    */
-  area_id?: string | null;
+  issuing_draft_id?: string;
   /**
    * The personal project to GROUP the resulting conversation into, once it
    * receives a server-assigned id — nueva-consulta-en-proyecto-personal
@@ -185,29 +201,26 @@ export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
   const queryClient = useQueryClient();
 
   return useMutation<QueryResponse, Error, QueryInput>({
-    mutationFn: async ({ question, conversation_id, scope_kind, area_id }) => {
-      // Defaults to General when the caller declares no scope — same
-      // conservative default the backend documents for an absent
-      // `scope_kind`, made explicit here instead of left to Pydantic.
-      const resolvedScopeKind = scope_kind ?? "general";
+    mutationFn: async ({ question, conversation_id, selection }) => {
+      let body: QueryRequest;
+      if (conversation_id !== null) {
+        // A follow-up: no scope field at all — the server uses the persisted one.
+        body = { question, top_k: 10, conversation_id };
+      } else {
+        // `toWire` builds General WITHOUT an `entries` key even if the caller's
+        // object carried one, and returns `null` for an empty selection.
+        const scope = toWire(selection ?? GENERAL_SELECTION);
+        if (scope === null) {
+          throw new Error("An empty selection cannot be sent: choose at least one area.");
+        }
+        body =
+          scope.scope_kind === "general"
+            ? { scope_kind: "general", question, top_k: 10, conversation_id }
+            : { scope_kind: "selection", entries: scope.entries, question, top_k: 10, conversation_id };
+      }
       return apiClient<QueryResponse>(
         "/query",
-        {
-          method: "POST",
-          body: JSON.stringify({
-            scope_kind: resolvedScopeKind,
-            // `area_id` travels IFF the scope is "area" — never a bare
-            // `area_id` beside `scope_kind: "general"`, which is a shape the
-            // backend contract does not describe (`QueryRequest`'s own
-            // docstring). This is also why the exact-key assertions in
-            // useQueryKnowledge.test.ts (general scope) see no `area_id` key
-            // at all, not even `null`.
-            ...(resolvedScopeKind === "area" ? { area_id } : {}),
-            question,
-            top_k: 10,
-            conversation_id,
-          }),
-        },
+        { method: "POST", body: JSON.stringify(body) },
         QUERY_TIMEOUT_MS
       );
     },

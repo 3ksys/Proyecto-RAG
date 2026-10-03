@@ -241,8 +241,15 @@ case, invocar el grafo o ejecutar cualquier SQL de negocio. El orden MUST ser:
    dependencia MUST devolver **la identidad Y el conjunto autorizado** (`AuthorizedScope`: `claims`,
    `scope`, `collection_ids`). El handler MUST NOT rearmar ese conjunto por su cuenta: derivarlo en
    el handler sería autorizar por alcance ahí, que es exactamente el eje que este cambio separa.
-   Un scope **irresoluble** (discriminador desconocido, `area` sin área, `general` reclamando una)
-   MUST ser 403, nunca 422 ni 500.
+   **Sin `conversation_id`**, el alcance que se autoriza acá es el declarado en el body —General o
+   una selección— con la regla de rechazo entero de `query-scope-selection
+   §la-seleccion-inicial-se-autoriza-entera-o-se-rechaza-con-403`. Con o sin `conversation_id`, la
+   dependencia MUST parsear el alcance del body, y una forma ilegal o irresoluble (discriminador
+   desconocido o `"area"`, selección vacía, General con entradas, entrada inválida, área repetida,
+   más de 100 entradas) MUST ser 403, nunca 422 ni 500. **Con `conversation_id`**, un alcance de
+   forma legal MUST NOT compararse con el persistido ni rechazarse por sus áreas, y lo que la
+   dependencia autorice MUST NOT usarse para el retrieval
+   (`query-scope-selection §la-seleccion-persistida-manda-en-cada-repregunta`).
 2. Abrir sesión y transacción (`async with sm() as session: async with session.begin():`).
 3. Obtener la conexión (`conn = await session.connection()`).
 4. Llamar `await set_tenant_guc(conn, claims)`, que arma los **dos** GUCs de RLS vigentes:
@@ -259,35 +266,46 @@ case, invocar el grafo o ejecutar cualquier SQL de negocio. El orden MUST ser:
 6. Si el body trae `conversation_id`, resolverlo bajo RLS con una lectura barata: invisible o
    inexistente ⇒ **404** y **nada escrito**, ANTES de gastar retrieval y generación. Ausente ⇒ no se
    crea nada todavía.
+6b. **Si el body trae `conversation_id`** (paso 4c del docstring de `query.py`, `design.md` D3): leer
+   el alcance **persistido** de la fila con sus entradas y re-autorizarlo con
+   `reauthorize_persisted_scope` contra el `AccessProfile` del mismo request
+   (`query-scope-selection §revocacion-entre-turnos-degrada-y-avisa`), ANTES de gastar retrieval y
+   generación. Sin ninguna parte disponible ⇒ `ScopeRevokedError` → 403 con `type` propio y **nada
+   escrito**; con partes no disponibles ⇒ se continúa con las disponibles y `scope_notice`.
 7. Construir `QueryKnowledgeUseCase(...)` con los ports inyectados, **filtrando el retrieval por el
-   conjunto `collection_ids` que devolvió el paso 1**. Conjunto vacío MUST significar **0 chunks**,
-   NUNCA "sin filtro".
+   conjunto `collection_ids` autorizado**: el que devolvió el paso 1 para una consulta nueva, o el
+   del paso 6b para una repregunta —**una** variable asignada en las dos ramas—. Conjunto vacío MUST
+   significar **0 chunks**, NUNCA "sin filtro".
 8. `await uc.execute(...)`.
 9. **Escrituras, al final de la transacción y en este orden**: si no había `conversation_id`, crear
-   la conversación con el título derivado de la primera pregunta (D8, sin LLM) **y con el scope que
-   autorizó el request** (`scope_kind` y, si es un área, su `area_id`), tomado del `AuthorizedScope`
-   del paso 1 y **no re-derivado**; insertar el turno en `conversation_messages` con `turn_index`
-   siguiente, `question`, `answer` (NULL si no se produjo), `confidence`, `retrieval_agreement`,
-   `sources` y `usage`.
+   la conversación con el título derivado de la primera pregunta (D8, sin LLM) **y con el alcance que
+   autorizó el request** —`scope_kind` y, para una selección, sus filas de
+   `conversation_scope_entries` en el orden enviado—, tomado del `AuthorizedScope` del paso 1 y **no
+   re-derivado**; insertar el turno en `conversation_messages` con `turn_index` siguiente,
+   `question`, `answer` (NULL si no se produjo), `confidence`, `retrieval_agreement`, `sources`,
+   `usage` y `source_collection_ids`
+   (`conversation-persistence §cada-turno-persiste-la-procedencia-por-carpeta-de-sus-citas`).
 10. `UPDATE conversations SET updated_at = now() WHERE id = :conversation_id` como **último
     statement** de la transacción: un INSERT en la hija **no** dispara el `BEFORE UPDATE` del padre,
     así que sin este *touch* explícito el listado no se ordena por actividad (D9). Ubicarlo al final
     acota la ventana de lock sobre la fila padre.
 11. Retornar `QueryResponse(...)` con `answer`, `sources`, `status`, `usage`, **los dos** campos de
-    confianza (`confidence` **y** `retrieval_agreement`, valor idéntico), `conversation_id` y
-    `message_id`.
-(Previously: el paso 1 autorizaba con `require(Action.READ)`; había un paso 6 —hoy retirado— que
-verificaba con `SELECT 1 FROM projects WHERE id = :project_id AND org_id = :org_id` que el
-`project_id` del body existiera como fila real, respondiendo 403 si faltaba; la secuencia tenía 12
-pasos y el retrieval se filtraba por un identificador de colección escalar del body. El paso 4 decía
-que `set_tenant_guc` seteaba **tres** GUCs y nombraba `app.current_project_ids` como el segundo:
-esa lista quedó stale cuando PR2b/2b.4 lo retiró, y este bloque la corrige a dos.)
+    confianza (`confidence` **y** `retrieval_agreement`, valor idéntico), `conversation_id`,
+    `message_id` y `scope_notice` (`null` si no hubo degradación).
+(Previously: el paso 1 autorizaba siempre el scope declarado en el body —área concreta o General—,
+también con `conversation_id`; no existía el paso 6b; el paso 7 filtraba siempre por el conjunto del
+paso 1; el paso 9 persistía `scope_kind` y, si era un área, su `area_id`, sin procedencia por turno; y
+la respuesta no traía aviso de degradación. Antes de eso, el paso 1 autorizaba con
+`require(Action.READ)`, había un paso 6 —hoy retirado— que verificaba con `SELECT 1 FROM projects`
+que el `project_id` del body existiera, la secuencia tenía 12 pasos, y el paso 4 nombraba **tres**
+GUCs.)
 
 **El eje de autorización de este endpoint deja de ser un identificador de colección escalar.** El
-request MUST declarar su scope —un área concreta o General— y el endpoint MUST NOT tomar ninguna
+request MUST declarar su alcance —General o una selección— y el endpoint MUST NOT tomar ninguna
 decisión de autorización ni de filtrado de retrieval a partir de un identificador de colección
-escalar del body. Una conversación nacida en `/query` MUST NOT recibir un `collection_id` inventado:
-un scope de área abarca N carpetas y elegir una sería la **fila mentirosa** que ADR-040 rechaza.
+escalar del body. Una conversación nacida en `/query` MUST NOT recibir un identificador de colección
+inventado: un área completa abarca N carpetas y elegir una sería la **fila mentirosa** que ADR-040
+rechaza.
 
 **Por qué el paso 6 se retira y qué lo reemplaza, sin perder la guarda de costo.** El paso 6 existía
 porque el eje venía del **token** (`claims.project_ids`), que puede nombrar una colección borrada, y
@@ -295,8 +313,9 @@ el fallo se pagaba tarde: la FK compuesta lo rechazaba con 500 **después** de l
 del LLM. Con `require_scope()` el conjunto se **deriva de la base en cada request**, así que un id
 que no es fila no puede entrar; y un **área declarada que no está en el mapa resuelto** se rechaza
 con **403 en la dependencia**, o sea **antes** de abrir la transacción y por lo tanto antes del
-retrieval y del LLM. La propiedad "un scope fantasma no cuesta ni una búsqueda ni un token de
-generación" MUST seguir verificada, y su escenario está abajo.
+retrieval y del LLM. En una repregunta la misma propiedad la sostiene el paso 6b, que corre antes del
+retrieval. La propiedad "un alcance inalcanzable no cuesta ni una búsqueda ni un token de
+generación" MUST seguir verificada en las dos ramas, y sus escenarios están abajo.
 
 **403 y no 404**, preservando la propiedad de no-oráculo que el paso retirado ya argumentaba: una
 respuesta distinguible convertiría al endpoint en un oráculo de existencia sobre áreas y colecciones.
@@ -340,7 +359,7 @@ conducta que este requirement fija no cambia; cambia el nombre de la columna y d
 
 - **GIVEN** la app FastAPI con `POST /query` cableado al use case real
 - **AND** un JWT RS256 válido de un sujeto con acceso de contenido y `org_id="org-test"`
-- **AND** un body que declara su scope (`scope_kind`) y `question`, `top_k=5`
+- **AND** un body que declara su alcance (`scope_kind`) y `question`, `top_k=5`
 - **AND** `ClaudeAdapter` reemplazado por un fake que retorna `{"answer": "Un acorde es...", "sources": [...], "confidence": 0.78}`
 - **WHEN** `POST /query` con el JWT y el body anterior
 - **THEN** HTTP 200
@@ -453,63 +472,78 @@ lo impide.
 - _Verificación pytest:_ `test_updated_at_touch_is_the_last_statement_of_the_query_transaction` —
   test EXISTENTE, sin cambios
 
-#### Scenario: un scope de área fantasma se rechaza antes de invocar retrieval o LLM
+#### Scenario: un área fantasma en una selección inicial se rechaza antes de invocar retrieval o LLM
 
-Reemplaza a `un project_id fantasma se rechaza antes de invocar retrieval o LLM`. El escenario se
-**reapunta** al eje nuevo con el MISMO instrumento en vez de borrarse: lo que verificaba no era la
-existencia de una fila, era que **un scope inalcanzable no cuesta ni una búsqueda ni un token de
-generación**, y esa propiedad sobrevive intacta al cambio de eje. Borrarlo junto con su MUST sería
-cobertura perdida, no movida.
+Reemplaza a `un project_id fantasma se rechaza antes de invocar retrieval o LLM`. Lo que verifica es
+que **un alcance inalcanzable no cuesta ni una búsqueda ni un token de generación**. Hasta este
+cambio se probaba también con `conversation_id`; ahora esa rama ignora el body y su guarda de costo
+es el escenario siguiente.
 
-- **GIVEN** un JWT válido de un sujeto **sin** grants en el área `A`, y un body que declara
-  `scope_kind = 'area'` con `area_id = A` (área existente ajena, y también probado con un `area_id`
-  que no es fila de `areas`)
+- **GIVEN** un JWT válido de un sujeto **sin** grants en el área `A`, y un body sin `conversation_id`
+  que declara `[A:toda]` (área existente ajena, y también probado con un `area_id` que no es fila de
+  `areas`)
 - **AND** un fake `LLMPort` cuyo `generate`/`generate_tool` lanzan `AssertionError` si se invocan
   (mismo mecanismo que `_AggregateFakeLLM`, `test_query_endpoint.py:266-289`) y un spy sobre
   `PgVectorRetrievalAdapter.semantic_search`
-- **WHEN** `POST /query` con ese scope, probado con y sin `conversation_id`
+- **WHEN** `POST /query` con ese alcance
 - **THEN** HTTP 403 en `application/problem+json`, y ni el LLM ni `semantic_search` fueron invocados
-  en ningún caso (el test no falla por `AssertionError` y el spy queda en `[]`)
+  (el test no falla por `AssertionError` y el spy queda en `[]`)
 - **AND** no se escribió ninguna fila en `conversations` ni en `conversation_messages`
-- _Verificación pytest:_ `test_phantom_area_id_rejected_before_retrieval_and_llm` — **reapuntado**
-  desde `test_phantom_project_id_rejected_before_retrieval_and_llm`
+- _Verificación pytest:_ `test_phantom_area_id_rejected_before_retrieval_and_llm` — test EXISTENTE,
+  **cuerpo modificado** (selección en el body; la rama con `conversation_id` se mueve al escenario
+  siguiente)
+
+#### Scenario: una repregunta sin ninguna parte disponible no cuesta retrieval ni LLM
+
+Guarda de costo de la rama nueva: sin ella, una re-autorización ubicada después del retrieval pasa
+todos los demás escenarios y paga una búsqueda y una generación por cada repregunta rechazada.
+
+- **GIVEN** una conversación propia con `[A:{C}]` cuyo dueño perdió `(A, C)`
+- **AND** el mismo fake `LLMPort` que lanza `AssertionError` y el spy sobre `semantic_search`
+- **WHEN** `POST /query` con ese `conversation_id`
+- **THEN** HTTP 403 con el `type` propio de revocación de alcance
+  (`query-scope-selection §revocacion-entre-turnos-degrada-y-avisa`), y ni el LLM ni
+  `semantic_search` fueron invocados
+- **AND** no se escribió ningún turno
+- _Verificación pytest (integración, frontera de costo — cubierta también por mutación; requiere
+  Docker y `KB_REQUIRE_INTEGRATION=1`):_ `test_follow_up_with_no_available_part_costs_no_retrieval_or_llm`
 
 #### Scenario: un área concedida con conjunto vacío responde 200 con 0 chunks, no 403
 
 Control negativo del anterior, y la parte que un `if not` rompe. Sin él, una implementación que
-403ee todo scope cuyo conjunto sea falsy pasaría el escenario de arriba y colapsaría **ausente** con
+403ee todo alcance cuyo conjunto sea falsy pasaría el escenario de arriba y colapsaría **ausente** con
 **vacío**, que `general-query-scope` declara distintos y prohíbe colapsar.
 
 - **GIVEN** un sujeto con el área `A` concedida pero cuya sensibilidad no clasifica ninguna colección
   (entrada `()` en el mapa resuelto)
-- **WHEN** `POST /query` con `scope_kind = 'area'` y `area_id = A`
+- **WHEN** `POST /query` sin `conversation_id` con `[A:toda]`
 - **THEN** HTTP 200, con 0 chunks recuperados y el generador declarando falta de contexto
 - **AND** el status NO es 403 ni 500
 - _Verificación pytest:_ `test_query_on_a_granted_area_with_an_empty_set_returns_200_with_zero_chunks`
-  (`tests/integration/test_query_persists_turn.py:972`) — test EXISTENTE
+  (`tests/integration/test_query_persists_turn.py:1060`) — test EXISTENTE, **cuerpo modificado**
 
-#### Scenario: un scope irresoluble es 403, no 422 ni 500
+#### Scenario: un alcance irresoluble es 403, no 422 ni 500
 
 - **GIVEN** un JWT válido
-- **WHEN** `POST /query` con `scope_kind` desconocido, y luego con `scope_kind = 'area'` sin
-  `area_id`, y luego con `scope_kind = 'general'` declarando un `area_id`
-- **THEN** las tres respuestas son HTTP 403 en `application/problem+json`
+- **WHEN** `POST /query` sin `conversation_id` con `scope_kind` desconocido, luego con
+  `scope_kind = 'area'` y un `area_id`, luego con una selección vacía, y luego con
+  `scope_kind = 'general'` declarando entradas
+- **THEN** las cuatro respuestas son HTTP 403 en `application/problem+json`
 - **AND** en ninguna se invocó el retrieval ni el LLM
-- _Verificación pytest:_ `test_query_with_an_unresolvable_scope_is_403_not_422_or_500` (`tests/integration/test_query_persists_turn.py:1070`) — test EXISTENTE
+- _Verificación pytest:_ `test_query_with_an_unresolvable_scope_is_403_not_422_or_500` (`tests/integration/test_query_persists_turn.py:1158`) — test EXISTENTE, **cuerpo modificado**
 
-#### Scenario: la conversación creada persiste el scope que autorizó el request
+#### Scenario: la conversación creada persiste el alcance que autorizó el request
 
-Sin este escenario, una implementación que autorice con un scope y persista otro pasa toda la suite:
-las dos mitades son observables por separado y ningún test las compara.
+Sin este escenario, una implementación que autorice con un alcance y persista otro pasa toda la
+suite: las dos mitades son observables por separado y ningún test las compara.
 
-- **GIVEN** un `POST /query` sin `conversation_id` que declara `scope_kind = 'area'` con un área
-  concedida
-- **WHEN** se lee la fila creada
-- **THEN** su `scope_kind` y su `area_id` son exactamente los que autorizó la dependencia
-- **AND** repetido con `scope_kind = 'general'`, la fila queda con `scope_kind = 'general'` y
-  `area_id IS NULL`
-- **AND** en los dos casos `collection_id IS NULL` — el endpoint no inventa una carpeta
-- _Verificación pytest:_ `test_query_persists_the_scope_that_authorized_the_request` (`tests/integration/test_query_persists_turn.py:1148`) — test EXISTENTE
+- **GIVEN** un `POST /query` sin `conversation_id` que declara `[A:toda, B:{C}]` con las dos concedidas
+- **WHEN** se lee la conversación creada por SQL
+- **THEN** su alcance es exactamente el que autorizó la dependencia: dos entradas, en ese orden
+- **AND** repetido con `scope_kind = 'general'`, la fila queda General y sin entradas
+- **AND** en los dos casos ninguna fila guarda un identificador de colección — el endpoint no inventa
+  una carpeta
+- _Verificación pytest:_ `test_query_persists_the_scope_that_authorized_the_request` (`tests/integration/test_query_persists_turn.py:1243`) — test EXISTENTE, **cuerpo modificado**
 
 #### Scenario: el guardrail de scope declarado deja de ser verde por vacuidad
 
@@ -638,48 +672,57 @@ el handler que retorne `{"status": "not_implemented_until_b5"}`.
 > **preexistentes**, de la clase que este repo mide en ~10%. No las hereda este delta — se reapuntan
 > abajo a los tests que sí existen y que la unidad 3.5 falsifica de verdad.
 
-El endpoint `POST /query` MUST aceptar `QueryRequest` con los campos `question: str`, el **scope
-declarado** (`scope_kind: str` y `area_id: str | None`) y `top_k: int` (con default razonable, MAY ser
-10), más `conversation_id: str | None`. El campo `project_id` MUST NOT formar parte del schema del
-request: el eje de autorización y de filtrado es el scope, y un campo residual de colección escalar
-sería un segundo eje vivo y no observado.
+El endpoint `POST /query` MUST aceptar `QueryRequest` con los campos `question: str`, el **alcance
+declarado** —`scope_kind` y, para una selección, `entries: [{area_id, sensitivities}]` con
+`sensitivities` nulo (área completa) o una lista de `publico_interno | restringido | confidencial`
+(`design.md` D2)— y `top_k: int` (con default razonable, MAY ser 10), más `conversation_id: str |
+None`. El tope de 100 entradas vive en el dominio, no en el modelo Pydantic: un `max_length` en el
+modelo produciría una rama 422 inalcanzable, porque la dependencia parsea antes que la validación del
+body. El campo `project_id` MUST NOT formar parte del schema del request: el eje de autorización y
+de filtrado es el alcance, y un campo residual de colección escalar sería un segundo eje vivo y no
+observado. Ninguna entrada MUST aceptar un identificador de colección.
 
-`scope_kind` MUST admitir exactamente `'area'` y `'general'`. `area_id` MUST estar presente cuando
-`scope_kind = 'area'` y MUST estar ausente cuando `scope_kind = 'general'`. Una combinación
-irresoluble MUST resolverse en **403**, no en 422 ni en 500 — la autorización de scope es la que
-decide, y un 422 delataría la forma del scope antes de autorizar (regla fijada en
-`router-composition-root-set-tenant-guc-antes-de-retrieval`, escenario del scope irresoluble).
+`scope_kind` MUST admitir exactamente `'general'` y `'selection'`; `'area'` deja de ser legal.
+Ausente, resuelve a General. General MUST NOT llevar entradas; una selección MUST llevar al menos una, y cada
+entrada MUST cumplir `query-scope-selection §el-alcance-es-general-o-una-seleccion-de-entradas-por-area`.
+Una combinación irresoluble MUST resolverse en **403**, no en 422 ni en 500 — la autorización de
+scope es la que decide, y un 422 delataría la forma del scope antes de autorizar (regla fijada en
+`router-composition-root-set-tenant-guc-antes-de-retrieval`, escenario del scope irresoluble). Con
+`conversation_id` presente, un alcance de forma legal en el body MUST ignorarse
+(`query-scope-selection §la-seleccion-persistida-manda-en-cada-repregunta`).
 
 MUST retornar `QueryResponse` con al menos `answer: str`, `sources: list[dict]`, `confidence: float |
-None`, `retrieval_agreement: float | None`, `status: str`, `conversation_id` y `message_id`. Los
-campos de `sources` MUST incluir `source_url: str` y `chunk_index: int` en cada elemento (D-citas).
-MUST NOT incluir campos privados como `org_id` en la respuesta (el org_id viene del claim JWT, no del
-body ni de la respuesta), y MUST NOT incluir ningún identificador de colección escalar: un scope de
-Área abarca N carpetas y devolver una sería la fila mentirosa que ADR-040 rechaza.
+None`, `retrieval_agreement: float | None`, `status: str`, `conversation_id`, `message_id` y
+`scope_notice: {unavailable_folder_count: int, unavailable_area_count: int} | None`
+(`query-scope-selection §revocacion-entre-turnos-degrada-y-avisa`).
+Los campos de `sources` MUST incluir `source_url: str` y `chunk_index: int` en cada elemento
+(D-citas). MUST NOT incluir campos privados como `org_id` en la respuesta (el org_id viene del claim
+JWT, no del body ni de la respuesta), y MUST NOT incluir ningún identificador de colección —ni
+escalar ni como procedencia de las citas—: un área abarca N carpetas y devolver una sería la fila
+mentirosa que ADR-040 rechaza, y los ids de colección no viajan al cliente (D7).
 
-(Previously: el schema exigía `project_id: str` como campo requerido junto a `question` y `top_k`, sin
-mencionar el scope ni `conversation_id`; la respuesta se describía sin `retrieval_agreement`,
-`conversation_id` ni `message_id`, que requirements posteriores ya habían agregado sin actualizar este
-bloque.)
+(Previously: el alcance declarado era `scope_kind: str` —exactamente `'area'` y `'general'`— y
+`area_id: str | None`, presente si y solo si `scope_kind = 'area'`; la respuesta no traía aviso de
+degradación. Antes, el schema exigía `project_id: str` como campo requerido junto a `question` y
+`top_k`, sin mencionar el scope ni `conversation_id`; la respuesta se describía sin
+`retrieval_agreement`, `conversation_id` ni `message_id`.)
 
-#### Scenario: QueryRequest exige question y el scope declarado, y ya no acepta project_id como requerido
+#### Scenario: QueryRequest exige question y el alcance declarado, y ya no acepta project_id como requerido
 
 - **GIVEN** la clase `QueryRequest`
 - **WHEN** se construye sin `question`
 - **THEN** lanza `ValidationError`
 - **AND** construida con `question` y `scope_kind = 'general'` no lanza y los campos son accesibles
-- **AND** construida con `question` y `scope_kind = 'area'` **sin** `area_id`, el request no resuelve
-  a un scope válido
+- **AND** construida con `question` y una selección vacía, el request no resuelve a un alcance válido
 - **AND** la ausencia de `project_id` NO es un error de validación
-- _Verificación pytest:_ `test_query_request_requires_question_and_declared_scope` — **reapuntado**
-  desde `test_query_request_requires_project_id_and_question`
-  (`tests/unit/test_endpoint_schemas.py:80`), que hoy asevera lo contrario: que omitir `project_id`
-  lanza `ValidationError`. Es el test que la unidad 3.5 falsifica de frente
+- _Verificación pytest:_ `test_query_request_requires_question_and_declared_scope` — test EXISTENTE
+  (`tests/unit/test_endpoint_schemas.py:80`), **cuerpo modificado** (la selección vacía reemplaza al
+  `area` sin `area_id`)
 
 #### Scenario: el campo de la pregunta se llama question, no query_text
 
 - **GIVEN** la clase `QueryRequest`
-- **WHEN** se construye con `question` y un scope declarado
+- **WHEN** se construye con `question` y un alcance declarado
 - **THEN** `req.question` es el valor enviado
 - **AND** el modelo NO tiene atributo `query_text`
 - **AND** el modelo NO tiene atributo `project_id`
@@ -691,7 +734,7 @@ bloque.)
 #### Scenario: top_k conserva su default y sus cotas
 
 - **GIVEN** la clase `QueryRequest`
-- **WHEN** se construye con `question` y un scope declarado, sin `top_k`
+- **WHEN** se construye con `question` y un alcance declarado, sin `top_k`
 - **THEN** `req.top_k == 10`
 - **AND** `top_k = 0` y `top_k = 101` lanzan `ValidationError` — la cota existe para que un valor
   inválido se rechace en el borde (422) y no llegue al `LIMIT :k` de Postgres como un 500
@@ -709,14 +752,21 @@ bloque.)
   ejecución). No falta nada; lo que faltaba era resincronizar el spec con la implementación que
   aterrizó después de escribirlo
 
+#### Scenario: QueryResponse trae scope_notice nulo sin degradación
+
+- **GIVEN** un `POST /query` sin `conversation_id` y uno con `conversation_id` sin revocaciones
+- **WHEN** se inspecciona el JSON de las dos respuestas
+- **THEN** las dos traen la clave `scope_notice` presente y nula
+- _Verificación pytest:_ `test_query_response_scope_notice_is_null_without_degradation`
+
 #### Scenario: la respuesta no filtra org_id ni ningún identificador de colección
 
 Control positivo-por-ausencia del párrafo de campos privados. Sin él, la prohibición no tiene ningún
 test que la sostenga y es un MUST que sólo existe en prosa.
 
-- **GIVEN** un `POST /query` exitoso en modo Área y otro en modo General
+- **GIVEN** un `POST /query` exitoso con una selección de dos entradas y otro en modo General
 - **WHEN** se inspecciona el JSON de las dos respuestas
 - **THEN** ninguna contiene `org_id`
-- **AND** ninguna contiene `project_id` ni ningún otro identificador de colección escalar en el nivel
-  superior de la respuesta
-- _Verificación pytest:_ `test_query_response_omits_org_id_and_collection_identifiers` (`tests/integration/test_query_persists_turn.py:1204`, y su gemelo de esquema en `tests/unit/test_endpoint_schemas.py:181`) — test EXISTENTE
+- **AND** ninguna contiene `project_id` ni ningún identificador de colección, en ningún nivel de la
+  respuesta
+- _Verificación pytest:_ `test_query_response_omits_org_id_and_collection_identifiers` (`tests/integration/test_query_persists_turn.py:1291`, y su gemelo de esquema en `tests/unit/test_endpoint_schemas.py:181`) — test EXISTENTE, **cuerpo modificado** (la selección reemplaza al modo Área)

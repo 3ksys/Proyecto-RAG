@@ -37,6 +37,15 @@ import { useAuth } from "@/lib/auth/useAuth";
 import { getDisplayName } from "@/lib/auth/displayName";
 import { GreetingHeader } from "@/components/molecules/GreetingHeader";
 import { ScopeCardList, type ScopeCard } from "@/components/molecules/ScopeCardList";
+import { chatQueryDraftStore } from "@/stores/chatQueryDraftStore";
+import { GENERAL_SCOPE, type ChatScope } from "@/lib/chat/scopeSelection";
+
+// consulta-multi-area-coleccion D13: activating a card starts a NEW query draft on the
+// card's scope, even when its URL is the one already on screen (chat-query
+// §la-seleccion-de-una-consulta-nueva-se-reinicia-por-intencion-de-navegacion).
+function startDraft(entry: ChatScope) {
+  return () => chatQueryDraftStore.getState().startNewQuery(entry);
+}
 
 export function HomeClient() {
   const { claims } = useAuth();
@@ -51,6 +60,7 @@ export function HomeClient() {
       label: "General",
       description: "Consultá el corpus general de la organización",
       href: "/chat?new=1&scope=general",
+      onActivate: startDraft(GENERAL_SCOPE),
     },
     ...(claims?.area_access ?? []).map(
       (area): ScopeCard => ({
@@ -59,6 +69,7 @@ export function HomeClient() {
         label: area.area_name,
         description: `Consultá el contenido de ${area.area_name}`,
         href: `/chat?new=1&scope=area&area_id=${area.area_id}`,
+        onActivate: startDraft({ scopeKind: "area", areaId: area.area_id }),
         badge: area.is_own_area ? t("ownArea") : undefined,
       })
     ),

@@ -23,7 +23,9 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
+import { chatQueryDraftStore } from "@/stores/chatQueryDraftStore";
+import { GENERAL_SCOPE } from "@/lib/chat/scopeSelection";
 // rebrand-tekiio-ui B8: rows/cards below read their copy through next-intl.
 import { renderWithIntl as render } from "@/tests/unit/helpers/intl";
 import { AppSidebar } from "@/components/organisms/AppSidebar";
@@ -85,8 +87,8 @@ describe("AppSidebar", () => {
             message_count: 2,
             project_id: null,
             scope_kind: "general",
-            area_id: null,
-            area_name: null,
+            scope_entries: [],
+            access_state: "ok",
           },
         ]}
       />
@@ -110,9 +112,9 @@ describe("AppSidebar", () => {
             updated_at: "2026-08-20T00:00:00Z",
             message_count: 2,
             project_id: null,
-            scope_kind: "area",
-            area_id: "area-tec",
-            area_name: "Tecnología",
+            scope_kind: "selection",
+            scope_entries: [{ area_id: "area-tec", area_name: "Tecnología", sensitivities: null }],
+            access_state: "ok",
           },
           {
             id: "c-general",
@@ -121,8 +123,8 @@ describe("AppSidebar", () => {
             message_count: 1,
             project_id: null,
             scope_kind: "general",
-            area_id: null,
-            area_name: null,
+            scope_entries: [],
+            access_state: "ok",
           },
         ]}
       />
@@ -201,6 +203,34 @@ describe("AppSidebar", () => {
     expect(tokens).toContain("text-label-lg");
     expect(tokens).toContain("text-muted-foreground");
     expect(tokens).not.toContain("text-nav-foreground");
+  });
+  // Scenario: Nueva consulta reinicia la selección aunque la URL no cambie
+  // (frontend-app-shell). A `<Link>` to `/chat?new=1` while the tab is already there
+  // produces no route change, so the reset MUST hang off the click itself.
+  it("test_new_query_link_starts_a_new_draft_on_every_activation", () => {
+    act(() => {
+      chatQueryDraftStore.getState().startNewQuery({ scopeKind: "area", areaId: "a-1" });
+      chatQueryDraftStore.getState().setSelection({
+        kind: "selection",
+        entries: [
+          { areaId: "a-1", sensitivities: "all" },
+          { areaId: "a-2", sensitivities: ["confidencial"] },
+        ],
+      });
+    });
+    render(<AppSidebar />);
+    const link = screen.getByRole("link", { name: /Nueva consulta/i });
+
+    const before = chatQueryDraftStore.getState().draftId;
+    fireEvent.click(link);
+    const first = chatQueryDraftStore.getState();
+    expect(first.draftId).not.toBe(before);
+    expect(first.selection).toEqual({ kind: "general" });
+    expect(first.origin).toEqual(GENERAL_SCOPE);
+
+    // Twice on the same URL is two intents: two distinct drafts.
+    fireEvent.click(link);
+    expect(chatQueryDraftStore.getState().draftId).not.toBe(first.draftId);
   });
 });
 

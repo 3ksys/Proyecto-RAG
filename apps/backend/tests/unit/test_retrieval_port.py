@@ -174,7 +174,16 @@ class TestRetrievedChunkFrozenDataclass:
         from mobeats_kb.ports.retrieval_port import RetrievedChunk
 
         field_names = {f.name for f in fields(RetrievedChunk)}
-        expected = {"chunk_id", "text", "source_url", "chunk_index", "score", "source_id"}
+        # `collection_id` (consulta-multi-area-coleccion D5): the turn's provenance.
+        expected = {
+            "chunk_id",
+            "text",
+            "source_url",
+            "chunk_index",
+            "score",
+            "source_id",
+            "collection_id",
+        }
         assert expected == field_names, (
             f"RetrievedChunk fields mismatch. Expected {expected}, got {field_names}"
         )

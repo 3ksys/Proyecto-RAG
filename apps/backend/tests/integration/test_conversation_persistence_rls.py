@@ -75,12 +75,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from mobeats_kb.domain.entities.conversation import Conversation, ConversationMessage
 from mobeats_kb.domain.value_objects.ids import (
-    CollectionId,
     ConversationId,
     ConversationMessageId,
     OrgId,
 )
-from mobeats_kb.domain.value_objects.scope import ConversationScope
+from mobeats_kb.domain.value_objects.scope import ConversationScope, ScopeEntry
 from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
     _LIST_CONVERSATIONS_SQL,
     PostgresConversationRepository,
@@ -250,23 +249,21 @@ async def _set_gucs(conn: AsyncConnection, org_id: str, owner_user_id: str | Non
 
 
 def _a_conversation(org_id: str, project_id: str, owner_user_id: str, title: str) -> Conversation:
-    """A LEGACY-shaped row: a populated collection and the General scope.
+    """A General conversation — the shape this suite needs, since it is about RLS.
 
-    ``scope`` became a REQUIRED field of the entity in PR3c unidad 3.5 -- it has
-    no default on purpose, because ``general-query-scope`` makes General a VALUE
-    and never an absence, and a default would let a writer forget to say which
-    of the two legal shapes it meant.
+    ``scope`` is a REQUIRED field of the entity (PR3c unidad 3.5) -- it has no
+    default on purpose, because ``general-query-scope`` makes General a VALUE
+    and never an absence.
 
-    ``general()`` and not an area is the honest choice for this file: these rows
-    carry a ``collection_id``, exactly like every row written before 3.5, and
-    the migration backfills precisely that pair (``scope_kind = 'general'``,
-    ``area_id IS NULL``) for them. This suite is about RLS and the constraints,
-    not about the scope axis, so it seeds the shape the database already holds.
+    ``collection_id`` is ``None``: ``conversations.collection_id`` was dropped
+    by ``a6b7c8d9e0f1`` (consulta-multi-area-coleccion), and the repository
+    refuses an entity that still carries one instead of dropping it in
+    silence. ``project_id`` is still taken for the claims built around it.
     """
+    del project_id
     return Conversation(
         id=ConversationId.generate(),
         org_id=OrgId(org_id),
-        collection_id=CollectionId(project_id),
         owner_user_id=owner_user_id,
         title=title,
         created_at=_A_STAMP,
@@ -285,6 +282,7 @@ def _a_message(
     retrieval_agreement: float | None = 0.78,
     sources: tuple[dict[str, object], ...] = (),
     usage: dict[str, object] | None = None,
+    source_collection_ids: tuple[str, ...] | None = (),
 ) -> ConversationMessage:
     return ConversationMessage(
         id=ConversationMessageId.generate(),
@@ -298,6 +296,7 @@ def _a_message(
         retrieval_agreement=retrieval_agreement,
         sources=sources,
         usage=usage,
+        source_collection_ids=source_collection_ids,
     )
 
 
@@ -343,11 +342,11 @@ async def test_conversations_rls_isolates_orgs(app_conn: AsyncConnection) -> Non
     """
     async with app_conn.begin():
         await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_A, PROJECT_A1))
-        await _seed_conversation(app_conn, ORG_A, PROJECT_A1, OWNER_A, "org A thread")
+        seeded_id = await _seed_conversation(app_conn, ORG_A, PROJECT_A1, OWNER_A, "org A thread")
         visible_to_a = (
             await app_conn.execute(
-                sa.text("SELECT count(*) FROM conversations WHERE collection_id = :p"),
-                {"p": PROJECT_A1},
+                sa.text("SELECT count(*) FROM conversations WHERE id = CAST(:c AS uuid)"),
+                {"c": seeded_id},
             )
         ).scalar_one()
     assert visible_to_a >= 1, "org A must see the row it just inserted"
@@ -356,8 +355,8 @@ async def test_conversations_rls_isolates_orgs(app_conn: AsyncConnection) -> Non
         await set_tenant_guc(app_conn, _claims(ORG_B, OWNER_ORG_B, PROJECT_B1))
         visible_to_b = (
             await app_conn.execute(
-                sa.text("SELECT count(*) FROM conversations WHERE collection_id = :p"),
-                {"p": PROJECT_A1},
+                sa.text("SELECT count(*) FROM conversations WHERE id = CAST(:c AS uuid)"),
+                {"c": seeded_id},
             )
         ).scalar_one()
     assert visible_to_b == 0, "org B read a conversation belonging to org A"
@@ -402,7 +401,7 @@ async def test_owner_a_cannot_read_owner_b_conversation_or_messages_same_org(
             )
         ).fetchall()
         via_adapter = await PostgresConversationRepository(app_conn).get_own_detail(
-            conversation_id, 50, None
+            conversation_id, 50, None, readable=()
         )
 
     assert parent_rows == [], (
@@ -473,7 +472,7 @@ async def test_the_same_person_in_two_organizations_is_isolated_by_org_id_alone(
             )
         ).fetchall()
         own_detail = await PostgresConversationRepository(app_conn).get_own_detail(
-            conversation_id, 50, None
+            conversation_id, 50, None, readable=()
         )
 
     assert own_parent, (
@@ -499,7 +498,7 @@ async def test_the_same_person_in_two_organizations_is_isolated_by_org_id_alone(
             )
         ).fetchall()
         foreign_detail = await PostgresConversationRepository(app_conn).get_own_detail(
-            conversation_id, 50, None
+            conversation_id, 50, None, readable=()
         )
 
     assert foreign_parent == [], (
@@ -914,7 +913,7 @@ async def test_conversation_update_advances_updated_at_via_trigger(
     async with app_conn.begin():
         await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_A, PROJECT_A1))
         summary = await PostgresConversationRepository(app_conn).rename(
-            conversation_id, "after rename"
+            conversation_id, "after rename", readable=()
         )
 
     assert summary is not None
@@ -999,7 +998,9 @@ async def test_list_orders_by_activity_after_new_turn_on_older_conversation(
 
     async with app_conn.begin():
         await set_tenant_guc(app_conn, claims)
-        initial = await PostgresConversationRepository(app_conn).list_own(project_id=None, limit=20)
+        initial = await PostgresConversationRepository(app_conn).list_own(
+            project_id=None, limit=20, readable=()
+        )
     assert [s.id for s in initial] == [conv_b, conv_a], (
         f"before any activity the newest conversation is on top; got {[s.id for s in initial]!r}"
     )
@@ -1014,7 +1015,7 @@ async def test_list_orders_by_activity_after_new_turn_on_older_conversation(
     async with app_conn.begin():
         await set_tenant_guc(app_conn, claims)
         reordered = await PostgresConversationRepository(app_conn).list_own(
-            project_id=None, limit=20
+            project_id=None, limit=20, readable=()
         )
 
     assert [s.id for s in reordered] == [conv_a, conv_b], (
@@ -1059,9 +1060,12 @@ async def test_persisted_turn_keeps_confidence_and_retrieval_agreement(
                 retrieval_agreement=0.78,
                 sources=({"id": "chunk-1", "text": "..."},),
                 usage={"total_tokens": 42},
+                # A cited turn carries its provenance (consulta-multi-area-coleccion
+                # D5) and is read by an owner who can read that folder.
+                source_collection_ids=(PROJECT_A1,),
             )
         )
-        detail = await repo.get_own_detail(conversation_id, 50, None)
+        detail = await repo.get_own_detail(conversation_id, 50, None, readable=(PROJECT_A1,))
 
     assert detail is not None
     assert len(detail.turns) == 1
@@ -1100,7 +1104,7 @@ async def test_persist_turn_with_null_answer_succeeds_and_is_readable(
                 retrieval_agreement=None,
             )
         )
-        detail = await repo.get_own_detail(conversation_id, 50, None)
+        detail = await repo.get_own_detail(conversation_id, 50, None, readable=())
 
     assert inserted.turn_index == 0
     assert detail is not None
@@ -1129,7 +1133,6 @@ async def test_insert_conversation_returns_id_from_returning_clause(
     entity = Conversation(
         id=ConversationId(non_canonical),
         org_id=OrgId(ORG_A),
-        collection_id=CollectionId(PROJECT_A1),
         owner_user_id=OWNER_A,
         title="returning clause",
         created_at=_A_STAMP,
@@ -1278,12 +1281,12 @@ async def test_list_conversations_plan_scans_activity_index_without_aggregate_no
         )
         await owner_conn.execute(
             sa.text(
-                "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title, updated_at) "
-                "SELECT gen_random_uuid(), :org, :proj, :sub, 'plan row ' || g, "
+                "INSERT INTO conversations (id, org_id, owner_user_id, title, updated_at) "
+                "SELECT gen_random_uuid(), :org, :sub, 'plan row ' || g, "
                 "now() - (g || ' minutes')::interval "
                 "FROM generate_series(1, :n) AS g"
             ),
-            {"org": ORG_A, "proj": project, "sub": owner, "n": _PLAN_SEED_ROWS},
+            {"org": ORG_A, "sub": owner, "n": _PLAN_SEED_ROWS},
         )
         await owner_conn.execute(sa.text("ANALYZE conversations"))
         await owner_conn.execute(sa.text("ANALYZE conversation_messages"))
@@ -1293,14 +1296,14 @@ async def test_list_conversations_plan_scans_activity_index_without_aggregate_no
         await app_conn.execute(sa.text("SET LOCAL enable_seqscan = off"))
         seeded = (
             await app_conn.execute(
-                sa.text("SELECT count(*) FROM conversations WHERE collection_id = :p"),
-                {"p": project},
+                sa.text("SELECT count(*) FROM conversations WHERE owner_user_id = :s"),
+                {"s": owner},
             )
         ).scalar_one()
         raw_plan = (
             await app_conn.execute(
                 sa.text("EXPLAIN (FORMAT JSON) " + str(_LIST_CONVERSATIONS_SQL)),
-                {"collection_id": project, "project_id": None, "limit": 20},
+                {"project_id": None, "limit": 20, "readable": []},
             )
         ).scalar_one()
 
@@ -1474,15 +1477,14 @@ async def test_project_filtered_list_plan_scans_the_partial_project_activity_ind
         await owner_conn.execute(
             sa.text(
                 "INSERT INTO conversations "
-                "(id, org_id, collection_id, project_id, owner_user_id, title, updated_at) "
-                "SELECT gen_random_uuid(), :org, :proj, "
+                "(id, org_id, project_id, owner_user_id, title, updated_at) "
+                "SELECT gen_random_uuid(), :org, "
                 "       CASE WHEN g <= :grouped THEN CAST(:pp AS uuid) ELSE NULL END, "
                 "       :sub, 'plan row ' || g, now() - (g || ' minutes')::interval "
                 "FROM generate_series(1, :n) AS g"
             ),
             {
                 "org": ORG_A,
-                "proj": project,
                 "pp": personal_project,
                 "sub": owner,
                 "grouped": grouped_rows,
@@ -1504,7 +1506,7 @@ async def test_project_filtered_list_plan_scans_the_partial_project_activity_ind
         raw_plan = (
             await app_conn.execute(
                 sa.text("EXPLAIN (FORMAT JSON) " + str(_LIST_CONVERSATIONS_SQL)),
-                {"collection_id": None, "project_id": personal_project, "limit": 20},
+                {"project_id": personal_project, "limit": 20, "readable": []},
             )
         ).scalar_one()
 
@@ -1600,13 +1602,12 @@ async def test_list_projection_project_id_is_null_when_ungrouped_and_set_when_gr
         await owner_conn.execute(
             sa.text(
                 "INSERT INTO conversations "
-                "(id, org_id, collection_id, project_id, owner_user_id, title, updated_at) "
-                "VALUES (:id, :org, :col, :pp, :sub, 'grouped', now())"
+                "(id, org_id, project_id, owner_user_id, title, updated_at) "
+                "VALUES (:id, :org, :pp, :sub, 'grouped', now())"
             ),
             {
                 "id": grouped,
                 "org": ORG_A,
-                "col": collection,
                 "pp": personal_project,
                 "sub": owner,
             },
@@ -1614,15 +1615,17 @@ async def test_list_projection_project_id_is_null_when_ungrouped_and_set_when_gr
         await owner_conn.execute(
             sa.text(
                 "INSERT INTO conversations "
-                "(id, org_id, collection_id, project_id, owner_user_id, title, updated_at) "
-                "VALUES (:id, :org, :col, NULL, :sub, 'ungrouped', now() - interval '1 hour')"
+                "(id, org_id, project_id, owner_user_id, title, updated_at) "
+                "VALUES (:id, :org, NULL, :sub, 'ungrouped', now() - interval '1 hour')"
             ),
-            {"id": loose, "org": ORG_A, "col": collection, "sub": owner},
+            {"id": loose, "org": ORG_A, "sub": owner},
         )
 
     async with app_conn.begin():
         await set_tenant_guc(app_conn, _claims(ORG_A, owner, collection))
-        rows = await PostgresConversationRepository(app_conn).list_own(project_id=None, limit=20)
+        rows = await PostgresConversationRepository(app_conn).list_own(
+            project_id=None, limit=20, readable=()
+        )
 
     by_id = {row.id: row for row in rows}
     assert set(by_id) == {grouped, loose}, (
@@ -1639,15 +1642,17 @@ async def test_list_projection_project_id_is_null_when_ungrouped_and_set_when_gr
     )
 
 
-async def test_list_projection_keeps_general_conversations_with_a_null_area_name(
+async def test_list_projection_keeps_general_conversations_with_no_entries(
     app_conn: AsyncConnection, owner_conn: AsyncConnection
 ) -> None:
-    """spec §Scenario: una conversación General aparece en el listado, con area_name nulo.
+    """spec §Scenario: una conversación General aparece en el listado, sin entradas.
 
-    Control of the ``LEFT``: it is the only scenario an ``INNER JOIN`` CANNOT
-    pass, and its failure mode is that the General row is MISSING — not that it
-    is present with a wrong value. A key-enumeration assertion alone cannot see
-    a row that never arrived, so this test counts rows.
+    Re-pointed from ``test_list_projection_keeps_general_conversations_with_a_null_area_name``
+    (consulta-multi-area-coleccion 2.10). Control of the omission: it is the
+    only scenario a read that DEMANDS an entry cannot pass, and its failure mode
+    is that the General row is MISSING — not that it is present with a wrong
+    value. A key-enumeration assertion alone cannot see a row that never
+    arrived, so this test counts rows.
     """
     area = str(uuid.uuid4())
     owner = f"auth0|areaproj-{uuid.uuid4()}"
@@ -1668,16 +1673,24 @@ async def test_list_projection_keeps_general_conversations_with_a_null_area_name
         await owner_conn.execute(
             sa.text(
                 "INSERT INTO conversations "
-                "(id, org_id, owner_user_id, title, scope_kind, area_id, updated_at) "
-                "VALUES (:id, :org, :sub, 'area scoped', 'area', CAST(:area AS uuid), now())"
+                "(id, org_id, owner_user_id, title, scope_kind, updated_at) "
+                "VALUES (:id, :org, :sub, 'area scoped', 'selection', now())"
             ),
-            {"id": area_scoped, "org": ORG_A, "sub": owner, "area": area},
+            {"id": area_scoped, "org": ORG_A, "sub": owner},
+        )
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO conversation_scope_entries "
+                "(conversation_id, org_id, owner_user_id, position, area_id, sensitivities) "
+                "VALUES (CAST(:c AS uuid), CAST(:org AS uuid), :sub, 0, CAST(:area AS uuid), NULL)"
+            ),
+            {"c": area_scoped, "org": ORG_A, "sub": owner, "area": area},
         )
         await owner_conn.execute(
             sa.text(
                 "INSERT INTO conversations "
-                "(id, org_id, owner_user_id, title, scope_kind, area_id, updated_at) "
-                "VALUES (:id, :org, :sub, 'general', 'general', NULL, "
+                "(id, org_id, owner_user_id, title, scope_kind, updated_at) "
+                "VALUES (:id, :org, :sub, 'general', 'general', "
                 "now() - interval '1 hour')"
             ),
             {"id": general, "org": ORG_A, "sub": owner},
@@ -1685,24 +1698,25 @@ async def test_list_projection_keeps_general_conversations_with_a_null_area_name
 
     async with app_conn.begin():
         await set_tenant_guc(app_conn, _claims(ORG_A, owner, PROJECT_A1))
-        rows = await PostgresConversationRepository(app_conn).list_own(project_id=None, limit=20)
+        rows = await PostgresConversationRepository(app_conn).list_own(
+            project_id=None, limit=20, readable=()
+        )
 
     by_id = {row.id: row for row in rows}
     assert set(by_id) == {area_scoped, general}, (
         f"an INNER JOIN would silently drop the General row instead of merely leaving its label "
         f"unset; both rows MUST be present. Got {sorted(by_id)!r}"
     )
-    assert by_id[area_scoped].scope_kind == "area"
-    assert by_id[area_scoped].area_id == area
-    assert by_id[area_scoped].area_name == f"Area {area[:8]}", (
-        f"the area row MUST resolve the real area name via the join; got "
-        f"{by_id[area_scoped].area_name!r}"
+    assert by_id[area_scoped].scope_kind == "selection"
+    (entry,) = by_id[area_scoped].scope_entries
+    assert (entry.area_id, entry.sensitivities) == (area, None), entry
+    assert entry.area_name == f"Area {area[:8]}", (
+        f"the entry MUST resolve the real area name via the join; got {entry.area_name!r}"
     )
     assert by_id[general].scope_kind == "general"
-    assert by_id[general].area_id is None
-    assert by_id[general].area_name is None, (
-        f"the General row MUST carry area_name=None, not a fabricated label; got "
-        f"{by_id[general].area_name!r}"
+    assert by_id[general].scope_entries == (), (
+        f"the General row MUST carry NO entry, not a fabricated one; got "
+        f"{by_id[general].scope_entries!r}"
     )
 
 
@@ -1711,12 +1725,15 @@ async def test_list_projection_area_name_follows_the_area_rename_without_backfil
 ) -> None:
     """spec §Scenario: renombrar un área se ve en la lectura siguiente, sin backfill.
 
-    Positive control that the name is resolved by the JOIN rather than copied
-    onto the conversation row at write time: an implementation that copies the
-    name at creation would pass the previous scenario identically and only fail
-    here, after the rename.
+    Positive control that each entry's name is resolved by the JOIN rather than
+    copied onto the conversation at write time: an implementation that copies
+    the name at creation would pass the previous scenario identically and only
+    fail here, after the rename. Two entries (consulta-multi-area-coleccion
+    2.10): the renamed one changes, the other keeps ``Marketing``, and neither
+    the conversation row nor its entries were written (``updated_at`` and the
+    entry rows are byte-identical before and after).
     """
-    area = str(uuid.uuid4())
+    tec, mkt = str(uuid.uuid4()), str(uuid.uuid4())
     owner = f"auth0|arearename-{uuid.uuid4()}"
     conversation_id = str(uuid.uuid4())
 
@@ -1727,23 +1744,65 @@ async def test_list_projection_area_name_follows_the_area_rename_without_backfil
         await owner_conn.execute(
             sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner}
         )
-        await owner_conn.execute(
-            sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, 'Tecnología')"),
-            {"id": area, "org": ORG_A},
-        )
+        for area_id, name in ((tec, "Tecnología"), (mkt, "Marketing")):
+            await owner_conn.execute(
+                sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+                {"id": area_id, "org": ORG_A, "n": name},
+            )
         await owner_conn.execute(
             sa.text(
                 "INSERT INTO conversations "
-                "(id, org_id, owner_user_id, title, scope_kind, area_id) "
-                "VALUES (:id, :org, :sub, 'renamed area probe', 'area', CAST(:area AS uuid))"
+                "(id, org_id, owner_user_id, title, scope_kind) "
+                "VALUES (:id, :org, :sub, 'renamed area probe', 'selection')"
             ),
-            {"id": conversation_id, "org": ORG_A, "sub": owner, "area": area},
+            {"id": conversation_id, "org": ORG_A, "sub": owner},
         )
+        for position, area_id, sensitivities in ((0, tec, None), (1, mkt, ["confidencial"])):
+            await owner_conn.execute(
+                sa.text(
+                    "INSERT INTO conversation_scope_entries "
+                    "(conversation_id, org_id, owner_user_id, position, area_id, sensitivities) "
+                    "VALUES (CAST(:c AS uuid), CAST(:org AS uuid), :sub, :pos, "
+                    "CAST(:area AS uuid), CAST(:sens AS text[]))"
+                ),
+                {
+                    "c": conversation_id,
+                    "org": ORG_A,
+                    "sub": owner,
+                    "pos": position,
+                    "area": area_id,
+                    "sens": sensitivities,
+                },
+            )
+
+    async def _row_state() -> tuple[object, ...]:
+        async with owner_conn.begin():
+            stamp = (
+                await owner_conn.execute(
+                    sa.text("SELECT updated_at FROM conversations WHERE id = CAST(:c AS uuid)"),
+                    {"c": conversation_id},
+                )
+            ).scalar_one()
+            entries = (
+                await owner_conn.execute(
+                    sa.text(
+                        "SELECT position, area_id::text, sensitivities "
+                        "FROM conversation_scope_entries WHERE conversation_id = CAST(:c AS uuid) "
+                        "ORDER BY position"
+                    ),
+                    {"c": conversation_id},
+                )
+            ).fetchall()
+        return (stamp, tuple(tuple(row) for row in entries))
 
     async with app_conn.begin():
         await set_tenant_guc(app_conn, _claims(ORG_A, owner, PROJECT_A1))
-        before = await PostgresConversationRepository(app_conn).list_own(project_id=None, limit=20)
-    assert {r.id: r.area_name for r in before}[conversation_id] == "Tecnología"
+        before = await PostgresConversationRepository(app_conn).list_own(
+            project_id=None, limit=20, readable=()
+        )
+    names_before = [e.area_name for e in {r.id: r for r in before}[conversation_id].scope_entries]
+    assert names_before == ["Tecnología", "Marketing"], names_before
+    state_before = await _row_state()
 
     async with owner_conn.begin():
         await owner_conn.execute(
@@ -1751,14 +1810,456 @@ async def test_list_projection_area_name_follows_the_area_rename_without_backfil
         )
         await owner_conn.execute(
             sa.text("UPDATE areas SET name = 'Tecnología y Datos' WHERE id = CAST(:id AS uuid)"),
-            {"id": area},
+            {"id": tec},
         )
 
     async with app_conn.begin():
         await set_tenant_guc(app_conn, _claims(ORG_A, owner, PROJECT_A1))
-        after = await PostgresConversationRepository(app_conn).list_own(project_id=None, limit=20)
+        after = await PostgresConversationRepository(app_conn).list_own(
+            project_id=None, limit=20, readable=()
+        )
 
-    assert {r.id: r.area_name for r in after}[conversation_id] == "Tecnología y Datos", (
+    names_after = [e.area_name for e in {r.id: r for r in after}[conversation_id].scope_entries]
+    assert names_after == ["Tecnología y Datos", "Marketing"], (
         "the SAME row MUST reflect the rename on the very next read — resolved via the "
-        "join, never backfilled onto conversations"
+        f"join, never backfilled onto conversations; got {names_after!r}"
     )
+    assert await _row_state() == state_before, (
+        "renaming an area MUST NOT write the conversation nor its entries"
+    )
+
+
+async def test_list_projection_resolves_entry_names_and_access_state_in_one_statement(
+    app_conn: AsyncConnection, owner_conn: AsyncConnection
+) -> None:
+    """spec §Scenario: el listado resuelve nombres y estado sin una consulta por fila.
+
+    Twenty conversations with selections of up to three entries, read through
+    the PORT with a statement recorder on the connection: exactly ONE statement
+    runs, whatever the number of rows or entries (T6, design D9). The rows are
+    also checked to carry their resolved entries and an ``access_state``, so a
+    single statement that dropped them would not pass either.
+    """
+    from sqlalchemy import event as sa_event
+
+    owner = f"auth0|one-statement-{uuid.uuid4()}"
+    areas = [str(uuid.uuid4()) for _ in range(3)]
+    async with owner_conn.begin():
+        await owner_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A}
+        )
+        for index, area_id in enumerate(areas):
+            await owner_conn.execute(
+                sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+                {"id": area_id, "org": ORG_A, "n": f"One statement {index}"},
+            )
+        for row in range(20):
+            conversation_id = str(uuid.uuid4())
+            await owner_conn.execute(
+                sa.text(
+                    "INSERT INTO conversations (id, org_id, owner_user_id, title, scope_kind) "
+                    "VALUES (:id, :org, :sub, :t, 'selection')"
+                ),
+                {"id": conversation_id, "org": ORG_A, "sub": owner, "t": f"row {row}"},
+            )
+            for position in range(row % 3 + 1):
+                await owner_conn.execute(
+                    sa.text(
+                        "INSERT INTO conversation_scope_entries "
+                        "(conversation_id, org_id, owner_user_id, position, area_id) "
+                        "VALUES (CAST(:c AS uuid), CAST(:org AS uuid), :sub, :pos, "
+                        "CAST(:area AS uuid))"
+                    ),
+                    {
+                        "c": conversation_id,
+                        "org": ORG_A,
+                        "sub": owner,
+                        "pos": position,
+                        "area": areas[position],
+                    },
+                )
+
+    statements: list[str] = []
+
+    def _record(*args: Any) -> None:
+        statements.append(str(args[2]))
+
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, owner, PROJECT_A1))
+        sync_engine = app_conn.sync_engine
+        sa_event.listen(sync_engine, "before_cursor_execute", _record)
+        try:
+            rows = await PostgresConversationRepository(app_conn).list_own(
+                project_id=None, limit=20, readable=()
+            )
+        finally:
+            sa_event.remove(sync_engine, "before_cursor_execute", _record)
+
+    assert len(rows) == 20, f"all twenty rows MUST come back; got {len(rows)}"
+    assert len(statements) == 1, (
+        f"the listing MUST be ONE statement however many rows and entries it resolves; "
+        f"executed {len(statements)}: {statements!r}"
+    )
+    assert sorted({len(r.scope_entries) for r in rows}) == [1, 2, 3], rows
+    assert all(e.area_name.startswith("One statement") for r in rows for e in r.scope_entries)
+    assert {r.access_state for r in rows} == {"ok"}, "no turn at all hides nothing"
+
+
+# ---------------------------------------------------------------------------
+# consulta-multi-area-coleccion 2.2 — `conversation_scope_entries` (design D7)
+# ---------------------------------------------------------------------------
+#
+# Spec: rls-multitenancy §rls-en-las-tablas-nuevas-de-la-seleccion-de-consulta and
+# conversation-persistence §la-seleccion-se-persiste-con-integridad-referencial-al-area.
+# The entries are written through the SHIPPED ``insert_conversation`` wherever
+# the test is about what the app role may do, and by raw SQL as the superuser
+# wherever the test is about what the CONSTRAINTS refuse — with the policies out
+# of the way, a refusal there cannot be misread as "RLS caught it".
+
+_ENTRIES_TABLE = "conversation_scope_entries"
+_ENTRIES_POLICY = "tenant_owner_isolation_conversation_scope_entries"
+_ENTRIES_AREA_FK = "conversation_scope_entries_area_id_org_id_fkey"
+
+
+@pytest.fixture(scope="module")
+async def scope_areas(owner_engine_url: str, tenancy: dict[str, str]) -> dict[str, str]:
+    """Two areas in org A and one in org B, seeded once for the entry tests."""
+    areas = {"a_tec": str(uuid.uuid4()), "a_mkt": str(uuid.uuid4()), "b_tec": str(uuid.uuid4())}
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        for key, org_id, name in (
+            ("a_tec", ORG_A, "Tecnología (entries)"),
+            ("a_mkt", ORG_A, "Marketing (entries)"),
+            ("b_tec", ORG_B, "Tecnología (entries)"),
+        ):
+            await conn.execute(
+                sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+                {"id": areas[key], "org": org_id, "n": name},
+            )
+    await engine.dispose()
+    return areas
+
+
+def _a_selection_conversation(
+    org_id: str, owner_user_id: str, title: str, entries: tuple[ScopeEntry, ...]
+) -> Conversation:
+    return Conversation(
+        id=ConversationId.generate(),
+        org_id=OrgId(org_id),
+        owner_user_id=owner_user_id,
+        title=title,
+        created_at=_A_STAMP,
+        updated_at=_A_STAMP,
+        scope=ConversationScope.selection(entries),
+    )
+
+
+async def _insert_selection_as(
+    app_conn: AsyncConnection,
+    org_id: str,
+    owner_user_id: str,
+    title: str,
+    entries: tuple[ScopeEntry, ...],
+) -> str:
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(org_id, owner_user_id, PROJECT_A1))
+        return await PostgresConversationRepository(app_conn).insert_conversation(
+            _a_selection_conversation(org_id, owner_user_id, title, entries)
+        )
+
+
+async def test_query_scope_selection_tables_have_rls_enabled_and_forced(
+    owner_conn: AsyncConnection,
+) -> None:
+    """Spec §Scenario: la tabla de selección tiene RLS habilitada y forzada.
+
+    Also pins the policy by NAME and by the two GUCs it reads through
+    ``NULLIF``: the behavioural tests below prove what it does, this one that it
+    is the two-axis owner policy the spec names and not some other policy that
+    happens to filter.
+    """
+    row = (
+        await owner_conn.execute(
+            sa.text(
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                "WHERE relname = :t AND relkind = 'r'"
+            ),
+            {"t": _ENTRIES_TABLE},
+        )
+    ).one()
+    assert (row[0], row[1]) == (True, True), f"{_ENTRIES_TABLE} RLS enabled/forced = {row!r}"
+
+    policy = (
+        await owner_conn.execute(
+            sa.text(
+                "SELECT cmd, qual, with_check FROM pg_policies "
+                "WHERE tablename = :t AND policyname = :p"
+            ),
+            {"t": _ENTRIES_TABLE, "p": _ENTRIES_POLICY},
+        )
+    ).one()
+    assert policy[0] == "ALL", f"the policy MUST be FOR ALL; got {policy[0]!r}"
+    for clause in (policy[1], policy[2]):
+        assert "app.current_org_id" in clause and "app.current_user_id" in clause, clause
+        assert clause.count("NULLIF") == 2, f"both axes MUST be NULLIF-guarded: {clause}"
+        assert "owner_user_id" in clause, f"the policy lost its owner axis: {clause}"
+
+
+async def test_selection_entries_are_isolated_by_owner_within_an_org(
+    app_conn: AsyncConnection, scope_areas: dict[str, str]
+) -> None:
+    """Spec §Scenario: otro dueño de la misma organización no ve las entradas.
+
+    SAME org, two owners, each writing a selection through the shipped adapter.
+    Each one then reads the table WITHOUT any WHERE and, separately, by the
+    other's EXACT conversation id. Drop the ``owner_user_id`` term of the
+    policy and both reads return the colleague's entries.
+    """
+    entries = (ScopeEntry(area_id=scope_areas["a_tec"], sensitivities=None),)
+    conv_a = await _insert_selection_as(app_conn, ORG_A, OWNER_A, "A's selection", entries)
+    conv_b = await _insert_selection_as(app_conn, ORG_A, OWNER_B, "B's selection", entries)
+
+    for me, mine, theirs in ((OWNER_A, conv_a, conv_b), (OWNER_B, conv_b, conv_a)):
+        async with app_conn.begin():
+            await set_tenant_guc(app_conn, _claims(ORG_A, me, PROJECT_A1))
+            visible = {
+                str(r[0])
+                for r in (
+                    await app_conn.execute(
+                        sa.text(f"SELECT conversation_id FROM {_ENTRIES_TABLE}")  # noqa: S608
+                    )
+                ).fetchall()
+            }
+            guessed = (
+                await app_conn.execute(
+                    sa.text(
+                        f"SELECT count(*) FROM {_ENTRIES_TABLE} "  # noqa: S608
+                        "WHERE conversation_id = CAST(:c AS uuid)"
+                    ),
+                    {"c": theirs},
+                )
+            ).scalar_one()
+        assert mine in visible, f"{me} cannot see the entries of their own conversation"
+        assert theirs not in visible, f"{me} read a colleague's selection entries: {visible!r}"
+        assert guessed == 0, f"{me} read a colleague's entries by guessing the conversation id"
+
+
+async def test_selection_entry_insert_with_a_foreign_owner_is_rejected(
+    app_conn: AsyncConnection, scope_areas: dict[str, str]
+) -> None:
+    """Spec §Scenario: un INSERT con un dueño ajeno es rechazado por el WITH CHECK.
+
+    The GUCs say owner A and the row claims owner B. ``WITH CHECK`` runs before
+    the foreign-key check, so the refusal MUST be the row-level-security one —
+    asserting only "it failed" would also pass on the FK.
+    """
+    conv_a = await _insert_selection_as(
+        app_conn,
+        ORG_A,
+        OWNER_A,
+        "A's own selection",
+        (ScopeEntry(area_id=scope_areas["a_tec"], sensitivities=None),),
+    )
+    with pytest.raises(sa_exc.DBAPIError) as excinfo:
+        async with app_conn.begin():
+            await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_A, PROJECT_A1))
+            await app_conn.execute(
+                sa.text(
+                    f"INSERT INTO {_ENTRIES_TABLE} "  # noqa: S608
+                    "(conversation_id, org_id, owner_user_id, position, area_id, sensitivities) "
+                    "VALUES (CAST(:c AS uuid), CAST(:o AS uuid), :u, 1, CAST(:a AS uuid), NULL)"
+                ),
+                {"c": conv_a, "o": ORG_A, "u": OWNER_B, "a": scope_areas["a_mkt"]},
+            )
+    assert "row-level security" in str(excinfo.value).lower(), (
+        f"expected the WITH CHECK refusal, got: {excinfo.value}"
+    )
+
+
+async def test_app_role_grant_on_scope_entries_has_no_update(owner_conn: AsyncConnection) -> None:
+    """Spec §Scenario: el rol de app no tiene UPDATE sobre la tabla de selección (P5)."""
+    privileges = {
+        privilege: (
+            await owner_conn.execute(
+                sa.text("SELECT has_table_privilege(:role, :t, :p)"),
+                {"role": "mobeats_app", "t": _ENTRIES_TABLE, "p": privilege},
+            )
+        ).scalar_one()
+        for privilege in ("SELECT", "INSERT", "DELETE", "UPDATE")
+    }
+    assert privileges == {"SELECT": True, "INSERT": True, "DELETE": True, "UPDATE": False}, (
+        f"the entries are immutable: SELECT/INSERT/DELETE and NO UPDATE; got {privileges!r}"
+    )
+
+
+async def test_the_app_role_cannot_update_a_scope_entry(
+    app_conn: AsyncConnection, owner_conn: AsyncConnection, scope_areas: dict[str, str]
+) -> None:
+    """Spec §Scenario: el rol de app no puede modificar una entrada.
+
+    Behavioural twin of the catalogue test above, run as the OWNER of the row
+    under their own GUCs — so the only thing that can refuse is the missing
+    privilege, and the row is re-read afterwards to prove nothing changed.
+    """
+    conv = await _insert_selection_as(
+        app_conn,
+        ORG_A,
+        OWNER_A,
+        "immutable selection",
+        (ScopeEntry(area_id=scope_areas["a_tec"], sensitivities=None),),
+    )
+    with pytest.raises(sa_exc.DBAPIError) as excinfo:
+        async with app_conn.begin():
+            await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_A, PROJECT_A1))
+            await app_conn.execute(
+                sa.text(
+                    f"UPDATE {_ENTRIES_TABLE} "  # noqa: S608
+                    "SET sensitivities = ARRAY['confidencial'] "
+                    "WHERE conversation_id = CAST(:c AS uuid)"
+                ),
+                {"c": conv},
+            )
+    assert "permission denied" in str(excinfo.value).lower(), (
+        f"expected a missing-privilege refusal, got: {excinfo.value}"
+    )
+    after = (
+        await owner_conn.execute(
+            sa.text(
+                f"SELECT position, sensitivities FROM {_ENTRIES_TABLE} "  # noqa: S608
+                "WHERE conversation_id = CAST(:c AS uuid)"
+            ),
+            {"c": conv},
+        )
+    ).fetchall()
+    assert [(r[0], r[1]) for r in after] == [(0, None)], f"the entry changed: {after!r}"
+
+
+async def test_query_scope_selection_tables_fail_closed_without_guc(
+    app_conn: AsyncConnection, scope_areas: dict[str, str]
+) -> None:
+    """Spec §Scenario: sin GUC, las tablas nuevas devuelven 0 filas.
+
+    Twice: with neither GUC set, then with both as the EMPTY string a pooled
+    connection reads back after COMMIT. Zero rows both times and NO exception —
+    an unguarded ``''::uuid`` would fail open toward a 500.
+    """
+    await _insert_selection_as(
+        app_conn,
+        ORG_A,
+        OWNER_A,
+        "seeded for the missing-GUC probe",
+        (ScopeEntry(area_id=scope_areas["a_tec"], sensitivities=None),),
+    )
+    count_sql = sa.text(f"SELECT count(*) FROM {_ENTRIES_TABLE}")  # noqa: S608
+    async with app_conn.begin():
+        missing = (await app_conn.execute(count_sql)).scalar_one()
+    async with app_conn.begin():
+        await app_conn.execute(sa.text("SELECT set_config('app.current_org_id', '', true)"))
+        await app_conn.execute(sa.text("SELECT set_config('app.current_user_id', '', true)"))
+        empty = (await app_conn.execute(count_sql)).scalar_one()
+    assert (missing, empty) == (0, 0), f"no-GUC={missing}, empty-GUC={empty}; expected 0 and 0"
+
+
+async def test_query_scope_selection_foreign_keys_are_composite_with_org_id(
+    owner_conn: AsyncConnection,
+) -> None:
+    """Spec §Scenario: ninguna FK nueva hacia una tabla de tenant es simple.
+
+    Every FK of the entry table to ``conversations``, ``areas`` or
+    ``collections`` carries ``org_id`` on BOTH sides, and both are ``NO ACTION``
+    (``confdeltype = 'a'``), never ``CASCADE``: a parent delete that skipped the
+    child must fail with 23503, and an area named by a selection must not be
+    deletable. The area FK is also pinned by NAME, because
+    ``area_deletion._CONVERSATION_FOREIGN_KEYS`` maps that exact name to
+    ``en_uso: conversaciones``.
+    """
+    rows = (
+        await owner_conn.execute(
+            sa.text(
+                """
+                SELECT con.conname, ref.relname, con.confdeltype::text,
+                       (SELECT array_agg(a.attname ORDER BY u.ord)
+                          FROM unnest(con.conkey) WITH ORDINALITY AS u(attnum, ord)
+                          JOIN pg_attribute a
+                            ON a.attrelid = con.conrelid AND a.attnum = u.attnum),
+                       (SELECT array_agg(a.attname ORDER BY u.ord)
+                          FROM unnest(con.confkey) WITH ORDINALITY AS u(attnum, ord)
+                          JOIN pg_attribute a
+                            ON a.attrelid = con.confrelid AND a.attnum = u.attnum)
+                FROM pg_constraint con
+                JOIN pg_class rel ON rel.oid = con.conrelid
+                JOIN pg_class ref ON ref.oid = con.confrelid
+                WHERE con.contype = 'f' AND rel.relname = :t
+                """
+            ),
+            {"t": _ENTRIES_TABLE},
+        )
+    ).fetchall()
+    by_target = {str(r[1]): r for r in rows}
+    assert set(by_target) == {"conversations", "areas"}, f"unexpected FK targets: {rows!r}"
+    for name, _target, deltype, local, remote in rows:
+        assert "org_id" in local and "org_id" in remote, (
+            f"{name} is not composite: {local} -> {remote}"
+        )
+        assert deltype == "a", f"{name} MUST be NO ACTION, got confdeltype={deltype!r}"
+    assert list(by_target["conversations"][3]) == ["conversation_id", "org_id", "owner_user_id"]
+    assert by_target["areas"][0] == _ENTRIES_AREA_FK, (
+        f"the area FK MUST be named {_ENTRIES_AREA_FK}; got {by_target['areas'][0]!r}"
+    )
+    assert list(by_target["areas"][3]) == ["area_id", "org_id"]
+
+
+async def test_selection_entries_reject_a_repeated_area_and_an_illegal_sensitivity_array(
+    owner_conn: AsyncConnection, scope_areas: dict[str, str]
+) -> None:
+    """Spec §Scenario: la base rechaza la misma área dos veces y un arreglo vacío o desconocido.
+
+    As the superuser, so only the constraints are left to refuse. Each attempt
+    runs in its own transaction and its SQLSTATE is asserted: ``23505`` for the
+    repeated area (``PRIMARY KEY (conversation_id, area_id)``), ``23514`` for
+    ``'{}'`` and for ``'{secreto}'`` (the shape CHECK). A bare "it raised"
+    would also pass on an unrelated FK error.
+    """
+    conversation_id = str(uuid.uuid4())
+    async with owner_conn.begin():
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO conversations (id, org_id, owner_user_id, title, scope_kind) "
+                "VALUES (:id, :org, :u, 'constraint probe', 'selection')"
+            ),
+            {"id": conversation_id, "org": ORG_A, "u": OWNER_A},
+        )
+        await owner_conn.execute(
+            sa.text(
+                f"INSERT INTO {_ENTRIES_TABLE} "  # noqa: S608
+                "(conversation_id, org_id, owner_user_id, position, area_id, sensitivities) "
+                "VALUES (:c, :o, :u, 0, :a, NULL)"
+            ),
+            {"c": conversation_id, "o": ORG_A, "u": OWNER_A, "a": scope_areas["a_tec"]},
+        )
+
+    attempts = (
+        ("repeated area", scope_areas["a_tec"], None, "23505"),
+        ("empty array", scope_areas["a_mkt"], [], "23514"),
+        ("unknown literal", scope_areas["a_mkt"], ["secreto"], "23514"),
+    )
+    for label, area_id, sensitivities, sqlstate in attempts:
+        with pytest.raises(sa_exc.DBAPIError) as excinfo:
+            async with owner_conn.begin():
+                await owner_conn.execute(
+                    sa.text(
+                        f"INSERT INTO {_ENTRIES_TABLE} "  # noqa: S608
+                        "(conversation_id, org_id, owner_user_id, position, area_id, "
+                        "sensitivities) VALUES (:c, :o, :u, 1, :a, CAST(:s AS text[]))"
+                    ),
+                    {
+                        "c": conversation_id,
+                        "o": ORG_A,
+                        "u": OWNER_A,
+                        "a": area_id,
+                        "s": sensitivities,
+                    },
+                )
+        assert getattr(excinfo.value.orig, "sqlstate", None) == sqlstate, (
+            f"{label}: expected SQLSTATE {sqlstate}, got {excinfo.value}"
+        )

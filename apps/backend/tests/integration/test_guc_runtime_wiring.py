@@ -968,13 +968,12 @@ async def test_user_sub_guc_does_not_leak_across_pooled_connections(
         )
         await conn.execute(
             sa.text(
-                "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
-                "VALUES (:id, :org, :proj, :sub, :title)"
+                "INSERT INTO conversations (id, org_id, owner_user_id, title) "
+                "VALUES (:id, :org, :sub, :title)"
             ),
             {
                 "id": conversation_id,
                 "org": org_id,
-                "proj": project_id,
                 "sub": owner_user_id,
                 "title": "leak probe",
             },

@@ -65,20 +65,20 @@ _IDENTITY_STATEMENTS = (
     "_FIND_OWN_FOR_SHARE_SQL",
 )
 
-#: Where ``collection_id`` legitimately survives. The two INSERTs WRITE the
-#: membership column; ``_FIND_OWN_FOR_SHARE_SQL`` PROJECTS it so the copy lands
-#: where the source row lives (fidelity, not authorization — see PR5). Removing
-#: it from any of these would not be "finishing the axis move", it would be a
-#: different (and wrong) change.
-#:
-#: ``_FIND_OWN_FOR_SHARE_SQL`` is in BOTH this list and the identity one, and
-#: that is the point: its WHERE clause must not name the column while its
-#: SELECT list must.
-_MEMBERSHIP_STATEMENTS = (
+#: The statements that USED to keep ``collection_id`` (they wrote it, or
+#: projected it so a shared copy landed where its source lived). The column was
+#: DROPPED by ``a6b7c8d9e0f1`` (consulta-multi-area-coleccion, design D7), so the
+#: assertion over them flipped from presence to absence: a statement still
+#: naming it would fail at runtime, and only against a real database.
+_FORMER_MEMBERSHIP_STATEMENTS = (
     "_INSERT_CONVERSATION_SQL",
     "_INSERT_SHARED_CONVERSATION_SQL",
     "_FIND_OWN_FOR_SHARE_SQL",
 )
+
+#: ``collection_id`` as a WHOLE identifier: ``source_collection_ids`` (the
+#: per-turn provenance, D5) contains the substring and is a different column.
+_COLLECTION_ID_COLUMN = re.compile(r"\bcollection_id\b")
 
 #: Statements from which the column is RETIRED, asserted by absence (A3.4).
 #: ``_LIST_CONVERSATIONS_SQL`` moved here from ``_MEMBERSHIP_STATEMENTS``: its
@@ -159,12 +159,11 @@ def test_delete_gate_and_parent_delete_share_the_same_identity_predicate() -> No
 
 
 def test_no_identity_predicate_names_the_collection_axis() -> None:
-    """The seven identity predicates identify by ``id``; the three membership ones keep the column.
+    """The seven identity predicates identify by ``id``; no statement names the dropped column.
 
-    Both directions are asserted on purpose. The first alone would also pass for
-    a module that dropped ``collection_id`` everywhere — including from the two
-    INSERTs that populate it and from the listing filter — which is a different
-    and wrong change, and one no behavioural test in the delete path would see.
+    The second half used to be the opposite — the three membership statements
+    MUST keep ``collection_id`` — and flipped with ``a6b7c8d9e0f1``, which drops
+    the column: what was "a different and wrong change" became the migration.
     """
     for name in _IDENTITY_STATEMENTS:
         clause = _first_where_clause(name)
@@ -181,16 +180,20 @@ def test_no_identity_predicate_names_the_collection_axis() -> None:
             f"{name} MUST still identify exactly one row by its id; got {clause!r}"
         )
 
-    for name in _MEMBERSHIP_STATEMENTS:
-        assert "collection_id" in _sql(name), (
-            f"{name} MUST keep collection_id: it WRITES the membership column, or PROJECTS "
-            f"it so a shared copy lands where its source row lives. Removing it there is not "
-            f"part of the identity-axis move."
+    for name in _FORMER_MEMBERSHIP_STATEMENTS:
+        assert not _COLLECTION_ID_COLUMN.search(_sql(name)), (
+            f"{name} MUST NOT name conversations.collection_id: a6b7c8d9e0f1 dropped it, and a "
+            f"statement that still binds it fails only against a real database. Got: "
+            f"{_sql(name)!r}"
         )
 
     for name in _RETIRED_COLLECTION_STATEMENTS:
         statement = _sql(name)
-        assert "collection_id" not in statement, (
+        # Word-bounded since consulta-multi-area-coleccion 2.10: the listing now
+        # reads `source_collection_ids` (the per-turn provenance its
+        # access_state count needs, D9), which contains the substring and is a
+        # different column. `_COLLECTION_ID_COLUMN` exists for exactly this.
+        assert not _COLLECTION_ID_COLUMN.search(statement), (
             f"{name} MUST NOT name collection_id at all (A3.4): the filter is RETIRED, not "
             f"defaulted to NULL. A predicate left in place with NULL bound is always true, so "
             f"no behavioural test can see it and the inert axis comes back by copy-paste. "
@@ -239,10 +242,22 @@ def test_the_share_source_read_projects_the_whole_declared_scope_of_the_row() ->
     are integration tests that SELF-SKIP without Docker: without this assertion,
     dropping ``scope_kind`` from the projection leaves the suite green on any
     machine with no daemon.
+
+    Since ``a6b7c8d9e0f1`` the declared scope is ``scope_kind`` on the row plus
+    its ``conversation_scope_entries``: the row read projects the kind, and the
+    entries come from ``_LIST_SCOPE_ENTRIES_SQL`` — area AND folders, in
+    ``position`` order — so the copy reproduces both verbatim.
     """
     projection = _sql("_FIND_OWN_FOR_SHARE_SQL").split(" FROM ")[0]
-    for column in ("id", "title", "collection_id", "scope_kind", "area_id"):
+    for column in ("id", "title", "scope_kind"):
         assert column in projection, (
             f"the share source read MUST project the row's whole declared scope so the copy "
             f"can reproduce it verbatim; {column!r} is missing from {projection!r}"
         )
+    entries = _sql("_LIST_SCOPE_ENTRIES_SQL")
+    entries_projection = entries.split(" FROM ")[0]
+    for column in ("area_id", "sensitivities", "area_name"):
+        assert column in entries_projection, (
+            f"the entry read MUST project {column!r}; got {entries_projection!r}"
+        )
+    assert "ORDER BY position" in entries, f"the entries MUST come back in order: {entries!r}"

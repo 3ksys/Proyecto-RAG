@@ -39,6 +39,7 @@ function longAnswer(label: string): string {
 
 const TURNS = Array.from({ length: 5 }, (_, index) => ({
   id: `turn-${index + 1}`,
+  hidden: false as const,
   turn_index: index,
   question: `Pregunta larga numero ${index + 1}`,
   answer: longAnswer(`Respuesta previa ${index + 1}`),
@@ -178,8 +179,8 @@ test.describe("chat single scroller", () => {
           message_count: TURNS.length,
           project_id: null,
           scope_kind: "general",
-          area_id: null,
-          area_name: null,
+          scope_entries: [],
+          access_state: "ok",
         },
       ],
       title: "Conversación larga",

@@ -35,6 +35,28 @@ _GROUNDING_SYSTEM_PROMPT = (
 )
 
 
+def turn_provenance(
+    chunks: list[RetrievedChunk], authorized: tuple[str, ...] | list[str]
+) -> tuple[str, ...]:
+    """The collections a turn's citations come from: sorted, unique (design D5).
+
+    Every chunk handed to the model is cited in ``sources``, so the provenance is
+    the set of their ``collection_id``. No citations -> ``()``, which the read
+    side shows to every reader (a turn that cites nothing exposes nothing).
+
+    A cited chunk with an EMPTY ``collection_id`` (a legacy lexical document
+    indexed before the field) makes the turn record the WHOLE ``authorized``
+    set: the chunk necessarily came from there, so it is a safe superset. The
+    known collections alone would NOT be safe -- they would show the turn to a
+    reader who can see those but not the folder the unknown chunk came from.
+    """
+    if not chunks:
+        return ()
+    if any(not chunk.collection_id for chunk in chunks):
+        return tuple(sorted(set(authorized)))
+    return tuple(sorted({chunk.collection_id for chunk in chunks}))
+
+
 def make_generator(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any]]]:
     """Return an async RAG node that generates a grounded answer.
 
@@ -73,7 +95,13 @@ def make_generator(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any
 
             sources = [{"source_url": c.source_url, "chunk_index": c.chunk_index} for c in chunks]
 
-            partial: dict[str, Any] = {"answer": answer, "sources": sources}
+            # SEPARATE from `sources` on purpose (D5): `sources` reaches the client
+            # verbatim, and a collection id there would ship what D7 keeps server-side.
+            partial: dict[str, Any] = {
+                "answer": answer,
+                "sources": sources,
+                "source_collection_ids": turn_provenance(chunks, state.get("collection_ids", ())),
+            }
             if result.input_tokens is not None:
                 partial["usage"] = {
                     "model": result.model,

@@ -35,6 +35,8 @@ export interface ScopeCard {
   href: string;
   /** "Tu área" on exactly the subject's own área card, otherwise absent. */
   badge?: string;
+  /** Activation, before the navigation (the home starts a new query draft here). */
+  onActivate?: () => void;
 }
 
 interface ScopeCardListProps {
@@ -52,6 +54,7 @@ export function ScopeCardList({ cards }: ScopeCardListProps) {
             label={card.label}
             description={card.description}
             href={card.href}
+            onClick={card.onActivate}
             icon={<Search className="h-6 w-6" aria-hidden="true" />}
             className="col-span-full"
           />
@@ -61,6 +64,7 @@ export function ScopeCardList({ cards }: ScopeCardListProps) {
             variant="area"
             label={card.label}
             href={card.href}
+            onClick={card.onActivate}
             badge={card.badge}
           />
         )

@@ -61,8 +61,8 @@ const C2_MOST_RECENT: Conversation = {
   message_count: 4,
   project_id: null,
   scope_kind: "general",
-  area_id: null,
-  area_name: null,
+  scope_entries: [],
+  access_state: "ok",
 };
 
 describe("useLatestConversation", () => {
@@ -107,8 +107,8 @@ describe("useLatestConversation", () => {
       message_count: 2,
       project_id: null,
       scope_kind: "general",
-      area_id: null,
-      area_name: null,
+      scope_entries: [],
+      access_state: "ok",
     };
     const { apiClient } = await import("@/lib/api/client");
     vi.mocked(apiClient).mockResolvedValueOnce({ conversations: [generalMode] });

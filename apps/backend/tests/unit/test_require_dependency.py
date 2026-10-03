@@ -16,6 +16,7 @@ import uuid
 from typing import Annotated, Any, get_origin
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from fastapi import Depends, FastAPI, Query
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
@@ -1731,7 +1732,7 @@ def _make_scope_app(
         return {
             "sub": authorized.claims.sub,
             "scope_kind": authorized.scope.kind,
-            "area_id": authorized.scope.area_id,
+            "area_ids": list(authorized.scope.area_ids),
             "collection_ids": list(authorized.collection_ids),
             "is_admin": authorized.profile.is_admin,
             "platform_permissions": list(authorized.profile.platform_permissions),
@@ -1743,22 +1744,41 @@ def _make_scope_app(
     return test_app, mock_rbac
 
 
-def test_require_scope_authorizes_a_declared_area_scope() -> None:
-    """El scope declarado en el body llega a `authorize_scope` tal cual."""
-    from mobeats_kb.domain.value_objects.scope import ConversationScope
+_SCOPE_AREA_B = str(uuid.uuid4())
+
+
+def test_require_scope_authorizes_a_declared_selection() -> None:
+    """The selection declared in the body reaches `authorize_scope` as is, in order.
+
+    consulta-multi-area-coleccion D2: `scope_kind: "selection"` plus `entries`,
+    a whole area (`sensitivities: null`) and an explicit folder subset.
+    """
+    from mobeats_kb.domain.value_objects.access import Sensitivity
+    from mobeats_kb.domain.value_objects.scope import ConversationScope, ScopeEntry
 
     app, rbac = _make_scope_app(authorize_scope_return=("col-1", "col-2"))
     with TestClient(app) as client:
         response = client.post(
             "/scoped",
-            json={"scope_kind": "area", "area_id": _SCOPE_AREA},
+            json={
+                "scope_kind": "selection",
+                "entries": [
+                    {"area_id": _SCOPE_AREA, "sensitivities": None},
+                    {"area_id": _SCOPE_AREA_B, "sensitivities": ["confidencial"]},
+                ],
+            },
             headers=_BEARER,
         )
 
     assert response.status_code == 200, response.text
-    assert response.json()["scope_kind"] == "area"
-    assert response.json()["area_id"] == _SCOPE_AREA
-    assert rbac.authorize_scope.call_args.kwargs["scope"] == ConversationScope.area(_SCOPE_AREA)
+    assert response.json()["scope_kind"] == "selection"
+    assert response.json()["area_ids"] == [_SCOPE_AREA, _SCOPE_AREA_B]
+    assert rbac.authorize_scope.call_args.kwargs["scope"] == ConversationScope.selection(
+        (
+            ScopeEntry(area_id=_SCOPE_AREA, sensitivities=None),
+            ScopeEntry(area_id=_SCOPE_AREA_B, sensitivities=frozenset({Sensitivity.CONFIDENCIAL})),
+        )
+    )
 
 
 def test_require_scope_hands_the_authorized_set_to_the_handler() -> None:
@@ -1823,15 +1843,97 @@ def test_require_scope_rejects_an_unknown_discriminator_with_403_not_500() -> No
     rbac.authorize_scope.assert_not_called()
 
 
-def test_require_scope_rejects_an_area_scope_that_names_no_area() -> None:
-    """La otra forma ilegal del CHECK de la base, rechazada en el borde.
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({"scope_kind": "area", "area_id": _SCOPE_AREA}, id="legacy-area-kind"),
+        pytest.param({"scope_kind": "selection"}, id="selection-without-entries"),
+        pytest.param({"scope_kind": "selection", "entries": []}, id="empty-selection"),
+        pytest.param(
+            {"scope_kind": "general", "entries": [{"area_id": _SCOPE_AREA, "sensitivities": None}]},
+            id="general-with-entries",
+        ),
+        pytest.param(
+            {"scope_kind": "selection", "entries": [{"area_id": _SCOPE_AREA, "sensitivities": []}]},
+            id="entry-without-folders",
+        ),
+        pytest.param(
+            {
+                "scope_kind": "selection",
+                "entries": [{"area_id": _SCOPE_AREA, "sensitivities": ["secreto"]}],
+            },
+            id="unknown-sensitivity",
+        ),
+        pytest.param(
+            {
+                "scope_kind": "selection",
+                "entries": [
+                    {"area_id": _SCOPE_AREA, "sensitivities": None},
+                    {"area_id": _SCOPE_AREA, "sensitivities": ["confidencial"]},
+                ],
+            },
+            id="repeated-area",
+        ),
+        pytest.param(
+            {
+                "scope_kind": "selection",
+                "entries": [{"area_id": f"a-{i}", "sensitivities": None} for i in range(101)],
+            },
+            id="101-entries",
+        ),
+        pytest.param({"scope_kind": "selection", "entries": "nope"}, id="entries-not-a-list"),
+    ],
+)
+def test_require_scope_rejects_an_illegal_scope_shape_with_403(body: dict[str, Any]) -> None:
+    """Every illegal shape is a 403 in the dependency, never a 422 nor a 500.
 
-    Sin esta mitad llegaria al motor y saldria como un 500 de constraint en vez
-    de un rechazo.
+    query-scope-selection §el-alcance-es-general-o-una-seleccion-de-entradas-por-area,
+    and `scope_kind: "area"` is no longer legal (D2). `authorize_scope` is never
+    reached: the shape is refused before any authorization decision.
     """
     app, rbac = _make_scope_app()
     with TestClient(app) as client:
-        response = client.post("/scoped", json={"scope_kind": "area"}, headers=_BEARER)
+        response = client.post("/scoped", json=body, headers=_BEARER)
+
+    assert response.status_code == 403, response.text
+    assert response.headers["content-type"].startswith("application/problem+json")
+    rbac.authorize_scope.assert_not_called()
+
+
+def test_require_scope_on_a_follow_up_ignores_a_legal_body_selection() -> None:
+    """P5: with `conversation_id`, a LEGAL body scope is neither authorized nor used.
+
+    The dependency authorizes the innocuous General instead (design D3, step 0):
+    a body naming an area the caller has no grant on MUST NOT reject the
+    follow-up, and the persisted scope is re-authorized later, at step 4c.
+    """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+
+    app, rbac = _make_scope_app()
+    with TestClient(app) as client:
+        response = client.post(
+            "/scoped",
+            json={
+                "conversation_id": str(uuid.uuid4()),
+                "scope_kind": "selection",
+                "entries": [{"area_id": _SCOPE_AREA, "sensitivities": None}],
+            },
+            headers=_BEARER,
+        )
+
+    assert response.status_code == 200, response.text
+    assert rbac.authorize_scope.call_args.kwargs["scope"] == ConversationScope.general()
+
+
+def test_require_scope_on_a_follow_up_still_rejects_an_illegal_shape() -> None:
+    """The parse runs before knowing whether the scope will be used: still 403."""
+    app, rbac = _make_scope_app()
+    with TestClient(app) as client:
+        response = client.post(
+            "/scoped",
+            json={"conversation_id": str(uuid.uuid4()), "scope_kind": "area", "area_id": "x"},
+            headers=_BEARER,
+        )
 
     assert response.status_code == 403, response.text
     rbac.authorize_scope.assert_not_called()
@@ -1887,7 +1989,10 @@ def test_require_scope_propagates_the_services_refusal() -> None:
     with TestClient(app) as client:
         response = client.post(
             "/scoped",
-            json={"scope_kind": "area", "area_id": _SCOPE_AREA},
+            json={
+                "scope_kind": "selection",
+                "entries": [{"area_id": _SCOPE_AREA, "sensitivities": None}],
+            },
             headers=_BEARER,
         )
 

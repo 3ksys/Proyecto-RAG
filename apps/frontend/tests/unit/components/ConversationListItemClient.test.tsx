@@ -150,7 +150,8 @@ describe("ConversationListItemClient", () => {
         isSelected={false}
         projectId={null}
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />);
 
     expect(screen.getByRole("link", { name: "Una conversacion" })).toBeInTheDocument();
@@ -169,7 +170,8 @@ describe("ConversationListItemClient", () => {
         isSelected={false}
         projectId={null}
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -188,7 +190,8 @@ describe("ConversationListItemClient", () => {
         isSelected={false}
         projectId={null}
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -208,7 +211,8 @@ describe("ConversationListItemClient", () => {
         isSelected={false}
         projectId={null}
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />
         <button type="button">outside</button>
       </div>
@@ -229,7 +233,8 @@ describe("ConversationListItemClient", () => {
         isSelected={false}
         projectId={null}
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -243,6 +248,31 @@ describe("ConversationListItemClient", () => {
     );
   });
 
+  // Scenario: renombrar una bloqueada edita el título, no la marca (Q3). The marker
+  // is presentation only: the rename field starts from the ORIGINAL title.
+  it("test_renaming_a_blocked_conversation_prefills_the_original_title", async () => {
+    const user = userEvent.setup();
+    render(<ConversationListItemClient
+        id="c-blocked"
+        title="Contrato Arcor 2025"
+        isSelected={false}
+        projectId={null}
+        scopeKind="general"
+        scopeEntries={[]}
+        accessState="blocked"
+      />);
+
+    // Positive half: the row does show the marker before renaming.
+    expect(screen.getByText(/Contrato Arcor 2025 \(Conversación no disponible\)/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /más opciones/i }));
+    await user.click(screen.getByRole("menuitem", { name: /renombrar/i }));
+
+    expect(screen.getByTestId("inline-rename-field-initial-title").textContent).toBe(
+      "Contrato Arcor 2025"
+    );
+  });
+
   it("test_committing_a_rename_shows_the_new_title_and_restores_the_default_row", async () => {
     const user = userEvent.setup();
     render(<ConversationListItemClient
@@ -251,7 +281,8 @@ describe("ConversationListItemClient", () => {
         isSelected={false}
         projectId={null}
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -270,7 +301,8 @@ describe("ConversationListItemClient", () => {
         isSelected={false}
         projectId={null}
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -289,7 +321,8 @@ describe("ConversationListItemClient", () => {
         isSelected
         projectId={null}
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -309,7 +342,8 @@ describe("ConversationListItemClient", () => {
         isSelected={false}
         projectId={null}
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -328,7 +362,8 @@ describe("ConversationListItemClient", () => {
         isSelected={false}
         projectId={null}
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -356,7 +391,8 @@ describe("ConversationListItemClient", () => {
           isSelected={false}
           projectId={null}
           scopeKind="general"
-          areaName={null}
+          scopeEntries={[]}
+          accessState="ok"
         />
         <ConversationListItemClient
           id="c-2"
@@ -364,7 +400,8 @@ describe("ConversationListItemClient", () => {
           isSelected={false}
           projectId={null}
           scopeKind="general"
-          areaName={null}
+          scopeEntries={[]}
+          accessState="ok"
         />
         <ConversationListItemClient
           id="c-3"
@@ -372,7 +409,8 @@ describe("ConversationListItemClient", () => {
           isSelected={false}
           projectId={null}
           scopeKind="general"
-          areaName={null}
+          scopeEntries={[]}
+          accessState="ok"
         />
       </>,
     );
@@ -398,7 +436,8 @@ describe("ConversationListItemClient", () => {
         isSelected={false}
         projectId={null}
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -417,7 +456,8 @@ describe("ConversationListItemClient", () => {
         isSelected={false}
         projectId={null}
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -436,7 +476,8 @@ describe("ConversationListItemClient", () => {
         isSelected={false}
         projectId={null}
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -462,7 +503,8 @@ describe("ConversationListItemClient — UC-P3, remove from project", () => {
         isSelected={false}
         projectId="pp-9"
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />
     );
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -478,7 +520,8 @@ describe("ConversationListItemClient — UC-P3, remove from project", () => {
         isSelected={false}
         projectId={null}
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />
     );
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
@@ -501,7 +544,8 @@ describe("ConversationListItemClient — UC-P3, remove from project", () => {
         isSelected={false}
         projectId="pp-9"
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />
     );
 
@@ -526,7 +570,8 @@ describe("ConversationListItemClient — UC-P3, remove from project", () => {
         isSelected={false}
         projectId="pp-9"
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />
     );
 
@@ -545,7 +590,8 @@ describe("ConversationListItemClient — UC-P3, remove from project", () => {
         isSelected={false}
         projectId="pp-9"
         scopeKind="general"
-        areaName={null}
+        scopeEntries={[]}
+        accessState="ok"
       />
     );
 

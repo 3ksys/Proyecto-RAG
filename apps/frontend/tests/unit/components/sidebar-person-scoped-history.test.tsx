@@ -76,9 +76,9 @@ const AREA_A_CONVERSATION: Conversation = {
   updated_at: "2026-08-22T10:00:00Z",
   message_count: 2,
   project_id: null,
-  scope_kind: "area",
-  area_id: "area-comercial",
-  area_name: "Comercial",
+  scope_kind: "selection",
+  scope_entries: [{ area_id: "area-comercial", area_name: "Comercial", sensitivities: null }],
+  access_state: "ok",
 };
 const AREA_B_CONVERSATION: Conversation = {
   id: "c-area-b",
@@ -86,9 +86,9 @@ const AREA_B_CONVERSATION: Conversation = {
   updated_at: "2026-08-21T10:00:00Z",
   message_count: 1,
   project_id: null,
-  scope_kind: "area",
-  area_id: "area-legal",
-  area_name: "Legal",
+  scope_kind: "selection",
+  scope_entries: [{ area_id: "area-legal", area_name: "Legal", sensitivities: null }],
+  access_state: "ok",
 };
 const GENERAL_CONVERSATION: Conversation = {
   id: "c-general",
@@ -97,8 +97,8 @@ const GENERAL_CONVERSATION: Conversation = {
   message_count: 4,
   project_id: null,
   scope_kind: "general",
-  area_id: null,
-  area_name: null,
+  scope_entries: [],
+  access_state: "ok",
 };
 /**
  * A conversation the owner GROUPED into a personal project. `project_id` is a
@@ -118,8 +118,8 @@ const GROUPED_CONVERSATION: Conversation = {
   message_count: 3,
   project_id: "pp-1",
   scope_kind: "general",
-  area_id: null,
-  area_name: null,
+  scope_entries: [],
+  access_state: "ok",
 };
 
 const QUERY_RESPONSE: QueryResponse = {
@@ -130,6 +130,7 @@ const QUERY_RESPONSE: QueryResponse = {
   usage: null,
   conversation_id: "c-new",
   message_id: "msg-new",
+  scope_notice: null,
 };
 
 /** The server's current history. Mutated by the `/query` stub, like the real one. */
@@ -339,8 +340,8 @@ describe("sidebar person-scoped history", () => {
         message_count: 1,
         project_id: null,
         scope_kind: "general",
-        area_id: null,
-        area_name: null,
+        scope_entries: [],
+        access_state: "ok",
       },
       ...serverHistory,
     ];
@@ -377,8 +378,8 @@ describe("sidebar person-scoped history", () => {
         message_count: 1,
         project_id: null,
         scope_kind: "general",
-        area_id: null,
-        area_name: null,
+        scope_entries: [],
+        access_state: "ok",
       },
     ];
 
@@ -395,6 +396,35 @@ describe("sidebar person-scoped history", () => {
     );
   });
 
+  // Scenario (frontend-app-shell): una conversación bloqueada sigue en CONSULTAS con la
+  // marca — listed, with its ORIGINAL title plus the client-side marker, its menu kept.
+  it("test_sidebar_lists_a_blocked_conversation_with_the_unavailable_marker", async () => {
+    serverHistory = [
+      { ...AREA_A_CONVERSATION, title: "Contrato Arcor 2025", access_state: "blocked" },
+      { ...GENERAL_CONVERSATION, access_state: "partial" },
+    ];
+
+    render(
+      <Harness queryClient={makeQueryClient()}>
+        <AppSidebarClient />
+      </Harness>
+    );
+
+    const blocked = await screen.findByRole(
+      "link",
+      { name: "Contrato Arcor 2025 (Conversación no disponible)" },
+      ASYNC_TIMEOUT
+    );
+    expect(blocked).toHaveAttribute("href", `/chat/${AREA_A_CONVERSATION.id}`);
+    // The partial row carries no marker.
+    expect(screen.getByRole("link", { name: GENERAL_CONVERSATION.title })).toBeInTheDocument();
+    expect(screen.getAllByText(/Conversación no disponible/)).toHaveLength(1);
+    // The row's actions menu is kept.
+    expect(
+      screen.getByRole("button", { name: /más opciones.*Contrato Arcor 2025/i })
+    ).toBeInTheDocument();
+  });
+
   it("test_sidebar_history_does_not_fetch_per_row", async () => {
     serverHistory = Array.from({ length: 20 }, (_, index) => ({
       id: `c-${index}`,
@@ -403,8 +433,8 @@ describe("sidebar person-scoped history", () => {
       message_count: 1,
       project_id: null,
       scope_kind: "general",
-      area_id: null,
-      area_name: null,
+      scope_entries: [],
+      access_state: "ok",
     }));
 
     render(
@@ -425,30 +455,54 @@ describe("sidebar person-scoped history", () => {
   // a screen that requests nothing satisfies "no request per row" trivially, including
   // one that renders no label at all. Twenty rows with DISTINCT areas (and General rows
   // between them), so a label taken from any shared source shows up as a mismatch.
+  //
+  // consulta-multi-area-coleccion: the rows now mix the four label shapes of P7 —
+  // General, one whole area, explicit folders, several entries — each with its OWN
+  // names, and the expected label is spelled out per shape rather than recomputed
+  // with the production function (which would make the assertion circular).
   it("test_sidebar_history_labels_every_row_from_its_own_payload", async () => {
-    serverHistory = Array.from({ length: 20 }, (_, index) =>
-      index % 4 === 0
-        ? {
-            id: `c-${index}`,
-            title: `Conversacion ${index}`,
-            updated_at: "2026-08-22T10:00:00Z",
-            message_count: 1,
-            project_id: null,
-            scope_kind: "general" as const,
-            area_id: null,
-            area_name: null,
-          }
-        : {
-            id: `c-${index}`,
-            title: `Conversacion ${index}`,
-            updated_at: "2026-08-22T10:00:00Z",
-            message_count: 1,
-            project_id: null,
-            scope_kind: "area" as const,
-            area_id: `area-${index}`,
-            area_name: `Area numero ${index}`,
-          }
-    );
+    const expected: Record<string, string> = {};
+    serverHistory = Array.from({ length: 20 }, (_, index): Conversation => {
+      const base = {
+        id: `c-${index}`,
+        title: `Conversacion ${index}`,
+        updated_at: "2026-08-22T10:00:00Z",
+        message_count: 1,
+        project_id: null,
+        access_state: "ok" as const,
+      };
+      switch (index % 4) {
+        case 0:
+          expected[base.id] = "Todas";
+          return { ...base, scope_kind: "general", scope_entries: [] };
+        case 1:
+          expected[base.id] = `Area numero ${index}`;
+          return {
+            ...base,
+            scope_kind: "selection",
+            scope_entries: [{ area_id: `area-${index}`, area_name: `Area numero ${index}`, sensitivities: null }],
+          };
+        case 2:
+          expected[base.id] = `Area numero ${index} · Restringido`;
+          return {
+            ...base,
+            scope_kind: "selection",
+            scope_entries: [
+              { area_id: `area-${index}`, area_name: `Area numero ${index}`, sensitivities: ["restringido"] },
+            ],
+          };
+        default:
+          expected[base.id] = `Area numero ${index} + 1`;
+          return {
+            ...base,
+            scope_kind: "selection",
+            scope_entries: [
+              { area_id: `area-${index}`, area_name: `Area numero ${index}`, sensitivities: null },
+              { area_id: "area-otra", area_name: "Otra", sensitivities: ["confidencial"] },
+            ],
+          };
+      }
+    });
 
     render(
       <Harness queryClient={makeQueryClient()}>
@@ -462,7 +516,7 @@ describe("sidebar person-scoped history", () => {
       const label = link.parentElement?.querySelector("p")?.textContent;
       expect({ id: conversation.id, label }).toEqual({
         id: conversation.id,
-        label: conversation.scope_kind === "general" ? "Todas" : conversation.area_name,
+        label: expected[conversation.id],
       });
     }
     const listCalls = vi
@@ -499,7 +553,7 @@ describe("sidebar person-scoped history", () => {
     // The Link's own accessible name/textContent stays EXACTLY the title — the
     // area label renders as a sibling, never nested inside the anchor.
     expect(row.textContent).toBe(AREA_A_CONVERSATION.title);
-    expect(screen.getByText(AREA_A_CONVERSATION.area_name as string)).toBeInTheDocument();
+    expect(screen.getByText(AREA_A_CONVERSATION.scope_entries[0].area_name)).toBeInTheDocument();
     expect(screen.queryByText("Todas")).not.toBeInTheDocument();
     expect(screen.queryByText("p-1")).not.toBeInTheDocument();
   });

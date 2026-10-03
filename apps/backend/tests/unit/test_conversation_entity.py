@@ -32,7 +32,6 @@ import pytest
 
 from mobeats_kb.domain.entities.conversation import Conversation, ConversationMessage
 from mobeats_kb.domain.value_objects.ids import (
-    CollectionId,
     ConversationId,
     ConversationMessageId,
     OrgId,
@@ -46,14 +45,12 @@ def _conversation_kwargs() -> dict[str, object]:
     return {
         "id": ConversationId.generate(),
         "org_id": OrgId("22222222-2222-2222-2222-222222222222"),
-        "collection_id": CollectionId("33333333-3333-3333-3333-333333333333"),
         "owner_user_id": _OWNER_SUB,
         "title": "How do I rotate the ingest credentials?",
         "created_at": datetime.now(UTC),
         "updated_at": datetime.now(UTC),
-        # PR3c unidad 3.5: the scope is a REQUIRED value on the row. The default
-        # fixture keeps the legacy `collection_id` populated so the historical
-        # shape stays exercised; the scope-specific tests below override both.
+        # PR3c unidad 3.5: the scope is a REQUIRED value on the row. Since
+        # `a6b7c8d9e0f1` it is the ONLY scope the row declares (design D7).
         "scope": ConversationScope.general(),
     }
 
@@ -202,9 +199,8 @@ def test_conversation_carries_its_scope_as_a_value_not_as_an_absence() -> None:
 
     ``general-query-scope`` §el-scope-de-conversacion-es-un-valor-persistido
     requires the scope to be persisted explicitly and to distinguish "one
-    concrete area" from "General". Reading it off ``collection_id IS NULL`` would
-    be exactly the absence the requirement forbids: a legacy row created before
-    PR3c has a populated ``collection_id`` and still declares no scope.
+    concrete area" from "General". Reading it off an absent column would be
+    exactly the absence the requirement forbids.
     """
     from mobeats_kb.domain.value_objects.scope import ConversationScope
 
@@ -213,50 +209,93 @@ def test_conversation_carries_its_scope_as_a_value_not_as_an_absence() -> None:
 
     assert conversation.scope == ConversationScope.general()
     assert conversation.scope.is_general
-    assert conversation.scope.area_id is None
+    assert conversation.scope.entries == ()
 
 
-def test_a_conversation_scoped_to_an_area_names_that_area_and_no_collection() -> None:
-    """An AREA-scoped conversation carries ``(scope_kind, area_id)`` and NO collection.
+def test_a_conversation_scoped_to_an_area_names_that_area_in_its_scope() -> None:
+    """A selection conversation names its areas in ``scope`` — and only there.
 
     An area spans N folders — its three sensitivity levels — so picking ONE of
     them to store in the row is the "lying row" ADR-040 rejected. The honest
-    scope is the pair, and ``collection_id`` (the legacy column) stays NULL
-    for every row this change creates. See design.md Addendum 2.
+    scope is the list of entries (design D7).
     """
-    from mobeats_kb.domain.value_objects.scope import ConversationScope
+    from mobeats_kb.domain.value_objects.scope import ConversationScope, ScopeEntry
 
     area = "55555555-5555-5555-5555-555555555555"
     kwargs = _conversation_kwargs() | {
-        "collection_id": None,
-        "scope": ConversationScope.area(area),
+        "scope": ConversationScope.selection((ScopeEntry(area_id=area, sensitivities=None),)),
     }
     conversation = Conversation(**kwargs)  # type: ignore[arg-type]
 
-    assert conversation.collection_id is None, (
-        "a conversation created after PR3c MUST NOT claim a collection: collection_id "
-        "is LEGACY (design.md Addendum 2), populated only on historical rows"
-    )
-    assert conversation.scope.kind == "area"
-    assert conversation.scope.area_id == area
+    assert conversation.scope.kind == "selection"
+    assert conversation.scope.area_ids == (area,)
 
 
-def test_collection_id_stays_writable_so_a_legacy_row_can_still_be_expressed() -> None:
-    """POSITIVE CONTROL for the test above, and the reason the field is not deleted.
+def test_the_conversation_entity_has_no_collection_or_area_field() -> None:
+    """consulta-multi-area-coleccion 2.6: the entity lost ``collection_id`` with its column.
 
-    Without this, "``collection_id`` is None" would also be satisfied by removing
-    the field altogether — and then no test could construct the historical rows
-    whose populated ``collection_id`` is still the only scope they ever
-    declared, nor the row whose sensitivity the share guard reads
-    (``_FIND_OWN_FOR_SHARE_SQL``). The column is legacy, not gone.
+    Re-pointed from ``test_collection_id_stays_writable_so_a_legacy_row_can_still_be_expressed``:
+    that positive control protected a field whose column ``a6b7c8d9e0f1``
+    DROPPED (design D7). Keeping the field would let a writer state a collection
+    the database can no longer store — the repository had to refuse it at
+    runtime. Removing it makes that write unrepresentable instead. ``area_id``
+    is asserted absent too: the areas live in ``scope.entries``.
     """
-    from mobeats_kb.domain.value_objects.scope import ConversationScope
+    names = {f.name for f in dataclasses.fields(Conversation)}
+    assert not names & {"collection_id", "area_id", "project_id"}, (
+        f"Conversation MUST declare its scope only through `scope`; got fields {sorted(names)!r}"
+    )
+    assert names == {
+        "id",
+        "org_id",
+        "owner_user_id",
+        "title",
+        "created_at",
+        "updated_at",
+        "scope",
+    }, f"unexpected Conversation fields: {sorted(names)!r}"
 
-    legacy = CollectionId("33333333-3333-3333-3333-333333333333")
-    kwargs = _conversation_kwargs() | {
-        "collection_id": legacy,
-        "scope": ConversationScope.general(),
-    }
-    conversation = Conversation(**kwargs)  # type: ignore[arg-type]
 
-    assert conversation.collection_id == legacy
+# ---------------------------------------------------------------------------
+# consulta-multi-area-coleccion 3.1 — per-turn provenance (design D5)
+# ---------------------------------------------------------------------------
+
+
+def test_a_turn_without_citations_defaults_to_an_empty_provenance() -> None:
+    """The failed-turn shape cites nothing, so its provenance is ``()`` -> ``'{}'``.
+
+    ``'{}'`` is the VISIBLE value on the read side (D8): a turn that cites
+    nothing exposes nothing, so every reader sees it -- failed turns included.
+    """
+    message = ConversationMessage(**_message_kwargs())  # type: ignore[arg-type]
+
+    assert message.source_collection_ids == ()
+
+
+def test_a_cited_turn_cannot_claim_an_empty_provenance() -> None:
+    """``sources`` non-empty with ``()`` would persist ``'{}'``: VISIBLE to everybody.
+
+    That is the one value that turns a forgotten provenance into exposed cited
+    content, so it is refused at construction instead of persisted.
+    """
+    with pytest.raises(ValueError, match="provenance"):
+        ConversationMessage(  # type: ignore[arg-type]
+            **_message_kwargs(),
+            sources=({"source_url": "kb://doc", "chunk_index": 0},),
+        )
+
+
+def test_a_cited_turn_accepts_its_collections_or_an_uncertain_provenance() -> None:
+    cited = ConversationMessage(  # type: ignore[arg-type]
+        **_message_kwargs(),
+        sources=({"source_url": "kb://doc", "chunk_index": 0},),
+        source_collection_ids=("33333333-3333-3333-3333-333333333333",),
+    )
+    uncertain = ConversationMessage(  # type: ignore[arg-type]
+        **_message_kwargs(),
+        sources=({"source_url": "kb://doc", "chunk_index": 0},),
+        source_collection_ids=None,
+    )
+
+    assert cited.source_collection_ids == ("33333333-3333-3333-3333-333333333333",)
+    assert uncertain.source_collection_ids is None, "None persists NULL: hidden for every reader"

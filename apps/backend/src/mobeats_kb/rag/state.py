@@ -49,6 +49,11 @@ class RAGState(TypedDict, total=False):
         reranked_chunks: list[RetrievedChunk] ordered by RRF score (set by reranker).
         answer:         Generated answer string (set by generator, F4).
         sources:        list[dict] citation records for the answer (set by generator).
+        source_collection_ids: sorted, unique collections the cited chunks came from
+                        (set by generator and aggregate_decline; consulta-multi-area-
+                        coleccion D5). SERVER-ONLY: persisted on the turn, never in
+                        ``sources`` nor in any response. MUST stay declared here --
+                        langgraph drops an undeclared key between nodes.
         confidence:     Float in [0,1] — RRF-based confidence (set by reranker).
         usage:          Token usage from the generation step, set by the generator node.
                         Shape: ``{"model": str|None, "input_tokens": int, "output_tokens": int}``.
@@ -86,6 +91,7 @@ class RAGState(TypedDict, total=False):
     reranked_chunks: list[Any]
     answer: str | None
     sources: list[dict[str, Any]]
+    source_collection_ids: tuple[str, ...]
     confidence: float | None
     usage: dict[str, Any]
     test_case: dict[str, Any]

@@ -16,6 +16,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from mobeats_kb.domain.value_objects.access import Sensitivity
+
 
 @dataclass(frozen=True)
 class LevelRef:
@@ -111,6 +113,14 @@ class AccessProfile:
     # del siguiente. Default VACIO = "sin acceso" (fail-closed), igual que los
     # otros cinco.
     area_collection_ids: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # consulta-multi-area-coleccion (design D4): la MISMA resolucion por carpeta
+    # `(area_id, sensibilidad)`, clave solo para las concedidas (presente con
+    # `()` si no hay coleccion clasificada). La lee la re-autorizacion de una
+    # entrada de carpetas explicitas. NO viaja en `/me` (D7), por la misma razon
+    # que `area_collection_ids`.
+    folder_collection_ids: Mapping[tuple[str, Sensitivity], tuple[str, ...]] = field(
+        default_factory=dict
+    )
 
 
 @dataclass(frozen=True)

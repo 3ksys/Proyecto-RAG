@@ -61,6 +61,7 @@ from mobeats_kb.api.dependencies import get_auth_port
 from mobeats_kb.api.dependencies.rbac import get_rbac_service
 from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.ports.auth_port import Claims
+from mobeats_kb.ports.llm_port import LLMPort
 from tests.conftest import make_auth_override, make_claims
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
@@ -311,6 +312,9 @@ async def _insert_collection_grant(
 async def _seed_conversation(
     owner_conn: AsyncConnection, *, owner_user_id: str, project_id: str, title: str
 ) -> str:
+    """A General conversation. ``project_id`` (a COLLECTION) is no longer written:
+    ``conversations.collection_id`` was dropped by ``a6b7c8d9e0f1`` (D7)."""
+    del project_id
     conversation_id = str(uuid.uuid4())
     await owner_conn.execute(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
@@ -320,13 +324,12 @@ async def _seed_conversation(
     )
     await owner_conn.execute(
         sa.text(
-            "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
-            "VALUES (:id, :org, :proj, :sub, :title)"
+            "INSERT INTO conversations (id, org_id, owner_user_id, title) "
+            "VALUES (:id, :org, :sub, :title)"
         ),
         {
             "id": conversation_id,
             "org": _ORG_ID,
-            "proj": project_id,
             "sub": owner_user_id,
             "title": title,
         },
@@ -343,9 +346,16 @@ async def _seed_turn(
     turn_index: int,
     question: str,
     answer: str | None = "an answer",
+    provenance: tuple[str, ...] | None = None,
 ) -> None:
     """Seed one turn at an EXPLICIT ``turn_index`` — see module docstring on why
-    non-contiguous values are used for the sequence-preservation test."""
+    non-contiguous values are used for the sequence-preservation test.
+
+    ``provenance`` (``source_collection_ids``) defaults to the column's NULL —
+    the uncertain shape every reader sees HIDDEN since consulta-multi-area-coleccion
+    2.7 (D8). A test about the copy's CONTENT passes ``()`` (no citations,
+    visible to anyone), so its read is not hidden for a reason it is not about.
+    """
     await owner_conn.execute(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
     )
@@ -355,8 +365,9 @@ async def _seed_turn(
     await owner_conn.execute(
         sa.text(
             "INSERT INTO conversation_messages "
-            "(id, org_id, owner_user_id, conversation_id, turn_index, question, answer) "
-            "VALUES (:id, :org, :sub, :cid, :idx, :q, :a)"
+            "(id, org_id, owner_user_id, conversation_id, turn_index, question, answer, "
+            "source_collection_ids) "
+            "VALUES (:id, :org, :sub, :cid, :idx, :q, :a, CAST(:prov AS uuid[]))"
         ),
         {
             "id": str(uuid.uuid4()),
@@ -366,6 +377,7 @@ async def _seed_turn(
             "idx": turn_index,
             "q": question,
             "a": answer,
+            "prov": None if provenance is None else list(provenance),
         },
     )
     await owner_conn.commit()
@@ -665,6 +677,7 @@ async def test_shared_conversation_copy_preserves_turn_index_sequence(
         conversation_id=conversation_id,
         turn_index=0,
         question="first",
+        provenance=(),
     )
     await _seed_turn(
         owner_conn,
@@ -672,6 +685,7 @@ async def test_shared_conversation_copy_preserves_turn_index_sequence(
         conversation_id=conversation_id,
         turn_index=3,
         question="second",
+        provenance=(),
     )
     await _seed_turn(
         owner_conn,
@@ -679,6 +693,7 @@ async def test_shared_conversation_copy_preserves_turn_index_sequence(
         conversation_id=conversation_id,
         turn_index=7,
         question="third",
+        provenance=(),
     )
 
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
@@ -805,35 +820,117 @@ async def test_own_never_shared_conversation_has_null_shared_by_user_id(
 # ---------------------------------------------------------------------------
 
 
+class _AnsweringLLM(LLMPort):
+    """Classifies and answers deterministically — no model provider in this file."""
+
+    async def generate(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 2048,
+        temperature: float = 0.0,
+    ) -> str:
+        return "An answer for the recipient."
+
+    async def generate_tool(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        tool_choice: Any = None,
+    ) -> dict[str, Any]:
+        return {"intent": "query", "filters": {}}
+
+    async def stream(self, system: str, messages: list[dict[str, str]], **kwargs: Any) -> Any:
+        yield "An answer for the recipient."
+
+
+class _UnitEmbedding:
+    """Duck-typed ``EmbeddingPort``: a fixed unit vector (no chunk is seeded here)."""
+
+    async def embed(self, text: str, model: str = "bge-m3") -> Any:
+        from mobeats_kb.domain.value_objects.embedding import Embedding
+
+        return Embedding(values=tuple([1.0] + [0.0] * 1023), model=model)
+
+    async def embed_batch(self, texts: list[str], model: str = "bge-m3") -> list[Any]:
+        return [await self.embed(text, model) for text in texts]
+
+
+class _EmptySearch:
+    """Duck-typed ``SearchPort``: no lexical hits."""
+
+    async def index(self, index_name: str, doc_id: str, document: dict[str, Any]) -> None:
+        pass
+
+    async def delete(self, index_name: str, doc_id: str) -> None:
+        pass
+
+    async def delete_by_term(self, index_name: str, field: str, value: Any) -> int:
+        return 0
+
+    async def lexical_search(
+        self,
+        index_name: str,
+        query: str,
+        size: int = 10,
+        filters: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        return []
+
+
+def _arm_query_pipeline() -> None:
+    """Point ``POST /query``'s model, embedding and search ports at the fakes above.
+
+    The overrides land on the same global ``app.dependency_overrides`` that
+    ``client_factory`` clears in its teardown, so nothing leaks to other tests.
+    """
+    from mobeats_kb.api.dependencies import (
+        get_embedding_adapter,
+        get_fast_llm_adapter,
+        get_llm_adapter,
+        get_search_adapter,
+    )
+    from mobeats_kb.api.main import app
+
+    model = _AnsweringLLM()
+    app.dependency_overrides[get_llm_adapter] = lambda: model
+    app.dependency_overrides[get_fast_llm_adapter] = lambda: model
+    app.dependency_overrides[get_embedding_adapter] = _UnitEmbedding
+    app.dependency_overrides[get_search_adapter] = _EmptySearch
+
+
 async def test_recipient_can_continue_shared_copy_without_affecting_original(
-    owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
+    owner_conn: AsyncConnection,
+    app_conn: AsyncConnection,
+    owner_engine_url: str,
+    app_engine_url: str,
+    client_factory: Any,
 ) -> None:
     """spec §Scenario: el destinatario puede continuar su copia sin afectar el original.
 
-    Exercises the repository directly for the recipient's next turn rather
-    than going through ``POST /query`` (which would require a real LLM call)
-    — the property under test (the copy is a fully independent, writable
-    conversation row) is exactly what the RLS/FK design of tasks 5.5-5.8
-    already guarantees; ``/query``'s own persistence step is unchanged by
-    this batch.
+    BODY MODIFIED (consulta-multi-area-coleccion 3.7): the follow-up now goes
+    through ``POST /query`` itself, with a body that carries NO scope — only the
+    question and the copy's ``conversation_id``. The persisted scope of the COPY
+    (``[A:toda]``, copied verbatim from the source) is what gets re-authorized,
+    against the recipient's CURRENT grants as the production resolver derives
+    them. It used to call the repository directly, which proved the copy was a
+    writable row but not that the product would let its recipient continue it.
     """
-    from datetime import UTC
-    from datetime import datetime as dt
-
-    from mobeats_kb.domain.entities.conversation import ConversationMessage
-    from mobeats_kb.domain.value_objects.ids import ConversationId, ConversationMessageId, OrgId
-    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
-        PostgresConversationRepository,
+    area_id, level_id = await _insert_area_with_level(owner_conn, name="Continue", level_number=1)
+    collection = await _insert_classified_collection(
+        owner_conn, area_id=area_id, name="Continue R", sensitivity="restringido"
     )
-
-    project_id = await _insert_project(owner_conn, name="Continue the copy")
+    await _grant_level_access(
+        owner_conn, level_id=level_id, area_id=area_id, sensitivity="restringido"
+    )
     sharer = await _insert_user(owner_conn, email="sharer-continue@example.com")
     recipient = await _insert_user(owner_conn, email="recipient-continue@example.com")
-    await _insert_collection_grant(owner_conn, user_id=sharer, project_id=project_id)
-    await _insert_collection_grant(owner_conn, user_id=recipient, project_id=project_id)
+    await _assign_level(owner_conn, user_id=sharer, level_id=level_id)
+    await _assign_level(owner_conn, user_id=recipient, level_id=level_id)
 
-    conversation_id = await _seed_conversation(
-        owner_conn, owner_user_id=sharer, project_id=project_id, title="Continue me"
+    conversation_id = await _seed_area_conversation(
+        owner_conn, owner_user_id=sharer, area_id=area_id, title="Continue me"
     )
     await _seed_turn(
         owner_conn,
@@ -841,16 +938,25 @@ async def test_recipient_can_continue_shared_copy_without_affecting_original(
         conversation_id=conversation_id,
         turn_index=0,
         question="q0",
+        provenance=(collection,),
+    )
+    copy_id = _share(
+        client_factory(_claims(sub=sharer, project_ids=(collection,))), conversation_id, recipient
     )
 
-    client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
-    resp = client.post(
-        _share_path(conversation_id),
-        json={"recipient_user_id": recipient},
+    recipient_client = client_factory(
+        await _claims_from_db(owner_engine_url, app_engine_url, user_id=recipient)
+    )
+    _arm_query_pipeline()
+    resp = recipient_client.post(
+        "/query",
+        json={"question": "a follow-up only the recipient asked", "conversation_id": copy_id},
         headers=_BEARER,
     )
-    assert resp.status_code == 201, resp.text
-    copy_id = resp.json()["id"]
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["conversation_id"] == copy_id, (
+        f"the follow-up MUST land in the recipient's copy, not in a new conversation: {resp.json()!r}"
+    )
 
     async with app_conn.begin():
         await app_conn.execute(
@@ -859,21 +965,25 @@ async def test_recipient_can_continue_shared_copy_without_affecting_original(
         await app_conn.execute(
             sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": recipient}
         )
-        repo = PostgresConversationRepository(app_conn)
-        inserted = await repo.insert_message(
-            ConversationMessage(
-                id=ConversationMessageId(value=str(uuid.uuid4())),
-                org_id=OrgId(value=_ORG_ID),
-                owner_user_id=recipient,
-                conversation_id=ConversationId(value=copy_id),
-                question="a follow-up only the recipient asked",
-                created_at=dt.now(UTC),
-                answer="an answer",
-                confidence=0.9,
-                retrieval_agreement=0.9,
-            )
-        )
-    assert inserted.turn_index == 1, "the copy already had turn 0; the follow-up MUST be turn 1"
+        copy_indexes = [
+            int(r[0])
+            for r in (
+                await app_conn.execute(
+                    sa.text(
+                        "SELECT turn_index FROM conversation_messages "
+                        "WHERE conversation_id = :c ORDER BY turn_index"
+                    ),
+                    {"c": copy_id},
+                )
+            ).fetchall()
+        ]
+    assert copy_indexes == [0, 1], (
+        f"the copy already had turn 0; the follow-up MUST be turn 1 — got {copy_indexes!r}"
+    )
+    copy_scope = await _read_scope(app_conn, owner_user_id=recipient, conversation_id=copy_id)
+    assert copy_scope == ("selection", [(area_id, None)]), (
+        f"a follow-up MUST NOT rewrite the copy's persisted scope — got {copy_scope!r}"
+    )
 
     original_message_count = await _message_count_for_owner(app_conn, owner_user_id=sharer)
     assert original_message_count == 1, (
@@ -976,9 +1086,10 @@ async def _grant_extra_collection(
     await owner_conn.commit()
 
 
-async def _read_collection_id(
+async def _read_provenance(
     app_conn: AsyncConnection, *, owner_user_id: str, conversation_id: str
-) -> str | None:
+) -> list[list[str] | None]:
+    """Each turn's ``source_collection_ids``, in ``turn_index`` order, as the owner reads it."""
     async with app_conn.begin():
         await app_conn.execute(
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
@@ -986,14 +1097,16 @@ async def _read_collection_id(
         await app_conn.execute(
             sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
         )
-        row = (
+        rows = (
             await app_conn.execute(
-                sa.text("SELECT collection_id::text FROM conversations WHERE id = :id"),
+                sa.text(
+                    "SELECT source_collection_ids::text[] FROM conversation_messages "
+                    "WHERE conversation_id = :id ORDER BY turn_index"
+                ),
                 {"id": conversation_id},
             )
-        ).first()
-    assert row is not None, f"expected a conversation row for id={conversation_id!r}"
-    return row[0]
+        ).fetchall()
+    return [list(r[0]) if r[0] is not None else None for r in rows]
 
 
 # ---------------------------------------------------------------------------
@@ -1003,10 +1116,19 @@ async def _read_collection_id(
 # ---------------------------------------------------------------------------
 
 
-async def test_share_copy_takes_the_collection_id_of_the_source_row(
+async def test_share_copy_preserves_the_provenance_of_each_turn(
     owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
 ) -> None:
-    """spec §Scenario: el collection_id de la copia sale de la fila origen (A4).
+    """spec §Scenario: la copia preserva la procedencia de cada turno.
+
+    REPLACES ``test_share_copy_takes_the_collection_id_of_the_source_row``
+    (consulta-multi-area-coleccion delta of ``conversation-endpoints``): its
+    column, ``conversations.collection_id``, was dropped by ``a6b7c8d9e0f1``.
+    What the copy must now carry from the source is each TURN's provenance,
+    turn by turn and verbatim — two DIFFERENT values, so a copy that wrote one
+    value for every turn, or recomputed it, cannot pass. The rest of the
+    original docstring is kept below because the fixture it explains is the
+    same one.
 
     RE-POINTED from ``test_share_copy_takes_collection_id_from_the_source_row_not_the_path``,
     whose body shared a row living in ``col-1`` THROUGH the path of ``col-2``.
@@ -1038,16 +1160,27 @@ async def test_share_copy_takes_the_collection_id_of_the_source_row(
     await _insert_collection_grant(owner_conn, user_id=sharer, project_id=col_1)
     await _insert_collection_grant(owner_conn, user_id=recipient, project_id=col_1)
 
+    col_2 = await _insert_project(owner_conn, name="Second source collection")
     conversation_id = await _seed_conversation(
         owner_conn, owner_user_id=sharer, project_id=col_1, title="Lives in col-1"
     )
-    await _seed_turn(
-        owner_conn,
-        owner_user_id=sharer,
-        conversation_id=conversation_id,
-        turn_index=0,
-        question="q0",
-    )
+    for index in (0, 1):
+        await _seed_turn(
+            owner_conn,
+            owner_user_id=sharer,
+            conversation_id=conversation_id,
+            turn_index=index,
+            question=f"q{index}",
+        )
+    for index, provenance in ((0, [col_1]), (1, [col_2])):
+        await owner_conn.execute(
+            sa.text(
+                "UPDATE conversation_messages SET source_collection_ids = CAST(:p AS uuid[]) "
+                "WHERE conversation_id = :c AND turn_index = :i"
+            ),
+            {"p": provenance, "c": conversation_id, "i": index},
+        )
+    await owner_conn.commit()
 
     client = client_factory(_claims(sub=sharer, project_ids=(col_1,)))
     resp = client.post(
@@ -1059,24 +1192,20 @@ async def test_share_copy_takes_the_collection_id_of_the_source_row(
     assert resp.status_code == 201, resp.text
     copy_id = resp.json()["id"]
 
-    copy_collection = await _read_collection_id(
+    copy_provenance = await _read_provenance(
         app_conn, owner_user_id=recipient, conversation_id=copy_id
     )
-    assert copy_collection == col_1, (
-        "the copy MUST carry the SOURCE ROW's collection, read from the row and not left to "
-        f"the column default — expected {col_1}, got {copy_collection}"
-    )
-    assert copy_collection is not None, (
-        "and specifically MUST NOT be NULL: NULL is what POST /query binds for every "
-        "conversation it creates, so a writer that stopped naming the column would produce "
-        "exactly that and no other assertion in this file would see it"
+    assert copy_provenance == [[col_1], [col_2]], (
+        "the copy MUST carry each source turn's provenance verbatim, turn by turn — expected "
+        f"[[{col_1}], [{col_2}]], got {copy_provenance!r}. NULL would be the column default: "
+        "a copy that stopped naming the column hides every copied turn from its recipient."
     )
 
 
 async def _seed_general_conversation(
     owner_conn: AsyncConnection, *, owner_user_id: str, title: str = "General, seeded"
 ) -> str:
-    """Seed a GENERAL conversation: ``collection_id IS NULL``, ``scope_kind = 'general'``."""
+    """Seed a GENERAL conversation: ``scope_kind = 'general'`` and no scope entries."""
     conversation_id = str(uuid.uuid4())
     await owner_conn.execute(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
@@ -1087,8 +1216,8 @@ async def _seed_general_conversation(
     await owner_conn.execute(
         sa.text(
             "INSERT INTO conversations "
-            "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
-            "VALUES (:id, :org, NULL, :sub, :title, 'general', NULL)"
+            "(id, org_id, owner_user_id, title, scope_kind) "
+            "VALUES (:id, :org, :sub, :title, 'general')"
         ),
         {"id": conversation_id, "org": _ORG_ID, "sub": owner_user_id, "title": title},
     )
@@ -1115,10 +1244,11 @@ async def _seed_general_conversation(
 # compiles.
 #
 # The one case the old check refused and this one allows is a sharer sharing a
-# row whose collection THEIR OWN Nivel no longer reaches. That is the accepted,
-# documented snapshot risk of
-# `conversation-sharing-area-level §compartir-es-snapshot-y-el-riesgo-esta-aceptado`,
-# not a hole this batch opened quietly.
+# row whose collection THEIR OWN Nivel no longer reaches. Since
+# consulta-multi-area-coleccion that is no longer an accepted risk: the copy is
+# created, and every read — the recipient's and the sharer's own — hides the
+# turns its reader cannot read (`conversation-sharing-area-level
+# §una-conversacion-compartida-se-revoca-retroactivamente-en-cada-lectura`).
 
 
 async def _insert_area_with_level(
@@ -1248,12 +1378,11 @@ async def _grant_level_access(
 async def _seed_area_conversation(
     owner_conn: AsyncConnection, *, owner_user_id: str, area_id: str, title: str
 ) -> str:
-    """Seed an AREA-scoped conversation, i.e. what ``POST /query`` writes TODAY.
+    """Seed an ``[A:toda]`` selection: one whole-area entry (``a6b7c8d9e0f1``, D7).
 
-    ``collection_id`` is NULL and the scope lives in ``(scope_kind, area_id)``
-    (design.md Addendum 2). Every row created after PR3c has this shape, which
-    is exactly why the collection predicate could not survive: there is no
-    collection on the row to check anybody against.
+    What an AREA-scoped conversation became with the migration. There is no
+    collection on the row to check anybody against, which is exactly why the
+    collection predicate could not survive.
     """
     conversation_id = str(uuid.uuid4())
     await owner_conn.execute(
@@ -1265,16 +1394,23 @@ async def _seed_area_conversation(
     await owner_conn.execute(
         sa.text(
             "INSERT INTO conversations "
-            "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
-            "VALUES (:id, :org, NULL, :sub, :title, 'area', :area)"
+            "(id, org_id, owner_user_id, title, scope_kind) "
+            "VALUES (:id, :org, :sub, :title, 'selection')"
         ),
         {
             "id": conversation_id,
             "org": _ORG_ID,
             "sub": owner_user_id,
             "title": title,
-            "area": area_id,
         },
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO conversation_scope_entries "
+            "(conversation_id, org_id, owner_user_id, position, area_id, sensitivities) "
+            "VALUES (:id, :org, :sub, 0, :area, NULL)"
+        ),
+        {"id": conversation_id, "org": _ORG_ID, "sub": owner_user_id, "area": area_id},
     )
     await owner_conn.commit()
     return conversation_id
@@ -1282,8 +1418,12 @@ async def _seed_area_conversation(
 
 async def _read_scope(
     app_conn: AsyncConnection, *, owner_user_id: str, conversation_id: str
-) -> tuple[str, str | None]:
-    """Read a conversation's DECLARED scope pair ``(scope_kind, area_id)``."""
+) -> tuple[str, list[tuple[str, list[str] | None]]]:
+    """Read a conversation's DECLARED scope: ``scope_kind`` and its entries in position order.
+
+    Each entry is ``(area_id, sensitivities)`` with ``None`` for the whole area
+    (D7). Read by SQL as the owner, so RLS cannot hide a wrongly-written entry.
+    """
     async with app_conn.begin():
         await app_conn.execute(
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
@@ -1293,14 +1433,21 @@ async def _read_scope(
         )
         row = (
             await app_conn.execute(
-                sa.text(
-                    "SELECT scope_kind, area_id::text AS area_id FROM conversations WHERE id = :id"
-                ),
+                sa.text("SELECT scope_kind::text FROM conversations WHERE id = :id"),
                 {"id": conversation_id},
             )
         ).first()
+        entries = (
+            await app_conn.execute(
+                sa.text(
+                    "SELECT area_id::text, sensitivities FROM conversation_scope_entries "
+                    "WHERE conversation_id = :id ORDER BY position"
+                ),
+                {"id": conversation_id},
+            )
+        ).fetchall()
     assert row is not None, f"expected a conversation row for id={conversation_id!r}"
-    return str(row.scope_kind), row.area_id
+    return str(row[0]), [(str(e[0]), list(e[1]) if e[1] is not None else None) for e in entries]
 
 
 async def _assert_nothing_written_for(
@@ -1559,35 +1706,88 @@ async def test_share_forbidden_when_permission_is_off(
     await _assert_nothing_written_for(app_conn, recipient=recipient, context="permission off")
 
 
+async def _seed_selection_conversation(
+    owner_conn: AsyncConnection,
+    *,
+    owner_user_id: str,
+    entries: tuple[tuple[str, tuple[str, ...] | None], ...],
+    title: str,
+) -> str:
+    """A ``'selection'`` row plus its entries, in ``position`` order (D7).
+
+    Each entry is ``(area_id, sensitivities)``; ``None`` is the whole area.
+    """
+    conversation_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+    )
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO conversations (id, org_id, owner_user_id, title, scope_kind) "
+            "VALUES (:id, :org, :sub, :title, 'selection')"
+        ),
+        {"id": conversation_id, "org": _ORG_ID, "sub": owner_user_id, "title": title},
+    )
+    for position, (area_id, sensitivities) in enumerate(entries):
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO conversation_scope_entries "
+                "(conversation_id, org_id, owner_user_id, position, area_id, sensitivities) "
+                "VALUES (:id, :org, :sub, :pos, :area, CAST(:sens AS text[]))"
+            ),
+            {
+                "id": conversation_id,
+                "org": _ORG_ID,
+                "sub": owner_user_id,
+                "pos": position,
+                "area": area_id,
+                "sens": None if sensitivities is None else list(sensitivities),
+            },
+        )
+    await owner_conn.commit()
+    return conversation_id
+
+
+async def _same_level_pair(owner_conn: AsyncConnection, *, tag: str) -> tuple[str, str]:
+    """A sharer and a recipient on the SAME Area and Nivel — the only legal share."""
+    _, level_id = await _insert_area_with_level(owner_conn, name=f"Pair {tag}", level_number=1)
+    sharer = await _insert_user(owner_conn, email=f"sharer-{tag}@example.com")
+    recipient = await _insert_user(owner_conn, email=f"recipient-{tag}@example.com")
+    await _assign_level(owner_conn, user_id=sharer, level_id=level_id)
+    await _assign_level(owner_conn, user_id=recipient, level_id=level_id)
+    return sharer, recipient
+
+
 async def test_shared_copy_preserves_the_source_scope_kind_and_area(
     owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
 ) -> None:
-    """The copy MUST carry the SOURCE ROW's declared scope, never the column DEFAULT.
+    """spec §Scenario: la copia MUST NOT declarar un alcance más ancho que el de la fila origen.
 
-    FOUND BY THE 4R AS A WARNING, AND VERIFIED HERE.
-    ``_INSERT_SHARED_CONVERSATION_SQL`` named neither ``scope_kind`` nor
-    ``area_id``, so every copy was born ``'general'`` — the column DEFAULT —
-    regardless of what the source declared. ``general`` is the WIDER of the two
-    shapes ("every area this Nivel reaches" against "this one area"), so the
-    copy silently claimed a broader scope than the conversation it copies, and
-    it lost the area entirely. The projection was missing too:
-    ``_FIND_OWN_FOR_SHARE_SQL`` did not read the pair, so the value was not even
-    available to copy.
+    BODY MODIFIED (consulta-multi-area-coleccion 3.7): the source is now
+    ``[A1:toda, A2:{C}]`` — TWO entries, one of explicit folders — because with
+    a selection there are more ways to widen than the old ``'general'`` DEFAULT:
+    dropping an entry, turning ``A2:{C}`` into ``A2:toda``, or reordering. Each
+    of those fails the exact-list assertion below.
 
-    Nothing authorizes off this pair TODAY — ``POST /query`` scopes retrieval
-    from the REQUEST's own ``AuthorizedScope``, not from the row — so this is a
-    row that misdescribes itself rather than an access leak. That is precisely
-    why it needs a test: a lying row has no symptom until something reads it.
+    FOUND BY THE 4R AS A WARNING, AND VERIFIED HERE (history kept).
+    ``_INSERT_SHARED_CONVERSATION_SQL`` once named no scope at all, so every copy
+    was born ``'general'`` — the column DEFAULT and the WIDER shape — with no
+    symptom until something read it. A lying row has no symptom, which is why it
+    needs a test.
     """
-    area_id, level_id = await _insert_area_with_level(owner_conn, name="Tecnologia", level_number=1)
-    sharer = await _insert_user(owner_conn, email="sharer-scope@example.com")
-    recipient = await _insert_user(owner_conn, email="recipient-scope@example.com")
-    await _assign_level(owner_conn, user_id=sharer, level_id=level_id)
-    await _assign_level(owner_conn, user_id=recipient, level_id=level_id)
+    a1, _ = await _insert_area_with_level(owner_conn, name="Fidelity A1", level_number=1)
+    a2, _ = await _insert_area_with_level(owner_conn, name="Fidelity A2", level_number=1)
+    sharer, recipient = await _same_level_pair(owner_conn, tag="scope")
 
     project_id = await _insert_project(owner_conn, name="Scope fidelity route")
-    conversation_id = await _seed_area_conversation(
-        owner_conn, owner_user_id=sharer, area_id=area_id, title="Scoped to one area"
+    conversation_id = await _seed_selection_conversation(
+        owner_conn,
+        owner_user_id=sharer,
+        entries=((a1, None), (a2, ("confidencial",))),
+        title="Scoped to two areas",
     )
     await _seed_turn(
         owner_conn,
@@ -1597,21 +1797,120 @@ async def test_shared_copy_preserves_the_source_scope_kind_and_area(
         question="q0",
     )
 
-    client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
-    resp = client.post(
-        _share_path(conversation_id),
-        json={"recipient_user_id": recipient},
-        headers=_BEARER,
+    copy_id = _share(
+        client_factory(_claims(sub=sharer, project_ids=(project_id,))), conversation_id, recipient
     )
-    assert resp.status_code == 201, resp.text
-    copy_id = resp.json()["id"]
 
     copy_scope = await _read_scope(app_conn, owner_user_id=recipient, conversation_id=copy_id)
-    assert copy_scope == ("area", area_id), (
-        "the copy MUST reproduce the source row's declared scope verbatim — expected "
-        f"('area', {area_id!r}), got {copy_scope!r}. ('general', None) is the column "
-        "DEFAULT, i.e. the copy never named the columns at all."
+    assert copy_scope == ("selection", [(a1, None), (a2, ["confidencial"])]), (
+        "the copy MUST reproduce the source row's declared scope verbatim and in order — "
+        f"expected ('selection', [({a1!r}, None), ({a2!r}, ['confidencial'])]), got "
+        f"{copy_scope!r}. ('general', []) is the column DEFAULT, i.e. the copy never named it."
     )
+
+
+async def test_shared_copy_preserves_scope_entries_and_turn_provenance(
+    owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec conversation-persistence §Scenario: la copia lleva la misma procedencia y el mismo alcance.
+
+    The two halves of the copy's fidelity in ONE share, because they are copied
+    by two different statements under two different GUCs (entries after the
+    parent, turns after that) and a copy that got one right and the other wrong
+    is still a lying row. Two turns with two DIFFERENT provenances, so a copy
+    that wrote one value for every turn — or recomputed it from the scope —
+    cannot pass.
+    """
+    a1, _ = await _insert_area_with_level(owner_conn, name="Prov A1", level_number=1)
+    a2, _ = await _insert_area_with_level(owner_conn, name="Prov A2", level_number=1)
+    a1_p = await _insert_classified_collection(
+        owner_conn, area_id=a1, name="A1 P", sensitivity="publico_interno"
+    )
+    a2_c = await _insert_classified_collection(
+        owner_conn, area_id=a2, name="A2 C", sensitivity="confidencial"
+    )
+    sharer, recipient = await _same_level_pair(owner_conn, tag="entries-provenance")
+    project_id = await _insert_project(owner_conn, name="Entries and provenance route")
+
+    conversation_id = await _seed_selection_conversation(
+        owner_conn,
+        owner_user_id=sharer,
+        entries=((a1, None), (a2, ("confidencial",))),
+        title="Two areas, two provenances",
+    )
+    for index, provenance in ((0, (a1_p,)), (1, (a2_c,))):
+        await _seed_turn(
+            owner_conn,
+            owner_user_id=sharer,
+            conversation_id=conversation_id,
+            turn_index=index,
+            question=f"q{index}",
+            provenance=provenance,
+        )
+
+    copy_id = _share(
+        client_factory(_claims(sub=sharer, project_ids=(project_id,))), conversation_id, recipient
+    )
+
+    copy_scope = await _read_scope(app_conn, owner_user_id=recipient, conversation_id=copy_id)
+    assert copy_scope == ("selection", [(a1, None), (a2, ["confidencial"])]), copy_scope
+    copy_provenance = await _read_provenance(
+        app_conn, owner_user_id=recipient, conversation_id=copy_id
+    )
+    assert copy_provenance == [[a1_p], [a2_c]], (
+        f"each copied turn MUST carry its source provenance verbatim — got {copy_provenance!r}"
+    )
+
+
+async def test_shared_copy_keeps_a_null_provenance_null(
+    owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec conversation-persistence §Scenario: una procedencia NULL se copia como NULL.
+
+    ``NULL`` is the UNCERTAIN legacy provenance the migration could not
+    reconstruct, and it is hidden for EVERY reader (D6/D8). A copy that turned it
+    into ``'{}'`` — the no-citations shape every reader sees — would REVEAL to
+    the recipient a turn its own author can no longer read. The ``'{}'`` turn
+    next to it is the control: it must stay ``'{}'``, and visible.
+    """
+    sharer, recipient = await _same_level_pair(owner_conn, tag="null-provenance")
+    project_id = await _insert_project(owner_conn, name="Null provenance route")
+    conversation_id = await _seed_general_conversation(owner_conn, owner_user_id=sharer)
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=0,
+        question="a legacy turn of uncertain origin",
+        provenance=None,
+    )
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=1,
+        question="a turn without citations",
+        provenance=(),
+    )
+
+    copy_id = _share(
+        client_factory(_claims(sub=sharer, project_ids=(project_id,))), conversation_id, recipient
+    )
+
+    copy_provenance = await _read_provenance(
+        app_conn, owner_user_id=recipient, conversation_id=copy_id
+    )
+    assert copy_provenance == [None, []], (
+        f"NULL MUST be copied as NULL and '{{}}' as '{{}}', turn by turn — got {copy_provenance!r}"
+    )
+
+    detail = client_factory(_claims(sub=recipient, project_ids=(project_id,))).get(
+        f"/conversations/{copy_id}", headers=_BEARER
+    )
+    assert detail.status_code == 200, detail.text
+    turns = sorted(detail.json()["turns"], key=lambda t: t["turn_index"])
+    _assert_hidden(turns[0])
+    assert turns[1]["hidden"] is False, f"the '{{}}' turn MUST stay visible: {turns[1]!r}"
 
 
 async def test_share_a_general_conversation_succeeds_for_the_same_area_and_level(
@@ -1660,34 +1959,46 @@ async def test_share_a_general_conversation_succeeds_for_the_same_area_and_level
     )
     copy_id = resp.json()["id"]
     copy_scope = await _read_scope(app_conn, owner_user_id=recipient, conversation_id=copy_id)
-    assert copy_scope == ("general", None), (
+    assert copy_scope == ("general", []), (
         f"the copy of a General conversation MUST stay General — got {copy_scope!r}"
     )
 
 
 # ---------------------------------------------------------------------------
-# `conversation-sharing-area-level` §compartir-es-snapshot-y-el-riesgo-esta-aceptado
+# `conversation-sharing-area-level`
+# §una-conversacion-compartida-se-revoca-retroactivamente-en-cada-lectura
+#
+# REPLACES the snapshot requirement of this capability, REMOVED by
+# consulta-multi-area-coleccion (Q1). The permission to SHARE is still decided
+# once, at the moment of sharing, by exact Area+Nivel; the CONTENT of the copy
+# is re-evaluated on EVERY read against the recipient's CURRENT access, with the
+# same rule as any own conversation (conversation-endpoints
+# §la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector).
+#
+# THE READER'S ACCESS COMES FROM THE PRODUCTION RESOLVER, NOT FROM THE FIXTURE.
+# ``client_factory`` mocks the auth port, so the profile a handler sees is
+# whatever the claims carry. These tests hand the recipient the profile
+# ``PostgresIdentityAdapter.resolve_by_user_id`` derives from the real
+# ``users.level_id`` / ``level_area_access`` rows AFTER an Admin moved them, so
+# "the recipient changed Nivel" is a database fact the read path consumes, not a
+# tuple the test wrote by hand.
 # ---------------------------------------------------------------------------
 
 
-async def _resolved_collection_ids(
-    owner_engine_url: str, app_engine_url: str, *, user_id: str
-) -> tuple[str, ...]:
-    """What the PRODUCTION resolver says this person may retrieve, right now.
+async def _resolved_access(owner_engine_url: str, app_engine_url: str, *, user_id: str) -> Any:
+    """What the PRODUCTION resolver says this person may read and retrieve, right now.
 
     ``PostgresIdentityAdapter.resolve_by_user_id`` is the SAME call
-    ``get_current_claims`` makes on every request, and the tuple it returns is
-    literally what ``POST /query`` passes to the retrieval filter
-    (``collection_id = ANY(:cids)``). Asserting on it is therefore an assertion
-    about what a NEW query would see — not a re-derivation of the rule in the
-    test, which is the failure mode a hand-written "read the grants and join
-    them myself" helper would have.
+    ``get_current_claims`` makes on every request, and its ``collection_ids``
+    are literally what ``POST /query`` passes to the retrieval filter and what
+    the conversation reads test each turn's provenance against (design D8).
+    Asserting on it is therefore an assertion about what the product would do —
+    not a re-derivation of the rule in the test.
 
     This bypasses the HTTP client on purpose: ``client_factory`` overrides
     ``get_auth_port`` with a mock, so the profile that reaches a handler in this
-    file comes from ``tests/conftest.py``'s legacy token translation, not from
-    the database. That double is fine for the permission gate and useless for
-    this question.
+    file comes from the claims, not from the database. ``_claims_from_db`` below
+    closes that gap by putting THIS profile on the claims.
 
     ``iat`` is set in the FUTURE because ``tokens_valid_from`` is
     ``NOT NULL DEFAULT now()`` and the resolver is fail-closed about a token
@@ -1710,7 +2021,28 @@ async def _resolved_collection_ids(
     finally:
         await identity_engine.dispose()
         await app_engine.dispose()
-    return tuple(identity.access.collection_ids)
+    return identity.access
+
+
+async def _resolved_collection_ids(
+    owner_engine_url: str, app_engine_url: str, *, user_id: str
+) -> tuple[str, ...]:
+    """The retrieval set of ``_resolved_access`` — what a NEW query would see."""
+    access = await _resolved_access(owner_engine_url, app_engine_url, user_id=user_id)
+    return tuple(access.collection_ids)
+
+
+async def _claims_from_db(owner_engine_url: str, app_engine_url: str, *, user_id: str) -> Claims:
+    """Claims for ``user_id`` carrying the profile the production resolver derives NOW.
+
+    ``kb_access`` wins over ``tests/conftest.py``'s legacy token translation by
+    design, so every read and every ``POST /query`` made with these claims is
+    authorized against the real Nivel of the person at this instant.
+    """
+    access = await _resolved_access(owner_engine_url, app_engine_url, user_id=user_id)
+    claims = _claims(sub=user_id, project_ids=tuple(access.collection_ids))
+    object.__setattr__(claims, "kb_access", access)
+    return claims
 
 
 async def _seed_downgrade_scenario(
@@ -1745,26 +2077,53 @@ async def _seed_downgrade_scenario(
     return area_id, level_1, level_2, restricted, confidential, project_id
 
 
-async def test_shared_conversation_survives_recipient_level_change(
-    owner_conn: AsyncConnection, client_factory: Any
+def _share(client: Any, conversation_id: str, recipient: str) -> str:
+    resp = client.post(
+        _share_path(conversation_id), json={"recipient_user_id": recipient}, headers=_BEARER
+    )
+    assert resp.status_code == 201, resp.text
+    return str(resp.json()["id"])
+
+
+_HIDDEN_FIELDS = ("question", "answer", "sources", "usage", "confidence", "retrieval_agreement")
+
+
+def _assert_hidden(turn: dict[str, Any]) -> None:
+    assert turn["hidden"] is True, f"the turn MUST be hidden: {turn!r}"
+    for field in _HIDDEN_FIELDS:
+        assert turn[field] is None, f"a hidden turn MUST carry {field}=null; got {turn!r}"
+
+
+async def test_shared_conversation_hides_turns_after_recipient_level_change(
+    owner_conn: AsyncConnection,
+    owner_engine_url: str,
+    app_engine_url: str,
+    client_factory: Any,
 ) -> None:
-    """spec §Scenario: el receptor conserva la conversación tras cambiar de nivel.
+    """spec §Scenario: el receptor deja de ver los turnos de una carpeta que su nuevo Nivel no habilita.
 
-    The permission is a SNAPSHOT taken once, at the moment of sharing (§5.6,
-    product decision). There is NO retroactive revocation in this cycle, so the
-    copy stays readable with its original content after an Admin moves the
-    recipient to a Nivel that no longer reaches the material behind it.
+    RE-POINTED from its ``..._survives_...`` predecessor, WITH ITS ASSERTION
+    INVERTED: that test pinned the snapshot requirement —
+    "nothing in the read path consults the recipient's CURRENT grants" — and
+    consulta-multi-area-coleccion removed it (Q1, retroactive for every
+    conversation, own and received).
 
-    What makes this test non-trivial is that the copy is an ORDINARY row of the
-    recipient's own history — owner RLS is the only boundary on it — so the
-    property under test is really "nothing in the read path consults the
-    recipient's CURRENT grants". An implementation that added such a check would
-    turn this red, which is exactly the retroactive revocation the requirement
-    forbids.
+    Two turns, one per sensitivity, so the result is PARTIAL and not
+    all-or-nothing: an implementation that hid the whole copy, or none of it,
+    fails on one of the two turns. The BEFORE read is the positive control: on
+    Nivel 1 the recipient sees both turns, so what hides the confidential one is
+    the move and nothing else.
     """
-    area_id, level_1, level_2, _, _, project_id = await _seed_downgrade_scenario(owner_conn)
-    sharer = await _insert_user(owner_conn, email="sharer-snapshot@example.com")
-    recipient = await _insert_user(owner_conn, email="recipient-snapshot@example.com")
+    (
+        area_id,
+        level_1,
+        level_2,
+        restricted,
+        confidential,
+        project_id,
+    ) = await _seed_downgrade_scenario(owner_conn)
+    sharer = await _insert_user(owner_conn, email="sharer-retro@example.com")
+    recipient = await _insert_user(owner_conn, email="recipient-retro@example.com")
     await _assign_level(owner_conn, user_id=sharer, level_id=level_1)
     await _assign_level(owner_conn, user_id=recipient, level_id=level_1)
 
@@ -1776,31 +2135,122 @@ async def test_shared_conversation_survives_recipient_level_change(
         owner_user_id=sharer,
         conversation_id=conversation_id,
         turn_index=0,
+        question="a restricted question",
+        provenance=(restricted,),
+    )
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=1,
         question="a confidential question",
-        answer="a confidential answer",
+        provenance=(confidential,),
+    )
+    copy_id = _share(
+        client_factory(_claims(sub=sharer, project_ids=(project_id,))), conversation_id, recipient
     )
 
-    client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
-    share_resp = client.post(
-        _share_path(conversation_id),
-        json={"recipient_user_id": recipient},
-        headers=_BEARER,
+    before_claims = await _claims_from_db(owner_engine_url, app_engine_url, user_id=recipient)
+    before = client_factory(before_claims).get(f"/conversations/{copy_id}", headers=_BEARER)
+    assert before.status_code == 200, before.text
+    assert before.json()["access_state"] == "ok", (
+        f"POSITIVE CONTROL: on Nivel 1 the recipient MUST see the whole copy — {before.json()!r}"
     )
-    assert share_resp.status_code == 201, share_resp.text
-    copy_id = share_resp.json()["id"]
 
     # An Admin moves the recipient DOWN a Nivel, after the share.
     await _assign_level(owner_conn, user_id=recipient, level_id=level_2)
 
-    recipient_client = client_factory(_claims(sub=recipient, project_ids=(project_id,)))
-    detail = recipient_client.get(f"/conversations/{copy_id}", headers=_BEARER)
+    after_claims = await _claims_from_db(owner_engine_url, app_engine_url, user_id=recipient)
+    detail = client_factory(after_claims).get(f"/conversations/{copy_id}", headers=_BEARER)
     assert detail.status_code == 200, (
-        "the shared copy MUST remain accessible after the recipient changes Nivel — "
+        "a copy with one readable turn left MUST still open — partial, not blocked — "
         f"got {detail.status_code}: {detail.text}"
     )
-    turns = detail.json()["turns"]
-    assert [t["question"] for t in turns] == ["a confidential question"], (
-        f"the copy MUST keep its ORIGINAL content, not a redacted one — got {turns!r}"
+    body = detail.json()
+    turns = sorted(body["turns"], key=lambda t: t["turn_index"])
+    assert [t["turn_index"] for t in turns] == [0, 1], body
+    assert turns[0]["hidden"] is False and turns[0]["question"] == "a restricted question", (
+        f"the turn citing the folder Nivel 2 still reaches MUST come back complete: {turns[0]!r}"
+    )
+    _assert_hidden(turns[1])
+    assert body["access_state"] == "partial", (
+        f"one visible turn and one hidden turn is a PARTIAL conversation — {body!r}"
+    )
+
+
+async def test_a_shared_conversation_with_no_visible_turn_is_blocked_for_the_recipient_only(
+    owner_conn: AsyncConnection,
+    owner_engine_url: str,
+    app_engine_url: str,
+    client_factory: Any,
+) -> None:
+    """spec §Scenario: sin ningún turno visible, la compartida queda bloqueada para el receptor.
+
+    THREE readers of the same facts, and each one is a control for the others:
+    the recipient's detail (blocked, no content), the recipient's list (still
+    listed, original title, blocked) and the SHARER's original (complete, for the
+    sharer, who kept the access). Blocking the copy by deleting it, by renaming
+    it, or by touching the original would each pass one assertion and fail another.
+    """
+    area_id, level_1, level_2, _, confidential, project_id = await _seed_downgrade_scenario(
+        owner_conn
+    )
+    sharer = await _insert_user(owner_conn, email="sharer-blocked@example.com")
+    recipient = await _insert_user(owner_conn, email="recipient-blocked@example.com")
+    await _assign_level(owner_conn, user_id=sharer, level_id=level_1)
+    await _assign_level(owner_conn, user_id=recipient, level_id=level_1)
+
+    title = "Only confidential material"
+    conversation_id = await _seed_area_conversation(
+        owner_conn, owner_user_id=sharer, area_id=area_id, title=title
+    )
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=0,
+        question="a confidential question",
+        provenance=(confidential,),
+    )
+    copy_id = _share(
+        client_factory(_claims(sub=sharer, project_ids=(project_id,))), conversation_id, recipient
+    )
+
+    await _assign_level(owner_conn, user_id=recipient, level_id=level_2)
+
+    recipient_client = client_factory(
+        await _claims_from_db(owner_engine_url, app_engine_url, user_id=recipient)
+    )
+    detail = recipient_client.get(f"/conversations/{copy_id}", headers=_BEARER)
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["access_state"] == "blocked", (
+        f"with no visible turn left the copy MUST be blocked for the recipient — {body!r}"
+    )
+    assert body["turns"], f"the hidden turn keeps its place as a marker — {body!r}"
+    for turn in body["turns"]:
+        _assert_hidden(turn)
+
+    listing = recipient_client.get("/conversations", headers=_BEARER)
+    assert listing.status_code == 200, listing.text
+    rows = {row["id"]: row for row in listing.json()["conversations"]}
+    assert copy_id in rows, f"a blocked copy MUST stay listed for the recipient — {rows!r}"
+    assert rows[copy_id]["title"] == title, (
+        f"the list shows the ORIGINAL title; the client adds the suffix — {rows[copy_id]!r}"
+    )
+    assert rows[copy_id]["access_state"] == "blocked", rows[copy_id]
+
+    sharer_client = client_factory(
+        await _claims_from_db(owner_engine_url, app_engine_url, user_id=sharer)
+    )
+    original = sharer_client.get(f"/conversations/{conversation_id}", headers=_BEARER)
+    assert original.status_code == 200, original.text
+    original_body = original.json()
+    assert original_body["access_state"] == "ok", (
+        f"the SHARER kept (Tecnologia, C): their original MUST stay complete — {original_body!r}"
+    )
+    assert [t["question"] for t in original_body["turns"]] == ["a confidential question"], (
+        original_body
     )
 
 
@@ -1810,13 +2260,15 @@ async def test_snapshot_does_not_grant_new_retrieval_access(
     app_engine_url: str,
     client_factory: Any,
 ) -> None:
-    """spec §Scenario: el snapshot no reabre el acceso al material.
+    """spec §Scenario: la copia no reabre el acceso al material.
 
-    THE OTHER HALF OF THE ACCEPTED RISK, and the half that bounds it. The
-    conversation survives the Nivel change (test above); what MUST NOT survive
-    is the ACCESS. A new query by the recipient resolves their CURRENT grants,
-    so the confidential collection is gone from the retrieval filter even though
-    a conversation built from it is still sitting in their history.
+    The name is kept on purpose (the spec delta keeps it): the property it
+    asserts survived the move from snapshot to retroactive revocation, even
+    though the model it was named after did not. A shared copy grants NO
+    retrieval access: a new query by the recipient resolves their CURRENT
+    grants, so the confidential collection is gone from the retrieval filter —
+    and, since consulta-multi-area-coleccion, the copy's confidential turn is
+    hidden from them on read as well (the last assertion).
 
     The assertion runs against ``PostgresIdentityAdapter.resolve_by_user_id`` —
     the production resolver whose ``collection_ids`` IS the set ``POST /query``
@@ -1852,6 +2304,7 @@ async def test_snapshot_does_not_grant_new_retrieval_access(
         conversation_id=conversation_id,
         turn_index=0,
         question="q0",
+        provenance=(confidential,),
     )
     client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
     share_resp = client.post(
@@ -1874,11 +2327,14 @@ async def test_snapshot_does_not_grant_new_retrieval_access(
         f"collection MUST still be reachable; got {after!r}"
     )
 
-    recipient_client = client_factory(_claims(sub=recipient, project_ids=(project_id,)))
+    recipient_client = client_factory(
+        await _claims_from_db(owner_engine_url, app_engine_url, user_id=recipient)
+    )
     detail = recipient_client.get(f"/conversations/{copy_id}", headers=_BEARER)
-    assert detail.status_code == 200, (
-        "the preserved access MUST be exactly the already-shared conversation, and it "
-        f"MUST still be readable — got {detail.status_code}: {detail.text}"
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["access_state"] == "blocked", (
+        "the copy is not a back door either: its only turn cites the confidential "
+        f"collection, so the recipient's read MUST block it — {detail.json()!r}"
     )
 
 

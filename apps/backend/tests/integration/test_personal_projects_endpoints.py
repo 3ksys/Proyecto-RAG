@@ -126,6 +126,13 @@ async def _seed_tenancy(owner_url: str) -> None:
                 sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
                 {"id": collection_id, "org": _ORG_ID, "n": name},
             )
+            # An AREA with the SAME id (a different table, so no clash): since
+            # `a6b7c8d9e0f1` a conversation names its content through scope
+            # entries on areas, and `_seed_conversation` uses this one.
+            await conn.execute(
+                sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+                {"id": collection_id, "org": _ORG_ID, "n": name},
+            )
     await engine.dispose()
 
 
@@ -285,9 +292,10 @@ async def _seed_conversation(
 ) -> str:
     """A conversation on the content axis given, or in GENERAL when ``None``.
 
-    ``scope_kind`` follows ``collection_id`` because ``b5c6d7e8f9a0``'s CHECK
-    ties the pair. Writing it out keeps the shape explicit at the seed instead of
-    leaving a reader of a NULL wondering whether the fixture merely forgot.
+    Since ``a6b7c8d9e0f1`` (consulta-multi-area-coleccion D7) there is no
+    ``conversations.collection_id``: the content axis is the scope, so a given
+    ``collection_id`` becomes an ``[A:toda]`` selection on the area seeded with
+    the same id (``_seed_tenancy``), and ``None`` stays General.
     """
     conversation_id = str(uuid.uuid4())
     await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
@@ -297,17 +305,26 @@ async def _seed_conversation(
     await conn.execute(
         sa.text(
             "INSERT INTO conversations "
-            "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
-            "VALUES (:id, :org, :cid, :owner, :title, 'general', NULL)"
+            "(id, org_id, owner_user_id, title, scope_kind) "
+            "VALUES (:id, :org, :owner, :title, :kind)"
         ),
         {
             "id": conversation_id,
             "org": _ORG_ID,
-            "cid": collection_id,
             "owner": owner_user_id,
             "title": title,
+            "kind": "general" if collection_id is None else "selection",
         },
     )
+    if collection_id is not None:
+        await conn.execute(
+            sa.text(
+                "INSERT INTO conversation_scope_entries "
+                "(conversation_id, org_id, owner_user_id, position, area_id, sensitivities) "
+                "VALUES (:id, :org, :owner, 0, :area, NULL)"
+            ),
+            {"id": conversation_id, "org": _ORG_ID, "owner": owner_user_id, "area": collection_id},
+        )
     return conversation_id
 
 
@@ -525,7 +542,9 @@ async def test_project_groups_conversations_across_areas_and_general(
         rows = (
             await app_conn.execute(
                 sa.text(
-                    "SELECT collection_id FROM conversations WHERE project_id = :p ORDER BY title"
+                    "SELECT (SELECT e.area_id FROM conversation_scope_entries e "
+                    "WHERE e.conversation_id = c.id ORDER BY e.position LIMIT 1) "
+                    "FROM conversations c WHERE c.project_id = :p ORDER BY c.title"
                 ),
                 {"p": project["id"]},
             )

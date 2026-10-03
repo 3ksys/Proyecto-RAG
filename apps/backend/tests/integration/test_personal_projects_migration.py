@@ -210,8 +210,8 @@ async def _insert_conversation(
     await conn.execute(
         sa.text(
             "INSERT INTO conversations "
-            "(id, org_id, collection_id, owner_user_id, title, project_id, scope_kind, area_id) "
-            "VALUES (:id, :org, NULL, :owner, :title, :pid, 'general', NULL)"
+            "(id, org_id, owner_user_id, title, project_id, scope_kind) "
+            "VALUES (:id, :org, :owner, :title, :pid, 'general')"
         ),
         {
             "id": conversation_id,

@@ -41,7 +41,23 @@
     "scope": {
       "label": "Query area:",
       "all": "All",
-      "unavailable": "Area unavailable"
+      "unavailable": "Area unavailable",
+      "none": "No area",
+      "emptySelection": "Choose at least one area",
+      "entryUnavailable": "(unavailable)",
+      "folders": {
+        "publico_interno": "Internal public",
+        "restringido": "Restricted",
+        "confidencial": "Confidential"
+      }
+    },
+    "history": {
+      "blockedMarker": "(Conversation unavailable)"
+    },
+    "access": {
+      "hiddenTurn": "Content unavailable with your current access",
+      "degraded": "This answer leaves out {folders, plural, one {# folder} other {# folders}} and {areas, plural, one {# area} other {# areas}} of the selection: you no longer have access.",
+      "noAvailableScope": "You no longer have access to any folder of this query. To continue, start a new query."
     }
   },
   "sources": {

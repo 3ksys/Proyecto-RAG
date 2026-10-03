@@ -29,12 +29,21 @@
 import { readFileSync, existsSync } from "fs";
 import { resolve } from "path";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render as rtlRender, screen, waitFor, within } from "@testing-library/react";
+import { act, render as rtlRender, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
 import { ROOT } from "@/tests/unit/helpers/tsxScan";
-import type { ConversationDetail, QueryResponse } from "@/types/api";
+import type {
+  AccessState,
+  Conversation,
+  ConversationDetail,
+  ConversationDetailScopeEntry,
+  QueryResponse,
+} from "@/types/api";
 import { IntlProvider } from "@/tests/unit/helpers/intl";
+import es from "@/messages/es.json";
+import { chatQueryDraftStore } from "@/stores/chatQueryDraftStore";
+import { GENERAL_SCOPE } from "@/lib/chat/scopeSelection";
 
 // Mock dependencies that are organisms with side effects — same shape as the retired
 // ChatPageLayout.test.tsx, minus `useSources` (ChatPanel never called it; that hook
@@ -218,6 +227,7 @@ const ANSWER: QueryResponse = {
   usage: null,
   conversation_id: "conv-adopted-1",
   message_id: "msg-adopted-1",
+  scope_notice: null,
 };
 
 /**
@@ -484,7 +494,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     await submitQuestion("¿qué es un acorde?");
 
     expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "area", area_id: "a-1" })
+      expect.objectContaining({ selection: { kind: "selection", entries: [{ areaId: "a-1", sensitivities: "all" }] } })
     );
   });
 
@@ -497,7 +507,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     await submitQuestion("¿qué es un acorde?");
 
     expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "general" })
+      expect.objectContaining({ selection: { kind: "general" } })
     );
     // Negative half: a fix that always attaches an area_id (e.g. a stale one
     // left over from a previous card) would still pass the assertion above.
@@ -1017,65 +1027,165 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
 });
 
 // ---------------------------------------------------------------------------
-// rebrand-tekiio-ui B7 — the "Área de consulta" selector on both chat routes.
+// consulta-multi-area-coleccion B4b — the "Área de consulta" selector on both chat
+// routes, multi-select and two-level (`AreaFolderScopeSelector`).
 //
-// chat-query §selector-area-de-consulta-single-select, §...-en-una-consulta-nueva and
-// §...-en-una-conversacion-existente. The router is a spy, so a URL change is simulated
-// the way Next would deliver it: `searchParams` is reassigned and the page re-rendered.
+// chat-query §selector-area-de-consulta-en-una-consulta-nueva,
+// §selector-area-de-consulta-en-una-conversacion-existente,
+// §la-seleccion-de-una-consulta-nueva-se-reinicia-por-intencion-de-navegacion and
+// §la-respuesta-del-primer-turno-no-escribe-la-seleccion-de-otra-pantalla. The router
+// is a spy: a selection change MUST NOT reach it at all (P9 — the URL keeps only the
+// entry area), so every test below asserts it stayed silent.
+//
+// "+ Nueva consulta" and the home cards are `<Link>`s, and a `<Link>` to the URL the
+// tab is already on produces NO route change for this page to react to. Their
+// `onClick` is the intent: it calls `chatQueryDraftStore.startNewQuery` (pinned by
+// `AppSidebar.test.tsx` and `HomeClient.test.tsx`). Here that click is reproduced by
+// calling the store directly, on a page whose URL never changes.
 // ---------------------------------------------------------------------------
 
 const TWO_AREAS = [
   { area_id: "a-1", area_name: "Tecnología", sensitivities: ["publico_interno"], is_own_area: true },
-  { area_id: "a-2", area_name: "Marketing", sensitivities: ["publico_interno"], is_own_area: false },
+  {
+    area_id: "a-2",
+    area_name: "Marketing",
+    sensitivities: ["publico_interno", "confidencial"],
+    is_own_area: false,
+  },
 ];
 
-function conversation(scope: { scope_kind: "general" | "area"; area_id: string | null }): ConversationDetail {
+const WHOLE_TECH: ConversationDetailScopeEntry = {
+  area_id: "a-1",
+  area_name: "Tecnología",
+  sensitivities: null,
+  available: true,
+};
+const WHOLE_MARKETING: ConversationDetailScopeEntry = {
+  area_id: "a-2",
+  area_name: "Marketing",
+  sensitivities: null,
+  available: true,
+};
+const MARKETING_CONFIDENCIAL: ConversationDetailScopeEntry = {
+  area_id: "a-2",
+  area_name: "Marketing",
+  sensitivities: ["confidencial"],
+  available: true,
+};
+
+/** The P4 copy shown when no entry of a persisted selection is available any more. */
+const NO_AVAILABLE_SCOPE = es.chat.access.noAvailableScope;
+const HIDDEN_NOTICE = es.chat.access.hiddenTurn;
+
+function conversation(
+  entries: ConversationDetailScopeEntry[] | "general",
+  accessState: AccessState = "ok",
+  id = "c-1"
+): ConversationDetail {
+  const blocked = accessState === "blocked";
   return {
-    id: "c-1",
+    id,
     title: "conversación persistida",
     updated_at: "2026-09-30T00:00:00Z",
-    ...scope,
+    access_state: accessState,
+    scope: entries === "general" ? { kind: "general", entries: [] } : { kind: "selection", entries },
     turns: [
-      {
-        id: "turn-1",
-        turn_index: 0,
-        question: "pregunta persistida",
-        answer: "respuesta persistida",
-        confidence: 0.9,
-        retrieval_agreement: 0.9,
-        sources: [],
-        usage: null,
-        created_at: "2026-09-30T00:00:00Z",
-      },
+      blocked
+        ? {
+            id: `${id}-turn-1`,
+            hidden: true,
+            turn_index: 0,
+            question: null,
+            answer: null,
+            confidence: null,
+            retrieval_agreement: null,
+            sources: null,
+            usage: null,
+            created_at: "2026-09-30T00:00:00Z",
+          }
+        : {
+            id: `${id}-turn-1`,
+            hidden: false,
+            turn_index: 0,
+            question: "pregunta persistida",
+            answer: "respuesta persistida",
+            confidence: 0.9,
+            retrieval_agreement: 0.9,
+            sources: [],
+            usage: null,
+            created_at: "2026-09-30T00:00:00Z",
+          },
     ],
   };
 }
 
-function mockPersistedConversation(scope: { scope_kind: "general" | "area"; area_id: string | null }) {
+function mockPersistedConversation(
+  entries: ConversationDetailScopeEntry[] | "general",
+  accessState: AccessState = "ok"
+) {
   vi.mocked(useConversationTurns).mockReturnValue({
-    data: conversation(scope),
+    data: conversation(entries, accessState),
     isLoading: false,
     isError: false,
     refetch: vi.fn(),
   } as unknown as ReturnType<typeof useConversationTurns>);
 }
 
+/**
+ * Bare `/chat` resuming the latest conversation. The LISTING row names it and carries
+ * its scope WITHOUT `available` (the real `Conversation` shape — availability is not
+ * computed for a list); the DETAIL for that same id, the only source of `available`,
+ * is loaded. Anything read off the row for availability reads `undefined`.
+ */
+function mockResumedLatestConversation(
+  entries: ConversationDetailScopeEntry[] | "general",
+  accessState: AccessState
+) {
+  const detail = conversation(entries, accessState);
+  const row: Conversation = {
+    id: detail.id,
+    title: detail.title,
+    updated_at: detail.updated_at,
+    message_count: detail.turns.length,
+    project_id: null,
+    scope_kind: detail.scope.kind,
+    scope_entries: detail.scope.entries.map(({ area_id, area_name, sensitivities }) => ({
+      area_id,
+      area_name,
+      sensitivities,
+    })),
+    access_state: accessState,
+  };
+  vi.mocked(useLatestConversation).mockReturnValue({
+    data: row,
+    isLoading: false,
+    isError: false,
+  } as unknown as ReturnType<typeof useLatestConversation>);
+  vi.mocked(useConversationTurns).mockImplementation(
+    (id) =>
+      ({
+        data: id === detail.id ? detail : undefined,
+        isLoading: false,
+        isError: false,
+        refetch: vi.fn(),
+      }) as unknown as ReturnType<typeof useConversationTurns>
+  );
+}
+
 function scopeTrigger() {
   return screen.getByRole("button", { name: /Área de consulta/ });
 }
 
-async function chooseScope(name: string) {
+/** Opens the selector if it is closed, then clicks the option with that exact name. */
+async function toggleOption(name: string) {
   const user = userEvent.setup();
-  await user.click(scopeTrigger());
+  if (!screen.queryByRole("listbox")) await user.click(scopeTrigger());
   await user.click(within(screen.getByRole("listbox")).getByRole("option", { name }));
 }
 
-function hrefParams(href: string): Record<string, string> {
-  const [path, query = ""] = href.split("?");
-  return { path, ...Object.fromEntries(new URLSearchParams(query)) };
-}
+const WHOLE_A1 = { kind: "selection", entries: [{ areaId: "a-1", sensitivities: "all" }] };
 
-describe("chat routes — Área de consulta selector (rebrand-tekiio-ui B7)", () => {
+describe("chat routes — Área de consulta selector (consulta-multi-area-coleccion)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     searchParams = new URLSearchParams();
@@ -1092,30 +1202,7 @@ describe("chat routes — Área de consulta selector (rebrand-tekiio-ui B7)", ()
     } as unknown as ReturnType<typeof useAssignConversationToProject>);
   });
 
-  // Scenario: Todas equivale a scope general
-  it("test_area_selector_todas_maps_to_general_scope_both_ways", async () => {
-    searchParams = new URLSearchParams("new=1&scope=area&area_id=a-1");
-    const mutate = vi.fn();
-    mockQueryKnowledge({ mutate });
-    const { rerender } = render(<ChatPage />);
-
-    await chooseScope("Todas");
-    expect(routerSpies.replace).toHaveBeenCalledTimes(1);
-    expect(hrefParams(routerSpies.replace.mock.calls[0][0] as string)).toEqual({
-      path: "/chat",
-      new: "1",
-      scope: "general",
-    });
-
-    // The way back: the URL the selector wrote shows `Todas`, and the query is General.
-    searchParams = new URLSearchParams("new=1&scope=general");
-    rerender(<ChatPage />);
-    expect(scopeTrigger()).toHaveTextContent("Todas");
-    await submitQuestion("¿qué es un acorde?");
-    const [body] = mutate.mock.calls[0] as [Record<string, unknown>];
-    expect(body.scope_kind).toBe("general");
-    expect(body).not.toHaveProperty("area_id");
-  });
+  // --- 4.7: a NEW query -----------------------------------------------------
 
   // Scenario: la tarjeta de área llega preseleccionada
   it("test_area_selector_reflects_the_scope_from_the_home_card_url", () => {
@@ -1125,31 +1212,115 @@ describe("chat routes — Área de consulta selector (rebrand-tekiio-ui B7)", ()
     expect(scopeTrigger()).not.toHaveTextContent("Todas");
   });
 
-  // Scenario: elegir otra área en una consulta nueva reescribe la URL y la primera pregunta la usa
-  it("test_choosing_an_area_on_a_new_chat_rewrites_url_and_scopes_the_first_query", async () => {
-    searchParams = new URLSearchParams("new=1&scope=general&attach_project_id=p-9");
+  // Scenario: sumar áreas antes de preguntar no toca la URL y la primera pregunta las usa
+  it("test_adding_areas_on_a_new_chat_keeps_the_url_and_scopes_the_first_query", async () => {
+    searchParams = new URLSearchParams("new=1&scope=area&area_id=a-1&attach_project_id=p-9");
     const mutate = vi.fn();
     mockQueryKnowledge({ mutate });
-    const { rerender } = render(<ChatPage />);
+    render(<ChatPage />);
 
-    await chooseScope("Marketing");
+    await toggleOption("Marketing · Confidencial");
+    expect(routerSpies.replace).not.toHaveBeenCalled();
     expect(routerSpies.push).not.toHaveBeenCalled();
-    expect(hrefParams(routerSpies.replace.mock.calls[0][0] as string)).toEqual({
-      path: "/chat",
-      new: "1",
-      scope: "area",
-      area_id: "a-2",
-      attach_project_id: "p-9",
-    });
 
-    searchParams = new URLSearchParams(
-      (routerSpies.replace.mock.calls[0][0] as string).split("?")[1]
-    );
-    rerender(<ChatPage />);
     await submitQuestion("¿qué cubre marketing?");
-    expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "area", area_id: "a-2", attach_project_id: "p-9" })
+    expect(mutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        conversation_id: null,
+        selection: {
+          kind: "selection",
+          entries: [
+            { areaId: "a-1", sensitivities: "all" },
+            { areaId: "a-2", sensitivities: ["confidencial"] },
+          ],
+        },
+        attach_project_id: "p-9",
+      })
     );
+  });
+
+  // Scenario: la consulta de la barra no lleva el proyecto en su alcance (personal-projects)
+  //
+  // Two halves, because the project id has two places it could leak from. The page's
+  // `mutate` variables carry `attach_project_id` ON PURPOSE (the grouping PUT reads it
+  // back), so asserting on them alone could not tell "kept client-side" from "sent".
+  // The second half therefore runs the REAL `useQueryKnowledge` on exactly the
+  // variables the bar flow emitted, and reads the bytes `fetch` received for
+  // `POST /query`. A body that gained a project id — under any key — fails here.
+  it("test_project_bar_query_carries_no_project_in_its_scope", async () => {
+    // The URL the project detail's new-query bar navigates to.
+    searchParams = new URLSearchParams("new=1&attach_project_id=p-9");
+    const mutate = vi.fn();
+    mockQueryKnowledge({ mutate });
+    render(<ChatPage />);
+
+    await toggleOption("Tecnología");
+    await submitQuestion("¿qué cubre tecnología?");
+    expect(mutate).toHaveBeenCalledTimes(1);
+    const [variables] = mutate.mock.calls[0] as [QueryInput];
+    // The scope is the draft's selection only: nothing project-shaped inside it.
+    expect(variables.selection).toEqual({
+      kind: "selection",
+      entries: [{ areaId: "a-1", sensitivities: "all" }],
+    });
+    // Non-vacuity of the second half: the id IS present client-side, so its absence
+    // from the body below is a real filtering, not a value that was never there.
+    expect(variables.attach_project_id).toBe("p-9");
+
+    const actualHook = await vi.importActual<typeof import("@/lib/api/useQueryKnowledge")>(
+      "@/lib/api/useQueryKnowledge"
+    );
+    const actualQuery = await vi.importActual<typeof import("@tanstack/react-query")>(
+      "@tanstack/react-query"
+    );
+    const client = new actualQuery.QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ conversation_id: "conv-bar" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    try {
+      const { result } = renderHook(() => actualHook.useQueryKnowledge(), {
+        wrapper: ({ children }: { children: React.ReactNode }) => (
+          <actualQuery.QueryClientProvider client={client}>{children}</actualQuery.QueryClientProvider>
+        ),
+      });
+      act(() => {
+        result.current.mutate(variables);
+      });
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+
+      const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+      expect(url).toMatch(/\/query$/);
+      const raw = String(init.body);
+      expect(JSON.parse(raw)).toEqual({
+        scope_kind: "selection",
+        entries: [{ area_id: "a-1", sensitivities: null }],
+        question: "¿qué cubre tecnología?",
+        top_k: 10,
+        conversation_id: null,
+      });
+      // Belt and braces against a renamed key: neither id appears anywhere in the bytes.
+      expect(raw).not.toContain("p-9");
+      expect(raw).not.toContain("proj-test");
+      expect(raw).not.toMatch(/project|collection/);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  // Scenario: la URL de una tarjeta no cambia al sumar áreas (frontend-home)
+  it("test_home_card_url_stays_on_the_entry_area_after_adding_areas", async () => {
+    searchParams = new URLSearchParams("new=1&scope=area&area_id=a-1");
+    render(<ChatPage />);
+
+    await toggleOption("Marketing");
+    expect(scopeTrigger()).toHaveTextContent("Tecnología + 1");
+    expect(routerSpies.replace).not.toHaveBeenCalled();
+    expect(routerSpies.push).not.toHaveBeenCalled();
   });
 
   // Scenario: con una consulta en vuelo, el selector no cambia
@@ -1161,6 +1332,7 @@ describe("chat routes — Área de consulta selector (rebrand-tekiio-ui B7)", ()
     expect(scopeTrigger()).toBeDisabled();
     await userEvent.setup().click(scopeTrigger());
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(scopeTrigger()).toHaveTextContent("Todas");
     expect(routerSpies.replace).not.toHaveBeenCalled();
     expect(routerSpies.push).not.toHaveBeenCalled();
   });
@@ -1173,31 +1345,49 @@ describe("chat routes — Área de consulta selector (rebrand-tekiio-ui B7)", ()
     expect(scopeTrigger()).toHaveTextContent("Área no disponible");
   });
 
-  // Scenario: el selector muestra el scope persistido
-  it("test_area_selector_shows_the_persisted_scope_of_an_existing_conversation", () => {
-    mockPersistedConversation({ scope_kind: "area", area_id: "a-1" });
+  // --- 4.8: an EXISTING conversation ----------------------------------------
+
+  // Scenario: el selector muestra el alcance persistido
+  it("test_area_selector_shows_the_persisted_scope_of_an_existing_conversation", async () => {
+    mockPersistedConversation([WHOLE_TECH, MARKETING_CONFIDENCIAL]);
     render(<ChatConversationPage params={{ conversationId: "c-1" }} />);
-    expect(scopeTrigger()).toHaveTextContent("Tecnología");
-    expect(screen.getByText("Tecnología")).toHaveClass("text-input");
+
+    expect(scopeTrigger()).toHaveTextContent("Tecnología + 1");
+    expect(screen.getByText("Tecnología + 1")).toHaveClass("text-input");
+    await userEvent.setup().click(scopeTrigger());
+    const listbox = within(screen.getByRole("listbox"));
+    expect(listbox.getAllByRole("option")).toHaveLength(2);
+    expect(listbox.getByRole("option", { name: "Tecnología" })).toBeInTheDocument();
+    expect(listbox.getByRole("option", { name: "Marketing · Confidencial" })).toBeInTheDocument();
   });
 
-  // Scenario: elegir otra área abre una conversación nueva y no toca la actual
-  it("test_changing_area_in_an_existing_conversation_starts_a_new_one", async () => {
-    mockPersistedConversation({ scope_kind: "area", area_id: "a-1" });
+  // Scenario: el selector de una conversación existente es de solo lectura
+  it("test_area_selector_is_read_only_in_an_existing_conversation", async () => {
+    mockPersistedConversation([WHOLE_TECH]);
     const mutate = vi.fn();
     mockQueryKnowledge({ mutate });
     render(<ChatConversationPage params={{ conversationId: "c-1" }} />);
 
-    await chooseScope("Marketing");
-    expect(routerSpies.push).toHaveBeenCalledExactlyOnceWith("/chat?new=1&scope=area&area_id=a-2");
+    const user = userEvent.setup();
+    await user.click(scopeTrigger());
+    const listbox = within(screen.getByRole("listbox"));
+    const options = listbox.getAllByRole("option");
+    expect(options.length).toBeGreaterThan(0);
+    for (const option of options) expect(option).toHaveAttribute("aria-disabled", "true");
+    // Nothing to mark: the granted area that is NOT persisted is not even offered.
+    expect(listbox.queryByRole("option", { name: "Marketing" })).not.toBeInTheDocument();
+
+    await user.click(options[0]);
+    expect(scopeTrigger()).toHaveTextContent("Tecnología");
+    expect(routerSpies.push).not.toHaveBeenCalled();
     expect(routerSpies.replace).not.toHaveBeenCalled();
     expect(mutate).not.toHaveBeenCalled();
   });
 
-  // Scenario: un seguimiento usa el scope persistido
-  it("test_follow_up_in_existing_conversation_uses_persisted_scope", async () => {
-    mockPersistedConversation({ scope_kind: "general", area_id: null });
-    // The URL names an area: a follow-up MUST ignore it in favour of the row.
+  // Scenario: un seguimiento no envía alcance
+  it("test_follow_up_in_existing_conversation_sends_no_scope", async () => {
+    mockPersistedConversation("general");
+    // The URL names an area: a follow-up MUST ignore it, and send no scope at all.
     searchParams = new URLSearchParams("scope=area&area_id=a-2");
     const mutate = vi.fn();
     mockQueryKnowledge({ mutate });
@@ -1207,17 +1397,281 @@ describe("chat routes — Área de consulta selector (rebrand-tekiio-ui B7)", ()
     await submitQuestion("una de seguimiento");
     const [body] = mutate.mock.calls[0] as [Record<string, unknown>];
     expect(body.conversation_id).toBe("c-1");
-    expect(body.scope_kind).toBe("general");
+    expect(body.question).toBe("una de seguimiento");
+    expect(body).not.toHaveProperty("selection");
+    expect(body).not.toHaveProperty("scope_kind");
     expect(body).not.toHaveProperty("area_id");
+    expect(body).not.toHaveProperty("issuing_draft_id");
   });
 
-  // Scenario: elegir el scope vigente no navega
-  it("test_choosing_the_current_area_does_not_navigate", async () => {
-    mockPersistedConversation({ scope_kind: "area", area_id: "a-1" });
+  // Scenario: una entrada no disponible se marca como tal
+  it("test_read_only_selector_marks_unavailable_entries_from_the_detail", async () => {
+    // A revoked area is no longer in `area_access`: its name comes from the detail.
+    areaAccess = [TWO_AREAS[0]];
+    mockAuth();
+    mockPersistedConversation([WHOLE_TECH, { ...WHOLE_MARKETING, available: false }], "partial");
     render(<ChatConversationPage params={{ conversationId: "c-1" }} />);
-    await chooseScope("Tecnología");
-    expect(routerSpies.push).not.toHaveBeenCalled();
+
+    expect(scopeTrigger()).toHaveTextContent("Tecnología + 1");
+    expect(scopeTrigger()).not.toHaveTextContent("Todas");
+    await userEvent.setup().click(scopeTrigger());
+    const listbox = within(screen.getByRole("listbox"));
+    expect(listbox.getByRole("option", { name: "Tecnología" })).toBeInTheDocument();
+    expect(listbox.getByRole("option", { name: "Marketing (no disponible)" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Pregunta")).toBeEnabled();
+    expect(screen.queryByText(NO_AVAILABLE_SCOPE)).not.toBeInTheDocument();
+  });
+
+  // Scenario: sin ninguna entrada disponible el composer se deshabilita
+  it("test_composer_is_disabled_when_no_scope_entry_is_available", () => {
+    const mutate = vi.fn();
+    mockQueryKnowledge({ mutate });
+    mockPersistedConversation(
+      [
+        { ...WHOLE_TECH, available: false },
+        { ...MARKETING_CONFIDENCIAL, available: false },
+      ],
+      "blocked"
+    );
+    const view = render(<ChatConversationPage params={{ conversationId: "c-1" }} />);
+    expect(screen.getByLabelText("Pregunta")).toBeDisabled();
+    expect(screen.getByText(NO_AVAILABLE_SCOPE)).toBeInTheDocument();
+    view.unmount();
+
+    // General re-authorizes on every question: enabled even when the reader is blocked.
+    mockPersistedConversation("general", "blocked");
+    render(<ChatConversationPage params={{ conversationId: "c-1" }} />);
+    expect(screen.getByLabelText("Pregunta")).toBeEnabled();
+    expect(screen.queryByText(NO_AVAILABLE_SCOPE)).not.toBeInTheDocument();
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  // The same two scenarios on bare `/chat` resuming the latest conversation (spec:
+  // "`/chat/{id}`, o `/chat` reanudando la última" — availability is read from
+  // `detail.scope`). The listing row that names the conversation has no `available`,
+  // so reading it from the row would never mark an entry nor shut the composer.
+
+  // Scenario: sin ninguna entrada disponible el composer se deshabilita (reanudando)
+  it("test_resuming_the_latest_conversation_disables_the_composer_when_no_entry_is_available", async () => {
+    const mutate = vi.fn();
+    mockQueryKnowledge({ mutate });
+    mockResumedLatestConversation(
+      [
+        { ...WHOLE_TECH, available: false },
+        { ...MARKETING_CONFIDENCIAL, available: false },
+      ],
+      "blocked"
+    );
+    render(<ChatPage />);
+
+    // Anchor: the latest conversation WAS adopted and its detail read.
+    expect(vi.mocked(useConversationTurns)).toHaveBeenLastCalledWith("c-1");
+    expect(screen.getByLabelText("Pregunta")).toBeDisabled();
+    expect(screen.getByText(NO_AVAILABLE_SCOPE)).toBeInTheDocument();
+    await userEvent.setup().click(scopeTrigger());
+    const listbox = within(screen.getByRole("listbox"));
+    expect(listbox.getByRole("option", { name: "Tecnología (no disponible)" })).toBeInTheDocument();
+    expect(
+      listbox.getByRole("option", { name: "Marketing · Confidencial (no disponible)" })
+    ).toBeInTheDocument();
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  // Scenario: una entrada no disponible se marca como tal (reanudando)
+  it("test_resuming_the_latest_conversation_marks_only_the_revoked_entry", async () => {
+    areaAccess = [TWO_AREAS[0]];
+    mockResumedLatestConversation(
+      [WHOLE_TECH, { ...WHOLE_MARKETING, available: false }],
+      "partial"
+    );
+    render(<ChatPage />);
+
+    expect(vi.mocked(useConversationTurns)).toHaveBeenLastCalledWith("c-1");
+    expect(scopeTrigger()).toHaveTextContent("Tecnología + 1");
+    await userEvent.setup().click(scopeTrigger());
+    const listbox = within(screen.getByRole("listbox"));
+    expect(listbox.getByRole("option", { name: "Tecnología" })).toBeInTheDocument();
+    expect(listbox.getByRole("option", { name: "Marketing (no disponible)" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Pregunta")).toBeEnabled();
+    expect(screen.queryByText(NO_AVAILABLE_SCOPE)).not.toBeInTheDocument();
+  });
+
+  // General re-authorizes on every question: enabled even when the reader is blocked.
+  it("test_resuming_the_latest_general_conversation_keeps_the_composer_enabled_when_blocked", () => {
+    mockResumedLatestConversation("general", "blocked");
+    render(<ChatPage />);
+
+    expect(vi.mocked(useConversationTurns)).toHaveBeenLastCalledWith("c-1");
+    // The blocked detail IS on screen, so the enabled composer is not a pre-load state.
+    expect(screen.getByText(HIDDEN_NOTICE)).toBeInTheDocument();
+    expect(screen.getByLabelText("Pregunta")).toBeEnabled();
+    expect(screen.queryByText(NO_AVAILABLE_SCOPE)).not.toBeInTheDocument();
+  });
+
+  // --- 4.9: reset by navigation INTENT, and the late first-turn answer -------
+
+  // Scenario: Nueva consulta sobre la misma URL reinicia la selección
+  it("test_new_query_on_the_same_url_resets_the_selection_to_todas", async () => {
+    searchParams = new URLSearchParams("new=1");
+    const mutate = vi.fn();
+    mockQueryKnowledge({ mutate });
+    render(<ChatPage />);
+
+    await toggleOption("Tecnología");
+    await toggleOption("Marketing · Confidencial");
+    expect(scopeTrigger()).toHaveTextContent("Tecnología + 1");
+    await userEvent.setup().type(screen.getByLabelText("Pregunta"), "texto sin enviar");
+
+    // "+ Nueva consulta" activated: its destination is THIS url, so only its onClick runs.
+    act(() => chatQueryDraftStore.getState().startNewQuery(GENERAL_SCOPE));
+    expect(scopeTrigger()).toHaveTextContent("Todas");
+    // A new intent is a new panel (`key={draftId}`): the unsent text goes with the old one.
+    expect(screen.getByLabelText("Pregunta")).toHaveValue("");
+
+    await submitQuestion("¿qué es un acorde?");
+    expect(mutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ selection: { kind: "general" } })
+    );
+  });
+
+  // Scenario: una tarjeta de área sobre la misma URL reinicia a su área
+  it("test_home_card_resets_the_selection_to_its_area_even_on_the_same_url", async () => {
+    searchParams = new URLSearchParams("new=1&scope=area&area_id=a-1");
+    const mutate = vi.fn();
+    mockQueryKnowledge({ mutate });
+    render(<ChatPage />);
+
+    await toggleOption("Marketing");
+    expect(scopeTrigger()).toHaveTextContent("Tecnología + 1");
+
+    act(() => chatQueryDraftStore.getState().startNewQuery({ scopeKind: "area", areaId: "a-1" }));
+    expect(scopeTrigger()).toHaveTextContent("Tecnología");
+    expect(scopeTrigger()).not.toHaveTextContent("+ 1");
+
+    await submitQuestion("¿qué es un acorde?");
+    expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ selection: WHOLE_A1 }));
+  });
+
+  // Scenario: recargar pierde lo sumado y conserva el área de entrada
+  it("test_reload_restores_only_the_entry_area_from_the_url", async () => {
+    searchParams = new URLSearchParams("new=1&scope=area&area_id=a-1");
+    const first = render(<ChatPage />);
+    await toggleOption("Marketing");
+    expect(scopeTrigger()).toHaveTextContent("Tecnología + 1");
+    first.unmount();
+
+    // A reload, a bookmark or back/forward mounts the page again on the same URL.
+    render(<ChatPage />);
+    expect(scopeTrigger()).toHaveTextContent("Tecnología");
+    expect(scopeTrigger()).not.toHaveTextContent("+ 1");
+  });
+
+  // Scenario: la respuesta tardía no pisa la selección de la consulta nueva
+  it("test_a_late_first_turn_answer_does_not_overwrite_the_new_screen_selection", async () => {
+    searchParams = new URLSearchParams("new=1&scope=area&area_id=a-1");
+    const query = mockQueryKnowledgeWithDeferredSubmit(ANSWER);
+    render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+
+    act(() => chatQueryDraftStore.getState().startNewQuery(GENERAL_SCOPE));
+    await toggleOption("Marketing");
+    await act(async () => {
+      query.resolve();
+    });
+
+    expect(scopeTrigger()).toHaveTextContent("Marketing");
+    expect(screen.queryByText(ANSWER.answer as string)).not.toBeInTheDocument();
     expect(routerSpies.replace).not.toHaveBeenCalled();
+    expect(queryClientSpies.prefetchQuery).not.toHaveBeenCalled();
+    // Still the editable selector of a new query, not the read-only one of an adopted id.
+    const marketing = within(screen.getByRole("listbox")).getByRole("option", { name: "Marketing" });
+    expect(marketing).not.toHaveAttribute("aria-disabled");
+    expect(marketing).toHaveAttribute("aria-selected", "true");
+  });
+
+  // D14, the page side: the draft is re-checked AFTER the prefetch `await` too. A
+  // "Nueva consulta" activated while the turns were being warmed must not be yanked
+  // onto the conversation the previous intent created.
+  it("test_a_draft_started_during_the_prefetch_cancels_the_canonicalization", async () => {
+    searchParams = new URLSearchParams("new=1");
+    const prefetch = deferred();
+    queryClientSpies.prefetchQuery.mockReturnValue(prefetch.promise);
+    mockQueryKnowledgeWithAsyncSubmit(ANSWER);
+    render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+    await waitFor(() => expect(queryClientSpies.prefetchQuery).toHaveBeenCalledTimes(1));
+
+    act(() => chatQueryDraftStore.getState().startNewQuery(GENERAL_SCOPE));
+    await act(async () => {
+      prefetch.resolve();
+      await prefetch.promise;
+    });
+
+    expect(routerSpies.replace).not.toHaveBeenCalled();
+  });
+
+  // Scenario: la respuesta tardía no navega desde otra conversación
+  it("test_a_late_first_turn_answer_does_not_navigate_away_from_another_conversation", async () => {
+    searchParams = new URLSearchParams("new=1");
+    const query = mockQueryKnowledgeWithDeferredSubmit(ANSWER);
+    // ONE object per conversation: a fresh detail on every render would re-seed the
+    // transcript on every render (the panel's seeding effect keys on its identity).
+    const c2 = conversation([WHOLE_MARKETING], "ok", "c-2");
+    vi.mocked(useConversationTurns).mockImplementation(
+      (id) =>
+        ({
+          data: id === "c-2" ? c2 : undefined,
+          isLoading: false,
+          isError: false,
+          refetch: vi.fn(),
+        }) as unknown as ReturnType<typeof useConversationTurns>
+    );
+    const first = render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+    first.unmount();
+
+    searchParams = new URLSearchParams();
+    render(<ChatConversationPage params={{ conversationId: "c-2" }} />);
+    await act(async () => {
+      query.resolve();
+    });
+
+    expect(routerSpies.replace).not.toHaveBeenCalled();
+    expect(vi.mocked(useConversationTurns)).toHaveBeenLastCalledWith("c-2");
+    expect(scopeTrigger()).toHaveTextContent("Marketing");
+    expect(screen.getByText("respuesta persistida")).toBeInTheDocument();
+  });
+
+  // Scenario: una lectura bloqueada tardía no reemplaza la pantalla vigente
+  it("test_a_late_blocked_detail_does_not_replace_the_current_screen", () => {
+    // Positive control first: a blocked c-1 on screen DOES show the notice, so the
+    // negative half below cannot pass merely because no notice exists anywhere.
+    mockPersistedConversation([{ ...WHOLE_TECH, available: false }], "blocked");
+    const control = render(<ChatConversationPage params={{ conversationId: "c-1" }} />);
+    expect(screen.getByText(HIDDEN_NOTICE)).toBeInTheDocument();
+    control.unmount();
+
+    // A holder, not a `let`: the mock reads it before the late read lands.
+    const late: { c1?: ConversationDetail } = {};
+    const c2 = conversation([WHOLE_MARKETING], "ok", "c-2");
+    vi.mocked(useConversationTurns).mockImplementation(
+      (id) =>
+        ({
+          data: id === "c-1" ? late.c1 : c2,
+          isLoading: id === "c-1" && late.c1 === undefined,
+          isError: false,
+          refetch: vi.fn(),
+        }) as unknown as ReturnType<typeof useConversationTurns>
+    );
+    const view = render(<ChatConversationPage params={{ conversationId: "c-1" }} />);
+    view.rerender(<ChatConversationPage params={{ conversationId: "c-2" }} />);
+    // c-1's read lands, blocked, after the person already moved on to c-2.
+    late.c1 = conversation([{ ...WHOLE_TECH, available: false }], "blocked");
+    view.rerender(<ChatConversationPage params={{ conversationId: "c-2" }} />);
+
+    expect(screen.queryByText(HIDDEN_NOTICE)).not.toBeInTheDocument();
+    expect(screen.getByText("respuesta persistida")).toBeInTheDocument();
+    expect(scopeTrigger()).toHaveTextContent("Marketing");
   });
 
   // hide-chat-collection-selector: `test_chat_collection_and_area_selectors_coexist_independently`

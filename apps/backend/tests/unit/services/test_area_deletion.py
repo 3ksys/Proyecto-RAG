@@ -58,7 +58,10 @@ def test_area_in_use_priority_lists_the_six_axes_in_spec_order() -> None:
 
 @pytest.mark.parametrize(
     "constraint_name",
-    ["conversations_collection_id_org_id_fkey", "conversations_area_id_org_id_fkey"],
+    # consulta-multi-area-coleccion (design D7): since `a6b7c8d9e0f1` the ONLY
+    # foreign key from a conversation to an Area is the scope entry's. The two
+    # `conversations_*` names below were dropped with their columns.
+    ["conversation_scope_entries_area_id_org_id_fkey"],
 )
 def test_conversation_foreign_keys_map_to_conversaciones(constraint_name: str) -> None:
     assert reason_for_violated_constraint(constraint_name) is AreaInUseCode.CONVERSACIONES
@@ -74,6 +77,11 @@ def test_conversation_foreign_keys_map_to_conversaciones(constraint_name: str) -
         # A near miss must not match: the mapping is by exact name.
         "conversations_project_id_org_id_fkey",
         "CONVERSATIONS_AREA_ID_ORG_ID_FKEY",
+        # Dropped by `a6b7c8d9e0f1`: a name that no longer exists must not keep
+        # a mapping that would hide a real, different violation behind it.
+        "conversations_collection_id_org_id_fkey",
+        "conversations_area_id_org_id_fkey",
+        "CONVERSATION_SCOPE_ENTRIES_AREA_ID_ORG_ID_FKEY",
     ],
 )
 def test_any_other_or_missing_constraint_maps_to_en_uso(constraint_name: str | None) -> None:

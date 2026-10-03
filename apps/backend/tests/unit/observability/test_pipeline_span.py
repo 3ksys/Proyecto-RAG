@@ -31,11 +31,13 @@ Fixture span_exporter provisto por tests/unit/observability/conftest.py.
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.ports.auth_port import Claims
 
 
@@ -137,11 +139,16 @@ def _make_conn_mock() -> MagicMock:
     conversation_row = (_CANNED_CONVERSATION_ID,)
     message_row = (_CANNED_MESSAGE_ID, _CANNED_TURN_INDEX)
 
-    def _result_for(statement: Any) -> MagicMock:
+    def _result_for(statement: Any, params: Any = None) -> MagicMock:
         sql = str(statement).lower()
         result = MagicMock()
         result.fetchall = MagicMock(return_value=[])
-        if "returning" in sql and "conversation_messages" in sql:
+        if "insert into conversation_scope_entries" in sql:
+            # `a6b7c8d9e0f1`: a selection's entries are ONE statement whose
+            # row count the repository checks against the entries it sent.
+            result.rowcount = len((params or {}).get("area_ids", []))
+            result.fetchone = MagicMock(return_value=None)
+        elif "returning" in sql and "conversation_messages" in sql:
             result.fetchone = MagicMock(return_value=message_row)
         elif "returning" in sql and "conversations" in sql:
             result.fetchone = MagicMock(return_value=conversation_row)
@@ -155,7 +162,9 @@ def _make_conn_mock() -> MagicMock:
     conn_mock = MagicMock()
     conn_mock.__aenter__ = AsyncMock(return_value=conn_mock)
     conn_mock.__aexit__ = AsyncMock(return_value=None)
-    conn_mock.execute = AsyncMock(side_effect=lambda statement, *a, **kw: _result_for(statement))
+    conn_mock.execute = AsyncMock(
+        side_effect=lambda statement, *a, **kw: _result_for(statement, a[0] if a else None)
+    )
     return conn_mock
 
 
@@ -197,7 +206,7 @@ async def test_query_router_emits_rag_pipeline_span_with_scope_and_org(
     produciria telemetria falsa que ninguna otra assertion puede ver.
     """
     from mobeats_kb.api.routers.query import query_knowledge_base
-    from mobeats_kb.domain.value_objects.scope import ConversationScope
+    from mobeats_kb.domain.value_objects.scope import ConversationScope, ScopeEntry
 
     sources = [{"source_url": "s1"}, {"source_url": "s2"}, {"source_url": "s3"}]
     uc_result = {
@@ -210,7 +219,17 @@ async def test_query_router_emits_rag_pipeline_span_with_scope_and_org(
     sm_mock, uc_mock = _make_session_mock(uc_result)
 
     body = _make_query_body()
-    authorized = _make_authorized(scope=ConversationScope.area("area-abc"), org_id="org-xyz")
+    # consulta-multi-area-coleccion 3.5 (design D11): the entries are sent in
+    # an order that is NOT sorted, so the attribute's own ordering is observable.
+    authorized = _make_authorized(
+        scope=ConversationScope.selection(
+            (
+                ScopeEntry(area_id="area-def", sensitivities=frozenset({"confidencial"})),  # type: ignore[arg-type]
+                ScopeEntry(area_id="area-abc", sensitivities=None),
+            )
+        ),
+        org_id="org-xyz",
+    )
 
     with (
         patch(
@@ -223,6 +242,7 @@ async def test_query_router_emits_rag_pipeline_span_with_scope_and_org(
         await query_knowledge_base(
             body=body,
             authorized=authorized,
+            rbac=RbacService(),
             sm=sm_mock,
             llm=MagicMock(),
             fast_llm=MagicMock(),
@@ -235,8 +255,14 @@ async def test_query_router_emits_rag_pipeline_span_with_scope_and_org(
     assert len(pipeline_spans) == 1, f"Esperaba 1 span rag.pipeline, got {[s.name for s in spans]}"
 
     span = pipeline_spans[0]
-    assert span.attributes["scope.kind"] == "area"
-    assert span.attributes["scope.area_id"] == "area-abc"
+    assert span.attributes["scope.kind"] == "selection"
+    assert span.attributes["scope.area_ids"] == ("area-abc", "area-def"), (
+        "scope.area_ids is sorted and unique, not in entry order"
+    )
+    assert span.attributes["scope.entry_count"] == 2
+    assert span.attributes["scope.reauthorized"] is False
+    assert "scope.area_id" not in span.attributes, "the scalar attribute is RETIRED (D11)"
+    assert "scope.unavailable_count" not in span.attributes, "emitted only when > 0"
     assert span.attributes["org.id"] == "org-xyz"
     assert span.attributes["rag.chunks_retrieved"] == 3
     latency = span.attributes.get("rag.retrieval_latency_ms")
@@ -253,7 +279,7 @@ async def test_query_router_emits_rag_pipeline_span_with_scope_and_org(
 
 
 @pytest.mark.asyncio
-async def test_query_router_omits_scope_area_id_in_general_mode(
+async def test_query_router_omits_scope_area_ids_in_general_mode(
     span_exporter: Any,
 ) -> None:
     """En General el atributo NO se emite -- y la assertion es sobre la LLAMADA.
@@ -316,6 +342,7 @@ async def test_query_router_omits_scope_area_id_in_general_mode(
         response = await query_knowledge_base(
             body=body,
             authorized=authorized,
+            rbac=RbacService(),
             sm=sm_mock,
             llm=MagicMock(),
             fast_llm=MagicMock(),
@@ -330,8 +357,9 @@ async def test_query_router_omits_scope_area_id_in_general_mode(
     assert ("scope.kind", "general") in set_calls, (
         f"el espia tiene que estar viendo las llamadas reales; vio {set_calls!r}"
     )
-    assert not [key for key, _ in set_calls if key == "scope.area_id"], (
-        "en General el handler MUST NO LLAMAR set_attribute('scope.area_id', ...) en "
+    forbidden = {"scope.area_ids", "scope.entry_count", "scope.area_id"}
+    assert not [key for key, _ in set_calls if key in forbidden], (
+        f"en General el handler MUST NO LLAMAR set_attribute con {sorted(forbidden)} en "
         "absoluto. Setearlo en None no lanza -- OTel loguea un error y descarta el "
         f"atributo -- asi que mirar span.attributes no lo detecta; llamadas: {set_calls!r}"
     )
@@ -341,7 +369,7 @@ async def test_query_router_omits_scope_area_id_in_general_mode(
     assert len(spans) == 1
     attributes = spans[0].attributes
     assert attributes["scope.kind"] == "general"
-    assert "scope.area_id" not in attributes
+    assert "scope.area_ids" not in attributes
 
 
 # ---------------------------------------------------------------------------
@@ -374,6 +402,7 @@ async def test_query_router_does_not_emit_faithfulness_score(
         await query_knowledge_base(
             body=body,
             authorized=_make_authorized(),
+            rbac=RbacService(),
             sm=sm_mock,
             llm=MagicMock(),
             fast_llm=MagicMock(),
@@ -464,6 +493,7 @@ async def test_query_router_works_without_tracer_provider() -> None:
         response = await query_knowledge_base(
             body=body,
             authorized=_make_authorized(),
+            rbac=RbacService(),
             sm=sm_mock,
             llm=MagicMock(),
             fast_llm=MagicMock(),
@@ -535,6 +565,7 @@ async def _invoke_query_router(claims: Claims, body: MagicMock) -> Any:
                 # `require_scope()` real deriva los dos de una resolucion.
                 profile=AccessProfile(collection_ids=("proj-abc",)),
             ),
+            rbac=RbacService(),
             sm=sm_mock,
             llm=MagicMock(),
             fast_llm=MagicMock(),
@@ -584,3 +615,177 @@ async def test_query_router_span_never_exports_owner_user_id(span_exporter: Any)
             assert "owner_user_id" not in key, f"el atributo {key!r} nombra owner_user_id"
             assert "sub" != key, f"el atributo {key!r} es el sub del solicitante"
             assert value != claims.sub, f"el atributo {key!r} lleva el sub del dueño"
+
+
+# ---------------------------------------------------------------------------
+# consulta-multi-area-coleccion 3.5 — the span of a selection (design D11)
+# ---------------------------------------------------------------------------
+
+_SPAN_COL_ABC = "c0c0c0c0-0000-0000-0000-0000000000ab"
+_SPAN_COL_DEF = "c0c0c0c0-0000-0000-0000-0000000000de"
+
+
+class _FollowUpRepo:
+    """Stands in for the repository on a FOLLOW-UP: ``find_own`` returns ``scope``."""
+
+    def __init__(self, scope: Any) -> None:
+        self._scope = scope
+
+    async def find_own(self, conversation_id: str) -> Any:
+        from mobeats_kb.ports.conversation_repository_port import ConversationRef
+
+        return ConversationRef(id=_CANNED_CONVERSATION_ID, scope=self._scope)
+
+    async def insert_message(self, message: Any) -> Any:
+        from mobeats_kb.ports.conversation_repository_port import InsertedMessageRef
+
+        return InsertedMessageRef(id=_CANNED_MESSAGE_ID, turn_index=1)
+
+    async def touch(self, conversation_id: str) -> bool:
+        return True
+
+
+def _follow_up_body() -> MagicMock:
+    body = _make_query_body()
+    body.conversation_id = _CANNED_CONVERSATION_ID
+    return body
+
+
+async def _run_query(
+    *, body: Any, authorized: Any, uc_result: dict[str, Any], repo: Any = None
+) -> Any:
+    from mobeats_kb.api.routers.query import query_knowledge_base
+    from mobeats_kb.application.services.rbac import RbacService
+
+    sm_mock, uc_mock = _make_session_mock(uc_result)
+    patches = [
+        patch("mobeats_kb.api.routers.query.QueryKnowledgeUseCase", return_value=uc_mock),
+        patch("mobeats_kb.api.routers.query.PgVectorRetrievalAdapter"),
+        patch("mobeats_kb.api.routers.query.set_tenant_guc", new=AsyncMock()),
+    ]
+    if repo is not None:
+        patches.append(
+            patch("mobeats_kb.api.routers.query.PostgresConversationRepository", return_value=repo)
+        )
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        return await query_knowledge_base(
+            body=body,
+            authorized=authorized,
+            sm=sm_mock,
+            llm=MagicMock(),
+            fast_llm=MagicMock(),
+            embedding=MagicMock(),
+            search=MagicMock(),
+            rbac=RbacService(),
+        )
+
+
+def _pipeline_span(span_exporter: Any) -> Any:
+    spans = [s for s in span_exporter.get_finished_spans() if s.name == "rag.pipeline"]
+    assert len(spans) == 1, [s.name for s in span_exporter.get_finished_spans()]
+    return spans[0]
+
+
+@pytest.mark.asyncio
+async def test_query_router_span_never_carries_a_collection_id(span_exporter: Any) -> None:
+    """Neither the authorized set nor the turn's provenance reaches any attribute (D7)."""
+    from mobeats_kb.domain.value_objects.scope import ConversationScope, ScopeEntry
+
+    authorized = _make_authorized(
+        scope=ConversationScope.selection(
+            (ScopeEntry(area_id="area-abc"), ScopeEntry(area_id="area-def"))
+        ),
+        collection_ids=(_SPAN_COL_ABC, _SPAN_COL_DEF),
+    )
+    uc_result = {
+        "answer": "respuesta",
+        "sources": [{"source_url": "s1", "chunk_index": 0}],
+        "confidence": 0.9,
+        "source_collection_ids": (_SPAN_COL_ABC,),
+    }
+
+    await _run_query(body=_make_query_body(), authorized=authorized, uc_result=uc_result)
+
+    values = " ".join(str(v) for v in _pipeline_span(span_exporter).attributes.values())
+    for collection_id in (_SPAN_COL_ABC, _SPAN_COL_DEF):
+        assert collection_id not in values, f"a collection id leaked into the span: {values}"
+
+
+@pytest.mark.asyncio
+async def test_query_router_span_emits_only_the_available_entries_on_a_degraded_follow_up(
+    span_exporter: Any,
+) -> None:
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope
+    from mobeats_kb.domain.value_objects.access import Sensitivity
+    from mobeats_kb.domain.value_objects.scope import ConversationScope, ScopeEntry
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    persisted = ConversationScope.selection(
+        (
+            ScopeEntry(area_id="area-abc"),
+            ScopeEntry(area_id="area-def", sensitivities=frozenset({Sensitivity.CONFIDENCIAL})),
+        )
+    )
+    # The user lost `area-abc` entirely and kept (area-def, C).
+    profile = AccessProfile(
+        collection_ids=(_SPAN_COL_DEF,),
+        area_collection_ids={"area-def": (_SPAN_COL_DEF,)},
+        folder_collection_ids={("area-def", Sensitivity.CONFIDENCIAL): (_SPAN_COL_DEF,)},
+    )
+    authorized = AuthorizedScope(
+        claims=_make_claims(),
+        scope=ConversationScope.general(),
+        collection_ids=(_SPAN_COL_DEF,),
+        profile=profile,
+    )
+    uc_result = {"answer": "r", "sources": [], "confidence": 0.5}
+
+    await _run_query(
+        body=_follow_up_body(),
+        authorized=authorized,
+        uc_result=uc_result,
+        repo=_FollowUpRepo(persisted),
+    )
+
+    attributes = _pipeline_span(span_exporter).attributes
+    assert attributes["scope.kind"] == "selection", "the PERSISTED scope governs a follow-up"
+    assert attributes["scope.area_ids"] == ("area-def",)
+    assert attributes["scope.entry_count"] == 2
+    assert attributes["scope.reauthorized"] is True
+    assert attributes["scope.unavailable_count"] == 1
+    assert "scope.revoked" not in attributes
+
+
+@pytest.mark.asyncio
+async def test_query_router_span_marks_a_scope_revocation(span_exporter: Any) -> None:
+    from opentelemetry.trace import StatusCode
+
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope
+    from mobeats_kb.application.services.rbac import ScopeRevokedError
+    from mobeats_kb.domain.value_objects.access import Sensitivity
+    from mobeats_kb.domain.value_objects.scope import ConversationScope, ScopeEntry
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    persisted = ConversationScope.selection(
+        (ScopeEntry(area_id="area-abc", sensitivities=frozenset({Sensitivity.CONFIDENCIAL})),)
+    )
+    authorized = AuthorizedScope(
+        claims=_make_claims(),
+        scope=ConversationScope.general(),
+        collection_ids=(),
+        profile=AccessProfile(),
+    )
+
+    with pytest.raises(ScopeRevokedError):
+        await _run_query(
+            body=_follow_up_body(),
+            authorized=authorized,
+            uc_result={"answer": "never", "sources": [], "confidence": None},
+            repo=_FollowUpRepo(persisted),
+        )
+
+    span = _pipeline_span(span_exporter)
+    assert span.attributes["scope.revoked"] is True
+    assert span.status.status_code == StatusCode.ERROR

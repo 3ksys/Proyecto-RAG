@@ -388,12 +388,15 @@ _AREA_IN_USE_PREDICATES: dict[AreaInUseCode, str] = {
         "OR EXISTS (SELECT 1 FROM drive_sync_file_events e "
         "WHERE e.collection_id IN (SELECT id FROM area_folders))"
     ),
-    # Eje 6: conversaciones que nombran una carpeta o tienen al Area como scope.
-    # Bajo RLS esta consulta ve SOLO las del llamante; las ajenas las atrapa la
-    # FK en el DELETE (red de seguridad, `reason_for_violated_constraint`).
+    # Eje 6: conversaciones cuyo alcance nombra el Area, entera o por carpetas
+    # (consulta-multi-area-coleccion D7: una fila de `conversation_scope_entries`
+    # por area, con o sin carpetas explicitas). Bajo RLS esta consulta ve SOLO
+    # las del llamante; las ajenas las atrapa la FK
+    # `conversation_scope_entries_area_id_org_id_fkey` en el DELETE (red de
+    # seguridad, `reason_for_violated_constraint`). La procedencia de los turnos
+    # (`source_collection_ids`) NO es un eje: no tiene FK y no bloquea.
     AreaInUseCode.CONVERSACIONES: (
-        "EXISTS (SELECT 1 FROM conversations cv "
-        "WHERE cv.collection_id IN (SELECT id FROM area_folders) OR cv.area_id = :area_id)"
+        "EXISTS (SELECT 1 FROM conversation_scope_entries cse WHERE cse.area_id = :area_id)"
     ),
 }
 

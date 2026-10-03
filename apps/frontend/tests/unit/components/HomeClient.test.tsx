@@ -22,7 +22,8 @@
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
-import { render as rtlRender, screen } from "@testing-library/react";
+import { fireEvent, render as rtlRender, screen } from "@testing-library/react";
+import { chatQueryDraftStore } from "@/stores/chatQueryDraftStore";
 import type { ReactElement } from "react";
 import { IntlProvider } from "@/tests/unit/helpers/intl";
 
@@ -183,6 +184,39 @@ describe("HomeClient — claims.area_access -> ScopeCardList integration", () =>
       "href",
       "/chat?new=1&scope=area&area_id=a-1"
     );
+  });
+
+  // Scenario: una tarjeta de área sobre la misma URL reinicia a su área (chat-query
+  // §la-seleccion-de-una-consulta-nueva-se-reinicia-por-intencion-de-navegacion). The
+  // card is a `<Link>`: activating it on its own URL changes no route, so the click
+  // itself starts the draft on the card's scope.
+  it("test_home_card_activation_starts_a_draft_on_its_own_scope", () => {
+    authenticate({
+      ...BASE_CLAIMS,
+      area_access: [
+        { area_id: "a-1", area_name: "Tecnología", sensitivities: ["restringido"], is_own_area: true },
+      ],
+    });
+    chatQueryDraftStore.getState().setSelection({
+      kind: "selection",
+      entries: [{ areaId: "a-2", sensitivities: "all" }],
+    });
+    render(<HomeClient />);
+
+    const before = chatQueryDraftStore.getState().draftId;
+    fireEvent.click(screen.getByRole("link", { name: /Tecnología/i }));
+    const area = chatQueryDraftStore.getState();
+    expect(area.draftId).not.toBe(before);
+    expect(area.selection).toEqual({
+      kind: "selection",
+      entries: [{ areaId: "a-1", sensitivities: "all" }],
+    });
+    expect(area.origin).toEqual({ scopeKind: "area", areaId: "a-1" });
+
+    fireEvent.click(screen.getByRole("link", { name: /General/i }));
+    const general = chatQueryDraftStore.getState();
+    expect(general.draftId).not.toBe(area.draftId);
+    expect(general.selection).toEqual({ kind: "general" });
   });
 
   // Cada card conserva la afordancia de flecha y el chip cuadrado — hereda de ModuleCard,

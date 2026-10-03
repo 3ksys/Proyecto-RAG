@@ -730,19 +730,24 @@ type AdminPermissionKey =
 // Espeja el conjunto de accesos por (área, sensibilidad) que viaja en GET /me
 // (la-resolucion-de-accesos-viaja-en-la-respuesta-de-identidad, level-access-grants). Ausencia de
 // fila para un área ⇒ esa área no aparece en el arreglo (fail-closed, no un booleano en false).
-interface AreaAccess { area_id: string; area_name: string; sensitivities: Array<'P' | 'R' | 'C'>; is_own_area: boolean; }
+// `sensitivities` lleva los literales del DDL (`publico_interno`, `restringido`, `confidencial`) y se
+// tipa `string[]` a propósito: el catálogo de sensibilidades es del backend (CHECK del DDL y enum de
+// dominio), como ya documenta `types/api.ts`.
+interface AreaAccess { area_id: string; area_name: string; sensitivities: string[]; is_own_area: boolean; }
 
-// Espeja QueryRequest / QueryResponse (api/schemas/query.py), reconciliado contra el MODIFIED
-// Requirements: post-query de api-endpoints de este mismo cambio: el payload declara un scope, no
-// un project_id, y la respuesta agrega conversation_id/message_id junto a los dos campos de
-// confianza.
-interface QueryRequest {
-  question: string;
-  scope_kind: 'area' | 'general';
-  area_id?: string; // MUST venir cuando scope_kind === 'area'; ausente en 'general'
-  top_k?: number;
-  conversation_id?: string;
+// Espeja QueryRequest / QueryResponse (api/schemas/query.py), reconciliado contra
+// api-endpoints §post-query y query-scope-selection (design.md D2, D10): el payload declara General
+// o una selección de entradas por área —nunca ids de colección (D7)—, y la respuesta agrega
+// conversation_id, message_id, los dos campos de confianza y scope_notice.
+interface ScopeEntryIn {
+  area_id: string;
+  sensitivities: string[] | null; // null = toda el área (dinámica); si no, no vacío, valores de AreaAccess.sensitivities
 }
+type QueryRequest =
+  | { question: string; scope_kind: 'general'; entries?: never; top_k?: number; conversation_id: null }
+  | { question: string; scope_kind: 'selection'; entries: [ScopeEntryIn, ...ScopeEntryIn[]]; top_k?: number; conversation_id: null }
+  | { question: string; scope_kind?: never; entries?: never; top_k?: number; conversation_id: string }; // repregunta: sin alcance
+interface ScopeNotice { unavailable_folder_count: number; unavailable_area_count: number; }
 interface QueryResponse {
   answer: string | null;
   sources: QuerySource[];
@@ -751,6 +756,7 @@ interface QueryResponse {
   retrieval_agreement: number | null;
   conversation_id: string;
   message_id: string;
+  scope_notice: ScopeNotice | null;
 }
 interface QuerySource { source_url: string; chunk_index: number; [key: string]: unknown; }
 
@@ -764,6 +770,9 @@ interface CreateSourceResponse { source_id: string; job_id: string; status: stri
 interface ProblemDetail { type: string; status: number; detail: string; title?: string; }
 ```
 
+General y entradas MUST ser excluyentes en el tipo, una repregunta MUST NOT llevar alcance, y ningún
+tipo de request o respuesta MUST admitir un identificador de colección.
+
 MUST NOT existir un tipo, unión de literales ni constante que enumere los valores del enum `Role`
 retirado (`org_admin`, `project_manager`, `analyst`, `qa`, `viewer`, `none`). El mapa
 `claims.roles: Record<string, string>` MUST retirarse del contrato de identidad, **y con él el campo
@@ -772,12 +781,14 @@ la unidad 2b.4, y dejar uno tipado mientras el otro se va deja un campo que ning
 y que el próximo lector va a tomar por vigente. `AreaAccess` no es ese campo: tipa accesos por
 `(área, sensibilidad)`, no un identificador de colección — `jwt-decodificado-a-claims` retira el
 segundo, no el primero, y `level-access-grants` exige tipar el primero.
-(Previously: la nota de reconciliación declaraba que los valores posibles de `Claims.roles` eran
-los literales de `Role` y que `useCan` normalizaba contra ellos; los puntos 3 y 4 de esa nota
-justificaban `DELETE` para `org_admin`/`project_manager` y `WRITE` para `qa`. El bloque de tipos
-listaba `Claims` con seis campos, dos de ellos el mapa de roles y el conjunto de colecciones, y una
-nota de reconciliación afirmaba que ese espejo "SIGUE siendo exacto". `QueryRequest` transportaba
-`project_id`; `QueryResponse` no tenía `conversation_id`/`message_id`/`retrieval_agreement`.)
+(Previously: `QueryRequest` era una interfaz con `scope_kind: 'area' | 'general'` y `area_id?:
+string`, obligatorio cuando `scope_kind === 'area'`; `QueryResponse` no tenía `scope_notice`; y
+`AreaAccess.sensitivities` se declaraba `Array<'P' | 'R' | 'C'>`, que nunca coincidió con el código
+—`types/api.ts` lo tipa `string[]` y `/me` emite los literales del DDL—.
+Antes: la nota de reconciliación declaraba que los valores posibles de `Claims.roles` eran los
+literales de `Role`; el bloque de tipos listaba `Claims` con seis campos, dos de ellos el mapa de
+roles y el conjunto de colecciones; `QueryRequest` transportaba `project_id`; `QueryResponse` no
+tenía `conversation_id`/`message_id`/`retrieval_agreement`.)
 
 > Las notas de reconciliación 2, 3 y 4 del archivo original quedan **obsoletas** con este delta:
 > las tres razonan sobre la tabla de tiers. Se retiran junto con el requirement que las sostenía.
@@ -822,18 +833,30 @@ MUST fallar si alguien cambia los campos del contrato sin actualizar `types/api.
 
 Reemplaza al escenario `QueryResponse acepta confidence null y float`: la propiedad —`confidence`
 admite `null` y `float`— se conserva íntegra; lo que se agrega es que el mismo objeto también deba
-llevar `retrieval_agreement`, `conversation_id` y `message_id`, que es lo que el `post-query`
-reescrito de `api-endpoints` exige emitir siempre.
+llevar `retrieval_agreement`, `conversation_id`, `message_id` y `scope_notice`, que es lo que el
+`post-query` reescrito de `api-endpoints` exige emitir siempre.
 
 - **GIVEN** `types/api.ts` con `QueryResponse`
-- **WHEN** `const r: QueryResponse = { answer: 'resp', sources: [], status: 'ok', confidence: null, retrieval_agreement: null, conversation_id: 'c-1', message_id: 'm-1' }`
-- **AND** `const r2: QueryResponse = { ..., confidence: 0.82, retrieval_agreement: 0.82 }`
+- **WHEN** `const r: QueryResponse = { answer: 'resp', sources: [], status: 'ok', confidence: null, retrieval_agreement: null, conversation_id: 'c-1', message_id: 'm-1', scope_notice: null }`
+- **AND** `const r2: QueryResponse = { ..., confidence: 0.82, retrieval_agreement: 0.82, scope_notice: { unavailable_folder_count: 1, unavailable_area_count: 0 } }`
 - **THEN** ambos compilan sin error (`tsc --noEmit` exit 0)
-- **AND** un literal que omite `conversation_id` o `message_id` MUST NOT compilar
+- **AND** un literal que omite `conversation_id`, `message_id` o `scope_notice` MUST NOT compilar
 - _Verificación (typecheck, NO vitest):_ `npm run typecheck` / `.gitlab/ci/lint.yml:53`.
   `QueryResponse` se consume tipado en `apps/frontend/lib/api/useQueryKnowledge.ts:74` y
   `apps/frontend/components/organisms/ChatPanel.tsx:164` — test EXISTENTE
   `test_query_response_type_requires_conversation_and_message_ids`, **a crear** (compile-time)
+
+#### Scenario: QueryRequest vuelve irrepresentable General con entradas
+
+- **GIVEN** `types/api.ts` con `QueryRequest`
+- **WHEN** se escribe un literal con `scope_kind: 'general'` y `entries`, otro con
+  `scope_kind: 'selection'` y `entries: []`, y otro de repregunta (`conversation_id: 'c-1'`) con
+  `scope_kind`
+- **THEN** los tres `@ts-expect-error` se cumplen, y
+  `{ scope_kind: 'selection', entries: [{ area_id: 'a-1', sensitivities: null }, { area_id: 'a-2', sensitivities: ['confidencial'] }], ... }`
+  compila
+- _Verificación (typecheck, NO vitest):_ `npm run typecheck` / `.gitlab/ci/lint.yml:53`
+  (`types/api.test-types.ts`)
 
 #### Scenario: SourceConfig es un union discriminado por type con los 5 tipos del backend
 

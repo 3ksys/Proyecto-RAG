@@ -111,11 +111,21 @@ class ResolvedAccess:
     responder 200 con 0 chunks (``general-query-scope``
     §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error). Colapsar las
     dos convertiria un scope vacio legitimo en un rechazo, o al reves.
+
+    ``folder_collection_ids`` ES LA FORMA MAS FINA, Y LAS OTRAS DOS SE DERIVAN DE
+    ELLA (consulta-multi-area-coleccion, design D4)
+    ---------------------------------------------------------------------------
+    Una entrada de carpetas explicitas (``[A:{C}]``) necesita saber que coleccion
+    es la carpeta ``(A, C)``. Una clave por carpeta CONCEDIDA; presente con
+    ``()`` si ninguna coleccion clasificada cae ahi. ``area_collection_ids`` es
+    la union por area de este mapa y ``collection_ids`` la union total, asi que
+    las tres no pueden discrepar: no se calculan en paralelo.
     """
 
     area_sensitivities: Mapping[str, frozenset[Sensitivity]]
     collection_ids: tuple[str, ...]
     area_collection_ids: Mapping[str, tuple[str, ...]]
+    folder_collection_ids: Mapping[tuple[str, Sensitivity], tuple[str, ...]]
 
 
 def resolve_access(
@@ -156,15 +166,26 @@ def resolve_access(
     # primera pasada devolveria vacio en la segunda — el mapa o la tupla plana
     # quedarian vacios sin ninguna excepcion que lo dijera.
     #
-    # Las areas del mapa son las de ``granted``, no las de ``collections``: una
-    # area sin ninguna sensibilidad concedida MUST estar AUSENTE (ver el
-    # docstring de ``ResolvedAccess``), y una con concesion pero sin coleccion
-    # clasificada MUST estar presente con ``()``.
-    per_area: dict[str, list[str]] = {area: [] for area in granted}
+    # Las carpetas del mapa son las de ``granted``, no las de ``collections``:
+    # una carpeta sin concesion MUST estar AUSENTE (ver el docstring de
+    # ``ResolvedAccess``), y una concedida sin coleccion clasificada MUST estar
+    # presente con ``()``. Lo mismo vale, un nivel arriba, para las areas.
+    per_folder: dict[tuple[str, Sensitivity], list[str]] = {
+        (area, sensitivity): [] for area, senses in granted.items() for sensitivity in senses
+    }
     for collection in collections:
-        if collection.sensitivity in granted.get(collection.area_id, frozenset()):
-            per_area[collection.area_id].append(collection.collection_id)
+        folder = (collection.area_id, collection.sensitivity)
+        if folder in per_folder:
+            per_folder[folder].append(collection.collection_id)
 
+    folder_collection_ids = {folder: tuple(sorted(ids)) for folder, ids in per_folder.items()}
+
+    # DERIVADA del mapa por carpeta (design D4): las areas con concesion son
+    # exactamente las que tienen al menos una carpeta concedida, asi que un area
+    # concedida conserva su clave aunque todas sus carpetas esten vacias.
+    per_area: dict[str, list[str]] = {area: [] for area in granted}
+    for (area, _sensitivity), ids in folder_collection_ids.items():
+        per_area[area].extend(ids)
     area_collection_ids = {area: tuple(sorted(ids)) for area, ids in per_area.items()}
 
     # DERIVADA del mapa, no calculada en paralelo: asi la union del mapa y esta
@@ -175,6 +196,7 @@ def resolve_access(
         area_sensitivities={area: frozenset(senses) for area, senses in granted.items()},
         collection_ids=collection_ids,
         area_collection_ids=area_collection_ids,
+        folder_collection_ids=folder_collection_ids,
     )
 
 

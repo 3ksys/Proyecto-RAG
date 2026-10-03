@@ -42,6 +42,7 @@ const LONG_QUESTION =
 
 const TURNS = Array.from({ length: 4 }, (_, index) => ({
   id: `turn-${index + 1}`,
+  hidden: false as const,
   turn_index: index,
   question: index === 1 ? LONG_QUESTION : `Pregunta corta numero ${index + 1}`,
   answer: `Respuesta ${index + 1}. ${LONG_PARAGRAPH.repeat(40)}`,
@@ -120,8 +121,8 @@ test.describe("chat pinned question — no oscillation", () => {
           message_count: TURNS.length,
           project_id: null,
           scope_kind: "general",
-          area_id: null,
-          area_name: null,
+          scope_entries: [],
+          access_state: "ok",
         },
       ],
       title: "Oscilacion",

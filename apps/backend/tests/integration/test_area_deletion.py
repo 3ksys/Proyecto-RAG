@@ -159,23 +159,46 @@ def _insert_conversation(
     collection_id: str | None = None,
     area_id: str | None = None,
 ) -> str:
-    """``area_id`` set -> scope ``area``; otherwise scope ``general`` (shape CHECK)."""
+    """A conversation whose scope names an Area — whole, or through one of its folders.
+
+    consulta-multi-area-coleccion (design D7): ``area_id`` -> a selection with
+    ONE whole-area entry; ``collection_id`` (a folder) -> a selection with one
+    entry on that folder's Area with exactly that folder; neither -> General.
+    The old ``conversations.area_id``/``collection_id`` columns no longer exist.
+    """
     conversation_id = str(uuid.uuid4())
     _owner_exec(
         owner_engine,
         org_id,
-        "INSERT INTO conversations "
-        "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
-        "VALUES (:id, :o, :c, :owner, 'Consulta', :kind, :a)",
+        "INSERT INTO conversations (id, org_id, owner_user_id, title, scope_kind) "
+        "VALUES (:id, :o, :owner, 'Consulta', :kind)",
         {
             "id": conversation_id,
             "o": org_id,
-            "c": collection_id,
             "owner": owner_user_id,
-            "kind": "area" if area_id is not None else "general",
-            "a": area_id,
+            "kind": "general" if area_id is None and collection_id is None else "selection",
         },
     )
+    if area_id is not None:
+        _owner_exec(
+            owner_engine,
+            org_id,
+            "INSERT INTO conversation_scope_entries "
+            "(conversation_id, org_id, owner_user_id, position, area_id, sensitivities) "
+            "VALUES (:id, :o, :owner, 0, :a, NULL)",
+            {"id": conversation_id, "o": org_id, "owner": owner_user_id, "a": area_id},
+        )
+    elif collection_id is not None:
+        _owner_exec(
+            owner_engine,
+            org_id,
+            "INSERT INTO conversation_scope_entries "
+            "(conversation_id, org_id, owner_user_id, position, area_id, sensitivities) "
+            "SELECT CAST(:id AS uuid), CAST(:o AS uuid), CAST(:owner AS text), 0, k.area_id, "
+            "ARRAY[k.sensitivity] "
+            "FROM collections k WHERE k.id = :c",
+            {"id": conversation_id, "o": org_id, "owner": owner_user_id, "c": collection_id},
+        )
     return conversation_id
 
 
@@ -338,14 +361,19 @@ def test_delete_areas_blocked_by_sync_state_or_history(
     _assert_blocked(resp, "sincronizacion", owner_engine, area)
 
 
-def test_delete_areas_blocked_by_an_own_conversation_in_its_folder(
+def test_delete_areas_blocked_by_a_selection_naming_one_of_its_folders(
     make_client: Any, owner_engine: AsyncEngine, seeded_org: str, write_app_engine_url: str
 ) -> None:
-    """Axis 8, the half the evaluation CAN see: the caller's own conversation.
+    """Axis 6 (``conversaciones``), the half the evaluation CAN see: the caller's own
+    conversation, whose selection names ONE folder of the Area (``[Area:{R}]``).
 
-    The ``_axes_seen_by`` assertion is what makes this test about axis 8: the
+    RE-POINTED from ``test_delete_areas_blocked_by_an_own_conversation_in_its_folder``
+    (consulta-multi-area-coleccion): its fixture wrote ``conversations.collection_id``,
+    dropped by ``a6b7c8d9e0f1``; the folder now travels as an entry's sensitivity.
+
+    The ``_axes_seen_by`` assertion is what makes this test about the axis: the
     409 alone is not enough, because without the axis the foreign-key safety net
-    answers the SAME ``code`` (RELIABILITY-001 of the 4R). Removing the axis-8
+    answers the SAME ``code`` (RELIABILITY-001 of the 4R). Removing the axis
     branch MUST turn this red.
     """
     client = make_client(_PERMISSIONS)
@@ -374,7 +402,7 @@ def test_delete_areas_blocked_by_an_own_conversation_in_its_folder(
 def test_delete_areas_blocked_by_an_area_scoped_conversation(
     make_client: Any, owner_engine: AsyncEngine, seeded_org: str, write_app_engine_url: str
 ) -> None:
-    """Axis 8 through ``scope_kind = 'area'``: no folder named, only the Area.
+    """Axis 6 through a WHOLE-AREA entry (``[Area:toda]``): no folder named, only the Area.
 
     Same ``_axes_seen_by`` assertion as the folder case, for the same reason.
     """
@@ -539,6 +567,117 @@ def test_delete_areas_deletes_its_subareas_without_users(
     assert _count(owner_engine, "SELECT COUNT(*) FROM areas WHERE id = :a", params) == 0
 
 
+def test_a_selection_entry_blocks_the_deletion_of_its_area_by_foreign_key(
+    owner_engine: AsyncEngine, seeded_org: str
+) -> None:
+    """spec conversation-persistence §Scenario: la FK compuesta impide borrar un área nombrada por una selección.
+
+    Below the router, at the schema: whatever path deletes an Area -- the
+    endpoint, a script, a future job -- the entry's FK
+    ``conversation_scope_entries_area_id_org_id_fkey`` stops it, so no
+    conversation can ever be left naming an Area that no longer exists. A BARE
+    area (no folders, no Niveles) deliberately, so the only thing that can
+    refuse the delete is the entry, and the constraint named in the error is
+    unambiguous. Run as the owner (superuser): referential checks are not
+    subject to RLS, so the conversation's owner does not matter.
+    """
+    area_id = str(uuid.uuid4())
+    _owner_exec(
+        owner_engine,
+        seeded_org,
+        "INSERT INTO areas (id, org_id, name) VALUES (:id, :o, :n)",
+        {"id": area_id, "o": seeded_org, "n": f"Bare {area_id[:8]}"},
+    )
+    conversation_id = str(uuid.uuid4())
+    owner = f"any-owner-{uuid.uuid4()}"
+    _owner_exec(
+        owner_engine,
+        seeded_org,
+        "INSERT INTO conversations (id, org_id, owner_user_id, title, scope_kind) "
+        "VALUES (:id, :o, :owner, 'Consulta', 'selection')",
+        {"id": conversation_id, "o": seeded_org, "owner": owner},
+    )
+    _owner_exec(
+        owner_engine,
+        seeded_org,
+        "INSERT INTO conversation_scope_entries "
+        "(conversation_id, org_id, owner_user_id, position, area_id, sensitivities) "
+        "VALUES (:id, :o, :owner, 0, :a, ARRAY['confidencial'])",
+        {"id": conversation_id, "o": seeded_org, "owner": owner, "a": area_id},
+    )
+
+    with pytest.raises(IntegrityError) as excinfo:
+        _owner_exec(owner_engine, seeded_org, "DELETE FROM areas WHERE id = :a", {"a": area_id})
+
+    constraint = getattr(excinfo.value.orig, "constraint_name", None) or str(excinfo.value)
+    assert "conversation_scope_entries_area_id_org_id_fkey" in constraint, (
+        f"the delete MUST be refused BY THE ENTRY's area FK; got {constraint!r}"
+    )
+    assert _count(owner_engine, "SELECT COUNT(*) FROM areas WHERE id = :a", {"a": area_id}) == 1
+
+
+def test_turn_provenance_does_not_block_area_deletion(
+    make_client: Any, owner_engine: AsyncEngine, seeded_org: str
+) -> None:
+    """spec §Scenario: un turno que cita una carpeta del Área no bloquea su borrado.
+
+    Provenance (``conversation_messages.source_collection_ids``) is NOT an axis
+    of the in-use table: it carries no FK, and a turn citing a collection that
+    no longer exists is hidden for every reader (conversation-persistence
+    §cada-turno-persiste-la-procedencia-por-carpeta-de-sus-citas). Counting it
+    would make an Area undeletable FOREVER once anybody asked anything about
+    it, because turns are never rewritten. The conversation is General -- no
+    selection names the Area -- so the only link left is the provenance.
+
+    After the 204 the turn survives with the dangling id, and the owner's next
+    read shows it hidden: the deleted folder is in nobody's readable set.
+    """
+    client = make_client(_PERMISSIONS)
+    area = _create_area(client, "Citada Por Un Turno")
+    admin_sub = _caller_sub()
+    folder = _folder(area, "confidencial")
+    conversation_id = _insert_conversation(owner_engine, org_id=seeded_org, owner_user_id=admin_sub)
+    _owner_exec(
+        owner_engine,
+        seeded_org,
+        "INSERT INTO conversation_messages "
+        "(id, org_id, owner_user_id, conversation_id, turn_index, question, answer, "
+        "source_collection_ids) "
+        "VALUES (:id, :o, :owner, :c, 0, 'a cited question', 'an answer', "
+        "ARRAY[CAST(:folder AS uuid)])",
+        {
+            "id": str(uuid.uuid4()),
+            "o": seeded_org,
+            "owner": admin_sub,
+            "c": conversation_id,
+            "folder": folder,
+        },
+    )
+
+    resp = client.delete(f"/areas/{area['id']}", headers=_BEARER)
+
+    assert resp.status_code == 204, (
+        f"a turn's provenance MUST NOT block the deletion of the Area it cites: {resp.text}"
+    )
+    assert _count(owner_engine, "SELECT COUNT(*) FROM areas WHERE id = :a", {"a": area["id"]}) == 0
+    assert (
+        _count(
+            owner_engine,
+            "SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = :c "
+            "AND source_collection_ids = ARRAY[CAST(:f AS uuid)]",
+            {"c": conversation_id, "f": folder},
+        )
+        == 1
+    ), "the turn MUST survive untouched, still citing the deleted folder"
+
+    detail = client.get(f"/conversations/{conversation_id}", headers=_BEARER)
+    assert detail.status_code == 200, detail.text
+    turns = detail.json()["turns"]
+    assert [t["hidden"] for t in turns] == [True], (
+        f"a turn citing a deleted folder MUST read as hidden: {turns!r}"
+    )
+
+
 def _axes_seen_by(write_app_engine_url: str, *, org_id: str, sub: str, area_id: str) -> Any:
     """Run the router's evaluation query as ``mobeats_app`` with the caller's GUCs."""
     from mobeats_kb.api.routers.areas import _AREA_IN_USE_SQL
@@ -571,12 +710,12 @@ def test_delete_areas_blocked_by_another_owners_conversation_via_the_foreign_key
 ) -> None:
     """Another user's conversation is invisible to the admin under RLS, so the
     evaluation misses it; the ``DELETE`` hits its foreign key
-    (``conversations_collection_id_org_id_fkey`` for a folder,
-    ``conversations_area_id_org_id_fkey`` for scope ``area``) and the safety net
+    (``conversation_scope_entries_area_id_org_id_fkey`` since ``a6b7c8d9e0f1``, whether the
+    entry names the whole Area or one of its folders) and the safety net
     maps it BY NAME to ``conversaciones`` -- a 409, never a 500.
 
     The ``_axes_seen_by`` assertion is what makes this test about the safety net:
-    if the evaluation saw the conversation, the 409 would come from axis 8 and
+    if the evaluation saw the conversation, the 409 would come from axis 6 and
     the foreign-key path would stay untested.
     """
     client = make_client(_PERMISSIONS)

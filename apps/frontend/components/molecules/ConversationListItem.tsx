@@ -52,11 +52,23 @@
  * (`chat.scope.all`), so the history and the selector cannot name one scope two ways.
  * Reading the catalogue makes this the one hook the molecule calls; it still reads no
  * store and fetches nothing.
+ *
+ * consulta-multi-area-coleccion (P7, Q3): the row's scope is General or an ordered
+ * selection of area entries, and the label comes from `scopeLabel` — the SAME pure
+ * function the "Área de consulta" selector uses — over the row's own `scope_kind` +
+ * `scope_entries` (area names resolved server-side; zero requests). Two or more entries
+ * read `Primera + N`, and the meta line's `title` tooltip lists every entry, one per
+ * line. A row with `access_state: "blocked"` keeps its ORIGINAL title and appends the
+ * marker `(Conversación no disponible)`; the marker is presentation only — it never
+ * travels, is never persisted, and the rename flow starts from the original title.
  */
 
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { cn } from "@/lib/utils";
+import { labelScopeFromRow, scopeEntryLabels, scopeLabel } from "@/lib/chat/querySelection";
+import { useScopeLabelCatalog } from "@/lib/chat/useScopeLabelCatalog";
+import type { AccessState, ConversationScopeEntry, ScopeKind } from "@/types/api";
 
 interface ConversationListItemProps {
   /** Conversation id — used both as the route target and the selection key. */
@@ -66,21 +78,19 @@ interface ConversationListItemProps {
   /** Whether this row's id matches the active route's conversation id. */
   isSelected: boolean;
   /**
-   * The row's own scope kind, straight from `Conversation.scope_kind`. Drives
-   * the area-label render rule TOTALLY: `"general"` always renders the General
-   * mode's chat label, `Todas` (`chat.scope.all`; never `General`), `"area"`
-   * renders `areaName` verbatim. REQUIRED, not optional: the rule has no
-   * "unknown" branch.
+   * The row's own scope kind, straight from `Conversation.scope_kind`. Drives the
+   * label TOTALLY: `"general"` always renders `Todas` (`chat.scope.all`; never
+   * `General`). REQUIRED, not optional: the rule has no "unknown" branch.
    */
-  scopeKind: "general" | "area";
+  scopeKind: ScopeKind;
   /**
-   * The row's resolved area name, straight from `Conversation.area_name`.
-   * `string | null`, NEVER derived from `project_id` or from the client's
+   * The row's entries, straight from `Conversation.scope_entries`, in persisted
+   * order, `[]` for General. NEVER derived from `project_id` or from the client's
    * active project — that would be the lying row this requirement rejects.
-   * Read ONLY when `scopeKind === "area"`; ignored for `"general"` (where the
-   * label is always `Todas`, even if this happened to be set).
    */
-  areaName: string | null;
+  scopeEntries: ConversationScopeEntry[];
+  /** `Conversation.access_state`; only `"blocked"` adds the marker. */
+  accessState: AccessState;
 }
 
 export function ConversationListItem({
@@ -88,10 +98,16 @@ export function ConversationListItem({
   title,
   isSelected,
   scopeKind,
-  areaName,
+  scopeEntries,
+  accessState,
 }: ConversationListItemProps) {
-  const t = useTranslations("chat.scope");
-  const areaLabel = scopeKind === "general" ? t("all") : areaName;
+  const tHistory = useTranslations("chat.history");
+  const labels = useScopeLabelCatalog();
+  const scope = labelScopeFromRow(scopeKind, scopeEntries);
+  const areaLabel = scopeLabel(scope, labels);
+  // The full detail only when the label abbreviates it (`Primera + N`).
+  const tooltip = scopeEntries.length > 1 ? scopeEntryLabels(scope, labels).join("\n") : undefined;
+  const isBlocked = accessState === "blocked";
   return (
     <div className="w-full">
       <Link
@@ -106,10 +122,12 @@ export function ConversationListItem({
             : "text-muted-foreground hover:text-foreground hover:bg-accent/10"
         )}
       >
-        {title}
+        {isBlocked ? `${title} ${tHistory("blockedMarker")}` : title}
       </Link>
       {/* Meta line: 12 Regular (body-sm) in Outline. */}
-      <p className="truncate px-3 text-body-sm text-input">{areaLabel}</p>
+      <p className="truncate px-3 text-body-sm text-input" title={tooltip}>
+        {areaLabel}
+      </p>
     </div>
   );
 }

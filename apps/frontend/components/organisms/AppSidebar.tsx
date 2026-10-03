@@ -35,6 +35,8 @@ import { TekiioWordmark } from "@/components/atoms/TekiioWordmark";
 import { ConversationListItemClient } from "@/components/molecules/ConversationListItemClient";
 import { SidebarPinnedProjects } from "@/components/molecules/SidebarPinnedProjects";
 import { cn } from "@/lib/utils";
+import { chatQueryDraftStore } from "@/stores/chatQueryDraftStore";
+import { GENERAL_SCOPE } from "@/lib/chat/scopeSelection";
 import type { Conversation, PersonalProject } from "@/types/api";
 
 interface AppSidebarProps {
@@ -123,8 +125,12 @@ export function AppSidebar({
     >
       <HomeWordmark />
 
+      {/* consulta-multi-area-coleccion D13: the reset hangs off the INTENT. On
+          `/chat?new=1` this `<Link>` changes no route, so its click starts the new
+          draft (back to `Todas`) — the "Nueva consulta" defect reported twice. */}
       <Link
         href="/chat?new=1"
+        onClick={() => chatQueryDraftStore.getState().startNewQuery(GENERAL_SCOPE)}
         className="mx-2 flex min-h-12 items-center gap-3 rounded-md px-4 py-2.5 text-label-lg text-foreground hover:bg-accent/10"
       >
         <Plus className="h-5 w-5" aria-hidden="true" />
@@ -162,11 +168,11 @@ export function AppSidebar({
           )}
           {showConversations &&
             conversations.map((conversation) => (
-              // B2 CLOSED THE GAP declared here previously (PR6-C): the contract now
-              // carries `scope_kind`/`area_id`/`area_name` on both sides of the wire
-              // (`sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve`,
-              // `chat-query` spec), so the row forwards them straight through —
-              // never derived from `claims.area_access` or from `project_id`.
+              // The contract carries the row's own scope axis — `scope_kind` +
+              // `scope_entries` with area names resolved server-side — and its
+              // `access_state` (`sidebar-area-label-se-lee-de-la-fila-y-general-no-se-
+              // resuelve`, `chat-query` spec), so the row forwards them straight
+              // through — never derived from `claims.area_access` or `project_id`.
               <ConversationListItemClient
                 key={conversation.id}
                 id={conversation.id}
@@ -174,7 +180,8 @@ export function AppSidebar({
                 isSelected={conversation.id === activeConversationId}
                 projectId={conversation.project_id}
                 scopeKind={conversation.scope_kind}
-                areaName={conversation.area_name}
+                scopeEntries={conversation.scope_entries}
+                accessState={conversation.access_state}
               />
             ))}
         </div>

@@ -1,4 +1,4 @@
-"""Conversation entities — a per-person thread of Q/A turns inside a project.
+"""Conversation entities — a per-person thread of Q/A turns.
 
 Two entities, because the two rows have different lifetimes: a ``Conversation``
 is renamed and re-ordered by activity, while a ``ConversationMessage`` is
@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from mobeats_kb.domain.value_objects.ids import (
-    CollectionId,
     ConversationId,
     ConversationMessageId,
     OrgId,
@@ -27,41 +26,30 @@ from mobeats_kb.domain.value_objects.scope import ConversationScope
 
 @dataclass(frozen=True)
 class Conversation:
-    """A conversation: one person's Q/A thread within one project.
+    """A conversation: one person's Q/A thread.
 
     Isolation runs on TWO axes, organization AND person, so both ``org_id`` and
     ``owner_user_id`` are first-class fields — they are what the row-level-security
     policy compares against ``app.current_org_id`` and ``app.current_user_id``.
-    ``collection_id`` IS LEGACY AND IS THE ONLY NULLABLE FIELD (PR3c unidad 3.5,
-    design.md Addendum 2). It is the column ``conversations.collection_id``
-    (renamed by migration ``a4b5c6d7e8f9``; the field itself kept the name
-    ``project_id`` until ADR-040 rename-restante PR3a renamed it here too, in
-    the same PR as the route and the port). It stopped being the identity
-    axis in PR3c unidad A, it stopped being the listing partition in 3.5, and
-    every row created from here on carries ``None``: an area spans N folders --
-    its three sensitivity levels -- so picking ONE of them to store would be the
-    "lying row" ADR-040 rejected when it discarded ``subareas``.
 
-    It is NULLABLE rather than DELETED because the historical rows still have it
-    populated, and for them that value is the only scope they ever declared --
-    it is what ``_FIND_OWN_FOR_SHARE_SQL`` reads to keep a share from
-    downgrading their sensitivity. That guard protects the OLD rows and is
-    superseded for the new ones, whose share predicate is Area+Level (PR5).
+    ``scope`` IS THE ONLY SCOPE THE ROW DECLARES, AND IT IS A VALUE, NEVER AN
+    ABSENCE. ``general-query-scope`` §el-scope-de-conversacion-es-un-valor-persistido
+    requires the scope to be persisted EXPLICITLY. Since ``a6b7c8d9e0f1``
+    (consulta-multi-area-coleccion, design D7) it is ``scope_kind`` on the row
+    plus, for a selection, one ``conversation_scope_entries`` row per area.
 
-    ``scope`` IS WHAT REPLACED IT, AND IT IS A VALUE, NEVER AN ABSENCE.
-    ``general-query-scope`` §el-scope-de-conversacion-es-un-valor-persistido
-    requires the scope to be persisted EXPLICITLY and to distinguish "one
-    concrete area" from "General". Deriving it from ``collection_id is None`` would
-    be precisely that absence: a legacy row has a populated collection and still
-    declares no scope, so the two are not each other's complement. The pair
-    ``(scope_kind, area_id)`` lands on the row and the database's
-    ``conversations_scope_shape`` CHECK rejects the same two illegal
-    combinations ``ConversationScope`` does.
+    THERE IS NO ``collection_id`` (NOR ``area_id``) FIELD ANY MORE (unit 2.6).
+    The legacy ``conversations.collection_id`` — nullable since PR3c, written
+    ``None`` by every row created after it — and the single-area ``area_id``
+    were DROPPED by that migration. A field the database can no longer store
+    would let a writer state something that is silently lost, so the field went
+    with its column: the write is unrepresentable instead of refused at
+    runtime. An area spans N folders, so naming ONE collection was always the
+    "lying row" ADR-040 rejected; the entries are the honest scope.
 
     The listing index is unaffected: it has been keyed by PERSON since PR1
     (``ix_conversations_owner_activity`` is
-    ``(org_id, owner_user_id, updated_at DESC)``), which is what makes the
-    person-scoped listing of 3.5 walkable at all.
+    ``(org_id, owner_user_id, updated_at DESC)``).
 
     ``owner_user_id`` IS A BARE ``str``, AND THAT IS DELIBERATE (design Decision 7).
     It is an OIDC subject: an opaque, issuer-scoped string this system never
@@ -83,16 +71,12 @@ class Conversation:
     ``updated_at`` in particular is the sort key the whole activity list relies
     on.
 
-    NO DEFAULTED FIELDS. All eight are required, so the "defaults last" rule has
+    NO DEFAULTED FIELDS. All seven are required, so the "defaults last" rule has
     nothing to order here; ``ConversationMessage`` below is where it applies.
-    ``collection_id`` accepts ``None`` but has NO default on purpose: a writer that
-    forgets the legacy collection and a writer that deliberately leaves it NULL
-    must not look the same at the call site.
     """
 
     id: ConversationId
     org_id: OrgId
-    collection_id: CollectionId | None
     owner_user_id: str
     title: str
     created_at: datetime
@@ -140,6 +124,21 @@ class ConversationMessage:
     ``Source.config``. Standing invariant: whatever lands here MUST be only what
     ``QueryResponse.sources`` already emitted to this same owner, because the
     read path re-emits it verbatim.
+
+    ``source_collection_ids`` IS THE TURN'S PROVENANCE, AND IT IS SERVER-ONLY
+    (consulta-multi-area-coleccion D5). The sorted, unique collections the cited
+    chunks came from; the read side shows the turn iff that set is contained in
+    the reader's current readable set (D8). Three values, three meanings:
+
+    - ``()`` -> ``'{}'``: the turn cites nothing (failed, declined, no context)
+      and is VISIBLE to every reader. It is the default because it is the
+      failed-turn shape above.
+    - ``None`` -> ``NULL``: provenance UNCERTAIN; HIDDEN for every reader.
+    - non-empty: visible iff ``<@`` the reader's readable set.
+
+    A turn WITH ``sources`` and ``()`` is refused at construction: ``'{}'`` is
+    the one value that would turn a forgotten provenance into cited content
+    shown to everybody. It never reaches ``sources`` nor any response.
     """
 
     id: ConversationMessageId
@@ -153,3 +152,12 @@ class ConversationMessage:
     retrieval_agreement: float | None = None
     sources: tuple[dict[str, object], ...] = ()
     usage: dict[str, object] | None = None
+    source_collection_ids: tuple[str, ...] | None = ()
+
+    def __post_init__(self) -> None:
+        if self.sources and self.source_collection_ids == ():
+            raise ValueError(
+                "a turn that cites sources cannot record an empty provenance: '{}' is "
+                "visible to every reader. Pass the cited collections, or None (uncertain, "
+                "hidden)."
+            )

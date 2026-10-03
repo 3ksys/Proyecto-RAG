@@ -39,11 +39,13 @@ import ast
 import dataclasses
 import inspect
 import pathlib
+import re
 from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import exc as sa_exc
 
+from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.ports.conversation_repository_port import (
     ConversationDetail,
     ConversationRef,
@@ -252,21 +254,22 @@ def test_lint_imports_conversation_port_types_connection_under_type_checking() -
 # ---------------------------------------------------------------------------
 
 
-def test_conversation_list_item_exposes_exactly_the_eight_projection_fields() -> None:
-    """Spec §Scenario: la proyección de listado expone exactamente ocho campos.
+def test_conversation_list_item_exposes_exactly_the_projection_fields() -> None:
+    """Spec §Scenario: la proyección de listado expone exactamente sus campos.
 
-    Repointed from ``..._exposes_exactly_the_five_projection_fields``. The
-    property is unchanged -- the projection is CLOSED, and a field appearing here
-    is a contract decision rather than an accident -- but the closed set grew by
-    three: ``scope_kind``, ``area_id`` and ``area_name``, the scope axis the
-    per-row area label needs and which no client can reconstruct from anything
-    else the API returns (``sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve``).
+    Repointed from ``..._exposes_exactly_the_eight_projection_fields``
+    (consulta-multi-area-coleccion 2.10). The property is unchanged -- the
+    projection is CLOSED, and a field appearing here is a contract decision
+    rather than an accident -- but the single-area pair ``area_id``/``area_name``
+    gave way to ``scope_entries`` (every entry, resolved, in ``position``
+    order) and ``access_state`` joined (design D9).
 
-    ``collection_id`` is asserted ABSENT as well. The equality above already
-    implies it; the second assertion still earns its place because it names the
-    field a future reader is most likely to add "for symmetry", and its message
-    says why symmetry is the wrong argument.
+    ``collection_id``, ``area_id`` and ``area_name`` are asserted ABSENT as
+    scalar fields of the row as well: the equality already implies it, and the
+    message names the fields a future reader is most likely to bring back.
     """
+    from mobeats_kb.ports.conversation_repository_port import ConversationScopeEntryView
+
     names = {f.name for f in dataclasses.fields(ConversationSummary)}
     assert names == {
         "id",
@@ -275,32 +278,47 @@ def test_conversation_list_item_exposes_exactly_the_eight_projection_fields() ->
         "message_count",
         "project_id",
         "scope_kind",
+        "scope_entries",
+        "access_state",
+    }, f"ConversationSummary must expose exactly those fields, got {sorted(names)}"
+    assert not names & {"collection_id", "area_id", "area_name"}, (
+        "the listing row MUST NOT carry a collection nor a single-area scalar: the areas travel "
+        "as scope_entries (conversation-persistence §proyecciones-frozen-angostas-...)"
+    )
+    assert {f.name for f in dataclasses.fields(ConversationScopeEntryView)} == {
         "area_id",
         "area_name",
-    }, f"ConversationSummary must expose exactly those eight fields, got {sorted(names)}"
-    assert "collection_id" not in names, (
-        "collection_id MUST NOT enter the listing projection: nothing in this cycle reads it "
-        "there, and adding it for symmetry with project_id would be inert structure "
-        "(conversation-persistence §proyecciones-frozen-angostas-...)"
-    )
+        "sensitivities",
+    }
 
 
 def test_conversation_projections_never_expose_owner_user_id_or_org_id() -> None:
-    """Spec §Scenario: ninguna proyección expone owner_user_id ni org_id."""
-    for projection in _ALL_PROJECTIONS:
+    """Spec §Scenario: ninguna proyección expone owner_user_id ni org_id.
+
+    ``source_collection_ids`` joined the forbidden set with the per-turn
+    provenance (consulta-multi-area-coleccion D5): collection ids never travel
+    to the client, and a turn's provenance is how the read decides visibility,
+    not something it reports.
+    """
+    from mobeats_kb.ports.conversation_repository_port import ConversationScopeEntryView
+
+    for projection in (*_ALL_PROJECTIONS, ConversationScopeEntryView):
         names = {f.name for f in dataclasses.fields(projection)}
-        leaked = names & {"owner_user_id", "org_id"}
+        leaked = names & {"owner_user_id", "org_id", "source_collection_ids"}
         assert not leaked, (
             f"{projection.__name__} exposes {sorted(leaked)} — an IdP subject identifies a "
-            f"real person across systems and a tenant id is a fact the client must not "
-            f"learn or echo back (Decision 8)"
+            f"real person across systems, a tenant id is a fact the client must not "
+            f"learn or echo back (Decision 8), and collection ids never leave the server (D7)"
         )
 
 
 def test_conversation_projections_are_frozen() -> None:
     """Spec §Scenario: las proyecciones son inmutables."""
+    from mobeats_kb.ports.conversation_repository_port import ConversationScopeEntryView
+
+    entry = ConversationScopeEntryView(area_id="a1", area_name="Tecnología", sensitivities=None)
     instances = (
-        ConversationRef(id="c1"),
+        ConversationRef(id="c1", scope=ConversationScope.general()),
         InsertedMessageRef(id="m1", turn_index=0),
         ConversationSummary(
             id="c1",
@@ -308,23 +326,79 @@ def test_conversation_projections_are_frozen() -> None:
             updated_at=_A_DATETIME,
             message_count=1,
             project_id=None,
-            scope_kind="general",
-            area_id=None,
-            area_name=None,
+            scope_kind="selection",
+            scope_entries=(entry,),
+            access_state="ok",
         ),
         _a_turn(),
         ConversationDetail(
             id="c1",
             title="t",
             updated_at=_A_DATETIME,
+            access_state="ok",
             scope_kind="general",
-            area_id=None,
+            scope_entries=(),
             turns=(_a_turn(),),
         ),
     )
     for instance in instances:
         with pytest.raises(dataclasses.FrozenInstanceError):
             instance.id = "mutated"  # type: ignore[misc]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        entry.area_name = "mutated"  # type: ignore[misc]
+
+
+def test_a_hidden_turn_is_a_marker_that_carries_no_content() -> None:
+    """D8: the turn projection is discriminated by ``hidden`` and its content is nullable.
+
+    A hidden turn keeps ``id``, ``turn_index`` and ``created_at`` so it holds its
+    place in the window, and its six content fields are ``None`` — nulled in
+    SQL, so the projection must be able to carry the absence.
+    """
+    names = {f.name for f in dataclasses.fields(ConversationTurn)}
+    assert names == {
+        "id",
+        "turn_index",
+        "hidden",
+        "question",
+        "answer",
+        "confidence",
+        "retrieval_agreement",
+        "sources",
+        "usage",
+        "created_at",
+    }, f"unexpected ConversationTurn fields: {sorted(names)!r}"
+    marker = ConversationTurn(
+        id="m1",
+        turn_index=3,
+        hidden=True,
+        question=None,
+        answer=None,
+        confidence=None,
+        retrieval_agreement=None,
+        sources=None,
+        usage=None,
+        created_at=_A_DATETIME,
+    )
+    assert marker.hidden is True and marker.sources is None
+
+
+def test_conversation_detail_carries_the_access_state_and_the_scope_entries() -> None:
+    """D8/D10: the detail header reports ``access_state`` and the persisted entries.
+
+    The single-area ``area_id`` is gone; ``scope_entries`` is what the
+    read-only selector paints (availability is computed by the router).
+    """
+    names = {f.name for f in dataclasses.fields(ConversationDetail)}
+    assert names == {
+        "id",
+        "title",
+        "updated_at",
+        "access_state",
+        "scope_kind",
+        "scope_entries",
+        "turns",
+    }, f"unexpected ConversationDetail fields: {sorted(names)!r}"
 
 
 def test_conversation_detail_orders_turns_as_an_immutable_sequence() -> None:
@@ -348,9 +422,14 @@ def test_inserted_message_ref_carries_the_server_assigned_turn_index() -> None:
     assert InsertedMessageRef(id="m1", turn_index=0).turn_index == 0
 
 
-def test_conversation_ref_carries_only_the_id() -> None:
-    """Decision 8: a projection that has no field cannot filter it wrongly."""
-    assert {f.name for f in dataclasses.fields(ConversationRef)} == {"id"}
+def test_conversation_ref_carries_the_id_and_the_persisted_scope() -> None:
+    """Decision 8 narrowed by design D3 (consulta-multi-area-coleccion).
+
+    ``POST /query`` re-authorizes a follow-up against the ROW's persisted scope
+    (step 4c), so the existence probe now carries that scope and nothing else:
+    still no title, no owner, no tenant.
+    """
+    assert {f.name for f in dataclasses.fields(ConversationRef)} == {"id", "scope"}
 
 
 # ---------------------------------------------------------------------------
@@ -359,11 +438,16 @@ def test_conversation_ref_carries_only_the_id() -> None:
 
 _A_DATETIME = datetime(2026, 8, 20, 12, 0, tzinfo=UTC)
 
+#: An area id usable at IMPORT time (inside ``pytest.mark.parametrize``), before
+#: ``_AREA`` further down is bound.
+_AREA_LITERAL = "66666666-6666-6666-6666-666666666666"
+
 
 def _a_turn() -> ConversationTurn:
     return ConversationTurn(
         id="m1",
         turn_index=0,
+        hidden=False,
         question="q",
         answer=None,
         confidence=None,
@@ -472,13 +556,12 @@ _OTHER_CONVERSATION = "77777777-7777-7777-7777-777777777777"
 
 def _a_conversation() -> object:
     from mobeats_kb.domain.entities.conversation import Conversation
-    from mobeats_kb.domain.value_objects.ids import CollectionId, ConversationId, OrgId
+    from mobeats_kb.domain.value_objects.ids import ConversationId, OrgId
     from mobeats_kb.domain.value_objects.scope import ConversationScope
 
     return Conversation(
         id=ConversationId(_CONVERSATION),
         org_id=OrgId(_ORG),
-        collection_id=CollectionId(_PROJECT),
         owner_user_id=_OWNER,
         title="Onboarding",
         created_at=_A_DATETIME,
@@ -507,6 +590,8 @@ def _a_message() -> object:
         retrieval_agreement=0.78,
         sources=({"id": "c1", "text": "..."},),
         usage={"total_tokens": 42},
+        # A cited turn MUST carry its provenance (D5); `()` would be refused.
+        source_collection_ids=(_PROJECT,),
     )
 
 
@@ -526,34 +611,38 @@ async def _exercise_every_method(conn: _RecordingConnection) -> None:
     await repo.insert_conversation(_a_conversation())  # type: ignore[arg-type]
     await repo.insert_message(_a_message())  # type: ignore[arg-type]
     await repo.touch(_CONVERSATION)
-    await repo.list_own(project_id=None, limit=20)
-    await repo.get_own_detail(_CONVERSATION, 50, None)
-    await repo.rename(_CONVERSATION, "New title")
+    await repo.list_own(project_id=None, limit=20, readable=())
+    await repo.get_own_detail(_CONVERSATION, 50, None, readable=())
+    await repo.rename(_CONVERSATION, "New title", readable=())
     await repo.delete_own(_CONVERSATION)
 
 
 def _canned_results() -> list[list[tuple[object, ...]]]:
     """One result set per statement, in the order ``_exercise_every_method`` issues them."""
     return [
-        [(_CONVERSATION,)],  # find_own
-        [(_CONVERSATION,)],  # insert_conversation RETURNING id::text
+        [(_CONVERSATION, "general")],  # find_own: id, scope_kind
+        [],  # find_own: the scope entries (none for General)
+        [(_CONVERSATION,)],  # insert_conversation RETURNING id::text (General: no entry INSERT)
         [(_MESSAGE, 0)],  # insert_message RETURNING id::text, turn_index
         [(_CONVERSATION,)],  # touch RETURNING id::text
         # list_own — id, title, updated_at, message_count, project_id, scope_kind,
-        # area_id, area_name (B2: LEFT JOIN areas widened the projection to 8).
-        [(_CONVERSATION, "Onboarding", _A_DATETIME, 3, None, "general", None, None)],
-        # get_own_detail header — id, title, updated_at, scope_kind, area_id.
-        [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", None)],
-        [(_MESSAGE, 0, "q", "a", 0.5, 0.5, [], None, _A_DATETIME)],  # get_own_detail page
+        # scope_entries (jsonb), visible_count (consulta-multi-area-coleccion D9).
+        [(_CONVERSATION, "Onboarding", _A_DATETIME, 3, None, "general", [], 3)],
+        # get_own_detail header — id, title, updated_at, scope_kind, turn_count,
+        # visible_count; then its entries.
+        [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", 1, 1)],
+        [],
+        # get_own_detail page — id, turn_index, hidden, then the six content
+        # columns (NULL when hidden) and created_at.
+        [(_MESSAGE, 0, False, "q", "a", 0.5, 0.5, [], None, _A_DATETIME)],
         # rename — same 8-column shape as list_own.
-        [(_CONVERSATION, "New title", _A_DATETIME, 3, None, "general", None, None)],
+        [(_CONVERSATION, "New title", _A_DATETIME, 3, None, "general", [], 3)],
         [("5000",)],  # delete_own: the lock_timeout bound (RESI-001)
         [(_CONVERSATION,)],  # delete_own: the FOR UPDATE gate matches
         [(1,), (1,), (1,)],  # delete_own: child DELETE, rowcount 3
-        # delete_own: parent DELETE RETURNING id::text, scope_kind, area_id::text.
-        # THREE columns since A3 moved the audit line off the path's project_id and
-        # onto the row's own declared scope.
-        [(_CONVERSATION, "general", None)],
+        [],  # delete_own: the scope-entry DELETE RETURNING area_id (General: none)
+        # delete_own: parent DELETE RETURNING id::text, scope_kind.
+        [(_CONVERSATION, "general")],
     ]
 
 
@@ -571,9 +660,10 @@ async def test_conversation_repository_never_commits_or_rollbacks() -> None:
     assert conn.lifecycle == [], (
         f"the adapter MUST NOT drive the transaction lifecycle; it called: {conn.lifecycle!r}"
     )
-    assert len(conn.statements) == 12, (
-        f"expected 12 statements for the 8 methods (the detail read is header + page, "
-        f"and delete_own is lock_timeout + gate + child + parent); "
+    assert len(conn.statements) == 15, (
+        f"expected 15 statements for the 8 methods (find_own is row + entries, the detail "
+        f"read is header + entries + page, and delete_own is lock_timeout + gate + turns + "
+        f"entries + parent); "
         f"got {len(conn.statements)}: {conn.statements!r}"
     )
 
@@ -698,17 +788,24 @@ def test_list_conversations_sql_counts_with_correlated_subquery_not_group_by() -
         f"the count MUST come from a correlated subquery, not a join. Got: {sql!r}"
     )
     # B2 (`conversation-persistence
-    # §una-conversacion-general-aparece-en-el-listado-con-area_name-nulo`): the
-    # ONLY join this statement may carry is the `LEFT JOIN areas` that resolves
-    # `area_name`, and it MUST be LEFT — an INNER join would silently drop
-    # every General conversation (`area_id IS NULL`) from the result instead of
-    # merely leaving its label unset.
-    assert "left join areas" in normalized, (
-        f"expected a LEFT JOIN areas to resolve area_name. Got: {sql!r}"
+    # §una-conversacion-general-aparece-en-el-listado-con-area_name-nulo`): a
+    # General conversation MUST keep its row. Since `a6b7c8d9e0f1` the area
+    # label comes from correlated SCALAR subqueries over the entries (a missing
+    # entry yields NULL, never a missing row), so the OUTER FROM carries NO join
+    # at all — an INNER join there is exactly what would drop General rows.
+    outer_from = normalized[normalized.rindex(" from conversations c ") :]
+    assert " join " not in outer_from, (
+        f"the listing's OUTER FROM MUST NOT join anything: a join there can drop every "
+        f"General conversation (no entries) from the page. Got: {outer_from!r}"
     )
-    assert "inner join" not in normalized, (
-        f"the areas join MUST be LEFT, never INNER — an INNER join would drop every "
-        f"General conversation (area_id IS NULL) from the listing. Got: {sql!r}"
+    assert "'area_name', a.name" in normalized and "join areas a" in normalized, (
+        f"each entry's area_name MUST still be resolved from areas on every read. Got: {sql!r}"
+    )
+    # D9: the entries come back as ONE aggregated value per row, in persisted
+    # order, and an empty selection (General) yields `[]`, never NULL.
+    assert "order by e.position" in normalized and "'[]'::jsonb" in normalized, (
+        f"scope_entries MUST be aggregated in position order with an empty-array default. "
+        f"Got: {sql!r}"
     )
     assert "(select count(*) from conversation_messages" in normalized, (
         f"expected a correlated scalar subquery counting conversation_messages. Got: {sql!r}"
@@ -779,6 +876,59 @@ def test_list_turns_sql_applies_before_as_a_null_tolerant_exclusive_predicate() 
     )
 
 
+def test_list_turns_sql_nulls_every_content_column_of_a_hidden_turn_in_sql() -> None:
+    """D8 — the SHAPE half of "the hidden content never leaves the database".
+
+    Each of the six content columns is projected through ``CASE WHEN visible``,
+    so a hidden turn's question, answer, citations, consumption and confidence
+    are NULL in the result set itself, not dropped later in Python. The
+    predicate is the reader's CURRENT readable set as a bound ``uuid[]``, and a
+    NULL provenance is hidden (``IS NOT NULL``) — never visible by default.
+    The behavioural half is ``test_an_own_turn_citing_a_revoked_folder_is_hidden_on_read``.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _LIST_TURNS_SQL,
+    )
+
+    raw = str(_LIST_TURNS_SQL)
+    normalized = " ".join(raw.split()).lower()
+    for column in ("question", "answer", "confidence", "retrieval_agreement", "sources", "usage"):
+        assert f"case when v.visible then {column} end as {column}" in normalized, (
+            f"{column} MUST be nulled by the SQL for a hidden turn. Got: {raw!r}"
+        )
+    assert "not v.visible as hidden" in normalized, raw
+    assert "source_collection_ids is not null" in normalized, (
+        f"a NULL provenance MUST read as hidden for every reader (Q2). Got: {raw!r}"
+    )
+    assert "source_collection_ids <@ cast(:readable as uuid[])" in normalized, (
+        f"visible iff EVERY cited collection is readable now (containment, not overlap). "
+        f"Got: {raw!r}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("turn_count", "visible_count", "expected"),
+    [
+        pytest.param(0, 0, "ok", id="no-turns-is-ok"),
+        pytest.param(3, 3, "ok", id="all-visible"),
+        pytest.param(3, 1, "partial", id="some-hidden"),
+        pytest.param(2, 0, "blocked", id="none-visible"),
+    ],
+)
+def test_access_state_follows_the_counts_over_every_turn(
+    turn_count: int, visible_count: int, expected: str
+) -> None:
+    """D8: ``ok`` / ``partial`` / ``blocked`` from the two counts over ALL turns.
+
+    ``blocked`` needs at least one turn: a conversation with none hides nothing.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _access_state,
+    )
+
+    assert _access_state(turn_count=turn_count, visible_count=visible_count) == expected
+
+
 async def test_get_own_detail_binds_before_as_a_parameter_on_both_shapes() -> None:
     """The cursor reaches SQL as a BOUND parameter, for a real value and for ``None``.
 
@@ -791,13 +941,13 @@ async def test_get_own_detail_binds_before_as_a_parameter_on_both_shapes() -> No
         PostgresConversationRepository,
     )
 
-    header = [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", None)]
-    turns = [("m1", 0, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME)]
+    header = [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", 1, 1)]
+    turns = [("m1", 0, False, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME)]
 
     for cursor in (7, None):
-        conn = _RecordingConnection([list(header), list(turns)])
+        conn = _RecordingConnection([list(header), [], list(turns)])
         repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
-        await repo.get_own_detail(_CONVERSATION, 5, cursor)
+        await repo.get_own_detail(_CONVERSATION, 5, cursor, readable=(_PROJECT,))
 
         page_params = conn.params[-1]
         assert isinstance(page_params, dict), f"expected a parameter mapping, got {page_params!r}"
@@ -807,6 +957,11 @@ async def test_get_own_detail_binds_before_as_a_parameter_on_both_shapes() -> No
         assert page_params["before"] == cursor, (
             f"expected before={cursor!r} bound, got {page_params['before']!r}"
         )
+        # D8: the reader's readable set reaches BOTH the page and the header's
+        # counts as a bound list, never as interpolated text.
+        assert page_params["readable"] == [_PROJECT], page_params
+        assert conn.params[0]["readable"] == [_PROJECT], conn.params[0]  # type: ignore[index]
+        assert _PROJECT not in conn.statements[-1], conn.statements[-1]
         if cursor is not None:
             assert str(cursor) not in conn.statements[-1], (
                 f"the cursor MUST NOT be interpolated into the statement text: "
@@ -826,16 +981,16 @@ async def test_get_own_detail_returns_turns_in_ascending_order() -> None:
         PostgresConversationRepository,
     )
 
-    header = [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", None)]
+    header = [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", 3, 3)]
     turns_desc = [
-        ("m3", 2, "q3", "a3", 0.5, 0.5, [], None, _A_DATETIME),
-        ("m2", 1, "q2", "a2", 0.5, 0.5, [], None, _A_DATETIME),
-        ("m1", 0, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME),
+        ("m3", 2, False, "q3", "a3", 0.5, 0.5, [], None, _A_DATETIME),
+        ("m2", 1, False, "q2", "a2", 0.5, 0.5, [], None, _A_DATETIME),
+        ("m1", 0, False, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME),
     ]
-    conn = _RecordingConnection([header, turns_desc])
+    conn = _RecordingConnection([header, [], turns_desc])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    detail = await repo.get_own_detail(_CONVERSATION, 3, None)
+    detail = await repo.get_own_detail(_CONVERSATION, 3, None, readable=())
 
     assert detail is not None
     assert [t.turn_index for t in detail.turns] == [0, 1, 2], (
@@ -860,7 +1015,7 @@ async def test_get_own_detail_returns_none_when_no_visible_conversation() -> Non
     conn = _RecordingConnection([[]])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    detail = await repo.get_own_detail(_CONVERSATION, 50, None)
+    detail = await repo.get_own_detail(_CONVERSATION, 50, None, readable=())
 
     assert detail is None
     assert len(conn.statements) == 1, (
@@ -868,37 +1023,89 @@ async def test_get_own_detail_returns_none_when_no_visible_conversation() -> Non
     )
 
 
-async def test_get_own_detail_projects_the_conversations_own_scope_kind_and_area_id() -> None:
-    """general-query-scope §el-scope-de-conversacion-es-un-valor-persistido.
+async def test_get_own_detail_projects_the_scope_entries_and_the_hidden_markers() -> None:
+    """D8/D10: the header's kind and entries come off the ROW, and a hidden turn is a marker.
 
-    ``get_own_detail`` MUST read ``scope_kind``/``area_id`` off the header row
-    it already queries, not default or hardcode them — the whole point of the
-    widened projection is that a caller has a source for the conversation's
-    OWN declared scope on this response. Two rows (area, general) rather than
-    one: a hardcoded ``"general"`` default would pass a single-row test.
+    Re-pointed from ``test_get_own_detail_projects_the_conversations_own_scope_kind_and_area_id``
+    (unit 2.9): the single-area ``area_id`` label is gone and the detail carries
+    every entry, resolved, in ``position`` order. Two entries of different
+    shapes so neither a reversed read nor a dropped ``sensitivities`` passes;
+    the page mixes a visible turn and a hidden one so the ``hidden`` column is
+    read off the row, not defaulted.
     """
     from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
         PostgresConversationRepository,
     )
+    from mobeats_kb.ports.conversation_repository_port import ConversationScopeEntryView
 
     area_id = "a1111111-1111-1111-1111-111111111111"
-    area_header = [(_CONVERSATION, "Consulta de área", _A_DATETIME, "area", area_id)]
-    conn = _RecordingConnection([area_header, []])
-    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
-    detail = await repo.get_own_detail(_CONVERSATION, 50, None)
-    assert detail is not None
-    assert detail.scope_kind == "area", f"expected 'area', got {detail.scope_kind!r}"
-    assert detail.area_id == area_id, f"expected {area_id!r}, got {detail.area_id!r}"
-
-    general_header = [(_CONVERSATION, "Consulta general", _A_DATETIME, "general", None)]
-    conn = _RecordingConnection([general_header, []])
-    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
-    detail = await repo.get_own_detail(_CONVERSATION, 50, None)
-    assert detail is not None
-    assert detail.scope_kind == "general", f"expected 'general', got {detail.scope_kind!r}"
-    assert detail.area_id is None, (
-        f"a General conversation MUST project area_id as None, not omitted; got {detail.area_id!r}"
+    other_area = "a2222222-2222-2222-2222-222222222222"
+    header = [(_CONVERSATION, "Consulta de área", _A_DATETIME, "selection", 2, 1)]
+    entries = [(area_id, None, "Tecnología"), (other_area, ["confidencial"], "Marketing")]
+    page_desc = [
+        ("m2", 1, True, None, None, None, None, None, None, _A_DATETIME),
+        ("m1", 0, False, "q1", "a1", 0.5, 0.5, [{"id": "c"}], None, _A_DATETIME),
+    ]
+    conn = _RecordingConnection([header, entries, page_desc])
+    detail = await PostgresConversationRepository(conn).get_own_detail(  # type: ignore[arg-type]
+        _CONVERSATION, 50, None, readable=()
     )
+
+    assert detail is not None
+    assert detail.scope_kind == "selection"
+    assert detail.access_state == "partial", detail.access_state
+    assert detail.scope_entries == (
+        ConversationScopeEntryView(area_id=area_id, area_name="Tecnología", sensitivities=None),
+        ConversationScopeEntryView(
+            area_id=other_area, area_name="Marketing", sensitivities=("confidencial",)
+        ),
+    ), detail.scope_entries
+    visible, hidden = detail.turns
+    assert (visible.hidden, visible.question, visible.sources) == (False, "q1", [{"id": "c"}])
+    assert (hidden.hidden, hidden.turn_index, hidden.question, hidden.sources) == (
+        True,
+        1,
+        None,
+        None,
+    ), hidden
+
+    general_header = [(_CONVERSATION, "Consulta general", _A_DATETIME, "general", 0, 0)]
+    conn = _RecordingConnection([general_header, [], []])
+    detail = await PostgresConversationRepository(conn).get_own_detail(  # type: ignore[arg-type]
+        _CONVERSATION, 50, None, readable=()
+    )
+    assert detail is not None
+    assert detail.scope_kind == "general"
+    assert detail.scope_entries == (), detail.scope_entries
+    assert detail.access_state == "ok"
+
+
+@pytest.mark.parametrize(
+    ("kind", "entries"),
+    [
+        pytest.param("selection", [], id="selection-without-entries"),
+        pytest.param("general", [(_AREA_LITERAL, None, "Tecnología")], id="general-with-entries"),
+    ],
+)
+async def test_get_own_detail_maps_an_unbuildable_persisted_scope_to_scope_revoked(
+    kind: str, entries: list[tuple[object, ...]]
+) -> None:
+    """The detail fails CLOSED on a stored scope the domain cannot build, like ``find_own``.
+
+    It reports ``available`` per entry from these rows, so a shape the domain
+    refuses must not reach the router as a half-built scope.
+    """
+    from mobeats_kb.application.services.rbac import ScopeRevokedError
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    header = [(_CONVERSATION, "t", _A_DATETIME, kind, 0, 0)]
+    conn = _RecordingConnection([header, entries, []])
+    with pytest.raises(ScopeRevokedError):
+        await PostgresConversationRepository(conn).get_own_detail(  # type: ignore[arg-type]
+            _CONVERSATION, 50, None, readable=()
+        )
 
 
 def test_insert_message_sql_numbers_the_turn_with_the_aggregate() -> None:
@@ -1056,11 +1263,12 @@ async def test_find_own_returns_the_canonical_id_from_the_row() -> None:
     above. The id asserted is the one the row carried, not the one passed in —
     RISK-001.
     """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
     from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
         PostgresConversationRepository,
     )
 
-    conn = _RecordingConnection([[("canonical-id-from-row",)]])
+    conn = _RecordingConnection([[("canonical-id-from-row", "general")], []])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
     ref = await repo.find_own(_CONVERSATION)
@@ -1070,6 +1278,66 @@ async def test_find_own_returns_the_canonical_id_from_the_row() -> None:
         f"the id MUST come from the matched row, never be echoed from the caller's string; got "
         f"{ref.id!r}"
     )
+    assert ref.scope == ConversationScope.general()
+    assert conn.params[1] == {"conversation_id": "canonical-id-from-row"}, (
+        "the entries MUST be read by the canonical id the row gave back (RISK-001)"
+    )
+
+
+async def test_find_own_reads_the_persisted_selection_entries_in_order() -> None:
+    """Design D3 step 4c: the row brings its scope AND its entries, in ``position`` order.
+
+    Two entries of different shapes (whole area, explicit folder) so neither a
+    reversed read nor a dropped ``sensitivities`` column can pass.
+    """
+    from mobeats_kb.domain.value_objects.access import Sensitivity
+    from mobeats_kb.domain.value_objects.scope import ConversationScope, ScopeEntry
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection(
+        [[(_CONVERSATION, "selection")], [(_AREA, None), (_OTHER_AREA, ["confidencial"])]]
+    )
+    ref = await PostgresConversationRepository(conn).find_own(_CONVERSATION)  # type: ignore[arg-type]
+
+    assert ref is not None
+    assert ref.scope == ConversationScope.selection(
+        (
+            ScopeEntry(area_id=_AREA, sensitivities=None),
+            ScopeEntry(area_id=_OTHER_AREA, sensitivities=frozenset({Sensitivity.CONFIDENCIAL})),
+        )
+    ), f"got {ref.scope!r}"
+    assert "order by position" in conn.statements[1].lower(), conn.statements[1]
+
+
+@pytest.mark.parametrize(
+    ("kind", "entries"),
+    [
+        pytest.param("selection", [], id="selection-without-entries"),
+        pytest.param("general", [(_AREA_LITERAL, None)], id="general-with-entries"),
+        pytest.param("selection", [(_AREA_LITERAL, ["secreto"])], id="unknown-folder-literal"),
+    ],
+)
+async def test_find_own_maps_an_unbuildable_persisted_scope_to_scope_revoked(
+    kind: str, entries: list[tuple[object, ...]]
+) -> None:
+    """A stored scope the domain cannot build fails CLOSED, as a typed 403 — never a 500.
+
+    ``conversation-persistence``: "un lector que encuentre una selección sin
+    entradas MUST fallar cerrado". The domain raises ``ValidationError`` for
+    those shapes, which no handler maps (a 500); the repository translates it
+    into ``ScopeRevokedError`` so the follow-up is refused with nothing
+    retrieved, generated or written. Never a General fallback: that would WIDEN.
+    """
+    from mobeats_kb.application.services.rbac import ScopeRevokedError
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[(_CONVERSATION, kind)], entries])
+    with pytest.raises(ScopeRevokedError):
+        await PostgresConversationRepository(conn).find_own(_CONVERSATION)  # type: ignore[arg-type]
 
 
 # ===========================================================================
@@ -1082,16 +1350,16 @@ async def test_find_own_returns_the_canonical_id_from_the_row() -> None:
 # ===========================================================================
 
 _AREA = "66666666-6666-6666-6666-666666666666"
+_OTHER_AREA = "88888888-8888-8888-8888-888888888888"
 
 
-def _a_scoped_conversation(scope: object, collection_id: object = None) -> object:
+def _a_scoped_conversation(scope: object) -> object:
     from mobeats_kb.domain.entities.conversation import Conversation
     from mobeats_kb.domain.value_objects.ids import ConversationId, OrgId
 
     return Conversation(
         id=ConversationId(_CONVERSATION),
         org_id=OrgId(_ORG),
-        collection_id=collection_id,  # type: ignore[arg-type]
         owner_user_id=_OWNER,
         title="Onboarding",
         created_at=_A_DATETIME,
@@ -1101,12 +1369,11 @@ def _a_scoped_conversation(scope: object, collection_id: object = None) -> objec
 
 
 async def test_the_conversation_insert_persists_the_scope_of_a_general_row() -> None:
-    """A General conversation is written with ``scope_kind='general'`` and NO collection.
+    """A General conversation is ONE statement: ``scope_kind='general'`` and no entry.
 
-    Reading the scope back off ``collection_id IS NULL`` would be the absence
-    ``general-query-scope`` forbids, so both halves are asserted: the scope
-    columns carry the value, and ``collection_id`` binds to ``None`` rather
-    than to an invented folder.
+    The legacy pair is gone (``a6b7c8d9e0f1``), so the statement names neither
+    ``area_id`` nor ``collection_id``, and no entry INSERT follows: a General
+    conversation has zero entries by definition.
     """
     from mobeats_kb.domain.value_objects.scope import ConversationScope
     from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
@@ -1121,66 +1388,89 @@ async def test_the_conversation_insert_persists_the_scope_of_a_general_row() -> 
     statement = conn.statements[0]
     params = conn.params[0]
     assert isinstance(params, dict)
-    assert "scope_kind" in statement and "area_id" in statement, (
-        f"the INSERT MUST name both scope columns; got {statement!r}"
-    )
+    assert "scope_kind" in statement, f"the INSERT MUST name scope_kind; got {statement!r}"
+    assert "area_id" not in statement and "collection_id" not in statement, statement
     assert params["scope_kind"] == "general"
-    assert params["area_id"] is None
-    assert params["collection_id"] is None, (
-        "/query MUST NOT invent a collection_id: an area spans N folders and picking "
-        "one is the lying row ADR-040 rejected (design.md Addendum 2)"
-    )
+    assert "collection_id" not in params and "area_id" not in params, params
+    assert len(conn.statements) == 1, f"a General row writes no entries: {conn.statements!r}"
 
 
-async def test_the_conversation_insert_persists_the_area_of_an_area_scoped_row() -> None:
-    """Triangulation: the AREA form writes its area, and still no collection.
+async def test_the_conversation_insert_writes_one_entry_row_per_area_in_order() -> None:
+    """Triangulation: a selection writes its parent row AND one entry per area, in order.
 
-    Without this, an adapter that hard-coded ``'general'``/``None`` would pass
-    the test above — the exact shape of a test that goes green for a reason
-    other than its name.
+    Design D7 / §la-seleccion-se-persiste-con-integridad-referencial-al-area.
+    Two entries of different shapes, bound as three parallel arrays the
+    statement ``unnest``s: positions from 0, the areas, and the folders as a
+    comma-joined literal list in enum order (``None`` = whole area). The entry
+    statement is bound to the id ``RETURNING`` gave back, never to the entity's
+    raw string.
     """
-    from mobeats_kb.domain.value_objects.scope import ConversationScope
+    from mobeats_kb.domain.value_objects.access import Sensitivity
+    from mobeats_kb.domain.value_objects.scope import ConversationScope, ScopeEntry
     from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
         PostgresConversationRepository,
     )
 
-    conn = _RecordingConnection([[(_CONVERSATION,)]])
-    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
-
-    await repo.insert_conversation(_a_scoped_conversation(ConversationScope.area(_AREA)))
-
-    params = conn.params[0]
-    assert isinstance(params, dict)
-    assert params["scope_kind"] == "area"
-    assert params["area_id"] == _AREA
-    assert params["collection_id"] is None
-
-
-async def test_a_legacy_row_can_still_be_inserted_with_its_collection() -> None:
-    """POSITIVE CONTROL: ``collection_id`` is LEGACY, not removed from the write path.
-
-    ``_INSERT_CONVERSATION_SQL`` MUST keep binding whatever the entity carries.
-    An adapter that hard-bound ``None`` would satisfy both tests above and would
-    make the historical rows — whose populated ``collection_id`` is the only
-    scope they ever declared, and the value the share guard reads — impossible
-    to express.
-    """
-    from mobeats_kb.domain.value_objects.ids import CollectionId
-    from mobeats_kb.domain.value_objects.scope import ConversationScope
-    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
-        PostgresConversationRepository,
-    )
-
-    conn = _RecordingConnection([[(_CONVERSATION,)]])
+    conn = _RecordingConnection([[("canonical-from-returning",)], [(1,), (1,)]])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
     await repo.insert_conversation(
-        _a_scoped_conversation(ConversationScope.general(), collection_id=CollectionId(_PROJECT))
+        _a_scoped_conversation(
+            ConversationScope.selection(
+                (
+                    ScopeEntry(area_id=_AREA, sensitivities=None),
+                    ScopeEntry(
+                        area_id=_OTHER_AREA,
+                        sensitivities=frozenset(
+                            {Sensitivity.CONFIDENCIAL, Sensitivity.PUBLICO_INTERNO}
+                        ),
+                    ),
+                )
+            )
+        )
     )
 
-    params = conn.params[0]
-    assert isinstance(params, dict)
-    assert params["collection_id"] == _PROJECT
+    assert conn.params[0]["scope_kind"] == "selection"  # type: ignore[index]
+    assert len(conn.statements) == 2, conn.statements
+    assert "conversation_scope_entries" in conn.statements[1]
+    assert "unnest" in conn.statements[1].lower()
+    assert conn.params[1] == {
+        "conversation_id": "canonical-from-returning",
+        "org_id": _ORG,
+        "owner_user_id": _OWNER,
+        "positions": [0, 1],
+        "area_ids": [_AREA, _OTHER_AREA],
+        "sensitivities": [None, "publico_interno,confidencial"],
+    }, conn.params[1]
+
+
+async def test_the_entry_insert_raises_when_it_stored_fewer_rows_than_entries() -> None:
+    """The entry ``INSERT ... SELECT`` is the second silent-no-op trap of this module.
+
+    An ``unnest`` that yields fewer rows inserts fewer entries WITHOUT raising,
+    and a selection persisted with fewer entries than it declared resolves a
+    NARROWER — or, with zero, an unreadable — scope. The row count is checked,
+    and a shortfall is a loud failure inside the caller's transaction, which
+    rolls the conversation back with it.
+    """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope, ScopeEntry
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[(_CONVERSATION,)], [(1,)]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="scope entr"):
+        await repo.insert_conversation(
+            _a_scoped_conversation(
+                ConversationScope.selection(
+                    (
+                        ScopeEntry(area_id=_AREA, sensitivities=None),
+                        ScopeEntry(area_id=_OTHER_AREA, sensitivities=None),
+                    )
+                )
+            )
+        )
 
 
 async def test_list_own_binds_no_collection_filter_at_all() -> None:
@@ -1205,7 +1495,7 @@ async def test_list_own_binds_no_collection_filter_at_all() -> None:
     conn = _RecordingConnection([[]])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    await repo.list_own(project_id=None, limit=20)
+    await repo.list_own(project_id=None, limit=20, readable=(_PROJECT,))
 
     params = conn.params[0]
     assert isinstance(params, dict)
@@ -1214,11 +1504,15 @@ async def test_list_own_binds_no_collection_filter_at_all() -> None:
         f"passing None through it, because a bound None keeps the predicate alive in the "
         f"statement. Got: {params!r}"
     )
-    assert set(params) == {"project_id", "limit"}, (
-        f"the listing binds EXACTLY the personal-project filter and the limit; anything else "
-        f"is an axis nobody decided on. Got: {params!r}"
+    assert set(params) == {"project_id", "limit", "readable"}, (
+        f"the listing binds EXACTLY the personal-project filter, the limit and the reader's "
+        f"readable set (D9: access_state is computed on every read); anything else is an axis "
+        f"nobody decided on. Got: {params!r}"
     )
     assert params["limit"] == 20
+    assert params["readable"] == [_PROJECT], (
+        f"the readable set MUST be bound as a list for CAST(... AS uuid[]); got {params!r}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1276,7 +1570,10 @@ def test_list_conversations_sql_projects_the_personal_project_and_filters_by_it(
         f"MUST NOT write the bindparam followed by a cast operator — sa.text() cannot parse it "
         f"and hands it to the driver verbatim. Use CAST(... AS uuid). Got: {sql!r}"
     )
-    assert "collection_id" not in normalized, (
+    # Word-bounded: `source_collection_ids` (the per-turn provenance the
+    # access_state count reads, D5) contains the substring and is a different
+    # column. The retired axis is the WHOLE identifier.
+    assert not re.search(r"collection_id", normalized), (
         f"the listing MUST NOT name collection_id at all (A3.4). /query is the only writer of "
         f"conversations and binds no collection, so the predicate could only ever match LEGACY "
         f"rows -- an axis ageing towards zero. Got: {sql!r}"
@@ -1331,7 +1628,7 @@ async def test_list_own_without_a_project_filter_binds_none_and_does_not_restric
     conn = _RecordingConnection([[]])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    await repo.list_own(project_id=None, limit=20)
+    await repo.list_own(project_id=None, limit=20, readable=())
 
     params = conn.params[0]
     assert isinstance(params, dict)
@@ -1348,7 +1645,7 @@ async def test_list_own_with_a_project_filter_binds_it() -> None:
     conn = _RecordingConnection([[]])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    await repo.list_own(project_id=_PERSONAL_PROJECT, limit=20)
+    await repo.list_own(project_id=_PERSONAL_PROJECT, limit=20, readable=())
 
     params = conn.params[0]
     assert isinstance(params, dict)
@@ -1382,9 +1679,17 @@ async def test_list_own_takes_exactly_one_filter_and_it_is_the_personal_project(
 
     for owner in (ConversationRepositoryPort, PostgresConversationRepository):
         params = inspect.signature(owner.list_own).parameters
-        assert set(params) == {"self", "project_id", "limit"}, (
-            f"{owner.__name__}.list_own MUST take exactly the personal-project filter and the "
-            f"limit; a collection parameter is the retired axis coming back. Got {set(params)!r}"
+        # `readable` is NOT a filter: it is the reader's current readable set,
+        # which only decides `access_state` (D9) and never drops a row.
+        assert set(params) == {"self", "project_id", "limit", "readable"}, (
+            f"{owner.__name__}.list_own MUST take exactly the personal-project filter, the "
+            f"limit and the readable set; a collection parameter is the retired axis coming "
+            f"back. Got {set(params)!r}"
+        )
+        assert params["readable"].kind is inspect.Parameter.KEYWORD_ONLY, owner.__name__
+        assert params["readable"].default is inspect.Parameter.empty, (
+            f"{owner.__name__}.list_own's readable set MUST have NO default: a forgotten one "
+            f"would compute every access_state against the empty set"
         )
         assert params["project_id"].kind is inspect.Parameter.KEYWORD_ONLY, (
             f"{owner.__name__}.list_own's filter MUST stay keyword-only: positionally, 'every "
@@ -1419,21 +1724,64 @@ async def test_list_own_reads_the_project_id_off_the_row_not_a_default() -> None
                     2,
                     _PERSONAL_PROJECT,
                     "general",
-                    None,
-                    None,
+                    [],
+                    2,
                 ),
-                (_OTHER_CONVERSATION, "Loose", _A_DATETIME, 0, None, "general", None, None),
+                (_OTHER_CONVERSATION, "Loose", _A_DATETIME, 0, None, "general", [], 0),
             ]
         ]
     )
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    rows = await repo.list_own(project_id=None, limit=20)
+    rows = await repo.list_own(project_id=None, limit=20, readable=())
 
     assert [r.project_id for r in rows] == [_PERSONAL_PROJECT, None], (
         f"the grouped row MUST carry its project and the loose one MUST carry None; got "
         f"{[r.project_id for r in rows]!r}"
     )
+
+
+async def test_list_own_builds_the_entries_and_the_access_state_off_each_row() -> None:
+    """D9: ``scope_entries`` and ``access_state`` are read off the row, never defaulted.
+
+    Three rows with three different states so a hardcoded ``"ok"`` or a
+    hardcoded ``()`` cannot pass: a two-entry selection with one turn hidden
+    (``partial``), a General row with no entries and every turn hidden
+    (``blocked``), and a conversation with no turns at all (``ok``).
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+    from mobeats_kb.ports.conversation_repository_port import ConversationScopeEntryView
+
+    entries = [
+        {"area_id": _AREA, "area_name": "Tecnología", "sensitivities": None},
+        {"area_id": _OTHER_AREA, "area_name": "Marketing", "sensitivities": ["confidencial"]},
+    ]
+    conn = _RecordingConnection(
+        [
+            [
+                (_CONVERSATION, "Mixed", _A_DATETIME, 3, None, "selection", entries, 2),
+                (_OTHER_CONVERSATION, "Blocked", _A_DATETIME, 2, None, "general", [], 0),
+                (_MESSAGE, "Empty", _A_DATETIME, 0, None, "general", [], 0),
+            ]
+        ]
+    )
+    rows = await PostgresConversationRepository(conn).list_own(  # type: ignore[arg-type]
+        project_id=None, limit=20, readable=()
+    )
+
+    assert [r.access_state for r in rows] == ["partial", "blocked", "ok"], rows
+    assert [r.message_count for r in rows] == [3, 2, 0], (
+        "message_count is the count of EVERY turn, hidden ones included"
+    )
+    assert rows[0].scope_entries == (
+        ConversationScopeEntryView(area_id=_AREA, area_name="Tecnología", sensitivities=None),
+        ConversationScopeEntryView(
+            area_id=_OTHER_AREA, area_name="Marketing", sensitivities=("confidencial",)
+        ),
+    ), rows[0].scope_entries
+    assert rows[1].scope_entries == ()
 
 
 async def test_rename_reads_the_project_id_off_the_renamed_row() -> None:
@@ -1443,14 +1791,74 @@ async def test_rename_reads_the_project_id_off_the_renamed_row() -> None:
     )
 
     conn = _RecordingConnection(
-        [[(_CONVERSATION, "New title", _A_DATETIME, 2, _PERSONAL_PROJECT, "general", None, None)]]
+        [[(_CONVERSATION, "New title", _A_DATETIME, 2, _PERSONAL_PROJECT, "general", [], 2)]]
     )
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    summary = await repo.rename(_CONVERSATION, "New title")
+    summary = await repo.rename(_CONVERSATION, "New title", readable=())
 
     assert summary is not None
     assert summary.project_id == _PERSONAL_PROJECT, (
         f"the rename body MUST report the grouper the renamed row actually has; got "
         f"{summary.project_id!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# consulta-multi-area-coleccion 3.1 — the turn INSERT writes its provenance
+# ---------------------------------------------------------------------------
+
+
+def test_the_turn_insert_names_and_casts_the_provenance_column() -> None:
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _INSERT_MESSAGE_SQL,
+    )
+
+    normalized = " ".join(str(_INSERT_MESSAGE_SQL).split()).lower()
+    column_list = normalized.split(" select ", 1)[0]
+    assert "source_collection_ids" in column_list, normalized
+    assert "cast(:source_collection_ids as uuid[])" in normalized, normalized
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provenance", "bound"),
+    [
+        (("55555555-5555-5555-5555-555555555555",), ["55555555-5555-5555-5555-555555555555"]),
+        (None, None),
+    ],
+)
+async def test_insert_message_binds_the_provenance_verbatim(
+    provenance: tuple[str, ...] | None, bound: list[str] | None
+) -> None:
+    """A tuple binds as a list (``uuid[]``); ``None`` binds as NULL, never as ``'{}'``."""
+    import dataclasses as _dc
+
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection(results=[[(_MESSAGE, 0)]])
+    message = _dc.replace(_a_message(), source_collection_ids=provenance)  # type: ignore[type-var]
+    await PostgresConversationRepository(conn).insert_message(message)  # type: ignore[arg-type]
+
+    params = conn.params[0]
+    assert isinstance(params, dict)
+    assert params["source_collection_ids"] == bound
+
+
+@pytest.mark.asyncio
+async def test_insert_message_binds_an_uncited_turn_as_an_empty_array() -> None:
+    import dataclasses as _dc
+
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection(results=[[(_MESSAGE, 0)]])
+    message = _dc.replace(_a_message(), sources=(), source_collection_ids=())  # type: ignore[type-var]
+    await PostgresConversationRepository(conn).insert_message(message)  # type: ignore[arg-type]
+
+    params = conn.params[0]
+    assert isinstance(params, dict)
+    assert params["source_collection_ids"] == []

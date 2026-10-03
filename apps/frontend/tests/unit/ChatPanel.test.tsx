@@ -56,7 +56,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
 
@@ -81,6 +81,8 @@ import { useConversationTurns } from "@/lib/api/useConversationTurns";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
 import { useConversations } from "@/lib/api/useConversations";
 import { ChatPanel } from "@/components/organisms/ChatPanel";
+import { IntlProvider } from "@/tests/unit/helpers/intl";
+import esMessages from "@/messages/es.json";
 import type { Conversation, ConversationDetail, QueryResponse } from "@/types/api";
 
 // ---------------------------------------------------------------------------
@@ -365,6 +367,7 @@ const FULL_RESPONSE: QueryResponse = {
   },
   conversation_id: "conv-full-response",
   message_id: "msg-full-response",
+  scope_notice: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -437,11 +440,12 @@ describe("ChatPanel", () => {
     id: "conv-1",
     title: "conversación de prueba",
     updated_at: "2026-08-20T00:00:00Z",
-    scope_kind: "general",
-    area_id: null,
+    access_state: "ok",
+    scope: { kind: "general", entries: [] },
     turns: [
       {
         id: "turn-1",
+        hidden: false,
         turn_index: 0,
         question: "primera pregunta del servidor",
         answer: "primera respuesta del servidor",
@@ -453,6 +457,7 @@ describe("ChatPanel", () => {
       },
       {
         id: "turn-2",
+        hidden: false,
         turn_index: 1,
         question: "segunda pregunta del servidor",
         answer: "segunda respuesta del servidor",
@@ -604,11 +609,12 @@ describe("ChatPanel", () => {
         id: "conv-1",
         title: "conversación con fallo",
         updated_at: "2026-08-20T00:00:00Z",
-        scope_kind: "general",
-        area_id: null,
+        access_state: "ok",
+        scope: { kind: "general", entries: [] },
         turns: [
           {
             id: "turn-failed",
+            hidden: false,
             turn_index: 0,
             question: "¿qué es un acorde?",
             answer: null,
@@ -638,7 +644,8 @@ describe("ChatPanel", () => {
       collection_id: "p1",
       question: "¿qué es un acorde?",
       conversation_id: "conv-1",
-      scope_kind: "general",
+      // No `selection`: a follow-up carries no scope at all (consulta-multi-area-
+      // coleccion; the body half is `test_follow_up_body_carries_no_scope`).
     });
   });
 
@@ -693,11 +700,12 @@ describe("ChatPanel", () => {
       id: "conv-1",
       title: "conversación votada",
       updated_at: "2026-08-20T00:00:00Z",
-      scope_kind: "general",
-      area_id: null,
+      access_state: "ok",
+      scope: { kind: "general", entries: [] },
       turns: [
         {
           id: "turn-voted",
+          hidden: false,
           turn_index: 0,
           question: "pregunta votada",
           answer: "respuesta votada",
@@ -739,6 +747,7 @@ describe("ChatPanel", () => {
       usage: null,
       conversation_id: "conv-no-context",
       message_id: "msg-no-context",
+      scope_notice: null,
     };
     mockHook({ isPending: false, isSuccess: true, data: noContextResponse });
     render(<ChatPanel collectionId="p1" />);
@@ -771,6 +780,7 @@ describe("ChatPanel", () => {
       usage: null,
       conversation_id: "conv-null-conf",
       message_id: "msg-null-conf",
+      scope_notice: null,
     };
     mockHook({ isPending: false, isSuccess: true, data: nullConfResponse });
     render(<ChatPanel collectionId="p1" />);
@@ -917,6 +927,7 @@ describe("ChatPanel", () => {
       usage: null,
       conversation_id: "conv-both-fields",
       message_id: "msg-both-fields",
+      scope_notice: null,
     });
     render(<ChatPanel collectionId="p1" />);
     await submitQuestion("pregunta de prueba");
@@ -988,6 +999,7 @@ describe("ChatPanel", () => {
       usage: null,
       conversation_id: "conv-aggregate-refusal",
       message_id: "msg-aggregate-refusal",
+      scope_notice: null,
     });
     render(<ChatPanel collectionId="p1" />);
     await submitQuestion("¿Cuál es el total de débitos del período?");
@@ -1038,7 +1050,7 @@ describe("ChatPanel", () => {
       collection_id: "p1",
       question: prompt,
       conversation_id: null,
-      scope_kind: "general",
+      selection: { kind: "general" },
     });
   });
 
@@ -1079,6 +1091,7 @@ describe("ChatPanel", () => {
         usage: null,
         conversation_id: "conv-pills",
         message_id: "msg-pills-1",
+        scope_notice: null,
       },
       {
         answer: "segunda respuesta",
@@ -1088,6 +1101,7 @@ describe("ChatPanel", () => {
         usage: null,
         conversation_id: "conv-pills",
         message_id: "msg-pills-2",
+        scope_notice: null,
       },
     ]);
     render(<ChatPanel collectionId="p1" />);
@@ -1190,11 +1204,12 @@ describe("ChatPanel", () => {
     id: "conv-resumed",
     title: "conversación retomada",
     updated_at: "2026-08-21T00:00:00Z",
-    scope_kind: "general",
-    area_id: null,
+    access_state: "ok",
+    scope: { kind: "general", entries: [] },
     turns: [
       {
         id: "turn-resumed",
+        hidden: false,
         turn_index: 0,
         question: "pregunta retomada",
         answer: "respuesta retomada",
@@ -1214,8 +1229,8 @@ describe("ChatPanel", () => {
     message_count: 1,
     project_id: null,
     scope_kind: "general",
-    area_id: null,
-    area_name: null,
+    scope_entries: [],
+    access_state: "ok",
   };
 
   it("test_prop_change_from_resume_latest_to_null_clears_history", () => {
@@ -1335,6 +1350,8 @@ describe("ChatPanel", () => {
       expect(onConversationAdopted).toHaveBeenCalledWith(
         FULL_RESPONSE.conversation_id,
         "p1",
+        null,
+        // No `draftId` prop: no issuing draft to report (D14).
         null
       )
     );
@@ -1380,6 +1397,7 @@ describe("ChatPanel", () => {
     expect(onConversationAdopted).toHaveBeenCalledWith(
       FULL_RESPONSE.conversation_id,
       "p-issuing",
+      null,
       null
     );
   });
@@ -1428,8 +1446,8 @@ describe("ChatPanel", () => {
         id: FULL_RESPONSE.conversation_id as string,
         title: "conversación ya fijada",
         updated_at: "2026-08-20T00:00:00Z",
-        scope_kind: "general",
-        area_id: null,
+        access_state: "ok",
+        scope: { kind: "general", entries: [] },
         turns: [],
       },
       isLoading: false,
@@ -1545,7 +1563,20 @@ describe("ChatPanel", () => {
   // than from the row, fails at least one side of each pair.
   // -------------------------------------------------------------------------
 
-  it("test_follow_up_in_an_area_scoped_conversation_reuses_that_conversations_own_scope", async () => {
+  // consulta-multi-area-coleccion: a follow-up SENDS NO SCOPE (the server reads and
+  // re-authorizes the persisted one). What these six still pin is that the row is
+  // RESOLVED before the submit goes out (`isConversationScopeUnresolved`), from the
+  // fetch this panel already awaits and never from the listing cache.
+  function expectFollowUpWithoutScope(mutate: ReturnType<typeof vi.fn>, conversationId: string) {
+    expect(mutate).toHaveBeenCalledTimes(1);
+    const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
+    expect(callArgs.conversation_id).toBe(conversationId);
+    expect(callArgs).not.toHaveProperty("selection");
+    expect(callArgs).not.toHaveProperty("area_id");
+    expect(callArgs).not.toHaveProperty("issuing_draft_id");
+  }
+
+  it("test_follow_up_in_an_area_scoped_conversation_sends_its_id_and_no_scope", async () => {
     const mutate = vi.fn();
     mockHook({ mutate });
     // The person-history listing cache is DELIBERATELY left at its empty
@@ -1556,8 +1587,11 @@ describe("ChatPanel", () => {
         id: "conv-1",
         title: "Consulta de área",
         updated_at: "2026-08-20T00:00:00Z",
-        scope_kind: "area",
-        area_id: "a-1",
+        access_state: "ok",
+        scope: {
+          kind: "selection",
+          entries: [{ area_id: "a-1", area_name: "Tecnología", sensitivities: null, available: true }],
+        },
         turns: [],
       },
       isLoading: false,
@@ -1566,12 +1600,10 @@ describe("ChatPanel", () => {
     render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
     await submitQuestion("¿y en el siguiente turno?");
 
-    expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "area", area_id: "a-1" })
-    );
+    expectFollowUpWithoutScope(mutate, "conv-1");
   });
 
-  it("test_follow_up_in_a_general_conversation_stays_general_and_carries_no_area_id", async () => {
+  it("test_follow_up_in_a_general_conversation_sends_its_id_and_no_scope", async () => {
     const mutate = vi.fn();
     mockHook({ mutate });
     mockConversationTurns({
@@ -1579,8 +1611,8 @@ describe("ChatPanel", () => {
         id: "conv-2",
         title: "Consulta general",
         updated_at: "2026-08-20T00:00:00Z",
-        scope_kind: "general",
-        area_id: null,
+        access_state: "ok",
+        scope: { kind: "general", entries: [] },
         turns: [],
       },
       isLoading: false,
@@ -1589,11 +1621,7 @@ describe("ChatPanel", () => {
     render(<ChatPanel collectionId="p1" conversationId="conv-2" />);
     await submitQuestion("¿y en el siguiente turno?");
 
-    expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "general" })
-    );
-    const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
-    expect(callArgs).not.toHaveProperty("area_id");
+    expectFollowUpWithoutScope(mutate, "conv-2");
   });
 
   // -------------------------------------------------------------------------
@@ -1608,7 +1636,7 @@ describe("ChatPanel", () => {
   // cache fails this exact pair.
   // -------------------------------------------------------------------------
 
-  it("test_follow_up_resolves_the_areas_own_scope_even_while_the_listing_cache_is_still_loading", async () => {
+  it("test_follow_up_in_an_area_conversation_is_sendable_while_the_listing_cache_is_still_loading", async () => {
     const mutate = vi.fn();
     mockHook({ mutate });
     mockConversations({ data: undefined, isLoading: true });
@@ -1617,8 +1645,11 @@ describe("ChatPanel", () => {
         id: "conv-cold-cache",
         title: "Consulta de área",
         updated_at: "2026-08-20T00:00:00Z",
-        scope_kind: "area",
-        area_id: "a-9",
+        access_state: "ok",
+        scope: {
+          kind: "selection",
+          entries: [{ area_id: "a-9", area_name: "Área nueve", sensitivities: null, available: true }],
+        },
         turns: [],
       },
       isLoading: false,
@@ -1627,12 +1658,10 @@ describe("ChatPanel", () => {
     render(<ChatPanel collectionId="p1" conversationId="conv-cold-cache" />);
     await submitQuestion("¿y ahora?");
 
-    expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "area", area_id: "a-9" })
-    );
+    expectFollowUpWithoutScope(mutate, "conv-cold-cache");
   });
 
-  it("test_follow_up_stays_general_with_no_area_id_even_while_the_listing_cache_is_still_loading", async () => {
+  it("test_follow_up_in_a_general_conversation_is_sendable_while_the_listing_cache_is_still_loading", async () => {
     const mutate = vi.fn();
     mockHook({ mutate });
     mockConversations({ data: undefined, isLoading: true });
@@ -1641,8 +1670,8 @@ describe("ChatPanel", () => {
         id: "conv-cold-cache-general",
         title: "Consulta general",
         updated_at: "2026-08-20T00:00:00Z",
-        scope_kind: "general",
-        area_id: null,
+        access_state: "ok",
+        scope: { kind: "general", entries: [] },
         turns: [],
       },
       isLoading: false,
@@ -1651,11 +1680,7 @@ describe("ChatPanel", () => {
     render(<ChatPanel collectionId="p1" conversationId="conv-cold-cache-general" />);
     await submitQuestion("¿y ahora?");
 
-    expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "general" })
-    );
-    const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
-    expect(callArgs).not.toHaveProperty("area_id");
+    expectFollowUpWithoutScope(mutate, "conv-cold-cache-general");
   });
 
   // -------------------------------------------------------------------------
@@ -1683,7 +1708,7 @@ describe("ChatPanel", () => {
     expect(screen.getByLabelText("Pregunta")).not.toBeDisabled();
   });
 
-  it("test_resuming_the_latest_area_scoped_conversation_reuses_its_own_scope", async () => {
+  it("test_resuming_the_latest_area_scoped_conversation_sends_its_id_and_no_scope", async () => {
     const mutate = vi.fn();
     mockHook({ mutate });
     mockLatestConversation({
@@ -1693,9 +1718,9 @@ describe("ChatPanel", () => {
         updated_at: "2026-08-21T00:00:00Z",
         message_count: 1,
         project_id: null,
-        scope_kind: "area",
-        area_id: "a-2",
-        area_name: "Marketing",
+        scope_kind: "selection",
+        scope_entries: [{ area_id: "a-2", area_name: "Marketing", sensitivities: null }],
+        access_state: "ok",
       },
       isLoading: false,
     });
@@ -1704,12 +1729,10 @@ describe("ChatPanel", () => {
     render(<ChatPanel collectionId="p1" />);
     await submitQuestion("¿seguimos con esto?");
 
-    expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "area", area_id: "a-2" })
-    );
+    expectFollowUpWithoutScope(mutate, "conv-3");
   });
 
-  it("test_resuming_the_latest_general_conversation_stays_general_and_carries_no_area_id", async () => {
+  it("test_resuming_the_latest_general_conversation_sends_its_id_and_no_scope", async () => {
     const mutate = vi.fn();
     mockHook({ mutate });
     mockLatestConversation({
@@ -1720,8 +1743,8 @@ describe("ChatPanel", () => {
         message_count: 1,
         project_id: null,
         scope_kind: "general",
-        area_id: null,
-        area_name: null,
+        scope_entries: [],
+        access_state: "ok",
       },
       isLoading: false,
     });
@@ -1729,11 +1752,7 @@ describe("ChatPanel", () => {
     render(<ChatPanel collectionId="p1" />);
     await submitQuestion("¿seguimos con esto?");
 
-    expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ scope_kind: "general" })
-    );
-    const [callArgs] = mutate.mock.calls[0] as [Record<string, unknown>];
-    expect(callArgs).not.toHaveProperty("area_id");
+    expectFollowUpWithoutScope(mutate, "conv-4");
   });
 
   // -------------------------------------------------------------------------
@@ -1985,7 +2004,7 @@ describe("ChatPanel — one scroller", () => {
 
     act(() => deferred.resolve());
 
-    expect(onConversationAdopted).toHaveBeenCalledWith("conv-full-response", "p1", null);
+    expect(onConversationAdopted).toHaveBeenCalledWith("conv-full-response", "p1", null, null);
     expect(await screen.findByText("Un acorde es un conjunto de notas.")).toBeInTheDocument();
   });
 });
@@ -2011,11 +2030,12 @@ const PINNED_CONVERSATION: ConversationDetail = {
   id: "conv-pin",
   title: "conversación fijada",
   updated_at: "2026-10-01T00:00:00Z",
-  scope_kind: "general",
-  area_id: null,
+  access_state: "ok",
+  scope: { kind: "general", entries: [] },
   turns: [
     {
       id: "turn-a",
+      hidden: false,
       turn_index: 0,
       question: "pregunta fijada uno",
       answer: "respuesta larga uno",
@@ -2027,6 +2047,7 @@ const PINNED_CONVERSATION: ConversationDetail = {
     },
     {
       id: "turn-b",
+      hidden: false,
       turn_index: 1,
       question: "pregunta fijada dos",
       answer: "respuesta larga dos",
@@ -2362,5 +2383,165 @@ describe("ChatPanel — pinned question per turn", () => {
       within(turn).getByRole("button", { name: PINNED_NAME("pregunta en vuelo") })
     ).toBeInTheDocument();
     act(() => control.resolve(FULL_RESPONSE));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// consulta-multi-area-coleccion 4.10 — the access notices (chat-query
+// §el-chat-muestra-los-avisos-de-acceso). The notices read their copy through
+// next-intl, so this block renders inside the REAL provider and catalogue.
+// ---------------------------------------------------------------------------
+
+const ACCESS = esMessages.chat.access;
+
+function renderWithIntl(ui: React.ReactElement) {
+  return render(ui, { wrapper: IntlProvider });
+}
+
+function visibleTurn(n: number) {
+  return {
+    id: `t-${n}`,
+    hidden: false as const,
+    turn_index: n,
+    question: `pregunta ${n}`,
+    answer: `respuesta ${n}`,
+    confidence: 0.9,
+    retrieval_agreement: 0.9,
+    sources: [],
+    usage: null,
+    created_at: "2026-10-02T00:00:00Z",
+  };
+}
+
+function hiddenTurn(n: number) {
+  return {
+    id: `t-${n}`,
+    hidden: true as const,
+    turn_index: n,
+    question: null,
+    answer: null,
+    confidence: null,
+    retrieval_agreement: null,
+    sources: null,
+    usage: null,
+    created_at: "2026-10-02T00:00:00Z",
+  };
+}
+
+function accessDetail(
+  turns: ConversationDetail["turns"],
+  accessState: ConversationDetail["access_state"]
+): ConversationDetail {
+  return {
+    id: "conv-access",
+    title: "Contrato Arcor 2025",
+    updated_at: "2026-10-02T00:00:00Z",
+    access_state: accessState,
+    scope: { kind: "general", entries: [] },
+    turns,
+  };
+}
+
+describe("ChatPanel — access notices (consulta-multi-area-coleccion 4.10)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockHook({});
+    mockConversationTurns();
+    mockLatestConversation();
+    mockConversations();
+  });
+
+  // Scenario: un turno oculto se rinde como aviso en su lugar
+  it("test_a_hidden_turn_renders_the_access_notice_in_place", () => {
+    mockConversationTurns({
+      data: accessDetail([visibleTurn(0), hiddenTurn(1), visibleTurn(2)], "partial"),
+    });
+    renderWithIntl(<ChatPanel collectionId="p1" conversationId="conv-access" />);
+
+    const first = screen.getByText("respuesta 0");
+    const notice = screen.getByText(ACCESS.hiddenTurn);
+    const third = screen.getByText("respuesta 2");
+    // In its own place: after the first turn and before the third.
+    expect(first.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(notice.compareDocumentPosition(third) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("pregunta 0")).toBeInTheDocument();
+    expect(screen.getByText("pregunta 2")).toBeInTheDocument();
+
+    // The middle turn is ONLY the notice: no retry, no feedback, no sources control.
+    const hidden = notice.closest("[data-testid='hidden-turn']") as HTMLElement;
+    expect(hidden).not.toBeNull();
+    expect(within(hidden).queryAllByRole("button")).toHaveLength(0);
+    // Not mistaken for an unanswered turn either (that one HAS a retry button).
+    expect(screen.queryByText(/No se pudo generar una respuesta/)).not.toBeInTheDocument();
+  });
+
+  // Scenario: una conversación bloqueada no se confunde con una vacía
+  it("test_a_blocked_conversation_renders_the_notice_not_the_empty_state", () => {
+    mockConversationTurns({
+      data: accessDetail([hiddenTurn(0), hiddenTurn(1)], "blocked"),
+    });
+    renderWithIntl(<ChatPanel collectionId="p1" conversationId="conv-access" />);
+
+    expect(screen.getAllByText(ACCESS.hiddenTurn)).toHaveLength(1);
+    expect(screen.queryByTestId("empty-state-icon")).not.toBeInTheDocument();
+    expect(screen.queryByText(/No se pudo cargar esta conversación/)).not.toBeInTheDocument();
+  });
+
+  // Scenario: la degradación se avisa con su cantidad
+  it("test_a_degraded_answer_shows_the_unavailable_count", async () => {
+    mockConversationTurns({ data: accessDetail([visibleTurn(0)], "ok") });
+    mockHookWithAsyncSubmit({
+      ...FULL_RESPONSE,
+      answer: "respuesta degradada",
+      conversation_id: "conv-access",
+      message_id: "msg-degraded",
+      scope_notice: { unavailable_folder_count: 1, unavailable_area_count: 0 },
+    });
+    renderWithIntl(<ChatPanel collectionId="p1" conversationId="conv-access" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Pregunta"), "una de seguimiento");
+    await user.click(screen.getByRole("button", { name: /enviar/i }));
+
+    const answer = await screen.findByText("respuesta degradada");
+    const notice = screen.getByTestId("scope-notice");
+    expect(notice).toHaveTextContent(/1 carpeta\b/);
+    expect(notice).toHaveTextContent(/0 áreas/);
+    expect(answer.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Only the answer that brought it: the persisted turn carries no notice.
+    expect(screen.getAllByTestId("scope-notice")).toHaveLength(1);
+  });
+
+  // Scenario: el rechazo sin carpetas disponibles tiene mensaje propio
+  it("test_the_no_available_folder_rejection_has_its_own_message", () => {
+    const err = new Error("HTTP 403: scope revoked") as Error & {
+      status: number;
+      detail: string;
+      type: string;
+    };
+    err.name = "ApiError";
+    err.status = 403;
+    err.detail = "The persisted scope is no longer available.";
+    err.type = "https://mobeats.io/problems/scope-revoked";
+    mockConversationTurns({ data: accessDetail([visibleTurn(0)], "ok") });
+    mockHook({ isPending: false, error: err });
+    renderWithIntl(<ChatPanel collectionId="p1" conversationId="conv-access" />);
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(ACCESS.noAvailableScope);
+    expect(alert).not.toHaveTextContent(err.detail);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    // A generic 403 keeps the generic toast: the message hangs off the TYPE.
+    cleanup();
+    const generic = Object.assign(new Error("HTTP 403: Forbidden"), {
+      name: "ApiError",
+      status: 403,
+      detail: "Forbidden",
+      type: "about:blank",
+    });
+    mockHook({ isPending: false, error: generic });
+    renderWithIntl(<ChatPanel collectionId="p1" conversationId="conv-access" />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Forbidden");
+    expect(screen.queryByText(ACCESS.noAvailableScope)).not.toBeInTheDocument();
   });
 });

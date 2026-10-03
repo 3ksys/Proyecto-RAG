@@ -73,6 +73,7 @@ behaviour, not something this suite measures.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -153,6 +154,37 @@ _PHANTOM_AREA_ID = str(uuid.uuid4())
 # granted: if the endpoint still read the field, the request would either widen
 # or narrow, and both are observable.
 _UNREACHABLE_COLLECTION_ID = str(uuid.uuid4())
+
+# THE FOLDER CATALOG (consulta-multi-area-coleccion B3a). Three real areas whose
+# folders are real collections classified by (area, sensitivity) -- the
+# `collections_area_sensitivity_uq` bijection a selection is resolved through --
+# each with ONE chunk whose `source_url` names its folder, so "which folders did
+# the retrieval read" is observable in the response's `sources` and not only
+# through a spy. The chunks share the fake embedding's vector, so every chunk in
+# the authorized set is retrieved. Nothing outside these tests grants them.
+_TEC = str(uuid.uuid4())  # Tecnologia: P, R, C
+_MKT = str(uuid.uuid4())  # Marketing: C
+_VEN = str(uuid.uuid4())  # Ventas: P
+_P, _R, _C = "publico_interno", "restringido", "confidencial"
+_FOLDER_COLLECTIONS: dict[tuple[str, str], str] = {
+    (_TEC, _P): str(uuid.uuid4()),
+    (_TEC, _R): str(uuid.uuid4()),
+    (_TEC, _C): str(uuid.uuid4()),
+    (_MKT, _C): str(uuid.uuid4()),
+    (_VEN, _P): str(uuid.uuid4()),
+}
+_AREA_LABEL = {_TEC: "tecnologia", _MKT: "marketing", _VEN: "ventas"}
+
+
+def _folder_url(area_id: str, level: str) -> str:
+    return f"kb://{_AREA_LABEL[area_id]}/{level}"
+
+
+def _unit_vector() -> list[float]:
+    vector = [0.0] * 1024
+    vector[0] = 1.0
+    return vector
+
 
 _OWNER_A = "auth0|query-owner-a"
 _OWNER_B = "auth0|query-owner-b"
@@ -262,17 +294,21 @@ class _NeverCalledLLM(_FakeLLM):
 
 
 class _FakeEmbedding:
-    """Duck-typed ``EmbeddingPort`` — a fixed 1024-dim vector, matches no chunk."""
+    """Duck-typed ``EmbeddingPort`` — a fixed unit vector, the one the catalog's chunks carry.
+
+    Only the folder catalog has chunks, and only the B3a tests grant it, so for
+    every other test in this file the retrieval still returns zero chunks.
+    """
 
     async def embed(self, text: str, model: str = "bge-m3") -> Any:
         from mobeats_kb.domain.value_objects.embedding import Embedding
 
-        return Embedding(values=tuple([0.0] * 1024), model=model)
+        return Embedding(values=tuple(_unit_vector()), model=model)
 
     async def embed_batch(self, texts: list[str], model: str = "bge-m3") -> list[Any]:
         from mobeats_kb.domain.value_objects.embedding import Embedding
 
-        return [Embedding(values=tuple([0.0] * 1024), model=model) for _ in texts]
+        return [Embedding(values=tuple(_unit_vector()), model=model) for _ in texts]
 
 
 class _FakeSearch:
@@ -337,6 +373,52 @@ async def _seed_tenancy(owner_url: str) -> None:
             await conn.execute(
                 sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
                 {"id": area_id, "org": _ORG_ID, "n": name},
+            )
+        for area_id, label in _AREA_LABEL.items():
+            await conn.execute(
+                sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+                {"id": area_id, "org": _ORG_ID, "n": f"Catalog {label}"},
+            )
+        vector = "[" + ",".join(repr(v) for v in _unit_vector()) + "]"
+        for (area_id, level), collection_id in _FOLDER_COLLECTIONS.items():
+            source_id = str(uuid.uuid4())
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO collections (id, org_id, name, area_id, sensitivity) "
+                    "VALUES (:id, :org, :n, :area, :level)"
+                ),
+                {
+                    "id": collection_id,
+                    "org": _ORG_ID,
+                    "n": f"{_AREA_LABEL[area_id]}/{level}",
+                    "area": area_id,
+                    "level": level,
+                },
+            )
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
+                    "VALUES (:id, :org, :col, :n, 'manual')"
+                ),
+                {"id": source_id, "org": _ORG_ID, "col": collection_id, "n": f"src {level}"},
+            )
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO chunks "
+                    "(id, org_id, collection_id, source_id, text, source_type, source_url, "
+                    "chunk_index, language, version, embedding) "
+                    "VALUES (:id, :org, :col, :src, :text, 'manual', :url, 0, 'en', 1, "
+                    "CAST(:emb AS vector))"
+                ),
+                {
+                    "id": str(uuid.uuid4()),
+                    "org": _ORG_ID,
+                    "col": collection_id,
+                    "src": source_id,
+                    "text": f"Content of {_folder_url(area_id, level)}",
+                    "url": _folder_url(area_id, level),
+                    "emb": vector,
+                },
             )
     await engine.dispose()
 
@@ -504,13 +586,12 @@ async def _seed_conversation(conn: AsyncConnection, *, owner_user_id: str) -> st
     )
     await conn.execute(
         sa.text(
-            "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
-            "VALUES (:id, :org, :proj, :sub, :title)"
+            "INSERT INTO conversations (id, org_id, owner_user_id, title) "
+            "VALUES (:id, :org, :sub, :title)"
         ),
         {
             "id": conversation_id,
             "org": _ORG_ID,
-            "proj": _PROJECT_ID,
             "sub": owner_user_id,
             "title": "Seeded by the fixture",
         },
@@ -520,7 +601,7 @@ async def _seed_conversation(conn: AsyncConnection, *, owner_user_id: str) -> st
 
 
 async def _seed_general_conversation(conn: AsyncConnection, *, owner_user_id: str) -> str:
-    """Seed a GENERAL conversation: ``collection_id IS NULL``, ``scope_kind = 'general'``.
+    """Seed a GENERAL conversation: ``scope_kind = 'general'`` and no scope entries.
 
     Unit 3.5 is what will make the product create these rows; until then this
     fixture is the only writer, on purpose. The identity-axis move has to be
@@ -536,8 +617,8 @@ async def _seed_general_conversation(conn: AsyncConnection, *, owner_user_id: st
     await conn.execute(
         sa.text(
             "INSERT INTO conversations "
-            "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
-            "VALUES (:id, :org, NULL, :sub, :title, 'general', NULL)"
+            "(id, org_id, owner_user_id, title, scope_kind) "
+            "VALUES (:id, :org, :sub, :title, 'general')"
         ),
         {"id": conversation_id, "org": _ORG_ID, "sub": owner_user_id, "title": "General, seeded"},
     )
@@ -564,23 +645,30 @@ async def _count_rows(conn: AsyncConnection, table: str, owner_user_id: str) -> 
     return int(row[0]) if row is not None else 0
 
 
-def _post_query(client: TestClient, **body: Any) -> Any:
-    """POST a body that DECLARES ITS SCOPE, which is what 3.5 made mandatory.
+def _entry(area_id: str, *levels: str) -> dict[str, Any]:
+    """One wire entry: no levels = the whole area (dynamic, P2)."""
+    return {"area_id": area_id, "sensitivities": list(levels) if levels else None}
 
-    The default is the AREA scope and not General on purpose: it is the richer
-    of the two shapes -- it is the one that writes ``(scope_kind, area_id)`` and
-    therefore the one that exercises the composite FK on ``areas`` -- and it is
-    the one a degenerate handler that 403s every area would break.
 
-    ``project_id`` is GONE from the payload. It is not merely ignored here: the
-    schema no longer declares it, and a default that kept sending it would let a
-    handler that still read it stay green.
+def _post_query(client: TestClient, *, area_id: str | None = _AREA_ID, **body: Any) -> Any:
+    """POST a body that DECLARES ITS SCOPE in the selection contract (design D2).
+
+    ``area_id`` is the shorthand most tests here need: a ONE-ENTRY selection of
+    that whole area -- the richer of the two legal shapes, the one that writes a
+    ``conversation_scope_entries`` row and therefore exercises its composite FK
+    on ``areas``, and the one a degenerate handler that 403s every selection
+    would break. ``area_id=None`` sends General. ``entries=[...]`` (or any other
+    key) in ``body`` overrides the payload verbatim.
+
+    ``area_id`` itself left the wire with this change: it is never sent at the
+    top level, and ``project_id`` is GONE too.
     """
-    payload: dict[str, Any] = {
-        "scope_kind": "area",
-        "area_id": _AREA_ID,
-        "question": _QUESTION,
-    }
+    payload: dict[str, Any] = {"question": _QUESTION}
+    if area_id is None:
+        payload["scope_kind"] = "general"
+    else:
+        payload["scope_kind"] = "selection"
+        payload["entries"] = [_entry(area_id)]
     payload.update(body)
     return client.post("/query", json=payload, headers=_BEARER)
 
@@ -1070,7 +1158,13 @@ async def test_general_with_empty_scope_returns_zero_chunks_not_500(
 async def test_query_with_an_unresolvable_scope_is_403_not_422_or_500(
     client_factory: Any,
 ) -> None:
-    """The three illegal scope shapes are all 403, and none of them spends a token.
+    """Every illegal scope shape is 403, and none of them spends a token.
+
+    REWRITTEN for the selection contract (consulta-multi-area-coleccion 3.6). The
+    old third case, ``{"scope_kind": "general", "area_id": X}``, is LEGAL now:
+    ``area_id`` left the wire, so it is an ignored key on a General request. The
+    four shapes below are the ones the spec names -- an unknown discriminator,
+    the retired ``"area"``, an empty selection, and General declaring entries.
 
     403 and not 422: the authorization is what decides, and a 422 would leak the
     SHAPE of the scope before anything authorized it. 403 and not 500: an
@@ -1084,9 +1178,10 @@ async def test_query_with_an_unresolvable_scope_is_403_not_422_or_500(
     )
 
     shapes = (
-        {"scope_kind": "galaxy", "area_id": None},
-        {"scope_kind": "area", "area_id": None},
-        {"scope_kind": "general", "area_id": _AREA_ID},
+        {"scope_kind": "galaxy"},
+        {"scope_kind": "area", "area_id": _AREA_ID},
+        {"scope_kind": "selection", "entries": []},
+        {"scope_kind": "general", "entries": [_entry(_AREA_ID)]},
     )
     for shape in shapes:
         resp = client.post("/query", json={"question": _QUESTION, **shape}, headers=_BEARER)
@@ -1156,48 +1251,40 @@ async def test_query_persists_the_scope_that_authorized_the_request(
     pass the whole suite. Both legal shapes are checked, because a handler that
     hard-coded either one would satisfy whichever single case was written.
 
-    ``collection_id IS NULL`` is asserted in both: an area spans N folders and
-    picking one to store would be the "lying row" ADR-040 rejected.
+    Since consulta-multi-area-coleccion the scope is ``scope_kind`` plus the
+    ``conversation_scope_entries`` rows, read here by SQL -- a read independent
+    of the request that wrote them. No row anywhere stores a collection id: an
+    area spans N folders and picking one would be the "lying row" ADR-040
+    rejected (the entries table has no such column, and its values are checked
+    against every folder id of the catalog).
     """
     owner = f"auth0|persisted-scope-{uuid.uuid4()}"
-    client = client_factory(_claims(sub=owner))
+    client = client_factory(_grants(owner, (_TEC, _P), (_TEC, _R), (_TEC, _C), (_MKT, _C)))
 
-    async def _row(conversation_id: str) -> Any:
-        await app_conn.execute(
-            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
-        )
-        await app_conn.execute(
-            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner}
-        )
-        return (
-            await app_conn.execute(
-                sa.text(
-                    "SELECT scope_kind, area_id::text, collection_id::text "
-                    "FROM conversations WHERE id = :id"
-                ),
-                {"id": conversation_id},
-            )
-        ).fetchone()
-
-    area_resp = _post_query(client, area_id=_AREA_ID, question="An area question")
-    assert area_resp.status_code == 200, area_resp.text
-    area_row = await _row(area_resp.json()["conversation_id"])
-    assert area_row is not None
-    assert area_row[0] == "area"
-    assert area_row[1] == _AREA_ID, (
-        f"the row MUST carry the area the dependency authorized; got {area_row[1]!r}"
+    selection_resp = _post_query(
+        client,
+        entries=[_entry(_TEC), _entry(_MKT, _C)],
+        question="A selection question",
     )
-    assert area_row[2] is None, "/query MUST NOT invent a collection_id for an area scope"
-
-    general_resp = _post_query(
-        client, scope_kind="general", area_id=None, question="A general question"
+    assert selection_resp.status_code == 200, selection_resp.text
+    kind, entries = await _persisted_scope(
+        app_conn, owner, selection_resp.json()["conversation_id"]
     )
+    assert kind == "selection"
+    assert entries == [(0, _TEC, None), (1, _MKT, [_C])], (
+        f"the row MUST carry exactly the scope the dependency authorized, in order; got {entries}"
+    )
+    stored = " ".join(str(value) for row in entries for value in row)
+    for collection_id in _FOLDER_COLLECTIONS.values():
+        assert collection_id not in stored, "/query MUST NOT store a collection id in the scope"
+
+    general_resp = _post_query(client, area_id=None, question="A general question")
     assert general_resp.status_code == 200, general_resp.text
-    general_row = await _row(general_resp.json()["conversation_id"])
-    assert general_row is not None
-    assert general_row[0] == "general"
-    assert general_row[1] is None, "General MUST NOT claim an area"
-    assert general_row[2] is None, "/query MUST NOT invent a collection_id for General either"
+    general_kind, general_entries = await _persisted_scope(
+        app_conn, owner, general_resp.json()["conversation_id"]
+    )
+    assert general_kind == "general"
+    assert general_entries == [], "General MUST NOT claim an area"
 
 
 @pytest.mark.asyncio
@@ -1299,18 +1386,15 @@ async def test_phantom_area_id_rejected_before_retrieval_and_llm(
     detail regardless.
 
     Run over BOTH unreachable arms (not a row at all, and a real row without a
-    grant) and, for each, with AND without ``conversation_id`` -- a freshly
-    generated, never-seeded UUID for the "with" case. The refusal happens before
-    conversation resolution entirely, so it MUST gate every branch identically.
+    grant), as a selection, WITHOUT ``conversation_id``. The follow-up branch
+    left this test with consulta-multi-area-coleccion: a follow-up ignores the
+    body's scope (P5), so its cost guard is the re-authorization of the
+    PERSISTED scope -- ``test_follow_up_with_no_available_part_costs_no_retrieval_or_llm``.
     """
     asker = f"auth0|phantom-order-{uuid.uuid4()}"
     claims = _claims(sub=asker)
 
-    cases = [
-        {"area_id": area, **extra}
-        for area in (_PHANTOM_AREA_ID, _FOREIGN_AREA_ID)
-        for extra in ({}, {"conversation_id": str(uuid.uuid4())})
-    ]
+    cases = [{"area_id": area} for area in (_PHANTOM_AREA_ID, _FOREIGN_AREA_ID)]
     for extra_body in cases:
         llm_calls: list[str] = []
         retrieval_calls: list[str] = []
@@ -2069,3 +2153,741 @@ async def test_owner_with_an_empty_authorized_set_completes_the_full_conversatio
     )
     assert remaining_turns == 0, f"and its turn with it; found {remaining_turns}"
     assert _list_own(client) == [], "and the history MUST be empty again"
+
+
+# ---------------------------------------------------------------------------
+# consulta-multi-area-coleccion B3a (3.1-3.4) — selections, provenance, and the
+# step-4c re-authorization, against the folder catalog seeded above.
+# ---------------------------------------------------------------------------
+
+_SCOPE_REVOKED_TYPE = "https://mobeats.io/problems/scope-revoked"
+
+
+def _grants(sub: str, *folders: tuple[str, str]) -> Claims:
+    """A Miembro whose CURRENT grants are exactly ``folders`` ``(area_id, level)``.
+
+    A folder outside the catalog is granted WITH NO collection (``()``), which
+    is how "granted but classifies nothing" is expressed. The three views of the
+    profile are derived from the one folder map, so they cannot disagree.
+    """
+    from mobeats_kb.domain.value_objects.access import PLATFORM_PERMISSION_KEYS, Sensitivity
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    folder_map: dict[tuple[str, Sensitivity], tuple[str, ...]] = {}
+    for area_id, level in folders:
+        collection = _FOLDER_COLLECTIONS.get((area_id, level))
+        folder_map[(area_id, Sensitivity(level))] = (collection,) if collection else ()
+    by_area: dict[str, set[str]] = {}
+    for (area_id, _level), collections in folder_map.items():
+        by_area.setdefault(area_id, set()).update(collections)
+    readable = tuple(sorted({cid for cids in folder_map.values() for cid in cids}))
+    claims = make_claims(_ORG_ID, (_PROJECT_ID,), roles={_PROJECT_ID: "analyst"}, sub=sub)
+    object.__setattr__(
+        claims,
+        "kb_access",
+        AccessProfile(
+            is_admin=False,
+            collection_ids=readable,
+            platform_permissions=PLATFORM_PERMISSION_KEYS,
+            area_collection_ids={a: tuple(sorted(c)) for a, c in by_area.items()},
+            folder_collection_ids=folder_map,
+        ),
+    )
+    return claims
+
+
+async def _as_owner(conn: AsyncConnection, owner: str) -> None:
+    await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
+    await conn.execute(sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner})
+
+
+async def _persisted_scope(
+    conn: AsyncConnection, owner: str, conversation_id: str
+) -> tuple[str, list[tuple[int, str, list[str] | None]]]:
+    """``scope_kind`` and the entries, read by SQL as the owner (RLS cannot hide them)."""
+    await _as_owner(conn, owner)
+    kind = (
+        await conn.execute(
+            sa.text("SELECT scope_kind::text FROM conversations WHERE id = :id"),
+            {"id": conversation_id},
+        )
+    ).scalar_one()
+    rows = (
+        await conn.execute(
+            sa.text(
+                "SELECT position, area_id::text, sensitivities "
+                "FROM conversation_scope_entries WHERE conversation_id = :id ORDER BY position"
+            ),
+            {"id": conversation_id},
+        )
+    ).fetchall()
+    await conn.commit()
+    return kind, [(int(r[0]), str(r[1]), list(r[2]) if r[2] is not None else None) for r in rows]
+
+
+async def _provenance(conn: AsyncConnection, owner: str, message_id: str) -> list[str] | None:
+    await _as_owner(conn, owner)
+    value = (
+        await conn.execute(
+            sa.text(
+                "SELECT source_collection_ids::text[] FROM conversation_messages WHERE id = :id"
+            ),
+            {"id": message_id},
+        )
+    ).scalar_one()
+    await conn.commit()
+    return list(value) if value is not None else None
+
+
+@contextlib.contextmanager
+def _spy_retrieval() -> Iterator[list[tuple[str, ...]]]:
+    """Record the set every ``semantic_search`` receives, and DELEGATE to the real one."""
+    from mobeats_kb.infrastructure.persistence.postgres.retrieval_adapter import (
+        PgVectorRetrievalAdapter,
+    )
+
+    seen: list[tuple[str, ...]] = []
+    real = PgVectorRetrievalAdapter.semantic_search
+
+    async def _spy(self: Any, query_vector: Any, collection_ids: Any, top_k: int = 10) -> Any:
+        seen.append(tuple(sorted(collection_ids)))
+        return await real(self, query_vector, collection_ids, top_k)
+
+    with patch.object(PgVectorRetrievalAdapter, "semantic_search", _spy):
+        yield seen
+
+
+def _urls(resp: Any) -> set[str]:
+    return {source["source_url"] for source in resp.json()["sources"]}
+
+
+def _cols(*folders: tuple[str, str]) -> tuple[str, ...]:
+    return tuple(sorted(_FOLDER_COLLECTIONS[folder] for folder in folders))
+
+
+def _create(client: TestClient, *entries: dict[str, Any]) -> str:
+    resp = _post_query(client, entries=list(entries), question="Opening question")
+    assert resp.status_code == 200, resp.text
+    return str(resp.json()["conversation_id"])
+
+
+# --- 3.1 the selection is persisted -----------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_selection_persists_its_entries_in_order(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    owner = f"auth0|entries-order-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_MKT, _C), (_TEC, _P)))
+
+    conversation_id = _create(client, _entry(_MKT, _C), _entry(_TEC))
+
+    kind, entries = await _persisted_scope(app_conn, owner, conversation_id)
+    assert kind == "selection"
+    assert entries == [(0, _MKT, [_C]), (1, _TEC, None)], entries
+
+
+@pytest.mark.asyncio
+async def test_a_selection_keeps_its_entries_across_reads(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    """Written by one request, read back by ANOTHER (the detail) and by SQL: same scope."""
+    owner = f"auth0|entries-reads-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_TEC, _P), (_MKT, _C)))
+    conversation_id = _create(client, _entry(_TEC), _entry(_MKT, _C))
+
+    detail = client.get(f"/conversations/{conversation_id}", headers=_BEARER)
+    assert detail.status_code == 200, detail.text
+    scope = detail.json()["scope"]
+    assert scope["kind"] == "selection"
+    assert [(e["area_id"], e["sensitivities"]) for e in scope["entries"]] == [
+        (_TEC, None),
+        (_MKT, [_C]),
+    ]
+    assert await _persisted_scope(app_conn, owner, conversation_id) == (
+        "selection",
+        [(0, _TEC, None), (1, _MKT, [_C])],
+    )
+
+
+@pytest.mark.asyncio
+async def test_all_areas_selected_by_hand_persist_as_a_selection_not_general(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    """Naming every granted area is NOT General: a later grant does not widen it."""
+    owner = f"auth0|all-by-hand-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_TEC, _P), (_MKT, _C)))
+    conversation_id = _create(client, _entry(_TEC), _entry(_MKT))
+
+    kind, entries = await _persisted_scope(app_conn, owner, conversation_id)
+    assert kind == "selection" and len(entries) == 2
+
+    widened = client_factory(_grants(owner, (_TEC, _P), (_MKT, _C), (_VEN, _P)))
+    follow_up = _post_query(widened, conversation_id=conversation_id)
+    assert follow_up.status_code == 200, follow_up.text
+    assert _folder_url(_VEN, _P) not in _urls(follow_up), (
+        "a hand-made selection of all areas MUST NOT follow a new grant on another area"
+    )
+
+
+# --- 3.2 per-turn provenance -------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_new_turn_records_the_collections_of_its_citations(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    owner = f"auth0|provenance-cited-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_TEC, _P), (_MKT, _C)))
+
+    resp = _post_query(client, entries=[_entry(_TEC, _P), _entry(_MKT, _C)])
+
+    assert resp.status_code == 200, resp.text
+    assert _urls(resp) == {_folder_url(_TEC, _P), _folder_url(_MKT, _C)}
+    assert await _provenance(app_conn, owner, resp.json()["message_id"]) == list(
+        _cols((_TEC, _P), (_MKT, _C))
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_turn_without_citations_records_an_empty_provenance(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    """No context -> ``'{}'`` (visible), NOT NULL (hidden for everybody)."""
+    owner = f"auth0|provenance-empty-{uuid.uuid4()}"
+    client = client_factory(_claims(sub=owner))
+
+    resp = _post_query(client, area_id=_EMPTY_AREA_ID)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["sources"] == []
+    assert await _provenance(app_conn, owner, resp.json()["message_id"]) == []
+
+
+@pytest.mark.asyncio
+async def test_turn_provenance_never_appears_in_an_api_response(client_factory: Any) -> None:
+    owner = f"auth0|provenance-wire-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_TEC, _C)))
+    hidden_id = _FOLDER_COLLECTIONS[(_TEC, _C)]
+
+    posted = _post_query(client, entries=[_entry(_TEC, _C)])
+    assert posted.status_code == 200, posted.text
+    assert _urls(posted) == {_folder_url(_TEC, _C)}, "precondition: the turn cites TEC/C"
+    detail = client.get(f"/conversations/{posted.json()['conversation_id']}", headers=_BEARER)
+    assert detail.status_code == 200, detail.text
+
+    for label, text in (("POST /query", posted.text), ("detail", detail.text)):
+        assert hidden_id not in text, f"{label} leaked the turn's provenance: {text}"
+        assert "source_collection_ids" not in text, f"{label} exposes the provenance field"
+
+
+# --- 3.3 the initial selection -----------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_one_unauthorized_entry_rejects_the_whole_initial_selection(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    owner = f"auth0|one-foreign-entry-{uuid.uuid4()}"
+    llm_calls: list[str] = []
+    client = client_factory(_grants(owner, (_TEC, _P)), llm=_NeverCalledLLM(llm_calls))
+
+    with _spy_retrieval() as seen:
+        resp = _post_query(client, entries=[_entry(_TEC), _entry(_MKT)])
+
+    assert resp.status_code == 403, resp.text
+    assert _PROBLEM_CT in resp.headers.get("content-type", "")
+    assert _MKT not in resp.text and _TEC not in resp.text, "the 403 MUST NOT name the entry"
+    assert llm_calls == [] and seen == []
+    assert await _count_rows(app_conn, "conversations", owner) == 0
+    assert await _count_rows(app_conn, "conversation_messages", owner) == 0
+
+
+@pytest.mark.asyncio
+async def test_an_ungranted_folder_inside_a_granted_area_rejects_the_whole_selection(
+    client_factory: Any,
+) -> None:
+    """Never an answer from ``P`` alone: the selection is authorized WHOLE (P3)."""
+    owner = f"auth0|ungranted-folder-{uuid.uuid4()}"
+    llm_calls: list[str] = []
+    client = client_factory(_grants(owner, (_TEC, _P)), llm=_NeverCalledLLM(llm_calls))
+
+    with _spy_retrieval() as seen:
+        resp = _post_query(client, entries=[_entry(_TEC, _P, _C)])
+
+    assert resp.status_code == 403, resp.text
+    assert llm_calls == [] and seen == []
+
+
+@pytest.mark.asyncio
+async def test_a_fully_authorized_initial_selection_returns_200_and_writes_the_turn(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    owner = f"auth0|fully-authorized-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_TEC, _P), (_MKT, _C)))
+
+    resp = _post_query(client, entries=[_entry(_TEC, _P), _entry(_MKT, _C)])
+
+    assert resp.status_code == 200, resp.text
+    uuid.UUID(resp.json()["conversation_id"])
+    uuid.UUID(resp.json()["message_id"])
+    assert await _count_rows(app_conn, "conversations", owner) == 1
+    assert await _count_rows(app_conn, "conversation_messages", owner) == 1
+
+
+@pytest.mark.asyncio
+async def test_phantom_and_foreign_areas_in_a_selection_are_indistinguishable(
+    client_factory: Any,
+) -> None:
+    owner = f"auth0|phantom-vs-foreign-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_TEC, _P)))
+
+    phantom = _post_query(client, entries=[_entry(_TEC), _entry(_PHANTOM_AREA_ID)])
+    foreign = _post_query(client, entries=[_entry(_TEC), _entry(_FOREIGN_AREA_ID)])
+
+    assert phantom.status_code == foreign.status_code == 403
+    assert phantom.json() == foreign.json(), (phantom.json(), foreign.json())
+
+
+@pytest.mark.asyncio
+async def test_mixed_selection_retrieves_only_from_the_named_folders(
+    client_factory: Any,
+) -> None:
+    owner = f"auth0|mixed-selection-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_TEC, _P), (_TEC, _R), (_MKT, _C), (_VEN, _P)))
+
+    with _spy_retrieval() as seen:
+        resp = _post_query(client, entries=[_entry(_TEC), _entry(_MKT, _C)])
+
+    assert resp.status_code == 200, resp.text
+    assert seen == [_cols((_TEC, _P), (_TEC, _R), (_MKT, _C))], seen
+    assert _urls(resp) == {
+        _folder_url(_TEC, _P),
+        _folder_url(_TEC, _R),
+        _folder_url(_MKT, _C),
+    }, "Ventas MUST NOT appear: it was granted but not selected"
+
+
+@pytest.mark.asyncio
+async def test_general_combined_with_entries_is_rejected_before_retrieval(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    owner = f"auth0|general-with-entries-{uuid.uuid4()}"
+    llm_calls: list[str] = []
+    client = client_factory(_grants(owner, (_TEC, _P)), llm=_NeverCalledLLM(llm_calls))
+
+    with _spy_retrieval() as seen:
+        resp = _post_query(client, scope_kind="general", entries=[_entry(_TEC)])
+
+    assert resp.status_code == 403, resp.text
+    assert _PROBLEM_CT in resp.headers.get("content-type", "")
+    assert llm_calls == [] and seen == []
+    assert await _count_rows(app_conn, "conversations", owner) == 0
+
+
+@pytest.mark.asyncio
+async def test_the_legacy_area_scope_kind_is_no_longer_legal(client_factory: Any) -> None:
+    """``"area"`` is not an alias of a one-entry selection: 403, before the model."""
+    owner = f"auth0|legacy-area-kind-{uuid.uuid4()}"
+    llm_calls: list[str] = []
+    client = client_factory(_grants(owner, (_TEC, _P)), llm=_NeverCalledLLM(llm_calls))
+
+    resp = client.post(
+        "/query",
+        json={"question": _QUESTION, "scope_kind": "area", "area_id": _TEC},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 403, resp.text
+    assert llm_calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_collection_id_in_the_query_body_has_no_effect(client_factory: Any) -> None:
+    owner = f"auth0|collection-in-body-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_TEC, _P)))
+    smuggled = _FOLDER_COLLECTIONS[(_MKT, _C)]
+
+    without = _post_query(client, entries=[_entry(_TEC)], question="Same question")
+    with_it = _post_query(
+        client,
+        entries=[_entry(_TEC)],
+        collection_id=smuggled,
+        collection_ids=[smuggled],
+        question="Same question",
+    )
+
+    assert without.status_code == with_it.status_code == 200, with_it.text
+    assert _urls(with_it) == _urls(without) == {_folder_url(_TEC, _P)}
+    assert smuggled not in with_it.text
+
+
+@pytest.mark.asyncio
+async def test_whole_area_entry_and_general_follow_the_current_grants(
+    client_factory: Any,
+) -> None:
+    """A whole-area entry and General are DYNAMIC (P2): a new grant shows up."""
+    owner = f"auth0|dynamic-scopes-{uuid.uuid4()}"
+    before = client_factory(_grants(owner, (_TEC, _P)))
+    area_conversation = _create(before, _entry(_TEC))
+    general = _post_query(before, area_id=None)
+    assert general.status_code == 200, general.text
+    assert _folder_url(_TEC, _C) not in _urls(general)
+
+    after = client_factory(_grants(owner, (_TEC, _P), (_TEC, _C)))
+    area_follow_up = _post_query(after, conversation_id=area_conversation)
+    general_follow_up = _post_query(after, conversation_id=general.json()["conversation_id"])
+
+    for label, resp in (("whole area", area_follow_up), ("general", general_follow_up)):
+        assert resp.status_code == 200, resp.text
+        assert _folder_url(_TEC, _C) in _urls(resp), f"{label}: the new grant MUST be followed"
+        assert resp.json()["scope_notice"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_sensitivity_in_a_query_is_persisted_and_retrieved_once(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    """query-scope-selection §una-sensibilidad-repetida-se-deduplica-sin-rechazo, end to end.
+
+    Named apart from the domain test
+    ``test_a_repeated_sensitivity_is_deduplicated_not_rejected``
+    (``tests/unit/test_conversation_scope.py``), which pins the constructor.
+    """
+    owner = f"auth0|repeated-level-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_TEC, _C)))
+
+    with _spy_retrieval() as seen:
+        resp = _post_query(client, entries=[_entry(_TEC, _C, _C)])
+
+    assert resp.status_code == 200, resp.text
+    assert seen == [_cols((_TEC, _C))], seen
+    _kind, entries = await _persisted_scope(app_conn, owner, resp.json()["conversation_id"])
+    assert entries == [(0, _TEC, [_C])], entries
+
+
+# --- 3.4 the follow-up -------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_follow_up_ignores_the_client_scope_and_uses_the_persisted_one(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    owner = f"auth0|follow-up-ignores-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_TEC, _P), (_MKT, _C)))
+    conversation_id = _create(client, _entry(_TEC, _P))
+
+    with _spy_retrieval() as seen:
+        resp = _post_query(client, conversation_id=conversation_id, entries=[_entry(_MKT, _C)])
+
+    assert resp.status_code == 200, resp.text
+    assert seen == [_cols((_TEC, _P))], f"only the persisted folder may be read; got {seen}"
+    assert _urls(resp) == {_folder_url(_TEC, _P)}
+    assert await _persisted_scope(app_conn, owner, conversation_id) == (
+        "selection",
+        [(0, _TEC, [_P])],
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_unauthorized_scope_in_a_follow_up_body_does_not_reject_it(
+    client_factory: Any,
+) -> None:
+    owner = f"auth0|follow-up-phantom-body-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_TEC, _P)))
+    conversation_id = _create(client, _entry(_TEC, _P))
+
+    resp = _post_query(client, conversation_id=conversation_id, area_id=_PHANTOM_AREA_ID)
+
+    assert resp.status_code == 200, resp.text
+    assert _urls(resp) == {_folder_url(_TEC, _P)}
+
+
+@pytest.mark.asyncio
+async def test_post_query_follow_up_with_a_foreign_area_in_the_body_is_not_403(
+    client_factory: Any,
+) -> None:
+    owner = f"auth0|follow-up-foreign-body-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_TEC, _P)))
+    conversation_id = _create(client, _entry(_TEC))
+
+    resp = _post_query(client, conversation_id=conversation_id, area_id=_FOREIGN_AREA_ID)
+
+    assert resp.status_code == 200, resp.text
+    assert _urls(resp) == {_folder_url(_TEC, _P)}
+
+
+@pytest.mark.asyncio
+async def test_follow_up_reauthorization_runs_before_retrieval_and_llm(
+    client_factory: Any,
+) -> None:
+    """Explicit-folder arm: ``[TEC:{C}]`` after losing ``(TEC, C)``."""
+    owner = f"auth0|reauth-before-llm-{uuid.uuid4()}"
+    conversation_id = _create(client_factory(_grants(owner, (_TEC, _C))), _entry(_TEC, _C))
+
+    llm_calls: list[str] = []
+    revoked = client_factory(_grants(owner, (_MKT, _C)), llm=_NeverCalledLLM(llm_calls))
+    with _spy_retrieval() as seen:
+        resp = _post_query(revoked, conversation_id=conversation_id)
+
+    assert llm_calls == [], f"the model MUST NOT be touched; got {llm_calls}"
+    assert seen == [], f"retrieval MUST NOT run; got {seen}"
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["type"] == _SCOPE_REVOKED_TYPE
+
+
+@pytest.mark.asyncio
+async def test_follow_up_with_no_available_part_costs_no_retrieval_or_llm(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    """Whole-area arm: ``[TEC:toda]`` after losing every level of Tecnologia."""
+    owner = f"auth0|revoked-costs-nothing-{uuid.uuid4()}"
+    conversation_id = _create(client_factory(_grants(owner, (_TEC, _P))), _entry(_TEC))
+
+    llm_calls: list[str] = []
+    revoked = client_factory(_grants(owner, (_VEN, _P)), llm=_NeverCalledLLM(llm_calls))
+    with _spy_retrieval() as seen:
+        resp = _post_query(revoked, conversation_id=conversation_id)
+
+    assert llm_calls == [] and seen == [], (llm_calls, seen)
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["type"] == _SCOPE_REVOKED_TYPE
+    assert await _count_rows(app_conn, "conversation_messages", owner) == 1, (
+        "only the opening turn exists: the rejected follow-up wrote nothing"
+    )
+
+
+@pytest.mark.asyncio
+async def test_no_available_part_rejects_the_follow_up_and_writes_nothing(
+    client_factory: Any,
+) -> None:
+    owner = f"auth0|revoked-writes-nothing-{uuid.uuid4()}"
+    original = client_factory(_grants(owner, (_TEC, _C)))
+    conversation_id = _create(original, _entry(_TEC, _C))
+    before = original.get(f"/conversations/{conversation_id}", headers=_BEARER).json()
+
+    revoked = client_factory(_grants(owner, (_MKT, _C)))
+    resp = _post_query(revoked, conversation_id=conversation_id)
+
+    assert resp.status_code == 403, resp.text
+    assert _PROBLEM_CT in resp.headers.get("content-type", "")
+    assert resp.json()["type"] == _SCOPE_REVOKED_TYPE
+    generic = _post_query(revoked, entries=[_entry(_PHANTOM_AREA_ID)])
+    assert generic.status_code == 403
+    assert generic.json().get("type") != _SCOPE_REVOKED_TYPE, "the type MUST be distinct"
+
+    after = original.get(f"/conversations/{conversation_id}", headers=_BEARER).json()
+    assert len(after["turns"]) == len(before["turns"]) == 1
+    assert after["updated_at"] == before["updated_at"], "updated_at MUST NOT move"
+
+
+@pytest.mark.asyncio
+async def test_losing_an_explicit_folder_degrades_and_warns_with_the_count(
+    client_factory: Any,
+) -> None:
+    owner = f"auth0|lost-folder-{uuid.uuid4()}"
+    creator = client_factory(_grants(owner, (_TEC, _P), (_TEC, _C), (_MKT, _C)))
+    conversation_id = _create(creator, _entry(_TEC, _P, _C), _entry(_MKT))
+
+    degraded = client_factory(_grants(owner, (_TEC, _P), (_MKT, _C)))
+    with _spy_retrieval() as seen:
+        resp = _post_query(degraded, conversation_id=conversation_id)
+
+    assert resp.status_code == 200, resp.text
+    assert seen == [_cols((_TEC, _P), (_MKT, _C))], seen
+    assert resp.json()["scope_notice"] == {
+        "unavailable_folder_count": 1,
+        "unavailable_area_count": 0,
+    }
+    notice = str(resp.json()["scope_notice"])
+    assert _TEC not in notice and _C not in notice, "the notice carries counts only"
+
+
+@pytest.mark.asyncio
+async def test_losing_a_whole_area_entry_degrades_and_warns_with_the_count(
+    client_factory: Any,
+) -> None:
+    owner = f"auth0|lost-area-{uuid.uuid4()}"
+    creator = client_factory(_grants(owner, (_TEC, _P), (_MKT, _C)))
+    conversation_id = _create(creator, _entry(_TEC), _entry(_MKT, _C))
+
+    degraded = client_factory(_grants(owner, (_MKT, _C)))
+    resp = _post_query(degraded, conversation_id=conversation_id)
+
+    assert resp.status_code == 200, resp.text
+    assert _urls(resp) == {_folder_url(_MKT, _C)}
+    assert resp.json()["scope_notice"] == {
+        "unavailable_folder_count": 0,
+        "unavailable_area_count": 1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_reduction_inside_a_whole_area_entry_does_not_warn(
+    client_factory: Any,
+) -> None:
+    owner = f"auth0|reduced-area-{uuid.uuid4()}"
+    creator = client_factory(_grants(owner, (_TEC, _P), (_TEC, _C)))
+    conversation_id = _create(creator, _entry(_TEC))
+
+    reduced = client_factory(_grants(owner, (_TEC, _P)))
+    with _spy_retrieval() as seen:
+        resp = _post_query(reduced, conversation_id=conversation_id)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["scope_notice"] is None
+    assert seen == [_cols((_TEC, _P))], f"TEC/C MUST NOT be read any more; got {seen}"
+
+
+@pytest.mark.asyncio
+async def test_general_follow_up_never_carries_a_degradation_warning(
+    client_factory: Any,
+) -> None:
+    owner = f"auth0|general-never-degrades-{uuid.uuid4()}"
+    creator = client_factory(_grants(owner, (_TEC, _P), (_MKT, _C)))
+    general = _post_query(creator, area_id=None)
+    assert general.status_code == 200, general.text
+
+    reduced = client_factory(_grants(owner, (_MKT, _C)))
+    resp = _post_query(reduced, conversation_id=general.json()["conversation_id"])
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["scope_notice"] is None
+
+
+# --- query-scope-selection §la-seleccion-viaja-como-pares-area-sensibilidad-y-nunca-como-colecciones
+
+
+_COLLECTION_KEYS = frozenset({"collection_id", "collection_ids", "source_collection_ids"})
+
+
+def _walk_json(value: Any, path: str = "$") -> Iterator[tuple[str, str | None, Any]]:
+    """Yield ``(path, key, value)`` for every node of a decoded JSON document."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            yield f"{path}.{key}", key, child
+            yield from _walk_json(child, f"{path}.{key}")
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield f"{path}[{index}]", None, child
+            yield from _walk_json(child, f"{path}[{index}]")
+
+
+async def _org_collection_ids(owner_url: str) -> set[str]:
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    sa.text("SELECT id::text FROM collections WHERE org_id = :o"), {"o": _ORG_ID}
+                )
+            ).fetchall()
+    finally:
+        await engine.dispose()
+    return {str(r[0]) for r in rows}
+
+
+async def _seed_share_pair(owner_url: str) -> tuple[str, str]:
+    """Two REAL ``users`` on the same Nivel of ``_TEC`` -- the only legal share (Area+Nivel)."""
+    level_id = str(uuid.uuid4())
+    sharer, recipient = str(uuid.uuid4()), str(uuid.uuid4())
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+            )
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO area_levels (id, org_id, area_id, level_number) "
+                    "VALUES (:id, :org, :a, 1) ON CONFLICT DO NOTHING"
+                ),
+                {"id": level_id, "org": _ORG_ID, "a": _TEC},
+            )
+            level_id = (
+                await conn.execute(
+                    sa.text(
+                        "SELECT id::text FROM area_levels WHERE area_id = :a AND level_number = 1"
+                    ),
+                    {"a": _TEC},
+                )
+            ).scalar_one()
+            for user_id in (sharer, recipient):
+                await conn.execute(
+                    sa.text(
+                        "INSERT INTO users (id, org_id, email, display_name, status, level_id, "
+                        "idp_subject) VALUES (:id, :org, :email, 'Wire', 'active', :lvl, :sub)"
+                    ),
+                    {
+                        "id": user_id,
+                        "org": _ORG_ID,
+                        "email": f"{user_id}@wire.invalid",
+                        "lvl": level_id,
+                        "sub": f"sub-{user_id}",
+                    },
+                )
+    finally:
+        await engine.dispose()
+    return sharer, recipient
+
+
+@pytest.mark.asyncio
+async def test_no_response_that_exposes_a_selection_carries_a_collection_id(
+    client_factory: Any, pg_container: PostgresEndpoint
+) -> None:
+    """spec §Scenario: ninguna respuesta que expone una selección lleva un collection id.
+
+    Every response that exposes a selection -- ``POST /query``, the list, the
+    detail, the rename, the share and the recipient's read of the copy -- is
+    walked RECURSIVELY, and two things are asserted on every node: no key is a
+    collection-id field (``collection_id``, ``collection_ids``,
+    ``source_collection_ids``), and no VALUE equals the id of any collection of
+    the organization. The key check alone would miss a collection id under a
+    new name; the value check is what makes a rename useless as an escape.
+
+    The selection is ``[TEC:{C}, MKT:toda]`` against the folder catalog, so the
+    turn really cites collections (the answer has sources) and their ids are
+    the ones a leak would carry. The precondition asserts that, or a response
+    with nothing to leak would pass vacuously.
+    """
+    sharer, recipient = await _seed_share_pair(pg_container.owner_url())
+    collection_ids = await _org_collection_ids(pg_container.owner_url())
+    assert _FOLDER_COLLECTIONS[(_TEC, _C)] in collection_ids, "precondition: catalog seeded"
+
+    client = client_factory(_grants(sharer, (_TEC, _C), (_MKT, _C)))
+    posted = _post_query(client, entries=[_entry(_TEC, _C), _entry(_MKT)])
+    assert posted.status_code == 200, posted.text
+    assert posted.json()["sources"], "precondition: the turn MUST cite something to leak"
+    conversation_id = posted.json()["conversation_id"]
+
+    listing = client.get("/conversations", headers=_BEARER)
+    detail = client.get(f"/conversations/{conversation_id}", headers=_BEARER)
+    renamed = client.patch(
+        f"/conversations/{conversation_id}", json={"title": "Renamed on the wire"}, headers=_BEARER
+    )
+    shared = client.post(
+        f"/conversations/{conversation_id}/share",
+        json={"recipient_user_id": recipient},
+        headers=_BEARER,
+    )
+    assert shared.status_code == 201, shared.text
+    copy_detail = client_factory(_grants(recipient, (_TEC, _C), (_MKT, _C))).get(
+        f"/conversations/{shared.json()['id']}", headers=_BEARER
+    )
+
+    responses = {
+        "POST /query": posted,
+        "GET /conversations": listing,
+        "GET /conversations/{id}": detail,
+        "PATCH /conversations/{id}": renamed,
+        "POST /conversations/{id}/share": shared,
+        "GET /conversations/{copy}": copy_detail,
+    }
+    for label, resp in responses.items():
+        assert resp.status_code in (200, 201), f"{label}: {resp.status_code} {resp.text}"
+        for path, key, value in _walk_json(resp.json()):
+            assert key not in _COLLECTION_KEYS, f"{label} exposes {path}: {value!r}"
+            assert not (isinstance(value, str) and value in collection_ids), (
+                f"{label} carries a collection id at {path}: {value!r}"
+            )

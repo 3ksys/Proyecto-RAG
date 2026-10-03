@@ -153,6 +153,10 @@ def make_reranker() -> Callable[[RAGState], Awaitable[dict[str, Any]]]:
                             # source_id was populated degrades to "" (unknown -> proceed
                             # in the guard), never a KeyError/500.
                             source_id=h.get("source_id", ""),
+                            # collection_id (consulta-multi-area-coleccion D5): indexed in
+                            # `_source`; same defensive .get(). "" means "unknown", which
+                            # the generator widens to the whole authorized set.
+                            collection_id=h.get("collection_id", ""),
                             score=0.0,
                         )
                     )

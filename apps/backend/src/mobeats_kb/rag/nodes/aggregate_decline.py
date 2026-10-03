@@ -43,6 +43,8 @@ def make_aggregate_decline() -> Callable[[RAGState], Awaitable[dict[str, Any]]]:
         return {
             "answer": _DECLINE_ANSWER,
             "sources": [],
+            # No citations -> an empty provenance ('{}'), visible to every reader (D5).
+            "source_collection_ids": (),
             "confidence": None,
         }
 

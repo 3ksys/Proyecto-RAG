@@ -48,6 +48,7 @@ reporting ``N passed / 0 skipped``, or do not read it as a result at all.
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -217,16 +218,20 @@ async def _seed_conversation(
     await conn.execute(
         sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
     )
+    # `project_id` (the content COLLECTION) is no longer written:
+    # `conversations.collection_id` was dropped by `a6b7c8d9e0f1`
+    # (consulta-multi-area-coleccion D7). The parameter stays so the callers
+    # keep their shape; the row is a General conversation.
+    del project_id
     if updated_at is None:
         await conn.execute(
             sa.text(
-                "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
-                "VALUES (:id, :org, :proj, :sub, :title)"
+                "INSERT INTO conversations (id, org_id, owner_user_id, title) "
+                "VALUES (:id, :org, :sub, :title)"
             ),
             {
                 "id": conversation_id,
                 "org": _ORG_ID,
-                "proj": project_id,
                 "sub": owner_user_id,
                 "title": title,
             },
@@ -235,13 +240,12 @@ async def _seed_conversation(
         await conn.execute(
             sa.text(
                 "INSERT INTO conversations "
-                "(id, org_id, collection_id, owner_user_id, title, created_at, updated_at) "
-                "VALUES (:id, :org, :proj, :sub, :title, :ts, :ts)"
+                "(id, org_id, owner_user_id, title, created_at, updated_at) "
+                "VALUES (:id, :org, :sub, :title, :ts, :ts)"
             ),
             {
                 "id": conversation_id,
                 "org": _ORG_ID,
-                "proj": project_id,
                 "sub": owner_user_id,
                 "title": title,
                 "ts": updated_at,
@@ -250,19 +254,31 @@ async def _seed_conversation(
     return conversation_id
 
 
+async def _seed_whole_area_entry(
+    conn: AsyncConnection, *, owner_user_id: str, conversation_id: str, area_id: str
+) -> None:
+    """The ONE whole-area entry that makes a conversation an ``[A:toda]`` selection (D7)."""
+    await conn.execute(
+        sa.text(
+            "INSERT INTO conversation_scope_entries "
+            "(conversation_id, org_id, owner_user_id, position, area_id, sensitivities) "
+            "VALUES (CAST(:c AS uuid), CAST(:org AS uuid), :sub, 0, CAST(:area AS uuid), NULL)"
+        ),
+        {"c": conversation_id, "org": _ORG_ID, "sub": owner_user_id, "area": area_id},
+    )
+
+
 async def _seed_general_conversation(
     conn: AsyncConnection,
     *,
     owner_user_id: str,
     title: str = "General conversation",
 ) -> str:
-    """Seed a conversation in GENERAL mode: ``collection_id IS NULL``.
+    """Seed a conversation in GENERAL mode: ``scope_kind = 'general'``, no entries.
 
-    Raw SQL and not ``_seed_conversation(project_id=None)``: the two rows differ
-    in ``scope_kind`` too, and the CHECK added by ``b5c6d7e8f9a0`` ties the pair
-    (``general`` requires ``area_id IS NULL``). Writing it out here keeps the
-    shape of a General row explicit at the seed, so a test reading NULL never
-    has to wonder whether the fixture merely forgot the collection.
+    Raw SQL and not ``_seed_conversation``: writing the kind out here keeps the
+    shape of a General row explicit at the seed (since ``a6b7c8d9e0f1`` there is
+    no ``collection_id``/``area_id`` pair left to spell out).
 
     Unit 3.5 is what will make the PRODUCT create these rows. Until then this
     fixture is the only writer, and that is on purpose: the axis move must be
@@ -276,8 +292,8 @@ async def _seed_general_conversation(
     await conn.execute(
         sa.text(
             "INSERT INTO conversations "
-            "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
-            "VALUES (:id, :org, NULL, :sub, :title, 'general', NULL)"
+            "(id, org_id, owner_user_id, title, scope_kind) "
+            "VALUES (:id, :org, :sub, :title, 'general')"
         ),
         {"id": conversation_id, "org": _ORG_ID, "sub": owner_user_id, "title": title},
     )
@@ -294,8 +310,16 @@ async def _seed_turn(
     answer: str | None = "an answer",
     confidence: float | None = 0.78,
     retrieval_agreement: float | None = 0.78,
+    provenance: tuple[str, ...] | None = (),
+    sources: str = "[]",
 ) -> str:
     """Seed ONE turn at an EXPLICIT ``turn_index``.
+
+    ``provenance`` is ``conversation_messages.source_collection_ids``
+    (consulta-multi-area-coleccion D5). It defaults to ``()`` -- the ``'{}'`` of
+    a turn WITHOUT citations, which every reader sees (D8) -- so the tests that
+    are about ordering, windows or confidence keep reading full turns. ``None``
+    seeds the NULL of an uncertain legacy turn, hidden for every reader.
 
     Explicit indexes matter for the window scenario: the spec numbers its three
     turns 1/2/3 while the adapter numbers from 0, and mixing the two numberings
@@ -312,8 +336,9 @@ async def _seed_turn(
         sa.text(
             "INSERT INTO conversation_messages "
             "(id, org_id, owner_user_id, conversation_id, turn_index, question, answer, "
-            "confidence, retrieval_agreement) "
-            "VALUES (:id, :org, :sub, :cid, :idx, :q, :a, :c, :ra)"
+            "confidence, retrieval_agreement, sources, source_collection_ids) "
+            "VALUES (:id, :org, :sub, :cid, :idx, :q, :a, :c, :ra, CAST(:src AS jsonb), "
+            "CAST(:prov AS uuid[]))"
         ),
         {
             "id": message_id,
@@ -325,9 +350,98 @@ async def _seed_turn(
             "a": answer,
             "c": confidence,
             "ra": retrieval_agreement,
+            "src": sources,
+            "prov": None if provenance is None else list(provenance),
         },
     )
     return message_id
+
+
+async def _seed_areas(conn: AsyncConnection, names: dict[str, str]) -> None:
+    """Insert one ``areas`` row per ``{area_id: name}`` in the module org."""
+    await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
+    for area_id, name in names.items():
+        await conn.execute(
+            sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+            {"id": area_id, "org": _ORG_ID, "n": name},
+        )
+
+
+async def _seed_selection_conversation(
+    conn: AsyncConnection,
+    *,
+    owner_user_id: str,
+    entries: tuple[tuple[str, tuple[str, ...] | None], ...],
+    title: str = "Selection conversation",
+) -> str:
+    """A ``scope_kind = 'selection'`` row plus its entries, in ``position`` order (D7).
+
+    Each entry is ``(area_id, sensitivities)``; ``None`` is the whole area.
+    """
+    conversation_id = str(uuid.uuid4())
+    await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
+    await conn.execute(
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
+    )
+    await conn.execute(
+        sa.text(
+            "INSERT INTO conversations (id, org_id, owner_user_id, title, scope_kind) "
+            "VALUES (:id, :org, :sub, :title, 'selection')"
+        ),
+        {"id": conversation_id, "org": _ORG_ID, "sub": owner_user_id, "title": title},
+    )
+    for position, (area_id, sensitivities) in enumerate(entries):
+        await conn.execute(
+            sa.text(
+                "INSERT INTO conversation_scope_entries "
+                "(conversation_id, org_id, owner_user_id, position, area_id, sensitivities) "
+                "VALUES (CAST(:c AS uuid), CAST(:org AS uuid), :sub, :pos, CAST(:area AS uuid), "
+                "CAST(:sens AS text[]))"
+            ),
+            {
+                "c": conversation_id,
+                "org": _ORG_ID,
+                "sub": owner_user_id,
+                "pos": position,
+                "area": area_id,
+                "sens": None if sensitivities is None else list(sensitivities),
+            },
+        )
+    return conversation_id
+
+
+def _reader_claims(sub: str, folders: dict[tuple[str, str], tuple[str, ...]]) -> Claims:
+    """A Miembro whose CURRENT grants are exactly ``folders`` (``{(area, level): collections}``).
+
+    Declared through ``kb_access`` because the legacy role translation in
+    ``tests/conftest.py`` can only express ``collection_ids``; the read side of
+    consulta-multi-area-coleccion needs the per-area and per-folder maps too
+    (D8 reads ``collection_ids``, D10 reads the maps). Every derived set comes
+    from the same ``folders`` so the three cannot disagree.
+    """
+    from mobeats_kb.domain.value_objects.access import PLATFORM_PERMISSION_KEYS, Sensitivity
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    by_area: dict[str, set[str]] = {}
+    for (area_id, _level), collections in folders.items():
+        by_area.setdefault(area_id, set()).update(collections)
+    readable = tuple(sorted({cid for cids in folders.values() for cid in cids}))
+    claims = _claims(sub=sub, project_ids=readable)
+    object.__setattr__(
+        claims,
+        "kb_access",
+        AccessProfile(
+            is_admin=False,
+            collection_ids=readable,
+            platform_permissions=PLATFORM_PERMISSION_KEYS,
+            area_collection_ids={a: tuple(sorted(c)) for a, c in by_area.items()},
+            folder_collection_ids={
+                (area_id, Sensitivity(level)): tuple(sorted(cids))
+                for (area_id, level), cids in folders.items()
+            },
+        ),
+    )
+    return claims
 
 
 def _assert_problem_json(resp: Any, expected_status: int) -> dict[str, Any]:
@@ -399,7 +513,9 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
     Body modified (same property, eight keys, B2): the projection grew
     ``scope_kind``/``area_id``/``area_name``, the per-row access axis the area
     label needs. The equality is what makes this a contract assertion instead
-    of a smoke test, so it had to move with the contract.
+    of a smoke test, so it had to move with the contract. Modified again by
+    consulta-multi-area-coleccion 2.10: ``scope_entries`` and ``access_state``
+    replace ``area_id``/``area_name``.
     """
     project = str(uuid.uuid4())
     async with app_conn.begin():
@@ -458,8 +574,8 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
             "message_count",
             "project_id",
             "scope_kind",
-            "area_id",
-            "area_name",
+            "scope_entries",
+            "access_state",
         }, f"each element MUST carry exactly the eight projection keys; got {sorted(item)!r}"
         assert "collection_id" not in item, (
             "collection_id is declared OUT OF SCOPE for this projection; adding it for symmetry "
@@ -472,69 +588,50 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
     )
 
 
-async def test_list_conversations_resolves_area_name_and_keeps_general_rows_with_null(
+async def test_list_conversations_resolves_entry_area_names_and_keeps_general_rows_with_no_entries(
     app_conn: AsyncConnection, client_factory: Any
 ) -> None:
-    """spec §Scenario: area_name viaja resuelto y la fila General lo trae null sin desaparecer.
+    """spec §Scenario: las entradas viajan resueltas y la fila General trae un arreglo vacío.
 
-    Without this pair, the key-enumeration test above passes just as well with
-    ``area_name`` wired to a constant ``null`` — and it also passes a response
-    MISSING the General row, since that scenario does not count rows.
+    Re-pointed from ``test_list_conversations_resolves_area_name_and_keeps_general_rows_with_null``
+    (consulta-multi-area-coleccion 2.10). Without this pair, the key-enumeration
+    test above passes just as well with ``scope_entries`` wired to ``[]`` — and
+    it also passes a response MISSING the General row, since that scenario does
+    not count rows. A fresh owner, so the count is exactly two.
     """
-    area = str(uuid.uuid4())
+    owner = f"auth0|entries-{uuid.uuid4()}"
+    tec, mkt = str(uuid.uuid4()), str(uuid.uuid4())
     async with app_conn.begin():
-        await app_conn.execute(
-            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        await _seed_areas(app_conn, {tec: f"Tecnología {tec[:8]}", mkt: f"Marketing {mkt[:8]}"})
+        selection = await _seed_selection_conversation(
+            app_conn, owner_user_id=owner, entries=((tec, None), (mkt, ("confidencial",)))
         )
-        await app_conn.execute(
-            sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, 'Tecnología')"),
-            {"id": area, "org": _ORG_ID},
-        )
-        await app_conn.execute(
-            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": _OWNER_A}
-        )
-        area_scoped = str(uuid.uuid4())
-        await app_conn.execute(
-            sa.text(
-                "INSERT INTO conversations "
-                "(id, org_id, owner_user_id, title, scope_kind, area_id) "
-                "VALUES (:id, :org, :sub, 'area row', 'area', CAST(:area AS uuid))"
-            ),
-            {"id": area_scoped, "org": _ORG_ID, "sub": _OWNER_A, "area": area},
-        )
-        general = await _seed_general_conversation(
-            app_conn, owner_user_id=_OWNER_A, title="general row"
-        )
+        general = await _seed_general_conversation(app_conn, owner_user_id=owner)
 
-    client = client_factory(_claims())
+    client = client_factory(_claims(sub=owner))
     resp = client.get(_person_list_path(), headers=_BEARER)
 
     assert resp.status_code == 200, resp.text
-    by_id = {item["id"]: item for item in resp.json()["conversations"]}
-    assert {area_scoped, general} <= set(by_id), (
-        f"both rows MUST be present — an INNER join would have dropped the General one; "
-        f"got {sorted(by_id)!r}"
-    )
-    assert by_id[area_scoped]["scope_kind"] == "area"
-    assert by_id[area_scoped]["area_id"] == area
-    assert by_id[area_scoped]["area_name"] == "Tecnología", (
-        f"expected the resolved area name; got {by_id[area_scoped]['area_name']!r}"
-    )
+    items = resp.json()["conversations"]
+    assert len(items) == 2, f"BOTH rows MUST be present; got {items!r}"
+    by_id = {item["id"]: item for item in items}
+    assert by_id[selection]["scope_kind"] == "selection"
+    assert by_id[selection]["scope_entries"] == [
+        {"area_id": tec, "area_name": f"Tecnología {tec[:8]}", "sensitivities": None},
+        {"area_id": mkt, "area_name": f"Marketing {mkt[:8]}", "sensitivities": ["confidencial"]},
+    ], by_id[selection]["scope_entries"]
     assert by_id[general]["scope_kind"] == "general"
-    assert by_id[general]["area_id"] is None
-    assert by_id[general]["area_name"] is None, (
-        f"the General row MUST carry area_name null, not omit or fabricate it; got "
-        f"{by_id[general]['area_name']!r}"
-    )
+    assert by_id[general]["scope_entries"] == [], by_id[general]
 
 
-async def test_list_conversations_emits_area_keys_as_explicit_null_not_omitted(
+async def test_list_conversations_emits_the_entries_key_as_an_empty_array_not_omitted(
     app_conn: AsyncConnection, client_factory: Any
 ) -> None:
-    """spec §Scenario: el JSON declara area_name incluso cuando es null.
+    """spec §Scenario: el JSON declara el arreglo de entradas incluso en General.
 
+    Re-pointed from ``test_list_conversations_emits_area_keys_as_explicit_null_not_omitted``.
     Asserts over the RAW JSON keys, not a parsed model that would coerce a
-    missing key and a present-``null`` key into the same Python value.
+    missing key and a present-empty key into the same Python value.
     """
     async with app_conn.begin():
         general = await _seed_general_conversation(
@@ -546,52 +643,41 @@ async def test_list_conversations_emits_area_keys_as_explicit_null_not_omitted(
 
     assert resp.status_code == 200, resp.text
     item = next(row for row in resp.json()["conversations"] if row["id"] == general)
-    assert "area_name" in item and item["area_name"] is None, (
-        f"area_name MUST be present with an explicit null, never omitted; got {item!r}"
+    assert "scope_entries" in item and item["scope_entries"] == [], (
+        f"scope_entries MUST be present with an explicit [], never omitted; got {item!r}"
     )
-    assert "area_id" in item and item["area_id"] is None, (
-        f"area_id MUST be present with an explicit null, never omitted; got {item!r}"
-    )
+    assert "area_id" not in item and "area_name" not in item, item
 
 
-async def test_list_conversations_returns_rows_of_every_collection_and_of_none(
+async def test_list_conversations_returns_rows_of_every_scope_without_partition(
     app_conn: AsyncConnection, client_factory: Any
 ) -> None:
-    """spec §Scenario: el listado devuelve filas de toda colección y de ninguna, sin partición (A3).
+    """spec §Scenario: el listado devuelve filas de todo alcance, sin partición (A3).
 
-    RE-POINTED, twice over. It began as ``test_list_conversations_is_scoped_per_project``
-    ("two projects mean two disjoint lists"), became
-    ``test_list_conversations_collection_filter_returns_only_that_collection``
-    ("the collection axis actually NARROWS"), and A3.4 retires the axis itself.
-    The property those two fixed is not weakened, it is INVERTED: the collection
-    MUST NOT bound anything.
-
-    That is the honest replacement rather than a deletion. A filter that could
-    only ever hit legacy rows -- ``/query`` writes no ``collection_id`` at all --
-    was structure ageing towards zero, and the control the old test provided (a
-    filter that really filters) is carried entirely by the PERSONAL-project
-    filter, which has a consumer (UC-P3) and an index of its own.
-
-    A fresh owner per run: the container is module scoped and this listing is
-    keyed by PERSON, so a shared subject would make the result depend on which
-    other tests already ran.
+    Re-pointed from ``test_list_conversations_returns_rows_of_every_collection_and_of_none``,
+    whose fixture seeded legacy rows with ``collection_id`` — a column
+    ``a6b7c8d9e0f1`` dropped. The property is the same and inverted from the
+    retired partition: the scope MUST NOT bound anything. A fresh owner per
+    run, because this listing is keyed by PERSON.
     """
-    owner = f"auth0|every-collection-{uuid.uuid4()}"
+    owner = f"auth0|every-scope-{uuid.uuid4()}"
+    tec, mkt = str(uuid.uuid4()), str(uuid.uuid4())
     async with app_conn.begin():
-        in_first = await _seed_conversation(
-            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="in collection one"
+        await _seed_areas(app_conn, {tec: f"Tecnología {tec[:8]}", mkt: f"Marketing {mkt[:8]}"})
+        whole = await _seed_selection_conversation(
+            app_conn, owner_user_id=owner, entries=((tec, None),)
         )
-        in_second = await _seed_conversation(
-            app_conn, owner_user_id=owner, project_id=_OTHER_PROJECT_ID, title="in collection two"
+        folder = await _seed_selection_conversation(
+            app_conn, owner_user_id=owner, entries=((mkt, ("confidencial",)),)
         )
         general = await _seed_general_conversation(app_conn, owner_user_id=owner)
 
     client = client_factory(_claims(sub=owner))
     everything = set(_ids(client.get(_person_list_path(), headers=_BEARER)))
 
-    assert everything == {in_first, in_second, general}, (
-        f"the history MUST contain the caller's rows of EVERY collection and of NONE, with no "
-        f"partition; got {sorted(everything)!r}"
+    assert everything == {whole, folder, general}, (
+        f"the history MUST contain the caller's rows of EVERY scope, with no partition; got "
+        f"{sorted(everything)!r}"
     )
 
 
@@ -1080,39 +1166,24 @@ async def test_detail_includes_failed_turn_with_null_answer(
     assert failed["question"] == "generation failed"
 
 
-async def test_detail_returns_the_conversations_own_scope_kind_and_area_id(
+async def test_detail_returns_the_conversations_own_scope_kind_and_entries(
     app_conn: AsyncConnection, client_factory: Any
 ) -> None:
     """general-query-scope §el-scope-de-conversacion-es-un-valor-persistido.
 
     ``GET /conversations/{id}`` MUST carry the conversation's OWN persisted
     scope — a client visiting this route directly (bookmark, pasted link,
-    refresh) has no other source for it on this response, and the frontend
-    fix that closes the "silently answers General" defect reads the scope off
-    exactly this payload. Seeded as an AREA-scoped conversation so a hardcoded
-    ``"general"`` default fails this test (its General sibling is the next
-    test, a deliberate pair).
+    refresh) has no other source for it on this response. Re-pointed from
+    ``..._scope_kind_and_area_id`` (consulta-multi-area-coleccion 2.9): the
+    scope travels as ``scope: {kind, entries}`` and the top-level
+    ``scope_kind``/``area_id`` are gone. Seeded as a selection so a hardcoded
+    General fails (its General sibling is the next test, a deliberate pair).
     """
     area = str(uuid.uuid4())
     async with app_conn.begin():
-        await app_conn.execute(
-            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
-        )
-        await app_conn.execute(
-            sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, 'Detalle área')"),
-            {"id": area, "org": _ORG_ID},
-        )
-        await app_conn.execute(
-            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": _OWNER_A}
-        )
-        conversation_id = str(uuid.uuid4())
-        await app_conn.execute(
-            sa.text(
-                "INSERT INTO conversations "
-                "(id, org_id, owner_user_id, title, scope_kind, area_id) "
-                "VALUES (:id, :org, :sub, 'area conversation', 'area', CAST(:area AS uuid))"
-            ),
-            {"id": conversation_id, "org": _ORG_ID, "sub": _OWNER_A, "area": area},
+        await _seed_areas(app_conn, {area: "Detalle área"})
+        conversation_id = await _seed_selection_conversation(
+            app_conn, owner_user_id=_OWNER_A, entries=((area, None),)
         )
 
     client = client_factory(_claims())
@@ -1120,20 +1191,20 @@ async def test_detail_returns_the_conversations_own_scope_kind_and_area_id(
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["scope_kind"] == "area", f"expected 'area', got {body['scope_kind']!r}"
-    assert body["area_id"] == area, f"expected {area!r}, got {body['area_id']!r}"
+    assert "scope_kind" not in body and "area_id" not in body, sorted(body)
+    assert body["scope"]["kind"] == "selection", body["scope"]
+    assert [e["area_id"] for e in body["scope"]["entries"]] == [area], body["scope"]
+    assert body["scope"]["entries"][0]["area_name"] == "Detalle área"
 
 
-async def test_detail_general_conversation_returns_area_id_null_explicit(
+async def test_detail_general_conversation_returns_an_explicit_empty_entry_list(
     app_conn: AsyncConnection, client_factory: Any
 ) -> None:
     """general-query-scope §el-scope-de-conversacion-es-un-valor-persistido.
 
     The symmetric half of the pair above: a General conversation's detail
-    MUST bring ``area_id`` back as an EXPLICIT ``null``, never omitted — an
-    absent key is indistinguishable from "the server forgot to send it" on
-    the client, which is exactly the ambiguity ``ConversationSummaryOut``'s
-    ``area_name`` guards against too.
+    MUST bring ``scope.entries`` back as an EXPLICIT ``[]``, never omitted — an
+    absent key is indistinguishable from "the server forgot to send it".
     """
     async with app_conn.begin():
         conversation_id = await _seed_general_conversation(
@@ -1145,9 +1216,7 @@ async def test_detail_general_conversation_returns_area_id_null_explicit(
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert "area_id" in body, f"area_id MUST be present even when null; got {sorted(body)!r}"
-    assert body["area_id"] is None, f"expected None, got {body['area_id']!r}"
-    assert body["scope_kind"] == "general", f"expected 'general', got {body['scope_kind']!r}"
+    assert body["scope"] == {"kind": "general", "entries": []}, body.get("scope")
 
 
 # ---------------------------------------------------------------------------
@@ -1191,8 +1260,8 @@ async def test_patch_conversation_title_returns_200_with_new_title(
         "message_count",
         "project_id",
         "scope_kind",
-        "area_id",
-        "area_name",
+        "scope_entries",
+        "access_state",
     }
     assert body["updated_at"] > "2026-08-01T09:00:00", (
         f"the trigger must have advanced updated_at; got {body['updated_at']!r}"
@@ -1923,10 +1992,14 @@ async def test_delete_destroys_only_the_named_conversation_regardless_of_collect
     assert bystander_turns == 1, f"the bystander's turn MUST survive; found {bystander_turns} of 1"
 
 
-async def test_delete_a_general_conversation_with_null_collection_returns_204(
+async def test_delete_a_general_conversation_returns_204(
     app_conn: AsyncConnection, client_factory: Any
 ) -> None:
-    """spec §Scenario: una conversación General sin colección es borrable por su dueño.
+    """spec §Scenario: una conversación General es borrable por su dueño.
+
+    RE-POINTED from ``test_delete_a_general_conversation_with_null_collection_returns_204``
+    (consulta-multi-area-coleccion): ``conversations.collection_id`` was dropped
+    by ``a6b7c8d9e0f1``, so "null collection" no longer describes anything.
 
     THE reason the axis moves. Under the ``(id, collection_id)`` pair no row
     with ``collection_id IS NULL`` can ever match — ``collection_id = :cid``
@@ -1958,6 +2031,144 @@ async def test_delete_a_general_conversation_with_null_collection_returns_204(
         )
     assert not still_there, "a General conversation MUST be deletable by its own owner"
     assert remaining == 0, f"its two turns MUST be gone; found {remaining}"
+
+
+async def _entry_count(
+    app_conn: AsyncConnection, *, owner_user_id: str, conversation_id: str
+) -> int:
+    """The selection entries of one conversation, read under the OWNER's own GUCs."""
+    await app_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+    )
+    await app_conn.execute(
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
+    )
+    return int(
+        (
+            await app_conn.execute(
+                sa.text(
+                    "SELECT count(*) FROM conversation_scope_entries "
+                    "WHERE conversation_id = CAST(:cid AS uuid)"
+                ),
+                {"cid": conversation_id},
+            )
+        ).scalar_one()
+    )
+
+
+async def test_deleting_a_conversation_deletes_its_selection_entries(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec conversation-persistence §Scenario: borrar la conversación borra sus entradas.
+
+    Two entries, and a NEIGHBOUR selection of the same owner on the SAME area:
+    the entry delete is keyed by ``conversation_id`` alone, so a predicate that
+    widened to the area (or to the owner) would take the neighbour's entry with
+    it -- and with ``NO ACTION`` on the FK that would not even fail, it would
+    just strand the neighbour as a selection with no entries.
+    """
+    area_a, area_b = str(uuid.uuid4()), str(uuid.uuid4())
+    async with app_conn.begin():
+        await _seed_areas(app_conn, {area_a: f"Del A {area_a[:8]}", area_b: f"Del B {area_b[:8]}"})
+        doomed = await _seed_selection_conversation(
+            app_conn,
+            owner_user_id=_OWNER_A,
+            entries=((area_a, None), (area_b, ("confidencial",))),
+        )
+        neighbour = await _seed_selection_conversation(
+            app_conn, owner_user_id=_OWNER_A, entries=((area_a, None),)
+        )
+        before = await _entry_count(app_conn, owner_user_id=_OWNER_A, conversation_id=doomed)
+    assert before == 2, f"setup: the conversation MUST start with two entries, got {before}"
+
+    client = client_factory(_claims(sub=_OWNER_A))
+    resp = client.delete(_detail_path(doomed), headers=_BEARER)
+    assert resp.status_code == 204, resp.text
+
+    async with app_conn.begin():
+        remaining = await _entry_count(app_conn, owner_user_id=_OWNER_A, conversation_id=doomed)
+        neighbour_entries = await _entry_count(
+            app_conn, owner_user_id=_OWNER_A, conversation_id=neighbour
+        )
+        still_there = await _conversation_row_exists(
+            app_conn, owner_user_id=_OWNER_A, conversation_id=doomed
+        )
+    assert not still_there, "the conversation itself MUST be gone"
+    assert remaining == 0, f"no entry of the deleted conversation may survive; found {remaining}"
+    assert neighbour_entries == 1, (
+        f"the neighbour's entry on the same area MUST survive; found {neighbour_entries} of 1"
+    )
+
+
+async def test_deleting_the_parent_without_its_scope_entries_fails_with_23503(
+    app_conn: AsyncConnection,
+) -> None:
+    """spec §Scenario: borrar el padre sin borrar sus entradas falla con 23503.
+
+    The FK ``conversation_scope_entries_conversation_fkey`` is ``NO ACTION`` on
+    purpose (design D7, the conversation-hard-delete D1 principle): a delete
+    path that ever forgot the explicit entry ``DELETE`` must fail LOUDLY, never
+    leave orphans and never cascade silently. This is the test that kills an
+    ``ON DELETE CASCADE`` added to the migration: under CASCADE the parent
+    delete succeeds and the assertion on the SQLSTATE fails.
+
+    Run as ``mobeats_app`` under the owner's GUCs -- the same role and policy
+    the product's delete runs with -- inside a transaction that is always
+    rolled back, then the entries are counted from a fresh one.
+    """
+    area_a, area_b = str(uuid.uuid4()), str(uuid.uuid4())
+    async with app_conn.begin():
+        await _seed_areas(app_conn, {area_a: f"Fk A {area_a[:8]}", area_b: f"Fk B {area_b[:8]}"})
+        conversation_id = await _seed_selection_conversation(
+            app_conn,
+            owner_user_id=_OWNER_A,
+            entries=((area_a, None), (area_b, ("restringido",))),
+        )
+        await _seed_turn(
+            app_conn,
+            owner_user_id=_OWNER_A,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="q0",
+        )
+
+    sqlstate: str | None = None
+    transaction = await app_conn.begin()
+    try:
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": _OWNER_A}
+        )
+        await app_conn.execute(
+            sa.text("DELETE FROM conversation_messages WHERE conversation_id = :cid"),
+            {"cid": conversation_id},
+        )
+        try:
+            await app_conn.execute(
+                sa.text("DELETE FROM conversations WHERE id = :cid"), {"cid": conversation_id}
+            )
+        except sa.exc.DBAPIError as exc:
+            sqlstate = getattr(exc.orig, "sqlstate", None)
+    finally:
+        await transaction.rollback()
+
+    assert sqlstate == "23503", (
+        "deleting the parent while its scope entries still exist MUST fail with a "
+        f"foreign-key violation (23503), never cascade or orphan; got sqlstate={sqlstate!r}"
+    )
+    async with app_conn.begin():
+        entries = await _entry_count(
+            app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
+        )
+        still_there = await _conversation_row_exists(
+            app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
+        )
+    assert still_there and entries == 2, (
+        f"the failed delete MUST leave the row and both entries intact; row={still_there}, "
+        f"entries={entries}"
+    )
 
 
 async def test_read_and_rename_a_general_conversation_with_null_collection_succeed(
@@ -2126,17 +2337,52 @@ async def test_analyst_created_conversation_is_deletable_by_its_owner(
 # docblock of ports/conversation_repository_port.py), and a product that
 # persists user questions may carry a retention obligation a log line does
 # not satisfy (out of scope here).
+#
+# READ OFF THE REAL ROOT LOGGER, NEVER ``caplog`` (consulta-multi-area-coleccion
+# 3.9). ``caplog`` installs its own handler at level 0, so a ``.info`` ->
+# ``.debug`` mutant of the audit line would still be captured and every test
+# below would stay green while production went silent. ``root_info_records``
+# arms the root logger at the level ``configure_logging("INFO")`` sets in
+# production and collects only what that level lets through.
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def root_info_records() -> Iterator[list[logging.LogRecord]]:
+    """Every record that reaches the ROOT logger at its production INFO level."""
+    seen: list[logging.LogRecord] = []
+
+    class _Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append(record)
+
+    root = logging.getLogger()
+    saved_level = root.level
+    handler = _Collect(level=logging.INFO)
+    root.setLevel(logging.INFO)
+    root.addHandler(handler)
+    try:
+        yield seen
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(saved_level)
+
+
+def _audit_lines(records: list[logging.LogRecord]) -> list[logging.LogRecord]:
+    return [r for r in records if r.getMessage().startswith("delete_conversation: OK")]
+
+
 async def test_delete_conversation_logs_one_audit_line_with_org_scope_and_turn_count(
-    app_conn: AsyncConnection, client_factory: Any, caplog: pytest.LogCaptureFixture
+    app_conn: AsyncConnection,
+    client_factory: Any,
+    root_info_records: list[logging.LogRecord],
 ) -> None:
     """spec §Scenario: delete exitoso emite exactamente una línea de auditoría.
 
     RE-POINTED from ``..._with_org_project_id_and_turn_count``. The line used to
     carry the ``project_id`` OF THE PATH and A3 retires that segment, so the
-    field is replaced by the row's own ``(scope_kind, area_id)``.
+    field is replaced by the row's own scope: ``scope_kind`` and the LIST of
+    ``area_id`` of its selection entries (consulta-multi-area-coleccion 3.9).
 
     IT IS NOT REPLACED BY THE ROW'S ``collection_id``, AND THAT IS THE DECISION
     THIS TEST PINS. ``POST /query`` is the only writer of conversations and binds
@@ -2145,32 +2391,27 @@ async def test_delete_conversation_logs_one_audit_line_with_org_scope_and_turn_c
     assertion below is therefore in BOTH directions: the scope is present, and
     ``project_id=`` is absent.
 
-    An AREA-scoped conversation deliberately, so ``area_id`` is a real value and
-    not vacuously absent; the General branch has its own test right below, which
-    is what stops a hardcoded area from passing this one.
+    TWO entries, ``[A:toda, B:{C}]``, deliberately: with one entry the old
+    single-area label (``_single_entry_area``) and the list are
+    indistinguishable, and "the first entry's area" would pass too. The
+    explicit-folder entry also proves the folders themselves (collections) do
+    not leak into the line. The General branch has its own test right below,
+    which is what stops a hardcoded list from passing this one.
 
     Two turns seeded deliberately (task 5.1's exact number), so the count in
     the log line is not trivially right by construction (0 or 1 would not
     distinguish "the real rowcount" from "a hardcoded constant").
     """
-    area_id = str(uuid.uuid4())
+    area_a, area_b = str(uuid.uuid4()), str(uuid.uuid4())
     async with app_conn.begin():
-        await app_conn.execute(
-            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        await _seed_areas(
+            app_conn, {area_a: f"Audited A {area_a[:8]}", area_b: f"Audited B {area_b[:8]}"}
         )
-        await app_conn.execute(
-            sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :name)"),
-            {"id": area_id, "org": _ORG_ID, "name": f"Audited area {area_id[:8]}"},
-        )
-        conversation_id = await _seed_conversation(
-            app_conn, owner_user_id=_OWNER_A, title="audited"
-        )
-        await app_conn.execute(
-            sa.text(
-                "UPDATE conversations SET scope_kind = 'area', area_id = CAST(:area AS uuid) "
-                "WHERE id = CAST(:id AS uuid)"
-            ),
-            {"area": area_id, "id": conversation_id},
+        conversation_id = await _seed_selection_conversation(
+            app_conn,
+            owner_user_id=_OWNER_A,
+            entries=((area_a, None), (area_b, ("confidencial",))),
+            title="audited",
         )
         for index in range(2):
             await _seed_turn(
@@ -2182,11 +2423,10 @@ async def test_delete_conversation_logs_one_audit_line_with_org_scope_and_turn_c
             )
 
     client = client_factory(_claims(sub=_OWNER_A))
-    with caplog.at_level("INFO"):
-        resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
+    resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
     assert resp.status_code == 204, resp.text
 
-    audit_records = [r for r in caplog.records if "delete_conversation" in r.getMessage()]
+    audit_records = _audit_lines(root_info_records)
     assert len(audit_records) == 1, (
         f"expected exactly ONE audit line for a successful delete; found "
         f"{len(audit_records)}: {[r.getMessage() for r in audit_records]!r}"
@@ -2196,11 +2436,12 @@ async def test_delete_conversation_logs_one_audit_line_with_org_scope_and_turn_c
     message = record.getMessage()
     assert _ORG_ID in message, f"the audit line MUST carry org_id: {message!r}"
     assert conversation_id in message, f"the audit line MUST carry conversation_id: {message!r}"
-    assert "scope_kind=area" in message, (
+    assert "scope_kind=selection" in message, (
         f"the audit line MUST carry the row's declared scope kind: {message!r}"
     )
-    assert f"area_id={area_id}" in message, (
-        f"and its area, read back from the row that was destroyed: {message!r}"
+    assert f"area_ids=[{area_a},{area_b}]" in message, (
+        f"and the area of EVERY entry, in position order, read back from the entries that "
+        f"were destroyed: {message!r}"
     )
     assert "turns_deleted=2" in message, (
         f"the turn count MUST come from the child delete's rowcount (2 seeded), not a "
@@ -2217,13 +2458,15 @@ async def test_delete_conversation_logs_one_audit_line_with_org_scope_and_turn_c
 
 
 async def test_delete_of_a_general_conversation_audits_general_scope_with_no_area(
-    app_conn: AsyncConnection, client_factory: Any, caplog: pytest.LogCaptureFixture
+    app_conn: AsyncConnection,
+    client_factory: Any,
+    root_info_records: list[logging.LogRecord],
 ) -> None:
     """spec §Scenario: el borrado de una conversación General audita scope general sin área.
 
     POSITIVE CONTROL of the test above, and it is load-bearing: without it a
-    line with ``area_id`` hardcoded to some fixed value passes the area case
-    exactly like the correct implementation.
+    line with the area list hardcoded to some fixed value passes the selection
+    case exactly like the correct implementation.
 
     General is also the shape ``POST /query`` writes for every row it creates
     today, so this is the branch that will produce almost all real audit lines.
@@ -2234,11 +2477,10 @@ async def test_delete_of_a_general_conversation_audits_general_scope_with_no_are
         )
 
     client = client_factory(_claims(sub=_OWNER_A))
-    with caplog.at_level("INFO"):
-        resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
+    resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
     assert resp.status_code == 204, resp.text
 
-    audit_records = [r for r in caplog.records if "delete_conversation" in r.getMessage()]
+    audit_records = _audit_lines(root_info_records)
     assert len(audit_records) == 1, (
         f"expected exactly ONE audit line; found {[r.getMessage() for r in audit_records]!r}"
     )
@@ -2246,9 +2488,9 @@ async def test_delete_of_a_general_conversation_audits_general_scope_with_no_are
     assert "scope_kind=general" in message, (
         f"a General conversation MUST audit as General: {message!r}"
     )
-    assert "area_id=None" in message, (
-        f"and MUST carry no area -- an area hardcoded to a fixed value would pass the "
-        f"area-scoped test above and be caught only here: {message!r}"
+    assert "area_ids=[]" in message, (
+        f"and MUST carry an EMPTY area list -- a list hardcoded to a fixed value would pass "
+        f"the selection test above and be caught only here: {message!r}"
     )
     assert "turns_deleted=0" in message, (
         f"the count MUST still be the real rowcount, zero included: {message!r}"
@@ -2256,7 +2498,9 @@ async def test_delete_of_a_general_conversation_audits_general_scope_with_no_are
 
 
 async def test_delete_conversation_audit_line_omits_owner_user_id_and_transcript(
-    app_conn: AsyncConnection, client_factory: Any, caplog: pytest.LogCaptureFixture
+    app_conn: AsyncConnection,
+    client_factory: Any,
+    root_info_records: list[logging.LogRecord],
 ) -> None:
     """spec §Scenario: la línea de auditoría no lleva owner_user_id ni transcripción.
 
@@ -2278,11 +2522,10 @@ async def test_delete_conversation_audit_line_omits_owner_user_id_and_transcript
         )
 
     client = client_factory(_claims(sub=_OWNER_A))
-    with caplog.at_level("INFO"):
-        resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
+    resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
     assert resp.status_code == 204, resp.text
 
-    audit_records = [r for r in caplog.records if "delete_conversation" in r.getMessage()]
+    audit_records = _audit_lines(root_info_records)
     assert len(audit_records) == 1, f"expected exactly one audit line; found {audit_records!r}"
     message = audit_records[0].getMessage()
     assert _OWNER_A not in message, f"owner_user_id MUST NOT appear in the audit line: {message!r}"
@@ -2292,16 +2535,32 @@ async def test_delete_conversation_audit_line_omits_owner_user_id_and_transcript
 
 
 async def test_delete_conversation_gate_miss_emits_no_audit_line(
-    client_factory: Any, caplog: pytest.LogCaptureFixture
+    app_conn: AsyncConnection,
+    client_factory: Any,
+    root_info_records: list[logging.LogRecord],
 ) -> None:
-    """spec §Scenario: un 404 no emite línea de borrado."""
+    """spec §Scenario: un 404 no emite línea de borrado.
+
+    A NEGATIVE test over a capture path is vacuous unless the path is proven
+    to work, so a real delete runs first through the same client and MUST be
+    captured; only then is the empty result of the 404 evidence.
+    """
+    async with app_conn.begin():
+        control_id = await _seed_general_conversation(app_conn, owner_user_id=_OWNER_A)
     unknown_id = str(uuid.uuid4())
     client = client_factory(_claims(sub=_OWNER_A))
-    with caplog.at_level("INFO"):
-        resp = client.delete(_detail_path(unknown_id), headers=_BEARER)
+    control = client.delete(_detail_path(control_id), headers=_BEARER)
+    assert control.status_code == 204, control.text
+    assert len(_audit_lines(root_info_records)) == 1, (
+        "POSITIVE CONTROL: a real delete MUST reach the root logger, or the empty result "
+        "below proves nothing"
+    )
+    root_info_records.clear()
+
+    resp = client.delete(_detail_path(unknown_id), headers=_BEARER)
     _assert_problem_json(resp, 404)
 
-    audit_records = [r for r in caplog.records if "delete_conversation" in r.getMessage()]
+    audit_records = _audit_lines(root_info_records)
     assert audit_records == [], (
         f"a 404 (gate miss) MUST NOT emit any audit line; found "
         f"{[r.getMessage() for r in audit_records]!r}"
@@ -2594,6 +2853,12 @@ async def test_owner_with_an_empty_authorized_set_can_open_their_own_conversatio
     assert len(resp.json()["turns"]) == 2, (
         f"and the turns MUST come back, or a 200 over an empty body would pass; got {resp.json()!r}"
     )
+    # consulta-multi-area-coleccion 2.8: born in General with no citations
+    # (provenance '{}'), so an EMPTY readable set still sees both turns whole.
+    body = resp.json()
+    assert body["access_state"] == "ok", body
+    assert [t["hidden"] for t in body["turns"]] == [False, False], body["turns"]
+    assert [t["question"] for t in body["turns"]] == ["q0", "q1"], body["turns"]
 
 
 async def test_owner_with_an_empty_authorized_set_can_rename_their_own_conversation(
@@ -2832,3 +3097,537 @@ async def test_person_scoped_list_does_not_require_an_admin_subject(
         f"and the conversation MUST be in it, or a 200 over an empty list would pass; got "
         f"{resp.json()!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# consulta-multi-area-coleccion B2b — every read re-evaluates the reader's
+# CURRENT access (conversation-endpoints
+# §la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector, D8-D10)
+#
+# The reader's grants are declared with `_reader_claims` (folders -> collections)
+# and each turn's provenance is seeded explicitly, so "revoked" is a reader whose
+# folders no longer include a collection the turn cites. Collections are fresh
+# uuids per test: `source_collection_ids` carries no foreign key, which is
+# exactly why a deleted collection stays in a provenance and hides the turn.
+# ---------------------------------------------------------------------------
+
+_P = "publico_interno"
+_C = "confidencial"
+_CONTENT_FIELDS = ("question", "answer", "sources", "usage", "confidence", "retrieval_agreement")
+
+
+def _folders() -> dict[str, str]:
+    """Fresh area and collection ids for Tecnología/{P,C} and Marketing/{C}."""
+    return {
+        "tec": str(uuid.uuid4()),
+        "mkt": str(uuid.uuid4()),
+        "tec_p": str(uuid.uuid4()),
+        "tec_c": str(uuid.uuid4()),
+        "mkt_c": str(uuid.uuid4()),
+    }
+
+
+def _detail(client: Any, conversation_id: str, query: str = "") -> dict[str, Any]:
+    resp = client.get(_detail_path(conversation_id) + query, headers=_BEARER)
+    assert resp.status_code == 200, f"{resp.status_code}: {resp.text}"
+    body: dict[str, Any] = resp.json()
+    return body
+
+
+def _assert_hidden_marker(turn: dict[str, Any], *, turn_index: int) -> None:
+    assert turn["hidden"] is True, turn
+    assert turn["turn_index"] == turn_index, turn
+    assert turn["id"] and turn["created_at"], f"a marker keeps its id and created_at: {turn!r}"
+    for field in _CONTENT_FIELDS:
+        assert turn[field] is None, f"a hidden turn MUST carry {field}=null; got {turn!r}"
+
+
+async def test_an_own_turn_citing_a_revoked_folder_is_hidden_on_read(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: un turno propio que cita una carpeta revocada se oculta.
+
+    Frontera de seguridad: the second turn cites ``Tecnología/C`` and the owner
+    lost ``(Tecnología, C)``. It comes back as a marker in its own place while
+    the first and third stay whole. The six content columns are ALSO asserted
+    NULL on the SQL row itself (``_LIST_TURNS_SQL`` with the same readable
+    set), because "nulled in the query, not in Python" is the property: a
+    filter applied after the fetch would pass the HTTP half and fail this one.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _LIST_TURNS_SQL,
+    )
+
+    owner = f"auth0|revoked-folder-{uuid.uuid4()}"
+    f = _folders()
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(app_conn, owner_user_id=owner)
+        for index, cited in enumerate((f["tec_p"], f["tec_c"], f["tec_p"])):
+            await _seed_turn(
+                app_conn,
+                owner_user_id=owner,
+                conversation_id=conversation_id,
+                turn_index=index,
+                question=f"q{index}",
+                provenance=(cited,),
+                sources='[{"id": "chunk"}]',
+            )
+
+    reader = _reader_claims(owner, {(f["tec"], _P): (f["tec_p"],)})
+    body = _detail(client_factory(reader), conversation_id)
+
+    assert body["access_state"] == "partial", body
+    first, second, third = body["turns"]
+    assert (first["hidden"], first["question"], first["sources"]) == (
+        False,
+        "q0",
+        [{"id": "chunk"}],
+    ), first
+    assert (third["hidden"], third["question"]) == (False, "q2"), third
+    _assert_hidden_marker(second, turn_index=1)
+
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner}
+        )
+        rows = (
+            (
+                await app_conn.execute(
+                    _LIST_TURNS_SQL,
+                    {
+                        "conversation_id": conversation_id,
+                        "limit": 10,
+                        "before": None,
+                        "readable": [f["tec_p"]],
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
+    hidden_row = next(row for row in rows if row["turn_index"] == 1)
+    assert hidden_row["hidden"] is True
+    assert {field: hidden_row[field] for field in _CONTENT_FIELDS} == dict.fromkeys(
+        _CONTENT_FIELDS
+    ), f"the SQL row itself MUST carry the six content columns NULL; got {dict(hidden_row)!r}"
+
+
+async def test_a_turn_is_hidden_when_any_of_its_cited_folders_is_unreadable(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: un turno que cita dos carpetas se oculta si falta cualquiera.
+
+    Containment, not overlap: reading ``Tecnología/P`` is not enough for a turn
+    that also cites ``Marketing/C``.
+    """
+    owner = f"auth0|two-folders-{uuid.uuid4()}"
+    f = _folders()
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(app_conn, owner_user_id=owner)
+        await _seed_turn(
+            app_conn,
+            owner_user_id=owner,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="mixed",
+            provenance=(f["tec_p"], f["mkt_c"]),
+        )
+
+    reader = _reader_claims(owner, {(f["tec"], _P): (f["tec_p"],)})
+    body = _detail(client_factory(reader), conversation_id)
+
+    _assert_hidden_marker(body["turns"][0], turn_index=0)
+    assert body["access_state"] == "blocked", body
+
+
+async def test_regaining_access_shows_the_hidden_turn_again(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: recuperar el acceso vuelve a mostrar el turno.
+
+    Hiding is not deleting: the SAME row, read with the grant restored, comes
+    back whole — question, answer and citations.
+    """
+    owner = f"auth0|regain-{uuid.uuid4()}"
+    f = _folders()
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(app_conn, owner_user_id=owner)
+        await _seed_turn(
+            app_conn,
+            owner_user_id=owner,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="mixed",
+            answer="the answer",
+            provenance=(f["tec_p"], f["mkt_c"]),
+            sources='[{"id": "chunk-mkt"}]',
+        )
+
+    without = _reader_claims(owner, {(f["tec"], _P): (f["tec_p"],)})
+    _assert_hidden_marker(
+        _detail(client_factory(without), conversation_id)["turns"][0], turn_index=0
+    )
+
+    regained = _reader_claims(owner, {(f["tec"], _P): (f["tec_p"],), (f["mkt"], _C): (f["mkt_c"],)})
+    body = _detail(client_factory(regained), conversation_id)
+    turn = body["turns"][0]
+    assert (turn["hidden"], turn["question"], turn["answer"], turn["sources"]) == (
+        False,
+        "mixed",
+        "the answer",
+        [{"id": "chunk-mkt"}],
+    ), turn
+    assert body["access_state"] == "ok"
+
+
+async def test_a_turn_without_citations_is_always_visible(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: un turno sin citas es siempre visible.
+
+    ``'{}'`` — a lack-of-context answer and a failed turn with ``answer`` NULL —
+    is contained in ANY readable set, the empty one included.
+    """
+    owner = f"auth0|no-citations-{uuid.uuid4()}"
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(app_conn, owner_user_id=owner)
+        await _seed_turn(
+            app_conn,
+            owner_user_id=owner,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="no context",
+            answer="No encontré información.",
+            provenance=(),
+        )
+        await _seed_turn(
+            app_conn,
+            owner_user_id=owner,
+            conversation_id=conversation_id,
+            turn_index=1,
+            question="failed",
+            answer=None,
+            confidence=None,
+            retrieval_agreement=None,
+            provenance=(),
+        )
+
+    body = _detail(client_factory(_reader_claims(owner, {})), conversation_id)
+
+    assert body["access_state"] == "ok", body
+    assert [(t["hidden"], t["question"]) for t in body["turns"]] == [
+        (False, "no context"),
+        (False, "failed"),
+    ], body["turns"]
+    assert body["turns"][1]["answer"] is None
+
+
+async def test_a_turn_with_null_provenance_is_hidden_for_every_reader(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: una procedencia NULL se oculta para todo lector.
+
+    Frontera de seguridad (Q2): an uncertain legacy turn is hidden even for a
+    reader who can read every folder of the organization — NULL never
+    defaults to visible.
+    """
+    owner = f"auth0|null-provenance-{uuid.uuid4()}"
+    f = _folders()
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(app_conn, owner_user_id=owner)
+        await _seed_turn(
+            app_conn,
+            owner_user_id=owner,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="legacy uncertain",
+            provenance=None,
+        )
+
+    everything = _reader_claims(
+        owner,
+        {
+            (f["tec"], _P): (f["tec_p"],),
+            (f["tec"], _C): (f["tec_c"],),
+            (f["mkt"], _C): (f["mkt_c"],),
+        },
+    )
+    body = _detail(client_factory(everything), conversation_id)
+
+    _assert_hidden_marker(body["turns"][0], turn_index=0)
+    assert body["access_state"] == "blocked"
+
+
+async def test_a_turn_citing_a_deleted_collection_is_hidden(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: una colección borrada oculta los turnos que la citan.
+
+    The provenance keeps the id of a collection that no longer exists, and no
+    profile can contain it: the reader of every REMAINING folder still sees the
+    turn hidden, while a sibling turn citing a live folder stays whole.
+    """
+    owner = f"auth0|deleted-collection-{uuid.uuid4()}"
+    f = _folders()
+    doomed = str(uuid.uuid4())
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, 'Doomed')"),
+            {"id": doomed, "org": _ORG_ID},
+        )
+        conversation_id = await _seed_general_conversation(app_conn, owner_user_id=owner)
+        await _seed_turn(
+            app_conn,
+            owner_user_id=owner,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="cites the doomed collection",
+            provenance=(doomed,),
+        )
+        await _seed_turn(
+            app_conn,
+            owner_user_id=owner,
+            conversation_id=conversation_id,
+            turn_index=1,
+            question="cites a live folder",
+            provenance=(f["tec_p"],),
+        )
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        deleted = await app_conn.execute(
+            sa.text("DELETE FROM collections WHERE id = CAST(:id AS uuid)"), {"id": doomed}
+        )
+    assert deleted.rowcount == 1, "the cited collection MUST really be gone before the read"
+
+    reader = _reader_claims(owner, {(f["tec"], _P): (f["tec_p"],)})
+    body = _detail(client_factory(reader), conversation_id)
+
+    _assert_hidden_marker(body["turns"][0], turn_index=0)
+    assert (body["turns"][1]["hidden"], body["turns"][1]["question"]) == (
+        False,
+        "cites a live folder",
+    )
+    assert body["access_state"] == "partial"
+
+
+async def test_hidden_turns_keep_their_place_in_the_detail_window(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: los turnos ocultos ocupan su lugar en la ventana.
+
+    Turns 0, 1 and 2 with only 2 hidden: ``limit=2`` returns 1 (whole) and 2
+    (marker), in that order. A read that FILTERED hidden turns out would return
+    0 and 1 instead.
+    """
+    owner = f"auth0|window-{uuid.uuid4()}"
+    f = _folders()
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(app_conn, owner_user_id=owner)
+        for index, cited in enumerate((f["tec_p"], f["tec_p"], f["tec_c"])):
+            await _seed_turn(
+                app_conn,
+                owner_user_id=owner,
+                conversation_id=conversation_id,
+                turn_index=index,
+                question=f"q{index}",
+                provenance=(cited,),
+            )
+
+    reader = _reader_claims(owner, {(f["tec"], _P): (f["tec_p"],)})
+    body = _detail(client_factory(reader), conversation_id, "?limit=2")
+
+    assert [t["turn_index"] for t in body["turns"]] == [1, 2], body["turns"]
+    assert (body["turns"][0]["hidden"], body["turns"][0]["question"]) == (False, "q1")
+    _assert_hidden_marker(body["turns"][1], turn_index=2)
+
+
+async def test_access_state_is_computed_over_every_turn_not_the_page(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el estado bloqueado se calcula sobre toda la conversación.
+
+    Only ``turn_index`` 0 is visible and ``limit=2`` serves 1 and 2, both
+    hidden. The page alone says "blocked"; the conversation says "partial".
+    """
+    owner = f"auth0|state-whole-{uuid.uuid4()}"
+    f = _folders()
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(app_conn, owner_user_id=owner)
+        for index, cited in enumerate((f["tec_p"], f["tec_c"], f["tec_c"])):
+            await _seed_turn(
+                app_conn,
+                owner_user_id=owner,
+                conversation_id=conversation_id,
+                turn_index=index,
+                question=f"q{index}",
+                provenance=(cited,),
+            )
+
+    reader = _reader_claims(owner, {(f["tec"], _P): (f["tec_p"],)})
+    body = _detail(client_factory(reader), conversation_id, "?limit=2")
+
+    assert [t["hidden"] for t in body["turns"]] == [True, True], body["turns"]
+    assert body["access_state"] == "partial", (
+        f"access_state MUST be computed over EVERY turn, not over the page; got {body!r}"
+    )
+
+
+async def test_a_conversation_with_no_visible_turn_is_blocked_but_stays_listed_and_deletable(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: sin ningún turno visible la conversación se bloquea con 200.
+
+    The detail answers 200 with no turn content — never 403/404 — and the row
+    is still the owner's: listed with its ORIGINAL title, renamable, deletable.
+    """
+    owner = f"auth0|blocked-{uuid.uuid4()}"
+    f = _folders()
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(
+            app_conn, owner_user_id=owner, title="Plan de marketing confidencial"
+        )
+        for index in range(2):
+            await _seed_turn(
+                app_conn,
+                owner_user_id=owner,
+                conversation_id=conversation_id,
+                turn_index=index,
+                question=f"q{index}",
+                provenance=(f["tec_c"],),
+            )
+
+    client = client_factory(_reader_claims(owner, {(f["tec"], _P): (f["tec_p"],)}))
+    body = _detail(client, conversation_id)
+    assert body["access_state"] == "blocked", body
+    for index, turn in enumerate(body["turns"]):
+        _assert_hidden_marker(turn, turn_index=index)
+
+    listed = client.get(_person_list_path(), headers=_BEARER)
+    row = next(item for item in listed.json()["conversations"] if item["id"] == conversation_id)
+    assert (row["title"], row["access_state"], row["message_count"]) == (
+        "Plan de marketing confidencial",
+        "blocked",
+        2,
+    ), row
+
+    renamed = client.patch(
+        _detail_path(conversation_id), json={"title": "Renombrada"}, headers=_BEARER
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["access_state"] == "blocked", renamed.json()
+    assert client.delete(_detail_path(conversation_id), headers=_BEARER).status_code == 204
+
+
+async def test_detail_scope_entries_report_availability_computed_on_each_read(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el detalle marca cada entrada del alcance como disponible o no.
+
+    ``[Tecnología:toda, Marketing:{C}]`` read by someone who lost
+    ``(Marketing, C)``: Tecnología available, Marketing not, in persisted order
+    and with their names. Restoring the grant flips it on the very next read.
+    """
+    owner = f"auth0|availability-{uuid.uuid4()}"
+    f = _folders()
+    async with app_conn.begin():
+        await _seed_areas(
+            app_conn,
+            {f["tec"]: f"Tecnología {f['tec'][:8]}", f["mkt"]: f"Marketing {f['mkt'][:8]}"},
+        )
+        conversation_id = await _seed_selection_conversation(
+            app_conn, owner_user_id=owner, entries=((f["tec"], None), (f["mkt"], (_C,)))
+        )
+
+    lost = _reader_claims(owner, {(f["tec"], _P): (f["tec_p"],)})
+    scope = _detail(client_factory(lost), conversation_id)["scope"]
+    assert scope == {
+        "kind": "selection",
+        "entries": [
+            {
+                "area_id": f["tec"],
+                "area_name": f"Tecnología {f['tec'][:8]}",
+                "sensitivities": None,
+                "available": True,
+            },
+            {
+                "area_id": f["mkt"],
+                "area_name": f"Marketing {f['mkt'][:8]}",
+                "sensitivities": [_C],
+                "available": False,
+            },
+        ],
+    }, scope
+
+    regained = _reader_claims(owner, {(f["tec"], _P): (f["tec_p"],), (f["mkt"], _C): (f["mkt_c"],)})
+    scope = _detail(client_factory(regained), conversation_id)["scope"]
+    assert [e["available"] for e in scope["entries"]] == [True, True], scope
+
+
+async def test_a_blocked_conversation_stays_in_the_list_with_its_title_and_count(
+    app_conn: AsyncConnection, client_factory: Any, pg_container: PostgresEndpoint
+) -> None:
+    """spec §Scenario: una conversación bloqueada sigue en el listado.
+
+    An own conversation AND one received by sharing (a row of the reader's own,
+    with ``shared_by_user_id``) whose turns the reader can no longer read: both
+    are listed with their ORIGINAL title — no text added by the server — their
+    ``message_count`` unchanged and ``access_state == "blocked"``.
+    """
+    owner = f"auth0|blocked-list-{uuid.uuid4()}"
+    sharer = str(uuid.uuid4())
+    f = _folders()
+    engine = create_async_engine(pg_container.owner_url(), poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text(
+                "INSERT INTO users (id, org_id, email, display_name, status, idp_subject) "
+                "VALUES (:id, :org, :email, 'Sharer', 'active', :sub)"
+            ),
+            {"id": sharer, "org": _ORG_ID, "email": f"{sharer}@test.invalid", "sub": sharer},
+        )
+    await engine.dispose()
+
+    async with app_conn.begin():
+        own = await _seed_general_conversation(app_conn, owner_user_id=owner, title="Propia")
+        received = await _seed_general_conversation(app_conn, owner_user_id=owner, title="Recibida")
+        await app_conn.execute(
+            sa.text(
+                "UPDATE conversations SET shared_by_user_id = CAST(:u AS uuid) "
+                "WHERE id = CAST(:id AS uuid)"
+            ),
+            {"u": sharer, "id": received},
+        )
+        for conversation_id, turns in ((own, 1), (received, 2)):
+            for index in range(turns):
+                await _seed_turn(
+                    app_conn,
+                    owner_user_id=owner,
+                    conversation_id=conversation_id,
+                    turn_index=index,
+                    question=f"q{index}",
+                    provenance=(f["mkt_c"],),
+                )
+
+    client = client_factory(_reader_claims(owner, {(f["tec"], _P): (f["tec_p"],)}))
+    listing = client.get(_person_list_path(), headers=_BEARER).json()["conversations"]
+    rows = {item["id"]: item for item in listing}
+
+    assert set(rows) == {own, received}, rows
+    assert (rows[own]["title"], rows[own]["message_count"], rows[own]["access_state"]) == (
+        "Propia",
+        1,
+        "blocked",
+    ), rows[own]
+    assert (
+        rows[received]["title"],
+        rows[received]["message_count"],
+        rows[received]["access_state"],
+    ) == ("Recibida", 2, "blocked"), rows[received]

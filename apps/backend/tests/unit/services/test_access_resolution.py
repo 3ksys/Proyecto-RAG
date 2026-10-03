@@ -597,3 +597,86 @@ def test_area_collection_ids_is_ordered_for_reproducibility() -> None:
 
     assert resolved.area_collection_ids[_TEC] == tuple(sorted(resolved.area_collection_ids[_TEC]))
     assert len(resolved.area_collection_ids[_TEC]) == 3
+
+
+# ---------------------------------------------------------------------------
+# consulta-multi-area-coleccion, unit 1.2 (design D4): the PER-FOLDER map.
+#
+# An explicit folder entry ``[A:{C}]`` needs to know which collection is the
+# folder ``(A, C)``. Deriving it in the consumer would re-read ``collections``:
+# a second source of the same truth. So ``folder_collection_ids`` comes out of
+# the SAME pass, and the two coarser maps are DERIVED from it.
+# ---------------------------------------------------------------------------
+
+
+def test_folder_collection_ids_has_a_key_only_for_granted_folders() -> None:
+    """A key per GRANTED ``(area, sensitivity)``; an ungranted folder is ABSENT.
+
+    Absent and empty mean different things (same contract as the area map):
+    absent = "no grant on that folder" (the consumer refuses or degrades);
+    present with ``()`` = granted but no classified collection (0 chunks).
+    """
+    collections = (
+        ClassifiedCollection(collection_id="tec-p", area_id=_TEC, sensitivity=P),
+        ClassifiedCollection(collection_id="tec-r", area_id=_TEC, sensitivity=R),
+        ClassifiedCollection(collection_id="mkt-c", area_id=_MKT, sensitivity=C),
+    )
+    resolved = resolve_access(
+        grants=(
+            AreaSensitivityGrant(area_id=_TEC, sensitivity=P),
+            # Granted, but no collection is classified as (TEC, C).
+            AreaSensitivityGrant(area_id=_TEC, sensitivity=C),
+            AreaSensitivityGrant(area_id=_MKT, sensitivity=C),
+        ),
+        collections=collections,
+    )
+
+    assert resolved.folder_collection_ids == {
+        (_TEC, P): ("tec-p",),
+        (_TEC, C): (),
+        (_MKT, C): ("mkt-c",),
+    }
+    # (TEC, R) has a collection but NO grant: it must not appear at all.
+    assert (_TEC, R) not in resolved.folder_collection_ids
+
+
+def test_area_and_flat_collection_ids_are_derived_from_the_folder_map() -> None:
+    """The three forms cannot disagree: the coarser two are unions of the finer one.
+
+    Compared against the folder map itself, with >1 folder per area and >1
+    area, so an implementation that computed one of them in parallel (and
+    differently) is caught rather than coinciding by accident.
+    """
+    resolved = resolve_access(
+        grants=(
+            AreaSensitivityGrant(area_id=_TEC, sensitivity=P),
+            AreaSensitivityGrant(area_id=_TEC, sensitivity=R),
+            AreaSensitivityGrant(area_id=_MKT, sensitivity=C),
+        ),
+        collections=_collections(),
+    )
+
+    folders = resolved.folder_collection_ids
+    assert len(folders) == 3  # non-vacuity
+    for area in (_TEC, _MKT):
+        from_folders = sorted(
+            cid for (folder_area, _), ids in folders.items() if folder_area == area for cid in ids
+        )
+        assert list(resolved.area_collection_ids[area]) == from_folders
+    assert set(resolved.area_collection_ids) == {area for area, _ in folders}
+    assert list(resolved.collection_ids) == sorted(cid for ids in folders.values() for cid in ids)
+
+
+def test_an_area_without_any_granted_sensitivity_has_no_folder_key_either() -> None:
+    """Companion of ``test_an_area_without_any_granted_sensitivity_is_absent_from_the_map``.
+
+    The area map and the folder map are the same fact at two granularities:
+    an area absent from one MUST have no folder in the other.
+    """
+    resolved = resolve_access(
+        grants=(AreaSensitivityGrant(area_id=_TEC, sensitivity=P),),
+        collections=_collections(),
+    )
+
+    assert not [key for key in resolved.folder_collection_ids if key[0] == _MKT]
+    assert (_TEC, P) in resolved.folder_collection_ids

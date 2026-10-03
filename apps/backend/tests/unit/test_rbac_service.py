@@ -35,13 +35,14 @@ from __future__ import annotations
 
 import pytest
 
-from mobeats_kb.application.services.rbac import RbacService
+from mobeats_kb.application.services.rbac import RbacService, ScopeRevokedError
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.domain.value_objects.access import (
     ADMIN_PERMISSION_KEYS,
     MINIMUM_ADMIN_PERMISSION_KEY,
+    Sensitivity,
 )
-from mobeats_kb.domain.value_objects.scope import ConversationScope
+from mobeats_kb.domain.value_objects.scope import ConversationScope, ScopeEntry
 from mobeats_kb.ports.identity_port import AccessProfile
 
 _COL_A = "col-A"
@@ -66,6 +67,7 @@ def _member(
     collection_ids: tuple[str, ...] = (_COL_A,),
     platform_permissions: tuple[str, ...] = (),
     area_collection_ids: dict[str, tuple[str, ...]] | None = None,
+    folder_collection_ids: dict[tuple[str, Sensitivity], tuple[str, ...]] | None = None,
 ) -> AccessProfile:
     """Un sujeto Area+Nivel: ``is_admin=False``, con su conjunto y sus permisos."""
     return AccessProfile(
@@ -73,7 +75,13 @@ def _member(
         collection_ids=collection_ids,
         platform_permissions=platform_permissions,
         area_collection_ids={} if area_collection_ids is None else area_collection_ids,
+        folder_collection_ids={} if folder_collection_ids is None else folder_collection_ids,
     )
+
+
+def _whole_area_scope(area_id: str) -> ConversationScope:
+    """A one-entry selection naming a whole area — what an `area` scope used to be."""
+    return ConversationScope.selection((ScopeEntry(area_id=area_id, sensitivities=None),))
 
 
 def _admin(
@@ -390,8 +398,8 @@ def test_area_scope_resolves_to_only_that_areas_collections(rbac: RbacService) -
         area_collection_ids={_TEC: (_TEC_P,), _MKT: (_MKT_C,)},
     )
 
-    assert rbac.authorize_scope(profile=profile, scope=ConversationScope.area(_TEC)) == (_TEC_P,)
-    assert rbac.authorize_scope(profile=profile, scope=ConversationScope.area(_MKT)) == (_MKT_C,)
+    assert rbac.authorize_scope(profile=profile, scope=_whole_area_scope(_TEC)) == (_TEC_P,)
+    assert rbac.authorize_scope(profile=profile, scope=_whole_area_scope(_MKT)) == (_MKT_C,)
 
 
 def test_an_area_without_any_granted_sensitivity_is_forbidden_not_empty(
@@ -411,7 +419,7 @@ def test_an_area_without_any_granted_sensitivity_is_forbidden_not_empty(
     )
 
     with pytest.raises(ForbiddenError):
-        rbac.authorize_scope(profile=profile, scope=ConversationScope.area(_MKT))
+        rbac.authorize_scope(profile=profile, scope=_whole_area_scope(_MKT))
 
 
 def test_general_with_no_grants_at_all_is_authorized_and_empty(rbac: RbacService) -> None:
@@ -441,7 +449,7 @@ def test_an_area_granted_but_with_no_classified_collection_is_empty_not_forbidde
     """
     profile = _member(collection_ids=(), area_collection_ids={_TEC: ()})
 
-    assert rbac.authorize_scope(profile=profile, scope=ConversationScope.area(_TEC)) == ()
+    assert rbac.authorize_scope(profile=profile, scope=_whole_area_scope(_TEC)) == ()
 
 
 def test_scope_membership_is_checked_before_the_named_permission(rbac: RbacService) -> None:
@@ -461,7 +469,7 @@ def test_scope_membership_is_checked_before_the_named_permission(rbac: RbacServi
     with pytest.raises(ForbiddenError):
         rbac.authorize_scope(
             profile=profile,
-            scope=ConversationScope.area(_MKT),
+            scope=_whole_area_scope(_MKT),
             permission="compartir_conversaciones",
         )
 
@@ -483,7 +491,7 @@ def test_scope_authorization_still_demands_the_named_permission(rbac: RbacServic
     with pytest.raises(ForbiddenError):
         rbac.authorize_scope(
             profile=profile,
-            scope=ConversationScope.area(_TEC),
+            scope=_whole_area_scope(_TEC),
             permission="compartir_conversaciones",
         )
 
@@ -499,7 +507,7 @@ def test_admin_does_not_bypass_the_scope_gate(rbac: RbacService) -> None:
     profile = _admin(collection_ids=(), area_collection_ids={})
 
     with pytest.raises(ForbiddenError):
-        rbac.authorize_scope(profile=profile, scope=ConversationScope.area(_MKT))
+        rbac.authorize_scope(profile=profile, scope=_whole_area_scope(_MKT))
 
 
 def test_the_general_set_is_the_union_of_the_per_area_sets(rbac: RbacService) -> None:
@@ -521,9 +529,299 @@ def test_the_general_set_is_the_union_of_the_per_area_sets(rbac: RbacService) ->
     per_area = tuple(
         cid
         for area in (_TEC, _MKT)
-        for cid in rbac.authorize_scope(profile=profile, scope=ConversationScope.area(area))
+        for cid in rbac.authorize_scope(profile=profile, scope=_whole_area_scope(area))
     )
 
     # Non-vacuity: dos tuplas vacias serian iguales sin probar nada.
     assert len(general) == 3
     assert set(general) == set(per_area)
+
+
+# --------------------------------------------------------------------------- #
+# consulta-multi-area-coleccion, units 1.3 and 1.4 (design D3)                #
+#                                                                             #
+# Profile used below — Tecnologia with P and R (R classifies no collection),  #
+# Marketing with C. Ventas is absent: no grant at all.                        #
+# --------------------------------------------------------------------------- #
+
+_VEN = "area-ventas"
+_P = Sensitivity.PUBLICO_INTERNO
+_R = Sensitivity.RESTRINGIDO
+_C = Sensitivity.CONFIDENCIAL
+
+
+def _multi_area_member() -> AccessProfile:
+    return _member(
+        collection_ids=(_MKT_C, _TEC_P),
+        area_collection_ids={_TEC: (_TEC_P,), _MKT: (_MKT_C,)},
+        folder_collection_ids={(_TEC, _P): (_TEC_P,), (_TEC, _R): (), (_MKT, _C): (_MKT_C,)},
+    )
+
+
+def _whole(area_id: str) -> ScopeEntry:
+    return ScopeEntry(area_id=area_id, sensitivities=None)
+
+
+def _folders(area_id: str, *sensitivities: Sensitivity) -> ScopeEntry:
+    return ScopeEntry(area_id=area_id, sensitivities=frozenset(sensitivities))
+
+
+# ---- 1.3: the INITIAL selection is authorized whole, or refused whole ----- #
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        (_whole(_VEN), _whole(_TEC), _whole(_MKT)),  # foreign entry FIRST
+        (_whole(_TEC), _whole(_MKT), _whole(_VEN)),  # foreign entry LAST
+        (_whole(_TEC), _whole(_VEN), _whole(_MKT)),  # and in the middle
+    ],
+    ids=["first", "last", "middle"],
+)
+def test_authorize_scope_rejects_one_unauthorized_entry_in_any_position(
+    rbac: RbacService, entries: tuple[ScopeEntry, ...]
+) -> None:
+    """Unit variant of ``test_one_unauthorized_entry_rejects_the_whole_initial_selection``.
+
+    P3: ONE foreign entry rejects the whole query, never a silent intersection.
+    First AND last position: an implementation iterating ``[1:]`` or ``[:-1]``
+    passes whichever single position a test happened to use.
+    """
+    with pytest.raises(ForbiddenError) as excinfo:
+        rbac.authorize_scope(
+            profile=_multi_area_member(), scope=ConversationScope.selection(entries)
+        )
+    assert str(excinfo.value) == "Forbidden"
+    assert not isinstance(excinfo.value, ScopeRevokedError), (
+        "an initial-selection refusal is the GENERIC 403, never the revocation type"
+    )
+
+
+def test_authorize_scope_rejects_an_ungranted_folder_inside_a_granted_area(
+    rbac: RbacService,
+) -> None:
+    """Unit variant of ``test_an_ungranted_folder_inside_a_granted_area_rejects_the_whole_selection``.
+
+    ``[TEC:{P,C}]`` with ``(TEC, C)`` not granted is 403 — never an answer that
+    uses only ``P``. ``TEC`` itself IS granted, so a check at area granularity
+    would wrongly accept it.
+    """
+    with pytest.raises(ForbiddenError):
+        rbac.authorize_scope(
+            profile=_multi_area_member(),
+            scope=ConversationScope.selection((_folders(_TEC, _P, _C),)),
+        )
+
+
+def test_authorize_scope_returns_the_ordered_union_of_a_fully_authorized_selection(
+    rbac: RbacService,
+) -> None:
+    """Positive control: a mixed selection resolves to exactly its folders.
+
+    ``[MKT:{C}, TEC:toda]`` resolves to ``MKT/C`` plus every enabled TEC folder,
+    sorted and unique regardless of entry order.
+    """
+    resolved = rbac.authorize_scope(
+        profile=_multi_area_member(),
+        scope=ConversationScope.selection((_folders(_MKT, _C), _whole(_TEC))),
+    )
+
+    assert resolved == (_MKT_C, _TEC_P)
+
+
+def test_authorize_scope_explicit_folders_resolve_to_only_those_folders(
+    rbac: RbacService,
+) -> None:
+    """``[TEC:{R}]`` is a granted folder with no collection: authorized, EMPTY.
+
+    Triangulates the whole-area ``()`` case below at folder granularity: absent
+    and empty are not collapsed here either.
+    """
+    profile = _multi_area_member()
+
+    only_r = ConversationScope.selection((_folders(_TEC, _R),))
+    p_and_r = ConversationScope.selection((_folders(_TEC, _P, _R),))
+    assert rbac.authorize_scope(profile=profile, scope=only_r) == ()
+    assert rbac.authorize_scope(profile=profile, scope=p_and_r) == (_TEC_P,)
+
+
+def test_authorize_scope_a_whole_area_with_an_empty_set_is_authorized_and_empty(
+    rbac: RbacService,
+) -> None:
+    """``[A:toda]`` where ``A`` maps to ``()``: 200 with 0 chunks, never 403."""
+    profile = _member(collection_ids=(), area_collection_ids={_TEC: ()})
+    scope = ConversationScope.selection((_whole(_TEC),))
+
+    assert rbac.authorize_scope(profile=profile, scope=scope) == ()
+
+
+# ---- 1.4: the PERSISTED selection is re-authorized on each follow-up ------ #
+
+
+def test_reauthorize_a_fully_available_selection_has_no_notice(rbac: RbacService) -> None:
+    result = rbac.reauthorize_persisted_scope(
+        profile=_multi_area_member(),
+        scope=ConversationScope.selection((_whole(_TEC), _folders(_MKT, _C))),
+    )
+
+    assert result.collection_ids == (_MKT_C, _TEC_P)
+    assert result.unavailable_folder_count == 0
+    assert result.unavailable_area_count == 0
+    assert result.is_degraded is False
+
+
+def test_reauthorize_a_partial_selection_reduces_the_set_and_counts_what_is_missing(
+    rbac: RbacService,
+) -> None:
+    """P4: answer with what is left, and COUNT the rest (folders and areas apart).
+
+    ``[TEC:{P,C}, VEN:toda, MKT:{C}]``: ``(TEC, C)`` is gone (1 folder) and
+    Ventas has no grant (1 area). What remains is ``TEC/P`` and ``MKT/C``.
+    """
+    result = rbac.reauthorize_persisted_scope(
+        profile=_multi_area_member(),
+        scope=ConversationScope.selection(
+            (_folders(_TEC, _P, _C), _whole(_VEN), _folders(_MKT, _C))
+        ),
+    )
+
+    assert result.collection_ids == (_MKT_C, _TEC_P)
+    assert result.unavailable_folder_count == 1
+    assert result.unavailable_area_count == 1
+    assert result.is_degraded is True
+
+
+def test_reauthorize_two_lost_folders_count_two_not_one(rbac: RbacService) -> None:
+    """Triangulation of the count: a boolean dressed as a number would say 1."""
+    result = rbac.reauthorize_persisted_scope(
+        profile=_multi_area_member(),
+        scope=ConversationScope.selection(
+            (_folders(_TEC, _P, _C), _folders(_MKT, _P, _C), _whole(_VEN), _whole("area-x"))
+        ),
+    )
+
+    assert result.unavailable_folder_count == 2
+    assert result.unavailable_area_count == 2
+    assert result.collection_ids == (_MKT_C, _TEC_P)
+
+
+def test_reauthorize_counts_lost_folders_not_entries_that_lost_any(rbac: RbacService) -> None:
+    """ONE entry losing TWO folders counts 2: the count is folders, not entries.
+
+    ``test_reauthorize_two_lost_folders_count_two_not_one`` loses one folder in
+    each of two entries, where "folders lost" and "entries that lost any" are
+    both 2. Here ``MKT:{P,R,C}`` loses ``P`` and ``R`` (only ``C`` is granted)
+    and ``TEC:{P}`` loses nothing: folders lost = 2, entries that lost any = 1.
+    """
+    result = rbac.reauthorize_persisted_scope(
+        profile=_multi_area_member(),
+        scope=ConversationScope.selection((_folders(_MKT, _P, _R, _C), _folders(_TEC, _P))),
+    )
+
+    assert result.unavailable_folder_count == 2
+    assert result.unavailable_area_count == 0
+    assert result.collection_ids == (_MKT_C, _TEC_P)
+    assert result.is_degraded is True
+
+
+def test_reauthorize_with_nothing_available_raises_scope_revoked(rbac: RbacService) -> None:
+    """No part left: the TYPED refusal, not an empty 200 that looks valid."""
+    with pytest.raises(ScopeRevokedError):
+        rbac.reauthorize_persisted_scope(
+            profile=_multi_area_member(),
+            scope=ConversationScope.selection((_folders(_TEC, _C), _whole(_VEN))),
+        )
+
+
+def test_scope_revoked_error_is_a_forbidden_error() -> None:
+    """Fail-closed if its dedicated handler were ever missing: still a 403."""
+    assert issubclass(ScopeRevokedError, ForbiddenError)
+
+
+def test_reauthorize_general_with_an_empty_set_is_ok_without_notice(rbac: RbacService) -> None:
+    """General never degrades, never warns, and an empty set is still 200 (§5.3)."""
+    empty = rbac.reauthorize_persisted_scope(
+        profile=_member(collection_ids=(), area_collection_ids={}),
+        scope=ConversationScope.general(),
+    )
+    assert empty.collection_ids == ()
+    assert empty.is_degraded is False
+
+    general = rbac.reauthorize_persisted_scope(
+        profile=_multi_area_member(), scope=ConversationScope.general()
+    )
+    assert general.collection_ids == (_MKT_C, _TEC_P)
+    assert general.is_degraded is False
+
+
+def test_reauthorize_absent_area_is_unavailable_but_an_empty_area_is_available(
+    rbac: RbacService,
+) -> None:
+    """Absent is not ``()``: a whole area mapped to ``()`` is AVAILABLE with 0 chunks.
+
+    The pair is what an ``if not profile.area_collection_ids.get(area)`` breaks:
+    it would count the empty area as revoked and raise instead of answering.
+    """
+    profile = _member(collection_ids=(), area_collection_ids={_TEC: ()})
+
+    available = rbac.reauthorize_persisted_scope(
+        profile=profile, scope=ConversationScope.selection((_whole(_TEC),))
+    )
+    assert available.collection_ids == ()
+    assert available.is_degraded is False
+
+    with pytest.raises(ScopeRevokedError):
+        rbac.reauthorize_persisted_scope(
+            profile=profile, scope=ConversationScope.selection((_whole(_MKT),))
+        )
+
+
+def test_a_granted_folder_without_a_collection_is_available_not_revoked(
+    rbac: RbacService,
+) -> None:
+    """Spec (unit, service): ``[TEC:{R}]`` with ``(TEC, R)`` granted but empty.
+
+    200 with 0 chunks and no notice — never the revocation refusal.
+    """
+    result = rbac.reauthorize_persisted_scope(
+        profile=_multi_area_member(),
+        scope=ConversationScope.selection((_folders(_TEC, _R),)),
+    )
+
+    assert result.collection_ids == ()
+    assert result.unavailable_folder_count == 0
+    assert result.is_degraded is False
+
+
+def test_a_reduction_inside_a_whole_area_entry_is_not_a_degradation(rbac: RbacService) -> None:
+    """P2: a whole area that lost SOME folders still resolves dynamically, no notice."""
+    profile = _member(
+        collection_ids=(_TEC_P,),
+        area_collection_ids={_TEC: (_TEC_P,)},
+        folder_collection_ids={(_TEC, _P): (_TEC_P,)},
+    )
+
+    result = rbac.reauthorize_persisted_scope(
+        profile=profile, scope=ConversationScope.selection((_whole(_TEC),))
+    )
+
+    assert result.collection_ids == (_TEC_P,)
+    assert result.is_degraded is False
+
+
+def test_entry_availability_reports_each_entry_for_the_detail(rbac: RbacService) -> None:
+    """The per-entry helper D10 reuses for ``scope.entries[].available``.
+
+    Same rules as the re-authorization, entry by entry and in order: an explicit
+    entry with at least one folder left is available; one with none is not; a
+    whole area is available iff the area is in the map.
+    """
+    profile = _multi_area_member()
+    entries = (_folders(_TEC, _P, _C), _folders(_MKT, _P), _whole(_VEN), _whole(_TEC))
+
+    availability = [rbac.entry_availability(profile=profile, entry=e) for e in entries]
+
+    assert [a.available for a in availability] == [True, False, False, True]
+    assert [a.collection_ids for a in availability] == [(_TEC_P,), (), (), (_TEC_P,)]
+    assert [a.unavailable_folder_count for a in availability] == [1, 1, 0, 0]
+    assert [a.area_unavailable for a in availability] == [False, False, True, False]

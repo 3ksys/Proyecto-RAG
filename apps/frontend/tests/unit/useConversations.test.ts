@@ -60,8 +60,8 @@ const MOCK_CONVERSATIONS: Conversation[] = [
     message_count: 3,
     project_id: null,
     scope_kind: "general",
-    area_id: null,
-    area_name: null,
+    scope_entries: [],
+    access_state: "ok",
   },
   {
     id: "conv-2",
@@ -70,8 +70,8 @@ const MOCK_CONVERSATIONS: Conversation[] = [
     message_count: 1,
     project_id: null,
     scope_kind: "general",
-    area_id: null,
-    area_name: null,
+    scope_entries: [],
+    access_state: "ok",
   },
 ];
 

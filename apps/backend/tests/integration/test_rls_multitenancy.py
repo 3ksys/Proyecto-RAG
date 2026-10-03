@@ -462,7 +462,11 @@ async def test_collections_table_schema(app_conn: AsyncConnection) -> None:
 _COMPOSITE_FKS_TO_COLLECTIONS: tuple[tuple[str, str], ...] = (
     ("chunks", "collection_id"),
     ("sources", "collection_id"),
-    ("conversations", "collection_id"),
+    # `("conversations", "collection_id")` salio con la columna en `a6b7c8d9e0f1`
+    # (consulta-multi-area-coleccion D7): el alcance de una conversacion nombra
+    # AREAS (`conversation_scope_entries`, FK compuesta a `areas`, cubierta por
+    # `test_query_scope_selection_foreign_keys_are_composite_with_org_id`), y la
+    # procedencia por turno es un `uuid[]` sin FK por diseno (D5).
     ("drive_folder_map", "collection_id"),
     ("drive_file_state", "collection_id"),
     ("drive_file_state", "suspended_from_collection_id"),

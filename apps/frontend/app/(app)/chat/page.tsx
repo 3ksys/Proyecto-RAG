@@ -27,6 +27,16 @@
  * to `ChatPanel` — its existing detached-blank-composer state — instead of resolving
  * the latest conversation; bare `/chat` is unchanged (`undefined`, resume-latest, D2).
  *
+ * consulta-multi-area-coleccion (design.md D13/D14): the URL carries only the ENTRY of a
+ * new query (`scope`/`area_id`, P9); the selection the person builds from it — several
+ * areas, loose folders — lives in `chatQueryDraftStore`, in memory. This page starts a
+ * draft from the URL entry when it mounts or when that entry changes (reload, bookmark,
+ * back/forward restore only the entry), and every new-query CONTROL starts one on click
+ * (a `<Link>` to the URL already on screen changes no route). `ChatPanel` is keyed by
+ * the draft id: a new intent remounts it, and a late first-turn answer is dropped by
+ * comparing its `issuing_draft_id` with the CURRENT draft (panel and
+ * `handleConversationAdopted`, on both sides of the prefetch `await`).
+ *
  * PR6-C (areas-niveles-proyectos-mvp1): also reads `scope`/`area_id`. `HomeClient`'s
  * scope cards build `href="/chat?new=1&scope=general"` or
  * `href="/chat?new=1&scope=area&area_id=..."`, and until this change this page never
@@ -85,14 +95,11 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { useActiveCollectionId } from "@/stores/collectionStore";
-import { ChatPanel, type ChatScopeControlState } from "@/components/organisms/ChatPanel";
+import { ChatPanel } from "@/components/organisms/ChatPanel";
 import { ChatScopeBar } from "@/components/organisms/ChatScopeBar";
 import { useAuth } from "@/lib/auth/useAuth";
-import {
-  isScopeSelectorDisabled,
-  resolveScopeSelection,
-  type ChatScope,
-} from "@/lib/chat/scopeSelection";
+import { isScopeSelectorDisabled, type ChatScope } from "@/lib/chat/scopeSelection";
+import { chatQueryDraftStore, useChatQueryDraft } from "@/stores/chatQueryDraftStore";
 import { conversationTurnsQueryOptions } from "@/lib/api/useConversationTurns";
 import { useAssignConversationToProject } from "@/lib/api/useAssignConversationToProject";
 import { toastStore } from "@/stores/toastStore";
@@ -102,11 +109,6 @@ import { useCallback, useEffect, useRef } from "react";
 // Scope resolution (PR6-C) — see the header docblock.
 // ---------------------------------------------------------------------------
 
-interface ResolvedScope {
-  scopeKind: "area" | "general";
-  areaId: string | null;
-}
-
 /**
  * resolveScopeFromUrl — validates the raw `scope`/`area_id` URL params against
  * the only two `ConversationScope` classes the backend knows (`area`,
@@ -115,7 +117,7 @@ interface ResolvedScope {
  * back to General, matching `useQueryKnowledge`'s own documented default for
  * an undeclared scope.
  */
-function resolveScopeFromUrl(searchParams: URLSearchParams): ResolvedScope {
+function resolveScopeFromUrl(searchParams: URLSearchParams): ChatScope {
   if (searchParams.get("scope") === "area") {
     const areaId = searchParams.get("area_id");
     if (areaId) {
@@ -136,6 +138,11 @@ function resolveScopeFromUrl(searchParams: URLSearchParams): ResolvedScope {
  */
 function resolveAttachProjectIdFromUrl(searchParams: URLSearchParams): string | null {
   return searchParams.get("attach_project_id");
+}
+
+/** D14: `null` (no draft declared) is not a changed intent. */
+function isIssuingDraftCurrent(issuingDraftId: string | null): boolean {
+  return issuingDraftId === null || issuingDraftId === chatQueryDraftStore.getState().draftId;
 }
 
 // Single-query-client-for-app: the app uses one TanStack Query cache, mounted in
@@ -160,6 +167,22 @@ function ChatPageContent() {
   // (bare `/chat`, or an unrecognized/incomplete `scope` param). See the header
   // docblock and `resolveScopeFromUrl` above.
   const { scopeKind, areaId } = resolveScopeFromUrl(searchParams);
+  // consulta-multi-area-coleccion D13: the draft of the new query. Its id keys the
+  // panel; its selection is what the first question carries.
+  const draftId = useChatQueryDraft((state) => state.draftId);
+  const draftSelection = useChatQueryDraft((state) => state.selection);
+  // Mount, or a URL entry that changed under this page (reload, bookmark,
+  // back/forward, or a same-file navigation such as `/chat` -> `/chat?new=1`): a new
+  // draft from the URL entry, so anything added before is dropped (P9, declared). An
+  // intent that already started the same draft on click costs one extra remount of an
+  // empty panel, nothing else.
+  useEffect(() => {
+    chatQueryDraftStore
+      .getState()
+      .startNewQuery(
+        scopeKind === "area" && areaId ? { scopeKind: "area", areaId } : { scopeKind: "general", areaId: null }
+      );
+  }, [isDetachedNewChat, scopeKind, areaId]);
   // nueva-consulta-en-proyecto-personal: the project the "Nueva consulta para
   // este proyecto" bar wants the resulting conversation grouped into, or
   // `null` on every other path (see the resolver's own doc above).
@@ -171,31 +194,8 @@ function ChatPageContent() {
   const scopeAreas = (claims?.area_access ?? []).map((area) => ({
     areaId: area.area_id,
     areaName: area.area_name,
+    sensitivities: area.sensitivities,
   }));
-
-  /**
-   * "Área de consulta" changed (chat-query §selector-area-de-consulta-en-una-consulta-
-   * nueva / -en-una-conversacion-existente). A blank `?new=1` chat rewrites its own URL
-   * (`replace`: the URL stays the single source of the preselected scope, keeping `new=1`
-   * and `attach_project_id`); a chat holding a conversation opens a NEW one (`push`) and
-   * never re-scopes the conversation on screen. The rule is `resolveScopeSelection`'s.
-   *
-   * Nothing here can race a resolving `/query`: the selector is disabled while one is in
-   * flight and on a `?new=1` tab that already adopted its conversation
-   * (`isScopeSelectorDisabled`), so no navigation from this handler can be overtaken by
-   * `handleConversationAdopted`'s canonicalizing replace, and no state of a previous
-   * conversation is written to — this handler only navigates.
-   */
-  function handleScopeSelect(state: ChatScopeControlState, next: ChatScope) {
-    const navigation = resolveScopeSelection(
-      state.scope,
-      next,
-      { isDetachedNewChat, hasConversation: state.hasConversation },
-      searchParams
-    );
-    if (navigation.kind === "replace") router.replace(navigation.href);
-    else if (navigation.kind === "push") router.push(navigation.href);
-  }
 
   // Is this page still on screen? Read by `handleConversationAdopted` below, which
   // runs when the `/query` mutation RESOLVES — an event that carries no proof the
@@ -295,10 +295,16 @@ function ChatPageContent() {
     (
       conversationId: string,
       issuingCollectionId: string | null,
-      issuingAttachProjectId: string | null
+      issuingAttachProjectId: string | null,
+      issuingDraftId: string | null
     ) => {
       if (!isDetachedNewChat) return;
       if (!isMountedRef.current) return;
+      // D14: the draft that issued the first turn must still be the CURRENT one —
+      // read from the store now, never from a closure. "Nueva consulta" or a home
+      // card in between means the person is on another intent: no grouping, no
+      // navigation. Re-checked after the prefetch `await` below.
+      if (!isIssuingDraftCurrent(issuingDraftId)) return;
       // nueva-consulta-en-proyecto-personal (chat-query §attach-project-id-se-
       // captura-al-emitir-la-consulta-no-al-resolverla). `issuingAttachProjectId`
       // is the value the mutation was ISSUED with (ChatPanel's `variables`), never
@@ -366,6 +372,7 @@ function ChatPageContent() {
         // Re-checked: the `await` above is a suspension point, so "mounted when the
         // answer landed" does not imply "mounted when the prefetch settles".
         if (!isMountedRef.current) return;
+        if (!isIssuingDraftCurrent(issuingDraftId)) return;
         router.replace(`/chat/${conversationId}`);
       })();
     },
@@ -392,21 +399,28 @@ function ChatPageContent() {
           axis the sidebar already applies one screen over. See the header docblock. */}
       <div className="flex-1 min-h-0">
         <ChatPanel
+          // D13: one panel per new-query INTENT. A new draft (a "Nueva consulta" or a
+          // home card, even onto this same URL) remounts it, so a late answer of the
+          // previous intent lands in an instance that is gone.
+          key={draftId}
           collectionId={activeCollectionId}
           conversationId={isDetachedNewChat ? null : undefined}
           onConversationAdopted={handleConversationAdopted}
-          scopeKind={scopeKind}
-          areaId={areaId}
+          selection={draftSelection}
+          draftId={draftId}
           attachProjectId={attachProjectId}
           // rebrand-tekiio-ui B7: the top row ("Área de consulta") replaces the old
-          // "Chat" header row, fed by the panel's effective scope.
+          // "Chat" header row, fed by the panel's scope state. Editing it only edits
+          // the draft: the URL keeps the entry area (P9).
           renderScopeControl={(state) => (
             <ChatScopeBar
               areas={scopeAreas}
-              scope={state.scope}
-              scopeTone={state.hasConversation ? "muted" : "default"}
-              scopeDisabled={isScopeSelectorDisabled({ ...state, isDetachedNewChat })}
-              onScopeSelect={(next) => handleScopeSelect(state, next)}
+              value={state.selection}
+              readOnly={state.readOnly}
+              entryNames={state.entryNames}
+              unavailableAreaIds={state.unavailableAreaIds}
+              disabled={isScopeSelectorDisabled(state)}
+              onChange={(next) => chatQueryDraftStore.getState().setSelection(next)}
             />
           )}
         />

@@ -54,12 +54,81 @@ gate de cobertura de ramas al 100%. Este servicio es la traduccion a
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 
 from mobeats_kb.application.services.access_resolution import is_permission_granted
 from mobeats_kb.domain.exceptions import ForbiddenError
-from mobeats_kb.domain.value_objects.scope import ConversationScope
+from mobeats_kb.domain.value_objects.access import Sensitivity
+from mobeats_kb.domain.value_objects.scope import ConversationScope, ScopeEntry
 from mobeats_kb.ports.identity_port import AccessProfile
+
+
+class ScopeRevokedError(ForbiddenError):
+    """A follow-up whose PERSISTED selection kept NO available part (P4).
+
+    consulta-multi-area-coleccion, design D3: the follow-up is refused with a 403
+    carrying its OWN problem ``type`` (``api/error_handlers.py``), distinct from
+    the generic 403, so the client can show the clear "you no longer have access
+    to any folder of this conversation" message. Nothing is retrieved, generated
+    or written.
+
+    A SUBCLASS of ``ForbiddenError`` on purpose: if its dedicated handler were
+    ever missing, the generic 403 handler still catches it — the failure mode is
+    a less specific message, never a 500 nor an answer.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class EntryAvailability:
+    """What ONE persisted entry contributes under the CURRENT grants (design D3, D10).
+
+    Attributes:
+        entry: the persisted entry.
+        collection_ids: what it resolves to now, sorted; possibly empty.
+        unavailable_folder_count: explicit folders that are no longer granted.
+            Always 0 for a whole-area entry (P2: losing some folders of a whole
+            area is NOT a degradation).
+        area_unavailable: a whole-area entry whose area is ABSENT from the map.
+            Always ``False`` for an explicit entry.
+    """
+
+    entry: ScopeEntry
+    collection_ids: tuple[str, ...]
+    unavailable_folder_count: int
+    area_unavailable: bool
+
+    @property
+    def available(self) -> bool:
+        """At least one part of the entry is still granted (possibly with 0 chunks)."""
+        if self.entry.sensitivities is None:
+            return not self.area_unavailable
+        return self.unavailable_folder_count < len(self.entry.sensitivities)
+
+
+@dataclass(frozen=True, slots=True)
+class ScopeReauthorization:
+    """The result of re-authorizing a persisted scope on a follow-up (design D3).
+
+    Attributes:
+        collection_ids: the ONE set the follow-up retrieves from, sorted and
+            unique. Empty means 0 chunks, never "no filter".
+        unavailable_folder_count: explicit folders lost since the conversation
+            was created (``scope_notice.unavailable_folder_count``).
+        unavailable_area_count: whole-area entries whose area has no grant left
+            (``scope_notice.unavailable_area_count``).
+        entries: per-entry availability, in entry order (empty for General).
+    """
+
+    collection_ids: tuple[str, ...]
+    unavailable_folder_count: int = 0
+    unavailable_area_count: int = 0
+    entries: tuple[EntryAvailability, ...] = ()
+
+    @property
+    def is_degraded(self) -> bool:
+        """``True`` iff some part is missing: the response carries ``scope_notice``."""
+        return self.unavailable_folder_count > 0 or self.unavailable_area_count > 0
 
 
 class RbacService:
@@ -262,6 +331,23 @@ class RbacService:
         condicion de administrador, y un Admin con todos los permisos es
         exactamente el sujeto que un atajo dejaria pasar.
 
+        UNA SELECCION SE AUTORIZA ENTERA O SE RECHAZA ENTERA (consulta-multi-
+        area-coleccion, design D3, P3)
+        ---------------------------------------------------------------------
+        Es la SELECCION INICIAL (la que crea la conversacion). CADA entrada
+        tiene que estar autorizada; una sola que no lo este rechaza la consulta
+        entera con el 403 generico, sin oraculo de cual fallo y nunca como una
+        interseccion silenciosa (mismo criterio que
+        ``authorize_admin_subject_many``):
+
+        - area completa: autorizada si el area es CLAVE de
+          ``profile.area_collection_ids`` (al menos una sensibilidad concedida);
+        - carpetas explicitas: autorizada si CADA ``(area, sensibilidad)`` es
+          clave de ``profile.folder_collection_ids``.
+
+        La repregunta NO pasa por aca: usa ``reauthorize_persisted_scope``, que
+        degrada en vez de rechazar.
+
         AUSENTE Y VACIO NO SE COLAPSAN, Y ES LA PARTE QUE UN ``if not`` ROMPE
         ---------------------------------------------------------------------
         Se decide con ``in``, NUNCA con la verdad del conjunto. Un area
@@ -270,18 +356,18 @@ class RbacService:
         chunks (§general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error).
         Un ``if not profile.area_collection_ids.get(area)`` la trataria igual
         que un area ajena y devolveria 403 — el requirement declara los dos
-        casos distintos y prohibe colapsarlos.
+        casos distintos y prohibe colapsarlos. Lo mismo vale por carpeta.
 
         Args:
             profile: el ``AccessProfile`` resuelto en la base para este request.
-            scope: el scope de la consulta — un area concreta, o General.
+            scope: el scope de la consulta — General, o una seleccion.
             permission: el ``permission_key`` que la operacion exige, o ``None``
                 si es solo lectura de contenido.
 
         Returns:
-            Las colecciones que esta consulta puede leer, ordenadas y
-            posiblemente vacias. Vacio significa 0 chunks, nunca "sin filtro":
-            el retriever ya trata ``ANY('{}')`` como 0 filas.
+            Las colecciones que esta consulta puede leer, ordenadas, sin
+            repetidos y posiblemente vacias. Vacio significa 0 chunks, nunca
+            "sin filtro": el retriever ya trata ``ANY('{}')`` como 0 filas.
 
         Raises:
             ForbiddenError: mismo mensaje generico que ``authorize``. MUST NOT
@@ -290,13 +376,14 @@ class RbacService:
         if scope.is_general:
             authorized = profile.collection_ids
         else:
-            # `in` y no la verdad del conjunto: ver el parrafo "AUSENTE Y VACIO"
-            # arriba. `scope.area_id` no es None aca — `ConversationScope` lo
-            # garantiza en su `__post_init__`, asi que no hay un segundo
-            # chequeo que pueda quedar desincronizado con el del valor.
-            if scope.required_area_id not in profile.area_collection_ids:
-                raise ForbiddenError("Forbidden")
-            authorized = profile.area_collection_ids[scope.required_area_id]
+            # TODAS las entradas, sin cortar antes: `all`-semantics explicita,
+            # una por una, para que ninguna posicion quede sin chequear.
+            for entry in scope.entries:
+                if not _entry_is_fully_granted(profile, entry):
+                    raise ForbiddenError("Forbidden")
+            authorized = _ordered_union(
+                _entry_availability(profile, entry).collection_ids for entry in scope.entries
+            )
 
         if permission is not None and not is_permission_granted(
             permission=permission,
@@ -306,6 +393,59 @@ class RbacService:
         ):
             raise ForbiddenError("Forbidden")
         return tuple(authorized)
+
+    def reauthorize_persisted_scope(
+        self, *, profile: AccessProfile, scope: ConversationScope
+    ) -> ScopeReauthorization:
+        """Re-authorize a conversation's PERSISTED scope on a follow-up (design D3, P4, P5).
+
+        Runs at step 4c of ``POST /query``, AFTER ``find_own`` and BEFORE any
+        retrieval or generation (the cost guard). The client's body scope is
+        never an input: only the row's scope and the profile of this request.
+
+        Rules, per part:
+
+        - General: ``profile.collection_ids``; never degrades, never warns, and
+          an empty set is still a 200 with 0 chunks.
+        - Whole-area entry: available iff the area is a KEY of
+          ``profile.area_collection_ids`` (absent = unavailable, ``()`` =
+          available with 0 chunks — absent and empty are NOT collapsed). Losing
+          some folders of a still-granted area is the dynamic P2 behaviour, not
+          a degradation.
+        - Explicit entry: each folder available iff ``(area, sensitivity)`` is a
+          KEY of ``profile.folder_collection_ids``; a granted folder with no
+          classified collection is available with 0 chunks.
+
+        Returns:
+            ``ScopeReauthorization`` with the ONE retrieval set and the counts
+            for ``scope_notice`` (both 0 when nothing is missing).
+
+        Raises:
+            ScopeRevokedError: a selection with NO available part at all —
+                including a selection with no entries, which must not exist but
+                is refused rather than widened.
+        """
+        if scope.is_general:
+            return ScopeReauthorization(collection_ids=tuple(profile.collection_ids))
+
+        entries = tuple(_entry_availability(profile, entry) for entry in scope.entries)
+        if not any(availability.available for availability in entries):
+            raise ScopeRevokedError("Forbidden")
+        return ScopeReauthorization(
+            collection_ids=_ordered_union(a.collection_ids for a in entries),
+            unavailable_folder_count=sum(a.unavailable_folder_count for a in entries),
+            unavailable_area_count=sum(1 for a in entries if a.area_unavailable),
+            entries=entries,
+        )
+
+    def entry_availability(self, *, profile: AccessProfile, entry: ScopeEntry) -> EntryAvailability:
+        """The availability of ONE entry under the current grants (design D10).
+
+        The same rules as ``reauthorize_persisted_scope``, exposed per entry so
+        the conversation detail can report ``scope.entries[].available`` without
+        a second copy of the rules.
+        """
+        return _entry_availability(profile, entry)
 
     def authorize_org(self, *, profile: AccessProfile, permission: str) -> None:
         """Autorizar una operacion de alcance ORGANIZACION — sin coleccion en scope.
@@ -343,3 +483,51 @@ class RbacService:
         """
         if collection_id not in profile.collection_ids:
             raise ForbiddenError("Forbidden")
+
+
+def _entry_availability(profile: AccessProfile, entry: ScopeEntry) -> EntryAvailability:
+    """The single implementation of "what does this entry give me now".
+
+    Decided with ``in`` on the maps, never with the truth of the resolved
+    tuple: a granted area or folder with no classified collection maps to
+    ``()`` and is AVAILABLE.
+    """
+    if entry.sensitivities is None:
+        if entry.area_id not in profile.area_collection_ids:
+            return EntryAvailability(
+                entry=entry, collection_ids=(), unavailable_folder_count=0, area_unavailable=True
+            )
+        return EntryAvailability(
+            entry=entry,
+            collection_ids=tuple(sorted(profile.area_collection_ids[entry.area_id])),
+            unavailable_folder_count=0,
+            area_unavailable=False,
+        )
+
+    collected: list[str] = []
+    missing = 0
+    for sensitivity in Sensitivity:
+        if sensitivity not in entry.sensitivities:
+            continue
+        folder = (entry.area_id, sensitivity)
+        if folder in profile.folder_collection_ids:
+            collected.extend(profile.folder_collection_ids[folder])
+        else:
+            missing += 1
+    return EntryAvailability(
+        entry=entry,
+        collection_ids=tuple(sorted(set(collected))),
+        unavailable_folder_count=missing,
+        area_unavailable=False,
+    )
+
+
+def _entry_is_fully_granted(profile: AccessProfile, entry: ScopeEntry) -> bool:
+    """The INITIAL-selection rule: every part of the entry is granted (P3)."""
+    availability = _entry_availability(profile, entry)
+    return not availability.area_unavailable and availability.unavailable_folder_count == 0
+
+
+def _ordered_union(parts: Iterable[tuple[str, ...]]) -> tuple[str, ...]:
+    """Sorted, unique union: two entries never retrieve the same collection twice."""
+    return tuple(sorted({cid for part in parts for cid in part}))

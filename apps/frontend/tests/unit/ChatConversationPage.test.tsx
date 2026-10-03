@@ -122,11 +122,12 @@ const TWO_TURN_CONVERSATION: ConversationDetail = {
   id: "conv-1",
   title: "conversación de prueba",
   updated_at: "2026-08-20T00:00:00Z",
-  scope_kind: "general",
-  area_id: null,
+  access_state: "ok",
+  scope: { kind: "general", entries: [] },
   turns: [
     {
       id: "turn-1",
+      hidden: false,
       turn_index: 0,
       question: "primera pregunta del servidor",
       answer: "primera respuesta del servidor",
@@ -138,6 +139,7 @@ const TWO_TURN_CONVERSATION: ConversationDetail = {
     },
     {
       id: "turn-2",
+      hidden: false,
       turn_index: 1,
       question: "segunda pregunta del servidor",
       answer: "segunda respuesta del servidor",

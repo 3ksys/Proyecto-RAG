@@ -82,7 +82,8 @@ import abc
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from mobeats_kb.domain.value_objects.scope import ConversationScope
+from mobeats_kb.domain.value_objects.access import Sensitivity
+from mobeats_kb.domain.value_objects.scope import ConversationScope, ScopeEntry
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -94,9 +95,15 @@ if TYPE_CHECKING:
 class ConversationRef:
     """Existence/ownership probe for the hot path (``POST /query``, step 4c).
 
-    Carries ONLY ``id`` — ``/query`` has no use for a pre-existing
-    conversation's title, and a projection without a field cannot filter it
-    wrongly.
+    Carries ``id`` and the row's PERSISTED ``scope`` and nothing else —
+    ``/query`` has no use for a pre-existing conversation's title, and a
+    projection without a field cannot filter it wrongly. The scope is there
+    because a follow-up is re-authorized against what the ROW declared, never
+    against the request body (consulta-multi-area-coleccion, design D3/P5): it
+    is ``scope_kind`` plus the ``conversation_scope_entries`` rows in
+    ``position`` order. A stored shape the domain cannot build (a selection
+    with no entries) is never handed out — ``find_own`` raises
+    ``ScopeRevokedError`` instead.
 
     ``id`` is the canonical ``id::text`` read back from the matched row, never
     echoed from the caller-supplied string. asyncpg normalizes a UUID string
@@ -108,14 +115,24 @@ class ConversationRef:
     """
 
     id: str
+    scope: ConversationScope
 
 
 @dataclass(frozen=True)
 class ConversationShareSource:
     """The SOURCE row of a share: its id, its title, and ITS WHOLE DECLARED SCOPE.
 
-    THE DECLARED SCOPE IS THREE COLUMNS, AND THE COPY REPRODUCES ALL THREE
-    ----------------------------------------------------------------------
+    SINCE ``a6b7c8d9e0f1`` THE DECLARED SCOPE IS ``scope`` ALONE
+    ----------------------------------------------------------
+    consulta-multi-area-coleccion dropped ``conversations.collection_id`` and
+    ``area_id`` (design D7): the scope is ``scope_kind`` plus the entry rows,
+    and the copy reproduces both verbatim (``share_as_copy``). The field
+    ``collection_id`` left this projection with its column. The history below
+    explains why the copy reproduces the ROW's statement about itself, which
+    still holds.
+
+    THE DECLARED SCOPE WAS THREE COLUMNS, AND THE COPY REPRODUCED ALL THREE
+    -----------------------------------------------------------------------
     ``collection_id`` is the LEGACY half (populated only on rows created before
     PR3c) and ``scope`` is the current one — ``(scope_kind, area_id)``, which is
     what ``POST /query`` has written since unidad 3.5 (design.md Addendum 2).
@@ -150,7 +167,6 @@ class ConversationShareSource:
 
     id: str
     title: str
-    collection_id: str | None
     scope: ConversationScope
 
 
@@ -169,13 +185,40 @@ class InsertedMessageRef:
 
 
 @dataclass(frozen=True)
+class ConversationScopeEntryView:
+    """One persisted entry of a selection, as the READ side reports it (design D9/D10).
+
+    ``area_name`` is the RESOLVED name, joined from ``areas`` on every read —
+    never persisted on the conversation, so renaming an area shows on the next
+    read with zero backfill. ``sensitivities`` is ``None`` for the whole area,
+    else the explicit folders as the DDL literals, in the stored order.
+
+    No collection id, ever: collection ids never travel to the client (D7).
+    """
+
+    area_id: str
+    area_name: str
+    sensitivities: tuple[str, ...] | None
+
+    def to_scope_entry(self) -> ScopeEntry:
+        """The domain entry, for rules that decide over it (``entry_availability``, D10)."""
+        return ScopeEntry(
+            area_id=self.area_id,
+            sensitivities=(
+                None
+                if self.sensitivities is None
+                else frozenset(Sensitivity(value) for value in self.sensitivities)
+            ),
+        )
+
+
+@dataclass(frozen=True)
 class ConversationSummary:
     """One row of the activity-ordered list, and of a rename's response.
 
-    Exactly EIGHT fields (grew from five with the scope axis — see below).
-    ``question``/``answer`` are absent on purpose: a list needs the title, not
-    the transcript, and returning the bodies would put the full content of
-    every conversation in a listing payload.
+    Exactly EIGHT fields. ``question``/``answer`` are absent on purpose: a list
+    needs the title, not the transcript, and returning the bodies would put the
+    full content of every conversation in a listing payload.
 
     ``project_id`` IS THE PERSONAL GROUPER, AND IT IS NOT AN EXCEPTION TO THE
     EXCLUSION RULE THAT KEEPS ``owner_user_id``/``org_id`` OUT
@@ -196,31 +239,21 @@ class ConversationSummary:
     make "not grouped" indistinguishable from "this code path forgot to read
     the column", which is exactly the distinction the UI decides on.
 
-    ``collection_id`` deliberately does NOT enter. Nothing in this cycle reads
-    it from the listing, and adding it for symmetry would be inert structure.
-
-    ``scope_kind``/``area_id``/``area_name`` ARE THE ROW'S ACCESS AXIS, ADDED
-    FOR THE PER-ROW AREA LABEL (B2, ``sidebar-area-label-se-lee-de-la-fila-y-
-    general-no-se-resuelve``)
+    ``scope_kind``/``scope_entries`` ARE THE ROW'S SCOPE, FOR THE PER-ROW LABEL
+    (consulta-multi-area-coleccion D9, P7)
     ---------------------------------------------------------------------------
-    ``scope_kind`` is ``"general"`` or ``"area"`` and is NEVER optional: the
-    client's render rule is total on this value (``General`` vs. ``area_name``)
-    and a missing key would make the branch unreachable rather than false.
+    ``scope_kind`` is ``"general"`` or ``"selection"`` and is NEVER optional.
+    ``scope_entries`` is every entry in ``position`` order, each with its
+    resolved ``area_name`` — ``()`` for General and NEVER defaulted, so "General"
+    cannot be confused with "the adapter forgot to read the entries". The
+    single-area ``area_id``/``area_name`` pair it replaced could not describe a
+    selection of several areas. A General row MUST still come back: the entries
+    are aggregated per row, never joined in a way that can drop it.
 
-    ``area_id: str | None`` mirrors the column: populated when
-    ``scope_kind == "area"``, ``None`` for General. It is NOT the field the
-    label reads (that is ``area_name``); it exists so the client keeps the raw
-    identifier as well.
-
-    ``area_name: str | None`` is the RESOLVED name, joined server-side from
-    ``areas`` — never persisted on ``conversations`` and never derived
-    client-side. It is ``str | None`` and NEVER ``str | None = None``: a
-    default would make "General, no area" indistinguishable from "the adapter
-    forgot to read the column", exactly the ``project_id`` precedent above.
-    A General row MUST still carry the key with value ``None`` — the adapter
-    must resolve it via a ``LEFT JOIN``, never an ``INNER JOIN``, or every
-    General conversation silently disappears from the listing instead of
-    merely losing its label.
+    ``access_state`` (D8/D9) is ``"ok" | "partial" | "blocked"`` over EVERY turn
+    of the conversation against the reader's CURRENT readable set. It never
+    removes the row: a blocked conversation stays listed with its original
+    ``title`` and its ``message_count`` (which counts hidden turns too).
     """
 
     id: str
@@ -229,28 +262,38 @@ class ConversationSummary:
     message_count: int
     project_id: str | None
     scope_kind: str
-    area_id: str | None
-    area_name: str | None
+    scope_entries: tuple[ConversationScopeEntryView, ...]
+    access_state: str
 
 
 @dataclass(frozen=True)
 class ConversationTurn:
-    """One persisted turn as the detail read returns it.
+    """One persisted turn as the detail read returns it — or its hidden marker (D8).
 
-    ``answer`` is nullable BY DESIGN, not defensively (design Decision 2): a
-    turn whose generation failed is still persisted, with ``answer = NULL``, in
-    the same transaction. A visibly failed turn the user can retry beats losing
-    it silently, which is what happens today. ``confidence`` and
-    ``retrieval_agreement`` are ``None`` on that same path.
+    ``hidden`` DISCRIMINATES THE TWO SHAPES. A turn whose provenance is not
+    contained in the reader's current readable set (or is NULL) comes back with
+    ``hidden=True`` and its six content fields — ``question``, ``answer``,
+    ``confidence``, ``retrieval_agreement``, ``sources``, ``usage`` — ``None``,
+    nulled IN THE SQL so the content never leaves the database. ``id``,
+    ``turn_index`` and ``created_at`` survive, so the marker keeps its place in
+    the ``limit``/``before`` window. ``sources`` is ``None`` on a marker, not
+    ``[]``: an empty list would claim "no citations", which is a fact about
+    content the reader may not see.
+
+    On a VISIBLE turn ``answer`` is nullable BY DESIGN, not defensively (design
+    Decision 2): a turn whose generation failed is still persisted, with
+    ``answer = NULL``. ``confidence`` and ``retrieval_agreement`` are ``None`` on
+    that same path.
     """
 
     id: str
     turn_index: int
-    question: str
+    hidden: bool
+    question: str | None
     answer: str | None
     confidence: float | None
     retrieval_agreement: float | None
-    sources: list[dict[str, object]]
+    sources: list[dict[str, object]] | None
     usage: dict[str, object] | None
     created_at: datetime
 
@@ -264,24 +307,23 @@ class ConversationDetail:
     be re-sorted in place. The adapter reads the page DESC (so ``before`` can
     page backwards through recent turns) and reverses it before building this.
 
-    ``scope_kind``/``area_id`` ARE THE CONVERSATION'S OWN PERSISTED ACCESS
-    AXIS, ADDED to close a scope-resolution gap: a client reading
-    ``GET /conversations/{id}`` directly (bookmark, pasted link, refresh) had
-    no source for the conversation's scope on THIS response and could fall
-    back to a stale or unresolved listing-cache lookup. This is the SAME
-    response the frontend already awaits to seed the transcript, so widening
-    it — rather than inventing a second fetch — closes the window instead of
-    narrowing it.
+    ``scope_kind``/``scope_entries`` ARE THE CONVERSATION'S OWN PERSISTED SCOPE:
+    a client reading ``GET /conversations/{id}`` directly (bookmark, pasted
+    link, refresh) has no other source for it. The router adds each entry's
+    ``available`` with the reader's profile (D10); that is a rule over grants,
+    not a column, so it is not in this projection.
 
-    ``area_id`` is ``None`` exactly when ``scope_kind == "general"``, same
-    invariant as ``ConversationSummary``/``DeletedConversationRef`` above.
+    ``access_state`` is computed over EVERY turn of the conversation, not over
+    the page (D8): a page of two hidden turns in a conversation whose oldest
+    turn is visible is ``"partial"``, not ``"blocked"``.
     """
 
     id: str
     title: str
     updated_at: datetime
+    access_state: str
     scope_kind: str
-    area_id: str | None
+    scope_entries: tuple[ConversationScopeEntryView, ...]
     turns: tuple[ConversationTurn, ...]
 
 
@@ -298,22 +340,24 @@ class DeletedConversationRef:
     separate query. It exists so the audit line the delete emits can carry a
     turn count without an extra round trip.
 
-    ``scope_kind``/``area_id`` ARE THE DELETED ROW'S DECLARED SCOPE, AND THEY
+    ``scope_kind``/``area_ids`` ARE THE DELETED ROW'S DECLARED SCOPE, AND THEY
     REPLACED THE PATH'S ``project_id`` IN THE AUDIT LINE (A3,
     §rastro-de-auditoria-del-borrado-en-una-sola-linea-de-log). The route no
     longer has a collection segment to log. Substituting the row's
     ``collection_id`` would be worse than dropping it: ``POST /query`` is the
     only writer and binds ``None``, so the field would be ``None`` for 100% of
     future deletions and a constant audit column is noise that looks like data.
-    Both come out of the parent delete's ``RETURNING``, in the same statement
-    that destroyed the row, so they describe what was actually deleted.
-    ``area_id`` is ``None`` exactly when ``scope_kind == "general"``.
+    Both come out of the delete statements themselves, so they describe what
+    was actually deleted. Since consulta-multi-area-coleccion ``area_ids`` is
+    the ``area_id`` of EVERY selection entry that was deleted, in ``position``
+    order (read off the entry DELETE's ``RETURNING``), and ``()`` for General.
+    Never a collection id: the folders of an entry stay out of the audit line.
     """
 
     id: str
     turns_deleted: int
     scope_kind: str
-    area_id: str | None
+    area_ids: tuple[str, ...]
 
 
 class ConversationTurnConflictError(Exception):
@@ -523,19 +567,33 @@ class ConversationRepositoryPort(abc.ABC):
 
     @abc.abstractmethod
     async def list_own(
-        self, *, project_id: str | None, limit: int
+        self, *, project_id: str | None, limit: int, readable: tuple[str, ...]
     ) -> tuple[ConversationSummary, ...]:
         """Return the caller's own conversations, most recent activity first.
 
         Runs inside an already-open transaction with the tenant GUCs already
         set; the caller owns the transaction lifecycle.
 
+        THE READER'S ``readable`` SET (consulta-multi-area-coleccion D8)
+        ----------------------------------------------------------------
+        ``readable`` is the reader's CURRENT readable collection set —
+        ``authorized.profile.collection_ids``, the same set General would
+        resolve — re-evaluated on every read and never cached. A turn is
+        visible iff its ``source_collection_ids`` is NOT NULL and contained in
+        it (``'{}'``, a turn without citations, is always visible). It applies
+        to own AND received conversations alike. Keyword-only and without a
+        default: a forgotten set would silently hide every cited turn.
+
+        ``readable`` decides each row's ``access_state`` and NOTHING else: it
+        is not a filter, and a blocked conversation stays in the list.
+
         THE AXIS IS THE PERSON, WITH NO PARTITION AT ALL
         (``conversation-endpoints``
         §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad).
         The listing MUST contain every conversation whose ``owner_user_id`` is
-        the caller, WHATEVER its scope: a concrete area, General
-        (``collection_id IS NULL``) or grouped into a personal project.
+        the caller, WHATEVER its scope: a selection of one or several areas,
+        General, grouped into a personal project, or blocked by the reader's
+        current access.
 
         THE COLLECTION FILTER WAS RETIRED, AND NOTHING REPLACED IT (A3.4). It
         used to be a second keyword parameter here and the whole body of
@@ -581,12 +639,31 @@ class ConversationRepositoryPort(abc.ABC):
 
     @abc.abstractmethod
     async def get_own_detail(
-        self, conversation_id: str, limit: int, before: int | None
+        self, conversation_id: str, limit: int, before: int | None, *, readable: tuple[str, ...]
     ) -> ConversationDetail | None:
         """Return one page of the caller's own conversation, turns in ASC order.
 
         Runs inside an already-open transaction with the tenant GUCs already
         set; the caller owns the transaction lifecycle.
+
+        THE READER'S ``readable`` SET (consulta-multi-area-coleccion D8)
+        ----------------------------------------------------------------
+        ``readable`` is the reader's CURRENT readable collection set —
+        ``authorized.profile.collection_ids``, the same set General would
+        resolve — re-evaluated on every read and never cached. A turn is
+        visible iff its ``source_collection_ids`` is NOT NULL and contained in
+        it (``'{}'``, a turn without citations, is always visible). It applies
+        to own AND received conversations alike. Keyword-only and without a
+        default: a forgotten set would silently hide every cited turn.
+
+        A hidden turn is a marker in its own place (``ConversationTurn.hidden``)
+        and ``access_state`` counts EVERY turn, not the page. A conversation
+        with no visible turn is still returned (``"blocked"``), never ``None``.
+
+        Raises:
+            ScopeRevokedError: the stored scope cannot be built (a selection
+                with no entries, a General with entries) — fail closed, the
+                same mapping as ``find_own``.
 
         ``before`` is an EXCLUSIVE ``turn_index`` cursor: the page contains
         turns strictly below it, which is how a client walks backwards through a
@@ -597,11 +674,16 @@ class ConversationRepositoryPort(abc.ABC):
         """
 
     @abc.abstractmethod
-    async def rename(self, conversation_id: str, title: str) -> ConversationSummary | None:
+    async def rename(
+        self, conversation_id: str, title: str, *, readable: tuple[str, ...]
+    ) -> ConversationSummary | None:
         """Rename the caller's own conversation and return its refreshed summary.
 
         Runs inside an already-open transaction with the tenant GUCs already
         set; the caller owns the transaction lifecycle.
+
+        The summary is the LISTING projection, so it carries ``access_state``
+        too, computed against ``readable`` exactly as ``list_own`` does.
 
         DECLARED CONSEQUENCE: this UPDATE fires the ``updated_at`` trigger, so
         renaming a conversation moves it to the top of the activity-ordered
