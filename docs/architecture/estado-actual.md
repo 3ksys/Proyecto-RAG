@@ -533,7 +533,8 @@ se corre como Job. Hoy el código está pero el manifiesto para lanzarlo no. Ver
 |----------|--------|----|------|--------|
 | `/health` | GET | 200 | público | ✅ |
 | `/auth/session` | POST | 200 | **público por necesidad** | ✅ **el login**. Canjea el authorization code por el ID token, lo valida, resuelve la persona contra Postgres y **recién entonces** emite el token de sesión. El orden es una propiedad de seguridad, no de estilo: resolver antes de validar buscaría por un `email` que el llamador eligió |
-| ~~`/auth/logout`~~ | POST | — | — | ⛔ **RETIRADO**. Google no publica `end_session_endpoint` y sus ID tokens no traen `jti`, así que no existe logout server-side por blacklist. El logout es **client-side**; la revocación server-side es una acción de admin sobre `users.status`/`tokens_valid_from` |
+| `/auth/session` | DELETE | 204 | autenticado (`get_current_claims`), solo la fila propia | ✅ **el logout** (`sesion-multipestana-y-proyectos-admin`, D3). Sube `tokens_valid_from` del propio usuario con `GREATEST(tokens_valid_from, revocation_floor())` y `WHERE id = :sub`: invalida todas sus sesiones, en todos sus dispositivos. Sin cuerpo; sin token válido, 401 de la dependencia. Audita `session_revoked` en `mobeats_kb.audit` después del commit |
+| ~~`/auth/logout`~~ | POST | — | — | ⛔ **RETIRADO**. Google no publica `end_session_endpoint` y sus ID tokens no traen `jti`, así que no existe logout server-side por blacklist. El logout revoca por `tokens_valid_from` (`DELETE /auth/session`, fila de arriba); este nombre no se revive |
 | `/me` | GET | 200 | autenticado | ✅ identidad efectiva de la persona (org, grants, display name) resuelta desde Postgres |
 | `/projects` | GET | 200 | autenticado | ✅ `id`+`name` de los proyectos del token (RLS por GUC) |
 | `/projects/{id}/sources` | POST | 201 | `WRITE` | ✅ persiste `Source` + encola ingesta Arq real |
@@ -558,12 +559,15 @@ Los errores de IA (`LLMError`/`EmbeddingAdapterError`) se mapean a **503 con hea
 corren en el `ExceptionMiddleware`, debajo del CORS middleware, para que el browser no reporte un
 "CORS error" opaco.
 
-> **Sobre el logout, que ya NO es un endpoint**: `POST /auth/logout` fue **retirado** al pasar a
-> Google. El razonamiento anterior (no gatearlo con RBAC para no dejar sin salida al rol `viewer`)
-> quedó sin objeto: no hay llamada al backend que hacer. Hoy el logout es **puramente client-side**
-> — el cliente descarta el token de sesión — y no existe forma de invalidarlo server-side antes de
-> su vencimiento de 8 h. Revocar es una **acción de admin** sobre `users.status` /
-> `users.tokens_valid_from`, que la resolución de identidad lee en cada request.
+> **Sobre el logout**: `POST /auth/logout` fue **retirado** al pasar a Google y no se revive. Desde
+> `sesion-multipestana-y-proyectos-admin` (D3, addendum de ADR-038) el logout **sí** revoca en el
+> servidor, con el mismo mecanismo que la revocación de admin: `DELETE /auth/session` sube
+> `users.tokens_valid_from` del propio llamante, que la resolución de identidad lee en cada
+> request. El cliente inicia el revoke **sin esperarlo**, limpia el token local y avisa a las otras
+> pestañas por `BroadcastChannel`; si el revoke no llega (red caída, backend viejo con 405), la
+> sesión local se limpia igual y el token sigue valiendo hasta su vencimiento de 8 h, que es la
+> ventana de antes. Revocar a **otra** persona sigue siendo una acción de admin sobre
+> `users.status` / `users.tokens_valid_from`.
 
 > **Campos del listado (`GET /projects/{id}/sources`)** — además de `name`/`type`/`status`/`chunk_count`:
 > - `id` — ✅ **desplegado**. Es lo que permite apuntar el DELETE a una fila concreta.
