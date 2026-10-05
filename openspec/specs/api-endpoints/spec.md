@@ -693,7 +693,7 @@ rechazaba explícitamente a los roles con solo `Action.WRITE` — `analyst`, `qa
 > vivos fuera de él: `api/routers/sources.py` (docstring de `delete_source`),
 > `application/services/rbac.py` (`RbacService.authorize_admin_subject`),
 > `tests/integration/test_delete_source_endpoint.py:13,376`,
-> `tests/unit/test_destructive_route_authorization.py:119`, `lib/api/useDeleteSource.ts:36`,
+> `tests/unit/test_destructive_route_authorization.py` (fila de `DESTRUCTIVE_ROUTE_INVENTORY`), `lib/api/useDeleteSource.ts:36`,
 > `tests/unit/lib/api/useDeleteSource.test.ts:11`, `conversation-endpoints §radio-de-destruccion-acotado-y-declarado-en-toda-ruta-destructiva` y
 > `sources-management §delete-affordance-gated-by-delete-tier`. Renombrar aquí fabricaría ocho referencias colgadas.
 
