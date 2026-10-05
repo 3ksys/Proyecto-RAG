@@ -440,8 +440,10 @@ export async function handleCallback(
 
   const result = await authStore.getState().setSession(sessionToken);
   if (!result.ok) {
-    // The token is ours and valid, so this is GET /me refusing the person: an
-    // access-level denial, not an authentication one. setSession already cleared.
+    // The token is ours and valid, so this is GET /me refusing the person (an
+    // access-level denial, not an authentication one; setSession already cleared)
+    // or a newer session superseding this one (`superseded`: setSession wrote
+    // nothing, and the store is already anon or owned by that newer session).
     push("/login?error=" + reportRejectedToken(result, "callback"));
     return;
   }
