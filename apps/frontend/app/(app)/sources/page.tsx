@@ -144,8 +144,8 @@ function SourcesPageContent() {
   for (const project of projects ?? []) {
     collectionNames[project.id] = project.name;
   }
-  // `undefined` while the resolved set is still loading (the panel shows its
-  // skeleton); otherwise the selection resolved against it, in its order. "all"
+  // `undefined` while the resolved set is still loading (the panel renders
+  // nothing); otherwise the selection resolved against it, in its order. "all"
   // is symbolic, so a collection added to the set is included without re-choosing.
   const selectedCollections: CollectionRef[] | undefined = projects
     ? resolveSelectedCollectionIds(selection, collectionIds).map((id) => ({
