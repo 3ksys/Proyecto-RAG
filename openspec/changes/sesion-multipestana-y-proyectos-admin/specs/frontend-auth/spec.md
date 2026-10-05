@@ -46,6 +46,9 @@ de `app/(auth)/`). Al pedir MUST poner `authenticating` y esperar `HANDOFF_WAIT_
 oferta posterior o con otro nonce MUST ignorarse. Al vencer la espera, MUST llamar `clear()` **solo
 si** el estado sigue en `authenticating` (CAS). Si `setSession` falla (D4), MUST quedar
 `console.warn("[auth] session handoff refused:", reason)` y MUST NOT agregarse mensaje en la UI.
+Si `setSession` **rechaza** (p. ej. `sessionStorage` lanza por cuota, antes de su primer cambio de
+estado), MUST aplicarse el mismo CAS que al vencer la espera: `clear()` solo si el estado sigue en
+`authenticating`, porque el timer ya se canceló al adoptar y nada más sacaría al store de ahí.
 
 **Quien responde.** MUST responder solo una pestaña con `status === "authed"`, `accessToken` y
 `exp*1000 - now >= OFFER_MIN_REMAINING_MS = 60_000`. La oferta MUST llevar exactamente
@@ -85,6 +88,13 @@ pierde, como hoy (no existe `redirect=`).
 - **THEN** a los 399 ms el estado sigue en `authenticating` y a los 400 ms es `anon`
 - **AND** si el estado ya era `resolving` o `authed` al vencer, `clear()` no se llama
 - _Verificación vitest:_ `test_handoff_times_out_at_400ms_and_clears_only_while_authenticating` (`sessionHandoff.test.ts`, a crear)
+
+#### Scenario: una adopción que rechaza no deja la pestaña en authenticating
+
+- **GIVEN** una oferta adoptada cuyo `setSession` rechaza mientras el estado sigue en `authenticating`
+- **WHEN** se resuelve el rechazo
+- **THEN** el estado es `anon`; y si otro camino ya lo había llevado a `authed`, `clear()` no se llama
+- _Verificación vitest:_ `test_handoff_adoption_rejection_clears_only_while_authenticating` (`sessionHandoff.test.ts`, a crear)
 
 #### Scenario: no pide en rutas excluidas, con token guardado ni sin BroadcastChannel
 

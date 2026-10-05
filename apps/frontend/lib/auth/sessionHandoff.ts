@@ -193,15 +193,33 @@ export function startSessionHandoff(overrides: Partial<SessionHandoffDeps> = {})
     timer = null;
   }
 
+  /** The timeout's compare-and-set: clears ONLY a store still waiting on this handoff. */
+  function clearIfStillAuthenticating(): void {
+    if (store.getState().status === "authenticating") store.getState().clear();
+  }
+
+  /**
+   * A REFUSED adoption (`ok: false`) already left the store `anon`. A REJECTED one did
+   * not: `setSession` writes `sessionStorage` before its first state change, so a quota
+   * error throws while the store is still `authenticating` — and the timer is already
+   * cancelled, so nothing else would ever leave that state (an endless spinner). The
+   * rejection therefore gets the timeout's same compare-and-set.
+   */
   function adopt(token: string): void {
     pendingNonce = null;
     cancelTimer();
-    void store
+    store
       .getState()
       .setSession(token)
-      .then((result) => {
-        if (!result.ok) console.warn(HANDOFF_REFUSED_WARNING, result.reason);
-      });
+      .then(
+        (result) => {
+          if (!result.ok) console.warn(HANDOFF_REFUSED_WARNING, result.reason);
+        },
+        (error: unknown) => {
+          console.warn(HANDOFF_REFUSED_WARNING, error);
+          clearIfStillAuthenticating();
+        },
+      );
   }
 
   /**
@@ -259,7 +277,7 @@ export function startSessionHandoff(overrides: Partial<SessionHandoffDeps> = {})
     timer = setTimeout(() => {
       timer = null;
       pendingNonce = null;
-      if (store.getState().status === "authenticating") store.getState().clear();
+      clearIfStillAuthenticating();
     }, deps.waitMs);
   }
 

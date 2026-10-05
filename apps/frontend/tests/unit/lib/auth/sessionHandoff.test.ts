@@ -343,6 +343,56 @@ describe("requesting tab", () => {
     expect(b.getState().status).toBe("anon");
   });
 
+  it("test_handoff_adoption_rejection_clears_only_while_authenticating", async () => {
+    // A REJECTED adoption (not a refused one): `setSession` writes sessionStorage before
+    // its first state change, so a quota error throws while the store is still
+    // `authenticating`. Adoption already cancelled the timer, so without a handler on the
+    // rejection nothing would ever leave `authenticating` — an endless spinner.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const quota = new DOMException("quota exceeded", "QuotaExceededError");
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw quota;
+    });
+
+    const bus = createFakeBus();
+    bus.answerer(A_TOKEN);
+    const b = createAuthStore();
+    const setSession = vi.spyOn(b.getState(), "setSession");
+    startTab(bus, b);
+    await flush();
+
+    // Anti-vacuity: the adoption really ran and really rejected.
+    expect(setSession).toHaveBeenCalledWith(A_TOKEN);
+    expect(setItem).toHaveBeenCalled();
+    expect(b.getState().status).toBe("anon");
+    expect(b.getState().accessToken).toBeNull();
+    expect(warn).toHaveBeenCalledWith("[auth] session handoff refused:", quota);
+    setItem.mockRestore();
+
+    // CAS: if another path moved the store on before the rejection settled, the
+    // rejection MUST NOT wipe it — the same rule as the timeout.
+    const busTwo = createFakeBus();
+    busTwo.answerer(A_TOKEN);
+    const c = createAuthStore();
+    let rejectAdoption: (error: unknown) => void = () => {};
+    vi.spyOn(c.getState(), "setSession").mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectAdoption = reject;
+        }),
+    );
+    startTab(busTwo, c);
+    await flush();
+    expect(c.getState().status).toBe("authenticating");
+    c.setState({ status: "authed", accessToken: VALID_TOKEN });
+    const clear = vi.spyOn(c.getState(), "clear");
+    rejectAdoption(new Error("late failure"));
+    await flush();
+    expect(clear).not.toHaveBeenCalled();
+    expect(c.getState().status).toBe("authed");
+    expect(c.getState().accessToken).toBe(VALID_TOKEN);
+  });
+
   it("test_handoff_times_out_at_400ms_and_clears_only_while_authenticating", async () => {
     const bus = createFakeBus();
 
