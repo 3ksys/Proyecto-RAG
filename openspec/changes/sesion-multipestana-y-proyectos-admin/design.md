@@ -101,7 +101,7 @@ export async function logout(): Promise<void> {
   const token = authStore.getState().accessToken;              // 1. ANTES de clear()
   const revocation = token ? revokeServerSession(token) : Promise.resolve(); // 2. inicia, no espera
   authStore.getState().clear();                                  // 3. siempre
-  broadcastLogout();                                             // 4. siempre (no-op sin canal)
+  broadcastLogout();                                             // 4. siempre (sin handoff activo, canal descartable)
   if (!_isLocalKeycloakProfile()) return;                        // 5. el revoke termina solo
   await revocation;                                              // 6. acotado; sigue una navegación completa
   /* signoutRedirect como hoy */
