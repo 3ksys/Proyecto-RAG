@@ -219,6 +219,37 @@ describe("ConversationProjectPickerFlow", () => {
     expect(menu.textContent ?? "").toMatch(/todav[íi]a no ten[ée]s proyectos/i);
   });
 
+  // personal-projects §crear-proyecto-nace-personal-y-esta-gateado-por-permiso
+  // Scenario: el estado vacío no invita a crear sin canCreate
+  it("picker empty state copy invites creating only with canCreate", async () => {
+    stubBackend([]);
+    const invite =
+      "Todavía no tenés proyectos. Creá uno desde la pantalla de Proyectos para poder agrupar esta conversación.";
+    const neutral = "Todavía no tenés proyectos para agrupar esta conversación.";
+    /** The menu's text with JSX line-wrap whitespace collapsed. */
+    const menuText = (menu: HTMLElement) => (menu.textContent ?? "").replace(/\s+/g, " ").trim();
+
+    // beforeEach: a Member WITHOUT `crear_proyectos` — no invitation.
+    const without = renderFlow();
+    const neutralMenu = await screen.findByRole("menu", {}, ASYNC_TIMEOUT);
+    await waitFor(() => expect(menuText(neutralMenu)).toBe(neutral), ASYNC_TIMEOUT);
+    without.unmount();
+
+    // A Member WITH the key, and the Admin: both get the invitation.
+    for (const claims of [
+      { is_admin: false, platform_permissions: ["crear_proyectos"], admin_permissions: [] },
+      { is_admin: true, platform_permissions: [], admin_permissions: ["crear_editar_eliminar_areas"] },
+    ]) {
+      authStore.setState({
+        claims: { sub: "u-1", org_id: "org-1", jti: "jti-1", exp: 9999999999, ...claims },
+      });
+      const view = renderFlow();
+      const menu = await screen.findByRole("menu", {}, ASYNC_TIMEOUT);
+      await waitFor(() => expect(menuText(menu)).toBe(invite), ASYNC_TIMEOUT);
+      view.unmount();
+    }
+  });
+
   it("issues the PUT on the personal-projects membership route on a single click, with no separate confirm step", async () => {
     const user = userEvent.setup();
     renderFlow();

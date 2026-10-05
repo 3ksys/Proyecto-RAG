@@ -413,6 +413,46 @@ describe("Proyectos — crear", () => {
       await screen.findByRole("button", { name: /nuevo proyecto/i }, ASYNC_TIMEOUT)
     ).toBeInTheDocument();
   });
+
+  // Scenario: el Admin ve "Nuevo proyecto" en la pantalla de Proyectos
+  // (sesion-multipestana-y-proyectos-admin, design D6)
+  it("renders 'Nuevo proyecto' for an admin subject", async () => {
+    // What `GET /me` returns for an Admin: admin keys, and NO platform key — so
+    // `useCan("crear_proyectos")` alone would hide the control.
+    authStore.setState({
+      accessToken: "tok",
+      status: "authed",
+      claims: {
+        ...claimsWith([]),
+        is_admin: true,
+        admin_permissions: ["crear_editar_eliminar_areas"],
+      },
+    });
+    renderPage();
+
+    expect(
+      await screen.findByRole("button", { name: /nuevo proyecto/i }, ASYNC_TIMEOUT)
+    ).toBeInTheDocument();
+  });
+
+  // Scenario: el estado vacío no invita a crear sin canCreate
+  it("empty state copy invites creating only with canCreate", async () => {
+    stubBackend([]);
+    const invite = "Todavía no tenés proyectos. Creá uno para agrupar tus conversaciones.";
+    const neutral = "Todavía no tenés proyectos.";
+
+    const withCreate = renderPage();
+    expect(await screen.findByText(invite, {}, ASYNC_TIMEOUT)).toBeInTheDocument();
+    withCreate.unmount();
+
+    authenticate([]);
+    renderPage();
+    // Exact text match: the neutral copy is a PREFIX of the inviting one, so a
+    // substring match would accept the wrong branch.
+    expect(await screen.findByText(neutral, {}, ASYNC_TIMEOUT)).toBeInTheDocument();
+    expect(screen.queryByText(invite)).not.toBeInTheDocument();
+    expect(document.body.textContent ?? "").not.toMatch(/creá uno/i);
+  });
 });
 
 // ---------------------------------------------------------------------------

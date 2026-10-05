@@ -17,9 +17,13 @@
  * `role="radiogroup"` + `role="radio"` — a submenu commits per click, it does
  * not hold a pending selection to confirm later.
  *
- * PURE: no hooks beyond none, no store reads, no HTTP calls.
+ * PURE: no hooks beyond none, no store reads, no HTTP calls. Whether the caller
+ * may create a project arrives as the REQUIRED `canCreate` prop, so a call site
+ * that forgets it is a typecheck error rather than a copy that silently invites
+ * a user who has no "Nuevo proyecto" button.
  *
- * Spec: personal-projects §el-proyecto-es-estrictamente-personal-y-no-compartible.
+ * Spec: personal-projects §el-proyecto-es-estrictamente-personal-y-no-compartible,
+ * §crear-proyecto-nace-personal-y-esta-gateado-por-permiso (empty-state copy).
  */
 
 import { Loader2 } from "lucide-react";
@@ -30,6 +34,11 @@ export interface ConversationProjectPickerMenuProps {
   /** EVERY project the caller owns. See the header for why not a derived set. */
   projects: PersonalProject[];
   isLoadingProjects?: boolean;
+  /**
+   * `canCreatePersonalProject` of the caller. Picks the empty-state copy: without
+   * it the menu MUST NOT invite creating a project. REQUIRED on purpose.
+   */
+  canCreate: boolean;
   /**
    * The project id currently being assigned, or `null` when idle. Disables
    * every item while a request is in flight, so a second click cannot fire a
@@ -51,6 +60,7 @@ export function ConversationProjectPickerMenu({
   conversationTitle,
   projects,
   isLoadingProjects = false,
+  canCreate,
   pendingProjectId,
   error,
   onSelect,
@@ -70,8 +80,9 @@ export function ConversationProjectPickerMenu({
 
       {!isLoadingProjects && projects.length === 0 && (
         <p className="px-3 py-2 text-xs text-muted-foreground">
-          Todavía no tenés proyectos. Creá uno desde la pantalla de Proyectos
-          para poder agrupar esta conversación.
+          {canCreate
+            ? "Todavía no tenés proyectos. Creá uno desde la pantalla de Proyectos para poder agrupar esta conversación."
+            : "Todavía no tenés proyectos para agrupar esta conversación."}
         </p>
       )}
 
