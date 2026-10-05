@@ -32,6 +32,11 @@
 > **Modificado por `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07). **Renombro 7**: `compuerta-de-tres-ejes-con-for-update-antes-de-cualquier-statement-destructivo` -> `compuerta-de-identidad-con-for-update-antes-de-cualquier-statement-destructivo`; `listado-de-conversaciones-propias-por-proyecto-ordenado-por-actividad` -> `listado-de-conversaciones-propias-por-persona-ordenado-por-actividad`; `rutas-de-conversacion-anidadas-bajo-projects` -> `rutas-de-conversacion-propia-sin-coleccion-en-el-path`; `renombrado-autoriza-con-action-read-desvio-declarado` -> `renombrado-de-conversacion-propia-no-exige-permiso-nombrado`; `autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones` -> `autorizacion-owner-scoped-sin-permiso-nombrado-una-regla-sin-excepciones`; `compartir-conversacion-copia-verificando-acceso-del-destinatario-a-la-collection` -> `compartir-conversacion-copia-con-el-scope-declarado-de-la-fila-origen`; `unica-ruta-destructiva-autorizada-con-action-read` -> `radio-de-destruccion-acotado-y-declarado-en-toda-ruta-destructiva`. **Modifico 11**: `compuerta-de-identidad-con-for-update-antes-de-cualquier-statement-destructivo`, `borrado-duro-de-conversacion-propia-devuelve-204-y-elimina-sus-turnos`, `compartir-conversacion-copia-con-el-scope-declarado-de-la-fila-origen`, `rutas-de-conversacion-propia-sin-coleccion-en-el-path`, `listado-de-conversaciones-propias-por-persona-ordenado-por-actividad`, `radio-de-destruccion-acotado-y-declarado-en-toda-ruta-destructiva`, `guarda-de-sub-vacio-en-el-borde-antes-de-abrir-la-transaccion`, `detalle-de-conversacion-con-turnos-acotados-por-limit`, `renombrado-de-conversacion-propia-no-exige-permiso-nombrado`, `autorizacion-owner-scoped-sin-permiso-nombrado-una-regla-sin-excepciones`, `rastro-de-auditoria-del-borrado-en-una-sola-linea-de-log`. **Agrego 2**: `el-titular-de-conjunto-vacio-alcanza-su-propio-historial`, `toda-ruta-de-require-scope-declara-su-scope-o-esta-en-una-lista-razonada`.
 > Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/conversation-endpoints/spec.md`. Evidencia completa,
 > alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
+>
+> **Modificado por `sesion-multipestana-y-proyectos-admin`** (carril Grande, archivado el 2026-10-05). **Modifico 1**: `radio-de-destruccion-acotado-y-declarado-en-toda-ruta-destructiva`.
+> Delta de origen: `openspec/changes/archive/2026-10-05-sesion-multipestana-y-proyectos-admin/specs/conversation-endpoints/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-05-sesion-multipestana-y-proyectos-admin/reviews/ledger.md`, no es un receipt) y deudas declaradas en `sdd/sesion-multipestana-y-proyectos-admin/archive-report` (Engram).
+> Bloque copiado entero; sin ajustes de archivado.
 
 ---
 
@@ -1044,19 +1049,46 @@ cinco: leer la firma de una dependencia no prueba que el request llegue.
 
 **La propiedad del corpus no es qué mecanismo de autorización usa cada ruta destructiva, sino qué acota su
 radio de destrucción.** Toda ruta cuyo método HTTP sea `DELETE` MUST tener su radio acotado por al menos uno
-de estos dos mecanismos, y MUST declararlo explícitamente:
+de estos tres mecanismos, y MUST declararlo explícitamente:
 
-- **Capacidad** — la dependencia de autorización exige un `permission_key` nombrado o el sujeto Admin; o
+- **Capacidad** — la dependencia de autorización exige un `permission_key` nombrado o el sujeto Admin;
 - **Propiedad bajo RLS** — una política `FORCE ROW LEVEL SECURITY` acota toda fila alcanzable por la ruta al
-  `owner_user_id` del llamante, de modo que el radio máximo es *lo propio*.
+  `owner_user_id` del llamante, de modo que el radio máximo es *lo propio*; o
+- **Fila propia (`self-row`)** — excepción **cerrada**, no una tercera vía general: la ruta muta **sólo
+  la fila del propio llamante**, seleccionada por el `claims.sub` autenticado y **nunca** por un
+  identificador del path, de la query o del cuerpo. Sus cuatro condiciones están más abajo.
 
-Una ruta destructiva sin **ninguno** de los dos es el ofensor que este requirement existe para impedir:
+Una ruta destructiva sin **ninguno** de los tres es el ofensor que este requirement existe para impedir:
 quien llegue a la ruta podría destruir CUALQUIER fila, no sólo la propia. Ese sigue siendo el peligro fijado,
 textual y sin debilitar.
 (Previously: *"entre todas las rutas cuyo método HTTP es `DELETE`, exactamente una MUST autorizar con
 `Action.READ` … todas las otras MUST autorizar con `Action.DELETE`"*. El enum `Action` fue retirado por PR2b,
 así que la regla vieja no tenía traducción literal; el conteo "exactamente una" tampoco sobrevive a las dos
 rutas de `personal-projects`.)
+
+**La excepción `self-row` es cerrada y MUST NOT debilitar la regla para ninguna otra ruta.** Una ruta
+con `self-row` no tiene factory de autorización —su demanda leída es "ninguna decisión"—, que es exactamente
+el ofensor al que se somete a toda otra ruta. Por eso se admite sólo si cumple **las cuatro** condiciones,
+y el guard MUST fallar ante cualquiera que no se cumpla:
+
+1. **Lista cerrada.** La ruta MUST figurar en `SELF_ROW_ALLOWLIST`, que hoy contiene exactamente
+   `("DELETE", "/auth/session")`. Declarar `self-row` en el inventario MUST NOT alcanzar: ampliar la
+   excepción es una decisión visible en esa lista, nunca el efecto lateral de una fila. La lista y las
+   filas del inventario que declaran `self-row` MUST ser el mismo conjunto.
+2. **Sin parámetros de path.** El path MUST NOT contener `{…}`: un identificador que envía el llamante
+   es justamente cómo una ruta deja de seleccionar la fila por `claims.sub` y pasa a seleccionar la que
+   el llamante nombre.
+3. **Claims autenticados.** El árbol de dependencias de la ruta MUST contener `get_current_claims`
+   (comparada por identidad, recorriendo el árbol igual que para leer la demanda): sin claims
+   autenticados no hay `claims.sub` por el cual seleccionar la fila.
+4. **Test de filas ajenas.** La fila del inventario MUST nombrar el test de integración que prueba que
+   las filas de otros usuarios quedan intactas, y ese test MUST existir: el archivo bajo
+   `tests/integration/` y una función `def <nombre>(` en él. **El control es textual**: no importa ni
+   corre el test; que esté verde es trabajo de la suite de integración.
+
+(Previously: *"por al menos uno de estos dos mecanismos"*, sin excepción. `DELETE /auth/session`, que
+agrega este cambio, no cabía en ninguno: no exige capacidad, y declararla Propiedad bajo RLS sería una
+declaración falsa.)
 
 **Destruir no es desagrupar, y la regla MUST NOT tratarlos igual.** El método `DELETE` describe la semántica
 HTTP del recurso, no la del dato. Una ruta que sólo **retira una pertenencia** —dejando la fila intacta y
@@ -1076,6 +1108,7 @@ MUST agregarse acá en el mismo cambio que la crea.
 | `DELETE /personal-projects/{project_id}/conversations/{conversation_id}` | **No** — desagrupa: nulea `conversations.project_id` | **Propiedad bajo RLS** sobre las dos tablas. Al no destruir, MUST NOT exigir una capacidad de borrado |
 | `DELETE /areas/{area_id}` | Sí — el Área con sus 3 carpetas fijas, sus 3 Niveles y sus subáreas **sin usuarios**, pero **sólo si nada la usa**; y con ella la **configuración de accesos** que la nombra: toda fila de `level_area_access` cuyo sujeto es uno de sus Niveles o cuyo destino es el Área —incluidos los accesos que Niveles de **otras** Áreas tenían sobre ella— y los `platform_permission_grants` de sus Niveles | **Capacidad**: `crear_editar_eliminar_areas`, y el handler es **fail-closed**: responde 409 con el motivo (`api-endpoints §delete-areas-rechaza-si-el-area-esta-en-uso`) si hay un usuario asignado a un Nivel del Área, una subárea con usuarios, una carpeta con link de Drive, documentos (activos o borrados lógicamente), estado o historial de sincronización, o conversaciones de cualquier dueño. **Nunca cascadea** a contenido ni a usuarios. Los accesos no son un motivo de rechazo: son configuración y se borran; como nadie tiene asignado un Nivel del Área, ningún usuario pierde acceso resuelto a contenido que siga existiendo, y lo que otra Área pierde es su acceso configurado a la borrada. El radio es *un Área sin uso más la configuración de accesos que la nombra* |
 | `DELETE /subareas/{subarea_id}` | Sí — sólo la fila de la sub-área | **Capacidad**: `crear_editar_subareas`. El handler pone `users.subarea_id` en NULL antes de borrar (la FK no declara `ON DELETE`), y el acceso **no está indexado por sub-área**, así que no cambia el acceso resuelto de ningún sujeto |
+| `DELETE /auth/session` | **No** — sube `tokens_valid_from` de **una** fila, la del llamante; no borra ninguna | **Fila propia (`self-row`)**: `WHERE id = claims.sub`, sin parámetros de path, query ni cuerpo. **No** es Propiedad bajo RLS: la política de `users` aísla sólo por `org_id`, así que RLS no separa al llamante de un colega de su misma organización — lo separa el `WHERE`, y lo fija `test_delete_auth_session_touches_only_the_callers_row` (`tests/integration/test_auth_session_revocation.py`) |
 
 (Previously: la fila de `/areas` nombraba entre sus motivos de rechazo un grant con sujeto un Nivel
 del Área y un grant de otra Área que la apuntaba, y afirmaba que nunca cascadeaba a acceso resuelto.
@@ -1090,13 +1123,16 @@ un `ON DELETE SET NULL` que la FK no tiene.)
    *"ninguna decisión de autorización"* — que su propio docstring llama *"un ofensor distinto y peor"*. Eso es
    **falso**: `require_scope()` autoriza, y resuelve el `AccessProfile` contra la base antes de hacerlo. El
    clasificador quedó stale desde PR3c y MUST corregirse.
-2. **`None` MUST seguir significando "ninguna decisión de autorización"** y MUST seguir siendo siempre ofensa.
+2. **`None` MUST seguir significando "ninguna decisión de autorización"** y MUST seguir siendo ofensa para
+   toda ruta que no declare `self-row`; la exención MUST NOT filtrarse a otro mecanismo.
    Colapsarlo con "autoriza sin capacidad nombrada" haría que una ruta destructiva sin guarda se leyera como
    la excepción legítima.
 3. **Toda ruta de método `DELETE` registrada en la app MUST estar en el inventario de arriba.** Una ruta no
    declarada MUST hacer fallar el guard, aunque su autorización sea correcta: el modo de falla que este punto
    cierra es que alguien agregue la quinta ruta y nadie decida nada.
 4. **El mensaje de falla MUST enumerar las rutas ofensoras** (método, path y demanda leída), no un conteo.
+5. **Una ruta que declara `self-row` MUST cumplir las cuatro condiciones de la excepción**, cada una
+   verificada por separado.
 
 #### Scenario: toda ruta destructiva de la app declara qué acota su radio
 
@@ -1106,7 +1142,9 @@ un `ON DELETE SET NULL` que la FK no tiene.)
 - **THEN** hay al menos cuatro rutas — el guard no puede ser trivialmente cierto sobre una sola
 - **AND** cada una coincide exactamente con su fila del inventario normativo: la misma clasificación
   destruye/desagrupa y el mismo mecanismo de contención
-- **AND** ninguna reporta "ninguna decisión de autorización"
+- **AND** ninguna reporta "ninguna decisión de autorización", salvo las de `SELF_ROW_ALLOWLIST`, que
+  cumplen las cuatro condiciones de la excepción
+- **AND** `SELF_ROW_ALLOWLIST` coincide exactamente con las filas del inventario que declaran `self-row`
 - _Verificación pytest:_ `test_every_destructive_route_declares_its_containment` — **reapuntado** desde
   `test_conversation_delete_is_the_only_destructive_route_without_a_capability`
 
@@ -1159,6 +1197,58 @@ test contra la app real seguiría pasando por coincidencia de orden.
 - **THEN** no reporta ninguna ofensa
 - _Verificación pytest:_ `test_a_destructive_route_demanding_a_capability_is_not_an_offender` — test
   EXISTENTE, sin cambios
+
+#### Scenario: una ruta que declara self-row fuera de la lista cerrada hace fallar el guard
+
+- **GIVEN** una fila `self-row` sin parámetros de path, con `get_current_claims` y con un test de filas
+  ajenas real, pero para una ruta **ausente** de `SELF_ROW_ALLOWLIST`
+- **WHEN** se corre el chequeo de `self-row`
+- **THEN** falla con exactamente un motivo: la ruta no está en la lista cerrada
+- _Verificación pytest:_ `test_a_self_row_route_outside_the_closed_allowlist_fails_the_guard`
+
+#### Scenario: una ruta self-row con parámetro de path hace fallar el guard
+
+- **GIVEN** una fila `self-row` para `DELETE /auth/session/{user_id}`, presente en una lista cerrada que la
+  nombra, con `get_current_claims` y con un test de filas ajenas real
+- **WHEN** se corre el chequeo de `self-row`
+- **THEN** falla con exactamente un motivo: el parámetro de path
+- _Verificación pytest:_ `test_a_self_row_route_with_a_path_parameter_fails_the_guard`
+
+#### Scenario: una ruta self-row sin la dependencia de claims autenticados hace fallar el guard
+
+- **GIVEN** una app fixture con `DELETE /auth/session` declarada `self-row` y **sin** `get_current_claims`
+  en su árbol de dependencias, y otra app con la misma ruta **con** esa dependencia
+- **WHEN** se corre el chequeo de `self-row` contra cada una, leyendo el árbol real de la ruta
+- **THEN** la primera falla con exactamente un motivo, que nombra `get_current_claims`
+- **AND** la segunda no reporta nada
+- _Verificación pytest:_ `test_a_self_row_route_without_the_authenticated_claims_dependency_fails_the_guard`
+
+#### Scenario: una ruta self-row sin un test de integración real de filas ajenas hace fallar el guard
+
+- **GIVEN** una fila `self-row` en la lista cerrada, sin parámetros de path y con `get_current_claims`
+- **WHEN** su test de filas ajenas falta, nombra una función que no está en el archivo, nombra un archivo
+  inexistente o nombra un archivo fuera de `tests/integration/`
+- **THEN** en cada uno de los cuatro casos el chequeo falla con exactamente un motivo: el test de
+  integración
+- _Verificación pytest:_ `test_a_self_row_route_without_a_real_cross_user_test_fails_the_guard`
+
+#### Scenario: la ruta self-row declarada y en la lista cerrada no es ofensa
+
+Control positivo: sin él, los cuatro escenarios anteriores pasarían también contra un guard que rechace
+**toda** ruta `self-row`, y `DELETE /auth/session` quedaría roja para siempre.
+
+- **GIVEN** `DELETE /auth/session` declarada `self-row`, en la lista cerrada, sin parámetros de path, con
+  `get_current_claims` y nombrando `test_delete_auth_session_touches_only_the_callers_row`
+- **WHEN** se corren el chequeo de `self-row` y el de ofensores de autorización
+- **THEN** ninguno reporta nada, aunque su demanda leída sea "ninguna decisión"
+- _Verificación pytest:_ `test_a_declared_self_row_route_is_not_an_offender`
+
+#### Scenario: ninguna decisión de autorización sigue siendo ofensa fuera de self-row
+
+- **GIVEN** la misma ruta sin factory de autorización, declarada `rls-ownership` en lugar de `self-row`
+- **WHEN** se corre el chequeo de ofensores de autorización
+- **THEN** la reporta con demanda `None`: la exención no se filtra a otro mecanismo
+- _Verificación pytest:_ `test_no_authorization_decision_stays_an_offense_for_every_non_self_row_route`
 
 #### Scenario: desagrupar una conversación de un proyecto no destruye nada
 

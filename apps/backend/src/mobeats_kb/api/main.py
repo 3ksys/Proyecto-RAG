@@ -184,11 +184,13 @@ from mobeats_kb.api.routers import (  # noqa: E402
 
 # identity-authz-and-areas §5: POST /auth/logout retired — Google publishes no
 # end_session_endpoint and its ID tokens carry no jti, so server-side logout
-# via a jti-keyed blacklist cannot exist anymore. Logout is client-side only;
-# server-side revocation is now an admin action (users.status/tokens_valid_from).
+# via a jti-keyed blacklist cannot exist anymore, and it stays unregistered.
+# Server-side revocation goes through users.status/tokens_valid_from instead.
 # google-idp-and-backend-session: POST /auth/session — the login exchange. The ONLY
 # endpoint that talks to the IdP and the only place the client secret is used. It has
 # no auth dependency BY NECESSITY: it is what produces the credential the others check.
+# sesion-multipestana-y-proyectos-admin D3: DELETE /auth/session — the logout. It IS
+# authenticated, and raises the caller's own tokens_valid_from (every device).
 app.include_router(
     auth.router,
     tags=["auth"],
@@ -263,8 +265,9 @@ app.include_router(
 # `_resolve_collection_id` lee ese segmento como COLECCION y se lo pasa a
 # `rbac.authorize(collection_id=...)`, asi que un proyecto personal montado ahi
 # daria URLs que se ven legales y 403 sistematico. Ver el docstring del router.
-# Crear esta gateado con `require_scope("crear_proyectos")`; el resto de las
-# rutas van sin permiso nombrado y su frontera es RLS por `owner_user_id`.
+# Crear lo puede el Admin o quien tenga `crear_proyectos` (`require_scope()` mas
+# el predicado local `_can_create_personal_project`); el resto de las rutas van
+# sin permiso nombrado y su frontera es RLS por `owner_user_id`.
 app.include_router(
     personal_projects.router,
     tags=["personal-projects"],

@@ -14,16 +14,26 @@ registered two more DELETE routes.
 
 The property that survives is not the mechanism but the RADIUS. Every route
 whose HTTP method set includes ``DELETE`` MUST bound the set of rows it can
-reach by at least one of two mechanisms, and MUST declare which one:
+reach by at least one of three mechanisms, and MUST declare which one:
 
 * **Capability** -- the authorization dependency demands a named
-  ``permission_key`` or the Admin subject; or
+  ``permission_key`` or the Admin subject;
 * **Ownership under RLS** -- a ``FORCE ROW LEVEL SECURITY`` policy bounds every
   row the route can reach to the caller's ``owner_user_id``, so the maximum
-  radius is *what is already yours*.
+  radius is *what is already yours*; or
+* **Self-row** -- a CLOSED exception, not a general third way: the route
+  mutates ONLY the caller's own row, selected by the authenticated
+  ``claims.sub`` and never by an identifier from the path, query or body. It
+  carries no authorization factory, so it is admitted only for the routes of
+  ``SELF_ROW_ALLOWLIST`` (today exactly ``DELETE /auth/session``), only without
+  path parameters, only depending on ``get_current_claims``, and only naming
+  the integration test that proves other users' rows stay untouched. It exists
+  because ``rls-ownership`` would be a FALSE declaration for the logout: the
+  ``users`` policy isolates by ``org_id`` only, so RLS does not separate the
+  caller from a colleague of the same organization -- the ``WHERE`` does.
 
-A destructive route with NEITHER is the offender this guard exists to stop:
-whoever reaches the route could destroy ANY row, not only their own.
+A destructive route with NONE of the three is the offender this guard exists to
+stop: whoever reaches the route could destroy ANY row, not only their own.
 
 DESTROYING IS NOT UN-GROUPING
 ------------------------------
@@ -67,10 +77,21 @@ therefore pinned by a FIXTURE app carrying a deliberately wrong route:
 positive control that keeps the offender function from simply flagging
 everyone). Same shape as ``test_alembic_single_head.py``'s
 ``resolve_alembic_heads`` / ``_TWO_HEADS_FIXTURE`` pair.
+
+The self-row exception is pinned the same way, one self-test per rule, each
+breaking exactly ONE of them (allowlist, path parameter, claims dependency,
+verifying test) plus the positive control
+``test_a_declared_self_row_route_is_not_an_offender`` and
+``test_no_authorization_decision_stays_an_offense_for_every_non_self_row_route``,
+which keeps the exemption for ``None`` from leaking to other mechanisms. The
+self-row cross-user property itself is proven by the integration test the
+inventory row names; this guard checks only, and TEXTUALLY, that it exists.
 """
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any, NamedTuple
 
 from fastapi import Depends, FastAPI
@@ -90,9 +111,11 @@ NO_CAPABILITY = "<none>"
 #: ``RbacService.authorize_admin_subject``).
 ADMIN_SUBJECT = "<admin-subject>"
 
-#: The two containment mechanisms the requirement admits.
+#: The three containment mechanisms the requirement admits. The third one is a
+#: CLOSED exception, admitted only for the routes of ``SELF_ROW_ALLOWLIST``.
 CAPABILITY = "capability"
 RLS_OWNERSHIP = "rls-ownership"
+SELF_ROW = "self-row"
 
 
 class Containment(NamedTuple):
@@ -101,6 +124,11 @@ class Containment(NamedTuple):
     mechanism: str
     destroys_rows: bool
     why: str
+    #: ``(file relative to apps/backend, test function name)`` of the
+    #: integration test proving that rows of OTHER users stay untouched.
+    #: MANDATORY for ``SELF_ROW``: it is the only proof of the radius that the
+    #: route side cannot show. Unused by the other two mechanisms.
+    verified_by: tuple[str, str] | None = None
 
 
 #: NORMATIVE INVENTORY. It is CLOSED: a registered DELETE route missing from
@@ -180,7 +208,35 @@ DESTRUCTIVE_ROUTE_INVENTORY: dict[tuple[str, str], Containment] = {
             "Demands the named permission crear_editar_subareas"
         ),
     ),
+    ("DELETE", "/auth/session"): Containment(
+        mechanism=SELF_ROW,
+        destroys_rows=False,
+        why=(
+            "the logout: raises tokens_valid_from of ONE row, the caller's, selected by "
+            "WHERE id = claims.sub -- never by an identifier from the path, query or body (the "
+            "route has none). Deletes no row; the radius is the caller's own sessions. NOT "
+            "rls-ownership: the users policy isolates by org_id only, so RLS does NOT separate "
+            "the caller from a colleague of the same organization -- the WHERE does, and the "
+            "integration test named here pins it"
+        ),
+        verified_by=(
+            "tests/integration/test_auth_session_revocation.py",
+            "test_delete_auth_session_touches_only_the_callers_row",
+        ),
+    ),
 }
+
+#: The CLOSED list of routes allowed to declare ``SELF_ROW``. It is a second
+#: lock on purpose: declaring ``SELF_ROW`` in the inventory is not enough, the
+#: route must ALSO be named here -- so widening the exception is a visible,
+#: reviewable decision in this list and never a side effect of one inventory
+#: row. ``SELF_ROW`` admits a route with NO authorization decision, which is
+#: exactly the offender every other route is held to; the list keeps that
+#: admission from spreading.
+SELF_ROW_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({("DELETE", "/auth/session")})
+
+#: ``apps/backend``, the root ``Containment.verified_by`` paths are relative to.
+_BACKEND_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _walk(dependant: Any) -> Any:
@@ -250,6 +306,105 @@ def destructive_routes_with_demand(app: FastAPI) -> list[tuple[str, str, str | N
     ]
 
 
+def _depends_on_current_claims(route: APIRoute) -> bool:
+    """Does ``get_current_claims`` appear anywhere in the route's dependency tree?
+
+    Walked with ``_walk``, the same way the demand is read, and compared by
+    IDENTITY with the real dependency: a lookalike name is not the
+    authenticated claims.
+    """
+    from mobeats_kb.api.middleware.auth import get_current_claims
+
+    return any(getattr(dep, "call", None) is get_current_claims for dep in _walk(route.dependant))
+
+
+def _verifying_test_problems(verified_by: tuple[str, str] | None, backend_root: Path) -> list[str]:
+    """Rule 4 of ``SELF_ROW``. TEXTUAL on purpose: it checks that the file
+    exists under ``tests/integration/`` and contains ``def <name>(`` (or
+    ``async def``). It neither imports nor runs the test -- whether that test is
+    green is the integration suite's job.
+    """
+    if verified_by is None:
+        return [
+            "names no integration test proving that rows of other users stay untouched "
+            "(Containment.verified_by is None)"
+        ]
+    relative, name = verified_by
+    if not relative.startswith("tests/integration/"):
+        return [
+            f"names {relative}::{name}, which is not an integration test: only a test against "
+            f"a real database can prove that rows of other users stay untouched"
+        ]
+    file = backend_root / relative
+    if not file.is_file():
+        return [f"names the integration test file {relative}, which does not exist"]
+    pattern = rf"^\s*(?:async\s+)?def\s+{re.escape(name)}\("
+    if re.search(pattern, file.read_text(encoding="utf-8"), re.MULTILINE) is None:
+        return [f"names the integration test {name}, which is not defined in {relative}"]
+    return []
+
+
+def self_row_violations(
+    method: str,
+    path: str,
+    *,
+    declared: Containment,
+    depends_on_current_claims: bool,
+    allowlist: frozenset[tuple[str, str]] = SELF_ROW_ALLOWLIST,
+    backend_root: Path = _BACKEND_ROOT,
+) -> list[str]:
+    """Every reason a route declaring ``SELF_ROW`` does not deserve it.
+
+    PURE in the inputs that matter -- the route side arrives already read as
+    ``path`` and ``depends_on_current_claims`` -- so the self-tests can feed it
+    one broken rule at a time. The only I/O is rule 4's text read. Returns
+    ``[]`` for a row that declares any other mechanism.
+    """
+    if declared.mechanism != SELF_ROW:
+        return []
+    problems: list[str] = []
+    if (method, path) not in allowlist:
+        problems.append(
+            "declares self-row but is not in the closed SELF_ROW_ALLOWLIST: the exception is "
+            "admitted only for the routes named there"
+        )
+    if "{" in path:
+        problems.append(
+            "declares self-row but has a path parameter: a self-row route selects the row by "
+            "claims.sub, never by an identifier the caller sends"
+        )
+    if not depends_on_current_claims:
+        problems.append(
+            "declares self-row but does not depend on get_current_claims: without the "
+            "authenticated claims there is no claims.sub to select the caller's row by"
+        )
+    problems.extend(_verifying_test_problems(declared.verified_by, backend_root))
+    return problems
+
+
+def find_self_row_violations(
+    app: FastAPI,
+    inventory: dict[tuple[str, str], Containment] = DESTRUCTIVE_ROUTE_INVENTORY,
+) -> list[tuple[str, str, str]]:
+    """``(method, path, problem)`` for every registered DELETE route whose
+    inventory row declares ``SELF_ROW`` without meeting all four rules."""
+    violations: list[tuple[str, str, str]] = []
+    for route in app.routes:
+        if not (isinstance(route, APIRoute) and "DELETE" in route.methods):
+            continue
+        declared = inventory.get(("DELETE", route.path))
+        if declared is None:
+            continue
+        for problem in self_row_violations(
+            "DELETE",
+            route.path,
+            declared=declared,
+            depends_on_current_claims=_depends_on_current_claims(route),
+        ):
+            violations.append(("DELETE", route.path, problem))
+    return violations
+
+
 def _demand_matches(mechanism: str, demand: str | None) -> bool:
     """Does the demand actually read off the route match the DECLARED mechanism?
 
@@ -257,18 +412,31 @@ def _demand_matches(mechanism: str, demand: str | None) -> bool:
     ``rls-ownership`` means the route authorizes but demands NO capability --
     which is also how the D4 regression stays guarded: the day the conversation
     delete starts demanding one, this returns ``False``.
+    ``self-row`` means the route carries NO authorization factory at all
+    (``None``): the day it gains one, it is no longer the exception and MUST be
+    re-declared. Any other string is not a mechanism of the requirement and
+    never matches -- the vocabulary is closed too.
     """
     if mechanism == CAPABILITY:
         return demand not in (None, NO_CAPABILITY)
-    return demand == NO_CAPABILITY
+    if mechanism == RLS_OWNERSHIP:
+        return demand == NO_CAPABILITY
+    if mechanism == SELF_ROW:
+        return demand is None
+    return False
 
 
 def find_destructive_route_offenders(
     app: FastAPI,
+    inventory: dict[tuple[str, str], Containment] = DESTRUCTIVE_ROUTE_INVENTORY,
 ) -> list[tuple[str, str, str | None]]:
     """Every destructive route whose AUTHORIZATION is an offense: it carries no
-    authorization decision at all (``None``), or it contradicts the containment
-    mechanism its inventory row declares.
+    authorization decision at all (``None``) without declaring ``SELF_ROW``, or
+    it contradicts the containment mechanism its inventory row declares.
+
+    ``SELF_ROW`` lifts the ``None`` offense and NOTHING else: whether the route
+    deserves the mechanism is ``find_self_row_violations``' job, so a route that
+    merely declares it is still red there.
 
     A route absent from the inventory is NOT reported here -- that is a separate
     offense with its own function, so that "nobody declared this route" and
@@ -276,10 +444,11 @@ def find_destructive_route_offenders(
     """
     offenders: list[tuple[str, str, str | None]] = []
     for method, path, demand in destructive_routes_with_demand(app):
-        if demand is None:
+        declared = inventory.get((method, path))
+        is_self_row = declared is not None and declared.mechanism == SELF_ROW
+        if demand is None and not is_self_row:
             offenders.append((method, path, demand))
             continue
-        declared = DESTRUCTIVE_ROUTE_INVENTORY.get((method, path))
         if declared is not None and not _demand_matches(declared.mechanism, demand):
             offenders.append((method, path, demand))
     return offenders
@@ -307,9 +476,16 @@ def assert_every_destructive_route_declares_its_containment(app: FastAPI) -> Non
     """
     offenders = find_destructive_route_offenders(app)
     undeclared = find_undeclared_destructive_routes(app)
-    if not offenders and not undeclared:
+    self_row = find_self_row_violations(app)
+    if not offenders and not undeclared and not self_row:
         return
     problems: list[str] = []
+    if self_row:
+        problems.append(
+            "routes declaring self-row -- the CLOSED exception for a route that touches only "
+            "the caller's own row -- without meeting its rules: "
+            + ", ".join(f"{method} {path} ({problem})" for method, path, problem in self_row)
+        )
     if offenders:
         problems.append(
             "routes whose authorization does not bound their destruction radius as declared "
@@ -326,8 +502,9 @@ def assert_every_destructive_route_declares_its_containment(app: FastAPI) -> Non
         )
     raise AssertionError(
         "every route whose HTTP method includes DELETE MUST bound its destruction radius by a "
-        "capability (a named permission_key or the Admin subject) or by ownership under FORCE "
-        "RLS, and MUST declare which. Violations found -- " + "; ".join(problems)
+        "capability (a named permission_key or the Admin subject), by ownership under FORCE "
+        "RLS, or -- only for the routes of SELF_ROW_ALLOWLIST -- by touching nothing but the "
+        "caller's own row, and MUST declare which. Violations found -- " + "; ".join(problems)
     )
 
 
@@ -362,8 +539,21 @@ def test_every_destructive_route_declares_its_containment() -> None:
         f"declared={sorted(DESTRUCTIVE_ROUTE_INVENTORY)!r}"
     )
 
-    assert None not in {demand for _m, _p, demand in routes}, (
-        f"no destructive route may report 'no authorization decision'; found {routes!r}"
+    # Same closure for the exception: every allowlisted route is declared
+    # self-row in the inventory, so the allowlist cannot keep a stale entry
+    # that would silently pre-approve a future route with that path.
+    declared_self_row = {
+        key for key, row in DESTRUCTIVE_ROUTE_INVENTORY.items() if row.mechanism == SELF_ROW
+    }
+    assert declared_self_row == set(SELF_ROW_ALLOWLIST), (
+        f"SELF_ROW_ALLOWLIST and the inventory rows declaring self-row MUST be the same set; "
+        f"allowlist={sorted(SELF_ROW_ALLOWLIST)!r} declared={sorted(declared_self_row)!r}"
+    )
+
+    unguarded = {(m, p) for m, p, demand in routes if demand is None}
+    assert unguarded <= declared_self_row, (
+        f"no destructive route may report 'no authorization decision' unless it is the closed "
+        f"self-row exception; found {sorted(unguarded - declared_self_row)!r}"
     )
 
 
@@ -565,3 +755,199 @@ def test_a_destructive_route_demanding_a_capability_is_not_an_offender() -> None
         "a destructive route that demands a capability MUST NOT be reported as an "
         "offender -- otherwise the guard cries wolf and gets disabled"
     )
+
+
+# ---------------------------------------------------------------------------
+# SELF_ROW: the closed third mechanism. One self-test per rule, plus the
+# positive control, each feeding the pure helper (or a fixture app) a
+# deliberately wrong case and asserting it is red for THAT reason alone.
+# ---------------------------------------------------------------------------
+
+#: The verifying test of the real ``/auth/session`` row, reused by the
+#: synthetic cases so that each of them breaks exactly ONE rule.
+_REAL_CROSS_USER_TEST = (
+    "tests/integration/test_auth_session_revocation.py",
+    "test_delete_auth_session_touches_only_the_callers_row",
+)
+
+
+def _self_row(verified_by: tuple[str, str] | None = _REAL_CROSS_USER_TEST) -> Containment:
+    return Containment(
+        mechanism=SELF_ROW, destroys_rows=False, why="fixture", verified_by=verified_by
+    )
+
+
+def test_a_self_row_route_outside_the_closed_allowlist_fails_the_guard() -> None:
+    """spec Scenario: una ruta que declara self-row fuera de la lista cerrada hace fallar el guard.
+
+    Rule 1. Every OTHER condition holds -- no path parameter, the claims
+    dependency, a real verifying test -- so the only thing wrong is that nobody
+    added the route to ``SELF_ROW_ALLOWLIST``. Declaring the mechanism in the
+    inventory MUST NOT be enough to obtain it.
+    """
+    problems = self_row_violations(
+        "DELETE", "/fixture/self", declared=_self_row(), depends_on_current_claims=True
+    )
+
+    assert len(problems) == 1 and "SELF_ROW_ALLOWLIST" in problems[0], (
+        f"a route declaring self-row outside the closed allowlist MUST be red for that reason "
+        f"alone; got {problems!r}"
+    )
+
+
+def test_a_self_row_route_with_a_path_parameter_fails_the_guard() -> None:
+    """spec Scenario: una ruta self-row con parámetro de path hace fallar el guard.
+
+    Rule 2. The route IS allowlisted (a synthetic allowlist that names it), so
+    the only offense is the ``{user_id}``: a path identifier is precisely how a
+    route stops selecting the caller's row by ``claims.sub`` and starts
+    selecting whatever row the caller names.
+    """
+    path = "/auth/session/{user_id}"
+    problems = self_row_violations(
+        "DELETE",
+        path,
+        declared=_self_row(),
+        depends_on_current_claims=True,
+        allowlist=frozenset({("DELETE", path)}),
+    )
+
+    assert len(problems) == 1 and "path parameter" in problems[0], (
+        f"a self-row route with a path parameter MUST be red for that reason alone; "
+        f"got {problems!r}"
+    )
+
+
+def test_a_self_row_route_without_the_authenticated_claims_dependency_fails_the_guard() -> None:
+    """spec Scenario: una ruta self-row sin la dependencia de claims autenticados hace fallar el guard.
+
+    Rule 3, read off the REAL dependant tree of a fixture route -- not passed in
+    as a boolean -- because the tree inspection is the part that can be wrong.
+    The same path with ``get_current_claims`` is the control: without it, a
+    detector that always answered "missing" would pass this test too.
+    """
+    from mobeats_kb.api.middleware.auth import get_current_claims
+
+    inventory = {("DELETE", "/auth/session"): _self_row()}
+
+    without_claims = FastAPI()
+
+    @without_claims.delete("/auth/session")
+    async def _no_claims() -> dict[str, str]:
+        return {"ok": "true"}  # never invoked -- only the route is inspected
+
+    with_claims = FastAPI()
+
+    @with_claims.delete("/auth/session")
+    async def _with_claims(claims: Any = Depends(get_current_claims)) -> dict[str, str]:
+        return {"ok": "true"}
+
+    violations = find_self_row_violations(without_claims, inventory)
+    assert len(violations) == 1, f"expected exactly one violation; got {violations!r}"
+    method, path, problem = violations[0]
+    assert (method, path) == ("DELETE", "/auth/session")
+    assert "get_current_claims" in problem, (
+        f"a self-row route that does not depend on the authenticated claims MUST be red for "
+        f"that reason: without them there is no claims.sub to select the row by; got {problem!r}"
+    )
+
+    assert find_self_row_violations(with_claims, inventory) == [], (
+        "control: the same route WITH get_current_claims MUST be clean, or the detector is "
+        "flagging every route regardless of its dependencies"
+    )
+
+
+def test_a_self_row_route_without_a_real_cross_user_test_fails_the_guard() -> None:
+    """spec Scenario: una ruta self-row sin un test de integración real de filas ajenas hace fallar el guard.
+
+    Rule 4, in its four shapes: no test named at all, a test name that does not
+    exist in the named file, a file that does not exist, and a file outside
+    ``tests/integration/`` -- a unit test cannot prove anything about rows.
+    The check is TEXTUAL: it looks for ``def <name>(`` in the file, it neither
+    imports nor runs it. That the named test is green is the integration
+    suite's job, not this guard's.
+    """
+    allowlisted = frozenset({("DELETE", "/fixture/self")})
+    cases = {
+        "names no test": None,
+        "name absent from the file": (
+            "tests/integration/test_auth_session_revocation.py",
+            "test_this_name_does_not_exist_anywhere",
+        ),
+        "file absent": (
+            "tests/integration/test_this_file_does_not_exist.py",
+            "test_delete_auth_session_touches_only_the_callers_row",
+        ),
+        "not an integration test": (
+            "tests/unit/test_destructive_route_authorization.py",
+            "test_every_destructive_route_declares_its_containment",
+        ),
+    }
+    for label, verified_by in cases.items():
+        problems = self_row_violations(
+            "DELETE",
+            "/fixture/self",
+            declared=_self_row(verified_by),
+            depends_on_current_claims=True,
+            allowlist=allowlisted,
+        )
+        assert len(problems) == 1 and "integration test" in problems[0], (
+            f"[{label}] a self-row row whose cross-user integration test is not real MUST be "
+            f"red for that reason alone; got {problems!r}"
+        )
+
+
+def test_a_declared_self_row_route_is_not_an_offender() -> None:
+    """spec Scenario: la ruta self-row declarada y en la lista cerrada no es ofensa.
+
+    Positive control: without it the four tests above would also pass against
+    a guard that rejects EVERY self-row route, which would leave the real
+    ``DELETE /auth/session`` permanently red. Also pins that its ``None``
+    demand is admitted because the row declares ``SELF_ROW``.
+    """
+    from mobeats_kb.api.middleware.auth import get_current_claims
+
+    assert (
+        self_row_violations(
+            "DELETE", "/auth/session", declared=_self_row(), depends_on_current_claims=True
+        )
+        == []
+    ), "the real allowlisted shape MUST produce no self-row violation"
+
+    fixture_app = FastAPI()
+
+    @fixture_app.delete("/auth/session")
+    async def _logout(claims: Any = Depends(get_current_claims)) -> dict[str, str]:
+        return {"ok": "true"}
+
+    inventory = {("DELETE", "/auth/session"): _self_row()}
+    assert find_self_row_violations(fixture_app, inventory) == []
+    assert find_destructive_route_offenders(fixture_app, inventory) == [], (
+        "a self-row route reads demand=None BY DESIGN; declared and allowlisted, it MUST NOT be "
+        "reported as an authorization offender"
+    )
+
+
+def test_no_authorization_decision_stays_an_offense_for_every_non_self_row_route() -> None:
+    """spec Scenario: ninguna decisión de autorización sigue siendo ofensa fuera de self-row.
+
+    The self-row exemption for ``None`` MUST NOT leak: the SAME unguarded route,
+    declared ``rls-ownership`` instead, is an offender -- ``rls-ownership``
+    means "authorizes, demanding no capability", never "does not authorize".
+    """
+    from mobeats_kb.api.middleware.auth import get_current_claims
+
+    fixture_app = FastAPI()
+
+    @fixture_app.delete("/auth/session")
+    async def _logout(claims: Any = Depends(get_current_claims)) -> dict[str, str]:
+        return {"ok": "true"}
+
+    inventory = {
+        ("DELETE", "/auth/session"): Containment(
+            mechanism=RLS_OWNERSHIP, destroys_rows=False, why="fixture"
+        )
+    }
+    assert find_destructive_route_offenders(fixture_app, inventory) == [
+        ("DELETE", "/auth/session", None)
+    ], "demand=None declared as anything but self-row MUST stay an authorization offender"

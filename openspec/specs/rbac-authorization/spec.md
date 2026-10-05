@@ -11,6 +11,14 @@
 > **Modificado por `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07). **Modifico 2**: `verificacion-de-membresia-al-proyecto`, `forbidden-error-bien-definido`. **Agrego 2**: `autorizacion-por-sujeto-y-permiso-nombrado`, `cobertura-de-la-resolucion-de-permisos`. **Removio 2** (con Reason y Migration en el delta): `matriz-de-permisos-rol-accion`, `cobertura-de-matriz-completa`.
 > Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/rbac-authorization/spec.md`. Evidencia completa,
 > alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
+>
+> **Modificado por `sesion-multipestana-y-proyectos-admin`** (carril Grande, archivado el 2026-10-05). **Modifico 1**: `autorizacion-por-sujeto-y-permiso-nombrado`.
+> Delta de origen: `openspec/changes/archive/2026-10-05-sesion-multipestana-y-proyectos-admin/specs/rbac-authorization/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-05-sesion-multipestana-y-proyectos-admin/reviews/ledger.md`, no es un receipt) y deudas declaradas en `sdd/sesion-multipestana-y-proyectos-admin/archive-report` (Engram).
+> **Restaurado al archivar:** el delta copió el bloque MODIFIED sin el escenario `la resolución no hace I/O`
+> (`test_permission_resolution_is_pure_without_io`, test EXISTENTE) y sin declararlo como retiro: su preámbulo
+> solo agrega una excepción y deja la función intacta. Se conserva el escenario verbatim de la base. Se
+> quitó la marca "a crear" del verificador nuevo (el test existe).
 
 | Campo | Valor |
 |-------|-------|
@@ -125,6 +133,29 @@ de plataforma o uno de los 6 de administración. La función MUST cumplir:
    "configurar roles y permisos de cualquier área" a un Nivel es una escalada de privilegios).
 4. **Lógica pura**: la resolución MUST NOT hacer I/O; recibe los grants ya cargados y decide.
 
+**Excepción cerrada, fuera de la función.** Los puntos 1 y 3 rigen la función, y
+`is_permission_granted` MUST seguir devolviendo `false` para el Admin sobre toda clave de plataforma.
+Un **punto de decisión** (una ruta, o un campo de su respuesta) MAY combinar con OR la condición
+"el sujeto es Admin" con **un** permiso de plataforma nombrado, y solo si se cumplen las tres
+condiciones siguientes:
+
+1. El punto figura en la lista de abajo.
+2. El spec que gobierna ese punto nombra la excepción.
+3. El predicado es local a ese punto y MUST NOT moverse a `is_permission_granted`, a
+   `resolve_platform_permissions` ni a ninguna función compartida.
+
+Agregar un punto nuevo MUST hacerse editando esta lista. Copiar el predicado sin editarla es un
+defecto.
+
+| Punto de decisión | Predicado | Spec que nombra la excepción |
+|---|---|---|
+| `POST /personal-projects` | `_can_create_personal_project`: `is_admin or crear_proyectos` | `personal-projects §crear-proyecto-nace-personal-y-esta-gateado-por-permiso` |
+| Campo `usage` del detalle de conversación (`conversations.py::_can_view_usage`) | `is_admin or ver_consumo` | Ninguno más que esta lista (ver el hallazgo de arriba) |
+
+(Previously: el requirement prohibía todo atajo por condición de administrador sin distinguir la
+función de un punto de decisión. `_can_view_usage` ya existía en el código sin que ningún spec lo
+nombrara.)
+
 #### Scenario: sin fila de concesión, el permiso está denegado
 
 - **GIVEN** un sujeto sin ninguna concesión para el permiso `compartir_conversaciones`
@@ -145,7 +176,7 @@ de plataforma o uno de los 6 de administración. La función MUST cumplir:
 
 - **GIVEN** el sujeto Admin con los 6 permisos de administración en `true`
 - **WHEN** se evalúa un permiso de plataforma de Miembro sobre ese sujeto
-- **THEN** el resultado es `false` (los ejes son disjuntos, §6.5.6 resolución 2)
+- **THEN** el resultado es `false` (los ejes son disjuntos, §6.5.6 resolución 2), también para `crear_proyectos` y `ver_consumo`
 - _Verificación pytest:_ `test_admin_subject_does_not_hold_member_platform_permissions`
 
 #### Scenario: el Admin tiene los 6 permisos de administración por default
@@ -161,6 +192,20 @@ de plataforma o uno de los 6 de administración. La función MUST cumplir:
 - **WHEN** se la invoca con los grants pasados como argumento y sin conexión a base
 - **THEN** decide sin abrir conexión ni ejecutar ninguna query
 - _Verificación pytest:_ `test_permission_resolution_is_pure_without_io`
+
+#### Scenario: excepción enumerada — el Admin crea un proyecto personal
+
+- **GIVEN** un sujeto `is_admin=True` sin claves de plataforma
+- **WHEN** hace `POST /personal-projects` con un nombre
+- **THEN** 201, aunque `is_permission_granted("crear_proyectos")` siga en `false` para él
+- _Verificación pytest:_ `test_an_admin_subject_without_platform_keys_can_create_one` (`tests/integration/test_personal_projects_endpoints.py`)
+
+#### Scenario: excepción enumerada — el Admin ve el consumo de una conversación
+
+- **GIVEN** un sujeto Admin sin `ver_consumo` (no puede tenerlo)
+- **WHEN** consulta el detalle de una conversación
+- **THEN** la respuesta trae los campos de `usage`
+- _Verificación pytest:_ `test_usage_fields_present_for_admin_even_without_the_permission` — test EXISTENTE (`tests/unit/test_conversations_endpoint.py:1054`), sin cambios
 
 ### Requirement: cobertura-de-la-resolucion-de-permisos
 

@@ -28,6 +28,9 @@
  * The toast and the `onClose()` navigation both live in the per-call callback
  * for that reason; only `invalidateQueries` lives in the hook.
  *
+ * `canCreate` comes from `useCanCreatePersonalProject()` and only picks the
+ * menu's empty-state copy: a user without it is never invited to create.
+ *
  * `.status` is read off the rejected error via a STRUCTURAL cast, never by
  * importing `ApiError` — `components/` MUST NOT import `lib/api/client.ts`,
  * including type-only imports.
@@ -40,6 +43,7 @@
 import { useEffect, useRef, useState } from "react";
 import { usePersonalProjects } from "@/lib/api/usePersonalProjects";
 import { useAssignConversationToProject } from "@/lib/api/useAssignConversationToProject";
+import { useCanCreatePersonalProject } from "@/lib/auth/canCreatePersonalProject";
 import { toastStore } from "@/stores/toastStore";
 import { ConversationProjectPickerMenu } from "@/components/molecules/ConversationProjectPickerMenu";
 
@@ -59,6 +63,7 @@ export function ConversationProjectPickerFlow({
 }: ConversationProjectPickerFlowProps) {
   const projectsQuery = usePersonalProjects();
   const assignMutation = useAssignConversationToProject();
+  const canCreate = useCanCreatePersonalProject();
   const [pendingProjectId, setPendingProjectId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -123,6 +128,7 @@ export function ConversationProjectPickerFlow({
         conversationTitle={conversationTitle}
         projects={projectsQuery.data ?? []}
         isLoadingProjects={projectsQuery.isLoading}
+        canCreate={canCreate}
         pendingProjectId={pendingProjectId}
         error={error}
         onSelect={handleSelect}

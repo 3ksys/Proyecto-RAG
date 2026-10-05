@@ -415,13 +415,21 @@ def test_admin_subject_does_not_hold_member_platform_permissions() -> None:
     que la guarda se pruebe y no la satisfaga un accidente de los datos. Si
     manana un Admin gana un Nivel, o si alguien siembra la fila a mano, esta
     propiedad tiene que seguir en pie.
+
+    Las dos claves nombradas son las dos que tienen una EXCEPCION local para el
+    Admin (``rbac-authorization §autorizacion-por-sujeto-y-permiso-nombrado``):
+    ``crear_proyectos`` en ``POST /personal-projects`` y ``ver_consumo`` en el
+    campo ``usage``. Que el Admin pase esos dos puntos de decision MUST salir de
+    sus predicados locales, nunca de esta funcion; si alguien mueve la excepcion
+    aca, este test es el que se pone rojo.
     """
-    assert not is_permission_granted(
-        permission="crear_proyectos",
-        platform_permissions=PLATFORM_PERMISSION_KEYS,
-        admin_permissions=ADMIN_PERMISSION_KEYS,
-        is_admin=True,
-    )
+    for permission in ("crear_proyectos", "ver_consumo"):
+        assert not is_permission_granted(
+            permission=permission,
+            platform_permissions=PLATFORM_PERMISSION_KEYS,
+            admin_permissions=ADMIN_PERMISSION_KEYS,
+            is_admin=True,
+        ), f"el Admin MUST NOT obtener {permission} por serlo"
 
 
 def test_admin_permission_cannot_be_granted_to_a_level() -> None:

@@ -56,6 +56,13 @@
 > **Modificado por `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07). **Modifico 3**: `jwt-decodificado-a-claims`, `copy-de-login-refleja-google-y-el-modelo-de-acceso-post-s1`, `tipos-ts-espejan-contrato-backend-frozen`. **Agrego 2**: `use-can-consulta-permisos-nombrados-resueltos-por-el-backend`, `el-gate-de-acceso-del-frontend-define-acceso-por-tipo-de-sujeto`. **Removio 1** (con Reason y Migration en el delta): `use-can-mapea-rol-a-permisos-espejando-el-backend`.
 > Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/frontend-auth/spec.md`. Evidencia completa,
 > alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
+>
+> **Modificado por `sesion-multipestana-y-proyectos-admin`** (carril Grande, archivado el 2026-10-05). **Modifico 4**: `token-en-memoria-nunca-localStorage`, `logout-limpia-token-y-revoca-sesion`, `auth-guard-redirige-no-autenticados`, `use-can-consulta-permisos-nombrados-resueltos-por-el-backend`. **Agrego 1**: `la-sesion-se-entrega-entre-pestanas-del-mismo-origen`.
+> Delta de origen: `openspec/changes/archive/2026-10-05-sesion-multipestana-y-proyectos-admin/specs/frontend-auth/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-05-sesion-multipestana-y-proyectos-admin/reviews/ledger.md`, no es un receipt) y deudas declaradas en `sdd/sesion-multipestana-y-proyectos-admin/archive-report` (Engram).
+> Ajustes de archivado: se quitó la marca "a crear" de los verificadores fusionados (los tests existen);
+> la cita por número de línea del escenario de rehidratación hacia `authStore.test.ts` había derivado 103 líneas
+> y pasa a citar por nombre; la fila 6 del mapa de procedencia, que decía que no había revocación server-side, se refrescó.
 
 ---
 
@@ -69,7 +76,8 @@
 | `frontend-claims-shape-guard` | 4.º | validación de FORMA de `project_ids` | 1 `MODIFIED` |
 | `google-idp-and-backend-session` | 5.º | design D6, D7, **D8**; el flip de IdP a Google | 2 `ADDED`, 2 `MODIFIED` (renombres), **1 `REMOVED`** |
 | `identity-authz-and-areas` | 6.º | design D3, D4; §5 (retiro de la blacklist de `jti`) | 1 `ADDED`, 3 `MODIFIED` |
-| | | **Total** | **12 requirements, 40 scenarios** |
+| `sesion-multipestana-y-proyectos-admin` | posterior | design D1, D2, D3.b, D4 (handoff entre pestañas, logout que revoca en el servidor) | 1 `ADDED`, 4 `MODIFIED` |
+| | | **Total** | **15 requirements, 70 scenarios** — recontado sobre el cuerpo al archivar `sesion-multipestana-y-proyectos-admin` (2026-10-05; antes de ese merge eran 14 y 56, no 12 y 40: la tabla no tiene filas para `areas-niveles-proyectos-mvp1` ni `asignar-rol-administrador`) |
 
 ### Mapa requirement → origen
 
@@ -84,17 +92,18 @@
 |---|---|---|---|
 | 1 | `oidc-login-redirecta-al-idp` | `openspec/changes/bloque-6-frontend/specs/frontend-auth/spec.md:49` → `MODIFIED` por `openspec/changes/archive/google-idp-and-backend-session/specs/frontend-auth/spec.md` | **renombrado y reescrito** (era `oidc-login-redirecta-a-keycloak`): el intercambio de código se mudó al backend y el frontend genera PKCE él mismo. NO intacto |
 | 2 | `auth-callback-cambia-el-code-por-la-sesion-del-backend` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:79` → `MODIFIED` por `openspec/changes/figma-shell-home-migration/specs/frontend-auth/spec.md:10` → `MODIFIED` por `.../archive/google-idp-and-backend-session/specs/frontend-auth/spec.md` | **renombrado y reescrito** (era `auth-callback-intercambia-code-por-token`): el intercambio se mudó al backend (`POST /auth/session`) y el `id_token` del IdP ya no vuelve al browser. El redirect `/chat` → `/` de `figma-shell-home-migration` se conserva. NO intacto |
-| 3 | `token-en-memoria-nunca-localStorage` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:118` | nombre intacto; **cuerpo reconciliado 2026-09-02**: la rama `silentRenew()` ante un token expirado se reemplazó por `clear()` (ver fila 5) |
+| 3 | `token-en-memoria-nunca-localStorage` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:118` | nombre intacto; **cuerpo reconciliado 2026-09-02**: la rama `silentRenew()` ante un token expirado se reemplazó por `clear()` (ver fila 5). **MODIFIED** por `.../archive/2026-10-05-sesion-multipestana-y-proyectos-admin/specs/frontend-auth/spec.md`: el token adoptado por handoff entra solo por `setSession`, y la cita `authStore.ts:207-214` pasó a símbolo |
 | 4 | `jwt-decodificado-a-claims` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:163` → `MODIFIED` por `openspec/changes/frontend-claims-shape-guard/specs/frontend-auth/spec.md:12` → `MODIFIED` por `.../archive/identity-authz-and-areas/specs/frontend-auth/spec.md` | **reescrito**: `org_id`/`project_ids`/`roles` ya NO se derivan del JWT — vienen de `GET /me`, porque el token de sesión del backend solo lleva `iss/aud/sub/jti/iat/exp` (`apps/backend/src/mobeats_kb/infrastructure/adapters/auth/session_token_adapter.py:107-114`). La validación de FORMA de `project_ids` que aportó `frontend-claims-shape-guard` quedó absorbida. NO intacto |
 | 5 | ~~`silent-renew-antes-del-vencimiento`~~ | `.../bloque-6-frontend/specs/frontend-auth/spec.md:195` → `REMOVED` por `openspec/changes/archive/google-idp-and-backend-session/specs/frontend-auth/spec.md:144` | **RETIRADO.** El mapa decía "intacto" y era falso: el requirement no está en el cuerpo de esta spec desde `google-idp-and-backend-session`, y su retiro no tenía registro acá. Registro agregado en [RETIRADO](#retirado-silent-renew-antes-del-vencimiento). Reemplazado por el requirement 13 |
-| 6 | `logout-limpia-token-y-revoca-sesion` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:229` → `MODIFIED` por `.../archive/identity-authz-and-areas/specs/frontend-auth/spec.md` | **reescrito**: ya NO hay revocación server-side — `POST /auth/logout` fue retirado (tombstone en `apps/backend/src/mobeats_kb/api/main.py:181-184`) y el `signoutRedirect()` del IdP quedó gateado al perfil Keycloak local. El nombre conserva "revoca-sesion" por estabilidad de la clave, pero el cuerpo dice lo contrario. NO intacto |
-| 7 | `auth-guard-redirige-no-autenticados` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:257` | intacto |
+| 6 | `logout-limpia-token-y-revoca-sesion` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:229` → `MODIFIED` por `.../archive/identity-authz-and-areas/specs/frontend-auth/spec.md` → `MODIFIED` por `.../archive/2026-10-05-sesion-multipestana-y-proyectos-admin/specs/frontend-auth/spec.md` | **reescrito dos veces.** `identity-authz-and-areas` retiró la revocación server-side (`POST /auth/logout` y la blacklist de `jti`, tombstone en `apps/backend/src/mobeats_kb/api/main.py`). `sesion-multipestana-y-proyectos-admin` (2026-10-05) la **reinstaló por otra ruta**: `logout()` inicia `DELETE /auth/session` con el token previo a `clear()` (`backend-session-tokens §delete-auth-session-revoca-las-sesiones-del-propio-llamante`), que sube `tokens_valid_from` del propio usuario, y avisa el logout a las otras pestañas. `POST /auth/logout` sigue retirado. El nombre "revoca-sesion" vuelve a describir el cuerpo. NO intacto |
+| 7 | `auth-guard-redirige-no-autenticados` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:257` → `MODIFIED` por `.../archive/2026-10-05-sesion-multipestana-y-proyectos-admin/specs/frontend-auth/spec.md` | **modificado**: la redirección se difiere y relee el estado al disparar, espera el handoff y no lleva `redirect=`. NO intacto |
 | 8 | `api-client-adjunta-bearer-y-maneja-errores-http` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:292` → `MODIFIED` por `openspec/changes/sources-debt-paydown/specs/frontend-auth/spec.md:12` | delta = autoridad sobre lo que cambió; contenido degradado restaurado desde la base. **Cuerpo reconciliado 2026-09-02**: la cláusula de 401 mandaba `silentRenew()` y contradecía al requirement 13 |
 | 9 | `use-can-mapea-rol-a-permisos-espejando-el-backend` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:345` | intacto |
 | 10 | `tipos-ts-espejan-contrato-backend-frozen` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:402` | intacto |
 | 11 | `copy-de-login-refleja-google-y-el-modelo-de-acceso-post-s1` | `ADDED` por `.../archive/google-idp-and-backend-session/specs/frontend-auth/spec.md:122` → `MODIFIED` por `.../archive/identity-authz-and-areas/specs/frontend-auth/spec.md` | agregado después de que se escribió este mapa; faltaba la fila |
 | 12 | `dev-auto-login-gateado-al-perfil-local` | `ADDED` por `.../archive/identity-authz-and-areas/specs/frontend-auth/spec.md` | ídem |
 | 13 | `un-401-termina-la-sesion-en-vez-de-intentar-recuperarla` | `ADDED` por `.../archive/google-idp-and-backend-session/specs/frontend-auth/spec.md` | ídem. Es el reemplazo declarado del requirement 5 |
+| 14 | `la-sesion-se-entrega-entre-pestanas-del-mismo-origen` | `ADDED` por `.../archive/2026-10-05-sesion-multipestana-y-proyectos-admin/specs/frontend-auth/spec.md` | nuevo. `use-can-consulta-permisos-nombrados-resueltos-por-el-backend`, que tampoco tiene fila en este mapa, recibió en el mismo cambio un bloque `MODIFIED` (aclaración del predicado de acción) |
 
 ### Metadatos heredados de `bloque-6-frontend`
 
@@ -326,22 +335,29 @@ ver el scenario de éxito.)**
    un reload de pagina).
 
 MUST NOT llamar `localStorage.setItem` en ninguna ruta de codigo de `authStore`, `oidc.ts`,
-ni `useAuth.ts`. `authStore.clear()` MUST eliminar el token del estado Zustand Y de
+`useAuth.ts` ni `sessionHandoff.ts`. `authStore.clear()` MUST eliminar el token del estado Zustand Y de
 `sessionStorage`. Al montar el `AuthProvider` (en `app/providers.tsx`), MUST rehidratar
 el store leyendo `sessionStorage` si existe un token previo, para sobrevivir reload
 sin forzar re-login; sin embargo, MUST validar la expiracion (`claims.exp`) antes de
 marcar `status: 'authed'` — si el token expiró, MUST llamar `authStore.clear()` y MUST NOT
 intentar renovación alguna.
 
+**El handoff entre pestañas no agrega almacenamiento.** Un token recibido de otra pestaña
+(`la-sesion-se-entrega-entre-pestanas-del-mismo-origen`) MUST entrar solo por `setSession`, y por lo
+tanto queda en la memoria y el `sessionStorage` **de la pestaña que lo adoptó**. `BroadcastChannel`
+no persiste nada. El `sessionStorage` sigue siendo por pestaña.
+
 La validación de `exp` MUST ocurrir en `setSession`, no solo en la rehidratación: tanto
-`handleCallback()` como la rehidratación eager pasan por ahí, así que un token con reloj
-desfasado, replayado o recién vencido no puede dejar la UI en `authed`
-(`apps/frontend/stores/authStore.ts:207-214` — un `exp` pasado llama `get().clear()` y
+`handleCallback()` como la rehidratación eager —y ahora la adopción por handoff— pasan por ahí, así
+que un token con reloj desfasado, replayado o recién vencido no puede dejar la UI en `authed`
+(`apps/frontend/stores/authStore.ts::setSession` — un `exp` pasado llama `get().clear()` y
 resuelve `{ ok: false, reason: 'expired' }`, sin ninguna llamada de renovación).
 
 **(Previamente esta cláusula decía "MUST llamar `silentRenew()` o limpiar". `silentRenew`
 está RETIRADO — ver [RETIRADO](#retirado-silent-renew-antes-del-vencimiento) — así que la
 única rama que queda es limpiar.)**
+(Previously: el token solo podía llegar por login o rehidratación, la prohibición de `localStorage` no
+nombraba `sessionHandoff.ts`, y la cita apuntaba a `authStore.ts:207-214`, que había derivado.)
 
 #### Scenario: setSession guarda en sessionStorage pero no en localStorage
 
@@ -372,8 +388,15 @@ está RETIRADO — ver [RETIRADO](#retirado-silent-renew-antes-del-vencimiento) 
 - **AND** `authStore.status` es `'authed'`
 - **AND** `localStorage.getItem` NO es llamado
 - _Verificacion vitest:_ `test_rehydrates_from_session_storage_and_never_writes_local_storage`
-  (`authStore.test.ts:792`) — reapuntado desde
+  (`apps/frontend/tests/unit/stores/authStore.test.ts`, citado por nombre) — reapuntado desde
   test_auth_provider_rehydrates_from_session_storage_not_local_storage
+
+#### Scenario: un token adoptado por handoff no toca localStorage
+
+- **GIVEN** un bus falso con una oferta válida y `localStorage.setItem` espiado
+- **WHEN** la pestaña adopta la oferta
+- **THEN** el token queda en el `sessionStorage` de esta pestaña y `localStorage.setItem` NO es llamado
+- _Verificación vitest:_ `test_handoff_adoption_writes_only_session_storage` (`sessionHandoff.test.ts`)
 
 ---
 
@@ -465,82 +488,104 @@ produccion todo token real, que ya no los lleva.
 
 ### Requirement: logout-limpia-token-y-revoca-sesion
 
-`lib/auth/oidc.ts` MUST exportar `logout()` que (1) llame `authStore.clear()` para limpiar token y
-claims del estado y de `sessionStorage`, y (2) redirija a la pantalla de logout del IdP SOLO cuando
-el issuer configurado tiene forma de Keycloak (`NEXT_PUBLIC_OIDC_ISSUER` contiene `/realms/`) — el
-único IdP de este código que publica `end_session_endpoint`. Contra cualquier otro issuer
-configurado (Google en producción; Cognito, mientras existió) `logout()` MUST limitarse a
-`clear()`, sin intentar `signoutRedirect()` ni llamar a ningún endpoint propio. MUST NOT dejar
-restos del token en `sessionStorage` ni en `localStorage` tras el logout. MUST NOT llamar a ningún
-endpoint de revocación server-side propio del backend — no existe uno (ver más abajo).
+`lib/auth/oidc.ts` MUST exportar `logout()` que, **en este orden**: (1) capture el `accessToken`
+vigente **antes** de limpiar; (2) si había token, **inicie** sin esperar `DELETE /auth/session` con
+ese token (`backend-session-tokens §delete-auth-session-revoca-las-sesiones-del-propio-llamante`);
+(3) llame `authStore.clear()` para limpiar token y claims del estado y de `sessionStorage`;
+(4) difunda `{v:1,type:"logout"}` a las otras pestañas
+(`la-sesion-se-entrega-entre-pestanas-del-mismo-origen`; sin handoff corriendo —una carga completa de
+`/logout`— por un canal de un solo uso; no-op solo sin `BroadcastChannel`); y (5) redirija a la
+pantalla de logout del IdP SOLO cuando el issuer configurado tiene forma de Keycloak
+(`NEXT_PUBLIC_OIDC_ISSUER` contiene `/realms/`), esperando antes el revoke. Contra cualquier otro
+issuer (Google en producción) `logout()` MUST NOT esperar el revoke ni intentar `signoutRedirect()`.
 
-**Por qué no hay llamada al backend:** `POST /auth/logout` y la blacklist de `jti` que revocaba
-fueron RETIRADOS por identity-authz-and-areas §5 [`jwt-revocation` §insercion-en-blacklist-con-ttl,
-`auth-integration-tests` §escenario-token-revocado-401]: los ID tokens de Google no traen `jti`
-estable, así que no hay clave de blacklist que insertar. Revocar una sesión server-side sigue
-siendo posible, pero ahora es exclusivamente una acción de ADMIN (`users.status='inactive'`,
-`users.tokens_valid_from`) — nunca algo que el botón de logout del propio usuario dispare. Llamar
-a la ruta vieja acá pegaría contra un 404.
+La limpieza local (3) y el aviso (4) MUST ocurrir **siempre**, aunque el revoke falle, cuelgue o no
+haya token. El revoke MUST ir por `fetch` directo —MUST NOT pasar por `apiClient`, cuyo 401 en dev
+vuelve a loguear— con `Authorization: Bearer`, `keepalive: true` y un timeout de
+`REVOKE_REQUEST_TIMEOUT_MS = 5_000`, y MUST NOT rechazar: un 401 se ignora en silencio; un error de
+red, un timeout o un 5xx dejan `console.warn("[auth] server-side revocation failed; local session cleared", …)`.
+MUST NOT mostrarse nada en la UI. MUST NOT llamarse `/auth/logout` en ninguna circunstancia. MUST NOT
+dejar restos del token en `sessionStorage` ni en `localStorage`.
+
+**Por qué ahora sí hay llamada al backend (D3):** con el handoff, una pestaña congelada que no recibe
+el aviso conserva un token válido (TTL 8 h) y podría volver a entregarlo. El revoke sube
+`users.tokens_valid_from` del propio usuario. **Pérdida aceptada por el usuario:** el logout cierra
+también sus sesiones en otros dispositivos y navegadores. `POST /auth/logout` y la blacklist de
+`jti` siguen RETIRADOS (ADR-038): la ruta nueva es otra.
 
 **Por qué no hay redirect de IdP contra Google:** Google no publica `end_session_endpoint`
 (verificado contra `https://accounts.google.com/.well-known/openid-configuration`), y
 `UserManager.signoutRedirect()` resuelve ese endpoint del discovery de OIDC — no puede funcionar
-sin uno. Intentarlo igual lanzaría una excepción tratando de construir una URL para un endpoint que
-no existe. Cognito tenía el mismo hueco (la rama específica de su hosted-UI que este delta
-reemplaza existía solo por eso) y ya está retirado.
+sin uno.
 
-**Decisión de implementación resuelta (`oidc.ts::_isLocalKeycloakProfile`):** en vez de sondear el
-discovery document en tiempo de ejecución para decidir si el IdP soporta SLO, el gate es estático:
-`NEXT_PUBLIC_OIDC_ISSUER` con forma de URL de Keycloak (`/realms/` en la ruta) es la única señal
-usada, la misma que gatea `devAutoLogin` (ver el requirement `dev-auto-login-gateado-al-perfil-local`).
-Es el mismo criterio por el que la revisión anterior de este delta dejaba la forma exacta de la
-rama sin resolver.
+**Decisión de implementación resuelta (`oidc.ts::_isLocalKeycloakProfile`):** el gate de SLO es
+estático: `NEXT_PUBLIC_OIDC_ISSUER` con forma de URL de Keycloak (`/realms/` en la ruta), la misma
+señal que gatea `devAutoLogin` (`dev-auto-login-gateado-al-perfil-local`).
 
-#### Scenario: logout contra Keycloak local sigue usando signoutRedirect
+**Huecos declarados, no cubiertos:** una pestaña que abre `/logout` sin token avisa pero no puede
+revocar (design V11); en dev con Keycloak, el `_devRenewTimer` de una pestaña que recibió el aviso
+puede re-loguearla (design V10).
+(Previously: `logout()` MUST NOT llamaba a ningún endpoint de revocación propio — "revocar es
+exclusivamente una acción de ADMIN, nunca algo que el botón de logout dispare" — y no avisaba a otras
+pestañas.)
 
-- **GIVEN** `NEXT_PUBLIC_OIDC_ISSUER` con forma de Keycloak (contiene `/realms/`), que SÍ publica
-  `end_session_endpoint`
-- **AND** `UserManager.signoutRedirect` mockeado, `authStore.clear` espiado
+#### Scenario: logout contra Keycloak local espera el revoke y sigue usando signoutRedirect
+
+- **GIVEN** `NEXT_PUBLIC_OIDC_ISSUER` con forma de Keycloak, `UserManager.signoutRedirect` mockeado
+- **WHEN** `await logout()`, con el revoke exitoso o fallido
+- **THEN** `authStore.clear` es llamado, el `DELETE` se resuelve antes, y `signoutRedirect` se llama exactamente una vez en los dos casos
+- _Verificación vitest:_ `test_logout_calls_clear_then_signout_redirect` (`describe("logout — local Keycloak (SLO still applies)")`), ampliado
+
+#### Scenario: logout revoca con el token previo a clear y nunca llama a /auth/logout
+
+- **GIVEN** un usuario autenticado y `fetch` espiado, en cualquier configuración de IdP
 - **WHEN** `await logout()`
-- **THEN** `authStore.clear` es llamado, y luego `UserManager.signoutRedirect` exactamente una vez
-- _Verificación vitest:_ `test_logout_calls_clear_then_signout_redirect`
-  (`describe("logout — local Keycloak (SLO still applies)")`)
+- **THEN** hay exactamente un `DELETE …/auth/session` con el Bearer del token capturado antes de `clear()` y `keepalive: true`
+- **AND** ningún `fetch` va a `/auth/logout`
+- _Verificación vitest:_ `revokes the server session with the pre-clear token and never calls /auth/logout` (`oidc.test.ts`), reemplaza al test anterior que asertaba que el logout no hacía ningún `fetch` (su nombre se retiró del spec al archivar; ver el delta de origen)
 
-#### Scenario: logout ya no llama a POST /auth/logout (endpoint retirado)
+#### Scenario: si el revoke falla o cuelga, la sesión local se limpia y se avisa igual
 
-- **GIVEN** un usuario autenticado con un `accessToken` válido, en cualquier configuración de IdP
+- **GIVEN** `fetch` que rechaza, o que nunca resuelve, con issuer de Google
 - **WHEN** `await logout()`
-- **THEN** ningún `fetch` se dispara contra `/auth/logout` — `revokeAccessTokenServerSide()` y su
-  invocación fueron eliminadas del código
-- _Verificación vitest:_ `never calls fetch, regardless of outcome`
-  (`describe("logout — no server-side revocation call exists anymore")`). El
-  `describe("logout — revocación server-side del JTI")` que asertaba la llamada vieja fue
-  eliminado en este mismo batch (una aserción de un `fetch` que ya no ocurre es peor que ningún
-  test — invita a que alguien la "arregle" reintroduciendo la llamada).
+- **THEN** `logout()` resuelve sin lanzar, `clear()` y el aviso ocurren, y queda un `console.warn`
+- _Verificación vitest:_ `clears and broadcasts even when the revocation fails or hangs` (`oidc.test.ts`)
+
+#### Scenario: sin token no hay revoke pero sí aviso
+
+- **GIVEN** `authStore` sin `accessToken`
+- **WHEN** `await logout()`
+- **THEN** no hay ningún `fetch` y el aviso `logout` se difunde igual
+- _Verificación vitest:_ `broadcasts logout without a fetch when there is no token` (`oidc.test.ts`)
+- _Verificación vitest:_ `test_full_load_of_logout_page_broadcasts_logout_to_other_tabs_exactly_once` (`tests/unit/app/logout-page-broadcast.test.tsx`)
+- _Verificación vitest:_ `test_broadcast_logout_without_a_running_handoff_posts_on_a_one_shot_channel` (`sessionHandoff.test.ts`)
+- _Verificación playwright:_ `abrir_logout_en_otra_pestana_cierra_las_demas` (`tests/e2e/session-handoff.spec.ts`)
 
 #### Scenario: logout contra un IdP sin end_session_endpoint no revienta (Google/producción)
 
-- **GIVEN** `NEXT_PUBLIC_OIDC_ISSUER` SIN forma de Keycloak (p. ej. `https://accounts.google.com`,
-  o no configurado)
-- **AND** `authStore.clear` espiado
+- **GIVEN** `NEXT_PUBLIC_OIDC_ISSUER` SIN forma de Keycloak, y `authStore.clear` espiado
 - **WHEN** `await logout()`
-- **THEN** `authStore.clear` es llamado igual, `manager.getUser()`/`signoutRedirect()` NUNCA se
-  invocan, y `logout()` no lanza ni cuelga esperando una redirección que el IdP no puede servir
-- _Verificación vitest:_ `clears the session and does not attempt signoutRedirect`,
-  `removes the token from sessionStorage`
-  (`describe("logout — Google/production (no end_session_endpoint)")`)
+- **THEN** `authStore.clear` es llamado, `getUser()`/`signoutRedirect()` NUNCA se invocan, y `logout()` no lanza ni cuelga
+- _Verificación vitest:_ `clears the session and does not attempt signoutRedirect`, `removes the token from sessionStorage` (`describe("logout — Google/production (no end_session_endpoint)")`)
 
 ---
 
 ### Requirement: auth-guard-redirige-no-autenticados
 
 El `AuthGuard` implementado en `app/(app)/layout.tsx` MUST redirigir a `/login`
-usando `router.replace('/login')` si `authStore.status !== 'authed'` al montar.
+usando `router.replace('/login')` si `authStore.status` es `'anon'` al disparar la redirección.
+La redirección MUST ir diferida y MUST **releer** el estado al disparar: el efecto del guard corre
+antes que el de `Providers`, que es el que arranca el handoff entre pestañas
+(`la-sesion-se-entrega-entre-pestanas-del-mismo-origen`) y pone `authenticating`.
 Las rutas bajo `(app)/` (`/chat`, `/sources`) MUST estar protegidas por este guard.
-Las rutas `(auth)/login` y `auth/callback` MUST ser publicas (sin guard).
+Las rutas de `app/(auth)/` (`/login`, `/logout`, `/auth/callback`) MUST ser publicas (sin guard).
 El guard MUST renderizar `null` (o un spinner) mientras `status === 'authenticating'`
-para evitar un flash de contenido protegido durante la rehidratacion del store.
-MUST NOT redirigir si `status === 'authenticating'` — esperar a que el estado resuelva.
+para evitar un flash de contenido protegido durante la rehidratacion del store o la espera del
+handoff (hasta `HANDOFF_WAIT_MS`). MUST NOT redirigir si `status === 'authenticating'` — esperar a
+que el estado resuelva. La redirección MUST NOT llevar un parámetro `redirect=`: si el handoff falla,
+la URL pedida se pierde, como antes de este cambio.
+(Previously: nada en producción ponía `authenticating`, y la redirección no estaba atada a releer el
+estado diferido.)
 
 #### Scenario: AuthGuard redirige a /login si el usuario no esta autenticado
 
@@ -564,6 +609,13 @@ MUST NOT redirigir si `status === 'authenticating'` — esperar a que el estado 
 - **THEN** NO redirige a `/login`
 - **AND** el contenido protegido NO es renderizado (o se muestra el spinner)
 - _Verificacion vitest:_ `test_auth_guard_shows_spinner_while_authenticating`
+
+#### Scenario: con Providers y sin token, el guard no redirige antes de vencer la espera del handoff
+
+- **GIVEN** `Providers` + `AuthGuard` montados sin token, con un canal falso que no responde
+- **WHEN** transcurren menos de 400 ms y luego 400 ms
+- **THEN** no hay `router.replace` antes de los 400 ms, y sí `router.replace('/login')` después
+- _Verificación vitest:_ `test_providers_and_guard_wait_for_the_handoff_before_redirecting` (`tests/unit/providers.test.tsx`)
 
 ---
 
@@ -1022,6 +1074,12 @@ MUST leer los permisos **ya resueltos** que llegan en la respuesta de identidad
 ninguna tabla local: MUST NOT existir en el frontend ninguna tabla que mapee sujeto → permisos. Un
 espejo local de la tabla del backend es precisamente lo que este delta retira.
 
+**Un predicado de acción no es un permiso re-derivado.** Un punto de decisión enumerado en
+`rbac-authorization §autorizacion-por-sujeto-y-permiso-nombrado` MAY combinar `canDo(permiso)` con
+`isAdminSubject` en un predicado propio, en un archivo propio que no sea `useCan.ts`. Hoy existe uno
+solo: `lib/auth/canCreatePersonalProject.ts`. Ese predicado MUST NOT cambiar lo que devuelve `canDo`:
+`canDo("crear_proyectos")` sigue en `false` para el Admin.
+
 MUST retornar `false` cuando la identidad es `null` (usuario no autenticado) y cuando el permiso
 consultado no está en el conjunto resuelto — la ausencia significa denegado, igual que en el
 backend. MUST ser lógica pura (sin efectos ni llamadas HTTP), testeable sin render de componentes,
@@ -1029,6 +1087,8 @@ y MUST NOT usar `any`.
 
 Esta sigue siendo la implementación de la "doble defensa" de AD-B6-4: el backend es la autoridad
 final (403), el frontend oculta los controles por UX.
+(Previously: el texto no distinguía un predicado de acción, propio de un punto de decisión, de un
+permiso re-derivado a partir del sujeto.)
 
 #### Scenario: un permiso concedido retorna true y uno ausente retorna false
 
@@ -1074,6 +1134,13 @@ final (403), el frontend oculta los controles por UX.
 - **WHEN** se busca un mapa literal de sujeto a permisos, o los literales del enum retirado
 - **THEN** no aparece ninguno
 - _Verificación vitest:_ `test_frontend_has_no_local_permission_table`. Sin este escenario, el espejo puede reaparecer sin que nada lo señale, que es cómo llegó a existir la primera vez
+
+#### Scenario: el Admin sigue sin permisos de plataforma en canDo aunque pueda crear proyectos
+
+- **GIVEN** claims de un Admin
+- **WHEN** se evalúan `canDo("crear_proyectos")` y `canCreatePersonalProject`
+- **THEN** `canDo` devuelve `false` y `canCreatePersonalProject` devuelve `true`
+- _Verificación vitest:_ `it("el sujeto Admin NO obtiene permisos de plataforma por serlo")` (`useCan.test.ts:107`) — EXISTENTE, sin cambios; el lado `true` lo fija `test_can_create_personal_project_is_permission_or_admin`
 
 ### Requirement: el-gate-de-acceso-del-frontend-define-acceso-por-tipo-de-sujeto
 
@@ -1250,6 +1317,125 @@ tu contraseña?". Los mensajes de error de acceso existentes MUST seguir renderi
 - **WHEN** renderiza
 - **THEN** el mensaje `errorNoProjectAccess` aparece dentro de la card
 - _Verificación vitest:_ `test_login_still_renders_access_error_inside_card` — **a crear**
+
+---
+
+### Requirement: la-sesion-se-entrega-entre-pestanas-del-mismo-origen
+
+`lib/auth/sessionHandoff.ts` MUST exportar `startSessionHandoff(deps)`, que devuelve `stop()`.
+Importar el módulo MUST NOT construir ningún canal ni cambiar el estado del store: el arranque MUST
+ser explícito, desde un `useEffect` de montaje de `app/providers.tsx`. El canal MUST salir de
+`deps.createChannel`; si `BroadcastChannel` no existe, `start` MUST NOT hacer nada y la pestaña se
+comporta como antes de este cambio.
+
+**Mensajes.** Solo tres formas, todas con `v: 1`: `{v,type:"session-request",nonce}`,
+`{v,type:"session-offer",nonce,token}` y `{v,type:"logout"}`. Todo mensaje MUST pasar por
+`parseSessionMessage`: objeto, `v === 1`, `type` conocido, `nonce` que cumple
+`/^[A-Za-z0-9-]{16,64}$/` y `token` de tres segmentos base64url de hasta 8192 caracteres. Cualquier
+otra cosa MUST ignorarse en silencio. El nonce MUST salir de `crypto.randomUUID()` (respaldo: 16 bytes
+de `getRandomValues` en hex); correlaciona, no es un control de seguridad.
+
+**Quien pide.** `start` MUST pedir solo si no hay token en `sessionStorage`, el estado es `anon` y la
+ruta actual no está en `HANDOFF_EXCLUDED_PATHS` (`/login`, `/logout`, `/auth/callback`: toda página
+de `app/(auth)/`). Al pedir MUST poner `authenticating` y esperar `HANDOFF_WAIT_MS = 400`
+(inyectable). La primera oferta cuyo nonce coincide con el pendiente MUST adoptarse con
+`setSession(token)` —que revalida `exp` y llama a `GET /me`— anulando el pendiente y el timer; toda
+oferta posterior o con otro nonce MUST ignorarse. Al vencer la espera, MUST llamar `clear()` **solo
+si** el estado sigue en `authenticating` (CAS). Si `setSession` falla (D4), MUST quedar
+`console.warn("[auth] session handoff refused:", reason)` y MUST NOT agregarse mensaje en la UI.
+Si `setSession` **rechaza** (p. ej. `sessionStorage` lanza por cuota, antes de su primer cambio de
+estado), MUST aplicarse el mismo CAS que al vencer la espera: `clear()` solo si el estado sigue en
+`authenticating`, porque el timer ya se canceló al adoptar y nada más sacaría al store de ahí.
+
+**Quien responde.** MUST responder solo una pestaña con `status === "authed"`, `accessToken` y
+`exp*1000 - now >= OFFER_MIN_REMAINING_MS = 60_000`. La oferta MUST llevar exactamente
+`{v,type,nonce,token}`. MUST NOT viajar el refresh token de dev: `sessionHandoff.ts` MUST NOT importar
+`oidc.ts`.
+
+**Logout recibido.** Si el estado no es `anon`: anular el pendiente, cancelar el timer y llamar
+`clear()`. Si la pestaña estaba `resolving`, la respuesta tardía de `GET /me` MUST NOT devolverla a
+`authed`: `setSession` resuelve `{ ok: false, reason: 'superseded' }` sin escribir nada cuando el
+store dejó de tener su token (limpiado o reemplazado por otro `setSession`).
+MUST NOT reenviar el aviso ni llamar a `logout()`. Los `clear()` por 401 o por falla de
+`setSession` MUST quedar locales: `authStore.ts` y `lib/api/client.ts` MUST NOT importar
+`sessionHandoff`.
+
+**`stop()`** MUST cerrar el canal, cancelar el timer y, si quedó un pedido pendiente, devolver
+`authenticating → anon`. `start → stop → start` (Strict Mode) MUST volver a pedir.
+
+**Pérdidas aceptadas (MUST cumplirse así):** dos cuentas distintas no conviven en dos pestañas; una
+carga anónima en frío espera hasta 400 ms antes de `/login`; si el handoff falla, la URL pedida se
+pierde, como hoy (no existe `redirect=`).
+
+#### Scenario: una pestaña nueva adopta la sesión de una pestaña autenticada
+
+- **GIVEN** un bus falso con una pestaña `authed` cuyo token vence en más de 60 s
+- **WHEN** otra pestaña sin token arranca el handoff en `/chat`
+- **THEN** pasa a `authenticating`, recibe la oferta con su nonce y llama `setSession(token)` una vez
+- _Verificación vitest:_ `test_handoff_adopts_the_first_offer_matching_the_pending_nonce` (`tests/unit/lib/auth/sessionHandoff.test.ts`)
+
+#### Scenario: ofertas ajenas, tardías o mal formadas se ignoran
+
+- **GIVEN** un pedido pendiente
+- **WHEN** llega una oferta con otro nonce, una después de adoptar, o cada forma inválida de la tabla
+- **THEN** `setSession` no se llama por ninguna de ellas
+- _Verificación vitest:_ `test_handoff_ignores_foreign_late_and_malformed_messages` (`sessionHandoff.test.ts`)
+
+#### Scenario: la espera es exactamente de 400 ms y el timeout respeta el CAS
+
+- **GIVEN** timers falsos y ninguna pestaña que responda
+- **WHEN** transcurren 399 ms y luego 400 ms
+- **THEN** a los 399 ms el estado sigue en `authenticating` y a los 400 ms es `anon`
+- **AND** si el estado ya era `resolving` o `authed` al vencer, `clear()` no se llama
+- _Verificación vitest:_ `test_handoff_times_out_at_400ms_and_clears_only_while_authenticating` (`sessionHandoff.test.ts`)
+
+#### Scenario: una adopción que rechaza no deja la pestaña en authenticating
+
+- **GIVEN** una oferta adoptada cuyo `setSession` rechaza mientras el estado sigue en `authenticating`
+- **WHEN** se resuelve el rechazo
+- **THEN** el estado es `anon`; y si otro camino ya lo había llevado a `authed`, `clear()` no se llama
+- _Verificación vitest:_ `test_handoff_adoption_rejection_clears_only_while_authenticating` (`sessionHandoff.test.ts`)
+
+#### Scenario: no pide en rutas excluidas, con token guardado ni sin BroadcastChannel
+
+- **GIVEN** la ruta `/login`, `/logout` o `/auth/callback`; o un token en `sessionStorage`; o `createChannel` que devuelve `null`
+- **WHEN** se llama `start`
+- **THEN** no se envía ningún `session-request` y el estado no cambia
+- **AND** cada `page.tsx` de `app/(auth)/` figura en `HANDOFF_EXCLUDED_PATHS`
+- _Verificación vitest:_ `test_handoff_does_not_request_on_excluded_routes_stored_token_or_missing_channel` (`sessionHandoff.test.ts`)
+- _Verificación vitest:_ `test_every_auth_group_page_is_in_handoff_excluded_paths` (`sessionHandoff.test.ts`, estructural)
+
+#### Scenario: solo responde una pestaña authed con al menos 60 s de vida
+
+- **GIVEN** una pestaña que recibe un `session-request`
+- **WHEN** está `authed` con `exp` en +60 s exactos, en +59,999 s, o está `resolving`
+- **THEN** responde solo en el primer caso, con una oferta de claves exactamente `{v,type,nonce,token}`
+- _Verificación vitest:_ `test_handoff_responder_requires_authed_and_60s_margin_and_sends_only_the_access_token` (`sessionHandoff.test.ts`)
+
+#### Scenario: el refresh de dev no es alcanzable y un 401 no avisa a otras pestañas
+
+- **GIVEN** el árbol de `apps/frontend`
+- **WHEN** se leen los imports de `sessionHandoff.ts`, `authStore.ts` y `lib/api/client.ts`
+- **THEN** `sessionHandoff.ts` no importa `oidc`, y ni `authStore.ts` ni `client.ts` importan `sessionHandoff`
+- _Verificación vitest:_ `test_session_handoff_import_boundaries` (`sessionHandoff.test.ts`, estructural)
+
+#### Scenario: un logout recibido limpia sin reenviar
+
+- **GIVEN** una pestaña `authed` y otra con un pedido pendiente
+- **WHEN** llega `{v:1,type:"logout"}`
+- **THEN** las dos llaman `clear()` y ninguna llama `postMessage` ni `logout()`
+- **AND** una pestaña `resolving` que recibe el aviso termina `anon`, sin claims ni token, aunque `GET /me` responda después
+- _Verificación vitest:_ `test_handoff_received_logout_clears_without_rebroadcast` (`sessionHandoff.test.ts`)
+- _Verificación vitest:_ `test_a_resolving_tab_that_receives_logout_ends_anon_even_if_me_answers_late` (`sessionHandoff.test.ts`)
+- _Verificación vitest:_ `test_set_session_cleared_while_me_is_pending_ends_anon` (`authStore.test.ts`)
+- _Verificación vitest:_ `test_set_session_superseded_by_a_newer_token_is_not_overwritten_by_the_older_me` (`authStore.test.ts`)
+
+#### Scenario: importar no arranca nada, y start/stop/start vuelve a pedir
+
+- **GIVEN** el módulo importado sin llamar a `start`
+- **WHEN** se observa `createChannel`, y luego se ejecuta `start → stop → start`
+- **THEN** importar no construye canal; `stop` devuelve `authenticating → anon`; el segundo `start` envía un pedido nuevo
+- _Verificación vitest:_ `test_handoff_has_no_import_side_effects_and_survives_strict_mode_restart` (`sessionHandoff.test.ts`)
 
 ## RETIRADO (registro histórico, NO normativo)
 

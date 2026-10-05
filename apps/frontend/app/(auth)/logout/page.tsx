@@ -12,11 +12,14 @@ import { logout } from "@/lib/auth/oidc";
  * shell, where clear() alone is enough — AuthGuard's own effect redirects once status
  * flips to 'anon'), this page owns its own redirect explicitly.
  *
- * identity-authz-and-areas §5: logout() is purely client-side for every IdP except
- * local Keycloak (see lib/auth/oidc.ts::logout docstring) — it no longer redirects
- * anywhere on its own for Google/production, so this page must. For local Keycloak,
- * logout() itself navigates away via signoutRedirect() before this line would run;
- * router.replace here is then a harmless no-op on an already-departing page.
+ * logout() (see lib/auth/oidc.ts::logout) starts the server-side revoke
+ * (`DELETE /auth/session`) without waiting for it, clears locally and notifies the other
+ * tabs; on a full-page load of this route, before `Providers` starts the handoff, that
+ * notice goes out on a one-shot channel (`sessionHandoff.ts::broadcastLogout`). For
+ * every IdP except local Keycloak it does not redirect anywhere on its own, so this
+ * page must. For local Keycloak, logout() awaits the bounded revoke and navigates away
+ * via signoutRedirect(); router.replace here is then a harmless no-op on an
+ * already-departing page.
  */
 export default function LogoutPage() {
   const router = useRouter();

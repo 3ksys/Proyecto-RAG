@@ -105,6 +105,12 @@ Concretamente:
   > inmediato (es client-side only), así que en la ventana de estos 900 segundos un token
   > robado antes del logout sigue siendo válido salvo que un admin intervenga. Ver
   > §Consecuencias de ADR-038, que documenta ese tradeoff explícitamente.
+  >
+  > **2026-10-05 (`sesion-multipestana-y-proyectos-admin`):** el párrafo anterior quedó
+  > desactualizado en lo que dice del logout. El logout del propio usuario vuelve a tener
+  > efecto server-side: `DELETE /auth/session` sube su `tokens_valid_from`, así que un token
+  > robado antes del logout deja de valer en cuanto el revoke llega al backend. Ver el
+  > addendum D3 de ADR-038.
 
 ## Alternativas descartadas
 

@@ -87,6 +87,10 @@ export type AuthStatus = "anon" | "authenticating" | "resolving" | "authed";
  * - me_request_failed: GET /me itself failed (network, 401, 403, 5xx, timeout).
  *   Deliberately fail-CLOSED — see setSession for the reasoning — rather than
  *   leaving the user 'authed' with empty permissions (fail-open, silently).
+ * - superseded: while GET /me was in flight the store stopped holding this token —
+ *   it was cleared (a logout from another tab, a 401) or replaced by a newer
+ *   `setSession`. The late answer is discarded and the store is left exactly as that
+ *   other path left it: this call neither authenticates nor clears.
  */
 export type SetSessionResult =
   | { ok: true }
@@ -94,7 +98,8 @@ export type SetSessionResult =
   | { ok: false; reason: "missing_claims"; missing: string[] }
   | { ok: false; reason: "expired" }
   | { ok: false; reason: "no_access"; cause: "inactive_status" | "no_access_grants" }
-  | { ok: false; reason: "me_request_failed" };
+  | { ok: false; reason: "me_request_failed" }
+  | { ok: false; reason: "superseded" };
 
 export interface AuthStore {
   accessToken: string | null;
@@ -104,7 +109,9 @@ export interface AuthStore {
   /**
    * Decodes the JWT's identity fields (sub/jti/exp), stores the token in memory +
    * sessionStorage, sets status 'resolving', then calls GET /me to resolve
-   * org_id/project_ids/roles and settles to 'authed' or clears the session.
+   * org_id/project_ids/roles and settles to 'authed' or clears the session — unless
+   * the store stopped holding this token meanwhile (`superseded`), in which case it
+   * touches nothing.
    * Returns the FINAL settled outcome — callers MUST NOT assume success, and MUST
    * await the promise before reading `status`/`claims`.
    */
@@ -142,11 +149,11 @@ function isClaimAbsent(value: unknown): boolean {
 /**
  * `lib/api/client.ts` imports `authStore` (reads the token off it for the
  * Authorization header, and clears it on 401). Importing `apiClient` back INTO
- * `authStore.ts` would be a circular import between the two modules — the same
- * reasoning `oidc.ts`'s `revokeAccessTokenServerSide` already documents for its own
- * raw-fetch call. Using `fetch` directly here, with the token already in hand as a
- * local variable, avoids the cycle entirely instead of relying on it happening to
- * work at call time.
+ * `authStore.ts` would be a circular import between the two modules. Using `fetch`
+ * directly here, with the token already in hand as a local variable, avoids the cycle
+ * entirely instead of relying on it happening to work at call time. (`oidc.ts`'s
+ * `revokeServerSession` also uses raw `fetch`, for a different reason: `apiClient`'s
+ * dev 401 handling would log the person back in.)
  */
 async function fetchMe(token: string): Promise<MeResponse> {
   const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
@@ -228,10 +235,20 @@ export function createAuthStore() {
       sessionStorage.setItem(SESSION_STORAGE_KEY, token);
       set({ accessToken: token, claims: null, status: "resolving" });
 
+      // While GET /me is in flight, anything may happen to this store: a logout from
+      // another tab (`sessionHandoff.ts` calls `clear()`), a 401 elsewhere, or a newer
+      // `setSession` with another token. After the await, THAT wins: if the store no
+      // longer holds this token, the late answer writes nothing — no `authed`, no
+      // claims, and no `clear()` that would wipe a newer session — and the call
+      // resolves `superseded`. Without this, a tab cleared mid-flight came back
+      // `authed` with `accessToken: null` (4R RESILIENCE-001 / RELIABILITY-003).
+      const superseded = (): boolean => get().accessToken !== token;
+
       let me: MeResponse;
       try {
         me = await fetchMe(token);
       } catch {
+        if (superseded()) return { ok: false, reason: "superseded" };
         // GET /me failing (network, 401, 403, 5xx, timeout) MUST NOT leave the user
         // 'authed' with empty/stale permissions — that would be a SILENT fail-open:
         // every `useCan` check would read `claims: null` as "not authenticated" and
@@ -244,6 +261,8 @@ export function createAuthStore() {
         get().clear();
         return { ok: false, reason: "me_request_failed" };
       }
+
+      if (superseded()) return { ok: false, reason: "superseded" };
 
       const isActive = me.status === "active";
 

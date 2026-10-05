@@ -20,6 +20,7 @@
 import { UserManager, WebStorageStateStore } from "oidc-client-ts";
 import { authStore, type SetSessionResult } from "@/stores/authStore";
 import { authorizationUrl, beginFlow, consumeFlow } from "@/lib/auth/pkce";
+import { broadcastLogout } from "@/lib/auth/sessionHandoff";
 
 // ---------------------------------------------------------------------------
 // Failure reporting — why the login bounced
@@ -113,6 +114,10 @@ function errorCodeForFailure(failure: SetSessionFailure): LoginErrorCode {
       return failure.cause === "inactive_status" ? "inactive_account" : "no_project_access";
     case "me_request_failed":
       return "access_check_failed";
+    case "superseded":
+      // The session was ended (a logout from another tab) or replaced while GET /me
+      // was in flight: this login did not complete, and nothing more specific is true.
+      return "callback_failed";
   }
 }
 
@@ -138,6 +143,10 @@ function reportRejectedToken(failure: SetSessionFailure, origin: string): LoginE
     detail =
       "GET /me failed (network/HTTP error, or no `users` row exists for this " +
       "identity at all — indistinguishable from here) — session cleared, fail-closed.";
+  } else if (failure.reason === "superseded") {
+    detail =
+      "the session was ended or replaced while GET /me was in flight " +
+      "(a logout from another tab, or a newer login) — its late answer was discarded.";
   } else {
     detail = `ID token rejected: ${failure.reason}.`;
   }
@@ -431,8 +440,10 @@ export async function handleCallback(
 
   const result = await authStore.getState().setSession(sessionToken);
   if (!result.ok) {
-    // The token is ours and valid, so this is GET /me refusing the person: an
-    // access-level denial, not an authentication one. setSession already cleared.
+    // The token is ours and valid, so this is GET /me refusing the person (an
+    // access-level denial, not an authentication one; setSession already cleared)
+    // or a newer session superseding this one (`superseded`: setSession wrote
+    // nothing, and the store is already anon or owned by that newer session).
     push("/login?error=" + reportRejectedToken(result, "callback"));
     return;
   }
@@ -491,38 +502,95 @@ async function exchangeCodeForSession(
 }
 
 // ---------------------------------------------------------------------------
-// logout — purely client-side (identity-authz-and-areas §5)
+// logout — revokes server-side, clears locally, tells the other tabs
 // ---------------------------------------------------------------------------
 
 /**
- * Logs out: clears authStore (memory + sessionStorage). That is the WHOLE contract
- * for every IdP except local Keycloak — no backend call, no IdP redirect.
+ * Ceiling on the `DELETE /auth/session` round trip. It exists so a hung backend turns
+ * into a `console.warn` instead of a request that never ends; outside Keycloak nothing
+ * waits for it anyway.
+ */
+export const REVOKE_REQUEST_TIMEOUT_MS = 5_000;
+
+const REVOCATION_FAILED_WARNING = "[auth] server-side revocation failed; local session cleared";
+
+/**
+ * `DELETE /auth/session` with the caller's token: the backend raises that user's own
+ * `users.tokens_valid_from`, so every token issued up to this second stops working.
  *
- * Why no backend call: `POST /auth/logout` and the `jti` blacklist it revoked were
- * BOTH removed (identity-authz-and-areas §5) — Google ID tokens carry no stable
- * `jti`, so there is no blacklist key to insert. Revoking a session server-side is
- * still possible, but it is now exclusively an ADMIN action
- * (`users.status='inactive'`, `users.tokens_valid_from`), never something the
- * user's own logout button triggers. Calling the old route here would hit a 404.
+ * Raw `fetch`, deliberately NOT `apiClient` (`lib/api/client.ts`): in dev a 401 there
+ * runs `devRenew()` and logs the person straight back in — the opposite of a logout.
+ * `keepalive` helps the request outlive a navigation; correctness does not depend on it.
+ *
+ * NEVER rejects. A 401 is silent (the session was already dead); a network error, a
+ * timeout or any other non-2xx leaves one `console.warn` and nothing in the UI — the
+ * local session is cleared regardless, by `logout()`.
+ */
+async function revokeServerSession(token: string): Promise<void> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REVOKE_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch((process.env.NEXT_PUBLIC_API_URL ?? "") + "/auth/session", {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+      keepalive: true,
+      signal: controller.signal,
+    });
+    if (!response.ok && response.status !== 401) {
+      console.warn(REVOCATION_FAILED_WARNING, `status ${response.status}`);
+    }
+  } catch (error) {
+    console.warn(REVOCATION_FAILED_WARNING, error);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * Logs out, in this order (frontend-auth `logout-limpia-token-y-revoca-sesion`, design
+ * D3.b of sesion-multipestana-y-proyectos-admin):
+ *
+ * 1. Captures the access token BEFORE clearing — afterwards there is nothing to send.
+ * 2. STARTS `revokeServerSession` with it, without waiting. Waiting before clearing would
+ *    leave the person logged in for as long as a hung network takes to time out.
+ * 3. `authStore.clear()` — memory and sessionStorage. ALWAYS, whatever the revoke does.
+ * 4. `broadcastLogout()` so the other tabs of this origin clear too. ALWAYS: when the
+ *    handoff is not running yet (a full-page load of /logout) it posts on a one-shot
+ *    channel; only a runtime with no `BroadcastChannel` makes it a no-op. The tabs that
+ *    receive it never re-broadcast.
+ * 5. Only for local Keycloak: waits for the (bounded) revoke, then `signoutRedirect()`.
+ *
+ * Why there IS a backend call now: with the cross-tab handoff, a frozen tab that misses
+ * the broadcast keeps a valid token (8 h TTL) and could hand it out again. The new route
+ * is `DELETE /auth/session`; `POST /auth/logout` and its `jti` blacklist stay RETIRED
+ * (ADR-038) and are never called. Accepted loss: logging out also ends the person's
+ * sessions on other devices and browsers.
  *
  * Why no IdP redirect for Google: Google publishes no `end_session_endpoint`
  * (verified against `https://accounts.google.com/.well-known/openid-configuration`),
  * and `UserManager.signoutRedirect()` resolves that endpoint from OIDC discovery —
  * it cannot work without one. Cognito had the exact same gap (its hosted-UI-specific
  * `/logout` branch this replaced existed only because of it) and is retired anyway.
+ * Outside Keycloak `logout()` therefore returns without waiting for the revoke, so
+ * `LogoutPage`'s `router.replace("/login")` runs as fast as before.
  *
  * Local Keycloak is the ONE exception: it DOES publish `end_session_endpoint`, so
  * `signoutRedirect()` (SLO — Single Logout) still runs there, gated by
  * `_isLocalKeycloakProfile()` (see its docstring) rather than attempted
- * unconditionally, which would throw against every other configured issuer.
+ * unconditionally, which would throw against every other configured issuer. It runs
+ * whether the revoke succeeded or failed.
  */
 export async function logout(): Promise<void> {
+  const token = authStore.getState().accessToken;
+  const revocation = token ? revokeServerSession(token) : Promise.resolve();
   authStore.getState().clear();
+  broadcastLogout();
 
   if (!_isLocalKeycloakProfile()) {
     return;
   }
 
+  await revocation;
   const manager = getUserManager();
   const user = await manager.getUser().catch(() => null);
   await manager.signoutRedirect(

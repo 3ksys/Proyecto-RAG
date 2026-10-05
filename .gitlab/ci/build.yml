@@ -74,8 +74,9 @@ build:frontend:
   # tocar este archivo: Settings > CI/CD > Variables (las project vars tienen PRECEDENCIA).
   #
   # identity-authz-and-areas S2 (tasks.md 4.5): el IdP migra de Cognito a Google.
-  # NEXT_PUBLIC_COGNITO_DOMAIN RETIRADO — el logout ahora es puramente client-side salvo
-  # contra Keycloak local (ver lib/auth/oidc.ts::logout); no queda ningún endpoint de
+  # NEXT_PUBLIC_COGNITO_DOMAIN RETIRADO — el logout revoca contra el propio backend
+  # (DELETE /auth/session) y no redirige al IdP salvo Keycloak local (ver
+  # lib/auth/oidc.ts::logout); no queda ningún endpoint de
   # hosted-UI al que redirigir, ni con Cognito ni con Google (Google no publica
   # `end_session_endpoint`).
   #

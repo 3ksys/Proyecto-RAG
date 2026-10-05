@@ -39,8 +39,8 @@ const ME_ACTIVE: MeResponse = {
 
 let fetchMock: ReturnType<typeof vi.fn>;
 
-/** Stubs global fetch to answer GET /me. Any OTHER fetch call in a test (e.g. the
- * revocation POST /auth/logout, or the dev token-request POST) is handled by that
+/** Stubs global fetch to answer GET /me. Any OTHER fetch call a test cares about (the
+ * logout's DELETE /auth/session, or the dev token-request POST) is handled by that
  * test's own `vi.stubGlobal("fetch", ...)`, which replaces this stub entirely. */
 function stubMe(body: MeResponse = ME_ACTIVE, ok = true, status = 200): void {
   fetchMock = vi.fn().mockResolvedValue({ ok, status, json: async () => body });
@@ -53,6 +53,11 @@ function stubMe(body: MeResponse = ME_ACTIVE, ok = true, status = 200): void {
 
 const mockSignoutRedirect = vi.fn().mockResolvedValue(undefined);
 const mockGetUser = vi.fn().mockResolvedValue(null);
+
+// The cross-tab broadcast is the handoff module's job (its own tests run the real
+// channel); here only WHETHER and WHEN logout() asks for it matters.
+const { mockBroadcastLogout } = vi.hoisted(() => ({ mockBroadcastLogout: vi.fn() }));
+vi.mock("@/lib/auth/sessionHandoff", () => ({ broadcastLogout: mockBroadcastLogout }));
 
 vi.mock("oidc-client-ts", () => {
   class MockUserManager {
@@ -459,25 +464,179 @@ describe("handleCallback — tells the failure reasons apart", () => {
 
     expect(push).not.toHaveBeenCalledWith("/");
   });
+
+  it("redirects with callback_failed when the session was superseded while /me was in flight", async () => {
+    // A logout from another tab (or a newer login) ended this session before GET /me
+    // answered: `setSession` resolves `superseded` and the login did not complete.
+    await seedCallback("?code=abc");
+    stubSessionExchange({ session_token: VALID_JWT, expires_at: 1 });
+    // ONCE, and restored here: zustand copies the state object on every `setState`, so
+    // a spy left on it would leak into later tests past `vi.restoreAllMocks()`.
+    const setSessionSpy = vi
+      .spyOn(authStore.getState(), "setSession")
+      .mockResolvedValueOnce({ ok: false, reason: "superseded" });
+    const push = vi.fn();
+
+    try {
+      const { handleCallback } = await import("@/lib/auth/oidc");
+      await handleCallback(push);
+    } finally {
+      setSessionSpy.mockRestore();
+    }
+
+    expect(push).toHaveBeenCalledWith("/login?error=callback_failed");
+    expect(push).not.toHaveBeenCalledWith("/");
+  });
 });
 
 // ---------------------------------------------------------------------------
-// Requirement: logout-limpia-token-y-revoca-sesion
-// Scenario: logout is purely client-side (identity-authz-and-areas §5) — no backend
-// call and no IdP redirect for any IdP EXCEPT local Keycloak, which still publishes
-// `end_session_endpoint` and keeps its SLO. A test asserting a `fetch` that no longer
-// happens is worse than no test: it would get "fixed" by re-adding a call to a route
-// (`POST /auth/logout`) that was deleted along with the whole blacklist it fed.
+// Requirement: logout-limpia-token-y-revoca-sesion (MODIFIED by
+// sesion-multipestana-y-proyectos-admin, design D3.b)
+//
+// logout() now revokes server-side, through `DELETE /auth/session` — a NEW route that
+// raises the caller's own `users.tokens_valid_from`. `POST /auth/logout` and its `jti`
+// blacklist stay RETIRED (ADR-038), and these tests pin that it is never called: the
+// old test here asserted "no fetch at all", and its replacement keeps that half of the
+// warning alive as "never /auth/logout".
 // ---------------------------------------------------------------------------
 
-describe("logout — no server-side revocation call exists anymore", () => {
-  it("never calls fetch, regardless of outcome", async () => {
+const API_URL = "https://api.test";
+const KEYCLOAK_ISSUER = "http://localhost:8080/realms/mobeats";
+const REVOCATION_WARNING = "[auth] server-side revocation failed; local session cleared";
+
+type FetchCall = [string, RequestInit | undefined];
+
+function revocationCalls(spy: ReturnType<typeof vi.fn>): FetchCall[] {
+  return (spy.mock.calls as FetchCall[]).filter(([url]) => String(url).endsWith("/auth/session"));
+}
+
+describe("logout — revokes the server session and tells the other tabs", () => {
+  beforeEach(() => {
+    process.env.NEXT_PUBLIC_API_URL = API_URL;
+  });
+
+  afterEach(() => {
+    delete process.env.NEXT_PUBLIC_API_URL;
     delete process.env.NEXT_PUBLIC_OIDC_ISSUER;
+    vi.useRealTimers();
+  });
+
+  it("revokes the server session with the pre-clear token and never calls /auth/logout", async () => {
+    for (const issuer of [undefined, "https://accounts.google.com", KEYCLOAK_ISSUER]) {
+      if (issuer === undefined) delete process.env.NEXT_PUBLIC_OIDC_ISSUER;
+      else process.env.NEXT_PUBLIC_OIDC_ISSUER = issuer;
+      stubMe();
+      await authStore.getState().setSession(VALID_JWT);
+      const fetchSpy = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+      vi.stubGlobal("fetch", fetchSpy);
+      const clearSpy = vi.spyOn(authStore.getState(), "clear");
+
+      const { logout } = await import("@/lib/auth/oidc");
+      await logout();
+
+      const label = issuer ?? "unset issuer";
+      const calls = revocationCalls(fetchSpy);
+      expect(calls, label).toHaveLength(1);
+      const [url, init] = calls[0];
+      expect(url, label).toBe(`${API_URL}/auth/session`);
+      expect(init?.method, label).toBe("DELETE");
+      expect(init?.headers, label).toEqual({ Authorization: `Bearer ${VALID_JWT}` });
+      expect(init?.keepalive, label).toBe(true);
+      expect(init?.signal, label).toBeInstanceOf(AbortSignal);
+      // Started BEFORE clear(): that is how it still has the token to send.
+      expect(fetchSpy.mock.invocationCallOrder[0]).toBeLessThan(
+        clearSpy.mock.invocationCallOrder[0],
+      );
+      expect(
+        fetchSpy.mock.calls.filter(([u]) => String(u).includes("/auth/logout")),
+        label,
+      ).toEqual([]);
+      expect(authStore.getState().accessToken, label).toBeNull();
+      clearSpy.mockRestore();
+    }
+  });
+
+  it("clears and broadcasts even when the revocation fails or hangs", async () => {
+    delete process.env.NEXT_PUBLIC_OIDC_ISSUER;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { logout, REVOKE_REQUEST_TIMEOUT_MS } = await import("@/lib/auth/oidc");
+
+    // Fails: a network error, then a 5xx. Each warns; neither reaches the caller.
+    const failures: Array<() => Promise<unknown>> = [
+      () => Promise.reject(new TypeError("Failed to fetch")),
+      () => Promise.resolve({ ok: false, status: 503 }),
+    ];
+    for (const failure of failures) {
+      stubMe();
+      await authStore.getState().setSession(VALID_JWT);
+      vi.stubGlobal("fetch", vi.fn(failure));
+      warn.mockClear();
+      mockBroadcastLogout.mockClear();
+      const clearSpy = vi.spyOn(authStore.getState(), "clear");
+
+      await expect(logout()).resolves.toBeUndefined();
+
+      expect(clearSpy).toHaveBeenCalledOnce();
+      expect(mockBroadcastLogout).toHaveBeenCalledOnce();
+      expect(clearSpy.mock.invocationCallOrder[0]).toBeLessThan(
+        mockBroadcastLogout.mock.invocationCallOrder[0],
+      );
+      expect(sessionStorage.getItem("mobeats_kb.access_token")).toBeNull();
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+      expect(warn.mock.calls[0][0]).toBe(REVOCATION_WARNING);
+      clearSpy.mockRestore();
+    }
+
+    // A 401 means the session was already dead: silent.
+    stubMe();
     await authStore.getState().setSession(VALID_JWT);
-    // No mockGetUser queueing here on purpose: with the issuer unset (not
-    // Keycloak-shaped), logout() returns before ever calling manager.getUser() — a
-    // queued mockResolvedValueOnce would go unconsumed and leak into whichever LATER
-    // test is the next one to actually call getUser().
+    const unauthorized = vi.fn().mockResolvedValue({ ok: false, status: 401 });
+    vi.stubGlobal("fetch", unauthorized);
+    warn.mockClear();
+    await logout();
+    expect(revocationCalls(unauthorized)).toHaveLength(1);
+    // A full macrotask: every continuation of the settled request has run by now.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(warn).not.toHaveBeenCalled();
+
+    // Hangs: logout() resolves at once (Google: nothing to wait for), and the request
+    // is aborted — and warned about — at REVOKE_REQUEST_TIMEOUT_MS.
+    stubMe();
+    await authStore.getState().setSession(VALID_JWT);
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () =>
+              reject(new DOMException("The operation was aborted.", "AbortError")),
+            );
+          }),
+      ),
+    );
+    warn.mockClear();
+    mockBroadcastLogout.mockClear();
+    let settled = false;
+    void logout().then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(true);
+    expect(authStore.getState().status).toBe("anon");
+    expect(mockBroadcastLogout).toHaveBeenCalledOnce();
+    expect(warn).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(REVOKE_REQUEST_TIMEOUT_MS - 1);
+    expect(warn).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn.mock.calls[0][0]).toBe(REVOCATION_WARNING);
+    expect(REVOKE_REQUEST_TIMEOUT_MS).toBe(5_000);
+  });
+
+  it("broadcasts logout without a fetch when there is no token", async () => {
+    delete process.env.NEXT_PUBLIC_OIDC_ISSUER;
+    expect(authStore.getState().accessToken).toBeNull();
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
 
@@ -485,6 +644,7 @@ describe("logout — no server-side revocation call exists anymore", () => {
     await logout();
 
     expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockBroadcastLogout).toHaveBeenCalledOnce();
   });
 });
 
@@ -528,22 +688,48 @@ describe("logout — local Keycloak (SLO still applies)", () => {
   });
 
   it("test_logout_calls_clear_then_signout_redirect", async () => {
+    // Keycloak is the one profile that WAITS for the revoke before leaving: a full
+    // navigation follows. It must leave whether the revoke succeeded or failed.
     process.env.NEXT_PUBLIC_OIDC_ISSUER = "http://localhost:8080/realms/mobeats";
-    await authStore.getState().setSession(VALID_JWT);
-    mockGetUser.mockResolvedValueOnce(null);
-
-    const clearSpy = vi.spyOn(authStore.getState(), "clear");
-
+    vi.spyOn(console, "warn").mockImplementation(() => {});
     const { logout } = await import("@/lib/auth/oidc");
-    await logout();
 
-    expect(clearSpy).toHaveBeenCalled();
-    expect(mockSignoutRedirect).toHaveBeenCalledOnce();
+    for (const outcome of ["succeeds", "fails"] as const) {
+      stubMe();
+      await authStore.getState().setSession(VALID_JWT);
+      mockGetUser.mockResolvedValueOnce(null);
+      mockSignoutRedirect.mockClear();
+      let settleRevoke: () => void = () => {};
+      const fetchSpy = vi.fn(
+        () =>
+          new Promise((resolve, reject) => {
+            settleRevoke =
+              outcome === "succeeds"
+                ? () => resolve({ ok: true, status: 204 })
+                : () => reject(new TypeError("Failed to fetch"));
+          }),
+      );
+      vi.stubGlobal("fetch", fetchSpy);
+      const clearSpy = vi.spyOn(authStore.getState(), "clear");
 
-    // Verify clear was called before signoutRedirect (order matters)
-    const clearOrder = clearSpy.mock.invocationCallOrder[0];
-    const signoutOrder = mockSignoutRedirect.mock.invocationCallOrder[0];
-    expect(clearOrder).toBeLessThan(signoutOrder);
+      const pending = logout();
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+
+      expect(clearSpy, outcome).toHaveBeenCalled();
+      expect(revocationCalls(fetchSpy), outcome).toHaveLength(1);
+      // The revoke has not settled yet, so the IdP redirect has not happened yet.
+      expect(mockSignoutRedirect, outcome).not.toHaveBeenCalled();
+
+      settleRevoke();
+      await pending;
+
+      expect(mockSignoutRedirect, outcome).toHaveBeenCalledOnce();
+      // Verify clear was called before signoutRedirect (order matters)
+      const clearOrder = clearSpy.mock.invocationCallOrder[0];
+      const signoutOrder = mockSignoutRedirect.mock.invocationCallOrder[0];
+      expect(clearOrder).toBeLessThan(signoutOrder);
+      clearSpy.mockRestore();
+    }
   });
 
   it("passes id_token_hint when user has id_token", async () => {

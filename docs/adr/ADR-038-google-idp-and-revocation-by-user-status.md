@@ -6,7 +6,7 @@
 | Fecha | 2026-08-24 |
 | Autores | Equipo Mobeats |
 | Supersede | ADR-002 (revocación de JWT: blacklist Redis + tokens de vida corta) |
-| Enmendado por | `multi-domain-workspace-access` (2026-09-02) — SÓLO la cláusula de `hd`, que pasa de un dominio único a membership exacto contra una lista. Ver la nota en §Decisión. El resto del ADR sigue vigente. |
+| Enmendado por | `multi-domain-workspace-access` (2026-09-02) — la cláusula de `hd`, que pasa de un dominio único a membership exacto contra una lista. `sesion-multipestana-y-proyectos-admin` (2026-10-05, design D3) — la cláusula "logout client-side only": el logout del propio usuario revoca en el servidor con `DELETE /auth/session`. Ver los dos addenda en §Decisión y la nota en §Consecuencias. |
 
 ## Estado: Decidido
 
@@ -89,6 +89,22 @@ de "cerrar la sesión en el IdP" al que redirigir — Google no expone esa opera
   server-side sigue existiendo, pero como acción de **administrador** (`status`/
   `tokens_valid_from`), nunca como algo que el propio usuario invoque sobre sí mismo.
 
+    > **2026-10-05 (`sesion-multipestana-y-proyectos-admin`, design D3):** la cláusula de arriba
+    > quedó **REVERTIDA en su parte operativa**, y se conserva tal como se decidió por la misma
+    > razón que el addendum de `hd`: un ADR registra qué se decidió y cuándo. Hoy el logout del
+    > propio usuario **sí** revoca en el servidor, y lo hace con el **mismo mecanismo** que este
+    > ADR eligió: `DELETE /auth/session` (autenticada con `get_current_claims`) ejecuta
+    > `UPDATE users SET tokens_valid_from = GREATEST(tokens_valid_from, :floor) WHERE id = :sub`
+    > con `:floor = revocation_floor()` (el segundo siguiente del reloj de la app). No revive la
+    > blacklist ni `POST /auth/logout`, que siguen retirados. El cliente (`oidc.ts::logout`)
+    > captura el token, **inicia** el revoke sin esperarlo, limpia local y avisa a las otras
+    > pestañas; el revoke nunca bloquea ni impide la limpieza local. Lo que se mantiene: la
+    > revocación sigue siendo **por persona**, no por token — el logout cierra las sesiones del
+    > usuario en todos sus dispositivos (pérdida aceptada en el design), y un login que termina
+    > en el mismo segundo del logout recibe 401 y se reintenta. Spec normativa vigente:
+    > `openspec/changes/sesion-multipestana-y-proyectos-admin/specs/backend-session-tokens/spec.md`
+    > y `.../specs/frontend-auth/spec.md` (`logout-limpia-token-y-revoca-sesion`).
+
 ## Consecuencias
 
 - Redis/Valkey **sigue en el stack** — el pool de conexiones de `arq` (cola de jobs del worker) lo
@@ -108,6 +124,10 @@ de "cerrar la sesión en el IdP" al que redirigir — Google no expone esa opera
   ANTES del logout del dueño legítimo sigue siendo válido hasta su `exp` natural, a menos que un
   admin intervenga con `tokens_valid_from`. Este es el tradeoff explícito de moverse a un IdP sin
   `end_session_endpoint`.
+  **Superado el 2026-10-05** (ver el addendum D3 en "Decisión"): el logout sube
+  `tokens_valid_from` del propio usuario, así que un token robado antes del logout deja de valer
+  en cuanto el revoke llega al backend. La ventana que queda es la de un revoke que no llega
+  (red caída o backend viejo, que responde 405): ahí rige el texto original de esta consecuencia.
 - Diez capabilities de spec nombraban normativamente la blacklist/`jti`/`AuthPort.revoke` y
   requirieron delta en este mismo cambio: `jwt-revocation` (retirada como capability completa),
   `auth-integration-tests`, `auto-instrumentation`, `adrs-docs` (este mismo archivo), `frontend-auth`,

@@ -8,7 +8,8 @@
  *   - ruta_sources_sin_token_redirige_a_login
  *   - login_page_accesible_sin_autenticacion
  *
- * Strategy: no loginAs — browser starts with no token in sessionStorage.
+ * Strategy: no loginAs — browser starts with no token in sessionStorage, and each test
+ * gets a fresh context, so no other authenticated page can hand it a session.
  * AuthGuard must redirect unauthenticated users to /login.
  */
 
@@ -19,8 +20,10 @@ test.describe("unauthenticated access", () => {
     // No loginAs — browser has no token
     await page.goto("/chat");
 
-    // Should redirect to /login (AuthGuard fires router.replace('/login'))
-    await expect(page).toHaveURL(/\/login/, { timeout: 10000 });
+    // Should redirect to /login (AuthGuard fires router.replace('/login')) after the
+    // bounded handoff wait. Exactly `/login`: the frontend has no `redirect=` parameter
+    // (frontend-e2e delta, sesion-multipestana-y-proyectos-admin).
+    await expect(page).toHaveURL("/login", { timeout: 10000 });
 
     // The login page should be visible (the "Iniciar sesión" button)
     await expect(
@@ -35,8 +38,8 @@ test.describe("unauthenticated access", () => {
     // No loginAs — browser has no token
     await page.goto("/sources");
 
-    // Should redirect to /login
-    await expect(page).toHaveURL(/\/login/, { timeout: 10000 });
+    // Should redirect to exactly /login — no `redirect=` query
+    await expect(page).toHaveURL("/login", { timeout: 10000 });
 
     // Create-source-form should NOT be visible
     await expect(page.getByTestId("create-source-form")).not.toBeVisible();

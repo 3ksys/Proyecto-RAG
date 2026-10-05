@@ -335,9 +335,9 @@ frontend:
     NEXT_PUBLIC_OIDC_ISSUER: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
     NEXT_PUBLIC_OIDC_CLIENT_ID: "5t21ale1i95ou83da46d00luq8"
     NEXT_PUBLIC_OIDC_REDIRECT_URI: "https://rag-kb-dev.tekiio.mobeats.io/auth/callback"
-    # NEXT_PUBLIC_COGNITO_DOMAIN RETIRADO (no depende de este revert): el logout es
-    # puramente client-side por decisión, para CUALQUIER IdP salvo Keycloak local — ver
-    # lib/auth/oidc.ts::logout. No hay reemplazo equivalente porque no hace falta uno.
+    # NEXT_PUBLIC_COGNITO_DOMAIN RETIRADO (no depende de este revert): el logout no
+    # redirige a ningún hosted-UI del IdP salvo Keycloak local; revoca contra el propio
+    # backend (DELETE /auth/session) — ver lib/auth/oidc.ts::logout. No hace falta reemplazo.
     # --- Google (identity-authz-and-areas S2, tasks.md 4.5) — PENDIENTE, comentado.
     # Descomentar EN EL MISMO COMMIT que auth.issuer/audience/googleWorkspaceHd de arriba.
     # NEXT_PUBLIC_OIDC_ISSUER: "https://accounts.google.com"

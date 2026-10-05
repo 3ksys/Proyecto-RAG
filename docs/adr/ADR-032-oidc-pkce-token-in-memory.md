@@ -55,12 +55,19 @@ El frontend necesita autenticarse contra Keycloak con el client público `mobeat
   >
   > Única excepción, y es **sólo de desarrollo**: con `NEXT_PUBLIC_DEV_AUTOLOGIN === "true"` hay
   > un `devRenew()` que reintenta una vez antes de limpiar (`client.ts:224`,
-  > `lib/auth/oidc.ts:270-274`). Está apagado en cualquier build normal.
+  > `lib/auth/oidc.ts::devRenew`). Está apagado en cualquier build normal.
   >
   > Por lo mismo, la línea de §Consecuencias que habla de que el `silentRenew` "fallará" en
   > CI/E2E también es histórica: no hay nada que falle porque no hay renovación que intentar.
-  > Y el logout es ahora puramente client-side (`lib/auth/oidc.ts:479`), coherente con la
+  > Y el logout es ahora puramente client-side (`lib/auth/oidc.ts::logout`), coherente con la
   > eliminación de `POST /auth/logout` en ADR-038.
+  >
+  > **2026-10-05 (`sesion-multipestana-y-proyectos-admin`):** la última frase ya no es
+  > cierta. `logout()` inicia `DELETE /auth/session`, que sube `users.tokens_valid_from` del
+  > propio usuario, y avisa a las otras pestañas del origen; `POST /auth/logout` sigue
+  > retirado. Ver el addendum D3 de ADR-038. El token sigue viviendo en memoria y
+  > `sessionStorage`: lo único nuevo es que otra pestaña puede entregarlo por
+  > `BroadcastChannel` (`lib/auth/sessionHandoff.ts`), que no persiste nada.
 - **Validación de `exp`**: `authStore.setSession(token)` decodifica el JWT via `jwt-decode` y rechaza tokens expirados. No se reusan tokens cuya `exp * 1000 <= Date.now()`.
 - **NUNCA localStorage**: tests E2E verifican `Object.keys(localStorage)` post-login y post-reload — ninguna clave relacionada con el token debe aparecer.
 

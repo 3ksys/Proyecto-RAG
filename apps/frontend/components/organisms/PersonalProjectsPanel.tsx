@@ -1,24 +1,26 @@
 /**
  * PersonalProjectsPanel.tsx — the "Proyectos" screen's client container.
  *
- * Wires `usePersonalProjects` + the three write hooks + `useCan` to the pure
+ * Wires `usePersonalProjects` + the three write hooks + `useCanCreatePersonalProject` to the pure
  * row/modal/dialog components. Lives in `components/organisms` rather than in
  * the route file so the route stays a thin page, matching the shape the rest
  * of this app uses for screens with real state.
  *
- * THE "NUEVO PROYECTO" GATE IS `useCan("crear_proyectos")` AND NOTHING ELSE
+ * THE "NUEVO PROYECTO" GATE IS `canCreatePersonalProject` AND NOTHING ELSE
  * ---------------------------------------------------------------------------
- * Not "does the user already have projects", which would hide the control
- * precisely in the empty state — where it is the only thing to do — and the
- * bug would read as an empty screen rather than as a missing button. Not a
- * role either: the model has no hierarchy, the five platform permissions are
- * independent booleans (`useCan.ts`).
+ * `crear_proyectos` OR the Admin subject — a predicate of THIS action, not a
+ * permission the Admin holds (`canDo` still denies it every platform key; see
+ * `lib/auth/canCreatePersonalProject.ts`). Not "does the user already have
+ * projects", which would hide the control precisely in the empty state — where
+ * it is the only thing to do — and the bug would read as an empty screen rather
+ * than as a missing button. Not a role either: the model has no hierarchy, the
+ * five platform permissions are independent booleans (`useCan.ts`).
  *
- * `"crear_proyectos"` is a literal of the `PlatformPermission` union, so a typo
- * is a typecheck error rather than a control that silently disappears forever.
- * This is the UI half of a DOUBLE gate — the API half is `require_scope(
- * "crear_proyectos")` on `POST /personal-projects` — and hiding the button is
- * never the security boundary.
+ * The same `canCreate` picks the empty-state copy: without it the screen MUST
+ * NOT invite creating, because this user has no button to create with.
+ * This is the UI half of a DOUBLE gate — the API half is the same OR in
+ * `_can_create_personal_project` on `POST /personal-projects` — and hiding the
+ * button is never the security boundary.
  *
  * NO NAVIGATION IN ANY MUTATION CALLBACK, AND NOT BY OMISSION
  * -------------------------------------------------------------
@@ -47,11 +49,11 @@ import { usePersonalProjects } from "@/lib/api/usePersonalProjects";
 import { useCreatePersonalProject } from "@/lib/api/useCreatePersonalProject";
 import { useUpdatePersonalProject } from "@/lib/api/useUpdatePersonalProject";
 import { useDeletePersonalProject } from "@/lib/api/useDeletePersonalProject";
-import { useCan } from "@/lib/auth/useCan";
+import { useCanCreatePersonalProject } from "@/lib/auth/canCreatePersonalProject";
 import type { PersonalProject } from "@/types/api";
 
 export function PersonalProjectsPanel() {
-  const canCreate = useCan("crear_proyectos");
+  const canCreate = useCanCreatePersonalProject();
   const projectsQuery = usePersonalProjects();
   const createMutation = useCreatePersonalProject();
   const updateMutation = useUpdatePersonalProject();
@@ -191,7 +193,9 @@ export function PersonalProjectsPanel() {
 
       {!projectsQuery.isLoading && !projectsQuery.isError && projects.length === 0 && (
         <p className="rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">
-          Todavía no tenés proyectos. Creá uno para agrupar tus conversaciones.
+          {canCreate
+            ? "Todavía no tenés proyectos. Creá uno para agrupar tus conversaciones."
+            : "Todavía no tenés proyectos."}
         </p>
       )}
 
