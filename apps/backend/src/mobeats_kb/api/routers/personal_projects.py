@@ -30,9 +30,15 @@ propio cuesta CERO deltas de spec y vuelve el grep inequivoco.
 misma PR) NO se toca en su AUTORIZACION ni en su forma: sirve colecciones en
 produccion hoy y tiene cinco llamadores de producto en el frontend.
 
-LA AUTORIZACION: ``require_scope``, Y LAS OTRAS TRES ESTAN DESCARTADAS POR
-MECANICA, NO POR GUSTO
+LA AUTORIZACION: ``require_scope()`` MAS UN PREDICADO LOCAL, Y LAS OTRAS
+CUATRO VIAS ESTAN DESCARTADAS POR MECANICA, NO POR GUSTO
 ---------------------------------------------------------------------------
+Crear lo puede el sujeto Admin **o** un Miembro cuyo Nivel tiene
+``crear_proyectos`` (``personal-projects``
+``§crear-proyecto-nace-personal-y-esta-gateado-por-permiso``). Ninguna factory
+expresa ese OR, y no debe: el Admin NUNCA tiene una clave de plataforma
+(``is_permission_granted`` devuelve ``not is_admin and ...``), y eso no cambia. Las cinco vias:
+
 * ``require("crear_proyectos")`` da **403 a todo el mundo, siempre**: esta ruta
   no tiene ``collection_id``, ``_resolve_collection_id`` devuelve ``None`` y eso es un
   ``ForbiddenError`` incondicional (cerrado en identity-authz-and-areas §7 S3, y
@@ -42,18 +48,28 @@ MECANICA, NO POR GUSTO
   plataforma. O sea que un Admin NUNCA puede tener ``crear_proyectos`` y un
   Miembro no es Admin: 403 en las dos direcciones.
 * ``require_admin_subject()`` es admin + coleccion.
-* Queda ``require_scope("crear_proyectos")``, que es el precedente EXACTO que
-  fijo ``GET /conversations``: la unica factory que resuelve el ``AccessProfile``
-  contra la base sin exigir un ``collection_id`` en ningun lado del request.
+* ``require_scope("crear_proyectos")`` —lo que esta ruta usaba hasta
+  ``sesion-multipestana-y-proyectos-admin``— deja pasar al Miembro con la clave
+  pero **mata al Admin**, por la misma regla de ejes disjuntos.
+* Queda ``require_scope()`` **sin permiso nombrado** —el precedente EXACTO de
+  ``GET /conversations``: la unica factory que resuelve el ``AccessProfile``
+  contra la base sin exigir un ``collection_id``— y la decision la toma
+  ``_can_create_personal_project`` en la primera linea del handler. Es una de
+  las excepciones ENUMERADAS de
+  ``rbac-authorization §autorizacion-por-sujeto-y-permiso-nombrado``, mismo
+  molde que ``_can_view_usage`` (``conversations.py``): local, grepeable, y
+  MUST NOT moverse a ``is_permission_granted``.
 
-La eleccion NO se afirma leyendo este comentario: la fija un par
-positivo/negativo en ``tests/integration/test_personal_projects_endpoints.py``,
-que es el unico instrumento capaz de distinguir las cuatro desde afuera.
+La eleccion NO se afirma leyendo este comentario: la fijan en
+``tests/integration/test_personal_projects_endpoints.py`` dos controles
+positivos (el Miembro con la clave y el Admin sin ninguna) y uno negativo (el
+Miembro sin la clave, 403 antes de abrir la sesion), que son el unico
+instrumento capaz de distinguir las cinco desde afuera.
 
 Las rutas de LECTURA y de mutacion del propio proyecto van con
-``require_scope()`` **sin permiso nombrado**. El requirement gatea CREAR con
-``crear_proyectos`` y nada mas; exigirlo tambien para listar dejaria a un usuario
-que perdio el permiso sin poder ver ni borrar los proyectos que ya tiene, que es
+``require_scope()`` **sin permiso nombrado** y sin predicado. El requirement
+gatea CREAR y nada mas; exigirlo tambien para listar dejaria a un usuario que
+perdio el permiso sin poder ver ni borrar los proyectos que ya tiene, que es
 una perdida de capacidad que ningun requirement pide. La frontera de esas rutas
 es RLS por ``owner_user_id``, igual que la del historial.
 
@@ -99,8 +115,11 @@ from mobeats_kb.api.schemas.personal_projects import (
     UpdatePersonalProjectRequest,
 )
 from mobeats_kb.api.schemas.problem import ProblemDetail
+from mobeats_kb.application.services.access_resolution import is_permission_granted
+from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
+from mobeats_kb.ports.identity_port import AccessProfile
 
 router = APIRouter()
 
@@ -113,7 +132,7 @@ _CREATE_RESPONSES: dict[int | str, dict[str, object]] = {
     401: {"model": ProblemDetail, "description": "Not authenticated"},
     403: {
         "model": ProblemDetail,
-        "description": "Forbidden — el llamante no tiene `crear_proyectos`",
+        "description": "Forbidden — el llamante no es Admin ni tiene `crear_proyectos`",
     },
 }
 
@@ -217,6 +236,31 @@ def _to_out(row: Row[Any]) -> PersonalProjectOut:
     )
 
 
+def _can_create_personal_project(profile: AccessProfile) -> bool:
+    """``crear_proyectos`` OR Admin — an ENUMERATED exception, and it lives HERE.
+
+    ``rbac-authorization §autorizacion-por-sujeto-y-permiso-nombrado`` lists the
+    decision points allowed to OR "the subject is Admin" with one platform
+    permission; ``POST /personal-projects`` is one, and
+    ``personal-projects §crear-proyecto-nace-personal-y-esta-gateado-por-permiso``
+    is the spec that names it. The Admin is NOT given ``crear_proyectos``:
+    ``is_permission_granted`` keeps answering ``False`` for that subject, and
+    the frontend's ``canDo("crear_proyectos")`` too.
+
+    THIS DOES NOT GENERALIZE — same warning, same reason as ``_can_view_usage``
+    (``conversations.py``). Moving the OR into ``is_permission_granted`` or
+    ``resolve_platform_permissions`` would make an Admin pass EVERY platform
+    check, which is the escalation §6.4 forbids. A new decision point that needs
+    the same shape MUST be added to that spec's list first.
+    """
+    return profile.is_admin or is_permission_granted(
+        permission="crear_proyectos",
+        platform_permissions=profile.platform_permissions,
+        admin_permissions=profile.admin_permissions,
+        is_admin=profile.is_admin,
+    )
+
+
 @router.post(
     "/personal-projects",
     status_code=201,
@@ -227,20 +271,29 @@ def _to_out(row: Row[Any]) -> PersonalProjectOut:
 )
 async def create_personal_project(
     body: CreatePersonalProjectRequest,
-    authorized: AuthorizedScope = Depends(require_scope("crear_proyectos")),
+    authorized: AuthorizedScope = Depends(require_scope()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> PersonalProjectOut:
-    """UC-P1. The ONLY route in this module gated by a named permission.
+    """UC-P1. The ONLY route in this module with a gate beyond the scope.
+
+    The gate is ``_can_create_personal_project`` (Admin OR ``crear_proyectos``),
+    and it is the FIRST line: a refused caller gets the same 403 in Problem
+    Details the factory used to produce, before any session is opened —
+    pinned by ``test_a_member_without_the_key_is_refused_before_a_session_opens``.
+    It reads ``authorized.profile``, the profile this same request was
+    authorized on, never a second resolution of it.
 
     ``authorized.collection_ids`` is deliberately unused: a personal project has
-    no content axis, so the authorized SET is not an input here. What the
-    dependency decided that matters is the ``crear_proyectos`` gate.
+    no content axis, so the authorized SET is not an input here.
 
-    The owner is taken from the verified ``claims.sub`` and NEVER from the body.
-    The body has no field for it, and even if a client sent one the policy's
-    ``WITH CHECK`` would refuse the row — two independent reasons, which is the
-    point.
+    The owner is taken from the verified ``claims.sub`` and NEVER from the body —
+    for an Admin too, so an Admin's project lives under the same RLS ownership
+    as anybody's. The body has no field for it, and even if a client sent one
+    the policy's ``WITH CHECK`` would refuse the row — two independent reasons,
+    which is the point.
     """
+    if not _can_create_personal_project(authorized.profile):
+        raise ForbiddenError("Forbidden")
     claims = authorized.claims
     project_id = str(uuid.uuid4())
     async with sm() as session, session.begin():

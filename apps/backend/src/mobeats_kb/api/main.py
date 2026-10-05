@@ -263,8 +263,9 @@ app.include_router(
 # `_resolve_collection_id` lee ese segmento como COLECCION y se lo pasa a
 # `rbac.authorize(collection_id=...)`, asi que un proyecto personal montado ahi
 # daria URLs que se ven legales y 403 sistematico. Ver el docstring del router.
-# Crear esta gateado con `require_scope("crear_proyectos")`; el resto de las
-# rutas van sin permiso nombrado y su frontera es RLS por `owner_user_id`.
+# Crear lo puede el Admin o quien tenga `crear_proyectos` (`require_scope()` mas
+# el predicado local `_can_create_personal_project`); el resto de las rutas van
+# sin permiso nombrado y su frontera es RLS por `owner_user_id`.
 app.include_router(
     personal_projects.router,
     tags=["personal-projects"],
