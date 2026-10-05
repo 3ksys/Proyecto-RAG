@@ -464,6 +464,29 @@ describe("handleCallback — tells the failure reasons apart", () => {
 
     expect(push).not.toHaveBeenCalledWith("/");
   });
+
+  it("redirects with callback_failed when the session was superseded while /me was in flight", async () => {
+    // A logout from another tab (or a newer login) ended this session before GET /me
+    // answered: `setSession` resolves `superseded` and the login did not complete.
+    await seedCallback("?code=abc");
+    stubSessionExchange({ session_token: VALID_JWT, expires_at: 1 });
+    // ONCE, and restored here: zustand copies the state object on every `setState`, so
+    // a spy left on it would leak into later tests past `vi.restoreAllMocks()`.
+    const setSessionSpy = vi
+      .spyOn(authStore.getState(), "setSession")
+      .mockResolvedValueOnce({ ok: false, reason: "superseded" });
+    const push = vi.fn();
+
+    try {
+      const { handleCallback } = await import("@/lib/auth/oidc");
+      await handleCallback(push);
+    } finally {
+      setSessionSpy.mockRestore();
+    }
+
+    expect(push).toHaveBeenCalledWith("/login?error=callback_failed");
+    expect(push).not.toHaveBeenCalledWith("/");
+  });
 });
 
 // ---------------------------------------------------------------------------

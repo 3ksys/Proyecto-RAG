@@ -195,6 +195,108 @@ describe("setSession — 'resolving' state while GET /me is in flight", () => {
 });
 
 // ---------------------------------------------------------------------------
+// A /me that resolves AFTER its session was cleared or replaced (4R RESILIENCE-001 /
+// RELIABILITY-003). `setSession` awaits `/me`; whatever happened to the store meanwhile
+// wins, and the late answer MUST NOT write `authed`, claims, or clear a newer session.
+// ---------------------------------------------------------------------------
+
+type MeFetchResponse = { ok: boolean; status: number; json: () => Promise<unknown> };
+
+/** Stubs fetch so each GET /me call returns its own promise, settled by the test. */
+function deferredMeCalls() {
+  const calls: Array<{
+    resolve: (value: MeFetchResponse) => void;
+    reject: (reason: unknown) => void;
+  }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      () =>
+        new Promise<MeFetchResponse>((resolve, reject) => {
+          calls.push({ resolve, reject });
+        }),
+    ),
+  );
+  const answer = (body: MeResponse): MeFetchResponse => ({
+    ok: true,
+    status: 200,
+    json: async () => body,
+  });
+  return { calls, answer };
+}
+
+const OLDER_JWT = makeJwt({ sub: "u-1", jti: "jti-older", exp: 9999999999 });
+const NEWER_JWT = makeJwt({ sub: "u-1", jti: "jti-newer", exp: 9999999999 });
+const ME_OLDER: MeResponse = { ...ME_ACTIVE, org_id: "org-older" };
+const ME_NEWER: MeResponse = { ...ME_ACTIVE, org_id: "org-newer" };
+
+describe("setSession — a late /me never overrides what happened meanwhile", () => {
+  it("test_set_session_cleared_while_me_is_pending_ends_anon", async () => {
+    const { calls, answer } = deferredMeCalls();
+    const pending = store.getState().setSession(VALID_JWT);
+    expect(store.getState().status).toBe("resolving");
+
+    store.getState().clear();
+    calls[0]?.resolve(answer(ME_ACTIVE));
+
+    expect(await pending).toEqual({ ok: false, reason: "superseded" });
+    expect(store.getState().status).toBe("anon");
+    expect(store.getState().claims).toBeNull();
+    expect(store.getState().accessToken).toBeNull();
+    expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+  });
+
+  it("test_set_session_superseded_by_a_newer_token_is_not_overwritten_by_the_older_me", async () => {
+    const { calls, answer } = deferredMeCalls();
+    const older = store.getState().setSession(OLDER_JWT);
+    const newer = store.getState().setSession(NEWER_JWT);
+
+    // The newer session settles first; the older /me answers afterwards.
+    calls[1]?.resolve(answer(ME_NEWER));
+    expect(await newer).toEqual({ ok: true });
+    calls[0]?.resolve(answer(ME_OLDER));
+    expect(await older).toEqual({ ok: false, reason: "superseded" });
+
+    expect(store.getState().status).toBe("authed");
+    expect(store.getState().accessToken).toBe(NEWER_JWT);
+    expect(store.getState().claims?.org_id).toBe("org-newer");
+    expect(store.getState().claims?.jti).toBe("jti-newer");
+    expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBe(NEWER_JWT);
+  });
+
+  it("an older /me answering FIRST does not settle the newer session, and an older /me failing does not clear it", async () => {
+    const { calls, answer } = deferredMeCalls();
+    const older = store.getState().setSession(OLDER_JWT);
+    const newer = store.getState().setSession(NEWER_JWT);
+
+    calls[0]?.reject(new Error("network down"));
+    expect(await older).toEqual({ ok: false, reason: "superseded" });
+    // Still the newer session, still waiting for ITS /me.
+    expect(store.getState().status).toBe("resolving");
+    expect(store.getState().accessToken).toBe(NEWER_JWT);
+    expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBe(NEWER_JWT);
+
+    calls[1]?.resolve(answer(ME_NEWER));
+    expect(await newer).toEqual({ ok: true });
+    expect(store.getState().claims?.org_id).toBe("org-newer");
+  });
+
+  it("an older /me resolving to no_access does not clear the newer session", async () => {
+    const { calls, answer } = deferredMeCalls();
+    const older = store.getState().setSession(OLDER_JWT);
+    const newer = store.getState().setSession(NEWER_JWT);
+
+    calls[0]?.resolve(answer({ ...ME_OLDER, status: "inactive" }));
+    expect(await older).toEqual({ ok: false, reason: "superseded" });
+    expect(store.getState().accessToken).toBe(NEWER_JWT);
+
+    calls[1]?.resolve(answer(ME_NEWER));
+    expect(await newer).toEqual({ ok: true });
+    expect(store.getState().status).toBe("authed");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // no_access — two distinguishable causes.
 // ---------------------------------------------------------------------------
 

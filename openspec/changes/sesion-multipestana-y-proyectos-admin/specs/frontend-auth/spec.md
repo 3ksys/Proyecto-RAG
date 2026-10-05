@@ -56,7 +56,10 @@ estado), MUST aplicarse el mismo CAS que al vencer la espera: `clear()` solo si 
 `oidc.ts`.
 
 **Logout recibido.** Si el estado no es `anon`: anular el pendiente, cancelar el timer y llamar
-`clear()`. MUST NOT reenviar el aviso ni llamar a `logout()`. Los `clear()` por 401 o por falla de
+`clear()`. Si la pestaña estaba `resolving`, la respuesta tardía de `GET /me` MUST NOT devolverla a
+`authed`: `setSession` resuelve `{ ok: false, reason: 'superseded' }` sin escribir nada cuando el
+store dejó de tener su token (limpiado o reemplazado por otro `setSession`).
+MUST NOT reenviar el aviso ni llamar a `logout()`. Los `clear()` por 401 o por falla de
 `setSession` MUST quedar locales: `authStore.ts` y `lib/api/client.ts` MUST NOT importar
 `sessionHandoff`.
 
@@ -124,7 +127,11 @@ pierde, como hoy (no existe `redirect=`).
 - **GIVEN** una pestaña `authed` y otra con un pedido pendiente
 - **WHEN** llega `{v:1,type:"logout"}`
 - **THEN** las dos llaman `clear()` y ninguna llama `postMessage` ni `logout()`
+- **AND** una pestaña `resolving` que recibe el aviso termina `anon`, sin claims ni token, aunque `GET /me` responda después
 - _Verificación vitest:_ `test_handoff_received_logout_clears_without_rebroadcast` (`sessionHandoff.test.ts`, a crear)
+- _Verificación vitest:_ `test_a_resolving_tab_that_receives_logout_ends_anon_even_if_me_answers_late` (`sessionHandoff.test.ts`)
+- _Verificación vitest:_ `test_set_session_cleared_while_me_is_pending_ends_anon` (`authStore.test.ts`)
+- _Verificación vitest:_ `test_set_session_superseded_by_a_newer_token_is_not_overwritten_by_the_older_me` (`authStore.test.ts`)
 
 #### Scenario: importar no arranca nada, y start/stop/start vuelve a pedir
 

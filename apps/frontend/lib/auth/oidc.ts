@@ -114,6 +114,10 @@ function errorCodeForFailure(failure: SetSessionFailure): LoginErrorCode {
       return failure.cause === "inactive_status" ? "inactive_account" : "no_project_access";
     case "me_request_failed":
       return "access_check_failed";
+    case "superseded":
+      // The session was ended (a logout from another tab) or replaced while GET /me
+      // was in flight: this login did not complete, and nothing more specific is true.
+      return "callback_failed";
   }
 }
 
@@ -139,6 +143,10 @@ function reportRejectedToken(failure: SetSessionFailure, origin: string): LoginE
     detail =
       "GET /me failed (network/HTTP error, or no `users` row exists for this " +
       "identity at all — indistinguishable from here) — session cleared, fail-closed.";
+  } else if (failure.reason === "superseded") {
+    detail =
+      "the session was ended or replaced while GET /me was in flight " +
+      "(a logout from another tab, or a newer login) — its late answer was discarded.";
   } else {
     detail = `ID token rejected: ${failure.reason}.`;
   }

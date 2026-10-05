@@ -580,6 +580,40 @@ describe("responding tab", () => {
     await flush();
     expect(setSessionB).not.toHaveBeenCalled();
   });
+
+  it("test_a_resolving_tab_that_receives_logout_ends_anon_even_if_me_answers_late", async () => {
+    // A tab whose `setSession` is still waiting on GET /me (`resolving`) receives the
+    // logout. `clear()` runs at once; the /me answer arrives AFTER it and MUST NOT
+    // bring the tab back to `authed` with no token (4R RESILIENCE-001 / RELIABILITY-003).
+    const bus = createFakeBus();
+    let answerMe!: (value: { ok: boolean; status: number; json: () => Promise<unknown> }) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise((resolve) => {
+            answerMe = resolve;
+          }),
+      ),
+    );
+    const tab = createAuthStore();
+    startTab(bus, tab, { pathname: () => "/login" });
+    const adoption = tab.getState().setSession(VALID_TOKEN);
+    expect(tab.getState().status).toBe("resolving");
+
+    bus.probe().post({ v: 1, type: "logout" });
+    await flush();
+    expect(tab.getState().status).toBe("anon");
+
+    answerMe({ ok: true, status: 200, json: async () => ME_ACTIVE });
+    expect(await adoption).toEqual({ ok: false, reason: "superseded" });
+    await flush();
+
+    expect(tab.getState().status).toBe("anon");
+    expect(tab.getState().claims).toBeNull();
+    expect(tab.getState().accessToken).toBeNull();
+    expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+  });
 });
 
 /** Stand-in for the runtime's BroadcastChannel, to observe the DEFAULT factory. */
