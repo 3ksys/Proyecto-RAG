@@ -27,7 +27,10 @@ Usuario → Google (OIDC + PKCE, Google Sign-In)
 
 - **Login**: el frontend hace OIDC Authorization Code + PKCE contra **Google** (Google
   Sign-In). Google no expone hosted UI propio ni `end_session_endpoint` (RP-Initiated
-  Logout) — el logout es puramente client-side (`lib/auth/oidc.ts::logout`).
+  Logout). El logout (`lib/auth/oidc.ts::logout`) no redirige al IdP: inicia
+  `DELETE /auth/session`, que sube `users.tokens_valid_from` del propio usuario (cierra
+  también sus sesiones en otros dispositivos), limpia la sesión local y avisa a las otras
+  pestañas (ADR-038, addendum D3).
 - **Intercambio y validación**: `POST /auth/session` ([`api/routers/auth.py`](../../apps/backend/src/mobeats_kb/api/routers/auth.py))
   intercambia el `code` por un ID token de Google, lo valida (firma/`iss`/`aud`/`exp` +
   el claim `hd` contra `GOOGLE_WORKSPACE_HD`), y resuelve la identidad. `jti` NO se exige

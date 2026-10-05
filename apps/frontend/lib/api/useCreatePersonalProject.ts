@@ -41,9 +41,12 @@ export interface CreatePersonalProjectVariables {
  *
  * @returns TanStack Query mutation. `mutate({ name })`, resolving with the
  * created `PersonalProject`.
- * Throws: `ApiError` on any non-2xx — notably 403 when the caller does not
- * have `crear_proyectos` (the API half of the double gate; the UI half is
- * `useCan("crear_proyectos")`).
+ * Throws: `ApiError` on any non-2xx — notably 403 when the caller is neither an
+ * Admin nor holds `crear_proyectos` (the API half of the double gate,
+ * `personal_projects.py::_can_create_personal_project`; the UI half is
+ * `useCanCreatePersonalProject()` in `lib/auth/canCreatePersonalProject.ts`, the
+ * same Admin-OR-permission predicate — `useCan("crear_proyectos")` alone is
+ * `false` for an Admin).
  */
 export function useCreatePersonalProject() {
   const queryClient = useQueryClient();

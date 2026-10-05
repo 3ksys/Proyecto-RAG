@@ -6,10 +6,11 @@
  * page is in the `(auth)` route group — no AuthGuard wraps it — so nothing else will
  * navigate away after logout() clears the session.
  *
- * logout() itself is purely client-side now (identity-authz-and-areas §5): for every
- * IdP except local Keycloak it clears the store and returns without navigating
- * anywhere on its own. If this page didn't redirect, a visit to /logout would clear
- * the session and then sit forever on "Logging out...".
+ * logout() (lib/auth/oidc.ts::logout) starts the server-side revoke without waiting,
+ * clears the store and notifies the other tabs; for every IdP except local Keycloak it
+ * then returns without navigating anywhere on its own. If this page didn't redirect, a
+ * visit to /logout would clear the session and then sit forever on "Logging out...".
+ * (That the notice also leaves on a full-page load is `logout-page-broadcast.test.tsx`.)
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";

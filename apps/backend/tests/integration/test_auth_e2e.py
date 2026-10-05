@@ -280,7 +280,9 @@ def _build_app(adapter: OIDCAuthAdapter) -> FastAPI:
     # identity-authz-and-areas §5: POST /auth/logout retired (no more router to
     # include here) — Google publishes no end_session_endpoint and its ID
     # tokens carry no jti, so server-side logout via a jti-keyed blacklist
-    # cannot exist. Logout is client-side only now.
+    # cannot exist. The logout revokes through a different route,
+    # DELETE /auth/session, which raises the caller's own tokens_valid_from
+    # (ADR-038, D3 addendum); it is covered by test_auth_session_revocation.py.
 
     # Override get_auth_port to return the REAL adapter (NOT a mock).
     test_app.dependency_overrides[get_auth_port] = lambda: adapter

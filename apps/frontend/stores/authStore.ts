@@ -149,11 +149,11 @@ function isClaimAbsent(value: unknown): boolean {
 /**
  * `lib/api/client.ts` imports `authStore` (reads the token off it for the
  * Authorization header, and clears it on 401). Importing `apiClient` back INTO
- * `authStore.ts` would be a circular import between the two modules — the same
- * reasoning `oidc.ts`'s `revokeAccessTokenServerSide` already documents for its own
- * raw-fetch call. Using `fetch` directly here, with the token already in hand as a
- * local variable, avoids the cycle entirely instead of relying on it happening to
- * work at call time.
+ * `authStore.ts` would be a circular import between the two modules. Using `fetch`
+ * directly here, with the token already in hand as a local variable, avoids the cycle
+ * entirely instead of relying on it happening to work at call time. (`oidc.ts`'s
+ * `revokeServerSession` also uses raw `fetch`, for a different reason: `apiClient`'s
+ * dev 401 handling would log the person back in.)
  */
 async function fetchMe(token: string): Promise<MeResponse> {
   const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? "";

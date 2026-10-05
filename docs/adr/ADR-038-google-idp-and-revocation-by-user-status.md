@@ -6,7 +6,7 @@
 | Fecha | 2026-08-24 |
 | Autores | Equipo Mobeats |
 | Supersede | ADR-002 (revocación de JWT: blacklist Redis + tokens de vida corta) |
-| Enmendado por | `multi-domain-workspace-access` (2026-09-02) — SÓLO la cláusula de `hd`, que pasa de un dominio único a membership exacto contra una lista. Ver la nota en §Decisión. El resto del ADR sigue vigente. |
+| Enmendado por | `multi-domain-workspace-access` (2026-09-02) — la cláusula de `hd`, que pasa de un dominio único a membership exacto contra una lista. `sesion-multipestana-y-proyectos-admin` (2026-10-05, design D3) — la cláusula "logout client-side only": el logout del propio usuario revoca en el servidor con `DELETE /auth/session`. Ver los dos addenda en §Decisión y la nota en §Consecuencias. |
 
 ## Estado: Decidido
 
