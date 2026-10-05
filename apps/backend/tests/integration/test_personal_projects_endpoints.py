@@ -29,22 +29,29 @@ project mounted there would make
 systematically. The distinct prefix costs zero spec deltas and makes the grep
 unambiguous.
 
-WHY ``require_scope("crear_proyectos")`` AND NONE OF THE OTHER THREE FACTORIES
+WHY ``require_scope()`` PLUS ``_can_create_personal_project``, AND NOTHING ELSE
 ------------------------------------------------------------------------------
-Not asserted by reading the source — pinned by a positive/negative pair, which
-is the only instrument that can tell the four apart from outside:
+Creating is allowed to the Admin subject OR a Member holding ``crear_proyectos``
+(``sesion-multipestana-y-proyectos-admin``, design D5). Not asserted by reading
+the source — pinned by two positive controls and one negative, which are the
+only instrument that can tell the five candidates apart from outside:
 
 * ``require("crear_proyectos")`` would 403 EVERY caller: ``_resolve_collection_id``
   returns ``None`` on a route with no ``collection_id``, and that is an
-  unconditional ``ForbiddenError``. Killed by the POSITIVE control.
+  unconditional ``ForbiddenError``. Killed by the Member POSITIVE control.
 * ``require_org("crear_proyectos")`` demands the ADMIN subject, and
   ``is_permission_granted`` returns ``not is_admin and ...`` for a platform key —
   so an Admin can never hold ``crear_proyectos`` and a Member is not an Admin.
-  403 in both directions. Killed by the POSITIVE control.
-* ``require_admin_subject()`` is admin + collection. Killed by the POSITIVE
+  403 in both directions. Killed by either POSITIVE control.
+* ``require_admin_subject()`` is admin + collection. Killed by either POSITIVE
   control.
-* ``require_scope()`` with NO named permission would let a Member without the
-  permission through. Killed by the NEGATIVE control.
+* ``require_scope("crear_proyectos")`` — what this route used before D5 —
+  lets the Member with the key through and 403s the Admin, by the same
+  disjoint-axes rule. Killed by the Admin POSITIVE control
+  (``test_an_admin_subject_without_platform_keys_can_create_one``).
+* ``require_scope()`` with NO local predicate would let a Member without the
+  permission through. Killed by the NEGATIVE control, which also pins that the
+  refusal happens before a database session is opened.
 
 THESE TESTS DO NOT RUN WITHOUT DOCKER, AND THAT IS THE POINT OF THE GATE
 -----------------------------------------------------------------------
@@ -336,7 +343,7 @@ def _create_project(client: Any, name: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# 1 — creation is gated by `crear_proyectos`, and by nothing else
+# 1 — creation is gated by "Admin OR `crear_proyectos`", and by nothing else
 # ---------------------------------------------------------------------------
 
 
@@ -383,6 +390,98 @@ def test_a_member_holding_crear_proyectos_can_create_one(client_factory: Any) ->
     assert body["name"] == "Mi proyecto"
     assert body["pinned"] is False, "a project is born unpinned"
     assert uuid.UUID(body["id"])
+
+
+_ADMIN_SUB = "auth0|pp-endpoints-admin"
+
+
+def _admin_claims() -> Claims:
+    """The Admin SUBJECT with every admin permission and NO platform key.
+
+    ``platform_permissions=()`` is not a convenience, it is the state the
+    database produces: an Admin has ``level_id NULL`` and therefore no row in
+    ``platform_permission_grants``. So ``is_permission_granted("crear_proyectos")``
+    is ``False`` for this subject twice over -- by the disjoint-axes rule AND by
+    the data -- and a 201 can only come from the local predicate.
+    """
+    from mobeats_kb.domain.value_objects.access import ADMIN_PERMISSION_KEYS
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    claims = make_claims(_ORG_ID, (), sub=_ADMIN_SUB)
+    object.__setattr__(
+        claims,
+        "kb_access",
+        AccessProfile(
+            is_admin=True,
+            collection_ids=(),
+            platform_permissions=(),
+            admin_permissions=ADMIN_PERMISSION_KEYS,
+            area_collection_ids={},
+        ),
+    )
+    return claims
+
+
+async def test_an_admin_subject_without_platform_keys_can_create_one(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    """Spec §Scenario: un Admin sin ninguna clave de plataforma crea un proyecto.
+
+    The FIFTH elimination of the module docstring: ``require_scope("crear_proyectos")``
+    403s the Admin, because ``is_permission_granted`` is ``not is_admin and ...``
+    for a platform key. This positive control is what kills that factory now
+    that the Admin is allowed to create.
+
+    The owner is read back from the ROW, under the Admin's own RLS context: the
+    requirement is that the project is the Admin's, not merely that a 201 came back.
+    """
+    client = client_factory(_admin_claims())
+    body = _create_project(client, "Proyecto del Admin")
+
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": _ADMIN_SUB}
+        )
+        owner = (
+            await app_conn.execute(
+                sa.text("SELECT owner_user_id FROM personal_projects WHERE id = :id"),
+                {"id": body["id"]},
+            )
+        ).scalar_one()
+    assert owner == _ADMIN_SUB, f"the project MUST belong to the Admin, got owner={owner!r}"
+
+
+class _SessionmakerThatMustNotOpen:
+    """A sessionmaker that FAILS the test the moment anybody opens it."""
+
+    def __init__(self) -> None:
+        self.opened = 0
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        self.opened += 1
+        raise AssertionError("the 403 MUST be decided before any database session is opened")
+
+
+def test_a_member_without_the_key_is_refused_before_a_session_opens(client_factory: Any) -> None:
+    """Design D5: the check is the FIRST line of the handler, before ``sm()``.
+
+    Not named by the spec, a reinforcement of "403 sin que se cree nada": a
+    check moved below the ``async with sm()`` would still refuse, and would
+    still create nothing (the INSERT is after it), so the row-count assertion of
+    ``test_create_project_forbidden_when_permission_is_off`` cannot see the move.
+    A sessionmaker that raises when called can.
+    """
+    sm = _SessionmakerThatMustNotOpen()
+    client = client_factory(_claims(sub=_USER_A, can_create=False))
+    client._sm = sm  # noqa: SLF001 -- this test's whole point is the injected sessionmaker
+
+    response = client.post("/personal-projects", json={"name": "Nope"}, headers=_BEARER)
+
+    assert response.status_code == 403, response.text
+    assert sm.opened == 0, "the handler opened a session before refusing"
 
 
 # ---------------------------------------------------------------------------

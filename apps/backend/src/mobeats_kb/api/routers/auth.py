@@ -1,11 +1,19 @@
-"""Router for POST /auth/session — the login exchange (google-idp-and-backend-session).
+"""Router for ``/auth/session`` — the login exchange and the logout.
 
-Spec: backend-session-tokens, jwt-middleware. Design D1, D4, D10, D11.
+Spec: backend-session-tokens, jwt-middleware. Design D1, D4, D10, D11
+(google-idp-and-backend-session) and D3 (sesion-multipestana-y-proyectos-admin).
 
-The ONLY endpoint that talks to the IdP, and the only place the client secret is used.
-Everything downstream authenticates with the token this endpoint mints.
+Two routes on one resource:
 
-## The order is a security property, not a style choice
+- ``POST /auth/session`` — the login. The ONLY endpoint that talks to the IdP, and the
+  only place the client secret is used. Everything downstream authenticates with the
+  token it mints. It is the only route of this router WITHOUT an authentication
+  dependency (see below).
+- ``DELETE /auth/session`` — the logout. Authenticated with ``get_current_claims``; it
+  raises the caller's own revocation floor, so every session token of that person stops
+  working on every device. See ``delete_session``.
+
+## The order of the login is a security property, not a style choice
 
 1. exchange the authorization code for an ID token (server-side, with the secret);
 2. VALIDATE that ID token — signature, audience, Workspace domain, expiry;
@@ -17,17 +25,22 @@ claim read out of a token whose signature was never checked, i.e. an email the c
 chose. Step 4 cannot move before step 3 either — that would hand a working 8 h session
 to a person the database denies.
 
-## No authentication dependency, deliberately
+## The login has no authentication dependency, deliberately
 
-This route has no `Depends(get_current_claims)`. It cannot: it is what PRODUCES the
-credential that dependency checks. The authorization code plus the PKCE verifier are
-what authenticate the caller here.
+``POST /auth/session`` has no `Depends(get_current_claims)`. It cannot: it is what
+PRODUCES the credential that dependency checks. The authorization code plus the PKCE
+verifier are what authenticate the caller there. The logout is the opposite case: it
+consumes that credential, so it depends on it.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, status
+import logging
+
+from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from mobeats_kb.api.dependencies import (
     get_code_exchange_port,
@@ -35,12 +48,36 @@ from mobeats_kb.api.dependencies import (
     get_idp_token_verifier,
     get_session_token_issuer,
 )
-from mobeats_kb.ports.auth_port import AuthPort
+from mobeats_kb.api.middleware.auth import get_current_claims
+from mobeats_kb.api.schemas.problem import ProblemDetail
+from mobeats_kb.application.services.admin_role_audit import revocation_floor
+from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
+from mobeats_kb.ports.auth_port import AuthPort, Claims
 from mobeats_kb.ports.code_exchange_port import CodeExchangePort
 from mobeats_kb.ports.identity_port import IdentityResolverPort
 from mobeats_kb.ports.session_token_port import SessionTokenIssuerPort
 
 router = APIRouter()
+
+#: Same logger as the subject-type audit line (``admin_role_audit``): one
+#: channel that can be filtered or routed apart from the rest of ``mobeats_kb``.
+_audit_logger = logging.getLogger("mobeats_kb.audit")
+
+# The logout's ONE write. Three properties, each pinned by its own test in
+# `tests/integration/test_auth_session_revocation.py`:
+#
+# - `WHERE id = :sub` is the whole radius: the caller's own row and nothing else.
+#   RLS (`set_tenant_guc`) keeps it inside the caller's organization; the WHERE is
+#   what keeps it off a colleague of the SAME organization, which RLS does not.
+# - `:floor` comes from `revocation_floor()` — the app clock, next whole second —
+#   and NEVER from Postgres' `now()`: the `iat` it is compared against is stamped
+#   by the process, not by the database.
+# - `GREATEST` so a pod whose clock runs behind cannot LOWER a floor another
+#   writer (a subject-type change, another logout) already raised.
+_REVOKE_OWN_SESSIONS_SQL = text(
+    "UPDATE users SET tokens_valid_from = GREATEST(tokens_valid_from, :floor) WHERE id = :sub"
+)
 
 # Re-exported so tests can target them in `dependency_overrides` without importing
 # from the composition root, and so this module's dependency surface is visible in one
@@ -127,3 +164,47 @@ async def create_session(
     # LAST. A denied person must never reach this line.
     issued = issuer.issue(user_id=identity.user_id)
     return SessionResponse(session_token=issued.token, expires_at=issued.expires_at)
+
+
+@router.delete(
+    "/auth/session",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Log out: revoke every session token of the caller, on every device",
+    responses={401: {"model": ProblemDetail, "description": "Not authenticated"}},
+)
+async def delete_session(
+    claims: Claims = Depends(get_current_claims),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> Response:
+    """spec backend-session-tokens §delete-auth-session-revoca-las-sesiones-del-propio-llamante.
+
+    Raises the caller's OWN revocation floor to ``revocation_floor()``: every
+    token of this person with ``iat <= floor(t)`` stops working — this one, the
+    one on another device, and one minted in this same second (design D3.c). A
+    login that completes in this same second gets 401 too; retrying works.
+
+    Authenticated with ``get_current_claims`` and nothing else: a missing,
+    expired or already-revoked token is a 401 from the dependency and this body
+    never runs, which is also why a second ``DELETE`` with the same token is a
+    401 rather than a second write. There is no authorization decision to make
+    — the route acts only on the caller's own row, like ``GET /me``
+    (``_NO_AUTHORIZATION_DECISION``).
+
+    204 with no body, also when the ``UPDATE`` matched no row; the audit line,
+    however, is emitted only after the commit and only for ``rowcount == 1`` —
+    a line for a write that did not happen would be a false audit record.
+    """
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+        result = await conn.execute(
+            _REVOKE_OWN_SESSIONS_SQL, {"sub": claims.sub, "floor": revocation_floor()}
+        )
+        updated = result.rowcount
+
+    if updated == 1:
+        # Already outside `session.begin()`: the transaction committed. Ids only.
+        _audit_logger.info(
+            "session_revoked: org_id=%s user_id=%s via=logout", claims.org_id, claims.sub
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

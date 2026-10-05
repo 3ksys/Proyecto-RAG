@@ -938,6 +938,15 @@ _NO_AUTHORIZATION_DECISION: dict[tuple[str, str], str] = {
         "the narrowest possible unguarded surface: it returns a session token or a 401, "
         "and it reads no tenant data. See api/routers/auth.py's module docstring."
     ),
+    ("DELETE", "/auth/session"): (
+        "The logout. It acts ONLY on the caller's own row, like GET /me: it raises the "
+        "revocation floor (tokens_valid_from) of WHERE id = claims.sub and nothing else, so an "
+        "authorization decision here could only compare the caller against themselves. It IS "
+        "authenticated (get_current_claims, so a missing or revoked token is a 401 and the "
+        "handler never runs). The single-row radius is pinned by "
+        "test_delete_auth_session_touches_only_the_callers_row "
+        "(tests/integration/test_auth_session_revocation.py)."
+    ),
     ("GET", "/health"): (
         "Liveness/readiness probe. Reached by the kubelet with no token at all, so it "
         "sits before authentication, let alone authorization."
@@ -2134,9 +2143,13 @@ _PERSONAL_PROJECT_REASON = (
     "relaxing it is forbidden by general-query-scope); require_org() demands the ADMIN "
     "subject, and is_permission_granted() returns `not is_admin and ...` for a platform key, "
     "so an Admin can never hold crear_proyectos and a Member is not an Admin -- 403 in both "
-    "directions; require_admin_subject() is admin + collection. The undeclared scope resolves "
-    "to General, whose authorized set NONE of these handlers uses as a filter: a personal "
-    "project has no collection_id at all, so there is nothing for that set to filter."
+    "directions; require_admin_subject() is admin + collection. That same disjoint-axes rule "
+    "is why creating does NOT use require_scope('crear_proyectos'): it would refuse the Admin, "
+    "who MAY create. Creating uses require_scope() with no named permission plus the local "
+    "predicate _can_create_personal_project (Admin OR crear_proyectos), one of the enumerated "
+    "exceptions of rbac-authorization. The undeclared scope resolves to General, whose "
+    "authorized set NONE of these handlers uses as a filter: a personal project has no "
+    "collection_id at all, so there is nothing for that set to filter."
 )
 _REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE.update(
     dict.fromkeys(
