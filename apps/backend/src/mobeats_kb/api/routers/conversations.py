@@ -353,7 +353,12 @@ def _to_summary(summary: ConversationSummary) -> ConversationSummaryOut:
 
 
 def _can_view_usage(profile: AccessProfile) -> bool:
-    """``ver_consumo`` OR Admin — the ONE declared exception, and it lives HERE.
+    """``ver_consumo`` OR Admin — an ENUMERATED exception, and it lives HERE.
+
+    The closed list of decision points allowed this shape lives in
+    ``rbac-authorization §autorizacion-por-sujeto-y-permiso-nombrado``; the other
+    entry today is ``_can_create_personal_project`` (``personal_projects.py``).
+    Adding a third one means editing that list first.
 
     ``is_permission_granted`` returns ``not is_admin and permission in
     platform_permissions`` for EVERY platform key

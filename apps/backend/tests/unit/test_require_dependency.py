@@ -938,6 +938,15 @@ _NO_AUTHORIZATION_DECISION: dict[tuple[str, str], str] = {
         "the narrowest possible unguarded surface: it returns a session token or a 401, "
         "and it reads no tenant data. See api/routers/auth.py's module docstring."
     ),
+    ("DELETE", "/auth/session"): (
+        "The logout. It acts ONLY on the caller's own row, like GET /me: it raises the "
+        "revocation floor (tokens_valid_from) of WHERE id = claims.sub and nothing else, so an "
+        "authorization decision here could only compare the caller against themselves. It IS "
+        "authenticated (get_current_claims, so a missing or revoked token is a 401 and the "
+        "handler never runs). The single-row radius is pinned by "
+        "test_delete_auth_session_touches_only_the_callers_row "
+        "(tests/integration/test_auth_session_revocation.py)."
+    ),
     ("GET", "/health"): (
         "Liveness/readiness probe. Reached by the kubelet with no token at all, so it "
         "sits before authentication, let alone authorization."
