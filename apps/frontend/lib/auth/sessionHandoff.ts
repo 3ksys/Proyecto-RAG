@@ -140,12 +140,21 @@ export interface SessionHandoffDeps {
   createNonce: () => string;
 }
 
+/**
+ * Opens a `BroadcastChannel` with NO handler attached, or returns `null` when the runtime
+ * has none. The single place that touches the global: the handoff's default factory
+ * wires its handler on top, and `broadcastLogout`'s one-shot fallback never does.
+ */
+function openBroadcastChannel(name: string): BroadcastChannel | null {
+  return typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(name);
+}
+
 function defaultCreateChannel(
   name: string,
   onMessage: (data: unknown) => void,
 ): HandoffChannel | null {
-  if (typeof BroadcastChannel === "undefined") return null;
-  const channel = new BroadcastChannel(name);
+  const channel = openBroadcastChannel(name);
+  if (channel === null) return null;
   channel.onmessage = (event: MessageEvent) => onMessage(event.data);
   return {
     postMessage: (message) => channel.postMessage(message),
@@ -298,11 +307,32 @@ export function startSessionHandoff(overrides: Partial<SessionHandoffDeps> = {})
 
 /**
  * Tells the other tabs this session ended. Called by `oidc.ts::logout` after its own
- * `clear()`; a no-op when the handoff is not running (no channel, or already stopped).
+ * `clear()`. The notice MUST always leave (frontend-auth `logout-limpia-token-y-revoca-sesion`).
+ *
+ * With the handoff running, it goes out on that channel. WITHOUT it — the case that
+ * matters is a full-page load of `/logout`, whose mount effect runs `logout()` BEFORE the
+ * effect of its parent `Providers` starts the handoff (React runs child effects first) —
+ * it goes out on a ONE-SHOT channel: opened for this message, closed right after posting
+ * (a message already posted is still delivered), with no handler attached and without
+ * starting the handoff, so `/logout` never asks for a session nor enters
+ * `authenticating`. Moving `startSessionHandoff` to a layout effect instead would break
+ * the ordering `AuthGuard` relies on (design V7). A runtime with no `BroadcastChannel`
+ * gets a no-op.
  *
  * Only `logout()` broadcasts. A `clear()` caused by a 401 or by a refused `setSession`
  * stays local — `authStore.ts` and `lib/api/client.ts` do not import this module.
  */
 export function broadcastLogout(): void {
-  activeChannel?.postMessage({ v: 1, type: "logout" });
+  const message: SessionMessage = { v: 1, type: "logout" };
+  if (activeChannel !== null) {
+    activeChannel.postMessage(message);
+    return;
+  }
+  const oneShot = openBroadcastChannel(HANDOFF_CHANNEL_NAME);
+  if (oneShot === null) return;
+  try {
+    oneShot.postMessage(message);
+  } finally {
+    oneShot.close();
+  }
 }

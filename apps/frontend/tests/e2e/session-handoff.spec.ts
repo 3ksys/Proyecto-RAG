@@ -5,6 +5,8 @@
  *   una-pestana-nueva-entra-con-la-sesion-de-otra-del-mismo-contexto
  *     - pestana_nueva_entra_con_la_sesion_de_otra_pestana
  *     - logout_en_una_pestana_cierra_las_demas
+ * Spec (frontend-auth delta): logout-limpia-token-y-revoca-sesion — the notice leaves always
+ *     - abrir_logout_en_otra_pestana_cierra_las_demas
  *
  * Page A is seeded with `loginAs`, whose `page.addInitScript` is PER PAGE: page B, opened
  * in the same context, starts with an empty sessionStorage and no token of its own. The
@@ -154,6 +156,31 @@ test.describe("session handoff between pages of one context", () => {
     await expect(pageB).toHaveURL("/login", { timeout: 10000 });
     expect(
       await pageB.evaluate((key) => sessionStorage.getItem(key), SESSION_STORAGE_KEY)
+    ).toBeNull();
+  });
+
+  // A full-page load of /logout runs `logout()` from the page's mount effect, which React
+  // runs BEFORE the effect of its parent `Providers` that starts the handoff. The notice
+  // used to be dropped there (no channel yet); it now leaves on a one-shot channel.
+  test("abrir_logout_en_otra_pestana_cierra_las_demas", async ({ context, page: pageA }) => {
+    await loginAs(pageA, { role: "analyst" });
+    await pageA.goto("/chat");
+    await expect(pageA).toHaveURL("/chat", { timeout: 10000 });
+    await pageA.waitForFunction(
+      () => (window as any).__authStore?.getState().status === "authed",
+      undefined,
+      { timeout: 10000 }
+    );
+
+    // Page B has no token of its own: there is nothing to revoke (design V11), only the
+    // notice to send.
+    const { page: pageB } = await openTokenlessPage(context);
+    await pageB.goto("/logout");
+    await expect(pageB).toHaveURL("/login", { timeout: 10000 });
+
+    await expect(pageA).toHaveURL("/login", { timeout: 10000 });
+    expect(
+      await pageA.evaluate((key) => sessionStorage.getItem(key), SESSION_STORAGE_KEY)
     ).toBeNull();
   });
 });

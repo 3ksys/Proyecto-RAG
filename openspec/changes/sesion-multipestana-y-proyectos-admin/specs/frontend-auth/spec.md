@@ -215,7 +215,8 @@ vigente **antes** de limpiar; (2) si había token, **inicie** sin esperar `DELET
 ese token (`backend-session-tokens §delete-auth-session-revoca-las-sesiones-del-propio-llamante`);
 (3) llame `authStore.clear()` para limpiar token y claims del estado y de `sessionStorage`;
 (4) difunda `{v:1,type:"logout"}` a las otras pestañas
-(`la-sesion-se-entrega-entre-pestanas-del-mismo-origen`; no-op sin canal); y (5) redirija a la
+(`la-sesion-se-entrega-entre-pestanas-del-mismo-origen`; sin handoff corriendo —una carga completa de
+`/logout`— por un canal de un solo uso; no-op solo sin `BroadcastChannel`); y (5) redirija a la
 pantalla de logout del IdP SOLO cuando el issuer configurado tiene forma de Keycloak
 (`NEXT_PUBLIC_OIDC_ISSUER` contiene `/realms/`), esperando antes el revoke. Contra cualquier otro
 issuer (Google en producción) `logout()` MUST NOT esperar el revoke ni intentar `signoutRedirect()`.
@@ -278,6 +279,9 @@ pestañas.)
 - **WHEN** `await logout()`
 - **THEN** no hay ningún `fetch` y el aviso `logout` se difunde igual
 - _Verificación vitest:_ `broadcasts logout without a fetch when there is no token` (`oidc.test.ts`, a crear)
+- _Verificación vitest:_ `test_full_load_of_logout_page_broadcasts_logout_to_other_tabs_exactly_once` (`tests/unit/app/logout-page-broadcast.test.tsx`)
+- _Verificación vitest:_ `test_broadcast_logout_without_a_running_handoff_posts_on_a_one_shot_channel` (`sessionHandoff.test.ts`)
+- _Verificación playwright:_ `abrir_logout_en_otra_pestana_cierra_las_demas` (`tests/e2e/session-handoff.spec.ts`)
 
 #### Scenario: logout contra un IdP sin end_session_endpoint no revienta (Google/producción)
 

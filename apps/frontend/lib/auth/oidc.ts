@@ -544,8 +544,10 @@ async function revokeServerSession(token: string): Promise<void> {
  * 2. STARTS `revokeServerSession` with it, without waiting. Waiting before clearing would
  *    leave the person logged in for as long as a hung network takes to time out.
  * 3. `authStore.clear()` — memory and sessionStorage. ALWAYS, whatever the revoke does.
- * 4. `broadcastLogout()` so the other tabs of this origin clear too. ALWAYS (a no-op when
- *    the handoff is not running). The tabs that receive it never re-broadcast.
+ * 4. `broadcastLogout()` so the other tabs of this origin clear too. ALWAYS: when the
+ *    handoff is not running yet (a full-page load of /logout) it posts on a one-shot
+ *    channel; only a runtime with no `BroadcastChannel` makes it a no-op. The tabs that
+ *    receive it never re-broadcast.
  * 5. Only for local Keycloak: waits for the (bounded) revoke, then `signoutRedirect()`.
  *
  * Why there IS a backend call now: with the cross-tab handoff, a frozen tab that misses

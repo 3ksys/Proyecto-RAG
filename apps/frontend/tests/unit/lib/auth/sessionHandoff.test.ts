@@ -29,7 +29,7 @@ import {
   startSessionHandoff,
   type SessionHandoffDeps,
 } from "@/lib/auth/sessionHandoff";
-import { createAuthStore, SESSION_STORAGE_KEY, type AuthStore } from "@/stores/authStore";
+import { authStore, createAuthStore, SESSION_STORAGE_KEY, type AuthStore } from "@/stores/authStore";
 import { makeJwt } from "@/tests/unit/helpers/jwt";
 import { ROOT, collectTsxFiles } from "@/tests/unit/helpers/tsxScan";
 import type { MeResponse } from "@/types/api";
@@ -648,23 +648,70 @@ describe("lifecycle", () => {
     expect(b.getState().accessToken).toBe(A_TOKEN);
   });
 
-  it("broadcastLogout() posts the logout on the running channel and is a no-op without one", async () => {
+  it("broadcastLogout() posts the logout on the running channel, and never on a stopped one", async () => {
     const bus = createFakeBus();
     const listener = bus.probe();
-
-    // Nothing started: no channel, nothing to post, nothing thrown.
-    expect(() => broadcastLogout()).not.toThrow();
 
     const stop = startTab(bus, authedStore(NOW_SECONDS + 3600));
     broadcastLogout();
     await flush();
     expect(listener.received).toEqual([{ v: 1, type: "logout" }]);
 
-    // After stop() the channel is closed (the fake throws on a closed post): no-op.
+    // After stop() the channel is closed (the fake throws on a closed post), so the
+    // notice must NOT go to it: it takes the one-shot fallback (next test), which opens
+    // a channel through the global — absent here, so nothing is posted and nothing throws.
     stop();
+    vi.stubGlobal("BroadcastChannel", undefined);
     expect(() => broadcastLogout()).not.toThrow();
     await flush();
     expect(listener.received).toHaveLength(1);
+  });
+
+  it("test_broadcast_logout_without_a_running_handoff_posts_on_a_one_shot_channel", () => {
+    // A full-page load of /logout runs `logout()` before `Providers` starts the handoff
+    // (child effects first), so there is no running channel yet. The notice MUST still
+    // leave: on a channel opened for it alone, closed right after posting, that never
+    // listens and never starts the handoff (so /logout never requests a session).
+    const events: string[] = [];
+    class RecordingChannel {
+      static instances: RecordingChannel[] = [];
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      posted: unknown[] = [];
+      closed = false;
+      constructor(public name: string) {
+        RecordingChannel.instances.push(this);
+      }
+      postMessage(message: unknown): void {
+        if (this.closed) throw new Error("InvalidStateError: posted on a closed channel");
+        events.push("post");
+        this.posted.push(message);
+      }
+      close(): void {
+        events.push("close");
+        this.closed = true;
+      }
+    }
+    vi.stubGlobal("BroadcastChannel", RecordingChannel);
+    const statusBefore = authStore.getState().status;
+
+    broadcastLogout();
+
+    expect(RecordingChannel.instances).toHaveLength(1);
+    const [oneShot] = RecordingChannel.instances;
+    expect(oneShot?.name).toBe(HANDOFF_CHANNEL_NAME);
+    expect(oneShot?.posted).toEqual([{ v: 1, type: "logout" }]);
+    expect(events).toEqual(["post", "close"]);
+    expect(oneShot?.onmessage).toBeNull();
+    expect(authStore.getState().status).toBe(statusBefore);
+
+    // Each call gets its own channel: nothing is cached between calls.
+    broadcastLogout();
+    expect(RecordingChannel.instances).toHaveLength(2);
+    expect(RecordingChannel.instances[1]?.closed).toBe(true);
+
+    // No BroadcastChannel in the runtime: nothing to open, and nothing thrown.
+    vi.stubGlobal("BroadcastChannel", undefined);
+    expect(() => broadcastLogout()).not.toThrow();
   });
 });
 
