@@ -1,7 +1,7 @@
 /**
  * SourcesPanel.tsx — Organism component (uses useSources hook).
  *
- * Tasks: T2-11 (implementation for T2-10 RED tests), T2-13 (Skeleton polish);
+ * Tasks: T2-11 (implementation for T2-10 RED tests);
  * Phase 19 (web-source-upload-and-delete) adds the delete flow.
  * Spec: R-DP-01 through R-DP-06, delete-affordance-gated-by-delete-tier
  *
@@ -11,9 +11,12 @@
  * fans out one query per collection (`useSourcesOfCollections`, same
  * `['sources', id]` key as `useSources`), then unions the answers client-side
  * (`lib/collectionSources.ts`). States:
- *   - `collections` undefined → Skeleton: the resolved set is still loading
+ *   - `collections` undefined → nothing (`null`): the resolved set is still loading
  *   - empty selection         → "Seleccioná una colección" prompt (R-DP-04) — no request
- *   - nothing answered yet    → Skeleton rows (R-DP-05) [T2-13: shadcn Skeleton]
+ *   - nothing answered yet    → nothing (`null`) (R-DP-05)
+ *   While loading the panel renders NOTHING — no skeleton, no spinner, no copy
+ *   (fuentes-sin-skeleton, user decision). In particular NOT the empty-state copy
+ *   nor the "Seleccioná" prompt: either would state something not yet known.
  *   - every collection failed → "Error al cargar las fuentes" (R-DP-06), NAMING them,
  *                               with "Reintentar"
  *   - otherwise               → the rows that arrived, plus an `alert` naming every
@@ -57,7 +60,6 @@ import { useDeleteSource } from "@/lib/api/useDeleteSource";
 import { useIsAdminSubject } from "@/lib/auth/useCan";
 import { SourceList } from "@/components/molecules/SourceList";
 import { DeleteConfirmDialog } from "@/components/molecules/DeleteConfirmDialog";
-import { Skeleton } from "@/components/ui/skeleton";
 import {
   unionCollectionSources,
   type CollectionRef,
@@ -71,7 +73,7 @@ import {
 interface SourcesPanelProps {
   /**
    * The SELECTED collections, in the order of the resolved set. `undefined` while
-   * that set is still loading (skeleton, not the "Seleccioná" prompt); `[]` for an
+   * that set is still loading (nothing rendered, not the "Seleccioná" prompt); `[]` for an
    * empty selection (the prompt, and no request).
    */
   collections: CollectionRef[] | undefined;
@@ -182,19 +184,9 @@ export function SourcesPanel({ collections, renderList }: SourcesPanelProps) {
     );
   }
 
-  const skeleton = (
-    <div
-      data-testid="sources-loading"
-      className="space-y-3 rounded-lg border border-border p-4"
-    >
-      <Skeleton className="h-10 w-full" />
-      <Skeleton className="h-10 w-full" />
-      <Skeleton className="h-10 w-3/4" />
-    </div>
-  );
-
-  // The resolved set itself is still loading: nothing to prompt for yet.
-  if (collections === undefined) return skeleton;
+  // The resolved set itself is still loading: nothing to prompt for yet, and
+  // nothing is rendered (no skeleton, no copy) until there is something true to say.
+  if (collections === undefined) return null;
 
   // R-DP-04 — no collection selected
   if (collections.length === 0) {
@@ -223,8 +215,9 @@ export function SourcesPanel({ collections, renderList }: SourcesPanelProps) {
     </button>
   );
 
-  // R-DP-05 — nothing has answered yet (T2-13: shadcn Skeleton rows)
-  if (union.succeeded.length === 0 && union.failed.length === 0) return skeleton;
+  // R-DP-05 — nothing has answered yet: render nothing. NOT the empty-state copy:
+  // "no hay fuentes" before any answer arrived would be a lie.
+  if (union.succeeded.length === 0 && union.failed.length === 0) return null;
 
   // R-DP-06 — every selected collection failed: the error NAMES them.
   if (union.succeeded.length === 0 && union.pending.length === 0) {

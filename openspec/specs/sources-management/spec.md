@@ -1878,7 +1878,9 @@ timeout) sigan refrescando la colección que tocan. Cada fila MUST etiquetarse e
 de las colecciones en el conjunto resuelto, y dentro de cada una el de su respuesta. Filtrar →
 ordenar → paginar sigue siendo de cliente sobre la unión (`§orden-de-operaciones-filtrar-ordenar-paginar`).
 
-- **Carga**: mientras **ninguna** colección respondió, el panel MUST mostrar el esqueleto de carga.
+- **Carga**: mientras **ninguna** colección respondió, el panel MUST NOT renderizar nada: ni esqueleto,
+  ni spinner, ni el texto de estado vacío (decir "no hay fuentes" antes de que llegue una respuesta
+  sería falso).
   Si **algunas** respondieron, MUST mostrar sus filas **y** un indicador de estado (`role="status"`)
   que nombra las colecciones que faltan. Se muestran porque esperar a la más lenta castiga todas las
   demás; el indicador existe porque sin él el total de la paginación y el orden se leerían como los
@@ -1905,6 +1907,15 @@ ordenar → paginar sigue siendo de cliente sobre la unión (`§orden-de-operaci
 - **THEN** hay exactamente una query `['sources', id]` por colección, y invalidar una la vuelve a pedir
 - _Verificación vitest:_ `test_use_sources_of_collections_uses_one_sources_query_per_collection_on_the_shared_key`
   (`useSources.test.ts`)
+
+#### Scenario: mientras ninguna colección respondió, el panel no renderiza nada
+
+- **GIVEN** el conjunto resuelto todavía cargando, o colecciones elegidas sin ninguna respuesta aún
+- **WHEN** se renderiza el panel
+- **THEN** el panel está vacío: sin esqueleto, sin spinner, sin "no hay fuentes" y sin "Seleccioná"
+- _Verificación vitest:_ `test_renders_nothing_while_the_collections_set_is_loading`,
+  `test_renders_nothing_while_no_collection_has_answered`,
+  `test_sources_panel_renders_nothing_while_no_collection_has_answered` (`SourcesPanel.test.tsx`)
 
 #### Scenario: una colección que falla se nombra y se reintenta
 

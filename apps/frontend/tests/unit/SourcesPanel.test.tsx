@@ -11,8 +11,8 @@
  * Tests (kept in sync with the file below — READABILITY-006: a stale test
  * map that undercounts the file's tests reads as coverage documentation but
  * lies about it):
- *   test_renders_loading_state_when_fetching
- *   test_renders_skeleton_rows_when_loading
+ *   test_renders_nothing_while_the_collections_set_is_loading
+ *   test_renders_nothing_while_no_collection_has_answered
  *   test_renders_empty_state_when_no_sources
  *   test_renders_error_state_on_failure
  *   test_renders_no_project_prompt_when_no_active_project
@@ -27,6 +27,7 @@
  *   test_cancel_closes_dialog_without_calling_delete_mutation
  *   test_delete_success_closes_dialog
  *   test_sources_panel_shows_arrived_rows_with_a_partial_loading_status
+ *   test_sources_panel_renders_nothing_while_no_collection_has_answered
  *   test_sources_panel_names_the_failed_collection_and_retries_it
  *   test_sources_panel_all_failed_names_every_collection
  *   test_sources_panel_empty_message_for_several_collections
@@ -164,25 +165,23 @@ describe("SourcesPanel — organism", () => {
 mockUseIsAdminSubject.mockReturnValue(false); // default: no DELETE tier (analyst/qa/viewer)
   });
 
-  // R-DP-05 — loading state
-  it("test_renders_loading_state_when_fetching", () => {
+  // fuentes-sin-skeleton: while loading the panel renders NOTHING — no skeleton,
+  // no spinner, no copy. Above all NOT the empty-state copy nor the "Seleccioná"
+  // prompt: saying "no hay fuentes" before any answer arrived is a lie.
+  it("test_renders_nothing_while_the_collections_set_is_loading", () => {
     mockHook({ isLoading: true, isPending: true, isFetching: true });
-    render(<SourcesPanel collections={PROJ_1} />);
-    // Skeleton or spinner must be present (role="status" or data-testid="skeleton")
-    const loading =
-      screen.queryByRole("status") ??
-      screen.queryByTestId("sources-loading") ??
-      screen.queryByTestId("skeleton");
-    expect(loading).not.toBeNull();
+    const { container } = render(<SourcesPanel collections={undefined} />);
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByText(/no hay fuentes/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/seleccioná/i)).not.toBeInTheDocument();
   });
 
-  // T2-13 — loading state uses shadcn Skeleton (animate-pulse class present)
-  it("test_renders_skeleton_rows_when_loading", () => {
+  it("test_renders_nothing_while_no_collection_has_answered", () => {
     mockHook({ isLoading: true, isPending: true, isFetching: true });
     const { container } = render(<SourcesPanel collections={PROJ_1} />);
-    // shadcn Skeleton renders divs with animate-pulse class
-    const skeletons = container.querySelectorAll(".animate-pulse");
-    expect(skeletons.length).toBeGreaterThan(0);
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByText(/no hay fuentes/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/seleccioná/i)).not.toBeInTheDocument();
   });
 
   // R-DP-03 — empty state
@@ -552,18 +551,18 @@ describe("SourcesPanel — several collections", () => {
 
     // What arrived is shown — not held back behind the slowest collection...
     expect(screen.getByText("Meeting Notes Q1")).toBeInTheDocument();
-    expect(screen.queryByTestId("sources-loading")).not.toBeInTheDocument();
     // ...and the partial load is DECLARED, naming what is missing.
     const status = screen.getByRole("status");
     expect(status).toHaveTextContent("Otro Proyecto");
     expect(status).not.toHaveTextContent("Tienda Nube");
   });
 
-  it("test_sources_panel_shows_the_skeleton_while_no_collection_has_answered", () => {
+  it("test_sources_panel_renders_nothing_while_no_collection_has_answered", () => {
     mockResults({ c1: { status: "pending" }, c2: { status: "pending" } });
-    render(<SourcesPanel collections={[TIENDA, OTRO]} />);
+    const { container } = render(<SourcesPanel collections={[TIENDA, OTRO]} />);
 
-    expect(screen.getByTestId("sources-loading")).toBeInTheDocument();
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByText(/no hay fuentes/i)).not.toBeInTheDocument();
   });
 
   it("test_sources_panel_names_the_failed_collection_and_retries_it", async () => {
