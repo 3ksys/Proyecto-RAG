@@ -84,16 +84,32 @@ _APP_PASSWORD = "mobeats_app_local"  # noqa: S105 - throwaway test container cre
 _IDENTITY_USER = "mobeats_identity"
 _IDENTITY_PASSWORD = "mobeats_identity_dev"  # noqa: S105 - throwaway test container credential
 
-#: Seeded users start with an OLD floor, so a token issued a minute ago passes
-#: before the logout. The column defaults to ``now()``, which would already
-#: reject it and make every "revoked" assertion pass for the wrong reason.
-_OLD_FLOOR_SQL = "now() - interval '1 day'"
 #: The app's clock, frozen with a fraction (design D3.c). 2027-01-15.
 _FROZEN_APP_CLOCK = 1_800_000_000.4
 _FROZEN_SECOND = 1_800_000_000
 #: An ``iat`` above the seeded floor and below the frozen logout's floor: a
 #: token that is alive before the logout and dead after it.
 _LIVE_IAT = _FROZEN_SECOND - 1_000
+#: Seeded users start with an OLD floor, so a ``_LIVE_IAT`` token passes before
+#: the logout. The column defaults to ``now()``, which would make every
+#: "revoked" assertion pass for the wrong reason.
+#:
+#: The floor is FIXED, a day before ``_LIVE_IAT``, and never read from any
+#: clock. It used to be Postgres' ``now() - interval '1 day'``, which mixed the
+#: real database clock with the fixed ``_LIVE_IAT``: from 2027-01-16 07:43:20
+#: UTC that floor rises above ``_LIVE_IAT`` and five tests fail with a
+#: "token issued before tokens_valid_from" that has nothing to do with the
+#: logout (4R finding RELIABILITY-002). The one test that runs on the real app
+#: clock seeds its own floor from that same clock (see ``_floor_sql``).
+_SEEDED_FLOOR = _LIVE_IAT - 86_400
+
+
+def _floor_sql(second: int) -> str:
+    """SQL literal for a floor at ``second`` (epoch), independent of any clock."""
+    return f"to_timestamp({int(second)})"
+
+
+_OLD_FLOOR_SQL = _floor_sql(_SEEDED_FLOOR)
 
 _AUDIT_MARKER = "session_revoked:"
 
@@ -290,9 +306,15 @@ async def test_delete_auth_session_returns_204_and_revokes_the_callers_token(
 
     The positive control comes first: the same token MUST work on ``GET /me``
     before the logout, or the 401 after it would prove nothing.
+
+    The ONLY test on the real, unfrozen app clock (``time.time``, which
+    ``revocation_floor`` reads). Its seeded floor and its token's ``iat`` are
+    both taken from that same clock, so the test holds on any date and never
+    depends on the database clock agreeing with the host's.
     """
-    user = await _add_user(owner_url, await _new_org(owner_url))
-    headers = api.auth.mint(user, iat=int(time.time()) - 60)
+    now = int(time.time())
+    user = await _add_user(owner_url, await _new_org(owner_url), floor_sql=_floor_sql(now - 86_400))
+    headers = api.auth.mint(user, iat=now - 60)
     assert api.client.get("/me", headers=headers).status_code == 200, "control: token alive"
 
     resp = _logout(api, headers)
@@ -427,7 +449,7 @@ async def test_delete_auth_session_never_lowers_a_higher_floor(
     """
     del frozen_clock
     high = 1_900_000_000
-    user = await _add_user(owner_url, await _new_org(owner_url), floor_sql=f"to_timestamp({high})")
+    user = await _add_user(owner_url, await _new_org(owner_url), floor_sql=_floor_sql(high))
 
     resp = _logout(api, api.auth.mint(user, iat=high + 100))
 
