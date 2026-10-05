@@ -8,6 +8,11 @@
 > **Merge:** realizado al archivar `figma-shell-home-migration`. Los requirements de `bloque-6-frontend` se transcriben verbatim. Los 2 nuevos requirements de `figma-shell-home-migration` se agregan al final. El encabezado de operación delta `## ADDED Requirements` pasa a `## Requirements` porque este archivo ya no es un delta.
 >
 > **Secciones NO normativas de este archivo (son notas, NO requirements):** `Nota de reconciliación (B6 F4 — MVP)` (antes de los requirements); `Nota de testing` (antes de los requirements)
+>
+> **Modificado por `sesion-multipestana-y-proyectos-admin`** (carril Grande, archivado el 2026-10-05). **Modifico 1**: `ruta-protegida-redirige-a-login-sin-token`. **Agrego 1**: `una-pestana-nueva-entra-con-la-sesion-de-otra-del-mismo-contexto`.
+> Delta de origen: `openspec/changes/archive/2026-10-05-sesion-multipestana-y-proyectos-admin/specs/frontend-e2e/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-05-sesion-multipestana-y-proyectos-admin/reviews/ledger.md`, no es un receipt) y deudas declaradas en `sdd/sesion-multipestana-y-proyectos-admin/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
 
 > Esta tabla registra el estado al cierre de su ciclo (`bloque-6-frontend`). El contrato vigente vive en los requirements de abajo; donde difieran, manda el requirement — y antes que cualquiera de ellos, la **Declaración de estado de la suite E2E**.
 
@@ -314,27 +319,32 @@ El slug conserva `viewer` aunque el eje ya no es un rol: lo cita el encabezado d
 ### Requirement: ruta-protegida-redirige-a-login-sin-token
 
 Una visita sin token de autenticacion a cualquier ruta protegida (bajo `(app)/`, ej. `/chat`,
-`/sources`) MUST resultar en una redireccion automatica a `/login`. El `AuthGuard` en
-`(app)/layout.tsx` es el responsable de esta redireccion. MUST NOT exponer el contenido de
-la ruta protegida a un usuario no autenticado (ni siquiera un flash breve de contenido).
-MUST NOT retornar 401 ni 403 HTTP (es una redireccion del lado del cliente, no del servidor).
-La ruta `/login` MUST ser accesible sin autenticacion (no redirige nuevamente).
+`/sources`), **sin otra pestaña autenticada abierta en el mismo contexto de navegador**, MUST
+resultar en una redireccion automatica a `/login`, después de la espera acotada del handoff entre
+pestañas. El `AuthGuard` en `(app)/layout.tsx` es el responsable de esta redireccion. MUST NOT
+exponer el contenido de la ruta protegida a un usuario no autenticado (ni siquiera un flash breve de
+contenido). MUST NOT retornar 401 ni 403 HTTP (es una redireccion del lado del cliente, no del
+servidor). La URL final MUST ser `/login` sin parámetro `redirect`. La ruta `/login` MUST ser
+accesible sin autenticacion (no redirige nuevamente).
+(Previously: el GIVEN no consideraba otras pestañas —no había handoff— y la URL final podía ser
+`/login?redirect=/chat` a elección del apply.)
 
 #### Scenario: visita sin token a /chat redirige a /login
 
-- **GIVEN** el browser sin sesion activa (sin token en sessionStorage ni en memoria)
+- **GIVEN** un contexto de browser nuevo, sin sesion activa (sin token en sessionStorage ni en memoria)
+- **AND** sin otra pestaña autenticada en ese contexto
 - **AND** ningun token previo en el `authStore` (estado inicial `status: "anon"`)
 - **WHEN** el browser navega directamente a `/chat`
-- **THEN** la URL final es `/login` (o `/login?redirect=/chat` — el apply elige el parametro)
-- **AND** la pagina muestra el formulario de login o el boton de "Iniciar sesion con Keycloak"
+- **THEN** la URL final es `/login`, sin parámetro `redirect`
+- **AND** la pagina muestra el boton de inicio de sesion
 - **AND** el contenido del `ChatPanel` NO es visible en ningun momento (sin flash de contenido)
 - _Verificacion playwright:_ `ruta_protegida_sin_token_redirige_a_login`
 
 #### Scenario: visita sin token a /sources redirige a /login
 
-- **GIVEN** el browser sin sesion activa
+- **GIVEN** un contexto de browser nuevo, sin sesion activa y sin otra pestaña autenticada
 - **WHEN** el browser navega directamente a `/sources`
-- **THEN** la URL final es `/login` (o con parametro redirect equivalente)
+- **THEN** la URL final es `/login`, sin parámetro `redirect`
 - **AND** el formulario de sources NO es visible
 - _Verificacion playwright:_ `ruta_sources_sin_token_redirige_a_login`
 
@@ -516,3 +526,30 @@ selector en solo lectura después de la primera respuesta, y reiniciar la selecc
 >    mismo nivel de validacion para el frontend (el `oidc-client-ts` valida la firma RS256 del mock
 >    igual que la de Keycloak real). Un Keycloak testcontainer puede usarse en entornos de integracion
 >    plena (no CI rapido) — eso queda fuera del scope de esta spec.
+
+---
+
+### Requirement: una-pestana-nueva-entra-con-la-sesion-de-otra-del-mismo-contexto
+
+En un mismo contexto de navegador, una página nueva que navega a una ruta protegida mientras otra
+página del contexto está autenticada MUST entrar sin pasar por `/login`, recibiendo la sesión por
+`BroadcastChannel` (`frontend-auth §la-sesion-se-entrega-entre-pestanas-del-mismo-origen`). Un
+logout explícito en una página MUST llevar a `/login` a las demás. Ninguna página MUST tener el token
+en `localStorage`. La sesión de la página A MUST sembrarse con `page.addInitScript` (que es por
+página), de modo que la página B no lo reciba por la siembra. Este e2e es además la primera medición
+real de la latencia contra `HANDOFF_WAIT_MS = 400`, que el design declara hipótesis.
+
+#### Scenario: la página B entra sin login gracias a la página A
+
+- **GIVEN** la página A autenticada en `/chat` y la página B en el mismo contexto, sin token propio
+- **WHEN** B navega directamente a `/chat`
+- **THEN** B queda en `/chat` sin pasar por `/login`
+- **AND** `localStorage` no contiene el token en ninguna de las dos
+- _Verificación playwright:_ `pestana_nueva_entra_con_la_sesion_de_otra_pestana` (`tests/e2e/session-handoff.spec.ts`)
+
+#### Scenario: el logout en A lleva a B a /login
+
+- **GIVEN** A y B autenticadas en el mismo contexto
+- **WHEN** A cierra sesión desde el menú de usuario
+- **THEN** B termina en `/login`
+- _Verificación playwright:_ `logout_en_una_pestana_cierra_las_demas` (`tests/e2e/session-handoff.spec.ts`)
