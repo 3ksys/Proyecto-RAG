@@ -4,6 +4,7 @@ import { NextIntlClientProvider } from "next-intl";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, useEffect } from "react";
 import { authStore, SESSION_STORAGE_KEY } from "@/stores/authStore";
+import { startSessionHandoff } from "@/lib/auth/sessionHandoff";
 
 interface ProvidersProps {
   children: React.ReactNode;
@@ -20,6 +21,16 @@ interface ProvidersProps {
  *   validates `exp`; an expired or refused token CLEARS the store and AuthGuard takes it
  *   from there. There is NO renewal attempt — see below.
  *   NEVER touches localStorage (XSS — spec token-en-memoria-nunca-localStorage).
+ * - Session handoff between tabs (frontend-auth `la-sesion-se-entrega-entre-pestanas-del-mismo-origen`,
+ *   design D1): a mount effect calls `startSessionHandoff()` and returns its `stop`. A tab
+ *   that loads with no token asks the other tabs of the origin for theirs and waits
+ *   `HANDOFF_WAIT_MS` in `authenticating` before AuthGuard may redirect to /login.
+ *   Started HERE and not at import, so importing the store never opens a channel; and
+ *   `Providers` mounts once per full load (SPA navigation does not remount it), so the
+ *   request happens only on the initial load. Returning `stop` is what makes Strict
+ *   Mode's `start → stop → start` safe. AuthGuard's effect runs BEFORE this one (child
+ *   first) and sees `anon`, but its redirect is deferred one tick and re-reads the
+ *   store, which by then is `authenticating` — `providers.test.tsx` pins that ordering.
  * - NO proactive renew timer, and NO silent renew (design D8). Both existed here and both
  *   are gone. `signinSilent` needs a hidden iframe and Google answers its authorize
  *   endpoint with `X-Frame-Options: DENY` (measured), so the transport does not exist —
@@ -61,6 +72,9 @@ export default function Providers({ children, locale, messages, timeZone }: Prov
       (window as any).__authStore = authStore;
     }
   }, []);
+
+  // Session handoff between tabs — see the docstring. `stop` is the cleanup.
+  useEffect(() => startSessionHandoff(), []);
 
   // Rehydration on mount — sessionStorage only, never localStorage.
   useEffect(() => {
