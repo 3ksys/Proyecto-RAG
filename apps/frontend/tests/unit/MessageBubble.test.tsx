@@ -243,18 +243,29 @@ describe("MessageBubble", () => {
   // §chat-contrato-visual-del-rebrand.
   // ---------------------------------------------------------------------------
 
-  // Scenario: la cita inline es un badge Secondary enlazado, sin superíndice
-  it("test_citation_chip_is_a_secondary_badge_and_answer_has_no_card", () => {
+  // Scenario: la cita inline es un badge Secondary que no es enlace, sin superíndice
+  // (fragmentos-en-panel-de-fuentes: was an `<a href={source_url} target="_blank">`).
+  it("test_citation_chip_is_a_secondary_badge_and_answer_has_no_card", async () => {
+    const user = userEvent.setup();
+    const onOpenSources = vi.fn();
     const { container } = render(
       <MessageBubble
         answer="Un acorde [source: a.pdf] es un conjunto de notas."
         sources={[{ source_url: "s3://b/a.pdf", chunk_index: 0 }]}
         confidence={0.8}
+        onOpenSources={onOpenSources}
       />
     );
     const chip = screen.getByTestId("cite-chip-1");
-    expect(chip.tagName).toBe("A");
-    expect(chip).toHaveAttribute("target", "_blank");
+    expect(chip.tagName).toBe("BUTTON");
+    expect(chip).toHaveAttribute("type", "button");
+    expect(chip).not.toHaveAttribute("href");
+    expect(chip).not.toHaveAttribute("target");
+    expect(chip).toHaveAccessibleName("Ver fragmento 1 en Fuentes");
+    // Activating it opens the panel ON ITS GROUP (n), not the bare pill call.
+    await user.click(chip);
+    expect(onOpenSources).toHaveBeenCalledTimes(1);
+    expect(onOpenSources).toHaveBeenCalledWith(1);
     expect(chip).toHaveClass(
       "bg-accent",
       "text-accent-foreground",
@@ -301,5 +312,28 @@ describe("MessageBubble", () => {
     // Behaviour unchanged: it still opens the drawer.
     await user.click(pill);
     expect(onOpenSources).toHaveBeenCalledTimes(1);
+  });
+});
+
+// fragmentos-en-panel-de-fuentes — chat-query §render-answer-y-sources-como-citaciones
+describe("MessageBubble — inert citation chip without a sources panel", () => {
+  it("test_citation_chip_is_inert_without_a_sources_panel", () => {
+    render(
+      <MessageBubble
+        answer="Un acorde [source: a.pdf] es un conjunto de notas."
+        sources={[{ source_url: "s3://b/a.pdf", chunk_index: 0 }]}
+        confidence={0.8}
+      />
+    );
+    const chip = screen.getByTestId("cite-chip-1");
+
+    expect(chip).toHaveTextContent("1");
+    expect(chip.tagName).not.toBe("A");
+    expect(chip.tagName).not.toBe("BUTTON");
+    expect(chip).not.toHaveAttribute("href");
+    expect(chip).not.toHaveAttribute("role");
+    expect(chip).not.toHaveAttribute("tabindex");
+    expect(chip.tabIndex).toBeLessThan(0);
+    expect(screen.queryByRole("button", { name: /Ver fragmento/ })).not.toBeInTheDocument();
   });
 });

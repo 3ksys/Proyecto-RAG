@@ -4,8 +4,12 @@
  * Renders the full query response:
  *   - "Fundamentado en N fuentes" pill ABOVE answer when sources.length > 0
  *   - answer: rendered as MARKDOWN (react-markdown + remark-gfm) with inline
- *     [source: X] / [source_url: X] markers replaced by teal <sup> [n] chips
- *     (raw "[source: X]" never shown, raw "**" / "##" never shown)
+ *     [source: X] / [source_url: X] markers replaced by round Secondary [n] chips
+ *     (raw "[source: X]" never shown, raw "**" / "##" never shown). The chip is NEVER
+ *     a link (`source_url` is a file name, not a navigable URL): with `onOpenSources`
+ *     wired it is a `<button aria-label="Ver fragmento {n} en Fuentes">` that calls
+ *     `onOpenSources(n)` so the drawer opens on group n; without it, an inert badge
+ *     (`<span>`, no role, not focusable). fragmentos-en-panel-de-fuentes.
  *   - sources as numbered SourceGroupList cards (deduped by URL, 1-based index)
  *     — inline ONLY when no drawer is wired (see Fase 8 note below)
  *   - ConfidenceBadge + UsageBadge (unless `actions` is provided — see below)
@@ -13,9 +17,11 @@
  *
  * Fase 7 (WU-7b) additive props (design.md Decisión 3 — "sin props = DOM de hoy",
  * every prior consumer/test keeps working unmodified):
- *   - `onOpenSources?`: turns the pill from a plain `<span>` into a `<button>` that
- *     calls back (`ChatPanel` opens the single `SourcesDrawer` mounted at its root —
- *     Decisión 4). Omitted => today's non-interactive pill.
+ *   - `onOpenSources?: (group?: number) => void`: turns the pill from a plain
+ *     `<span>` into a `<button>` that calls back WITHOUT a group (`ChatPanel` opens the
+ *     single `SourcesDrawer` mounted at its root — Decisión 4), and turns every
+ *     citation chip into a button that calls back WITH its group `n`. Omitted =>
+ *     today's non-interactive pill and inert chips.
  *   - `actions?`: when provided, REPLACES the `ConfidenceBadge`+`UsageBadge` row
  *     entirely instead of rendering alongside it. `ChatPanel` passes
  *     `AnswerFeedbackControls` here, whose own ⓘ tooltip already re-presents the same
@@ -29,9 +35,10 @@
  * "Fundamentado en N fuentes >" affordance in the bubble. Without the prop the
  * cards still render inline — "sin props = DOM de hoy" holds unchanged.
  *
- * Tasks: T1-12, T1-23, T3-04, Fase 7 (WU-7b) 7.3
+ * Tasks: T1-12, T1-23, T3-04, Fase 7 (WU-7b) 7.3, fragmentos-en-panel-de-fuentes 1.14
  * Spec: render-answer-y-sources-como-citaciones + frontera-arquitectonica-componentes-puros
- *       R-CT-01, R-CT-02, R-ST-02, answer-sources-drawer-opens-without-new-fetch
+ *       R-CT-01, R-CT-02, R-ST-02, answer-sources-drawer-opens-without-new-fetch,
+ *       la-cita-inline-abre-el-panel-en-su-grupo
  * Props: answer, sources, confidence, usage?, onOpenSources?, actions? — pure, no store
  * access, no HTTP.
  */
@@ -54,28 +61,47 @@ interface MessageBubbleProps {
   confidence: number | null;
   /** Generation token usage + estimated USD cost. null/undefined → badge not shown. */
   usage?: QueryUsage | null;
-  /** Turns the "Fundamentado en N fuentes" pill into a button (Fase 7/WU-7b). */
-  onOpenSources?: () => void;
+  /**
+   * Turns the "Fundamentado en N fuentes" pill into a button (Fase 7/WU-7b) that calls
+   * it with no group, and each citation chip into a button that calls it with its
+   * group `n` (fragmentos-en-panel-de-fuentes).
+   */
+  onOpenSources?: (group?: number) => void;
   /** Replaces the ConfidenceBadge+UsageBadge row when provided (Fase 7/WU-7b). */
   actions?: React.ReactNode;
 }
 
+/** Opens the sources panel on a citation's group; absent when no panel is wired. */
+type OpenCitation = ((group: number) => void) | undefined;
+
+// rebrand-tekiio-ui (chat-query §render-answer-y-sources-como-citaciones): a round
+// Secondary badge in the text flow, no superscript.
+const CHIP_CLASS =
+  "mx-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 align-middle text-label-sm text-accent-foreground";
+
 /**
- * CitationChip — teal superscript [n] chip for an inline citation.
+ * CitationChip — round Secondary [n] badge for an inline citation. Never a link:
+ * a button that opens the panel on group `n` when a panel is wired, an inert badge
+ * otherwise.
  */
-function CitationChip({ n, sourceUrl }: { n: number; sourceUrl: string }) {
+function CitationChip({ n, onOpen }: { n: number; onOpen: OpenCitation }) {
+  if (!onOpen) {
+    return (
+      <span data-testid={`cite-chip-${n}`} className={CHIP_CLASS}>
+        {n}
+      </span>
+    );
+  }
   return (
-    <a
-      href={sourceUrl}
-      target="_blank"
-      rel="noopener noreferrer"
+    <button
+      type="button"
       data-testid={`cite-chip-${n}`}
-      // rebrand-tekiio-ui (chat-query §render-answer-y-sources-como-citaciones): a round
-      // Secondary badge in the text flow, no superscript.
-      className="mx-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 align-middle text-label-sm text-accent-foreground transition-colors hover:bg-accent/90"
+      aria-label={`Ver fragmento ${n} en Fuentes`}
+      onClick={() => onOpen(n)}
+      className={`${CHIP_CLASS} transition-colors hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
     >
       {n}
-    </a>
+    </button>
   );
 }
 
@@ -84,12 +110,16 @@ function CitationChip({ n, sourceUrl }: { n: number; sourceUrl: string }) {
  * Text segments → plain strings; cite segments → CitationChip.
  * keyPrefix is used to scope React keys when called from different node types.
  */
-function segmentsToNodes(segments: AnswerSegment[], keyPrefix: string): React.ReactNode {
+function segmentsToNodes(
+  segments: AnswerSegment[],
+  keyPrefix: string,
+  onOpen: OpenCitation
+): React.ReactNode {
   return segments.map((seg, i) => {
     if (seg.type === "text") {
       return seg.value ? <React.Fragment key={`${keyPrefix}-t${i}`}>{seg.value}</React.Fragment> : null;
     }
-    return <CitationChip key={`${keyPrefix}-c${i}`} n={seg.n} sourceUrl={seg.sourceUrl} />;
+    return <CitationChip key={`${keyPrefix}-c${i}`} n={seg.n} onOpen={onOpen} />;
   });
 }
 
@@ -103,7 +133,8 @@ function segmentsToNodes(segments: AnswerSegment[], keyPrefix: string): React.Re
 function injectCitations(
   children: React.ReactNode,
   sources: QuerySource[],
-  keyPrefix: string
+  keyPrefix: string,
+  onOpen: OpenCitation
 ): React.ReactNode {
   return React.Children.map(children, (child, idx) => {
     const nodeKey = `${keyPrefix}-${idx}`;
@@ -115,14 +146,14 @@ function injectCitations(
       if (segments.length === 1 && segments[0].type === "text" && segments[0].value === child) {
         return child;
       }
-      return segmentsToNodes(segments, nodeKey);
+      return segmentsToNodes(segments, nodeKey, onOpen);
     }
 
     // React element — recurse into its children
     if (React.isValidElement(child)) {
       const el = child as React.ReactElement<{ children?: React.ReactNode }>;
       if (el.props.children != null) {
-        const newChildren = injectCitations(el.props.children, sources, nodeKey);
+        const newChildren = injectCitations(el.props.children, sources, nodeKey, onOpen);
         return React.cloneElement(el, { key: nodeKey, children: newChildren } as React.HTMLAttributes<HTMLElement>);
       }
     }
@@ -151,11 +182,12 @@ function mergeClass(ours: string | undefined, theirs: string | undefined): strin
 function makeCitationWrapper(
   Tag: keyof React.JSX.IntrinsicElements,
   sources: QuerySource[],
-  className?: string
+  className: string | undefined,
+  onOpen: OpenCitation
 ): React.FC<AnyHtmlProps> {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const Wrapped: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) => {
-    const injected = injectCitations(children, sources, Tag as string);
+    const injected = injectCitations(children, sources, Tag as string, onOpen);
     return React.createElement(Tag, { ...rest, className: mergeClass(className, rest.className) }, injected);
   };
   Wrapped.displayName = `CitationWrapped_${Tag}`;
@@ -204,21 +236,22 @@ const ScrollableTable: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) =>
   </div>
 );
 
-function makeMarkdownComponents(sources: QuerySource[]): Components {
+function makeMarkdownComponents(sources: QuerySource[], onOpen: OpenCitation): Components {
+  const cite = (Tag: keyof React.JSX.IntrinsicElements, className: string) =>
+    makeCitationWrapper(Tag, sources, className, onOpen);
   return {
-    p: makeCitationWrapper("p", sources, "mb-2 last:mb-0") as Components["p"],
-    li: makeCitationWrapper("li", sources, "mt-1") as Components["li"],
-    h1: makeCitationWrapper("h1", sources, HEADING_CLASS) as Components["h1"],
-    h2: makeCitationWrapper("h2", sources, HEADING_CLASS) as Components["h2"],
-    h3: makeCitationWrapper("h3", sources, HEADING_CLASS) as Components["h3"],
-    h4: makeCitationWrapper("h4", sources, HEADING_CLASS) as Components["h4"],
-    h5: makeCitationWrapper("h5", sources, HEADING_CLASS) as Components["h5"],
-    h6: makeCitationWrapper("h6", sources, HEADING_CLASS) as Components["h6"],
-    td: makeCitationWrapper("td", sources, CELL_CLASS) as Components["td"],
-    th: makeCitationWrapper("th", sources, `${CELL_CLASS} font-bold`) as Components["th"],
-    blockquote: makeCitationWrapper(
+    p: cite("p", "mb-2 last:mb-0") as Components["p"],
+    li: cite("li", "mt-1") as Components["li"],
+    h1: cite("h1", HEADING_CLASS) as Components["h1"],
+    h2: cite("h2", HEADING_CLASS) as Components["h2"],
+    h3: cite("h3", HEADING_CLASS) as Components["h3"],
+    h4: cite("h4", HEADING_CLASS) as Components["h4"],
+    h5: cite("h5", HEADING_CLASS) as Components["h5"],
+    h6: cite("h6", HEADING_CLASS) as Components["h6"],
+    td: cite("td", CELL_CLASS) as Components["td"],
+    th: cite("th", `${CELL_CLASS} font-bold`) as Components["th"],
+    blockquote: cite(
       "blockquote",
-      sources,
       "mb-2 border-l-2 border-border pl-3 text-muted-foreground last:mb-0"
     ) as Components["blockquote"],
     ul: makeStyled("ul", `list-disc ${LIST_CLASS}`) as Components["ul"],
@@ -265,7 +298,10 @@ export function MessageBubble({
       : `Fundamentado en ${sources.length} fuentes`;
 
   // react-markdown components — inject citation chips into text nodes
-  const mdComponents = makeMarkdownComponents(sources);
+  const mdComponents = makeMarkdownComponents(
+    sources,
+    onOpenSources ? (group: number) => onOpenSources(group) : undefined
+  );
 
   return (
     // rebrand-tekiio-ui: the answer has NO card — text straight on the page background.
@@ -280,7 +316,9 @@ export function MessageBubble({
           <button
             type="button"
             data-testid="fuentes-pill"
-            onClick={onOpenSources}
+            // No group: the pill opens the panel at its top. Passing the handler
+            // bare would hand it the click event as a "group".
+            onClick={() => onOpenSources()}
             className="inline-flex w-fit items-center gap-1 rounded-lg text-label-lg text-accent transition-colors hover:bg-accent/8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <TextSearch className="h-5 w-5" aria-hidden="true" />
