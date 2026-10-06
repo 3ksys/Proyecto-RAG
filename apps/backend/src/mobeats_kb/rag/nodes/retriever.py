@@ -3,6 +3,10 @@
 Design §4 (B5.3 hybrid-search-fusion) + D2 (areas-niveles-proyectos-mvp1 PR3):
   - make_retriever(embedding, retrieval, search) -> Callable[[RAGState], Awaitable[dict]]
   - The returned async node captures ports by closure (hexagonal injection).
+  - The query vector comes from ``state["query_embedding"]``, set by the embedder
+    node, which runs concurrently with the query_analyzer (query-latency-baseline).
+    This node NEVER embeds; ``embedding`` is kept only for the ``rag.embed_model``
+    span attribute.
   - Both searches run concurrently via asyncio.gather (never sequential awaits).
   - Filters for lexical search contain EXACTLY {org_id, collection_id} (no extras).
   - Returns a PARTIAL state update: only {"semantic_hits": ..., "lexical_hits": ...}.
@@ -56,7 +60,8 @@ def make_retriever(
     """Factory that captures port adapters by closure and returns a RAG node.
 
     Args:
-        embedding: An EmbeddingPort implementation — called as ``await embedding.embed(text)``.
+        embedding: An EmbeddingPort implementation — NOT called here (the embedder node
+            computes the vector); read only for the ``rag.embed_model`` span attribute.
         retrieval: A RetrievalPort implementation — called as
             ``await retrieval.semantic_search(vector, collection_ids, top_k)``.
         search:    A SearchPort implementation — called as
@@ -70,6 +75,9 @@ def make_retriever(
     async def retriever(state: RAGState) -> dict[str, Any]:
         """Retrieve semantic + lexical hits for ``state["question"]`` in parallel.
 
+        The semantic branch uses ``state["query_embedding"]`` (set by the embedder
+        node); the lexical branch uses ``state["question"]``.
+
         Partial update — returns ONLY {"semantic_hits": ..., "lexical_hits": ...}.
         LangGraph merges this dict into the existing graph state without overwriting
         other keys (intent, answer, confidence, etc.).
@@ -77,10 +85,10 @@ def make_retriever(
         with trace.get_tracer(_TRACER_NAME).start_as_current_span("rag.retriever") as span:
             span.set_attribute("rag.node", "retriever")
 
-            # 1. Embed the query — single embed call shared across both search paths.
-            embedding_result = await embedding.embed(state["question"])
-            # embedding_result.values is tuple[float, ...] (Sequence[float]) per Embedding VO.
-            qvec = embedding_result.values
+            # 1. The question's vector — computed by the embedder node, concurrently
+            #    with the query_analyzer. Re-embedding here would put the call back in
+            #    series and pay for it twice.
+            qvec = state["query_embedding"]
 
             # 2. Fan-out: semantic vector search + lexical BM25 search in parallel.
             #    Filters for lexical search contain EXACTLY {org_id, collection_id} —
@@ -98,7 +106,28 @@ def make_retriever(
             #    SigV4 async de opensearch-py), degradamos a semantic-only (lexical_hits=[]) en
             #    vez de tirar toda la query. Semantic (pgvector) es el camino principal; SU fallo
             #    SÍ propaga (no hay retrieval sin él).
+            #
+            #    ONE SPAN PER BRANCH, OPENED INSIDE THE BRANCH (query-latency-baseline).
+            #    `gather` runs each coroutine in a task that copies the current context,
+            #    so both spans are direct children of rag.retriever and overlap in time.
+            #    A single span around the whole `gather` would hide which search was
+            #    slow. The spans carry only `rag.hits_count`: no collection or org id,
+            #    no question (same rule as rag.pipeline).
+            tracer = trace.get_tracer(_TRACER_NAME)
+
+            async def _semantic() -> list[Any]:
+                with tracer.start_as_current_span("rag.semantic_search") as search_span:
+                    hits: list[Any] = await retrieval.semantic_search(qvec, scope, state["top_k"])
+                    search_span.set_attribute("rag.hits_count", len(hits))
+                    return hits
+
             async def _safe_lexical() -> list[dict[str, Any]]:
+                with tracer.start_as_current_span("rag.lexical_search") as search_span:
+                    hits = await _lexical_or_degrade()
+                    search_span.set_attribute("rag.hits_count", len(hits))
+                    return hits
+
+            async def _lexical_or_degrade() -> list[dict[str, Any]]:
                 try:
                     hits: list[dict[str, Any]] = await search.lexical_search(
                         "mobeats-kb-chunks",
@@ -122,10 +151,11 @@ def make_retriever(
                         # ERROR, not WARNING: this one does not recover by itself and
                         # blocks half the retrieval until somebody acts. The level is
                         # load-bearing rather than cosmetic — OTel is OFF by default
-                        # in dev and in the chart, so the span attributes above are a
-                        # no-op there and this log line is the ONLY signal that
-                        # reaches an operator. `exc` carries the remediation and the
-                        # runbook path.
+                        # in the chart (dev exports to signoz-dev, but traces are
+                        # sampled reading, not alerting), so wherever the span
+                        # attributes above are a no-op this log line is the ONLY
+                        # signal that reaches an operator. `exc` carries the
+                        # remediation and the runbook path.
                         _logger.error(
                             "lexical_search cannot use the index — semantic-only until it is "
                             "re-indexed. This does NOT recover on retry: %s",
@@ -137,10 +167,7 @@ def make_retriever(
                         )
                     return []
 
-            semantic_hits, lexical_hits = await asyncio.gather(
-                retrieval.semantic_search(qvec, scope, state["top_k"]),
-                _safe_lexical(),
-            )
+            semantic_hits, lexical_hits = await asyncio.gather(_semantic(), _safe_lexical())
 
             span.set_attribute("rag.semantic_hits_count", len(semantic_hits))
             span.set_attribute("rag.lexical_hits_count", len(lexical_hits))

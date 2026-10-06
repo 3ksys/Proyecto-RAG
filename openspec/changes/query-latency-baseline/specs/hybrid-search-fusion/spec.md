@@ -71,7 +71,7 @@ un conjunto de sensibilidades; ese eje no existe como parámetro — ver D1.)
 - **AND** el conjunto que recibió la rama semántica es **igual** al que recibió la léxica, comparados
   entre sí y no cada uno contra un literal del test
 - **AND** `filters` NO contiene claves adicionales no documentadas
-- _Verificacion pytest:_ `test_retriever_passes_the_same_scope_to_both_searches` (`tests/unit/rag/test_retriever_node.py:193`) — test EXISTENTE.
+- _Verificacion pytest:_ `test_retriever_passes_the_same_scope_to_both_searches` (`tests/unit/rag/test_retriever_node.py:202`) — test EXISTENTE.
 - _Por qué el scope tiene MÁS DE UN elemento y por qué las ramas se comparan entre sí:_ con un
   conjunto de un elemento, un código que leyera el scope de dos lugares distintos pasaría igual,
   porque los dos lugares coinciden. La comparación cruzada con varios elementos es lo único que ve

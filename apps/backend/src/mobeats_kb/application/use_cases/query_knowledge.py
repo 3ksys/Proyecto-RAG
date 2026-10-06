@@ -22,7 +22,11 @@ class QueryKnowledgeUseCase:
     Flow (delegated to build_graph):
     1. query_analyzer  — classify intent, extract filters (LLM tool call). Intent
        may be "query", "validate", or "aggregate" (tabular-aggregation-guard).
-    2. retriever       — hybrid semantic + lexical search in parallel.
+       CONCURRENTLY with it: embedder — embeds the question (query-latency-baseline).
+       The vector stays in the graph state: the dict this use case returns is an
+       explicit whitelist and never carries it.
+    2. retriever       — hybrid semantic + lexical search in parallel; starts once
+       BOTH the query_analyzer and the embedder finished.
     3. reranker        — Reciprocal Rank Fusion + confidence.
     4. aggregate_guard — (aggregate intent only) resolves retrieved sources'
        content types and decides decline/proceed; a zero-cost no-op for every

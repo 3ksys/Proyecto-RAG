@@ -19,6 +19,7 @@ _SPEC_FIELDS = (
     "top_k",
     "intent",
     "filters",
+    "query_embedding",
     "semantic_hits",
     "lexical_hits",
     "reranked_chunks",

@@ -125,7 +125,7 @@ un conjunto de sensibilidades; ese eje no existe como parámetro — ver D1.)
 - **AND** el conjunto que recibió la rama semántica es **igual** al que recibió la léxica, comparados
   entre sí y no cada uno contra un literal del test
 - **AND** `filters` NO contiene claves adicionales no documentadas
-- _Verificacion pytest:_ `test_retriever_passes_the_same_scope_to_both_searches` (`tests/unit/rag/test_retriever_node.py:193`) — test EXISTENTE.
+- _Verificacion pytest:_ `test_retriever_passes_the_same_scope_to_both_searches` (`tests/unit/rag/test_retriever_node.py:202`) — test EXISTENTE.
 - _Por qué el scope tiene MÁS DE UN elemento y por qué las ramas se comparan entre sí:_ con un
   conjunto de un elemento, un código que leyera el scope de dos lugares distintos pasaría igual,
   porque los dos lugares coinciden. La comparación cruzada con varios elementos es lo único que ve
@@ -583,8 +583,8 @@ es un paso que no está.
   familia del fallo
 - **AND** cuando la rama léxica simplemente no encuentra nada, el span **no** lleva ninguno de esos
   dos atributos y `rag.lexical_hits_count` es 0 igual
-- _Verificacion pytest:_ `test_retriever_names_the_cause_when_the_lexical_branch_degrades` (`tests/unit/observability/test_rag_node_spans.py:191`) y
-  `test_retriever_reports_no_degradation_when_bm25_simply_found_nothing` (`tests/unit/observability/test_rag_node_spans.py:229`) — tests EXISTENTES.
+- _Verificacion pytest:_ `test_retriever_names_the_cause_when_the_lexical_branch_degrades` (`tests/unit/observability/test_rag_node_spans.py:193`) y
+  `test_retriever_reports_no_degradation_when_bm25_simply_found_nothing` (`tests/unit/observability/test_rag_node_spans.py:232`) — tests EXISTENTES.
 - _Por qué son un par:_ lo que se verifica es la DIFERENCIA. Cualquiera de los dos por separado
   pasa con un atributo puesto siempre o nunca.
 
@@ -593,7 +593,7 @@ es un paso que no está.
 - **GIVEN** el mismo nodo y un sujeto sin ninguna carpeta habilitada
 - **WHEN** corre el retriever
 - **THEN** el span lleva `rag.collection_scope_size = 0`
-- _Verificacion pytest:_ `test_retriever_publishes_the_collection_scope_size` (`tests/unit/observability/test_rag_node_spans.py:261`) — test EXISTENTE.
+- _Verificacion pytest:_ `test_retriever_publishes_the_collection_scope_size` (`tests/unit/observability/test_rag_node_spans.py:265`) — test EXISTENTE.
 - _Criterio:_ es la tercera causa de un conteo léxico en 0, y es la única que no es ni un fallo ni
   una ausencia de match — es un resultado de autorización.
 
