@@ -348,6 +348,29 @@ async def test_success_path_still_emits_both_confidence_fields() -> None:
 
 
 @pytest.mark.asyncio
+async def test_post_query_returns_fragment_text_in_sources() -> None:
+    """Each citation's ``text`` reaches the JSON body AND the persisted turn untouched.
+
+    ``query-answering §las-citas-transportan-el-texto-que-vio-el-modelo-y-se-persisten-tal-cual``:
+    the graph resolves with ``{source_url, chunk_index, text}`` and neither the
+    response nor the written turn may project it back to the old two-key shape.
+    """
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+    cited = {"source_url": "a.pdf", "chunk_index": 2, "text": "Do, Mi, Sol"}
+    result = _uc_result()
+    result["sources"] = [dict(cited)]
+    uc = _make_uc(calls, result=result)
+
+    response = await _call_handler(calls=calls, body=_make_body(), uc=uc, repo=repo)
+
+    body = response.model_dump(mode="json")
+    assert body["sources"] == [cited]
+    assert body["sources"][0]["text"] == "Do, Mi, Sol"
+    assert list(repo.inserted_messages[0].sources) == [cited]
+
+
+@pytest.mark.asyncio
 async def test_returned_ids_come_from_the_database_not_from_the_request() -> None:
     """RISK-001: the ids handed back are read out of the database, never echoed.
 

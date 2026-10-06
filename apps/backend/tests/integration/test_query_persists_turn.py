@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -2891,3 +2892,155 @@ async def test_no_response_that_exposes_a_selection_carries_a_collection_id(
             assert not (isinstance(value, str) and value in collection_ids), (
                 f"{label} carries a collection id at {path}: {value!r}"
             )
+
+
+# ---------------------------------------------------------------------------
+# fragmentos-en-panel-de-fuentes: each citation carries the text the model saw
+# (query-answering §las-citas-transportan-el-texto-que-vio-el-modelo-y-se-persisten-tal-cual)
+# ---------------------------------------------------------------------------
+
+_MULTILINE_ACCENTED = [
+    "Acorde suspendido: la tercera se reemplaza\npor una segunda o una cuarta.   \n\n  Tensión: sí.",
+    "  Ejemplo práctico — Dsus4: Re, Sol, La\t\n",
+]
+
+
+@contextlib.contextmanager
+def _retrieval_returning(chunks: list[Any]) -> Iterator[None]:
+    """Make the real graph retrieve exactly ``chunks``; everything after it stays real."""
+    from mobeats_kb.infrastructure.persistence.postgres.retrieval_adapter import (
+        PgVectorRetrievalAdapter,
+    )
+
+    async def _fixed(self: Any, query_vector: Any, collection_ids: Any, top_k: int = 10) -> Any:
+        return list(chunks)
+
+    with patch.object(PgVectorRetrievalAdapter, "semantic_search", _fixed):
+        yield
+
+
+@pytest.mark.asyncio
+async def test_turn_sources_persist_fragment_text_verbatim(client_factory: Any) -> None:
+    """Multiline, accented text goes model -> response -> jsonb -> detail without a byte changed."""
+    from mobeats_kb.ports.retrieval_port import RetrievedChunk
+
+    owner = f"auth0|fragment-text-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_TEC, _P)))
+    collection = _FOLDER_COLLECTIONS[(_TEC, _P)]
+    chunks = [
+        RetrievedChunk(
+            chunk_id=str(uuid.uuid4()),
+            text=text,
+            source_url=f"acordes-{i}.pdf",
+            chunk_index=i,
+            score=0.9 - i / 10,
+            source_id=str(uuid.uuid4()),
+            collection_id=collection,
+        )
+        for i, text in enumerate(_MULTILINE_ACCENTED)
+    ]
+
+    with _retrieval_returning(chunks):
+        posted = _post_query(client, entries=[_entry(_TEC, _P)])
+
+    assert posted.status_code == 200, posted.text
+    sources = posted.json()["sources"]
+    assert sorted(s["text"] for s in sources) == sorted(_MULTILINE_ACCENTED), sources
+    for source in sources:
+        chunk = next(c for c in chunks if c.source_url == source["source_url"])
+        assert source == {
+            "source_url": chunk.source_url,
+            "chunk_index": chunk.chunk_index,
+            "text": chunk.text,
+        }
+
+    detail = client.get(f"/conversations/{posted.json()['conversation_id']}", headers=_BEARER)
+    assert detail.status_code == 200, detail.text
+    turns = detail.json()["turns"]
+    assert len(turns) == 1
+    assert turns[0]["sources"] == sources, "the persisted turn MUST read back identical"
+
+
+@pytest.mark.asyncio
+async def test_persisted_sources_carry_no_internal_ids(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    """Real retrieval over the catalog: three keys per citation, and no chunk/source/collection id."""
+    owner = f"auth0|fragment-no-ids-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_TEC, _P), (_MKT, _C)))
+
+    posted = _post_query(client, entries=[_entry(_TEC, _P), _entry(_MKT, _C)])
+    assert posted.status_code == 200, posted.text
+    cited_urls = sorted(_urls(posted))
+    assert cited_urls == sorted([_folder_url(_TEC, _P), _folder_url(_MKT, _C)]), (
+        "precondition: the turn cites two catalog chunks"
+    )
+
+    await _as_owner(app_conn, owner)
+    rows = (
+        await app_conn.execute(
+            sa.text(
+                "SELECT id::text, source_id::text, collection_id::text "
+                "FROM chunks WHERE source_url = ANY(:urls)"
+            ),
+            {"urls": cited_urls},
+        )
+    ).fetchall()
+    await app_conn.commit()
+    internal_ids = {value for row in rows for value in row}
+    assert len(rows) == 2 and len(internal_ids) == 6, f"precondition: ids are known: {rows}"
+
+    detail = client.get(f"/conversations/{posted.json()['conversation_id']}", headers=_BEARER)
+    assert detail.status_code == 200, detail.text
+    for label, sources in (
+        ("POST /query", posted.json()["sources"]),
+        ("detail", detail.json()["turns"][0]["sources"]),
+    ):
+        assert len(sources) == 2, f"{label}: {sources}"
+        for source in sources:
+            assert set(source) == {"source_url", "chunk_index", "text"}, f"{label}: {source}"
+            for value in source.values():
+                assert not any(internal in str(value) for internal in internal_ids), (
+                    f"{label} carries an internal id inside a citation: {source}"
+                )
+
+
+@pytest.mark.asyncio
+async def test_a_legacy_turn_without_fragment_text_reads_back_unchanged(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    """A turn persisted before ``text`` existed reads back as-is: no backfill, no error."""
+    owner = f"auth0|fragment-legacy-{uuid.uuid4()}"
+    client = client_factory(_grants(owner, (_TEC, _P)))
+    conversation_id = await _seed_conversation(app_conn, owner_user_id=owner)
+    legacy_sources = [{"source_url": "a.pdf", "chunk_index": 1}]
+
+    await _as_owner(app_conn, owner)
+    await app_conn.execute(
+        sa.text(
+            "INSERT INTO conversation_messages "
+            "(id, org_id, owner_user_id, conversation_id, turn_index, question, answer, "
+            "confidence, retrieval_agreement, sources, source_collection_ids) "
+            "VALUES (:id, :org, :sub, :cid, 0, :q, :a, 0.5, 0.5, CAST(:src AS jsonb), "
+            "CAST(:prov AS uuid[]))"
+        ),
+        {
+            "id": str(uuid.uuid4()),
+            "org": _ORG_ID,
+            "sub": owner,
+            "cid": conversation_id,
+            "q": "legacy question",
+            "a": "legacy answer",
+            "src": json.dumps(legacy_sources),
+            "prov": [_FOLDER_COLLECTIONS[(_TEC, _P)]],
+        },
+    )
+    await app_conn.commit()
+
+    detail = client.get(f"/conversations/{conversation_id}", headers=_BEARER)
+
+    assert detail.status_code == 200, detail.text
+    turns = detail.json()["turns"]
+    assert len(turns) == 1
+    assert turns[0]["sources"] == legacy_sources
+    assert "text" not in turns[0]["sources"][0]
