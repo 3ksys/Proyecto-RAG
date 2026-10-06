@@ -33,7 +33,7 @@ import type {
 
 export interface QueryMockOptions {
   answer?: string;
-  sources?: Array<{ source_url: string; chunk_index: number }>;
+  sources?: Array<{ source_url: string; chunk_index: number; text?: string }>;
   confidence?: number | null;
   status?: string;
   conversation_id?: string;
@@ -51,15 +51,24 @@ export interface SourceMockOptions {
 //
 // Default response matches the analyst-flow scenario from the spec:
 //   answer: "Un acorde es la combinacion de tres o mas notas"
-//   sources: [{ source_url: "s3://mobeats-kb/teoria-musical.pdf", chunk_index: 2 }]
+//   sources: [{ source_url: "s3://mobeats-kb/teoria-musical.pdf", chunk_index: 2,
+//               text: "Un acorde mayor se forma con la tonica, la tercera mayor y la quinta justa" }]
 //   confidence: 0.82
+// `text` is the fragment the model saw (fragmentos-en-panel-de-fuentes); the real
+// backend sends it on every new turn.
 export async function mockQueryEndpoint(
   page: Page,
   options: QueryMockOptions = {}
 ): Promise<void> {
   const {
     answer = "Un acorde es la combinacion de tres o mas notas",
-    sources = [{ source_url: "s3://mobeats-kb/teoria-musical.pdf", chunk_index: 2 }],
+    sources = [
+      {
+        source_url: "s3://mobeats-kb/teoria-musical.pdf",
+        chunk_index: 2,
+        text: "Un acorde mayor se forma con la tonica, la tercera mayor y la quinta justa",
+      },
+    ],
     confidence = 0.82,
     status = "ok",
     conversation_id = "conv-mock-001",

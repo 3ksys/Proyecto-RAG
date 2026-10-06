@@ -18,6 +18,10 @@ import { test, expect } from "@playwright/test";
 import { loginAs } from "./helpers/auth";
 import { mockQueryEndpoint } from "./fixtures/mock-backend";
 
+/** The fragment the model saw — rendered as plain text in the sources panel. */
+const FRAGMENT_TEXT =
+  "Un acorde mayor se forma con la tonica, la tercera mayor y la quinta justa";
+
 test.describe("analyst flow", () => {
   test.beforeEach(async ({ page }) => {
     // Inject analyst token into sessionStorage before page load
@@ -31,7 +35,11 @@ test.describe("analyst flow", () => {
     await mockQueryEndpoint(page, {
       answer: "Un acorde es la combinacion de tres o mas notas",
       sources: [
-        { source_url: "s3://mobeats-kb/teoria-musical.pdf", chunk_index: 2 },
+        {
+          source_url: "s3://mobeats-kb/teoria-musical.pdf",
+          chunk_index: 2,
+          text: FRAGMENT_TEXT,
+        },
       ],
       confidence: 0.82,
       status: "ok",
@@ -81,13 +89,16 @@ test.describe("analyst flow", () => {
     // (WU-8) as dead code; this assertion is updated to the format the app actually
     // renders (`SourceGroupList`'s numbered card: document title + fragment count),
     // same original intent — verify the source is visible with its citation detail.
+    // fragmentos-en-panel-de-fuentes: the card is text, never a link (source_url is a
+    // file name, not a navigable URL), and it shows the fragment the model saw.
     await page.getByRole("button", { name: /Fundamentado en 1 fuente/ }).click();
     const sourcesDialog = page.getByRole("dialog");
     await expect(sourcesDialog).toBeVisible();
-    await expect(
-      sourcesDialog.getByRole("link", { name: /teoria-musical\.pdf/ })
-    ).toBeVisible();
+    await expect(sourcesDialog.getByText("teoria-musical.pdf")).toBeVisible();
     await expect(sourcesDialog.getByText("1 fragmento")).toBeVisible();
+    await expect(sourcesDialog.getByText(FRAGMENT_TEXT)).toBeVisible();
+    await expect(page.getByRole("link", { name: /teoria-musical\.pdf/ })).toHaveCount(0);
+    await expect(page.locator('[href*="teoria-musical.pdf"]')).toHaveCount(0);
     await page.keyboard.press("Escape");
 
     // Confidence now lives inside the ⓘ ("Confianza y consumo") tooltip (design.md
