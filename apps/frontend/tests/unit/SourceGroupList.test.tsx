@@ -254,6 +254,21 @@ describe("SourceGroupList — fragment text", () => {
     expect(within(card).queryByTestId("source-fragment-text")).not.toBeInTheDocument();
   });
 
+  // An empty string is NOT a legacy turn: `text` is present, it just has no
+  // characters. Only an ABSENT `text` (turn persisted before the field existed)
+  // earns the legacy copy. The empty fragment keeps the normal fragment path —
+  // an empty clamped paragraph plus its toggle — so a falsy check
+  // (`chunk.text ? … : fallback`) would mislabel a new turn as an old one.
+  it("test_fragment_with_empty_text_is_not_the_legacy_fallback", () => {
+    render(<SourceGroupList sources={[{ source_url: "a.pdf", chunk_index: 2, text: "" }]} />);
+    const card = screen.getByTestId("source-group");
+
+    expect(within(card).queryByText(LEGACY_COPY)).not.toBeInTheDocument();
+    const fragment = within(card).getByTestId("source-fragment-text");
+    expect(fragment.textContent).toBe("");
+    expect(within(card).getByRole("button", { name: "Ver más" })).toBeInTheDocument();
+  });
+
   it("test_fragment_text_renders_as_plain_text", () => {
     const raw = "**negrita** <b>x</b>";
     render(<SourceGroupList sources={[{ source_url: "a.pdf", chunk_index: 0, text: raw }]} />);

@@ -58,7 +58,9 @@ texto MUST renderizarse como texto plano (sin interpretar markdown ni HTML).
 - **WHEN** se renderiza el grupo
 - **THEN** el fragmento muestra exactamente "Texto no disponible para respuestas anteriores"
 - **AND** no hay ningún botón "Ver más" en ese grupo
+- **AND** un fragmento con `text: ""` (campo presente pero vacío) NO es un turno anterior: sigue el camino normal (párrafo vacío con su "Ver más") y no muestra el texto de reemplazo
 - _Verificación vitest:_ `test_fragment_without_text_shows_the_legacy_fallback_copy` — **a crear**
+- _Verificación vitest:_ `test_fragment_with_empty_text_is_not_the_legacy_fallback` (`SourceGroupList.test.tsx`)
 
 #### Scenario: el texto del fragmento no se interpreta como markup
 
