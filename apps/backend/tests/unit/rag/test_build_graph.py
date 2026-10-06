@@ -660,11 +660,14 @@ async def test_build_graph_retriever_waits_for_both_query_analyzer_and_embedder(
     embedding.embed.assert_awaited_once()
 
 
+class _EmbedBranchError(Exception):
+    """Test-local embed failure: only its class has to survive the graph."""
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failing_branch", ["embedder", "query_analyzer"])
 async def test_build_graph_propagates_the_failing_branch_error(failing_branch):
     """A failure in either entry branch fails the invocation with THAT exception class."""
-    from mobeats_kb.infrastructure.adapters.embedding.exceptions import EmbeddingConnectionError
     from mobeats_kb.ports.llm_port import LLMUnavailableError
     from mobeats_kb.rag.graph import build_graph
 
@@ -677,10 +680,10 @@ async def test_build_graph_propagates_the_failing_branch_error(failing_branch):
 
     async def _embed(_question):
         if failing_branch == "embedder":
-            raise EmbeddingConnectionError("embedding down")
+            raise _EmbedBranchError("embedding down")
         return vector_holder[0]
 
-    expected = EmbeddingConnectionError if failing_branch == "embedder" else LLMUnavailableError
+    expected = _EmbedBranchError if failing_branch == "embedder" else LLMUnavailableError
     embedding, retrieval, search, vector = _ports_with_embed(_embed)
     vector_holder.append(vector)
     graph = build_graph(

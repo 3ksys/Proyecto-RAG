@@ -24,7 +24,8 @@ reranker (`route_after_rerank`), así que los ruteos a `validator`, `aggregate_g
 - **ADDED** `query-analyzer-y-embedder-corren-concurrentes`.
 
 > **Fuera de alcance, declarado:** compilar el grafo una sola vez por proceso en vez de por request
-> (`application/use_cases/query_knowledge.py:103`). Se descarta en este carril porque dos de los
+> (`QueryKnowledgeUseCase.execute` en `application/use_cases/query_knowledge.py` llama `build_graph(...)`
+> en cada request). Se descarta en este carril porque dos de los
 > ports que el grafo captura por closure son **por request**: `PgVectorRetrievalAdapter(conn)` y
 > `PostgresSourceFormatReader(conn)` llevan la conexión de la transacción con los GUCs de tenant/RLS
 > ya seteados (`api/routers/query.py:414-420`). Compilar una vez exige pasarlos por el state o por
@@ -48,8 +49,10 @@ con los tipos indicados:
 - `intent: str` — clasificacion del `query_analyzer`: `"query"`, `"validate"`, o `"aggregate"`
   (agregado por `tabular-aggregation-guard`)
 - `filters: dict[str, Any]` — filtros extras extraidos por el `query_analyzer` (ej. `source_type`)
-- `query_embedding: tuple[float, ...]` — vector de la pregunta, lo fija el nodo `embedder` y lo
-  consume el `retriever`. SOLO interno al grafo: MUST NOT viajar en ninguna respuesta ni persistirse
+- `query_embedding: Sequence[float]` — vector de la pregunta, lo fija el nodo `embedder` y lo
+  consume el `retriever`. Es `Sequence[float]` y no `tuple[float, ...]` porque el embedder entrega
+  `Embedding.values` tal cual: un `memoryview` float32 de solo lectura, sin copiarlo. SOLO interno al
+  grafo: MUST NOT viajar en ninguna respuesta ni persistirse
 - `semantic_hits: list[Any]` — resultado de `RetrievalPort.semantic_search` (lista de `RetrievedChunk`)
 - `lexical_hits: list[Any]` — resultado de `SearchPort.lexical_search` (lista de dicts)
 - `reranked_chunks: list[Any]` — resultado del nodo `reranker`: **lista de `RetrievedChunk`** (frozen dataclass: `chunk_id`, `text`, `source_url`, `chunk_index`, `score`), ordenada por RRF. Acceso por ATRIBUTO (`c.source_url`), NO por dict. El `rrf_score` se usa solo para ordenar y para `confidence`; NO se almacena en el chunk (reconciliacion con `hybrid-search-fusion` — gana la implementacion de F3)
@@ -101,6 +104,13 @@ fuera del caso "antes del reranker".)
 - **AND** ninguno es requerido (`total=False`) y `RAGState` es subclase de `dict` (verificable con `issubclass(RAGState, dict)`)
 - _Verificacion pytest:_ `test_ragstate_has_all_required_fields` (`tests/unit/rag/test_rag_state.py`) — test EXISTENTE, **cuerpo modificado** (22 campos)
 
+#### Scenario: query_embedding es una secuencia de floats de solo lectura
+
+- **GIVEN** el modulo `mobeats_kb.rag.state` importado
+- **WHEN** se resuelven las anotaciones de `RAGState` con `typing.get_type_hints`
+- **THEN** `query_embedding` esta anotado `Sequence[float]` (de `collections.abc`), no `tuple[float, ...]`
+- _Verificacion pytest:_ `test_ragstate_query_embedding_is_a_read_only_float_sequence` (`tests/unit/rag/test_rag_state.py`) — nace verde (el codigo ya era correcto y la spec no): rojo por mutacion anotando `tuple[float, ...]`
+
 #### Scenario: RAGState acepta actualizacion parcial como dict
 
 - **GIVEN** un state inicial `s: RAGState = {"question": "q", "collection_ids": ("c1",), "org_id": "o", "top_k": 10}`
@@ -128,7 +138,7 @@ fuera del caso "antes del reranker".)
 - **GIVEN** `QueryKnowledgeUseCase` con un grafo cuyos ports falsos devuelven un vector conocido
 - **WHEN** `await uc.execute(...)`
 - **THEN** el dict retornado no contiene la clave `query_embedding` ni el vector en ningún valor
-- _Verificacion pytest:_ `test_query_use_case_result_never_carries_the_query_embedding` — **a crear** (`tests/unit/test_query_knowledge_use_case.py` o el archivo de tests del use case existente)
+- _Verificacion pytest:_ `test_query_use_case_result_never_carries_the_query_embedding` (`tests/unit/use_cases/test_query_knowledge_use_case.py`)
 
 ---
 
@@ -312,8 +322,9 @@ ni el nodo `aggregate_guard`.)
 
 `make_embedder(embedding: EmbeddingPort) -> AsyncCallable` MUST vivir en `rag/nodes/embedder.py` y
 retornar una funcion async que llama `await embedding.embed(state["question"])` **exactamente una
-vez** y retorna SOLO `{"query_embedding": <valores del vector>}`. Errores del port
-(`EmbeddingAdapterError` y subclases) MUST propagarse sin capturarse — la misma degradacion que hoy,
+vez** y retorna SOLO `{"query_embedding": <valores del vector>}`. Cualquier excepcion que lance
+`embedding.embed` MUST propagarse sin capturarse ni transformarse (`EmbeddingPort` no declara
+excepciones propias; hoy son las `EmbeddingAdapterError` de los adapters) — la misma degradacion que hoy,
 cuando el embedding fallaba dentro del retriever. MUST NOT importar `mobeats_kb.infrastructure`.
 
 #### Scenario: embedder retorna el vector como actualizacion parcial
@@ -325,7 +336,7 @@ cuando el embedding fallaba dentro del retriever. MUST NOT importar `mobeats_kb.
 
 #### Scenario: embedder propaga el error del port
 
-- **GIVEN** un `EmbeddingPort` mock que lanza `EmbeddingTimeoutError`
+- **GIVEN** un `EmbeddingPort` mock cuyo `embed` lanza una excepcion (clase local del test: solo importa que se propague)
 - **WHEN** `await embedder_node(state)`
 - **THEN** la excepcion se propaga sin transformarse
 - _Verificacion pytest:_ `test_embedder_propagates_embedding_errors` — **a crear**
@@ -333,9 +344,11 @@ cuando el embedding fallaba dentro del retriever. MUST NOT importar `mobeats_kb.
 ### Requirement: query-analyzer-y-embedder-corren-concurrentes
 
 Dentro de una invocacion del grafo, `query_analyzer` y `embedder` MUST estar en curso al mismo
-tiempo: ninguno espera a que el otro termine para empezar. El resultado observable del grafo (claves
-y valores del dict final, para los paths `query`, `validate` y `aggregate`) MUST ser identico al del
-grafo secuencial anterior con los mismos ports. Si cualquiera de los dos falla, la invocacion MUST
+tiempo: ninguno espera a que el otro termine para empezar. Lo que recibe el usuario —el resultado
+de `QueryKnowledgeUseCase.execute`, claves y valores, para los paths `query`, `validate` y
+`aggregate`— MUST ser identico al del grafo secuencial anterior con los mismos ports. El state final
+del grafo NO es identico: ademas carga `query_embedding`, que el use case MUST NOT devolver
+(`test_query_use_case_result_never_carries_the_query_embedding`). Si cualquiera de los dos falla, la invocacion MUST
 fallar con **la misma clase de excepcion** que ese nodo lanzo.
 
 #### Scenario: los dos nodos de entrada estan en curso a la vez
@@ -347,7 +360,7 @@ fallar con **la misma clase de excepcion** que ese nodo lanzo.
 
 #### Scenario: una falla en una rama se propaga con su clase
 
-- **GIVEN** el `embed` falso lanza `EmbeddingConnectionError` y, en otra parametrización, `generate_tool` lanza `LLMUnavailableError`
+- **GIVEN** el `embed` falso lanza una excepcion de clase local del test y, en otra parametrización, `generate_tool` lanza `LLMUnavailableError`
 - **WHEN** `await graph.ainvoke(state)`
 - **THEN** se propaga esa misma clase de excepcion
 - _Verificacion pytest:_ `test_build_graph_propagates_the_failing_branch_error` — **a crear**

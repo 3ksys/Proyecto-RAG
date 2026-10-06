@@ -15,9 +15,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from mobeats_kb.domain.value_objects.embedding import Embedding
-from mobeats_kb.infrastructure.adapters.embedding.exceptions import EmbeddingTimeoutError
 
 _VECTOR: tuple[float, ...] = tuple(float(i) / 1024 for i in range(1024))
+
+
+class _EmbedFailedError(Exception):
+    """Test-local failure: the node must let ANY embed error through untouched."""
 
 
 async def test_embedder_returns_question_embedding_as_partial_update() -> None:
@@ -48,7 +51,7 @@ async def test_embedder_propagates_embedding_errors() -> None:
     from mobeats_kb.rag.nodes.embedder import make_embedder
 
     embedding = MagicMock()
-    embedding.embed = AsyncMock(side_effect=EmbeddingTimeoutError("embed timed out"))
+    embedding.embed = AsyncMock(side_effect=_EmbedFailedError("embed timed out"))
 
-    with pytest.raises(EmbeddingTimeoutError, match="embed timed out"):
+    with pytest.raises(_EmbedFailedError, match="embed timed out"):
         await make_embedder(embedding)({"question": "q"})  # type: ignore[arg-type]
