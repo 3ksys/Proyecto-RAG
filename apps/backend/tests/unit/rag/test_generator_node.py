@@ -192,7 +192,7 @@ async def test_generator_source_text_is_exactly_the_chunk_text_sent_to_the_model
     The texts carry line breaks, trailing spaces and accents on purpose: a
     ``.strip()`` or any normalization between the prompt and ``sources`` would
     show the reader something the model did not see. One of them is a realistic
-    ~1,500-character chunk so a truncation (``c.text[:200]``) cannot pass.
+    chunk of more than 1,000 characters so a truncation (``c.text[:200]``) cannot pass.
     """
     from mobeats_kb.rag.nodes.generator import make_generator
 

@@ -18,6 +18,7 @@
  *   test_fragment_toggle_expands_and_collapses_with_aria_expanded
  *   test_fragment_toggles_are_independent
  *   test_fragment_without_text_shows_the_legacy_fallback_copy
+ *   test_fragment_with_empty_text_is_not_the_legacy_fallback
  *   test_fragment_text_renders_as_plain_text
  *
  * Fase 6 note: hover is implemented with onMouseEnter/onMouseLeave (React state), NOT
