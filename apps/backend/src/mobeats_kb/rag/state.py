@@ -85,7 +85,8 @@ class RAGState(TypedDict, total=False):
                         key was previously dropped from the graph's final
                         state on every request, leaving the `rag.guard_degraded`
                         span attribute as the only surviving signal, which is a
-                        no-op whenever otel_enabled=False, the dev/chart default).
+                        no-op whenever otel_enabled=False — the code and chart
+                        default; only dev exports traces, to signoz-dev).
     """
 
     question: str

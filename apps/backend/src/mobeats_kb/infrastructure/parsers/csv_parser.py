@@ -55,8 +55,8 @@ Behaviour (design.md ADRs):
       set only additively, if the current span ``is_recording()``, never
       instead of the log (the aggregation guard's 4R CRITICAL was
       precisely a fail-open whose only signal was a span, and
-      ``otel_enabled`` defaults to ``False`` in code, chart, and dev
-      profile).
+      ``otel_enabled`` defaults to ``False`` in code and chart; only the dev
+      profile exports traces, to signoz-dev).
     - D4 (product decision P2, NOT user-confirmed): if EVERY probed row
       yields exactly one field under the active delimiter, re-parse the
       SAME sample with each other candidate delimiter; a candidate that
@@ -501,9 +501,9 @@ class CSVParser(Parser):
         if delimiter is None:
             delimiter = ","
             # MANDATORY and PRIMARY (design.md D3, task-must-exist #6):
-            # `otel_enabled` defaults to False in code, in the chart
-            # default, AND in the dev profile — a span-only signal would be
-            # invisible exactly where it matters. No cell content, header
+            # `otel_enabled` defaults to False in code and in the chart
+            # default (only the dev profile exports traces) — a span-only
+            # signal would be invisible exactly where it matters. No cell content, header
             # label, or sample text in this line (D10) — only a length,
             # content-free.
             _logger.warning(

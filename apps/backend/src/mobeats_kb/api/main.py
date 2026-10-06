@@ -141,9 +141,9 @@ configure_logging(_settings.log_level)
 # valor mal formado pero no vacío (separado por espacios, una secuencia YAML,
 # un typo en uno de dos dominios) arranca sano y rechaza logins con el motivo
 # únicamente acá. Emitirla una vez al arrancar es la única confirmación de que
-# se parseó lo que el operador quiso escribir, y en dev no hay otra vía
-# (signoz/observability/otelCollector en `false`, API server privado tras el
-# túnel SSM, el job de logs read-only vuelca el worker). No es material
+# se parseó lo que el operador quiso escribir, y en dev no hay otra vía (el
+# export a signoz-dev lleva solo trazas, no logs; API server privado tras el
+# túnel SSM; el job de logs read-only vuelca el worker). No es material
 # sensible: son nombres de dominio públicos, no credenciales.
 logging.getLogger(__name__).info(
     "effective Google Workspace domain set for the `hd` check: %r",

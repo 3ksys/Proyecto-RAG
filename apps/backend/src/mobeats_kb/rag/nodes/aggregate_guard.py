@@ -79,7 +79,8 @@ def make_aggregate_guard(
                 # Post-apply-review CRITICAL fix: previously this except swallowed the
                 # exception with NO log line at all — the span attribute below was the
                 # ONLY surviving signal, and spans are a no-op whenever otel_enabled=False
-                # (the dev/chart default). Mirrors retriever.py's _safe_lexical precedent
+                # (the code and chart default; only dev exports traces, to signoz-dev).
+                # Mirrors retriever.py's _lexical_or_degrade precedent
                 # exactly (span attribute AND _logger.warning, never one without the other).
                 _logger.warning(
                     "aggregate_guard: get_content_types failed — degrading to proceed "
