@@ -104,11 +104,23 @@ Chain strategy: size-exception
       `uv run lint-imports`. Mirar dónde quedó cada `# type: ignore[call-overload]` de `graph.py` tras formatear.
 - [x] 2.2 **Suite completa backend UNA vez**, `--no-cov`, partida por lista ordenada de archivos, con `test_xlsx_memory_ceiling.py`,
       `test_json_memory_ceiling.py` y `test_json_time_ceiling.py` aparte, sin pipear (leer el exit code real). Frontend no se toca.
-- [ ] 2.3 Review: 1 lente (`review-reliability`: concurrencia, orden, determinismo) **antes** de mutar.
+- [x] 2.3 Review: 1 lente (`review-reliability`: concurrencia, orden, determinismo) **antes** de mutar. Corrió 4R: 0 severos,
+      12 filas `info`. Ledger espejo en `reviews/ledger.md`; corrección en el clúster 2b.
 - [ ] 2.4 Mutación (obligatoria en guards): arista condicional analyzer→retriever en vez del join; `embedder` encadenado después del analyzer (el test
       de eventos MUST morir por timeout/aserción, no por sintaxis); retriever llama `embed` además del state; span de búsqueda
       envolviendo el `gather` entero; `timeout` sin pasar; `insecure=False`. Backup re-tomado antes de cada ronda, hash antes y después, revertir con `cp`.
 - [ ] 2.5 `task ci:validate`. Commits convencionales en español, sin atribución de IA. Push, PR y merge son del usuario.
+
+## Clúster 2b — Transacción de corrección post-review  *(una; cada commit es un límite de rollback)*
+
+- [x] 2b.1 RELIABILITY-001/002, READABILITY-004/005/006: tipo `Sequence[float]` fijado por test, resultado del use case vs state
+      del grafo, excepciones locales en los tests de `tests/unit/rag`, cita por símbolo. *Commit* `c6b16b9`.
+- [x] 2b.2 RESILIENCE-002: el worker no instala `RedisInstrumentor` (`instrument_redis=False`). RED observado por aserción.
+      *Commit* `f799761`.
+- [x] 2b.3 RELIABILITY-003/RESILIENCE-001: blackhole local en vez de `10.255.255.1`; la spec declara el peor caso real del
+      apagado (~30 s, join del procesador). Rojo por mutación sin `timeout=`. *Commit* `40238bb`.
+- [x] 2b.4 READABILITY-001/002/003: prosa "OTel apagado en dev", `_lexical_or_degrade`, diagrama con `par`. *Commit* `92c9f1d`.
+- RISK-001 (export en texto plano a signoz-dev): aceptado por el usuario, solo dev. Sin cambio.
 
 ## Clúster 3 — Verificación manual post-deploy (dev)  *(la hace el usuario o el orquestador tras el deploy)*
 
