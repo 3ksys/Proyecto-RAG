@@ -59,6 +59,30 @@ def _make_state(
     return state
 
 
+# A realistic chunk, far longer than any plausible preview cut (a ``[:200]`` or a
+# ``[:1000]`` must break the equality), with interior blank lines, tabs and
+# leading/trailing whitespace that a ``.strip()`` would also eat.
+_LONG_CHUNK_TEXT = (
+    "  Sección 4.2 — Acordes suspendidos y su resolución\n\n"
+    "Un acorde suspendido reemplaza la tercera por una segunda (sus2) o por una cuarta "
+    "(sus4). Al no tener tercera, el acorde no es mayor ni menor: queda en suspenso hasta "
+    "que la voz suspendida resuelve, normalmente por grado conjunto descendente, sobre la "
+    "tercera del mismo acorde.   \n"
+    "En la práctica tonal, el Dsus4 (Re, Sol, La) resuelve sobre Re mayor (Re, Fa#, La): "
+    "el Sol baja a Fa# y el resto de las voces se mantiene. En el jazz modal, en cambio, "
+    "el acorde suspendido suele sostenerse sin resolver y funciona como color.\n\n"
+    "Ejercicio 1: escribí la progresión I–IVsus4–IV–V7sus4–V7–I en Do mayor y señalá en "
+    "cada compás qué nota es la suspensión, cuál es la preparación y cuál la resolución.\n"
+    "Ejercicio 2: tocá la misma progresión transportada a Sol mayor y a Mi bemol mayor, "
+    "manteniendo la conducción de voces más cercana posible entre acordes consecutivos.\n"
+    "Ejercicio 3: analizá los primeros ocho compases del tema propuesto e identificá "
+    "todas las suspensiones, incluidas las de la melodía y no solo las del acompañamiento.\n\n"
+    "Nota del docente: la cuarta suspendida no debe confundirse con el acorde de onceava, "
+    "que sí conserva la tercera; tampoco con el cuarto grado agregado (add11), que la "
+    "superpone sin reemplazarla. Revisá la tabla 4.3 antes de la próxima clase.\t\n  "
+)
+
+
 def _make_llm(return_value: str = "La respuesta es 42.") -> AsyncMock:
     mock = AsyncMock(spec=LLMPort)
     mock.generate_with_usage.return_value = LLMResult(text=return_value)
@@ -167,17 +191,21 @@ async def test_generator_source_text_is_exactly_the_chunk_text_sent_to_the_model
 
     The texts carry line breaks, trailing spaces and accents on purpose: a
     ``.strip()`` or any normalization between the prompt and ``sources`` would
-    show the reader something the model did not see.
+    show the reader something the model did not see. One of them is a realistic
+    ~1,500-character chunk so a truncation (``c.text[:200]``) cannot pass.
     """
     from mobeats_kb.rag.nodes.generator import make_generator
 
     texts = [
         "Línea uno: acordes mayores\ncon séptima   \n\n  y tensión añadida  ",
         "  Escala menor armónica: La, Si, Do, Re, Mi, Fa, Sol#\t\n",
+        _LONG_CHUNK_TEXT,
     ]
+    assert len(_LONG_CHUNK_TEXT) > 1_000, "the long fixture must outgrow any preview cut"
     chunks = [
         _chunk(chunk_id="c1", source_url="/docs/a", chunk_index=0, text=texts[0]),
         _chunk(chunk_id="c2", source_url="/docs/b", chunk_index=7, text=texts[1]),
+        _chunk(chunk_id="c3", source_url="/docs/c", chunk_index=12, text=texts[2]),
     ]
     llm = _make_llm()
     node = make_generator(llm)

@@ -2902,6 +2902,27 @@ async def test_no_response_that_exposes_a_selection_carries_a_collection_id(
 _MULTILINE_ACCENTED = [
     "Acorde suspendido: la tercera se reemplaza\npor una segunda o una cuarta.   \n\n  Tensión: sí.",
     "  Ejemplo práctico — Dsus4: Re, Sol, La\t\n",
+    # A realistic ~1,500-character chunk: every other fixture is short enough
+    # that a ``c.text[:200]`` preview cut anywhere on the path would pass.
+    (
+        "  Sección 4.2 — Acordes suspendidos y su resolución\n\n"
+        "Un acorde suspendido reemplaza la tercera por una segunda (sus2) o por una cuarta "
+        "(sus4). Al no tener tercera, el acorde no es mayor ni menor: queda en suspenso hasta "
+        "que la voz suspendida resuelve, normalmente por grado conjunto descendente, sobre la "
+        "tercera del mismo acorde.   \n"
+        "En la práctica tonal, el Dsus4 (Re, Sol, La) resuelve sobre Re mayor (Re, Fa#, La): "
+        "el Sol baja a Fa# y el resto de las voces se mantiene. En el jazz modal, en cambio, "
+        "el acorde suspendido suele sostenerse sin resolver y funciona como color.\n\n"
+        "Ejercicio 1: escribí la progresión I–IVsus4–IV–V7sus4–V7–I en Do mayor y señalá en "
+        "cada compás qué nota es la suspensión, cuál es la preparación y cuál la resolución.\n"
+        "Ejercicio 2: tocá la misma progresión transportada a Sol mayor y a Mi bemol mayor, "
+        "manteniendo la conducción de voces más cercana posible entre acordes consecutivos.\n"
+        "Ejercicio 3: analizá los primeros ocho compases del tema propuesto e identificá "
+        "todas las suspensiones, incluidas las de la melodía y no solo las del acompañamiento.\n\n"
+        "Nota del docente: la cuarta suspendida no debe confundirse con el acorde de onceava, "
+        "que sí conserva la tercera; tampoco con el cuarto grado agregado (add11), que la "
+        "superpone sin reemplazarla. Revisá la tabla 4.3 antes de la próxima clase.\t\n  "
+    ),
 ]
 
 
@@ -2943,6 +2964,7 @@ async def test_turn_sources_persist_fragment_text_verbatim(client_factory: Any) 
     with _retrieval_returning(chunks):
         posted = _post_query(client, entries=[_entry(_TEC, _P)])
 
+    assert max(len(t) for t in _MULTILINE_ACCENTED) > 1_000, "needs the long fixture"
     assert posted.status_code == 200, posted.text
     sources = posted.json()["sources"]
     assert sorted(s["text"] for s in sources) == sorted(_MULTILINE_ACCENTED), sources
