@@ -409,6 +409,54 @@ async def test_search_spans_never_carry_a_collection_id(span_exporter: Any) -> N
             assert secret not in rendered, f"{search_span.name} leaks {secret!r}: {rendered}"
 
 
+_PIPELINE_SPANS = frozenset(
+    {
+        "rag.query_analyzer",
+        "rag.embedder",
+        "rag.retriever",
+        "rag.semantic_search",
+        "rag.lexical_search",
+        "rag.reranker",
+        "rag.generator",
+    }
+)
+
+
+@pytest.mark.asyncio
+async def test_no_pipeline_span_carries_the_question_or_a_collection_id(
+    span_exporter: Any,
+) -> None:
+    """No rag.* span of a full /query run carries the question or a scoped collection id.
+
+    Runs the REAL graph with fake ports, so every node opens its own span. The
+    search-span test above only covers the two search branches; a question written
+    on ``rag.embedder`` or ``rag.retriever`` would leak the user's text into every
+    exported trace and no other test would notice.
+    """
+    from mobeats_kb.rag.graph import build_graph
+
+    question = "pregunta-centinela-qlb-7f3a"
+    collection_ids = ("col-centinela-1", "col-centinela-2")
+    secrets = (question, *collection_ids)
+
+    embedding, retrieval, search = _slow_search_ports()
+    graph = build_graph(
+        llm=_make_llm_mock(), embedding=embedding, search=search, retrieval=retrieval
+    )
+    await graph.ainvoke(
+        {"question": question, "collection_ids": collection_ids, "org_id": "org-1", "top_k": 5}
+    )
+
+    spans = [s for s in span_exporter.get_finished_spans() if s.name.startswith("rag.")]
+    assert _PIPELINE_SPANS <= {s.name for s in spans}
+    for span in spans:
+        rendered = repr(dict(span.attributes or {})) + repr(
+            [dict(event.attributes or {}) for event in span.events]
+        )
+        for secret in secrets:
+            assert secret not in rendered, f"{span.name} leaks {secret!r}: {rendered}"
+
+
 # ---------------------------------------------------------------------------
 # embedder
 # ---------------------------------------------------------------------------
