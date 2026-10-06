@@ -106,10 +106,21 @@ Chain strategy: size-exception
       `test_json_memory_ceiling.py` y `test_json_time_ceiling.py` aparte, sin pipear (leer el exit code real). Frontend no se toca.
 - [x] 2.3 Review: 1 lente (`review-reliability`: concurrencia, orden, determinismo) **antes** de mutar. Corrió 4R: 0 severos,
       12 filas `info`. Ledger espejo en `reviews/ledger.md`; corrección en el clúster 2b.
-- [ ] 2.4 Mutación (obligatoria en guards): arista condicional analyzer→retriever en vez del join; `embedder` encadenado después del analyzer (el test
+- [x] 2.4 Mutación (obligatoria en guards): arista condicional analyzer→retriever en vez del join; `embedder` encadenado después del analyzer (el test
       de eventos MUST morir por timeout/aserción, no por sintaxis); retriever llama `embed` además del state; span de búsqueda
       envolviendo el `gather` entero; `timeout` sin pasar; `insecure=False`. Backup re-tomado antes de cada ronda, hash antes y después, revertir con `cp`.
-- [ ] 2.5 `task ci:validate`. Commits convencionales en español, sin atribución de IA. Push, PR y merge son del usuario.
+      *Resultado sobre el código final (3a87c11 + test 2219fb9)*: 19 mutantes, 17 muertos por aserción/timeout (rc=1), 2 equivalentes.
+      Muertos: grafo secuencial, retriever re-embebe, búsquedas en serie, span envolviendo el `gather`, atributos sensibles en
+      `rag.embedder`/`rag.retriever`/spans de búsqueda, sin `timeout=`, `insecure=False`, `instrument_redis` ignorado / default
+      invertido / worker en `True`, `query_embedding` en el resultado del use case, `values-dev.yaml` (endpoint al collector,
+      `enabled: false`, collector encendido). M5a/M5d (pregunta en `rag.embedder` y `rag.retriever`) **sobrevivieron** a la primera
+      ronda: hueco cerrado con `test_no_pipeline_span_carries_the_question_or_a_collection_id` (grafo real, todos los `rag.*`).
+      **Equivalentes, aceptados**: arista condicional analyzer→retriever y join partido en dos aristas simples. Analyzer y embedder
+      arrancan desde `START` en el mismo superstep de LangGraph y el paso termina solo cuando terminan los dos, así que el retriever
+      corre una vez, después de ambos, con o sin la lista del join: hoy no hay diferencia observable. El join en lista solo pasa a
+      importar si en el futuro las dos ramas tienen distinta longitud.
+- [x] 2.5 `task ci:validate`. Commits convencionales en español, sin atribución de IA. Push, PR y merge son del usuario.
+      Verde salvo la cita conocida `openspec/specs/rag-graph/spec.md:259`, que se resuelve al archivar.
 
 ## Clúster 2b — Transacción de corrección post-review  *(una; cada commit es un límite de rollback)*
 
