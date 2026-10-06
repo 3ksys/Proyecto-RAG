@@ -105,7 +105,7 @@ def test_worker_startup_calls_configure_otel_first(
 
     call_order: list[str] = []
 
-    def fake_configure_otel(app=None, *, service_name=None):
+    def fake_configure_otel(app=None, *, service_name=None, instrument_redis=True):
         call_order.append("configure_otel")
 
     async def fake_arq_create_pool(*args, **kwargs):
@@ -175,7 +175,7 @@ def test_worker_startup_passes_worker_service_name_to_configure_otel(
 
     captured_calls: list[dict] = []
 
-    def fake_configure_otel(app=None, *, service_name=None):
+    def fake_configure_otel(app=None, *, service_name=None, instrument_redis=True):
         captured_calls.append({"app": app, "service_name": service_name})
 
     async def fake_arq_create_pool(*args, **kwargs):
@@ -209,6 +209,78 @@ def test_worker_startup_passes_worker_service_name_to_configure_otel(
     first_call = captured_calls[0]
     assert first_call["app"] is None
     assert first_call["service_name"] == "mobeats-kb-worker"
+
+
+def test_worker_startup_does_not_instrument_redis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """El worker NO instala ``RedisInstrumentor``; el resto de los instrumentors, sí.
+
+    arq consulta Redis en su loop de polling aunque no haya ningún job, y ese
+    polling corre FUERA de cualquier span de job: con Redis instrumentado, cada
+    consulta es una traza raíz de un solo span, del orden de dos por segundo por
+    worker ocioso, hacia el SigNoz compartido. Los spans ``arq.job.*`` de
+    ``_make_job_wrapper`` no dependen de este instrumentor y siguen saliendo.
+
+    Corre el ``configure_otel`` REAL (con OTel encendido): un fake del bootstrap
+    no podría ver qué instrumentors se instalan.
+    """
+    import mobeats_kb.api.telemetry as tel
+    from mobeats_kb.api.settings import get_settings
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-dummy")
+    monkeypatch.setenv("OTEL_ENABLED", "true")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://test-collector:4317")
+    monkeypatch.setenv("APP_ENV", "test")
+    get_settings.cache_clear()
+    tel._CONFIGURED = False
+
+    async def fake_arq_create_pool(*args, **kwargs):
+        m = AsyncMock()
+        m.aclose = AsyncMock()
+        return m
+
+    try:
+        with (
+            patch("mobeats_kb.api.telemetry.trace"),
+            patch("mobeats_kb.api.telemetry.OTLPSpanExporter"),
+            patch("mobeats_kb.api.telemetry.BatchSpanProcessor"),
+            patch("mobeats_kb.infrastructure.persistence.postgres.session.get_engine"),
+            patch(
+                "mobeats_kb.infrastructure.persistence.postgres.identity_session"
+                ".get_identity_engine"
+            ),
+            patch("opentelemetry.instrumentation.sqlalchemy.SQLAlchemyInstrumentor") as mock_sql,
+            patch("opentelemetry.instrumentation.redis.RedisInstrumentor") as mock_redis,
+            patch("opentelemetry.instrumentation.httpx.HTTPXClientInstrumentor") as mock_httpx,
+            patch(
+                "opentelemetry.instrumentation.aiohttp_client.AioHttpClientInstrumentor"
+            ) as mock_aiohttp,
+            patch("arq.create_pool", side_effect=fake_arq_create_pool),
+            patch("mobeats_kb.infrastructure.adapters.storage.s3_adapter.S3StorageAdapter"),
+            patch("mobeats_kb.infrastructure.persistence.postgres.session.get_sessionmaker"),
+            patch("mobeats_kb.infrastructure.tokenizers.bge_token_counter.BgeTokenCounter"),
+            patch(
+                "mobeats_kb.infrastructure.adapters.embedding.ollama_adapter.OllamaEmbeddingAdapter"
+            ),
+            patch(
+                "mobeats_kb.infrastructure.adapters.search.opensearch_adapter.OpenSearchSearchAdapter"
+            ),
+        ):
+            import asyncio
+
+            from mobeats_kb.infrastructure.adapters.queue import worker_settings as ws_mod
+
+            asyncio.run(ws_mod._worker_startup({}))
+    finally:
+        tel._CONFIGURED = False
+        get_settings.cache_clear()
+
+    mock_redis.return_value.instrument.assert_not_called()
+    # Triangulación: el bootstrap SÍ corrió e instaló el resto.
+    assert mock_sql.return_value.instrument.call_count == 2
+    mock_httpx.return_value.instrument.assert_called_once()
+    mock_aiohttp.return_value.instrument.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -439,7 +511,7 @@ def test_worker_startup_calls_configure_logging_before_configure_otel(
     def fake_configure_logging(level=None):
         call_order.append("configure_logging")
 
-    def fake_configure_otel(app=None, *, service_name=None):
+    def fake_configure_otel(app=None, *, service_name=None, instrument_redis=True):
         call_order.append("configure_otel")
 
     async def fake_arq_create_pool(*args, **kwargs):

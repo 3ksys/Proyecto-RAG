@@ -7,7 +7,9 @@ trazas de dev a la instancia SigNoz de la empresa.
 - **MODIFIED** `configure-otel-construye-provider-y-resource-cuando-enabled`: el exporter se construye
   con un timeout explícito y acotado; se fija que un endpoint `http://` exporta por gRPC sin TLS; y la
   prohibición de cambiar la firma del `LLMPort` se acota a ESTA capability (era una restricción de B7,
-  legible como congelamiento global).
+  legible como congelamiento global). El punto 8 pasa a depender de `instrument_redis`.
+- **MODIFIED** `configure-otel-invocado-en-worker-startup-antes-de-adapters`: el worker pasa
+  `instrument_redis=False` (hallazgo RESILIENCE-002 del review 4R).
 - **ADDED** `export-otlp-inalcanzable-no-degrada-la-api`.
 
 **Hallazgo que motiva el ADDED (no normativo).** `values-local.yaml:328-333` atribuye a un endpoint
@@ -36,13 +38,16 @@ Cuando `settings.otel_enabled` es `True`, `configure_otel()` MUST:
    `https://`, con TLS.
 6. Agregar un `BatchSpanProcessor` con ese exporter al provider.
 7. Llamar `trace.set_tracer_provider(provider)` para registrar el provider globalmente.
-8. Instalar los 4 auto-instrumentors: SQLAlchemy, Redis, httpx, OpenSearch (ver capability `auto-instrumentation`).
+8. Instalar los auto-instrumentors (ver capability `auto-instrumentation`): SQLAlchemy, httpx,
+   OpenSearch y —solo si el parámetro `instrument_redis` es `True`, su default— Redis. La firma es
+   `configure_otel(app=None, *, service_name=None, instrument_redis=True)`.
 9. Si `app` no es `None`, llamar `FastAPIInstrumentor.instrument_app(app)`.
 
 El `service.version` MUST provenir de `mobeats_kb.__version__` (única fuente de verdad — no hardcodeado; el apply RECONCILIA este valor, no lo introduce desde cero: `src/mobeats_kb/__init__.py` ya define `__version__` y DEBE actualizarse al valor canónico único). Esta capability MUST NOT cambiar por sí misma la firma del `LLMPort` ni los schemas de `/query`/`/validate`/`/sources`; los cambios a esos contratos los fijan sus propias capabilities.
 
 (Previously: el punto 5 decía solo "Crear un `OTLPSpanExporter` con `endpoint=settings.otel_otlp_endpoint`"
-— timeout implícito vía env/default del SDK y transporte sin especificar — y la última oración era
+— timeout implícito vía env/default del SDK y transporte sin especificar —, el punto 8 instalaba
+Redis siempre, y la última oración era
 "MUST NOT cambiar la firma del `LLMPort` ni los schemas", sin sujeto explícito.)
 
 #### Scenario: configure_otel registra un TracerProvider con el Resource correcto cuando enabled
@@ -102,6 +107,50 @@ El `service.version` MUST provenir de `mobeats_kb.__version__` (única fuente de
 - **WHEN** `configure_otel(app=None, service_name="mobeats-kb-worker")`
 - **THEN** `FastAPIInstrumentor.instrument_app` NO es llamado
 - _Verificación pytest:_ `test_configure_otel_skips_fastapi_instrumentor_when_app_is_none`
+
+---
+
+### Requirement: configure-otel-invocado-en-worker-startup-antes-de-adapters
+
+`infrastructure/adapters/queue/worker_settings.py` MUST invocar `configure_otel`
+como PRIMERA acción en `_worker_startup(ctx)`, antes de construir cualquier adapter
+(redis_pool, sessionmaker, LLMAdapter, EmbeddingAdapter, etc.).
+MUST pasar `app=None`, `service_name="mobeats-kb-worker"` e `instrument_redis=False` — de este
+modo el Resource tiene `service.name = "mobeats-kb-worker"` (AD-B7-7), NO se instala
+`FastAPIInstrumentor` (innecesario en el worker) y NO se instala `RedisInstrumentor` (el polling
+ocioso de arq corre fuera de todo span de job; ver `auto-instrumentation`
+§instrumentors-se-instalan-una-unica-vez-tras-el-provider).
+MUST importar `configure_otel` desde `mobeats_kb.api.telemetry` dentro del cuerpo
+de `_worker_startup` (import local, evita ciclos de import en el nivel de módulo).
+MUST NOT modificar la lógica existente del startup (adapters, health checks, DLQ) —
+solo agregar la llamada al inicio.
+
+(Previously: MUST pasar `app=None` y `service_name="mobeats-kb-worker"`, sin `instrument_redis`:
+el worker instalaba `RedisInstrumentor` como el api. Hallazgo RESILIENCE-002 del review 4R.)
+
+#### Scenario: _worker_startup llama configure_otel como primera acción
+
+- **GIVEN** `configure_otel` mockeado para capturar invocaciones
+- **AND** `_redis_pool_factory`, `get_sessionmaker`, adaptadores mockeados
+- **WHEN** `await _worker_startup(ctx={})`
+- **THEN** `configure_otel` es llamado con `app=None` y `service_name="mobeats-kb-worker"`
+- **AND** la llamada a `configure_otel` ocurre ANTES de cualquier operación sobre el context `ctx`
+- _Verificación pytest:_ `test_worker_startup_calls_configure_otel_first`
+
+#### Scenario: _worker_startup pasa service_name mobeats-kb-worker (no el default de Settings)
+
+- **GIVEN** `settings.otel_service_name = "mobeats-kb-api"` (default de Settings)
+- **AND** `configure_otel` espiado para capturar kwargs
+- **WHEN** `await _worker_startup(ctx={})`
+- **THEN** `configure_otel` es llamado con `service_name="mobeats-kb-worker"` (override explícito)
+- _Verificación pytest:_ `test_worker_startup_passes_worker_service_name_to_configure_otel`
+
+#### Scenario: _worker_startup no instala RedisInstrumentor (new)
+
+- **GIVEN** `OTEL_ENABLED=true` y el `configure_otel` REAL, con los instrumentors mockeados
+- **WHEN** `await _worker_startup(ctx={})`
+- **THEN** `RedisInstrumentor().instrument` NO es llamado, y SQLAlchemy, httpx y aiohttp-client sí
+- _Verificación pytest:_ `test_worker_startup_does_not_instrument_redis`
 
 ## ADDED Requirements
 

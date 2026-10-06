@@ -3,8 +3,9 @@
 Módulo responsable de construir y registrar el pipeline de tracing:
 - ``configure_otel(app, *, service_name)`` — función pública, idempotente,
   no-op si ``OTEL_ENABLED=false`` (rollback nivel 1).
-- ``_install_auto_instrumentation()`` — instala los 4 instrumentors automáticos
-  (SQLAlchemy, Redis, httpx, aiohttp-client) DENTRO del guard ``_CONFIGURED``.
+- ``_install_auto_instrumentation()`` — instala los instrumentors automáticos
+  (SQLAlchemy, Redis, httpx, aiohttp-client; el worker omite Redis) DENTRO del
+  guard ``_CONFIGURED``.
 
 OpenSearch auto-instrumentado: ``AsyncOpenSearch(hosts=[...])`` sin ``connection_class``
 usa ``AIOHttpConnection`` (aiohttp) por defecto.  El instrumentor
@@ -56,7 +57,12 @@ _OTLP_EXPORT_TIMEOUT_S = 10
 # ---------------------------------------------------------------------------
 
 
-def configure_otel(app: Any = None, *, service_name: str | None = None) -> None:
+def configure_otel(
+    app: Any = None,
+    *,
+    service_name: str | None = None,
+    instrument_redis: bool = True,
+) -> None:
     """Bootstrap OTel para el proceso actual. Idempotente. No-op si OTEL_ENABLED=false.
 
     Args:
@@ -64,6 +70,11 @@ def configure_otel(app: Any = None, *, service_name: str | None = None) -> None:
                       Si no es ``None``, instala ``FastAPIInstrumentor``.
         service_name: Override del ``service.name`` del Resource (AD-B7-7).
                       Si es ``None``, usa ``settings.otel_service_name``.
+        instrument_redis: Si es ``False`` no se instala ``RedisInstrumentor``. Lo
+                      pasa el worker: el polling ocioso de arq corre fuera de
+                      todo span de job, y con Redis instrumentado cada consulta
+                      sería una traza raíz de un solo span (~2/s por worker)
+                      hacia el SigNoz compartido. El api conserva el default.
 
     Orden interno estricto (design §3.1):
       1. Short-circuit si ``otel_enabled`` es False (rollback nivel 1).
@@ -72,7 +83,8 @@ def configure_otel(app: Any = None, *, service_name: str | None = None) -> None:
          ``_OTLP_EXPORT_TIMEOUT_S``), BatchSpanProcessor. Nada de esto conecta: el
          canal gRPC es perezoso y el export corre en el hilo del procesador.
       4. Registrar el provider globalmente con ``trace.set_tracer_provider``.
-      5. Instalar los 4 auto-instrumentors (AD-B7-5: SQLAlchemy vía sync_engine).
+      5. Instalar los auto-instrumentors (AD-B7-5: SQLAlchemy vía sync_engine;
+         Redis solo si ``instrument_redis``).
       6. (Fuera del lock) Instalar FastAPIInstrumentor si ``app`` no es ``None``.
     """
     global _CONFIGURED
@@ -102,7 +114,7 @@ def configure_otel(app: Any = None, *, service_name: str | None = None) -> None:
             provider.add_span_processor(BatchSpanProcessor(exporter))
             trace.set_tracer_provider(provider)
             _CONFIGURED = True
-            _install_auto_instrumentation()  # §4.1
+            _install_auto_instrumentation(instrument_redis=instrument_redis)  # §4.1
 
     # (3) FastAPIInstrumentor — fuera del lock; idempotente por instancia de app
     if app is not None:
@@ -114,8 +126,8 @@ def configure_otel(app: Any = None, *, service_name: str | None = None) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _install_auto_instrumentation() -> None:
-    """Instala los 4 instrumentors automáticos tras registrar el provider.
+def _install_auto_instrumentation(*, instrument_redis: bool = True) -> None:
+    """Instala los instrumentors automáticos tras registrar el provider.
 
     Llamada ÚNICAMENTE desde el guard ``_CONFIGURED`` en ``configure_otel`` —
     nunca directamente. Las importaciones son locales para evitar overhead cuando
@@ -125,7 +137,8 @@ def _install_auto_instrumentation() -> None:
       - SQLAlchemy sobre LOS DOS engines de Postgres (ver abajo).
       - Redis global (pool arq — la blacklist de JWT que este instrumentor también
         cubria fue retirada por identity-authz-and-areas §5: la revocacion ya no
-        pasa por Valkey).
+        pasa por Valkey). SOLO si ``instrument_redis``: el worker lo omite (ver
+        ``configure_otel``).
       - httpx global (embeddings Ollama en ollama_adapter).
       - aiohttp-client global: captura OpenSearch — AsyncOpenSearch usa AIOHttpConnection
         (aiohttp) por defecto cuando no se especifica ``connection_class`` (ADR-036).
@@ -160,8 +173,10 @@ def _install_auto_instrumentation() -> None:
     SQLAlchemyInstrumentor().instrument(engine=get_identity_engine().sync_engine)
 
     # Redis — global; cubre el pool arq (la blacklist de JWT que tambien cubria
-    # fue retirada, identity-authz-and-areas §5)
-    RedisInstrumentor().instrument()
+    # fue retirada, identity-authz-and-areas §5). El worker no lo instala: su
+    # polling ocioso generaría trazas raíz de un solo span sin parar.
+    if instrument_redis:
+        RedisInstrumentor().instrument()
 
     # httpx — global; cubre embeddings Ollama
     HTTPXClientInstrumentor().instrument()

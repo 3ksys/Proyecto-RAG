@@ -116,7 +116,9 @@ Chain strategy: size-exception
       conecta, el api MUST seguir sano (lo garantiza 1.2); abrir el security group antes de dar por medida la línea base.
 - [ ] 3.2 En signoz-dev aparece el servicio `mobeats-kb-api` con la traza `rag.pipeline` > (`rag.query_analyzer` ∥ `rag.embedder`)
       > `rag.retriever` > (`rag.semantic_search` ∥ `rag.lexical_search`) > `rag.reranker` > `rag.generator` > `llm.generate`.
-      `mobeats-kb-worker` también exporta (ConfigMap compartido): esperado.
+      `mobeats-kb-worker` también exporta (ConfigMap compartido) sus spans `arq.job.*`, pero **no** spans Redis: el worker no
+      instala `RedisInstrumentor` (corrección RESILIENCE-002). Trazas `redis` de un solo span con `service.name` del worker
+      son una regresión.
 - [ ] 3.3 Línea base: p50/p95 de cada span sobre ≥ 20 consultas, y la distribución (p50/p99) de `llm.output_tokens` del
       `llm.generate` hijo de `rag.query_analyzer`. **Esta medición decide el ítem fuera de alcance** (`max_tokens` del analyzer):
       solo vale la pena si el analyzer emite salidas largas.

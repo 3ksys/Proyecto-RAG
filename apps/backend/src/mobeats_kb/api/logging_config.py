@@ -54,7 +54,7 @@ def configure_logging(level: str | None = None) -> None:
 
     Invocarla más de una vez en el mismo proceso NO agrega un segundo handler
     ni duplica líneas — el guard `_LOG_CONFIGURED` + `_LOCK` espeja el patrón
-    de idempotencia de `configure_otel` (`api/telemetry.py:42-43`).
+    de idempotencia de `configure_otel` (`_CONFIGURED` + `_LOCK` en `api/telemetry.py`).
     """
     global _LOG_CONFIGURED
 

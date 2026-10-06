@@ -364,8 +364,10 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
     """Build and attach shared resources to the arq worker context on startup.
 
     B7 F1: configure_otel se invoca como PRIMERA acción (antes de construir adapters)
-    para que los auto-instrumentors (SQLAlchemy/Redis/httpx) estén activos durante
-    todo el ciclo de vida del worker (design §3.2, AD-B7-7).
+    para que los auto-instrumentors (SQLAlchemy/httpx/aiohttp) estén activos durante
+    todo el ciclo de vida del worker (design §3.2, AD-B7-7). Redis NO se instrumenta
+    en el worker (query-latency-baseline): el polling ocioso de arq corre fuera de
+    todo span de job y sería una traza raíz de un solo span por consulta.
 
     Fase 1 (logging-bootstrap, design D3): configure_logging se invoca ANTES que
     configure_otel — no hay una relación inversa (configure_logging no necesita
@@ -391,7 +393,7 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
     # Import local para evitar ciclos de import a nivel de módulo (infrastructure → api).
     from mobeats_kb.api.telemetry import configure_otel
 
-    configure_otel(app=None, service_name="mobeats-kb-worker")
+    configure_otel(app=None, service_name="mobeats-kb-worker", instrument_redis=False)
 
     from arq import create_pool as arq_create_pool
 
