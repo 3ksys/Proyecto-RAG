@@ -143,7 +143,7 @@ async def test_the_generator_emits_the_sorted_unique_collections_of_its_citation
 
     assert out["source_collection_ids"] == (_COLLECTION_C, _COLLECTION_M)
     for source in out["sources"]:
-        assert set(source) == {"source_url", "chunk_index"}, (
+        assert set(source) == {"source_url", "chunk_index", "text"}, (
             "sources travels to the client verbatim: the collection MUST NOT ride inside it"
         )
 

@@ -66,6 +66,8 @@ def make_generator(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any
     Returns:
         An async callable suitable for use as a LangGraph node.
         The node returns a partial state dict with keys: answer, sources.
+        Each citation in ``sources`` is ``{source_url, chunk_index, text}``, where
+        ``text`` is the exact chunk text handed to the model (no trimming).
         Confidence is NOT set here — it is already set by the reranker node.
     """
 
@@ -93,7 +95,13 @@ def make_generator(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any
             )
             answer = result.text
 
-            sources = [{"source_url": c.source_url, "chunk_index": c.chunk_index} for c in chunks]
+            # `text` is the SAME `c.text` placed in the prompt above, untouched: the
+            # reader sees exactly what the model saw. No internal id (chunk_id,
+            # source_id, collection_id) goes here -- `sources` ships to the client.
+            sources = [
+                {"source_url": c.source_url, "chunk_index": c.chunk_index, "text": c.text}
+                for c in chunks
+            ]
 
             # SEPARATE from `sources` on purpose (D5): `sources` reaches the client
             # verbatim, and a collection id there would ship what D7 keeps server-side.

@@ -9,7 +9,8 @@ Node contract:
   - Builds a user message numbering each RetrievedChunk by attribute access
     (NOT dict access)
   - Returns {"answer": str, "sources": list[dict]}
-  - sources entries contain "source_url" and "chunk_index" only
+  - sources entries contain exactly "source_url", "chunk_index" and "text"
+    (the chunk text sent to the model), never an internal id
   - With empty chunks: still calls generate_with_usage, sources=[]
   - Propagates LLMResponseError (fail-closed)
   - When generate_with_usage returns tokens → "usage" key present in result
@@ -97,7 +98,9 @@ async def test_generator_returns_answer_and_sources():
     result = await node(state)
 
     assert result["answer"] == answer_text
-    assert result["sources"] == [{"source_url": "/docs/teoria/acordes", "chunk_index": 3}]
+    assert result["sources"] == [
+        {"source_url": "/docs/teoria/acordes", "chunk_index": 3, "text": "Do mayor: Do, Mi, Sol"}
+    ]
     llm.generate_with_usage.assert_called_once()
 
 
@@ -130,7 +133,7 @@ async def test_generator_with_empty_chunks_declares_no_context():
 
 @pytest.mark.asyncio
 async def test_generator_sources_include_source_url_and_chunk_index():
-    """With 3 chunks, sources has 3 dicts with source_url + chunk_index in order."""
+    """With 3 chunks, sources has 3 dicts with source_url + chunk_index + text in order."""
     from mobeats_kb.rag.nodes.generator import make_generator
 
     chunks = [
@@ -145,10 +148,87 @@ async def test_generator_sources_include_source_url_and_chunk_index():
     result = await node(state)
 
     assert result["sources"] == [
-        {"source_url": "/docs/a", "chunk_index": 1},
-        {"source_url": "/docs/b", "chunk_index": 5},
-        {"source_url": "/docs/c", "chunk_index": 9},
+        {"source_url": "/docs/a", "chunk_index": 1, "text": "Texto A"},
+        {"source_url": "/docs/b", "chunk_index": 5, "text": "Texto B"},
+        {"source_url": "/docs/c", "chunk_index": 9, "text": "Texto C"},
     ]
+    for source in result["sources"]:
+        assert list(source) == ["source_url", "chunk_index", "text"]
+
+
+# ===========================================================================
+# Requirement: generator-grounding-estricto-cita-fuentes (fragmentos-en-panel-de-fuentes)
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_generator_source_text_is_exactly_the_chunk_text_sent_to_the_model():
+    """Each citation's text is the chunk text the model received, byte for byte.
+
+    The texts carry line breaks, trailing spaces and accents on purpose: a
+    ``.strip()`` or any normalization between the prompt and ``sources`` would
+    show the reader something the model did not see.
+    """
+    from mobeats_kb.rag.nodes.generator import make_generator
+
+    texts = [
+        "Línea uno: acordes mayores\ncon séptima   \n\n  y tensión añadida  ",
+        "  Escala menor armónica: La, Si, Do, Re, Mi, Fa, Sol#\t\n",
+    ]
+    chunks = [
+        _chunk(chunk_id="c1", source_url="/docs/a", chunk_index=0, text=texts[0]),
+        _chunk(chunk_id="c2", source_url="/docs/b", chunk_index=7, text=texts[1]),
+    ]
+    llm = _make_llm()
+    node = make_generator(llm)
+
+    result = await node(_make_state(reranked_chunks=chunks))
+
+    messages = llm.generate_with_usage.call_args.kwargs["messages"]
+    user_msg = messages[0]["content"]
+    assert len(result["sources"]) == len(chunks)
+    for i, chunk in enumerate(chunks):
+        assert result["sources"][i]["text"] == chunk.text
+        assert chunk.text in user_msg
+
+
+@pytest.mark.asyncio
+async def test_generator_sources_carry_no_internal_ids_or_path_metadata():
+    """Citations travel to the client verbatim: exactly three keys, no internal ids."""
+    from mobeats_kb.rag.nodes.generator import make_generator
+
+    chunks = [
+        RetrievedChunk(
+            chunk_id="chunk-0b1e5c",
+            text="Do mayor: Do, Mi, Sol",
+            source_url="acordes.pdf",
+            chunk_index=2,
+            score=0.8,
+            source_id="source-77aa",
+            collection_id="collection-9f3d",
+        ),
+        RetrievedChunk(
+            chunk_id="chunk-41cd02",
+            text="La menor: La, Do, Mi",
+            source_url="escalas.pdf",
+            chunk_index=4,
+            score=0.6,
+            source_id="source-88bb",
+            collection_id="collection-12ab",
+        ),
+    ]
+    internal_ids = {value for c in chunks for value in (c.chunk_id, c.source_id, c.collection_id)}
+    llm = _make_llm()
+    node = make_generator(llm)
+
+    result = await node(_make_state(reranked_chunks=chunks))
+
+    assert len(result["sources"]) == 2
+    for source in result["sources"]:
+        assert set(source) == {"source_url", "chunk_index", "text"}
+        for value in source.values():
+            assert value not in internal_ids
+            assert not any(str(internal) in str(value) for internal in internal_ids)
 
 
 # ===========================================================================

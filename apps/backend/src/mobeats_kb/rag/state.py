@@ -48,7 +48,10 @@ class RAGState(TypedDict, total=False):
         lexical_hits:   list[dict] from BM25 search (set by retriever).
         reranked_chunks: list[RetrievedChunk] ordered by RRF score (set by reranker).
         answer:         Generated answer string (set by generator, F4).
-        sources:        list[dict] citation records for the answer (set by generator).
+        sources:        list[dict] citation records for the answer (set by generator):
+                        ``{"source_url": str, "chunk_index": int, "text": str}``, where
+                        ``text`` is the exact chunk text the model received. ``[]`` on
+                        the decline path. Ships to the client verbatim: no internal ids.
         source_collection_ids: sorted, unique collections the cited chunks came from
                         (set by generator and aggregate_decline; consulta-multi-area-
                         coleccion D5). SERVER-ONLY: persisted on the turn, never in
