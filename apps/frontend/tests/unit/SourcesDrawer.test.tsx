@@ -29,7 +29,7 @@
 
 import { useState } from "react";
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { SourcesDrawer } from "@/components/organisms/SourcesDrawer";
@@ -128,6 +128,32 @@ describe("SourcesDrawer — pure, controlled organism", () => {
     for (const label of ["1 fragmento", "3 fragmentos"]) {
       expect(screen.getByText(label)).toHaveClass("text-body-sm", "text-muted-foreground");
     }
+  });
+
+  // fragmentos-en-panel-de-fuentes — Scenario: ningún ítem del panel es enlace ni lleva
+  // ícono de enlace (source_url is a file name, not a navigable URL).
+  it("test_sources_drawer_items_are_not_links", async () => {
+    const user = userEvent.setup();
+    const sources: QuerySource[] = [
+      { source_url: "s3://bucket/uno.pdf", chunk_index: 0, text: "primero" },
+      { source_url: "s3://bucket/dos.pdf", chunk_index: 3, text: "segundo" },
+    ];
+    render(<Harness sources={sources} />);
+    await user.click(screen.getByRole("button", { name: /fundamentado/i }));
+    const dialog = await screen.findByRole("dialog");
+
+    const items = screen.getAllByTestId("source-group");
+    expect(items).toHaveLength(2);
+    for (const item of items) {
+      expect(item.tagName).not.toBe("A");
+      expect(item).not.toHaveAttribute("href");
+      expect(item).not.toHaveAttribute("target");
+      expect(item.querySelector("a, [href], [target]")).toBeNull();
+      // The retired link icon was lucide's ExternalLink; the card carries no icon now.
+      expect(item.querySelector("svg")).toBeNull();
+    }
+    expect(dialog.querySelector('[target="_blank"]')).toBeNull();
+    expect(within(dialog).queryAllByRole("link")).toHaveLength(0);
   });
 
   it("test_source_drawer_closes_on_escape_or_close_button_and_returns_focus", async () => {

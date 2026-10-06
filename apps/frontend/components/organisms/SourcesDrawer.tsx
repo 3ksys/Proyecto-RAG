@@ -27,8 +27,19 @@
  * Verified by reading `@radix-ui/react-dialog` and `@radix-ui/react-focus-scope` source
  * directly (this batch has no MCP access to Radix's docs either).
  *
+ * Opening on a group (`focusGroup`, fragmentos-en-panel-de-fuentes): when a citation
+ * chip `[n]` opens the drawer, `focusGroup = n`. In the same `onOpenAutoFocus` the
+ * trigger (the chip) is remembered as usual, and then Radix's default "focus the first
+ * tabbable" is prevented in favour of scrolling the group with badge `n` into view and
+ * focusing it (the card is `tabIndex={-1}`: focusable, never tabbable). Closing returns
+ * focus to the chip through the same `onCloseAutoFocus` path as the pill. The scroll is
+ * `block: "nearest"` and the drawer lives in a portal, so no ancestor of the chat
+ * transcript is scrolled (frontend-app-shell §el-chat-tiene-un-solo-scroller).
+ *
  * Spec: answer-sources-drawer-opens-without-new-fetch,
- *       source-drawer-card-exposes-rest-and-hover-focus-states
+ *       source-drawer-card-exposes-rest-and-hover-focus-states,
+ *       la-cita-inline-abre-el-panel-en-su-grupo,
+ *       panel-de-fuentes-contrato-visual-del-rebrand
  */
 
 "use client";
@@ -48,10 +59,13 @@ export interface SourcesDrawerProps {
   sources: QuerySource[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** 1-based group (badge number) to scroll to and focus on open; omitted => top. */
+  focusGroup?: number;
 }
 
-export function SourcesDrawer({ sources, open, onOpenChange }: SourcesDrawerProps) {
+export function SourcesDrawer({ sources, open, onOpenChange, focusGroup }: SourcesDrawerProps) {
   const triggerRef = useRef<HTMLElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -60,10 +74,17 @@ export function SourcesDrawer({ sources, open, onOpenChange }: SourcesDrawerProp
         // 489 wide on Surface, Surface Variant left border, side shadow. `sm:max-w-none`
         // lifts the primitive's 384px cap, which would otherwise win over the width.
         className="flex w-[489px] max-w-full flex-col gap-5 overflow-y-auto border-muted bg-card px-6 pt-6 shadow-sources-panel sm:max-w-none"
-        onOpenAutoFocus={() => {
-          // Do NOT preventDefault — Radix still moves focus into the dialog as usual.
-          // Just remember what had focus right before that happens (see file header).
+        onOpenAutoFocus={(event) => {
+          // Remember what had focus right before Radix moves it (see file header).
           triggerRef.current = document.activeElement as HTMLElement | null;
+          if (focusGroup === undefined) return; // Radix's default autofocus stands.
+          const group = listRef.current?.querySelector<HTMLElement>(
+            `[data-source-index="${focusGroup}"]`
+          );
+          if (!group) return;
+          event.preventDefault();
+          group.scrollIntoView({ block: "nearest" });
+          group.focus();
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
@@ -76,7 +97,7 @@ export function SourcesDrawer({ sources, open, onOpenChange }: SourcesDrawerProp
             Estos son los fragmentos que la IA utilizó para construir la respuesta
           </SheetDescription>
         </SheetHeader>
-        <div>
+        <div ref={listRef}>
           {/* showHeading=false: the SheetTitle above already says "Fuentes" */}
           <SourceGroupList sources={sources} showHeading={false} />
         </div>

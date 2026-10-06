@@ -16,9 +16,11 @@
  *   - null confidence renders answer + Sin dato badge (no error)
  *   - Fase 7 (WU-7b), design.md Decisión 3/4/6/7:
  *     - mounts EmptyQueryState in the empty phase (Fase 5/WU-6's molecule)
- *     - owns ONE SourcesDrawer at the root (`openSourcesForMessageId: number | null`) —
- *       a Sheet is modal, so at most one can be open; every message's "Fundamentado en
- *       N fuentes ›" pill opens the SAME drawer, scoped to that message's own sources
+ *     - owns ONE SourcesDrawer at the root (`openSources: { messageId, group? } | null`)
+ *       — a Sheet is modal, so at most one can be open; every message's "Fundamentado en
+ *       N fuentes ›" pill opens the SAME drawer, scoped to that message's own sources, and
+ *       a citation chip `[n]` opens it on group `n` (fragmentos-en-panel-de-fuentes,
+ *       la-cita-inline-abre-el-panel-en-su-grupo)
  *     - owns feedback (`feedback: Record<number, "up" | "down">`), passed to each
  *       message via `MessageBubble`'s `actions` prop as `AnswerFeedbackControls`
  *     - user question bubble uses `bg-accent`/`text-accent-foreground` (Decisión 7),
@@ -616,7 +618,9 @@ export function ChatPanel({
   // with the same lifetime as history (design.md Decisión 7).
   // figma-conversation-domain, slice b: keyed by the STRING turn id (server-assigned),
   // not the old `Date.now()` number.
-  const [openSourcesForMessageId, setOpenSourcesForMessageId] = useState<string | null>(
+  // `group` is set when a citation chip opened the drawer (the drawer focuses it);
+  // the pill opens it without one.
+  const [openSources, setOpenSources] = useState<{ messageId: string; group?: number } | null>(
     null
   );
   const [feedback, setFeedback] = useState<Record<string, "up" | "down">>({});
@@ -1017,7 +1021,7 @@ export function ChatPanel({
 
   const openMessage =
     history.find(
-      (m): m is ChatMessage => !isHiddenItem(m) && m.id === openSourcesForMessageId
+      (m): m is ChatMessage => !isHiddenItem(m) && m.id === openSources?.messageId
     ) ?? null;
 
   // Bounded to its parent (`h-full min-h-0`): the transcript takes the remaining
@@ -1148,7 +1152,7 @@ export function ChatPanel({
                 sources={sources}
                 confidence={confidence}
                 usage={msg.response.usage}
-                onOpenSources={() => setOpenSourcesForMessageId(msg.id)}
+                onOpenSources={(group) => setOpenSources({ messageId: msg.id, group })}
                 actions={
                   <AnswerFeedbackControls
                     confidence={confidence}
@@ -1254,9 +1258,10 @@ export function ChatPanel({
           whichever message's sources are already in `history`. */}
       <SourcesDrawer
         sources={openMessage?.response.sources ?? []}
-        open={openSourcesForMessageId !== null}
+        open={openSources !== null}
+        focusGroup={openSources?.group}
         onOpenChange={(open) => {
-          if (!open) setOpenSourcesForMessageId(null);
+          if (!open) setOpenSources(null);
         }}
       />
     </div>

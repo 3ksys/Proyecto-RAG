@@ -2545,3 +2545,130 @@ describe("ChatPanel — access notices (consulta-multi-area-coleccion 4.10)", ()
     expect(screen.queryByText(ACCESS.noAvailableScope)).not.toBeInTheDocument();
   });
 });
+
+// ---------------------------------------------------------------------------
+// fragmentos-en-panel-de-fuentes — support-agent-answer-experience
+// §la-cita-inline-abre-el-panel-en-su-grupo and chat-query
+// §render-answer-y-sources-como-citaciones ("Nada en el chat enlaza a source_url").
+// ---------------------------------------------------------------------------
+
+describe("ChatPanel — citation chip opens the sources drawer on its group", () => {
+  const CITED: ConversationDetail = {
+    id: "conv-cited",
+    title: "conversación citada",
+    updated_at: "2026-10-06T00:00:00Z",
+    access_state: "ok",
+    scope: { kind: "general", entries: [] },
+    turns: [
+      {
+        id: "turn-cited",
+        hidden: false,
+        turn_index: 0,
+        question: "¿qué es un acorde?",
+        answer:
+          "Un acorde [source: a.pdf] tiene notas [source: b.pdf] y tensiones [source: c.pdf].",
+        confidence: 0.9,
+        retrieval_agreement: 0.9,
+        sources: [
+          { source_url: "s3://bucket/a.pdf", chunk_index: 0, text: "Texto de a" },
+          { source_url: "s3://bucket/b.pdf", chunk_index: 4, text: "Texto de b" },
+          { source_url: "s3://bucket/c.pdf", chunk_index: 7, text: "Texto de c" },
+        ],
+        usage: null,
+        created_at: "2026-10-06T00:00:00Z",
+      },
+    ],
+  };
+  const SOURCE_URLS = CITED.turns.flatMap((t) => (t.hidden ? [] : t.sources)).map((s) => s.source_url);
+
+  // `vitest.setup.ts` deliberately installs NO scrollIntoView; the drawer's
+  // focusGroup is the one caller, so it is installed (and spied) per test.
+  let scrollIntoView: ReturnType<typeof vi.fn<(arg?: boolean | ScrollIntoViewOptions) => void>>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockHook({});
+    mockConversationTurns({ data: CITED, isLoading: false });
+    mockLatestConversation();
+    mockConversations();
+    scrollIntoView = vi.fn<(arg?: boolean | ScrollIntoViewOptions) => void>();
+    Element.prototype.scrollIntoView = scrollIntoView;
+  });
+
+  afterEach(() => {
+    delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    vi.restoreAllMocks();
+  });
+
+  function groupWithBadge(dialog: HTMLElement, n: number): HTMLElement {
+    const group = within(dialog)
+      .getAllByTestId("source-group")
+      .find((g) => within(g).getByTestId("source-number").textContent === String(n));
+    if (!group) throw new Error(`no group with badge ${n}`);
+    return group;
+  }
+
+  it("test_citation_chip_opens_sources_drawer_focused_on_its_group", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const user = userEvent.setup();
+    render(<ChatPanel collectionId="p1" conversationId="conv-cited" />);
+
+    const chip = screen.getByTestId("cite-chip-2");
+    expect(chip).toHaveAccessibleName("Ver fragmento 2 en Fuentes");
+    await user.click(chip);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getAllByTestId("source-group")).toHaveLength(3);
+    const second = groupWithBadge(dialog, 2);
+    expect(second).toHaveTextContent("b.pdf");
+
+    await waitFor(() => expect(second.contains(document.activeElement)).toBe(true));
+    // The group itself takes programmatic focus without entering the tab order.
+    expect(second.tabIndex).toBe(-1);
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(scrollIntoView.mock.contexts[0]).toBe(second);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("test_closing_drawer_opened_from_a_chip_returns_focus_to_that_chip", async () => {
+    const user = userEvent.setup();
+    render(<ChatPanel collectionId="p1" conversationId="conv-cited" />);
+
+    const chip = screen.getByTestId("cite-chip-2");
+    await user.click(chip);
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() =>
+      expect(groupWithBadge(dialog, 2).contains(document.activeElement)).toBe(true)
+    );
+
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByTestId("cite-chip-2")).toHaveFocus();
+  });
+
+  it("test_no_citation_surface_links_to_a_source_url", async () => {
+    const user = userEvent.setup();
+    render(<ChatPanel collectionId="p1" conversationId="conv-cited" />);
+
+    // Both chips are on screen, and the drawer is open with every source of the answer.
+    expect(screen.getByTestId("cite-chip-1")).toBeInTheDocument();
+    expect(screen.getByTestId("cite-chip-2")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /fundamentado en 3 fuentes/i }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getAllByTestId("source-group")).toHaveLength(3);
+
+    const withHref = Array.from(document.querySelectorAll("[href]"));
+    for (const element of withHref) {
+      const href = element.getAttribute("href") ?? "";
+      expect(SOURCE_URLS).not.toContain(href);
+      for (const url of SOURCE_URLS) {
+        expect(href).not.toContain(url);
+      }
+    }
+    expect(document.querySelectorAll('[target="_blank"]')).toHaveLength(0);
+    for (const n of [1, 2, 3]) {
+      expect(screen.getByTestId(`cite-chip-${n}`).tagName).not.toBe("A");
+    }
+  });
+});

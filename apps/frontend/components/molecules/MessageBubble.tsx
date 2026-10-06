@@ -297,10 +297,27 @@ export function MessageBubble({
       ? "Fundamentado en 1 fuente"
       : `Fundamentado en ${sources.length} fuentes`;
 
-  // react-markdown components — inject citation chips into text nodes
-  const mdComponents = makeMarkdownComponents(
-    sources,
-    onOpenSources ? (group: number) => onOpenSources(group) : undefined
+  // react-markdown components — inject citation chips into text nodes.
+  //
+  // MEMOIZED on purpose: every call builds NEW component types, and a new type makes
+  // React remount the whole markdown subtree. Opening the drawer re-renders the
+  // caller, so an unmemoized map replaced the very chip that opened it, and closing
+  // the drawer returned focus to a detached node (la-cita-inline-abre-el-panel-en-su-
+  // grupo). The callback goes through a ref so a caller's inline arrow — a new
+  // identity every render — does not defeat the memo; only gaining or losing the
+  // panel changes what a chip IS (button vs inert badge).
+  const onOpenSourcesRef = React.useRef(onOpenSources);
+  React.useEffect(() => {
+    onOpenSourcesRef.current = onOpenSources;
+  });
+  const hasSourcesPanel = onOpenSources !== undefined;
+  const mdComponents = React.useMemo(
+    () =>
+      makeMarkdownComponents(
+        sources,
+        hasSourcesPanel ? (group: number) => onOpenSourcesRef.current?.(group) : undefined
+      ),
+    [sources, hasSourcesPanel]
   );
 
   return (

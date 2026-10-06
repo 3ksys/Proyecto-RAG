@@ -36,6 +36,9 @@
  * assumption, not resolved here; see apply-progress.md):
  *   - rest: visible border, dimmed text, no solid fill
  *   - hover/focus: solid `bg-card` fill, legible `text-foreground`
+ * The card carries `data-source-index` and `tabIndex={-1}` so `SourcesDrawer` can scroll
+ * to and focus the group a citation chip points at, without the card entering the tab
+ * order (la-cita-inline-abre-el-panel-en-su-grupo).
  * Hover is JS-driven (`onMouseEnter`/`onMouseLeave`), not Tailwind's `hover:` pseudo-
  * class alone — jsdom has no layout engine and does not simulate `:hover` from pointer
  * events, so a CSS-only implementation would be untestable (tasks.md 6.1). Focus is
@@ -113,6 +116,10 @@ function SourceCard({ group }: { group: SourceGroup }) {
   return (
     <div
       data-testid="source-group"
+      // The drawer's `focusGroup` finds a group by this index (the badge number) and
+      // focuses it programmatically; -1 keeps the card itself out of the tab order.
+      data-source-index={group.index}
+      tabIndex={-1}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       onFocus={() => setIsFocused(true)}
