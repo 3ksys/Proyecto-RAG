@@ -4,8 +4,11 @@ Base: `openspec/specs/rag-graph/spec.md`. Fuente: decisiones del usuario del 202
 carril Medio, sin `proposal` ni `design`) y la exploración `sdd/fragmentos-en-panel-de-fuentes/explore`
 (espejada en `exploration.md`).
 
-- **MODIFIED** `ragstate-typeddict-define-el-contrato-del-grafo`: sólo cambia la forma documentada de
-  `sources` (agrega `text`). El resto del bloque se copia literal.
+- **MODIFIED** `ragstate-typeddict-define-el-contrato-del-grafo`: cambia la forma documentada de
+  `sources` (agrega `text`) y, además, el bloque se **reconcilia con el `RAGState` real**: la lista
+  de la base afirmaba "exactamente 17 campos" (enumeraba 16), incluía `project_id` (que ya no existe)
+  y omitía seis campos que el código declara. Esa deriva es ANTERIOR a este cambio; se corrige acá
+  porque el bloque se reescribe igual, y el MUST de "exactamente" pasa a tener un test que lo verifica.
 - **MODIFIED** `generator-grounding-estricto-cita-fuentes`: cada cita lleva `text`, el texto exacto
   del fragmento que recibió el modelo; la igualdad exacta del escenario feliz se actualiza y se
   agregan dos escenarios (texto igual al visto por el modelo; sin ids internos ni metadata de ruta).
@@ -15,37 +18,52 @@ carril Medio, sin `proposal` ni `design`) y la exploración `sdd/fragmentos-en-p
 ### Requirement: ragstate-typeddict-define-el-contrato-del-grafo
 
 `RAGState` MUST ser un `TypedDict` con `total=False` (todos los campos opcionales)
-definido en `mobeats_kb.rag.state`. MUST incluir exactamente los siguientes campos
+definido en `mobeats_kb.rag.state`. MUST incluir exactamente los siguientes 21 campos
 con los tipos indicados:
 
 - `question: str` — pregunta del usuario o descripcion del test case
-- `project_id: str` — identificador del proyecto (del body del request)
+- `collection_ids: tuple[str, ...]` — el alcance RESUELTO del llamador: las colecciones por las que
+  filtran ambas ramas de retrieval. Reemplaza al antiguo `project_id: str`, que ya no existe
 - `org_id: str` — identificador de la organizacion (del claim JWT, para RLS y OpenSearch)
 - `top_k: int` — cantidad de chunks a recuperar (default 10 en el use case)
 - `intent: str` — clasificacion del `query_analyzer`: `"query"`, `"validate"`, o `"aggregate"`
   (agregado por `tabular-aggregation-guard`)
-- `filters: dict` — filtros extras extraidos por el `query_analyzer` (ej. `source_type`)
-- `semantic_hits: list` — resultado de `RetrievalPort.semantic_search` (lista de `RetrievedChunk`)
-- `lexical_hits: list` — resultado de `SearchPort.lexical_search` (lista de dicts)
-- `reranked_chunks: list` — resultado del nodo `reranker`: **lista de `RetrievedChunk`** (frozen dataclass: `chunk_id`, `text`, `source_url`, `chunk_index`, `score`), ordenada por RRF. Acceso por ATRIBUTO (`c.source_url`), NO por dict. El `rrf_score` se usa solo para ordenar y para `confidence`; NO se almacena en el chunk (reconciliacion con `hybrid-search-fusion` — gana la implementacion de F3)
+- `filters: dict[str, Any]` — filtros extras extraidos por el `query_analyzer` (ej. `source_type`)
+- `semantic_hits: list[Any]` — resultado de `RetrievalPort.semantic_search` (lista de `RetrievedChunk`)
+- `lexical_hits: list[Any]` — resultado de `SearchPort.lexical_search` (lista de dicts)
+- `reranked_chunks: list[Any]` — resultado del nodo `reranker`: **lista de `RetrievedChunk`** (frozen dataclass: `chunk_id`, `text`, `source_url`, `chunk_index`, `score`), ordenada por RRF. Acceso por ATRIBUTO (`c.source_url`), NO por dict. El `rrf_score` se usa solo para ordenar y para `confidence`; NO se almacena en el chunk (reconciliacion con `hybrid-search-fusion` — gana la implementacion de F3)
 - `answer: str | None` — respuesta generada por el `generator`, o el texto de rechazo generado
   por `aggregate_decline` (path query/aggregate)
-- `sources: list[dict]` — citas: lista de `{"source_url": str, "chunk_index": int, "text": str}`
+- `sources: list[dict[str, Any]]` — citas: lista de `{"source_url": str, "chunk_index": int, "text": str}`
   (D-citas), donde `text` es el texto exacto del fragmento entregado al modelo; `[]` en el path de
   rechazo
+- `source_collection_ids: tuple[str, ...]` — colecciones ordenadas y unicas de las que vienen los
+  fragmentos citados (lo fijan `generator` y `aggregate_decline`). SOLO servidor: se persiste en el
+  turno, nunca viaja en `sources` ni en ninguna respuesta
 - `confidence: float | None` — heuristica de retrieval AD-005: `min(1.0, top1_rrf / NORM)` donde `NORM = 2/(k+1)` con k=60; `0.0` si no hay hits; `None` antes del reranker; tambien `None` cuando el grafo resuelve por el path de rechazo de `aggregate-query-guard`
+- `usage: dict[str, Any]` — uso de tokens del paso de generacion
+  (`{"model": str | None, "input_tokens": int, "output_tokens": int}`); ausente si el adaptador del
+  LLM no reporta conteos
+- `test_case: dict[str, Any]` — fixture del test case para el `validator` (path validate)
 - `is_valid: bool | None` — resultado del `validator` (solo path validate)
 - `issues: list[str]` — lista de problemas detectados por el `validator`
+- `suggestions: list[str] | None` — sugerencias de mejora del `validator`
 - `guard_decision: str` — decision del nodo `aggregate_guard`: `"decline"` o `"proceed"`
   (agregado por `tabular-aggregation-guard`; solo poblado cuando `intent == "aggregate"`)
 - `source_formats: list[str]` — content types de las fuentes presentes en `reranked_chunks`,
   usado por el guard y por telemetria (agregado por `tabular-aggregation-guard`)
+- `guard_degraded: bool` — lo fija `aggregate_guard`; `True` SOLO cuando la consulta al
+  `SourceFormatReaderPort` fallo y el guard degrada a `"proceed"` (fail-open)
 
-MUST NOT incluir campos adicionales no listados. `total=False` permite actualizaciones
-parciales por nodo (patron LangGraph).
+MUST NOT incluir campos adicionales no listados: langgraph descarta en silencio cualquier clave que
+un nodo devuelva y el `TypedDict` no declare, asi que la lista ES el contrato. `total=False` permite
+actualizaciones parciales por nodo (patron LangGraph).
 
 (Previously, `fragmentos-en-panel-de-fuentes`: cada cita de `sources` era `{"source_url": str,
-"chunk_index": int}`, sin el texto del fragmento.)
+"chunk_index": int}`, sin el texto del fragmento. La lista de la base, ademas, no coincidia con el
+codigo: decia "exactamente 17" y enumeraba 16, incluia `project_id` y omitia `collection_ids`,
+`source_collection_ids`, `usage`, `test_case`, `suggestions` y `guard_degraded`. Deriva anterior a
+este cambio, reconciliada aca contra `apps/backend/src/mobeats_kb/rag/state.py`.)
 
 (Previamente: `intent` solo aceptaba `"query"` o `"validate"`; no existian los campos
 `guard_decision` ni `source_formats`; `confidence` no tenia un path de override a `None`
@@ -55,17 +73,17 @@ fuera del caso "antes del reranker".)
 
 - **GIVEN** el modulo `mobeats_kb.rag.state` importado
 - **WHEN** se inspecciona `RAGState.__annotations__`
-- **THEN** contiene exactamente los 17 campos listados (question, project_id, org_id, top_k, intent, filters, semantic_hits, lexical_hits, reranked_chunks, answer, sources, confidence, is_valid, issues, guard_decision, source_formats)
-- **AND** `RAGState` es subclase de `TypedDict` (verificable con `issubclass(RAGState, dict)`)
-- _Verificacion pytest:_ `test_ragstate_has_all_required_fields`
+- **THEN** contiene exactamente los 21 campos listados (question, collection_ids, org_id, top_k, intent, filters, semantic_hits, lexical_hits, reranked_chunks, answer, sources, source_collection_ids, confidence, usage, test_case, is_valid, issues, suggestions, guard_decision, source_formats, guard_degraded), ni uno mas ni uno menos
+- **AND** ninguno es requerido (`total=False`) y `RAGState` es subclase de `dict` (verificable con `issubclass(RAGState, dict)`)
+- _Verificacion pytest:_ `test_ragstate_has_all_required_fields` (`tests/unit/rag/test_rag_state.py`)
 
 #### Scenario: RAGState acepta actualizacion parcial como dict
 
-- **GIVEN** un state inicial `s: RAGState = {"question": "q", "project_id": "p", "org_id": "o", "top_k": 10}`
+- **GIVEN** un state inicial `s: RAGState = {"question": "q", "collection_ids": ("c1",), "org_id": "o", "top_k": 10}`
 - **WHEN** se hace `s.update({"intent": "query", "filters": {}})`
 - **THEN** el estado resultante contiene tanto los campos originales como los nuevos
 - **AND** no lanza `TypeError` ni `KeyError`
-- _Verificacion pytest:_ `test_ragstate_accepts_partial_update`
+- _Verificacion pytest:_ `test_ragstate_accepts_partial_update` (`tests/unit/rag/test_rag_state.py`)
 
 #### Scenario: RAGState acepta intent="aggregate" (new)
 
