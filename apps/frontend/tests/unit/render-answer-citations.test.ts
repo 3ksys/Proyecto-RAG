@@ -5,14 +5,14 @@
  * Spec: renderAnswerWithCitations — maps "[source: X]" / "[source_url: X]"
  *       markers in the answer to typed segments:
  *         { type: 'text', value: string }
- *       | { type: 'cite', n: number, sourceUrl: string }
+ *       | { type: 'cite', n: number }
  *
  * Matching rules (case-insensitive, spaces-tolerant):
  *   1. deriveSourceTitle(source_url) === X
  *   2. basename of source_url === X
  *   3. source_url includes X
  *   4. X includes basename
- * Matched marker → { type: 'cite', n: <1-based groupSources index>, sourceUrl }
+ * Matched marker → { type: 'cite', n: <1-based groupSources index> }
  * Unmatched marker → DROPPED (not included in output)
  * Plain text between markers → { type: 'text', value }
  * Numbering MUST agree with groupSources() order.
@@ -32,7 +32,7 @@ describe("renderAnswerWithCitations", () => {
     const segments = renderAnswerWithCitations(answer, sources);
     expect(segments).toEqual([
       { type: "text", value: "See the findings " },
-      { type: "cite", n: 1, sourceUrl: "s3://bucket/report.pdf" },
+      { type: "cite", n: 1 },
       { type: "text", value: " for details." },
     ]);
   });
@@ -47,9 +47,9 @@ describe("renderAnswerWithCitations", () => {
     const segments = renderAnswerWithCitations(answer, sources);
     expect(segments).toEqual([
       { type: "text", value: "From " },
-      { type: "cite", n: 1, sourceUrl: "s3://b/a.pdf" },
+      { type: "cite", n: 1 },
       { type: "text", value: " and " },
-      { type: "cite", n: 2, sourceUrl: "s3://b/b.pdf" },
+      { type: "cite", n: 2 },
       { type: "text", value: " we conclude." },
     ]);
   });
@@ -63,7 +63,7 @@ describe("renderAnswerWithCitations", () => {
     const segments = renderAnswerWithCitations(answer, sources);
     expect(segments).toEqual([
       { type: "text", value: "Details " },
-      { type: "cite", n: 1, sourceUrl: "https://example.com/doc.pdf" },
+      { type: "cite", n: 1 },
       { type: "text", value: " here." },
     ]);
   });
@@ -80,7 +80,7 @@ describe("renderAnswerWithCitations", () => {
       { type: "text", value: "No match here " },
       // ghost.pdf marker is dropped entirely (no segment for it)
       { type: "text", value: " and matched " },
-      { type: "cite", n: 1, sourceUrl: "s3://b/actual.pdf" },
+      { type: "cite", n: 1 },
       { type: "text", value: "." },
     ]);
   });
@@ -119,7 +119,7 @@ describe("renderAnswerWithCitations", () => {
     const segments = renderAnswerWithCitations(answer, sources);
     expect(segments).toEqual([
       { type: "text", value: "Result " },
-      { type: "cite", n: 1, sourceUrl: "s3://b/Report.PDF" },
+      { type: "cite", n: 1 },
       { type: "text", value: " done." },
     ]);
   });
@@ -131,7 +131,7 @@ describe("renderAnswerWithCitations", () => {
     ];
     const answer = "[ source :  notes.pdf ] content.";
     const segments = renderAnswerWithCitations(answer, sources);
-    expect(segments).toContainEqual({ type: "cite", n: 1, sourceUrl: "s3://b/notes.pdf" });
+    expect(segments).toContainEqual({ type: "cite", n: 1 });
   });
 
   // T3-01-i: numbering agrees with groupSources (first-appearance order)
@@ -144,9 +144,9 @@ describe("renderAnswerWithCitations", () => {
     const answer = "[source: a.pdf] then [source: z.pdf].";
     const segments = renderAnswerWithCitations(answer, sources);
     expect(segments).toEqual([
-      { type: "cite", n: 2, sourceUrl: "s3://b/a.pdf" },
+      { type: "cite", n: 2 },
       { type: "text", value: " then " },
-      { type: "cite", n: 1, sourceUrl: "s3://b/z.pdf" },
+      { type: "cite", n: 1 },
       { type: "text", value: "." },
     ]);
   });
@@ -159,6 +159,6 @@ describe("renderAnswerWithCitations", () => {
     // X = "annual-report" is a substring of source_url
     const answer = "See [source: annual-report-2024.pdf].";
     const segments = renderAnswerWithCitations(answer, sources);
-    expect(segments).toContainEqual({ type: "cite", n: 1, sourceUrl: "https://example.com/files/annual-report-2024.pdf" });
+    expect(segments).toContainEqual({ type: "cite", n: 1 });
   });
 });

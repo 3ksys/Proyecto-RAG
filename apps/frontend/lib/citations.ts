@@ -67,7 +67,7 @@ export function deriveSourceTitle(url: string): string {
  */
 export type AnswerSegment =
   | { type: "text"; value: string }
-  | { type: "cite"; n: number; sourceUrl: string };
+  | { type: "cite"; n: number };
 
 /**
  * Regex that matches both "[source: X]" and "[source_url: X]".
@@ -111,7 +111,8 @@ function resolveSourceIndex(
  * renderAnswerWithCitations(answer, sources) — Parse the LLM answer and replace
  * "[source: X]" / "[source_url: X]" markers with typed segments.
  *
- * - Matched marker → { type: 'cite', n, sourceUrl }
+ * - Matched marker → { type: 'cite', n } — `n` is all the chip needs: it opens
+ *   the sources panel on group `n`; nothing links to `source_url`.
  * - Unmatched marker → DROPPED (removed from output as noise)
  * - Text between markers → { type: 'text', value }
  * - Empty string text segments are filtered out.
@@ -144,7 +145,7 @@ export function renderAnswerWithCitations(
     // Try to resolve the citation
     const group = resolveSourceIndex(rawX, groups);
     if (group) {
-      segments.push({ type: "cite", n: group.index, sourceUrl: group.source_url });
+      segments.push({ type: "cite", n: group.index });
     }
     // Unmatched → dropped (no segment pushed)
 
