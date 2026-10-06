@@ -11,6 +11,11 @@
 >
 > **Secciones NO normativas de este archivo (son notas, NO requirements):** `Purpose`,
 > `Open Assumptions`, y todo bloque marcado como nota de cierre al archivar.
+>
+> **Modificado por `fragmentos-en-panel-de-fuentes`** (carril Medio, archivado el 2026-10-06). **Modifico 2**: `source-drawer-card-exposes-rest-and-hover-focus-states` (el estado sólido se dispara con foco **dentro** de la card, que deja de ser enlace), `panel-de-fuentes-contrato-visual-del-rebrand` (sin ícono de enlace). **Agrego 2**: `el-panel-muestra-el-texto-de-cada-fragmento`, `la-cita-inline-abre-el-panel-en-su-grupo` (al final de los requirements).
+> Delta de origen: `openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/specs/support-agent-answer-experience/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/reviews/ledger.md`, no es un receipt) y deudas declaradas en `sdd/fragmentos-en-panel-de-fuentes/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen. La tabla de Procedencia suma además la fila de `rebrand-tekiio-ui`, que agregó un requirement sin actualizarla (el total decía 5 con 6 en el archivo).
 
 ---
 
@@ -19,7 +24,9 @@
 | Cambio | Rol en la cadena | Trazabilidad | Aporte |
 |---|---|---|---|
 | `figma-support-agent-migration` | base (lote #2a) | design.md — Decisiones 3, 6, 7; tareas Fase 2, 3, 5, 6, 7 | 5 requirements |
-| | | **Total** | **5 requirements** |
+| `rebrand-tekiio-ui` | ADDED 1, MODIFIED 1 (archivado el 2026-10-01) | delta `openspec/changes/archive/2026-10-01-rebrand-tekiio-ui/specs/support-agent-answer-experience/spec.md` | +1 (`panel-de-fuentes-contrato-visual-del-rebrand`); modificó `empty-state-renders-icon-copy-and-suggestion-chips` |
+| `fragmentos-en-panel-de-fuentes` | ADDED 2, MODIFIED 2 (archivado el 2026-10-06) | delta `openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/specs/support-agent-answer-experience/spec.md`; `exploration.md` | +2 (`el-panel-muestra-el-texto-de-cada-fragmento`, `la-cita-inline-abre-el-panel-en-su-grupo`); modificó `source-drawer-card-exposes-rest-and-hover-focus-states` y `panel-de-fuentes-contrato-visual-del-rebrand` |
+| | | **Total** | **8 requirements** |
 
 ### Metadatos heredados de `figma-support-agent-migration`
 
@@ -167,7 +174,12 @@ sólido, texto legible, badge numerado) — la lectura elegida para el par `Defa
 1=Variant2` de Figma en este lote, ya que no hay ningún dato del modelo que justifique una
 tercera condición (p.ej. `dimmed` por carga) sin caer en una prop muerta. Esta lectura queda
 como assumption abierta (ver Open Assumptions) hasta que la diseñadora confirme qué representa
-la variante.
+la variante. Como la card ya no es un enlace, el estado sólido MUST dispararse con hover sobre la card
+o con foco de teclado en cualquier control **dentro** de ella (p. ej. su "Ver más"); la card misma
+MUST NOT entrar en el orden de tabulación sólo para mostrar el estado.
+
+(Previously, `fragmentos-en-panel-de-fuentes`: la card era un `<a>` y recibía el foco de teclado ella
+misma.)
 
 #### Scenario: toda fuente renderiza en estado de reposo por defecto
 
@@ -176,12 +188,12 @@ la variante.
 - **THEN** las N cards muestran el estado de reposo (borde visible, texto atenuado)
 - _Verificación vitest:_ `test_source_drawer_card_renders_rest_state_by_default`
 
-#### Scenario: hover o foco muestra el estado sólido de la card
+#### Scenario: hover o foco dentro de la card muestra el estado sólido
 
-- **GIVEN** una card de fuente en estado de reposo
-- **WHEN** recibe hover o foco de teclado
+- **GIVEN** una card de fuente en estado de reposo con al menos un fragmento con texto
+- **WHEN** recibe hover, o su botón "Ver más" recibe foco de teclado
 - **THEN** pasa a fondo sólido + texto legible + badge numerado visible
-- _Verificación vitest:_ `test_source_drawer_card_shows_solid_state_on_hover_or_focus`
+- _Verificación vitest:_ `test_source_drawer_card_shows_solid_state_on_hover_or_focus` — test EXISTENTE, **cuerpo modificado** (el foco va al botón interno, no a la card)
 
 > **Precisión registrada al archivar.** El badge numerado permanece visible en AMBOS estados. La
 > spec solo describe el hover/focus como "+ badge numerado visible" y no afirma su ausencia en
@@ -301,23 +313,107 @@ click MUST NOT disparar ninguna llamada de red.
 El drawer de fuentes MUST medir 489px de ancho sobre Surface, con borde izquierdo Surface Variant y
 la sombra lateral de `exploration.md`. Su título `Fuentes` MUST ir en `headline-sm` display junto al
 botón de cierre. Cada ítem MUST llevar borde de 1px Outline y radio 8, el badge numerado, el nombre
-de archivo en body-md, el conteo `N fragmento(s)` en body-sm On Surface Variant y un ícono de
-enlace. El par reposo/hover-focus de `source-drawer-card-exposes-rest-and-hover-focus-states` y el
-cierre por `Escape` no cambian.
+de archivo en body-md y el conteo `N fragmento(s)` en body-sm On Surface Variant, seguidos del texto
+de sus fragmentos (`§el-panel-muestra-el-texto-de-cada-fragmento`). Ningún ítem MUST llevar ícono de
+enlace ni ser un enlace. El par reposo/hover-focus de
+`source-drawer-card-exposes-rest-and-hover-focus-states` y el cierre por `Escape` no cambian.
+
+(Previously, `fragmentos-en-panel-de-fuentes`: cada ítem llevaba además "un ícono de enlace" y era un
+enlace al `source_url`.)
 
 #### Scenario: el título del panel usa headline-sm display
 
 - **GIVEN** el drawer abierto
 - **WHEN** se inspecciona su título
 - **THEN** el texto es `Fuentes` y lleva la clase de `headline-sm` con la familia display
-- _Verificación vitest:_ `test_sources_drawer_title_uses_headline_sm_display` — **a crear**
+- _Verificación vitest:_ `test_sources_drawer_title_uses_headline_sm_display`
 
 #### Scenario: cada ítem lleva borde Outline y su conteo de fragmentos
 
 - **GIVEN** el drawer con 2 fuentes, una de 1 fragmento y otra de 3
 - **WHEN** se renderizan los ítems
 - **THEN** cada uno lleva borde Outline y radio 8, y muestran `1 fragmento` y `3 fragmentos`
-- _Verificación vitest:_ `test_sources_drawer_items_have_outline_border_and_fragment_count` — **a crear**
+- _Verificación vitest:_ `test_sources_drawer_items_have_outline_border_and_fragment_count`
+
+#### Scenario: ningún ítem del panel es enlace ni lleva ícono de enlace
+
+- **GIVEN** el drawer abierto con 2 fuentes
+- **WHEN** se inspeccionan los ítems
+- **THEN** ninguno es `<a>`, ninguno contiene un elemento con `href` ni `target="_blank"`, y ninguno contiene el ícono de enlace
+- _Verificación vitest:_ `test_sources_drawer_items_are_not_links` (`SourcesDrawer.test.tsx`)
+
+### Requirement: el-panel-muestra-el-texto-de-cada-fragmento
+
+Cada grupo del panel de fuentes MUST listar, debajo de su encabezado (badge, nombre de archivo y conteo),
+el texto de cada uno de sus fragmentos en el orden de aparición en `sources`. Cada texto MUST mostrarse
+recortado a **3 líneas** con un control "Ver más" que lo expande completo y pasa a decir "Ver menos";
+"Ver menos" lo vuelve a recortar. El control MUST ser un `<button type="button">` alcanzable con
+teclado, con `aria-expanded` en `false` recortado y `true` expandido, y cada fragmento MUST
+expandirse y recortarse de forma independiente. Un fragmento sin `text` (turno anterior al cambio)
+MUST mostrar exactamente "Texto no disponible para respuestas anteriores", sin control "Ver más". El
+texto MUST renderizarse como texto plano (sin interpretar markdown ni HTML).
+
+#### Scenario: cada fragmento muestra su texto recortado a 3 líneas
+
+- **GIVEN** el panel abierto con un grupo de 2 fragmentos con `text` "uno" y "dos"
+- **WHEN** se renderiza el grupo
+- **THEN** se ven "uno" y "dos" en ese orden, cada uno en un contenedor con recorte de 3 líneas (`line-clamp-3`)
+- _Verificación vitest:_ `test_source_group_lists_each_fragment_text_clamped_to_three_lines` (`SourceGroupList.test.tsx`)
+
+#### Scenario: Ver más expande y Ver menos recorta, con aria-expanded
+
+- **GIVEN** un fragmento con texto, recortado
+- **WHEN** el usuario activa "Ver más" con el teclado (Tab + Enter)
+- **THEN** el texto deja de estar recortado, el botón dice "Ver menos" y tiene `aria-expanded="true"`
+- **AND** al activarlo de nuevo vuelve a "Ver más", `aria-expanded="false"` y el recorte
+- _Verificación vitest:_ `test_fragment_toggle_expands_and_collapses_with_aria_expanded`
+
+#### Scenario: expandir un fragmento no expande los demás
+
+- **GIVEN** un grupo con 2 fragmentos recortados
+- **WHEN** se activa "Ver más" del primero
+- **THEN** el segundo sigue recortado con `aria-expanded="false"`
+- _Verificación vitest:_ `test_fragment_toggles_are_independent`
+
+#### Scenario: un turno anterior al cambio muestra el texto de reemplazo
+
+- **GIVEN** el panel abierto con `sources=[{source_url:'a.pdf', chunk_index:1}]` (sin `text`)
+- **WHEN** se renderiza el grupo
+- **THEN** el fragmento muestra exactamente "Texto no disponible para respuestas anteriores"
+- **AND** no hay ningún botón "Ver más" en ese grupo
+- **AND** un fragmento con `text: ""` (campo presente pero vacío) NO es un turno anterior: sigue el camino normal (párrafo vacío con su "Ver más") y no muestra el texto de reemplazo
+- _Verificación vitest:_ `test_fragment_without_text_shows_the_legacy_fallback_copy`
+- _Verificación vitest:_ `test_fragment_with_empty_text_is_not_the_legacy_fallback` (`SourceGroupList.test.tsx`)
+
+#### Scenario: el texto del fragmento no se interpreta como markup
+
+- **GIVEN** un fragmento con `text` `"**negrita** <b>x</b>"`
+- **WHEN** se renderiza
+- **THEN** el texto visible es literal y no existe ningún `<strong>` ni `<b>` dentro del fragmento
+- _Verificación vitest:_ `test_fragment_text_renders_as_plain_text`
+
+### Requirement: la-cita-inline-abre-el-panel-en-su-grupo
+
+Activar el chip de cita `[n]` de una respuesta (click, Enter o Espacio) MUST abrir el panel de fuentes
+de **esa** respuesta —sin fetch nuevo, igual que el pill— con el grupo `n` desplazado a la vista y con
+el foco dentro de ese grupo. `n` es el mismo índice que el badge del grupo (posición de deduplicación
+por `source_url`). Al cerrar el panel, el foco MUST volver al chip que lo abrió
+(`§answer-sources-drawer-opens-without-new-fetch`).
+
+#### Scenario: el chip [2] abre el panel en el grupo 2
+
+- **GIVEN** una respuesta con 3 fuentes distintas y la cita `[2]` en el texto
+- **WHEN** el usuario hace click en `cite-chip-2`
+- **THEN** el panel abre con las fuentes de esa respuesta, el grupo con badge `2` recibe `scrollIntoView` y el foco queda dentro de ese grupo
+- **AND** no se dispara ninguna llamada de red
+- _Verificación vitest:_ `test_citation_chip_opens_sources_drawer_focused_on_its_group` (`ChatPanel`)
+
+#### Scenario: cerrar el panel devuelve el foco al chip
+
+- **GIVEN** el panel abierto desde `cite-chip-2`
+- **WHEN** el usuario presiona Escape
+- **THEN** el panel se cierra y el foco vuelve a `cite-chip-2`
+- _Verificación vitest:_ `test_closing_drawer_opened_from_a_chip_returns_focus_to_that_chip`
 
 ## Open Assumptions
 

@@ -159,9 +159,9 @@ C1-E1 en un segundo batch (3 unidades, por debajo del piso, aceptado porque es b
 
 ## Para el archive — prosa no normativa y citas (ajuste a mano)
 
-- [ ] 3.1 `openspec/specs/chat-query/spec.md` "Nota de testing" (`:113-115`, "tarjeta enlazada").
-- [ ] 3.2 `openspec/specs/frontend-e2e/spec.md` "Nota de testing" (`:90`) y "Nota de reconciliacion" (`:493-499`, fixture "no inventa campos").
-- [ ] 3.3 Grepear en los specs principales el par congelado `{source_url, chunk_index}` y "enlace" de fuentes
+- [x] 3.1 `openspec/specs/chat-query/spec.md` "Nota de testing" (`:113-115`, "tarjeta enlazada").
+- [x] 3.2 `openspec/specs/frontend-e2e/spec.md` "Nota de testing" (`:90`) y "Nota de reconciliacion" (`:493-499`, fixture "no inventa campos").
+- [x] 3.3 Grepear en los specs principales el par congelado `{source_url, chunk_index}` y "enlace" de fuentes
       (lista de la exploración: `query-answering:744-749`, `chat-query:422`, entre otras) y re-grepear citas por línea.
 
 ## Contradicciones con los specs (para el orquestador)

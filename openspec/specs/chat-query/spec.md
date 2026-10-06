@@ -75,6 +75,11 @@
 > **Modificado por `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07). **Renombro 1**: `project-selector-populado-desde-claims` -> `selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat`. **Modifico 11**: `use-conversations-list-hook-for-sidebar`, `bare-chat-resumes-latest-conversation`, `conversation-mutations-invalidate-sidebar-list-query`, `e2e-mock-backend-stubs-conversation-routes`, `types-api-espeja-contrato-backend-frozen`, `use-query-knowledge-mutation-solo-en-lib-api`, `new-chat-url-is-canonicalized-after-first-answer`, `types-api-includes-conversation-and-query-identity-fields`, `use-rename-conversation-hook-commits-title-patch`, `conversation-turns-load-from-server-on-mount`, `selector-de-proyecto-se-pobla-del-conjunto-resuelto-y-no-gatea-el-chat`. **Agrego 3**: `project-scoped-conversations-hook-is-a-separate-hook`, `sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve`, `las-rutas-de-chat-no-se-gatean-con-una-coleccion-seleccionada`.
 > Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/chat-query/spec.md`. Evidencia completa,
 > alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
+>
+> **Modificado por `fragmentos-en-panel-de-fuentes`** (carril Medio, archivado el 2026-10-06). **Modifico 2**: `render-answer-y-sources-como-citaciones` (ni el chip ni la tarjeta son enlaces; el chip abre el panel en su grupo), `e2e-flujo-chat-completo-analyst` (la fuente se ve con su texto, no como enlace). **Agrego 1**: `query-source-transporta-el-texto-opcional-y-la-agrupacion-lo-conserva` (al final del archivo).
+> Delta de origen: `openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/specs/chat-query/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/reviews/ledger.md`, no es un receipt) y deudas declaradas en `sdd/fragmentos-en-panel-de-fuentes/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen. Ajustes de archivado: la "Nota de testing" deja de pedir una "tarjeta enlazada"; el escenario de tarjetas que no son enlace cita por nombre a sus verificadores (verify S-2).
 
 | Campo | Valor |
 |-------|-------|
@@ -111,8 +116,9 @@ Esta capability es el núcleo del producto visible. Los tests DEBEN:
   `QueryResponse`.
 - **E2E (Playwright)**: flujo completo → login mock OIDC → seleccionar proyecto → escribir
   pregunta → submit → esperar respuesta → verificar `MessageBubble` con answer + al menos
-  una tarjeta enlazada de fuente (producida por `SourceGroupList` o accesible vía el pill
-  "Fundamentado en N fuentes" que abre el drawer) + `ConfidenceBadge` visible.
+  una tarjeta de fuente con el texto de su fragmento, que no es enlace (producida por
+  `SourceGroupList` o accesible vía el pill "Fundamentado en N fuentes" que abre el drawer) +
+  `ConfidenceBadge` visible.
 - **NEVER** llamar a la API real de Anthropic ni al Keycloak de producción en los tests.
 - **NEVER** hacer `fetch` directo dentro de un componente — si el test de un componente
   necesita interceptar red, ese componente ya violó la frontera. El componente es puro;
@@ -375,13 +381,22 @@ Cuando `useQueryKnowledge` (o la carga de historial del servidor) provee una res
 `MessageBubble` MUST renderizar `answer` como markdown, **sin card de fondo** (texto en body-lg
 directamente sobre el fondo de la página), con las citas inline resueltas por el chip local
 `CitationChip`: un badge redondo con fondo del rol Secondary y texto On Secondary (label-sm, ancho
-mínimo 16px), `<a href={source_url} target="_blank" rel="noopener noreferrer">`,
-`data-testid="cite-chip-{n}"`. Además, por cada fuente deduplicada por `source_url`, MUST renderizar
-una tarjeta numerada de `SourceGroupList` (`data-testid="source-group"`, también
-`<a target="_blank" rel="noopener noreferrer">`) — inline cuando no hay drawer conectado
-(`onOpenSources` ausente), o suprimida ahí y movida a `SourcesDrawer` cuando sí lo está. El texto
-visible de una tarjeta MUST ser el índice numerado y el conteo de fragmentos ("N fragmentos"/"1
-fragmento"), no el literal "Fuente #N".
+mínimo 16px), `data-testid="cite-chip-{n}"`. Cuando hay panel de fuentes conectado
+(`onOpenSources` presente), el chip MUST ser un `<button type="button">` con nombre accesible que
+incluye `n`, y activarlo (click, Enter o Espacio) MUST abrir el panel posicionado en el grupo `n`
+(`support-agent-answer-experience §la-cita-inline-abre-el-panel-en-su-grupo`). Sin panel conectado,
+el chip MUST ser un badge no interactivo. Además, por cada fuente deduplicada por `source_url`, MUST
+renderizar una tarjeta numerada de `SourceGroupList` (`data-testid="source-group"`) — inline cuando
+no hay drawer conectado (`onOpenSources` ausente), o suprimida ahí y movida a `SourcesDrawer` cuando sí
+lo está. El texto visible de una tarjeta MUST ser el índice numerado y el conteo de fragmentos ("N
+fragmentos"/"1 fragmento"), no el literal "Fuente #N", seguido del texto de sus fragmentos
+(`support-agent-answer-experience §el-panel-muestra-el-texto-de-cada-fragmento`).
+
+**Nada en el chat enlaza a `source_url`.** `source_url` es un nombre de archivo, no una URL navegable
+(la ingesta lo puebla con el nombre del archivo), así que ni el chip ni la tarjeta MUST ser un `<a>`,
+llevar `href` ni `target="_blank"`, y ningún elemento renderizado por `MessageBubble`,
+`SourceGroupList` o `SourcesDrawer` MUST tener un `href` igual a un `source_url` de la respuesta. Los
+enlaces que el propio markdown de `answer` contenga no son citas y no cambian.
 
 `MessageBubble` y `SourceGroupList` son PUROS: reciben datos por props, no leen store ni llaman
 API. `MessageBubble` recibe `answer: string | null`, `sources: QuerySource[]`, `confidence:
@@ -405,6 +420,10 @@ elementos (título, ítem de lista, celda, cita).
 sin espacios se parta en vez de empujar el ancho; el código largo y las tablas anchas scrollean dentro
 de su propio contenedor (`frontend-app-shell §el-documento-nunca-desborda-en-horizontal`).
 
+(Previously, `fragmentos-en-panel-de-fuentes`: el chip era `<a href={source_url} target="_blank"
+rel="noopener noreferrer">` y cada tarjeta de `SourceGroupList` también era un `<a target="_blank">`
+al `source_url`; esos enlaces apuntaban a un nombre de archivo relativo y estaban rotos.)
+
 (Previously: no se normaba la jerarquía del markdown — el contenedor declaraba `prose prose-sm` sin el plugin que lo implementa. Antes: la cita inline era un "superíndice teal `[n]`" y no se normaba la superficie de la
 respuesta. Antes de eso nombraba `SourceCitation` con label "Fuente #N".)
 
@@ -415,24 +434,40 @@ respuesta. Antes de eso nombraba `SourceCitation` con label "Fuente #N".)
 - **THEN** el texto "Un acorde es..." está visible en el DOM
 - _Verificación vitest:_ `MessageBubble.test.tsx`
 
-#### Scenario: la cita inline es un badge Secondary enlazado, sin superíndice
+#### Scenario: la cita inline es un badge Secondary que no es enlace, sin superíndice
 
-- **GIVEN** un `answer` con la cita `[1]` y una fuente
+- **GIVEN** un `answer` con la cita `[1]`, una fuente y `onOpenSources` provisto
 - **WHEN** se renderiza `MessageBubble`
-- **THEN** `cite-chip-1` es un `<a>` con `target="_blank"`, lleva `bg-accent`/`text-accent-foreground`
+- **THEN** `cite-chip-1` es un `<button>` sin `href` ni `target`, lleva `bg-accent`/`text-accent-foreground`
   y no está envuelto en `<sup>`
 - **AND** el contenedor de la respuesta no lleva `bg-card` ni `bg-secondary`
 - _Verificación vitest:_ `test_citation_chip_is_a_secondary_badge_and_answer_has_no_card`
-  (`MessageBubble.test.tsx`)
+  (`MessageBubble.test.tsx`) — test EXISTENTE, **cuerpo modificado** (`<a>`/`target` → `<button>` sin `href`)
 
-#### Scenario: cada fuente deduplicada produce una tarjeta de SourceGroupList enlazada, sin "Fuente #N"
+#### Scenario: sin panel conectado la cita inline no es interactiva
+
+- **GIVEN** un `answer` con la cita `[1]` y una fuente, sin `onOpenSources`
+- **WHEN** se renderiza `MessageBubble`
+- **THEN** `cite-chip-1` no es `<a>` ni `<button>`, no tiene `href` y no está en el orden de tabulación
+- _Verificación vitest:_ `test_citation_chip_is_inert_without_a_sources_panel`
+
+#### Scenario: cada fuente deduplicada produce una tarjeta de SourceGroupList que no es enlace, sin "Fuente #N"
 
 - **GIVEN** `sources={[{source_url:'s3://b/a.pdf', chunk_index:1}, {source_url:'s3://b/b.pdf', chunk_index:3}]}` sin `onOpenSources`
 - **WHEN** se renderiza `MessageBubble`
-- **THEN** existen exactamente dos elementos `data-testid="source-group"`, cada uno un `<a>` con
-  `target="_blank"` y `rel` incluyendo `noopener`/`noreferrer`
+- **THEN** existen exactamente dos elementos `data-testid="source-group"`, ninguno es `<a>` ni contiene un
+  `href` o `target="_blank"`
 - **AND** ningún nodo del DOM contiene el texto literal "Fuente #1" ni "Fuente #3"
-- _Verificación vitest:_ `SourceGroupList.test.tsx`
+- _Verificación vitest:_ `test_message_bubble_renders_one_citation_per_source` (`MessageBubble.test.tsx`,
+  renderiza el `MessageBubble` del GIVEN) y `test_renders_correct_number_of_groups`
+  (`SourceGroupList.test.tsx`) — ambos **cuerpo modificado** (la aserción de enlace se invierte)
+
+#### Scenario: ningún elemento de la superficie de citas enlaza a un source_url
+
+- **GIVEN** un `MessageBubble` con citas `[1]` y `[2]` y el `SourcesDrawer` abierto con esas dos fuentes
+- **WHEN** se recorren todos los elementos con atributo `href`
+- **THEN** ninguno tiene como valor un `source_url` de la respuesta y ninguno lleva `target="_blank"`
+- _Verificación vitest:_ `test_no_citation_surface_links_to_a_source_url` (`ChatPanel` con drawer)
 
 #### Scenario: con onOpenSources provisto, las tarjetas no se duplican inline
 
@@ -663,11 +698,15 @@ Esta frontera es verificable estáticamente. Un análisis de imports que encuent
 
 El test E2E MUST verificar el flujo completo del chat para `analyst`: login mock OIDC → `/chat`
 → el usuario escribe y envía una pregunta → aparece el `Spinner` →
-aparece la respuesta con `answer`, al menos una tarjeta enlazada de fuente (producida por
-`SourceGroupList` o, si el drawer está conectado, accesible al abrir el pill "Fundamentado en N
-fuentes") y el `ConfidenceBadge`. El test MUST usar un backend de test que responda `POST /query`
-con `conversation_id` y `message_id` (además de `answer`/`sources`/`confidence`) para que
-`ChatPanel` pueda adoptar la identidad de turno para seguimiento.
+aparece la respuesta con `answer`, al menos una tarjeta de fuente con el texto de su fragmento
+(producida por `SourceGroupList` o, si el drawer está conectado, accesible al abrir el pill
+"Fundamentado en N fuentes") y el `ConfidenceBadge`. La tarjeta MUST NOT ser un enlace. El test MUST
+usar un backend de test que responda `POST /query` con `conversation_id` y `message_id` (además de
+`answer`/`sources`/`confidence`), y cuyas `sources` lleven `text`, para que `ChatPanel` pueda adoptar
+la identidad de turno para seguimiento.
+
+(Previously, `fragmentos-en-panel-de-fuentes`: exigía "al menos una tarjeta enlazada de fuente" y que
+"una fuente enlazada" fuera alcanzable; el mock no llevaba `text`.)
 
 (Previously, `hide-chat-collection-selector`: el flujo incluía *"`/chat` resuelve un `activeCollectionId`"* y el WHEN
 *"selecciona proyecto"*; el chat ya no ofrece ni autoselecciona colección.)
@@ -675,15 +714,17 @@ con `conversation_id` y `message_id` (además de `answer`/`sources`/`confidence`
 (Previously: exigía "al menos una `SourceCitation`" y un `<a>` verificado directamente en el
 bubble; el componente no existe y la fuente puede vivir detrás del drawer.)
 
-#### Scenario: analyst pregunta y ve respuesta con fuente accesible y confidence
+#### Scenario: analyst pregunta y ve respuesta con el texto de la fuente y confidence
 
 - GIVEN mock OIDC con `roles: {'proj-test': 'analyst'}`, `project_ids: ['proj-test']`
-- AND mock backend que retorna `{ answer: '...', sources: [{source_url:'https://...', chunk_index:1}], confidence: 0.75, conversation_id: 'c-1', message_id: 'm-1', status: 'ok' }`
+- AND mock backend que retorna `{ answer: '...', sources: [{source_url:'teoria-musical.pdf', chunk_index:1, text:'Un acorde mayor...'}], confidence: 0.75, conversation_id: 'c-1', message_id: 'm-1', status: 'ok' }`
 - WHEN el usuario navega, escribe y envía una pregunta (no hay ningún control de colección que elegir)
-- THEN aparece el `Spinner`, luego la respuesta, y una fuente enlazada es alcanzable (inline o vía
-  el pill "Fundamentado en N fuentes" que abre el drawer)
+- THEN aparece el `Spinner`, luego la respuesta, y la tarjeta de la fuente muestra "Un acorde mayor..." (inline o vía
+  el pill "Fundamentado en N fuentes" que abre el drawer), sin ningún `link` a `teoria-musical.pdf`
 - AND el `ConfidenceBadge` muestra "Alta"
-- _Verificación playwright:_ `analyst-flow.spec.ts`
+- _Verificación playwright:_ `analyst_login_oidc_pregunta_ve_respuesta_con_fuentes_y_confidence`
+  (`analyst-flow.spec.ts`) — **cuerpo modificado** (antes buscaba `getByRole("link", { name: /teoria-musical\.pdf/ })`;
+  ahora afirma que ese link no existe)
 
 ---
 
@@ -2708,3 +2749,35 @@ esté bloqueada. El usuario lo eligió de forma informada frente al título neut
 - **WHEN** el usuario abre el renombrado
 - **THEN** el campo viene precargado con `Contrato Arcor 2025`, sin la marca
 - _Verificación vitest:_ `test_renaming_a_blocked_conversation_prefills_the_original_title` — **a crear**
+
+---
+
+### Requirement: query-source-transporta-el-texto-opcional-y-la-agrupacion-lo-conserva
+
+`QuerySource` en `types/api.ts` MUST declarar `text?: string`: opcional, porque los turnos anteriores
+a este cambio no lo traen (`query-answering §las-citas-transportan-el-texto-que-vio-el-modelo-y-se-persisten-tal-cual`).
+`groupSources` (`lib/citations.ts`) MUST conservar, para cada fragmento de cada grupo, su `text` tal
+como llegó (incluida su ausencia), en el mismo orden de aparición; MUST NOT reconstruir el fragmento
+con sólo `source_url` y `chunk_index`. La deduplicación por `source_url` y la numeración por primera
+aparición no cambian.
+
+#### Scenario: groupSources conserva el texto de cada fragmento
+
+- **GIVEN** `[{source_url:'a.pdf', chunk_index:1, text:'uno'}, {source_url:'b.pdf', chunk_index:0, text:'dos'}, {source_url:'a.pdf', chunk_index:4, text:'tres'}]`
+- **WHEN** se llama `groupSources`
+- **THEN** el grupo 1 (`a.pdf`) tiene fragmentos con textos `['uno', 'tres']` en ese orden y el grupo 2 (`b.pdf`) `['dos']`
+- _Verificación vitest:_ `test_group_sources_preserves_fragment_text_per_chunk` (tests de `lib/citations`)
+
+#### Scenario: un fragmento sin texto sigue sin texto después de agrupar
+
+- **GIVEN** `[{source_url:'a.pdf', chunk_index:1}]` (turno anterior al cambio)
+- **WHEN** se llama `groupSources`
+- **THEN** el único fragmento del grupo no trae `text` (ni cadena vacía inventada) y el grupo se numera `1`
+- _Verificación vitest:_ `test_group_sources_keeps_text_absent_for_legacy_chunks`
+
+#### Scenario: QuerySource acepta citas con y sin texto
+
+- **GIVEN** `types/api.ts` con `QuerySource`
+- **WHEN** se asignan `{ source_url: 'a.pdf', chunk_index: 2, text: 'x' }` y `{ source_url: 'a.pdf', chunk_index: 2 }`
+- **THEN** ambos compilan (`tsc --noEmit` exit 0)
+- _Verificación:_ `tsc --noEmit` (`npm run typecheck`, gate de CI en `.gitlab/ci/lint.yml`) — la forma de una interfaz no es observable desde vitest

@@ -29,6 +29,11 @@
 > **Modificado por `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07). **Modifico 2**: `router-composition-root-set-tenant-guc-antes-de-retrieval`, `contrato-completo-post-query-json-schema`.
 > Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/query-answering/spec.md`. Evidencia completa,
 > alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
+>
+> **Modificado por `fragmentos-en-panel-de-fuentes`** (carril Medio, archivado el 2026-10-06). **Agrego 1**: `las-citas-transportan-el-texto-que-vio-el-modelo-y-se-persisten-tal-cual` (al final del archivo). Sin MODIFIED a propósito: `execute-retorna-answer-sources-confidence` y `contrato-completo-post-query-json-schema` exigen **al menos** `source_url` y `chunk_index` por cita, y `text` no los contradice.
+> Delta de origen: `openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/specs/query-answering/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/reviews/ledger.md`, no es un receipt) y deudas declaradas en `sdd/fragmentos-en-panel-de-fuentes/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
 
 > Esta tabla registra el estado al cierre de su ciclo (`bloque-5-rag-engine`). El contrato vigente vive en los requirements de abajo; donde difieran, manda el requirement. En particular, la celda *Depende de* nombra `require(Action.READ)`: ese eje se retiró y hoy el endpoint autoriza con `require_scope()` (`api/routers/query.py:245`), como ya dice el texto normativo más abajo.
 
@@ -770,3 +775,67 @@ test que la sostenga y es un MUST que sólo existe en prosa.
 - **AND** ninguna contiene `project_id` ni ningún identificador de colección, en ningún nivel de la
   respuesta
 - _Verificación pytest:_ `test_query_response_omits_org_id_and_collection_identifiers` (`tests/integration/test_query_persists_turn.py:1291`, y su gemelo de esquema en `tests/unit/test_endpoint_schemas.py:181`) — test EXISTENTE, **cuerpo modificado** (la selección reemplaza al modo Área)
+
+---
+
+### Requirement: las-citas-transportan-el-texto-que-vio-el-modelo-y-se-persisten-tal-cual
+
+Cada elemento de `sources` de `QueryResponse` MUST llevar, además de `source_url` y `chunk_index`,
+`text: str`: el texto exacto del fragmento que el modelo recibió para generar esa respuesta
+(`rag-graph §generator-grounding-estricto-cita-fuentes`). El turno MUST persistir `sources` tal cual
+en `conversation_messages.sources` (jsonb existente: sin DDL), y la lectura del turno (detalle de la
+conversación, copia compartida) MUST devolverlo idéntico.
+
+MUST NOT agregarse a `sources` ningún identificador interno (`chunk_id`, `source_id`,
+`collection_id`) ni metadata de ruta o sensibilidad: `sources` viaja al cliente tal cual
+(`conversation-persistence §cada-turno-persiste-la-procedencia-por-carpeta-de-sus-citas`; documento de
+requerimientos §7.1).
+
+**Sin backfill.** Los turnos persistidos antes de este cambio MUST quedar sin `text` y leerse sin
+modificación: reconstruir el texto por `(source_url, chunk_index)` es ambiguo entre colecciones y la
+reingesta cambia el texto, así que mostraría algo que el modelo no vio.
+
+**El acceso no cambia.** El texto vive dentro de `sources` y por lo tanto hereda, sin regla nueva, el
+gate retroactivo vigente: un turno oculto para el lector anula `sources` entero en SQL
+(`conversation-persistence` D8;
+`conversation-sharing-area-level §una-conversacion-compartida-se-revoca-retroactivamente-en-cada-lectura`).
+Este requirement no redefine ese gate.
+
+#### Scenario: /query devuelve el texto de cada fragmento citado
+
+- **GIVEN** un grafo que resuelve con `sources=[{"source_url": "a.pdf", "chunk_index": 2, "text": "Do, Mi, Sol"}]`
+- **WHEN** se hace `POST /query`
+- **THEN** el JSON de la respuesta trae `sources[0].text == "Do, Mi, Sol"` junto a `source_url` y `chunk_index`
+- _Verificación pytest:_ `test_post_query_returns_fragment_text_in_sources`
+
+#### Scenario: el turno persistido devuelve el texto tal cual al releer la conversación
+
+- **GIVEN** un `POST /query` cuya respuesta cita un fragmento con texto multilínea y acentuado
+- **WHEN** el mismo usuario lee el detalle de la conversación
+- **THEN** el turno trae `sources` idéntico al de la respuesta original, `text` incluido
+- _Verificación pytest (integración):_ `test_turn_sources_persist_fragment_text_verbatim`
+
+#### Scenario: ni la respuesta ni el turno exponen ids internos en las citas
+
+- **GIVEN** una respuesta cuyas citas provienen de chunks con `chunk_id` y `collection_id` conocidos
+- **WHEN** se inspeccionan `QueryResponse.sources` y el `sources` del turno leído
+- **THEN** cada cita tiene exactamente las claves `source_url`, `chunk_index` y `text`, y ningún valor es uno de esos ids
+- _Verificación pytest (integración):_ `test_persisted_sources_carry_no_internal_ids`
+
+#### Scenario: un turno anterior al cambio se lee sin texto y sin error
+
+- **GIVEN** un turno persistido con `sources=[{"source_url": "a.pdf", "chunk_index": 1}]`
+- **WHEN** se lee el detalle de la conversación
+- **THEN** el turno trae ese `sources` sin modificar (sin clave `text`) y la lectura responde 200
+- _Verificación pytest (integración):_ `test_a_legacy_turn_without_fragment_text_reads_back_unchanged`
+
+#### Scenario: un turno oculto por el gate vigente no expone el texto
+
+- **GIVEN** un turno cuyas citas vienen de una carpeta que el lector ya no puede leer (propio o compartido)
+- **WHEN** el lector abre la conversación
+- **THEN** el turno es un marcador oculto con `sources` nulo, así que ningún `text` sale de la base
+- _Verificación pytest:_ `test_list_turns_sql_nulls_every_content_column_of_a_hidden_turn_in_sql`
+  (`tests/unit/test_conversation_repository_port.py:879`) y
+  `test_an_own_turn_citing_a_revoked_folder_is_hidden_on_read`,
+  `test_shared_conversation_hides_turns_after_recipient_level_change` — tests EXISTENTES, sin cambios
+  (la columna `sources` ya se anula entera)

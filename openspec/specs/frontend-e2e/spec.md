@@ -13,6 +13,11 @@
 > Delta de origen: `openspec/changes/archive/2026-10-05-sesion-multipestana-y-proyectos-admin/specs/frontend-e2e/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-05-sesion-multipestana-y-proyectos-admin/reviews/ledger.md`, no es un receipt) y deudas declaradas en `sdd/sesion-multipestana-y-proyectos-admin/archive-report` (Engram).
 > Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
+>
+> **Modificado por `fragmentos-en-panel-de-fuentes`** (carril Medio, archivado el 2026-10-06). **Modifico 1**: `flujo-oidc-completo-analyst` (la fuente se ve como texto —nombre de archivo, conteo y texto del fragmento—, nunca como enlace; el fixture de `/query` lleva `text`).
+> Delta de origen: `openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/specs/frontend-e2e/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/reviews/ledger.md`, no es un receipt) y deudas declaradas en `sdd/fragmentos-en-panel-de-fuentes/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen. Ajustes de archivado: la "Nota de testing" y el punto 1 de la "Nota de reconciliacion" dejan de describir `sources` sólo con `source_url` y `chunk_index`.
 
 > Esta tabla registra el estado al cierre de su ciclo (`bloque-6-frontend`). El contrato vigente vive en los requirements de abajo; donde difieran, manda el requirement — y antes que cualquiera de ellos, la **Declaración de estado de la suite E2E**.
 
@@ -87,7 +92,7 @@ Los tests DEBEN:
 - Ejecutarse con `npm run test:e2e` (alias de `playwright test`) desde `apps/frontend/`.
 - Correr contra el servidor Next.js levantado por `playwright.config.ts` (`webServer`) y un backend de test accesible en la URL configurada por `NEXT_PUBLIC_API_URL`.
 - Usar un **mock OIDC** (no Keycloak real) que emita JWT RS256 validos con las claims del contrato frozen (`Claims`): `sub`, `org_id`, `project_ids`, `roles` (dict project_id → Role), `jti`, `exp`. El mock OIDC DEBE exponer los endpoints minimos: `/.well-known/openid-configuration`, `/jwks`, `/authorize`, `/token`. Puede implementarse como un servidor HTTP en el proceso de test (Playwright `globalSetup`) o usando una libreria como `mock-jwks` o `@axa-fr/oidc-client-mock`.
-- Usar un **backend de test** (testcontainer Postgres+pgvector o un servidor HTTP mock — `msw` en modo Node o un servidor Express efimero) que devuelva respuestas fijas que espejen el contrato frozen (`QueryResponse`: `answer`, `sources: list[dict]` con `source_url` y `chunk_index`, `confidence: float|null`, `status`; `CreateSourceResponse`: `source_id`, `job_id`, `status:"queued"`).
+- Usar un **backend de test** (testcontainer Postgres+pgvector o un servidor HTTP mock — `msw` en modo Node o un servidor Express efimero) que devuelva respuestas fijas que espejen el contrato frozen (`QueryResponse`: `answer`, `sources: list[dict]` con `source_url`, `chunk_index` y `text` —el texto del fragmento, ausente en turnos anteriores a `fragmentos-en-panel-de-fuentes`—, `confidence: float|null`, `status`; `CreateSourceResponse`: `source_id`, `job_id`, `status:"queued"`).
 - Cada test es INDEPENDIENTE: no comparte estado de sesion entre tests (cada test llama a `auth.loginAs(role)` que setea el token en sessionStorage/memoria ANTES de navegar, evitando el flujo OIDC completo en cada caso — ver Requirement `login-programatico-por-rol`).
 - Los tests DEBEN fallar (RED) si el flujo OIDC no completa, si el componente no renderiza la respuesta del backend, o si un control visible no deberia estarlo segun el rol.
 - Nombres de test canonicos: los definidos en `_Verificacion playwright:_` de cada Scenario.
@@ -207,32 +212,38 @@ ejercer el flujo PKCE real (redirect completo) para validar el callback una vez.
 
 Un usuario con rol `analyst` en el proyecto activo MUST poder completar el flujo completo:
 login OIDC via PKCE → envio de pregunta → visualizacion de la
-respuesta del backend (`answer`, `sources` citados con `source_url` y `chunk_index`,
+respuesta del backend (`answer`, `sources` citados con `source_url`, `chunk_index` y `text`,
 `confidence` como numero visible). Este test MUST ejercer el flujo PKCE real (redirect
 browser a `/authorize` del mock OIDC → callback a `/auth/callback`) al menos una vez para
 validar la integracion end-to-end. El backend de test MUST retornar una `QueryResponse`
-con `{ answer: "Un acorde es...", sources: [{ source_url: "s3://bucket/doc.pdf", chunk_index: 2 }], confidence: 0.82, status: "ok" }`.
-El frontend MUST renderizar el `answer` textualmente, cada `source_url` como enlace
-o texto citado con el `chunk_index`, y el `confidence` como numero visible (PRD §5.3).
+con `{ answer: "Un acorde es...", sources: [{ source_url: "s3://bucket/doc.pdf", chunk_index: 2, text: "Un acorde mayor se forma con..." }], confidence: 0.82, status: "ok" }`.
+El frontend MUST renderizar el `answer` textualmente, cada `source_url` como texto (nombre de
+archivo) junto a su conteo de fragmentos y al texto de cada fragmento, y el `confidence` como numero
+visible (PRD §5.3). Ningún `source_url` MUST renderizarse como enlace.
 MUST NOT requerir intervencion manual del usuario (el test es completamente automatizado).
 
 El control de alta de source es **sólo del sujeto Admin**
 (`sources-management §alta-de-fuente-gateada-por-permiso-nombrado`), así que el scenario de alta de
 este bloque MUST ejecutarse con un sujeto Admin, no con el analyst.
+(Previously, `fragmentos-en-panel-de-fuentes`: cada `source_url` se renderizaba "como enlace o texto
+citado con el `chunk_index`", y el fixture no llevaba `text`.)
 (Previously: el scenario de alta lo ejecutaba un sujeto *"con el permiso nombrado de alta de fuentes
 concedido (`useCan("gestionar_fuentes_propias")` → `true`)"*.)
 
 #### Scenario: analyst loguea via OIDC y ve la respuesta con fuentes y confidence
 
 - **GIVEN** el mock OIDC configurado con claims `{ sub: "u-analyst", org_id: "org-test", project_ids: ["proj-1"], roles: { "proj-1": "analyst" } }`
-- **AND** el backend de test configurado para responder a `POST /query` con `{ answer: "Un acorde es la combinacion de tres o mas notas", sources: [{ source_url: "s3://mobeats-kb/teoria-musical.pdf", chunk_index: 2 }], confidence: 0.82, status: "ok" }`
+- **AND** el backend de test configurado para responder a `POST /query` con `{ answer: "Un acorde es la combinacion de tres o mas notas", sources: [{ source_url: "s3://mobeats-kb/teoria-musical.pdf", chunk_index: 2, text: "Un acorde mayor se forma con la tonica, la tercera mayor y la quinta justa" }], confidence: 0.82, status: "ok" }`
 - **WHEN** el browser navega a `/login`
 - **AND** completa el flujo PKCE (redirect → mock OIDC authorize → callback)
 - **AND** escribe `"que es un acorde?"` en el input del `ChatComposer` y hace submit
 - **THEN** el `ChatPanel` muestra el texto `"Un acorde es la combinacion de tres o mas notas"`
-- **AND** muestra al menos un elemento que contiene `"s3://mobeats-kb/teoria-musical.pdf"` (source_url) y el numero `2` (chunk_index)
+- **AND** al abrir el panel de fuentes se ven `teoria-musical.pdf`, `1 fragmento` y el texto del fragmento
+- **AND** no existe ningún `link` cuyo nombre o `href` contenga `teoria-musical.pdf`
 - **AND** muestra el numero `0.82` o su representacion porcentual visible (el `ConfidenceBadge` renderiza el valor de `confidence`)
-- _Verificacion playwright:_ `analyst_login_oidc_pregunta_ve_respuesta_con_fuentes_y_confidence`
+- _Verificacion playwright:_ `analyst_login_oidc_pregunta_ve_respuesta_con_fuentes_y_confidence` —
+  test EXISTENTE, **cuerpo modificado** (antes buscaba un `link` a la fuente; el fixture de
+  `tests/e2e/fixtures/mock-backend.ts` lleva `text`)
   (`hide-chat-collection-selector`: el paso *"selecciona el proyecto `proj-1` en el `CollectionSelector`"* se
   retiró del scenario y del test: el chat ya no tiene control de colección, ver
   `chat-query §el-chat-no-ofrece-ningun-control-de-coleccion`. Ese paso era además la causa del
@@ -251,8 +262,8 @@ concedido (`useCan("gestionar_fuentes_propias")` → `true`)"*.)
 - **GIVEN** el sujeto Admin autenticado, con `proj-1` en su conjunto resuelto
 - **WHEN** navega a `/sources`
 - **THEN** el control de alta de source ("+ Nueva fuente") esta VISIBLE y HABILITADO
-- _Verificacion playwright:_ `admin_ve_control_alta_source` — **a crear**, **reemplaza** a
-  `analyst_ve_control_alta_source` (`tests/e2e/analyst-flow.spec.ts:167`, en `test.fixme`), que
+- _Verificacion playwright:_ `admin_ve_control_alta_source`, **reemplaza** a
+  `analyst_ve_control_alta_source` (un `test.fixme` de `tests/e2e/analyst-flow.spec.ts`, ya retirado), que
   afirmaba el control para un analyst y buscaba un `data-testid` que vive sólo en un componente sin
   punto de entrada. MUST afirmar sobre el control vivo de la página
   (Previously: GIVEN *"el usuario autenticado en `proj-1` con el permiso nombrado de alta de fuentes
@@ -494,9 +505,14 @@ selector en solo lectura después de la primera respuesta, y reiniciar la selecc
 >
 > 1. **`sources` en `QueryResponse`**: el schema frozen (`query.py`) define `sources: list[dict[str, Any]]`.
 >    El design §4 especifica que cada elemento DEBE contener `source_url: str` y `chunk_index: int`
->    (D-citas de B5). Esta spec usa esa forma en los fixtures del backend de test (no inventa campos
->    adicionales). El test verifica que el frontend renderiza `source_url` y `chunk_index` —
->    no mas campos porque el schema no los garantiza como required.
+>    (D-citas de B5), y desde `fragmentos-en-panel-de-fuentes` también `text: str`, el texto del
+>    fragmento que vio el modelo (`query-answering §las-citas-transportan-el-texto-que-vio-el-modelo-y-se-persisten-tal-cual`).
+>    Los fixtures del backend de test llevan esas tres claves y ninguna otra. El test verifica que el
+>    frontend muestra el nombre de archivo, el conteo de fragmentos y el texto del fragmento, sin
+>    enlace (`§flujo-oidc-completo-analyst`).
+>    (Previously: *"Esta spec usa esa forma en los fixtures del backend de test (no inventa campos
+>    adicionales). El test verifica que el frontend renderiza `source_url` y `chunk_index` — no mas
+>    campos porque el schema no los garantiza como required."*)
 >
 > 2. **`confidence: float | null`**: el schema frozen permite `None` (no calculado) y `0.0` (sin hits).
 >    El design §4 (`ConfidenceBadge`) mapea `null` a "sin dato" y `0.0` a badge rojo/gris.
