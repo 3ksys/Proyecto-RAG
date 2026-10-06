@@ -4,7 +4,9 @@
  * Tasks: T1-06 (deriveSourceTitle) + T1-08 (groupSources)
  * Spec: R-CT-01, R-CT-02, R-CT-03, R-CT-04, R-CT-05
  *
- * FROZEN contract: QuerySource = { source_url, chunk_index } only.
+ * Contract: groupSources keeps each QuerySource whole, so `text` survives;
+ * re-projecting to { source_url, chunk_index } would drop it. Nothing links to
+ * source_url: it keys the grouping and feeds the derived title.
  * Citation titles derived client-side from source_url basename. NEVER read title/excerpt/page.
  */
 
@@ -134,15 +136,15 @@ describe("groupSources", () => {
   });
 
   it("test_groups_only_read_source_url_and_chunk_index", () => {
-    // TypeScript enforces this via the frozen QuerySource type, but verify at runtime
-    // that the group only contains source_url (no title/excerpt/page from source)
+    // The title comes from the source_url basename, never from a title/excerpt/page
+    // field of the source.
     const sources: QuerySource[] = [
       { source_url: "s3://b/doc.pdf", chunk_index: 2 },
     ];
     const groups = groupSources(sources);
     // The group must have title derived (from deriveSourceTitle), not from a 'title' field
     expect(groups[0].title).toBe("doc.pdf");
-    // source_url preserved for link rendering
+    // source_url preserved: it keys the group (nothing links to it)
     expect(groups[0].source_url).toBe("s3://b/doc.pdf");
   });
 

@@ -4,7 +4,10 @@
  * Tasks: T1-07 (implementation for T1-06 + T1-08 RED tests)
  * Spec: R-CT-01, R-CT-02, R-CT-03, R-CT-04, R-CT-05
  *
- * FROZEN contract: reads ONLY source_url + chunk_index from QuerySource.
+ * Contract: groupSources keeps each QuerySource object whole, so the optional
+ * `text` (fragmentos-en-panel-de-fuentes) reaches the sources panel; re-projecting
+ * a chunk to { source_url, chunk_index } would silently drop it. Nothing links to
+ * `source_url`: it only keys the grouping and feeds the derived title.
  * Title derived client-side from URL basename — NEVER reads title/excerpt/page.
  * NO side effects, NO imports of hooks/stores/HTTP.
  */

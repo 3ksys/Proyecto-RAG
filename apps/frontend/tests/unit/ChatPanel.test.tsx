@@ -1913,8 +1913,10 @@ describe("ChatPanel", () => {
  * move" is not observable here (the e2e `chat-single-scroller.spec.ts` owns it).
  * What IS observable is the mechanism: which element receives `scrollTo`, and
  * that `scrollIntoView` — the call that scrolls EVERY scrollable ancestor — is
- * never made. `scrollIntoView` is installed per test because `vitest.setup.ts`
- * no longer polyfills it: nothing in the tree may call it.
+ * never made by the transcript. `scrollIntoView` is installed per test because
+ * `vitest.setup.ts` does not polyfill it: the ONE sanctioned caller is
+ * `SourcesDrawer`'s `focusGroup`, which scrolls a group inside the drawer's
+ * portal (`block: "nearest"`), never an ancestor of the transcript.
  */
 describe("ChatPanel — one scroller", () => {
   let scrollToTargets: Element[];
