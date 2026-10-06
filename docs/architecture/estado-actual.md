@@ -709,7 +709,7 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 
 | Ítem | Estado | Detalle |
 |------|--------|---------|
-| OTel apagado en **todos** los entornos | ⏳ | La imagen del collector migró a **GHCR** (`ErrImagePull` en Docker Hub) y no hay backend OTLP. `observability.enabled: false` en `values-dev` y `values-local`. Reactivar con la imagen de GHCR + endpoint OTLP externo |
+| OTel: dev exporta directo a signoz-dev; local sigue apagado | ⏳ | `values-dev`: `observability.enabled: true` hacia `signoz-dev.mobeats.io:4317`, sin collector in-cluster (query-latency-baseline). `values-local`: sigue `false`; la imagen del collector migró a **GHCR** (`ErrImagePull` en Docker Hub) |
 | SigNoz local | ⏳ | Su migrator de ClickHouse cuelga el `helm upgrade` (pre-upgrade hook timeout) → la demo lo fuerza a `false` |
 | Dashboards + alertas | ⏳ | B7.5 diferido |
 | OTel en el frontend | ⏳ | B7.4 diferido |

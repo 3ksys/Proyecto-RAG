@@ -340,10 +340,10 @@ def test_api_main_emits_the_effective_workspace_domain_set_at_import(
     log. El typo es además un fallo PARCIAL: bloquea a la población de ESE
     dominio mientras la otra mitad sigue entrando, sin ninguna señal agregada.
 
-    Y en dev no hay otra vía para leerlo: `signoz`, `observability` y
-    `otelCollector` están en `false` (`charts/mobeats-kb/values-dev.yaml`), el
-    API server privado se alcanza solo por el túnel SSM, y el único job de
-    logs read-only vuelca el worker, no el api.
+    Y en dev no hay otra vía para leerlo: dev exporta TRAZAS a signoz-dev
+    (`charts/mobeats-kb/values-dev.yaml`), pero no logs; el API server privado
+    se alcanza solo por el túnel SSM, y el único job de logs read-only vuelca
+    el worker, no el api.
 
     `caplog` está PROHIBIDO (I-LOG-1, docstring del módulo): adjunta su propio
     handler y sortea la configuración real del proceso. Este test instala un

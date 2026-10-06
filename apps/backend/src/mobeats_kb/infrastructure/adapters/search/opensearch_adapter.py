@@ -177,7 +177,7 @@ class _SigV4AuthWithoutHopByHopHeaders:
     => Se firma un valor y se envía otro; el dominio recalcula la firma con lo que
     recibió y no matchea. El síntoma en producción NO es un error visible: el
     ``retriever`` atrapa la excepción y degrada a semantic-only, así que el RAG pierde
-    el aporte de BM25 sin que nadie se entere (y OTel está apagado en dev, con lo cual
+    el aporte de BM25 sin que nadie se entere (y OTel estaba apagado en dev, con lo cual
     el atributo ``rag.lexical_degraded`` tampoco se ve).
 
     El fix es sacar `connection` de lo que se firma, no forzar su valor: es hop-by-hop,

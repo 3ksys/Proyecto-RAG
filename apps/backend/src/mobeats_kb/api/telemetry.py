@@ -42,6 +42,14 @@ from mobeats_kb.api.settings import get_settings
 _CONFIGURED: bool = False
 _LOCK = threading.Lock()
 
+# Deadline TOTAL de un export OTLP, reintentos incluidos (segundos). Explícito a
+# propósito: sin él, el exporter lo toma de ``OTEL_EXPORTER_OTLP_TIMEOUT`` y un valor
+# grande ahí haría que el apagado del proceso esperara el join de 30 s del
+# ``BatchSpanProcessor`` con un endpoint inalcanzable (spec otel-bootstrap
+# §export-otlp-inalcanzable-no-degrada-la-api). No es un campo de Settings: no hay
+# un caso de uso que pida variarlo por entorno.
+_OTLP_EXPORT_TIMEOUT_S = 10
+
 
 # ---------------------------------------------------------------------------
 # API pública
@@ -60,7 +68,9 @@ def configure_otel(app: Any = None, *, service_name: str | None = None) -> None:
     Orden interno estricto (design §3.1):
       1. Short-circuit si ``otel_enabled`` es False (rollback nivel 1).
       2. Guard con ``_LOCK`` + ``_CONFIGURED`` para idempotencia.
-      3. Construir Resource, TracerProvider, OTLPSpanExporter, BatchSpanProcessor.
+      3. Construir Resource, TracerProvider, OTLPSpanExporter (deadline explícito
+         ``_OTLP_EXPORT_TIMEOUT_S``), BatchSpanProcessor. Nada de esto conecta: el
+         canal gRPC es perezoso y el export corre en el hilo del procesador.
       4. Registrar el provider globalmente con ``trace.set_tracer_provider``.
       5. Instalar los 4 auto-instrumentors (AD-B7-5: SQLAlchemy vía sync_engine).
       6. (Fuera del lock) Instalar FastAPIInstrumentor si ``app`` no es ``None``.
@@ -84,7 +94,11 @@ def configure_otel(app: Any = None, *, service_name: str | None = None) -> None:
                 }
             )
             provider = TracerProvider(resource=resource)
-            exporter = OTLPSpanExporter(endpoint=settings.otel_otlp_endpoint)
+            # ``http://`` => gRPC sin TLS: el SDK deriva ``insecure`` del esquema.
+            exporter = OTLPSpanExporter(
+                endpoint=settings.otel_otlp_endpoint,
+                timeout=_OTLP_EXPORT_TIMEOUT_S,
+            )
             provider.add_span_processor(BatchSpanProcessor(exporter))
             trace.set_tracer_provider(provider)
             _CONFIGURED = True
