@@ -16,7 +16,8 @@
 - Refuter: ninguno. Sin hallazgos severos inferenciales no hay lote que refutar.
 - Transacción de corrección: **una**, con los commits listados abajo. Cada commit es un límite de
   rollback independiente.
-- Validador acotado del fix-delta: pendiente; lo decide el orquestador.
+- Validador acotado del fix-delta: **approve**, 0 filas `SCOPED` (una pasada, Opus, effort `high`,
+  sobre `9221aba..3a87c11`).
 
 ## Hallazgos
 
@@ -42,5 +43,8 @@
 - `api/telemetry.py`: sin `timeout=_OTLP_EXPORT_TIMEOUT_S` → `test_provider_shutdown_is_bounded_...`
   rojo (30,0 s contra 12), revertido con `cp`, hash verificado.
 
-La mutación de la tarea 2.4 sigue pendiente y corre contra el código que se embarca.
+La mutación de la tarea 2.4 corrió contra el código que se embarca: 17 muertos y 2 equivalentes
+(M1b/M2, el join de LangGraph), con el razonamiento en `tasks.md` 2.4. Los dos huecos que encontró
+(atributos sensibles en `rag.embedder` y `rag.retriever`) se cerraron en `2219fb9` con
+`test_no_pipeline_span_carries_the_question_or_a_collection_id`.
 Evidencia por unidad de trabajo: Engram `sdd/query-latency-baseline/apply-progress`.
