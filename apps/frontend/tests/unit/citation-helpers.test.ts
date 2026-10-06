@@ -145,4 +145,32 @@ describe("groupSources", () => {
     // source_url preserved for link rendering
     expect(groups[0].source_url).toBe("s3://b/doc.pdf");
   });
+
+  // chat-query §query-source-transporta-el-texto-opcional-y-la-agrupacion-lo-conserva
+  it("test_group_sources_preserves_fragment_text_per_chunk", () => {
+    const sources: QuerySource[] = [
+      { source_url: "a.pdf", chunk_index: 1, text: "uno" },
+      { source_url: "b.pdf", chunk_index: 0, text: "dos" },
+      { source_url: "a.pdf", chunk_index: 4, text: "tres" },
+    ];
+    const groups = groupSources(sources);
+
+    expect(groups.map((g) => g.index)).toEqual([1, 2]);
+    expect(groups[0].source_url).toBe("a.pdf");
+    expect(groups[0].chunks.map((c) => c.text)).toEqual(["uno", "tres"]);
+    expect(groups[0].chunks.map((c) => c.chunk_index)).toEqual([1, 4]);
+    expect(groups[1].source_url).toBe("b.pdf");
+    expect(groups[1].chunks.map((c) => c.text)).toEqual(["dos"]);
+  });
+
+  it("test_group_sources_keeps_text_absent_for_legacy_chunks", () => {
+    const sources: QuerySource[] = [{ source_url: "a.pdf", chunk_index: 1 }];
+    const groups = groupSources(sources);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].index).toBe(1);
+    expect(groups[0].chunks).toHaveLength(1);
+    // Absent, not an invented "": the fallback copy keys off absence.
+    expect("text" in groups[0].chunks[0]).toBe(false);
+  });
 });

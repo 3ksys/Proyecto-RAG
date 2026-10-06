@@ -168,7 +168,8 @@ export function renderAnswerWithCitations(
  * - Ordering: groups sorted by first appearance of source_url in the input array.
  * - Index: 1-based, assigned by first appearance.
  * - Empty input → empty output.
- * - FROZEN contract: reads only source_url + chunk_index from each QuerySource.
+ * - Each chunk is kept as it arrived: `text` survives when present and stays
+ *   ABSENT (never "") for legacy turns, whose card shows a fallback copy.
  */
 export function groupSources(sources: QuerySource[]): SourceGroup[] {
   if (sources.length === 0) return [];
@@ -188,7 +189,7 @@ export function groupSources(sources: QuerySource[]): SourceGroup[] {
         chunks: [],
       });
     }
-    seen.get(url)!.chunks.push({ source_url: source.source_url, chunk_index: source.chunk_index });
+    seen.get(url)!.chunks.push({ ...source });
   }
 
   return order.map((url) => seen.get(url)!);

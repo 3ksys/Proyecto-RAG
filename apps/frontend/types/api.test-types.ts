@@ -105,6 +105,15 @@ const querySource: QuerySource = {
   chunk_index: 0,
 };
 
+// With the fragment text the model saw (fragmentos-en-panel-de-fuentes) and
+// without it (a turn persisted before the change): both MUST compile.
+const querySourceWithText: QuerySource = { source_url: "a.pdf", chunk_index: 2, text: "x" };
+const querySourceLegacy: QuerySource = { source_url: "a.pdf", chunk_index: 2 };
+
+// text is a string, never a number
+// @ts-expect-error text must be a string
+const _badQuerySourceText: QuerySource = { source_url: "a.pdf", chunk_index: 2, text: 3 };
+
 // ---------------------------------------------------------------------------
 // QueryUsage — correct shape
 // ---------------------------------------------------------------------------
@@ -683,6 +692,9 @@ export {
   conversationTurnNullAnswer,
   _badConversationTurnConfidence,
   querySource,
+  querySourceWithText,
+  querySourceLegacy,
+  _badQuerySourceText,
   queryUsage,
   queryUsageNullModel,
   queryResp,

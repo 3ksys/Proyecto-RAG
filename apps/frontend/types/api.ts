@@ -112,6 +112,12 @@ export interface ScopeNotice {
 export interface QuerySource {
   source_url: string;
   chunk_index: number;
+  /**
+   * Exact text of the fragment the model received. Optional: turns persisted
+   * before `fragmentos-en-panel-de-fuentes` do not carry it (no backfill), and
+   * the sources panel shows a fallback copy for them.
+   */
+  text?: string;
 }
 
 /**
