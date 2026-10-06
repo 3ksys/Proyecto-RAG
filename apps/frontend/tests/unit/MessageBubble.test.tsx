@@ -43,7 +43,14 @@ describe("MessageBubble", () => {
     // With SourceGroupList: 2 unique URLs → 2 source-group cards
     const groups = screen.getAllByTestId("source-group");
     expect(groups).toHaveLength(2);
-    expect(groups[0]).toHaveAttribute("href", "s3://b/a.pdf");
+    // fragmentos-en-panel-de-fuentes: source_url is a file name, not a navigable URL —
+    // no card is a link, and nothing inside it carries href/target (was `href=source_url`).
+    for (const group of groups) {
+      expect(group.tagName).not.toBe("A");
+      expect(group).not.toHaveAttribute("href");
+      expect(group).not.toHaveAttribute("target");
+      expect(group.querySelector("a, [href], [target]")).toBeNull();
+    }
     // numbered badge: "1" for first-appearance, "2" for second
     const badges = screen.getAllByTestId("source-number");
     expect(badges[0]).toHaveTextContent("1");

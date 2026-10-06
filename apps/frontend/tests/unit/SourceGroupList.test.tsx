@@ -12,7 +12,13 @@
  *   test_empty_sources_no_label
  *   test_renders_without_provider_pure
  *   test_source_drawer_card_renders_rest_state_by_default (Fase 6)
- *   test_source_drawer_card_shows_solid_state_on_hover_or_focus (Fase 6)
+ *   test_source_drawer_card_shows_solid_state_on_hover_or_focus (Fase 6; body modified by
+ *     fragmentos-en-panel-de-fuentes: focus lands on the inner "Ver más", never the card)
+ *   test_source_group_lists_each_fragment_text_clamped_to_three_lines
+ *   test_fragment_toggle_expands_and_collapses_with_aria_expanded
+ *   test_fragment_toggles_are_independent
+ *   test_fragment_without_text_shows_the_legacy_fallback_copy
+ *   test_fragment_text_renders_as_plain_text
  *
  * Fase 6 note: hover is implemented with onMouseEnter/onMouseLeave (React state), NOT
  * Tailwind's `hover:` pseudo-class alone — jsdom does not simulate `:hover` from mouse
@@ -21,7 +27,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SourceGroupList } from "@/components/molecules/SourceGroupList";
 import type { QuerySource } from "@/types/api";
@@ -38,6 +44,14 @@ describe("SourceGroupList", () => {
     // 3 sources but 2 unique URLs → 2 group elements
     const groups = screen.getAllByTestId("source-group");
     expect(groups).toHaveLength(2);
+    // chat-query §render-answer-y-sources-como-citaciones: source_url is a file name,
+    // not a navigable URL, so no card is a link (was `<a target="_blank">`).
+    for (const group of groups) {
+      expect(group.tagName).not.toBe("A");
+      expect(group).not.toHaveAttribute("href");
+      expect(group).not.toHaveAttribute("target");
+      expect(group.querySelector("a, [href], [target]")).toBeNull();
+    }
   });
 
   it("test_group_numbers_by_first_appearance", () => {
@@ -112,7 +126,7 @@ describe("SourceGroupList", () => {
   it("test_source_drawer_card_shows_solid_state_on_hover_or_focus", async () => {
     const user = userEvent.setup();
     const sources: QuerySource[] = [
-      { source_url: "s3://bucket/doc.pdf", chunk_index: 0 },
+      { source_url: "s3://bucket/doc.pdf", chunk_index: 0, text: "Un acorde mayor" },
     ];
     render(<SourceGroupList sources={sources} />);
     const card = screen.getByTestId("source-group");
@@ -127,10 +141,17 @@ describe("SourceGroupList", () => {
     await user.unhover(card);
     expect(card.className).not.toMatch(/bg-card\b/);
 
-    // Keyboard focus produces the same solid state.
+    // Keyboard focus INSIDE the card produces the same solid state. The card is no
+    // longer a link, so it never takes focus itself: the inner "Ver más" does.
     await user.tab();
-    expect(card).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Ver más" })).toHaveFocus();
+    expect(card).not.toHaveFocus();
+    expect(card.tabIndex).toBeLessThan(0);
     expect(card.className).toMatch(/bg-card\b/);
+
+    // Focus leaving the card returns it to rest.
+    await user.tab();
+    expect(card.className).not.toMatch(/bg-card\b/);
   });
 });
 
@@ -149,5 +170,97 @@ describe("SourceGroupList — showHeading (RELI-005)", () => {
     render(<SourceGroupList sources={TWO} showHeading={false} />);
     expect(screen.queryByText(/^Fuentes \(\d+\)$/)).not.toBeInTheDocument();
     expect(screen.getAllByTestId("source-group")).toHaveLength(2);
+  });
+});
+
+// fragmentos-en-panel-de-fuentes — support-agent-answer-experience
+// §el-panel-muestra-el-texto-de-cada-fragmento
+describe("SourceGroupList — fragment text", () => {
+  const LEGACY_COPY = "Texto no disponible para respuestas anteriores";
+
+  it("test_source_group_lists_each_fragment_text_clamped_to_three_lines", () => {
+    render(
+      <SourceGroupList
+        sources={[
+          { source_url: "a.pdf", chunk_index: 1, text: "uno" },
+          { source_url: "a.pdf", chunk_index: 4, text: "dos" },
+        ]}
+      />
+    );
+    const card = screen.getByTestId("source-group");
+    const texts = within(card).getAllByTestId("source-fragment-text");
+
+    expect(texts.map((t) => t.textContent)).toEqual(["uno", "dos"]);
+    for (const text of texts) {
+      expect(text).toHaveClass("line-clamp-3");
+    }
+  });
+
+  it("test_fragment_toggle_expands_and_collapses_with_aria_expanded", async () => {
+    const user = userEvent.setup();
+    render(<SourceGroupList sources={[{ source_url: "a.pdf", chunk_index: 0, text: "uno" }]} />);
+    const text = screen.getByTestId("source-fragment-text");
+    const toggle = screen.getByRole("button", { name: "Ver más" });
+
+    expect(toggle).toHaveAttribute("type", "button");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(text.id).not.toBe("");
+    expect(toggle).toHaveAttribute("aria-controls", text.id);
+
+    await user.tab();
+    expect(toggle).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    expect(toggle).toHaveTextContent("Ver menos");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(text).not.toHaveClass("line-clamp-3");
+
+    await user.keyboard("{Enter}");
+
+    expect(toggle).toHaveTextContent("Ver más");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(text).toHaveClass("line-clamp-3");
+  });
+
+  it("test_fragment_toggles_are_independent", async () => {
+    const user = userEvent.setup();
+    render(
+      <SourceGroupList
+        sources={[
+          { source_url: "a.pdf", chunk_index: 1, text: "uno" },
+          { source_url: "a.pdf", chunk_index: 4, text: "dos" },
+        ]}
+      />
+    );
+    const [first, second] = screen.getAllByRole("button", { name: "Ver más" });
+    const [firstText, secondText] = screen.getAllByTestId("source-fragment-text");
+    expect(first.getAttribute("aria-controls")).not.toBe(second.getAttribute("aria-controls"));
+
+    await user.click(first);
+
+    expect(first).toHaveAttribute("aria-expanded", "true");
+    expect(firstText).not.toHaveClass("line-clamp-3");
+    expect(second).toHaveAttribute("aria-expanded", "false");
+    expect(second).toHaveTextContent("Ver más");
+    expect(secondText).toHaveClass("line-clamp-3");
+  });
+
+  it("test_fragment_without_text_shows_the_legacy_fallback_copy", () => {
+    render(<SourceGroupList sources={[{ source_url: "a.pdf", chunk_index: 1 }]} />);
+    const card = screen.getByTestId("source-group");
+
+    expect(within(card).getByText(LEGACY_COPY)).toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: /Ver m/ })).not.toBeInTheDocument();
+    expect(within(card).queryByTestId("source-fragment-text")).not.toBeInTheDocument();
+  });
+
+  it("test_fragment_text_renders_as_plain_text", () => {
+    const raw = "**negrita** <b>x</b>";
+    render(<SourceGroupList sources={[{ source_url: "a.pdf", chunk_index: 0, text: raw }]} />);
+    const text = screen.getByTestId("source-fragment-text");
+
+    expect(text.textContent).toBe(raw);
+    expect(text.querySelector("strong, b")).toBeNull();
+    expect(screen.getByTestId("source-group").querySelector("strong, b")).toBeNull();
   });
 });
