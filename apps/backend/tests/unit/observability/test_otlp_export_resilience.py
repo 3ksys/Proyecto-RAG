@@ -11,8 +11,15 @@ qué hace el exporter real cuando no hay nadie del otro lado.
 Dos destinos inalcanzables, porque fallan distinto:
   * un puerto local CERRADO: la conexión se rechaza al instante (UNAVAILABLE) y
     el exporter reintenta con backoff hasta su deadline;
-  * una IP BLACKHOLE (``10.255.255.1``, no ruteable): los paquetes se descartan
-    en silencio y cada intento cuelga hasta el deadline del exporter.
+  * un BLACKHOLE LOCAL: un servidor TCP del propio test que acepta la conexión y
+    nunca responde, así que cada export cuelga hasta el deadline del exporter.
+
+Por qué un blackhole local y no una IP no ruteable (``10.255.255.1``): esa IP
+cuelga solo si la red la descarta en silencio. Un runner que la RECHAZA rápido
+(ruta inexistente, firewall con reject) hace fallar el export al instante, y el
+test de apagado pasaba sin que el deadline acotara nada — verde por la razón
+equivocada (hallazgo RELIABILITY-003 del review). El servidor local cuelga igual
+en cualquier máquina, y el test verifica que el exporter llegó a conectarse.
 
 HALLAZGO ESPERADO, declarado de antemano: estos tests nacen verdes. El SDK no
 conecta al construir el exporter (canal gRPC perezoso), exporta desde el hilo del
@@ -25,6 +32,7 @@ from __future__ import annotations
 
 import socket
 import statistics
+import threading
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -42,7 +50,8 @@ from tests.unit.test_query_router_conversation import (
     _uc_result,
 )
 
-_BLACKHOLE_ENDPOINT = "http://10.255.255.1:4317"
+# Menos que ``max_export_batch_size`` (512): al apagar queda UN lote pendiente, y
+# el apagado lo acota un solo deadline del exporter (spec otel-bootstrap).
 _SPANS_TO_EMIT = 500
 _EMISSION_BUDGET_S = 1.0
 # Deadline del exporter (10 s, ``api/telemetry.py``) + 2 s de margen (spec).
@@ -57,6 +66,59 @@ def _closed_local_endpoint() -> str:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     return f"http://127.0.0.1:{port}"
+
+
+class _SilentTcpServer:
+    """Blackhole local y determinista: acepta conexiones TCP y nunca responde.
+
+    El handshake HTTP/2 del cliente gRPC queda sin respuesta, así que el canal no
+    llega a READY y cada export espera hasta su deadline. Las conexiones aceptadas
+    se retienen abiertas (cerrarlas sería un rechazo, no un silencio).
+    """
+
+    def __init__(self) -> None:
+        self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._listener.bind(("127.0.0.1", 0))
+        self._listener.listen(16)
+        self._listener.settimeout(0.1)
+        self._accepted: list[socket.socket] = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._accept_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def endpoint(self) -> str:
+        return f"http://127.0.0.1:{self._listener.getsockname()[1]}"
+
+    @property
+    def connections_accepted(self) -> int:
+        return len(self._accepted)
+
+    def _accept_forever(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            self._accepted.append(conn)
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2)
+        for conn in self._accepted:
+            conn.close()
+        self._listener.close()
+
+
+@pytest.fixture
+def silent_otlp_server() -> Iterator[_SilentTcpServer]:
+    server = _SilentTcpServer()
+    try:
+        yield server
+    finally:
+        server.close()
 
 
 def _configure_real_pipeline(monkeypatch: pytest.MonkeyPatch, endpoint: str) -> TracerProvider:
@@ -119,17 +181,17 @@ def _emit_spans(count: int) -> float:
     return time.perf_counter() - started
 
 
-@pytest.mark.parametrize(
-    "endpoint_factory",
-    [_closed_local_endpoint, lambda: _BLACKHOLE_ENDPOINT],
-    ids=["closed-port", "blackhole-ip"],
-)
+@pytest.mark.parametrize("unreachable", ["closed-port", "silent-server"])
 @pytest.mark.usefixtures("_isolated_telemetry")
 def test_span_emission_does_not_block_with_unreachable_otlp_endpoint(
-    monkeypatch: pytest.MonkeyPatch, endpoint_factory: Any
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, unreachable: str
 ) -> None:
     """Abrir y cerrar 500 spans toma < 1 s aunque el exporter no tenga a quién hablar."""
-    provider = _configure_real_pipeline(monkeypatch, endpoint_factory())
+    if unreachable == "closed-port":
+        endpoint = _closed_local_endpoint()
+    else:
+        endpoint = request.getfixturevalue("silent_otlp_server").endpoint
+    provider = _configure_real_pipeline(monkeypatch, endpoint)
     try:
         elapsed = _emit_spans(_SPANS_TO_EMIT)
         assert elapsed < _EMISSION_BUDGET_S, (
@@ -142,17 +204,43 @@ def test_span_emission_does_not_block_with_unreachable_otlp_endpoint(
 
 @pytest.mark.usefixtures("_isolated_telemetry")
 def test_provider_shutdown_is_bounded_with_unreachable_otlp_endpoint(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, silent_otlp_server: _SilentTcpServer
 ) -> None:
-    """Con spans pendientes hacia una IP blackhole, ``shutdown()`` retorna en < 12 s."""
-    provider = _configure_real_pipeline(monkeypatch, _BLACKHOLE_ENDPOINT)
+    """Con un lote pendiente hacia un servidor que nunca responde, ``shutdown()`` < 12 s.
+
+    Lo acota el deadline explícito del exporter (10 s): sin él, el env hostil de
+    ``_configure_real_pipeline`` (999 s) dejaría el apagado colgado hasta el join
+    de 30 s del procesador.
+    """
+    provider = _configure_real_pipeline(monkeypatch, silent_otlp_server.endpoint)
     _emit_spans(_SPANS_TO_EMIT)
 
     started = time.perf_counter()
     provider.shutdown()
     elapsed = time.perf_counter() - started
 
+    assert silent_otlp_server.connections_accepted >= 1, (
+        "el exporter nunca llegó al servidor: el export no colgó y el test no midió el deadline"
+    )
     assert elapsed < _SHUTDOWN_BUDGET_S, f"shutdown tardó {elapsed:.1f}s"
+
+
+def test_sdk_caps_the_processor_shutdown_join_at_30_s() -> None:
+    """Pin del peor caso que declara la spec: el SDK fija en 30 s el join del procesador.
+
+    Con varios lotes pendientes el apagado encadena un deadline de 10 s por lote, y
+    lo único que lo corta es ese join. ``BatchSpanProcessor.shutdown()`` no expone el
+    valor, así que no se puede acotar sin tocar un atributo privado; si una
+    actualización del SDK lo cambia, la spec queda mintiendo y este test lo dice.
+    """
+    import inspect
+
+    from opentelemetry.sdk._shared_internal import BatchProcessor
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+    join = inspect.signature(BatchProcessor.shutdown).parameters["timeout_millis"]
+    assert join.default == 30_000
+    assert list(inspect.signature(BatchSpanProcessor.shutdown).parameters) == ["self"]
 
 
 @pytest.mark.usefixtures("_isolated_telemetry")

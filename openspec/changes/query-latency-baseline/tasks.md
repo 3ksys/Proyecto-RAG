@@ -51,7 +51,7 @@ Chain strategy: size-exception
 
 | Unit | Goal | Focused test command | Runtime harness | Rollback boundary |
 |---|---|---|---|---|
-| A | Export OTLP acotado + perfil dev a signoz-dev | `uv run pytest tests/unit/observability/ tests/unit/test_values_dev_observability.py $GUARDS -m "not memory" --no-cov` | Exporter real contra puerto cerrado + IP blackhole | Revertir `telemetry.py` y `values-dev.yaml` |
+| A | Export OTLP acotado + perfil dev a signoz-dev | `uv run pytest tests/unit/observability/ tests/unit/test_values_dev_observability.py $GUARDS -m "not memory" --no-cov` | Exporter real contra puerto cerrado + blackhole local (servidor TCP mudo; era `10.255.255.1`, ver corrección RELIABILITY-003) | Revertir `telemetry.py` y `values-dev.yaml` |
 | C | Nodo `embedder`, fan-out/fan-in, retriever lee el state | `uv run pytest tests/unit/rag/ $GUARDS -m "not memory" --no-cov` | N/A: ports falsos con `asyncio.Event` | Revertir `graph.py`, `state.py`, `retriever.py`, borrar `embedder.py` |
 | D | Spans `rag.embedder`, `rag.semantic_search`, `rag.lexical_search` | `uv run pytest tests/unit/observability/ tests/unit/rag/test_retriever_node.py $GUARDS -m "not memory" --no-cov` | `span_exporter` (SimpleSpanProcessor) | Revertir los `start_as_current_span` nuevos |
 

@@ -163,23 +163,48 @@ resuelve, o IP que descarta paquetes en silencio (blackhole)— MUST NOT:
 - bloquear el camino del request: abrir y cerrar spans MUST ser inmediato, porque el export ocurre
   fuera del hilo del event loop;
 - cambiar la respuesta de `POST /query`: mismo status y mismo body que con OTel apagado;
-- demorar el apagado del proceso más allá del timeout del exporter (10 s) más un margen de 2 s.
+- demorar el apagado del proceso más allá de lo que acota el SDK. Con a lo sumo un lote pendiente
+  (≤ 512 spans, el `max_export_batch_size` del `BatchSpanProcessor`) y ningún export en curso, el
+  apagado MUST terminar dentro del deadline del exporter (10 s) más un margen de 2 s.
+  **Peor caso general: ~30 s.** Varios lotes pendientes, o un export en curso al llegar el apagado,
+  encadenan un deadline de 10 s por export, y lo único que los corta es el join del hilo del
+  procesador, fijo en 30 s (`BatchProcessor.shutdown(timeout_millis=30000)` del SDK 1.42.1). Tras
+  el join el procesador deja de exportar y cierra el canal gRPC, lo que termina el export en curso.
+  No se acota más por código: ni `BatchSpanProcessor.shutdown()` ni `TracerProvider.shutdown()`
+  exponen ese valor, y pasarlo exigiría tocar un atributo privado del procesador. El chart no fija
+  `terminationGracePeriodSeconds`, así que rige el default de Kubernetes, 30 s desde el SIGTERM: si
+  el apagado del servidor más el del provider lo agotan, el kubelet manda SIGKILL y los spans
+  pendientes se pierden, que es la pérdida aceptada abajo. No hace falta un grace period mayor: el
+  provider se apaga en su `atexit`, después de que el servidor dejó de atender, así que ese SIGKILL
+  solo interrumpe el export.
 
 Los spans que no se pudieron exportar MAY perderse; perderlos es el comportamiento aceptado.
 
 #### Scenario: emitir spans con el endpoint inalcanzable no bloquea
 
-- **GIVEN** el pipeline de export que construye `configure_otel` (provider capturado espiando `trace.set_tracer_provider`), apuntando a un puerto local cerrado y, en una segunda parametrización, a una IP blackhole
+- **GIVEN** el pipeline de export que construye `configure_otel` (provider capturado espiando `trace.set_tracer_provider`), apuntando a un puerto local cerrado y, en una segunda parametrización, a un blackhole local: un servidor TCP del test que acepta la conexión y nunca responde
 - **WHEN** se abren y cierran 500 spans
 - **THEN** las 500 aperturas y cierres toman en total menos de 1 s
 - _Verificación pytest:_ `test_span_emission_does_not_block_with_unreachable_otlp_endpoint` — **a crear** (`tests/unit/observability/test_otlp_export_resilience.py`)
 
 #### Scenario: el apagado del provider está acotado con el endpoint inalcanzable
 
-- **GIVEN** el mismo pipeline con spans pendientes de export hacia la IP blackhole
+- **GIVEN** el mismo pipeline con UN lote pendiente (500 spans) hacia el blackhole local, y `OTEL_EXPORTER_OTLP_TIMEOUT=999` en el entorno
 - **WHEN** se llama `provider.shutdown()`
 - **THEN** retorna en menos de 12 s
-- _Verificación pytest:_ `test_provider_shutdown_is_bounded_with_unreachable_otlp_endpoint` — **a crear**
+- **AND** el servidor aceptó al menos una conexión: el export realmente colgó, no falló rápido
+- _Verificación pytest:_ `test_provider_shutdown_is_bounded_with_unreachable_otlp_endpoint`. Rojo por
+  mutación sin el `timeout=` explícito: el apagado tarda 30,0 s, el join del procesador. Antes usaba
+  la IP `10.255.255.1`, que en un runner que la rechaza rápido pasaba sin medir el deadline
+  (hallazgo RELIABILITY-003 del review)
+
+#### Scenario: el peor caso declarado sigue siendo el del SDK
+
+- **GIVEN** el SDK instalado
+- **WHEN** se inspecciona la firma de `BatchProcessor.shutdown` y de `BatchSpanProcessor.shutdown`
+- **THEN** el join por defecto es de 30.000 ms y `BatchSpanProcessor.shutdown()` no acepta un timeout
+- _Verificación pytest:_ `test_sdk_caps_the_processor_shutdown_join_at_30_s` — pin: si una actualización
+  del SDK cambia cualquiera de los dos, el peor caso de este requirement deja de ser cierto
 
 #### Scenario: POST /query responde igual con el endpoint inalcanzable
 
