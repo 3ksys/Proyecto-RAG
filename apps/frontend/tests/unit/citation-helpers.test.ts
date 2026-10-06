@@ -135,7 +135,7 @@ describe("groupSources", () => {
     expect(groups[0].index).toBe(1);
   });
 
-  it("test_groups_only_read_source_url_and_chunk_index", () => {
+  it("test_group_title_is_the_source_url_basename", () => {
     // The title comes from the source_url basename, never from a title/excerpt/page
     // field of the source.
     const sources: QuerySource[] = [
