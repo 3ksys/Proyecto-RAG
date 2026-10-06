@@ -194,6 +194,7 @@ describe("SourceGroupList — fragment text", () => {
     expect(texts.map((t) => t.textContent)).toEqual(["uno", "dos"]);
     for (const text of texts) {
       expect(text).toHaveClass("line-clamp-3");
+      expect(text).toHaveClass("break-words");
     }
   });
 

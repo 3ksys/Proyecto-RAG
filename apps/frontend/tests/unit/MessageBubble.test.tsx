@@ -193,6 +193,8 @@ describe("MessageBubble", () => {
 
     await user.click(pill);
     expect(onOpenSources).toHaveBeenCalledTimes(1);
+    // The pill opens the panel with NO group: passing the click event as one would be a latent bug.
+    expect(onOpenSources).toHaveBeenCalledWith();
   });
 
   // The inline numbered-card list is the DRAWER's content. Figma's "Respondido"
@@ -312,6 +314,8 @@ describe("MessageBubble", () => {
     // Behaviour unchanged: it still opens the drawer.
     await user.click(pill);
     expect(onOpenSources).toHaveBeenCalledTimes(1);
+    // The pill opens the panel with NO group: passing the click event as one would be a latent bug.
+    expect(onOpenSources).toHaveBeenCalledWith();
   });
 });
 
