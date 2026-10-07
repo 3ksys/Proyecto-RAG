@@ -107,7 +107,7 @@ Chain strategy: none
       reportaron (1 failed | 1 passed); M3 → `…_stays_as_plain_text`; M4 → `…_becomes_a_cite [fuente]`; M5 → las tres
       filas de `…_never_resolves`, incluida `(source: )`; M6 → `…_balanced_parentheses_in_the_name`; M7 → las dos filas
       de `…_exact_title_match_beats_an_earlier_substring_match`.
-- [ ] 2.7 Verify, `task ci:validate`, archive. Commits convencionales en español, sin atribución de IA. Push/PR/merge son del usuario.
+- [x] 2.7 Verify, `task ci:validate`, archive. Commits convencionales en español, sin atribución de IA. Push/PR/merge son del usuario.
 
 ## Clúster 3 — Verificación manual post-deploy (dev)
 
