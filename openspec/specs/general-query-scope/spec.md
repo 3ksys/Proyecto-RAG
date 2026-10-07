@@ -6,8 +6,8 @@
 > **Evidencia del hueco:** hoy la cadena de scope es **escalar de punta a punta**.
 > `rbac.py:248-261` es fail-closed **incondicional** sin `project_id`, y su propio comentario
 > (`:259-260`) dice que *"an endpoint with no project in scope belongs on `require_org()`"*.
-> `retriever.py:80-83` pasa `project_id` escalar y su docstring (`:7`) declara el invariante
-> "EXACTLY {org_id, project_id}".
+> `make_retriever` (`retriever.py`) pasaba `project_id` escalar y el docstring de módulo de ese archivo
+> declaraba el invariante "EXACTLY {org_id, project_id}" (ya retirado: hoy es `{org_id, collection_id}`).
 >
 > **Producido al archivar `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07).
 > Copia literal del delta de origen `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/general-query-scope/spec.md`:

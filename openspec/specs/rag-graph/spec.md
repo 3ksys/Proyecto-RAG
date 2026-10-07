@@ -27,6 +27,11 @@
 > **Modificado por `query-latency-baseline`** (carril Chico, archivado el 2026-10-06). **Modifico 3**: `ragstate-typeddict-define-el-contrato-del-grafo` (22 campos: agrega `query_embedding`), `build-graph-compila-un-grafo-invocable` (dos nodos de entrada concurrentes y un join antes del retriever; lista de nodos reconciliada con el codigo), `route-functions-son-puras-y-deterministas` (se retira `route_by_intent`). **Agrego 2**: `embedder-calcula-el-vector-de-la-pregunta`, `query-analyzer-y-embedder-corren-concurrentes`.
 > Delta de origen: `openspec/changes/archive/2026-10-06-query-latency-baseline/specs/rag-graph/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-06-query-latency-baseline/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/query-latency-baseline/archive-report` (Engram).
+>
+> **Modificado por `paralelo-retrieval-y-conteo-fuentes`** (carril Chico, archivado el 2026-10-07). **Modifico 3**: `build-graph-compila-un-grafo-invocable` (nodo compuesto `retrieval` y join `join_analysis_and_retrieval`: 7 nodos; desaparece el escenario superado del retriever que esperaba a los dos nodos de entrada), `route-functions-son-puras-y-deterministas` (el ruteo por intent sale del join), `query-analyzer-y-embedder-corren-concurrentes` (el analyzer corre concurrente con toda la recuperación y la falla de una rama cancela a la hermana; el id se conserva por trazabilidad).
+> Delta de origen: `openspec/changes/archive/2026-10-07-paralelo-retrieval-y-conteo-fuentes/specs/rag-graph/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-07-paralelo-retrieval-y-conteo-fuentes/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/paralelo-retrieval-y-conteo-fuentes/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
 
 | Campo | Valor |
 |-------|-------|
@@ -189,11 +194,18 @@ fuera del caso "antes del reranker".)
   `SearchPort`, `RetrievalPort`, y los opcionales ya existentes (LLM por nodo,
   `source_format_reader`, `aggregate_guard_enabled`).
 - Retornar un grafo compilado LangGraph (`StateGraph(RAGState).compile()`) con exactamente
-  los nodos: `"query_analyzer"`, `"embedder"`, `"retriever"`, `"reranker"`, `"generator"`,
+  los nodos: `"query_analyzer"`, `"retrieval"`, `"join_analysis_and_retrieval"`, `"generator"`,
   `"validator"`, `"aggregate_guard"`, `"aggregate_decline"`.
-- Tener **dos** nodos de entrada, `"query_analyzer"` y `"embedder"`, ambos alcanzados desde `START`.
-- Ejecutar `"retriever"` exactamente una vez por invocación y solo cuando **ambos** nodos de entrada
-  terminaron (join).
+- Tener **dos** nodos de entrada, `"query_analyzer"` y `"retrieval"`, ambos alcanzados desde `START`.
+- `"retrieval"` MUST ejecutar, en este orden y una vez cada uno, el embedder, el retriever y el
+  reranker (`make_embedder`, `make_retriever`, `make_reranker`, sin duplicar su lógica), pasando a
+  cada paso el state con las actualizaciones de los anteriores, y retornar la unión de sus
+  actualizaciones parciales (`query_embedding`, `semantic_hits`, `lexical_hits`,
+  `reranked_chunks`, `confidence`).
+- `"join_analysis_and_retrieval"` MUST correr exactamente una vez por invocación, solo cuando
+  **ambos** nodos de entrada terminaron, y MUST retornar `{}` (no escribe state). El ruteo
+  condicional por intent (`route_after_rerank` y el mapeo del kill switch D6) MUST salir de este
+  nodo.
 - NO importar `ClaudeAdapter`, `OllamaEmbeddingAdapter`, `PgVectorRetrievalAdapter` ni
   ningun modulo de `mobeats_kb.infrastructure`. La verificacion es `uv run lint-imports`.
 - Ser invocable con `await graph.ainvoke(state: RAGState)` (el grafo compilado es async).
@@ -201,6 +213,11 @@ fuera del caso "antes del reranker".)
 La factory de cada nodo MUST seguir el patron `make_<node>(ports...) -> AsyncCallable[RAGState, dict]`:
 captura los ports en clausura y retorna una funcion async que recibe el state y retorna
 un dict con la actualizacion parcial del state.
+
+(Previously, `paralelo-retrieval-y-conteo-fuentes`: los nodos eran `query_analyzer`, `embedder`,
+`retriever`, `reranker`, `generator`, `validator`, `aggregate_guard`, `aggregate_decline`; los nodos
+de entrada eran `query_analyzer` y `embedder`, y el `retriever` hacía join sobre ambos, así que la
+recuperación esperaba al analyzer.)
 
 (Previously: `"query_analyzer"` era el unico entry point y la lista decia "exactamente" cinco nodos
 —`query_analyzer`, `retriever`, `reranker`, `generator`, `validator`— aunque el grafo ya tenia
@@ -213,7 +230,7 @@ escenarios de `ainvoke` usaban `project_id`, campo que ya no existe.)
 - **WHEN** `graph = build_graph(llm=llm_mock, embedding=emb_mock, search=search_mock, retrieval=ret_mock)`
 - **THEN** `graph` no es `None` y tiene atributo `ainvoke` callable
 - **AND** el conjunto de nodos del grafo (sin `__start__`/`__end__`) es exactamente el listado
-- _Verificacion pytest:_ `test_build_graph_returns_compiled_graph` — test EXISTENTE, cuerpo modificado por `query-latency-baseline` (asserta el conjunto de nodos)
+- _Verificacion pytest:_ `test_build_graph_returns_compiled_graph` — test EXISTENTE, **cuerpo modificado** (conjunto de 7 nodos)
 
 #### Scenario: build_graph no importa infrastructure (import-linter gate)
 
@@ -244,13 +261,20 @@ escenarios de `ainvoke` usaban `project_id`, campo que ya no existe.)
 - **AND** NO contiene `"answer"` como clave con valor no-None
 - _Verificacion pytest:_ `test_build_graph_ainvoke_validate_path_returns_is_valid`
 
-#### Scenario: el retriever corre una sola vez y después de los dos nodos de entrada
+#### Scenario: la rama de recuperación embebe, busca y rerankea en orden, una vez cada paso
 
-- **GIVEN** ports falsos que registran el orden de llamadas, con el embedding más lento que el analyzer y, en una segunda parametrización, al revés
+- **GIVEN** ports falsos que registran el orden de llamadas
 - **WHEN** `await graph.ainvoke(state)`
-- **THEN** la búsqueda semántica se llama exactamente una vez
-- **AND** se llama después de que terminaron tanto `generate_tool` del analyzer como `embed`
-- _Verificacion pytest:_ `test_build_graph_retriever_waits_for_both_query_analyzer_and_embedder`
+- **THEN** `embed`, `semantic_search` y `lexical_search` se llaman exactamente una vez, y las búsquedas reciben el vector que devolvió `embed`
+- **AND** el state final trae `reranked_chunks` y `confidence` no `None`
+- _Verificacion pytest:_ `test_build_graph_retrieval_branch_embeds_searches_and_reranks_once`
+
+#### Scenario: el generator corre una sola vez, después del join
+
+- **GIVEN** ports falsos con un `generate` que registra cuántas veces se llama y con qué `reranked_chunks`
+- **WHEN** `await graph.ainvoke(state)` en el path `query`
+- **THEN** `generate` se llama exactamente una vez, con los chunks rerankeados ya presentes
+- _Verificacion pytest:_ `test_build_graph_generator_runs_once_after_the_join`. Con la topología del brief y el join partido en aristas simples (`query_analyzer→join`, `reranker→join`), el join se dispararía en el paso 2 (por el analyzer) y otra vez después del reranker, y el generator correría dos veces, la primera sin chunks (`state.py` de langgraph: una arista simple escribe a `branch:to:<nodo>`, que dispara con cualquier escritor; la lista crea un `NamedBarrierValue`). Con la topología de esta spec, las dos aristas salen del mismo paso y el mutante es equivalente: ver tasks, mutación
 
 ---
 
@@ -263,8 +287,10 @@ Las funciones de ruteo `route_after_rerank(state: RAGState) -> str` y
   ruteo MUST ser expresable como funcion pura del estado ya registrado.
 - Ser importables desde `mobeats_kb.rag.graph`.
 
-`route_by_intent` MUST NOT existir: la arista hacia el `retriever` es incondicional (un join desde
-los dos nodos de entrada), y el ruteo por intent ocurre recien despues del reranker.
+`route_by_intent` MUST NOT existir: no hay arista condicional antes de la recuperación. El ruteo por
+intent ocurre recien en el nodo `join_analysis_and_retrieval`, cuando el `intent` del analyzer y los
+`reranked_chunks` de la rama `retrieval` ya están en el state. El nombre `route_after_rerank` se
+conserva: sigue decidiendo después del rerank.
 
 La tabularidad de la fuente solo se conoce DESPUES de un lookup async de source-format, que
 una funcion de ruteo pura no puede ejecutar. El mecanismo se divide por lo tanto en DOS
@@ -292,6 +318,10 @@ Eso es imposible para una funcion pura dado un lookup async, y no coincidia con 
 implementacion entregada. El error de redaccion fue introducido por el orquestador en su
 propio pase de reconciliacion post-apply, no por `sdd-apply`; se preserva esta nota porque
 documenta que el codigo tenia razon y el papel estaba mal.
+
+(Previously, `paralelo-retrieval-y-conteo-fuentes`: "la arista hacia el `retriever` es
+incondicional (un join desde los dos nodos de entrada), y el ruteo por intent ocurre recien despues
+del reranker"; la arista condicional salía del nodo `reranker`.)
 
 (Previously, `query-latency-baseline`: existia `route_by_intent`, que MUST retornar `"retriever"`
 para cualquier intent, cableada como arista condicional `query_analyzer → retriever`; la cubrian
@@ -737,27 +767,49 @@ cuando el embedding fallaba dentro del retriever. MUST NOT importar `mobeats_kb.
 
 ### Requirement: query-analyzer-y-embedder-corren-concurrentes
 
-Dentro de una invocacion del grafo, `query_analyzer` y `embedder` MUST estar en curso al mismo
-tiempo: ninguno espera a que el otro termine para empezar. Lo que recibe el usuario —el resultado
-de `QueryKnowledgeUseCase.execute`, claves y valores, para los paths `query`, `validate` y
-`aggregate`— MUST ser identico al del grafo secuencial anterior con los mismos ports. El state final
-del grafo NO es identico: ademas carga `query_embedding`, que el use case MUST NOT devolver
-(`test_query_use_case_result_never_carries_the_query_embedding`). Si cualquiera de los dos falla, la invocacion MUST
-fallar con **la misma clase de excepcion** que ese nodo lanzo.
+Dentro de una invocacion del grafo, `query_analyzer` y la rama `retrieval` completa (embedding,
+búsqueda semántica, búsqueda léxica y rerank) MUST estar en curso al mismo tiempo: la recuperación
+MUST poder empezar y terminar antes de que el analyzer termine, y ninguna de las dos ramas espera a
+la otra para empezar. Lo que recibe el usuario —el resultado de `QueryKnowledgeUseCase.execute`,
+claves y valores, para los paths `query`, `validate` y `aggregate`— MUST ser identico al del grafo
+anterior con los mismos ports. El use case MUST NOT devolver `query_embedding`
+(`test_query_use_case_result_never_carries_the_query_embedding`). Si cualquiera de las dos ramas
+falla, la invocacion MUST fallar con **la misma clase de excepcion** que esa rama lanzo (así
+`LLMError` y `EmbeddingAdapterError` siguen llegando a `_service_unavailable_handler` →
+mismo HTTP), y la rama hermana MUST cancelarse en vez de seguir corriendo.
+
+(Previously, `paralelo-retrieval-y-conteo-fuentes`: solo el `embedder` corría concurrente con el
+analyzer; el `retriever` hacía join sobre ambos y esperaba al analyzer. Lo verificaba
+`test_build_graph_retriever_waits_for_both_query_analyzer_and_embedder`, que se borra: afirma
+justo el comportamiento que este cambio elimina.)
 
 #### Scenario: los dos nodos de entrada estan en curso a la vez
 
 - **GIVEN** un `LLMPort` falso cuyo `generate_tool` espera un `asyncio.Event` que solo el `embed` falso setea, y un `embed` falso que espera otro evento que solo `generate_tool` setea
 - **WHEN** `await asyncio.wait_for(graph.ainvoke(state), timeout=2)`
 - **THEN** la invocacion termina sin `TimeoutError` (en serie seria un deadlock)
-- _Verificacion pytest:_ `test_build_graph_runs_query_analyzer_and_embedder_concurrently`
+- _Verificacion pytest:_ `test_build_graph_runs_query_analyzer_and_embedder_concurrently` — test EXISTENTE, sin cambios
+
+#### Scenario: la recuperación completa corre mientras el analyzer sigue en curso
+
+- **GIVEN** un `generate_tool` falso que espera un `asyncio.Event` que solo setean, juntos, el `semantic_search` y el `lexical_search` falsos al ser llamados
+- **WHEN** `await asyncio.wait_for(graph.ainvoke(state), timeout=2)`
+- **THEN** la invocacion termina sin `TimeoutError` y con la respuesta normal del path `query`
+- _Verificacion pytest:_ `test_build_graph_retrieval_runs_while_the_analyzer_is_in_flight`. Con la topología del brief (embedder→retriever→reranker como nodos separados) es un deadlock: es el RED
 
 #### Scenario: una falla en una rama se propaga con su clase
 
 - **GIVEN** el `embed` falso lanza una excepcion de clase local del test y, en otra parametrización, `generate_tool` lanza `LLMUnavailableError`
 - **WHEN** `await graph.ainvoke(state)`
 - **THEN** se propaga esa misma clase de excepcion
-- _Verificacion pytest:_ `test_build_graph_propagates_the_failing_branch_error`
+- _Verificacion pytest:_ `test_build_graph_propagates_the_failing_branch_error` — test EXISTENTE, sin cambios
+
+#### Scenario: la falla de una rama cancela a la hermana
+
+- **GIVEN** una rama que falla y la otra bloqueada en un `asyncio.Event` que nunca se setea y que registra si recibió `CancelledError` (dos parametrizaciones: falla el `embed` / falla `generate_tool`)
+- **WHEN** `await asyncio.wait_for(graph.ainvoke(state), timeout=2)`
+- **THEN** se propaga la excepción de la rama que falló, sin `TimeoutError`, y la rama bloqueada registró `CancelledError`
+- _Verificacion pytest:_ `test_build_graph_cancels_the_sibling_branch_when_one_fails`
 
 #### Scenario: las respuestas no cambian
 
@@ -789,6 +841,10 @@ fallar con **la misma clase de excepcion** que ese nodo lanzo.
 >    condicional se retiraron. `query_analyzer` y `embedder` arrancan desde `START` y el
 >    `retriever` hace join sobre ambos (`query-analyzer-y-embedder-corren-concurrentes`); el ruteo
 >    real sigue siendo `route_after_rerank`.
+>    **Superado a su vez por `paralelo-retrieval-y-conteo-fuentes` (2026-10-07):** embedder,
+>    retriever y reranker corren en serie dentro del nodo compuesto `retrieval`, que arranca
+>    desde `START` junto al `query_analyzer`; el join sobre ambos es
+>    `join_analysis_and_retrieval`, y de él sale `route_after_rerank`.
 >
 > 3. **`confidence` en el generator**: el proposal (§4) menciona que el generator computa
 >    `confidence`. El design (§5) es mas preciso: "confidence ya computado por el reranker

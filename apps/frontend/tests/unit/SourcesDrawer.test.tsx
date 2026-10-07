@@ -32,6 +32,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, cleanup, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { MessageBubble } from "@/components/molecules/MessageBubble";
 import { SourcesDrawer } from "@/components/organisms/SourcesDrawer";
 import type { QuerySource } from "@/types/api";
 
@@ -174,5 +175,48 @@ describe("SourcesDrawer — pure, controlled organism", () => {
     await user.click(screen.getByRole("button", { name: /close/i }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(trigger).toHaveFocus();
+  });
+});
+
+/**
+ * paralelo-retrieval-y-conteo-fuentes — the `Harness` above builds its own trigger
+ * from `sources.length`, so it never exercised the real pill. This wires the REAL
+ * `MessageBubble` pill to the drawer, with several fragments per document.
+ */
+function BubbleWithDrawer({ sources }: { sources: QuerySource[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <MessageBubble
+        answer="Answer."
+        sources={sources}
+        confidence={0.8}
+        onOpenSources={() => setOpen(true)}
+      />
+      <SourcesDrawer sources={sources} open={open} onOpenChange={setOpen} />
+    </>
+  );
+}
+
+describe("SourcesDrawer — opened from the real MessageBubble pill", () => {
+  it("test_pill_and_drawer_agree_on_document_count_with_several_fragments_per_document", async () => {
+    const user = userEvent.setup();
+    const sources: QuerySource[] = [
+      { source_url: "s3://bucket/a.pdf", chunk_index: 0 },
+      { source_url: "s3://bucket/a.pdf", chunk_index: 1 },
+      { source_url: "s3://bucket/a.pdf", chunk_index: 2 },
+      { source_url: "s3://bucket/b.pdf", chunk_index: 0 },
+      { source_url: "s3://bucket/b.pdf", chunk_index: 1 },
+      { source_url: "s3://bucket/b.pdf", chunk_index: 2 },
+      { source_url: "s3://bucket/c.pdf", chunk_index: 0 },
+    ];
+    render(<BubbleWithDrawer sources={sources} />);
+
+    await user.click(screen.getByRole("button", { name: /^Fundamentado en 3 fuentes$/ }));
+    const dialog = await screen.findByRole("dialog");
+
+    expect(within(dialog).getAllByTestId("source-group")).toHaveLength(3);
+    expect(within(dialog).getAllByText("3 fragmentos")).toHaveLength(2);
+    expect(within(dialog).getAllByText("1 fragmento")).toHaveLength(1);
   });
 });

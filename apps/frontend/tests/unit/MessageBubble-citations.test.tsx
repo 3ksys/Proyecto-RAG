@@ -5,7 +5,8 @@
  * Spec:
  *   - Answer body rendered via renderAnswerWithCitations: [n] markers become
  *     clickable <sup> chips (teal) INSTEAD of raw "[source: X]" text
- *   - "Fundamentado en N fuentes" pill shown ABOVE answer when sources.length > 0
+ *   - "Fundamentado en N fuentes" pill shown ABOVE answer when sources.length > 0;
+ *     N counts documents (groupSources), not fragments — see the last describe
  *   - Pill hidden when sources.length === 0
  *   - "Sin contexto de fuentes" notice still shown when confidence===0 && no sources
  *   - Existing source-group cards below answer still work (SourceGroupList)
@@ -177,5 +178,63 @@ describe("MessageBubble — citations [n] + pill (T3-04)", () => {
 
     // (e) raw "**" NOT in DOM
     expect(container.textContent).not.toContain("**");
+  });
+});
+
+/**
+ * paralelo-retrieval-y-conteo-fuentes — chat-query §el-pill-de-fuentes-cuenta-documentos.
+ *
+ * The fixtures above carry ONE fragment per document, so counting fragments or
+ * documents gives the same N and they cannot tell the two apart. These do: several
+ * fragments per `source_url`, which is what a real answer looks like.
+ */
+function fragmentsPerDocument(counts: Record<string, number>): QuerySource[] {
+  return Object.entries(counts).flatMap(([url, n]) =>
+    Array.from({ length: n }, (_, i) => ({ source_url: url, chunk_index: i }))
+  );
+}
+
+describe("MessageBubble — the pill counts documents, not fragments", () => {
+  it("test_pill_counts_documents_not_fragments", () => {
+    const sources = fragmentsPerDocument({
+      "s3://b/a.pdf": 3,
+      "s3://b/b.pdf": 3,
+      "s3://b/c.pdf": 3,
+      "s3://b/d.pdf": 1,
+    });
+    expect(sources).toHaveLength(10);
+
+    render(<MessageBubble answer="Answer." sources={sources} confidence={0.8} />);
+
+    const pill = screen.getByTestId("fuentes-pill");
+    expect(pill).toHaveTextContent("Fundamentado en 4 fuentes");
+    expect(pill.textContent).not.toContain("10");
+  });
+
+  it("test_pill_singular_when_all_fragments_come_from_one_document", () => {
+    const sources = fragmentsPerDocument({ "s3://b/only.pdf": 3 });
+
+    render(<MessageBubble answer="Answer." sources={sources} confidence={0.8} />);
+
+    // Exact text: the regex of test_pill_singular_one_fuente also matches "1 fuentes".
+    expect(screen.getByTestId("fuentes-pill").textContent).toBe("Fundamentado en 1 fuente");
+  });
+
+  it("test_pill_count_matches_the_rendered_source_groups", () => {
+    const sources = fragmentsPerDocument({
+      "s3://b/a.pdf": 2,
+      "s3://b/b.pdf": 1,
+      "s3://b/c.pdf": 2,
+      "s3://b/d.pdf": 2,
+    });
+
+    render(<MessageBubble answer="Answer." sources={sources} confidence={0.8} />);
+
+    const match = screen
+      .getByTestId("fuentes-pill")
+      .textContent?.match(/^Fundamentado en (\d+) fuentes?$/);
+    expect(match).not.toBeNull();
+    expect(screen.getAllByTestId("source-group")).toHaveLength(Number(match![1]));
+    expect(Number(match![1])).toBe(4);
   });
 });

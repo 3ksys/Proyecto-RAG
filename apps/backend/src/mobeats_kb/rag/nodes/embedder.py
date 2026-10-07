@@ -4,9 +4,9 @@ Factory: make_embedder(embedding: EmbeddingPort) -> async node callable.
 
 WHY THIS IS ITS OWN NODE. The retriever used to embed the question itself, so the
 embedding call ran AFTER the query_analyzer's LLM call, in series, although the
-retriever reads nothing the analyzer produces. As a separate entry node it runs
-concurrently with the analyzer (both start from START) and the retriever joins on
-both (rag-graph §query-analyzer-y-embedder-corren-concurrentes).
+retriever reads nothing the analyzer produces. It is now the first step of the
+composite ``retrieval`` node (rag/nodes/retrieval.py), which runs concurrently with
+the analyzer from START (rag-graph §query-analyzer-y-embedder-corren-concurrentes).
 
 Fail-closed: embedding errors are NOT caught here — the same degradation as when
 the embedding failed inside the retriever.

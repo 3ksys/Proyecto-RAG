@@ -2,7 +2,8 @@
  * MessageBubble.tsx — Pure molecule component.
  *
  * Renders the full query response:
- *   - "Fundamentado en N fuentes" pill ABOVE answer when sources.length > 0
+ *   - "Fundamentado en N fuentes" pill ABOVE answer when sources.length > 0; N is the
+ *     number of DOCUMENTS (groupSources), not of fragments
  *   - answer: rendered as MARKDOWN (react-markdown + remark-gfm) with inline
  *     [source: X] / [source_url: X] markers replaced by round Secondary [n] chips
  *     (raw "[source: X]" never shown, raw "**" / "##" never shown). The chip is NEVER
@@ -48,7 +49,7 @@ import ReactMarkdown from "react-markdown";
 import type { Components, ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ChevronRight, TextSearch } from "lucide-react";
-import { renderAnswerWithCitations } from "@/lib/citations";
+import { groupSources, renderAnswerWithCitations } from "@/lib/citations";
 import type { AnswerSegment } from "@/lib/citations";
 import { ConfidenceBadge } from "@/components/atoms/ConfidenceBadge";
 import { UsageBadge } from "@/components/atoms/UsageBadge";
@@ -291,11 +292,15 @@ export function MessageBubble({
   const noContext = confidence === 0 && sources.length === 0 && answer !== null;
   const hasSources = sources.length > 0;
 
-  // Pill label: "Fundamentado en N fuentes" / "Fundamentado en 1 fuente"
+  // Pill label: "Fundamentado en N fuentes" / "Fundamentado en 1 fuente".
+  // N counts DOCUMENTS, with the same grouping the sources panel numbers
+  // (chat-query §el-pill-de-fuentes-cuenta-documentos): `sources` holds one entry
+  // per FRAGMENT, so `sources.length` said "10 fuentes" over a panel showing 4.
+  const documentCount = groupSources(sources).length;
   const pilLabel =
-    sources.length === 1
+    documentCount === 1
       ? "Fundamentado en 1 fuente"
-      : `Fundamentado en ${sources.length} fuentes`;
+      : `Fundamentado en ${documentCount} fuentes`;
 
   // react-markdown components — inject citation chips into text nodes.
   //
