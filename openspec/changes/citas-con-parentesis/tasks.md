@@ -81,13 +81,13 @@ Chain strategy: none
 
 ## Clúster 2 — Gates, suite, review, mutación  *(último, contra el código que se embarca)* [docker]
 
-- [ ] 2.1 `docker version`; `KB_REQUIRE_INTEGRATION=1`. Backend, verbatim de `.gitlab/ci/lint.yml`: `uv run ruff check .`,
+- [x] 2.1 `docker version`; `KB_REQUIRE_INTEGRATION=1`. Backend, verbatim de `.gitlab/ci/lint.yml`: `uv run ruff check .`,
       `uv run ruff format --check .`, `uv run mypy src`, `uv run lint-imports`.
-- [ ] 2.2 Frontend, verbatim de `.gitlab/ci/lint.yml`/`test.yml`: `npm run lint`, `npm run typecheck`, `npm run typecheck:e2e`;
+- [x] 2.2 Frontend, verbatim de `.gitlab/ci/lint.yml`/`test.yml`: `npm run lint`, `npm run typecheck`, `npm run typecheck:e2e`;
       `$FE_GUARDS` dirigidos.
-- [ ] 2.3 **Suite backend UNA vez**, `--no-cov`, `-m "not memory"`, partida por lista ordenada de archivos, con
+- [x] 2.3 **Suite backend UNA vez**, `--no-cov`, `-m "not memory"`, partida por lista ordenada de archivos, con
       `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py` y `test_json_time_ceiling.py` aparte; sin pipear.
-- [ ] 2.4 **Suite frontend UNA vez**, `npm run test:coverage` en background desde cwd `C:/…`, **nunca en paralelo con 2.3**.
+- [x] 2.4 **Suite frontend UNA vez**, `npm run test:coverage` en background desde cwd `C:/…`, **nunca en paralelo con 2.3**.
       Contar archivos que reportaron aserciones contra el total, no solo el exit code.
 - [ ] 2.5 Review (orquestador): 1 lente `review-reliability` **antes** de mutar.
 - [ ] 2.6 Mutación (orquestador). Backup re-tomado antes de cada ronda, hash antes y después, revertir con `cp`:
