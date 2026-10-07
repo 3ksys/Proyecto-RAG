@@ -299,6 +299,7 @@ async def test_retriever_publishes_the_collection_scope_size(
 
 _SEARCH_SPANS = ("rag.semantic_search", "rag.lexical_search")
 _SEARCH_DELAY_S = 0.05
+_FAKE_TOOK_MS = 7
 
 
 def _slow_search_ports(
@@ -306,6 +307,8 @@ def _slow_search_ports(
 ) -> tuple[MagicMock, MagicMock, MagicMock]:
     """Search ports that take 50 ms each, so a concurrent pair overlaps measurably."""
     import asyncio
+
+    from opentelemetry import trace
 
     embedding, retrieval, search = _make_retriever_ports()
 
@@ -317,6 +320,9 @@ def _slow_search_ports(
         await asyncio.sleep(_SEARCH_DELAY_S)
         if lexical_error is not None:
             raise lexical_error
+        # Mirrors OpenSearchAdapter.lexical_search: an int took on the CURRENT
+        # span (rag.lexical_search), written only on success.
+        trace.get_current_span().set_attribute("opensearch.took_ms", _FAKE_TOOK_MS)
         return [{"id": "lex-1", "text": "t", "source_url": "", "chunk_index": 0}]
 
     retrieval.semantic_search = AsyncMock(side_effect=_semantic)
@@ -449,6 +455,12 @@ async def test_no_pipeline_span_carries_the_question_or_a_collection_id(
 
     spans = [s for s in span_exporter.get_finished_spans() if s.name.startswith("rag.")]
     assert _PIPELINE_SPANS <= {s.name for s in spans}
+    # The scenario's GIVEN: the lexical adapter DID write opensearch.took_ms, so the
+    # leak scan below covers that attribute instead of passing over its absence.
+    lexical = next(s for s in spans if s.name == "rag.lexical_search")
+    assert (lexical.attributes or {}).get("opensearch.took_ms") == _FAKE_TOOK_MS, (
+        f"rag.lexical_search MUST carry opensearch.took_ms; got {dict(lexical.attributes or {})}"
+    )
     for span in spans:
         rendered = repr(dict(span.attributes or {})) + repr(
             [dict(event.attributes or {}) for event in span.events]
