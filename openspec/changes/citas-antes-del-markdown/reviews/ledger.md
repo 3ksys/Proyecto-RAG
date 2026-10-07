@@ -24,8 +24,10 @@
      paso de la tabla lateral en `apps/frontend/components/molecules/MessageBubble.tsx`.
   2. `9f2faa23` — el parámetro `verbatim` de `splitCitationTokens` y la detección de `code` en
      `injectCitations`.
-- Validador acotado del fix-delta: **PENDIENTE**. Lo corre el orquestador; este archivo no afirma que
-  haya corrido.
+- Validador acotado del fix-delta: **corrió** — veredicto **approve**, **0 filas SCOPED**, una pasada,
+  Opus, effort `high`, sobre el delta `bc889a5d..455f9f7c`. El orquestador además corroboró el fix
+  ejecutando `mdast-util-from-markdown`: con el token no resuelto, `**firmado ⸀u0⸁**` → `strong` y
+  `_importante_⸀u0⸁x` → `emphasis`, igual que en `dev`.
 
 ## Hallazgos
 
@@ -36,7 +38,24 @@
 
 ## Mutación
 
-Pendiente (tarea 3.2), contra el código que se embarca. Se agregan **M8** (borrar los marcadores no
-resueltos antes del markdown → MUST morir el test de énfasis) y **M9** (el token no resuelto en código
-se renderiza como nada → MUST morir el test de código), con el detalle en `tasks.md` 3.2.
+Tarea 3.2, contra el código que se embarca (`citations.ts` sha256 `f73279773785…`, `MessageBubble.tsx`
+`03a5793bf46e…`). Por mutante: backup con `cp` inmediatamente antes, edición con conteo de match = 1 y
+sha distinto verificado, los 8 archivos de citas (`$CITES` + `citation-helpers.test.ts`) desde cwd `C:\`,
+**8/8 archivos reportados** en todos, revertido con `cp` y sha verificado. Línea base: 179 passed, rc=0.
+Todas las muertes son por aserción dentro del test (rc=1), ninguna por colección.
+
+| id | mutación | muere (test) | rc | resultado |
+|---|---|---|---|---|
+| M1 | react-markdown recibe `answer` crudo | `…_bold_numbered_list` (2 filas) y 30 más | 1 | killed |
+| M2 | token resuelto → texto, sin chip | `…_in_every_markdown_context` (8 filas) y 21 más | 1 | killed |
+| M3 | paréntesis no resuelto se descarta | `…_keep_their_rule_before_markdown`, `test_unresolved_parenthesized_marker_stays_as_plain_text` | 1 | killed |
+| M4 | chip `n + 1` | `…_bold_numbered_list` (2), `…_opens_the_right_group` y 24 más | 1 | killed |
+| M5 | delimitadores U+E000/U+E001 | `…_real_emphasis_next_to_a_citation_still_renders_as_markdown`, `…_next_to_an_unresolved_marker_…` (itálica) | 1 | killed |
+| M6 | se acepta cualquier `n` | `…_renders_as_text` (token ajeno, token cero) | 1 | killed |
+| M7 | `pre` sin inyectar | `…_in_every_markdown_context` (bloque de código), `…_inside_code_renders_verbatim` (cercado, indentado) | 1 | killed |
+| M8 | no resuelto → `""` antes del markdown | `…_next_to_an_unresolved_marker_still_renders_as_markdown` (negrita, itálica) y las 3 de código | 1 | killed |
+| M9 | `verbatim` ignorado | `…_inside_code_renders_verbatim` (3 filas) | 1 | killed |
+| M10 | `injectCitations` no detecta `code` (`inCode` fijo) | `…_inside_code_renders_verbatim` (3 filas) | 1 | killed |
+
+10/10 muertos, 0 sobrevivientes, 0 equivalentes.
 Evidencia por unidad de trabajo: Engram `sdd/citas-antes-del-markdown/apply-progress`.

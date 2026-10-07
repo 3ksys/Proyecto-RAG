@@ -112,8 +112,8 @@ Chain strategy: none
 
 ## Clúster 3 — Orquestador (después de apply)
 
-- [ ] 3.1 Review: 1 lente `review-reliability`. Si hay corrección, exactamente un validador acotado del delta.
-- [ ] 3.2 Mutación (backup re-tomado antes de cada ronda, hash antes y después, revertir con `cp`):
+- [x] 3.1 Review: 1 lente `review-reliability`. Si hay corrección, exactamente un validador acotado del delta.
+- [x] 3.2 Mutación (backup re-tomado antes de cada ronda, hash antes y después, revertir con `cp`):
       - M1: tokenizar DESPUÉS del markdown (react-markdown recibe `answer` crudo) → MUST morir
         `…_become_chips_in_a_bold_numbered_list` en las dos filas.
       - M2: quitar el mapeo token → chip en `injectCitations` → MUST morir `…_in_every_markdown_context`.
