@@ -12,7 +12,7 @@
  *   - Existing source-group cards below answer still work (SourceGroupList)
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { MessageBubble } from "@/components/molecules/MessageBubble";
 import type { QuerySource } from "@/types/api";
@@ -51,6 +51,21 @@ describe("MessageBubble — citations [n] + pill (T3-04)", () => {
     );
     expect(screen.getByTestId("cite-chip-1")).toHaveTextContent("1");
     expect(screen.getByTestId("cite-chip-2")).toHaveTextContent("2");
+  });
+
+  // citas-con-parentesis: an answer persisted before the generator named the
+  // bracket marker carries "(source: X)"; reopening it must show the chip.
+  it("test_persisted_answer_with_parenthesized_source_renders_a_chip", () => {
+    const { container } = render(
+      <MessageBubble
+        answer="Primero, instalá la app (source: a.pdf)."
+        sources={[{ source_url: "a.pdf", chunk_index: 0 }]}
+        confidence={0.8}
+        onOpenSources={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId("cite-chip-1")).toBeInTheDocument();
+    expect(container.textContent).not.toContain("(source:");
   });
 
   // T3-04-c: "Fundamentado en N fuentes" pill shown when sources.length > 0
