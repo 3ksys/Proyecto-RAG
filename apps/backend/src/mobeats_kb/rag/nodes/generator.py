@@ -11,6 +11,11 @@ they propagate to the caller (LangGraph error handler or the router).
 Grounding contract (PRD §5.3): the system prompt forces the LLM to answer
 ONLY from the provided chunks and cite sources. If no context is available,
 the LLM must explicitly declare so — it MUST NOT invent information.
+
+Citation marker: the prompt names the EXACT marker the chat renders as a chip,
+``[source: <source_url>]`` (``CITATION_MARKER``), and every context chunk is
+labelled with that same marker so the model copies the form it sees. A
+parenthesized marker reaches the reader as raw text.
 """
 
 from __future__ import annotations
@@ -26,9 +31,14 @@ from mobeats_kb.rag.state import RAGState
 
 _TRACER_NAME = __name__
 
+# The marker the frontend parser (lib/citations.ts) turns into a citation chip.
+CITATION_MARKER = "[source: {source_url}]"
+
 _GROUNDING_SYSTEM_PROMPT = (
     "Responde SOLO con informacion de los fragmentos provistos. "
-    "Cita la fuente (source_url) de cada afirmacion. "
+    "Cita cada afirmacion inmediatamente despues de ella con el marcador exacto "
+    "[source: <source_url>], usando el source_url literal que aparece en el rotulo "
+    "del fragmento; no uses otro formato de cita. "
     "Si los fragmentos no contienen la respuesta, di explicitamente que no hay "
     "informacion suficiente en la base de conocimiento. "
     "NUNCA inventes."
@@ -79,7 +89,8 @@ def make_generator(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any
 
             # Build a numbered, attributed context block for the LLM.
             context_parts = [
-                f"[{i}] (fuente: {c.source_url})\n{c.text}" for i, c in enumerate(chunks, start=1)
+                f"[{i}] {CITATION_MARKER.format(source_url=c.source_url)}\n{c.text}"
+                for i, c in enumerate(chunks, start=1)
             ]
             question = state["question"]
             if context_parts:
