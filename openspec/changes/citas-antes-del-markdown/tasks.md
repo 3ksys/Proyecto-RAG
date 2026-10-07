@@ -59,42 +59,42 @@ Chain strategy: none
 ## Clúster 1 — Apply  *(un batch, 4 unidades)*
 
 **Unidad A — tokenizar antes del markdown**
-- [ ] 1.1 RED `MessageBubble-citations-before-markdown.test.tsx`:
+- [x] 1.1 RED `MessageBubble-citations-before-markdown.test.tsx`:
       `test_drive_filenames_with_underscore_pairs_become_chips_in_a_bold_numbered_list` (`it.each` corchetes /
       paréntesis): chips 1 y 2 en cada `li`, `strong` intacto, sin `[source:`/`(source:`, sin `em`, sin `Tekiio`.
       MUST fallar por aserción contra el código actual.
-- [ ] 1.2 GREEN `lib/citations.ts`: `tokenizeCitations(answer, sources)` (segmentos → texto con token
+- [x] 1.2 GREEN `lib/citations.ts`: `tokenizeCitations(answer, sources)` (segmentos → texto con token
       `U+2E00 n U+2E01`; los `text` byte a byte) y `splitCitationTokens(text, groupCount)`.
       `MessageBubble.tsx`: react-markdown recibe el texto tokenizado; `injectCitations` reemplaza tokens.
       Se conserva el atajo de un solo texto sin tokens.
       *Commit*: `fix(chat): las citas se resuelven antes de interpretar el markdown`
 
 **Unidad B — el token en cualquier elemento**
-- [ ] 1.3 RED `test_citation_token_becomes_a_chip_in_every_markdown_context` (`it.each`: título, celda, texto
+- [x] 1.3 RED `test_citation_token_becomes_a_chip_in_every_markdown_context` (`it.each`: título, celda, texto
       de enlace, negrita, itálica, cita `>`, código en línea, bloque de código). RED esperado en el bloque de
       código (`pre` no inyecta).
-- [ ] 1.4 GREEN: `pre` pasa a `cite(...)`. *Commit*: `fix(chat): un token de cita en un bloque de código es chip`
+- [x] 1.4 GREEN: `pre` pasa a `cite(...)`. *Commit*: `fix(chat): un token de cita en un bloque de código es chip`
 
 **Unidad C — robustez y reglas previas**
-- [ ] 1.5 `test_real_emphasis_next_to_a_citation_still_renders_as_markdown`,
+- [x] 1.5 `test_real_emphasis_next_to_a_citation_still_renders_as_markdown`,
       `test_stray_delimiter_or_foreign_token_renders_as_text` (`it.each`),
       `test_unresolved_markers_keep_their_rule_before_markdown`. RED esperado en el token ajeno (fuera de rango).
-- [ ] 1.6 GREEN: un token cuyo `n` no está en `1..grupos` queda como texto.
+- [x] 1.6 GREEN: un token cuyo `n` no está en `1..grupos` queda como texto.
       *Commit*: `fix(chat): un token de cita ajeno queda como texto`
 
 **Unidad D — persistido y prosa**
-- [ ] 1.7 `ChatPanel.test.tsx`: `test_persisted_turn_with_drive_filenames_opens_the_right_group`.
-- [ ] 1.8 Docstrings de `MessageBubble.tsx` y `lib/citations.ts`; grepear, **sin `head`**, cada test nombrado en
+- [x] 1.7 `ChatPanel.test.tsx`: `test_persisted_turn_with_drive_filenames_opens_the_right_group`.
+- [x] 1.8 Docstrings de `MessageBubble.tsx` y `lib/citations.ts`; grepear, **sin `head`**, cada test nombrado en
       el delta contra el código (patrón con `it`, `it.each`, `test`, `test.each`).
 
 ## Clúster 2 — Gates y suite
 
-- [ ] 2.1 Frontend, verbatim de `.gitlab/ci/`: `npm run lint`, `npm run typecheck`, `npm run typecheck:e2e`;
+- [x] 2.1 Frontend, verbatim de `.gitlab/ci/`: `npm run lint`, `npm run typecheck`, `npm run typecheck:e2e`;
       `$CITES` + `$FE_GUARDS` dirigidos.
-- [ ] 2.2 **Suite frontend UNA vez**, `npm run test:coverage` en background desde cwd `C:/…`. Contar archivos que
+- [x] 2.2 **Suite frontend UNA vez**, `npm run test:coverage` en background desde cwd `C:/…`. Contar archivos que
       reportaron contra los archivos en disco, no solo el exit code.
-- [ ] 2.3 Backend sin tocar: `git diff --stat dev..HEAD -- apps/backend` vacío → sin suite backend.
-- [ ] 2.4 `task ci:validate`.
+- [x] 2.3 Backend sin tocar: `git diff --stat dev..HEAD -- apps/backend` vacío → sin suite backend.
+- [x] 2.4 `task ci:validate`.
 
 ## Clúster 3 — Orquestador (después de apply)
 
