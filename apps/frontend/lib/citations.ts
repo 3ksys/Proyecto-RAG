@@ -205,10 +205,10 @@ export function renderAnswerWithCitations(
  * with punctuation (`[` / `]`) too. A Private Use character is NOT punctuation: it
  * turned `_importante_` glued to a citation into plain text.
  */
-export const CITATION_TOKEN_OPEN = "⸀";
-export const CITATION_TOKEN_CLOSE = "⸁";
+export const CITATION_TOKEN_OPEN = "\u2E00";
+export const CITATION_TOKEN_CLOSE = "\u2E01";
 
-const CITATION_TOKEN_REGEX = /⸀(\d+)⸁/g;
+const CITATION_TOKEN_REGEX = /\u2E00(\d+)\u2E01/g;
 
 /**
  * tokenizeCitations(answer, sources) — the RAW answer, ready for react-markdown.
@@ -230,20 +230,24 @@ export function tokenizeCitations(answer: string, sources: QuerySource[]): strin
 }
 
 /**
- * splitCitationTokens(text) — the inverse step, applied to each text node that
- * react-markdown renders: tokens become `cite` segments, everything else `text`.
- * A stray delimiter without its pair is plain text.
+ * splitCitationTokens(text, groupCount) — the inverse step, applied to each text
+ * node that react-markdown renders: tokens become `cite` segments, everything else
+ * `text`. A stray delimiter without its pair, or a token whose `n` is not a group of
+ * this answer (1..groupCount) — e.g. one the answer already carried — stays text.
  */
-export function splitCitationTokens(text: string): AnswerSegment[] {
+export function splitCitationTokens(text: string, groupCount: number): AnswerSegment[] {
   const segments: AnswerSegment[] = [];
   let lastIndex = 0;
   CITATION_TOKEN_REGEX.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = CITATION_TOKEN_REGEX.exec(text)) !== null) {
+    const n = Number(match[1]);
+    // Not one of ours: leave it in the running text, untouched.
+    if (n < 1 || n > groupCount) continue;
     if (match.index > lastIndex) {
       segments.push({ type: "text", value: text.slice(lastIndex, match.index) });
     }
-    segments.push({ type: "cite", n: Number(match[1]) });
+    segments.push({ type: "cite", n });
     lastIndex = match.index + match[0].length;
   }
   if (lastIndex < text.length) {

@@ -133,6 +133,7 @@ function segmentsToNodes(
  */
 function injectCitations(
   children: React.ReactNode,
+  groupCount: number,
   keyPrefix: string,
   onOpen: OpenCitation
 ): React.ReactNode {
@@ -141,7 +142,7 @@ function injectCitations(
 
     // String node — replace citation tokens (tokenizeCitations ran on the raw answer)
     if (typeof child === "string") {
-      const segments = splitCitationTokens(child);
+      const segments = splitCitationTokens(child, groupCount);
       // If nothing changed (no tokens), return original string for efficiency
       if (segments.length === 1 && segments[0].type === "text" && segments[0].value === child) {
         return child;
@@ -153,7 +154,7 @@ function injectCitations(
     if (React.isValidElement(child)) {
       const el = child as React.ReactElement<{ children?: React.ReactNode }>;
       if (el.props.children != null) {
-        const newChildren = injectCitations(el.props.children, nodeKey, onOpen);
+        const newChildren = injectCitations(el.props.children, groupCount, nodeKey, onOpen);
         return React.cloneElement(el, { key: nodeKey, children: newChildren } as React.HTMLAttributes<HTMLElement>);
       }
     }
@@ -181,12 +182,13 @@ function mergeClass(ours: string | undefined, theirs: string | undefined): strin
 
 function makeCitationWrapper(
   Tag: keyof React.JSX.IntrinsicElements,
+  groupCount: number,
   className: string | undefined,
   onOpen: OpenCitation
 ): React.FC<AnyHtmlProps> {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const Wrapped: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) => {
-    const injected = injectCitations(children, Tag as string, onOpen);
+    const injected = injectCitations(children, groupCount, Tag as string, onOpen);
     return React.createElement(Tag, { ...rest, className: mergeClass(className, rest.className) }, injected);
   };
   Wrapped.displayName = `CitationWrapped_${Tag}`;
@@ -235,9 +237,9 @@ const ScrollableTable: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) =>
   </div>
 );
 
-function makeMarkdownComponents(onOpen: OpenCitation): Components {
+function makeMarkdownComponents(groupCount: number, onOpen: OpenCitation): Components {
   const cite = (Tag: keyof React.JSX.IntrinsicElements, className: string) =>
-    makeCitationWrapper(Tag, className, onOpen);
+    makeCitationWrapper(Tag, groupCount, className, onOpen);
   return {
     p: cite("p", "mb-2 last:mb-0") as Components["p"],
     li: cite("li", "mt-1") as Components["li"],
@@ -319,9 +321,10 @@ export function MessageBubble({
   const mdComponents = React.useMemo(
     () =>
       makeMarkdownComponents(
+        documentCount,
         hasSourcesPanel ? (group: number) => onOpenSourcesRef.current?.(group) : undefined
       ),
-    [hasSourcesPanel]
+    [documentCount, hasSourcesPanel]
   );
   // Citations are resolved on the RAW answer, BEFORE markdown (citas-antes-del-markdown):
   // a Drive filename's `_…_` pairs would otherwise be parsed as emphasis and split the

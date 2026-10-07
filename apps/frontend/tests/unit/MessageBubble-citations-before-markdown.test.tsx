@@ -95,4 +95,44 @@ describe("MessageBubble — citations are resolved before markdown (citas-antes-
     expect(text).not.toContain("[source:");
     expect(text).not.toContain("Tekiio");
   });
+
+  // The token delimiters are Unicode PUNCTUATION on purpose: CommonMark only closes
+  // `_\u2026_` when the next character is punctuation or whitespace, and the original
+  // marker opened with `[`. A Private Use delimiter turns `_importante_` into text.
+  it("test_real_emphasis_next_to_a_citation_still_renders_as_markdown", () => {
+    const { container } = renderAnswer(
+      `Es _importante_[source: ${CONTRATO}] y *clave* (source: ${CONTRATO}).`
+    );
+    const answer = answerColumn(container);
+    const emphasis = Array.from(answer.querySelectorAll("em")).map((em) => em.textContent);
+    expect(emphasis).toEqual(["importante", "clave"]);
+    expect(answer.querySelectorAll('[data-testid="cite-chip-1"]')).toHaveLength(2);
+    expect(answer.textContent).not.toContain("_");
+  });
+
+  it.each([
+    ["apertura suelta", "Texto \u2E00 suelto", "\u2E00 suelto"],
+    ["cierre suelto", "Texto 7\u2E01 suelto", "7\u2E01 suelto"],
+    ["token ajeno", "Texto \u2E0099\u2E01 ajeno", "\u2E0099\u2E01 ajeno"],
+    ["token cero", "Texto \u2E000\u2E01 ajeno", "\u2E000\u2E01 ajeno"],
+  ])("test_stray_delimiter_or_foreign_token_renders_as_text (%s)", (_case, prose, visible) => {
+    const { container } = renderAnswer(`${prose} y [source: ${CONTRATO}].`);
+    const answer = answerColumn(container);
+    expect(answer.textContent).toContain(visible);
+    // Only the real citation became a chip.
+    expect(answer.querySelectorAll('[data-testid^="cite-chip-"]')).toHaveLength(1);
+    expect(answer.querySelector('[data-testid="cite-chip-1"]')).not.toBeNull();
+  });
+
+  it("test_unresolved_markers_keep_their_rule_before_markdown", () => {
+    const { container } = renderAnswer(
+      "Ver (fuente: el manual del proveedor) y [source: ghost.pdf].",
+      [{ source_url: "a.pdf", chunk_index: 0 }]
+    );
+    const answer = answerColumn(container);
+    expect(answer.textContent).toContain("(fuente: el manual del proveedor)");
+    expect(answer.textContent).not.toContain("ghost.pdf");
+    expect(answer.textContent).not.toContain("[source:");
+    expect(answer.querySelectorAll('[data-testid^="cite-chip-"]')).toHaveLength(0);
+  });
 });
