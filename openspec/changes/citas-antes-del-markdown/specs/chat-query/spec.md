@@ -13,7 +13,8 @@ entero. Solo se volvían chip los nombres sin un par de énfasis
 resuelto sigue la misma regla; el énfasis real de la prosa se conserva (incluido el pegado a una
 cita). Lo único que cambia de forma visible además del arreglo: un marcador resuelto dentro de un
 bloque de código de nivel superior pasa de texto crudo a chip, igual que ya pasaba en el código en
-línea.
+línea; y un corchete NO resuelto dentro de código en línea pasa de descartarse a mostrarse tal cual,
+igual que ya pasaba en el bloque de código de nivel superior.
 
 **Fuera de alcance:** un paréntesis NO resuelto cuyo `X` tiene pares `_…_` queda como texto (regla de
 `§las-citas-inline-aceptan-corchetes-y-parentesis-resueltos`), y ese texto sigue interpretándose como
@@ -65,10 +66,24 @@ línea y bloque de código).
 **Las citas se resuelven ANTES de interpretar el markdown.** `MessageBubble` MUST pasar `answer`
 CRUDO por `renderAnswerWithCitations` (`§las-citas-inline-aceptan-corchetes-y-parentesis-resueltos`) y
 entregarle a react-markdown un texto donde cada segmento `cite` se reemplazó por un token que lleva el
-índice `n` de su grupo, mientras cada segmento `text` queda byte a byte idéntico (un marcador no resuelto
-sigue exactamente la regla de ese requirement: el corchete se descarta y el paréntesis queda como texto).
+índice `n` de su grupo, mientras cada segmento `text` queda byte a byte idéntico (un paréntesis no
+resuelto queda como texto, igual que en ese requirement).
 Después, en cada nodo de texto renderizado, cada token MUST reemplazarse por el mismo `CitationChip` con
-el mismo `n` y el mismo comportamiento al activarlo. El token MUST NOT contener ningún carácter con
+el mismo `n` y el mismo comportamiento al activarlo.
+
+**Un corchete no resuelto NO se borra del texto crudo.** Borrarlo antes del markdown le quitaba al
+delimitador de énfasis vecino su puntuación (`[`/`]`), y CommonMark dejaba de interpretarlo:
+`**firmado [source: ghost.pdf]**` pasaba a texto plano con los `**` visibles, y `_importante_[source:
+ghost.pdf]x` perdía la itálica. Cada corchete no resuelto MUST reemplazarse por un **token no resuelto**,
+con los mismos dos delimitadores de puntuación que el token resuelto, que referencia una tabla lateral
+con el texto ORIGINAL del marcador. En un nodo de texto de la prosa el token no resuelto MUST
+renderizarse como nada (el corchete se descarta, como en
+`§las-citas-inline-aceptan-corchetes-y-parentesis-resueltos`); dentro de código en línea o de un bloque
+de código MUST renderizarse como el texto original del marcador, tal cual, porque el código muestra lo
+que la respuesta dijo. Un token no resuelto que no referencia la tabla de esta respuesta MUST
+renderizarse como texto, igual que un token ajeno.
+
+El token MUST NOT contener ningún carácter con
 significado markdown (`` _ * [ ] ( ) \ ` ~ # | < > ``), y sus dos delimitadores MUST ser puntuación
 Unicode (categoría `P`, nunca de uso privado), de modo que el énfasis de la prosa pegada a una cita se
 interprete igual que con el marcador original, que también abre y cierra con puntuación (`[`/`]`). Un
@@ -215,6 +230,27 @@ respuesta. Antes de eso nombraba `SourceCitation` con label "Fuente #N".)
 - **THEN** `(fuente: el manual del proveedor)` aparece intacto, `[source: ghost.pdf]` no aparece y no
   hay ningún chip
 - _Verificación vitest:_ `test_unresolved_markers_keep_their_rule_before_markdown` — **a crear**
+
+#### Scenario: el énfasis pegado a un marcador no resuelto se conserva
+
+- **GIVEN** una fuente con nombre de Drive y ninguna fuente `ghost.pdf`
+- **WHEN** se renderiza `"Contrato **firmado [source: ghost.pdf]** ayer."` o
+  `"Es _importante_[source: ghost.pdf]x fin."`
+- **THEN** `firmado` está en un `strong` e `importante` en un `em`, respectivamente
+- **AND** la columna de la respuesta no contiene `**` ni `_`, ni `ghost.pdf`, ni ningún delimitador de
+  token, y no hay ningún chip
+- _Verificación vitest:_ `test_emphasis_next_to_an_unresolved_marker_still_renders_as_markdown`
+  (`it.each`, `MessageBubble-citations-before-markdown.test.tsx`) — **a crear**
+
+#### Scenario: un marcador no resuelto dentro de código se muestra tal cual
+
+- **GIVEN** una fuente con nombre de Drive y ninguna fuente `ghost.pdf`
+- **WHEN** un bloque de código cercado, un bloque indentado o un código en línea contiene
+  `firmado [source: X]` y `pendiente [source: ghost.pdf]`
+- **THEN** ese código contiene el texto `pendiente [source: ghost.pdf]` tal cual
+- **AND** la cita resuelta del mismo código sigue siendo `cite-chip-1`, y ningún delimitador de token
+  queda visible
+- _Verificación vitest:_ `test_unresolved_marker_inside_code_renders_verbatim` (`it.each`) — **a crear**
 
 #### Scenario: reabrir una conversación persistida con nombres de Drive muestra chips que abren su grupo
 

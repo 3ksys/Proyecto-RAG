@@ -96,6 +96,20 @@ Chain strategy: none
 - [x] 2.3 Backend sin tocar: `git diff --stat dev..HEAD -- apps/backend` vacío → sin suite backend.
 - [x] 2.4 `task ci:validate`.
 
+## Clúster 2b — Corrección del review (una transacción, ledger en `reviews/ledger.md`)
+
+- [x] 2b.1 RELIABILITY-001 (CRITICAL): RED `test_emphasis_next_to_an_unresolved_marker_still_renders_as_markdown`
+      (`it.each` negrita / itálica) contra `3a380244`: `strong`/`em` `expected null not to be null`, rc=1.
+      GREEN: el corchete no resuelto deja un token no resuelto (`⸀u{k}⸁`) con tabla lateral del texto
+      original; en la prosa se renderiza como nada. *Commit*: `1f294e82`.
+- [x] 2b.2 RELIABILITY-002 (WARNING): RED `test_unresolved_marker_inside_code_renders_verbatim` (`it.each`
+      bloque cercado / indentado / código en línea) contra `1f294e82`: `expected 'firmado 1\npendiente \n' to
+      contain 'pendiente [source: ghost.pdf]'`, rc=1. GREEN: dentro de un elemento `code` el token no resuelto
+      es el texto original. *Commit*: `9f2faa23`.
+- [x] 2b.3 Spec delta: regla del token no resuelto y sus dos escenarios.
+- [x] 2b.4 Gates: `npm run lint`, `npm run typecheck`, `npm run typecheck:e2e` rc=0; dirigido (consumidores +
+      `$FE_GUARDS`) 31/31 archivos, 411 passed / 2 skipped; `task ci:validate`.
+
 ## Clúster 3 — Orquestador (después de apply)
 
 - [ ] 3.1 Review: 1 lente `review-reliability`. Si hay corrección, exactamente un validador acotado del delta.
@@ -111,6 +125,11 @@ Chain strategy: none
         `…_still_renders_as_markdown`.
       - M6: aceptar cualquier `n` del token → MUST morir `…_renders_as_text` (fila del token ajeno).
       - M7: `pre` sin inyectar → MUST morir `…_in_every_markdown_context` (fila del bloque de código).
+      - M8: borrar los marcadores no resueltos antes del markdown (`tokenizeCitations` devuelve `""` para el
+        segmento `unresolved`) → MUST morir `…_next_to_an_unresolved_marker_still_renders_as_markdown` en
+        las dos filas.
+      - M9: el token no resuelto dentro de código se renderiza como nada (`verbatim` ignorado en
+        `splitCitationTokens`) → MUST morir `…_inside_code_renders_verbatim` en las tres filas.
 - [ ] 3.3 Verify y archive. Commits convencionales en español, sin atribución de IA. Push/PR/merge son del
       usuario.
 
