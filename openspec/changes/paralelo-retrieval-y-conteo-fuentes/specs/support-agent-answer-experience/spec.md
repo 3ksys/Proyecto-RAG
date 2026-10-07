@@ -6,7 +6,7 @@ exactamente esas N fuentes": con N = elementos de `sources` (fragmentos) y el pa
 por documento, la frase solo era cierta con un fragmento por documento. Ahora N = documentos
 (`chat-query §el-pill-de-fuentes-cuenta-documentos`).
 
-Su verificador, además, no ejercitaba el pill real: el `Harness` de `SourcesDrawer.test.tsx:45-54`
+Su verificador, además, no ejercitaba el pill real: el `Harness` de `SourcesDrawer.test.tsx:46-55`
 arma su propio botón con `sources.length`. Se agrega un verificador con `MessageBubble` real.
 
 ## MODIFIED Requirements

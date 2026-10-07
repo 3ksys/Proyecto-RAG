@@ -22,16 +22,17 @@ class QueryKnowledgeUseCase:
     Flow (delegated to build_graph):
     1. query_analyzer  — classify intent, extract filters (LLM tool call). Intent
        may be "query", "validate", or "aggregate" (tabular-aggregation-guard).
-       CONCURRENTLY with it: embedder — embeds the question (query-latency-baseline).
-       The vector stays in the graph state: the dict this use case returns is an
-       explicit whitelist and never carries it.
-    2. retriever       — hybrid semantic + lexical search in parallel; starts once
-       BOTH the query_analyzer and the embedder finished.
-    3. reranker        — Reciprocal Rank Fusion + confidence.
-    4. aggregate_guard — (aggregate intent only) resolves retrieved sources'
+       CONCURRENTLY with it, the composite retrieval node runs, in order
+       (paralelo-retrieval-y-conteo-fuentes):
+    2. embedder        — embeds the question. The vector stays in the graph state:
+       the dict this use case returns is an explicit whitelist and never carries it.
+    3. retriever       — hybrid semantic + lexical search in parallel.
+    4. reranker        — Reciprocal Rank Fusion + confidence. Routing by intent
+       starts only once BOTH the query_analyzer and this branch finished.
+    5. aggregate_guard — (aggregate intent only) resolves retrieved sources'
        content types and decides decline/proceed; a zero-cost no-op for every
        other intent (the port is never called).
-    5. generator OR aggregate_decline — grounded answer synthesis with
+    6. generator OR aggregate_decline — grounded answer synthesis with
        citations, OR the static refusal response when the guard declines.
 
     Confidence is propagated as-is from the reranker (None if graph doesn't set it;

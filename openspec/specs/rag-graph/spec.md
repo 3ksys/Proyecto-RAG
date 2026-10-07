@@ -789,6 +789,10 @@ fallar con **la misma clase de excepcion** que ese nodo lanzo.
 >    condicional se retiraron. `query_analyzer` y `embedder` arrancan desde `START` y el
 >    `retriever` hace join sobre ambos (`query-analyzer-y-embedder-corren-concurrentes`); el ruteo
 >    real sigue siendo `route_after_rerank`.
+>    **Superado a su vez por `paralelo-retrieval-y-conteo-fuentes` (2026-10-07):** embedder,
+>    retriever y reranker corren en serie dentro del nodo compuesto `retrieval`, que arranca
+>    desde `START` junto al `query_analyzer`; el join sobre ambos es
+>    `join_analysis_and_retrieval`, y de él sale `route_after_rerank`.
 >
 > 3. **`confidence` en el generator**: el proposal (§4) menciona que el generator computa
 >    `confidence`. El design (§5) es mas preciso: "confidence ya computado por el reranker

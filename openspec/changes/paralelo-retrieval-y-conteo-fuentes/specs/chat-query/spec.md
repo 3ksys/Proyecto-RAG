@@ -2,7 +2,7 @@
 
 Base: `openspec/specs/chat-query/spec.md`. Fuente: brief del orquestador del 2026-10-07 (carril
 Chico). Hoy el pill "Fundamentado en N fuentes" cuenta **fragmentos** (`sources.length`,
-`MessageBubble.tsx:292-298`) mientras el panel numera **documentos** (`groupSources`,
+`pilLabel` en `MessageBubble.tsx`) mientras el panel numera **documentos** (`groupSources`,
 `lib/citations.ts:178`, vía `SourceGroupList.tsx:183`): una respuesta con 10 fragmentos de 4
 documentos dice "10 fuentes" y el panel muestra 4.
 

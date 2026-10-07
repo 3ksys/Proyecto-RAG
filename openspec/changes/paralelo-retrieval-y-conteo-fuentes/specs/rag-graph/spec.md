@@ -7,7 +7,7 @@ consistente): `POST /query` 12,55 s = `query_analyzer` 0,92 s (∥ `embedder` 0,
 
 **Objetivo:** el `query_analyzer` corre concurrente con TODA la recuperación (embedding, búsquedas
 y rerank), no solo con el embedding. Nada entre `START` y el reranker lee `intent` ni `filters`
-(verificado: `retriever.py:91-140` lee `query_embedding`, `collection_ids`, `org_id`, `question`,
+(verificado: `retriever.py:92-141` lee `query_embedding`, `collection_ids`, `org_id`, `question`,
 `top_k`; `reranker.py:105-107` lee `semantic_hits`, `lexical_hits`, `top_k`); `intent` se consulta
 recién en `route_after_rerank` y en `aggregate_guard`, ambos después del join.
 

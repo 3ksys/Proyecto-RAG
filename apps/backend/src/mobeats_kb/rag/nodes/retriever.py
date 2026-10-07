@@ -4,7 +4,8 @@ Design §4 (B5.3 hybrid-search-fusion) + D2 (areas-niveles-proyectos-mvp1 PR3):
   - make_retriever(embedding, retrieval, search) -> Callable[[RAGState], Awaitable[dict]]
   - The returned async node captures ports by closure (hexagonal injection).
   - The query vector comes from ``state["query_embedding"]``, set by the embedder
-    node, which runs concurrently with the query_analyzer (query-latency-baseline).
+    step right before this one inside the composite ``retrieval`` node, which runs
+    concurrently with the query_analyzer (paralelo-retrieval-y-conteo-fuentes).
     This node NEVER embeds; ``embedding`` is kept only for the ``rag.embed_model``
     span attribute.
   - Both searches run concurrently via asyncio.gather (never sequential awaits).

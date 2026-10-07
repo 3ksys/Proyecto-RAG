@@ -10,7 +10,7 @@ del servidor de OpenSearch del resto (conexión, TLS, SigV4: el adapter document
 (`OpenSearchAdapter.lexical_search`) lo escribe en el **span actual** con
 `trace.get_current_span()`, el mismo patrón que `csv_parser.py:514-517`
 (`csv.delimiter_fallback`). Cuando lo llama el retriever, el span actual es `rag.lexical_search`
-(abierto dentro de la rama, `retriever.py:125`). Se descarta devolver `took` por `SearchPort`: cambia
+(abierto dentro de la rama, `_safe_lexical` en `retriever.py`). Se descarta devolver `took` por `SearchPort`: cambia
 la firma del port y de todos sus fakes por un dato que es solo telemetría. Se descarta un span
 propio del adapter (patrón `llm.generate` de `bedrock_adapter.py:105`): el dato pedido vive en
 `rag.lexical_search`, y otro span sería un hijo más que comparar a mano. El nodo `rag` no importa
