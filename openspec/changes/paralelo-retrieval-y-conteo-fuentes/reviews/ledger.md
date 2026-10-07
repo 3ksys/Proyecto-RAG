@@ -16,10 +16,10 @@
 - Transacción de corrección: **una**, de una sola unidad de trabajo (`590b9eb5`), con su propio
   límite de rollback.
 - Validador acotado del fix-delta: **no se corrió**. El fix solo toca un fixture de test y agrega
-  una aserción; no cambia código de producción. Lo re-verifica la mutación de la tarea 2.6, corrida
-  contra el código final (después de `590b9eb5`): los mutantes B1-B4 sobre el adapter corren con
-  `test_rag_node_spans.py` en el set y todos mueren, y el RED de la aserción nueva se observó antes
-  de tocar el fixture.
+  una aserción (12 líneas); no cambia código de producción. La evidencia es el RED observado de la
+  aserción nueva (rc=1, `got {'rag.hits_count': 1}`) antes de tocar el fixture, y el GREEN después.
+  Los mutantes B1-B4 de la tarea 2.6 NO re-verifican este fix: mutan `OpenSearchAdapter`, que el
+  fake de `test_rag_node_spans.py` nunca llama (corregido tras la observación de verify).
 
 ## Hallazgos
 
