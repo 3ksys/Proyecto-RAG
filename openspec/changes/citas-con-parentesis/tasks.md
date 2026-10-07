@@ -89,14 +89,24 @@ Chain strategy: none
       `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py` y `test_json_time_ceiling.py` aparte; sin pipear.
 - [x] 2.4 **Suite frontend UNA vez**, `npm run test:coverage` en background desde cwd `C:/…`, **nunca en paralelo con 2.3**.
       Contar archivos que reportaron aserciones contra el total, no solo el exit code.
-- [ ] 2.5 Review (orquestador): 1 lente `review-reliability` **antes** de mutar.
-- [ ] 2.6 Mutación (orquestador). Backup re-tomado antes de cada ronda, hash antes y después, revertir con `cp`:
+- [x] 2.5 Review (orquestador): 1 lente `review-reliability` **antes** de mutar. Un WARNING (RELIABILITY-001:
+      un acierto laxo de un grupo anterior le ganaba a un título exacto posterior), corregido en `134d429a` con RED
+      observado (`test_exact_title_match_beats_an_earlier_substring_match`, rc=1, n 1≠2). Espejo: `reviews/ledger.md`.
+- [x] 2.6 Mutación (orquestador). Backup re-tomado antes de cada ronda, hash antes y después, revertir con `cp`:
       - M1: prompt sin el literal `[source: ` → MUST morir `…_frontend_parses`.
       - M2: rótulo de contexto vuelve a `(fuente: …)` → MUST morir `…_literal_citation_marker`.
       - M3: paréntesis no resuelto se descarta en vez de quedar como texto → MUST morir `…_stays_as_plain_text`.
       - M4: quitar `fuente` del patrón de paréntesis → MUST morir `…_resolves_becomes_a_cite[fuente]`.
       - M5: quitar la guarda de `X` vacío → MUST morir `…_never_resolves` en las tres filas.
       - M6: paréntesis sin anidamiento (`[^)]*`) → MUST morir `…_balanced_parentheses_in_the_name`.
+      - M7: colapsar las tres pasadas de `resolveSourceIndex` en un solo `||` por grupo → MUST morir
+        `…_exact_title_match_beats_an_earlier_substring_match` en las dos filas.
+      **Resultado (contra `134d429a`): 7 de 7 muertos, cero equivalentes.** Cada uno por aserción (rc=1, sin error de
+      colección), aplicado verificado por sha256 + conteo del patrón, revertido con copia y sha256 igual al original.
+      M1 y M2 mataron solo su test en `test_generator_node.py` (1 failed / 11 passed). M3-M7 en vitest: los 2 archivos
+      reportaron (1 failed | 1 passed); M3 → `…_stays_as_plain_text`; M4 → `…_becomes_a_cite [fuente]`; M5 → las tres
+      filas de `…_never_resolves`, incluida `(source: )`; M6 → `…_balanced_parentheses_in_the_name`; M7 → las dos filas
+      de `…_exact_title_match_beats_an_earlier_substring_match`.
 - [ ] 2.7 Verify, `task ci:validate`, archive. Commits convencionales en español, sin atribución de IA. Push/PR/merge son del usuario.
 
 ## Clúster 3 — Verificación manual post-deploy (dev)
