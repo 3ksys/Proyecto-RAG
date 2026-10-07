@@ -3,7 +3,9 @@
 Strict TDD RED cycle: written BEFORE retriever.py exists.
 
 Coverage:
-  - Both searches called in parallel (embed once, semantic_search once, lexical_search once).
+  - Both searches called in parallel (semantic_search once, lexical_search once) with
+    the vector the embedder node left in ``state["query_embedding"]`` — the retriever
+    itself NEVER embeds (query-latency-baseline).
   - Multitenant scope: semantic_search receives the collection SET + top_k;
     lexical_search receives filters={"org_id": ..., "collection_id": [...]}
     (no extra keys) — and it MUST be the SAME set on both branches.
@@ -31,6 +33,9 @@ from mobeats_kb.rag.nodes.retriever import make_retriever
 
 _QUERY_VECTOR: tuple[float, ...] = tuple([0.1] * 8)  # small vector for unit tests
 _EMBEDDING = Embedding(values=_QUERY_VECTOR)
+# What the embedder node leaves in the state. Distinct from what ``embed`` would
+# return, so a retriever that re-embedded instead of reading the state is visible.
+_STATE_VECTOR: tuple[float, ...] = tuple([0.2] * 8)
 
 _CHUNK_A = RetrievedChunk(
     chunk_id="chunk-a",
@@ -106,14 +111,17 @@ async def test_retriever_calls_both_searches_in_parallel() -> None:
         "collection_ids": ("proj-1",),
         "org_id": "org-1",
         "top_k": 5,
+        "query_embedding": _STATE_VECTOR,
     }
 
     retriever = make_retriever(embedding, retrieval, search)
     # A sequential implementation deadlocks here -> TimeoutError -> test fails (RED).
     result = await asyncio.wait_for(retriever(state), timeout=2.0)  # type: ignore[arg-type]
 
-    embedding.embed.assert_called_once_with("What is AI?")
+    # The vector comes from the state (the embedder node); the retriever never embeds.
+    embedding.embed.assert_not_called()
     retrieval.semantic_search.assert_called_once()
+    assert retrieval.semantic_search.call_args[0][0] == _STATE_VECTOR
     search.lexical_search.assert_called_once()
 
     assert "semantic_hits" in result
@@ -137,6 +145,7 @@ async def test_retriever_passes_multitenant_filters_to_both_searches() -> None:
         "collection_ids": ("proj-abc",),
         "org_id": "org-xyz",
         "top_k": 7,
+        "query_embedding": _EMBEDDING.values,
     }
 
     retriever = make_retriever(embedding, retrieval, search)
@@ -218,6 +227,7 @@ async def test_retriever_passes_the_same_scope_to_both_searches() -> None:
         "collection_ids": scope,
         "org_id": "org-1",
         "top_k": 5,
+        "query_embedding": _EMBEDDING.values,
     }
 
     retriever = make_retriever(embedding, retrieval, search)
@@ -252,6 +262,7 @@ async def test_retriever_returns_partial_state_update() -> None:
         "collection_ids": ("p",),
         "org_id": "o",
         "top_k": 3,
+        "query_embedding": _EMBEDDING.values,  # pre-existing — must NOT be echoed back
         "intent": "query",  # pre-existing key — must NOT appear in returned dict
         "answer": "old answer",  # pre-existing key — must NOT appear in returned dict
         "confidence": 0.99,  # pre-existing key — must NOT appear in returned dict
@@ -288,6 +299,7 @@ async def test_retriever_degrades_to_semantic_only_when_lexical_fails() -> None:
         "collection_ids": ("proj-1",),
         "org_id": "org-1",
         "top_k": 5,
+        "query_embedding": _EMBEDDING.values,
     }
 
     retriever = make_retriever(embedding, retrieval, search)

@@ -144,6 +144,7 @@ async def test_retriever_emits_rag_retriever_span_with_hit_counts(
         "collection_ids": ("proj-1",),
         "org_id": "org-1",
         "top_k": 10,
+        "query_embedding": _EMBEDDING.values,
     }
     await node(state)  # type: ignore[arg-type]
 
@@ -171,6 +172,7 @@ async def test_retriever_works_without_tracer_provider() -> None:
         "collection_ids": ("p",),
         "org_id": "o",
         "top_k": 5,
+        "query_embedding": _EMBEDDING.values,
     }
     result = await node(state)  # type: ignore[arg-type]
     assert "semantic_hits" in result
@@ -212,6 +214,7 @@ async def test_retriever_names_the_cause_when_the_lexical_branch_degrades(
         "collection_ids": ("proj-1",),
         "org_id": "org-1",
         "top_k": 5,
+        "query_embedding": _EMBEDDING.values,
     }
     result = await node(state)  # type: ignore[arg-type]
 
@@ -246,6 +249,7 @@ async def test_retriever_reports_no_degradation_when_bm25_simply_found_nothing(
         "collection_ids": ("proj-1",),
         "org_id": "org-1",
         "top_k": 5,
+        "query_embedding": _EMBEDDING.values,
     }
     await node(state)  # type: ignore[arg-type]
 
@@ -278,11 +282,195 @@ async def test_retriever_publishes_the_collection_scope_size(
         "collection_ids": (),
         "org_id": "org-1",
         "top_k": 5,
+        "query_embedding": _EMBEDDING.values,
     }
     await node(state)  # type: ignore[arg-type]
 
     span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.retriever")
     assert span.attributes["rag.collection_scope_size"] == 0
+
+
+# ---------------------------------------------------------------------------
+# retriever — one span per search branch (query-latency-baseline)
+#
+# The latency of a /query has to be attributable per step. rag.retriever alone
+# says how long retrieval took, not whether pgvector or OpenSearch was slow.
+# ---------------------------------------------------------------------------
+
+_SEARCH_SPANS = ("rag.semantic_search", "rag.lexical_search")
+_SEARCH_DELAY_S = 0.05
+
+
+def _slow_search_ports(
+    *, lexical_error: Exception | None = None
+) -> tuple[MagicMock, MagicMock, MagicMock]:
+    """Search ports that take 50 ms each, so a concurrent pair overlaps measurably."""
+    import asyncio
+
+    embedding, retrieval, search = _make_retriever_ports()
+
+    async def _semantic(*_a: Any, **_k: Any) -> list[RetrievedChunk]:
+        await asyncio.sleep(_SEARCH_DELAY_S)
+        return [_CHUNK, _CHUNK]
+
+    async def _lexical(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        await asyncio.sleep(_SEARCH_DELAY_S)
+        if lexical_error is not None:
+            raise lexical_error
+        return [{"id": "lex-1", "text": "t", "source_url": "", "chunk_index": 0}]
+
+    retrieval.semantic_search = AsyncMock(side_effect=_semantic)
+    search.lexical_search = AsyncMock(side_effect=_lexical)
+    return embedding, retrieval, search
+
+
+def _retriever_state(**overrides: Any) -> dict[str, Any]:
+    state: dict[str, Any] = {
+        "question": "q",
+        "collection_ids": ("proj-1",),
+        "org_id": "org-1",
+        "top_k": 5,
+        "query_embedding": _EMBEDDING.values,
+    }
+    state.update(overrides)
+    return state
+
+
+@pytest.mark.asyncio
+async def test_retriever_emits_search_spans_parented_and_overlapping(
+    span_exporter: Any,
+) -> None:
+    """Both search spans are direct children of rag.retriever AND overlap in time.
+
+    Overlap is what proves each span lives INSIDE its gather branch: a single span
+    wrapped around the whole gather, or the two searches run in series, would not
+    produce two overlapping children.
+    """
+    from mobeats_kb.rag.nodes.retriever import make_retriever
+
+    embedding, retrieval, search = _slow_search_ports()
+    await make_retriever(embedding, retrieval, search)(_retriever_state())  # type: ignore[arg-type]
+
+    spans = span_exporter.get_finished_spans()
+    retriever_span = next(s for s in spans if s.name == "rag.retriever")
+    semantic = next(s for s in spans if s.name == "rag.semantic_search")
+    lexical = next(s for s in spans if s.name == "rag.lexical_search")
+
+    for search_span in (semantic, lexical):
+        assert search_span.parent is not None
+        assert search_span.parent.span_id == retriever_span.context.span_id, (
+            f"{search_span.name} MUST be a direct child of rag.retriever"
+        )
+    assert semantic.start_time < lexical.end_time
+    assert lexical.start_time < semantic.end_time
+    assert semantic.attributes["rag.hits_count"] == 2
+    assert lexical.attributes["rag.hits_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_lexical_search_span_is_exported_when_lexical_degrades(
+    span_exporter: Any,
+) -> None:
+    """A failed lexical attempt still exports its span; degradation stays on rag.retriever."""
+    from mobeats_kb.rag.nodes.retriever import make_retriever
+
+    embedding, retrieval, search = _slow_search_ports(
+        lexical_error=RuntimeError("OpenSearch 403 signature does not match")
+    )
+    node = make_retriever(embedding, retrieval, search)
+    result = await node(_retriever_state())  # type: ignore[arg-type]
+
+    assert result["lexical_hits"] == []
+    spans = span_exporter.get_finished_spans()
+    retriever_span = next(s for s in spans if s.name == "rag.retriever")
+    lexical = [s for s in spans if s.name == "rag.lexical_search"]
+    assert len(lexical) == 1, f"rag.lexical_search not exported; got {[s.name for s in spans]}"
+    assert lexical[0].parent is not None
+    assert lexical[0].parent.span_id == retriever_span.context.span_id
+    assert retriever_span.attributes["rag.lexical_degraded"] is True
+
+
+@pytest.mark.asyncio
+async def test_search_spans_never_carry_a_collection_id(span_exporter: Any) -> None:
+    """No search-span attribute value contains a collection id, the org id or the question."""
+    from mobeats_kb.rag.nodes.retriever import make_retriever
+
+    secrets = ("col-secret-1", "col-secret-2", "org-secret-9", "pregunta-secreta-xyz")
+    embedding, retrieval, search = _slow_search_ports()
+    state = _retriever_state(question=secrets[3], collection_ids=secrets[:2], org_id=secrets[2])
+    await make_retriever(embedding, retrieval, search)(state)  # type: ignore[arg-type]
+
+    spans = span_exporter.get_finished_spans()
+    search_spans = [s for s in spans if s.name in _SEARCH_SPANS]
+    assert {s.name for s in search_spans} == set(_SEARCH_SPANS)
+    for search_span in search_spans:
+        rendered = repr(dict(search_span.attributes or {}))
+        for secret in secrets:
+            assert secret not in rendered, f"{search_span.name} leaks {secret!r}: {rendered}"
+
+
+_PIPELINE_SPANS = frozenset(
+    {
+        "rag.query_analyzer",
+        "rag.embedder",
+        "rag.retriever",
+        "rag.semantic_search",
+        "rag.lexical_search",
+        "rag.reranker",
+        "rag.generator",
+    }
+)
+
+
+@pytest.mark.asyncio
+async def test_no_pipeline_span_carries_the_question_or_a_collection_id(
+    span_exporter: Any,
+) -> None:
+    """No rag.* span of a full /query run carries the question or a scoped collection id.
+
+    Runs the REAL graph with fake ports, so every node opens its own span. The
+    search-span test above only covers the two search branches; a question written
+    on ``rag.embedder`` or ``rag.retriever`` would leak the user's text into every
+    exported trace and no other test would notice.
+    """
+    from mobeats_kb.rag.graph import build_graph
+
+    question = "pregunta-centinela-qlb-7f3a"
+    collection_ids = ("col-centinela-1", "col-centinela-2")
+    secrets = (question, *collection_ids)
+
+    embedding, retrieval, search = _slow_search_ports()
+    graph = build_graph(
+        llm=_make_llm_mock(), embedding=embedding, search=search, retrieval=retrieval
+    )
+    await graph.ainvoke(
+        {"question": question, "collection_ids": collection_ids, "org_id": "org-1", "top_k": 5}
+    )
+
+    spans = [s for s in span_exporter.get_finished_spans() if s.name.startswith("rag.")]
+    assert _PIPELINE_SPANS <= {s.name for s in spans}
+    for span in spans:
+        rendered = repr(dict(span.attributes or {})) + repr(
+            [dict(event.attributes or {}) for event in span.events]
+        )
+        for secret in secrets:
+            assert secret not in rendered, f"{span.name} leaks {secret!r}: {rendered}"
+
+
+# ---------------------------------------------------------------------------
+# embedder
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_embedder_works_without_tracer_provider() -> None:
+    """embedder sin TracerProvider no lanza (no-op)."""
+    from mobeats_kb.rag.nodes.embedder import make_embedder
+
+    embedding, _retrieval, _search = _make_retriever_ports()
+    result = await make_embedder(embedding)({"question": "q"})  # type: ignore[arg-type]
+
+    assert set(result) == {"query_embedding"}
 
 
 # ---------------------------------------------------------------------------

@@ -20,6 +20,10 @@
 > `aislamiento-multitenant-en-retrieval-hibrido` queda con **0 escenarios** y aun asi **no hay perdida**: los tres se relocalizan textualmente al requirement de la rama lexica del mismo delta (`org A no ve chunks de org B`, `el filtro de coleccion excluye...`, `chunks con embedding NULL...`).
 > Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/hybrid-search-fusion/spec.md`. Evidencia completa,
 > alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
+>
+> **Modificado por `query-latency-baseline`** (carril Chico, archivado el 2026-10-06). **Modifico 1**: `retriever-embeddea-query-y-lanza-busquedas-en-paralelo` (consume el vector del state y MUST NOT embeber; el id se conserva por trazabilidad).
+> Delta de origen: `openspec/changes/archive/2026-10-06-query-latency-baseline/specs/hybrid-search-fusion/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-06-query-latency-baseline/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/query-latency-baseline/archive-report` (Engram).
 
 | Campo | Valor |
 |-------|-------|
@@ -71,10 +75,11 @@ Runner unitario: `uv run pytest apps/backend/tests/unit/rag/test_retriever_node.
 
 ### Requirement: retriever-embeddea-query-y-lanza-busquedas-en-paralelo
 
-El nodo `retriever` MUST leer `state["question"]` y llamar `await embedding_port.embed(question)`
-para obtener el vector de la query. Con ese vector, MUST invocar `RetrievalPort.semantic_search`
-y `SearchPort.lexical_search` EN PARALELO mediante `asyncio.gather` — MUST NOT secuenciar
-las dos llamadas (RED si se hace `await sem(); await lex()` en lugar de `gather`).
+El nodo `retriever` MUST leer el vector de la pregunta de `state["query_embedding"]` (lo calcula el
+nodo `embedder`, que corre antes) y MUST NOT llamar `embedding_port.embed`. Con ese vector, MUST
+invocar `RetrievalPort.semantic_search` y `SearchPort.lexical_search` EN PARALELO mediante
+`asyncio.gather` — MUST NOT secuenciar las dos llamadas (RED si se hace `await sem(); await lex()` en
+lugar de `gather`). La búsqueda léxica sigue usando `state["question"]`.
 
 Los filtros de ambas llamadas MUST expresar el **mismo** scope: el `org_id` (de `state["org_id"]`),
 el **conjunto de colecciones** autorizadas. Para `semantic_search`, el `org_id` viaja implicito via
@@ -97,23 +102,27 @@ El nodo MUST vivir en `rag/nodes/retriever.py` y MUST NOT importar ningun modulo
 `mobeats_kb.infrastructure` (frontera de capas: `rag` > `application` > `ports`; infra
 queda fuera). La funcion de fabrica `make_retriever(embedding, retrieval, search)` MUST
 retornar una corrutina `async def retriever(state: RAGState) -> dict` que captura los
-ports por closure.
+ports por closure (el `embedding` se conserva solo para el atributo `rag.embed_model` del span).
+
+(Previously, `query-latency-baseline`: el retriever llamaba `await embedding_port.embed(question)`
+antes del `gather`, en serie con todo lo anterior del grafo.)
+
 (Previously: los filtros eran `{org_id, project_id}` escalares, y el invariante documentado era
 que `filters` contenía EXACTAMENTE esas dos claves. La primera redacción de este delta pedía además
 un conjunto de sensibilidades; ese eje no existe como parámetro — ver D1.)
 
-#### Scenario: retriever embeddea la query y lanza ambas busquedas en paralelo
+#### Scenario: retriever usa el vector del state y lanza ambas busquedas en paralelo
 
-- **GIVEN** `EmbeddingPort` mockeado que retorna un vector fake de 1024 floats
+- **GIVEN** `EmbeddingPort` mockeado (para detectar llamadas)
 - **AND** `RetrievalPort` mockeado que retorna una lista vacia de `RetrievedChunk`
 - **AND** `SearchPort` mockeado que retorna una lista vacia de dicts
-- **AND** `state` con `question="como configurar autenticacion"`, `org_id="org-a"`, `top_k=5`, y un scope de `[col-1]`
+- **AND** `state` con `question="como configurar autenticacion"`, `query_embedding` = un vector fake de 1024 floats, `org_id="org-a"`, `top_k=5`, y un scope de `[col-1]`
 - **WHEN** `await retriever_node(state)`
-- **THEN** `embedding_port.embed` fue llamado exactamente una vez con `"como configurar autenticacion"`
-- **AND** `retrieval_port.semantic_search` fue llamado exactamente una vez con el vector retornado y ese scope
+- **THEN** `embedding_port.embed` NO fue llamado
+- **AND** `retrieval_port.semantic_search` fue llamado exactamente una vez con el vector del state y ese scope
 - **AND** `search_port.lexical_search` fue llamado exactamente una vez con `filters` conteniendo `org_id="org-a"` y el conjunto `[col-1]`
 - **AND** el resultado contiene las claves `"semantic_hits"` y `"lexical_hits"`
-- _Verificacion pytest:_ `test_retriever_calls_both_searches_in_parallel` — test EXISTENTE, **a modificar**
+- _Verificacion pytest:_ `test_retriever_calls_both_searches_in_parallel` — test EXISTENTE, modificado por `query-latency-baseline` (vector en el state; `embed` no se llama)
 
 #### Scenario: retriever pasa el mismo scope a las dos busquedas
 
@@ -125,7 +134,7 @@ un conjunto de sensibilidades; ese eje no existe como parámetro — ver D1.)
 - **AND** el conjunto que recibió la rama semántica es **igual** al que recibió la léxica, comparados
   entre sí y no cada uno contra un literal del test
 - **AND** `filters` NO contiene claves adicionales no documentadas
-- _Verificacion pytest:_ `test_retriever_passes_the_same_scope_to_both_searches` (`tests/unit/rag/test_retriever_node.py:193`) — test EXISTENTE.
+- _Verificacion pytest:_ `test_retriever_passes_the_same_scope_to_both_searches` (`tests/unit/rag/test_retriever_node.py:202`) — test EXISTENTE.
 - _Por qué el scope tiene MÁS DE UN elemento y por qué las ramas se comparan entre sí:_ con un
   conjunto de un elemento, un código que leyera el scope de dos lugares distintos pasaría igual,
   porque los dos lugares coinciden. La comparación cruzada con varios elementos es lo único que ve
@@ -137,8 +146,8 @@ un conjunto de sensibilidades; ese eje no existe como parámetro — ver D1.)
 - **GIVEN** un `state` completo con campos preexistentes (`intent`, `answer`, etc.)
 - **WHEN** `await retriever_node(state)`
 - **THEN** el dict retornado contiene SOLO las claves `"semantic_hits"` y `"lexical_hits"`
-- **AND** NOT contiene ni sobreescribe `"intent"`, `"answer"`, `"confidence"` ni otros campos previos
-- _Verificacion pytest:_ `test_retriever_returns_partial_state_update` — test EXISTENTE, sin cambios
+- **AND** NOT contiene ni sobreescribe `"intent"`, `"answer"`, `"confidence"`, `"query_embedding"` ni otros campos previos
+- _Verificacion pytest:_ `test_retriever_returns_partial_state_update` — test EXISTENTE, sin cambios en la aserción (fixture con `query_embedding`)
 
 #### Scenario: nodo retriever no importa infrastructure (frontera de capas)
 
@@ -583,8 +592,8 @@ es un paso que no está.
   familia del fallo
 - **AND** cuando la rama léxica simplemente no encuentra nada, el span **no** lleva ninguno de esos
   dos atributos y `rag.lexical_hits_count` es 0 igual
-- _Verificacion pytest:_ `test_retriever_names_the_cause_when_the_lexical_branch_degrades` (`tests/unit/observability/test_rag_node_spans.py:191`) y
-  `test_retriever_reports_no_degradation_when_bm25_simply_found_nothing` (`tests/unit/observability/test_rag_node_spans.py:229`) — tests EXISTENTES.
+- _Verificacion pytest:_ `test_retriever_names_the_cause_when_the_lexical_branch_degrades` (`tests/unit/observability/test_rag_node_spans.py:193`) y
+  `test_retriever_reports_no_degradation_when_bm25_simply_found_nothing` (`tests/unit/observability/test_rag_node_spans.py:232`) — tests EXISTENTES.
 - _Por qué son un par:_ lo que se verifica es la DIFERENCIA. Cualquiera de los dos por separado
   pasa con un atributo puesto siempre o nunca.
 
@@ -593,7 +602,7 @@ es un paso que no está.
 - **GIVEN** el mismo nodo y un sujeto sin ninguna carpeta habilitada
 - **WHEN** corre el retriever
 - **THEN** el span lleva `rag.collection_scope_size = 0`
-- _Verificacion pytest:_ `test_retriever_publishes_the_collection_scope_size` (`tests/unit/observability/test_rag_node_spans.py:261`) — test EXISTENTE.
+- _Verificacion pytest:_ `test_retriever_publishes_the_collection_scope_size` (`tests/unit/observability/test_rag_node_spans.py:265`) — test EXISTENTE.
 - _Criterio:_ es la tercera causa de un conteo léxico en 0, y es la única que no es ni un fallo ni
   una ausencia de match — es un resultado de autorización.
 

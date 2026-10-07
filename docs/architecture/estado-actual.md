@@ -37,7 +37,7 @@
 | **B4 — Embeddings** | `v0.5.0` | ✅ | Embeddings **BGE-m3** vía Ollama (1024 dims) — provider **swappable** vía `EMBEDDING_PROVIDER` (Ollama local · Bedrock Cohere Embed Multilingual v3 en AWS, ambos 1024 dims), columna `vector(1024)` + índice HNSW, indexado **BM25** en OpenSearch (dual-write), `BgeTokenCounter` |
 | **B5 — RAG Engine** | `v0.6.0` | ✅ | Grafo **LangGraph** de 5 nodos, retrieval híbrido (pgvector cosine + BM25) fusionado con **RRF**, generación con grounding, `/query` + `/validate` reales, eval RAGAS offline |
 | **B6 — Frontend** | `v0.7.0` | ✅ | SPA **Next.js 14**, OIDC PKCE (token en memoria), chat sobre `/query` con citas + confidence badge, gestión de fuentes, RBAC doble defensa, i18n es/en, E2E Playwright |
-| **B7 — Observabilidad** | `v0.8.0` | 🟡 | OTel Collector + **SigNoz** vía Helm, auto-instrumentación FastAPI/SQLAlchemy/Redis/httpx, spans custom en adapters LLM y nodos RAG, gate de pureza OTel. **Hoy apagado en todos los entornos** (ver §9) |
+| **B7 — Observabilidad** | `v0.8.0` | 🟡 | OTel Collector + **SigNoz** vía Helm, auto-instrumentación FastAPI/SQLAlchemy/Redis/httpx, spans custom en adapters LLM y nodos RAG, gate de pureza OTel. **Encendido solo en dev**, que exporta directo a signoz-dev sin collector; apagado en local y en el default del chart (ver §9) |
 | **Local-run / LLM multi-proveedor** | `v0.8.0` | ✅ | 3er adapter LLM (Gemini en Vertex AI) + adapter Ollama local detrás de `LLMPort`, `GET /projects`, UX de chat, robustez de ingesta CPU y errores upstream (503+CORS) |
 | **B8 — AWS / dev** | `v0.9.0` | ✅ | RAG completo corriendo en **EKS privado** (Graviton arm64) sobre managed: RDS Postgres+pgvector, ElastiCache Valkey, OpenSearch Service, S3, **Bedrock** (LLM + embeddings), **Cognito** (reemplazó a Keycloak en AWS; a su vez **superseded por Google Workspace**, ver §1.2). Frontend público HTTPS + DNS. Deploy **CI-driven** por túnel SSM. `BedrockAdapter` + `BedrockEmbeddingAdapter`, External Secrets, Job Alembic, badge de tokens/costo |
 | **Restyle Tekiio + LLM por-nodo** | `v0.10.0` | ✅ | Branding Tekiio sources-first, citas `[n]` inline, panel de Documentos + `GET /projects/{id}/sources`, indicador de usuario + logout, invitación Cognito branded, script de provisioning, **Haiku 4.5 en el hot path** / Sonnet 4.6 en el validator, frontend en el CI |
@@ -454,8 +454,12 @@ sequenceDiagram
     API->>Auth: verify_token (token propio, por kid) + resolve identidad (Postgres) + authorize(READ, project_id)
     Note over Auth: 401 sin token o revocado (`users.status`/`tokens_valid_from`) · 403 sin permiso o proyecto inexistente · set_tenant_guc(org_id)
     API->>Graph: build_graph(...).ainvoke(state)
-    Graph->>Graph: query_analyzer (intent + filtros, generate_tool) — modelo FAST
-    Graph->>Emb: embed(question) → vector(1024)
+    par Nodos de entrada concurrentes (fan-out desde START)
+        Graph->>Graph: query_analyzer (intent + filtros, generate_tool) — modelo FAST
+    and
+        Graph->>Emb: embedder: embed(question) → vector(1024)
+    end
+    Note over Graph: join — el retriever espera a los dos
     par Retrieval híbrido (asyncio.gather)
         Graph->>PG: cosine top_k (RLS por GUC)
         Graph->>OS: BM25 top_k (best-effort)
@@ -477,7 +481,7 @@ sequenceDiagram
   `query_analyzer` y el `generator` corren en **Haiku 4.5** (~3x más barato en el camino caliente)
   y el `validator` se queda en **Sonnet 4.6** como safety-net. Sin esa variable, todos los nodos
   usan el mismo modelo (cero cambio de costo/comportamiento).
-- **La búsqueda léxica es best-effort**: si OpenSearch falla, `_safe_lexical` marca el span con
+- **La búsqueda léxica es best-effort**: si OpenSearch falla, `_lexical_or_degrade` marca el span con
   `rag.lexical_degraded=true`, loguea un warning y el pipeline sigue **semantic-only** en vez de
   romper. Esto se diseñó en B8 y **sigue vigente como red de seguridad** — pero ya no es el modo
   normal en AWS: el bug que lo disparaba está corregido (abajo).
@@ -705,11 +709,11 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 | MFA | ⏳ | Ya **no** es una decisión de este repo: con Google Workspace como IdP, el MFA lo gobierna el admin de Workspace de Tekiio, no el pool de Cognito. Queda como pedido al cliente, no como tarea de infra |
 | Rotar el secret master de RDS | ⏳ | Pendiente desde B8. **Agravante descubierto el 2026-08-13**: la rotación automática cada 7 días que los docs le atribuyen a **Reloader** no reinicia nada, porque **Reloader no está instalado** (el chart no tiene ninguna anotación suya; ver §2.3). Sin reinicio, los pods siguen con el password viejo hasta que algo los rote por otro motivo. **Atenuante**: ya existe tooling reusable de la rotación de Valkey — `scripts/rotate-valkey-token.sh` y el job `rotate:valkey-dev` — que resuelve exactamente esta secuencia (rotar → force-sync del ExternalSecret → confirmar propagación → `rollout restart`) |
 
-### Observabilidad (B7 apagado)
+### Observabilidad (B7 encendido solo en dev)
 
 | Ítem | Estado | Detalle |
 |------|--------|---------|
-| OTel apagado en **todos** los entornos | ⏳ | La imagen del collector migró a **GHCR** (`ErrImagePull` en Docker Hub) y no hay backend OTLP. `observability.enabled: false` en `values-dev` y `values-local`. Reactivar con la imagen de GHCR + endpoint OTLP externo |
+| OTel: dev exporta directo a signoz-dev; local sigue apagado | ⏳ | `values-dev`: `observability.enabled: true` hacia `signoz-dev.mobeats.io:4317`, sin collector in-cluster (query-latency-baseline). `values-local`: sigue `false`; la imagen del collector migró a **GHCR** (`ErrImagePull` en Docker Hub) |
 | SigNoz local | ⏳ | Su migrator de ClickHouse cuelga el `helm upgrade` (pre-upgrade hook timeout) → la demo lo fuerza a `false` |
 | Dashboards + alertas | ⏳ | B7.5 diferido |
 | OTel en el frontend | ⏳ | B7.4 diferido |

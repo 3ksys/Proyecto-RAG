@@ -258,13 +258,15 @@ keycloak:
 signoz:
   enabled: false
 
-# Observabilidad OFF en Fase E: la imagen otel/opentelemetry-collector-contrib:0.115.0 ya NO está
-# en Docker Hub (OTel migró a GHCR) → ErrImagePull, y además no hay backend OTLP externo hasta
-# Fase F. Con enabled=false el api pone OTEL_ENABLED=false (no exporta, sin ruido en logs) y el
-# collector no se despliega. Fase F: reactivar con la imagen correcta (GHCR) + endpoint externo.
+# Observabilidad ON, export DIRECTO a la instancia SigNoz de la empresa (query-latency-baseline):
+# el api (y el worker, que comparte el ConfigMap mobeats-kb-otel-config) manda las trazas por
+# OTLP gRPC sin TLS ni ingestion key a signoz-dev. No hace falta collector in-cluster: no hay
+# procesamiento ni ruteo que hacer entre el api y SigNoz, así que otelCollector y signoz quedan OFF.
+# Un endpoint inalcanzable NO degrada el api: el export corre en otro hilo y cada intento está
+# acotado a 10 s (api/telemetry.py; spec otel-bootstrap §export-otlp-inalcanzable-no-degrada-la-api).
 observability:
-  enabled: false
-  otlpEndpoint: "http://mobeats-kb-otel-collector:4317"
+  enabled: true
+  otlpEndpoint: "http://signoz-dev.mobeats.io:4317"
 otelCollector:
   enabled: false
 

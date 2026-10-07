@@ -187,7 +187,15 @@ async def test_rag_pipeline_span_nesting_all_spans_share_trace_id(
     pipeline = pipeline_spans[0]
 
     # --- (b) Nodos RAG tienen parent == rag.pipeline ---
-    for node_name in ("rag.query_analyzer", "rag.retriever", "rag.reranker", "rag.generator"):
+    # rag.embedder is a SIBLING of rag.query_analyzer under rag.pipeline even though
+    # the two run concurrently (query-latency-baseline).
+    for node_name in (
+        "rag.query_analyzer",
+        "rag.embedder",
+        "rag.retriever",
+        "rag.reranker",
+        "rag.generator",
+    ):
         node_span = _find_span(spans, node_name)
         assert node_span.parent is not None, (
             f"El span '{node_name}' no tiene parent_span_id — "
@@ -198,6 +206,13 @@ async def test_rag_pipeline_span_nesting_all_spans_share_trace_id(
             f"{hex(node_span.parent.span_id)!r} pero se esperaba "
             f"el span_id de rag.pipeline={hex(pipeline.context.span_id)!r}"
         )
+
+    # rag.embedder mide el embedding de la pregunta: lo identifica rag.node y no
+    # lleva ni la pregunta ni el vector en ningún atributo.
+    embedder_span = _find_span(spans, "rag.embedder")
+    assert embedder_span.attributes is not None
+    assert embedder_span.attributes["rag.node"] == "embedder"
+    assert "anidamiento" not in repr(dict(embedder_span.attributes))
 
     # --- (c) llm.generate tiene parent == rag.generator ---
     # El generator llama a adapter.generate(), que emite su propio span llm.generate.

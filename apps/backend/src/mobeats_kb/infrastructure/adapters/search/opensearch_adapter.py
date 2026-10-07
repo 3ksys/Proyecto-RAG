@@ -36,7 +36,7 @@ change keeps the old mapping, ``collection_id`` is unmapped, and a ``terms``
 filter on it matches NOTHING. That failure is fail-CLOSED but MUTE — every
 lexical search would return 0 hits and the retriever would degrade to
 semantic-only without anybody noticing (``rag.lexical_degraded`` is a no-op with
-``otel_enabled=False``, the dev/chart default, and it would not even fire: no
+``otel_enabled=False``, the code/chart default, and it would not even fire: no
 exception is raised).
 
 So ``ensure_index`` VERIFIES the mapping instead of assuming it, and raises with
@@ -177,8 +177,8 @@ class _SigV4AuthWithoutHopByHopHeaders:
     => Se firma un valor y se envía otro; el dominio recalcula la firma con lo que
     recibió y no matchea. El síntoma en producción NO es un error visible: el
     ``retriever`` atrapa la excepción y degrada a semantic-only, así que el RAG pierde
-    el aporte de BM25 sin que nadie se entere (y OTel está apagado en dev, con lo cual
-    el atributo ``rag.lexical_degraded`` tampoco se ve).
+    el aporte de BM25 sin que nadie se entere (y OTel estaba entonces apagado en dev —hoy
+    exporta a signoz-dev—, con lo cual el atributo ``rag.lexical_degraded`` tampoco se veía).
 
     El fix es sacar `connection` de lo que se firma, no forzar su valor: es hop-by-hop,
     firmarlo es incorrecto de entrada.

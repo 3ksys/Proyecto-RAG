@@ -373,3 +373,46 @@ async def test_execute_passes_source_format_reader_and_flag_to_build_graph():
 
     assert captured["source_format_reader"] is reader
     assert captured["aggregate_guard_enabled"] is False
+
+
+# ---------------------------------------------------------------------------
+# query-latency-baseline: the question's vector is graph-internal state
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_query_use_case_result_never_carries_the_query_embedding():
+    """``query_embedding`` lives in the graph state only: it MUST NOT leave the use case.
+
+    Runs the REAL graph (no ``build_graph`` patch) with fake ports, so the embedder
+    node really writes the vector into the state. A use case that returned the graph
+    result wholesale would put 1024 floats into every ``/query`` response.
+    """
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+    from mobeats_kb.domain.value_objects.embedding import Embedding
+    from mobeats_kb.ports.llm_port import LLMResult
+    from mobeats_kb.ports.retrieval_port import RetrievedChunk
+
+    marker = 0.123456
+    vector = Embedding(values=(marker,) * 16)
+    embedding = AsyncMock()
+    embedding.embed = AsyncMock(return_value=vector)
+    retrieval = AsyncMock()
+    retrieval.semantic_search = AsyncMock(
+        return_value=[
+            RetrievedChunk(chunk_id="c1", text="t", source_url="s3://b/d", chunk_index=0, score=0.9)
+        ]
+    )
+    search = AsyncMock()
+    search.lexical_search = AsyncMock(return_value=[])
+    llm = AsyncMock()
+    llm.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
+    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="answer"))
+
+    uc = QueryKnowledgeUseCase(embedding=embedding, search=search, llm=llm, retrieval=retrieval)
+    result = await uc.execute(question="q", collection_ids=("p",), org_id="o", top_k=5)
+
+    embedding.embed.assert_awaited_once()  # the vector WAS computed inside the graph
+    assert result["answer"] == "answer"
+    assert "query_embedding" not in result
+    assert str(round(marker, 4)) not in repr(result)

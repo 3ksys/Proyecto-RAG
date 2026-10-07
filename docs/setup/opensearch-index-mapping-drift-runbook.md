@@ -55,9 +55,9 @@ lexical_search cannot use the index — semantic-only until it is re-indexed.
 This does NOT recover on retry: index 'mobeats-kb-chunks' has no 'collection_id' field ...
 ```
 
-Nivel **ERROR**, no WARNING, y el nivel es funcional: **OTel está apagado por default** en dev y
-en el chart, así que los atributos de span son un no-op ahí y **esta línea de log es la única
-señal que llega a un operador**.
+Nivel **ERROR**, no WARNING, y el nivel es funcional: **OTel está apagado por default** en el
+chart (dev exporta trazas a signoz-dev, pero una traza se lee, no alerta), así que donde los
+atributos de span son un no-op **esta línea de log es la única señal que llega a un operador**.
 
 En la traza (si OTel está prendido) el span `rag.retriever` lleva:
 

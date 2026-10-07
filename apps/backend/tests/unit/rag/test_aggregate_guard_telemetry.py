@@ -169,20 +169,20 @@ async def test_guard_degraded_attribute_true_only_on_lookup_failure(span_exporte
     # node returns that is not declared in the RAGState schema. Before
     # `guard_degraded: bool` was added to RAGState, this key was silently
     # dropped: the span attribute was the ONLY surviving signal, and spans are
-    # a no-op whenever otel_enabled=False (the default in dev/values-dev/the
-    # Helm chart default). This assertion is what makes that regression
+    # a no-op whenever otel_enabled=False (the Helm chart default and local;
+    # dev exports traces since query-latency-baseline). This assertion is what makes that regression
     # impossible to reintroduce silently.
     assert result["guard_degraded"] is True, (
         "guard_degraded was dropped from the graph's final state — this means "
         "RAGState no longer declares it, and langgraph silently filtered the "
         "node's returned key. The span attribute is NOT a substitute: spans "
-        "are a no-op with otel_enabled=False (dev/values-dev/chart default)."
+        "are a no-op with otel_enabled=False (chart default)."
     )
 
 
 @pytest.mark.asyncio
 async def test_guard_lookup_failure_is_logged(caplog) -> None:
-    """A guard-degraded event MUST be logged — mirrors the retriever.py:86-89
+    """A guard-degraded event MUST be logged — mirrors the retriever's _lexical_or_degrade
     best-effort-degradation precedent design explicitly cites as the pattern
     being reused, which does BOTH a span attribute AND a `_logger.warning`.
 

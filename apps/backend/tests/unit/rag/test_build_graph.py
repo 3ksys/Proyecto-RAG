@@ -20,18 +20,13 @@ from mobeats_kb.ports.retrieval_port import RetrievedChunk
 # ---------------------------------------------------------------------------
 
 
-def test_route_by_intent_always_goes_to_retriever_query():
-    from mobeats_kb.rag.graph import route_by_intent
+def test_route_by_intent_is_gone():
+    """With the analyzer and the embedder joined before the retriever, the edge into
+    the retriever is unconditional: a route function that always answered
+    "retriever" decided nothing (rag-graph §route-functions-son-puras-y-deterministas)."""
+    import mobeats_kb.rag.graph as graph_module
 
-    state = {"intent": "query", "question": "what is X"}
-    assert route_by_intent(state) == "retriever"
-
-
-def test_route_by_intent_always_goes_to_retriever_validate():
-    from mobeats_kb.rag.graph import route_by_intent
-
-    state = {"intent": "validate", "question": "check this"}
-    assert route_by_intent(state) == "retriever"
+    assert not hasattr(graph_module, "route_by_intent")
 
 
 def test_route_after_rerank_query_goes_to_generator():
@@ -104,6 +99,16 @@ def test_build_graph_returns_compiled_graph():
     graph = build_graph(llm=llm, embedding=embedding, search=search, retrieval=retrieval)
     # compiled LangGraph graphs expose .ainvoke
     assert hasattr(graph, "ainvoke")
+    assert set(graph.nodes) - {"__start__"} == {
+        "query_analyzer",
+        "embedder",
+        "retriever",
+        "reranker",
+        "generator",
+        "validator",
+        "aggregate_guard",
+        "aggregate_decline",
+    }
 
 
 @pytest.mark.asyncio
@@ -528,3 +533,165 @@ async def test_build_graph_generator_usage_reflects_fast_model():
     assert result["usage"]["model"] == "us.anthropic.claude-haiku-4-5"
     assert result["usage"]["input_tokens"] == 100
     assert result["usage"]["output_tokens"] == 50
+
+
+# ---------------------------------------------------------------------------
+# Fan-out / fan-in (query-latency-baseline): query_analyzer and embedder run
+# concurrently from START, and the retriever joins on both.
+# ---------------------------------------------------------------------------
+
+_QUERY_STATE = {"question": "q", "collection_ids": ("p",), "org_id": "o", "top_k": 5}
+
+
+def _answering_llm(generate_tool):
+    from mobeats_kb.ports.llm_port import LLMResult
+
+    llm = AsyncMock()
+    llm.generate_tool = AsyncMock(side_effect=generate_tool)
+    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="answer"))
+    return llm
+
+
+def _ports_with_embed(embed):
+    from mobeats_kb.domain.value_objects.embedding import Embedding
+
+    embedding = AsyncMock()
+    embedding.embed = AsyncMock(side_effect=embed)
+    retrieval = AsyncMock()
+    retrieval.semantic_search = AsyncMock(
+        return_value=[
+            RetrievedChunk(chunk_id="c1", text="t", source_url="s3://b/d", chunk_index=0, score=0.9)
+        ]
+    )
+    search = AsyncMock()
+    search.lexical_search = AsyncMock(return_value=[])
+    return embedding, retrieval, search, Embedding(values=(0.1,) * 8)
+
+
+@pytest.mark.asyncio
+async def test_build_graph_runs_query_analyzer_and_embedder_concurrently():
+    """Crossed events: each entry node only finishes once the OTHER one has started.
+
+    The analyzer waits for an event only the embedding sets, and the embedding waits
+    for one only the analyzer sets. Run in series, the first one waits forever and
+    ``wait_for`` raises ``TimeoutError``; run concurrently, both release each other.
+    """
+    import asyncio
+
+    from mobeats_kb.rag.graph import build_graph
+
+    analyzer_started = asyncio.Event()
+    embed_started = asyncio.Event()
+
+    async def _generate_tool(*_a, **_k):
+        analyzer_started.set()
+        await embed_started.wait()
+        return {"intent": "query", "filters": {}}
+
+    vector_holder = []
+
+    async def _embed(_question):
+        embed_started.set()
+        await analyzer_started.wait()
+        return vector_holder[0]
+
+    embedding, retrieval, search, vector = _ports_with_embed(_embed)
+    vector_holder.append(vector)
+    graph = build_graph(
+        llm=_answering_llm(_generate_tool),
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+    )
+
+    result = await asyncio.wait_for(graph.ainvoke(dict(_QUERY_STATE)), timeout=2)
+
+    assert result["answer"] == "answer"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("analyzer_delay", "embed_delay"),
+    [(0.0, 0.05), (0.05, 0.0)],
+    ids=["embedding-slower", "analyzer-slower"],
+)
+async def test_build_graph_retriever_waits_for_both_query_analyzer_and_embedder(
+    analyzer_delay, embed_delay
+):
+    """The retriever runs ONCE, and only after both entry nodes finished — whichever is slower."""
+    import asyncio
+
+    from mobeats_kb.rag.graph import build_graph
+
+    order: list[str] = []
+
+    async def _generate_tool(*_a, **_k):
+        await asyncio.sleep(analyzer_delay)
+        order.append("analyzer_done")
+        return {"intent": "query", "filters": {}}
+
+    vector_holder = []
+
+    async def _embed(_question):
+        await asyncio.sleep(embed_delay)
+        order.append("embed_done")
+        return vector_holder[0]
+
+    embedding, retrieval, search, vector = _ports_with_embed(_embed)
+    vector_holder.append(vector)
+
+    async def _semantic(*_a, **_k):
+        order.append("semantic_search")
+        return []
+
+    retrieval.semantic_search = AsyncMock(side_effect=_semantic)
+    graph = build_graph(
+        llm=_answering_llm(_generate_tool),
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+    )
+
+    await graph.ainvoke(dict(_QUERY_STATE))
+
+    assert order.count("semantic_search") == 1
+    assert order.index("semantic_search") > order.index("analyzer_done")
+    assert order.index("semantic_search") > order.index("embed_done")
+    embedding.embed.assert_awaited_once()
+
+
+class _EmbedBranchError(Exception):
+    """Test-local embed failure: only its class has to survive the graph."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing_branch", ["embedder", "query_analyzer"])
+async def test_build_graph_propagates_the_failing_branch_error(failing_branch):
+    """A failure in either entry branch fails the invocation with THAT exception class."""
+    from mobeats_kb.ports.llm_port import LLMUnavailableError
+    from mobeats_kb.rag.graph import build_graph
+
+    vector_holder = []
+
+    async def _generate_tool(*_a, **_k):
+        if failing_branch == "query_analyzer":
+            raise LLMUnavailableError("llm down")
+        return {"intent": "query", "filters": {}}
+
+    async def _embed(_question):
+        if failing_branch == "embedder":
+            raise _EmbedBranchError("embedding down")
+        return vector_holder[0]
+
+    expected = _EmbedBranchError if failing_branch == "embedder" else LLMUnavailableError
+    embedding, retrieval, search, vector = _ports_with_embed(_embed)
+    vector_holder.append(vector)
+    graph = build_graph(
+        llm=_answering_llm(_generate_tool),
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+    )
+
+    with pytest.raises(expected):
+        await graph.ainvoke(dict(_QUERY_STATE))

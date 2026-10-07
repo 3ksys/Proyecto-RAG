@@ -93,6 +93,41 @@ def test_install_auto_instrumentation_calls_all_four_instrumentors(
     mock_aiohttp.return_value.instrument.assert_called_once()
 
 
+def test_configure_otel_skips_redis_instrumentor_when_instrument_redis_is_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``instrument_redis=False`` (el worker) omite SOLO Redis; los otros tres se instalan.
+
+    El default sigue instalando Redis (lo cubre
+    ``test_install_auto_instrumentation_calls_all_four_instrumentors``): el api lo
+    conserva para el encolado de jobs.
+    """
+    _enable_otel(monkeypatch)
+    from mobeats_kb.api.telemetry import configure_otel
+
+    with (
+        patch("mobeats_kb.api.telemetry.trace"),
+        patch("mobeats_kb.api.telemetry.OTLPSpanExporter"),
+        patch("mobeats_kb.api.telemetry.FastAPIInstrumentor"),
+        patch("mobeats_kb.infrastructure.persistence.postgres.session.get_engine"),
+        patch(
+            "mobeats_kb.infrastructure.persistence.postgres.identity_session.get_identity_engine"
+        ),
+        patch("opentelemetry.instrumentation.sqlalchemy.SQLAlchemyInstrumentor") as mock_sql,
+        patch("opentelemetry.instrumentation.redis.RedisInstrumentor") as mock_redis,
+        patch("opentelemetry.instrumentation.httpx.HTTPXClientInstrumentor") as mock_httpx,
+        patch(
+            "opentelemetry.instrumentation.aiohttp_client.AioHttpClientInstrumentor"
+        ) as mock_aiohttp,
+    ):
+        configure_otel(app=None, service_name="mobeats-kb-worker", instrument_redis=False)
+
+    mock_redis.return_value.instrument.assert_not_called()
+    assert mock_sql.return_value.instrument.call_count == 2
+    mock_httpx.return_value.instrument.assert_called_once()
+    mock_aiohttp.return_value.instrument.assert_called_once()
+
+
 def test_asyncpg_instrumentor_is_never_installed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

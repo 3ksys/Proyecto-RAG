@@ -7,6 +7,10 @@
 > reescribió, reordenó ni tradujo nada. El encabezado de operación delta
 > `## ADDED Requirements` pasa a `## Requirements` porque este archivo ya no es un delta.
 > **Secciones NO normativas de este archivo (son notas, NO requirements):** `Nota de testing` (antes de los requirements)
+>
+> **Modificado por `query-latency-baseline`** (carril Chico, archivado el 2026-10-06). **Agrego 1**: `perfil-dev-exporta-directo-a-signoz-dev`.
+> Delta de origen: `openspec/changes/archive/2026-10-06-query-latency-baseline/specs/signoz-helm-deploy/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-06-query-latency-baseline/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/query-latency-baseline/archive-report` (Engram).
 
 | Campo | Valor |
 |-------|-------|
@@ -331,10 +335,20 @@ SigNoz Cloud, el collector exporta a un endpoint externo).
 > arriba. `charts/mobeats-kb/values-local.yaml` tiene `observability.enabled: false` y
 > `charts/mobeats-kb/values-local.yaml` tiene `otelCollector.enabled: false`, mientras la tabla
 > exige `true` en ambos para `values-local.yaml` (full). `values-local.yaml` sí mantiene
-> `signoz.enabled: true`. El propio archivo de values documenta el motivo en un comentario: con
-> `observability.enabled: true` y sin collector desplegado, el exporter OTLP del api reintenta
-> contra un Service inexistente (`mobeats-kb-otel-collector:4317`) y degrada el pod hasta
-> CrashLoop; el perfil de demo local apaga ambos toggles deliberadamente.
+> `signoz.enabled: true`. El perfil de demo local apaga ambos toggles deliberadamente, para
+> aliviar RAM.
+>
+> **Motivo corregido al archivar `query-latency-baseline` (2026-10-06).** Esta nota y el
+> comentario de `values-local.yaml` atribuian el apagado a que, sin collector, el exporter OTLP
+> del api reintentaba contra un Service inexistente (`mobeats-kb-otel-collector:4317`) y
+> degradaba el pod hasta CrashLoop. Ese mecanismo quedo **refutado**: el SDK conecta el canal
+> gRPC en forma perezosa, el `BatchSpanProcessor` exporta desde un hilo propio y descarta spans
+> al llenarse la cola, y cada export esta acotado por un timeout explicito de 10 s
+> (`otel-bootstrap §export-otlp-inalcanzable-no-degrada-la-api`, fijado por
+> `test_span_emission_does_not_block_with_unreachable_otlp_endpoint` y
+> `test_post_query_answers_normally_with_unreachable_otlp_endpoint`). La inestabilidad de esa
+> noche tuvo como causa raiz un cluster Docker Desktop degradado, con un Valkey zombie que si
+> colgaba el arranque (Engram `local-k8s/stack-up-debugging`, #685).
 >
 > Los otros dos perfiles SÍ cumplen la tabla: `charts/mobeats-kb/values-local-minimal.yaml:213`
 > (`observability.enabled: false`, admitido por la tabla como "false (o true para dev)"), `:218`
@@ -398,6 +412,47 @@ verificarse y reemplazarse por las versiones estables vigentes al ejecutar F0
 > PENDIENTE DE DECISIÓN: repuntar los cuatro perfiles al repositorio GHCR con un tag verificado, o
 > enmendar el requirement para fijar también el registry además del tag. El requirement se copió
 > verbatim, sin modificar.
+
+---
+
+### Requirement: perfil-dev-exporta-directo-a-signoz-dev
+
+`charts/mobeats-kb/values-dev.yaml` MUST exportar las trazas **directo** a la instancia SigNoz de la
+empresa, sin collector in-cluster:
+
+| Clave | Valor |
+|---|---|
+| `observability.enabled` | `true` |
+| `observability.otlpEndpoint` | `"http://signoz-dev.mobeats.io:4317"` (OTLP gRPC, sin TLS, sin ingestion key) |
+| `otelCollector.enabled` | `false` |
+| `signoz.enabled` | `false` |
+
+El comentario que precede al bloque MUST explicar el motivo vigente (export directo a SigNoz de la
+empresa; el collector no hace falta) y MUST NOT seguir afirmando que no hay backend OTLP externo.
+El `OTEL_SERVICE_NAME` del api MUST seguir siendo `mobeats-kb-api`; ningún perfil MUST usar el
+`service.name` de servicios de otros equipos. Los demás perfiles MUST NOT cambiar.
+
+#### Scenario: el perfil dev renderiza el endpoint de signoz-dev y OTel encendido
+
+- **GIVEN** `values-dev.yaml`
+- **WHEN** se lee el perfil (o se renderiza con `helm template ... -f values-dev.yaml`)
+- **THEN** `observability.enabled` es `true` y `observability.otlpEndpoint` es `"http://signoz-dev.mobeats.io:4317"`
+- **AND** el ConfigMap `mobeats-kb-otel-config` lleva `OTEL_ENABLED: "true"` y ese endpoint
+- _Verificación pytest:_ `test_values_dev_exports_directly_to_signoz_dev` (`tests/unit/test_values_dev_observability.py`, lee el YAML)
+
+#### Scenario: el perfil dev no despliega collector ni SigNoz
+
+- **GIVEN** `values-dev.yaml`
+- **WHEN** se lee el perfil
+- **THEN** `otelCollector.enabled` y `signoz.enabled` son `false`
+- _Verificación pytest:_ `test_values_dev_does_not_deploy_collector_or_signoz`
+
+#### Scenario: el api conserva su service.name
+
+- **GIVEN** `templates/api-deployment.yaml`
+- **WHEN** se renderiza con cualquier perfil
+- **THEN** `OTEL_SERVICE_NAME` vale `"mobeats-kb-api"`
+- _Verificación pytest:_ `test_values_dev_exports_directly_to_signoz_dev` (aserción adicional sobre el template, por texto)
 
 ---
 

@@ -10,6 +10,7 @@ Hexagonal rule: MUST NOT import mobeats_kb.infrastructure or any vendor SDK.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from typing_extensions import TypedDict
@@ -44,6 +45,10 @@ class RAGState(TypedDict, total=False):
         top_k:          Maximum number of results to retrieve/rerank.
         intent:         Query intent classification result (F4 query-analyzer).
         filters:        Extra structured filters for retrieval (F4 query-analyzer).
+        query_embedding: The question's vector (set by embedder, read by retriever).
+                        Graph-internal: MUST NOT travel in any response nor be
+                        persisted. ``Embedding.values`` as-is — a read-only float32
+                        memoryview, the width pgvector compares against.
         semantic_hits:  list[RetrievedChunk] from vector search (set by retriever).
         lexical_hits:   list[dict] from BM25 search (set by retriever).
         reranked_chunks: list[RetrievedChunk] ordered by RRF score (set by reranker).
@@ -80,7 +85,8 @@ class RAGState(TypedDict, total=False):
                         key was previously dropped from the graph's final
                         state on every request, leaving the `rag.guard_degraded`
                         span attribute as the only surviving signal, which is a
-                        no-op whenever otel_enabled=False, the dev/chart default).
+                        no-op whenever otel_enabled=False — the code and chart
+                        default; only dev exports traces, to signoz-dev).
     """
 
     question: str
@@ -89,6 +95,7 @@ class RAGState(TypedDict, total=False):
     top_k: int
     intent: str
     filters: dict[str, Any]
+    query_embedding: Sequence[float]
     semantic_hits: list[Any]
     lexical_hits: list[Any]
     reranked_chunks: list[Any]

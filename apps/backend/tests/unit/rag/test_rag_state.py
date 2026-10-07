@@ -9,6 +9,9 @@ spelling of some state nobody reads.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import get_type_hints
+
 from mobeats_kb.rag.state import RAGState
 
 # The exact field list of the spec block, in its order.
@@ -19,6 +22,7 @@ _SPEC_FIELDS = (
     "top_k",
     "intent",
     "filters",
+    "query_embedding",
     "semantic_hits",
     "lexical_hits",
     "reranked_chunks",
@@ -44,6 +48,18 @@ def test_ragstate_has_all_required_fields() -> None:
     assert RAGState.__total__ is False
     assert RAGState.__required_keys__ == frozenset()
     assert issubclass(RAGState, dict)
+
+
+def test_ragstate_query_embedding_is_a_read_only_float_sequence() -> None:
+    """``query_embedding`` is ``Sequence[float]``, not ``tuple[float, ...]``.
+
+    The embedder hands over ``Embedding.values`` as is: a read-only float32
+    ``memoryview``, with no copy. A ``tuple`` annotation would either lie about
+    that value or force a 1024-float copy per request on the hot path.
+    """
+    hints = get_type_hints(RAGState)
+
+    assert hints["query_embedding"] == Sequence[float]
 
 
 def test_ragstate_accepts_partial_update() -> None:

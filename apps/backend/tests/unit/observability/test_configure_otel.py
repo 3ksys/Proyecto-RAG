@@ -173,7 +173,32 @@ def test_configure_otel_creates_exporter_with_correct_endpoint(
     ):
         configure_otel()
 
-    mock_exporter.assert_called_once_with(endpoint="http://test-collector:4317")
+    mock_exporter.assert_called_once()
+    assert mock_exporter.call_args.kwargs["endpoint"] == "http://test-collector:4317"
+
+
+def test_configure_otel_creates_exporter_with_explicit_bounded_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """El exporter recibe ``timeout=10`` explícito: el env NO gobierna el deadline.
+
+    Spec: otel-bootstrap §configure-otel-construye-provider-y-resource-cuando-enabled
+    (punto 5). Con ``OTEL_EXPORTER_OTLP_TIMEOUT=999`` en el entorno, un exporter
+    construido sin ``timeout`` tomaría 999 s de deadline por export.
+    """
+    _enable_otel(monkeypatch)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "999")
+    from mobeats_kb.api.telemetry import configure_otel
+
+    with (
+        patch("mobeats_kb.api.telemetry.trace"),
+        patch("mobeats_kb.api.telemetry.OTLPSpanExporter") as mock_exporter,
+        patch("mobeats_kb.api.telemetry._install_auto_instrumentation"),
+    ):
+        configure_otel()
+
+    mock_exporter.assert_called_once()
+    assert mock_exporter.call_args.kwargs.get("timeout") == 10
 
 
 def test_configure_otel_installs_fastapi_instrumentor_with_app(
