@@ -2686,8 +2686,14 @@ describe("ChatPanel — citation chip opens the sources drawer on its group", ()
         id: "conv-drive",
         turns: [
           {
-            ...CITED.turns[0],
             id: "turn-drive",
+            hidden: false,
+            turn_index: 0,
+            question: "Listame las ultimas propuestas comerciales",
+            confidence: 0.9,
+            retrieval_agreement: 0.9,
+            usage: null,
+            created_at: "2026-10-07T00:00:00Z",
             answer: [
               "Las últimas propuestas comerciales:",
               "",
