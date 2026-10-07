@@ -11,6 +11,10 @@
  *     wired it is a `<button aria-label="Ver fragmento {n} en Fuentes">` that calls
  *     `onOpenSources(n)` so the drawer opens on group n; without it, an inert badge
  *     (`<span>`, no role, not focusable). fragmentos-en-panel-de-fuentes.
+ *     Citations are resolved on the RAW answer BEFORE markdown (citas-antes-del-markdown):
+ *     `tokenizeCitations` swaps each resolved marker for an inert token, react-markdown
+ *     parses that, and the wrappers swap tokens for chips. Resolving after markdown let
+ *     a Drive filename's `_…_` pairs split the marker into emphasis.
  *   - sources as numbered SourceGroupList cards (deduped by URL, 1-based index)
  *     — inline ONLY when no drawer is wired (see Fase 8 note below)
  *   - ConfidenceBadge + UsageBadge (unless `actions` is provided — see below)
@@ -126,7 +130,8 @@ function segmentsToNodes(
 
 /**
  * injectCitations — walk React children produced by react-markdown and replace
- * string children that contain citation markers with CitationChip nodes.
+ * the citation tokens in string children (see `tokenizeCitations`) with CitationChip
+ * nodes. A token whose group is not in 1..groupCount stays text.
  *
  * XSS-safe: we NEVER use rehype-raw or dangerouslySetInnerHTML.
  * We only create React elements — no raw HTML injection.
@@ -165,7 +170,7 @@ function injectCitations(
 
 /**
  * makeCitationWrapper — factory that creates a react-markdown component override
- * for a given HTML tag, injecting CitationChips in place of raw "[source: X]" markers.
+ * for a given HTML tag, injecting CitationChips in place of citation tokens.
  *
  * react-markdown v10 types each component as:
  *   ComponentType<JSX.IntrinsicElements[Key] & ExtraProps>
@@ -200,8 +205,8 @@ function makeCitationWrapper(
  * injects citation chips into the text nodes of each rendered markdown element.
  *
  * We override the common container elements so that wherever the LLM may have
- * placed a [source: X] marker (inside a paragraph, a list item, a heading, etc.)
- * it is replaced with the correct CitationChip.
+ * placed a [source: X] marker (inside a paragraph, a list item, a heading, a code
+ * block, etc.) its token is replaced with the correct CitationChip.
  *
  * The cast to Components is required because our AnyHtmlProps union is a supertype
  * of each element's specific prop type, which TypeScript's strict assignability

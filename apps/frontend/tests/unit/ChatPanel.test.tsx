@@ -2673,4 +2673,45 @@ describe("ChatPanel — citation chip opens the sources drawer on its group", ()
       expect(screen.getByTestId(`cite-chip-${n}`).tagName).not.toBe("A");
     }
   });
+
+  // citas-antes-del-markdown: a persisted turn citing Drive filenames, whose `_…_`
+  // pairs markdown used to read as emphasis, renders chips that open their group.
+  it("test_persisted_turn_with_drive_filenames_opens_the_right_group", async () => {
+    const contrato = "Copia_de_Tekiio_-_Contrato_firmado_-_Propuesta_Comercial_Lopez_Hnos_1.pdf";
+    const solicitud =
+      "Copia_de_Tekiio_-_Solicitud_de_firma_-_Propuesta_Comercial_Grupo_Cordeiro-ecordeiro_grupocordeiro.com.ar.pdf";
+    mockConversationTurns({
+      data: {
+        ...CITED,
+        id: "conv-drive",
+        turns: [
+          {
+            ...CITED.turns[0],
+            id: "turn-drive",
+            answer: [
+              "Las últimas propuestas comerciales:",
+              "",
+              `1. **Lopez Hnos**: contrato firmado [source: ${contrato}]`,
+              `2. **Grupo Cordeiro**: solicitud de firma (source: ${solicitud})`,
+            ].join("\n"),
+            sources: [
+              { source_url: contrato, chunk_index: 0, text: "Texto del contrato" },
+              { source_url: solicitud, chunk_index: 2, text: "Texto de la solicitud" },
+            ],
+          },
+        ],
+      },
+      isLoading: false,
+    });
+    const user = userEvent.setup();
+    render(<ChatPanel collectionId="p1" conversationId="conv-drive" />);
+
+    expect(screen.getByTestId("cite-chip-1")).toBeInTheDocument();
+    await user.click(screen.getByTestId("cite-chip-2"));
+
+    const dialog = await screen.findByRole("dialog");
+    const second = groupWithBadge(dialog, 2);
+    expect(second).toHaveTextContent(solicitud);
+    await waitFor(() => expect(second.contains(document.activeElement)).toBe(true));
+  });
 });
