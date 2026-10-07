@@ -80,6 +80,11 @@
 > Delta de origen: `openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/specs/chat-query/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/reviews/ledger.md`, no es un receipt) y deudas declaradas en `sdd/fragmentos-en-panel-de-fuentes/archive-report` (Engram).
 > Se quitó la marca "a crear" de los verificadores fusionados: los tests existen. Ajustes de archivado: la "Nota de testing" deja de pedir una "tarjeta enlazada"; el escenario de tarjetas que no son enlace cita por nombre a sus verificadores (verify S-2).
+>
+> **Modificado por `paralelo-retrieval-y-conteo-fuentes`** (carril Chico, archivado el 2026-10-07). **Agrego 1**: `el-pill-de-fuentes-cuenta-documentos` (al final del archivo).
+> Delta de origen: `openspec/changes/archive/2026-10-07-paralelo-retrieval-y-conteo-fuentes/specs/chat-query/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-07-paralelo-retrieval-y-conteo-fuentes/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/paralelo-retrieval-y-conteo-fuentes/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
 
 | Campo | Valor |
 |-------|-------|
@@ -2781,3 +2786,43 @@ aparición no cambian.
 - **WHEN** se asignan `{ source_url: 'a.pdf', chunk_index: 2, text: 'x' }` y `{ source_url: 'a.pdf', chunk_index: 2 }`
 - **THEN** ambos compilan (`tsc --noEmit` exit 0)
 - _Verificación:_ `tsc --noEmit` (`npm run typecheck`, gate de CI en `.gitlab/ci/lint.yml`) — la forma de una interfaz no es observable desde vitest
+
+---
+
+### Requirement: el-pill-de-fuentes-cuenta-documentos
+
+El N de "Fundamentado en N fuentes" en `MessageBubble` MUST ser la cantidad de **grupos por
+documento** de `sources`, calculada con la MISMA función de agrupación que usa el panel de fuentes
+(`groupSources`, `lib/citations.ts`). MUST NOT reimplementar la agrupación ni contar
+`sources.length`: dos implementaciones son las que permitieron que los dos conteos divergieran.
+Con un solo grupo, el texto MUST ser exactamente "Fundamentado en 1 fuente" (singular); con más,
+"Fundamentado en N fuentes". Sin fuentes el pill no se renderiza (sin cambios). El nombre accesible
+del pill-botón (con `onOpenSources`) MUST llevar el mismo N.
+
+#### Scenario: varios fragmentos por documento cuentan como un documento cada uno
+
+- **GIVEN** `sources` con 10 fragmentos de 4 `source_url` distintos (3+3+3+1)
+- **WHEN** se renderiza `MessageBubble`
+- **THEN** el pill dice "Fundamentado en 4 fuentes" y no contiene "10"
+- _Verificación vitest:_ `test_pill_counts_documents_not_fragments` (`MessageBubble-citations.test.tsx`)
+
+#### Scenario: un solo documento con varios fragmentos usa singular
+
+- **GIVEN** `sources` con 3 fragmentos del mismo `source_url`
+- **WHEN** se renderiza `MessageBubble`
+- **THEN** el texto del pill es exactamente "Fundamentado en 1 fuente" (no "1 fuentes", no "3 fuentes")
+- _Verificación vitest:_ `test_pill_singular_when_all_fragments_come_from_one_document` (aserción exacta: el regex `/Fundamentado en 1 fuente/` de `test_pill_singular_one_fuente` también matchea "1 fuentes")
+
+#### Scenario: el N del pill coincide con las tarjetas que se muestran
+
+- **GIVEN** `sources` con varios fragmentos por documento y sin `onOpenSources` (tarjetas inline)
+- **WHEN** se renderiza `MessageBubble`
+- **THEN** la cantidad de `data-testid="source-group"` es igual al N del pill
+- _Verificación vitest:_ `test_pill_count_matches_the_rendered_source_groups`
+
+#### Scenario: los tests existentes con un fragmento por documento siguen verdes
+
+- **GIVEN** los fixtures actuales (un fragmento por `source_url`)
+- **WHEN** se corren contra el pill nuevo
+- **THEN** pasan sin cambios — y por eso no verifican este contrato: con fragmentos = documentos, contar uno u otro da lo mismo
+- _Verificación vitest:_ `test_pill_shown_when_sources_present`, `test_pill_singular_one_fuente` (`MessageBubble-citations.test.tsx`), `test_pill_becomes_a_button_and_calls_onOpenSources_when_provided`, `test_fundamentado_affordance_uses_secondary_color` (`MessageBubble.test.tsx`) — EXISTENTES, sin cambios

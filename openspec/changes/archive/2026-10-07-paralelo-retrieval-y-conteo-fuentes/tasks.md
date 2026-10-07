@@ -144,7 +144,7 @@ correr en worktrees separados.
       | B4 (took en un span equivocado) | muerto | 1 | `…_carries_opensearch_took_ms`: `KeyError` |
       | C1 | muerto | 1 | 3 tests de `MessageBubble-citations` + `…_pill_and_drawer_agree_…` |
       | C2 | **equivalente** | 0 | 41/41, los 4 archivos reportaron: `groupSources` agrupa por el string exacto `source.source_url` sin normalizar (`lib/citations.ts:184-196`), así que `groupSources(s).length === new Set(urls).size` para toda entrada |
-- [ ] 2.7 Verify, `task ci:validate`, archive. Commits convencionales en español, sin atribución de IA. Push/PR/merge son del usuario.
+- [x] 2.7 Verify, `task ci:validate`, archive. Commits convencionales en español, sin atribución de IA. Push/PR/merge son del usuario.
 
 ## Clúster 3 — Verificación manual post-deploy (dev)
 

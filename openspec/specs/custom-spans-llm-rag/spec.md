@@ -15,6 +15,11 @@
 > **Modificado por `query-latency-baseline`** (carril Chico, archivado el 2026-10-06). **Modifico 1**: `span-rag-retriever-emite-hit-counts-y-embed-model` (el retriever ya no embebe). **Agrego 2**: `span-rag-embedder-mide-el-embedding-de-la-pregunta`, `spans-de-busqueda-semantica-y-lexica-bajo-rag-retriever`.
 > Delta de origen: `openspec/changes/archive/2026-10-06-query-latency-baseline/specs/custom-spans-llm-rag/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-06-query-latency-baseline/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/query-latency-baseline/archive-report` (Engram).
+>
+> **Modificado por `paralelo-retrieval-y-conteo-fuentes`** (carril Chico, archivado el 2026-10-07). **Agrego 1**: `lexical-search-expone-el-took-del-servidor` (`opensearch.took_ms` en `rag.lexical_search`; al final de los requirements, antes de `Comportamiento DIFERIDO`).
+> Delta de origen: `openspec/changes/archive/2026-10-07-paralelo-retrieval-y-conteo-fuentes/specs/custom-spans-llm-rag/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-07-paralelo-retrieval-y-conteo-fuentes/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/paralelo-retrieval-y-conteo-fuentes/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
 
 | Campo | Valor |
 |-------|-------|
@@ -601,6 +606,47 @@ corre en el `asyncio.gather`, de modo que:
 - **WHEN** `await retriever_node(state)`
 - **THEN** retorna su delta sin lanzar excepción
 - _Verificacion pytest:_ `test_retriever_works_without_tracer_provider` — test EXISTENTE, sin cambios
+
+---
+
+### Requirement: lexical-search-expone-el-took-del-servidor
+
+Cuando `OpenSearchAdapter.lexical_search` recibe una respuesta de búsqueda y termina con éxito,
+MUST fijar en el span actual el atributo `opensearch.took_ms` (int) igual al campo `took` de esa
+respuesta. Cuando la llamada falla —excepción del cliente, índice que no puede responder
+(`StaleSearchIndexError`) o cualquier otra causa que haga degradar la rama léxica— el atributo MUST
+quedar **ausente** (nunca `0`). Si la respuesta no trae un `took` entero, MUST quedar ausente. Sin
+`TracerProvider` MUST ser un no-op sin excepción. Ningún atributo nuevo MUST llevar ids de
+colección, `org_id` ni la pregunta. `rag.hits_count` ya existe en `rag.lexical_search`
+(`§spans-de-busqueda-semantica-y-lexica-bajo-rag-retriever`) y no cambia.
+
+#### Scenario: el took de la respuesta llega al span rag.lexical_search
+
+- **GIVEN** el fixture `span_exporter` y un cliente OpenSearch falso cuya respuesta trae `took: 1873` y dos hits
+- **WHEN** el retriever ejecuta la rama léxica con ese adapter
+- **THEN** `rag.lexical_search` lleva `opensearch.took_ms == 1873` y `rag.hits_count == 2`
+- _Verificacion pytest:_ `test_lexical_search_span_carries_opensearch_took_ms` (`tests/unit/adapters/test_opensearch_took_attribute.py`)
+
+#### Scenario: rama léxica degradada no lleva took
+
+- **GIVEN** un cliente falso que lanza, y en otra parametrización una respuesta con 0 hits que dispara `StaleSearchIndexError`
+- **WHEN** el retriever ejecuta la rama léxica
+- **THEN** `rag.lexical_search` se exporta sin la clave `opensearch.took_ms` (ausente, no `0`)
+- _Verificacion pytest:_ `test_lexical_search_span_has_no_took_when_lexical_degrades`
+
+#### Scenario: respuesta sin took
+
+- **GIVEN** una respuesta falsa sin el campo `took`
+- **WHEN** `await adapter.lexical_search(...)` dentro de un span
+- **THEN** retorna los hits normalmente y el span no lleva `opensearch.took_ms`
+- _Verificacion pytest:_ `test_lexical_search_without_took_sets_no_attribute`
+
+#### Scenario: ningún span del pipeline lleva la pregunta ni un id de colección
+
+- **GIVEN** el grafo real con ports falsos y un adapter léxico que fija `opensearch.took_ms`
+- **WHEN** `await graph.ainvoke(state)` dentro de `rag.pipeline`
+- **THEN** ningún atributo de ningún span `rag.*` contiene la pregunta ni un id de colección
+- _Verificacion pytest:_ `test_no_pipeline_span_carries_the_question_or_a_collection_id` (`tests/unit/observability/test_rag_node_spans.py`) — test EXISTENTE, MUST seguir verde
 
 ---
 

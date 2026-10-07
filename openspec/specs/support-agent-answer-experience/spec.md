@@ -16,6 +16,11 @@
 > Delta de origen: `openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/specs/support-agent-answer-experience/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-06-fragmentos-en-panel-de-fuentes/reviews/ledger.md`, no es un receipt) y deudas declaradas en `sdd/fragmentos-en-panel-de-fuentes/archive-report` (Engram).
 > Se quitó la marca "a crear" de los verificadores fusionados: los tests existen. La tabla de Procedencia suma además la fila de `rebrand-tekiio-ui`, que agregó un requirement sin actualizarla (el total decía 5 con 6 en el archivo).
+>
+> **Modificado por `paralelo-retrieval-y-conteo-fuentes`** (carril Chico, archivado el 2026-10-07). **Modifico 1**: `answer-sources-drawer-opens-without-new-fetch` (N = documentos, no fragmentos; escenario nuevo con `MessageBubble` real).
+> Delta de origen: `openspec/changes/archive/2026-10-07-paralelo-retrieval-y-conteo-fuentes/specs/support-agent-answer-experience/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-07-paralelo-retrieval-y-conteo-fuentes/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/paralelo-retrieval-y-conteo-fuentes/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
 
 ---
 
@@ -141,15 +146,28 @@ segunda, y no se normaba su par de tokens.)
 La affordance "Fundamentado en N fuentes ›" (pill existente en `MessageBubble`, extendida) MUST
 abrir un drawer (`1873:18764`, reusando `components/ui/sheet.tsx`) que liste únicamente las
 fuentes de ESA respuesta, leyendo `msg.response.sources` ya presente en memoria — MUST NOT
-disparar ningún fetch nuevo. El drawer MUST tener título "Fuentes", el subtítulo capturado
+disparar ningún fetch nuevo. N es la cantidad de documentos (grupos por `source_url`), y el drawer
+MUST listar exactamente N grupos, con todos los fragmentos de la respuesta repartidos entre ellos.
+El drawer MUST tener título "Fuentes", el subtítulo capturado
 ("Estos son los fragmentos que la IA utilizó para construir la respuesta") y un botón de cierre.
+
+(Previously, `paralelo-retrieval-y-conteo-fuentes`: N era la cantidad de elementos de
+`msg.response.sources` —fragmentos— y el drawer "listaba exactamente esas N fuentes", lo que solo
+coincidía con un fragmento por documento.)
 
 #### Scenario: la affordance abre el drawer con las fuentes de esa respuesta
 
-- **GIVEN** un mensaje respondido con N fuentes en `msg.response.sources`
+- **GIVEN** un mensaje respondido con fuentes de N documentos en `msg.response.sources`
 - **WHEN** el usuario hace click en "Fundamentado en N fuentes ›"
-- **THEN** el drawer abre y lista exactamente esas N fuentes, sin ninguna llamada de red nueva
+- **THEN** el drawer abre y lista exactamente esos N grupos, sin ninguna llamada de red nueva
 - _Verificación vitest:_ `test_fundamentado_affordance_opens_drawer_with_current_answer_sources_no_fetch`
+
+#### Scenario: con varios fragmentos por documento, el pill y el drawer dan el mismo N
+
+- **GIVEN** un `MessageBubble` real con `onOpenSources` que abre un `SourcesDrawer` con las mismas `sources`: 7 fragmentos de 3 documentos (3+3+1)
+- **WHEN** el usuario hace click en el pill
+- **THEN** el pill dice "Fundamentado en 3 fuentes", el drawer muestra 3 `source-group` y sus metadatos dicen "3 fragmentos", "3 fragmentos", "1 fragmento"
+- _Verificación vitest:_ `test_pill_and_drawer_agree_on_document_count_with_several_fragments_per_document` (`SourcesDrawer.test.tsx`)
 
 #### Scenario: el drawer cierra con el botón X o Escape
 
