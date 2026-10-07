@@ -2,10 +2,14 @@
 
 Design §5/§6 (B5 F5):
   - build_graph(**ports) -> CompiledStateGraph
-  - query_analyzer and embedder both start from START and run concurrently; the
-    retriever joins on both (query-latency-baseline — there is no route_by_intent:
-    a route function that always answered "retriever" decided nothing).
-  - route_after_rerank: "query" -> generator, "validate" -> validator.
+  - query_analyzer and the composite retrieval node (embedder -> retriever ->
+    reranker) both start from START and run concurrently; join_analysis_and_retrieval
+    joins on both (paralelo-retrieval-y-conteo-fuentes — LangGraph is BSP, so the
+    retrieval must be one task of the first superstep to overlap the analyzer).
+    There is no route_by_intent: a route function that always answered
+    "retriever" decided nothing (query-latency-baseline).
+  - route_after_rerank (from the join): "query" -> generator, "validate" -> validator,
+    "aggregate" -> aggregate_guard.
 
 LangGraph 1.0 API (langgraph>=1.0,<2.0):
   from langgraph.graph import END, StateGraph, START
@@ -28,15 +32,23 @@ from langgraph.graph import END, START, StateGraph
 
 from mobeats_kb.rag.nodes.aggregate_decline import make_aggregate_decline
 from mobeats_kb.rag.nodes.aggregate_guard import make_aggregate_guard
-from mobeats_kb.rag.nodes.embedder import make_embedder
 from mobeats_kb.rag.nodes.generator import make_generator
 from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
-from mobeats_kb.rag.nodes.reranker import make_reranker
-from mobeats_kb.rag.nodes.retriever import make_retriever
+from mobeats_kb.rag.nodes.retrieval import make_retrieval_branch
 from mobeats_kb.rag.nodes.validator import make_validator
 from mobeats_kb.rag.state import RAGState
 
 _logger = logging.getLogger(__name__)
+
+
+async def _join_analysis_and_retrieval(state: RAGState) -> dict[str, Any]:
+    """Barrier between the two entry branches: writes nothing.
+
+    It exists so the intent routing (route_after_rerank) leaves from a node that
+    runs once, only after BOTH the analyzer's ``intent`` and the retrieval's
+    ``reranked_chunks`` are in the state.
+    """
+    return {}
 
 
 def route_after_rerank(state: RAGState) -> str:
@@ -117,13 +129,15 @@ def build_graph(
 ) -> Any:
     """Build and compile the RAG LangGraph StateGraph.
 
-    Eight nodes:
+    Seven nodes:
       query_analyzer    — classify intent + extract filters (LLM tool call)
-      embedder          — embeds the question (runs concurrently with query_analyzer)
-      retriever         — hybrid semantic + lexical search (parallel), reading the
-                          vector the embedder left in the state
-      reranker          — Reciprocal Rank Fusion + confidence
-      generator         — grounded answer synthesis (query intent, or aggregate
+      retrieval         — composite node, runs concurrently with query_analyzer:
+                          embedder (question vector) -> retriever (hybrid semantic +
+                          lexical search, parallel) -> reranker (Reciprocal Rank
+                          Fusion + confidence), reusing the three node factories
+      join_analysis_and_retrieval — barrier, writes nothing; the intent routing
+                          leaves from here
+      generator        — grounded answer synthesis (query intent, or aggregate
                           intent over a non-tabular / unresolvable source)
       validator         — test-case validation against chunks (validate intent)
       aggregate_guard   — tabular-aggregation-guard D2/D3: resolves source
@@ -132,10 +146,10 @@ def build_graph(
 
     Edges:
       START -> query_analyzer
-      START -> embedder
-      [query_analyzer, embedder] -> retriever   (join: runs once, after BOTH)
-      retriever -> reranker
-      reranker --(conditional: route_after_rerank)--> generator | validator | aggregate_guard*
+      START -> retrieval
+      [query_analyzer, retrieval] -> join_analysis_and_retrieval   (runs once, after BOTH)
+      join_analysis_and_retrieval --(conditional: route_after_rerank)-->
+          generator | validator | aggregate_guard*
       aggregate_guard --(conditional: route_after_guard)--> aggregate_decline | generator
       generator -> END
       validator -> END
@@ -198,11 +212,10 @@ def build_graph(
     # declarado directamente — limitación de los stubs de langgraph 1.0, no del
     # código. En runtime los nodos son async callables válidos sobre RAGState.
     g.add_node("query_analyzer", make_query_analyzer(query_analyzer_llm))  # type: ignore[call-overload]
-    g.add_node("embedder", make_embedder(embedding))  # type: ignore[call-overload]
     g.add_node(  # type: ignore[call-overload]
-        "retriever", make_retriever(embedding=embedding, retrieval=retrieval, search=search)
+        "retrieval",
+        make_retrieval_branch(embedding=embedding, retrieval=retrieval, search=search),
     )
-    g.add_node("reranker", make_reranker())  # type: ignore[call-overload]
     g.add_node("generator", make_generator(generator_llm))  # type: ignore[call-overload]
     g.add_node(  # type: ignore[call-overload]
         "validator",
@@ -212,16 +225,22 @@ def build_graph(
         "aggregate_guard", make_aggregate_guard(source_format_reader)
     )
     g.add_node("aggregate_decline", make_aggregate_decline())  # type: ignore[call-overload]
+    # Declared ``async def`` (not a factory value), so it binds without an ignore. It
+    # goes LAST: registered earlier, mypy reports every later ignored add_node as
+    # ``arg-type`` instead of ``call-overload`` (observed with langgraph 1.0 stubs).
+    g.add_node("join_analysis_and_retrieval", _join_analysis_and_retrieval)
 
-    # Fan-out / fan-in (query-latency-baseline): the analyzer's LLM call and the
-    # question's embedding are independent — the retriever reads nothing the analyzer
-    # produces, and intent is only consulted after the reranker — so both start from
-    # START and the retriever waits for both. A failure in either branch fails the
-    # invocation with that branch's exception, exactly as in series.
+    # Fan-out / fan-in (paralelo-retrieval-y-conteo-fuentes): the analyzer's LLM call
+    # and the whole retrieval are independent — nothing up to the reranker reads
+    # intent or filters — so both start from START, in the SAME superstep. LangGraph
+    # is BSP: a step ends when all its tasks ended, which is why the retrieval is ONE
+    # composite node and not three (a separate retriever would wait for the analyzer).
+    # The list edge is a barrier: the join runs once, after BOTH branches finished.
+    # A failure in either branch fails the invocation with that branch's exception
+    # and cancels the sibling.
     g.add_edge(START, "query_analyzer")
-    g.add_edge(START, "embedder")
-    g.add_edge(["query_analyzer", "embedder"], "retriever")
-    g.add_edge("retriever", "reranker")
+    g.add_edge(START, "retrieval")
+    g.add_edge(["query_analyzer", "retrieval"], "join_analysis_and_retrieval")
     # D6 kill switch: the MAPPING (not route_after_rerank itself) decides whether the
     # "aggregate_guard" routing value actually reaches the guard node or bypasses it
     # straight to the generator — route_after_rerank stays pure either way.
@@ -230,7 +249,9 @@ def build_graph(
         "validator": "validator",
         "aggregate_guard": "aggregate_guard" if aggregate_guard_enabled else "generator",
     }
-    g.add_conditional_edges("reranker", route_after_rerank, _after_rerank_mapping)
+    g.add_conditional_edges(
+        "join_analysis_and_retrieval", route_after_rerank, _after_rerank_mapping
+    )
     g.add_conditional_edges(
         "aggregate_guard",
         route_after_guard,

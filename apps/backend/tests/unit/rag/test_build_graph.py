@@ -101,9 +101,8 @@ def test_build_graph_returns_compiled_graph():
     assert hasattr(graph, "ainvoke")
     assert set(graph.nodes) - {"__start__"} == {
         "query_analyzer",
-        "embedder",
-        "retriever",
-        "reranker",
+        "retrieval",
+        "join_analysis_and_retrieval",
         "generator",
         "validator",
         "aggregate_guard",
@@ -537,7 +536,7 @@ async def test_build_graph_generator_usage_reflects_fast_model():
 
 # ---------------------------------------------------------------------------
 # Fan-out / fan-in (query-latency-baseline): query_analyzer and embedder run
-# concurrently from START, and the retriever joins on both.
+# concurrently from START (later replaced by the composite retrieval branch).
 # ---------------------------------------------------------------------------
 
 _QUERY_STATE = {"question": "q", "collection_ids": ("p",), "org_id": "o", "top_k": 5}
@@ -609,57 +608,6 @@ async def test_build_graph_runs_query_analyzer_and_embedder_concurrently():
     assert result["answer"] == "answer"
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("analyzer_delay", "embed_delay"),
-    [(0.0, 0.05), (0.05, 0.0)],
-    ids=["embedding-slower", "analyzer-slower"],
-)
-async def test_build_graph_retriever_waits_for_both_query_analyzer_and_embedder(
-    analyzer_delay, embed_delay
-):
-    """The retriever runs ONCE, and only after both entry nodes finished — whichever is slower."""
-    import asyncio
-
-    from mobeats_kb.rag.graph import build_graph
-
-    order: list[str] = []
-
-    async def _generate_tool(*_a, **_k):
-        await asyncio.sleep(analyzer_delay)
-        order.append("analyzer_done")
-        return {"intent": "query", "filters": {}}
-
-    vector_holder = []
-
-    async def _embed(_question):
-        await asyncio.sleep(embed_delay)
-        order.append("embed_done")
-        return vector_holder[0]
-
-    embedding, retrieval, search, vector = _ports_with_embed(_embed)
-    vector_holder.append(vector)
-
-    async def _semantic(*_a, **_k):
-        order.append("semantic_search")
-        return []
-
-    retrieval.semantic_search = AsyncMock(side_effect=_semantic)
-    graph = build_graph(
-        llm=_answering_llm(_generate_tool),
-        embedding=embedding,
-        search=search,
-        retrieval=retrieval,
-    )
-
-    await graph.ainvoke(dict(_QUERY_STATE))
-
-    assert order.count("semantic_search") == 1
-    assert order.index("semantic_search") > order.index("analyzer_done")
-    assert order.index("semantic_search") > order.index("embed_done")
-    embedding.embed.assert_awaited_once()
-
-
 class _EmbedBranchError(Exception):
     """Test-local embed failure: only its class has to survive the graph."""
 
@@ -695,3 +643,226 @@ async def test_build_graph_propagates_the_failing_branch_error(failing_branch):
 
     with pytest.raises(expected):
         await graph.ainvoke(dict(_QUERY_STATE))
+
+
+# ---------------------------------------------------------------------------
+# paralelo-retrieval-y-conteo-fuentes: the analyzer runs concurrently with the
+# WHOLE retrieval (embedding, both searches and rerank), not only the embedding.
+# LangGraph runs in BSP supersteps, so the retrieval has to be ONE task of the
+# first step (the composite ``retrieval`` node) to overlap the analyzer.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_build_graph_retrieval_runs_while_the_analyzer_is_in_flight():
+    """The analyzer only finishes once BOTH searches were called.
+
+    With the retriever in a later superstep than the analyzer (the separate-node
+    topology), the searches cannot start until the analyzer finished: deadlock,
+    and ``wait_for`` raises ``TimeoutError``.
+    """
+    import asyncio
+
+    from mobeats_kb.rag.graph import build_graph
+
+    searched: set[str] = set()
+    both_searched = asyncio.Event()
+
+    def _mark(name: str) -> None:
+        searched.add(name)
+        if searched == {"semantic", "lexical"}:
+            both_searched.set()
+
+    async def _generate_tool(*_a, **_k):
+        await both_searched.wait()
+        return {"intent": "query", "filters": {}}
+
+    vector_holder = []
+
+    async def _embed(_question):
+        return vector_holder[0]
+
+    embedding, retrieval, search, vector = _ports_with_embed(_embed)
+    vector_holder.append(vector)
+
+    async def _semantic(*_a, **_k):
+        _mark("semantic")
+        return [
+            RetrievedChunk(chunk_id="c1", text="t", source_url="s3://b/d", chunk_index=0, score=0.9)
+        ]
+
+    async def _lexical(*_a, **_k):
+        _mark("lexical")
+        return []
+
+    retrieval.semantic_search = AsyncMock(side_effect=_semantic)
+    search.lexical_search = AsyncMock(side_effect=_lexical)
+    graph = build_graph(
+        llm=_answering_llm(_generate_tool),
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+    )
+
+    result = await asyncio.wait_for(graph.ainvoke(dict(_QUERY_STATE)), timeout=2)
+
+    assert result["answer"] == "answer"
+    assert result["intent"] == "query"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing_branch", ["retrieval", "query_analyzer"])
+async def test_build_graph_cancels_the_sibling_branch_when_one_fails(failing_branch):
+    """One branch fails while the other is blocked forever: the failure propagates
+    with its own class, and the blocked sibling is cancelled instead of left running.
+
+    The failing branch raises only after the sibling is in flight, so the
+    cancellation cannot be skipped by a sibling that never started.
+    """
+    import asyncio
+
+    from mobeats_kb.ports.llm_port import LLMUnavailableError
+    from mobeats_kb.rag.graph import build_graph
+
+    never = asyncio.Event()
+    sibling_started = asyncio.Event()
+    cancelled: list[str] = []
+
+    async def _blocked(name: str) -> None:
+        sibling_started.set()
+        try:
+            await never.wait()
+        except asyncio.CancelledError:
+            cancelled.append(name)
+            raise
+
+    async def _generate_tool(*_a, **_k):
+        if failing_branch == "query_analyzer":
+            await sibling_started.wait()
+            raise LLMUnavailableError("llm down")
+        await _blocked("query_analyzer")
+        return {"intent": "query", "filters": {}}
+
+    vector_holder = []
+
+    async def _embed(_question):
+        if failing_branch == "retrieval":
+            await sibling_started.wait()
+            raise _EmbedBranchError("embedding down")
+        return vector_holder[0]
+
+    embedding, retrieval, search, vector = _ports_with_embed(_embed)
+    vector_holder.append(vector)
+
+    async def _semantic(*_a, **_k):
+        await _blocked("retrieval")
+        return []
+
+    retrieval.semantic_search = AsyncMock(side_effect=_semantic)
+    expected = _EmbedBranchError if failing_branch == "retrieval" else LLMUnavailableError
+    sibling = "query_analyzer" if failing_branch == "retrieval" else "retrieval"
+    graph = build_graph(
+        llm=_answering_llm(_generate_tool),
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+    )
+
+    with pytest.raises(expected):
+        await asyncio.wait_for(graph.ainvoke(dict(_QUERY_STATE)), timeout=2)
+
+    assert cancelled == [sibling]
+
+
+@pytest.mark.asyncio
+async def test_build_graph_retrieval_branch_embeds_searches_and_reranks_once():
+    """embed -> both searches -> rerank, each once; the searches get embed's vector."""
+    from mobeats_kb.rag.graph import build_graph
+
+    calls: list[str] = []
+    vector_holder = []
+
+    async def _embed(_question):
+        calls.append("embed")
+        return vector_holder[0]
+
+    embedding, retrieval, search, vector = _ports_with_embed(_embed)
+    vector_holder.append(vector)
+    seen_vectors: list[object] = []
+
+    async def _semantic(qvec, *_a, **_k):
+        calls.append("semantic")
+        seen_vectors.append(qvec)
+        return [
+            RetrievedChunk(chunk_id="c1", text="t", source_url="s3://b/d", chunk_index=0, score=0.9)
+        ]
+
+    async def _lexical(*_a, **_k):
+        calls.append("lexical")
+        return []
+
+    retrieval.semantic_search = AsyncMock(side_effect=_semantic)
+    search.lexical_search = AsyncMock(side_effect=_lexical)
+
+    async def _generate_tool(*_a, **_k):
+        return {"intent": "query", "filters": {}}
+
+    graph = build_graph(
+        llm=_answering_llm(_generate_tool),
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+    )
+
+    result = await graph.ainvoke(dict(_QUERY_STATE))
+
+    assert calls[0] == "embed"
+    assert sorted(calls) == ["embed", "lexical", "semantic"]
+    assert seen_vectors == [vector.values]
+    assert result["query_embedding"] == vector.values
+    assert [c.chunk_id for c in result["reranked_chunks"]] == ["c1"]
+    assert result["confidence"] is not None
+
+
+@pytest.mark.asyncio
+async def test_build_graph_generator_runs_once_after_the_join():
+    """The generator is called exactly once, with the reranked chunks in its prompt."""
+    from mobeats_kb.ports.llm_port import LLMResult
+    from mobeats_kb.rag.graph import build_graph
+
+    prompts: list[str] = []
+
+    async def _generate_with_usage(*_a, messages, **_k):
+        prompts.append(messages[0]["content"])
+        return LLMResult(text="answer")
+
+    async def _generate_tool(*_a, **_k):
+        return {"intent": "query", "filters": {}}
+
+    vector_holder = []
+
+    async def _embed(_question):
+        return vector_holder[0]
+
+    embedding, retrieval, search, vector = _ports_with_embed(_embed)
+    vector_holder.append(vector)
+    retrieval.semantic_search = AsyncMock(
+        return_value=[
+            RetrievedChunk(
+                chunk_id="c1",
+                text="the reranked chunk text",
+                source_url="s3://b/d",
+                chunk_index=0,
+                score=0.9,
+            )
+        ]
+    )
+    llm = _answering_llm(_generate_tool)
+    llm.generate_with_usage = AsyncMock(side_effect=_generate_with_usage)
+    graph = build_graph(llm=llm, embedding=embedding, search=search, retrieval=retrieval)
+
+    result = await graph.ainvoke(dict(_QUERY_STATE))
+
+    assert result["answer"] == "answer"
+    assert len(prompts) == 1
+    assert "the reranked chunk text" in prompts[0]
