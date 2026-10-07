@@ -23,7 +23,10 @@ texto crudo. Con ella, el usuario no pierde nada: un paréntesis que NO resuelve
 | Paréntesis `(kw: X)` | `source`, `source_url`, `fuente` | chip `cite` con el índice del grupo | queda **como texto**, intacto |
 
 "Resuelve" significa que `X` identifica un grupo de `groupSources(sources)` con las reglas de
-resolución vigentes. Un `X` vacío o compuesto solo por espacios MUST NOT resolver nunca, en ninguna
+resolución vigentes, aplicadas por **prioridad** sobre TODOS los grupos (sin distinguir mayúsculas):
+1) el título derivado es igual a `X`; 2) `source_url` contiene `X`; 3) `X` contiene el título. Gana la
+primera regla con algún acierto, y dentro de ella el primer grupo: un título exacto en un grupo
+posterior MUST ganarle a un acierto laxo en uno anterior. Un `X` vacío o compuesto solo por espacios MUST NOT resolver nunca, en ninguna
 de las dos formas. En la forma con paréntesis, `X` MAY contener un nivel de paréntesis balanceados
 (p. ej. `informe (1).pdf`), y el marcador termina en el paréntesis que cierra al de apertura. El
 comportamiento de los corchetes MUST NOT cambiar salvo por la regla de `X` vacío.
@@ -56,6 +59,14 @@ comportamiento de los corchetes MUST NOT cambiar salvo por la regla de `X` vací
 - **WHEN** se parsea cada uno de `"x [source: ] y"`, `"x [source:    ] y"`, `"x (source: ) y"`
 - **THEN** ningún resultado contiene un segmento `cite`
 - _Verificación vitest:_ `test_empty_marker_value_never_resolves` (`it.each`) — **a crear**
+
+#### Scenario: un título exacto le gana a un acierto laxo anterior
+
+- **GIVEN** `sources=[{source_url:'Copia_de_manual.pdf'}, {source_url:'manual.pdf'}]` (grupos 1 y 2)
+- **WHEN** se parsea `"Ver [source: manual.pdf]."` y también `"Ver (source: manual.pdf)."`
+- **THEN** los segmentos son `text "Ver "`, `cite 2`, `text "."` — no `cite 1`, aunque
+  `copia_de_manual.pdf` contenga `manual.pdf`
+- _Verificación vitest:_ `test_exact_title_match_beats_an_earlier_substring_match` (`it.each`, `render-answer-citations.test.ts`) — **a crear** (review RELIABILITY-001)
 
 #### Scenario: un nombre con paréntesis se consume entero
 

@@ -244,4 +244,22 @@ describe("renderAnswerWithCitations — bracket contract and parenthesized net",
       { type: "text", value: "." },
     ]);
   });
+
+  // An earlier group that only matches loosely (source_url includes X) used to beat a
+  // later group whose title IS X: "copia_de_manual.pdf".includes("manual.pdf").
+  it.each(["[source: manual.pdf]", "(source: manual.pdf)"])(
+    "test_exact_title_match_beats_an_earlier_substring_match [%s]",
+    (marker) => {
+      const sources: QuerySource[] = [
+        { source_url: "Copia_de_manual.pdf", chunk_index: 0 },
+        { source_url: "manual.pdf", chunk_index: 0 },
+      ];
+      const segments = renderAnswerWithCitations(`Ver ${marker}.`, sources);
+      expect(segments).toEqual([
+        { type: "text", value: "Ver " },
+        { type: "cite", n: 2 },
+        { type: "text", value: "." },
+      ]);
+    }
+  );
 });

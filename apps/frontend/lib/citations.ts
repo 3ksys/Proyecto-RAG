@@ -101,11 +101,12 @@ const ANY_CITATION_REGEX = new RegExp(
 /**
  * resolveSourceIndex(x, groups) — find the SourceGroup whose source_url matches X.
  *
- * Matching priority (case-insensitive):
+ * Matching priority (case-insensitive), one full pass over ALL groups per rule;
+ * the first rule with a hit wins, so an exact title in a later group beats a
+ * loose match in an earlier one ("manual.pdf" vs "Copia_de_manual.pdf"):
  *   1. deriveSourceTitle(source_url) === x
- *   2. basename of source_url === x  (same as #1 for most URLs, but kept explicit)
- *   3. source_url includes x
- *   4. x includes basename
+ *   2. source_url includes x
+ *   3. x includes deriveSourceTitle(source_url)
  *
  * Returns the group if found, undefined otherwise. An empty or whitespace-only
  * X NEVER resolves, in either marker form.
@@ -117,16 +118,16 @@ function resolveSourceIndex(
   const xLower = x.trim().toLowerCase();
   // An empty X would match every group ("".includes("") is true): never resolve.
   if (xLower === "") return undefined;
-  for (const group of groups) {
-    const title = group.title.toLowerCase();
-    const urlLower = group.source_url.toLowerCase();
-    if (
-      title === xLower ||
-      urlLower.includes(xLower) ||
-      xLower.includes(title)
-    ) {
-      return group;
-    }
+  const rules: ReadonlyArray<(title: string, urlLower: string) => boolean> = [
+    (title) => title === xLower,
+    (_title, urlLower) => urlLower.includes(xLower),
+    (title) => xLower.includes(title),
+  ];
+  for (const rule of rules) {
+    const hit = groups.find((group) =>
+      rule(group.title.toLowerCase(), group.source_url.toLowerCase())
+    );
+    if (hit) return hit;
   }
   return undefined;
 }
