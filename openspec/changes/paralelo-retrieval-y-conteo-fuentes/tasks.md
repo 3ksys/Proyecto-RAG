@@ -116,8 +116,10 @@ correr en worktrees separados.
       `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py` y `test_json_time_ceiling.py` aparte; sin pipear (exit code real).
 - [x] 2.4 **Suite frontend UNA vez**, `npm run test:coverage` en background (~15 min), **nunca en paralelo con 2.3**.
       Contar archivos que reportaron aserciones contra el total, no solo el exit code.
-- [ ] 2.5 Review (orquestador): 1 lente `review-reliability` **antes** de mutar.
-- [ ] 2.6 Mutación (orquestador; obligatoria en A). Backup re-tomado antes de cada ronda, hash antes y después, revertir con `cp`:
+- [x] 2.5 Review (orquestador): 1 lente `review-reliability` **antes** de mutar.
+      **Hecho (2026-10-07):** 0 severos, 1 WARNING (RELIABILITY-001: el fake léxico no fijaba `opensearch.took_ms`).
+      Corregido en `590b9eb5`, RED por aserción observado antes del fix. Espejo: `reviews/ledger.md`.
+- [x] 2.6 Mutación (orquestador; obligatoria en A). Backup re-tomado antes de cada ronda, hash antes y después, revertir con `cp`:
       - A1: topología del brief (embedder, retriever, reranker como nodos separados) → MUST morir `…_in_flight` por timeout.
       - A2: aristas condicionales desde `retrieval` sin join → registrar cómo muere (se espera `KeyError: 'intent'`: la rama
         condicional lee el state con las escrituras del nodo propio, no las del hermano del mismo paso). Pinnear lo observado.
@@ -128,6 +130,20 @@ correr en worktrees separados.
       - B1: `took` fijado antes de `_assert_the_index_can_answer` → MUST morir `…_degrades`. B2: `took` ausente → `0` → MUST morir.
       - C1: volver a `sources.length` → MUST morir. C2: agrupación duplicada a mano (`new Set(urls).size`) → **equivalente**
         por tests; lo cubre el review (la spec prohíbe reimplementar).
+      **Observado contra el código final (después de `590b9eb5`), 2026-10-07** — backup en scratchpad, sha256 igual antes y
+      después de cada revert, cada mutante verificado aplicado por hash:
+      | Mutante | Resultado | rc | Cómo muere |
+      |---|---|---|---|
+      | A1 | muerto | 1 | `…_in_flight` y `…_cancels_…[query_analyzer]` por `TimeoutError`; `…_returns_compiled_graph` por aserción |
+      | A2 | muerto | 1 | 27 rojos, todos `KeyError: 'intent'` (pinneado) |
+      | A3 | **equivalente** | 0 | 223/223 verdes: las dos ramas terminan en el mismo superstep, el join dispara una vez |
+      | A4 | muerto | 1 | 30 rojos, `KeyError: 'query_embedding'` |
+      | B1 | muerto | 1 | `…_has_no_took_when_lexical_degrades[stale-index]` por aserción |
+      | B2 | muerto | 1 | `…_without_took_sets_no_attribute[no-took]` (`{'opensearch.took_ms': 0}`) |
+      | B3 (took con id de colección) | muerto | 1 | `…_carries_opensearch_took_ms`: `"1873:['col-1']" == 1873` |
+      | B4 (took en un span equivocado) | muerto | 1 | `…_carries_opensearch_took_ms`: `KeyError` |
+      | C1 | muerto | 1 | 3 tests de `MessageBubble-citations` + `…_pill_and_drawer_agree_…` |
+      | C2 | **equivalente** | 0 | 41/41, los 4 archivos reportaron: `groupSources` agrupa por el string exacto `source.source_url` sin normalizar (`lib/citations.ts:184-196`), así que `groupSources(s).length === new Set(urls).size` para toda entrada |
 - [ ] 2.7 Verify, `task ci:validate`, archive. Commits convencionales en español, sin atribución de IA. Push/PR/merge son del usuario.
 
 ## Clúster 3 — Verificación manual post-deploy (dev)
