@@ -148,8 +148,8 @@ Chain strategy: size-exception
 
 ## Para el archive — prosa no normativa (ajuste a mano)
 
-- [ ] 4.1 `openspec/specs/signoz-helm-deploy/spec.md` "DESVIACIÓN CONOCIDA" (`:330-347`) y `values-local.yaml:328-333`: reemplazar
+- [x] 4.1 `openspec/specs/signoz-helm-deploy/spec.md` "DESVIACIÓN CONOCIDA" (`:330-347`) y `values-local.yaml:328-333`: reemplazar
       la hipótesis del CrashLoop por el resultado de 1.2.
-- [ ] 4.2 `openspec/specs/rag-graph/spec.md` nota de reconciliación (`:678-680`, `route_by_intent`) y la "Nota de testing"
+- [x] 4.2 `openspec/specs/rag-graph/spec.md` nota de reconciliación (`:678-680`, `route_by_intent`) y la "Nota de testing"
       (`:57`, "`route_by_intent` y `route_after_rerank` ... DEBEN tener tests": queda colgada al borrar la función); `custom-spans-llm-rag`
       fila "Archivos afectados" si nombra el embed del retriever. Re-grepear citas por línea de los archivos tocados, sin `head`.

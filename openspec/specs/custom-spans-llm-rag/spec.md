@@ -11,6 +11,10 @@
 > **Modificado por `areas-niveles-proyectos-mvp1`** (carril Grande, archivado el 2026-09-07). **Modifico 1**: `span-raiz-rag-pipeline-en-query-router`.
 > Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/custom-spans-llm-rag/spec.md`. Evidencia completa,
 > alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
+>
+> **Modificado por `query-latency-baseline`** (carril Chico, archivado el 2026-10-06). **Modifico 1**: `span-rag-retriever-emite-hit-counts-y-embed-model` (el retriever ya no embebe). **Agrego 2**: `span-rag-embedder-mide-el-embedding-de-la-pregunta`, `spans-de-busqueda-semantica-y-lexica-bajo-rag-retriever`.
+> Delta de origen: `openspec/changes/archive/2026-10-06-query-latency-baseline/specs/custom-spans-llm-rag/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-06-query-latency-baseline/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/query-latency-baseline/archive-report` (Engram).
 
 | Campo | Valor |
 |-------|-------|
@@ -19,7 +23,7 @@
 | Tarea roadmap | B7.3 (spans custom LLM `model/tokens/latency` + RAG `chunks/faithfulness`) |
 | Trazabilidad proposal | §F2 "Spans custom LLM + RAG"; AD-B7-1 (`opentelemetry-api` permitido inline en `rag/`); AD-B7-2 (tres puntos de anclaje no solapados); AD-B7-3 (boundary SDK enforced con test de pureza custom — import-linter NO puede forbidear subpaquetes externos); §PRD §7.2 (tabla de atributos de spans custom); R3 (testabilidad sin provider), R4 (token counts), R6 (`rag.faithfulness_score` null en runtime) |
 | Decisiones resueltas | AD-B7-1 (BLOQUEADA — `opentelemetry-api` inline en `rag/` como concern cross-cutting, no-op sin provider, `astream_events` RECHAZADO); AD-B7-2 (BLOQUEADA — tres puntos de anclaje: ClaudeAdapter, nodos inline, span raíz en router); AD-B7-3 (BLOQUEADA — boundary SDK enforced con `tests/unit/test_otel_purity.py` (AST-walk); import-linter sin cambios — subpaquetes externos inválidos en forbidden) |
-| Archivos afectados | `apps/backend/src/mobeats_kb/infrastructure/adapters/llm/claude_adapter.py` (span LLM); `apps/backend/src/mobeats_kb/rag/nodes/query_analyzer.py`; `apps/backend/src/mobeats_kb/rag/nodes/retriever.py`; `apps/backend/src/mobeats_kb/rag/nodes/reranker.py`; `apps/backend/src/mobeats_kb/rag/nodes/generator.py`; `apps/backend/src/mobeats_kb/rag/nodes/validator.py` (spans inline); `apps/backend/src/mobeats_kb/api/routers/query.py`; `apps/backend/src/mobeats_kb/api/routers/validate.py` (span raíz `rag.pipeline`); `apps/backend/tests/unit/test_otel_purity.py` (test de pureza custom — nuevo); `apps/backend/tests/unit/observability/` (tests por punto de anclaje) |
+| Archivos afectados | `apps/backend/src/mobeats_kb/infrastructure/adapters/llm/claude_adapter.py` (span LLM); `apps/backend/src/mobeats_kb/rag/nodes/query_analyzer.py`; `apps/backend/src/mobeats_kb/rag/nodes/embedder.py` (span `rag.embedder`, agregado por `query-latency-baseline`); `apps/backend/src/mobeats_kb/rag/nodes/retriever.py` (spans `rag.semantic_search`/`rag.lexical_search`); `apps/backend/src/mobeats_kb/rag/nodes/reranker.py`; `apps/backend/src/mobeats_kb/rag/nodes/generator.py`; `apps/backend/src/mobeats_kb/rag/nodes/validator.py` (spans inline); `apps/backend/src/mobeats_kb/api/routers/query.py`; `apps/backend/src/mobeats_kb/api/routers/validate.py` (span raíz `rag.pipeline`); `apps/backend/tests/unit/test_otel_purity.py` (test de pureza custom — nuevo); `apps/backend/tests/unit/observability/` (tests por punto de anclaje) |
 | Depende de | **F1** (`otel-bootstrap` + `auto-instrumentation` — el `TracerProvider` debe estar registrado antes de que los spans custom tengan efecto; sin provider los spans son no-op, que es el comportamiento correcto en tests que no usan el fixture); **B5** (pipeline RAG real: nodos + `ClaudeAdapter` ya implementados) |
 | Habilita | **F3** (gate E2E: la traza distribuida completa con spans RAG + LLM visible en SigNoz; ADR-036); **B7.4** (OTel frontend — propagación de traza del browser al backend ya tiene la traza del backend completa) |
 | Modo testing | **Strict TDD — pytest con `InMemorySpanExporter` + `TracerProvider` de test** — fixture `span_exporter` en `tests/unit/observability/conftest.py`; cada punto de anclaje tiene tests RED→GREEN independientes; los tests existentes de nodos RAG corren SIN el fixture (no-op); sin testcontainers (spans unitarios, no integración) |
@@ -166,19 +170,23 @@ MUST NOT modificar la firma ni el valor de retorno del nodo (los use cases sigue
 - `rag.lexical_hits_count` — int, `len(lexical_hits)` tras la búsqueda léxica
 - `rag.embed_model` — string, de `getattr(embedding, "_model", "bge-m3")` o equivalente según cómo el nodo accede al modelo del embedding adapter
 
-Como el span se abre DENTRO del contexto del nodo, los spans auto-instrumentados de SQLAlchemy (búsqueda vectorial) y OpenSearch (búsqueda léxica) que ocurren en el `asyncio.gather(...)` MUST anidar bajo el span `rag.retriever` — la jerarquía correcta se verifica en el test de integración de F1 (§6.3 del design), no en el unit test de esta capability.
+Como el span se abre DENTRO del contexto del nodo, los spans `rag.semantic_search` y `rag.lexical_search` (ver `§spans-de-busqueda-semantica-y-lexica-bajo-rag-retriever`) MUST ser sus hijos directos, y los spans auto-instrumentados de SQLAlchemy (búsqueda vectorial) y OpenSearch (búsqueda léxica) que ocurren en el `asyncio.gather(...)` MUST descender de `rag.retriever` — la jerarquía de los auto-instrumentados se verifica en el test de integración de F1 (§6.3 del design), no en el unit test de esta capability. El retriever MUST NOT emitir el span del embedding: ese paso ocurre antes, en el nodo `embedder`.
+
+(Previously: el escenario feliz mockeaba el embedding adapter para devolver el vector, porque el
+retriever embebía la pregunta; los auto-instrumentados "anidaban bajo" `rag.retriever` sin spans de
+búsqueda intermedios.)
 
 #### Scenario: retriever emite span rag.retriever con hit counts correctos
 
 - **GIVEN** el fixture `span_exporter` activo
-- **AND** el nodo `retriever` instanciado con mocks: embedding adapter devuelve vector fake; semantic search devuelve 5 chunks; lexical search devuelve 3 chunks
-- **AND** un `RAGState` válido con `question = "¿Cómo configuro el SSO?"` y vector embedido
+- **AND** el nodo `retriever` instanciado con mocks: semantic search devuelve 5 chunks; lexical search devuelve 3 chunks
+- **AND** un `RAGState` válido con `question = "¿Cómo configuro el SSO?"` y `query_embedding` ya calculado
 - **WHEN** `await node(state)`
 - **THEN** el span `rag.retriever` está en `get_finished_spans()`
 - **AND** `span.attributes['rag.semantic_hits_count'] == 5`
 - **AND** `span.attributes['rag.lexical_hits_count'] == 3`
 - **AND** `span.attributes['rag.embed_model']` es un string no vacío
-- _Verificacion pytest:_ `test_retriever_emits_rag_retriever_span_with_hit_counts`
+- _Verificacion pytest:_ `test_retriever_emits_rag_retriever_span_with_hit_counts` — test EXISTENTE, **fixture modificado** (vector en el state)
 
 #### Scenario: retriever sin TracerProvider no falla (no-op)
 
@@ -520,6 +528,79 @@ El grafo RAG (`graph.py`, función `route_after_rerank`) rutea exclusivamente: u
 - **THEN** `exporter.get_finished_spans()` contiene un span con `name == 'rag.validator'`
 - **AND** NO existe ningún span con `name == 'rag.generator'` en `get_finished_spans()`
 - _Verificacion pytest:_ `test_validate_intent_produces_validator_span_not_generator`
+
+---
+
+### Requirement: span-rag-embedder-mide-el-embedding-de-la-pregunta
+
+El nodo `embedder` MUST abrir un span `rag.embedder` DENTRO del cuerpo del nodo, alrededor de la
+llamada `embedding.embed(question)`, con `rag.node = "embedder"`. Su duración es la latencia del
+embedding de la pregunta. El span MUST ser hijo del span activo al invocar el grafo (`rag.pipeline`
+en `/query`), **hermano** de `rag.query_analyzer` aunque los dos corran concurrentes. MUST NOT llevar
+el texto de la pregunta ni el vector.
+
+#### Scenario: embedder emite rag.embedder hermano de rag.query_analyzer
+
+- **GIVEN** el fixture `span_exporter` y el grafo invocado dentro de un span `rag.pipeline`, con ports falsos
+- **WHEN** `await graph.ainvoke(state)`
+- **THEN** existe un span `rag.embedder` con `rag.node == "embedder"`
+- **AND** su padre y el de `rag.query_analyzer` son el span `rag.pipeline`
+- **AND** ningún atributo contiene la pregunta
+- _Verificacion pytest:_ `test_rag_pipeline_span_nesting_all_spans_share_trace_id` (`tests/unit/observability/test_span_nesting.py:118`) — test EXISTENTE, cuerpo modificado por `query-latency-baseline` (agrega `rag.embedder` a la lista de nodos hijos de `rag.pipeline`)
+
+#### Scenario: embedder sin TracerProvider no falla (no-op)
+
+- **GIVEN** ningún `TracerProvider` registrado
+- **WHEN** `await embedder_node(state)`
+- **THEN** retorna su delta sin lanzar excepción
+- _Verificacion pytest:_ `test_embedder_works_without_tracer_provider` (`tests/unit/observability/test_rag_node_spans.py`)
+
+---
+
+### Requirement: spans-de-busqueda-semantica-y-lexica-bajo-rag-retriever
+
+El retriever MUST abrir un span `rag.semantic_search` alrededor de `RetrievalPort.semantic_search` y
+un span `rag.lexical_search` alrededor de `SearchPort.lexical_search`, cada uno DENTRO de la rama que
+corre en el `asyncio.gather`, de modo que:
+
+- los dos sean hijos directos de `rag.retriever` aunque corran concurrentes;
+- sus intervalos de tiempo se **solapen** (la concurrencia se conserva; un span no envuelve el
+  `gather` entero);
+- `rag.lexical_search` se exporte también cuando la rama léxica degrada (su duración cubre el intento
+  fallido); los atributos `rag.lexical_degraded*` siguen en `rag.retriever`;
+- cada uno lleve `rag.hits_count` (int) y **ningún** atributo con un identificador de colección, de
+  organización ni el texto de la pregunta (misma regla que `§span-raiz-rag-pipeline-en-query-router`).
+
+#### Scenario: los spans de búsqueda son hijos de rag.retriever y se solapan
+
+- **GIVEN** el fixture `span_exporter` y ports de búsqueda falsos que tardan 50 ms cada uno
+- **WHEN** `await retriever_node(state)`
+- **THEN** `rag.semantic_search` y `rag.lexical_search` tienen como padre el span `rag.retriever`
+- **AND** el inicio de cada uno es anterior al fin del otro
+- **AND** `rag.hits_count` coincide con lo que devolvió cada port
+- _Verificacion pytest:_ `test_retriever_emits_search_spans_parented_and_overlapping`
+
+#### Scenario: la rama léxica degradada igual exporta su span
+
+- **GIVEN** `SearchPort.lexical_search` lanza una excepción
+- **WHEN** `await retriever_node(state)`
+- **THEN** `rag.lexical_search` está en `get_finished_spans()` con padre `rag.retriever`
+- **AND** el nodo retorna `lexical_hits == []`, como hoy
+- _Verificacion pytest:_ `test_lexical_search_span_is_exported_when_lexical_degrades`
+
+#### Scenario: ningún span de búsqueda lleva ids de colección ni la pregunta
+
+- **GIVEN** un scope de colecciones con ids conocidos y una pregunta conocida
+- **WHEN** `await retriever_node(state)`
+- **THEN** ningún valor de atributo de `rag.semantic_search` ni `rag.lexical_search` contiene esos ids, el `org_id` ni la pregunta
+- _Verificacion pytest:_ `test_search_spans_never_carry_a_collection_id`
+
+#### Scenario: spans de búsqueda sin TracerProvider no fallan (no-op)
+
+- **GIVEN** ningún `TracerProvider` registrado
+- **WHEN** `await retriever_node(state)`
+- **THEN** retorna su delta sin lanzar excepción
+- _Verificacion pytest:_ `test_retriever_works_without_tracer_provider` — test EXISTENTE, sin cambios
 
 ---
 

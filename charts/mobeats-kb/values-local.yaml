@@ -325,12 +325,14 @@ api:
 # AD-B7-6: collector liviano + SigNoz completo solo en full.
 # ---------------------------------------------------------------------------
 observability:
-  # DEMO LOCAL: observability OFF. Con observability.enabled=true el api intenta exportar traces
-  # a otlpEndpoint (mobeats-kb-otel-collector:4317), pero otelCollector.enabled=false → ese
-  # Service NO existe. El exporter OTLP reintenta/bloquea y el api se DEGRADA hasta CrashLoop.
-  # Para la demo no necesitamos trazas: lo apagamos para que el api arranque estable.
-  # (otelCollector.enabled ya está en false más abajo; observability.enabled=true era lo que
-  # disparaba el export aunque no hubiera collector.)
+  # DEMO LOCAL: observability OFF. Sin collector (otelCollector.enabled=false más abajo) no hay
+  # a dónde exportar, y la demo no necesita trazas: se apaga para aliviar RAM.
+  # Este comentario decía antes que un endpoint OTLP inexistente bloqueaba el export y llevaba el
+  # api a CrashLoop. Refutado (query-latency-baseline, 2026-10-06): el canal gRPC conecta en forma
+  # perezosa, el export corre en un hilo propio con timeout de 10 s y la cola descarta spans al
+  # llenarse (otel-bootstrap §export-otlp-inalcanzable-no-degrada-la-api). El CrashLoop de esa
+  # noche fue un cluster Docker Desktop degradado con un Valkey zombie
+  # (Engram local-k8s/stack-up-debugging).
   enabled: false
   otlpEndpoint: "http://mobeats-kb-otel-collector:4317"
 

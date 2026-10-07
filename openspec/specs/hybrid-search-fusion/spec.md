@@ -20,6 +20,10 @@
 > `aislamiento-multitenant-en-retrieval-hibrido` queda con **0 escenarios** y aun asi **no hay perdida**: los tres se relocalizan textualmente al requirement de la rama lexica del mismo delta (`org A no ve chunks de org B`, `el filtro de coleccion excluye...`, `chunks con embedding NULL...`).
 > Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/hybrid-search-fusion/spec.md`. Evidencia completa,
 > alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
+>
+> **Modificado por `query-latency-baseline`** (carril Chico, archivado el 2026-10-06). **Modifico 1**: `retriever-embeddea-query-y-lanza-busquedas-en-paralelo` (consume el vector del state y MUST NOT embeber; el id se conserva por trazabilidad).
+> Delta de origen: `openspec/changes/archive/2026-10-06-query-latency-baseline/specs/hybrid-search-fusion/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-06-query-latency-baseline/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/query-latency-baseline/archive-report` (Engram).
 
 | Campo | Valor |
 |-------|-------|
@@ -71,10 +75,11 @@ Runner unitario: `uv run pytest apps/backend/tests/unit/rag/test_retriever_node.
 
 ### Requirement: retriever-embeddea-query-y-lanza-busquedas-en-paralelo
 
-El nodo `retriever` MUST leer `state["question"]` y llamar `await embedding_port.embed(question)`
-para obtener el vector de la query. Con ese vector, MUST invocar `RetrievalPort.semantic_search`
-y `SearchPort.lexical_search` EN PARALELO mediante `asyncio.gather` — MUST NOT secuenciar
-las dos llamadas (RED si se hace `await sem(); await lex()` en lugar de `gather`).
+El nodo `retriever` MUST leer el vector de la pregunta de `state["query_embedding"]` (lo calcula el
+nodo `embedder`, que corre antes) y MUST NOT llamar `embedding_port.embed`. Con ese vector, MUST
+invocar `RetrievalPort.semantic_search` y `SearchPort.lexical_search` EN PARALELO mediante
+`asyncio.gather` — MUST NOT secuenciar las dos llamadas (RED si se hace `await sem(); await lex()` en
+lugar de `gather`). La búsqueda léxica sigue usando `state["question"]`.
 
 Los filtros de ambas llamadas MUST expresar el **mismo** scope: el `org_id` (de `state["org_id"]`),
 el **conjunto de colecciones** autorizadas. Para `semantic_search`, el `org_id` viaja implicito via
@@ -97,23 +102,27 @@ El nodo MUST vivir en `rag/nodes/retriever.py` y MUST NOT importar ningun modulo
 `mobeats_kb.infrastructure` (frontera de capas: `rag` > `application` > `ports`; infra
 queda fuera). La funcion de fabrica `make_retriever(embedding, retrieval, search)` MUST
 retornar una corrutina `async def retriever(state: RAGState) -> dict` que captura los
-ports por closure.
+ports por closure (el `embedding` se conserva solo para el atributo `rag.embed_model` del span).
+
+(Previously, `query-latency-baseline`: el retriever llamaba `await embedding_port.embed(question)`
+antes del `gather`, en serie con todo lo anterior del grafo.)
+
 (Previously: los filtros eran `{org_id, project_id}` escalares, y el invariante documentado era
 que `filters` contenía EXACTAMENTE esas dos claves. La primera redacción de este delta pedía además
 un conjunto de sensibilidades; ese eje no existe como parámetro — ver D1.)
 
-#### Scenario: retriever embeddea la query y lanza ambas busquedas en paralelo
+#### Scenario: retriever usa el vector del state y lanza ambas busquedas en paralelo
 
-- **GIVEN** `EmbeddingPort` mockeado que retorna un vector fake de 1024 floats
+- **GIVEN** `EmbeddingPort` mockeado (para detectar llamadas)
 - **AND** `RetrievalPort` mockeado que retorna una lista vacia de `RetrievedChunk`
 - **AND** `SearchPort` mockeado que retorna una lista vacia de dicts
-- **AND** `state` con `question="como configurar autenticacion"`, `org_id="org-a"`, `top_k=5`, y un scope de `[col-1]`
+- **AND** `state` con `question="como configurar autenticacion"`, `query_embedding` = un vector fake de 1024 floats, `org_id="org-a"`, `top_k=5`, y un scope de `[col-1]`
 - **WHEN** `await retriever_node(state)`
-- **THEN** `embedding_port.embed` fue llamado exactamente una vez con `"como configurar autenticacion"`
-- **AND** `retrieval_port.semantic_search` fue llamado exactamente una vez con el vector retornado y ese scope
+- **THEN** `embedding_port.embed` NO fue llamado
+- **AND** `retrieval_port.semantic_search` fue llamado exactamente una vez con el vector del state y ese scope
 - **AND** `search_port.lexical_search` fue llamado exactamente una vez con `filters` conteniendo `org_id="org-a"` y el conjunto `[col-1]`
 - **AND** el resultado contiene las claves `"semantic_hits"` y `"lexical_hits"`
-- _Verificacion pytest:_ `test_retriever_calls_both_searches_in_parallel` — test EXISTENTE, **a modificar**
+- _Verificacion pytest:_ `test_retriever_calls_both_searches_in_parallel` — test EXISTENTE, modificado por `query-latency-baseline` (vector en el state; `embed` no se llama)
 
 #### Scenario: retriever pasa el mismo scope a las dos busquedas
 
@@ -137,8 +146,8 @@ un conjunto de sensibilidades; ese eje no existe como parámetro — ver D1.)
 - **GIVEN** un `state` completo con campos preexistentes (`intent`, `answer`, etc.)
 - **WHEN** `await retriever_node(state)`
 - **THEN** el dict retornado contiene SOLO las claves `"semantic_hits"` y `"lexical_hits"`
-- **AND** NOT contiene ni sobreescribe `"intent"`, `"answer"`, `"confidence"` ni otros campos previos
-- _Verificacion pytest:_ `test_retriever_returns_partial_state_update` — test EXISTENTE, sin cambios
+- **AND** NOT contiene ni sobreescribe `"intent"`, `"answer"`, `"confidence"`, `"query_embedding"` ni otros campos previos
+- _Verificacion pytest:_ `test_retriever_returns_partial_state_update` — test EXISTENTE, sin cambios en la aserción (fixture con `query_embedding`)
 
 #### Scenario: nodo retriever no importa infrastructure (frontera de capas)
 
