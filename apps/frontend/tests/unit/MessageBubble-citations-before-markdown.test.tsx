@@ -73,4 +73,26 @@ describe("MessageBubble — citations are resolved before markdown (citas-antes-
       expect(answer.querySelector("em")).toBeNull();
     }
   );
+
+  // Decision pinned here: a token inside inline code or a code block is a chip too,
+  // like in any other element (inline code already was; a top-level `pre` was not).
+  it.each([
+    ["título", `## Resumen [source: ${CONTRATO}]`, "h2"],
+    ["celda", `| Doc | Estado |\n| --- | --- |\n| Lopez [source: ${CONTRATO}] | firmado |`, "td"],
+    ["texto de enlace", `Ver [el contrato [source: ${CONTRATO}]](https://example.com/c).`, "a"],
+    ["negrita", `Contrato **firmado [source: ${CONTRATO}]** ayer.`, "strong"],
+    ["itálica", `Contrato *firmado [source: ${CONTRATO}]* ayer.`, "em"],
+    ["cita", `> Firmado [source: ${CONTRATO}]`, "blockquote"],
+    ["código en línea", `Ver \`[source: ${CONTRATO}]\` arriba.`, "p code"],
+    ["bloque de código", `\`\`\`\nfirmado [source: ${CONTRATO}]\n\`\`\``, "pre"],
+  ])("test_citation_token_becomes_a_chip_in_every_markdown_context (%s)", (_ctx, answer, selector) => {
+    const { container } = renderAnswer(answer);
+    const element = container.querySelector(selector);
+    expect(element, selector).not.toBeNull();
+    expect(element!.querySelector('[data-testid="cite-chip-1"]'), selector).not.toBeNull();
+    const text = answerColumn(container).textContent ?? "";
+    expect(text).not.toMatch(/[\u2E00\u2E01]/);
+    expect(text).not.toContain("[source:");
+    expect(text).not.toContain("Tekiio");
+  });
 });

@@ -259,7 +259,9 @@ function makeMarkdownComponents(onOpen: OpenCitation): Components {
     em: makeStyled("em", "italic") as Components["em"],
     // Inline code is tinted; inside a `pre` the block already carries the tint.
     code: makeStyled("code", "rounded bg-muted px-1") as Components["code"],
-    pre: makeStyled(
+    // A top-level code block is a citation container too (citas-antes-del-markdown):
+    // a token there becomes a chip, as it already did in inline code.
+    pre: cite(
       "pre",
       "mb-2 overflow-x-auto rounded-lg bg-muted p-3 last:mb-0 [&>code]:bg-transparent [&>code]:px-0"
     ) as Components["pre"],
