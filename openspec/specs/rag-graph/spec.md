@@ -250,7 +250,11 @@ escenarios de `ainvoke` usaban `project_id`, campo que ya no existe.)
 - **WHEN** `await graph.ainvoke(state)`
 - **THEN** la búsqueda semántica se llama exactamente una vez
 - **AND** se llama después de que terminaron tanto `generate_tool` del analyzer como `embed`
-- _Verificacion pytest:_ `test_build_graph_retriever_waits_for_both_query_analyzer_and_embedder`
+- _Verificacion pytest:_ `test_build_graph_retrieval_branch_embeds_searches_and_reranks_once` y
+  `test_build_graph_generator_runs_once_after_the_join`. **Escenario superado por
+  `paralelo-retrieval-y-conteo-fuentes`** (su delta MODIFIED de este requirement lo reemplaza al
+  archivar): el retriever ya no espera al analyzer, corre dentro del nodo `retrieval`; el test que
+  lo verificaba se borró en ese cambio porque afirmaba la espera que el cambio elimina.
 
 ---
 
