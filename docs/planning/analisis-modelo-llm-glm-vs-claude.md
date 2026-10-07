@@ -105,7 +105,7 @@ Verificado en código:
 
 - El `generator` escribe la respuesta en español y va **directo a `END`** ([rag/graph.py](../../apps/backend/src/mobeats_kb/rag/graph.py)).
 - El `validator` (Sonnet 4.6) está en un **branch aparte** (`validate`) y chequea **grounding, no fluidez**. No post-procesa la respuesta del generator.
-- El prompt del generator ([rag/nodes/generator.py:29-35](../../apps/backend/src/mobeats_kb/rag/nodes/generator.py)) **NO tiene un pin de idioma** — no dice "responde siempre en español". Depende de que el modelo **infiera** el español del contexto.
+- El prompt del generator ([rag/nodes/generator.py `_GROUNDING_SYSTEM_PROMPT`](../../apps/backend/src/mobeats_kb/rag/nodes/generator.py)) **NO tiene un pin de idioma** — no dice "responde siempre en español". Depende de que el modelo **infiera** el español del contexto.
 
 **Por qué importa:** Claude infiere español confiable (es first-class para él). Un modelo chino-first, **sin pin**, es el peor caso documentado para code-switching. La guía de migración de Cerebras avisa que GLM-4.6 *"can sometimes switch languages"* y recomienda pinear con *"Always respond in [language]"*; hay un issue (#143) de caracteres chinos colándose en output. Cualquier drift a inglés/chino **le llega directo al usuario porque nada downstream lo caza.**
 

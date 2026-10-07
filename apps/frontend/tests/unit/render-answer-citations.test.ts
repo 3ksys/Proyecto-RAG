@@ -13,7 +13,9 @@
  *   3. source_url includes X
  *   4. X includes basename
  * Matched marker → { type: 'cite', n: <1-based groupSources index> }
- * Unmatched marker → DROPPED (not included in output)
+ * Unmatched bracket marker → DROPPED (not included in output)
+ * Parenthesized net "(source|source_url|fuente: X)": a chip when X resolves,
+ *   otherwise left as plain text, verbatim (citas-con-parentesis; last describe)
  * Plain text between markers → { type: 'text', value }
  * Numbering MUST agree with groupSources() order.
  */
@@ -161,4 +163,103 @@ describe("renderAnswerWithCitations", () => {
     const segments = renderAnswerWithCitations(answer, sources);
     expect(segments).toContainEqual({ type: "cite", n: 1 });
   });
+});
+
+/**
+ * citas-con-parentesis — chat-query
+ * §las-citas-inline-aceptan-corchetes-y-parentesis-resueltos.
+ *
+ * The generator is told to cite with `[source: <source_url>]` (rag-graph
+ * §generator-grounding-estricto-cita-fuentes). Answers persisted before that fix
+ * carry `(source: X)`; the parenthesized net turns those into chips ONLY when X
+ * resolves, and otherwise leaves the original text untouched.
+ */
+describe("renderAnswerWithCitations — bracket contract and parenthesized net", () => {
+  const tekiio: QuerySource[] = [
+    { source_url: "Copia_de_PRIMERO_PASOS_TEKIIO.pdf", chunk_index: 0 },
+  ];
+
+  it("test_parses_the_exact_marker_the_generator_is_told_to_emit", () => {
+    const segments = renderAnswerWithCitations(
+      "Paso uno [source: Copia_de_PRIMERO_PASOS_TEKIIO.pdf].",
+      tekiio
+    );
+    expect(segments).toEqual([
+      { type: "text", value: "Paso uno " },
+      { type: "cite", n: 1 },
+      { type: "text", value: "." },
+    ]);
+  });
+
+  it.each(["source", "source_url", "fuente"])(
+    "test_parenthesized_marker_that_resolves_becomes_a_cite [%s]",
+    (keyword) => {
+      const segments = renderAnswerWithCitations(
+        `Paso uno (${keyword}: Copia_de_PRIMERO_PASOS_TEKIIO.pdf).`,
+        tekiio
+      );
+      expect(segments).toEqual([
+        { type: "text", value: "Paso uno " },
+        { type: "cite", n: 1 },
+        { type: "text", value: "." },
+      ]);
+    }
+  );
+
+  it("test_unresolved_parenthesized_marker_stays_as_plain_text", () => {
+    const sources: QuerySource[] = [{ source_url: "a.pdf", chunk_index: 0 }];
+    const segments = renderAnswerWithCitations(
+      "Ver el manual (fuente: el manual del proveedor) y [source: ghost.pdf].",
+      sources
+    );
+    const text = segments
+      .map((s) => (s.type === "text" ? s.value : `<cite ${s.n}>`))
+      .join("");
+    // The parenthesized marker survives verbatim; the unresolved bracket is dropped.
+    expect(text).toBe("Ver el manual (fuente: el manual del proveedor) y .");
+    expect(segments.some((s) => s.type === "cite")).toBe(false);
+  });
+
+  // "".includes("") is true for every group, so an empty X used to resolve to group 1.
+  it.each(["x [source: ] y", "x [source:    ] y", "x (source: ) y"])(
+    "test_empty_marker_value_never_resolves [%s]",
+    (answer) => {
+      const sources: QuerySource[] = [{ source_url: "a.pdf", chunk_index: 0 }];
+      const segments = renderAnswerWithCitations(answer, sources);
+      expect(segments.some((s) => s.type === "cite")).toBe(false);
+    }
+  );
+
+  it("test_parenthesized_marker_with_balanced_parentheses_in_the_name", () => {
+    const sources: QuerySource[] = [
+      { source_url: "informe (1).pdf", chunk_index: 0 },
+    ];
+    const segments = renderAnswerWithCitations(
+      "Dato (source: informe (1).pdf).",
+      sources
+    );
+    expect(segments).toEqual([
+      { type: "text", value: "Dato " },
+      { type: "cite", n: 1 },
+      { type: "text", value: "." },
+    ]);
+  });
+
+  // An earlier group that only matches loosely (source_url includes X) used to beat a
+  // later group whose title IS X: "copia_de_manual.pdf".includes("manual.pdf").
+  it.each(["[source: manual.pdf]", "(source: manual.pdf)"])(
+    "test_exact_title_match_beats_an_earlier_substring_match [%s]",
+    (marker) => {
+      const sources: QuerySource[] = [
+        { source_url: "Copia_de_manual.pdf", chunk_index: 0 },
+        { source_url: "manual.pdf", chunk_index: 0 },
+      ];
+      const segments = renderAnswerWithCitations(`Ver ${marker}.`, sources);
+      expect(segments).toEqual([
+        { type: "text", value: "Ver " },
+        { type: "cite", n: 2 },
+        { type: "text", value: "." },
+      ]);
+    }
+  );
 });

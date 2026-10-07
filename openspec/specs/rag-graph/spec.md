@@ -32,6 +32,11 @@
 > Delta de origen: `openspec/changes/archive/2026-10-07-paralelo-retrieval-y-conteo-fuentes/specs/rag-graph/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-07-paralelo-retrieval-y-conteo-fuentes/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/paralelo-retrieval-y-conteo-fuentes/archive-report` (Engram).
 > Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
+>
+> **Modificado por `citas-con-parentesis`** (carril Chico, archivado el 2026-10-07). **Modifico 1**: `generator-grounding-estricto-cita-fuentes` (el system prompt nombra el marcador exacto `[source: <source_url>]` que parsea el frontend y el contexto rotula cada fragmento con ese mismo literal, sin paréntesis ni `fuente`).
+> Delta de origen: `openspec/changes/archive/2026-10-07-citas-con-parentesis/specs/rag-graph/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-07-citas-con-parentesis/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/citas-con-parentesis/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
 
 | Campo | Valor |
 |-------|-------|
@@ -487,11 +492,16 @@ no existia el tiebreak de under-refusal porque `"aggregate"` no existia.)
 `make_generator(llm: LLMPort) -> AsyncCallable` MUST retornar una funcion async que:
 
 - Construye un system prompt con la instruccion de grounding estricto (PRD §5.3):
-  *"Responde SOLO con informacion de los fragmentos provistos. Cita la fuente (source_url)
-  de cada afirmacion. Si los fragmentos no contienen la respuesta, di explicitamente que
-  no hay informacion suficiente en la base de conocimiento. NUNCA inventes."*
+  *"Responde SOLO con informacion de los fragmentos provistos. Si los fragmentos no contienen la
+  respuesta, di explicitamente que no hay informacion suficiente en la base de conocimiento.
+  NUNCA inventes."*, más una instrucción de cita que nombra el marcador EXACTO que parsea el
+  frontend: cada afirmación MUST citarse con `[source: <source_url>]`, inmediatamente después de
+  la afirmación, usando el `source_url` literal que aparece en el contexto. El prompt MUST NOT
+  pedir citas sin nombrar ese marcador.
 - Construye el user message con `state["question"]` y el contenido de `state["reranked_chunks"]`
-  (text + source_url numerados).
+  (text + source_url numerados), rotulando cada fragmento con ese mismo marcador literal
+  (`[source: <source_url>]`), de modo que el modelo copie la forma que ve. El rótulo MUST NOT
+  usar paréntesis ni la palabra `fuente`.
 - Llama `await llm.generate(system=system_prompt, messages=[{"role": "user", "content": user_msg}])`.
 - Retorna `{"answer": respuesta, "sources": [{source_url, chunk_index, text} for c in reranked_chunks]}` (D-citas).
 - El campo `confidence` NO se computa aqui — ya fue seteado por el nodo `reranker` (AD-005).
@@ -515,9 +525,13 @@ exclusivamente del `LLMPort` inyectado.
 
 (Previously: cada cita era `{source_url, chunk_index}`; el texto del fragmento no salía del nodo.)
 
+(Previously, `citas-con-parentesis`: el prompt decía "Cita la fuente (source_url) de cada
+afirmacion" sin nombrar marcador, y el contexto rotulaba `[i] (fuente: <source_url>)`; el modelo
+emitía `(source: X)`, que el frontend mostraba como texto crudo.)
+
 #### Scenario: generator con chunks disponibles retorna answer y sources citadas
 
-- **GIVEN** un `LLMPort` mock cuyo `generate` retorna `"Un acorde de Do mayor tiene las notas Do, Mi y Sol [fuente: /docs/teoria/acordes, chunk 3]."`
+- **GIVEN** un `LLMPort` mock cuyo `generate` retorna `"Un acorde de Do mayor tiene las notas Do, Mi y Sol [source: /docs/teoria/acordes]."`
 - **AND** un state con `question="¿que notas tiene el acorde de Do mayor?"` y `reranked_chunks=[{"chunk_id": "c1", "text": "Do mayor: Do, Mi, Sol", "source_url": "/docs/teoria/acordes", "chunk_index": 3, "rrf_score": 0.03}]`
 - **WHEN** `result = await generator_node(state)`
 - **THEN** `result["answer"]` es el string retornado por `llm_mock.generate`
@@ -567,6 +581,22 @@ exclusivamente del `LLMPort` inyectado.
 - **WHEN** `await generator_node(state)`
 - **THEN** el `system` pasado a `llm.generate` contiene las palabras `"SOLO"` y `"NUNCA inventes"` (instruccion de grounding)
 - _Verificacion pytest:_ `test_generator_system_prompt_contains_grounding_instruction`
+
+#### Scenario: el system prompt nombra el marcador exacto que parsea el frontend (contrato, lado backend)
+
+- **GIVEN** un `LLMPort` mock que captura los argumentos de `generate_with_usage`
+- **WHEN** `await generator_node(state)` con un chunk cualquiera
+- **THEN** el `system` contiene el literal `[source: ` y la instrucción de citar con él
+- **AND** el `system` no contiene `(fuente:` ni `(source:`
+- _Verificacion pytest:_ `test_system_prompt_states_the_exact_citation_marker_the_frontend_parses`. Contraparte frontend: `test_parses_the_exact_marker_the_generator_is_told_to_emit`
+
+#### Scenario: el contexto rotula cada fragmento con el marcador literal
+
+- **GIVEN** 2 chunks con `source_url` `Copia_de_PRIMERO_PASOS_TEKIIO.pdf` y `/docs/b`
+- **WHEN** `await generator_node(state)` captura el user message
+- **THEN** el user message contiene `[source: Copia_de_PRIMERO_PASOS_TEKIIO.pdf]` y `[source: /docs/b]`
+- **AND** no contiene `(fuente:` ni `(source:`
+- _Verificacion pytest:_ `test_context_labels_each_chunk_with_the_literal_citation_marker`
 
 #### Scenario: generator propaga LLMResponseError sin capturarlo
 

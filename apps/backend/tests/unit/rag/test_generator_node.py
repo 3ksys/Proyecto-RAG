@@ -6,8 +6,10 @@ Tests verify the make_generator factory and the returned async node.
 Node contract:
   - Calls llm.generate_with_usage() with a grounding system prompt containing
     "SOLO" and "NUNCA inventes"
+  - The system prompt names the exact citation marker ``[source: <source_url>]``
+    the chat parses, never a parenthesized form
   - Builds a user message numbering each RetrievedChunk by attribute access
-    (NOT dict access)
+    (NOT dict access), labelled with that same ``[source: <source_url>]`` marker
   - Returns {"answer": str, "sources": list[dict]}
   - sources entries contain exactly "source_url", "chunk_index" and "text"
     (the chunk text sent to the model), never an internal id
@@ -283,6 +285,54 @@ async def test_generator_system_prompt_contains_grounding_instruction():
     assert "NUNCA inventes" in system_arg, (
         f"Expected 'NUNCA inventes' in system prompt, got: {system_arg!r}"
     )
+
+
+# ===========================================================================
+# Requirement: generator-grounding-estricto-cita-fuentes — the citation marker
+# (contract with the frontend parser, chat-query
+# §las-citas-inline-aceptan-corchetes-y-parentesis-resueltos)
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_system_prompt_states_the_exact_citation_marker_the_frontend_parses():
+    """The prompt names the bracket marker the chat renders as a chip, never parentheses.
+
+    Backend half of the contract; the frontend half is
+    ``test_parses_the_exact_marker_the_generator_is_told_to_emit``.
+    """
+    from mobeats_kb.rag.nodes.generator import make_generator
+
+    llm = _make_llm()
+    node = make_generator(llm)
+
+    await node(_make_state(reranked_chunks=[_chunk()]))
+
+    system_arg = llm.generate_with_usage.call_args.kwargs["system"]
+    assert "[source: " in system_arg, f"Expected '[source: ' in system prompt: {system_arg!r}"
+    assert "(fuente:" not in system_arg
+    assert "(source:" not in system_arg
+
+
+@pytest.mark.asyncio
+async def test_context_labels_each_chunk_with_the_literal_citation_marker():
+    """Each chunk is labelled with the same marker, so the model copies the form it sees."""
+    from mobeats_kb.rag.nodes.generator import make_generator
+
+    llm = _make_llm()
+    node = make_generator(llm)
+    chunks = [
+        _chunk(chunk_id="c1", source_url="Copia_de_PRIMERO_PASOS_TEKIIO.pdf", chunk_index=0),
+        _chunk(chunk_id="c2", source_url="/docs/b", chunk_index=1),
+    ]
+
+    await node(_make_state(reranked_chunks=chunks))
+
+    user_msg = llm.generate_with_usage.call_args.kwargs["messages"][0]["content"]
+    assert "[source: Copia_de_PRIMERO_PASOS_TEKIIO.pdf]" in user_msg, user_msg
+    assert "[source: /docs/b]" in user_msg, user_msg
+    assert "(fuente:" not in user_msg
+    assert "(source:" not in user_msg
 
 
 # ===========================================================================

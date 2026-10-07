@@ -81,42 +81,67 @@ const CITATION_REGEX =
   /\[\s*source(?:_url)?\s*:\s*(.*?)\s*\]/gi;
 
 /**
+ * Safety net for "(source: X)" / "(source_url: X)" / "(fuente: X)" — the form the
+ * generator emitted before its prompt named the bracket marker, still present in
+ * persisted answers. X MAY hold one level of balanced parentheses
+ * ("informe (1).pdf"): the marker ends at the parenthesis closing the opening one.
+ * Unlike the bracket form, an unresolved match is LEFT AS TEXT, untouched.
+ */
+const PARENTHESIZED_CITATION_REGEX =
+  /\(\s*(?:source(?:_url)?|fuente)\s*:\s*((?:[^()]|\([^()]*\))*?)\s*\)/gi;
+
+/**
+ * Both forms in one left-to-right pass. Group 1 = bracket X, group 2 = paren X.
+ */
+const ANY_CITATION_REGEX = new RegExp(
+  `${CITATION_REGEX.source}|${PARENTHESIZED_CITATION_REGEX.source}`,
+  "gi"
+);
+
+/**
  * resolveSourceIndex(x, groups) — find the SourceGroup whose source_url matches X.
  *
- * Matching priority (case-insensitive):
+ * Matching priority (case-insensitive), one full pass over ALL groups per rule;
+ * the first rule with a hit wins, so an exact title in a later group beats a
+ * loose match in an earlier one ("manual.pdf" vs "Copia_de_manual.pdf"):
  *   1. deriveSourceTitle(source_url) === x
- *   2. basename of source_url === x  (same as #1 for most URLs, but kept explicit)
- *   3. source_url includes x
- *   4. x includes basename
+ *   2. source_url includes x
+ *   3. x includes deriveSourceTitle(source_url)
  *
- * Returns the group if found, undefined otherwise.
+ * Returns the group if found, undefined otherwise. An empty or whitespace-only
+ * X NEVER resolves, in either marker form.
  */
 function resolveSourceIndex(
   x: string,
   groups: ReturnType<typeof groupSources>
 ): ReturnType<typeof groupSources>[number] | undefined {
-  const xLower = x.toLowerCase();
-  for (const group of groups) {
-    const title = group.title.toLowerCase();
-    const urlLower = group.source_url.toLowerCase();
-    if (
-      title === xLower ||
-      urlLower.includes(xLower) ||
-      xLower.includes(title)
-    ) {
-      return group;
-    }
+  const xLower = x.trim().toLowerCase();
+  // An empty X would match every group ("".includes("") is true): never resolve.
+  if (xLower === "") return undefined;
+  const rules: ReadonlyArray<(title: string, urlLower: string) => boolean> = [
+    (title) => title === xLower,
+    (_title, urlLower) => urlLower.includes(xLower),
+    (title) => xLower.includes(title),
+  ];
+  for (const rule of rules) {
+    const hit = groups.find((group) =>
+      rule(group.title.toLowerCase(), group.source_url.toLowerCase())
+    );
+    if (hit) return hit;
   }
   return undefined;
 }
 
 /**
  * renderAnswerWithCitations(answer, sources) — Parse the LLM answer and replace
- * "[source: X]" / "[source_url: X]" markers with typed segments.
+ * "[source: X]" / "[source_url: X]" markers with typed segments, plus the
+ * parenthesized net "(source: X)" / "(source_url: X)" / "(fuente: X)"
+ * (chat-query §las-citas-inline-aceptan-corchetes-y-parentesis-resueltos).
  *
  * - Matched marker → { type: 'cite', n } — `n` is all the chip needs: it opens
  *   the sources panel on group `n`; nothing links to `source_url`.
- * - Unmatched marker → DROPPED (removed from output as noise)
+ * - Unmatched bracket marker → DROPPED (removed from output as noise)
+ * - Unmatched parenthesized marker → kept as plain text, verbatim
  * - Text between markers → { type: 'text', value }
  * - Empty string text segments are filtered out.
  * - Numbering agrees with groupSources() (first-appearance order).
@@ -132,25 +157,30 @@ export function renderAnswerWithCitations(
 
   let lastIndex = 0;
   // Reset regex state (global flag keeps lastIndex between calls otherwise)
-  CITATION_REGEX.lastIndex = 0;
+  ANY_CITATION_REGEX.lastIndex = 0;
 
   let match: RegExpExecArray | null;
-  while ((match = CITATION_REGEX.exec(answer)) !== null) {
+  while ((match = ANY_CITATION_REGEX.exec(answer)) !== null) {
     const matchStart = match.index;
     const matchEnd = matchStart + match[0].length;
-    const rawX = match[1].trim();
+    const isBracket = match[1] !== undefined;
+    const rawX = (isBracket ? match[1] : match[2]).trim();
+
+    // Try to resolve the citation
+    const group = resolveSourceIndex(rawX, groups);
+
+    // Unresolved parenthesis → leave it in the running text, untouched.
+    if (!group && !isBracket) continue;
 
     // Push text before this marker
     if (matchStart > lastIndex) {
       segments.push({ type: "text", value: answer.slice(lastIndex, matchStart) });
     }
 
-    // Try to resolve the citation
-    const group = resolveSourceIndex(rawX, groups);
     if (group) {
       segments.push({ type: "cite", n: group.index });
     }
-    // Unmatched → dropped (no segment pushed)
+    // Unmatched bracket → dropped (no segment pushed)
 
     lastIndex = matchEnd;
   }
