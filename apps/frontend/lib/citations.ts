@@ -194,6 +194,65 @@ export function renderAnswerWithCitations(
 }
 
 // ---------------------------------------------------------------------------
+// Citation tokens — citations are resolved BEFORE markdown (citas-antes-del-markdown,
+// chat-query §render-answer-y-sources-como-citaciones)
+// ---------------------------------------------------------------------------
+
+/**
+ * Delimiters of a citation token. Both are Unicode punctuation (category Po) with no
+ * markdown meaning. CommonMark decides whether `_x_` next to a token is emphasis by
+ * whether that neighbour is punctuation, and the original marker opens and closes
+ * with punctuation (`[` / `]`) too. A Private Use character is NOT punctuation: it
+ * turned `_importante_` glued to a citation into plain text.
+ */
+export const CITATION_TOKEN_OPEN = "⸀";
+export const CITATION_TOKEN_CLOSE = "⸁";
+
+const CITATION_TOKEN_REGEX = /⸀(\d+)⸁/g;
+
+/**
+ * tokenizeCitations(answer, sources) — the RAW answer, ready for react-markdown.
+ *
+ * Runs renderAnswerWithCitations over the whole answer, so a Drive filename with
+ * `_…_` pairs is matched before markdown can split it into emphasis. Every `cite`
+ * segment becomes a markdown-inert token carrying its group index; every `text`
+ * segment is kept byte for byte (an unresolved marker follows renderAnswerWithCitations'
+ * own rule: a bracket is dropped, a parenthesis stays as text).
+ */
+export function tokenizeCitations(answer: string, sources: QuerySource[]): string {
+  return renderAnswerWithCitations(answer, sources)
+    .map((segment) =>
+      segment.type === "text"
+        ? segment.value
+        : `${CITATION_TOKEN_OPEN}${segment.n}${CITATION_TOKEN_CLOSE}`
+    )
+    .join("");
+}
+
+/**
+ * splitCitationTokens(text) — the inverse step, applied to each text node that
+ * react-markdown renders: tokens become `cite` segments, everything else `text`.
+ * A stray delimiter without its pair is plain text.
+ */
+export function splitCitationTokens(text: string): AnswerSegment[] {
+  const segments: AnswerSegment[] = [];
+  let lastIndex = 0;
+  CITATION_TOKEN_REGEX.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = CITATION_TOKEN_REGEX.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      segments.push({ type: "text", value: text.slice(lastIndex, match.index) });
+    }
+    segments.push({ type: "cite", n: Number(match[1]) });
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    segments.push({ type: "text", value: text.slice(lastIndex) });
+  }
+  return segments;
+}
+
+// ---------------------------------------------------------------------------
 
 /**
  * groupSources(sources) — Deduplicate QuerySources by source_url.

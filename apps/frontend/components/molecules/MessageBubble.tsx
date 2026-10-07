@@ -49,7 +49,7 @@ import ReactMarkdown from "react-markdown";
 import type { Components, ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ChevronRight, TextSearch } from "lucide-react";
-import { groupSources, renderAnswerWithCitations } from "@/lib/citations";
+import { groupSources, splitCitationTokens, tokenizeCitations } from "@/lib/citations";
 import type { AnswerSegment } from "@/lib/citations";
 import { ConfidenceBadge } from "@/components/atoms/ConfidenceBadge";
 import { UsageBadge } from "@/components/atoms/UsageBadge";
@@ -133,17 +133,16 @@ function segmentsToNodes(
  */
 function injectCitations(
   children: React.ReactNode,
-  sources: QuerySource[],
   keyPrefix: string,
   onOpen: OpenCitation
 ): React.ReactNode {
   return React.Children.map(children, (child, idx) => {
     const nodeKey = `${keyPrefix}-${idx}`;
 
-    // String node — run citation replacement
+    // String node — replace citation tokens (tokenizeCitations ran on the raw answer)
     if (typeof child === "string") {
-      const segments = renderAnswerWithCitations(child, sources);
-      // If nothing changed (no markers), return original string for efficiency
+      const segments = splitCitationTokens(child);
+      // If nothing changed (no tokens), return original string for efficiency
       if (segments.length === 1 && segments[0].type === "text" && segments[0].value === child) {
         return child;
       }
@@ -154,7 +153,7 @@ function injectCitations(
     if (React.isValidElement(child)) {
       const el = child as React.ReactElement<{ children?: React.ReactNode }>;
       if (el.props.children != null) {
-        const newChildren = injectCitations(el.props.children, sources, nodeKey, onOpen);
+        const newChildren = injectCitations(el.props.children, nodeKey, onOpen);
         return React.cloneElement(el, { key: nodeKey, children: newChildren } as React.HTMLAttributes<HTMLElement>);
       }
     }
@@ -182,13 +181,12 @@ function mergeClass(ours: string | undefined, theirs: string | undefined): strin
 
 function makeCitationWrapper(
   Tag: keyof React.JSX.IntrinsicElements,
-  sources: QuerySource[],
   className: string | undefined,
   onOpen: OpenCitation
 ): React.FC<AnyHtmlProps> {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const Wrapped: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) => {
-    const injected = injectCitations(children, sources, Tag as string, onOpen);
+    const injected = injectCitations(children, Tag as string, onOpen);
     return React.createElement(Tag, { ...rest, className: mergeClass(className, rest.className) }, injected);
   };
   Wrapped.displayName = `CitationWrapped_${Tag}`;
@@ -237,9 +235,9 @@ const ScrollableTable: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) =>
   </div>
 );
 
-function makeMarkdownComponents(sources: QuerySource[], onOpen: OpenCitation): Components {
+function makeMarkdownComponents(onOpen: OpenCitation): Components {
   const cite = (Tag: keyof React.JSX.IntrinsicElements, className: string) =>
-    makeCitationWrapper(Tag, sources, className, onOpen);
+    makeCitationWrapper(Tag, className, onOpen);
   return {
     p: cite("p", "mb-2 last:mb-0") as Components["p"],
     li: cite("li", "mt-1") as Components["li"],
@@ -319,10 +317,17 @@ export function MessageBubble({
   const mdComponents = React.useMemo(
     () =>
       makeMarkdownComponents(
-        sources,
         hasSourcesPanel ? (group: number) => onOpenSourcesRef.current?.(group) : undefined
       ),
-    [sources, hasSourcesPanel]
+    [hasSourcesPanel]
+  );
+  // Citations are resolved on the RAW answer, BEFORE markdown (citas-antes-del-markdown):
+  // a Drive filename's `_…_` pairs would otherwise be parsed as emphasis and split the
+  // marker across nodes. react-markdown receives inert tokens; the wrappers swap them
+  // for chips.
+  const markdown = React.useMemo(
+    () => (answer ? tokenizeCitations(answer, sources) : ""),
+    [answer, sources]
   );
 
   return (
@@ -360,7 +365,7 @@ export function MessageBubble({
       <div className="min-w-0 break-words text-body-lg text-foreground">
         {answer ? (
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
-            {answer}
+            {markdown}
           </ReactMarkdown>
         ) : (
           <span className="italic text-muted-foreground">Sin respuesta</span>
