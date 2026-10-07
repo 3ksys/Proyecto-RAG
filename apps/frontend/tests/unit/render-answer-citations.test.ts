@@ -220,6 +220,16 @@ describe("renderAnswerWithCitations — bracket contract and parenthesized net",
     expect(segments.some((s) => s.type === "cite")).toBe(false);
   });
 
+  // "".includes("") is true for every group, so an empty X used to resolve to group 1.
+  it.each(["x [source: ] y", "x [source:    ] y", "x (source: ) y"])(
+    "test_empty_marker_value_never_resolves [%s]",
+    (answer) => {
+      const sources: QuerySource[] = [{ source_url: "a.pdf", chunk_index: 0 }];
+      const segments = renderAnswerWithCitations(answer, sources);
+      expect(segments.some((s) => s.type === "cite")).toBe(false);
+    }
+  );
+
   it("test_parenthesized_marker_with_balanced_parentheses_in_the_name", () => {
     const sources: QuerySource[] = [
       { source_url: "informe (1).pdf", chunk_index: 0 },

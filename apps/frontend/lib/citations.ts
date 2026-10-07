@@ -107,13 +107,16 @@ const ANY_CITATION_REGEX = new RegExp(
  *   3. source_url includes x
  *   4. x includes basename
  *
- * Returns the group if found, undefined otherwise.
+ * Returns the group if found, undefined otherwise. An empty or whitespace-only
+ * X NEVER resolves, in either marker form.
  */
 function resolveSourceIndex(
   x: string,
   groups: ReturnType<typeof groupSources>
 ): ReturnType<typeof groupSources>[number] | undefined {
-  const xLower = x.toLowerCase();
+  const xLower = x.trim().toLowerCase();
+  // An empty X would match every group ("".includes("") is true): never resolve.
+  if (xLower === "") return undefined;
   for (const group of groups) {
     const title = group.title.toLowerCase();
     const urlLower = group.source_url.toLowerCase();
