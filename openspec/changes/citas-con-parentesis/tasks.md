@@ -49,33 +49,33 @@ Chain strategy: none
 ## Clúster 1 — Apply  *(un batch, 4 unidades)*
 
 **Unidad A — el generator nombra el marcador** (`rag-graph`)
-- [ ] 1.1 RED `tests/unit/rag/test_generator_node.py`: `test_system_prompt_states_the_exact_citation_marker_the_frontend_parses`
+- [x] 1.1 RED `tests/unit/rag/test_generator_node.py`: `test_system_prompt_states_the_exact_citation_marker_the_frontend_parses`
       (system contiene `[source: `; no contiene `(fuente:` ni `(source:`) y
       `test_context_labels_each_chunk_with_the_literal_citation_marker` (user message contiene
       `[source: Copia_de_PRIMERO_PASOS_TEKIIO.pdf]` y `[source: /docs/b]`; sin `(fuente:`). Ambos MUST fallar por aserción.
-- [ ] 1.2 GREEN `generator.py:29-35` (prompt) y `:81-83` (rótulo `[{i}] [source: {c.source_url}]`). Los 7 tests
+- [x] 1.2 GREEN `generator.py:29-35` (prompt) y `:81-83` (rótulo `[{i}] [source: {c.source_url}]`). Los 7 tests
       existentes MUST seguir verdes sin tocar sus aserciones (`SOLO`, `NUNCA inventes`, texto literal en el user message).
       Actualizar el docstring de cabecera (`:11-13`) y la del test (`:6-8`) para nombrar el marcador.
       *Commit*: `fix(rag): el generator cita con el marcador que parsea el chat`
 
 **Unidad B — red de paréntesis** (`chat-query`)
-- [ ] 1.3 RED `render-answer-citations.test.ts`: `test_parses_the_exact_marker_the_generator_is_told_to_emit` (nace
+- [x] 1.3 RED `render-answer-citations.test.ts`: `test_parses_the_exact_marker_the_generator_is_told_to_emit` (nace
       verde: es el contrato; registrarlo), `test_parenthesized_marker_that_resolves_becomes_a_cite` (`it.each` sobre
       `source`/`source_url`/`fuente`), `test_unresolved_parenthesized_marker_stays_as_plain_text`,
       `test_parenthesized_marker_with_balanced_parentheses_in_the_name`. `MessageBubble-citations.test.tsx`:
       `test_persisted_answer_with_parenthesized_source_renders_a_chip`.
-- [ ] 1.4 GREEN `lib/citations.ts`: segundo patrón para paréntesis cuyo no-resuelto se emite como `text` con el
+- [x] 1.4 GREEN `lib/citations.ts`: segundo patrón para paréntesis cuyo no-resuelto se emite como `text` con el
       marcador original intacto; el de corchetes queda idéntico. Actualizar docstrings (`:75-81`, `:113-125`) y la
       cabecera del test (`:5-17`). Los 10 tests existentes de `render-answer-citations.test.ts` MUST pasar sin cambios.
       *Commit*: `fix(chat): las citas entre paréntesis resueltas se vuelven chip`
 
 **Unidad C — `X` vacío** (`chat-query`)
-- [ ] 1.5 RED `test_empty_marker_value_never_resolves` (`it.each`: `[source: ]`, `[source:    ]`, `(source: )`). RED
+- [x] 1.5 RED `test_empty_marker_value_never_resolves` (`it.each`: `[source: ]`, `[source:    ]`, `(source: )`). RED
       esperado en los corchetes (hoy `"".includes` resuelve al grupo 1).
-- [ ] 1.6 GREEN en `resolveSourceIndex`. *Commit*: `fix(chat): una cita con valor vacío no resuelve`
+- [x] 1.6 GREEN en `resolveSourceIndex`. *Commit*: `fix(chat): una cita con valor vacío no resuelve`
 
 **Unidad D — prosa y citas**
-- [ ] 1.7 Re-grepear, **sin `head`**, en `openspec/specs/` y en estos deltas: `Cita la fuente`, `(fuente:`, y las citas por
+- [x] 1.7 Re-grepear, **sin `head`**, en `openspec/specs/` y en estos deltas: `Cita la fuente`, `(fuente:`, y las citas por
       línea a `generator.py` y `lib/citations.ts`. Corregir las corridas. Grepear cada test nombrado en los deltas
       contra el código (patrón con `it`, `it.each`, `test`, `test.each`).
 
