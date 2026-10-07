@@ -79,6 +79,12 @@ interface MessageBubbleProps {
 /** Opens the sources panel on a citation's group; absent when no panel is wired. */
 type OpenCitation = ((group: number) => void) | undefined;
 
+/** What a text node needs to resolve its tokens: the groups, and the unresolved side table. */
+interface CitationTokens {
+  groupCount: number;
+  unresolved: readonly string[];
+}
+
 // rebrand-tekiio-ui (chat-query §render-answer-y-sources-como-citaciones): a round
 // Secondary badge in the text flow, no superscript.
 const CHIP_CLASS =
@@ -138,7 +144,7 @@ function segmentsToNodes(
  */
 function injectCitations(
   children: React.ReactNode,
-  groupCount: number,
+  tokens: CitationTokens,
   keyPrefix: string,
   onOpen: OpenCitation
 ): React.ReactNode {
@@ -147,7 +153,7 @@ function injectCitations(
 
     // String node — replace citation tokens (tokenizeCitations ran on the raw answer)
     if (typeof child === "string") {
-      const segments = splitCitationTokens(child, groupCount);
+      const segments = splitCitationTokens(child, tokens.groupCount, tokens.unresolved);
       // If nothing changed (no tokens), return original string for efficiency
       if (segments.length === 1 && segments[0].type === "text" && segments[0].value === child) {
         return child;
@@ -159,7 +165,7 @@ function injectCitations(
     if (React.isValidElement(child)) {
       const el = child as React.ReactElement<{ children?: React.ReactNode }>;
       if (el.props.children != null) {
-        const newChildren = injectCitations(el.props.children, groupCount, nodeKey, onOpen);
+        const newChildren = injectCitations(el.props.children, tokens, nodeKey, onOpen);
         return React.cloneElement(el, { key: nodeKey, children: newChildren } as React.HTMLAttributes<HTMLElement>);
       }
     }
@@ -187,13 +193,13 @@ function mergeClass(ours: string | undefined, theirs: string | undefined): strin
 
 function makeCitationWrapper(
   Tag: keyof React.JSX.IntrinsicElements,
-  groupCount: number,
+  tokens: CitationTokens,
   className: string | undefined,
   onOpen: OpenCitation
 ): React.FC<AnyHtmlProps> {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const Wrapped: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) => {
-    const injected = injectCitations(children, groupCount, Tag as string, onOpen);
+    const injected = injectCitations(children, tokens, Tag as string, onOpen);
     return React.createElement(Tag, { ...rest, className: mergeClass(className, rest.className) }, injected);
   };
   Wrapped.displayName = `CitationWrapped_${Tag}`;
@@ -242,9 +248,9 @@ const ScrollableTable: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) =>
   </div>
 );
 
-function makeMarkdownComponents(groupCount: number, onOpen: OpenCitation): Components {
+function makeMarkdownComponents(tokens: CitationTokens, onOpen: OpenCitation): Components {
   const cite = (Tag: keyof React.JSX.IntrinsicElements, className: string) =>
-    makeCitationWrapper(Tag, groupCount, className, onOpen);
+    makeCitationWrapper(Tag, tokens, className, onOpen);
   return {
     p: cite("p", "mb-2 last:mb-0") as Components["p"],
     li: cite("li", "mt-1") as Components["li"],
@@ -323,21 +329,24 @@ export function MessageBubble({
     onOpenSourcesRef.current = onOpenSources;
   });
   const hasSourcesPanel = onOpenSources !== undefined;
-  const mdComponents = React.useMemo(
-    () =>
-      makeMarkdownComponents(
-        documentCount,
-        hasSourcesPanel ? (group: number) => onOpenSourcesRef.current?.(group) : undefined
-      ),
-    [documentCount, hasSourcesPanel]
-  );
   // Citations are resolved on the RAW answer, BEFORE markdown (citas-antes-del-markdown):
   // a Drive filename's `_…_` pairs would otherwise be parsed as emphasis and split the
   // marker across nodes. react-markdown receives inert tokens; the wrappers swap them
-  // for chips.
-  const markdown = React.useMemo(
-    () => (answer ? tokenizeCitations(answer, sources) : ""),
+  // for chips (or, for an unresolved marker, for nothing — verbatim text inside code).
+  const tokenized = React.useMemo(
+    () => tokenizeCitations(answer ?? "", sources),
     [answer, sources]
+  );
+  // The side table keys the memo by CONTENT: a caller passing a new `sources` array
+  // with the same answer must not remount the subtree (see the memo note above).
+  const unresolvedKey = JSON.stringify(tokenized.unresolved);
+  const mdComponents = React.useMemo(
+    () =>
+      makeMarkdownComponents(
+        { groupCount: documentCount, unresolved: JSON.parse(unresolvedKey) as string[] },
+        hasSourcesPanel ? (group: number) => onOpenSourcesRef.current?.(group) : undefined
+      ),
+    [documentCount, hasSourcesPanel, unresolvedKey]
   );
 
   return (
@@ -375,7 +384,7 @@ export function MessageBubble({
       <div className="min-w-0 break-words text-body-lg text-foreground">
         {answer ? (
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
-            {markdown}
+            {tokenized.markdown}
           </ReactMarkdown>
         ) : (
           <span className="italic text-muted-foreground">Sin respuesta</span>

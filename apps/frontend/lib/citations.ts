@@ -152,8 +152,22 @@ export function renderAnswerWithCitations(
   answer: string,
   sources: QuerySource[]
 ): AnswerSegment[] {
+  return scanAnswer(answer, sources).filter(
+    (segment): segment is AnswerSegment => segment.type !== "unresolved"
+  );
+}
+
+/** An unresolved BRACKET marker, with its original text (see tokenizeCitations). */
+type ScannedSegment = AnswerSegment | { type: "unresolved"; raw: string };
+
+/**
+ * scanAnswer — the single left-to-right pass behind renderAnswerWithCitations and
+ * tokenizeCitations. Same rules; an unresolved bracket is reported as `unresolved`
+ * (with its raw text) instead of vanishing, so each caller decides what it becomes.
+ */
+function scanAnswer(answer: string, sources: QuerySource[]): ScannedSegment[] {
   const groups = groupSources(sources);
-  const segments: AnswerSegment[] = [];
+  const segments: ScannedSegment[] = [];
 
   let lastIndex = 0;
   // Reset regex state (global flag keeps lastIndex between calls otherwise)
@@ -177,10 +191,9 @@ export function renderAnswerWithCitations(
       segments.push({ type: "text", value: answer.slice(lastIndex, matchStart) });
     }
 
-    if (group) {
-      segments.push({ type: "cite", n: group.index });
-    }
-    // Unmatched bracket → dropped (no segment pushed)
+    segments.push(
+      group ? { type: "cite", n: group.index } : { type: "unresolved", raw: match[0] }
+    );
 
     lastIndex = matchEnd;
   }
@@ -208,46 +221,74 @@ export function renderAnswerWithCitations(
 export const CITATION_TOKEN_OPEN = "\u2E00";
 export const CITATION_TOKEN_CLOSE = "\u2E01";
 
-const CITATION_TOKEN_REGEX = /\u2E00(\d+)\u2E01/g;
+/** Marks an UNRESOLVED token: `OPEN u{k} CLOSE`, `k` indexing `TokenizedAnswer.unresolved`. */
+const UNRESOLVED_TOKEN_MARK = "u";
+
+/** Group 1 = the unresolved mark (or ""), group 2 = `n` (a group) or `k` (side table). */
+const CITATION_TOKEN_REGEX = /\u2E00(u?)(\d+)\u2E01/g;
+
+/** The answer react-markdown receives, plus the side table of unresolved markers. */
+export interface TokenizedAnswer {
+  markdown: string;
+  /** Original text of each unresolved bracket marker, indexed by its token's `k`. */
+  unresolved: readonly string[];
+}
 
 /**
  * tokenizeCitations(answer, sources) — the RAW answer, ready for react-markdown.
  *
- * Runs renderAnswerWithCitations over the whole answer, so a Drive filename with
- * `_…_` pairs is matched before markdown can split it into emphasis. Every `cite`
+ * Scans the whole answer with renderAnswerWithCitations' rules, so a Drive filename
+ * with `_…_` pairs is matched before markdown can split it into emphasis. Every `cite`
  * segment becomes a markdown-inert token carrying its group index; every `text`
- * segment is kept byte for byte (an unresolved marker follows renderAnswerWithCitations'
- * own rule: a bracket is dropped, a parenthesis stays as text).
+ * segment is kept byte for byte (an unresolved parenthesis stays there as text).
+ *
+ * An unresolved BRACKET marker is NOT deleted: deleting it took the punctuation `[`/`]`
+ * away from an emphasis delimiter next to it (`**firmado [source: ghost.pdf]**` stopped
+ * being bold). It becomes an unresolved token with the same punctuation delimiters,
+ * and its original text goes to the side table; splitCitationTokens decides what it shows.
  */
-export function tokenizeCitations(answer: string, sources: QuerySource[]): string {
-  return renderAnswerWithCitations(answer, sources)
-    .map((segment) =>
-      segment.type === "text"
-        ? segment.value
-        : `${CITATION_TOKEN_OPEN}${segment.n}${CITATION_TOKEN_CLOSE}`
-    )
+export function tokenizeCitations(answer: string, sources: QuerySource[]): TokenizedAnswer {
+  const unresolved: string[] = [];
+  const markdown = scanAnswer(answer, sources)
+    .map((segment) => {
+      if (segment.type === "text") return segment.value;
+      if (segment.type === "cite") {
+        return `${CITATION_TOKEN_OPEN}${segment.n}${CITATION_TOKEN_CLOSE}`;
+      }
+      unresolved.push(segment.raw);
+      const k = unresolved.length - 1;
+      return `${CITATION_TOKEN_OPEN}${UNRESOLVED_TOKEN_MARK}${k}${CITATION_TOKEN_CLOSE}`;
+    })
     .join("");
+  return { markdown, unresolved };
 }
 
 /**
- * splitCitationTokens(text, groupCount) — the inverse step, applied to each text
- * node that react-markdown renders: tokens become `cite` segments, everything else
- * `text`. A stray delimiter without its pair, or a token whose `n` is not a group of
- * this answer (1..groupCount) — e.g. one the answer already carried — stays text.
+ * splitCitationTokens(text, groupCount, unresolved) — the inverse step, applied to
+ * each text node that react-markdown renders: tokens become `cite` segments,
+ * everything else `text`. An unresolved token renders as NOTHING (the bracket marker
+ * is dropped, its rule since before this change). A stray delimiter without its
+ * pair, or a token that does not index this answer — `n` outside 1..groupCount, `k`
+ * outside the side table, e.g. one the answer already carried — stays text.
  */
-export function splitCitationTokens(text: string, groupCount: number): AnswerSegment[] {
+export function splitCitationTokens(
+  text: string,
+  groupCount: number,
+  unresolved: readonly string[] = []
+): AnswerSegment[] {
   const segments: AnswerSegment[] = [];
   let lastIndex = 0;
   CITATION_TOKEN_REGEX.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = CITATION_TOKEN_REGEX.exec(text)) !== null) {
-    const n = Number(match[1]);
+    const isUnresolved = match[1] === UNRESOLVED_TOKEN_MARK;
+    const n = Number(match[2]);
     // Not one of ours: leave it in the running text, untouched.
-    if (n < 1 || n > groupCount) continue;
+    if (isUnresolved ? n >= unresolved.length : n < 1 || n > groupCount) continue;
     if (match.index > lastIndex) {
       segments.push({ type: "text", value: text.slice(lastIndex, match.index) });
     }
-    segments.push({ type: "cite", n });
+    if (!isUnresolved) segments.push({ type: "cite", n });
     lastIndex = match.index + match[0].length;
   }
   if (lastIndex < text.length) {

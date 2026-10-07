@@ -135,4 +135,27 @@ describe("MessageBubble — citations are resolved before markdown (citas-antes-
     expect(answer.textContent).not.toContain("[source:");
     expect(answer.querySelectorAll('[data-testid^="cite-chip-"]')).toHaveLength(0);
   });
+
+  // An unresolved bracket marker is NOT deleted from the raw text: deleting it took
+  // the punctuation `]`/`[` away from the emphasis delimiter next to it, and CommonMark
+  // stopped treating `**…**` / `_…_` as emphasis. It becomes an unresolved token with
+  // the same punctuation delimiters, which renders as nothing in prose.
+  it.each([
+    ["negrita", "Contrato **firmado [source: ghost.pdf]** ayer.", "strong", "firmado", "**"],
+    ["itálica", "Es _importante_[source: ghost.pdf]x fin.", "em", "importante", "_"],
+  ])(
+    "test_emphasis_next_to_an_unresolved_marker_still_renders_as_markdown (%s)",
+    (_case, prose, tag, emphasized, delimiter) => {
+      const { container } = renderAnswer(prose);
+      const answer = answerColumn(container);
+      expect(answer.querySelector(tag), tag).not.toBeNull();
+      expect(answer.querySelector(tag)!.textContent).toContain(emphasized);
+      const text = answer.textContent ?? "";
+      expect(text).not.toContain(delimiter);
+      expect(text).not.toContain("ghost.pdf");
+      expect(text).not.toMatch(/[⸀⸁]/);
+      expect(answer.querySelectorAll('[data-testid^="cite-chip-"]')).toHaveLength(0);
+    }
+  );
+
 });
