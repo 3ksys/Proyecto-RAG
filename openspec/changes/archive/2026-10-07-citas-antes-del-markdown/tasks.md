@@ -130,7 +130,7 @@ Chain strategy: none
         las dos filas.
       - M9: el token no resuelto dentro de código se renderiza como nada (`verbatim` ignorado en
         `splitCitationTokens`) → MUST morir `…_inside_code_renders_verbatim` en las tres filas.
-- [ ] 3.3 Verify y archive. Commits convencionales en español, sin atribución de IA. Push/PR/merge son del
+- [x] 3.3 Verify y archive. Commits convencionales en español, sin atribución de IA. Push/PR/merge son del
       usuario.
 
 ## Clúster 4 — Verificación manual post-deploy (dev)
