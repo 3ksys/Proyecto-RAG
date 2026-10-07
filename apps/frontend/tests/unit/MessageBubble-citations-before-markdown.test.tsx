@@ -158,4 +158,20 @@ describe("MessageBubble — citations are resolved before markdown (citas-antes-
     }
   );
 
+  // Code shows what the answer said: an unresolved marker inside code stays verbatim
+  // (as a top-level `pre` already did before this change); a resolved one in the same
+  // code is still a chip.
+  it.each([
+    ["bloque cercado", `\`\`\`\nfirmado [source: ${CONTRATO}]\npendiente [source: ghost.pdf]\n\`\`\``, "pre"],
+    ["bloque indentado", `Lista:\n\n    firmado [source: ${CONTRATO}]\n    pendiente [source: ghost.pdf]`, "pre"],
+    ["código en línea", `Ver \`firmado [source: ${CONTRATO}] pendiente [source: ghost.pdf]\` arriba.`, "p code"],
+  ])("test_unresolved_marker_inside_code_renders_verbatim (%s)", (_case, answerText, selector) => {
+    const { container } = renderAnswer(answerText);
+    const code = container.querySelector(selector);
+    expect(code, selector).not.toBeNull();
+    expect(code!.textContent).toContain("pendiente [source: ghost.pdf]");
+    expect(code!.querySelector('[data-testid="cite-chip-1"]')).not.toBeNull();
+    expect(code!.textContent).not.toContain("Tekiio");
+    expect(answerColumn(container).textContent ?? "").not.toMatch(/[⸀⸁]/);
+  });
 });

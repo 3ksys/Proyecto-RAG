@@ -137,7 +137,9 @@ function segmentsToNodes(
 /**
  * injectCitations — walk React children produced by react-markdown and replace
  * the citation tokens in string children (see `tokenizeCitations`) with CitationChip
- * nodes. A token whose group is not in 1..groupCount stays text.
+ * nodes. A token whose group is not in 1..groupCount stays text. An unresolved token
+ * renders as nothing, except inside code (`inCode`, set on entering a `code`
+ * element — inline or a block's), where it is the marker's original text.
  *
  * XSS-safe: we NEVER use rehype-raw or dangerouslySetInnerHTML.
  * We only create React elements — no raw HTML injection.
@@ -146,14 +148,15 @@ function injectCitations(
   children: React.ReactNode,
   tokens: CitationTokens,
   keyPrefix: string,
-  onOpen: OpenCitation
+  onOpen: OpenCitation,
+  inCode = false
 ): React.ReactNode {
   return React.Children.map(children, (child, idx) => {
     const nodeKey = `${keyPrefix}-${idx}`;
 
     // String node — replace citation tokens (tokenizeCitations ran on the raw answer)
     if (typeof child === "string") {
-      const segments = splitCitationTokens(child, tokens.groupCount, tokens.unresolved);
+      const segments = splitCitationTokens(child, tokens.groupCount, tokens.unresolved, inCode);
       // If nothing changed (no tokens), return original string for efficiency
       if (segments.length === 1 && segments[0].type === "text" && segments[0].value === child) {
         return child;
@@ -165,7 +168,13 @@ function injectCitations(
     if (React.isValidElement(child)) {
       const el = child as React.ReactElement<{ children?: React.ReactNode }>;
       if (el.props.children != null) {
-        const newChildren = injectCitations(el.props.children, tokens, nodeKey, onOpen);
+        const newChildren = injectCitations(
+          el.props.children,
+          tokens,
+          nodeKey,
+          onOpen,
+          inCode || el.type === CodeElement
+        );
         return React.cloneElement(el, { key: nodeKey, children: newChildren } as React.HTMLAttributes<HTMLElement>);
       }
     }
@@ -238,6 +247,12 @@ function makeStyled(Tag: keyof React.JSX.IntrinsicElements, className: string): 
   return Styled;
 }
 
+/**
+ * Inline code is tinted; inside a `pre` the block already carries the tint. One
+ * module-level type, so injectCitations can tell it is entering code by identity.
+ */
+const CodeElement = makeStyled("code", "rounded bg-muted px-1");
+
 /** A wide table scrolls inside its own wrapper instead of widening the answer. */
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 const ScrollableTable: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) => (
@@ -270,8 +285,7 @@ function makeMarkdownComponents(tokens: CitationTokens, onOpen: OpenCitation): C
     ol: makeStyled("ol", `list-decimal ${LIST_CLASS}`) as Components["ol"],
     strong: makeStyled("strong", "font-bold") as Components["strong"],
     em: makeStyled("em", "italic") as Components["em"],
-    // Inline code is tinted; inside a `pre` the block already carries the tint.
-    code: makeStyled("code", "rounded bg-muted px-1") as Components["code"],
+    code: CodeElement as Components["code"],
     // A top-level code block is a citation container too (citas-antes-del-markdown):
     // a token there becomes a chip, as it already did in inline code.
     pre: cite(

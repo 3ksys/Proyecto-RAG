@@ -264,17 +264,20 @@ export function tokenizeCitations(answer: string, sources: QuerySource[]): Token
 }
 
 /**
- * splitCitationTokens(text, groupCount, unresolved) — the inverse step, applied to
- * each text node that react-markdown renders: tokens become `cite` segments,
- * everything else `text`. An unresolved token renders as NOTHING (the bracket marker
- * is dropped, its rule since before this change). A stray delimiter without its
+ * splitCitationTokens(text, groupCount, unresolved, verbatim) — the inverse step,
+ * applied to each text node that react-markdown renders: tokens become `cite`
+ * segments, everything else `text`. An unresolved token renders as NOTHING in prose
+ * (the bracket marker is dropped, its rule since before this change) and as its
+ * ORIGINAL text when `verbatim` — inside code, which shows what the answer said. A
+ * resolved token is a chip in both. A stray delimiter without its
  * pair, or a token that does not index this answer — `n` outside 1..groupCount, `k`
  * outside the side table, e.g. one the answer already carried — stays text.
  */
 export function splitCitationTokens(
   text: string,
   groupCount: number,
-  unresolved: readonly string[] = []
+  unresolved: readonly string[] = [],
+  verbatim = false
 ): AnswerSegment[] {
   const segments: AnswerSegment[] = [];
   let lastIndex = 0;
@@ -289,6 +292,7 @@ export function splitCitationTokens(
       segments.push({ type: "text", value: text.slice(lastIndex, match.index) });
     }
     if (!isUnresolved) segments.push({ type: "cite", n });
+    else if (verbatim) segments.push({ type: "text", value: unresolved[n] });
     lastIndex = match.index + match[0].length;
   }
   if (lastIndex < text.length) {
