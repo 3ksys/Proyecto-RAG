@@ -69,6 +69,7 @@ from opensearchpy import (
     AWSV4SignerAsyncAuth,
     NotFoundError,
 )
+from opentelemetry import trace
 
 from mobeats_kb.ports.search_port import (  # explicit re-exports
     COLLECTION_FILTER_FIELD as COLLECTION_FILTER_FIELD,
@@ -587,6 +588,15 @@ class OpenSearchSearchAdapter(SearchPort):
         # authorization outcome into an infrastructure error.
         if not hits and not _is_an_empty_scope(filters[COLLECTION_FILTER_FIELD]):
             await self._assert_the_index_can_answer(index_name)
+
+        # paralelo-retrieval-y-conteo-fuentes: the server's own search time, on the
+        # CURRENT span (``rag.lexical_search`` when the retriever calls). Set only
+        # here, after the stale-index check, so a degraded lexical branch never
+        # carries it; a missing or non-int ``took`` leaves it absent, never ``0``.
+        # The span duration minus ``took`` is connection + TLS + SigV4.
+        took = resp.get("took")
+        if isinstance(took, int) and not isinstance(took, bool):
+            trace.get_current_span().set_attribute("opensearch.took_ms", took)
 
         # B5 F3: include "_id" as "id" key so the reranker can map lexical hits back to
         # chunk_id. This is additive — existing callers that ignore extra keys are unaffected.
