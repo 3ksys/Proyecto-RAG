@@ -90,6 +90,11 @@
 > Delta de origen: `openspec/changes/archive/2026-10-07-citas-con-parentesis/specs/chat-query/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-07-citas-con-parentesis/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/citas-con-parentesis/archive-report` (Engram).
 > Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
+>
+> **Modificado por `citas-antes-del-markdown`** (carril Chico, archivado el 2026-10-07). **Modifico 1**: `render-answer-y-sources-como-citaciones` (reemplazo del bloque entero: las citas se resuelven ANTES de interpretar el markdown con un token de puntuación U+2E00/U+2E01; un corchete no resuelto deja un token no resuelto que conserva el énfasis vecino y se muestra tal cual dentro de código; un token ajeno queda como texto).
+> Delta de origen: `openspec/changes/archive/2026-10-07-citas-antes-del-markdown/specs/chat-query/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-07-citas-antes-del-markdown/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/citas-antes-del-markdown/archive-report` (Engram).
+> Se quitó la marca "a crear" de los 8 verificadores fusionados: los tests existen (incluidos los cinco `it.each`).
 
 | Campo | Valor |
 |-------|-------|
@@ -423,12 +428,50 @@ del cuerpo, Inter) con margen superior salvo el primero; párrafos con margen in
 `blockquote` con regla izquierda y texto `text-muted-foreground`; enlaces con `text-primary underline`,
 conservando el `urlTransform` por defecto (un `javascript:` sigue vaciado). Sólo tokens del sistema,
 sin colores literales. Las citas inline MUST seguir resolviéndose dentro de cualquiera de esos
-elementos (título, ítem de lista, celda, cita).
+elementos (título, ítem de lista, celda, cita, negrita, itálica, texto de un enlace, código en
+línea y bloque de código).
+
+**Las citas se resuelven ANTES de interpretar el markdown.** `MessageBubble` MUST pasar `answer`
+CRUDO por `renderAnswerWithCitations` (`§las-citas-inline-aceptan-corchetes-y-parentesis-resueltos`) y
+entregarle a react-markdown un texto donde cada segmento `cite` se reemplazó por un token que lleva el
+índice `n` de su grupo, mientras cada segmento `text` queda byte a byte idéntico (un paréntesis no
+resuelto queda como texto, igual que en ese requirement).
+Después, en cada nodo de texto renderizado, cada token MUST reemplazarse por el mismo `CitationChip` con
+el mismo `n` y el mismo comportamiento al activarlo.
+
+**Un corchete no resuelto NO se borra del texto crudo.** Borrarlo antes del markdown le quitaba al
+delimitador de énfasis vecino su puntuación (`[`/`]`), y CommonMark dejaba de interpretarlo:
+`**firmado [source: ghost.pdf]**` pasaba a texto plano con los `**` visibles, y `_importante_[source:
+ghost.pdf]x` perdía la itálica. Cada corchete no resuelto MUST reemplazarse por un **token no resuelto**,
+con los mismos dos delimitadores de puntuación que el token resuelto, que referencia una tabla lateral
+con el texto ORIGINAL del marcador. En un nodo de texto de la prosa el token no resuelto MUST
+renderizarse como nada (el corchete se descarta, como en
+`§las-citas-inline-aceptan-corchetes-y-parentesis-resueltos`); dentro de código en línea o de un bloque
+de código MUST renderizarse como el texto original del marcador, tal cual, porque el código muestra lo
+que la respuesta dijo. Un token no resuelto que no referencia la tabla de esta respuesta MUST
+renderizarse como texto, igual que un token ajeno.
+
+El token MUST NOT contener ningún carácter con
+significado markdown (`` _ * [ ] ( ) \ ` ~ # | < > ``), y sus dos delimitadores MUST ser puntuación
+Unicode (categoría `P`, nunca de uso privado), de modo que el énfasis de la prosa pegada a una cita se
+interprete igual que con el marcador original, que también abre y cierra con puntuación (`[`/`]`). Un
+delimitador suelto, o un token cuyo `n` no nombra un grupo de la respuesta, MUST renderizarse como
+texto sin romper el render. Un token dentro de código en línea o de un bloque de código MUST
+renderizarse como chip, igual que en cualquier otro elemento. El render de una respuesta recién
+generada y el de una persistida que se reabre MUST ser el mismo.
+
+Motivo: el `X` de un marcador es un nombre de archivo de Drive
+(`Copia_de_Tekiio_-_Contrato_firmado_-_Propuesta_Comercial_Lopez_Hnos_1.pdf`) cuyos pares `_…_` el
+markdown interpretaba como énfasis: el marcador quedaba partido entre un nodo de texto y un `<em>`, los
+guiones bajos se consumían y la cita se veía como texto crudo con fragmentos en itálica.
 
 **Un token largo no ensancha la respuesta.** El contenedor de la respuesta y la raíz de
 `MessageBubble` MUST llevar `min-w-0`, y el contenedor `break-words`, de modo que un nombre de archivo
 sin espacios se parta en vez de empujar el ancho; el código largo y las tablas anchas scrollean dentro
 de su propio contenedor (`frontend-app-shell §el-documento-nunca-desborda-en-horizontal`).
+
+(Previously, `citas-antes-del-markdown`: las citas se resolvían DESPUÉS del markdown, sobre cada nodo
+de texto ya renderizado; un `X` con un par `_…_` quedaba partido por el énfasis y no se volvía chip.)
 
 (Previously, `fragmentos-en-panel-de-fuentes`: el chip era `<a href={source_url} target="_blank"
 rel="noopener noreferrer">` y cada tarjeta de `SourceGroupList` también era un `<a target="_blank">`
@@ -510,6 +553,79 @@ respuesta. Antes de eso nombraba `SourceCitation` con label "Fuente #N".)
 - **THEN** el contenedor de la respuesta lleva `min-w-0` y `break-words` y no lleva ninguna clase `prose`
 - _Verificación vitest:_ `test_answer_column_shrinks_and_wraps_long_tokens_without_dead_prose`
   (`MessageBubble-markdown.test.tsx`)
+
+#### Scenario: un nombre de archivo de Drive con pares de guiones bajos se vuelve chip
+
+- **GIVEN** las fuentes `Copia_de_Tekiio_-_Contrato_firmado_-_Propuesta_Comercial_Lopez_Hnos_1.pdf` y
+  `Copia_de_Tekiio_-_Solicitud_de_firma_-_Propuesta_Comercial_Grupo_Cordeiro-ecordeiro_grupocordeiro.com.ar.pdf`
+- **AND** un `answer` con una lista numerada con negritas que cita la primera y la segunda con el
+  marcador `KW` en `[source: X]` o en `(source: X)`
+- **WHEN** se renderiza `MessageBubble`
+- **THEN** cada ítem contiene su `cite-chip-{n}` (1 y 2), las negritas siguen siendo `strong`
+- **AND** el DOM no contiene `[source:` ni `(source:`, no hay ningún `em`, y ningún fragmento del nombre
+  de archivo (`Tekiio`, `Propuesta`) aparece como texto
+- _Verificación vitest:_ `test_drive_filenames_with_underscore_pairs_become_chips_in_a_bold_numbered_list`
+  (`it.each`, `MessageBubble-citations-before-markdown.test.tsx`)
+
+#### Scenario: el énfasis real de la prosa se conserva junto a una cita
+
+- **GIVEN** una fuente `Copia_de_Tekiio_-_Contrato_firmado_-_Propuesta_Comercial_Lopez_Hnos_1.pdf`
+- **WHEN** se renderiza `"Es _importante_[source: X] y *clave* (source: X)."`
+- **THEN** `importante` y `clave` están en un `em`, y hay dos `cite-chip-1`
+- _Verificación vitest:_ `test_real_emphasis_next_to_a_citation_still_renders_as_markdown`
+
+#### Scenario: la cita se resuelve en cualquier elemento del markdown
+
+- **GIVEN** una fuente con nombre de Drive
+- **WHEN** el marcador aparece dentro de un título, una celda de tabla, el texto de un enlace, una negrita,
+  una itálica, una cita `>`, código en línea o un bloque de código
+- **THEN** ese elemento contiene `cite-chip-1` y ningún delimitador del token queda visible
+- _Verificación vitest:_ `test_citation_token_becomes_a_chip_in_every_markdown_context` (`it.each`)
+
+#### Scenario: un delimitador suelto o un token ajeno se renderiza como texto
+
+- **GIVEN** un `answer` que contiene un delimitador de token sin su par, o un token completo cuyo `n` no
+  es un grupo de la respuesta
+- **WHEN** se renderiza `MessageBubble`
+- **THEN** el render no falla, ese texto aparece tal cual y no hay ningún chip para él
+- _Verificación vitest:_ `test_stray_delimiter_or_foreign_token_renders_as_text` (`it.each`)
+
+#### Scenario: un marcador no resuelto sigue su regla de siempre
+
+- **GIVEN** una fuente `a.pdf`
+- **WHEN** se renderiza `"Ver (fuente: el manual del proveedor) y [source: ghost.pdf]."`
+- **THEN** `(fuente: el manual del proveedor)` aparece intacto, `[source: ghost.pdf]` no aparece y no
+  hay ningún chip
+- _Verificación vitest:_ `test_unresolved_markers_keep_their_rule_before_markdown`
+
+#### Scenario: el énfasis pegado a un marcador no resuelto se conserva
+
+- **GIVEN** una fuente con nombre de Drive y ninguna fuente `ghost.pdf`
+- **WHEN** se renderiza `"Contrato **firmado [source: ghost.pdf]** ayer."` o
+  `"Es _importante_[source: ghost.pdf]x fin."`
+- **THEN** `firmado` está en un `strong` e `importante` en un `em`, respectivamente
+- **AND** la columna de la respuesta no contiene `**` ni `_`, ni `ghost.pdf`, ni ningún delimitador de
+  token, y no hay ningún chip
+- _Verificación vitest:_ `test_emphasis_next_to_an_unresolved_marker_still_renders_as_markdown`
+  (`it.each`, `MessageBubble-citations-before-markdown.test.tsx`)
+
+#### Scenario: un marcador no resuelto dentro de código se muestra tal cual
+
+- **GIVEN** una fuente con nombre de Drive y ninguna fuente `ghost.pdf`
+- **WHEN** un bloque de código cercado, un bloque indentado o un código en línea contiene
+  `firmado [source: X]` y `pendiente [source: ghost.pdf]`
+- **THEN** ese código contiene el texto `pendiente [source: ghost.pdf]` tal cual
+- **AND** la cita resuelta del mismo código sigue siendo `cite-chip-1`, y ningún delimitador de token
+  queda visible
+- _Verificación vitest:_ `test_unresolved_marker_inside_code_renders_verbatim` (`it.each`)
+
+#### Scenario: reabrir una conversación persistida con nombres de Drive muestra chips que abren su grupo
+
+- **GIVEN** un turno persistido cuyo `answer` cita dos nombres de Drive con pares `_…_`
+- **WHEN** `ChatPanel` lo carga del servidor y se activa `cite-chip-2`
+- **THEN** el panel de fuentes se abre con foco en el grupo 2, cuyo nombre es el del segundo documento
+- _Verificación vitest:_ `test_persisted_turn_with_drive_filenames_opens_the_right_group`
+  (`ChatPanel.test.tsx`)
 
 ---
 

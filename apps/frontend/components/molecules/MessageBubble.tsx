@@ -11,6 +11,10 @@
  *     wired it is a `<button aria-label="Ver fragmento {n} en Fuentes">` that calls
  *     `onOpenSources(n)` so the drawer opens on group n; without it, an inert badge
  *     (`<span>`, no role, not focusable). fragmentos-en-panel-de-fuentes.
+ *     Citations are resolved on the RAW answer BEFORE markdown (citas-antes-del-markdown):
+ *     `tokenizeCitations` swaps each resolved marker for an inert token, react-markdown
+ *     parses that, and the wrappers swap tokens for chips. Resolving after markdown let
+ *     a Drive filename's `_…_` pairs split the marker into emphasis.
  *   - sources as numbered SourceGroupList cards (deduped by URL, 1-based index)
  *     — inline ONLY when no drawer is wired (see Fase 8 note below)
  *   - ConfidenceBadge + UsageBadge (unless `actions` is provided — see below)
@@ -49,7 +53,7 @@ import ReactMarkdown from "react-markdown";
 import type { Components, ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ChevronRight, TextSearch } from "lucide-react";
-import { groupSources, renderAnswerWithCitations } from "@/lib/citations";
+import { groupSources, splitCitationTokens, tokenizeCitations } from "@/lib/citations";
 import type { AnswerSegment } from "@/lib/citations";
 import { ConfidenceBadge } from "@/components/atoms/ConfidenceBadge";
 import { UsageBadge } from "@/components/atoms/UsageBadge";
@@ -74,6 +78,12 @@ interface MessageBubbleProps {
 
 /** Opens the sources panel on a citation's group; absent when no panel is wired. */
 type OpenCitation = ((group: number) => void) | undefined;
+
+/** What a text node needs to resolve its tokens: the groups, and the unresolved side table. */
+interface CitationTokens {
+  groupCount: number;
+  unresolved: readonly string[];
+}
 
 // rebrand-tekiio-ui (chat-query §render-answer-y-sources-como-citaciones): a round
 // Secondary badge in the text flow, no superscript.
@@ -126,24 +136,28 @@ function segmentsToNodes(
 
 /**
  * injectCitations — walk React children produced by react-markdown and replace
- * string children that contain citation markers with CitationChip nodes.
+ * the citation tokens in string children (see `tokenizeCitations`) with CitationChip
+ * nodes. A token whose group is not in 1..groupCount stays text. An unresolved token
+ * renders as nothing, except inside code (`inCode`, set on entering a `code`
+ * element — inline or a block's), where it is the marker's original text.
  *
  * XSS-safe: we NEVER use rehype-raw or dangerouslySetInnerHTML.
  * We only create React elements — no raw HTML injection.
  */
 function injectCitations(
   children: React.ReactNode,
-  sources: QuerySource[],
+  tokens: CitationTokens,
   keyPrefix: string,
-  onOpen: OpenCitation
+  onOpen: OpenCitation,
+  inCode = false
 ): React.ReactNode {
   return React.Children.map(children, (child, idx) => {
     const nodeKey = `${keyPrefix}-${idx}`;
 
-    // String node — run citation replacement
+    // String node — replace citation tokens (tokenizeCitations ran on the raw answer)
     if (typeof child === "string") {
-      const segments = renderAnswerWithCitations(child, sources);
-      // If nothing changed (no markers), return original string for efficiency
+      const segments = splitCitationTokens(child, tokens.groupCount, tokens.unresolved, inCode);
+      // If nothing changed (no tokens), return original string for efficiency
       if (segments.length === 1 && segments[0].type === "text" && segments[0].value === child) {
         return child;
       }
@@ -154,7 +168,13 @@ function injectCitations(
     if (React.isValidElement(child)) {
       const el = child as React.ReactElement<{ children?: React.ReactNode }>;
       if (el.props.children != null) {
-        const newChildren = injectCitations(el.props.children, sources, nodeKey, onOpen);
+        const newChildren = injectCitations(
+          el.props.children,
+          tokens,
+          nodeKey,
+          onOpen,
+          inCode || el.type === CodeElement
+        );
         return React.cloneElement(el, { key: nodeKey, children: newChildren } as React.HTMLAttributes<HTMLElement>);
       }
     }
@@ -165,7 +185,7 @@ function injectCitations(
 
 /**
  * makeCitationWrapper — factory that creates a react-markdown component override
- * for a given HTML tag, injecting CitationChips in place of raw "[source: X]" markers.
+ * for a given HTML tag, injecting CitationChips in place of citation tokens.
  *
  * react-markdown v10 types each component as:
  *   ComponentType<JSX.IntrinsicElements[Key] & ExtraProps>
@@ -182,13 +202,13 @@ function mergeClass(ours: string | undefined, theirs: string | undefined): strin
 
 function makeCitationWrapper(
   Tag: keyof React.JSX.IntrinsicElements,
-  sources: QuerySource[],
+  tokens: CitationTokens,
   className: string | undefined,
   onOpen: OpenCitation
 ): React.FC<AnyHtmlProps> {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const Wrapped: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) => {
-    const injected = injectCitations(children, sources, Tag as string, onOpen);
+    const injected = injectCitations(children, tokens, Tag as string, onOpen);
     return React.createElement(Tag, { ...rest, className: mergeClass(className, rest.className) }, injected);
   };
   Wrapped.displayName = `CitationWrapped_${Tag}`;
@@ -200,8 +220,8 @@ function makeCitationWrapper(
  * injects citation chips into the text nodes of each rendered markdown element.
  *
  * We override the common container elements so that wherever the LLM may have
- * placed a [source: X] marker (inside a paragraph, a list item, a heading, etc.)
- * it is replaced with the correct CitationChip.
+ * placed a [source: X] marker (inside a paragraph, a list item, a heading, a code
+ * block, etc.) its token is replaced with the correct CitationChip.
  *
  * The cast to Components is required because our AnyHtmlProps union is a supertype
  * of each element's specific prop type, which TypeScript's strict assignability
@@ -227,6 +247,12 @@ function makeStyled(Tag: keyof React.JSX.IntrinsicElements, className: string): 
   return Styled;
 }
 
+/**
+ * Inline code is tinted; inside a `pre` the block already carries the tint. One
+ * module-level type, so injectCitations can tell it is entering code by identity.
+ */
+const CodeElement = makeStyled("code", "rounded bg-muted px-1");
+
 /** A wide table scrolls inside its own wrapper instead of widening the answer. */
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 const ScrollableTable: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) => (
@@ -237,9 +263,9 @@ const ScrollableTable: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) =>
   </div>
 );
 
-function makeMarkdownComponents(sources: QuerySource[], onOpen: OpenCitation): Components {
+function makeMarkdownComponents(tokens: CitationTokens, onOpen: OpenCitation): Components {
   const cite = (Tag: keyof React.JSX.IntrinsicElements, className: string) =>
-    makeCitationWrapper(Tag, sources, className, onOpen);
+    makeCitationWrapper(Tag, tokens, className, onOpen);
   return {
     p: cite("p", "mb-2 last:mb-0") as Components["p"],
     li: cite("li", "mt-1") as Components["li"],
@@ -259,9 +285,10 @@ function makeMarkdownComponents(sources: QuerySource[], onOpen: OpenCitation): C
     ol: makeStyled("ol", `list-decimal ${LIST_CLASS}`) as Components["ol"],
     strong: makeStyled("strong", "font-bold") as Components["strong"],
     em: makeStyled("em", "italic") as Components["em"],
-    // Inline code is tinted; inside a `pre` the block already carries the tint.
-    code: makeStyled("code", "rounded bg-muted px-1") as Components["code"],
-    pre: makeStyled(
+    code: CodeElement as Components["code"],
+    // A top-level code block is a citation container too (citas-antes-del-markdown):
+    // a token there becomes a chip, as it already did in inline code.
+    pre: cite(
       "pre",
       "mb-2 overflow-x-auto rounded-lg bg-muted p-3 last:mb-0 [&>code]:bg-transparent [&>code]:px-0"
     ) as Components["pre"],
@@ -316,13 +343,24 @@ export function MessageBubble({
     onOpenSourcesRef.current = onOpenSources;
   });
   const hasSourcesPanel = onOpenSources !== undefined;
+  // Citations are resolved on the RAW answer, BEFORE markdown (citas-antes-del-markdown):
+  // a Drive filename's `_…_` pairs would otherwise be parsed as emphasis and split the
+  // marker across nodes. react-markdown receives inert tokens; the wrappers swap them
+  // for chips (or, for an unresolved marker, for nothing — verbatim text inside code).
+  const tokenized = React.useMemo(
+    () => tokenizeCitations(answer ?? "", sources),
+    [answer, sources]
+  );
+  // The side table keys the memo by CONTENT: a caller passing a new `sources` array
+  // with the same answer must not remount the subtree (see the memo note above).
+  const unresolvedKey = JSON.stringify(tokenized.unresolved);
   const mdComponents = React.useMemo(
     () =>
       makeMarkdownComponents(
-        sources,
+        { groupCount: documentCount, unresolved: JSON.parse(unresolvedKey) as string[] },
         hasSourcesPanel ? (group: number) => onOpenSourcesRef.current?.(group) : undefined
       ),
-    [sources, hasSourcesPanel]
+    [documentCount, hasSourcesPanel, unresolvedKey]
   );
 
   return (
@@ -360,7 +398,7 @@ export function MessageBubble({
       <div className="min-w-0 break-words text-body-lg text-foreground">
         {answer ? (
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
-            {answer}
+            {tokenized.markdown}
           </ReactMarkdown>
         ) : (
           <span className="italic text-muted-foreground">Sin respuesta</span>
