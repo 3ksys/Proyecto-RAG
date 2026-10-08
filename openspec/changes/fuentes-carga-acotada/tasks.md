@@ -45,36 +45,42 @@ Chain strategy: none
 ## Clúster 1 — Apply  *(un batch, 2 unidades)*
 
 **Unidad A — sin aviso de carga** (`§union-de-fuentes-por-coleccion-con-fallo-parcial-visible`)
-- [ ] 1.1 RED `SourcesPanel.test.tsx`: reemplazar `test_sources_panel_shows_arrived_rows_with_a_partial_loading_status`
+- [x] 1.1 RED `SourcesPanel.test.tsx`: reemplazar `test_sources_panel_shows_arrived_rows_with_a_partial_loading_status`
       por `test_sources_panel_shows_arrived_rows_without_any_loading_notice` (filas visibles; sin `role="status"`,
       sin "Cargando", sin `sources-partial-loading`); agregar
       `test_sources_panel_never_shows_the_empty_state_while_a_collection_is_pending` y
       `test_sources_panel_names_the_failed_collection_while_another_is_still_pending`. Actualizar el mapa de tests
       de la cabecera.
-- [ ] 1.2 GREEN `SourcesPanel.tsx`: borrar el bloque `sources-partial-loading`; el estado vacío sigue gateado por
+- [x] 1.2 GREEN `SourcesPanel.tsx`: borrar el bloque `sources-partial-loading`; el estado vacío sigue gateado por
       `union.pending.length === 0`. Actualizar el docstring de cabecera.
       *Commit*: `fix(sources): quitar el aviso de carga parcial de gestión de fuentes`
 
 **Unidad B — concurrencia acotada** (`§pedidos-de-fuentes-por-coleccion-con-concurrencia-acotada`)
-- [ ] 1.3 RED `useSources.test.ts`: `test_sources_fetches_never_exceed_four_in_flight_and_all_resolve` (10 colecciones,
+- [x] 1.3 RED `useSources.test.ts`: `test_sources_fetches_never_exceed_four_in_flight_and_all_resolve` (10 colecciones,
       respuestas diferidas, máximo en vuelo con literal 4, las 10 en `success`, unión completa) y
       `test_a_failed_sources_fetch_releases_its_slot` (6 colecciones, 4 rechazadas, las 2 encoladas se piden y
       resuelven). El test usa el literal `4`, no la constante, para que mutar la constante lo mate.
-- [ ] 1.4 GREEN `lib/api/useSources.ts`: `SOURCES_FETCH_CONCURRENCY = 4` y un semáforo de módulo con `finally`
+- [x] 1.4 GREEN `lib/api/useSources.ts`: `SOURCES_FETCH_CONCURRENCY = 4` y un semáforo de módulo con `finally`
       alrededor del `apiClient` dentro de `sourcesQueryOptions`. Grep de consumidores del fetch: solo
       `useSources` y `useSourcesOfCollections`; el semáforo envuelve la request hoja, sin anidamiento.
       *Commit*: `fix(sources): acotar a 4 los pedidos de fuentes en vuelo`
-- [ ] 1.5 Re-grepear, **sin `head`**, en `openspec/specs/` y en el código: `Cargando las fuentes`,
+- [x] 1.5 Re-grepear, **sin `head`**, en `openspec/specs/` y en el código: `Cargando las fuentes`,
       `sources-partial-loading`, `partial_loading_status`. Grepear cada test nombrado en el delta contra el código
       (patrón con `it`, `it.each`, `test`, `test.each`).
 
 ## Clúster 2 — Gates y suite
 
-- [ ] 2.1 Frontend, verbatim de `.gitlab/ci/lint.yml`: `npm run lint`, `npm run typecheck`, `npm run typecheck:e2e`;
+- [x] 2.1 Frontend, verbatim de `.gitlab/ci/lint.yml`: `npm run lint`, `npm run typecheck`, `npm run typecheck:e2e`;
       `$FE_GUARDS` dirigidos.
-- [ ] 2.2 **Suite frontend UNA vez**, `npm run test:coverage` en background desde cwd `C:/…`. Contar archivos que
+- [x] 2.2 **Suite frontend UNA vez**, `npm run test:coverage` en background desde cwd `C:/…`. Contar archivos que
       reportaron contra los archivos en disco, no solo el exit code.
-- [ ] 2.3 `git diff --stat dev..HEAD -- apps/backend` vacío; `task ci:validate`.
+      **Resultado**: 203/203 archivos (en disco: 203), 2183 passed | 2 skipped, exit 0, 831 s. Coverage global
+      94,05% statements / 88,85% branches / 93,78% functions / 95,5% lines.
+- [x] 2.3 `git diff --stat dev..HEAD -- apps/backend` vacío; `task ci:validate`.
+      **Desvío**: `check-spec-citations.py` (dentro de `ci:validate`) falló por las 2 citas vigentes al test
+      renombrado, así que los dos MODIFIED se aplicaron **ya** al spec canónico (`a1f3106c`). En el archive
+      reaplicarlos es idempotente; lo único que falta mergear es el ADDED
+      `pedidos-de-fuentes-por-coleccion-con-concurrencia-acotada`.
 
 ## Clúster 3 — Review, mutación, verify, archive  *(orquestador; contra el código que se embarca)*
 
