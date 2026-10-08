@@ -32,6 +32,14 @@ nueva). Sin proposal ni design: el diseño resuelto está en los specs del cambi
 - [x] 3.2 Suite backend completa UNA vez: `--no-cov`, `KB_REQUIRE_INTEGRATION=1`, partida por lista ordenada de archivos; `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py` y `test_json_time_ceiling.py` en su propio chunk **sin** filtro `-m "not memory"`. Contar archivos y tests que reportaron; no pipear el exit code. Frontend intacto: sin suite frontend.
 - [x] 3.3 `python scripts/check-spec-citations.py`.
 
+## Fase 2b — Corrección (una transacción; ledger en `reviews/ledger.md`)
+
+- [x] 2b.1 RESILIENCE-001 (`813c8314`): terminada = estado terminal con `updated_at` posterior al encolado (reloj de la DB); FAILED / TIMEOUT por source / BORRADA sin frenar el resto; `--exclude-source-id`; cola falsa fiel al worker real (versión solo en el éxito, `failed` aparte con la versión vieja). RED por aserción observado.
+- [x] 2b.2 RESILIENCE-003 (`60dd550d`): `STILL_SPACED` si los chunks nuevos conservan una corrida de más de 5 tokens de una letra. RED por aserción observado.
+- [x] 2b.3 RESILIENCE-002 (`ae501621`): detección por re-extracción del archivo guardado con la extracción y el arreglo del parser (públicos), FLAGGED / UNCHANGED / UNREADABLE, `--limit`; pre-filtro por la corrida en los chunks para que una nueva corrida converja (desvío reportado). RED por aserción observado.
+- [x] 2b.4 Spec delta `pdf-letter-spaced-reingest` y runbook (`b51a814e`).
+- [x] 2b.5 Gates: ruff check, ruff format --check, mypy, lint-imports, citas de spec, `task ci:validate`; tests dirigidos con `KB_REQUIRE_INTEGRATION=1` (102 passed) + `test_ingestion_pipeline.py` y `test_reingestion.py` (31 passed). Sin suite completa (la corre verify).
+
 ## Fase 4 — Review, mutación, verify, archive
 
 - [ ] 4.1 Un lente: **`review-resilience`** — el riesgo dominante es el camino de ops (fallas parciales de encolado, sources que no terminan, escritura best-effort en OpenSearch, recuperación).
