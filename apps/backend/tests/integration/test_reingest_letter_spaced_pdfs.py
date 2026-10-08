@@ -233,6 +233,10 @@ class _WorkerBackedQueue:
     * ``hang``: never finishes;
     * ``unfixed``: completes, but re-stores the text a worker image WITHOUT the parser
       fix produces — chunked like ``ChunkingService`` does: single spaces, no newlines.
+    * ``deferred_pickup``: ``enqueue`` only records the job, like arq does; the worker
+      picks it up on the NEXT ``sleep`` and finishes it on the one after. Between enqueue
+      and pick-up the row keeps its previous terminal status, which is exactly the window
+      the completion signal must not mistake for "finished" (mutation M09).
 
     Before each enqueue it records how many sources of the run were still picked up
     and unfinished, which is what the in-flight ceiling bounds.
@@ -246,6 +250,7 @@ class _WorkerBackedQueue:
         hang: tuple[str, ...] = (),
         delete_on_pickup: tuple[str, ...] = (),
         unfixed: tuple[str, ...] = (),
+        deferred_pickup: bool = False,
     ) -> None:
         self._sm = sm
         self._fail = set(fail)
@@ -255,6 +260,8 @@ class _WorkerBackedQueue:
         self.enqueued: list[tuple[str, dict[str, Any]]] = []
         self.in_flight_at_enqueue: list[int] = []
         self._picked_up: list[dict[str, Any]] = []
+        self._deferred_pickup = deferred_pickup
+        self._queued: list[dict[str, Any]] = []
 
     async def _in_tenant(self, payload: dict[str, Any]) -> Any:
         return Claims(
@@ -268,14 +275,20 @@ class _WorkerBackedQueue:
 
     async def enqueue(self, task_name: str, payload: dict[str, Any], queue: str = "default") -> str:
         del queue
-        self.in_flight_at_enqueue.append(len(self._picked_up))
+        self.in_flight_at_enqueue.append(len(self._queued) + len(self._picked_up))
         self.enqueued.append((task_name, payload))
+        if self._deferred_pickup:
+            self._queued.append(payload)
+        else:
+            await self._pick_up(payload)
+        return f"job-{len(self.enqueued)}"
+
+    async def _pick_up(self, payload: dict[str, Any]) -> None:
         async with self._sm() as session, session.begin():
             conn = await session.connection()
             await set_tenant_guc(conn, await self._in_tenant(payload))
             await SQLAChunkRepository(conn).update_source_status(payload["source_id"], "processing")
         self._picked_up.append(payload)
-        return f"job-{len(self.enqueued)}"
 
     async def complete_all(self) -> None:
         pending, self._picked_up = self._picked_up, []
@@ -326,6 +339,10 @@ class _WorkerBackedQueue:
 
     async def sleep(self, _seconds: float) -> None:
         await self.complete_all()
+        # Picked up only AFTER the module has polled once with the job still queued.
+        queued, self._queued = self._queued, []
+        for payload in queued:
+            await self._pick_up(payload)
         # A hung source makes the module poll until its per-source timeout; yield a
         # little so that wait is not a hot loop of queries.
         await asyncio.sleep(0.01)
@@ -450,6 +467,36 @@ async def test_reingest_dry_run_lists_only_letter_spaced_pdf_sources_and_enqueue
         assert excluded not in report, f"{excluded} must not be listed:\n{report}"
     assert queue.enqueued == []
     assert await _source_rows(owner_sm, org_id) == before, "a dry-run wrote to sources"
+
+
+async def test_reingest_dry_run_does_not_list_soft_deleted_source_whose_chunks_remain(
+    owner_sm: async_sessionmaker[AsyncSession],
+    app_sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Soft-deleting a source does NOT soft-delete its chunks (mutation M12)."""
+    org_id, col = await _seed_org(owner_sm)
+    deleted, _ = await _seed_source(owner_sm, org_id, col, name="dna-a")
+    live, _ = await _seed_source(owner_sm, org_id, col, name="dna-b")
+    async with owner_sm() as session, session.begin():
+        conn = await session.connection()
+        await conn.execute(
+            sa.text("UPDATE sources SET deleted_at = now() WHERE id = :id"), {"id": deleted}
+        )
+        active_chunks = (
+            await conn.execute(
+                sa.text("SELECT count(*) FROM chunks WHERE source_id = :id AND deleted_at IS NULL"),
+                {"id": deleted},
+            )
+        ).scalar_one()
+    assert active_chunks == 2, "precondition: the deleted source keeps its active chunks"
+    storage = _FakeStorage()
+
+    code, report = await _run(org_ids=[org_id], sm=app_sm, storage=storage)
+
+    assert code == 0
+    assert live in report, f"positive control: the live source must be listed:\n{report}"
+    assert deleted not in report, f"a soft-deleted source was listed:\n{report}"
+    assert (_RAW_BUCKET, _key(org_id, deleted)) not in storage.downloads
 
 
 async def test_reingest_detects_letter_spaced_file_whose_chunks_are_mostly_ordinary(
@@ -654,6 +701,33 @@ async def test_reingest_apply_reports_source_deleted_mid_flight_without_stalling
     assert "[BORRADA]" in _report_line(report, deleted), report
     assert "[OK]" in _report_line(report, kept), report
     assert code == 0, "a source the user deleted meanwhile is not a reingest failure"
+
+
+async def test_reingest_apply_does_not_count_a_queued_source_finished_before_pickup(
+    owner_sm: async_sessionmaker[AsyncSession],
+    app_sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """Until the worker picks a job up, the row keeps its OLD terminal status (M09).
+
+    One source is still ``completed``, the other ``failed`` from an earlier run. Neither
+    may count as finished before pick-up, and the in-flight ceiling must hold in the gap.
+    """
+    org_id, col = await _seed_org(owner_sm)
+    was_completed, _ = await _seed_source(owner_sm, org_id, col, name="dna-a")
+    was_failed, _ = await _seed_source(owner_sm, org_id, col, name="dna-b", status="failed")
+    queue = _WorkerBackedQueue(app_sm, deferred_pickup=True)
+
+    code, report = await _run(org_ids=[org_id], sm=app_sm, apply=True, max_in_flight=1, queue=queue)
+
+    assert [p["source_id"] for _, p in queue.enqueued] == [was_completed, was_failed], report
+    assert queue.in_flight_at_enqueue == [0, 0], (
+        f"--max-in-flight 1 was exceeded while a job was still queued: {queue.in_flight_at_enqueue}"
+    )
+    for source_id in (was_completed, was_failed):
+        assert "[OK]" in _report_line(report, source_id), report
+    assert code == 0, report
+    rows = await _source_rows(owner_sm, org_id)
+    assert all(rows[s].status == "completed" and rows[s].version == 2 for s in rows)
 
 
 async def test_reingest_skips_excluded_source_ids(
