@@ -104,8 +104,11 @@ Chain strategy: none
 
 ## Clúster 3 — Review, mutación, verify, archive  *(orquestador; contra el código que se embarca)*
 
-- [ ] 3.1 Review: 1 lente `review-reliability`. Si hay corrección, un validador acotado del fix-delta.
-- [ ] 3.2 Mutación. Backup re-tomado antes de cada ronda, sha256 antes y después, revertir con `cp`:
+- [x] 3.1 Review: 1 lente `review-reliability`. Si hay corrección, un validador acotado del fix-delta.
+      **Resultado**: 1 CRITICAL + 2 WARNING, corregidos en una transacción; validador acotado **approve**,
+      0 SCOPED, sobre `6093761b..b009b1eb`. Ledger en `reviews/ledger.md`.
+- [x] 3.2 Mutación. **Resultado**: 9 de 9 muertos por aserción (M1–M7 más M4a/M4b, cada lado de la
+      proporción por separado), 0 sobrevivientes; tests que matan cada uno en `reviews/ledger.md`. Backup re-tomado antes de cada ronda, sha256 antes y después, revertir con `cp`:
       - M1: quitar el piso de letras → MUST morir `test_rejoin_requires_more_than_five_single_letters` (fila de dígitos re-unida).
       - M2: proporción de vuelta a solo letras alfabéticas → MUST morir
         `test_rejoin_counts_digits_and_punctuation_as_single_characters` y

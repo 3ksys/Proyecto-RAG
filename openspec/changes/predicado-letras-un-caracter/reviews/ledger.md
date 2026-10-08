@@ -23,7 +23,33 @@
   2. `62b61156` — delta y canónico de `text-parsers` (bloque `pdf-parser` idéntico) y runbook: la
      unión, la conservación de la regla anterior y el costo aceptado de la regla de un carácter
      (RELIABILITY-002).
-- Validador acotado del fix-delta: **PENDIENTE**.
+- Validador acotado del fix-delta: **approve** — una pasada, Opus, effort `high`, sobre
+  `6093761b..b009b1eb`. **0 hallazgos SCOPED** (ningún defecto causado por el fix).
+- Chequeo ejecutado por el orquestador sobre el fix: **200.000 líneas aleatorias** (letras, dígitos,
+  puntuación y palabras), **cero casos** en que la regla anterior re-une y el predicado nuevo no. La
+  unión conserva todo lo que la regla alfabética previa re-unía.
+- Estado de la transacción: **approved** (espejo no autoritativo; ver la advertencia de arriba).
+
+## Mutación (tarea 3.2, contra el código final `b009b1eb`)
+
+Backup re-tomado antes de cada mutante, sha256 verificado antes de mutar y después de revertir con
+`cp` (`29311337…fe621`), conteo exacto de matches verificado antes de aplicar, edición en binario
+(el archivo es CRLF). Corridos `test_pdf_letter_spaced_rejoin.py` y
+`test_reingest_letter_spaced_pdfs_cli.py` (22 tests); muerte = fallo por aserción, rc 1.
+
+| mutante | cambio | resultado | tests que lo matan |
+|---|---|---|---|
+| M1 | sin piso de letras | muerto (1 failed) | `test_rejoin_requires_more_than_five_single_letters` |
+| M2 | regla de un carácter con proporción de solo letras | muerto (3 failed) | `…counts_digits_and_punctuation_as_single_characters`, `…requires_more_than_five_single_letters`, `test_rejoined_date_header_no_longer_has_a_letter_spaced_run` |
+| M3 | piso de letras `>` → `>=` | muerto (1 failed) | `test_rejoin_requires_more_than_five_single_letters` |
+| M4 | proporción `>` → `>=` en las dos reglas | muerto (1 failed) | `test_rejoin_ratio_threshold_is_strict` |
+| M4a | ídem, solo regla alfabética | muerto (1 failed) | `test_rejoin_ratio_threshold_is_strict` |
+| M4b | ídem, solo regla de un carácter | muerto (1 failed) | `test_rejoin_ratio_threshold_is_strict` |
+| M5 | sin la regla alfabética en el `or` | muerto (2 failed) | `…keeps_rejoining_five_letter_labels_of_the_alphabetic_ratio_rule`, `…token_floor_is_strict_for_lines_with_five_letters` |
+| M6 | sin la regla de un carácter en el `or` | muerto (3 failed) | mismos tres que M2 |
+| M7 | piso de tokens `<=` → `<` | muerto (1 failed) | `test_rejoin_token_floor_is_strict_for_lines_with_five_letters` |
+
+9 de 9 muertos, 0 sobrevivientes, 0 equivalentes.
 
 ## Hallazgos
 
