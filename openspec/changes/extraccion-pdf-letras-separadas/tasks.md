@@ -11,11 +11,11 @@ nueva). Sin proposal ni design: el diseño resuelto está en los specs del cambi
 
 ## Fase 1 — Batch A: parser + fixture (sin dependencias)
 
-- [ ] 1.1 Fixture sintético en memoria (precedente `tests/unit/test_parsers_do_not_sanitize_nul_themselves.py:20`; NO `tests/fixtures/`: `ingestion-pipeline:82` rige los tests de pipeline, y un binario oculta la construcción que ES la especificación del defecto). Probar primero fpdf2 `set_char_spacing`; si la extracción con pypdf 6.13.0 no da "letras 1 espacio / palabras 2", escribir un content stream crudo con posicionamiento por glifo (Td/TJ). **Verificar por extracción**, no suponer. Texto ASCII.
-- [ ] 1.2 RED: `test_pdf_parser_rejoins_letter_spaced_line_keeping_word_boundaries` contra el parser actual — registrar la salida fallida.
-- [ ] 1.3 RED: tests puros del helper — `test_rejoin_leaves_normal_spanish_line_with_single_letter_words_untouched`, `test_rejoin_thresholds_are_strict`, `test_rejoin_changes_only_letter_spaced_lines_in_mixed_page`, `test_rejoin_counts_digits_and_punctuation_in_denominator_only`, `test_rejoin_counts_accented_letters_as_letters`, `test_rejoin_is_idempotent`.
-- [ ] 1.4 GREEN: en `infrastructure/parsers/pdf_parser.py`, helper privado puro + predicado público único, dos constantes con nombre (`> 5` tokens, `> 0.7`), aplicado por página tras `extract_text()`. Corrida dirigida de `test_text_parsers.py` + los nuevos + `test_parsers_do_not_sanitize_nul_themselves.py`. Dependencia: 1.1-1.3.
-- [ ] 1.5 Grepear `text-parsers` y `text-sanitization` por MUSTs que el cambio contradiga; `text-sanitization` NO se toca.
+- [x] 1.1 Fixture sintético en memoria (precedente `tests/unit/test_parsers_do_not_sanitize_nul_themselves.py:20`; NO `tests/fixtures/`: `ingestion-pipeline:82` rige los tests de pipeline, y un binario oculta la construcción que ES la especificación del defecto). Probar primero fpdf2 `set_char_spacing`; si la extracción con pypdf 6.13.0 no da "letras 1 espacio / palabras 2", escribir un content stream crudo con posicionamiento por glifo (Td/TJ). **Verificar por extracción**, no suponer. Texto ASCII.
+- [x] 1.2 RED: `test_pdf_parser_rejoins_letter_spaced_line_keeping_word_boundaries` contra el parser actual — registrar la salida fallida.
+- [x] 1.3 RED: tests puros del helper — `test_rejoin_leaves_normal_spanish_line_with_single_letter_words_untouched`, `test_rejoin_thresholds_are_strict`, `test_rejoin_changes_only_letter_spaced_lines_in_mixed_page`, `test_rejoin_counts_digits_and_punctuation_in_denominator_only`, `test_rejoin_counts_accented_letters_as_letters`, `test_rejoin_is_idempotent`.
+- [x] 1.4 GREEN: en `infrastructure/parsers/pdf_parser.py`, helper privado puro + predicado público único, dos constantes con nombre (`> 5` tokens, `> 0.7`), aplicado por página tras `extract_text()`. Corrida dirigida de `test_text_parsers.py` + los nuevos + `test_parsers_do_not_sanitize_nul_themselves.py`. Dependencia: 1.1-1.3.
+- [x] 1.5 Grepear `text-parsers` y `text-sanitization` por MUSTs que el cambio contradiga; `text-sanitization` NO se toca.
 
 **Checkpoint del orquestador** (fila de métricas) antes de la Fase 2.
 

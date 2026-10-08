@@ -7,6 +7,9 @@ Behaviour:
     - Concatenates text from all pages, separated by newlines.
     - PDF with no text layer (e.g. scanned image) -> returns "" (no exception).
     - Corrupt / invalid bytes                     -> raises ParseError.
+    - Letter-spaced lines are rejoined per page (spec text-parsers §pdf-parser):
+      pypdf emits ``y  r e a l i z o`` for PDFs that position every glyph
+      individually (Engram #3099). Every other line stays byte-identical.
 
 pypdf is imported at MODULE LEVEL (not inside parse()) to prevent an
 UnboundLocalError bug: if pypdf were imported locally and the import
@@ -25,10 +28,46 @@ enforced by import-linter contract 'Domain is pure (no external SDKs)'.
 from __future__ import annotations
 
 import io
+import re
 
 import pypdf
 
 from mobeats_kb.infrastructure.parsers.base import ParseError, Parser
+
+# A line is letter-spaced when it has MORE than this many tokens ...
+LETTER_SPACED_MIN_TOKENS_EXCLUSIVE = 5
+# ... AND single-letter tokens are MORE than this share of ALL its tokens.
+LETTER_SPACED_RATIO_EXCLUSIVE = 0.7
+
+_WORD_GAP = re.compile(r" {2,}")
+
+
+def is_letter_spaced_line(line: str) -> bool:
+    """Single definition of "letter-spaced line" (also used by the reingest ops).
+
+    A token is a non-empty segment of the line split on U+0020. A single-letter
+    token is a 1-character token that is Unicode-alphabetic (``ó`` counts;
+    ``9``, ``%``, ``-`` do not). Digits and punctuation count in the
+    denominator, never in the numerator. Both thresholds are strict.
+    """
+    tokens = [token for token in line.split(" ") if token]
+    if len(tokens) <= LETTER_SPACED_MIN_TOKENS_EXCLUSIVE:
+        return False
+    single_letters = sum(1 for token in tokens if len(token) == 1 and token.isalpha())
+    return single_letters / len(tokens) > LETTER_SPACED_RATIO_EXCLUSIVE
+
+
+def _rejoin_line(line: str) -> str:
+    """Runs of 2+ spaces are word gaps; single spaces inside a word are dropped."""
+    words = (segment.replace(" ", "") for segment in _WORD_GAP.split(line))
+    return " ".join(word for word in words if word)
+
+
+def _rejoin_letter_spaced_lines(text: str) -> str:
+    """Rejoin only the letter-spaced lines of ``text``; leave the rest untouched."""
+    return "\n".join(
+        _rejoin_line(line) if is_letter_spaced_line(line) else line for line in text.split("\n")
+    )
 
 
 class PDFParser(Parser):
@@ -52,7 +91,7 @@ class PDFParser(Parser):
             for page in reader.pages:
                 page_text = page.extract_text() or ""
                 if page_text:
-                    pages.append(page_text)
+                    pages.append(_rejoin_letter_spaced_lines(page_text))
             return "\n".join(pages)
         except pypdf.errors.PdfReadError as exc:
             raise ParseError(f"Invalid or corrupt PDF: {exc}") from exc
