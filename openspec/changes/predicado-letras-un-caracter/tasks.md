@@ -1,0 +1,91 @@
+# Tasks: predicado-letras-un-caracter
+
+**Carril**: Chico (sin migración, sin capability nueva, sin auth/RLS; solo el parser PDF del backend).
+Sin `proposal` ni `design`: el diseño viene resuelto en el brief del orquestador del 2026-10-08 y está
+fijado en `specs/text-parsers/spec.md` (1 MODIFIED: `pdf-parser`, copia del requirement entero).
+Cierra `SCOPED-001` de `openspec/changes/archive/2026-10-08-extraccion-pdf-letras-separadas/reviews/ledger.md`.
+**Modo TDD estricto**: cada unidad lleva su RED **observado** (fallo por aserción, nunca por
+colección/sintaxis) antes del GREEN. Backend: `uv run pytest <archivos> --no-cov` desde `apps/backend`.
+
+**Fuera de alcance**: `has_letter_spaced_run` y el resto de `ops/reingest_letter_spaced_pdfs.py` no
+cambian; el frontend tampoco (`git diff --stat dev..HEAD -- apps/frontend` MUST quedar vacío).
+
+---
+
+## Review Workload Forecast
+
+| Field | Value |
+|-------|-------|
+| Estimated changed lines | **80 – 160** (tests y specs ~75%) |
+| 400-line budget risk | **Low** |
+| Chained PRs recommended | No |
+| Delivery strategy | single-pr |
+| Chain strategy | none |
+
+Decision needed before apply: No
+Chained PRs recommended: No
+Chain strategy: none
+400-line budget risk: Low
+
+### Suggested Work Units
+
+| Unit | Goal | Focused test command | Runtime harness | Rollback boundary |
+|---|---|---|---|---|
+| A | Predicado por tokens de un carácter + piso de letras | `uv run pytest tests/unit/test_pdf_letter_spaced_rejoin.py tests/unit/test_reingest_letter_spaced_pdfs_cli.py --no-cov` | N/A: función pura; el PDF sintético en memoria ya cubre `PDFParser.parse` | Revertir `pdf_parser.py` y los dos archivos de test |
+| B | Specs y runbook | `task ci:validate` (incluye `check-spec-citations.py`) | N/A: solo documentación | Revertir el spec canónico y el runbook |
+
+**Paralelismo**: un escritor, secuencial (A, B).
+
+---
+
+## Clúster 1 — Apply  *(un batch, 2 unidades)*
+
+**Unidad A — predicado** (`§pdf-parser`)
+- [ ] 1.1 RED `test_pdf_letter_spaced_rejoin.py`: reemplazar `test_rejoin_counts_digits_and_punctuation_in_denominator_only`
+      (codifica la regla vieja) por `test_rejoin_counts_digits_and_punctuation_as_single_characters`
+      (`Resultado 99%`, cabecera `Fecha: Agosto 2026`, `Teléfono: 5512345678`); agregar
+      `test_rejoin_requires_more_than_five_single_letters` (fila `1 2 3 4 5 6 7 8`, `a ) b ) c ) d ) e )` y
+      `a b c d e 1 2 %` intactas; `a ) b ) c ) d ) e ) f )` → `a)b)c)d)e)f)`) y
+      `test_rejoin_leaves_healthy_prose_with_low_single_character_ratio_untouched`. En
+      `test_reingest_letter_spaced_pdfs_cli.py`: `test_rejoined_date_header_no_longer_has_a_letter_spaced_run`.
+- [ ] 1.2 GREEN `pdf_parser.py`: proporción sobre tokens de un carácter; constante nueva
+      `LETTER_SPACED_MIN_LETTERS_EXCLUSIVE = 5`; docstring actualizado. Re-unión sin cambios.
+      *Commit*: `fix(parsers): contar tokens de un caracter en el predicado de lineas letra-espaciadas`
+
+**Unidad B — specs y runbook**
+- [ ] 1.3 MODIFIED al canónico `openspec/specs/text-parsers/spec.md` §pdf-parser **ya** (el test renombrado
+      dejaría una cita colgada y `check-spec-citations.py` falla); en el archive reaplicarlo es idempotente.
+- [ ] 1.4 Runbook `docs/setup/reingest-letter-spaced-pdfs-runbook.md`, "Limitaciones conocidas": `SCOPED-001`
+      cerrado para dígitos/puntuación; lo que queda es la línea con proporción de un carácter ≤ 0,7 que
+      contiene más de 5 letras sueltas seguidas.
+- [ ] 1.5 Re-grepear, **sin `head`**, `openspec/specs/` y `docs/` por la redacción vieja (`denominador`,
+      `de una letra`, `42%`, `SCOPED-001`). Grepear cada test nombrado en el delta contra el código.
+      *Commit*: `docs(parsers): regla de un caracter en text-parsers y runbook de reingesta`
+
+## Clúster 2 — Gates y suite
+
+- [ ] 2.1 Backend, verbatim de `.gitlab/ci/lint.yml`: `uv run ruff check .`, `uv run ruff format --check .`,
+      `uv run mypy src`, `uv run lint-imports`.
+- [ ] 2.2 **Suite backend UNA vez**, `--no-cov`, `KB_REQUIRE_INTEGRATION=1`, por lista ordenada de archivos en
+      chunks < 10 min, secuencial; los tres archivos de techo en su propio chunk en background, sin filtro de marker.
+- [ ] 2.3 `git diff --stat dev..HEAD -- apps/frontend` vacío; `git diff --stat` proporcional; `task ci:validate`.
+
+## Clúster 3 — Review, mutación, verify, archive  *(orquestador; contra el código que se embarca)*
+
+- [ ] 3.1 Review: 1 lente `review-reliability`. Si hay corrección, un validador acotado del fix-delta.
+- [ ] 3.2 Mutación. Backup re-tomado antes de cada ronda, sha256 antes y después, revertir con `cp`:
+      - M1: quitar el piso de letras → MUST morir `test_rejoin_requires_more_than_five_single_letters` (fila de dígitos re-unida).
+      - M2: proporción de vuelta a solo letras alfabéticas → MUST morir
+        `test_rejoin_counts_digits_and_punctuation_as_single_characters` y
+        `test_rejoined_date_header_no_longer_has_a_letter_spaced_run` (la fecha no se re-une).
+      - M3: piso de letras `> 5` → `>= 5` → MUST morir `test_rejoin_requires_more_than_five_single_letters`.
+      - M4: proporción `> 0,7` → `>= 0,7` → MUST morir `test_rejoin_thresholds_are_strict`.
+- [ ] 3.3 Verify, `task ci:validate`, archive. Commits convencionales en español, sin atribución de IA.
+      Push/PR/merge son del usuario.
+
+## Clúster 4 — Paso manual post-deploy (dev)
+
+- [ ] 4.1 Con la imagen nueva desplegada en el worker **y** en el lugar donde corre el módulo, re-correr el mismo
+      comando de reingesta del runbook. Los 14 archivos ahora cambian con el parser nuevo, así que:
+      dry-run → esperado **14 `FLAGGED`**; `--apply` → esperado **14 `OK`**, exit 0. Un tercer dry-run → 0 candidatas
+      de esas 14.
