@@ -1355,6 +1355,12 @@ que no ve porque las ve todas. Si la cantidad de fuentes por proyecto creciera a
 MUST mudarse al servidor y el ordenamiento y el filtrado MUST mudarse con ella en el mismo cambio.
 Esa frontera queda **registrada, no construida**.
 
+**Excepción transitoria declarada (2026-10-08, `fuentes-carga-acotada`):** mientras alguna
+colección sigue pendiente, la tabla muestra la unión de lo que ya llegó **sin anunciarlo**
+(`§union-de-fuentes-por-coleccion-con-fallo-parcial-visible`); durante ese lapso el total de la
+paginación y el orden son los del subconjunto que llegó. Es decisión del usuario, que prefirió
+quitar el aviso de carga.
+
 #### Scenario: las funciones de orden y filtro son puras y totales
 
 - **GIVEN** una lista vacía, una lista con un `format_label` nulo, y una clave de orden nula
@@ -1363,13 +1369,12 @@ Esa frontera queda **registrada, no construida**.
 - _Verificación vitest:_ `test_sort_sources_is_total_and_does_not_mutate_its_input`,
   `test_filter_sources_is_total_on_an_empty_list_and_a_null_format_label`
 
-#### Scenario: con una respuesta todavía en vuelo, la tabla lo declara
+#### Scenario: con una respuesta todavía en vuelo, la tabla muestra lo que llegó sin anunciarlo
 
 - **GIVEN** dos colecciones elegidas, una ya respondida y otra todavía cargando
 - **WHEN** se renderiza la tabla
-- **THEN** las filas que llegaron se muestran y un indicador de estado dice que faltan colecciones
-  por cargar, así que ni el total de la paginación ni un orden se leen como los del conjunto completo
-- _Verificación vitest:_ `test_sources_panel_shows_arrived_rows_with_a_partial_loading_status`
+- **THEN** las filas que llegaron se muestran y no hay ningún indicador de carga
+- _Verificación vitest:_ `test_sources_panel_shows_arrived_rows_without_any_loading_notice`
   (`SourcesPanel.test.tsx`)
 
 ---
@@ -1881,16 +1886,21 @@ ordenar → paginar sigue siendo de cliente sobre la unión (`§orden-de-operaci
 - **Carga**: mientras **ninguna** colección respondió, el panel MUST NOT renderizar nada: ni esqueleto,
   ni spinner, ni el texto de estado vacío (decir "no hay fuentes" antes de que llegue una respuesta
   sería falso).
-  Si **algunas** respondieron, MUST mostrar sus filas **y** un indicador de estado (`role="status"`)
-  que nombra las colecciones que faltan. Se muestran porque esperar a la más lenta castiga todas las
-  demás; el indicador existe porque sin él el total de la paginación y el orden se leerían como los
-  del conjunto completo.
+  Si **algunas** respondieron, MUST mostrar sus filas y **nada más** sobre las pendientes: ni un
+  indicador de estado (`role="status"`), ni un texto "Cargando las fuentes de …", ni el texto de
+  estado vacío. Se muestran porque esperar a la más lenta castiga todas las demás; no se anuncia la
+  carga por decisión del usuario (2026-10-08), que acepta que mientras haya pendientes el total de
+  la paginación y el orden sean los de lo que ya llegó.
+  El texto de estado vacío MUST aparecer solo cuando **ninguna** colección sigue pendiente.
 - **Fallo parcial**: si falla la petición de una colección, la tabla MUST mostrar lo que llegó y un
   aviso (`role="alert"`) que **nombra** cada colección que falló, con un control "Reintentar" que la
   vuelve a pedir. Una colección fallida **MUST NOT** omitirse en silencio: una tabla con una colección
   de menos es indistinguible de una colección sin fuentes.
 - **Fallo total**: si fallan todas, el panel MUST mostrar el estado de error, nombrando las colecciones
   y con "Reintentar".
+
+(Previously: *"Si **algunas** respondieron, MUST mostrar sus filas **y** un indicador de estado
+(`role="status"`) que nombra las colecciones que faltan."*)
 
 #### Scenario: la unión etiqueta cada fila con su colección
 
@@ -1937,13 +1947,31 @@ ordenar → paginar sigue siendo de cliente sobre la unión (`§orden-de-operaci
 - **THEN** aparece el estado de error con los dos nombres y "Reintentar"
 - _Verificación vitest:_ `test_sources_panel_all_failed_names_every_collection`
 
-#### Scenario: con respuestas en vuelo, las que llegaron se muestran y se declara la carga parcial
+#### Scenario: con respuestas en vuelo, las que llegaron se muestran sin anunciar la carga
 
 - **GIVEN** dos colecciones elegidas, una respondida y otra cargando
 - **WHEN** se renderiza el panel
-- **THEN** se ven las filas que llegaron y un `role="status"` nombra la que falta
-- _Verificación vitest:_ `test_sources_panel_shows_arrived_rows_with_a_partial_loading_status`,
-  `test_union_reports_pending_collections_apart_from_failed_ones`
+- **THEN** se ven las filas que llegaron
+- **AND** no hay ningún `role="status"`, ningún texto "Cargando" y ningún `sources-partial-loading`
+- _Verificación vitest:_ `test_sources_panel_shows_arrived_rows_without_any_loading_notice`
+  (`SourcesPanel.test.tsx`), `test_union_reports_pending_collections_apart_from_failed_ones`
+
+#### Scenario: con una colección pendiente, nunca se dice "no hay fuentes"
+
+- **GIVEN** dos colecciones elegidas, una respondida **sin** fuentes y otra cargando
+- **WHEN** se renderiza el panel
+- **THEN** no aparece el estado vacío (`sources-empty`, "No hay fuentes…") ni ningún texto "Cargando"
+- _Verificación vitest:_ `test_sources_panel_never_shows_the_empty_state_while_a_collection_is_pending`
+  (`SourcesPanel.test.tsx`)
+
+#### Scenario: el fallo parcial se sigue nombrando aunque otra colección esté pendiente
+
+- **GIVEN** tres colecciones elegidas: una respondida, una fallida y una cargando
+- **WHEN** se renderiza el panel
+- **THEN** el `role="alert"` nombra solo la fallida, con "Reintentar"
+- **AND** no hay ningún texto "Cargando" que nombre la pendiente
+- _Verificación vitest:_ `test_sources_panel_names_the_failed_collection_while_another_is_still_pending`
+  (`SourcesPanel.test.tsx`)
 
 #### Scenario: varias colecciones sin fuentes lo dicen en plural
 
