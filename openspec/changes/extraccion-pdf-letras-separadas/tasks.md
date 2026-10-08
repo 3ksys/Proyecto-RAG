@@ -21,10 +21,10 @@ nueva). Sin proposal ni design: el diseño resuelto está en los specs del cambi
 
 ## Fase 2 — Batch B: ops reingest (depende de 1.4: importa el predicado)
 
-- [ ] 2.0 `docker version` antes de empezar. Sin daemon, no se escriben tests de integración: se declara y se difiere.
-- [ ] 2.1 RED (integración, testcontainers, `KB_REQUIRE_INTEGRATION=1`): `test_reingest_requires_explicit_org_ids`, `test_reingest_dry_run_ignores_other_orgs` (MUST fallar si se quita el `WHERE org_id`), `test_reingest_dry_run_lists_only_letter_spaced_pdf_sources_and_enqueues_nothing`, `test_reingest_apply_enqueues_stored_payload_respecting_max_in_flight`, `test_reingest_report_flags_opensearch_count_mismatch`, `test_conversation_turn_sources_survive_reingest`. Unit: `test_reingest_predicate_is_the_parser_predicate`.
-- [ ] 2.2 GREEN: módulo en `infrastructure/ops/` (junto a `reset_dev.py`), reutilizando el patrón de `chunk_index_reader.py` (GUC LOCAL por transacción + filtro explícito) y el payload de `api/routers/sources.py:1138`. Span OpenTelemetry por corrida (regla `apply` de `openspec/config.yaml`). **Si algo exige rol, grant, policy o BYPASSRLS nuevo: PARAR y escalar a Grande.**
-- [ ] 2.3 Runbook nuevo `docs/setup/reingest-letter-spaced-pdfs-runbook.md` (no existe un runbook de ops genérico; convención `docs/setup/*-runbook.md`): dry-run → revisar lista → apply → verificar conteos → backfill si hay discrepancia.
+- [x] 2.0 `docker version` antes de empezar. Sin daemon, no se escriben tests de integración: se declara y se difiere.
+- [x] 2.1 RED (integración, testcontainers, `KB_REQUIRE_INTEGRATION=1`): `test_reingest_requires_explicit_org_ids`, `test_reingest_dry_run_ignores_other_orgs` (MUST fallar si se quita el `WHERE org_id`), `test_reingest_dry_run_lists_only_letter_spaced_pdf_sources_and_enqueues_nothing`, `test_reingest_apply_enqueues_stored_payload_respecting_max_in_flight`, `test_reingest_report_flags_opensearch_count_mismatch`, `test_conversation_turn_sources_survive_reingest`. Unit: `test_reingest_predicate_is_the_parser_predicate`.
+- [x] 2.2 GREEN: módulo en `infrastructure/ops/` (junto a `reset_dev.py`), reutilizando el patrón de `chunk_index_reader.py` (GUC LOCAL por transacción + filtro explícito) y el payload de `api/routers/sources.py:1138`. Span OpenTelemetry por corrida (regla `apply` de `openspec/config.yaml`). **Si algo exige rol, grant, policy o BYPASSRLS nuevo: PARAR y escalar a Grande.**
+- [x] 2.3 Runbook nuevo `docs/setup/reingest-letter-spaced-pdfs-runbook.md` (no existe un runbook de ops genérico; convención `docs/setup/*-runbook.md`): dry-run → revisar lista → apply → verificar conteos → backfill si hay discrepancia.
 
 ## Fase 3 — Gates (una vez, en orden)
 
