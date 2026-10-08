@@ -25,6 +25,16 @@ def test_reingest_predicate_is_the_parser_predicate() -> None:
     assert _reingest().is_letter_spaced_line is pdf_parser.is_letter_spaced_line
 
 
+def test_reingest_cli_accepts_repeated_exclude_source_id() -> None:
+    args, _unknown = (
+        _reingest()
+        .build_parser()
+        .parse_known_args(["--org-id", "o", "--exclude-source-id", "a", "--exclude-source-id", "b"])
+    )
+
+    assert vars(args).get("exclude_source_ids") == ["a", "b"]
+
+
 def test_reingest_requires_explicit_org_ids(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

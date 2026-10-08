@@ -31,9 +31,16 @@ QUÉ HACE
   chunks activos en pgvector contra documentos en OpenSearch (escritura best-effort) y
   sale con exit != 0 ante cualquier discrepancia, falla o source salteada.
 
-"Sin terminar" se mide sin escribir nada: una source encolada sigue en vuelo hasta que su
-``version`` supera la que tenía al encolarla (el worker la incrementa al tomarla) Y su
-estado es terminal. Mirar solo el estado no alcanza: recién encolada sigue ``completed``.
+"Terminada" se mide sin escribir nada: la source llegó a un estado terminal
+(``completed`` o ``failed``) con ``updated_at`` POSTERIOR al instante en que esta corrida la
+encoló (reloj de la DB, ``clock_timestamp()``; ``updated_at`` lo pone un trigger en cada
+UPDATE). Ni el estado solo —recién encolada sigue ``completed``— ni la ``version`` sirven: el
+worker solo incrementa la versión dentro de la transacción de datos, que en una falla se
+revierte, y ``_mark_failed`` escribe ``failed`` con la versión VIEJA (review RESILIENCE-001).
+
+Cada source se resuelve por separado: ``failed`` se reporta FAILED, una que no termina en
+``--timeout-seconds`` se reporta TIMEOUT y libera su lugar, y una borrada mientras tanto se
+reporta BORRADA. En ningún caso se deja de encolar el resto.
 """
 
 from __future__ import annotations
@@ -43,8 +50,9 @@ import asyncio
 import json
 import sys
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol, TextIO
 
 from opentelemetry import trace
@@ -75,7 +83,7 @@ _LIST_CANDIDATE_CHUNKS = text(
     """
     SELECT s.id::text AS id, s.org_id::text AS org_id,
            s.collection_id::text AS collection_id, s.name, s.source_type, s.config,
-           s.storage_key, s.version, c.text AS chunk_text
+           s.storage_key, c.text AS chunk_text
     FROM sources s
     JOIN chunks c
       ON c.source_id = s.id AND c.org_id = s.org_id AND c.deleted_at IS NULL
@@ -89,10 +97,12 @@ _LIST_CANDIDATE_CHUNKS = text(
 
 _SOURCE_STATE = text(
     """
-    SELECT status, version FROM sources
-    WHERE org_id = :org_id AND id = :source_id
+    SELECT status, updated_at > :enqueued_at AS touched_since_enqueue FROM sources
+    WHERE org_id = :org_id AND id = :source_id AND deleted_at IS NULL
     """
 )
+
+_DB_NOW = text("SELECT clock_timestamp()")
 
 _COUNT_ACTIVE_CHUNKS = text(
     """
@@ -132,7 +142,6 @@ class AffectedSource:
     source_type: str
     config: dict[str, Any]
     storage_key: str | None
-    version: int
     affected_chunks: int
     active_chunks: int
 
@@ -140,8 +149,9 @@ class AffectedSource:
 @dataclass
 class Outcome:
     source: AffectedSource
-    state: str  # finished | skipped_no_storage_key | enqueue_failed | timeout | not_enqueued
-    final_status: str | None = None
+    # completed | failed | timeout | deleted | skipped_no_storage_key | enqueue_failed
+    # | not_enqueued
+    state: str = "not_enqueued"
     pg_chunks: int | None = None
     search_docs: int | None = None
 
@@ -191,7 +201,6 @@ def _append_if_affected(affected: list[AffectedSource], rows: Sequence[Any]) -> 
             source_type=row.source_type,
             config=config,
             storage_key=row.storage_key,
-            version=int(row.version),
             affected_chunks=hits,
             active_chunks=len(rows),
         )
@@ -210,27 +219,34 @@ def build_ingest_payload(source: AffectedSource) -> dict[str, Any]:
     }
 
 
-async def _source_state(
-    sessionmaker: async_sessionmaker[AsyncSession], source: AffectedSource
-) -> tuple[str | None, int]:
+async def _db_now(sessionmaker: async_sessionmaker[AsyncSession]) -> datetime:
+    """The DB clock: ``updated_at`` is stamped by the DB, so compare against the DB."""
+    async with sessionmaker() as session, session.begin():
+        conn = await session.connection()
+        now: datetime = (await conn.execute(_DB_NOW)).scalar_one()
+    return now
+
+
+async def _settled_state(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    source: AffectedSource,
+    enqueued_at: datetime,
+) -> str | None:
+    """``completed``/``failed``/``deleted`` once settled after ``enqueued_at``; else None."""
     async with sessionmaker() as session, session.begin():
         conn = await session.connection()
         await conn.execute(_SET_GUC, {"org_id": source.org_id})
         row = (
-            await conn.execute(_SOURCE_STATE, {"org_id": source.org_id, "source_id": source.id})
+            await conn.execute(
+                _SOURCE_STATE,
+                {"org_id": source.org_id, "source_id": source.id, "enqueued_at": enqueued_at},
+            )
         ).fetchone()
-    if row is None:  # deleted meanwhile: nothing left in flight
-        return None, source.version
-    return str(row.status), int(row.version)
-
-
-async def _finished(
-    sessionmaker: async_sessionmaker[AsyncSession], source: AffectedSource
-) -> tuple[bool, str | None]:
-    status, version = await _source_state(sessionmaker, source)
-    if status is None:
-        return True, None
-    return version > source.version and status in _TERMINAL_STATUSES, status
+    if row is None:  # soft-deleted meanwhile: the worker's fence writes nothing
+        return "deleted"
+    if row.status in _TERMINAL_STATUSES and row.touched_since_enqueue:
+        return str(row.status)
+    return None
 
 
 async def apply_reingest(
@@ -244,43 +260,44 @@ async def apply_reingest(
     sleep: Sleep = asyncio.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> list[Outcome]:
-    """Enqueue ``ingest_source`` per source, never more than ``max_in_flight`` unfinished."""
-    outcomes = [Outcome(source=source, state="not_enqueued") for source in sources]
-    in_flight: dict[int, float] = {}  # outcome index -> enqueued at
+    """Enqueue ``ingest_source`` per source, never more than ``max_in_flight`` unfinished.
 
-    async def drain(until_below: int) -> bool:
-        while len(in_flight) >= until_below:
-            for index in list(in_flight):
-                done, status = await _finished(sessionmaker, outcomes[index].source)
-                if done:
-                    outcomes[index].state = "finished"
-                    outcomes[index].final_status = status
-                    del in_flight[index]
-            if len(in_flight) < until_below:
-                return True
-            if any(clock() - started > stuck_after for started in in_flight.values()):
-                for index in in_flight:
-                    outcomes[index].state = "timeout"
-                in_flight.clear()
-                return False
-            await sleep(poll_interval)
-        return True
+    Every source is settled on its own: a failure or a timeout is recorded for THAT
+    source and the run goes on with the rest.
+    """
+    outcomes = [Outcome(source=source) for source in sources]
+    # outcome index -> (DB time at enqueue, local monotonic time at enqueue)
+    in_flight: dict[int, tuple[datetime, float]] = {}
+
+    async def settle_in_flight() -> None:
+        for index, (enqueued_at, started) in list(in_flight.items()):
+            state = await _settled_state(sessionmaker, outcomes[index].source, enqueued_at)
+            if state is None and clock() - started > stuck_after:
+                # Frees the slot: one stuck job must not stall every other source.
+                state = "timeout"
+            if state is not None:
+                outcomes[index].state = state
+                del in_flight[index]
+
+    async def wait_until_below(limit: int) -> None:
+        while len(in_flight) >= limit:
+            await settle_in_flight()
+            if len(in_flight) >= limit:
+                await sleep(poll_interval)
 
     for index, outcome in enumerate(outcomes):
         if outcome.source.storage_key is None:
             outcome.state = "skipped_no_storage_key"
             continue
-        if not await drain(max_in_flight):
-            # A stuck source still holds its slot: stop enqueuing rather than exceed the
-            # ceiling. Whatever was not enqueued stays "not_enqueued" in the report.
-            return outcomes
+        await wait_until_below(max_in_flight)
+        enqueued_at = await _db_now(sessionmaker)
         try:
             await queue.enqueue(INGEST_TASK, build_ingest_payload(outcome.source))
         except Exception:  # noqa: BLE001 - reported per source, the run continues
             outcome.state = "enqueue_failed"
             continue
-        in_flight[index] = clock()
-    await drain(1)
+        in_flight[index] = (enqueued_at, clock())
+    await wait_until_below(1)
     return outcomes
 
 
@@ -291,8 +308,8 @@ async def verify_counts(
     *,
     index_name: str = DEFAULT_INDEX,
 ) -> None:
-    """Fill pgvector vs OpenSearch counts for every finished source."""
-    finished = [o for o in outcomes if o.state == "finished" and o.final_status is not None]
+    """Fill pgvector vs OpenSearch counts for every source that completed."""
+    finished = [o for o in outcomes if o.state == "completed"]
     if not finished:
         return
     await search.refresh(index_name)
@@ -313,12 +330,23 @@ async def verify_counts(
         )
 
 
-def _is_problem(outcome: Outcome) -> bool:
-    return (
-        outcome.state != "finished"
-        or outcome.final_status != "completed"
-        or outcome.pg_chunks != outcome.search_docs
-    )
+# Report flag of a source that did not complete, by the state it ended in.
+_STATE_FLAGS = {
+    "failed": "FAILED",
+    "timeout": "TIMEOUT",
+    "deleted": "BORRADA",
+    "skipped_no_storage_key": "SIN_STORAGE_KEY",
+    "enqueue_failed": "ENCOLADO_FALLIDO",
+    "not_enqueued": "NO_ENCOLADA",
+}
+# A source the user deleted while it was in flight has nothing left to fix.
+_HARMLESS_FLAGS = frozenset({"OK", "BORRADA"})
+
+
+def _flag(outcome: Outcome) -> str:
+    if outcome.state != "completed":
+        return _STATE_FLAGS[outcome.state]
+    return "OK" if outcome.pg_chunks == outcome.search_docs else "DISCREPANCIA"
 
 
 def _write_dry_run(out: TextIO, sources: Sequence[AffectedSource]) -> None:
@@ -335,19 +363,20 @@ def _write_apply_report(out: TextIO, outcomes: Sequence[Outcome]) -> bool:
     problems = False
     print(f"APPLY — {len(outcomes)} source(s)", file=out)
     for o in outcomes:
-        flag = "DISCREPANCIA" if _is_problem(o) else "OK"
-        problems = problems or flag != "OK"
+        flag = _flag(o)
+        problems = problems or flag not in _HARMLESS_FLAGS
         reason = "sin storage_key, salteada" if o.state == "skipped_no_storage_key" else o.state
         print(
             f"  [{flag}] source={o.source.id} org={o.source.org_id} nombre={o.source.name!r} "
-            f"resultado={reason} estado={o.final_status} "
-            f"pgvector={o.pg_chunks} opensearch={o.search_docs}",
+            f"resultado={reason} pgvector={o.pg_chunks} opensearch={o.search_docs}",
             file=out,
         )
     if problems:
         print(
-            "Hay discrepancias. Si difieren pgvector y OpenSearch, el remedio del índice es "
-            f"el Job de {BACKFILL_REMEDY} (la escritura en OpenSearch es best-effort).",
+            "Hay problemas. Si difieren pgvector y OpenSearch, el remedio del índice es el "
+            f"Job de {BACKFILL_REMEDY} (la escritura en OpenSearch es best-effort). FAILED y "
+            "TIMEOUT son por source: para seguir sin una source conocida como mala, volver a "
+            "correr con --exclude-source-id.",
             file=out,
         )
     return problems
@@ -366,6 +395,7 @@ async def run(
     stuck_after: float = DEFAULT_TIMEOUT_SECONDS,
     sleep: Sleep = asyncio.sleep,
     index_name: str = DEFAULT_INDEX,
+    exclude_source_ids: Collection[str] = (),
 ) -> int:
     tracer = trace.get_tracer(_TRACER_NAME)
     with tracer.start_as_current_span("ops.reingest_letter_spaced_pdfs") as span:
@@ -374,6 +404,9 @@ async def run(
         sources: list[AffectedSource] = []
         for org_id in org_ids:
             sources.extend(await find_affected_sources(sessionmaker, org_id))
+        excluded = set(exclude_source_ids)
+        sources = [source for source in sources if source.id not in excluded]
+        span.set_attribute("reingest.excluded_sources", len(excluded))
         span.set_attribute("reingest.affected_sources", len(sources))
 
         if not apply:
@@ -406,7 +439,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--apply", action="store_true", help="Encolar (sin esto: solo listar)")
     parser.add_argument("--max-in-flight", type=int, default=DEFAULT_MAX_IN_FLIGHT)
     parser.add_argument("--poll-seconds", type=float, default=DEFAULT_POLL_SECONDS)
-    parser.add_argument("--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS)
+    parser.add_argument(
+        "--timeout-seconds",
+        type=float,
+        default=DEFAULT_TIMEOUT_SECONDS,
+        help="Por source: la que no termina en ese tiempo se reporta TIMEOUT y se sigue",
+    )
+    parser.add_argument(
+        "--exclude-source-id",
+        action="append",
+        default=[],
+        dest="exclude_source_ids",
+        help="Source a dejar afuera de la corrida (repetible), p. ej. una que ya dio FAILED",
+    )
     return parser
 
 
@@ -432,6 +477,7 @@ async def _main_async(args: argparse.Namespace) -> int:
             queue=None,
             search=None,
             out=sys.stdout,
+            exclude_source_ids=args.exclude_source_ids,
         )
 
     settings = get_settings()
@@ -453,6 +499,7 @@ async def _main_async(args: argparse.Namespace) -> int:
             out=sys.stdout,
             poll_interval=args.poll_seconds,
             stuck_after=args.timeout_seconds,
+            exclude_source_ids=args.exclude_source_ids,
         )
     finally:
         await pool.aclose()

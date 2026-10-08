@@ -9,15 +9,16 @@ purpose: the owner is a superuser that BYPASSES RLS, so only the explicit
 ``WHERE org_id = :org_id`` filter keeps the other org out. Remove that filter and
 that test goes red; under the app role RLS would hide the bug.
 
-The arq worker is replaced by a fake queue that performs the SAME repository steps
-the real ingest performs (``SQLAChunkRepository``: soft-delete, version bump to
-``processing``, persist the new chunks, ``completed``), split in two halves so the
+The arq worker is replaced by a fake queue that performs the SAME repository steps,
+in the SAME transactions, as the real ingest — including its failure and
+deleted-source paths (see ``_WorkerBackedQueue``) — split in two halves so the
 in-flight ceiling is observable: pick-up on enqueue, completion on the injected
 ``sleep``. OpenSearch is a fake counter.
 """
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import io
 import json
@@ -214,14 +215,38 @@ async def _source_rows(sm: async_sessionmaker[AsyncSession], org_id: str) -> dic
 class _WorkerBackedQueue:
     """Records every enqueue and runs the real repository steps of an ingest.
 
-    Pick-up happens on ``enqueue`` (version bump -> ``processing``); completion
-    happens on ``sleep`` (soft-delete old chunks, persist new ones, ``completed``).
-    Before each pick-up it records how many sources of the run were still
-    non-terminal, which is what the in-flight ceiling bounds.
+    It mimics ``workers/ingest.py`` + ``ingest_document.py`` step by step, because
+    a fake that is kinder than the worker hides exactly the bugs the module must
+    survive (review finding RESILIENCE-001):
+
+    * pick-up (on ``enqueue``): ``processing`` in its own txn, version UNTOUCHED —
+      the real ``_mark_processing``;
+    * success (on ``sleep``): ONE txn that soft-deletes the old chunks, bumps the
+      version, persists the new ones and writes ``completed``;
+    * failure (``fail``): the data txn rolls back, so the version and the old
+      chunks stay; ``failed`` is written in a separate txn — the real ``_mark_failed``;
+    * deleted before the persistence fence (``delete_on_pickup``): the source is
+      soft-deleted and the worker writes NOTHING;
+    * ``hang``: never finishes.
+
+    Before each enqueue it records how many sources of the run were still picked up
+    and unfinished, which is what the in-flight ceiling bounds.
     """
 
-    def __init__(self, sm: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        sm: async_sessionmaker[AsyncSession],
+        *,
+        fail: tuple[str, ...] = (),
+        hang: tuple[str, ...] = (),
+        delete_on_pickup: tuple[str, ...] = (),
+        stored_texts: tuple[str, ...] = _REJOINED_CHUNKS,
+    ) -> None:
         self._sm = sm
+        self._fail = set(fail)
+        self._hang = set(hang)
+        self._delete_on_pickup = set(delete_on_pickup)
+        self._stored_texts = stored_texts
         self.enqueued: list[tuple[str, dict[str, Any]]] = []
         self.in_flight_at_enqueue: list[int] = []
         self._picked_up: list[dict[str, Any]] = []
@@ -243,19 +268,32 @@ class _WorkerBackedQueue:
         async with self._sm() as session, session.begin():
             conn = await session.connection()
             await set_tenant_guc(conn, await self._in_tenant(payload))
-            await SQLAChunkRepository(conn).bump_source_version(payload["source_id"])
+            await SQLAChunkRepository(conn).update_source_status(payload["source_id"], "processing")
         self._picked_up.append(payload)
         return f"job-{len(self.enqueued)}"
 
     async def complete_all(self) -> None:
-        while self._picked_up:
-            payload = self._picked_up.pop(0)
+        pending, self._picked_up = self._picked_up, []
+        for payload in pending:
+            source_id = payload["source_id"]
+            if source_id in self._hang:
+                self._picked_up.append(payload)
+                continue
             async with self._sm() as session, session.begin():
                 conn = await session.connection()
                 await set_tenant_guc(conn, await self._in_tenant(payload))
                 repo = SQLAChunkRepository(conn)
-                source_id = payload["source_id"]
+                if source_id in self._delete_on_pickup:
+                    await conn.execute(
+                        sa.text("UPDATE sources SET deleted_at = now() WHERE id = :id"),
+                        {"id": source_id},
+                    )
+                    continue
+                if source_id in self._fail:
+                    await repo.update_source_status(source_id, "failed", error_message="boom")
+                    continue
                 await repo.soft_delete_active_chunks(source_id)
+                await repo.bump_source_version(source_id)
                 version = await repo.get_source_version(source_id)
                 now = datetime.now(tz=UTC)
                 await repo.persist_chunks(
@@ -273,7 +311,7 @@ class _WorkerBackedQueue:
                             language="es",
                             created_at=now,
                         )
-                        for index, text in enumerate(_REJOINED_CHUNKS)
+                        for index, text in enumerate(self._stored_texts)
                     ],
                     version=version,
                 )
@@ -281,6 +319,9 @@ class _WorkerBackedQueue:
 
     async def sleep(self, _seconds: float) -> None:
         await self.complete_all()
+        # A hung source makes the module poll until its per-source timeout; yield a
+        # little so that wait is not a hot loop of queries.
+        await asyncio.sleep(0.01)
 
 
 class _CountingSearch:
@@ -306,6 +347,8 @@ async def _run(
     max_in_flight: int = 2,
     queue: _WorkerBackedQueue | None = None,
     search: _CountingSearch | None = None,
+    stuck_after: float = 60.0,
+    exclude: tuple[str, ...] = (),
 ) -> tuple[int, str]:
     out = io.StringIO()
     queue = queue or _WorkerBackedQueue(sm)
@@ -318,8 +361,9 @@ async def _run(
         search=search or _CountingSearch(default=len(_REJOINED_CHUNKS)),
         out=out,
         poll_interval=0.0,
-        stuck_after=60.0,
+        stuck_after=stuck_after,
         sleep=queue.sleep,
+        exclude_source_ids=exclude,
     )
     return code, out.getvalue()
 
@@ -413,6 +457,87 @@ async def test_reingest_apply_skips_and_reports_source_without_storage_key(
     assert queue.enqueued == []
     assert keyless in report and "storage_key" in report
     assert code != 0, "a source that could not be reingested must not exit 0"
+
+
+def _report_line(report: str, source_id: str) -> str:
+    (line,) = [line for line in report.splitlines() if source_id in line]
+    return line
+
+
+async def test_reingest_apply_reports_failed_source_and_processes_the_rest(
+    owner_sm: async_sessionmaker[AsyncSession],
+    app_sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """RESILIENCE-001: the real worker writes ``failed`` WITHOUT bumping the version."""
+    org_id, col = await _seed_org(owner_sm)
+    seeded = [(await _seed_source(owner_sm, org_id, col, name=f"dna-{n}"))[0] for n in range(3)]
+    queue = _WorkerBackedQueue(app_sm, fail=(seeded[0],))
+
+    code, report = await _run(
+        org_ids=[org_id], sm=app_sm, apply=True, max_in_flight=1, queue=queue, stuck_after=5.0
+    )
+
+    assert "[FAILED]" in _report_line(report, seeded[0]), report
+    for healthy in seeded[1:]:
+        assert "[OK]" in _report_line(report, healthy), report
+    assert sorted(p["source_id"] for _, p in queue.enqueued) == sorted(seeded)
+    assert code != 0
+
+
+async def test_reingest_apply_times_out_per_source_and_keeps_enqueuing(
+    owner_sm: async_sessionmaker[AsyncSession],
+    app_sm: async_sessionmaker[AsyncSession],
+) -> None:
+    org_id, col = await _seed_org(owner_sm)
+    seeded = [(await _seed_source(owner_sm, org_id, col, name=f"dna-{n}"))[0] for n in range(3)]
+    queue = _WorkerBackedQueue(app_sm, hang=(seeded[0],))
+
+    code, report = await _run(
+        org_ids=[org_id], sm=app_sm, apply=True, max_in_flight=1, queue=queue, stuck_after=0.5
+    )
+
+    assert sorted(p["source_id"] for _, p in queue.enqueued) == sorted(seeded), (
+        f"a stuck source stopped the run:\n{report}"
+    )
+    assert "[TIMEOUT]" in _report_line(report, seeded[0]), report
+    for healthy in seeded[1:]:
+        assert "[OK]" in _report_line(report, healthy), report
+    assert code != 0
+
+
+async def test_reingest_apply_reports_source_deleted_mid_flight_without_stalling(
+    owner_sm: async_sessionmaker[AsyncSession],
+    app_sm: async_sessionmaker[AsyncSession],
+) -> None:
+    org_id, col = await _seed_org(owner_sm)
+    deleted, _ = await _seed_source(owner_sm, org_id, col, name="dna-a")
+    kept, _ = await _seed_source(owner_sm, org_id, col, name="dna-b")
+    queue = _WorkerBackedQueue(app_sm, delete_on_pickup=(deleted,))
+
+    code, report = await _run(
+        org_ids=[org_id], sm=app_sm, apply=True, max_in_flight=1, queue=queue, stuck_after=5.0
+    )
+
+    assert "[BORRADA]" in _report_line(report, deleted), report
+    assert "[OK]" in _report_line(report, kept), report
+    assert code == 0, "a source the user deleted meanwhile is not a reingest failure"
+
+
+async def test_reingest_skips_excluded_source_ids(
+    owner_sm: async_sessionmaker[AsyncSession],
+    app_sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """A known-bad source can be left out of a rerun instead of failing it again."""
+    org_id, col = await _seed_org(owner_sm)
+    bad, _ = await _seed_source(owner_sm, org_id, col, name="dna-a")
+    good, _ = await _seed_source(owner_sm, org_id, col, name="dna-b")
+    queue = _WorkerBackedQueue(app_sm)
+
+    code, report = await _run(org_ids=[org_id], sm=app_sm, apply=True, queue=queue, exclude=(bad,))
+
+    assert [p["source_id"] for _, p in queue.enqueued] == [good], report
+    assert bad not in report
+    assert code == 0, report
 
 
 async def test_reingest_report_flags_opensearch_count_mismatch(
