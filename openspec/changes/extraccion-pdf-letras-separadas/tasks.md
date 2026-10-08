@@ -28,9 +28,9 @@ nueva). Sin proposal ni design: el diseño resuelto está en los specs del cambi
 
 ## Fase 3 — Gates (una vez, en orden)
 
-- [ ] 3.1 Desde `apps/backend`, verbatim de `.gitlab/ci/lint.yml`: `uv run ruff check .` · `uv run ruff format --check .` · `uv run mypy src` · `uv run lint-imports`.
-- [ ] 3.2 Suite backend completa UNA vez: `--no-cov`, `KB_REQUIRE_INTEGRATION=1`, partida por lista ordenada de archivos; `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py` y `test_json_time_ceiling.py` en su propio chunk **sin** filtro `-m "not memory"`. Contar archivos y tests que reportaron; no pipear el exit code. Frontend intacto: sin suite frontend.
-- [ ] 3.3 `python scripts/check-spec-citations.py`.
+- [x] 3.1 Desde `apps/backend`, verbatim de `.gitlab/ci/lint.yml`: `uv run ruff check .` · `uv run ruff format --check .` · `uv run mypy src` · `uv run lint-imports`.
+- [x] 3.2 Suite backend completa UNA vez: `--no-cov`, `KB_REQUIRE_INTEGRATION=1`, partida por lista ordenada de archivos; `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py` y `test_json_time_ceiling.py` en su propio chunk **sin** filtro `-m "not memory"`. Contar archivos y tests que reportaron; no pipear el exit code. Frontend intacto: sin suite frontend.
+- [x] 3.3 `python scripts/check-spec-citations.py`.
 
 ## Fase 4 — Review, mutación, verify, archive
 
