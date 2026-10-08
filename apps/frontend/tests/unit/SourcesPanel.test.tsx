@@ -26,7 +26,9 @@
  *   test_delete_dialog_keeps_source_name_snapshot_after_row_leaves_list
  *   test_cancel_closes_dialog_without_calling_delete_mutation
  *   test_delete_success_closes_dialog
- *   test_sources_panel_shows_arrived_rows_with_a_partial_loading_status
+ *   test_sources_panel_shows_arrived_rows_without_any_loading_notice
+ *   test_sources_panel_never_shows_the_empty_state_while_a_collection_is_pending
+ *   test_sources_panel_names_the_failed_collection_while_another_is_still_pending
  *   test_sources_panel_renders_nothing_while_no_collection_has_answered
  *   test_sources_panel_names_the_failed_collection_and_retries_it
  *   test_sources_panel_all_failed_names_every_collection
@@ -542,7 +544,9 @@ describe("SourcesPanel — several collections", () => {
     mockUseIsAdminSubject.mockReturnValue(false);
   });
 
-  it("test_sources_panel_shows_arrived_rows_with_a_partial_loading_status", () => {
+  // fuentes-carga-acotada: the partial load is NOT announced (user decision,
+  // 2026-10-08) — the rows that arrived and nothing else about the pending ones.
+  it("test_sources_panel_shows_arrived_rows_without_any_loading_notice", () => {
     mockResults({
       c1: { status: "success", data: [MOCK_SOURCES[0]] },
       c2: { status: "pending" },
@@ -551,10 +555,42 @@ describe("SourcesPanel — several collections", () => {
 
     // What arrived is shown — not held back behind the slowest collection...
     expect(screen.getByText("Meeting Notes Q1")).toBeInTheDocument();
-    // ...and the partial load is DECLARED, naming what is missing.
-    const status = screen.getByRole("status");
-    expect(status).toHaveTextContent("Otro Proyecto");
-    expect(status).not.toHaveTextContent("Tienda Nube");
+    // ...and nothing names or announces the pending one.
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("sources-partial-loading")).not.toBeInTheDocument();
+    expect(screen.queryByText(/cargando/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Otro Proyecto/)).not.toBeInTheDocument();
+  });
+
+  it("test_sources_panel_never_shows_the_empty_state_while_a_collection_is_pending", () => {
+    mockResults({
+      c1: { status: "success", data: [] },
+      c2: { status: "pending" },
+    });
+    render(<SourcesPanel collections={[TIENDA, OTRO]} />);
+
+    // "No hay fuentes" is only true once nothing is left to wait for.
+    expect(screen.queryByTestId("sources-empty")).not.toBeInTheDocument();
+    expect(screen.queryByText(/no hay fuentes/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/cargando/i)).not.toBeInTheDocument();
+  });
+
+  it("test_sources_panel_names_the_failed_collection_while_another_is_still_pending", () => {
+    mockResults({
+      c1: { status: "success", data: [MOCK_SOURCES[0]] },
+      c2: { status: "error" },
+      c3: { status: "pending" },
+    });
+    render(<SourcesPanel collections={[TIENDA, OTRO, LEGALES]} />);
+
+    expect(screen.getByText("Meeting Notes Q1")).toBeInTheDocument();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Otro Proyecto");
+    expect(alert).not.toHaveTextContent("Legales");
+    expect(within(alert).getByRole("button", { name: "Reintentar" })).toBeInTheDocument();
+    // The pending collection is not named anywhere.
+    expect(screen.queryByText(/cargando/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Legales/)).not.toBeInTheDocument();
   });
 
   it("test_sources_panel_renders_nothing_while_no_collection_has_answered", () => {

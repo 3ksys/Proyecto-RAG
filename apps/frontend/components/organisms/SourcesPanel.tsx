@@ -20,9 +20,10 @@
  *   - every collection failed → "Error al cargar las fuentes" (R-DP-06), NAMING them,
  *                               with "Reintentar"
  *   - otherwise               → the rows that arrived, plus an `alert` naming every
- *                               failed collection (with "Reintentar") and a `status`
- *                               naming every one still loading; or the empty
+ *                               failed collection (with "Reintentar"); or the empty
  *                               message (R-DP-03) when nothing is left to wait for.
+ *                               Collections still loading are NOT announced
+ *                               (fuentes-carga-acotada, user decision 2026-10-08).
  * A failed collection is NEVER dropped in silence: a table missing one collection
  * reads exactly like a collection with no sources
  * (sources-management §union-de-fuentes-por-coleccion-con-fallo-parcial-visible).
@@ -233,32 +234,22 @@ export function SourcesPanel({ collections, renderList }: SourcesPanelProps) {
     );
   }
 
-  // Partial failure / partial load: DECLARED, by name, above what did arrive.
-  const notices = (
-    <>
-      {union.failed.length > 0 && (
-        <div
-          role="alert"
-          data-testid="sources-partial-error"
-          className="flex items-center justify-between gap-4 rounded-lg border border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger"
-        >
-          <span>No se pudieron cargar las fuentes de {joinNames(union.failed)}.</span>
-          {retryButton}
-        </div>
-      )}
-      {union.pending.length > 0 && (
-        <p
-          role="status"
-          data-testid="sources-partial-loading"
-          className="text-sm text-muted-foreground"
-        >
-          Cargando las fuentes de {joinNames(union.pending)}…
-        </p>
-      )}
-    </>
+  // Partial failure: DECLARED, by name, above what did arrive. A partial LOAD is
+  // not announced (fuentes-carga-acotada, user decision): the rows that arrived
+  // and nothing else about the collections still pending.
+  const notices = union.failed.length > 0 && (
+    <div
+      role="alert"
+      data-testid="sources-partial-error"
+      className="flex items-center justify-between gap-4 rounded-lg border border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger"
+    >
+      <span>No se pudieron cargar las fuentes de {joinNames(union.failed)}.</span>
+      {retryButton}
+    </div>
   );
 
-  // R-DP-03 — empty state: every answer arrived and none has sources.
+  // R-DP-03 — empty state: every answer arrived and none has sources. While some
+  // collection is still pending, "no hay fuentes" would be a lie: nothing is said.
   if (union.rows.length === 0) {
     return (
       <div className="flex flex-col gap-4">
