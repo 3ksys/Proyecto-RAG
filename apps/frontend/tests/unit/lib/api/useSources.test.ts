@@ -493,4 +493,73 @@ describe("sources fetches — bounded concurrency", () => {
     await waitFor(() => expect(result.current[0].status).toBe("success"));
     expect(apiClient).toHaveBeenCalledTimes(5);
   });
+
+  it("test_a_sources_fetch_aborted_during_the_slot_hand_over_never_sends_its_request", async () => {
+    const { apiClient } = await import("@/lib/api/client");
+    const release: Array<() => void> = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    vi.mocked(apiClient).mockImplementation(
+      (_path: string) =>
+        new Promise((resolve) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          release.push(() => {
+            inFlight -= 1;
+            resolve({ sources: [] });
+          });
+        })
+    );
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children);
+    const { useSourcesOfCollections } = await import("@/lib/api/useSources");
+    renderHook(() => useSourcesOfCollections(collectionsOf(6)), { wrapper });
+
+    // c0..c3 in flight, c4 and c5 queued.
+    await waitFor(() => expect(apiClient).toHaveBeenCalledTimes(4));
+    await settle();
+
+    // The hand-over takes c4 off the queue, detaches its abort listener and only then wakes
+    // it. Cancelling c4 right at that detach lands the abort AFTER it was granted the slot
+    // and BEFORE it resumes: the queued-abort path can no longer catch it, only the re-check
+    // after the hand-over can. (Aborting right after `release()` would still find c4 queued.)
+    const realRemove = AbortSignal.prototype.removeEventListener;
+    let abortsInHandOver = 0;
+    let handedOverSignalAborted = false;
+    const handOver = vi
+      .spyOn(AbortSignal.prototype, "removeEventListener")
+      .mockImplementation(function (
+        this: AbortSignal,
+        ...args: Parameters<AbortSignal["removeEventListener"]>
+      ) {
+        realRemove.apply(this, args);
+        if (args[0] === "abort" && abortsInHandOver === 0) {
+          abortsInHandOver += 1;
+          void queryClient.cancelQueries({ queryKey: ["sources", "c4"] });
+          // Proves the signal being handed the slot IS c4's, so the window was really hit.
+          handedOverSignalAborted = this.aborted;
+        }
+      } as AbortSignal["removeEventListener"]);
+    try {
+      release.shift()!();
+      await waitFor(() => expect(apiClient).toHaveBeenCalledTimes(5));
+    } finally {
+      handOver.mockRestore();
+    }
+    expect(abortsInHandOver).toBe(1);
+    expect(handedOverSignalAborted).toBe(true);
+
+    while (release.length > 0) {
+      release.shift()!();
+      await settle();
+    }
+
+    // c4 gave its slot straight to c5 without sending anything.
+    expect(vi.mocked(apiClient).mock.calls.map(([path]) => path)).toEqual(
+      ["c0", "c1", "c2", "c3", "c5"].map((id) => `/collections/${id}/sources`)
+    );
+    expect(maxInFlight).toBe(4);
+  });
 });
