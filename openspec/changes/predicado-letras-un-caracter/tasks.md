@@ -41,24 +41,27 @@ Chain strategy: none
 ## Clúster 1 — Apply  *(un batch, 2 unidades)*
 
 **Unidad A — predicado** (`§pdf-parser`)
-- [ ] 1.1 RED `test_pdf_letter_spaced_rejoin.py`: reemplazar `test_rejoin_counts_digits_and_punctuation_in_denominator_only`
+- [x] 1.1 RED `test_pdf_letter_spaced_rejoin.py`: reemplazar `test_rejoin_counts_digits_and_punctuation_in_denominator_only`
       (codifica la regla vieja) por `test_rejoin_counts_digits_and_punctuation_as_single_characters`
       (`Resultado 99%`, cabecera `Fecha: Agosto 2026`, `Teléfono: 5512345678`); agregar
       `test_rejoin_requires_more_than_five_single_letters` (fila `1 2 3 4 5 6 7 8`, `a ) b ) c ) d ) e )` y
       `a b c d e 1 2 %` intactas; `a ) b ) c ) d ) e ) f )` → `a)b)c)d)e)f)`) y
       `test_rejoin_leaves_healthy_prose_with_low_single_character_ratio_untouched`. En
       `test_reingest_letter_spaced_pdfs_cli.py`: `test_rejoined_date_header_no_longer_has_a_letter_spaced_run`.
-- [ ] 1.2 GREEN `pdf_parser.py`: proporción sobre tokens de un carácter; constante nueva
+- [x] 1.2 GREEN `pdf_parser.py`: proporción sobre tokens de un carácter; constante nueva
       `LETTER_SPACED_MIN_LETTERS_EXCLUSIVE = 5`; docstring actualizado. Re-unión sin cambios.
-      *Commit*: `fix(parsers): contar tokens de un caracter en el predicado de lineas letra-espaciadas`
+      *Commit*: `fix(parsers): contar tokens de un caracter en el predicado de lineas letra-espaciadas` (`dd8d63d7`).
+      **RED observado** (3 fallos por aserción, 17 passed): fecha sin re-unir, enumeración de 6 letras sin
+      re-unir, `has_letter_spaced_run` True sobre la salida del parser. **GREEN**: 20 passed; además
+      `test_text_parsers.py` + `test_parsers_do_not_sanitize_nul_themselves.py` 69 passed.
 
 **Unidad B — specs y runbook**
-- [ ] 1.3 MODIFIED al canónico `openspec/specs/text-parsers/spec.md` §pdf-parser **ya** (el test renombrado
+- [x] 1.3 MODIFIED al canónico `openspec/specs/text-parsers/spec.md` §pdf-parser **ya** (el test renombrado
       dejaría una cita colgada y `check-spec-citations.py` falla); en el archive reaplicarlo es idempotente.
-- [ ] 1.4 Runbook `docs/setup/reingest-letter-spaced-pdfs-runbook.md`, "Limitaciones conocidas": `SCOPED-001`
+- [x] 1.4 Runbook `docs/setup/reingest-letter-spaced-pdfs-runbook.md`, "Limitaciones conocidas": `SCOPED-001`
       cerrado para dígitos/puntuación; lo que queda es la línea con proporción de un carácter ≤ 0,7 que
       contiene más de 5 letras sueltas seguidas.
-- [ ] 1.5 Re-grepear, **sin `head`**, `openspec/specs/` y `docs/` por la redacción vieja (`denominador`,
+- [x] 1.5 Re-grepear, **sin `head`**, `openspec/specs/` y `docs/` por la redacción vieja (`denominador`,
       `de una letra`, `42%`, `SCOPED-001`). Grepear cada test nombrado en el delta contra el código.
       *Commit*: `docs(parsers): regla de un caracter en text-parsers y runbook de reingesta`
 

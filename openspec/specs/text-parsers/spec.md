@@ -33,6 +33,9 @@
 > Delta de origen: `openspec/changes/archive/2026-10-08-extraccion-pdf-letras-separadas/specs/text-parsers/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-08-extraccion-pdf-letras-separadas/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/extraccion-pdf-letras-separadas/archive-report` (Engram).
 > Sin marcas "a crear": los 10 verificadores del bloque existen.
+>
+> **Modificado por `predicado-letras-un-caracter`** (carril Chico, 2026-10-08; MODIFIED aplicado al canónico durante el apply porque el test renombrado dejaba una cita colgada). **Modifico 1**: `pdf-parser` (reemplazo del bloque entero: la proporción cuenta tokens de **un carácter** —letra, dígito o puntuación— y se agrega un piso de más de 5 tokens de una letra; cierra `SCOPED-001` de `extraccion-pdf-letras-separadas`). 0 ADDED, 0 REMOVED, 0 RENAMED.
+> Delta de origen: `openspec/changes/predicado-letras-un-caracter/specs/text-parsers/spec.md`.
 
 ---
 
@@ -174,12 +177,13 @@ Sobre el texto de cada página, `PDFParser` MUST re-unir las líneas **letra-esp
 | Término | Definición normativa |
 |---|---|
 | token | segmento no vacío de la línea al partir por espacios (U+0020) |
-| token de una letra | token de longitud 1 cuyo carácter es alfabético Unicode (`ó` cuenta; `9`, `%`, `-` NO) |
-| línea letra-espaciada | cantidad de tokens **> 5** Y (tokens de una letra / **todos** los tokens) **> 0,7**. Dígitos y puntuación cuentan en el denominador, nunca en el numerador |
+| token de un carácter | token de longitud 1, sea letra, dígito o puntuación (`ó`, `9`, `%`, `:` cuentan) |
+| token de una letra | token de un carácter cuyo carácter es alfabético Unicode (`ó` cuenta; `9`, `%`, `-` NO) |
+| línea letra-espaciada | cantidad de tokens **> 5** Y (tokens de un carácter / **todos** los tokens) **> 0,7** Y cantidad de tokens de una letra **> 5** |
 | re-unión | la línea se parte por corridas de 2+ espacios; dentro de cada segmento se eliminan los espacios simples; los segmentos se unen con UN espacio |
 
-Ambos umbrales MUST ser constantes con nombre. El predicado "línea letra-espaciada" MUST tener una única definición, reutilizada por la capability `pdf-letter-spaced-reingest`. Límite conocido y aceptado: dos títulos adyacentes separados por un solo espacio se fusionan (1 de 257 tokens en el PDF real).
-(Previously: el texto de `extract_text()` se devolvía sin transformación.)
+Los tres umbrales MUST ser constantes con nombre. El predicado "línea letra-espaciada" MUST tener una única definición, reutilizada por la capability `pdf-letter-spaced-reingest`. Límites conocidos y aceptados: (1) dos títulos adyacentes separados por un solo espacio se fusionan (1 de 257 tokens en el PDF real); (2) una enumeración espaciada con más de 5 letras sueltas se fusiona (`a ) b ) c ) d ) e ) f )` → `a)b)c)d)e)f)`); (3) una línea cuya proporción de tokens de un carácter es ≤ 0,7 pero que contiene **más de 5 tokens de una letra seguidos** —un rótulo letra-espaciado seguido de palabras normales en la misma línea, p. ej. `N o m b r e  Juan Pérez Gómez` (9 tokens, 6 de un carácter: 0,67)— no se re-une, y la reingesta la sigue viendo como corrida (`STILL_SPACED`); el remedio es `--exclude-source-id`.
+(Previously: la proporción contaba solo tokens de una letra alfabética, con dígitos y puntuación solo en el denominador, y no había piso de letras; una línea letra-espaciada con dígitos o puntuación —`T e l é f o n o :  5 5 1 2 3 4 5 6 7 8`, 0,42; la cabecera de fecha, 0,6875— quedaba sin re-unir.)
 
 #### Scenario: PDFParser extrae texto de PDF con contenido
 
@@ -220,12 +224,19 @@ Ambos umbrales MUST ser constantes con nombre. El predicado "línea letra-espaci
 
 - **GIVEN** la línea `Juan y a veces Ana o Luis van a la oficina`
 - **WHEN** se aplica la re-unión
-- **THEN** la línea es byte-idéntica (ratio de una letra ≤ 0,7)
+- **THEN** la línea es byte-idéntica (proporción de un carácter 4/11 ≤ 0,7)
 - _Verificación pytest:_ `test_rejoin_leaves_normal_spanish_line_with_single_letter_words_untouched`
+
+#### Scenario: prosa sana con proporción baja queda intacta
+
+- **GIVEN** una línea de prosa de 8 tokens con uno solo de un carácter (0,125, el orden de la proporción medida en el PDF sano)
+- **WHEN** se aplica la re-unión
+- **THEN** la línea es byte-idéntica
+- _Verificación pytest:_ `test_rejoin_leaves_healthy_prose_with_low_single_character_ratio_untouched`
 
 #### Scenario: los umbrales son estrictos
 
-- **GIVEN** `a b c d e` (5 tokens) y una línea de 10 tokens con exactamente 7 de una letra
+- **GIVEN** `a b c d e` (5 tokens) y una línea de 10 tokens con exactamente 7 de un carácter
 - **WHEN** se aplica la re-unión
 - **THEN** ambas quedan intactas; `a b c d e f` (6 tokens) produce `abcdef`
 - _Verificación pytest:_ `test_rejoin_thresholds_are_strict`
@@ -237,12 +248,26 @@ Ambos umbrales MUST ser constantes con nombre. El predicado "línea letra-espaci
 - **THEN** solo la letra-espaciada cambia; saltos de línea y demás líneas byte-idénticos
 - _Verificación pytest:_ `test_rejoin_changes_only_letter_spaced_lines_in_mixed_page`
 
-#### Scenario: dígitos y puntuación dentro de una línea letra-espaciada
+#### Scenario: dígitos y puntuación cuentan como tokens de un carácter
 
-- **GIVEN** `R e s u l t a d o  9 9 %` (12 tokens, 9 de una letra: 0,75)
+- **GIVEN** `R e s u l t a d o  9 9 %` (12/12 de un carácter, 9 letras), la cabecera de fecha `F e c h a :  A g o s t o  2 0 2 6` (16/16, 11 letras; con la regla anterior 0,6875) y `T e l é f o n o :  5 5 1 2 3 4 5 6 7 8` (19/19, 8 letras; con la regla anterior 0,42)
 - **WHEN** se aplica la re-unión
-- **THEN** produce `Resultado 99%`
-- _Verificación pytest:_ `test_rejoin_counts_digits_and_punctuation_in_denominator_only`
+- **THEN** producen `Resultado 99%`, `Fecha: Agosto 2026` (el `:` queda pegado a la palabra) y `Teléfono: 5512345678`
+- _Verificación pytest:_ `test_rejoin_counts_digits_and_punctuation_as_single_characters`
+
+#### Scenario: una línea de un carácter sin más de 5 letras queda intacta
+
+- **GIVEN** la fila de tabla solo de dígitos `1 2 3 4 5 6 7 8`, la enumeración `a ) b ) c ) d ) e )` (10/10 de un carácter, 5 letras) y `a b c d e 1 2 %` (8/8, 5 letras)
+- **WHEN** se aplica la re-unión
+- **THEN** las tres son byte-idénticas; con 6 letras, `a ) b ) c ) d ) e ) f )` produce `a)b)c)d)e)f)` (el piso de letras es estricto)
+- _Verificación pytest:_ `test_rejoin_requires_more_than_five_single_letters`
+
+#### Scenario: la cabecera de fecha re-unida ya no dispara la corrida de la reingesta
+
+- **GIVEN** la cabecera de fecha `F e c h a :  A g o s t o  2 0 2 6`, que `has_letter_spaced_run` (capability `pdf-letter-spaced-reingest`, sin cambios) marca como corrida
+- **WHEN** se le aplica `rejoin_letter_spaced_lines`
+- **THEN** `has_letter_spaced_run` sobre el resultado es falso: la source converge a `OK` en la siguiente corrida
+- _Verificación pytest:_ `test_rejoined_date_header_no_longer_has_a_letter_spaced_run`
 
 #### Scenario: idempotencia
 

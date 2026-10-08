@@ -129,12 +129,18 @@ correr otra vez el **dry-run** muestra lo que falta.
 Un `[STILL_SPACED]` no siempre quiere decir que el worker no tiene el arreglo. Hay dos causas más,
 aceptadas como limitaciones (review del cambio, filas `SCOPED-001` y `SCOPED-002` del ledger):
 
-1. **Línea letra-espaciada con muchos dígitos** (`SCOPED-001`). La corrida que usa el módulo (más de
-   5 tokens de una letra seguidos) es más estricta que el predicado del parser (más de 70% de tokens
-   de una letra en la línea). Una línea como `T e l é f o n o :  5 5 1 2 3 4 5 6 7 8` tiene 42% de
-   letras sueltas: el parser no la reúne, pero conserva la corrida `T e l é f o n o`. Esa source sale
-   `FLAGGED` y después `STILL_SPACED` en **cada** corrida, sin importar la imagen del worker.
+1. **Rótulo letra-espaciado seguido de palabras normales en la misma línea** (lo que queda de
+   `SCOPED-001`). La corrida que usa el módulo (más de 5 tokens de una letra seguidos) no mira la
+   proporción; el parser sí (más de 70% de tokens de **un carácter** en la línea, y más de 5 letras).
+   Una línea como `N o m b r e  Juan Pérez Gómez` tiene 6 de 9 tokens de un carácter (0,67): el
+   parser no la reúne, pero conserva la corrida `N o m b r e`. Esa source sale `FLAGGED` y después
+   `STILL_SPACED` en **cada** corrida, sin importar la imagen del worker.
    **Remedio**: excluirla con `--exclude-source-id`.
+   Desde `predicado-letras-un-caracter` (2026-10-08) los dígitos y la puntuación cuentan como tokens
+   de un carácter, así que las líneas letra-espaciadas con dígitos —`T e l é f o n o :  5 5 1 2 3 4 5 6 7 8`,
+   o la cabecera `F e c h a :  A g o s t o  2 0 2 6` de las 14 sources que quedaron `STILL_SPACED`
+   en dev— ya se reúnen y convergen a `OK`. Para que eso pase hay que volver a correr el módulo con la
+   imagen nueva: esas sources salen `FLAGGED` de nuevo porque su archivo ahora sí cambia con el arreglo.
 2. **Otro UPDATE a la source mientras espera en la cola** (`SCOPED-002`). Si algo actualiza la fila
    entre el encolado y el momento en que el worker la toma (por ejemplo, un renombre de drive-sync),
    `updated_at` avanza con el estado todavía en `completed`, y el módulo la da por terminada antes de
