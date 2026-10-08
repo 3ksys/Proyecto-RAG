@@ -63,11 +63,26 @@ def _rejoin_line(line: str) -> str:
     return " ".join(word for word in words if word)
 
 
-def _rejoin_letter_spaced_lines(text: str) -> str:
-    """Rejoin only the letter-spaced lines of ``text``; leave the rest untouched."""
+def rejoin_letter_spaced_lines(text: str) -> str:
+    """Rejoin only the letter-spaced lines of ``text``; leave the rest untouched.
+
+    Public because the reingest ops detect an affected FILE with it: a page needs
+    reingesting exactly when this function would change its raw extraction.
+    """
     return "\n".join(
         _rejoin_line(line) if is_letter_spaced_line(line) else line for line in text.split("\n")
     )
+
+
+def extract_page_texts(raw: bytes) -> list[str]:
+    """Raw pypdf text of each page that has any, BEFORE the letter-spaced rejoin.
+
+    One definition of the extraction, shared with the reingest ops so that what they
+    re-extract to decide is exactly what this parser sees. Raises what pypdf raises.
+    """
+    reader = pypdf.PdfReader(io.BytesIO(raw))
+    texts = (page.extract_text() or "" for page in reader.pages)
+    return [text for text in texts if text]
 
 
 class PDFParser(Parser):
@@ -86,13 +101,8 @@ class PDFParser(Parser):
             ParseError: If the bytes are not a valid PDF.
         """
         try:
-            reader = pypdf.PdfReader(io.BytesIO(raw))
-            pages: list[str] = []
-            for page in reader.pages:
-                page_text = page.extract_text() or ""
-                if page_text:
-                    pages.append(_rejoin_letter_spaced_lines(page_text))
-            return "\n".join(pages)
+            pages = extract_page_texts(raw)
+            return "\n".join(rejoin_letter_spaced_lines(page) for page in pages)
         except pypdf.errors.PdfReadError as exc:
             raise ParseError(f"Invalid or corrupt PDF: {exc}") from exc
         except Exception as exc:

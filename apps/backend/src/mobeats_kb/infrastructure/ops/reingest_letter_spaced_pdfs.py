@@ -22,9 +22,30 @@ lectura abre SU transacción, setea ``app.current_org_id`` con ``set_config(...,
 el owner bypassea RLS y un SQL que dependiera solo del GUC leería todas las orgs. Las orgs
 se piden por ``--org-id``: la tabla ``orgs`` tiene RLS y no se enumera.
 
+QUÉ DECIDE QUE UNA SOURCE SE RE-INGIERA — el ARCHIVO, no los chunks
+-------------------------------------------------------------------
+Los chunks guardados no tienen saltos de línea y tienen espacios simples
+(``ChunkingService``), así que el predicado por línea del parser no se les puede aplicar:
+juzgaba un chunk entero de una vez y perdía el texto letra-espaciado que era minoría de su
+chunk (review RESILIENCE-002). La decisión es re-extraer el archivo guardado con la MISMA
+extracción del parser (``extract_page_texts``) y marcar la source si el MISMO arreglo
+(``rejoin_letter_spaced_lines``) la cambia. El archivo se baja con el adaptador de storage
+del worker y la configuración de la app: ninguna credencial nueva.
+
+Solo se baja el archivo de las sources PDF cuyos chunks activos tienen una corrida de más
+de 5 tokens de una letra seguidos (``has_letter_spaced_run``). Eso es lo que hace converger
+una nueva corrida: el archivo NO cambia al re-ingerir, así que sin ese filtro una source ya
+corregida se volvería a marcar para siempre. Ya re-ingerida con el arreglo, sus chunks
+pierden la corrida y no se vuelve a bajar.
+
+Por source el reporte dice FLAGGED (se re-ingiere), UNCHANGED (el arreglo no cambia su
+archivo: la corrida de sus chunks es otra cosa) o UNREADABLE (sin ``storage_key``, o el
+archivo no se pudo bajar o leer; se reporta y la corrida sigue).
+
 QUÉ HACE
 --------
 * Sin ``--apply`` (default): lista las sources afectadas y NO escribe ni encola nada.
+* ``--limit N``: corta después de N sources FLAGGED (y avisa cuántas quedaron sin examinar).
 * Con ``--apply``: encola el job existente ``ingest_source`` con el mismo payload que
   arman upload y drive-sync, tomado de la fila guardada (el archivo ya está en S3), sin
   más de ``--max-in-flight`` sources de la corrida sin terminar a la vez. Después compara
@@ -59,7 +80,10 @@ from opentelemetry import trace
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from mobeats_kb.infrastructure.parsers.pdf_parser import is_letter_spaced_line
+from mobeats_kb.infrastructure.parsers.pdf_parser import (
+    extract_page_texts,
+    rejoin_letter_spaced_lines,
+)
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.ports.search_port import DEFAULT_INDEX
 
@@ -136,6 +160,12 @@ class QueueLike(Protocol):
     ) -> str: ...
 
 
+class ObjectReader(Protocol):
+    """The read half of ``StoragePort`` — what the ingest worker downloads with."""
+
+    async def get_object(self, bucket: str, key: str) -> bytes: ...
+
+
 class SearchCounter(Protocol):
     async def refresh(self, index_name: str) -> None: ...
 
@@ -161,8 +191,7 @@ class AffectedSource:
 @dataclass
 class Outcome:
     source: AffectedSource
-    # completed | failed | timeout | deleted | skipped_no_storage_key | enqueue_failed
-    # | not_enqueued
+    # completed | failed | timeout | deleted | enqueue_failed | not_enqueued
     state: str = "not_enqueued"
     pg_chunks: int | None = None
     search_docs: int | None = None
@@ -187,16 +216,23 @@ def has_letter_spaced_run(text_: str) -> bool:
     return False
 
 
-def chunk_is_letter_spaced(chunk_text: str) -> bool:
-    """A chunk is affected when ANY of its lines matches the parser's predicate."""
-    return any(is_letter_spaced_line(line) for line in chunk_text.split("\n"))
+@dataclass(frozen=True)
+class Detection:
+    source: AffectedSource
+    verdict: str  # flagged | unchanged | unreadable
+    detail: str = ""
 
 
-async def find_affected_sources(
+async def find_candidate_sources(
     sessionmaker: async_sessionmaker[AsyncSession], org_id: str
-) -> list[AffectedSource]:
-    """PDF sources of ``org_id``, terminal and not deleted, with >= 1 letter-spaced chunk."""
-    affected: list[AffectedSource] = []
+) -> tuple[list[AffectedSource], int]:
+    """PDF sources of ``org_id`` (terminal, not deleted) whose chunks hold a spaced run.
+
+    Returns the candidates and how many PDF sources with active chunks were scanned.
+    Only a pre-filter: the decision is :func:`detect_letter_spaced_files`.
+    """
+    candidates: list[AffectedSource] = []
+    scanned = 0
     async with sessionmaker() as session, session.begin():
         conn = await session.connection()
         await conn.execute(_SET_GUC, {"org_id": org_id})
@@ -207,23 +243,24 @@ async def find_affected_sources(
         rows: list[Any] = []
         async for row in result:
             if rows and rows[-1].id != row.id:
-                _append_if_affected(affected, rows)
+                scanned += 1
+                _append_if_candidate(candidates, rows)
                 rows = []
             rows.append(row)
-        _append_if_affected(affected, rows)
-    return affected
+        if rows:
+            scanned += 1
+            _append_if_candidate(candidates, rows)
+    return candidates, scanned
 
 
-def _append_if_affected(affected: list[AffectedSource], rows: Sequence[Any]) -> None:
+def _append_if_candidate(candidates: list[AffectedSource], rows: Sequence[Any]) -> None:
     """``rows`` are the active chunks of ONE source (same source columns on each)."""
-    if not rows:
-        return
-    hits = sum(chunk_is_letter_spaced(row.chunk_text) for row in rows)
+    hits = sum(has_letter_spaced_run(row.chunk_text) for row in rows)
     if hits == 0:
         return
     row = rows[0]
     config = row.config if isinstance(row.config, dict) else json.loads(row.config)
-    affected.append(
+    candidates.append(
         AffectedSource(
             id=row.id,
             org_id=row.org_id,
@@ -236,6 +273,44 @@ def _append_if_affected(affected: list[AffectedSource], rows: Sequence[Any]) -> 
             active_chunks=len(rows),
         )
     )
+
+
+def file_is_letter_spaced(raw: bytes) -> bool:
+    """True when the parser fix changes the raw extraction of this file (authoritative)."""
+    return any(rejoin_letter_spaced_lines(page) != page for page in extract_page_texts(raw))
+
+
+async def _detect_one(storage: ObjectReader, raw_bucket: str, source: AffectedSource) -> Detection:
+    if not source.storage_key:
+        return Detection(source, "unreadable", "sin storage_key: el archivo no está en S3")
+    try:
+        raw = await storage.get_object(raw_bucket, source.storage_key)
+        letter_spaced = file_is_letter_spaced(raw)
+    except Exception as exc:  # noqa: BLE001 - reported per source, the run continues
+        return Detection(source, "unreadable", f"{type(exc).__name__}: {exc}")
+    return Detection(source, "flagged" if letter_spaced else "unchanged")
+
+
+async def detect_letter_spaced_files(
+    storage: ObjectReader,
+    raw_bucket: str,
+    candidates: Sequence[AffectedSource],
+    *,
+    limit: int | None,
+) -> tuple[list[Detection], int]:
+    """Re-extract each candidate's stored file; stop after ``limit`` flagged sources.
+
+    Returns the detections and how many candidates were left unexamined by the limit.
+    """
+    detections: list[Detection] = []
+    flagged = 0
+    for position, source in enumerate(candidates):
+        if limit is not None and flagged >= limit:
+            return detections, len(candidates) - position
+        detection = await _detect_one(storage, raw_bucket, source)
+        flagged += detection.verdict == "flagged"
+        detections.append(detection)
+    return detections, 0
 
 
 def build_ingest_payload(source: AffectedSource) -> dict[str, Any]:
@@ -317,9 +392,6 @@ async def apply_reingest(
                 await sleep(poll_interval)
 
     for index, outcome in enumerate(outcomes):
-        if outcome.source.storage_key is None:
-            outcome.state = "skipped_no_storage_key"
-            continue
         await wait_until_below(max_in_flight)
         enqueued_at = await _db_now(sessionmaker)
         try:
@@ -367,7 +439,6 @@ _STATE_FLAGS = {
     "failed": "FAILED",
     "timeout": "TIMEOUT",
     "deleted": "BORRADA",
-    "skipped_no_storage_key": "SIN_STORAGE_KEY",
     "enqueue_failed": "ENCOLADO_FALLIDO",
     "not_enqueued": "NO_ENCOLADA",
 }
@@ -383,12 +454,36 @@ def _flag(outcome: Outcome) -> str:
     return "OK" if outcome.pg_chunks == outcome.search_docs else "DISCREPANCIA"
 
 
-def _write_dry_run(out: TextIO, sources: Sequence[AffectedSource]) -> None:
-    print(f"DRY-RUN — {len(sources)} source(s) afectada(s); nada se escribió ni encoló.", file=out)
-    for s in sources:
+_VERDICT_FLAGS = {"flagged": "FLAGGED", "unchanged": "UNCHANGED", "unreadable": "UNREADABLE"}
+
+
+def _write_detection(
+    out: TextIO,
+    *,
+    scanned: int,
+    detections: Sequence[Detection],
+    unexamined: int,
+    show_flagged: bool,
+) -> None:
+    flagged = sum(d.verdict == "flagged" for d in detections)
+    print(
+        f"DETECCIÓN — {scanned} source(s) PDF con chunks; {len(detections)} examinada(s) "
+        f"re-extrayendo su archivo; {flagged} a re-ingerir.",
+        file=out,
+    )
+    for d in detections:
+        if d.verdict == "flagged" and not show_flagged:
+            continue  # the apply report has its own line for each of them
+        detail = f" motivo={d.detail}" if d.detail else ""
         print(
-            f"  source={s.id} org={s.org_id} nombre={s.name!r} "
-            f"chunks_afectados={s.affected_chunks}/{s.active_chunks}",
+            f"  [{_VERDICT_FLAGS[d.verdict]}] source={d.source.id} org={d.source.org_id} "
+            f"nombre={d.source.name!r} "
+            f"chunks_con_corrida={d.source.affected_chunks}/{d.source.active_chunks}{detail}",
+            file=out,
+        )
+    if unexamined:
+        print(
+            f"--limit alcanzado: {unexamined} candidata(s) sin examinar; volver a correr.",
             file=out,
         )
 
@@ -399,10 +494,9 @@ def _write_apply_report(out: TextIO, outcomes: Sequence[Outcome]) -> bool:
     for o in outcomes:
         flag = _flag(o)
         problems = problems or flag not in _HARMLESS_FLAGS
-        reason = "sin storage_key, salteada" if o.state == "skipped_no_storage_key" else o.state
         print(
             f"  [{flag}] source={o.source.id} org={o.source.org_id} nombre={o.source.name!r} "
-            f"resultado={reason} pgvector={o.pg_chunks} opensearch={o.search_docs}",
+            f"resultado={o.state} pgvector={o.pg_chunks} opensearch={o.search_docs}",
             file=out,
         )
     if problems:
@@ -430,21 +524,42 @@ async def run(
     sleep: Sleep = asyncio.sleep,
     index_name: str = DEFAULT_INDEX,
     exclude_source_ids: Collection[str] = (),
+    storage: ObjectReader | None = None,
+    raw_bucket: str = "",
+    limit: int | None = None,
 ) -> int:
     tracer = trace.get_tracer(_TRACER_NAME)
     with tracer.start_as_current_span("ops.reingest_letter_spaced_pdfs") as span:
         span.set_attribute("reingest.apply", apply)
         span.set_attribute("reingest.org_count", len(org_ids))
-        sources: list[AffectedSource] = []
+        if storage is None:
+            raise ValueError("la detección necesita el storage del archivo guardado")
+        candidates: list[AffectedSource] = []
+        scanned = 0
         for org_id in org_ids:
-            sources.extend(await find_affected_sources(sessionmaker, org_id))
+            org_candidates, org_scanned = await find_candidate_sources(sessionmaker, org_id)
+            candidates.extend(org_candidates)
+            scanned += org_scanned
         excluded = set(exclude_source_ids)
-        sources = [source for source in sources if source.id not in excluded]
+        candidates = [source for source in candidates if source.id not in excluded]
+        detections, unexamined = await detect_letter_spaced_files(
+            storage, raw_bucket, candidates, limit=limit
+        )
+        sources = [d.source for d in detections if d.verdict == "flagged"]
+        unreadable = any(d.verdict == "unreadable" for d in detections)
         span.set_attribute("reingest.excluded_sources", len(excluded))
+        span.set_attribute("reingest.candidate_sources", len(candidates))
         span.set_attribute("reingest.affected_sources", len(sources))
+        _write_detection(
+            out,
+            scanned=scanned,
+            detections=detections,
+            unexamined=unexamined,
+            show_flagged=not apply,
+        )
 
         if not apply:
-            _write_dry_run(out, sources)
+            print("DRY-RUN: nada se escribió ni encoló.", file=out)
             return 0
         if queue is None or search is None:
             raise ValueError("--apply necesita cola y buscador")
@@ -459,7 +574,7 @@ async def run(
             sleep=sleep,
         )
         await verify_counts(sessionmaker, search, outcomes, index_name=index_name)
-        problems = _write_apply_report(out, outcomes)
+        problems = _write_apply_report(out, outcomes) or unreadable
         span.set_attribute("reingest.problems", problems)
         return 1 if problems else 0
 
@@ -486,12 +601,34 @@ def build_parser() -> argparse.ArgumentParser:
         dest="exclude_source_ids",
         help="Source a dejar afuera de la corrida (repetible), p. ej. una que ya dio FAILED",
     )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Cortar después de N sources a re-ingerir (las demás quedan para otra corrida)",
+    )
     return parser
 
 
+def _build_storage() -> tuple[ObjectReader, str]:
+    """The adapter and raw bucket the ingest worker downloads with — same settings."""
+    from mobeats_kb.api.settings import get_settings
+    from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
+
+    settings = get_settings()
+    storage = S3StorageAdapter(
+        endpoint_url=settings.storage_endpoint_url,
+        access_key=settings.storage_access_key,
+        secret_key=settings.storage_secret_key,
+        region=settings.storage_region,
+        bucket_raw=settings.storage_bucket_raw,
+    )
+    return storage, settings.storage_bucket_raw
+
+
 async def _main_async(args: argparse.Namespace) -> int:
-    # Imported here: a dry-run needs neither Redis nor OpenSearch, and must not fail
-    # because one of them is unreachable.
+    # Imported here: a dry-run needs neither Redis nor OpenSearch (only the storage the
+    # detection downloads from), and must not fail because one of them is unreachable.
     from mobeats_kb.api.settings import get_settings
     from mobeats_kb.infrastructure.adapters.queue.arq_adapter import (
         ArqQueueAdapter,
@@ -502,6 +639,7 @@ async def _main_async(args: argparse.Namespace) -> int:
     )
 
     sessionmaker = get_sessionmaker()
+    storage, raw_bucket = _build_storage()
     if not args.apply:
         return await run(
             org_ids=args.org_ids,
@@ -512,6 +650,9 @@ async def _main_async(args: argparse.Namespace) -> int:
             search=None,
             out=sys.stdout,
             exclude_source_ids=args.exclude_source_ids,
+            storage=storage,
+            raw_bucket=raw_bucket,
+            limit=args.limit,
         )
 
     settings = get_settings()
@@ -534,6 +675,9 @@ async def _main_async(args: argparse.Namespace) -> int:
             poll_interval=args.poll_seconds,
             stuck_after=args.timeout_seconds,
             exclude_source_ids=args.exclude_source_ids,
+            storage=storage,
+            raw_bucket=raw_bucket,
+            limit=args.limit,
         )
     finally:
         await pool.aclose()
@@ -547,6 +691,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     if args.max_in_flight < 1:
         print("--max-in-flight debe ser >= 1", file=sys.stderr)
+        return 2
+    if args.limit is not None and args.limit < 1:
+        print("--limit debe ser >= 1", file=sys.stderr)
         return 2
     return asyncio.run(_main_async(args))
 

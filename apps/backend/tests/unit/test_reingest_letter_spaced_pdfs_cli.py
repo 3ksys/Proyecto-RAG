@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import importlib
 from types import ModuleType
+from typing import Any
 
 import pytest
 
 from mobeats_kb.infrastructure.parsers import pdf_parser
+from tests.support.letter_spaced_pdf import make_letter_spaced_pdf, make_plain_pdf
 
 _MODULE = "mobeats_kb.infrastructure.ops.reingest_letter_spaced_pdfs"
 
@@ -20,9 +22,48 @@ def _reingest() -> ModuleType:
     return importlib.import_module(_MODULE)
 
 
-def test_reingest_predicate_is_the_parser_predicate() -> None:
+def test_reingest_detection_uses_the_parser_extraction_and_rejoin() -> None:
     """One definition, imported — a copy would drift from what the parser fixes."""
-    assert _reingest().is_letter_spaced_line is pdf_parser.is_letter_spaced_line
+    module = _reingest()
+    assert module.extract_page_texts is pdf_parser.extract_page_texts
+    assert module.rejoin_letter_spaced_lines is pdf_parser.rejoin_letter_spaced_lines
+
+
+def test_file_is_letter_spaced_only_when_the_parser_fix_changes_it() -> None:
+    is_spaced = _reingest().file_is_letter_spaced
+
+    assert is_spaced(make_letter_spaced_pdf("y realizo el analisis")) is True
+    assert is_spaced(make_plain_pdf("y realizo el analisis")) is False
+
+
+def test_reingest_main_forwards_limit_exclusions_and_storage_to_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _reingest()
+    seen: dict[str, Any] = {}
+    storage = object()
+
+    async def _fake_run(**kwargs: Any) -> int:
+        seen.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(module, "get_sessionmaker", lambda: "sessionmaker")
+    monkeypatch.setattr(module, "_build_storage", lambda: (storage, "raw-bucket"))
+    monkeypatch.setattr(module, "run", _fake_run)
+
+    code = module.main(["--org-id", "o", "--limit", "3", "--exclude-source-id", "x"])
+
+    assert code == 0
+    assert seen["limit"] == 3
+    assert seen["exclude_source_ids"] == ["x"]
+    assert seen["storage"] is storage
+    assert seen["raw_bucket"] == "raw-bucket"
+    assert seen["apply"] is False
+
+
+def test_reingest_rejects_a_limit_below_one(capsys: pytest.CaptureFixture[str]) -> None:
+    assert _reingest().main(["--org-id", "o", "--limit", "0"]) == 2
+    assert "--limit" in capsys.readouterr().err
 
 
 def test_reingest_cli_accepts_repeated_exclude_source_id() -> None:

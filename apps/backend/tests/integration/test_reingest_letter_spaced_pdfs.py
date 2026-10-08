@@ -50,6 +50,8 @@ from mobeats_kb.infrastructure.persistence.postgres.conversation_repository impo
 )
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
+from mobeats_kb.ports.storage_port import StorageKeyNotFoundError
+from tests.support.letter_spaced_pdf import make_letter_spaced_pdf, make_plain_pdf
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
     postgres_endpoint,
@@ -151,7 +153,7 @@ async def _seed_source(
     source_type: str = "manual",
 ) -> tuple[str, list[str]]:
     source_id = str(uuid.uuid4())
-    key = f"raw/{org_id}/{source_id}.pdf" if storage_key == "default" else storage_key
+    key = _key(org_id, source_id) if storage_key == "default" else storage_key
     config = {"content_type": content_type, "filename": f"{name}.pdf"}
     chunk_ids = [str(uuid.uuid4()) for _ in chunk_texts]
     async with sm() as session, session.begin():
@@ -329,6 +331,33 @@ class _WorkerBackedQueue:
         await asyncio.sleep(0.01)
 
 
+_RAW_BUCKET = "raw-test"
+_SPACED_PDF = make_letter_spaced_pdf("y realizo el analisis")
+_PLAIN_PDF = make_plain_pdf("y realizo el analisis")
+
+
+class _FakeStorage:
+    """The stored files. Every key holds the letter-spaced PDF unless overridden.
+
+    ``plain`` keys hold an ordinary PDF; ``missing`` keys raise like a missing object.
+    """
+
+    def __init__(self, *, plain: tuple[str, ...] = (), missing: tuple[str, ...] = ()) -> None:
+        self._plain = set(plain)
+        self._missing = set(missing)
+        self.downloads: list[tuple[str, str]] = []
+
+    async def get_object(self, bucket: str, key: str) -> bytes:
+        self.downloads.append((bucket, key))
+        if key in self._missing:
+            raise StorageKeyNotFoundError(f"Object not found: bucket={bucket!r}, key={key!r}")
+        return _PLAIN_PDF if key in self._plain else _SPACED_PDF
+
+
+def _key(org_id: str, source_id: str) -> str:
+    return f"raw/{org_id}/{source_id}.pdf"
+
+
 class _CountingSearch:
     def __init__(self, counts: dict[str, int] | None = None, default: int = 0) -> None:
         self._counts = counts or {}
@@ -354,6 +383,8 @@ async def _run(
     search: _CountingSearch | None = None,
     stuck_after: float = 60.0,
     exclude: tuple[str, ...] = (),
+    storage: _FakeStorage | None = None,
+    limit: int | None = None,
 ) -> tuple[int, str]:
     out = io.StringIO()
     queue = queue or _WorkerBackedQueue(sm)
@@ -369,6 +400,9 @@ async def _run(
         stuck_after=stuck_after,
         sleep=queue.sleep,
         exclude_source_ids=exclude,
+        storage=storage or _FakeStorage(),
+        raw_bucket=_RAW_BUCKET,
+        limit=limit,
     )
     return code, out.getvalue()
 
@@ -416,6 +450,100 @@ async def test_reingest_dry_run_lists_only_letter_spaced_pdf_sources_and_enqueue
         assert excluded not in report, f"{excluded} must not be listed:\n{report}"
     assert queue.enqueued == []
     assert await _source_rows(owner_sm, org_id) == before, "a dry-run wrote to sources"
+
+
+async def test_reingest_detects_letter_spaced_file_whose_chunks_are_mostly_ordinary(
+    owner_sm: async_sessionmaker[AsyncSession],
+    app_sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """RESILIENCE-002: the decision comes from re-extracting the FILE, not from chunks.
+
+    Stored chunks have no newlines and single spaces (``ChunkingService``), so the
+    parser's per-line predicate judged a whole chunk at once: letter-spaced text that
+    is a minority of its chunk was missed silently.
+    """
+    org_id, col = await _seed_org(owner_sm)
+    ordinary = " ".join(["laboratorio"] * 40)
+    minority = f"{ordinary} y r e a l i z o e l a n a l i s i s {ordinary}"
+    source_id, _ = await _seed_source(owner_sm, org_id, col, name="dna", chunk_texts=(minority,))
+    storage = _FakeStorage()
+
+    code, report = await _run(org_ids=[org_id], sm=app_sm, storage=storage)
+
+    assert code == 0
+    assert source_id in report, f"a letter-spaced file was not detected:\n{report}"
+    assert storage.downloads == [(_RAW_BUCKET, _key(org_id, source_id))]
+
+
+async def test_reingest_does_not_flag_source_whose_file_the_fix_does_not_change(
+    owner_sm: async_sessionmaker[AsyncSession],
+    app_sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """A run of single letters in a chunk is only a hint; the stored file decides."""
+    org_id, col = await _seed_org(owner_sm)
+    plain, _ = await _seed_source(owner_sm, org_id, col, name="lista-a")
+    spaced, _ = await _seed_source(owner_sm, org_id, col, name="lista-b")
+    storage = _FakeStorage(plain=(_key(org_id, plain),))
+    queue = _WorkerBackedQueue(app_sm)
+
+    code, report = await _run(org_ids=[org_id], sm=app_sm, apply=True, queue=queue, storage=storage)
+
+    assert "[UNCHANGED]" in _report_line(report, plain), report
+    assert [p["source_id"] for _, p in queue.enqueued] == [spaced]
+    assert code == 0, report
+
+
+async def test_reingest_reports_unreadable_file_and_goes_on(
+    owner_sm: async_sessionmaker[AsyncSession],
+    app_sm: async_sessionmaker[AsyncSession],
+) -> None:
+    org_id, col = await _seed_org(owner_sm)
+    gone, _ = await _seed_source(owner_sm, org_id, col, name="dna-a")
+    readable, _ = await _seed_source(owner_sm, org_id, col, name="dna-b")
+    storage = _FakeStorage(missing=(_key(org_id, gone),))
+    queue = _WorkerBackedQueue(app_sm)
+
+    code, report = await _run(org_ids=[org_id], sm=app_sm, apply=True, queue=queue, storage=storage)
+
+    line = _report_line(report, gone)
+    assert "[UNREADABLE]" in line and "StorageKeyNotFoundError" in line, report
+    assert "[OK]" in _report_line(report, readable), report
+    assert [p["source_id"] for _, p in queue.enqueued] == [readable]
+    assert code != 0, "a source that could not be checked must not exit 0"
+
+
+async def test_reingest_limit_caps_flagged_sources_per_run(
+    owner_sm: async_sessionmaker[AsyncSession],
+    app_sm: async_sessionmaker[AsyncSession],
+) -> None:
+    org_id, col = await _seed_org(owner_sm)
+    seeded = [(await _seed_source(owner_sm, org_id, col, name=f"dna-{n}"))[0] for n in range(3)]
+    storage = _FakeStorage()
+
+    code, report = await _run(org_ids=[org_id], sm=app_sm, storage=storage, limit=2)
+
+    assert code == 0
+    assert [s in report for s in seeded] == [True, True, False], report
+    assert len(storage.downloads) == 2
+    assert "--limit" in report and "1 candidata" in report, report
+
+
+async def test_reingest_rerun_after_a_fixed_apply_flags_nothing(
+    owner_sm: async_sessionmaker[AsyncSession],
+    app_sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """The stored FILE never changes: convergence comes from the fixed chunks."""
+    org_id, col = await _seed_org(owner_sm)
+    source_id, _ = await _seed_source(owner_sm, org_id, col, name="dna")
+    code, report = await _run(org_ids=[org_id], sm=app_sm, apply=True)
+    assert code == 0, report
+    storage = _FakeStorage()
+
+    code, report = await _run(org_ids=[org_id], sm=app_sm, storage=storage)
+
+    assert code == 0
+    assert source_id not in report, report
+    assert storage.downloads == []
 
 
 async def test_reingest_apply_enqueues_stored_payload_respecting_max_in_flight(
