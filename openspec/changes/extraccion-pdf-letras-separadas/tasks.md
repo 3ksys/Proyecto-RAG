@@ -42,9 +42,9 @@ nueva). Sin proposal ni design: el diseño resuelto está en los specs del cambi
 
 ## Fase 4 — Review, mutación, verify, archive
 
-- [ ] 4.1 Un lente: **`review-resilience`** — el riesgo dominante es el camino de ops (fallas parciales de encolado, sources que no terminan, escritura best-effort en OpenSearch, recuperación).
-- [ ] 4.2 Si hubo corrección: validador acotado (siempre).
-- [ ] 4.3 Mutación al final, sobre el código que se embarca (backup re-tomado y verificado por hash): `> 5`→`>= 5`; `> 0.7`→`>= 0.7`; denominador = solo tokens alfabéticos; colapsar espacios simples antes que dobles; dry-run que encola; predicado copiado en el módulo de ops en vez de importado; quitar el `WHERE org_id`. Cada mutante MUST morir por fallo real (exit 1), no por colección (exit 2).
+- [x] 4.1 Un lente: **`review-resilience`** — el riesgo dominante es el camino de ops (fallas parciales de encolado, sources que no terminan, escritura best-effort en OpenSearch, recuperación).
+- [x] 4.2 Si hubo corrección: validador acotado (siempre). Resultado: **approve**. SCOPED-001 y SCOPED-002 quedan como `info`, limitaciones conocidas documentadas en el runbook.
+- [x] 4.3 Mutación al final, sobre el código que se embarca (backup re-tomado y verificado por hash): `> 5`→`>= 5`; `> 0.7`→`>= 0.7`; denominador = solo tokens alfabéticos; colapsar espacios simples antes que dobles; dry-run que encola; predicado copiado en el módulo de ops en vez de importado; quitar el `WHERE org_id`. Cada mutante MUST morir por fallo real (exit 1), no por colección (exit 2). **Resultado: 15/15 muertos por aserción (rc=1).** M09 (`updated_at > encolado`) y M12 (listado sin `deleted_at`) sobrevivieron en la primera pasada y se cerraron con dos tests nuevos, sin tocar el código de producción. La tabla completa está en `reviews/ledger.md`.
 - [ ] 4.4 Verify contra cada escenario; 4.5 archive.
 
 ## Fase 5 — Pasos manuales en dev (usuario)

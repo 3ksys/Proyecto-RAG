@@ -96,7 +96,7 @@ conversación no se ven afectados porque guardan su propia copia de las fuentes.
    |---|---|---|
    | `[OK]` | Re-ingerida, sin letras sueltas en sus chunks nuevos, conteos iguales | Nada |
    | `[DISCREPANCIA]` | La escritura en OpenSearch es best-effort y quedó corta | Paso 5 |
-   | `[STILL_SPACED]` | Terminó `completed` pero sus chunks nuevos siguen letra-espaciados | El worker no tiene el arreglo: desplegarlo y volver a correr |
+   | `[STILL_SPACED]` | Terminó `completed` pero sus chunks nuevos siguen letra-espaciados | Casi siempre, el worker no tiene el arreglo: desplegarlo y volver a correr. Hay otras dos causas: ver "Limitaciones conocidas" |
    | `[FAILED]` | La ingesta falló (el worker escribió `failed`) | Ver `config.error` de la source; reintentar o excluirla |
    | `[TIMEOUT]` | No terminó en `--timeout-seconds`; su lugar se liberó y la corrida siguió | Revisar el worker; volver a correr |
    | `[BORRADA]` | El usuario la borró mientras estaba en vuelo | Nada |
@@ -123,3 +123,20 @@ letras en sus chunks, deja de ser candidata y su archivo no se vuelve a bajar. U
 conserva sus chunks viejos y vuelve a aparecer: excluirla con `--exclude-source-id` hasta resolver
 la causa. Si la sesión se corta a mitad del `--apply`, los jobs ya encolados siguen en el worker;
 correr otra vez el **dry-run** muestra lo que falta.
+
+## Limitaciones conocidas
+
+Un `[STILL_SPACED]` no siempre quiere decir que el worker no tiene el arreglo. Hay dos causas más,
+aceptadas como limitaciones (review del cambio, filas `SCOPED-001` y `SCOPED-002` del ledger):
+
+1. **Línea letra-espaciada con muchos dígitos** (`SCOPED-001`). La corrida que usa el módulo (más de
+   5 tokens de una letra seguidos) es más estricta que el predicado del parser (más de 70% de tokens
+   de una letra en la línea). Una línea como `T e l é f o n o :  5 5 1 2 3 4 5 6 7 8` tiene 42% de
+   letras sueltas: el parser no la reúne, pero conserva la corrida `T e l é f o n o`. Esa source sale
+   `FLAGGED` y después `STILL_SPACED` en **cada** corrida, sin importar la imagen del worker.
+   **Remedio**: excluirla con `--exclude-source-id`.
+2. **Otro UPDATE a la source mientras espera en la cola** (`SCOPED-002`). Si algo actualiza la fila
+   entre el encolado y el momento en que el worker la toma (por ejemplo, un renombre de drive-sync),
+   `updated_at` avanza con el estado todavía en `completed`, y el módulo la da por terminada antes de
+   tiempo: lee los chunks viejos y reporta `STILL_SPACED` con exit 1. Nunca produce un `[OK]` falso.
+   **Remedio**: volver a correr; el job ya encolado termina igual y la siguiente corrida la ve bien.
