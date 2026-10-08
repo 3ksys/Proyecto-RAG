@@ -91,13 +91,40 @@ def test_rejoin_changes_only_letter_spaced_lines_in_mixed_page() -> None:
     )
 
 
-def test_rejoin_counts_digits_and_punctuation_in_denominator_only() -> None:
-    # 12 tokens, 9 single letters -> 0.75 > 0.7.
+# Template date header, shape measured on the real dev files (SCOPED-001): 16 tokens,
+# all single-character, 11 of them letters. The old alphabetic-only ratio gave
+# 11/16 = 0.6875, so it was never rejoined and the source stayed STILL_SPACED.
+_DATE_HEADER = "F e c h a :  A g o s t o  2 0 2 6"
+
+
+def test_rejoin_counts_digits_and_punctuation_as_single_characters() -> None:
+    # 12/12 single-character tokens, 9 letters.
     assert _rejoin_letter_spaced_lines("R e s u l t a d o  9 9 %") == "Resultado 99%"
-    # 8 tokens, 5 single letters + 3 digit/punct tokens -> 0.625: untouched.
-    # (If digits counted as letters it would be 1.0 and get rejoined.)
-    digits_heavy = "a b c d e 1 2 %"
-    assert _rejoin_letter_spaced_lines(digits_heavy) == digits_heavy
+    # 16/16, 11 letters; the colon stays attached to its word.
+    assert _rejoin_letter_spaced_lines(_DATE_HEADER) == "Fecha: Agosto 2026"
+    # 19/19, 8 letters (old alphabetic-only ratio: 8/19 = 0.42).
+    phone = "T e l é f o n o :  5 5 1 2 3 4 5 6 7 8"
+    assert _rejoin_letter_spaced_lines(phone) == "Teléfono: 5512345678"
+
+
+def test_rejoin_requires_more_than_five_single_letters() -> None:
+    # All single-character, but too few letters: a table row, an enumeration.
+    digit_row = "1 2 3 4 5 6 7 8"
+    five_letter_enumeration = "a ) b ) c ) d ) e )"
+    five_letters_and_digits = "a b c d e 1 2 %"
+
+    assert _rejoin_letter_spaced_lines(digit_row) == digit_row
+    assert _rejoin_letter_spaced_lines(five_letter_enumeration) == five_letter_enumeration
+    assert _rejoin_letter_spaced_lines(five_letters_and_digits) == five_letters_and_digits
+    # Six letters is more than five: accepted cost, the enumeration is fused.
+    assert _rejoin_letter_spaced_lines("a ) b ) c ) d ) e ) f )") == "a)b)c)d)e)f)"
+
+
+def test_rejoin_leaves_healthy_prose_with_low_single_character_ratio_untouched() -> None:
+    # 8 tokens, 1 single-character -> 0.125, the order of a healthy PDF.
+    line = "El informe trimestral se entrega a fin"
+
+    assert _rejoin_letter_spaced_lines(line) == line
 
 
 def test_rejoin_counts_accented_letters_as_letters() -> None:
