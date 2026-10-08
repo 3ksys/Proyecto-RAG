@@ -82,6 +82,23 @@ Chain strategy: none
       reaplicarlos es idempotente; lo único que falta mergear es el ADDED
       `pedidos-de-fuentes-por-coleccion-con-concurrencia-acotada`.
 
+## Clúster 2b — Corrección del review  *(una transacción, ledger en `reviews/ledger.md`)*
+
+Lente `review-reliability` sobre `dev..ead32eeb`: tres WARNING, las tres corregidas por decisión del
+orquestador (RELIABILITY-002 es una regresión visible).
+
+- [x] 2b.1 RELIABILITY-001 — `test_queued_sources_fetches_start_in_arrival_order` (orden de llamadas = orden de
+      encolado). Pasa al escribirse: su RED es el mutante M5. *Commit* `e95a0fe4`.
+- [x] 2b.2 RELIABILITY-002 — RED: `test_a_sources_fetch_cancelled_while_queued_never_sends_its_request` (14
+      colecciones, se cancelan 6 de las 10 encoladas) y `test_a_fresh_sources_fetch_does_not_wait_behind_abandoned_ones`
+      (10 → 1 colección nueva). GREEN: el `queryFn` pasa el `signal` al semáforo; un encolado abortado sale de la
+      cola sin lugar ni request. `apiClient` no acepta `signal`: las requests en vuelo siguen como antes.
+      *Commit* `2b97eeda`.
+- [x] 2b.3 RELIABILITY-003 — comentario de `SOURCES_FETCH_CONCURRENCY` y spec delta: el tope **reduce** la ráfaga,
+      no garantiza cero overflow. El delta suma los MUSTs y escenarios de FIFO y cancelación. *Commit* `b418e7f5`.
+- [x] 2b.4 Gates: `npm run lint`, `npm run typecheck`, `npm run typecheck:e2e`; vitest dirigido (17/17 archivos,
+      278 tests, incl. `$FE_GUARDS`); `task ci:validate`. Validador acotado del fix-delta: lo corre el orquestador.
+
 ## Clúster 3 — Review, mutación, verify, archive  *(orquestador; contra el código que se embarca)*
 
 - [ ] 3.1 Review: 1 lente `review-reliability`. Si hay corrección, un validador acotado del fix-delta.
@@ -91,6 +108,11 @@ Chain strategy: none
       - M3: reintroducir el aviso "Cargando las fuentes de …" → MUST morir `…_shows_arrived_rows_without_any_loading_notice`.
       - M4: mostrar el estado vacío aunque haya pendientes (quitar `union.pending.length === 0`) → MUST morir
         `…_never_shows_the_empty_state_while_a_collection_is_pending`.
+      - M5: FIFO → LIFO (`sourcesFetchQueue.pop()` en lugar de `shift()`) → MUST morir
+        `…_queued_sources_fetches_start_in_arrival_order`.
+      - M6: un encolado abortado sale igual (no sacarlo de la cola ni rechazar en `onAbort`) → MUST morir
+        `…_a_sources_fetch_cancelled_while_queued_never_sends_its_request` y
+        `…_a_fresh_sources_fetch_does_not_wait_behind_abandoned_ones`.
 - [ ] 3.3 Verify, `task ci:validate`, archive. Commits convencionales en español, sin atribución de IA.
       Push/PR/merge son del usuario.
 
@@ -98,5 +120,5 @@ Chain strategy: none
 
 - [ ] 4.1 SigNoz: `GET /collections/{collection_id}/sources`, P50/P95 y duración de los spans `connect`, antes y
       después del deploy, entrando a `/sources` con "Todas las colecciones". Esperado: `connect` ≈ 1 ms en la
-      mayoría de las requests (sin conexiones de overflow).
+      mayoría de las requests (menos conexiones de overflow: el tope reduce la ráfaga, no la elimina).
 - [ ] 4.2 La pantalla ya no muestra el párrafo "Cargando las fuentes de …" mientras cargan las colecciones.
