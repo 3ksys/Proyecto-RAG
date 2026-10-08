@@ -34,7 +34,7 @@
 > (`openspec/changes/archive/2026-10-08-extraccion-pdf-letras-separadas/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/extraccion-pdf-letras-separadas/archive-report` (Engram).
 > Sin marcas "a crear": los 10 verificadores del bloque existen.
 >
-> **Modificado por `predicado-letras-un-caracter`** (carril Chico, 2026-10-08; MODIFIED aplicado al canónico durante el apply porque el test renombrado dejaba una cita colgada). **Modifico 1**: `pdf-parser` (reemplazo del bloque entero: la proporción cuenta tokens de **un carácter** —letra, dígito o puntuación— y se agrega un piso de más de 5 tokens de una letra; cierra `SCOPED-001` de `extraccion-pdf-letras-separadas`). 0 ADDED, 0 REMOVED, 0 RENAMED.
+> **Modificado por `predicado-letras-un-caracter`** (carril Chico, 2026-10-08; MODIFIED aplicado al canónico durante el apply porque el test renombrado dejaba una cita colgada). **Modifico 1**: `pdf-parser` (reemplazo del bloque entero: el predicado pasa a ser la unión de la regla alfabética anterior, entera, y una regla nueva de tokens de **un carácter** —letra, dígito o puntuación— con piso de más de 5 tokens de una letra; cierra `SCOPED-001` de `extraccion-pdf-letras-separadas`). 0 ADDED, 0 REMOVED, 0 RENAMED.
 > Delta de origen: `openspec/changes/predicado-letras-un-caracter/specs/text-parsers/spec.md`.
 
 ---
@@ -179,11 +179,13 @@ Sobre el texto de cada página, `PDFParser` MUST re-unir las líneas **letra-esp
 | token | segmento no vacío de la línea al partir por espacios (U+0020) |
 | token de un carácter | token de longitud 1, sea letra, dígito o puntuación (`ó`, `9`, `%`, `:` cuentan) |
 | token de una letra | token de un carácter cuyo carácter es alfabético Unicode (`ó` cuenta; `9`, `%`, `-` NO) |
-| línea letra-espaciada | cantidad de tokens **> 5** Y (tokens de un carácter / **todos** los tokens) **> 0,7** Y cantidad de tokens de una letra **> 5** |
+| regla alfabética | (tokens de una letra / **todos** los tokens) **> 0,7** — la regla anterior, entera |
+| regla de un carácter | (tokens de un carácter / **todos** los tokens) **> 0,7** Y cantidad de tokens de una letra **> 5** |
+| línea letra-espaciada | cantidad de tokens **> 5** Y (regla alfabética **O** regla de un carácter) |
 | re-unión | la línea se parte por corridas de 2+ espacios; dentro de cada segmento se eliminan los espacios simples; los segmentos se unen con UN espacio |
 
-Los tres umbrales MUST ser constantes con nombre. El predicado "línea letra-espaciada" MUST tener una única definición, reutilizada por la capability `pdf-letter-spaced-reingest`. Límites conocidos y aceptados: (1) dos títulos adyacentes separados por un solo espacio se fusionan (1 de 257 tokens en el PDF real); (2) una enumeración espaciada con más de 5 letras sueltas se fusiona (`a ) b ) c ) d ) e ) f )` → `a)b)c)d)e)f)`); (3) una línea cuya proporción de tokens de un carácter es ≤ 0,7 pero que contiene **más de 5 tokens de una letra seguidos** —un rótulo letra-espaciado seguido de palabras normales en la misma línea, p. ej. `N o m b r e  Juan Pérez Gómez` (9 tokens, 6 de un carácter: 0,67)— no se re-une, y la reingesta la sigue viendo como corrida (`STILL_SPACED`); el remedio es `--exclude-source-id`.
-(Previously: la proporción contaba solo tokens de una letra alfabética, con dígitos y puntuación solo en el denominador, y no había piso de letras; una línea letra-espaciada con dígitos o puntuación —`T e l é f o n o :  5 5 1 2 3 4 5 6 7 8`, 0,42; la cabecera de fecha, 0,6875— quedaba sin re-unir.)
+Los tres umbrales MUST ser constantes con nombre. El predicado "línea letra-espaciada" MUST tener una única definición, reutilizada por la capability `pdf-letter-spaced-reingest`. Límites conocidos y aceptados: (1) dos títulos adyacentes separados por un solo espacio se fusionan (1 de 257 tokens en el PDF real); (2) por la regla de un carácter, una línea de tokens de un carácter alternados con más de 5 letras y proporción alfabética ≤ 0,7, que NO está letra-espaciada, se fusiona: una enumeración `a ) b ) c ) d ) e ) f )` → `a)b)c)d)e)f)`, una clave de respuestas `1 A 2 B 3 C 4 D 5 E 6 F` → `1A2B3C4D5E6F`, una fórmula espaciada `x = a + b - c * d / e ^ f` → `x=a+b-c*d/e^f`; todo lo que re-une la regla alfabética se conserva; (3) una línea cuya proporción de tokens de un carácter es ≤ 0,7 pero que contiene **más de 5 tokens de una letra seguidos** —un rótulo letra-espaciado seguido de palabras normales en la misma línea, p. ej. `N o m b r e  Juan Pérez Gómez` (9 tokens, 6 de un carácter: 0,67)— no se re-une, y la reingesta la sigue viendo como corrida (`STILL_SPACED`); el remedio es `--exclude-source-id`.
+(Previously: el predicado era solo la regla alfabética —hoy una de las dos ramas de la unión—, con dígitos y puntuación solo en el denominador; una línea letra-espaciada con dígitos o puntuación —`T e l é f o n o :  5 5 1 2 3 4 5 6 7 8`, 0,42; la cabecera de fecha, 0,6875— quedaba sin re-unir.)
 
 #### Scenario: PDFParser extrae texto de PDF con contenido
 
@@ -234,12 +236,26 @@ Los tres umbrales MUST ser constantes con nombre. El predicado "línea letra-esp
 - **THEN** la línea es byte-idéntica
 - _Verificación pytest:_ `test_rejoin_leaves_healthy_prose_with_low_single_character_ratio_untouched`
 
-#### Scenario: los umbrales son estrictos
+#### Scenario: el umbral de proporción es estricto
 
-- **GIVEN** `a b c d e` (5 tokens) y una línea de 10 tokens con exactamente 7 de un carácter
+- **GIVEN** una línea de 10 tokens con exactamente 7 de una letra (y 7 de un carácter: 0,7 en las dos reglas)
 - **WHEN** se aplica la re-unión
-- **THEN** ambas quedan intactas; `a b c d e f` (6 tokens) produce `abcdef`
-- _Verificación pytest:_ `test_rejoin_thresholds_are_strict`
+- **THEN** la línea es byte-idéntica
+- _Verificación pytest:_ `test_rejoin_ratio_threshold_is_strict`
+
+#### Scenario: el piso de tokens es estricto
+
+- **GIVEN** `a b c d e` (5 tokens, 5 letras) y `a b c d e :` (6 tokens, 5 letras: 0,83); con 5 letras solo la regla alfabética puede decidirlas
+- **WHEN** se aplica la re-unión
+- **THEN** la primera es byte-idéntica; la segunda produce `abcde:`, y `a b c d e f` produce `abcdef`
+- _Verificación pytest:_ `test_rejoin_token_floor_is_strict_for_lines_with_five_letters`
+
+#### Scenario: los rótulos de 5 letras que re-une la regla alfabética se conservan
+
+- **GIVEN** `F e c h a :`, `F i r m a :` (6 tokens, 5 letras: 0,83) y `T o t a l :  $1.500` (7 tokens, 5 letras: 0,71)
+- **WHEN** se aplica la re-unión
+- **THEN** producen `Fecha:`, `Firma:` y `Total: $1.500` (la regla de un carácter sola los dejaba sin re-unir)
+- _Verificación pytest:_ `test_rejoin_keeps_rejoining_five_letter_labels_of_the_alphabetic_ratio_rule`
 
 #### Scenario: página mixta — solo cambian las líneas letra-espaciadas
 
@@ -255,9 +271,9 @@ Los tres umbrales MUST ser constantes con nombre. El predicado "línea letra-esp
 - **THEN** producen `Resultado 99%`, `Fecha: Agosto 2026` (el `:` queda pegado a la palabra) y `Teléfono: 5512345678`
 - _Verificación pytest:_ `test_rejoin_counts_digits_and_punctuation_as_single_characters`
 
-#### Scenario: una línea de un carácter sin más de 5 letras queda intacta
+#### Scenario: una línea de un carácter sin más de 5 letras ni proporción alfabética > 0,7 queda intacta
 
-- **GIVEN** la fila de tabla solo de dígitos `1 2 3 4 5 6 7 8`, la enumeración `a ) b ) c ) d ) e )` (10/10 de un carácter, 5 letras) y `a b c d e 1 2 %` (8/8, 5 letras)
+- **GIVEN** la fila de tabla solo de dígitos `1 2 3 4 5 6 7 8`, la enumeración `a ) b ) c ) d ) e )` (10/10 de un carácter, 5 letras, alfabética 0,5) y `a b c d e 1 2 %` (8/8, 5 letras, alfabética 0,625)
 - **WHEN** se aplica la re-unión
 - **THEN** las tres son byte-idénticas; con 6 letras, `a ) b ) c ) d ) e ) f )` produce `a)b)c)d)e)f)` (el piso de letras es estricto)
 - _Verificación pytest:_ `test_rejoin_requires_more_than_five_single_letters`

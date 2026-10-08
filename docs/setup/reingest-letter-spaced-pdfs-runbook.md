@@ -131,7 +131,8 @@ aceptadas como limitaciones (review del cambio, filas `SCOPED-001` y `SCOPED-002
 
 1. **Rótulo letra-espaciado seguido de palabras normales en la misma línea** (lo que queda de
    `SCOPED-001`). La corrida que usa el módulo (más de 5 tokens de una letra seguidos) no mira la
-   proporción; el parser sí (más de 70% de tokens de **un carácter** en la línea, y más de 5 letras).
+   proporción; el parser sí: re-une la línea si más del 70% de sus tokens son de una letra (la regla
+   anterior, entera) **o** si más del 70% son de **un carácter** y tiene más de 5 letras.
    Una línea como `N o m b r e  Juan Pérez Gómez` tiene 6 de 9 tokens de un carácter (0,67): el
    parser no la reúne, pero conserva la corrida `N o m b r e`. Esa source sale `FLAGGED` y después
    `STILL_SPACED` en **cada** corrida, sin importar la imagen del worker.
@@ -141,6 +142,11 @@ aceptadas como limitaciones (review del cambio, filas `SCOPED-001` y `SCOPED-002
    o la cabecera `F e c h a :  A g o s t o  2 0 2 6` de las 14 sources que quedaron `STILL_SPACED`
    en dev— ya se reúnen y convergen a `OK`. Para que eso pase hay que volver a correr el módulo con la
    imagen nueva: esas sources salen `FLAGGED` de nuevo porque su archivo ahora sí cambia con el arreglo.
+   Todo lo que el parser ya reunía se sigue reuniendo (por ejemplo los rótulos de 5 letras como
+   `F e c h a :`). El costo aceptado es el contrario: líneas que **no** están letra-espaciadas pero
+   alternan tokens de un carácter con más de 5 letras —una clave de respuestas `1 A 2 B 3 C 4 D 5 E 6 F`,
+   una fórmula espaciada `x = a + b - c * d / e ^ f`, una enumeración `a ) b ) c ) d ) e ) f )`— ahora
+   se indexan fusionadas (`1A2B3C4D5E6F`): pérdida de legibilidad de esas líneas en el texto indexado.
 2. **Otro UPDATE a la source mientras espera en la cola** (`SCOPED-002`). Si algo actualiza la fila
    entre el encolado y el momento en que el worker la toma (por ejemplo, un renombre de drive-sync),
    `updated_at` avanza con el estado todavía en `completed`, y el módulo la da por terminada antes de
