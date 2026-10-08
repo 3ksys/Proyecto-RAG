@@ -23,8 +23,35 @@
   3. `b418e7f5` — comentario de `SOURCES_FETCH_CONCURRENCY` y spec delta: el tope **reduce** la
      ráfaga, no garantiza cero overflow; MUSTs y escenarios de FIFO y cancelación (RELIABILITY-003,
      y la parte de spec de 001 y 002).
-- Validador acotado del fix-delta: **PENDIENTE** — lo corre el orquestador sobre `ead32eeb..b418e7f5`
-  (excluidos los commits que solo agregan filas de métricas).
+- Validador acotado del fix-delta: **approve** — una pasada, Opus, effort `high`, sobre
+  `318ce410..4c4f16a7` (excluidos los commits que solo agregan filas de métricas). **0 filas
+  SCOPED**. Observación no bloqueante: ningún test cubre el re-chequeo del `signal` tras el traspaso
+  del lugar (`useSources.ts`, `if (signal?.aborted) throw signal.reason;` dentro del `try`); es
+  correcto por inspección. La mutación lo confirmó como hueco (M7), y un test nuevo lo cierra (ver abajo).
+
+## Mutación (tarea 3.2) — contra el código final `4c4f16a7`
+
+Vitest dirigido desde cwd `C:/…` (2 archivos reportaron en cada corrida; base 38/38 verde). Backup
+re-tomado antes de cada mutante, una sola coincidencia verificada, revertido con `cp` y sha256
+idéntico al de antes (`useSources.ts` `be99c41f304f…`, `SourcesPanel.tsx` `6e9404ff0168…`).
+
+| id | mutante | resultado | test que lo mata (por su propia aserción, rc=1) |
+|---|---|---|---|
+| M1 | `SOURCES_FETCH_CONCURRENCY` 4 → 5 | killed | `…_never_exceed_four_in_flight_and_all_resolve` ("called 4 times, but got 5"). Los demás del archivo caen en cascada por el limitador de módulo |
+| M2 | liberar el lugar solo en éxito | killed | `…_a_failed_sources_fetch_releases_its_slot`, **aislado con `-t`** (en el archivo entero su fallo era la cascada "got 0 times") |
+| M3 | reintroducir el aviso "Cargando las fuentes…" | killed | `…_shows_arrived_rows_without_any_loading_notice` y `…_names_the_failed_collection_while_another_is_still_pending` |
+| M4 | estado vacío aunque haya pendientes | killed | `…_never_shows_the_empty_state_while_a_collection_is_pending` |
+| M5 | FIFO → LIFO (`pop`) | killed | `…_queued_sources_fetches_start_in_arrival_order` (`useSources.test.ts:402`) y `…_cancelled_while_queued_never_sends_its_request` |
+| M6 | `onAbort` no saca de la cola ni rechaza | **equivalente** (comportamiento observable) | ninguno, por diseño: sin `onAbort` el abortado sigue encolado, recibe el lugar, el re-chequeo tras el traspaso tira antes de enviar y el `finally` pasa el lugar al siguiente en el mismo tick. No sale ninguna request y nadie espera de forma observable |
+| M6b | M6 **y** sin re-chequeo (el abortado envía de verdad) | killed | `…_cancelled_while_queued_never_sends_its_request`, `…_fresh_sources_fetch_does_not_wait_behind_abandoned_ones` y, aislado con `-t`, `…_aborted_during_the_slot_hand_over_never_sends_its_request` |
+| M7 | quitar el re-chequeo tras el traspaso | killed | `…_aborted_during_the_slot_hand_over_never_sends_its_request`, aislado con `-t`: `useSources.test.ts:557`, la lista de requests incluye `c4` (6 en lugar de 5) |
+
+Lectura: las dos defensas contra el abortado se enmascaraban entre sí. El hueco de M7 lo cierra el test
+nuevo, que cancela `c4` dentro del traspaso: en el momento en que `grant` desengancha su listener de
+`abort`, después de salir de la cola y antes de reanudarse. Abortar sincrónicamente justo después de
+liberar el lugar **no** alcanza esa ventana: `c4` sigue encolado hasta el primer microtask, y lo
+atrapa `onAbort`. El test verifica que la señal cedida es la de `c4` (`handedOverSignalAborted`), así
+que no puede pasar en vacío. M6b muerto prueba que las dos defensas juntas están cubiertas.
 
 ## Hallazgos
 

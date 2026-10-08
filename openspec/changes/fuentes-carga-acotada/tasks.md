@@ -101,8 +101,9 @@ orquestador (RELIABILITY-002 es una regresión visible).
 
 ## Clúster 3 — Review, mutación, verify, archive  *(orquestador; contra el código que se embarca)*
 
-- [ ] 3.1 Review: 1 lente `review-reliability`. Si hay corrección, un validador acotado del fix-delta.
-- [ ] 3.2 Mutación. Backup re-tomado antes de cada ronda, sha256 antes y después, revertir con `cp`:
+- [x] 3.1 Review: 1 lente `review-reliability`. Si hay corrección, un validador acotado del fix-delta.
+      **Resultado**: validador acotado `approve`, 0 filas SCOPED (ver `reviews/ledger.md`).
+- [x] 3.2 Mutación. Backup re-tomado antes de cada ronda, sha256 antes y después, revertir con `cp`:
       - M1: `SOURCES_FETCH_CONCURRENCY` 4 → 5 → MUST morir `…_never_exceed_four_in_flight_and_all_resolve`.
       - M2: liberar el lugar solo en éxito (sin `finally`) → MUST morir `…_a_failed_sources_fetch_releases_its_slot`.
       - M3: reintroducir el aviso "Cargando las fuentes de …" → MUST morir `…_shows_arrived_rows_without_any_loading_notice`.
@@ -113,6 +114,20 @@ orquestador (RELIABILITY-002 es una regresión visible).
       - M6: un encolado abortado sale igual (no sacarlo de la cola ni rechazar en `onAbort`) → MUST morir
         `…_a_sources_fetch_cancelled_while_queued_never_sends_its_request` y
         `…_a_fresh_sources_fetch_does_not_wait_behind_abandoned_ones`.
+      - M7: quitar el re-chequeo del `signal` tras el traspaso del lugar → MUST morir
+        `…_aborted_during_the_slot_hand_over_never_sends_its_request` (test agregado por el hueco).
+      **Resultado** (contra el código final, revert verificado por sha256):
+
+      | id | resultado | test |
+      |---|---|---|
+      | M1 | killed | `…_never_exceed_four_in_flight_and_all_resolve` |
+      | M2 | killed | `…_a_failed_sources_fetch_releases_its_slot` (aislado con `-t`) |
+      | M3 | killed | `…_without_any_loading_notice` |
+      | M4 | killed | `…_never_shows_the_empty_state_while_a_collection_is_pending` |
+      | M5 | killed | `…_queued_sources_fetches_start_in_arrival_order` |
+      | M6 | equivalente | sin `onAbort`, el abortado recibe el lugar, el re-chequeo tira antes de enviar y el `finally` pasa el lugar en el mismo tick: no sale ninguna request y nadie espera de forma observable |
+      | M6b (M6 + sin re-chequeo) | killed | `…_cancelled_while_queued_never_sends_its_request`, `…_fresh_…_does_not_wait_behind_abandoned_ones`, `…_aborted_during_the_slot_hand_over_…` |
+      | M7 | killed | `…_aborted_during_the_slot_hand_over_never_sends_its_request` (aislado con `-t`) |
 - [ ] 3.3 Verify, `task ci:validate`, archive. Commits convencionales en español, sin atribución de IA.
       Push/PR/merge son del usuario.
 
