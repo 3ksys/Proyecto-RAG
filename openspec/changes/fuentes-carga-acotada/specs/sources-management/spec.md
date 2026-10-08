@@ -4,10 +4,13 @@ Base: `openspec/specs/sources-management/spec.md`. Fuente: brief del orquestador
 (carril Chico, solo frontend). Medido en signoz-dev el 2026-10-08: con "Todas las colecciones",
 `/sources` dispara un `GET /collections/{collection_id}/sources` por colección (~40-45 a la vez).
 Una de esas requests tardó 1,30 s, de los cuales tres spans `connect` sumaron 627 + 214 + 74 ms y
-los `SELECT` ~110 ms; una request que llega sola tiene `connect` ≈ 1 ms. Causa: el engine de
-SQLAlchemy del backend usa el `QueuePool` por defecto (`pool_size` 5, `max_overflow` 10, y las
-conexiones de overflow se cierran al devolverse), así que la ráfaga fuerza conexiones TLS nuevas a
-RDS cada vez. Además, mientras alguna colección está pendiente la pantalla muestra
+los `SELECT` ~110 ms; una request que llega sola tiene `connect` ≈ 1 ms. Causa probable: los
+engines de SQLAlchemy del backend (son 2) usan el `QueuePool` por defecto (`pool_size` 5,
+`max_overflow` 10, y las conexiones de overflow se cierran al devolverse), así que una ráfaga de
+~40 requests abre conexiones TLS nuevas a RDS. Acotar el frontend **reduce** esa ráfaga; no
+garantiza que no se abra ninguna conexión de overflow (cada request puede pedir ~3 conexiones, y el
+tope es por pestaña del navegador, compartido con el resto de los usuarios del backend). El efecto
+real se mide después del deploy (tarea 4.1). Además, mientras alguna colección está pendiente la pantalla muestra
 "Cargando las fuentes de <nombre de cada colección pendiente>…", un párrafo largo que el usuario
 pidió **quitar** explícitamente.
 
@@ -169,15 +172,24 @@ quitar el aviso de carga.
 ### Requirement: pedidos-de-fuentes-por-coleccion-con-concurrencia-acotada
 
 Los `GET /collections/{collection_id}/sources` que emite el frontend MUST tener **como máximo 4
-en vuelo a la vez**, en total y no por pantalla: el tope lo impone un semáforo de módulo que envuelve
-el fetch dentro del `queryFn` compartido (`sourcesQueryOptions` en `lib/api/useSources.ts`), así que
-lo respetan `useSources`, `useSourcesOfCollections`, un remontaje y cualquier otro consumidor de esa
-clave. El tope se nombra con una constante (`SOURCES_FETCH_CONCURRENCY = 4`), elegida **por debajo**
-del `pool_size` 5 del backend para que una ráfaga no fuerce conexiones de overflow.
+en vuelo a la vez** por pestaña del navegador, en total y no por pantalla: el tope lo impone un
+semáforo de módulo que envuelve el fetch dentro del `queryFn` compartido (`sourcesQueryOptions` en
+`lib/api/useSources.ts`), así que lo respetan `useSources`, `useSourcesOfCollections`, un remontaje
+y cualquier otro consumidor de esa clave. El tope se nombra con una constante
+(`SOURCES_FETCH_CONCURRENCY = 4`), elegida por debajo del `pool_size` 5 del backend para **reducir**
+la ráfaga contra el pool. No garantiza que no se abran conexiones de overflow: el backend tiene 2
+engines, una request mostró ~3 spans `connect`, y el tope es por pestaña y se comparte el pool con
+los demás usuarios. El efecto real se mide después del deploy (tarea 4.1).
 
 - Las claves `['sources', collection_id]`, el `retry` y la semántica de la unión MUST NOT cambiar.
 - Un fetch que falla MUST liberar su lugar (`finally`): un error no puede achicar el tope.
-- Un fetch encolado MUST arrancar en cuanto se libera un lugar, en orden de llegada.
+- Un fetch encolado MUST arrancar en cuanto se libera un lugar, en orden de llegada (FIFO).
+- El `queryFn` MUST pasarle al semáforo el `signal` de TanStack. Un fetch cuyo `signal` se aborta
+  mientras está **encolado** (`cancelQueries`, el refetch de una invalidación, o la query que pierde
+  su último observador) MUST salir de la cola y rechazar con el motivo del aborto, **sin** ocupar un
+  lugar ni emitir la request: una query nueva no espera detrás de las abandonadas. Una request ya en
+  vuelo no se aborta (`apiClient` no acepta `signal`: maneja su propio `AbortController`) y conserva
+  su lugar hasta resolverse.
 - El semáforo envuelve solo la request hoja (`apiClient`): ningún fetch encolado espera a otro
   fetch de la misma familia para completarse, así que no hay interbloqueo por anidamiento.
 
@@ -197,3 +209,29 @@ del `pool_size` 5 del backend para que una ráfaga no fuerce conexiones de overf
 - **THEN** las dos colecciones encoladas se piden, y terminan en `success`
 - **AND** las cuatro rechazadas quedan en `error`
 - _Verificación vitest:_ `test_a_failed_sources_fetch_releases_its_slot` (`useSources.test.ts`)
+
+#### Scenario: los pedidos encolados salen en orden de llegada
+
+- **GIVEN** diez colecciones elegidas, cuatro en vuelo y seis encoladas
+- **WHEN** se van liberando los lugares de a uno
+- **THEN** el orden de las llamadas a `apiClient` es el orden en que se encolaron
+- _Verificación vitest:_ `test_queued_sources_fetches_start_in_arrival_order` (`useSources.test.ts`)
+
+#### Scenario: un pedido cancelado mientras espera no sale nunca
+
+- **GIVEN** catorce colecciones elegidas, cuatro en vuelo y diez encoladas
+- **WHEN** se cancelan seis de las encoladas y después se van resolviendo las que salen
+- **THEN** ninguna de las seis canceladas llama a `apiClient`
+- **AND** las cuatro encoladas no canceladas salen igual, en orden de llegada, y nunca hay más de 4
+  en vuelo
+- _Verificación vitest:_ `test_a_sources_fetch_cancelled_while_queued_never_sends_its_request`
+  (`useSources.test.ts`)
+
+#### Scenario: una query nueva no espera detrás de las abandonadas
+
+- **GIVEN** diez colecciones elegidas, cuatro en vuelo y seis encoladas
+- **WHEN** el usuario pasa a una sola colección distinta (las diez pierden sus observadores) y se
+  libera un lugar
+- **THEN** el siguiente pedido que sale es el de la colección nueva, no uno de los abandonados
+- _Verificación vitest:_ `test_a_fresh_sources_fetch_does_not_wait_behind_abandoned_ones`
+  (`useSources.test.ts`)

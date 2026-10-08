@@ -30,10 +30,13 @@ import type { SourceSummary, ListSourcesResponse } from "@/types/api";
 
 /**
  * At most this many `GET /collections/{id}/sources` in flight at once, across every
- * query of the `['sources', id]` family (fuentes-carga-acotada). Below the backend's
- * SQLAlchemy `pool_size` 5: a burst of ~40 requests ("Todas las colecciones") used to
- * open overflow connections, each paying a new TLS handshake to RDS (measured in
- * signoz-dev: `connect` 627 ms in a burst against ≈1 ms alone).
+ * query of the `['sources', id]` family (fuentes-carga-acotada). It REDUCES the burst
+ * against the backend's SQLAlchemy pool; it does not guarantee that no overflow
+ * connection opens: the backend has 2 engines, one request showed ~3 `connect` spans,
+ * and the cap is per browser tab, shared with every other user of the backend. A burst
+ * of ~40 requests ("Todas las colecciones") was measured in signoz-dev opening fresh TLS
+ * connections to RDS (`connect` 627 ms in a burst against ≈1 ms alone); the real effect
+ * of this cap is measured after deploy (tasks 4.1), not asserted here.
  * Spec: sources-management §pedidos-de-fuentes-por-coleccion-con-concurrencia-acotada
  */
 export const SOURCES_FETCH_CONCURRENCY = 4;
