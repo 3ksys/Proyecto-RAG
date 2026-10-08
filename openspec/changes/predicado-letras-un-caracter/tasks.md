@@ -82,6 +82,26 @@ Chain strategy: none
 - [x] 2.3 `git diff --stat dev..HEAD -- apps/frontend` vacío; `git diff --stat` proporcional; `task ci:validate`.
       **Resultado**: frontend 0 líneas de diff; `task ci:validate` rc 0 (citas: `OK: ninguna cita nueva sin resolver`).
 
+## Clúster 2b — Corrección  *(una transacción; ledger en `reviews/ledger.md`)*
+
+- [x] 2b.1 RELIABILITY-001 (CRITICAL) y RELIABILITY-003: el predicado pasa a ser la **unión** de la regla
+      alfabética anterior, entera, y la regla de un carácter. RED (2 failed / 20 passed, por aserción):
+      `test_rejoin_keeps_rejoining_five_letter_labels_of_the_alphabetic_ratio_rule`
+      (`'F e c h a :' == 'Fecha:'`) y `test_rejoin_token_floor_is_strict_for_lines_with_five_letters`
+      (`'a b c d e :' == 'abcde:'`). `test_rejoin_thresholds_are_strict` se parte en ese test de piso de
+      tokens y `test_rejoin_ratio_threshold_is_strict`. GREEN: 22 passed; con `test_text_parsers.py` y
+      `test_parsers_do_not_sanitize_nul_themselves.py`, 91 passed. Convergencia: la cabecera de fecha
+      re-unida sigue sin corrida (`test_rejoined_date_header_no_longer_has_a_letter_spaced_run` verde).
+      *Commit*: `fix(parsers): unir la regla alfabetica previa al predicado de un caracter` (`029e2574`).
+- [x] 2b.2 RELIABILITY-002: delta y canónico de `text-parsers` (bloque `pdf-parser` idéntico) y runbook
+      documentan el costo aceptado de la regla de un carácter (claves `1 A 2 B …`, fórmulas espaciadas,
+      enumeraciones con más de 5 letras se fusionan) y que la regla anterior se conserva entera; se quita
+      "qué pierde el usuario: nada". `task ci:validate` rc 0.
+      *Commit*: `docs(parsers): predicado como union de reglas y costo aceptado de la regla de un caracter` (`62b61156`).
+- [x] 2b.3 Gates: ruff 0, `482 files already formatted`, mypy `no issues found in 213 source files`,
+      lint-imports `3 kept, 0 broken`. Suite completa e integración: NO corridas en esta transacción (las
+      corre el orquestador).
+
 ## Clúster 3 — Review, mutación, verify, archive  *(orquestador; contra el código que se embarca)*
 
 - [ ] 3.1 Review: 1 lente `review-reliability`. Si hay corrección, un validador acotado del fix-delta.
@@ -91,7 +111,17 @@ Chain strategy: none
         `test_rejoin_counts_digits_and_punctuation_as_single_characters` y
         `test_rejoined_date_header_no_longer_has_a_letter_spaced_run` (la fecha no se re-une).
       - M3: piso de letras `> 5` → `>= 5` → MUST morir `test_rejoin_requires_more_than_five_single_letters`.
-      - M4: proporción `> 0,7` → `>= 0,7` → MUST morir `test_rejoin_thresholds_are_strict`.
+      - M4: proporción `> 0,7` → `>= 0,7` (constante compartida por las dos reglas) → MUST morir
+        `test_rejoin_ratio_threshold_is_strict` (renombrado desde `test_rejoin_thresholds_are_strict` en 2b).
+      - M5: quitar la regla alfabética del `or` → MUST morir
+        `test_rejoin_keeps_rejoining_five_letter_labels_of_the_alphabetic_ratio_rule` (`F e c h a :` sin re-unir)
+        y `test_rejoin_token_floor_is_strict_for_lines_with_five_letters`.
+      - M6: quitar la regla de un carácter del `or` → MUST morir `test_rejoin_counts_digits_and_punctuation_as_single_characters`
+        y `test_rejoined_date_header_no_longer_has_a_letter_spaced_run` (la cabecera de fecha sin re-unir).
+      - M7: piso de tokens `> 5` → `>= 5` → MUST morir `test_rejoin_token_floor_is_strict_for_lines_with_five_letters`
+        (`a b c d e` re-unida por la regla alfabética).
+      - Nota: M1 y M3 siguen apuntando al piso de letras de la regla de un carácter; con la unión, la fila de
+        dígitos de M1 sigue sin re-unirse por la regla alfabética (0 letras), así que M1 muere igual.
 - [ ] 3.3 Verify, `task ci:validate`, archive. Commits convencionales en español, sin atribución de IA.
       Push/PR/merge son del usuario.
 
