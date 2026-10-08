@@ -403,4 +403,94 @@ describe("sources fetches — bounded concurrency", () => {
       collections.map((collection) => `/collections/${collection.id}/sources`)
     );
   });
+
+  // A query cancelled while it waits for a slot (TanStack aborts its `signal`: cancelQueries,
+  // an invalidation's refetch, or losing its last observer) leaves the queue: it never sends
+  // its request and never takes a slot (RELIABILITY-002).
+
+  it("test_a_sources_fetch_cancelled_while_queued_never_sends_its_request", async () => {
+    const { apiClient } = await import("@/lib/api/client");
+    const release: Array<() => void> = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    vi.mocked(apiClient).mockImplementation(
+      (_path: string) =>
+        new Promise((resolve) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          release.push(() => {
+            inFlight -= 1;
+            resolve({ sources: [] });
+          });
+        })
+    );
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children);
+    const { useSourcesOfCollections } = await import("@/lib/api/useSources");
+    renderHook(() => useSourcesOfCollections(collectionsOf(14)), { wrapper });
+
+    // Four in flight (c0..c3), ten queued (c4..c13). Cancel six of the queued ones,
+    // interleaved with the four that stay.
+    await waitFor(() => expect(apiClient).toHaveBeenCalledTimes(4));
+    const cancelled = ["c4", "c6", "c8", "c10", "c11", "c13"];
+    await Promise.all(
+      cancelled.map((id) => queryClient.cancelQueries({ queryKey: ["sources", id] }))
+    );
+    await settle();
+
+    // Answer whatever goes out, one at a time, until nothing is left in flight.
+    while (release.length > 0) {
+      release.shift()!();
+      await settle();
+    }
+
+    const requested = vi.mocked(apiClient).mock.calls.map(([path]) => path);
+    for (const id of cancelled) {
+      expect(requested).not.toContain(`/collections/${id}/sources`);
+    }
+    // The four queued ones that were NOT cancelled still start, in arrival order.
+    expect(requested).toEqual(
+      ["c0", "c1", "c2", "c3", "c5", "c7", "c9", "c12"].map((id) => `/collections/${id}/sources`)
+    );
+    expect(maxInFlight).toBe(4);
+  });
+
+  it("test_a_fresh_sources_fetch_does_not_wait_behind_abandoned_ones", async () => {
+    const { apiClient } = await import("@/lib/api/client");
+    const release: Array<() => void> = [];
+    vi.mocked(apiClient).mockImplementation(
+      (_path: string) =>
+        new Promise((resolve) => {
+          release.push(() => resolve({ sources: [] }));
+        })
+    );
+
+    const { useSourcesOfCollections } = await import("@/lib/api/useSources");
+    const { result, rerender } = renderHook(
+      ({ collections }: { collections: Array<{ id: string; name: string }> }) =>
+        useSourcesOfCollections(collections),
+      { initialProps: { collections: collectionsOf(10) }, wrapper: makeRetrylessWrapper() }
+    );
+    await waitFor(() => expect(apiClient).toHaveBeenCalledTimes(4));
+
+    // "Todas las colecciones" → one collection: the ten queries lose their observers, so
+    // TanStack aborts them. The four in flight keep their slots until they answer.
+    rerender({ collections: [{ id: "fresh", name: "Nueva" }] });
+    await settle();
+    expect(apiClient).toHaveBeenCalledTimes(4);
+
+    // The first slot that frees goes to the fresh query, not to an abandoned c4..c9.
+    release.shift()!();
+    await waitFor(() => expect(apiClient).toHaveBeenCalledTimes(5));
+    expect(vi.mocked(apiClient).mock.calls[4][0]).toBe("/collections/fresh/sources");
+
+    while (release.length > 0) {
+      release.shift()!();
+      await settle();
+    }
+    await waitFor(() => expect(result.current[0].status).toBe("success"));
+    expect(apiClient).toHaveBeenCalledTimes(5);
+  });
 });

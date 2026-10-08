@@ -45,15 +45,40 @@ const sourcesFetchQueue: Array<() => void> = [];
  * Runs `fetchFn` once a slot is free (FIFO). The slot is released in `finally`, so a
  * failed fetch never shrinks the cap. It wraps only the LEAF request: nothing queued
  * here waits on another sources fetch, so it cannot deadlock.
+ *
+ * `signal` is TanStack's query signal. A waiter whose signal aborts while it is still
+ * queued (cancelQueries, an invalidation's refetch, the query losing its last observer)
+ * LEAVES the queue and rejects with the abort reason: it never takes a slot and never
+ * sends its request, so a fresh query does not wait behind abandoned ones. A request
+ * already in flight is not aborted (`apiClient` owns its own AbortController and does
+ * not accept a signal); it keeps its slot until it settles.
  */
-async function withSourcesFetchSlot<T>(fetchFn: () => Promise<T>): Promise<T> {
+async function withSourcesFetchSlot<T>(
+  fetchFn: () => Promise<T>,
+  signal?: AbortSignal
+): Promise<T> {
+  if (signal?.aborted) throw signal.reason;
   if (sourcesFetchesInFlight >= SOURCES_FETCH_CONCURRENCY) {
     // The releaser hands its slot over directly, so the count never drops and re-rises.
-    await new Promise<void>((resolve) => sourcesFetchQueue.push(resolve));
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        const index = sourcesFetchQueue.indexOf(grant);
+        if (index !== -1) sourcesFetchQueue.splice(index, 1);
+        reject(signal?.reason);
+      };
+      const grant = () => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      sourcesFetchQueue.push(grant);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
   } else {
     sourcesFetchesInFlight += 1;
   }
   try {
+    // Aborted between the hand-off and now: give the slot back without sending.
+    if (signal?.aborted) throw signal.reason;
     return await fetchFn();
   } finally {
     const next = sourcesFetchQueue.shift();
@@ -66,9 +91,10 @@ async function withSourcesFetchSlot<T>(fetchFn: () => Promise<T>): Promise<T> {
 function sourcesQueryOptions(collectionId: string | null | undefined) {
   return {
     queryKey: ["sources", collectionId] as const,
-    queryFn: async () => {
-      const response = await withSourcesFetchSlot(() =>
-        apiClient<ListSourcesResponse>(`/collections/${collectionId}/sources`)
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
+      const response = await withSourcesFetchSlot(
+        () => apiClient<ListSourcesResponse>(`/collections/${collectionId}/sources`),
+        signal
       );
       return response.sources;
     },
