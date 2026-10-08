@@ -51,6 +51,8 @@
 > **Caida declarada, no silenciosa**: `alta-de-fuente-gateada-por-permiso-nombrado` pasa de 4 a 3 escenarios. El que cae es el E2E feliz *"analyst autenticado puede completar el formulario y ver el estado queued"*, cuyo verificador citado (`test_analyst_creates_source_and_sees_queued_status`) **no existe en el repositorio** — era una cita colgada, no un contrato vivo. La propiedad de creacion sigue cubierta por unit (`useCreateSource.test.ts`, `CreateSourceForm.test.tsx`). Se deja registrado para que la proxima lectura no lo cuente como perdida silenciosa.
 > Delta de origen: `openspec/changes/archive/2026-09-07-areas-niveles-proyectos-mvp1/specs/sources-management/spec.md`. Evidencia completa,
 > alcance del review y trabajo abierto en `sdd/areas-niveles-proyectos-mvp1/archive-report` (Engram).
+> **Modificado por `fuentes-carga-acotada`** (carril Chico, solo frontend, archivado el 2026-10-08). **Modificó 2**: `union-de-fuentes-por-coleccion-con-fallo-parcial-visible`, `orden-y-filtro-son-cliente-sobre-el-dataset-completo` (aplicados a esta spec antes del archivado, en `a1f3106c`, porque el chequeo de citas fallaba por el test renombrado; el archivado no los reaplica: verify confirmó que el canónico es idéntico al delta salvo el `---` final). **Agregó 1**: `pedidos-de-fuentes-por-coleccion-con-concurrencia-acotada` (con sus MUSTs de FIFO y cancelación). Al archivar se quitó la marca "a crear" de 4 verificadores que ya existen en `apps/frontend`.
+> Delta de origen: `openspec/changes/archive/2026-10-08-fuentes-carga-acotada/specs/sources-management/spec.md`. Evidencia, review y trabajo abierto (verificación manual post-deploy en SigNoz y en pantalla) en `sdd/fuentes-carga-acotada/archive-report` (Engram).
 
 ---
 
@@ -588,7 +590,7 @@ una mejora opcional.)
 - **GIVEN** el tipo `SyncStatus`
 - **WHEN** se intenta asignarle un literal que no pertenece al conjunto publicado por el backend
 - **THEN** TypeScript rechaza la asignación
-- _Verificación vitest:_ `test_sync_status_type_rejects_a_value_outside_the_closed_set` — **a crear**
+- _Verificación vitest:_ `test_sync_status_type_rejects_a_value_outside_the_closed_set`
 
 ---
 
@@ -657,7 +659,7 @@ requirement.
 - **WHEN** se renderiza la página de sources, y por separado el formulario de alta por conector
 - **THEN** el botón "+ Nueva fuente" está presente en la página, y el form con su submit está
   presente en el componente
-- _Verificación vitest:_ `test_sources_page_shows_nueva_fuente_to_the_admin_subject` — **a crear**
+- _Verificación vitest:_ `test_sources_page_shows_nueva_fuente_to_the_admin_subject`
   (`sources-page.test.tsx`; es el caso que hoy deja el botón fuera del DOM)
 - _Y verificación vitest:_ `test_source_form_present_with_permission` (`CreateSourceForm.test.tsx`) —
   **EXISTENTE, cambia de conducta**: MUST renderizar como sujeto Admin **sin** la clave
@@ -1528,7 +1530,7 @@ fuentes y subirlas. Sigue consultando en el chat según su alcance.
 - **WHEN** navega directo a `/sources`
 - **THEN** ve el mensaje de acceso denegado, sin tabla, sin selector y sin "Nueva fuente"
 - **AND** no se emite ninguna petición al listado de fuentes ni a `/formats`
-- _Verificación vitest:_ `test_sources_page_denies_a_member_without_requesting_the_sources_surface` — **a crear**
+- _Verificación vitest:_ `test_sources_page_denies_a_member_without_requesting_the_sources_surface`
   (con los 5 permisos: un gate por `gestionar_fuentes_propias` pasaría sin ellos)
 
 #### Scenario: mientras la identidad no resolvió, la página no pide fuentes
@@ -1536,7 +1538,7 @@ fuentes y subirlas. Sigue consultando en el chat según su alcance.
 - **GIVEN** la página montada con la identidad todavía sin resolver
 - **WHEN** se renderiza
 - **THEN** no se emite ninguna petición a la superficie de fuentes
-- _Verificación vitest:_ `test_sources_page_requests_nothing_before_the_subject_resolves` — **a crear**
+- _Verificación vitest:_ `test_sources_page_requests_nothing_before_the_subject_resolves`
 
 #### Scenario: el Admin ve todas las colecciones de su conjunto, vinculadas o no
 
@@ -2002,3 +2004,78 @@ de una sola tabla, no un id por colección.
 - **THEN** la mutación recibe el `collection_id` de la segunda y el `source_id` de esa fila
 - _Verificación vitest:_ `test_sources_panel_deletes_with_the_rows_own_collection`
   (`SourcesPanel.test.tsx`)
+
+### Requirement: pedidos-de-fuentes-por-coleccion-con-concurrencia-acotada
+
+Los `GET /collections/{collection_id}/sources` que emite el frontend MUST tener **como máximo 4
+en vuelo a la vez** por pestaña del navegador, en total y no por pantalla: el tope lo impone un
+semáforo de módulo que envuelve el fetch dentro del `queryFn` compartido (`sourcesQueryOptions` en
+`lib/api/useSources.ts`), así que lo respetan `useSources`, `useSourcesOfCollections`, un remontaje
+y cualquier otro consumidor de esa clave. El tope se nombra con una constante
+(`SOURCES_FETCH_CONCURRENCY = 4`), elegida por debajo del `pool_size` 5 del backend para **reducir**
+la ráfaga contra el pool. No garantiza que no se abran conexiones de overflow: el backend tiene 2
+engines, una request mostró ~3 spans `connect`, y el tope es por pestaña y se comparte el pool con
+los demás usuarios. El efecto real se mide después del deploy (tarea 4.1).
+
+- Las claves `['sources', collection_id]`, el `retry` y la semántica de la unión MUST NOT cambiar.
+- Un fetch que falla MUST liberar su lugar (`finally`): un error no puede achicar el tope.
+- Un fetch encolado MUST arrancar en cuanto se libera un lugar, en orden de llegada (FIFO).
+- El `queryFn` MUST pasarle al semáforo el `signal` de TanStack. Un fetch cuyo `signal` se aborta
+  mientras está **encolado** (`cancelQueries`, el refetch de una invalidación, o la query que pierde
+  su último observador) MUST salir de la cola y rechazar con el motivo del aborto, **sin** ocupar un
+  lugar ni emitir la request: una query nueva no espera detrás de las abandonadas. Una request ya en
+  vuelo no se aborta (`apiClient` no acepta `signal`: maneja su propio `AbortController`) y conserva
+  su lugar hasta resolverse.
+- El semáforo envuelve solo la request hoja (`apiClient`): ningún fetch encolado espera a otro
+  fetch de la misma familia para completarse, así que no hay interbloqueo por anidamiento.
+
+#### Scenario: con diez colecciones, nunca hay más de cuatro pedidos en vuelo
+
+- **GIVEN** diez colecciones elegidas y un `apiClient` cuyas respuestas se resuelven a mano
+- **WHEN** se monta `useSourcesOfCollections` y se van resolviendo las respuestas de a una
+- **THEN** en ningún momento hay más de 4 llamadas sin resolver
+- **AND** las diez terminan en `success` y la unión trae las filas de las diez
+- _Verificación vitest:_ `test_sources_fetches_never_exceed_four_in_flight_and_all_resolve`
+  (`useSources.test.ts`)
+
+#### Scenario: un pedido que falla libera su lugar
+
+- **GIVEN** seis colecciones elegidas y las primeras cuatro respuestas **rechazadas**
+- **WHEN** se rechazan esas cuatro
+- **THEN** las dos colecciones encoladas se piden, y terminan en `success`
+- **AND** las cuatro rechazadas quedan en `error`
+- _Verificación vitest:_ `test_a_failed_sources_fetch_releases_its_slot` (`useSources.test.ts`)
+
+#### Scenario: los pedidos encolados salen en orden de llegada
+
+- **GIVEN** diez colecciones elegidas, cuatro en vuelo y seis encoladas
+- **WHEN** se van liberando los lugares de a uno
+- **THEN** el orden de las llamadas a `apiClient` es el orden en que se encolaron
+- _Verificación vitest:_ `test_queued_sources_fetches_start_in_arrival_order` (`useSources.test.ts`)
+
+#### Scenario: un pedido cancelado mientras espera no sale nunca
+
+- **GIVEN** catorce colecciones elegidas, cuatro en vuelo y diez encoladas
+- **WHEN** se cancelan seis de las encoladas y después se van resolviendo las que salen
+- **THEN** ninguna de las seis canceladas llama a `apiClient`
+- **AND** las cuatro encoladas no canceladas salen igual, en orden de llegada, y nunca hay más de 4
+  en vuelo
+- _Verificación vitest:_ `test_a_sources_fetch_cancelled_while_queued_never_sends_its_request`
+  (`useSources.test.ts`)
+- _Verificación vitest (ventana del traspaso del lugar: el `signal` se aborta después de que el
+  semáforo le cedió el lugar y antes de emitir la request):_
+  `test_a_sources_fetch_aborted_during_the_slot_hand_over_never_sends_its_request`
+  (`useSources.test.ts`; agregado al archivar, verify S1). **Acoplamiento declarado:** ese test
+  engancha la ventana espiando `AbortSignal.prototype.removeEventListener`, así que depende de que
+  `grant` desenganche el listener de `abort` sincrónicamente antes de `resolve()` y de que
+  `cancelQueries` aborte sincrónicamente. Si se refactoriza `grant`, el test se reescribe **en el
+  mismo commit**; sus dos aserciones centinela hacen que falle en rojo, no que pase en vacío.
+
+#### Scenario: una query nueva no espera detrás de las abandonadas
+
+- **GIVEN** diez colecciones elegidas, cuatro en vuelo y seis encoladas
+- **WHEN** el usuario pasa a una sola colección distinta (las diez pierden sus observadores) y se
+  libera un lugar
+- **THEN** el siguiente pedido que sale es el de la colección nueva, no uno de los abandonados
+- _Verificación vitest:_ `test_a_fresh_sources_fetch_does_not_wait_behind_abandoned_ones`
+  (`useSources.test.ts`)

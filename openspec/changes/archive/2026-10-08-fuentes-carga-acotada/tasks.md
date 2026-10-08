@@ -128,8 +128,10 @@ orquestador (RELIABILITY-002 es una regresión visible).
       | M6 | equivalente | sin `onAbort`, el abortado recibe el lugar, el re-chequeo tira antes de enviar y el `finally` pasa el lugar en el mismo tick: no sale ninguna request y nadie espera de forma observable |
       | M6b (M6 + sin re-chequeo) | killed | `…_cancelled_while_queued_never_sends_its_request`, `…_fresh_…_does_not_wait_behind_abandoned_ones`, `…_aborted_during_the_slot_hand_over_…` |
       | M7 | killed | `…_aborted_during_the_slot_hand_over_never_sends_its_request` (aislado con `-t`) |
-- [ ] 3.3 Verify, `task ci:validate`, archive. Commits convencionales en español, sin atribución de IA.
+- [x] 3.3 Verify, `task ci:validate`, archive. Commits convencionales en español, sin atribución de IA.
       Push/PR/merge son del usuario.
+      **Resultado**: verify `pass-with-pending` (`e0055a88`); archivado el 2026-10-08 (ADDED mergeado al
+      canónico, MODIFIED ya aplicados en `a1f3106c`). 4.1-4.2 quedan abiertas: requieren deploy.
 
 ## Clúster 4 — Verificación manual post-deploy (dev)
 
