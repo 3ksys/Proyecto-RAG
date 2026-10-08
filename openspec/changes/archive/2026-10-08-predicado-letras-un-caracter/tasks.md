@@ -71,7 +71,7 @@ Chain strategy: none
       `uv run mypy src`, `uv run lint-imports`.
       **Resultado**: ruff 0, `482 files already formatted`, mypy `no issues found in 213 source files`,
       lint-imports `3 kept, 0 broken`.
-- [ ] 2.2 **Suite backend UNA vez**, `--no-cov`, `KB_REQUIRE_INTEGRATION=1`, por lista ordenada de archivos en
+- [x] 2.2 **Suite backend UNA vez**, `--no-cov`, `KB_REQUIRE_INTEGRATION=1`, por lista ordenada de archivos en
       chunks < 10 min, secuencial; los tres archivos de techo en su propio chunk en background, sin filtro de marker.
       **Resultado parcial — integración BLOQUEADA**: Docker abajo al lanzar y en 4 chequeos posteriores
       (`docker version`: no existe `dockerDesktopLinuxEngine`). Corrido solo `tests/unit` (161 archivos):
@@ -79,6 +79,9 @@ Chain strategy: none
       techos (`test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py`, `test_json_time_ceiling.py`, sin
       filtro de marker) **16 passed**, rc 0, 845 s. Total unit 2424 passed, 0 skipped. **Pendiente**: los 68
       archivos fuera de `tests/unit` con Docker arriba (los re-corre el orquestador). No se tilda.
+      **Cerrada en verify** (`verify-report.md` §4, commit `995b8fae`): Docker arriba, `KB_REQUIRE_INTEGRATION=1`,
+      229 archivos en chunks secuenciales, **3430 passed, 1 skipped** (skip estático por diseño), techos
+      **16 passed** sin filtro de marker, rc 0 en cada chunk. Tildada en archive.
 - [x] 2.3 `git diff --stat dev..HEAD -- apps/frontend` vacío; `git diff --stat` proporcional; `task ci:validate`.
       **Resultado**: frontend 0 líneas de diff; `task ci:validate` rc 0 (citas: `OK: ninguna cita nueva sin resolver`).
 
@@ -125,12 +128,14 @@ Chain strategy: none
         (`a b c d e` re-unida por la regla alfabética).
       - Nota: M1 y M3 siguen apuntando al piso de letras de la regla de un carácter; con la unión, la fila de
         dígitos de M1 sigue sin re-unirse por la regla alfabética (0 letras), así que M1 muere igual.
-- [ ] 3.3 Verify, `task ci:validate`, archive. Commits convencionales en español, sin atribución de IA.
+- [x] 3.3 Verify, `task ci:validate`, archive. Commits convencionales en español, sin atribución de IA.
       Push/PR/merge son del usuario.
 
-## Clúster 4 — Paso manual post-deploy (dev)
+## Clúster 4 — Paso manual post-deploy (dev)  *(ABIERTO al archivar: paso manual del usuario)*
 
 - [ ] 4.1 Con la imagen nueva desplegada en el worker **y** en el lugar donde corre el módulo, re-correr el mismo
       comando de reingesta del runbook. Los 14 archivos ahora cambian con el parser nuevo, así que:
       dry-run → esperado **14 `FLAGGED`**; `--apply` → esperado **14 `OK`**, exit 0. Un tercer dry-run → 0 candidatas
       de esas 14.
+      Si el dry-run marca **más de 14**, inspeccionar las extra con el diagnóstico enmascarado del runbook
+      **antes** de `--apply`.

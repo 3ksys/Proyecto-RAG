@@ -35,7 +35,8 @@
 > Sin marcas "a crear": los 10 verificadores del bloque existen.
 >
 > **Modificado por `predicado-letras-un-caracter`** (carril Chico, 2026-10-08; MODIFIED aplicado al canónico durante el apply porque el test renombrado dejaba una cita colgada). **Modifico 1**: `pdf-parser` (reemplazo del bloque entero: el predicado pasa a ser la unión de la regla alfabética anterior, entera, y una regla nueva de tokens de **un carácter** —letra, dígito o puntuación— con piso de más de 5 tokens de una letra; cierra `SCOPED-001` de `extraccion-pdf-letras-separadas`). 0 ADDED, 0 REMOVED, 0 RENAMED.
-> Delta de origen: `openspec/changes/predicado-letras-un-caracter/specs/text-parsers/spec.md`.
+> Delta de origen: `openspec/changes/archive/2026-10-08-predicado-letras-un-caracter/specs/text-parsers/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-08-predicado-letras-un-caracter/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/predicado-letras-un-caracter/archive-report` (Engram).
 
 ---
 
