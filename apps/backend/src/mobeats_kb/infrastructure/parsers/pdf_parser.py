@@ -34,10 +34,15 @@ import pypdf
 
 from mobeats_kb.infrastructure.parsers.base import ParseError, Parser
 
-# A line is letter-spaced when it has MORE than this many tokens ...
+# A line is letter-spaced when it has MORE than this many tokens AND either rule
+# holds; each rule compares a share of ALL its tokens against this ratio:
+#   alphabetic rule: single-letter tokens > ratio;
+#   character rule:  single-character tokens > ratio AND MORE than the minimum
+#                    letters below are single letters (keeps a row of digits or
+#                    punctuation, which is single-character too, from being rejoined).
 LETTER_SPACED_MIN_TOKENS_EXCLUSIVE = 5
-# ... AND single-letter tokens are MORE than this share of ALL its tokens.
 LETTER_SPACED_RATIO_EXCLUSIVE = 0.7
+LETTER_SPACED_MIN_LETTERS_EXCLUSIVE = 5
 
 _WORD_GAP = re.compile(r" {2,}")
 
@@ -45,16 +50,27 @@ _WORD_GAP = re.compile(r" {2,}")
 def is_letter_spaced_line(line: str) -> bool:
     """Single definition of "letter-spaced line" (also used by the reingest ops).
 
-    A token is a non-empty segment of the line split on U+0020. A single-letter
-    token is a 1-character token that is Unicode-alphabetic (``ó`` counts;
-    ``9``, ``%``, ``-`` do not). Digits and punctuation count in the
-    denominator, never in the numerator. Both thresholds are strict.
+    A token is a non-empty segment of the line split on U+0020. A single-character
+    token is any 1-character token: letter, digit or punctuation, because a
+    letter-spaced template spaces ``Fecha: Agosto 2026`` glyph by glyph too. A
+    single-letter token is a single-character token that is Unicode-alphabetic
+    (``ó`` counts; ``9``, ``%``, ``-`` do not). All three thresholds are strict.
+
+    The predicate is the UNION of the alphabetic rule (the original one, kept
+    whole so no line it rejoined is lost: ``F e c h a :`` has only 5 letters)
+    and the character rule (rejoins letter-spaced lines with digits).
     """
     tokens = [token for token in line.split(" ") if token]
     if len(tokens) <= LETTER_SPACED_MIN_TOKENS_EXCLUSIVE:
         return False
-    single_letters = sum(1 for token in tokens if len(token) == 1 and token.isalpha())
-    return single_letters / len(tokens) > LETTER_SPACED_RATIO_EXCLUSIVE
+    single_characters = [token for token in tokens if len(token) == 1]
+    single_letters = sum(1 for token in single_characters if token.isalpha())
+    alphabetic_rule = single_letters / len(tokens) > LETTER_SPACED_RATIO_EXCLUSIVE
+    character_rule = (
+        len(single_characters) / len(tokens) > LETTER_SPACED_RATIO_EXCLUSIVE
+        and single_letters > LETTER_SPACED_MIN_LETTERS_EXCLUSIVE
+    )
+    return alphabetic_rule or character_rule
 
 
 def _rejoin_line(line: str) -> str:

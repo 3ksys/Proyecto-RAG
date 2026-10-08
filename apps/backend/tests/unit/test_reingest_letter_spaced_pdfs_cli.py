@@ -92,6 +92,15 @@ def test_letter_spaced_run_is_found_in_a_minority_of_a_long_chunk() -> None:
     assert _reingest().has_letter_spaced_run(chunk) is True
 
 
+def test_rejoined_date_header_no_longer_has_a_letter_spaced_run() -> None:
+    """SCOPED-001 convergence: the parser output must stop matching the run predicate."""
+    date_header = "F e c h a :  A g o s t o  2 0 2 6"
+    has_run = _reingest().has_letter_spaced_run
+
+    assert has_run(date_header) is True, "precondition: the raw header is a candidate"
+    assert has_run(pdf_parser.rejoin_letter_spaced_lines(date_header)) is False
+
+
 def test_letter_spaced_run_breaks_on_digits_and_counts_accented_letters() -> None:
     has_run = _reingest().has_letter_spaced_run
 
