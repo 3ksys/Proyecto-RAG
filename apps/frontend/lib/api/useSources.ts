@@ -17,6 +17,10 @@
  * touched. No hook-level `onSuccess`: results only land in the cache, so a query that
  * resolves after `/sources` unmounted runs nothing.
  * Spec: sources-management §union-de-fuentes-por-coleccion-con-fallo-parcial-visible
+ *
+ * Every fetch of that family goes through ONE module-level slot limiter
+ * (`SOURCES_FETCH_CONCURRENCY`), so the cap holds across both hooks, remounts and any
+ * other consumer of `sourcesQueryOptions`. Keys, retry and union are unchanged.
  */
 
 import { useQueries, useQuery } from "@tanstack/react-query";
@@ -24,13 +28,47 @@ import { apiClient } from "@/lib/api/client";
 import type { CollectionRef, CollectionSourcesResult } from "@/lib/collectionSources";
 import type { SourceSummary, ListSourcesResponse } from "@/types/api";
 
+/**
+ * At most this many `GET /collections/{id}/sources` in flight at once, across every
+ * query of the `['sources', id]` family (fuentes-carga-acotada). Below the backend's
+ * SQLAlchemy `pool_size` 5: a burst of ~40 requests ("Todas las colecciones") used to
+ * open overflow connections, each paying a new TLS handshake to RDS (measured in
+ * signoz-dev: `connect` 627 ms in a burst against ≈1 ms alone).
+ * Spec: sources-management §pedidos-de-fuentes-por-coleccion-con-concurrencia-acotada
+ */
+export const SOURCES_FETCH_CONCURRENCY = 4;
+
+let sourcesFetchesInFlight = 0;
+const sourcesFetchQueue: Array<() => void> = [];
+
+/**
+ * Runs `fetchFn` once a slot is free (FIFO). The slot is released in `finally`, so a
+ * failed fetch never shrinks the cap. It wraps only the LEAF request: nothing queued
+ * here waits on another sources fetch, so it cannot deadlock.
+ */
+async function withSourcesFetchSlot<T>(fetchFn: () => Promise<T>): Promise<T> {
+  if (sourcesFetchesInFlight >= SOURCES_FETCH_CONCURRENCY) {
+    // The releaser hands its slot over directly, so the count never drops and re-rises.
+    await new Promise<void>((resolve) => sourcesFetchQueue.push(resolve));
+  } else {
+    sourcesFetchesInFlight += 1;
+  }
+  try {
+    return await fetchFn();
+  } finally {
+    const next = sourcesFetchQueue.shift();
+    if (next) next();
+    else sourcesFetchesInFlight -= 1;
+  }
+}
+
 /** The ONE definition of the sources query — shared by both hooks below. */
 function sourcesQueryOptions(collectionId: string | null | undefined) {
   return {
     queryKey: ["sources", collectionId] as const,
     queryFn: async () => {
-      const response = await apiClient<ListSourcesResponse>(
-        `/collections/${collectionId}/sources`
+      const response = await withSourcesFetchSlot(() =>
+        apiClient<ListSourcesResponse>(`/collections/${collectionId}/sources`)
       );
       return response.sources;
     },

@@ -259,3 +259,116 @@ describe("useSourcesOfCollections — fan-out over the shared ['sources', id] ke
     expect(apiClient).not.toHaveBeenCalled();
   });
 });
+
+// ---------------------------------------------------------------------------
+// fuentes-carga-acotada — at most 4 sources requests in flight
+// (sources-management §pedidos-de-fuentes-por-coleccion-con-concurrencia-acotada).
+// The cap is asserted with the LITERAL 4, never the exported constant: a test that
+// read the constant would keep passing if the constant itself were changed.
+// ---------------------------------------------------------------------------
+
+describe("sources fetches — bounded concurrency", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  /** Lets queued microtasks/timers run, so an over-eager dispatcher would show. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  function collectionsOf(count: number) {
+    return Array.from({ length: count }, (_, i) => ({ id: `c${i}`, name: `Colección ${i}` }));
+  }
+
+  function makeRetrylessWrapper() {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    return function Wrapper({ children }: { children: ReactNode }) {
+      return createElement(QueryClientProvider, { client: queryClient }, children);
+    };
+  }
+
+  it("test_sources_fetches_never_exceed_four_in_flight_and_all_resolve", async () => {
+    const { apiClient } = await import("@/lib/api/client");
+    const release: Array<() => void> = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    vi.mocked(apiClient).mockImplementation(
+      (path: string) =>
+        new Promise((resolve) => {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          const collectionId = path.split("/")[2];
+          release.push(() => {
+            inFlight -= 1;
+            resolve({ sources: [{ ...MOCK_SOURCES[0], id: `src-${collectionId}` }] });
+          });
+        })
+    );
+
+    const { useSourcesOfCollections } = await import("@/lib/api/useSources");
+    const { unionCollectionSources } = await import("@/lib/collectionSources");
+    const collections = collectionsOf(10);
+    const { result } = renderHook(() => useSourcesOfCollections(collections), {
+      wrapper: makeRetrylessWrapper(),
+    });
+
+    // The burst stops at 4: the other six wait for a slot.
+    await waitFor(() => expect(apiClient).toHaveBeenCalledTimes(4));
+    await settle();
+    expect(apiClient).toHaveBeenCalledTimes(4);
+
+    // Answer one at a time; each answer lets exactly one queued request start.
+    for (let answered = 0; answered < 10; answered += 1) {
+      await waitFor(() => expect(release.length).toBeGreaterThan(0));
+      release.shift()!();
+      await settle();
+    }
+
+    await waitFor(() => expect(result.current.every((r) => r.status === "success")).toBe(true));
+    expect(maxInFlight).toBe(4);
+    expect(apiClient).toHaveBeenCalledTimes(10);
+    // The union is unchanged by the queueing: every collection's row, in set order.
+    expect(unionCollectionSources(result.current).rows.map((row) => row.id)).toEqual(
+      collections.map((collection) => `src-${collection.id}`)
+    );
+  });
+
+  it("test_a_failed_sources_fetch_releases_its_slot", async () => {
+    const { apiClient } = await import("@/lib/api/client");
+    const reject: Array<() => void> = [];
+    let calls = 0;
+    vi.mocked(apiClient).mockImplementation((_path: string) => {
+      calls += 1;
+      if (calls <= 4) {
+        return new Promise((_resolve, rejectFn) => {
+          reject.push(() => rejectFn(new Error("boom")));
+        });
+      }
+      return Promise.resolve({ sources: [] });
+    });
+
+    const { useSourcesOfCollections } = await import("@/lib/api/useSources");
+    const { result } = renderHook(() => useSourcesOfCollections(collectionsOf(6)), {
+      wrapper: makeRetrylessWrapper(),
+    });
+
+    await waitFor(() => expect(apiClient).toHaveBeenCalledTimes(4));
+    await settle();
+    expect(apiClient).toHaveBeenCalledTimes(4);
+
+    // Four failures: if a failure kept its slot, the two queued would never start.
+    for (const fail of reject) fail();
+
+    await waitFor(() => expect(result.current.every((r) => r.status !== "pending")).toBe(true));
+    expect(apiClient).toHaveBeenCalledTimes(6);
+    expect(result.current.map((r) => r.status)).toEqual([
+      "error",
+      "error",
+      "error",
+      "error",
+      "success",
+      "success",
+    ]);
+  });
+});
