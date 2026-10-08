@@ -72,6 +72,7 @@ _DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document
 _LETTER_SPACED = "Informe\ny  r e a l i z o  e l  a n a l i s i s\nfin"
 _HEALTHY = "Informe\ny realizo el analisis del laboratorio\nfin"
 _REJOINED_CHUNKS = ("Informe y realizo el analisis", "fin del informe")
+_UNFIXED_CHUNKS = ("Informe y r e a l i z o e l a n a l i s i s", "fin del informe")
 
 
 def _reingest() -> ModuleType:
@@ -227,7 +228,9 @@ class _WorkerBackedQueue:
       chunks stay; ``failed`` is written in a separate txn — the real ``_mark_failed``;
     * deleted before the persistence fence (``delete_on_pickup``): the source is
       soft-deleted and the worker writes NOTHING;
-    * ``hang``: never finishes.
+    * ``hang``: never finishes;
+    * ``unfixed``: completes, but re-stores the text a worker image WITHOUT the parser
+      fix produces — chunked like ``ChunkingService`` does: single spaces, no newlines.
 
     Before each enqueue it records how many sources of the run were still picked up
     and unfinished, which is what the in-flight ceiling bounds.
@@ -240,13 +243,13 @@ class _WorkerBackedQueue:
         fail: tuple[str, ...] = (),
         hang: tuple[str, ...] = (),
         delete_on_pickup: tuple[str, ...] = (),
-        stored_texts: tuple[str, ...] = _REJOINED_CHUNKS,
+        unfixed: tuple[str, ...] = (),
     ) -> None:
         self._sm = sm
         self._fail = set(fail)
         self._hang = set(hang)
         self._delete_on_pickup = set(delete_on_pickup)
-        self._stored_texts = stored_texts
+        self._unfixed = set(unfixed)
         self.enqueued: list[tuple[str, dict[str, Any]]] = []
         self.in_flight_at_enqueue: list[int] = []
         self._picked_up: list[dict[str, Any]] = []
@@ -311,7 +314,9 @@ class _WorkerBackedQueue:
                             language="es",
                             created_at=now,
                         )
-                        for index, text in enumerate(self._stored_texts)
+                        for index, text in enumerate(
+                            _UNFIXED_CHUNKS if source_id in self._unfixed else _REJOINED_CHUNKS
+                        )
                     ],
                     version=version,
                 )
@@ -538,6 +543,27 @@ async def test_reingest_skips_excluded_source_ids(
     assert [p["source_id"] for _, p in queue.enqueued] == [good], report
     assert bad not in report
     assert code == 0, report
+
+
+async def test_reingest_apply_flags_source_still_letter_spaced_after_completing(
+    owner_sm: async_sessionmaker[AsyncSession],
+    app_sm: async_sessionmaker[AsyncSession],
+) -> None:
+    """RESILIENCE-003: a worker image without the parser fix re-stores the same text.
+
+    Chunks are stored with single spaces and no newlines (``ChunkingService``), so the
+    unfixed text arrives as one run of single letters inside an ordinary chunk.
+    """
+    org_id, col = await _seed_org(owner_sm)
+    unfixed, _ = await _seed_source(owner_sm, org_id, col, name="dna-a")
+    fixed, _ = await _seed_source(owner_sm, org_id, col, name="dna-b")
+    queue = _WorkerBackedQueue(app_sm, unfixed=(unfixed,))
+
+    code, report = await _run(org_ids=[org_id], sm=app_sm, apply=True, queue=queue)
+
+    assert "[STILL_SPACED]" in _report_line(report, unfixed), report
+    assert "[OK]" in _report_line(report, fixed), report
+    assert code != 0
 
 
 async def test_reingest_report_flags_opensearch_count_mismatch(

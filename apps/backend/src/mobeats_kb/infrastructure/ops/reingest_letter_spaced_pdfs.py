@@ -111,6 +111,18 @@ _COUNT_ACTIVE_CHUNKS = text(
     """
 )
 
+_ACTIVE_CHUNK_TEXTS = text(
+    """
+    SELECT text FROM chunks
+    WHERE org_id = :org_id AND source_id = :source_id AND deleted_at IS NULL
+    """
+)
+
+# Stored chunks have NO newlines and single spaces only (``ChunkingService`` splits on
+# whitespace and joins with one space), so a stored chunk cannot be judged line by line.
+# What survives storage is a RUN of single-letter tokens: MORE than this many in a row.
+LETTER_SPACED_RUN_EXCLUSIVE = 5
+
 _NO_ORG_MESSAGE = (
     "--org-id es obligatorio (repetible). Las orgs NO se enumeran desde la DB: la tabla "
     "orgs tiene RLS y este módulo corre con el rol de la app, así que el alcance de la "
@@ -154,6 +166,25 @@ class Outcome:
     state: str = "not_enqueued"
     pg_chunks: int | None = None
     search_docs: int | None = None
+    still_spaced: bool = False
+
+
+def has_letter_spaced_run(text_: str) -> bool:
+    """True when ``text_`` holds MORE than 5 consecutive single-letter alphabetic tokens.
+
+    Unlike the parser's per-line predicate, this does not depend on what share of the
+    text is letter-spaced, so a short letter-spaced passage inside a long, ordinary
+    chunk is still caught. Digits and punctuation break the run.
+    """
+    run = 0
+    for token in text_.split():
+        if len(token) == 1 and token.isalpha():
+            run += 1
+            if run > LETTER_SPACED_RUN_EXCLUSIVE:
+                return True
+        else:
+            run = 0
+    return False
 
 
 def chunk_is_letter_spaced(chunk_text: str) -> bool:
@@ -308,7 +339,11 @@ async def verify_counts(
     *,
     index_name: str = DEFAULT_INDEX,
 ) -> None:
-    """Fill pgvector vs OpenSearch counts for every source that completed."""
+    """Per completed source: pgvector vs OpenSearch counts, and whether it is still spaced.
+
+    A worker image without the parser fix re-stores the same letter-spaced text and
+    completes normally; only reading the new chunks back tells the two apart.
+    """
     finished = [o for o in outcomes if o.state == "completed"]
     if not finished:
         return
@@ -318,13 +353,10 @@ async def verify_counts(
         async with sessionmaker() as session, session.begin():
             conn = await session.connection()
             await conn.execute(_SET_GUC, {"org_id": source.org_id})
-            outcome.pg_chunks = int(
-                (
-                    await conn.execute(
-                        _COUNT_ACTIVE_CHUNKS, {"org_id": source.org_id, "source_id": source.id}
-                    )
-                ).scalar_one()
-            )
+            scope = {"org_id": source.org_id, "source_id": source.id}
+            outcome.pg_chunks = int((await conn.execute(_COUNT_ACTIVE_CHUNKS, scope)).scalar_one())
+            chunk_texts = (await conn.execute(_ACTIVE_CHUNK_TEXTS, scope)).scalars()
+            outcome.still_spaced = any(has_letter_spaced_run(t) for t in chunk_texts)
         outcome.search_docs = await search.count(
             index_name, {"org_id": source.org_id, "source_id": source.id}
         )
@@ -346,6 +378,8 @@ _HARMLESS_FLAGS = frozenset({"OK", "BORRADA"})
 def _flag(outcome: Outcome) -> str:
     if outcome.state != "completed":
         return _STATE_FLAGS[outcome.state]
+    if outcome.still_spaced:
+        return "STILL_SPACED"
     return "OK" if outcome.pg_chunks == outcome.search_docs else "DISCREPANCIA"
 
 

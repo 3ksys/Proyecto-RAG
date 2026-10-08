@@ -35,6 +35,30 @@ def test_reingest_cli_accepts_repeated_exclude_source_id() -> None:
     assert vars(args).get("exclude_source_ids") == ["a", "b"]
 
 
+def test_letter_spaced_run_threshold_is_strict() -> None:
+    has_run = _reingest().has_letter_spaced_run
+
+    assert has_run("x y r e a l i z o") is True
+    assert has_run("dijo y r e a l z") is True, "six in a row is more than five"
+    assert has_run("dijo y r e a l") is False, "five in a row is not more than five"
+
+
+def test_letter_spaced_run_is_found_in_a_minority_of_a_long_chunk() -> None:
+    """RESILIENCE-002: a stored chunk is one line; the share of letter-spaced text is moot."""
+    ordinary = " ".join(["palabra"] * 60)
+    chunk = f"{ordinary} y r e a l i z o e l a n a l i s i s {ordinary}"
+
+    assert _reingest().has_letter_spaced_run(chunk) is True
+
+
+def test_letter_spaced_run_breaks_on_digits_and_counts_accented_letters() -> None:
+    has_run = _reingest().has_letter_spaced_run
+
+    assert has_run("a b c 1 d e f") is False
+    assert has_run("a n á l i s i s") is True
+    assert has_run("y a la casa o a e u la puerta") is False
+
+
 def test_reingest_requires_explicit_org_ids(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
