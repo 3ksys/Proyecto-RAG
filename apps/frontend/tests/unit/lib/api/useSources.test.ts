@@ -371,4 +371,36 @@ describe("sources fetches — bounded concurrency", () => {
       "success",
     ]);
   });
+
+  it("test_queued_sources_fetches_start_in_arrival_order", async () => {
+    const { apiClient } = await import("@/lib/api/client");
+    const release: Array<() => void> = [];
+    vi.mocked(apiClient).mockImplementation(
+      (_path: string) =>
+        new Promise((resolve) => {
+          release.push(() => resolve({ sources: [] }));
+        })
+    );
+
+    const { useSourcesOfCollections } = await import("@/lib/api/useSources");
+    const collections = collectionsOf(10);
+    const { result } = renderHook(() => useSourcesOfCollections(collections), {
+      wrapper: makeRetrylessWrapper(),
+    });
+
+    await waitFor(() => expect(apiClient).toHaveBeenCalledTimes(4));
+
+    // Free the slots one at a time: each one MUST go to the OLDEST waiter (FIFO), so the
+    // request order equals the enqueue order. A LIFO hand-off would send c9 fifth.
+    for (let answered = 0; answered < 10; answered += 1) {
+      await waitFor(() => expect(release.length).toBeGreaterThan(0));
+      release.shift()!();
+      await settle();
+    }
+
+    await waitFor(() => expect(result.current.every((r) => r.status === "success")).toBe(true));
+    expect(vi.mocked(apiClient).mock.calls.map(([path]) => path)).toEqual(
+      collections.map((collection) => `/collections/${collection.id}/sources`)
+    );
+  });
 });
