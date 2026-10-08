@@ -64,14 +64,31 @@ def test_rejoin_leaves_normal_spanish_line_with_single_letter_words_untouched() 
     assert _rejoin_letter_spaced_lines(line) == line
 
 
-def test_rejoin_thresholds_are_strict() -> None:
-    five_tokens = "a b c d e"
-    # 10 tokens, exactly 7 single letters -> ratio 0.7, NOT > 0.7.
+def test_rejoin_ratio_threshold_is_strict() -> None:
+    # 10 tokens, exactly 7 single letters (and 7 single characters) -> 0.7, NOT > 0.7.
     seven_of_ten = "a b c d e f g hola mundo bien"
 
-    assert _rejoin_letter_spaced_lines(five_tokens) == five_tokens
     assert _rejoin_letter_spaced_lines(seven_of_ten) == seven_of_ten
+
+
+def test_rejoin_token_floor_is_strict_for_lines_with_five_letters() -> None:
+    # Five letters never pass the letters floor, so only the alphabetic-ratio
+    # branch can decide these two lines, and it is the token floor that does.
+    five_tokens = "a b c d e"
+
+    assert _rejoin_letter_spaced_lines(five_tokens) == five_tokens
+    # 6 tokens, 5 letters: 5/6 = 0.83 > 0.7.
+    assert _rejoin_letter_spaced_lines("a b c d e :") == "abcde:"
     assert _rejoin_letter_spaced_lines("a b c d e f") == "abcdef"
+
+
+def test_rejoin_keeps_rejoining_five_letter_labels_of_the_alphabetic_ratio_rule() -> None:
+    # Rejoined before this change (5 letters / 6 or 7 tokens > 0.7); the letters
+    # floor alone (> 5) would leave them letter-spaced, and the reingest run
+    # detector (> 5 letters in a row) never sees a 5-letter run: a silent loss.
+    assert _rejoin_letter_spaced_lines("F e c h a :") == "Fecha:"
+    assert _rejoin_letter_spaced_lines("F i r m a :") == "Firma:"
+    assert _rejoin_letter_spaced_lines("T o t a l :  $1.500") == "Total: $1.500"
 
 
 _MIXED_PAGE = (

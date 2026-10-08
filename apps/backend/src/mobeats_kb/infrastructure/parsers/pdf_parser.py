@@ -34,12 +34,14 @@ import pypdf
 
 from mobeats_kb.infrastructure.parsers.base import ParseError, Parser
 
-# A line is letter-spaced when it has MORE than this many tokens ...
+# A line is letter-spaced when it has MORE than this many tokens AND either rule
+# holds; each rule compares a share of ALL its tokens against this ratio:
+#   alphabetic rule: single-letter tokens > ratio;
+#   character rule:  single-character tokens > ratio AND MORE than the minimum
+#                    letters below are single letters (keeps a row of digits or
+#                    punctuation, which is single-character too, from being rejoined).
 LETTER_SPACED_MIN_TOKENS_EXCLUSIVE = 5
-# ... AND single-character tokens are MORE than this share of ALL its tokens ...
 LETTER_SPACED_RATIO_EXCLUSIVE = 0.7
-# ... AND MORE than this many of its tokens are single letters (keeps a row of
-# digits or punctuation, which is single-character too, from being rejoined).
 LETTER_SPACED_MIN_LETTERS_EXCLUSIVE = 5
 
 _WORD_GAP = re.compile(r" {2,}")
@@ -53,16 +55,22 @@ def is_letter_spaced_line(line: str) -> bool:
     letter-spaced template spaces ``Fecha: Agosto 2026`` glyph by glyph too. A
     single-letter token is a single-character token that is Unicode-alphabetic
     (``ó`` counts; ``9``, ``%``, ``-`` do not). All three thresholds are strict.
+
+    The predicate is the UNION of the alphabetic rule (the original one, kept
+    whole so no line it rejoined is lost: ``F e c h a :`` has only 5 letters)
+    and the character rule (rejoins letter-spaced lines with digits).
     """
     tokens = [token for token in line.split(" ") if token]
     if len(tokens) <= LETTER_SPACED_MIN_TOKENS_EXCLUSIVE:
         return False
     single_characters = [token for token in tokens if len(token) == 1]
     single_letters = sum(1 for token in single_characters if token.isalpha())
-    return (
+    alphabetic_rule = single_letters / len(tokens) > LETTER_SPACED_RATIO_EXCLUSIVE
+    character_rule = (
         len(single_characters) / len(tokens) > LETTER_SPACED_RATIO_EXCLUSIVE
         and single_letters > LETTER_SPACED_MIN_LETTERS_EXCLUSIVE
     )
+    return alphabetic_rule or character_rule
 
 
 def _rejoin_line(line: str) -> str:
