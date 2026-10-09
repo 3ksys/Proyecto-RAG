@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
+from tests.support.llm_stream import scripted_stream
 
 # ---------------------------------------------------------------------------
 # Route function tests
@@ -142,8 +143,8 @@ async def test_build_graph_ainvoke_query_path_returns_answer():
     # generate_tool is called by query_analyzer; branch by tool name
     llm.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
     llm.generate = AsyncMock(return_value="answer text")
-    # generate_with_usage is called by the generator node (B8-usage feature)
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="answer text"))
+    # The generator node consumes stream_with_usage (streaming-e-hilo-de-conversacion).
+    llm.stream_with_usage = scripted_stream(LLMResult(text="answer text"))
 
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
@@ -238,11 +239,11 @@ async def test_build_graph_per_node_llm_uses_fast_for_query_analyzer_and_generat
 
     primary = AsyncMock()
     primary.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
-    primary.generate_with_usage = AsyncMock(return_value=LLMResult(text="PRIMARY"))
+    primary.stream_with_usage = scripted_stream(LLMResult(text="PRIMARY"))
 
     fast = AsyncMock()
     fast.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
-    fast.generate_with_usage = AsyncMock(return_value=LLMResult(text="FAST"))
+    fast.stream_with_usage = scripted_stream(LLMResult(text="FAST"))
 
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
@@ -264,8 +265,8 @@ async def test_build_graph_per_node_llm_uses_fast_for_query_analyzer_and_generat
     )
 
     assert result["answer"] == "FAST"
-    fast.generate_with_usage.assert_awaited()  # generator used the fast llm
-    primary.generate_with_usage.assert_not_awaited()
+    fast.stream_with_usage.assert_called()  # generator used the fast llm
+    primary.stream_with_usage.assert_not_called()
     fast.generate_tool.assert_awaited()  # analyzer used the fast llm
     primary.generate_tool.assert_not_awaited()
 
@@ -335,6 +336,7 @@ _XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 @pytest.mark.asyncio
 async def test_build_graph_aggregate_over_tabular_source_declines():
     """Full graph: intent=aggregate + tabular source -> the decline response shape."""
+    from mobeats_kb.ports.llm_port import LLMResult
     from mobeats_kb.rag.graph import build_graph
 
     chunk = RetrievedChunk(
@@ -349,10 +351,10 @@ async def test_build_graph_aggregate_over_tabular_source_declines():
     llm = AsyncMock()
     llm.generate_tool = AsyncMock(return_value={"intent": "aggregate", "filters": {}})
     # Post-apply-review W6: NO node calls llm.generate() — the generator node calls
-    # generate_with_usage() (llm_port.py). Asserting generate.assert_not_called() was
+    # stream_with_usage() (llm_port.py). Asserting generate.assert_not_called() was
     # vacuous: it would pass unconditionally even if the decline path were rewired
     # straight to the generator, because nothing ever calls that method regardless.
-    llm.generate_with_usage = AsyncMock(return_value="should not be called on decline path")
+    llm.stream_with_usage = scripted_stream(LLMResult(text="should not be called on decline path"))
 
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
@@ -377,7 +379,7 @@ async def test_build_graph_aggregate_over_tabular_source_declines():
     assert result["sources"] == []
     assert result["confidence"] is None
     assert "fila" in result["answer"].lower()
-    llm.generate_with_usage.assert_not_called()
+    llm.stream_with_usage.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -398,7 +400,7 @@ async def test_build_graph_aggregate_over_non_tabular_source_proceeds_to_generat
 
     llm = AsyncMock()
     llm.generate_tool = AsyncMock(return_value={"intent": "aggregate", "filters": {}})
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="generator answer"))
+    llm.stream_with_usage = scripted_stream(LLMResult(text="generator answer"))
 
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
@@ -441,7 +443,7 @@ async def test_build_graph_aggregate_guard_disabled_bypasses_guard_entirely():
 
     llm = AsyncMock()
     llm.generate_tool = AsyncMock(return_value={"intent": "aggregate", "filters": {}})
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="generator answer"))
+    llm.stream_with_usage = scripted_stream(LLMResult(text="generator answer"))
 
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
@@ -493,8 +495,8 @@ async def test_build_graph_generator_usage_reflects_fast_model():
 
     primary = AsyncMock()
     primary.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
-    primary.generate_with_usage = AsyncMock(
-        return_value=LLMResult(
+    primary.stream_with_usage = scripted_stream(
+        LLMResult(
             text="SONNET",
             model="us.anthropic.claude-sonnet-4-6",
             input_tokens=999,
@@ -504,8 +506,8 @@ async def test_build_graph_generator_usage_reflects_fast_model():
 
     fast = AsyncMock()
     fast.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
-    fast.generate_with_usage = AsyncMock(
-        return_value=LLMResult(
+    fast.stream_with_usage = scripted_stream(
+        LLMResult(
             text="FAST",
             model="us.anthropic.claude-haiku-4-5",
             input_tokens=100,
@@ -551,7 +553,7 @@ def _answering_llm(generate_tool):
 
     llm = AsyncMock()
     llm.generate_tool = AsyncMock(side_effect=generate_tool)
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="answer"))
+    llm.stream_with_usage = scripted_stream(LLMResult(text="answer"))
     return llm
 
 
@@ -834,12 +836,6 @@ async def test_build_graph_generator_runs_once_after_the_join():
     from mobeats_kb.ports.llm_port import LLMResult
     from mobeats_kb.rag.graph import build_graph
 
-    prompts: list[str] = []
-
-    async def _generate_with_usage(*_a, messages, **_k):
-        prompts.append(messages[0]["content"])
-        return LLMResult(text="answer")
-
     async def _generate_tool(*_a, **_k):
         return {"intent": "query", "filters": {}}
 
@@ -862,10 +858,13 @@ async def test_build_graph_generator_runs_once_after_the_join():
         ]
     )
     llm = _answering_llm(_generate_tool)
-    llm.generate_with_usage = AsyncMock(side_effect=_generate_with_usage)
+    llm.stream_with_usage = scripted_stream(LLMResult(text="answer"))
     graph = build_graph(llm=llm, embedding=embedding, search=search, retrieval=retrieval)
 
     result = await graph.ainvoke(dict(_QUERY_STATE))
+    prompts = [
+        call.kwargs["messages"][0]["content"] for call in llm.stream_with_usage.call_args_list
+    ]
 
     assert result["answer"] == "answer"
     assert len(prompts) == 1

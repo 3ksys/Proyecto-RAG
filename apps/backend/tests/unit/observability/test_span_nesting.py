@@ -10,7 +10,7 @@ Estructura esperada para el camino query:
     rag.retriever
     rag.reranker
     rag.generator
-      llm.generate          (generate — ClaudeAdapter)
+      llm.generate          (stream_with_usage — ClaudeAdapter, span NOT current)
 
 Condiciones de determinismo:
   - Se usa el fixture span_exporter (TracerProvider + SimpleSpanProcessor síncrono)
@@ -33,6 +33,7 @@ import pytest
 
 from mobeats_kb.domain.value_objects.embedding import Embedding
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
+from tests.support.anthropic_stream import FakeRawStream, fake_messages_stream, text_events
 
 # ---------------------------------------------------------------------------
 # Helpers de fakes/dobles
@@ -135,22 +136,14 @@ async def test_rag_pipeline_span_nesting_all_spans_share_trace_id(
     search = _make_search_mock()
 
     tool_resp = _make_claude_tool_response(intent="query")
-    gen_resp = _make_claude_response(text="respuesta generada")
+    # The query_analyzer calls messages.create (generate_tool); the generator streams
+    # (messages.stream, through the SDK's real stream classes over a fake transport).
+    raw = FakeRawStream(text_events("respuesta ", "generada", input_tokens=10, output_tokens=2))
 
-    # messages.create se llama dos veces: generate_tool (query_analyzer) y
-    # generate (generator).  El side_effect distingue por el tipo de bloque esperado.
-    call_count = 0
-
-    async def _create_side_effect(**kwargs: Any) -> MagicMock:
-        nonlocal call_count
-        call_count += 1
-        # Primera llamada: query_analyzer espera tool_use
-        if call_count == 1:
-            return tool_resp
-        # Segunda llamada: generator espera text
-        return gen_resp
-
-    with patch.object(adapter._client.messages, "create", side_effect=_create_side_effect):
+    with (
+        patch.object(adapter._client.messages, "create", AsyncMock(return_value=tool_resp)),
+        patch.object(adapter._client.messages, "stream", fake_messages_stream(raw)),
+    ):
         graph = build_graph(
             llm=adapter,
             embedding=embedding,
@@ -215,7 +208,8 @@ async def test_rag_pipeline_span_nesting_all_spans_share_trace_id(
     assert "anidamiento" not in repr(dict(embedder_span.attributes))
 
     # --- (c) llm.generate tiene parent == rag.generator ---
-    # El generator llama a adapter.generate(), que emite su propio span llm.generate.
+    # El generator consume adapter.stream_with_usage(), que abre su span llm.generate
+    # con start_span (no current): igual toma rag.generator como padre.
     # Puede haber más de un llm.generate (query_analyzer también llama generate_tool
     # que emite llm.generate).  Buscamos el que tiene parent == rag.generator.
     generator_span = _find_span(spans, "rag.generator")

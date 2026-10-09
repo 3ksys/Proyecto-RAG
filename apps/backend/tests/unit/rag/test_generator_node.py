@@ -4,7 +4,7 @@ Strict TDD RED cycle: tests written BEFORE the implementation.
 Tests verify the make_generator factory and the returned async node.
 
 Node contract:
-  - Calls llm.generate_with_usage() with a grounding system prompt containing
+  - Calls llm.stream_with_usage() with a grounding system prompt containing
     "SOLO" and "NUNCA inventes"
   - The system prompt names the exact citation marker ``[source: <source_url>]``
     the chat parses, never a parenthesized form
@@ -13,10 +13,10 @@ Node contract:
   - Returns {"answer": str, "sources": list[dict]}
   - sources entries contain exactly "source_url", "chunk_index" and "text"
     (the chunk text sent to the model), never an internal id
-  - With empty chunks: still calls generate_with_usage, sources=[]
-  - Propagates LLMResponseError (fail-closed)
-  - When generate_with_usage returns tokens → "usage" key present in result
-  - When generate_with_usage returns no tokens → "usage" key absent
+  - With empty chunks: still calls stream_with_usage, sources=[]
+  - Propagates LLMResponseError (fail-closed), also when it arrives mid-stream
+  - When the stream's final LLMResult reports tokens → "usage" key present in result
+  - When it reports no tokens → "usage" key absent
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ import pytest
 from mobeats_kb.ports.llm_port import LLMPort, LLMResponseError, LLMResult
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
 from mobeats_kb.rag.state import RAGState
+from tests.support.llm_stream import scripted_stream
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -87,7 +88,7 @@ _LONG_CHUNK_TEXT = (
 
 def _make_llm(return_value: str = "La respuesta es 42.") -> AsyncMock:
     mock = AsyncMock(spec=LLMPort)
-    mock.generate_with_usage.return_value = LLMResult(text=return_value)
+    mock.stream_with_usage = scripted_stream(LLMResult(text=return_value))
     return mock
 
 
@@ -115,8 +116,13 @@ async def test_generator_returns_answer_and_sources():
     """Node returns answer string and a sources list with the chunk reference."""
     from mobeats_kb.rag.nodes.generator import make_generator
 
-    answer_text = "Do mayor se forma con Do, Mi y Sol."
-    llm = _make_llm(return_value=answer_text)
+    fragments = [
+        "Un acorde de Do mayor tiene las notas ",
+        "Do, Mi y Sol [source: /docs/teoria/acordes].",
+    ]
+    answer_text = "".join(fragments)
+    llm = AsyncMock(spec=LLMPort)
+    llm.stream_with_usage = scripted_stream(LLMResult(text=answer_text), deltas=fragments)
     node = make_generator(llm)
     chunk = _chunk()
     state = _make_state(reranked_chunks=[chunk])
@@ -127,7 +133,7 @@ async def test_generator_returns_answer_and_sources():
     assert result["sources"] == [
         {"source_url": "/docs/teoria/acordes", "chunk_index": 3, "text": "Do mayor: Do, Mi, Sol"}
     ]
-    llm.generate_with_usage.assert_called_once()
+    llm.stream_with_usage.assert_called_once()
 
 
 # ===========================================================================
@@ -149,7 +155,7 @@ async def test_generator_with_empty_chunks_declares_no_context():
 
     assert result["answer"] == no_context_reply
     assert result["sources"] == []
-    llm.generate_with_usage.assert_called_once()
+    llm.stream_with_usage.assert_called_once()
 
 
 # ===========================================================================
@@ -214,7 +220,7 @@ async def test_generator_source_text_is_exactly_the_chunk_text_sent_to_the_model
 
     result = await node(_make_state(reranked_chunks=chunks))
 
-    messages = llm.generate_with_usage.call_args.kwargs["messages"]
+    messages = llm.stream_with_usage.call_args.kwargs["messages"]
     user_msg = messages[0]["content"]
     assert len(result["sources"]) == len(chunks)
     for i, chunk in enumerate(chunks):
@@ -277,9 +283,9 @@ async def test_generator_system_prompt_contains_grounding_instruction():
 
     await node(state)
 
-    system_arg = llm.generate_with_usage.call_args.kwargs.get(
+    system_arg = llm.stream_with_usage.call_args.kwargs.get(
         "system",
-        llm.generate_with_usage.call_args.args[0] if llm.generate_with_usage.call_args.args else "",
+        llm.stream_with_usage.call_args.args[0] if llm.stream_with_usage.call_args.args else "",
     )
     assert "SOLO" in system_arg, f"Expected 'SOLO' in system prompt, got: {system_arg!r}"
     assert "NUNCA inventes" in system_arg, (
@@ -308,7 +314,7 @@ async def test_system_prompt_states_the_exact_citation_marker_the_frontend_parse
 
     await node(_make_state(reranked_chunks=[_chunk()]))
 
-    system_arg = llm.generate_with_usage.call_args.kwargs["system"]
+    system_arg = llm.stream_with_usage.call_args.kwargs["system"]
     assert "[source: " in system_arg, f"Expected '[source: ' in system prompt: {system_arg!r}"
     assert "(fuente:" not in system_arg
     assert "(source:" not in system_arg
@@ -328,7 +334,7 @@ async def test_context_labels_each_chunk_with_the_literal_citation_marker():
 
     await node(_make_state(reranked_chunks=chunks))
 
-    user_msg = llm.generate_with_usage.call_args.kwargs["messages"][0]["content"]
+    user_msg = llm.stream_with_usage.call_args.kwargs["messages"][0]["content"]
     assert "[source: Copia_de_PRIMERO_PASOS_TEKIIO.pdf]" in user_msg, user_msg
     assert "[source: /docs/b]" in user_msg, user_msg
     assert "(fuente:" not in user_msg
@@ -346,12 +352,39 @@ async def test_generator_propagates_llm_response_error():
     from mobeats_kb.rag.nodes.generator import make_generator
 
     llm = AsyncMock(spec=LLMPort)
-    llm.generate_with_usage.side_effect = LLMResponseError("unexpected response")
+    # The failure arrives AFTER a first fragment: mid-stream, not at the call.
+    llm.stream_with_usage = scripted_stream(
+        LLMResult(text="unused"), deltas=["Parcial "], error=LLMResponseError("unexpected response")
+    )
     node = make_generator(llm)
     state = _make_state(reranked_chunks=[_chunk()])
 
     with pytest.raises(LLMResponseError):
         await node(state)
+
+
+@pytest.mark.asyncio
+async def test_generator_fails_closed_when_the_stream_ends_without_a_result():
+    """A stream that breaks the port contract (no closing LLMResult) is an LLMResponseError.
+
+    Deltas alone are NOT an answer: without the result there is no usage and no
+    confirmation that the provider finished, so the node fails closed instead of
+    persisting a possibly truncated text.
+    """
+    from unittest.mock import MagicMock
+
+    from mobeats_kb.ports.llm_port import LLMDelta
+    from mobeats_kb.rag.nodes.generator import make_generator
+
+    async def _no_result(*_a, **_k):
+        yield LLMDelta(text="texto sin cierre")
+
+    llm = AsyncMock(spec=LLMPort)
+    llm.stream_with_usage = MagicMock(side_effect=_no_result)
+    node = make_generator(llm)
+
+    with pytest.raises(LLMResponseError):
+        await node(_make_state(reranked_chunks=[_chunk()]))
 
 
 # ===========================================================================
@@ -361,15 +394,17 @@ async def test_generator_propagates_llm_response_error():
 
 @pytest.mark.asyncio
 async def test_generator_includes_usage_when_tokens_reported():
-    """When generate_with_usage returns tokens, result contains 'usage' dict."""
+    """When the stream's final LLMResult reports tokens, result contains 'usage' dict."""
     from mobeats_kb.rag.nodes.generator import make_generator
 
     llm = AsyncMock(spec=LLMPort)
-    llm.generate_with_usage.return_value = LLMResult(
-        text="Respuesta con tokens.",
-        model="us.anthropic.claude-sonnet-4-6",
-        input_tokens=1840,
-        output_tokens=500,
+    llm.stream_with_usage = scripted_stream(
+        LLMResult(
+            text="Respuesta con tokens.",
+            model="us.anthropic.claude-sonnet-4-6",
+            input_tokens=1840,
+            output_tokens=500,
+        )
     )
     node = make_generator(llm)
     state = _make_state(reranked_chunks=[_chunk()])
@@ -386,12 +421,12 @@ async def test_generator_includes_usage_when_tokens_reported():
 
 @pytest.mark.asyncio
 async def test_generator_omits_usage_when_no_tokens():
-    """When generate_with_usage returns no tokens (None), 'usage' is NOT in result."""
+    """When the stream's final LLMResult reports no tokens (None), 'usage' is NOT in result."""
     from mobeats_kb.rag.nodes.generator import make_generator
 
     llm = AsyncMock(spec=LLMPort)
     # LLMResult with tokens=None (default _make_llm behavior)
-    llm.generate_with_usage.return_value = LLMResult(text="Sin tokens.", model=None)
+    llm.stream_with_usage = scripted_stream(LLMResult(text="Sin tokens.", model=None))
     node = make_generator(llm)
     state = _make_state(reranked_chunks=[_chunk()])
 
@@ -432,7 +467,7 @@ async def test_generator_sends_history_as_alternating_turns_and_the_original_que
 
     await node(_followup_state())
 
-    kwargs = llm.generate_with_usage.call_args.kwargs
+    kwargs = llm.stream_with_usage.call_args.kwargs
     messages = kwargs["messages"]
     system = kwargs["system"]
     assert [m["role"] for m in messages] == ["user", "assistant", "user", "assistant", "user"]
@@ -466,7 +501,7 @@ async def test_generator_passes_an_instruction_inside_a_prior_answer_as_conversa
 
     await node(_followup_state([{"question": "¿Qué dice el manual?", "answer": injected}]))
 
-    kwargs = llm.generate_with_usage.call_args.kwargs
+    kwargs = llm.stream_with_usage.call_args.kwargs
     assert injected not in kwargs["system"]
     carriers = [m for m in kwargs["messages"] if injected in m["content"]]
     assert carriers == [{"role": "assistant", "content": injected}]
@@ -488,6 +523,6 @@ async def test_generator_without_history_sends_a_single_user_message_and_the_bas
             state["history"] = history  # type: ignore[typeddict-item]
         await node(state)
 
-        kwargs = llm.generate_with_usage.call_args.kwargs
+        kwargs = llm.stream_with_usage.call_args.kwargs
         assert kwargs["system"] == _GROUNDING_SYSTEM_PROMPT
         assert [m["role"] for m in kwargs["messages"]] == ["user"]

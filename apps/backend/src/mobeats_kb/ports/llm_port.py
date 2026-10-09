@@ -14,7 +14,7 @@ importing anything from infrastructure.
 from __future__ import annotations
 
 import abc
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any
 
@@ -120,7 +120,7 @@ class LLMPort(abc.ABC):
         messages: list[dict[str, str]],
         max_tokens: int | None = None,
         temperature: float = 0.0,
-    ) -> AsyncIterator[LLMDelta | LLMResult]:
+    ) -> AsyncGenerator[LLMDelta | LLMResult, None]:
         """Stream a completion: zero or more ``LLMDelta`` and, LAST and always, one ``LLMResult``.
 
         The ``LLMResult`` has the same shape as ``generate_with_usage()`` (text plus
@@ -132,7 +132,9 @@ class LLMPort(abc.ABC):
         result. It does not improve time-to-first-token, but it honours the
         contract. Bedrock and Claude override it with the SDK's native stream.
 
-        ``max_tokens=None`` means "the implementation's default".
+        ``max_tokens=None`` means "the implementation's default". Typed as an
+        ``AsyncGenerator`` (not a bare ``AsyncIterator``) so consumers can close it
+        with ``contextlib.aclosing`` -- which releases the provider stream.
         """
         kwargs: dict[str, Any] = {"temperature": temperature}
         if max_tokens is not None:

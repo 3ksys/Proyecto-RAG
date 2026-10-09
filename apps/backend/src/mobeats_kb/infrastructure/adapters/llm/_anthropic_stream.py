@@ -14,17 +14,28 @@ Errors: a provider failure in the middle of the stream arrives as an SSE ``error
 event that the SDK raises as ``APIStatusError`` against the 200 response that
 opened the stream, so its kind is read from ``.type``, not from the status code.
 
+Span: ``llm.generate`` (same attributes as ``generate()`` plus ``llm.ttft_ms``) is
+opened with ``start_span`` and NOT made current. A span made current across a
+``yield`` stays attached to the context while the CONSUMER runs (its own spans
+would nest under the LLM call), and detaching it fails if the generator is closed
+from another context. It still nests under the span that is current when the
+stream opens (``rag.generator``), and it is ended in ``finally`` -- also when the
+consumer abandons the stream.
+
 Confinement rule (import-linter): ``anthropic`` is imported only inside
 ``infrastructure/adapters/llm/``.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import anthropic
 import httpx
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
 
 from mobeats_kb.ports.llm_port import (
     LLMDelta,
@@ -63,17 +74,21 @@ def map_stream_error(exc: anthropic.APIError | httpx.TransportError) -> LLMError
 async def stream_with_usage(
     client: Any,
     *,
+    tracer_name: str,
     model: str,
     system: list[dict[str, Any]],
     messages: list[dict[str, str]],
     max_tokens: int,
     temperature: float,
-) -> AsyncIterator[LLMDelta | LLMResult]:
+) -> AsyncGenerator[LLMDelta | LLMResult, None]:
     """Yield one ``LLMDelta`` per text delta, then the ``LLMResult`` with the final usage.
 
     Leaving the ``async with`` -- normally, on error, or because the consumer
     closed this generator -- closes the SDK stream and its HTTP connection.
     """
+    span = trace.get_tracer(tracer_name).start_span("llm.generate")
+    span.set_attribute("llm.model", model)
+    t0 = time.perf_counter()
     parts: list[str] = []
     try:
         async with client.messages.stream(
@@ -86,16 +101,38 @@ async def stream_with_usage(
             async for text in stream.text_stream:
                 if not text:
                     continue
+                if not parts:
+                    span.set_attribute("llm.ttft_ms", (time.perf_counter() - t0) * 1000)
                 parts.append(text)
                 yield LLMDelta(text=text)
             final = await stream.get_final_message()
+        result = _result(model, "".join(parts), getattr(final, "usage", None), span)
     except (anthropic.APIError, httpx.TransportError) as exc:
+        _record_failure(span, exc)
         raise map_stream_error(exc) from exc
+    except Exception as exc:
+        _record_failure(span, exc)
+        raise
+    finally:
+        span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
+        span.end()
+    yield result
 
-    usage = getattr(final, "usage", None)
-    yield LLMResult(
-        text="".join(parts),
-        model=model,
-        input_tokens=getattr(usage, "input_tokens", None),
-        output_tokens=getattr(usage, "output_tokens", None),
-    )
+
+def _result(model: str, text: str, usage: Any, span: trace.Span) -> LLMResult:
+    """The closing ``LLMResult``; writes the usage onto the span like ``generate()`` does."""
+    input_tokens = getattr(usage, "input_tokens", None)
+    output_tokens = getattr(usage, "output_tokens", None)
+    if input_tokens is not None:
+        span.set_attribute("llm.input_tokens", input_tokens)
+    if output_tokens is not None:
+        span.set_attribute("llm.output_tokens", output_tokens)
+    cache_read = getattr(usage, "cache_read_input_tokens", None)
+    if cache_read is not None:
+        span.set_attribute("llm.cache_read_input_tokens", cache_read)
+    return LLMResult(text=text, model=model, input_tokens=input_tokens, output_tokens=output_tokens)
+
+
+def _record_failure(span: trace.Span, exc: BaseException) -> None:
+    span.record_exception(exc)
+    span.set_status(Status(StatusCode.ERROR, type(exc).__name__))

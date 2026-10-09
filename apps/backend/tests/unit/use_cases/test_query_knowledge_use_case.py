@@ -13,6 +13,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tests.support.llm_stream import scripted_stream
+
 # ---------------------------------------------------------------------------
 # Constructor
 # ---------------------------------------------------------------------------
@@ -407,7 +409,7 @@ async def test_query_use_case_result_never_carries_the_query_embedding():
     search.lexical_search = AsyncMock(return_value=[])
     llm = AsyncMock()
     llm.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="answer"))
+    llm.stream_with_usage = scripted_stream(LLMResult(text="answer"))
 
     uc = QueryKnowledgeUseCase(embedding=embedding, search=search, llm=llm, retrieval=retrieval)
     result = await uc.execute(question="q", collection_ids=("p",), org_id="o", top_k=5)

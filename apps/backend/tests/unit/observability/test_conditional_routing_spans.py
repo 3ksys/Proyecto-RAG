@@ -16,6 +16,7 @@ import pytest
 
 from mobeats_kb.domain.value_objects.embedding import Embedding
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
+from tests.support.llm_stream import scripted_stream
 
 _CHUNK = RetrievedChunk(
     chunk_id="c1",
@@ -35,8 +36,8 @@ def _make_query_ports() -> tuple[MagicMock, MagicMock, MagicMock, MagicMock]:
     llm = MagicMock()
     llm.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
     llm.generate = AsyncMock(return_value="respuesta generada")
-    # generate_with_usage is called by the generator node (B8-usage feature).
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="respuesta generada"))
+    # The generator node consumes stream_with_usage (streaming-e-hilo-de-conversacion).
+    llm.stream_with_usage = scripted_stream(LLMResult(text="respuesta generada"))
 
     embedding = MagicMock()
     embedding.embed = AsyncMock(return_value=_EMBEDDING)

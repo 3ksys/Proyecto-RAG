@@ -41,7 +41,7 @@ Features (identical contract to ClaudeAdapter):
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from typing import Any
 
 import anthropic as _anthropic_errors
@@ -184,7 +184,7 @@ class BedrockAdapter(LLMPort):
         messages: list[dict[str, str]],
         max_tokens: int | None = None,
         temperature: float = 0.0,
-    ) -> AsyncIterator[LLMDelta | LLMResult]:
+    ) -> AsyncGenerator[LLMDelta | LLMResult, None]:
         """Stream natively (``messages.stream``): deltas, then the result with the final usage.
 
         Same implementation as ``ClaudeAdapter`` (``_anthropic_stream``). Returns the
@@ -193,6 +193,7 @@ class BedrockAdapter(LLMPort):
         """
         return _anthropic_stream.stream_with_usage(
             self._client,
+            tracer_name=_TRACER_NAME,
             model=self._model,
             system=self._system_with_cache(system),
             messages=messages,

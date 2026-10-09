@@ -17,6 +17,7 @@ import pytest
 
 from mobeats_kb.domain.value_objects.embedding import Embedding
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
+from tests.support.llm_stream import scripted_stream
 
 # ---------------------------------------------------------------------------
 # Helpers compartidos
@@ -39,8 +40,8 @@ def _make_llm_mock(intent: str = "query") -> MagicMock:
     llm = MagicMock()
     llm.generate_tool = AsyncMock(return_value={"intent": intent, "filters": {}})
     llm.generate = AsyncMock(return_value="respuesta generada")
-    # generate_with_usage is called by the generator node (B8-usage feature).
-    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="respuesta generada"))
+    # The generator node consumes stream_with_usage (streaming-e-hilo-de-conversacion).
+    llm.stream_with_usage = scripted_stream(LLMResult(text="respuesta generada"))
     return llm
 
 
@@ -664,6 +665,51 @@ async def test_generator_emits_rag_generator_span(span_exporter: Any) -> None:
 
     span = gen_spans[0]
     assert span.attributes["rag.node"] == "generator"
+
+
+@pytest.mark.asyncio
+async def test_llm_span_opened_with_start_span_nests_under_rag_generator(
+    span_exporter: Any,
+) -> None:
+    """An adapter that opens llm.generate with start_span (not current) nests under rag.generator.
+
+    The node consumes ``stream_with_usage`` INSIDE its ``rag.generator`` span, so the
+    adapter's span takes it as parent when the stream opens, although the adapter
+    never makes its own span current.
+    """
+    from collections.abc import AsyncIterator
+
+    from opentelemetry import trace
+
+    from mobeats_kb.ports.llm_port import LLMDelta, LLMPort, LLMResult
+    from mobeats_kb.rag.nodes.generator import make_generator
+
+    class _StartSpanLLM(LLMPort):
+        async def generate(self, *args: Any, **kwargs: Any) -> str:
+            return "blocking"
+
+        async def generate_tool(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            raise AssertionError("not used by the generator")
+
+        async def stream_with_usage(
+            self, *args: Any, **kwargs: Any
+        ) -> AsyncIterator[LLMDelta | LLMResult]:
+            span = trace.get_tracer("test.llm").start_span("llm.generate")
+            try:
+                yield LLMDelta(text="respuesta")
+            finally:
+                span.end()
+            yield LLMResult(text="respuesta")
+
+    node = make_generator(_StartSpanLLM())
+    await node({"question": "¿Qué es SSO?", "reranked_chunks": [_CHUNK]})  # type: ignore[typeddict-item]
+
+    spans = span_exporter.get_finished_spans()
+    generator = next(s for s in spans if s.name == "rag.generator")
+    llm_spans = [s for s in spans if s.name == "llm.generate"]
+    assert len(llm_spans) == 1, f"expected one llm.generate span, got {[s.name for s in spans]}"
+    assert llm_spans[0].parent is not None
+    assert llm_spans[0].parent.span_id == generator.context.span_id
 
 
 @pytest.mark.asyncio

@@ -29,6 +29,7 @@ import pytest
 
 from mobeats_kb.ports.llm_port import LLMPort, LLMResult
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
+from tests.support.llm_stream import scripted_stream
 
 _COLLECTION_P = "11111111-0000-0000-0000-000000000001"
 _COLLECTION_C = "11111111-0000-0000-0000-000000000003"
@@ -48,7 +49,7 @@ def _chunk(chunk_id: str, collection_id: str, source_url: str = "kb://doc") -> R
 
 def _llm() -> AsyncMock:
     llm = AsyncMock(spec=LLMPort)
-    llm.generate_with_usage.return_value = LLMResult(text="an answer")
+    llm.stream_with_usage = scripted_stream(LLMResult(text="an answer"))
     llm.generate_tool.return_value = {"intent": "query", "filters": {}}
     return llm
 

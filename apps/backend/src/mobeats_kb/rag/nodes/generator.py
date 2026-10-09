@@ -21,11 +21,12 @@ parenthesized marker reaches the reader as raw text.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import aclosing
 from typing import Any
 
 from opentelemetry import trace
 
-from mobeats_kb.ports.llm_port import LLMPort
+from mobeats_kb.ports.llm_port import LLMPort, LLMResponseError, LLMResult
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
 from mobeats_kb.rag.history import history_messages
 from mobeats_kb.rag.state import RAGState
@@ -118,9 +119,18 @@ def make_generator(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any
             system = _MULTI_TURN_SYSTEM_PROMPT if history else _GROUNDING_SYSTEM_PROMPT
             messages = [*history_messages(history), {"role": "user", "content": user_msg}]
 
-            # El span llm.generate de ClaudeAdapter anidará bajo este span
-            # por propagación de contexto OTel (AD-B7-2).
-            result = await llm.generate_with_usage(system=system, messages=messages)
+            # The adapter's llm.generate span nests under this one: it takes the span
+            # that is current when the stream opens, although it never makes itself
+            # current (AD-B7-2, design D2). `aclosing` closes the stream -- and the
+            # provider connection -- on every exit, including a cancellation.
+            result: LLMResult | None = None
+            async with aclosing(llm.stream_with_usage(system=system, messages=messages)) as stream:
+                async for item in stream:
+                    if isinstance(item, LLMResult):
+                        result = item
+            if result is None:
+                # Port contract: the LAST item is always the LLMResult. Fail closed.
+                raise LLMResponseError("stream_with_usage ended without an LLMResult")
             answer = result.text
 
             # `text` is the SAME `c.text` placed in the prompt above, untouched: the
