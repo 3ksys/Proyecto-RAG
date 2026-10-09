@@ -192,6 +192,8 @@ from mobeats_kb.api.schemas.conversations import (
     ConversationScopeEntryOut,
     ConversationSummaryOut,
     ConversationTurnOut,
+    FeedbackRequest,
+    FeedbackResponse,
     ListConversationsResponse,
     RenameConversationRequest,
     ShareConversationRequest,
@@ -223,6 +225,10 @@ router = APIRouter()
 logger = logging.getLogger("mobeats_kb.conversations")
 
 _NOT_FOUND = "Conversation not found."
+#: ONE detail for every unvotable turn — hidden by D8, foreign, unknown, of
+#: another conversation, failed, or an id that does not parse — so none of them
+#: can be told apart (answer-feedback §un-turno-no-votable-responde-404-indistinguible).
+_TURN_NOT_FOUND = "Turn not found."
 _TURN_COMMITTED_MID_DELETE = (
     "A turn committed to this conversation while the delete was in progress."
 )
@@ -938,6 +944,66 @@ async def _share_refusal(
     if sharer.level_number != recipient.level_number:
         return _RECIPIENT_OTHER_LEVEL
     return None
+
+
+@router.put(
+    "/conversations/{conversation_id}/messages/{message_id}/feedback",
+    status_code=200,
+    response_model=FeedbackResponse,
+    summary="Set, change or clear the caller's vote on one of their own visible turns",
+    tags=["conversations"],
+    responses=_AUTH_AND_NOT_FOUND_RESPONSES,
+)
+async def put_answer_feedback(
+    conversation_id: str,
+    message_id: str,
+    body: FeedbackRequest,
+    authorized: AuthorizedScope = Depends(require_scope()),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> FeedbackResponse:
+    """Write the owner's vote on a turn and answer with the PERSISTED state (design D6).
+
+    ``require_scope()`` with NO named permission: voting what is yours is not a
+    capability, the same rule as reading, renaming or deleting it (module
+    docstring). The empty-``sub`` guard lives in the factory, and the GUC is
+    armed before the first statement, exactly like every sibling route.
+
+    ONE ``UPDATE`` decides everything (``PostgresConversationRepository.
+    set_feedback``): identity (``id`` AND ``conversation_id``), the shared D8
+    visibility predicate against ``profile.collection_ids`` and ``answer IS NOT
+    NULL``, with RLS as the owner boundary. Zero rows is ONE 404 for hidden,
+    foreign, unknown, misplaced and failed turns alike — and so is an id that
+    does not parse — and nothing is written in any of them.
+
+    Idempotent: the same body leaves the same row. Clearing is ``value: null``.
+    There is NO touch of ``conversations``: voting is not activity and does not
+    reorder the sidebar.
+    """
+    try:
+        canonical_conversation_id = str(uuid.UUID(conversation_id))
+        canonical_message_id = str(uuid.UUID(message_id))
+    except ValueError as exc:
+        raise HTTPException(404, detail=_TURN_NOT_FOUND) from exc
+
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, authorized.claims)  # RLS — BEFORE any business SQL
+        repo = PostgresConversationRepository(conn)
+        recorded = await repo.set_feedback(
+            canonical_conversation_id,
+            canonical_message_id,
+            value=body.value,
+            comment=body.comment,
+            readable=_readable(authorized),
+        )
+
+    if recorded is None:
+        raise HTTPException(404, detail=_TURN_NOT_FOUND)
+    return FeedbackResponse(
+        message_id=recorded.message_id,
+        value=recorded.value,
+        comment=recorded.comment,
+    )
 
 
 @router.post(

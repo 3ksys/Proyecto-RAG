@@ -71,6 +71,11 @@ _DETAIL_PATH = f"/conversations/{_CONVERSATION_ID}"
 _LIST_TEMPLATE = "/conversations"
 _DETAIL_TEMPLATE = "/conversations/{conversation_id}"
 _SHARE_TEMPLATE = "/conversations/{conversation_id}/share"
+#: streaming-e-hilo-de-conversacion D6: the sixth route, the owner's vote on a turn.
+_FEEDBACK_TEMPLATE = "/conversations/{conversation_id}/messages/{message_id}/feedback"
+_FEEDBACK_PATH = f"/conversations/{_CONVERSATION_ID}/messages/{_MESSAGE_ID}/feedback"
+#: What the feedback UPDATE's ``RETURNING`` produces: ``id::text, value, comment``.
+_FEEDBACK_ROW = (_MESSAGE_ID, "down", "incompleta")
 
 #: The nested shapes A3 RETIRES. Kept as constants so the negative control below
 #: names them exactly rather than grepping for a substring that also matches the
@@ -391,7 +396,7 @@ def test_conversation_routes_carry_no_collection_segment() -> None:
     from mobeats_kb.api.main import app
 
     paths = app.openapi()["paths"]
-    for template in (_LIST_TEMPLATE, _DETAIL_TEMPLATE, _SHARE_TEMPLATE):
+    for template in (_LIST_TEMPLATE, _DETAIL_TEMPLATE, _SHARE_TEMPLATE, _FEEDBACK_TEMPLATE):
         assert template in paths, (
             f"{template!r} is not registered. Registered paths: {sorted(paths)!r}"
         )
@@ -400,8 +405,13 @@ def test_conversation_routes_carry_no_collection_segment() -> None:
     assert "patch" in paths[_DETAIL_TEMPLATE]
     assert "delete" in paths[_DETAIL_TEMPLATE]
     assert "post" in paths[_SHARE_TEMPLATE]
+    assert "put" in paths[_FEEDBACK_TEMPLATE]
+    assert "delete" not in paths[_FEEDBACK_TEMPLATE], (
+        "clearing a vote is PUT {value: null}; a DELETE would be a second route with the same "
+        "authz plumbing for the same idempotent operation (design D6)"
+    )
 
-    for template in (_LIST_TEMPLATE, _DETAIL_TEMPLATE, _SHARE_TEMPLATE):
+    for template in (_LIST_TEMPLATE, _DETAIL_TEMPLATE, _SHARE_TEMPLATE, _FEEDBACK_TEMPLATE):
         # Checked against BOTH spellings — the current one (``collection_id``,
         # ADR-040 rename-restante) and the retired one (``project_id``).
         # Checking only the retired spelling would go vacuous the moment
@@ -493,6 +503,7 @@ def test_conversation_routes_all_authorize_with_require_scope() -> None:
         ("GET", _DETAIL_TEMPLATE): None,
         ("PATCH", _DETAIL_TEMPLATE): None,
         ("DELETE", _DETAIL_TEMPLATE): None,
+        ("PUT", _FEEDBACK_TEMPLATE): None,
         ("POST", _SHARE_TEMPLATE): "compartir_conversaciones",
     }
 
@@ -552,6 +563,7 @@ def test_conversation_router_is_included_and_documented_in_openapi() -> None:
         (_DETAIL_TEMPLATE, "patch", {"401", "403", "404", "422"}),
         (_DETAIL_TEMPLATE, "delete", {"204", "401", "403", "404", "409", "422"}),
         (_SHARE_TEMPLATE, "post", {"401", "403", "404", "422"}),
+        (_FEEDBACK_TEMPLATE, "put", {"401", "403", "404", "422"}),
     )
     for path, method, required in expectations:
         documented = set(paths[path][method]["responses"])
@@ -795,7 +807,20 @@ def test_conversation_responses_omit_owner_user_id_and_org_id() -> None:
     finally:
         _cleanup()
 
-    for name, body in (("list", list_body), ("detail", detail_body), ("patch", patch_body)):
+    client, _ = _make_client(_claims(), results=[[_FEEDBACK_ROW]])
+    try:
+        feedback_body = client.put(
+            _FEEDBACK_PATH, json={"value": "down", "comment": "incompleta"}, headers=_BEARER
+        ).json()
+    finally:
+        _cleanup()
+
+    for name, body in (
+        ("list", list_body),
+        ("detail", detail_body),
+        ("patch", patch_body),
+        ("feedback", feedback_body),
+    ):
         leaked = _walk_keys(body) & forbidden
         assert leaked == set(), f"the {name} response leaked {sorted(leaked)!r}: {body!r}"
 
@@ -804,6 +829,7 @@ def test_conversation_responses_omit_owner_user_id_and_org_id() -> None:
     assert _walk_keys(list_body) >= {"conversations", "id", "title", "updated_at", "message_count"}
     assert _walk_keys(detail_body) >= {"turns", "turn_index", "confidence", "retrieval_agreement"}
     assert _walk_keys(patch_body) >= {"id", "title", "updated_at", "message_count"}
+    assert feedback_body == {"message_id": _MESSAGE_ID, "value": "down", "comment": "incompleta"}
 
 
 def test_detail_turn_carries_both_confidence_fields() -> None:
@@ -1224,15 +1250,20 @@ def test_conversation_handlers_set_guc_before_any_conversation_sql() -> None:
         ("list", _LIST_PATH, "get", [[_SUMMARY_ROW]]),
         ("detail", _DETAIL_PATH, "get", [[_HEADER_ROW], [], [_TURN_ROW]]),
         ("rename", _DETAIL_PATH, "patch", [[_SUMMARY_ROW]]),
+        # streaming-e-hilo-de-conversacion D6: the vote follows the same composition root.
+        ("feedback", _FEEDBACK_PATH, "put", [[_FEEDBACK_ROW]]),
     )
     for name, path, method, results in cases:
         client, spy = _make_client(_claims(), results=results)
         try:
-            resp = (
-                client.patch(path, json={"title": "Onboarding RRHH"}, headers=_BEARER)
-                if method == "patch"
-                else client.get(path, headers=_BEARER)
-            )
+            if method == "patch":
+                resp = client.patch(path, json={"title": "Onboarding RRHH"}, headers=_BEARER)
+            elif method == "put":
+                resp = client.put(
+                    path, json={"value": "down", "comment": "incompleta"}, headers=_BEARER
+                )
+            else:
+                resp = client.get(path, headers=_BEARER)
             assert resp.status_code == 200, f"{name}: {resp.text}"
         finally:
             _cleanup()

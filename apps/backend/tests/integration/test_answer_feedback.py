@@ -353,3 +353,321 @@ async def test_conversation_list_does_not_expose_feedback(
     keys = _walk_keys(body)
     assert not {key for key in keys if key.startswith("feedback")}, keys
     assert "nope" not in str(body)
+
+
+# ---------------------------------------------------------------------------
+# PUT .../messages/{mid}/feedback (units 1.3 and 1.5)
+# ---------------------------------------------------------------------------
+
+
+def _feedback_path(conversation_id: str, message_id: str) -> str:
+    return f"/conversations/{conversation_id}/messages/{message_id}/feedback"
+
+
+def _put(client: Any, conversation_id: str, message_id: str, body: dict[str, Any]) -> Any:
+    return client.put(_feedback_path(conversation_id, message_id), json=body, headers=_BEARER)
+
+
+def _discriminating(resp: Any) -> tuple[int, str, dict[str, Any]]:
+    """Status, content type and the problem body WITHOUT ``instance`` (the request path)."""
+    body = dict(resp.json())
+    body.pop("instance", None)
+    return resp.status_code, resp.headers.get("content-type", ""), body
+
+
+async def _own_turn(app_conn: AsyncConnection, owner: str, **turn: Any) -> tuple[str, str]:
+    conversation_id = await _seed_conversation(app_conn, owner)
+    message_id = await _seed_turn(
+        app_conn, owner=owner, conversation_id=conversation_id, turn_index=0, **turn
+    )
+    return conversation_id, message_id
+
+
+def _activity_order(client: Any) -> list[str]:
+    resp = client.get("/conversations", headers=_BEARER)
+    assert resp.status_code == 200, resp.text
+    return [row["id"] for row in resp.json()["conversations"]]
+
+
+async def test_put_feedback_down_with_comment_returns_the_persisted_state(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec answer-feedback §Scenario: votar down con comentario devuelve lo persistido.
+
+    Exactly ``{message_id, value, comment}`` and nothing else, matching the
+    row. Repeating the same body is idempotent: same response, same row.
+    """
+    owner = f"auth0|put-down-{uuid.uuid4()}"
+    conversation_id, message_id = await _own_turn(app_conn, owner)
+    client = client_factory(_reader(owner))
+
+    first = _put(client, conversation_id, message_id, {"value": "down", "comment": "incompleta"})
+    again = _put(client, conversation_id, message_id, {"value": "down", "comment": "incompleta"})
+
+    expected = {"message_id": message_id, "value": "down", "comment": "incompleta"}
+    assert first.status_code == 200, first.text
+    assert first.json() == expected
+    assert again.status_code == 200 and again.json() == expected, again.text
+    assert await _stored_vote(app_conn, owner=owner, message_id=message_id) == (
+        "down",
+        "incompleta",
+    )
+
+
+async def test_a_subject_with_no_content_capability_can_vote_their_own_turn(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec answer-feedback §Scenario: un sujeto sin capacidades de contenido puede votar lo suyo.
+
+    ``_reader`` has ZERO ``permission_key`` and an EMPTY readable set: voting
+    your own visible turn is not a capability, so it is 200, never 403.
+    """
+    owner = f"auth0|no-capability-{uuid.uuid4()}"
+    conversation_id, message_id = await _own_turn(app_conn, owner)
+
+    resp = _put(client_factory(_reader(owner, ())), conversation_id, message_id, {"value": "up"})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"message_id": message_id, "value": "up", "comment": None}
+
+
+async def test_switching_to_up_clears_a_previous_down_comment(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec answer-feedback §Scenario: up después de down con comentario borra el comentario."""
+    owner = f"auth0|switch-up-{uuid.uuid4()}"
+    conversation_id, message_id = await _own_turn(app_conn, owner)
+    await _vote(app_conn, owner=owner, message_id=message_id, value="down", comment="faltó")
+
+    resp = _put(client_factory(_reader(owner)), conversation_id, message_id, {"value": "up"})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"message_id": message_id, "value": "up", "comment": None}
+    assert await _stored_vote(app_conn, owner=owner, message_id=message_id) == ("up", None)
+
+
+async def test_null_value_clears_vote_and_comment(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec answer-feedback §Scenario: value null borra voto y comentario."""
+    owner = f"auth0|clear-{uuid.uuid4()}"
+    conversation_id, message_id = await _own_turn(app_conn, owner)
+    await _vote(app_conn, owner=owner, message_id=message_id, value="down", comment="faltó")
+
+    resp = _put(client_factory(_reader(owner)), conversation_id, message_id, {"value": None})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"message_id": message_id, "value": None, "comment": None}
+    assert await _stored_vote(app_conn, owner=owner, message_id=message_id) == (None, None)
+    async with app_conn.begin():
+        await _as(app_conn, owner)
+        stamped = (
+            await app_conn.execute(
+                sa.text("SELECT feedback_updated_at FROM conversation_messages WHERE id = :id"),
+                {"id": message_id},
+            )
+        ).scalar_one()
+    assert stamped is None, "a cleared vote has no date either"
+
+
+async def test_invalid_feedback_bodies_are_422_and_write_nothing(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec answer-feedback §Scenario: un comentario con up es 422 y no escribe."""
+    owner = f"auth0|invalid-{uuid.uuid4()}"
+    conversation_id, message_id = await _own_turn(app_conn, owner)
+    client = client_factory(_reader(owner))
+
+    for body in (
+        {"value": "up", "comment": "x"},
+        {"value": None, "comment": "x"},
+        {"value": "down", "comment": "x" * 1001},
+        {"value": "down", "comment": ""},
+        {"value": "meh"},
+        {"comment": "x"},
+    ):
+        resp = _put(client, conversation_id, message_id, body)
+        assert resp.status_code == 422, f"{body!r} -> {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", ""), body
+
+    assert await _stored_vote(app_conn, owner=owner, message_id=message_id) == (None, None)
+    control = _put(client, conversation_id, message_id, {"value": "down", "comment": "x" * 1000})
+    assert control.status_code == 200, f"positive control: 1000 chars is legal: {control.text}"
+
+
+async def test_feedback_on_a_d8_hidden_turn_is_404_and_writes_nothing(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec answer-feedback §Scenario: un turno oculto por D8 no acepta voto (fuga por feedback).
+
+    Frontera de seguridad (mutation target: ``_visible_turn`` in the UPDATE).
+    The same PUT answers 200 once the grant is back, so the 404 is the
+    visibility predicate and not a missing route.
+    """
+    owner = f"auth0|d8-hidden-{uuid.uuid4()}"
+    tec_c = str(uuid.uuid4())
+    conversation_id, message_id = await _own_turn(app_conn, owner, provenance=(tec_c,))
+    body = {"value": "down", "comment": "x"}
+
+    hidden = _put(client_factory(_reader(owner, ())), conversation_id, message_id, body)
+
+    assert hidden.status_code == 404, hidden.text
+    assert _PROBLEM_CT in hidden.headers.get("content-type", "")
+    assert "comment" not in hidden.json(), "a 404 MUST NOT echo any turn state"
+    assert await _stored_vote(app_conn, owner=owner, message_id=message_id) == (None, None)
+
+    regained = _put(client_factory(_reader(owner, (tec_c,))), conversation_id, message_id, body)
+    assert regained.status_code == 200, (
+        f"with the grant back the same PUT is legal: {regained.text}"
+    )
+
+
+async def test_feedback_on_another_users_message_is_404_via_rls(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec answer-feedback §Scenario: el turno de otro usuario es 404 por RLS."""
+    owner_a = f"auth0|rls-a-{uuid.uuid4()}"
+    owner_b = f"auth0|rls-b-{uuid.uuid4()}"
+    conversation_b, message_b = await _own_turn(app_conn, owner_b)
+    await _vote(app_conn, owner=owner_b, message_id=message_b, value="up", comment=None)
+
+    resp = _put(client_factory(_reader(owner_a)), conversation_b, message_b, {"value": "down"})
+
+    assert resp.status_code == 404, resp.text
+    assert await _stored_vote(app_conn, owner=owner_b, message_id=message_b) == ("up", None)
+    control = _put(client_factory(_reader(owner_b)), conversation_b, message_b, {"value": "down"})
+    assert control.status_code == 200, f"positive control: B votes B's own turn: {control.text}"
+
+
+async def test_feedback_on_a_failed_turn_is_404(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec answer-feedback §Scenario: un turno fallido no acepta voto.
+
+    Mutation target: ``answer IS NOT NULL``. The failed turn cites nothing
+    (``'{}'``), so it is VISIBLE under D8 — only the answer condition refuses
+    it. The sibling answered turn of the same conversation is the control.
+    """
+    owner = f"auth0|failed-{uuid.uuid4()}"
+    conversation_id = await _seed_conversation(app_conn, owner)
+    answered = await _seed_turn(
+        app_conn, owner=owner, conversation_id=conversation_id, turn_index=0
+    )
+    failed = await _seed_turn(
+        app_conn, owner=owner, conversation_id=conversation_id, turn_index=1, answer=None
+    )
+    client = client_factory(_reader(owner))
+
+    resp = _put(client, conversation_id, failed, {"value": "up"})
+
+    assert resp.status_code == 404, resp.text
+    assert await _stored_vote(app_conn, owner=owner, message_id=failed) == (None, None)
+    assert _put(client, conversation_id, answered, {"value": "up"}).status_code == 200
+
+
+async def test_feedback_with_a_message_of_another_conversation_is_404(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec answer-feedback §Scenario: un message_id de otra conversación propia es 404.
+
+    Mutation target: ``conversation_id`` in the UPDATE's WHERE — with ``id``
+    alone this PUT would vote C2's turn through C1's path.
+    """
+    owner = f"auth0|cross-conversation-{uuid.uuid4()}"
+    c1, _m1 = await _own_turn(app_conn, owner)
+    c2, m2 = await _own_turn(app_conn, owner)
+    client = client_factory(_reader(owner))
+
+    resp = _put(client, c1, m2, {"value": "up"})
+
+    assert resp.status_code == 404, resp.text
+    assert await _stored_vote(app_conn, owner=owner, message_id=m2) == (None, None)
+    assert _put(client, c2, m2, {"value": "up"}).status_code == 200, "control: the right path"
+
+
+async def test_unvotable_turn_cases_are_indistinguishable_404s(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec answer-feedback §Scenario: oculto, ajeno, inexistente y fallido son indistinguibles.
+
+    Same status, same content type and the same problem body except
+    ``instance`` (the request path, non-discriminating). A malformed id joins
+    the same 404, so the path never becomes a shape oracle.
+    """
+    owner = f"auth0|indistinguishable-{uuid.uuid4()}"
+    other = f"auth0|indistinguishable-other-{uuid.uuid4()}"
+    hidden_c, hidden_m = await _own_turn(app_conn, owner, provenance=(str(uuid.uuid4()),))
+    failed_c, failed_m = await _own_turn(app_conn, owner, answer=None)
+    foreign_c, foreign_m = await _own_turn(app_conn, other)
+    c1, c1_m = await _own_turn(app_conn, owner)
+    _c2, misplaced_m = await _own_turn(app_conn, owner)
+    client = client_factory(_reader(owner))
+
+    cases = {
+        "hidden": (hidden_c, hidden_m),
+        "failed": (failed_c, failed_m),
+        "foreign": (foreign_c, foreign_m),
+        "unknown": (c1, str(uuid.uuid4())),
+        "misplaced": (c1, misplaced_m),
+        "unknown conversation": (str(uuid.uuid4()), str(uuid.uuid4())),
+        "malformed message id": (c1, "not-a-uuid"),
+        "malformed conversation id": ("not-a-uuid", misplaced_m),
+    }
+    shapes = {
+        name: _discriminating(_put(client, cid, mid, {"value": "up"}))
+        for name, (cid, mid) in cases.items()
+    }
+
+    reference = shapes["hidden"]
+    assert reference[0] == 404 and _PROBLEM_CT in reference[1], reference
+    different = {name: shape for name, shape in shapes.items() if shape != reference}
+    assert not different, f"every unvotable case MUST look the same; these differ: {different!r}"
+    control = _put(client, c1, c1_m, {"value": "up"})
+    assert control.status_code == 200, f"positive control: an own visible turn: {control.text}"
+
+
+async def test_voting_does_not_touch_conversation_updated_at(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec answer-feedback §Scenario: updated_at queda intacto tras votar.
+
+    Vote, change the vote and clear it: ``conversations.updated_at`` is the
+    same value and the activity order of ``GET /conversations`` does not move.
+    """
+    owner = f"auth0|no-touch-{uuid.uuid4()}"
+    older, older_m = await _own_turn(app_conn, owner)
+    newer, _ = await _own_turn(app_conn, owner)
+    client = client_factory(_reader(owner))
+
+    async def _updated_at() -> Any:
+        async with app_conn.begin():
+            await _as(app_conn, owner)
+            return (
+                await app_conn.execute(
+                    sa.text("SELECT updated_at FROM conversations WHERE id = :id"), {"id": older}
+                )
+            ).scalar_one()
+
+    before = await _updated_at()
+    order_before = _activity_order(client)
+    for body in ({"value": "down", "comment": "x"}, {"value": "up"}, {"value": None}):
+        assert _put(client, older, older_m, body).status_code == 200, body
+
+    assert await _updated_at() == before, "voting is not activity: updated_at MUST NOT move"
+    order_after = _activity_order(client)
+    assert order_before == order_after == [newer, older], (order_before, order_after)
+
+
+async def test_feedback_is_read_back_in_the_conversation_detail(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec answer-feedback §Scenario: el voto sobrevive a releer la conversación."""
+    owner = f"auth0|read-back-{uuid.uuid4()}"
+    conversation_id, message_id = await _own_turn(app_conn, owner)
+    client = client_factory(_reader(owner))
+
+    put = _put(client, conversation_id, message_id, {"value": "down", "comment": "faltó"})
+    detail = client.get(f"/conversations/{conversation_id}", headers=_BEARER)
+
+    assert put.status_code == 200, put.text
+    assert detail.json()["turns"][0]["feedback"] == {"value": "down", "comment": "faltó"}

@@ -2475,3 +2475,61 @@ async def test_shared_copy_insert_does_not_copy_feedback_columns(
     assert [(value, comment) for value, comment, _at in original] == [
         ("down", "faltó el paso 3")
     ], f"the original keeps its vote: {original!r}"
+
+
+async def test_shared_copy_starts_without_votes_and_is_independent(
+    owner_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec answer-feedback §Scenario: la copia no trae votos y votarla no toca el original.
+
+    The recipient reads the copied turn with ``feedback: null``, votes ``up``
+    on it, and the original turn keeps its ``down`` and its comment.
+    """
+    project_id = await _insert_project(owner_conn, name="Independent votes")
+    sharer = await _insert_user(owner_conn, email="sharer-independent@example.com")
+    recipient = await _insert_user(owner_conn, email="recipient-independent@example.com")
+    await _insert_collection_grant(owner_conn, user_id=sharer, project_id=project_id)
+    await _insert_collection_grant(owner_conn, user_id=recipient, project_id=project_id)
+    conversation_id = await _seed_conversation(
+        owner_conn, owner_user_id=sharer, project_id=project_id, title="Voted, then shared"
+    )
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=0,
+        question="q0",
+        provenance=(),
+    )
+    await owner_conn.execute(
+        sa.text(
+            "UPDATE conversation_messages SET feedback_value = 'down', "
+            "feedback_comment = 'faltó el paso 3', feedback_updated_at = now() "
+            "WHERE conversation_id = :c"
+        ),
+        {"c": conversation_id},
+    )
+    await owner_conn.commit()
+    shared = client_factory(_claims(sub=sharer, project_ids=(project_id,))).post(
+        _share_path(conversation_id), json={"recipient_user_id": recipient}, headers=_BEARER
+    )
+    assert shared.status_code == 201, shared.text
+    copy_id = shared.json()["id"]
+
+    recipient_client = client_factory(_claims(sub=recipient, project_ids=(project_id,)))
+    copied_turn = recipient_client.get(f"/conversations/{copy_id}", headers=_BEARER).json()[
+        "turns"
+    ][0]
+    assert copied_turn["feedback"] is None, copied_turn
+    voted = recipient_client.put(
+        f"/conversations/{copy_id}/messages/{copied_turn['id']}/feedback",
+        json={"value": "up"},
+        headers=_BEARER,
+    )
+
+    assert voted.status_code == 200, voted.text
+    assert [
+        (v, c) for v, c, _at in await _feedback_columns(owner_conn, conversation_id=copy_id)
+    ] == [("up", None)]
+    original = await _feedback_columns(owner_conn, conversation_id=conversation_id)
+    assert [(v, c) for v, c, _at in original] == [("down", "faltó el paso 3")], original
