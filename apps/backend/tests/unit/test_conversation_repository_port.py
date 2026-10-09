@@ -48,6 +48,7 @@ from sqlalchemy import exc as sa_exc
 from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.ports.conversation_repository_port import (
     ConversationDetail,
+    ConversationHistoryTurn,
     ConversationRef,
     ConversationRepositoryPort,
     ConversationSummary,
@@ -72,6 +73,7 @@ _ALL_PROJECTIONS = (
     ConversationSummary,
     ConversationTurn,
     ConversationDetail,
+    ConversationHistoryTurn,
 )
 
 #: The ten methods: Decision 8's seven, plus `delete_own` (conversation-hard-delete),
@@ -101,6 +103,9 @@ _EXPECTED_METHODS = frozenset(
         # value through both halves is what makes "checked against X, copied
         # into Y" structurally impossible.
         "find_own_for_share",
+        # Added by `streaming-e-hilo-de-conversacion` (design D5): the last N
+        # VISIBLE answered turns a follow-up may see, oldest first.
+        "list_history",
     }
 )
 
@@ -125,11 +130,12 @@ def _import_lines(path: pathlib.Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def test_conversation_repository_port_is_abstract_with_ten_methods() -> None:
-    """Decision 8, plus `delete_own`, `share_as_copy` and `find_own_for_share`:
-    exactly ten abstract async methods, no more, no fewer.
+def test_conversation_repository_port_is_abstract_with_eleven_methods() -> None:
+    """Decision 8, plus `delete_own`, `share_as_copy`, `find_own_for_share` and
+    `list_history`: exactly eleven abstract async methods, no more, no fewer.
 
-    Renamed from ``..._with_nine_methods`` (itself renamed from eight, and
+    Renamed from ``..._with_ten_methods`` (streaming-e-hilo-de-conversacion),
+    itself renamed from ``..._with_nine_methods`` (itself renamed from eight, and
     before that seven): no live requirement pins any older name — the only
     references are ARCHIVED apply-progress records of past runs — and leaving a
     factual count in the name that the body contradicts is the defect this test
@@ -138,7 +144,8 @@ def test_conversation_repository_port_is_abstract_with_ten_methods() -> None:
     assert inspect.isabstract(ConversationRepositoryPort)
     assert set(ConversationRepositoryPort.__abstractmethods__) == _EXPECTED_METHODS, (
         "the port must declare exactly the seven methods of Decision 8, the "
-        "hard-delete addition, S3b's share_as_copy and PR3c's find_own_for_share; got "
+        "hard-delete addition, S3b's share_as_copy, PR3c's find_own_for_share and the "
+        "thread's list_history; got "
         f"{sorted(ConversationRepositoryPort.__abstractmethods__)}"
     )
     for name in sorted(_EXPECTED_METHODS):
@@ -1862,3 +1869,79 @@ async def test_insert_message_binds_an_uncited_turn_as_an_empty_array() -> None:
     params = conn.params[0]
     assert isinstance(params, dict)
     assert params["source_collection_ids"] == []
+
+
+# ---------------------------------------------------------------------------
+# streaming-e-hilo-de-conversacion — the thread (D5) and the vote (D6) read and
+# write through THE SAME visibility predicate as the detail (D8)
+# ---------------------------------------------------------------------------
+
+
+def test_detail_history_and_feedback_share_one_visibility_predicate() -> None:
+    """spec conversation-endpoints §Scenario: lectura, historial y voto comparten el predicado.
+
+    Three implementations of "is this turn visible to this reader" can drift,
+    and the one that drifts is the one that leaks: a correct detail read next
+    to a history or a vote that lets a hidden turn through. So every statement
+    that decides visibility MUST embed the exact text ``_visible_turn`` builds
+    for its alias, and NO statement may spell the containment test any other
+    way -- mutating ``_visible_turn`` then turns the detail, history and
+    feedback tests red together.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres import conversation_repository as repo
+
+    statements = {
+        "detail page": (str(repo._LIST_TURNS_SQL), "conversation_messages"),
+        "detail header": (str(repo._GET_CONVERSATION_SQL), "m"),
+        "history": (str(repo._LIST_HISTORY_SQL), "m"),
+    }
+    for name, (sql, alias) in statements.items():
+        assert repo._visible_turn(alias) in sql, (
+            f"the {name} statement MUST build its visibility test with _visible_turn({alias!r}); "
+            f"got: {sql}"
+        )
+        assert sql.count("<@") == sql.count(repo._visible_turn(alias)), (
+            f"the {name} statement spells a containment test outside _visible_turn: {sql}"
+        )
+
+
+def test_list_history_sql_filters_before_the_limit_and_reads_the_newest_first() -> None:
+    """D5: membership, ``answer IS NOT NULL`` and visibility live in the WHERE of ONE
+    statement whose ``ORDER BY turn_index DESC`` precedes the ``LIMIT`` -- the
+    last N VISIBLE turns. The page is inverted to ASC in Python (the behavioural
+    proof is ``test_history_limit_applies_after_the_visibility_filter``).
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _LIST_HISTORY_SQL,
+    )
+
+    sql = " ".join(str(_LIST_HISTORY_SQL).split())
+    where = sql[sql.index(" WHERE ") : sql.index(" ORDER BY ")]
+    assert "m.conversation_id = :conversation_id" in where, sql
+    assert "m.answer IS NOT NULL" in where, sql
+    assert sql.index(" WHERE ") < sql.index("ORDER BY m.turn_index DESC") < sql.index("LIMIT"), sql
+    assert "conversations" not in sql.replace("conversation_messages", ""), (
+        f"the history reads the turns only: {sql}"
+    )
+
+
+async def test_list_history_returns_the_page_in_ascending_order() -> None:
+    """The adapter reverses the DESC page: oldest first, as a multi-turn prompt needs."""
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[(4, "q4", "a4"), (2, "q2", "a2")]])
+    turns = await PostgresConversationRepository(conn).list_history(  # type: ignore[arg-type]
+        _CONVERSATION, 2, readable=(_PROJECT,)
+    )
+
+    assert [(t.turn_index, t.question, t.answer) for t in turns] == [
+        (2, "q2", "a2"),
+        (4, "q4", "a4"),
+    ]
+    assert conn.params[0] == {
+        "conversation_id": _CONVERSATION,
+        "limit": 2,
+        "readable": [_PROJECT],
+    }

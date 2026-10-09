@@ -213,6 +213,22 @@ class ConversationScopeEntryView:
 
 
 @dataclass(frozen=True)
+class ConversationHistoryTurn:
+    """One prior turn of a thread, as a follow-up may see it (design D5).
+
+    Only VISIBLE (D8) and ANSWERED turns ever become one: ``answer`` is a plain
+    ``str``, never ``None``, because a failed turn never reaches this projection.
+    The answer is the PERSISTED text, untruncated and with its citation markers
+    -- truncation and stripping belong to the prompt builder (``rag/history.py``),
+    which is the layer that knows the budget.
+    """
+
+    turn_index: int
+    question: str
+    answer: str
+
+
+@dataclass(frozen=True)
 class ConversationSummary:
     """One row of the activity-ordered list, and of a rename's response.
 
@@ -826,6 +842,29 @@ class ConversationRepositoryPort(abc.ABC):
             ``find_own_for_share`` before the authorization check, and this
             method is only reached once that read matched inside this same
             still-open transaction.
+        """
+
+    @abc.abstractmethod
+    async def list_history(
+        self, conversation_id: str, limit: int, *, readable: tuple[str, ...]
+    ) -> tuple[ConversationHistoryTurn, ...]:
+        """Return the last ``limit`` VISIBLE, ANSWERED turns of the caller's conversation.
+
+        Runs inside an already-open transaction with the tenant GUCs already
+        set; the caller owns the transaction lifecycle.
+
+        ONE statement carries membership (``conversation_id``), ``answer IS NOT
+        NULL`` and the SAME visibility predicate the detail read uses (D8,
+        ``readable`` = ``authorized.profile.collection_ids``, never the
+        retrieval set) -- all of them BEFORE the ``LIMIT``, so the result is the
+        last N visible turns, not the last N turns filtered afterwards. A hidden
+        or failed turn MUST NOT reach a rewrite or a generator prompt.
+
+        Ordered by ``turn_index`` ASCENDING (oldest first, as a multi-turn
+        prompt reads). Ownership is RLS: another owner's conversation yields
+        ``()``, indistinguishable from an empty thread. ``readable`` is
+        keyword-only and without a default, for the same reason as on
+        ``get_own_detail``.
         """
 
     @abc.abstractmethod

@@ -214,6 +214,7 @@ from mobeats_kb.domain.exceptions import ValidationError
 from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.ports.conversation_repository_port import (
     ConversationDetail,
+    ConversationHistoryTurn,
     ConversationLockTimeoutError,
     ConversationRef,
     ConversationRepositoryPort,
@@ -732,6 +733,26 @@ _LIST_TURNS_SQL = sa.text(
     "WHERE conversation_id = :conversation_id "
     "AND (CAST(:before AS integer) IS NULL OR turn_index < CAST(:before AS integer)) "
     "ORDER BY turn_index DESC "
+    "LIMIT :limit"
+)
+
+# THE THREAD A FOLLOW-UP MAY SEE (streaming-e-hilo-de-conversacion D5).
+#
+# Membership, ``answer IS NOT NULL`` and the SAME ``_visible_turn`` predicate
+# the detail uses all sit in the WHERE, so they apply BEFORE the LIMIT: the
+# result is the last N VISIBLE answered turns, not the last N turns filtered
+# afterwards (which would hand a follow-up fewer turns -- or none -- whenever
+# the newest ones are hidden). Read ``DESC`` to take the newest window and
+# reversed in Python, same device as ``_LIST_TURNS_SQL``. A failed turn
+# (``answer IS NULL``) is visible under D8 when it cites nothing, so only the
+# second condition keeps it out of a prompt.
+_LIST_HISTORY_SQL = sa.text(
+    "SELECT m.turn_index, m.question, m.answer "  # noqa: S608 - only module constants are interpolated
+    "FROM conversation_messages m "
+    "WHERE m.conversation_id = :conversation_id "
+    "AND m.answer IS NOT NULL "
+    f"AND {_visible_turn('m')} "
+    "ORDER BY m.turn_index DESC "
     "LIMIT :limit"
 )
 
@@ -1291,6 +1312,25 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         if row is None:
             return None
         return _summary_from_row(row)
+
+    async def list_history(
+        self, conversation_id: str, limit: int, *, readable: tuple[str, ...]
+    ) -> tuple[ConversationHistoryTurn, ...]:
+        """See ``ConversationRepositoryPort.list_history``.
+
+        ``readable`` is bound as a list for ``uuid[]``. The page arrives DESC
+        (the newest window) and is reversed here, so the tuple is oldest first.
+        """
+        page = (
+            await self._conn.execute(
+                _LIST_HISTORY_SQL,
+                {"conversation_id": conversation_id, "limit": limit, "readable": list(readable)},
+            )
+        ).fetchall()
+        return tuple(
+            ConversationHistoryTurn(turn_index=int(row[0]), question=row[1], answer=row[2])
+            for row in reversed(page)
+        )
 
     async def delete_own(self, conversation_id: str) -> DeletedConversationRef | None:
         """See ``ConversationRepositoryPort.delete_own``.
