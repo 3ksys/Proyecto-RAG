@@ -383,7 +383,8 @@ describe("ChatPanel", () => {
   });
 
   it("test_spinner_visible_when_is_pending_true", () => {
-    mockHook({ isPending: true });
+    // streaming-e-hilo-de-conversacion: pending AND no streamed text yet.
+    mockHook({ isPending: true, streaming: null });
     render(<ChatPanel collectionId="p1" />);
     expect(screen.getByRole("status")).toBeInTheDocument();
     // Submit button disabled while pending
@@ -423,12 +424,35 @@ describe("ChatPanel", () => {
   // Scenario: nunca hay más de un role="status" simultáneo mientras isPending
   // _Verificación vitest:_ test_at_most_one_role_status_element_while_pending
   it("test_at_most_one_role_status_element_while_pending", () => {
-    mockHook({ isPending: true });
+    // Parametrized over the streamed text (streaming-e-hilo-de-conversacion): before
+    // the first delta the Spinner is the one status; after it, the partial text has
+    // replaced it and there is none.
+    for (const [streaming, expected] of [
+      [null, 1],
+      [{ text: "Un acorde es", sources: [] }, 0],
+    ] as const) {
+      mockHook({ isPending: true, streaming });
+      const { unmount } = render(<ChatPanel collectionId="p1" />);
+      // ChatComposer no longer mounts its own Spinner in the submit button once the
+      // transcript's "Procesando" row shows one — at most one role="status" total.
+      expect(screen.queryAllByRole("status")).toHaveLength(expected);
+      unmount();
+    }
+  });
+
+  // Scenario: con texto parcial el Spinner cede su lugar y el envío sigue deshabilitado
+  it("test_partial_text_replaces_the_spinner_and_submit_stays_disabled", () => {
+    mockHook({ isPending: true, streaming: { text: "Un acorde es", sources: [] } });
     render(<ChatPanel collectionId="p1" />);
 
-    // ChatComposer no longer mounts its own Spinner in the submit button once the
-    // transcript's "Procesando" row shows one — at most one role="status" total.
-    expect(screen.getAllByRole("status")).toHaveLength(1);
+    const partial = screen.getByText("Un acorde es");
+    expect(partial).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    // Announcing every fragment would make a screen reader unusable: the partial text
+    // lives in NO live region (the full answer is announced once, at `final`).
+    expect(partial.closest("[aria-live]")).toBeNull();
+    expect(partial.closest('[role="status"], [role="log"], [role="alert"]')).toBeNull();
+    expect(screen.getByRole("button", { name: /enviar|send|submit/i })).toBeDisabled();
   });
 
   // -------------------------------------------------------------------------

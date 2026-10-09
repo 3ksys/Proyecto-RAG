@@ -336,3 +336,55 @@ export function groupSources(sources: QuerySource[]): SourceGroup[] {
 
   return order.map((url) => seen.get(url)!);
 }
+
+// ---------------------------------------------------------------------------
+// Partial-citation hold-back — streaming-e-hilo-de-conversacion (design.md D9,
+// chat-query §el-texto-streameado-se-muestra-y-el-final-lo-reemplaza)
+// ---------------------------------------------------------------------------
+
+/** A held tail LONGER than this is released as text: a stray `[` never swallows the answer. */
+export const PARTIAL_CITATION_HOLD_LIMIT = 300;
+
+/** The keywords a parenthesized marker can open with (`PARENTHESIZED_CITATION_REGEX`). */
+const PARENTHESIZED_MARKER_KEYWORDS = ["source_url:", "source:", "fuente:"];
+
+/**
+ * Could `tail` (starting at an unclosed `(`) still become a parenthesized marker?
+ * True while what follows the `(` is a prefix of a keyword, or already a keyword:
+ * `(`, `(sour`, `(fuente: manual`. False for ordinary prose such as `(por ejemplo`,
+ * which must keep rendering as it arrives.
+ */
+function isParenthesizedMarkerInProgress(tail: string): boolean {
+  const rest = tail.slice(1).trimStart().toLowerCase();
+  return PARENTHESIZED_MARKER_KEYWORDS.some(
+    (keyword) => keyword.startsWith(rest) || rest.startsWith(keyword)
+  );
+}
+
+/**
+ * The part of a STREAMED answer that is safe to render now: everything except a
+ * citation marker still being written at the tail. Cut from the last `[` with no `]`
+ * after it, or from the last `(` with no `)` after it that is becoming a
+ * `(source:` / `(fuente:` marker; the cut tail is shown once it closes. A tail longer
+ * than `limit` is released whole, so a bracket that never closes cannot hide the text.
+ *
+ * Runs BEFORE `tokenizeCitations` (citas-antes-del-markdown is unchanged): the visible
+ * prefix is then rendered by the same renderer as a final answer. Only the in-flight
+ * text goes through here — the `final` answer replaces it and is never held back.
+ */
+export function holdBackPartialCitation(text: string, limit = PARTIAL_CITATION_HOLD_LIMIT): string {
+  const bracket = text.lastIndexOf("[");
+  const bracketOpen = bracket !== -1 && text.indexOf("]", bracket) === -1;
+  const paren = text.lastIndexOf("(");
+  const parenOpen =
+    paren !== -1 &&
+    text.indexOf(")", paren) === -1 &&
+    isParenthesizedMarkerInProgress(text.slice(paren));
+  // Earliest open marker first; one whose tail is already past the limit is released,
+  // and a later one (inside it) may still be held.
+  const cuts = [bracketOpen ? bracket : -1, parenOpen ? paren : -1]
+    .filter((i) => i !== -1)
+    .sort((a, b) => a - b);
+  const cut = cuts.find((i) => text.length - i <= limit);
+  return cut === undefined ? text : text.slice(0, cut);
+}

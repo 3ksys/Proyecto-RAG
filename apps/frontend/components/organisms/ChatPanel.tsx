@@ -91,6 +91,7 @@ import {
 } from "@/components/molecules/ChatAccessNotices";
 import { chatQueryDraftStore } from "@/stores/chatQueryDraftStore";
 import { deriveQueryPhase } from "@/lib/chat/queryPhase";
+import { holdBackPartialCitation } from "@/lib/citations";
 import type {
   ConversationDetailScope,
   ConversationScopeEntry,
@@ -236,6 +237,12 @@ function ProcessingRow() {
     </div>
   );
 }
+
+/**
+ * The drawer key of the answer still streaming: it has no server id until `final`
+ * (streaming-e-hilo-de-conversacion). Never a real turn id — those are UUIDs.
+ */
+const STREAMING_MESSAGE_ID = "__streaming__";
 
 function prefersReducedMotion(): boolean {
   return (
@@ -890,7 +897,7 @@ export function ChatPanel({
       ? latestConversationQuery.isError
       : turnsQuery.isError;
 
-  const { mutate, isPending, error } = useQueryKnowledge({
+  const { mutate, isPending, error, streaming } = useQueryKnowledge({
     onSuccess(data, variables) {
       // Unmounted: no state to update, nothing to scroll, and no adoption to
       // announce — the page that would act on it is gone too (its own handler
@@ -1023,6 +1030,38 @@ export function ChatPanel({
     history.find(
       (m): m is ChatMessage => !isHiddenItem(m) && m.id === openSources?.messageId
     ) ?? null;
+  // The drawer can also be opened from a chip of the answer still streaming.
+  const openSourcesList =
+    openSources?.messageId === STREAMING_MESSAGE_ID
+      ? (streaming?.sources ?? [])
+      : (openMessage?.response.sources ?? []);
+
+  // chat-query §el-texto-streameado-se-muestra-y-el-final-lo-reemplaza. While the
+  // query is in flight the "Procesando" turn shows what the stream delivered so far,
+  // through the SAME renderer as an answered turn (markdown + citations), minus a
+  // citation marker still being written at the tail. Until there is visible text the
+  // Spinner stays. NOT a live region: announcing every fragment would make a screen
+  // reader unusable; the full answer is announced once, when `final` lands it in
+  // `history`. The `final` answer REPLACES this text (the turn is re-rendered from
+  // `final`, not from the deltas), and an `error` discards it — the hook clears
+  // `streaming` when the mutation settles. No thumbs here: the turn has no canonical
+  // `message_id` until `final` (support-agent-answer-experience
+  // §un-turno-fallido-no-ofrece-pulgares).
+  const visibleStreamedText =
+    isPending && streaming ? holdBackPartialCitation(streaming.text) : "";
+  const inFlightAnswer =
+    streaming && visibleStreamedText.trim() !== "" ? (
+      <MessageBubble
+        answer={visibleStreamedText}
+        sources={streaming.sources}
+        confidence={null}
+        usage={null}
+        onOpenSources={(group) => setOpenSources({ messageId: STREAMING_MESSAGE_ID, group })}
+        actions={<></>}
+      />
+    ) : (
+      <ProcessingRow />
+    );
 
   // Bounded to its parent (`h-full min-h-0`): the transcript takes the remaining
   // height and scrolls, the composer sits below it and never scrolls away.
@@ -1179,12 +1218,10 @@ export function ChatPanel({
           (pendingQuestion ? (
             // The in-flight question pins like any answered turn's.
             <TranscriptTurn question={pendingQuestion} scrollerRef={transcriptRef}>
-              <ProcessingRow />
+              {inFlightAnswer}
             </TranscriptTurn>
           ) : (
-            <div className="flex flex-col gap-2">
-              <ProcessingRow />
-            </div>
+            <div className="flex flex-col gap-2">{inFlightAnswer}</div>
           ))}
 
         {/* Error toast */}
@@ -1257,7 +1294,7 @@ export function ChatPanel({
       {/* ONE drawer for every message (design.md Decisión 4) — cero fetch, reads
           whichever message's sources are already in `history`. */}
       <SourcesDrawer
-        sources={openMessage?.response.sources ?? []}
+        sources={openSourcesList}
         open={openSources !== null}
         focusGroup={openSources?.group}
         onOpenChange={(open) => {
