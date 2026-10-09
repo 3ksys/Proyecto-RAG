@@ -126,9 +126,9 @@ async def test_problem_for_is_shared_by_http_handlers_and_stream_error_events(
 class _VirtualFeed:
     """``next_item`` over a VIRTUAL clock: items arrive at scripted instants.
 
-    ``next_item(timeout)`` returns the next item if it arrives within ``timeout``
+    ``next_item(wait_s)`` returns the next item if it arrives within ``wait_s``
     of now (advancing the clock to its arrival) and otherwise advances the clock
-    by exactly ``timeout`` and returns ``None`` -- the same contract as
+    by exactly ``wait_s`` and returns ``None`` -- the same contract as
     ``TurnChannel.next_item`` over a real queue, minus the wall clock.
     """
 
@@ -136,12 +136,12 @@ class _VirtualFeed:
         self.now = 0.0
         self._arrivals = list(arrivals)
 
-    async def next_item(self, timeout: float) -> tuple[str, dict[str, Any]] | None:
-        if self._arrivals and self._arrivals[0][0] <= self.now + timeout:
+    async def next_item(self, wait_s: float) -> tuple[str, dict[str, Any]] | None:
+        if self._arrivals and self._arrivals[0][0] <= self.now + wait_s:
             at, item = self._arrivals.pop(0)
             self.now = max(self.now, at)
             return item
-        self.now += timeout
+        self.now += wait_s
         return None
 
 
