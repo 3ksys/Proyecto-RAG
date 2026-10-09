@@ -310,17 +310,39 @@ def test_conversation_projections_never_expose_owner_user_id_or_org_id() -> None
     provenance (consulta-multi-area-coleccion D5): collection ids never travel
     to the client, and a turn's provenance is how the read decides visibility,
     not something it reports.
+
+    ONE declared exception (streaming-e-hilo-de-conversacion, RISK-001):
+    ``ConversationHistoryTurn`` carries ``source_collection_ids`` because a
+    follow-up's provenance is the union of its citations and the provenance of
+    the history in its prompt. It is a SERVER-ONLY read -- it feeds
+    ``rag/history.py`` and nothing in ``api/`` may even name it -- so the
+    exception is pinned below instead of being a hole in the guard.
     """
+    from pathlib import Path
+
     from mobeats_kb.ports.conversation_repository_port import ConversationScopeEntryView
 
     for projection in (*_ALL_PROJECTIONS, ConversationScopeEntryView):
+        forbidden = {"owner_user_id", "org_id", "source_collection_ids"}
+        if projection is ConversationHistoryTurn:
+            forbidden -= {"source_collection_ids"}
         names = {f.name for f in dataclasses.fields(projection)}
-        leaked = names & {"owner_user_id", "org_id", "source_collection_ids"}
+        leaked = names & forbidden
         assert not leaked, (
             f"{projection.__name__} exposes {sorted(leaked)} — an IdP subject identifies a "
             f"real person across systems, a tenant id is a fact the client must not "
             f"learn or echo back (Decision 8), and collection ids never leave the server (D7)"
         )
+
+    api = Path(__file__).resolve().parents[2] / "src" / "mobeats_kb" / "api"
+    naming = sorted(
+        str(path.relative_to(api))
+        for path in api.rglob("*.py")
+        if "ConversationHistoryTurn" in path.read_text(encoding="utf-8")
+    )
+    assert naming == [], (
+        f"ConversationHistoryTurn carries collection ids and MUST stay server-side: {naming}"
+    )
 
 
 def test_conversation_projections_are_frozen() -> None:
@@ -661,7 +683,7 @@ def _canned_results() -> list[list[tuple[object, ...]]]:
         [],  # delete_own: the scope-entry DELETE RETURNING area_id (General: none)
         # delete_own: parent DELETE RETURNING id::text, scope_kind.
         [(_CONVERSATION, "general")],
-        [(0, "q", "a")],  # list_history: turn_index, question, answer
+        [(0, "q", "a", [])],  # list_history: turn_index, question, answer, provenance
         [(_MESSAGE, "down", "x")],  # set_feedback RETURNING id::text, value, comment
     ]
 
@@ -1937,6 +1959,8 @@ def test_list_history_sql_filters_before_the_limit_and_reads_the_newest_first() 
     assert "conversations" not in sql.replace("conversation_messages", ""), (
         f"the history reads the turns only: {sql}"
     )
+    # RISK-001: each turn's provenance, for the follow-up's union.
+    assert "m.source_collection_ids" in sql[: sql.index(" FROM ")], sql
 
 
 async def test_list_history_returns_the_page_in_ascending_order() -> None:
@@ -1945,14 +1969,14 @@ async def test_list_history_returns_the_page_in_ascending_order() -> None:
         PostgresConversationRepository,
     )
 
-    conn = _RecordingConnection([[(4, "q4", "a4"), (2, "q2", "a2")]])
+    conn = _RecordingConnection([[(4, "q4", "a4", [_PROJECT]), (2, "q2", "a2", [])]])
     turns = await PostgresConversationRepository(conn).list_history(  # type: ignore[arg-type]
         _CONVERSATION, 2, readable=(_PROJECT,)
     )
 
-    assert [(t.turn_index, t.question, t.answer) for t in turns] == [
-        (2, "q2", "a2"),
-        (4, "q4", "a4"),
+    assert [(t.turn_index, t.question, t.answer, t.source_collection_ids) for t in turns] == [
+        (2, "q2", "a2", ()),
+        (4, "q4", "a4", (_PROJECT,)),
     ]
     assert conn.params[0] == {
         "conversation_id": _CONVERSATION,
