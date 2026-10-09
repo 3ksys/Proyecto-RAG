@@ -23,6 +23,7 @@ import anthropic
 import httpx
 import pytest
 
+from mobeats_kb.infrastructure.adapters.llm.bedrock_adapter import BedrockAdapter
 from mobeats_kb.infrastructure.adapters.llm.claude_adapter import ClaudeAdapter
 from mobeats_kb.ports.llm_port import (
     LLMDelta,
@@ -56,7 +57,15 @@ def _make_claude() -> Any:
         return ClaudeAdapter(api_key="sk-test", model="claude-sonnet-4-6", max_tokens=512)
 
 
-_ADAPTERS = {"claude": _make_claude}
+def _make_bedrock() -> Any:
+    with patch(
+        "mobeats_kb.infrastructure.adapters.llm.bedrock_adapter.AsyncAnthropicBedrock"
+    ) as cls:
+        cls.return_value = _client()
+        return BedrockAdapter(region="us-east-1", model="bedrock-model", max_tokens=512)
+
+
+_ADAPTERS = {"bedrock": _make_bedrock, "claude": _make_claude}
 
 
 @pytest.fixture(params=sorted(_ADAPTERS))

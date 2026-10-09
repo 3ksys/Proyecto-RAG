@@ -29,6 +29,9 @@ Features (identical contract to ClaudeAdapter):
 - ``generate_tool()``: calls the Messages API with ``tools`` and ``tool_choice``;
   returns the ``.input`` dict of the first ``tool_use`` block.
   Raises ``LLMResponseError`` if no ``tool_use`` block is present.
+- ``stream_with_usage()``: native ``messages.stream`` (needs
+  ``bedrock:InvokeModelWithResponseStream``), shared with ClaudeAdapter in
+  ``_anthropic_stream``.
 - Error mapping (fail-explicit, never fail-open):
     ``anthropic.RateLimitError``    → ``LLMUnavailableError``
     ``anthropic.APITimeoutError``   → ``LLMUnavailableError``
@@ -38,13 +41,21 @@ Features (identical contract to ClaudeAdapter):
 from __future__ import annotations
 
 import time
+from collections.abc import AsyncIterator
 from typing import Any
 
 import anthropic as _anthropic_errors
 from anthropic import AsyncAnthropicBedrock
 from opentelemetry import trace
 
-from mobeats_kb.ports.llm_port import LLMPort, LLMResponseError, LLMResult, LLMUnavailableError
+from mobeats_kb.infrastructure.adapters.llm import _anthropic_stream
+from mobeats_kb.ports.llm_port import (
+    LLMDelta,
+    LLMPort,
+    LLMResponseError,
+    LLMResult,
+    LLMUnavailableError,
+)
 
 _TRACER_NAME = "mobeats_kb.llm.bedrock"
 
@@ -166,6 +177,28 @@ class BedrockAdapter(LLMPort):
             temperature=temperature,
         )
         return result.text
+
+    def stream_with_usage(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int | None = None,
+        temperature: float = 0.0,
+    ) -> AsyncIterator[LLMDelta | LLMResult]:
+        """Stream natively (``messages.stream``): deltas, then the result with the final usage.
+
+        Same implementation as ``ClaudeAdapter`` (``_anthropic_stream``). Returns the
+        shared generator itself: a re-yielding wrapper would not close it (nor the SDK
+        stream) when the consumer closes the wrapper.
+        """
+        return _anthropic_stream.stream_with_usage(
+            self._client,
+            model=self._model,
+            system=self._system_with_cache(system),
+            messages=messages,
+            max_tokens=max_tokens if max_tokens is not None else self._max_tokens,
+            temperature=temperature,
+        )
 
     async def generate_tool(
         self,
