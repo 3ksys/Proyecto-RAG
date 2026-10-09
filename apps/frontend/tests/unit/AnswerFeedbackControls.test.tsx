@@ -27,7 +27,6 @@
  *   test_plain_tooltip_closes_on_escape
  *   test_info_tooltip_content_matches_confidence_and_usage_badge_data_no_fetch
  *   test_thumb_click_shows_role_status_confirmation_with_captured_copy
- *   test_thumb_click_makes_no_network_request
  *
  * Plus one invariant test (design.md establishes EXACTLY ONE `role="status"`
  * per phase — `ChatPanel.test.tsx:118`'s `getByRole("status")` throws on
@@ -171,17 +170,10 @@ describe("AnswerFeedbackControls — pure molecule", () => {
     );
   });
 
-  it("test_thumb_click_makes_no_network_request", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-    const user = userEvent.setup();
-    render(<Harness />);
-
-    await user.click(
-      screen.getByRole("button", { name: "Marcar como no relevante" })
-    );
-
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
+  // streaming-e-hilo-de-conversacion: `test_thumb_click_makes_no_network_request` is
+  // DELETED — the vote is now persisted (support-agent-answer-experience
+  // §feedback-confirmation-is-an-announced-live-region-not-a-tooltip). Replaced by
+  // `test_thumb_click_sends_exactly_one_feedback_put` (ChatPanel.feedback.test.tsx).
 
   it("test_at_most_one_role_status_element_regardless_of_which_thumb_was_voted", async () => {
     const user = userEvent.setup();

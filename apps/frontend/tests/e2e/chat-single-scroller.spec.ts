@@ -40,6 +40,7 @@ function longAnswer(label: string): string {
 const TURNS = Array.from({ length: 5 }, (_, index) => ({
   id: `turn-${index + 1}`,
   hidden: false as const,
+  feedback: null,
   turn_index: index,
   question: `Pregunta larga numero ${index + 1}`,
   answer: longAnswer(`Respuesta previa ${index + 1}`),

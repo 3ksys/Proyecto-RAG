@@ -63,6 +63,7 @@ const MOCK_DETAIL: ConversationDetail = {
     {
       id: "turn-1",
       hidden: false,
+      feedback: null,
       turn_index: 0,
       question: "¿qué es un acorde?",
       answer: "Un acorde es un conjunto de notas.",

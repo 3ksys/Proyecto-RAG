@@ -295,6 +295,31 @@ export interface ListConversationsResponse {
  */
 export type ConversationTurn = VisibleConversationTurn | HiddenConversationTurn;
 
+/** A vote on an answer (answer-feedback, streaming-e-hilo-de-conversacion). */
+export type AnswerFeedbackValue = "up" | "down";
+
+/**
+ * The persisted vote of a visible turn (conversation-endpoints
+ * §el-turno-visible-expone-su-feedback). `comment` only ever accompanies `down`.
+ */
+export interface TurnFeedback {
+  value: AnswerFeedbackValue;
+  comment: string | null;
+}
+
+/** Body of `PUT /conversations/{id}/messages/{mid}/feedback`; `value: null` clears. */
+export interface AnswerFeedbackRequest {
+  value: AnswerFeedbackValue | null;
+  comment?: string | null;
+}
+
+/** Response of that PUT: the state the server persisted. */
+export interface AnswerFeedbackResponse {
+  message_id: string;
+  value: AnswerFeedbackValue | null;
+  comment: string | null;
+}
+
 export interface VisibleConversationTurn {
   hidden: false;
   id: string;
@@ -306,6 +331,11 @@ export interface VisibleConversationTurn {
   sources: QuerySource[];
   usage: QueryUsage | null;
   created_at: string;
+  /**
+   * REQUIRED and nullable, never optional: "no vote" and "the server did not send it"
+   * must stay distinguishable — the thumbs' initial state is decided on it.
+   */
+  feedback: TurnFeedback | null;
 }
 
 export interface HiddenConversationTurn {
@@ -319,6 +349,7 @@ export interface HiddenConversationTurn {
   sources: null;
   usage: null;
   created_at: string;
+  feedback: null;
 }
 
 /**

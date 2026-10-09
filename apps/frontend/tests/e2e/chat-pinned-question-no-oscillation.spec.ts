@@ -43,6 +43,7 @@ const LONG_QUESTION =
 const TURNS = Array.from({ length: 4 }, (_, index) => ({
   id: `turn-${index + 1}`,
   hidden: false as const,
+  feedback: null,
   turn_index: index,
   question: index === 1 ? LONG_QUESTION : `Pregunta corta numero ${index + 1}`,
   answer: `Respuesta ${index + 1}. ${LONG_PARAGRAPH.repeat(40)}`,

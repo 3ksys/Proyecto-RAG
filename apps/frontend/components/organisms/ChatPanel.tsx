@@ -77,6 +77,7 @@
 import { useState, useRef, useEffect, type RefObject } from "react";
 import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
 import { useConversationTurns } from "@/lib/api/useConversationTurns";
+import { useAnswerFeedback } from "@/lib/api/useAnswerFeedback";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
 import { ChatComposer } from "@/components/organisms/ChatComposer";
 import { MessageBubble } from "@/components/molecules/MessageBubble";
@@ -102,6 +103,7 @@ import type {
   QueryUsage,
   ScopeKind,
   ScopeNotice,
+  TurnFeedback,
   VisibleConversationTurn,
 } from "@/types/api";
 import {
@@ -407,6 +409,12 @@ interface ChatMessage {
   question: string;
   response: ChatMessageResponse;
   /**
+   * The PERSISTED vote (streaming-e-hilo-de-conversacion): the turn's own `feedback`
+   * for server history, `null` for a turn this session just received. What the thumbs
+   * SHOW is derived from it by `useAnswerFeedback.displayed`.
+   */
+  feedback: TurnFeedback | null;
+  /**
    * The degradation notice of the response just received (D10). Not persisted, so a
    * turn loaded from history never carries one.
    */
@@ -436,6 +444,7 @@ function turnToChatMessage(turn: VisibleConversationTurn): ChatMessage {
   return {
     id: turn.id,
     question: turn.question,
+    feedback: turn.feedback,
     response: {
       answer: turn.answer,
       sources: turn.sources,
@@ -450,6 +459,7 @@ function responseToChatMessage(question: string, data: QueryResponse): ChatMessa
   return {
     id: data.message_id,
     question,
+    feedback: null,
     scopeNotice: data.scope_notice,
     response: {
       answer: data.answer,
@@ -653,7 +663,6 @@ export function ChatPanel({
   const [openSources, setOpenSources] = useState<{ messageId: string; group?: number } | null>(
     null
   );
-  const [feedback, setFeedback] = useState<Record<string, "up" | "down">>({});
 
   // figma-conversation-domain, slice b (D2/query-request-response-carries-...): the
   // conversation this panel session is attached to. `undefined` conversationId prop
@@ -758,6 +767,10 @@ export function ChatPanel({
   // the identity of the issuing context for a late answer — and it MUST NOT be
   // used to build this URL.
   const turnsQuery = useConversationTurns(activeConversationId);
+  // streaming-e-hilo-de-conversacion: the vote is persisted (PUT
+  // /conversations/{id}/messages/{mid}/feedback) — see `useAnswerFeedback` for why the
+  // display is optimistic AND derived, never component state.
+  const answerFeedback = useAnswerFeedback(activeConversationId);
 
   // ---------------------------------------------------------------------------
   // general-query-scope §el-scope-de-conversacion-es-un-valor-persistido — the
@@ -1072,9 +1085,6 @@ export function ChatPanel({
     });
   }
 
-  function handleVote(messageId: string, vote: "up" | "down") {
-    setFeedback((prev) => ({ ...prev, [messageId]: vote }));
-  }
 
   const openMessage =
     history.find(
@@ -1232,6 +1242,7 @@ export function ChatPanel({
             );
           }
 
+          const shownFeedback = answerFeedback.displayed(msg.id, msg.feedback);
           return (
             // The user question (pinned at the top while this turn is read),
             // then the assistant answer.
@@ -1246,8 +1257,13 @@ export function ChatPanel({
                   <AnswerFeedbackControls
                     confidence={confidence}
                     usage={msg.response.usage ?? null}
-                    value={feedback[msg.id] ?? null}
-                    onVote={(v) => handleVote(msg.id, v)}
+                    value={shownFeedback?.value ?? null}
+                    comment={shownFeedback?.comment ?? null}
+                    onVote={(value) => answerFeedback.vote({ messageId: msg.id, value })}
+                    onComment={(comment) =>
+                      answerFeedback.vote({ messageId: msg.id, value: "down", comment })
+                    }
+                    disabled={answerFeedback.isVoting(msg.id)}
                     // Integration risk this phase makes real (see file header): an
                     // EARLIER message's confirmation must not coexist with the
                     // transcript's processing Spinner below — both are role="status".
@@ -1278,6 +1294,17 @@ export function ChatPanel({
         {/* P4: the follow-up was rejected because no part of the persisted selection
             is available any more — its own message, not the server detail. */}
         {error && !isPending && isScopeRevoked(error) && <NoAvailableScopeMessage asAlert />}
+
+        {/* A vote that could not be saved: read IN RENDER from the feedback mutation,
+            so a panel that unmounted before the PUT failed shows nothing. */}
+        {answerFeedback.error && (
+          <div
+            role="alert"
+            className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive"
+          >
+            No se pudo guardar tu voto. Intentá de nuevo.
+          </div>
+        )}
 
         {error && !isPending && !is401(error) && !isScopeRevoked(error) && !isAbortError(error) && (
           <div

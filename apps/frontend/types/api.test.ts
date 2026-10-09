@@ -30,6 +30,7 @@ import {
   syncStatuses,
   sourceSummarySynced,
   googleDriveConfigWithFileIdentity,
+  conversationTurnNotVoted,
 } from "./api.test-types";
 import { SYNC_STATUS_LABELS, syncStatusLabel } from "@/lib/syncStatus";
 
@@ -198,6 +199,15 @@ describe("Conversation — the personal grouper travels in the row", () => {
   it("Conversation carries the personal project grouping id", () => {
     expect("project_id" in conversation).toBe(true);
     expect(conversation.project_id).toBe("pp-1");
+  });
+
+  // streaming-e-hilo-de-conversacion: the runtime half of the `feedback` fixtures —
+  // tsc erases, only an executed `in` proves the FIXTURE mirrors the current shape.
+  it("a visible turn carries its feedback", () => {
+    expect("feedback" in conversationTurnAnswered).toBe(true);
+    expect(conversationTurnAnswered.hidden === false && conversationTurnAnswered.feedback).toEqual({ value: "down", comment: "x" });
+    expect("feedback" in conversationTurnNotVoted).toBe(true);
+    expect(conversationTurnNotVoted.feedback).toBeNull();
   });
 
   it("an ungrouped Conversation carries an explicit null, not an absent key", () => {

@@ -49,6 +49,16 @@ import { GENERAL_SCOPE } from "@/lib/chat/scopeSelection";
 // ChatPageLayout.test.tsx, minus `useSources` (ChatPanel never called it; that hook
 // belonged to the now-deleted DocumentsSidebar).
 vi.mock("@/lib/api/useQueryKnowledge");
+// streaming-e-hilo-de-conversacion: this file mocks TanStack's client, so the vote
+// mutation is replaced by an inert hook that shows the persisted vote as-is.
+vi.mock("@/lib/api/useAnswerFeedback", () => ({
+  useAnswerFeedback: () => ({
+    vote: () => {},
+    displayed: (_messageId: string, persisted: unknown) => persisted,
+    isVoting: () => false,
+    error: null,
+  }),
+}));
 vi.mock("@/lib/auth/useAuth");
 // ChatPanel (rendered by ChatPage) also calls these two hooks directly (added in
 // slice (b), Phase 1/2). They were never mocked here, so — once the mocked
@@ -1105,6 +1115,7 @@ function conversation(
         ? {
             id: `${id}-turn-1`,
             hidden: true,
+            feedback: null,
             turn_index: 0,
             question: null,
             answer: null,
@@ -1117,6 +1128,7 @@ function conversation(
         : {
             id: `${id}-turn-1`,
             hidden: false,
+            feedback: null,
             turn_index: 0,
             question: "pregunta persistida",
             answer: "respuesta persistida",

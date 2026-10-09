@@ -56,12 +56,35 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as rtlRender,
+  screen,
+  waitFor,
+  within,
+  type RenderOptions,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import React from "react";
 
 // Mock useQueryKnowledge — ChatPanel is a pure component that uses this hook
 vi.mock("@/lib/api/useQueryKnowledge");
+// streaming-e-hilo-de-conversacion: the panel persists votes through the REAL
+// `useAnswerFeedback`; its PUT is answered here with the state the endpoint persists.
+vi.mock("@/lib/api/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api/client")>();
+  return {
+    ...actual,
+    apiClient: vi.fn(async (path: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { value?: string | null; comment?: string };
+      const messageId = path.split("/messages/")[1]?.split("/")[0];
+      return { message_id: messageId, value: body.value ?? null, comment: body.comment ?? null };
+    }),
+  };
+});
 // figma-conversation-domain slice (b): ChatPanel now loads server history via these
 // two hooks. Mocked here (not wrapped in a real QueryClientProvider) so every existing
 // test in this file keeps working without adopting one — see the default beforeEach
@@ -84,6 +107,21 @@ import { ChatPanel } from "@/components/organisms/ChatPanel";
 import { IntlProvider } from "@/tests/unit/helpers/intl";
 import esMessages from "@/messages/es.json";
 import type { Conversation, ConversationDetail, QueryResponse } from "@/types/api";
+
+/**
+ * Every render gets its own QueryClient (the vote mutation of `useAnswerFeedback` needs
+ * one); a caller's own `wrapper` is kept inside it.
+ */
+function render(ui: React.ReactElement, options: RenderOptions = {}) {
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } });
+  const Inner = options.wrapper;
+  return rtlRender(ui, {
+    ...options,
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>{Inner ? <Inner>{children}</Inner> : children}</QueryClientProvider>
+    ),
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Helpers to mock the hook return value
@@ -437,10 +475,11 @@ describe("ChatPanel", () => {
     // Parametrized over the streamed text (streaming-e-hilo-de-conversacion): before
     // the first delta the Spinner is the one status; after it, the partial text has
     // replaced it and there is none.
-    for (const [streaming, expected] of [
+    const cases: [{ text: string; sources: [] } | null, number][] = [
       [null, 1],
       [{ text: "Un acorde es", sources: [] }, 0],
-    ] as const) {
+    ];
+    for (const [streaming, expected] of cases) {
       mockHook({ isPending: true, streaming });
       const { unmount } = render(<ChatPanel collectionId="p1" />);
       // ChatComposer no longer mounts its own Spinner in the submit button once the
@@ -480,6 +519,7 @@ describe("ChatPanel", () => {
       {
         id: "turn-1",
         hidden: false,
+        feedback: null,
         turn_index: 0,
         question: "primera pregunta del servidor",
         answer: "primera respuesta del servidor",
@@ -492,6 +532,7 @@ describe("ChatPanel", () => {
       {
         id: "turn-2",
         hidden: false,
+        feedback: null,
         turn_index: 1,
         question: "segunda pregunta del servidor",
         answer: "segunda respuesta del servidor",
@@ -649,6 +690,7 @@ describe("ChatPanel", () => {
           {
             id: "turn-failed",
             hidden: false,
+            feedback: null,
             turn_index: 0,
             question: "¿qué es un acorde?",
             answer: null,
@@ -722,52 +764,11 @@ describe("ChatPanel", () => {
   // route-wiring test, not this file's.
   // -------------------------------------------------------------------------
 
-  // -------------------------------------------------------------------------
-  // figma-conversation-domain slice (b), task 2.14 —
-  // answer-feedback-persists-in-memory-only-declared-deviation
-  // -------------------------------------------------------------------------
-
-  it("test_reload_preserves_answer_but_loses_feedback_vote_declared_deviation", async () => {
-    const user = userEvent.setup();
-    mockHook({});
-    const conversationWithAnswer: ConversationDetail = {
-      id: "conv-1",
-      title: "conversación votada",
-      updated_at: "2026-08-20T00:00:00Z",
-      access_state: "ok",
-      scope: { kind: "general", entries: [] },
-      turns: [
-        {
-          id: "turn-voted",
-          hidden: false,
-          turn_index: 0,
-          question: "pregunta votada",
-          answer: "respuesta votada",
-          confidence: 0.9,
-          retrieval_agreement: 0.9,
-          sources: [],
-          usage: null,
-          created_at: "2026-08-20T00:00:00Z",
-        },
-      ],
-    };
-    mockConversationTurns({ data: conversationWithAnswer, isLoading: false });
-
-    const { unmount } = render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
-    expect(screen.getByText("respuesta votada")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Marcar como útil" }));
-    expect(screen.getByRole("status")).toBeInTheDocument();
-
-    // Simulate a page reload: unmount and mount a FRESH ChatPanel, seeded again from
-    // the server's turns (the vote was never persisted — D6).
-    unmount();
-    mockConversationTurns({ data: conversationWithAnswer, isLoading: false });
-    render(<ChatPanel collectionId="p1" conversationId="conv-1" />);
-
-    expect(screen.getByText("respuesta votada")).toBeInTheDocument();
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
-  });
+  // streaming-e-hilo-de-conversacion: `test_reload_preserves_answer_but_loses_feedback_
+  // vote_declared_deviation` is DELETED with its requirement (REMOVED in the chat-query
+  // delta) — it asserted the vote's loss as correct behavior. Replaced by
+  // `test_reload_restores_the_persisted_vote_from_the_turn` (ChatPanel.feedback.test.tsx)
+  // and `feedback_vote_survives_a_reload` (Playwright).
 
   // TODO(deuda, ver CHANGELOG): pre-existente rota. El mock del hook (isSuccess+data) no produce
   // el render esperado — ChatPanel muestra la respuesta desde su historial de mensajes (al enviar),
@@ -1244,6 +1245,7 @@ describe("ChatPanel", () => {
       {
         id: "turn-resumed",
         hidden: false,
+        feedback: null,
         turn_index: 0,
         question: "pregunta retomada",
         answer: "respuesta retomada",
@@ -2072,6 +2074,7 @@ const PINNED_CONVERSATION: ConversationDetail = {
     {
       id: "turn-a",
       hidden: false,
+      feedback: null,
       turn_index: 0,
       question: "pregunta fijada uno",
       answer: "respuesta larga uno",
@@ -2084,6 +2087,7 @@ const PINNED_CONVERSATION: ConversationDetail = {
     {
       id: "turn-b",
       hidden: false,
+      feedback: null,
       turn_index: 1,
       question: "pregunta fijada dos",
       answer: "respuesta larga dos",
@@ -2438,6 +2442,7 @@ function visibleTurn(n: number) {
   return {
     id: `t-${n}`,
     hidden: false as const,
+    feedback: null,
     turn_index: n,
     question: `pregunta ${n}`,
     answer: `respuesta ${n}`,
@@ -2453,6 +2458,7 @@ function hiddenTurn(n: number) {
   return {
     id: `t-${n}`,
     hidden: true as const,
+    feedback: null,
     turn_index: n,
     question: null,
     answer: null,
@@ -2599,6 +2605,7 @@ describe("ChatPanel — citation chip opens the sources drawer on its group", ()
       {
         id: "turn-cited",
         hidden: false,
+        feedback: null,
         turn_index: 0,
         question: "¿qué es un acorde?",
         answer:
@@ -2722,6 +2729,7 @@ describe("ChatPanel — citation chip opens the sources drawer on its group", ()
           {
             id: "turn-drive",
             hidden: false,
+            feedback: null,
             turn_index: 0,
             question: "Listame las ultimas propuestas comerciales",
             confidence: 0.9,

@@ -265,6 +265,7 @@ const C1_DETAIL: ConversationDetail = {
     {
       id: "t-1",
       hidden: false,
+      feedback: null,
       turn_index: 0,
       question: "pregunta anterior",
       answer: "respuesta anterior",

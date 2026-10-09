@@ -65,6 +65,7 @@ function visibleTurn(n: number): ConversationTurn {
   return {
     id: `t-${n}`,
     hidden: false,
+    feedback: null,
     turn_index: n,
     question: `pregunta ${n}`,
     answer: `respuesta ${n}`,
@@ -174,6 +175,7 @@ test.describe("multi-area query scope", () => {
         {
           id: "t-1",
           hidden: true,
+          feedback: null,
           turn_index: 1,
           question: null,
           answer: null,
