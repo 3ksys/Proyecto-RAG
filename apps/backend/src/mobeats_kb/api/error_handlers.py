@@ -49,6 +49,7 @@ Registered via ``register_exception_handlers(app)`` in ``main.py``.
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -61,6 +62,7 @@ from mobeats_kb.api.schemas.sources import (
     DuplicateSourceNameProblem,
     StaleOverwriteConflictProblem,
 )
+from mobeats_kb.api.sse import StreamingDisabledError
 from mobeats_kb.application.services.area_deletion import AreaInUseError
 from mobeats_kb.application.services.drive_folder_link import DriveFolderAlreadyLinkedError
 from mobeats_kb.application.services.drive_link_rejection import (
@@ -128,22 +130,119 @@ _GENERIC_HTTP_DETAIL: dict[int, str] = {
 _PROBLEM_MEDIA_TYPE = "application/problem+json"
 
 
+_HTTP_TITLES: dict[int, str] = {
+    400: "Bad Request",
+    401: "Unauthorized",
+    403: "Forbidden",
+    404: "Not Found",
+    405: "Method Not Allowed",
+    409: "Conflict",
+    410: "Gone",
+    413: "Payload Too Large",
+    415: "Unsupported Media Type",
+    429: "Too Many Requests",
+}
+
+#: The SAME text for every revoked follow-up: the frontend builds its message
+#: from ``type``, and a per-case ``detail`` would name what was lost.
+_SCOPE_REVOKED_DETAIL = (
+    "None of the areas or folders of this conversation is available with your current access."
+)
+
+_CONVERSATION_VANISHED_DETAIL = (
+    "The conversation was deleted while this answer was being generated. "
+    "Do not retry — it no longer exists."
+)
+
+_STREAMING_DISABLED_DETAIL = "Streaming is disabled. Use POST /query instead."
+
+
+def problem_for(exc: BaseException, *, instance: str) -> ProblemDetail:
+    """The ``ProblemDetail`` of a turn failure — ONE builder for both transports.
+
+    streaming-e-hilo-de-conversacion D1: what ``POST /query`` answers as an HTTP
+    error and what ``POST /query/stream`` sends as an in-band ``error`` event
+    after its 200 MUST be the same body, so a client maps both with the same code.
+    The HTTP handlers below call this function; the stream calls it directly.
+
+    PURE: no logging, no request. The cause (``str(exc)``) never reaches the body
+    -- every ``detail`` here is a fixed, leak-free string. The dispatch order
+    mirrors the handler registration (most specific first).
+    """
+    if isinstance(exc, StreamingDisabledError):
+        return ProblemDetail(
+            type="https://mobeats.io/problems/streaming-disabled",
+            title="Service Unavailable",
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_STREAMING_DISABLED_DETAIL,
+            instance=instance,
+        )
+    if isinstance(exc, ScopeRevokedError):
+        return ProblemDetail(
+            type="https://mobeats.io/problems/scope-revoked",
+            title="Forbidden",
+            status=status.HTTP_403_FORBIDDEN,
+            detail=_SCOPE_REVOKED_DETAIL,
+            instance=instance,
+        )
+    if isinstance(exc, ConversationVanishedError):
+        return ProblemDetail(
+            type="https://mobeats.io/problems/conversation-vanished",
+            title="Gone",
+            status=status.HTTP_410_GONE,
+            detail=_CONVERSATION_VANISHED_DETAIL,
+            instance=instance,
+        )
+    if isinstance(exc, StarletteHTTPException):
+        title = _HTTP_TITLES.get(exc.status_code, "HTTP Error")
+        # SECURITY: NEVER forward exc.detail verbatim -- see _GENERIC_HTTP_DETAIL.
+        return ProblemDetail(
+            type="about:blank",
+            title=title,
+            status=exc.status_code,
+            detail=_GENERIC_HTTP_DETAIL.get(exc.status_code, title),
+            instance=instance,
+        )
+    if isinstance(exc, LLMError | EmbeddingAdapterError):
+        return ProblemDetail(
+            type="about:blank",
+            title="Service Unavailable",
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_GENERIC_503_DETAIL,
+            instance=instance,
+        )
+    return ProblemDetail(
+        type="about:blank",
+        title="Internal Server Error",
+        status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail=_GENERIC_500_DETAIL,
+        instance=instance,
+    )
+
+
+def problem_body(problem: ProblemDetail) -> dict[str, Any]:
+    """The JSON body of ``problem``: the HTTP response body AND the ``error`` event data.
+
+    `code` is an OPTIONAL extension member (RFC 7807 §3.2). Where it does not apply
+    it must be ABSENT, not serialized as null: an inapplicable member rendered as
+    null still changes the document's shape, and this repo pins the exact key set of
+    a generic problem response (`test_get_sources_no_auth_returns_401` and siblings).
+    Excluded by NAME rather than with `exclude_none`, which would also drop `detail`
+    and `instance` and quietly change every other response.
+    """
+    exclude = {"code"} if problem.code is None else None
+    return problem.model_dump(mode="json", exclude=exclude)
+
+
 def _problem_response(
     problem: ProblemDetail,
     *,
     headers: dict[str, str] | None = None,
 ) -> JSONResponse:
-    """Serialize ``problem`` as ``application/problem+json``."""
-    # `code` is an OPTIONAL extension member (RFC 7807 §3.2). Where it does not apply
-    # it must be ABSENT, not serialized as null: an inapplicable member rendered as
-    # null still changes the document's shape, and this repo pins the exact key set of
-    # a generic problem response (`test_get_sources_no_auth_returns_401` and siblings).
-    # Excluded by NAME rather than with `exclude_none`, which would also drop `detail`
-    # and `instance` and quietly change every other response.
-    exclude = {"code"} if problem.code is None else None
+    """Serialize ``problem`` as ``application/problem+json`` (body: ``problem_body``)."""
     return JSONResponse(
         status_code=problem.status,
-        content=problem.model_dump(mode="json", exclude=exclude),
+        content=problem_body(problem),
         media_type=_PROBLEM_MEDIA_TYPE,
         headers=headers,
     )
@@ -278,41 +377,18 @@ async def _http_exception_handler(request: Request, exc: StarletteHTTPException)
     Authorization header). Headers from the original exception (e.g.
     ``WWW-Authenticate: Bearer`` for 401) are preserved in the response.
     """
-    # Map common status codes to a human-readable title
-    _TITLES: dict[int, str] = {
-        400: "Bad Request",
-        401: "Unauthorized",
-        403: "Forbidden",
-        404: "Not Found",
-        405: "Method Not Allowed",
-        409: "Conflict",
-        410: "Gone",
-        413: "Payload Too Large",
-        415: "Unsupported Media Type",
-        429: "Too Many Requests",
-    }
-    title = _TITLES.get(exc.status_code, "HTTP Error")
+    problem = problem_for(exc, instance=request.url.path)
     # SECURITY: NEVER forward exc.detail verbatim to the client — it may carry
     # internal resource paths, table names, org IDs, role names or other oracle data.
-    # Use the pre-approved whitelist; fall back to the title for unknown status codes.
-    # The real exc.detail is logged so diagnostics are not lost.
-    generic_detail = _GENERIC_HTTP_DETAIL.get(exc.status_code, title)
-    if exc.detail is not None and exc.detail not in (generic_detail,):
+    # `problem_for` uses the pre-approved whitelist; the real exc.detail is logged
+    # here so diagnostics are not lost.
+    if exc.detail is not None and exc.detail not in (problem.detail,):
         logger.warning(
             "HTTPException(%d) on %s suppressed internal detail: %r",
             exc.status_code,
             request.url.path,
             exc.detail,
         )
-    detail = generic_detail
-
-    problem = ProblemDetail(
-        type="about:blank",
-        title=title,
-        status=exc.status_code,
-        detail=detail,
-        instance=request.url.path,
-    )
     # Preserve headers from the original exception (e.g. WWW-Authenticate: Bearer)
     extra_headers: dict[str, str] | None = exc.headers  # type: ignore[assignment]
     return _problem_response(problem, headers=extra_headers)
@@ -407,12 +483,6 @@ async def _stale_overwrite_conflict_error_handler(
 # area-coleccion, design D3, P4)
 # ---------------------------------------------------------------------------
 
-#: The SAME text for every revoked follow-up: the frontend builds its message
-#: from ``type``, and a per-case ``detail`` would name what was lost.
-_SCOPE_REVOKED_DETAIL = (
-    "None of the areas or folders of this conversation is available with your current access."
-)
-
 
 async def _scope_revoked_error_handler(request: Request, exc: ScopeRevokedError) -> JSONResponse:
     """403 with its OWN ``type`` for a follow-up whose scope kept no available part.
@@ -428,14 +498,7 @@ async def _scope_revoked_error_handler(request: Request, exc: ScopeRevokedError)
     count. The reason goes to the log only.
     """
     logger.info("query: persisted scope revoked on %s: %s", request.url.path, exc)
-    problem = ProblemDetail(
-        type="https://mobeats.io/problems/scope-revoked",
-        title="Forbidden",
-        status=status.HTTP_403_FORBIDDEN,
-        detail=_SCOPE_REVOKED_DETAIL,
-        instance=request.url.path,
-    )
-    return _problem_response(problem)
+    return _problem_response(problem_for(exc, instance=request.url.path))
 
 
 # ---------------------------------------------------------------------------
@@ -471,17 +534,7 @@ async def _conversation_vanished_error_handler(
     non-oracle message here leaks nothing the caller did not already know.
     """
     logger.info("query: conversation vanished mid-generation on %s: %s", request.url.path, exc)
-    problem = ProblemDetail(
-        type="https://mobeats.io/problems/conversation-vanished",
-        title="Gone",
-        status=status.HTTP_410_GONE,
-        detail=(
-            "The conversation was deleted while this answer was being generated. "
-            "Do not retry — it no longer exists."
-        ),
-        instance=request.url.path,
-    )
-    return _problem_response(problem)
+    return _problem_response(problem_for(exc, instance=request.url.path))
 
 
 # ---------------------------------------------------------------------------
@@ -646,14 +699,14 @@ async def _service_unavailable_handler(request: Request, exc: Exception) -> JSON
     logged, NEVER returned. The client gets the generic, retry-friendly detail.
     """
     logger.warning("AI service unavailable on %s: %s", request.url.path, exc)
-    problem = ProblemDetail(
-        type="about:blank",
-        title="Service Unavailable",
-        status=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail=_GENERIC_503_DETAIL,
-        instance=request.url.path,
-    )
-    return _problem_response(problem)
+    return _problem_response(problem_for(exc, instance=request.url.path))
+
+
+async def _streaming_disabled_handler(
+    request: Request, exc: StreamingDisabledError
+) -> JSONResponse:
+    """503 ``streaming-disabled`` for ``POST /query/stream`` with the switch off (D8)."""
+    return _problem_response(problem_for(exc, instance=request.url.path))
 
 
 # ---------------------------------------------------------------------------
@@ -668,14 +721,7 @@ async def _internal_error_handler(request: Request, exc: Exception) -> JSONRespo
     client. The client receives a generic, leak-free body.
     """
     logger.exception("unhandled exception on %s", request.url.path, exc_info=exc)
-    problem = ProblemDetail(
-        type="about:blank",
-        title="Internal Server Error",
-        status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        detail=_GENERIC_500_DETAIL,
-        instance=request.url.path,
-    )
-    return _problem_response(problem)
+    return _problem_response(problem_for(exc, instance=request.url.path))
 
 
 # ---------------------------------------------------------------------------
@@ -763,5 +809,8 @@ def register_exception_handlers(app: FastAPI) -> None:
     # AI-service failures → 503 WITH CORS headers (run in ExceptionMiddleware, below CORS).
     # Registered BEFORE the Exception catch-all so the specific bases win by MRO.
     app.add_exception_handler(LLMError, _service_unavailable_handler)
+    # streaming-e-hilo-de-conversacion D8: the server-side switch is off. A 503 with
+    # its OWN `type`, so the client falls back to POST /query instead of retrying.
+    app.add_exception_handler(StreamingDisabledError, _streaming_disabled_handler)  # type: ignore[arg-type]
     app.add_exception_handler(EmbeddingAdapterError, _service_unavailable_handler)
     app.add_exception_handler(Exception, _internal_error_handler)
