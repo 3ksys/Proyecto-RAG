@@ -145,6 +145,30 @@ orquestador lo decide; por defecto, secuencial `B1 → B2 → B3a → B3b → B4
 - [ ] 7.4 Mutación AL FINAL sobre el código que se embarca (backup re-tomado antes de cada ronda, verificado por hash; revertir con `cp`; cada mutante MUST morir con rc=1, no rc=2): `_visible_turn` y `answer IS NOT NULL` en `list_history`; filtro antes del `LIMIT`; `id`/`conversation_id`/`_visible_turn`/`answer IS NOT NULL` en el UPDATE de feedback; CHECK comentario-solo-en-down; GRANT por columna → GRANT de tabla; cierre de T1 en `Sources`; productor hijo de la respuesta; encoder que admite un segundo terminal; heartbeat (intervalo o reset del timer); reescritura en la primera pregunta / `retrieval_question` sobrescrito siempre; hold-back de cita; canonicalización antes de `final`; sin abort en "Nueva consulta"; sin abort en desmontaje.
 - [ ] 7.5 Verify contra cada escenario de las 12 capacidades; 7.6 archive (sincronizar deltas, notas rancias de `custom-spans-llm-rag` y `auto-instrumentation`).
 
+### 2b corrección — parte 1 (backend)
+
+Una sola transacción de corrección tras el 4R de `dev..ce810a1e`, partida por stack; la parte 2
+(frontend) corre después. Ledger espejo: `reviews/ledger.md`. RED observado por aserción en cada
+unidad (strict TDD), salvo la de comentarios.
+
+- [x] 2b.1 RISK-001 (CRITICAL) + RELIABILITY-004 — `d9a82f5f`, `88b4e394`: la procedencia de una repregunta es la unión de sus citas y la de cada turno del historial que llegó al prompt; `list_history` la proyecta (`ConversationHistoryTurn`, `HistoryTurn`); sin citas y con historial se guarda la del historial, nunca `'{}'`; el historial omite respuestas vacías tras quitar las citas. Tests: `test_a_follow_up_stores_its_citations_and_the_provenance_of_its_history`, `test_a_follow_up_without_citations_stores_the_provenance_of_its_history`, `test_a_first_question_stores_only_the_provenance_of_its_citations`, `test_history_carries_the_provenance_of_each_turn`, `test_history_skips_a_turn_whose_answer_is_empty_after_stripping_citations`, `test_no_prompt_builder_carries_the_history_provenance`, e2e `test_a_follow_up_inherits_the_provenance_of_its_history_end_to_end`.
+- [x] 2b.2 RELIABILITY-003 — `30eb7c1d`: `stream_max_duration_s` → `turn_max_duration_s` (`QueryTuning`, `Settings`, `TURN_MAX_DURATION_S`, `turnMaxDurationS`); el techo se conserva en los dos transportes. Tests: `test_the_turn_ceiling_has_a_transport_neutral_name`, `test_json_query_past_the_turn_ceiling_is_503_and_persists_a_failed_turn`.
+- [x] 2b.3 RESILIENCE-002 — `7f6cf1ba`, `b4107b1b`: `--timeout-graceful-shutdown 315` (Dockerfile), `terminationGracePeriodSeconds: 640` (api), drain = techo + 10 s; turno abandonado → WARNING + `rag.stream.outcome = shutdown`. Tests: `test_the_api_shutdown_budget_is_ordered_and_covers_the_longest_turn`, `test_lifespan_drain_grace_covers_the_configured_turn_ceiling`, `test_a_stream_turn_cancelled_by_the_drain_ends_its_span_with_outcome_shutdown`, `test_a_json_turn_cancelled_by_the_drain_is_logged_and_ends_its_span`.
+- [x] 2b.4 Remanente de B2 — `0b5f8d90`: el nodo ignora una reescritura de más de 1000 caracteres y marca `rag.rewrite.too_long`. Test: `test_query_analyzer_ignores_a_rewrite_over_the_limit_and_marks_it`.
+- [x] 2b.5 READABILITY-001 — `eda31c7a`: `test_query_router_does_not_catch_conversation_vanished_inline` escanea `query_turn.py` (mutante inline: viejo rc=0, nuevo rc=1).
+- [x] 2b.6 READABILITY-002 — `7e3ab2ea`: comentarios apuntan a `query_turn.py` y T0/T1/T2.
+- [x] 2b.7 Deltas (`conversation-persistence` MODIFIED ×2, `query-answering`, `query-streaming`, `rag-graph`, `custom-spans-llm-rag`), esta sección y `reviews/ledger.md`.
+- [ ] 2b.8 Parte 2 (frontend): RESILIENCE-001, RELIABILITY-001/002, READABILITY-003/004.
+- [ ] 2b.9 Validador acotado del fix-delta (una pasada, después de la parte 2).
+
+**Evidencia (2026-10-09, `docker version` 28.1.1, `KB_REQUIRE_INTEGRATION=1`, `--no-cov`):**
+
+- Estáticos verbatim de `.gitlab/ci/lint.yml`: `ruff check .`, `ruff format --check .` (503), `mypy src` (222), `lint-imports` (3 kept), todos rc=0. `task ci:validate` rc=0.
+- Unit sin los tres archivos de techos: 2533 passed, rc=0.
+- Integración de query y conversación (12 archivos): 302 passed, 0 skipped, rc=0.
+- Mutación dirigida (revertida con `cp`, hash verificado antes y después): 6 mutantes de RESILIENCE-002, 3 del límite de reescritura y el inline-except de READABILITY-001; todos muertos con rc=1.
+- **No corrida**: la suite completa (verify) y los techos de memoria (camino no tocado).
+
 ## Fase 8 — Pasos manuales post-deploy (usuario)
 
 - [ ] 8.1 SigNoz: TTFT P50/P95 por endpoint, duración total, `rag.history.turns`/`chars` contra `llm.input_tokens`, duración de `rag.query_analyzer` en seguimientos vs primera pregunta, distribución de desenlaces (`completed`/`error`/`disconnect`).
@@ -153,5 +177,5 @@ orquestador lo decide; por defecto, secuencial `B1 → B2 → B3a → B3b → B4
 ## Puntos a vigilar (ninguno bloquea apply)
 
 - B3b es el lote más cercano al techo: si 4.2 rompe tests en masa, el agente MUST parar y reportar en vez de seguir.
-- `terminationGracePeriodSeconds` actual de Helm acota el drain; un turno que no termina en la ventana se pierde (declarado en design).
+- `terminationGracePeriodSeconds` actual de Helm acota el drain; un turno que no termina en la ventana se pierde (declarado en design). **Superado en 2b.3**: el chart fija 640 s y el drain se deriva del techo.
 - `get_stream_writer()` fuera de `astream` y el buffering de `ASGITransport` se verifican en 3.5 y 4.0.

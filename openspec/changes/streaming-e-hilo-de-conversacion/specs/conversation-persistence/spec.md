@@ -11,6 +11,11 @@ tabla, un bug en ese camino podría reescribir `answer` o `source_collection_ids
 procedencia es un bypass de D8. Con el privilegio acotado a las tres columnas de feedback, ese bug es
 un error de permiso y no un dato corrompido.
 
+**RISK-001 (review de este cambio): la procedencia de una repregunta es una unión.** Los
+requirements MODIFIED `proyecciones-frozen-...` y `cada-turno-persiste-...` cambian juntos: la
+procedencia suma la del historial del prompt, y para eso `list_history` devuelve la procedencia de
+cada turno — la única proyección que la lleva.
+
 ## MODIFIED Requirements
 
 ### Requirement: dos-tablas-con-rls-de-dos-ejes-en-la-misma-migracion
@@ -66,6 +71,216 @@ tablas, y el escenario del grant exigía los cuatro privilegios en las dos.)
 - **AND** en `conversation_messages` `SELECT`, `INSERT` y `DELETE` son `true` y `UPDATE` de tabla es `false`
 - **AND** `UPDATE` de columna es `true` exactamente para `feedback_value`, `feedback_comment` y `feedback_updated_at`, y `false` para `answer`, `question`, `sources`, `source_collection_ids`, `turn_index` y `owner_user_id`
 - _Verificación pytest (integración):_ `test_conversation_select_insert_update_are_granted` — test EXISTENTE, **cuerpo modificado** (el `UPDATE` de la hija pasa a ser por columna)
+
+### Requirement: proyecciones-frozen-angostas-sin-exponer-identidad-ni-transcripcion
+
+Las lecturas del puerto MUST devolver **dataclasses frozen angostas de proyección**, nunca la
+entidad. Aplicado a una conversación, la proyección de listado MUST exponer exactamente `id`,
+`title`, `updated_at`, `message_count`, `project_id` —el agrupador personal, **nullable**—,
+`scope_kind`, `scope_entries` —la tupla de entradas de la selección, vacía en General, cada una con
+`area_id`, `area_name` y `sensitivities` (nulo = área completa), en el orden de `position`— y
+`access_state`. MUST NOT exponer `owner_user_id` (el identificador de usuario de la KB; publicarlo en
+un listado no tiene necesidad de producto), `org_id`, ni `question`/`answer`, ni ningún identificador
+de colección. La proyección de detalle MUST exponer el turno —o su marcador oculto— y MUST NOT
+exponer `owner_user_id`, `org_id` ni `source_collection_ids` tampoco.
+
+**Una excepción declarada: `ConversationHistoryTurn`** (`list_history`, streaming-e-hilo-de-conversacion).
+Es la única proyección que MUST llevar `source_collection_ids`: la procedencia de una repregunta es la
+unión de sus citas y la de cada turno del historial que entró a su prompt
+(`§cada-turno-persiste-la-procedencia-por-carpeta-de-sus-citas`), y esa unión necesita la procedencia
+de cada turno leído. Es una lectura **sólo de servidor**: alimenta el armado del prompt y la unión,
+MUST NOT llegar a ninguna respuesta ni a ningún prompt, y ningún módulo de `api/` MUST nombrarla. La
+excepción se fija en el test en vez de ser un agujero en la guarda: todas las demás proyecciones
+siguen sin poder declarar el campo.
+
+**Por qué el eje de alcance entra, y por qué cada `area_name` se resuelve en la LECTURA.** El
+historial del sidebar y el detalle de proyecto muestran el alcance de **cada fila** (Figma
+`2395:20846`, P7), y la proyección es lo único con qué construirlo. Las entradas salen de
+`conversation_scope_entries` (`§la-seleccion-se-persiste-con-integridad-referencial-al-area`) y cada
+`area_name` es el `name` del área referenciada, resuelto **en la misma sentencia del listado**: MUST
+NOT costar una consulta por fila (T6, `design.md` D9). `access_state` sale de la misma sentencia.
+
+**Resolver el nombre en la lectura NO es denormalizar.** Denormalizar sería *persistir* el nombre en
+la fila de la conversación, y eso sí dejaría nombres rancios tras un rename. Un join se evalúa en cada
+lectura: renombrar un área se ve en el fetch siguiente, sin backfill ni invalidación. La alternativa
+—que el cliente resuelva el nombre contra un catálogo— **no es construible**: el único catálogo de
+Áreas es `GET /areas`, que `api-endpoints §get-areas-catalogo-asignable-con-niveles-y-subareas`
+gatea contra `asignar_area_subarea_nivel` (permiso de Admin) con la razón escrita —*"la lista de
+Áreas y Sub-áreas de una organización es su organigrama"*—, y el sidebar lo usa **todo** usuario.
+
+**Una conversación General MUST seguir apareciendo en el listado, y esto es normativo.** No nombra
+ningún área, así que una lectura que exija al menos una entrada —el equivalente del `INNER JOIN` que
+se prohibió sobre el eje viejo— la **haría desaparecer del historial**: la fila no se rompe ni avisa,
+simplemente no viaja. Es omisión silenciosa —la misma clase de defecto que el techo de `limit` con
+filtrado en cliente— y el escenario de abajo la cierra.
+
+**Por qué `project_id` entra y `owner_user_id` sigue afuera — el criterio es el mismo, no una
+excepción.** Lo que la exclusión protege es identidad ajena y transcripción, no "campos de más". El
+`project_id` de una fila del listado es **del propio solicitante**: la RLS de propietario ya garantiza
+que toda fila devuelta es suya, y un proyecto personal no es compartible
+(`personal-projects §el-proyecto-es-estrictamente-personal-y-no-compartible`), así que el valor no
+puede referirse a nada que el llamante no posea. Ningún identificador de colección entra: la columna
+`collection_id` se retiró y los ids de colección no viajan al cliente (D7).
+
+**Sin este campo, UC-P3 no es construible, y hay un escenario de este mismo cambio que ya lo asume.**
+`conversation-endpoints §radio-de-destruccion-acotado-y-declarado-en-toda-ruta-destructiva` afirma,
+en su escenario de desagrupar, que la conversación *"aparece en `GET /conversations`, el historial
+general de su dueño, **con `project_id` nulo**"*. Ese `THEN` es hoy inverificable: la proyección no
+transporta el campo que la aserción lee. Es la clase de defecto que este repo ya registró con el
+orden `created_at DESC` —un dato que el cliente no puede reconstruir porque no viaja— y cerrarla acá
+es lo que evita el MUST colgado.
+(Previamente: la proyección de listado exponía exactamente ocho campos —`id`, `title`, `updated_at`,
+`message_count`, `project_id`, `scope_kind`, `area_id`, `area_name`—, con un único área resuelto por
+un `LEFT JOIN` normativo contra `areas`, y citaba `§las-conversaciones-declaran-su-scope-con-la-forma-atada`,
+requirement que no existe en ningún spec. Antes eran cinco campos, sin eje de scope; antes cuatro,
+sin agrupador; y antes la columna excluida se llamaba `owner_sub`.)
+
+#### Scenario: la proyección de listado expone exactamente sus campos
+
+- **GIVEN** la dataclass de proyección de listado del puerto
+- **WHEN** se enumeran sus campos
+- **THEN** el conjunto es exactamente
+  `{id, title, updated_at, message_count, project_id, scope_kind, scope_entries, access_state}`
+- **AND** no incluye `collection_id`, `area_id` ni `area_name` como campos escalares de la fila
+- _Verificación pytest:_ `test_conversation_list_item_exposes_exactly_the_projection_fields` —
+  **reapuntado** desde `test_conversation_list_item_exposes_exactly_the_eight_projection_fields`
+
+#### Scenario: una conversación General aparece en el listado, sin entradas
+
+Control de la omisión silenciosa: es el único escenario que una lectura que exija entradas **no**
+puede pasar, y su modo de falla es que la fila no aparezca — no que aparezca mal.
+
+- **GIVEN** dos conversaciones del mismo dueño, una con `[Tecnología:toda]` y otra General
+- **WHEN** se lee el listado del puerto
+- **THEN** vienen **las dos** filas
+- **AND** la primera trae una entrada con `area_id` poblado, `sensitivities` nulo y el `area_name`
+  real del área
+- **AND** la General trae `scope_kind == 'general'` y ninguna entrada
+- _Verificación pytest (integración, Postgres real — requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_list_projection_keeps_general_conversations_with_no_entries` — **reapuntado** desde
+  `test_list_projection_keeps_general_conversations_with_a_null_area_name`
+
+#### Scenario: renombrar un área se ve en la lectura siguiente, sin backfill
+
+Control positivo de que el nombre se resuelve en la lectura y no está persistido: una implementación
+que copie el nombre al crear la conversación pasa el escenario de arriba idéntico.
+
+- **GIVEN** una conversación con `[Tecnología:toda, Marketing:{C}]`
+- **WHEN** se renombra `Tecnología` a `Tecnología y Datos` y se vuelve a leer el listado
+- **THEN** la primera entrada trae `area_name == 'Tecnología y Datos'` y la segunda sigue con `Marketing`
+- **AND** no se ejecutó ninguna escritura sobre `conversations` ni sobre sus entradas
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_list_projection_area_name_follows_the_area_rename_without_backfill` — **a crear**
+
+#### Scenario: el listado resuelve nombres y estado sin una consulta por fila
+
+- **GIVEN** veinte conversaciones del mismo dueño con selecciones de hasta tres entradas
+- **WHEN** se lee el listado del puerto con un registrador de sentencias
+- **THEN** se ejecuta una sola sentencia de listado, sin importar la cantidad de filas ni de entradas
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_list_projection_resolves_entry_names_and_access_state_in_one_statement`
+
+#### Scenario: project_id es nullable y refleja la fila, no un default
+
+Control positivo del anterior: un campo declarado pero siempre nulo —o siempre poblado— pasa la
+enumeración de campos exactamente igual que la implementación correcta.
+
+- **GIVEN** una conversación agrupada en un proyecto personal y otra sin agrupar, ambas del mismo dueño
+- **WHEN** se leen las dos proyecciones de listado
+- **THEN** la agrupada trae el `project_id` de su proyecto y la otra lo trae en `None`
+- _Verificación pytest:_ `test_list_projection_project_id_is_null_when_ungrouped_and_set_when_grouped`
+
+#### Scenario: ninguna proyección expone owner_user_id ni org_id
+
+- **GIVEN** todas las dataclasses de proyección del puerto de conversación
+- **WHEN** se enumeran sus campos
+- **THEN** ninguna declara `owner_user_id` ni `org_id`, y ninguna salvo `ConversationHistoryTurn` declara `source_collection_ids`
+- **AND** ningún archivo de `mobeats_kb/api/` nombra `ConversationHistoryTurn`
+- _Verificación pytest:_ `test_conversation_projections_never_expose_owner_user_id_or_org_id`
+
+#### Scenario: las proyecciones son inmutables
+
+- **GIVEN** una instancia de cada dataclass de proyección
+- **WHEN** se intenta reasignar un campo
+- **THEN** lanza `dataclasses.FrozenInstanceError`
+- _Verificación pytest:_ `test_conversation_projections_are_frozen`
+
+### Requirement: cada-turno-persiste-la-procedencia-por-carpeta-de-sus-citas
+
+Todo turno escrito después de este cambio MUST persistir, en la misma transacción que el turno,
+`conversation_messages.source_collection_ids`: el conjunto ordenado y sin repetidos de las
+colecciones de las que provienen los chunks que cita en `sources`, **unido** —en una repregunta— a
+la procedencia de cada turno del historial que llegó al prompt del generador
+(`query-answering §el-historial-del-hilo-respeta-d8-y-saltea-turnos-fallidos`; sólo los turnos que
+efectivamente entraron, después del filtro D8, del límite y de omitir las respuestas vacías). El
+modelo puede reformular una respuesta previa: un turno que sólo registrara sus propias citas podría
+guardar contenido de la colección X bajo `{Y}` o bajo `'{}'`, y sobreviviría a la revocación de X y a
+una copia compartida a quien no lee X. Como cada turno del historial era visible para el lector, la
+unión nunca excede su conjunto legible. Una repregunta **sin citas pero con historial** MUST
+persistir la procedencia del historial, nunca `'{}'`. Un turno sin citas y sin historial —una
+primera pregunta sin contexto, el rechazo agregado (estático, no usa historial) y el turno fallido
+(sin respuesta)— MUST persistir `'{}'`. Si algún chunk citado llega sin
+`collection_id`, el turno MUST persistir el **conjunto autorizado entero** de esa pregunta: un
+superconjunto seguro, porque el chunk salió necesariamente de ahí. La semántica de lectura es la de
+`conversation-endpoints §la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector`:
+`'{}'` visible siempre, `NULL` oculto siempre, no vacío visible sii contenido en el conjunto legible.
+
+La procedencia MUST vivir sólo en el servidor: MUST NOT exponerse en ninguna respuesta de la API
+(`QueryResponse`, el turno del detalle) ni en ningún atributo de span (D7), y MUST NOT agregarse a
+`sources`, que viaja al cliente. MUST NOT participar del predicado de identidad de ningún borrado
+(`§el-eje-de-coleccion-no-lo-cubre-rls-y-la-tabla-hija-no-lo-tiene`). No lleva FK: una colección
+borrada deja un id que ningún perfil contiene, y el turno queda oculto.
+
+#### Scenario: un turno nuevo registra las colecciones de sus citas
+
+- **GIVEN** un `POST /query` cuya respuesta cita chunks de `Tecnología/P` y `Marketing/C`
+- **WHEN** se lee `source_collection_ids` del turno por SQL
+- **THEN** es exactamente el par de ids de esas dos colecciones, ordenado y sin repetidos
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_a_new_turn_records_the_collections_of_its_citations`
+
+#### Scenario: un turno sin citas registra una procedencia vacía, no NULL
+
+- **GIVEN** un `POST /query` sin contexto (`sources` vacío)
+- **WHEN** se lee `source_collection_ids` del turno
+- **THEN** es `'{}'`, no `NULL`
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_a_turn_without_citations_records_an_empty_provenance`
+
+#### Scenario: un chunk citado sin colección hace persistir el conjunto autorizado
+
+- **GIVEN** una pregunta autorizada sobre `{Tecnología/P, Tecnología/C}` cuyo único chunk citado
+  llega con `collection_id` vacío
+- **WHEN** se persiste el turno
+- **THEN** `source_collection_ids` es el par de ids de `Tecnología/P` y `Tecnología/C`
+- _Verificación pytest (unit, router o use case — cubierta también por mutación):_
+  `test_a_cited_chunk_without_collection_persists_the_whole_authorized_set`
+
+#### Scenario: la procedencia no viaja en ninguna respuesta
+
+- **GIVEN** un turno con procedencia `{Tecnología/C}`
+- **WHEN** se inspeccionan la respuesta de `POST /query` y el detalle de la conversación
+- **THEN** ninguna contiene el id de la colección `Tecnología/C`
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_turn_provenance_never_appears_in_an_api_response`
+
+#### Scenario: una repregunta registra sus citas unidas a la procedencia de su historial
+
+- **GIVEN** una repregunta cuyos fragmentos vienen de `C` y un turno de historial con procedencia `{P}`
+- **WHEN** se calcula la procedencia que se escribe en T2
+- **THEN** es `{P, C}`; con cero fragmentos y el mismo historial es `{P}`, nunca `'{}'`; una primera pregunta registra sólo sus citas
+- _Verificación pytest (unit, por el grafo real):_ `test_a_follow_up_stores_its_citations_and_the_provenance_of_its_history`,
+  `test_a_follow_up_without_citations_stores_the_provenance_of_its_history`,
+  `test_a_first_question_stores_only_the_provenance_of_its_citations`
+
+#### Scenario: revocar la colección del historial oculta la repregunta, también en la copia compartida
+
+- **GIVEN** un turno 1 que cita sólo `Tecnología/C` (X) y una repregunta que recupera sólo `Marketing/C` (Y), de un lector con X e Y
+- **WHEN** se lee la procedencia de la repregunta, y después el lector pierde X
+- **THEN** la repregunta tiene `{X, Y}`; el detalle la muestra oculta; `list_history` con `readable = {Y}` no devuelve ningún turno del hilo
+- **AND** compartida a un receptor que sólo lee Y, la copia muestra los dos turnos ocultos
+- _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
+  `test_a_follow_up_inherits_the_provenance_of_its_history_end_to_end`
 
 ## ADDED Requirements
 

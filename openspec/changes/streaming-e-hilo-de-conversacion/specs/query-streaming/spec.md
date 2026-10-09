@@ -208,10 +208,21 @@ HTTP: si el cliente se desconecta después del 200, el servidor MUST terminar la
 persistir el turno **completo** (o fallido, si el LLM falla), igual que si el cliente hubiera leído
 hasta el final. Tras la desconexión el servidor MUST dejar de encolar eventos para ese cliente.
 
-La generación MUST estar acotada por `stream_max_duration_s` (default 120); al vencerse MUST
-tratarse como falla del LLM (turno fallido). En un apagado ordenado el proceso MUST esperar a los
-turnos en vuelo hasta el período de gracia; lo que no termine dentro de él se pierde, y esa pérdida
-es **declarada** (igual que un SIGTERM sobre `/query` hoy).
+La generación MUST estar acotada por `turn_max_duration_s` (default 120; el mismo techo acota
+`/query`, `query-answering §los-tunables-del-turno-se-resuelven-una-vez-por-request-detras-de-un-puerto`);
+al vencerse MUST tratarse como falla del LLM (turno fallido).
+
+**Apagado ordenado: un presupuesto explícito y coherente.** Ante el SIGTERM, uvicorn MUST esperar las
+conexiones abiertas a lo sumo `--timeout-graceful-shutdown` (Dockerfile); recién después el lifespan
+MUST drenar los turnos en vuelo durante `turn_max_duration_s` + el margen de T2 (derivado del techo,
+nunca un segundo número escrito a mano); y `terminationGracePeriodSeconds` del deployment del api
+MUST superar la suma de las dos esperas. La espera de uvicorn MUST superar al drain (un stream cierra
+su conexión recién después del terminal de su turno), y los tres MUST dimensionarse contra el **tope**
+del rango aceptado de `turn_max_duration_s`, de modo que ningún valor válido rompa la relación. Sin
+el límite de uvicorn, la espera de conexiones no tiene techo y el drain nunca corre antes del SIGKILL.
+Lo que aun así no termina dentro del drain se cancela y se pierde, y esa pérdida es **declarada y
+visible**: un log WARNING y el span `rag.pipeline` terminado con el error y, en el stream,
+`rag.stream.outcome = "shutdown"`.
 
 No hay reanudación: el servidor MUST NOT soportar `Last-Event-ID` ni reintentar por su cuenta. Un
 reintento del cliente es un turno nuevo.
@@ -225,10 +236,25 @@ reintento del cliente es un turno nuevo.
 
 #### Scenario: la duración máxima convierte la generación en turno fallido
 
-- **GIVEN** `stream_max_duration_s` en su mínimo y un LLM que nunca termina
+- **GIVEN** `turn_max_duration_s` en su mínimo y un LLM que nunca termina
 - **WHEN** vence el plazo
 - **THEN** el terminal es `error` 503 y el turno queda con `answer: null`
 - _Verificación pytest (integración):_ `test_stream_max_duration_persists_a_failed_turn` — **a crear**
+
+#### Scenario: el presupuesto de apagado está ordenado y cubre el turno más largo
+
+- **GIVEN** el `CMD` del Dockerfile del api, el deployment del chart y el tope de `turn_max_duration_s`
+- **WHEN** se leen como texto
+- **THEN** uvicorn lleva `--timeout-graceful-shutdown` G; con D = drain del tope (≥ tope + margen de T2) y K = `terminationGracePeriodSeconds`, vale `K > G + D` y `G > D`
+- **AND** el lifespan drena con la gracia derivada del techo configurado, mayor que el techo
+- _Verificación pytest (unit, mutación de G, de K y del drain fijo):_ `test_the_api_shutdown_budget_is_ordered_and_covers_the_longest_turn`, `test_lifespan_drain_grace_covers_the_configured_turn_ceiling`
+
+#### Scenario: un turno que el drain cancela queda logueado y su span termina
+
+- **GIVEN** un turno por stream y otro por JSON cuyo LLM no termina, en `InFlightTurns`
+- **WHEN** el drain vence y los cancela
+- **THEN** cada uno deja un log WARNING de su módulo que nombra el apagado y el transporte, y su `rag.pipeline` termina con estado ERROR; el del stream con `rag.stream.outcome == "shutdown"`, el de JSON sin ningún atributo `rag.stream.*`
+- _Verificación pytest (unit, mutación `.warning` → `.debug`):_ `test_a_stream_turn_cancelled_by_the_drain_ends_its_span_with_outcome_shutdown`, `test_a_json_turn_cancelled_by_the_drain_is_logged_and_ends_its_span`
 
 #### Scenario: el servidor ignora Last-Event-ID
 

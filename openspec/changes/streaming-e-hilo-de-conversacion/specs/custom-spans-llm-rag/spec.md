@@ -340,11 +340,15 @@ El span `rag.pipeline` de un turno de `/query` o `/query/stream` MUST setear ade
 - `rag.stream.ttft_ms` — float, sólo en `"stream"`: desde la apertura del span hasta el envío del
   primer `delta`; ausente si no hubo ninguno
 - `rag.stream.outcome` — sólo en `"stream"`: `"completed"` (se envió `final`), `"error"` (se envió
-  `error`) o `"disconnected"` (el cliente se fue antes del terminal; el turno igual se persiste)
+  `error`), `"disconnected"` (el cliente se fue antes del terminal; el turno igual se persiste) o
+  `"shutdown"` (el drain del apagado canceló el turno antes de T2: se pierde, y además se loguea —
+  `query-streaming §una-desconexion-del-cliente-no-pierde-el-turno`)
 
 El span `rag.query_analyzer` MUST setear `rag.rewrite.applied` (bool): `true` sólo si el analyzer
-escribió una `retrieval_question` distinta de la original. Ningún atributo MUST llevar el texto de la
-pregunta reescrita.
+escribió una `retrieval_question` distinta de la original; y `rag.rewrite.too_long` (bool): `true`
+sólo si el modelo devolvió una reescritura de más de 1000 caracteres, que el nodo ignoró
+(`rag-graph §query-analyzer-clasifica-intent-y-extrae-filtros`). Ningún atributo MUST llevar el texto
+de la pregunta reescrita.
 
 #### Scenario: una repregunta por stream reporta historial, TTFT y desenlace
 

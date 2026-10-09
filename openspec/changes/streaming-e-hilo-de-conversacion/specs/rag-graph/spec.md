@@ -32,9 +32,11 @@ con los tipos indicados:
   inicializa igual a `question`; el `query_analyzer` la sobrescribe **sólo** en una repregunta con
   historial y una reescritura no vacía. MUST NOT influir en `collection_ids` ni en ningún filtro
 - `history: list[HistoryTurn]` — turnos previos visibles para el lector, en orden ascendente, cada
-  uno `{"question": str, "answer": str}` con la respuesta ya truncada y sin marcadores de cita
+  uno `{"question": str, "answer": str, "source_collection_ids": tuple[str, ...]}` con la respuesta
+  ya truncada, sin marcadores de cita y no vacía, y la procedencia persistida del turno
   (`query-answering §el-historial-del-hilo-respeta-d8-y-saltea-turnos-fallidos`); `[]` en una
-  consulta nueva. SOLO interno: MUST NOT viajar en ninguna respuesta ni persistirse
+  consulta nueva. SOLO interno: MUST NOT viajar en ninguna respuesta ni persistirse, y la
+  procedencia MUST NOT entrar a ningún prompt
 - `collection_ids: tuple[str, ...]` — el alcance RESUELTO del llamador: las colecciones por las que
   filtran ambas ramas de retrieval. Reemplaza al antiguo `project_id: str`, que ya no existe
 - `org_id: str` — identificador de la organizacion (del claim JWT, para RLS y OpenSearch)
@@ -55,7 +57,9 @@ con los tipos indicados:
   (D-citas), donde `text` es el texto exacto del fragmento entregado al modelo; `[]` en el path de
   rechazo
 - `source_collection_ids: tuple[str, ...]` — colecciones ordenadas y unicas de las que vienen los
-  fragmentos citados (lo fijan `generator` y `aggregate_decline`). SOLO servidor: se persiste en el
+  fragmentos citados **unidas** a la procedencia de cada turno de `history` que entró al prompt del
+  generador (lo fijan `generator` y `aggregate_decline`; el rechazo agregado no usa historial y fija
+  `()`). SOLO servidor: se persiste en el
   turno, nunca viaja en `sources` ni en ninguna respuesta
 - `confidence: float | None` — heuristica de retrieval AD-005: `min(1.0, top1_rrf / NORM)` donde `NORM = 2/(k+1)` con k=60; `0.0` si no hay hits; `None` antes del reranker; tambien `None` cuando el grafo resuelve por el path de rechazo de `aggregate-query-guard`
 - `usage: dict[str, Any]` — uso de tokens del paso de generacion
@@ -285,7 +289,10 @@ misma llamada y MUST NOT agregarse una segunda llamada al LLM.
 El nodo MUST retornar `{"intent": resultado["intent"], "filters": resultado.get("filters", {})}`
 para los tres valores de intent (`"query"`, `"validate"`, `"aggregate"`). Con historial y
 `standalone_question` no vacío, MUST agregar `"retrieval_question": <standalone_question>`; vacío o
-ausente, MUST NOT escribir `retrieval_question` (queda la pregunta original). MUST NOT escribir
+ausente, MUST NOT escribir `retrieval_question` (queda la pregunta original). El límite de 1000
+caracteres MUST aplicarlo **el nodo**, no sólo el esquema (un proveedor puede no respetar
+`maxLength`): una reescritura más larga MUST ignorarse como si estuviera vacía, y el span
+`rag.query_analyzer` MUST marcarlo con `rag.rewrite.too_long = true`, sin el texto. MUST NOT escribir
 `question`.
 
 El `_SYSTEM_PROMPT` MUST incluir la definicion de `"aggregate"` (una
@@ -385,6 +392,13 @@ no existia el tiebreak de under-refusal porque `"aggregate"` no existia.)
 - **THEN** ese literal no aparece en `system` y sí en los mensajes; el `system` contiene la instrucción de devolver intacta una pregunta autocontenida
 - _Verificacion pytest:_ `test_query_analyzer_puts_history_in_messages_not_in_system` — **a crear**
 
+#### Scenario: una reescritura de más de 1000 caracteres se ignora en el nodo
+
+- **GIVEN** historial presente y un `generate_tool` que retorna una `standalone_question` de 1001 caracteres (y, en la otra vuelta, de exactamente 1000)
+- **WHEN** corre el nodo con el fixture `span_exporter`
+- **THEN** la de 1001 no escribe `retrieval_question` y el span tiene `rag.rewrite.too_long is True` y `rag.rewrite.applied is False`; la de 1000 se acepta con `rag.rewrite.too_long is False`; ningún atributo contiene la reescritura
+- _Verificacion pytest (unit, mutación del `>` del límite):_ `test_query_analyzer_ignores_a_rewrite_over_the_limit_and_marks_it`
+
 ### Requirement: generator-grounding-estricto-cita-fuentes
 
 `make_generator(llm: LLMPort) -> AsyncCallable` MUST retornar una funcion async que:
@@ -428,6 +442,14 @@ sin recortarlo, normalizarlo ni re-leerlo de otra fuente, para todo fragmento de
 carpeta, sensibilidad, Área): la procedencia por colección vive aparte y sólo en el servidor
 (`conversation-persistence §cada-turno-persiste-la-procedencia-por-carpeta-de-sus-citas`). El
 evento de fuentes del writer MUST llevar esas mismas citas.
+
+**La procedencia de una repregunta incluye la de su historial.** El nodo MUST devolver
+`source_collection_ids` = la procedencia de sus citas **unida** a la de cada turno de `history` que
+puso en el prompt: el modelo puede reformular una respuesta previa, así que un turno que sólo
+registrara sus propias citas podría guardar contenido de la colección X bajo `{Y}` —o bajo `()`,
+visible para todos— y sobrevivir a la revocación de X y a una copia compartida a quien no lee X.
+Sin citas y con historial, la procedencia es la del historial, nunca `()`. Una primera pregunta no
+cambia.
 
 El nodo MUST NOT importar `anthropic` ni ningun modulo de `infrastructure`. Depende
 exclusivamente del `LLMPort` inyectado.
@@ -538,6 +560,13 @@ emitía `(source: X)`, que el frontend mostraba como texto crudo.)
 - **WHEN** el grafo se invoca con `ainvoke`
 - **THEN** no falla y `answer`, `sources` y `usage` son iguales a los obtenidos con `astream`
 - _Verificacion pytest:_ `test_generator_stream_writer_is_a_no_op_under_ainvoke` — **a crear**
+
+#### Scenario: una repregunta registra sus citas unidas a la procedencia de su historial
+
+- **GIVEN** una repregunta cuyos fragmentos vienen de `C` y un turno de historial con procedencia `{P}`
+- **WHEN** el grafo real la resuelve y el orquestador calcula el valor que escribe en T2
+- **THEN** la procedencia es `{P, C}`; con cero fragmentos y el mismo historial es `{P}`; una primera pregunta registra sólo sus citas (`'{}'` sin citas)
+- _Verificacion pytest (unit):_ `test_a_follow_up_stores_its_citations_and_the_provenance_of_its_history`, `test_a_follow_up_without_citations_stores_the_provenance_of_its_history`, `test_a_first_question_stores_only_the_provenance_of_its_citations`
 
 ### Requirement: embedder-calcula-el-vector-de-la-pregunta
 

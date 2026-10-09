@@ -327,6 +327,19 @@ lo impide.
 - _Verificación pytest:_ `test_failed_pipeline_persists_turn_with_null_answer_and_returns_problem_json`
   — test EXISTENTE, sin cambios
 
+#### Scenario: /query pasado el techo del turno responde 503 y persiste el turno fallido
+
+El techo `turn_max_duration_s` (`§los-tunables-del-turno-se-resuelven-una-vez-por-request-detras-de-un-puerto`)
+acota el turno en los **dos** transportes: `/query` lo hereda del orquestador compartido, y se
+conserva a propósito (un proveedor colgado retendría un worker). Pasado el techo, el turno es una
+falla del LLM: se persiste fallido y `/query` responde 503 en `application/problem+json`.
+
+- **GIVEN** `turn_max_duration_s` reducido por debajo de su mínimo y un LLM que nunca termina
+- **WHEN** `POST /query` sobre una conversación propia
+- **THEN** la respuesta es 503 `application/problem+json` antes de que venza el timeout del test
+- **AND** el detalle muestra el turno nuevo con `answer: null`
+- _Verificación pytest (integración):_ `test_json_query_past_the_turn_ceiling_is_503_and_persists_a_failed_turn`
+
 #### Scenario: si el turno no se puede persistir, la respuesta no se emite como guardada
 
 - **GIVEN** un repositorio de conversación cuya escritura del turno falla
@@ -467,7 +480,14 @@ filtro MUST aplicarse **antes** del límite: son los últimos N **visibles**, no
 Un turno oculto para el lector o fallido MUST NOT llegar a la reescritura ni al prompt del generador.
 
 Cada respuesta del historial MUST truncarse a `history_answer_max_chars` caracteres (default 2000) y
-MUST llevar los marcadores de cita `[source: …]` eliminados antes de entrar a cualquier prompt.
+MUST llevar los marcadores de cita `[source: …]` eliminados antes de entrar a cualquier prompt. Un
+turno cuya respuesta queda **vacía o sólo con espacios** después de eso MUST omitirse: entraría como un
+mensaje `assistant` vacío, que Anthropic y Bedrock rechazan, y como el turno sigue en el hilo, cada
+repregunta posterior fallaría igual. Cada turno del historial MUST llevar su procedencia persistida
+(`source_collection_ids`), que el generador suma a la del turno nuevo
+(`conversation-persistence §cada-turno-persiste-la-procedencia-por-carpeta-de-sus-citas`); un turno
+omitido no llegó al prompt y su procedencia MUST NOT sumarse. Ningún prompt MUST llevar esa
+procedencia.
 `history_turns = 0` MUST significar sin historial, sin reescritura y topología paralela. Una consulta
 nueva (sin `conversation_id`) MUST NOT leer historial.
 
@@ -507,6 +527,20 @@ nueva (sin `conversation_id`) MUST NOT leer historial.
 - **THEN** la respuesta entra al prompt con a lo sumo 2000 caracteres y sin el literal `[source: `
 - _Verificación pytest (unit):_ `test_history_answers_are_truncated_and_stripped_of_citation_markers` — **a crear**
 
+#### Scenario: una respuesta vacía tras quitar las citas no entra al historial
+
+- **GIVEN** tres turnos previos: uno cuya respuesta es sólo `[source: a.pdf] [source: b.pdf]`, otro sólo espacios, y un tercero `Tres pasos [source: c.pdf]` con procedencia `{Y}`
+- **WHEN** se arma el historial
+- **THEN** contiene sólo el tercero, con respuesta `Tres pasos` y procedencia `{Y}`
+- _Verificación pytest (unit):_ `test_history_skips_a_turn_whose_answer_is_empty_after_stripping_citations`
+
+#### Scenario: cada turno del historial lleva su procedencia y ningún prompt la contiene
+
+- **GIVEN** turnos previos con procedencias `{X}`, `{X, Y}` y `'{}'`
+- **WHEN** se arma el historial y se renderiza para el analyzer y para el generador
+- **THEN** cada turno lleva su procedencia, y ni el bloque del analyzer ni los mensajes del generador contienen un id de colección
+- _Verificación pytest (unit):_ `test_history_carries_the_provenance_of_each_turn`, `test_no_prompt_builder_carries_the_history_provenance`
+
 #### Scenario: history_turns en cero desactiva hilo y reescritura
 
 - **GIVEN** `history_turns = 0` y una repregunta
@@ -518,9 +552,13 @@ nueva (sin `conversation_id`) MUST NOT leer historial.
 
 `history_turns` (0..10, default 3), `history_answer_max_chars` (200..8000, default 2000),
 `streaming_enabled` (default `true`), `heartbeat_interval_s` (5..20, default 15) y
-`stream_max_duration_s` (30..300, default 120) MUST obtenerse de un único puerto asíncrono indexado
+`turn_max_duration_s` (30..300, default 120) MUST obtenerse de un único puerto asíncrono indexado
 por organización (`QueryTuningPort.for_org(org_id)`), resolverse **una vez por request** en el
-handler y pasarse como valor. Ningún nodo del grafo ni adaptador MUST leer settings por su cuenta. Un
+handler y pasarse como valor. `turn_max_duration_s` es el techo del turno en los **dos** transportes
+(`/query` y `/query/stream`): el nombre es neutro porque el techo no es del streaming
+(`TURN_MAX_DURATION_S` / `turnMaxDurationS` en el chart). El tope de su rango dimensiona el
+presupuesto de apagado del pod (`query-streaming §una-desconexion-del-cliente-no-pierde-el-turno`):
+subirlo obliga a redimensionar ese presupuesto. Ningún nodo del grafo ni adaptador MUST leer settings por su cuenta. Un
 valor fuera de rango MUST rechazarse al construir la configuración, no recortarse en silencio.
 La implementación inicial MAY leer variables de entorno.
 
@@ -530,6 +568,13 @@ La implementación inicial MAY leer variables de entorno.
 - **WHEN** se construye la configuración del turno
 - **THEN** lanza un error de validación
 - _Verificación pytest (unit):_ `test_query_tuning_rejects_out_of_range_values` — **a crear**
+
+#### Scenario: el techo del turno tiene un nombre neutro de transporte
+
+- **GIVEN** `QueryTuning`, `Settings`, el ConfigMap y los perfiles del chart
+- **WHEN** se enumeran sus claves
+- **THEN** el techo se llama `turn_max_duration_s` / `TURN_MAX_DURATION_S` / `turnMaxDurationS` (120 en los dos perfiles), y ninguno conserva el nombre `stream_max_duration_s`
+- _Verificación pytest (unit):_ `test_the_turn_ceiling_has_a_transport_neutral_name`
 
 #### Scenario: el puerto se consulta una vez por request
 
