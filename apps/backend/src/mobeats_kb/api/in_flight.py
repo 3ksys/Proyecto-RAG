@@ -54,6 +54,7 @@ def shutdown_drain_grace_s(turn_max_duration_s: float) -> float:
     """
     return turn_max_duration_s + TURN_T2_MARGIN_S
 
+
 _OUTCOME_BY_TERMINAL: dict[str | None, StreamOutcome] = {
     "final": "completed",
     "error": "error",
