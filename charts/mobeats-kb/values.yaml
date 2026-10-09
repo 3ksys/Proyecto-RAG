@@ -392,14 +392,15 @@ appConfig:
   # borrar una clave hace que el pod muera al arrancar. Rangos (Settings los
   # rechaza fuera de rango, con la regla de QueryTuning):
   #   historyTurns 0..10 (0 = sin hilo ni reescritura) · historyAnswerMaxChars
-  #   200..8000 · heartbeatIntervalS 5..20 (ALB idle 60 s) · streamMaxDurationS 30..300.
+  #   200..8000 · heartbeatIntervalS 5..20 (ALB idle 60 s) · turnMaxDurationS 30..300
+  #   (techo del turno en /query Y /query/stream: pasado, turno fallido y 503).
   # `streamingEnabled: false` es el rollback nivel 1: /query/stream responde 503 y
   # el cliente cae a /query. Cambiar cualquiera = env + restart del pod.
   historyTurns: 3
   historyAnswerMaxChars: 2000
   streamingEnabled: true
   heartbeatIntervalS: 15
-  streamMaxDurationS: 120
+  turnMaxDurationS: 120
   # --- Sync de Google Drive (drive-shared-drive-sync, D25) ------------------
   # Los cinco escalares NO llevan `default` en el template (SCOPED-001 extendido
   # a enteros: sprig trata `false` y `0` como vacio), asi que ESTOS son los

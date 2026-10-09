@@ -46,7 +46,7 @@ generator prompt.
 THE FAILED TURN
 ---------------
 A hard failure of the LLM/embedding/search adapter during T1 (or the
-``stream_max_duration_s`` ceiling, treated as an LLM failure) is caught, the
+``turn_max_duration_s`` ceiling, on both transports, treated as an LLM failure) is caught, the
 turn is persisted in T2 with ``answer = NULL`` (the partial streamed text is
 DISCARDED) and the failure is re-raised AFTER T2's COMMIT: ``/query`` answers
 it as problem+json, ``/query/stream`` as an ``error`` event.
@@ -378,14 +378,14 @@ class QueryTurn:
             failure: BaseException | None = None
             started = time.perf_counter()
             try:
-                async with asyncio.timeout(self.tuning.stream_max_duration_s):
+                async with asyncio.timeout(self.tuning.turn_max_duration_s):
                     result = await self._retrieve_and_generate(plan, emit)
             except DBAPIError:
                 # EXCLUDED ON PURPOSE: a database error loses the turn (declared).
                 raise
             except TimeoutError as exc:
                 # The ceiling is an LLM failure (503), never a 500.
-                failure = LLMUnavailableError("the turn exceeded stream_max_duration_s")
+                failure = LLMUnavailableError("the turn exceeded turn_max_duration_s")
                 failure.__cause__ = exc
                 result = _failed_generation_result()
             except Exception as exc:  # noqa: BLE001 — persisted, then re-raised after T2

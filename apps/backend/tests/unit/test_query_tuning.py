@@ -25,7 +25,7 @@ _IN_RANGE_EDGES = {
     "history_turns": (0, 10),
     "history_answer_max_chars": (200, 8000),
     "heartbeat_interval_s": (5.0, 20.0),
-    "stream_max_duration_s": (30.0, 300.0),
+    "turn_max_duration_s": (30.0, 300.0),
 }
 
 _OUT_OF_RANGE = (
@@ -35,8 +35,8 @@ _OUT_OF_RANGE = (
     ("history_answer_max_chars", 8001),
     ("heartbeat_interval_s", 30.0),
     ("heartbeat_interval_s", 4.9),
-    ("stream_max_duration_s", 29.0),
-    ("stream_max_duration_s", 301.0),
+    ("turn_max_duration_s", 29.0),
+    ("turn_max_duration_s", 301.0),
 )
 
 
@@ -55,7 +55,7 @@ def test_query_tuning_defaults_and_inclusive_edges_are_accepted() -> None:
         tuning.history_answer_max_chars,
         tuning.streaming_enabled,
         tuning.heartbeat_interval_s,
-        tuning.stream_max_duration_s,
+        tuning.turn_max_duration_s,
     ) == (3, 2000, True, 15.0, 120.0)
     for field, (low, high) in _IN_RANGE_EDGES.items():
         assert getattr(QueryTuning(**{field: low}), field) == low
@@ -80,7 +80,7 @@ async def test_env_query_tuning_provider_serves_the_settings_values_for_any_org(
         history_answer_max_chars=500,
         streaming_enabled=False,
         heartbeat_interval_s=10.0,
-        stream_max_duration_s=60.0,
+        turn_max_duration_s=60.0,
     )
     provider = EnvQueryTuningProvider.from_settings(settings)
 
@@ -91,7 +91,7 @@ async def test_env_query_tuning_provider_serves_the_settings_values_for_any_org(
             history_answer_max_chars=500,
             streaming_enabled=False,
             heartbeat_interval_s=10.0,
-            stream_max_duration_s=60.0,
+            turn_max_duration_s=60.0,
         )
 
 
@@ -112,3 +112,30 @@ def test_get_query_tuning_is_the_single_cached_seam() -> None:
 
     assert get_query_tuning() is get_query_tuning()
     assert isinstance(get_query_tuning(), QueryTuningPort)
+
+
+def test_the_turn_ceiling_has_a_transport_neutral_name() -> None:
+    """RELIABILITY-003: the ceiling bounds BOTH transports -- ``/query`` inherits it
+    through the shared orchestrator, and that is deliberate (it protects the
+    workers) -- so neither the port, the settings nor the chart may call it a
+    stream setting. A stream-only name hid that ``/query`` answers 503 past it."""
+    from pathlib import Path
+
+    import yaml
+
+    from mobeats_kb.api.settings import Settings
+
+    names = {field.name for field in dataclasses.fields(QueryTuning)}
+    assert "turn_max_duration_s" in names
+    assert "stream_max_duration_s" not in names
+    assert "turn_max_duration_s" in Settings.model_fields
+    assert "stream_max_duration_s" not in Settings.model_fields
+
+    chart = Path(__file__).resolve().parents[4] / "charts" / "mobeats-kb"
+    configmaps = (chart / "templates" / "configmaps.yaml").read_text(encoding="utf-8")
+    assert "TURN_MAX_DURATION_S: {{ (.Values.appConfig).turnMaxDurationS | quote }}" in configmaps
+    assert "STREAM_MAX_DURATION_S" not in configmaps
+    for profile in ("values.yaml", "values-dev.yaml"):
+        app_config = yaml.safe_load((chart / profile).read_text(encoding="utf-8"))["appConfig"]
+        assert app_config.get("turnMaxDurationS") == 120, profile
+        assert "streamMaxDurationS" not in app_config, profile

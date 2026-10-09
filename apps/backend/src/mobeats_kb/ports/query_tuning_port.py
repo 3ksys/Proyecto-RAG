@@ -6,7 +6,7 @@ Spec: query-answering
 ONE PORT, RESOLVED ONCE PER REQUEST, PASSED AS A VALUE
 ------------------------------------------------------
 Every tunable of a turn — how much thread a follow-up sees, whether the stream is
-on, the heartbeat and the hard ceiling of a stream — comes from
+on, the heartbeat and the hard ceiling of a turn — comes from
 ``QueryTuningPort.for_org(org_id)``. The handler resolves it ONCE, with the
 ``org_id`` of the verified claims, and passes the ``QueryTuning`` value down. No
 graph node and no adapter reads settings on its own: a second reader is a second
@@ -37,7 +37,7 @@ _BOUNDS: dict[str, tuple[float, float]] = {
     "history_turns": (0, 10),
     "history_answer_max_chars": (200, 8000),
     "heartbeat_interval_s": (5.0, 20.0),
-    "stream_max_duration_s": (30.0, 300.0),
+    "turn_max_duration_s": (30.0, 300.0),
 }
 
 _INTEGER_FIELDS = frozenset({"history_turns", "history_answer_max_chars"})
@@ -55,15 +55,17 @@ class QueryTuning:
       ``streaming-disabled`` when ``False`` and the client falls back to ``/query``.
     - ``heartbeat_interval_s``: silence after which the stream sends ``: ping``;
       the client's idle timeout is three of these (``meta`` announces it).
-    - ``stream_max_duration_s``: hard ceiling of a turn's generation; past it the
-      turn is persisted as failed.
+    - ``turn_max_duration_s``: hard ceiling of a turn's retrieval + generation, on
+      BOTH transports; past it the turn is persisted as failed and answered 503
+      (``/query``: problem+json; ``/query/stream``: an ``error`` event). Kept on
+      ``/query`` too on purpose: a hung provider would otherwise pin a worker.
     """
 
     history_turns: int = 3
     history_answer_max_chars: int = 2000
     streaming_enabled: bool = True
     heartbeat_interval_s: float = 15.0
-    stream_max_duration_s: float = 120.0
+    turn_max_duration_s: float = 120.0
 
     def __post_init__(self) -> None:
         for field in fields(self):

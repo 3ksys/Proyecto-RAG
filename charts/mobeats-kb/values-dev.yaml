@@ -56,7 +56,7 @@ appConfig:
   historyAnswerMaxChars: 2000
   streamingEnabled: true
   heartbeatIntervalS: 15
-  streamMaxDurationS: 120
+  turnMaxDurationS: 120
   bedrockRegion: "us-east-1"
   # drive-shared-drive-sync + drive-sync-event-log. `driveSyncEnabled` es LA PALANCA
   # DE ROLLBACK de toda la feature: apaga los DOS disparadores (el cron y el encolado

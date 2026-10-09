@@ -36,7 +36,7 @@ class EnvQueryTuningProvider(QueryTuningPort):
                 history_answer_max_chars=settings.history_answer_max_chars,
                 streaming_enabled=settings.streaming_enabled,
                 heartbeat_interval_s=settings.heartbeat_interval_s,
-                stream_max_duration_s=settings.stream_max_duration_s,
+                turn_max_duration_s=settings.turn_max_duration_s,
             )
         )
 

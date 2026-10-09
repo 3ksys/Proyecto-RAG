@@ -1016,12 +1016,13 @@ class Settings(BaseSettings):
     #   STREAMING_ENABLED        false -> POST /query/stream answers 503 and the
     #                            client falls back to POST /query (rollback level 1)
     #   HEARTBEAT_INTERVAL_S     5..20, SSE ": ping" after this much silence (ALB idle 60 s)
-    #   STREAM_MAX_DURATION_S    30..300, hard ceiling of a turn's generation
+    #   TURN_MAX_DURATION_S      30..300, hard ceiling of a turn on BOTH transports
+    #                            (/query and /query/stream; past it: failed turn, 503)
     history_turns: int = 3
     history_answer_max_chars: int = 2000
     streaming_enabled: bool = True
     heartbeat_interval_s: float = 15.0
-    stream_max_duration_s: float = 120.0
+    turn_max_duration_s: float = 120.0
 
     @model_validator(mode="after")
     def _validate_query_tuning(self) -> Settings:
@@ -1031,7 +1032,7 @@ class Settings(BaseSettings):
             history_answer_max_chars=self.history_answer_max_chars,
             streaming_enabled=self.streaming_enabled,
             heartbeat_interval_s=self.heartbeat_interval_s,
-            stream_max_duration_s=self.stream_max_duration_s,
+            turn_max_duration_s=self.turn_max_duration_s,
         )
         return self
 

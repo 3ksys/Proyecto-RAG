@@ -989,7 +989,7 @@ async def test_stream_max_duration_persists_a_failed_turn(
     tuning = QueryTuning()
     # The real minimum is 30 s. The ceiling is a VALUE the producer reads, so the
     # test shrinks it past validation instead of waiting half a minute.
-    object.__setattr__(tuning, "stream_max_duration_s", 0.5)
+    object.__setattr__(tuning, "turn_max_duration_s", 0.5)
     turns.tuning.tuning = tuning
 
     async with turns.client(_tec_reader(owner), _StreamingLLM(hang=True)) as client:
@@ -1000,6 +1000,40 @@ async def test_stream_max_duration_persists_a_failed_turn(
     assert terminal.kind == "error"
     assert terminal.data["status"] == 503
     assert persisted[-1]["answer"] is None
+
+
+@pytest.mark.asyncio
+async def test_json_query_past_the_turn_ceiling_is_503_and_persists_a_failed_turn(
+    turns: _Turns, app_conn: AsyncConnection
+) -> None:
+    """RELIABILITY-003: ``/query`` shares the orchestrator, and with it the ceiling.
+
+    Kept on purpose for both transports (a hung provider would otherwise pin a
+    worker), and declared: past ``turn_max_duration_s`` the JSON answer is a
+    503 problem+json and the turn is persisted as failed, exactly like the stream.
+    """
+    owner = f"auth0|json-ceiling-{uuid.uuid4()}"
+    conversation_id = await _seed_general_thread(app_conn, owner, [("first", ())])
+    tuning = QueryTuning()
+    # Shrunk past validation (minimum 30 s), as in the stream test above.
+    object.__setattr__(tuning, "turn_max_duration_s", 0.5)
+    turns.tuning.tuning = tuning
+
+    async with turns.client(_tec_reader(owner), _StreamingLLM(hang=True)) as client:
+        try:
+            response = await asyncio.wait_for(
+                client.post(
+                    "/query", json=_general(conversation_id=conversation_id), headers=_BEARER
+                ),
+                timeout=20,
+            )
+        except TimeoutError:
+            pytest.fail("POST /query was not bounded by turn_max_duration_s")
+        persisted = await _turns_of(client, conversation_id)
+
+    assert response.status_code == 503, response.text
+    assert response.headers["content-type"].startswith("application/problem+json")
+    assert [turn["answer"] for turn in persisted] == ["first", None]
 
 
 # ---------------------------------------------------------------------------
