@@ -1068,7 +1068,14 @@ def test_openapi_documents_410_gone_on_post_query() -> None:
 
 
 def test_query_router_does_not_catch_conversation_vanished_inline() -> None:
-    """RISK-001: the 410 depends on query.py NOT catching this exception.
+    """RISK-001: the 410 depends on the turn's code NOT catching this exception.
+
+    The name is kept (it is cited by the conversation-hard-delete spec), but the
+    scan follows the code: since streaming-e-hilo-de-conversacion the turn is
+    persisted by ``api/query_turn.py`` (T2, ``QueryTurn._persist``), not by the
+    router, so the guard scans BOTH files. Scanning only ``routers/query.py`` had
+    gone blind: an inline except added to ``query_turn.py`` passed it
+    (READABILITY-001, proven by mutation).
 
     The terminal-410 contract is delivered by a GLOBAL handler, not by an inline
     ``except`` in the router. That makes the contract depend on an ABSENCE, and an
@@ -1086,15 +1093,19 @@ def test_query_router_does_not_catch_conversation_vanished_inline() -> None:
     and the text-field guard in this suite: the property is the absence of code,
     which nothing can observe at runtime.
     """
-    source = (
-        Path(__file__).resolve().parents[2] / "src" / "mobeats_kb" / "api" / "routers" / "query.py"
-    ).read_text(encoding="utf-8")
-
-    assert "except ConversationVanishedError" not in source, (
-        "query.py catches ConversationVanishedError inline. The 410 MUST reach the "
-        "dedicated handler registered by register_exception_handlers, or its RFC 7807 "
-        "`type` collapses to about:blank and becomes indistinguishable from the 409."
+    api = Path(__file__).resolve().parents[2] / "src" / "mobeats_kb" / "api"
+    turn_owner = api / "query_turn.py"
+    assert "insert_message" in turn_owner.read_text(encoding="utf-8"), (
+        "query_turn.py no longer persists the turn: re-target this guard to whoever does"
     )
+    for path in (turn_owner, api / "routers" / "query.py"):
+        source = path.read_text(encoding="utf-8")
+        assert "except ConversationVanishedError" not in source, (
+            f"{path.name} catches ConversationVanishedError inline. The 410 MUST reach "
+            "the dedicated handler registered by register_exception_handlers, or its "
+            "RFC 7807 `type` collapses to about:blank and becomes indistinguishable "
+            "from the 409."
+        )
 
 
 def test_real_app_registers_the_conversation_vanished_handler() -> None:
