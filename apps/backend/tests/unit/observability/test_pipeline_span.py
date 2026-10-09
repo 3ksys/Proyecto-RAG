@@ -444,6 +444,56 @@ async def test_query_router_does_not_emit_faithfulness_score(
     assert "rag.faithfulness_score" not in span.attributes
 
 
+@pytest.mark.asyncio
+async def test_json_turn_span_sets_no_stream_attributes(span_exporter: Any) -> None:
+    """A first question by ``/query``: ``query.transport == "json"``, no thread, no stream.
+
+    Asserted on the CALLS to ``set_attribute`` for the ``rag.stream.*`` keys, not on
+    the finished attributes: OTel drops a ``None`` value silently, so an
+    attribute-level check could not tell "never set" from "set to None".
+    """
+    from opentelemetry.sdk.trace import Span as SdkSpan
+
+    from mobeats_kb.api.routers.query import query_knowledge_base
+
+    sm_mock, uc_mock = _make_session_mock(
+        {"answer": "respuesta", "sources": [{"source_url": "s1"}], "confidence": 0.8}
+    )
+    calls: list[tuple[str, str]] = []
+    original = SdkSpan.set_attribute
+
+    def _spy(self: Any, key: str, value: Any) -> None:
+        calls.append((self.name, key))
+        original(self, key, value)
+
+    with (
+        patch.object(SdkSpan, "set_attribute", _spy),
+        patch("mobeats_kb.api.query_turn.QueryKnowledgeUseCase", return_value=uc_mock),
+        patch("mobeats_kb.api.query_turn.PgVectorRetrievalAdapter"),
+        patch("mobeats_kb.api.query_turn.set_tenant_guc", new=AsyncMock()),
+    ):
+        await query_knowledge_base(
+            body=_make_query_body(),
+            authorized=_make_authorized(),
+            rbac=RbacService(),
+            sm=sm_mock,
+            llm=MagicMock(),
+            fast_llm=MagicMock(),
+            embedding=MagicMock(),
+            search=MagicMock(),
+            tuning_port=_FixedTuning(),
+            in_flight=InFlightTurns(),
+        )
+
+    span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.pipeline")
+    assert span.attributes.get("query.transport") == "json"
+    assert span.attributes.get("rag.history.turns") == 0
+    assert span.attributes.get("rag.history.chars") == 0
+    pipeline_keys = [key for name, key in calls if name == "rag.pipeline"]
+    assert "query.transport" in pipeline_keys, "the spy sees the pipeline span's calls"
+    assert not [k for k in pipeline_keys if k.startswith("rag.stream.")], pipeline_keys
+
+
 # ---------------------------------------------------------------------------
 # test_validate_router_emits_rag_pipeline_span
 # ---------------------------------------------------------------------------
@@ -484,8 +534,8 @@ async def test_validate_router_emits_rag_pipeline_span(span_exporter: Any) -> No
     assert len(pipeline_spans) == 1, f"Esperaba 1 span rag.pipeline, got {[s.name for s in spans]}"
 
     span = pipeline_spans[0]
-    assert span.attributes["project.id"] == "proj-abc"
-    assert span.attributes["org.id"] == "org-xyz"
+    assert span.attributes.get("project.id") == "proj-abc"
+    assert span.attributes.get("org.id") == "org-xyz"
     # rag.chunks_retrieved NO se emite en /validate: ValidateTestCaseUseCase.execute()
     # solo retorna {is_valid, issues, suggestions, confidence} — sin conteo de chunks.
     assert "rag.chunks_retrieved" not in span.attributes

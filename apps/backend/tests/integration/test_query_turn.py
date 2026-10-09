@@ -1000,3 +1000,123 @@ async def test_stream_max_duration_persists_a_failed_turn(
     assert terminal.kind == "error"
     assert terminal.data["status"] == 503
     assert persisted[-1]["answer"] is None
+
+
+# ---------------------------------------------------------------------------
+# rag.pipeline: thread, streaming and outcome (custom-spans-llm-rag, ADDED)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def pipeline_spans() -> Iterator[Any]:
+    """An in-memory exporter behind the GLOBAL provider, reset around the test."""
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from tests.unit.observability.conftest import _reset_tracer_provider
+
+    _reset_tracer_provider()
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    trace.set_tracer_provider(provider)
+    try:
+        yield exporter
+    finally:
+        exporter.clear()
+        _reset_tracer_provider()
+
+
+def _pipeline_span(exporter: Any) -> Any:
+    spans = [s for s in exporter.get_finished_spans() if s.name == "rag.pipeline"]
+    assert len(spans) == 1, f"exactly one finished rag.pipeline; got {len(spans)}"
+    return spans[0]
+
+
+@pytest.mark.asyncio
+async def test_stream_turn_span_reports_history_ttft_and_outcome(
+    turns: _Turns, app_conn: AsyncConnection, pipeline_spans: Any
+) -> None:
+    owner = f"auth0|span-stream-{uuid.uuid4()}"
+    conversation_id = await _seed_general_thread(
+        app_conn, owner, [("answer zero", ()), ("answer one", ())]
+    )
+
+    async with turns.client(_tec_reader(owner), _StreamingLLM()) as client:
+        response = await _stream(client, _general(conversation_id=conversation_id))
+    assert _events(_parse_sse(response.text))[-1].kind == "final"
+    await _drain_turns()
+
+    span = _pipeline_span(pipeline_spans)
+    assert span.attributes.get("query.transport") == "stream"
+    assert span.attributes.get("rag.history.turns") == 2
+    assert (span.attributes.get("rag.history.chars") or 0) > 0
+    assert (span.attributes.get("rag.stream.ttft_ms") or -1) >= 0
+    assert span.attributes.get("rag.stream.outcome") == "completed"
+
+
+@pytest.mark.asyncio
+async def test_stream_turn_span_reports_an_error_outcome(
+    turns: _Turns, app_conn: AsyncConnection, pipeline_spans: Any
+) -> None:
+    owner = f"auth0|span-error-{uuid.uuid4()}"
+    conversation_id = await _seed_general_thread(app_conn, owner, [("first", ())])
+
+    async with turns.client(_tec_reader(owner), _StreamingLLM(fail_before=0)) as client:
+        response = await _stream(client, _general(conversation_id=conversation_id))
+    assert _events(_parse_sse(response.text))[-1].kind == "error"
+    await _drain_turns()
+
+    span = _pipeline_span(pipeline_spans)
+    assert span.attributes.get("rag.stream.outcome") == "error"
+    assert "rag.stream.ttft_ms" not in span.attributes, "no delta was ever sent"
+
+
+async def _leave_after_first_delta(http: httpx.AsyncClient) -> list[str]:
+    seen: list[str] = []
+    async with http.stream("POST", "/query/stream", json=_general(), headers=_BEARER) as r:
+        assert r.status_code == 200
+        buffer = ""
+        async for chunk in r.aiter_text():
+            buffer += chunk
+            seen = [f.kind for f in _events(_parse_sse(buffer.rsplit("\n\n", 1)[0] + "\n\n"))]
+            if "delta" in seen:
+                break
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_stream_turn_span_reports_a_disconnect(turns: _Turns, pipeline_spans: Any) -> None:
+    owner = f"auth0|span-disconnect-{uuid.uuid4()}"
+    llm = _StreamingLLM(hold_before=1)
+    turns.client(_tec_reader(owner), llm)  # installs the overrides on the shared app
+
+    async with _live_server() as base_url, httpx.AsyncClient(base_url=base_url) as http:
+        seen = await _leave_after_first_delta(http)
+        llm.release.set()
+        await _drain_turns()
+
+    assert "final" not in seen
+    span = _pipeline_span(pipeline_spans)
+    assert span.attributes.get("rag.stream.outcome") == "disconnected"
+
+
+@pytest.mark.asyncio
+async def test_rag_pipeline_span_closes_after_a_client_disconnect(
+    turns: _Turns, pipeline_spans: Any
+) -> None:
+    owner = f"auth0|span-closes-{uuid.uuid4()}"
+    llm = _StreamingLLM(hold_before=1)
+    turns.client(_tec_reader(owner), llm)
+
+    async with _live_server() as base_url, httpx.AsyncClient(base_url=base_url) as http:
+        await _leave_after_first_delta(http)
+        assert not [s for s in pipeline_spans.get_finished_spans() if s.name == "rag.pipeline"]
+        llm.release.set()
+        await _drain_turns()
+
+    span = _pipeline_span(pipeline_spans)
+    assert span.attributes.get("conversation.turn_index") == 0, "closed AFTER T2 persisted the turn"
+    assert span.end_time is not None

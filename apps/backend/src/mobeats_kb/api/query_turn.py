@@ -84,7 +84,7 @@ from starlette.types import Receive, Scope, Send
 
 from mobeats_kb.api.dependencies.rbac import AuthorizedScope
 from mobeats_kb.api.error_handlers import problem_body, problem_for
-from mobeats_kb.api.in_flight import TurnChannel
+from mobeats_kb.api.in_flight import StreamOutcome, TurnChannel
 from mobeats_kb.api.schemas.query import QueryRequest, QueryResponse, ScopeNotice
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.api.sse import SseEncoder, sse_frames
@@ -126,7 +126,7 @@ from mobeats_kb.ports.embedding_port import EmbeddingPort
 from mobeats_kb.ports.llm_port import LLMPort, LLMUnavailableError
 from mobeats_kb.ports.query_tuning_port import QueryTuning
 from mobeats_kb.ports.search_port import SearchPort
-from mobeats_kb.rag.history import build_history
+from mobeats_kb.rag.history import build_history, history_chars
 from mobeats_kb.rag.state import HistoryTurn
 
 logger = logging.getLogger("mobeats_kb.api.query_turn")
@@ -275,6 +275,8 @@ class QueryTurn:
         self.opened_at = time.perf_counter()
         # NUNCA del body — invariante de seguridad.
         self.span.set_attribute("org.id", self._claims.org_id)
+        # Separates TTFT and total time per endpoint (custom-spans-llm-rag, ADDED).
+        self.span.set_attribute("query.transport", transport)
         self._ended = False
 
     # ------------------------------------------------------------------ T0 --
@@ -287,6 +289,10 @@ class QueryTurn:
             except BaseException as exc:
                 self.finish(error=exc)
                 raise
+        # Sizes only, never text: turns that entered the prompt and their chars
+        # AFTER truncation (the token cost is derived against llm.input_tokens).
+        self.span.set_attribute("rag.history.turns", len(plan.history))
+        self.span.set_attribute("rag.history.chars", history_chars(plan.history))
         return plan
 
     async def _prepare(self, body: QueryRequest) -> TurnPlan:
@@ -488,11 +494,19 @@ class QueryTurn:
 
     # ---------------------------------------------------------------- span --
 
-    def finish(self, *, error: BaseException | None = None) -> None:
+    def finish(
+        self,
+        *,
+        error: BaseException | None = None,
+        outcome: StreamOutcome | None = None,
+        first_delta_at: float | None = None,
+    ) -> None:
         """End ``rag.pipeline`` exactly once, recording a terminal failure.
 
         Mirrors what ``start_as_current_span`` did when the exception escaped
         the handler's ``with`` block: the exception event and an ERROR status.
+        ``rag.stream.*`` are set ONLY by the stream transport, and
+        ``rag.stream.ttft_ms`` only when a delta was actually handed over.
         """
         if self._ended:
             return
@@ -500,6 +514,11 @@ class QueryTurn:
         if error is not None:
             self.span.record_exception(error)
             self.span.set_status(Status(StatusCode.ERROR, f"{type(error).__name__}: {error}"))
+        if self.transport == "stream" and outcome is not None:
+            if first_delta_at is not None:
+                ttft_ms = (first_delta_at - self.opened_at) * 1000
+                self.span.set_attribute("rag.stream.ttft_ms", ttft_ms)
+            self.span.set_attribute("rag.stream.outcome", outcome)
         self.span.end()
 
 
@@ -562,8 +581,8 @@ async def produce_stream(
         raise
     else:
         channel.put("final", response.model_dump(mode="json"))
-    await channel.outcome(_CONSUMER_GRACE_HEARTBEATS * turn.tuning.heartbeat_interval_s)
-    turn.finish(error=error)
+    outcome = await channel.outcome(_CONSUMER_GRACE_HEARTBEATS * turn.tuning.heartbeat_interval_s)
+    turn.finish(error=error, outcome=outcome, first_delta_at=channel.first_delta_sent_at)
 
 
 #: How long the producer waits for the response to hand over the terminal before
