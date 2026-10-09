@@ -22,13 +22,13 @@ from typing import Any
 
 from opentelemetry import trace
 
-from mobeats_kb.rag.state import RAGState
+from mobeats_kb.rag.state import RAGState, retrieval_text
 
 _TRACER_NAME = __name__
 
 
 def make_embedder(embedding: Any) -> Callable[[RAGState], Awaitable[dict[str, Any]]]:
-    """Return an async RAG node that embeds ``state["question"]`` exactly once.
+    """Return an async RAG node that embeds ``retrieval_text(state)`` exactly once.
 
     Args:
         embedding: An EmbeddingPort implementation — called as ``await embedding.embed(text)``.
@@ -44,7 +44,7 @@ def make_embedder(embedding: Any) -> Callable[[RAGState], Awaitable[dict[str, An
         # of the question's embedding. No question, no vector in the attributes.
         with trace.get_tracer(_TRACER_NAME).start_as_current_span("rag.embedder") as span:
             span.set_attribute("rag.node", "embedder")
-            embedding_result = await embedding.embed(state["question"])
+            embedding_result = await embedding.embed(retrieval_text(state))
         # ``Embedding.values`` as-is: a read-only float32 memoryview, the width
         # pgvector compares against. No copy into a tuple.
         return {"query_embedding": embedding_result.values}

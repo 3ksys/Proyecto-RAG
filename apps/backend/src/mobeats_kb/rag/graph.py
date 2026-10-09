@@ -126,6 +126,7 @@ def build_graph(
     validator_llm: Any | None = None,
     source_format_reader: Any | None = None,
     aggregate_guard_enabled: bool = True,
+    followup: bool = False,
 ) -> Any:
     """Build and compile the RAG LangGraph StateGraph.
 
@@ -146,7 +147,8 @@ def build_graph(
 
     Edges:
       START -> query_analyzer
-      START -> retrieval
+      START -> retrieval                    (followup=False: both entries, in parallel)
+      query_analyzer -> retrieval           (followup=True: retrieval uses the rewrite)
       [query_analyzer, retrieval] -> join_analysis_and_retrieval   (runs once, after BOTH)
       join_analysis_and_retrieval --(conditional: route_after_rerank)-->
           generator | validator | aggregate_guard*
@@ -181,6 +183,10 @@ def build_graph(
             never observes the new value without restarting. "No redeploy" was the
             wrong claim; "no code change / no rebuild, restart required" is the true
             one.
+        followup: True for a follow-up WITH history (the caller decides, from the
+            history it loaded): the analyzer runs first and may rewrite the question
+            into ``retrieval_question``, which the retrieval then uses. False (default):
+            the analyzer and the retrieval run concurrently and nothing is rewritten.
 
     Returns:
         A compiled LangGraph CompiledStateGraph ready for ainvoke.
@@ -238,8 +244,18 @@ def build_graph(
     # The list edge is a barrier: the join runs once, after BOTH branches finished.
     # A failure in either branch fails the invocation with that branch's exception
     # and cancels the sibling.
+    #
+    # FOLLOW-UP (streaming-e-hilo-de-conversacion, design D3): with history the
+    # retrieval consumes the analyzer's rewrite (`retrieval_question`), so it MUST run
+    # after it — START -> analyzer -> retrieval. That serialisation is the declared
+    # cost of follow-ups only; a first question keeps both entries in step 1. The
+    # list-edge barrier stays in both topologies: in a follow-up it simply sees the
+    # analyzer finish one superstep before the retrieval.
     g.add_edge(START, "query_analyzer")
-    g.add_edge(START, "retrieval")
+    if followup:
+        g.add_edge("query_analyzer", "retrieval")
+    else:
+        g.add_edge(START, "retrieval")
     g.add_edge(["query_analyzer", "retrieval"], "join_analysis_and_retrieval")
     # D6 kill switch: the MAPPING (not route_after_rerank itself) decides whether the
     # "aggregate_guard" routing value actually reaches the guard node or bypasses it

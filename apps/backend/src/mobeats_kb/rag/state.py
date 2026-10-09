@@ -135,3 +135,14 @@ class RAGState(TypedDict, total=False):
     guard_decision: str
     source_formats: list[str]
     guard_degraded: bool
+
+
+def retrieval_text(state: RAGState) -> str:
+    """The text both retrieval branches search by: the follow-up's rewrite
+    (``retrieval_question``) when present, else the question as typed.
+
+    ONE helper for the embedder and the lexical search, so the two branches cannot
+    search by different texts. It only selects WHAT is searched: the scope filter
+    (``collection_ids``) never depends on it.
+    """
+    return state.get("retrieval_question") or state["question"]

@@ -108,6 +108,7 @@ async def test_retriever_calls_both_searches_in_parallel() -> None:
 
     state: dict[str, Any] = {
         "question": "What is AI?",
+        "retrieval_question": "What is AI?",
         "collection_ids": ("proj-1",),
         "org_id": "org-1",
         "top_k": 5,
@@ -245,6 +246,35 @@ async def test_retriever_passes_the_same_scope_to_both_searches() -> None:
         "que la rama lexica es la que fuga y la semantica correcta al lado hace "
         f"que parezca cubierto. semantica={semantic_scope!r} lexica={lexical_scope!r}"
     )
+
+
+@pytest.mark.asyncio
+async def test_lexical_search_uses_the_retrieval_question_and_same_filters() -> None:
+    """hybrid-search-fusion (MODIFIED): BM25 searches the follow-up's rewrite, and the
+    rewrite changes WHAT is searched, never WHERE — the filters are byte-identical to
+    those of the same state without a rewrite."""
+    scope = ("col-1", "col-2")
+    base: dict[str, Any] = {
+        "question": "¿y el segundo?",
+        "collection_ids": scope,
+        "org_id": "org-1",
+        "top_k": 5,
+        "query_embedding": _EMBEDDING.values,
+    }
+
+    _, retrieval_a, search_a = _make_ports()
+    await make_retriever(MagicMock(), retrieval_a, search_a)(  # type: ignore[arg-type]
+        {**base, "retrieval_question": "segundo paso del alta de usuario"}
+    )
+    _, retrieval_b, search_b = _make_ports()
+    await make_retriever(MagicMock(), retrieval_b, search_b)(base)  # type: ignore[arg-type]
+
+    rewritten = search_a.lexical_search.call_args
+    original = search_b.lexical_search.call_args
+    assert rewritten.args[1] == "segundo paso del alta de usuario"
+    assert original.args[1] == "¿y el segundo?"
+    assert rewritten.kwargs["filters"] == original.kwargs["filters"]
+    assert retrieval_a.semantic_search.call_args == retrieval_b.semantic_search.call_args
 
 
 # ---------------------------------------------------------------------------

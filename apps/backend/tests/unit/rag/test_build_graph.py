@@ -9,6 +9,7 @@ No Docker. All ports are faked via AsyncMock / simple callables.
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -88,7 +89,8 @@ def test_route_after_guard_unknown_decision_raises_value_error():
 # ---------------------------------------------------------------------------
 
 
-def test_build_graph_returns_compiled_graph():
+@pytest.mark.parametrize("followup", [False, True])
+def test_build_graph_returns_compiled_graph(followup):
     from mobeats_kb.rag.graph import build_graph
 
     llm = AsyncMock()
@@ -96,7 +98,9 @@ def test_build_graph_returns_compiled_graph():
     search = AsyncMock()
     retrieval = AsyncMock()
 
-    graph = build_graph(llm=llm, embedding=embedding, search=search, retrieval=retrieval)
+    graph = build_graph(
+        llm=llm, embedding=embedding, search=search, retrieval=retrieval, followup=followup
+    )
     # compiled LangGraph graphs expose .ainvoke
     assert hasattr(graph, "ainvoke")
     assert set(graph.nodes) - {"__start__"} == {
@@ -866,3 +870,149 @@ async def test_build_graph_generator_runs_once_after_the_join():
     assert result["answer"] == "answer"
     assert len(prompts) == 1
     assert "the reranked chunk text" in prompts[0]
+
+
+# ---------------------------------------------------------------------------
+# streaming-e-hilo-de-conversacion: a follow-up with history runs the analyzer
+# BEFORE the retrieval (the retrieval consumes its rewrite); a first question keeps
+# the two-entry parallel topology and pays no rewrite (rag-graph §build-graph-...,
+# §query-analyzer-y-embedder-corren-concurrentes).
+# ---------------------------------------------------------------------------
+
+_REWRITE = "¿cuál es el segundo paso del alta?"
+
+_FOLLOWUP_STATE = {
+    "question": "¿y el segundo?",
+    "retrieval_question": "¿y el segundo?",
+    "history": [{"question": "¿Cómo es el alta?", "answer": "Tiene tres pasos."}],
+    "collection_ids": ("p",),
+    "org_id": "o",
+    "top_k": 5,
+}
+
+
+def _entry_and_retrieval_edges(graph) -> set[tuple[str, str]]:
+    return {
+        (e.source, e.target)
+        for e in graph.get_graph().edges
+        if e.target in {"query_analyzer", "retrieval"}
+    }
+
+
+@pytest.mark.asyncio
+async def test_followup_topology_runs_the_analyzer_before_retrieval():
+    """``followup=True``: the analyzer's end precedes the embedding's start, and the
+    embedding receives the rewritten question."""
+    from mobeats_kb.rag.graph import build_graph
+
+    events: list[str] = []
+    embedded: list[str] = []
+    vector_holder = []
+
+    async def _generate_tool(*_a, **_k):
+        events.append("analyzer_start")
+        await asyncio.sleep(0.05)
+        events.append("analyzer_end")
+        return {"intent": "query", "filters": {}, "standalone_question": _REWRITE}
+
+    async def _embed(text):
+        events.append("embed_start")
+        embedded.append(text)
+        return vector_holder[0]
+
+    embedding, retrieval, search, vector = _ports_with_embed(_embed)
+    vector_holder.append(vector)
+    graph = build_graph(
+        llm=_answering_llm(_generate_tool),
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+        followup=True,
+    )
+
+    result = await graph.ainvoke(dict(_FOLLOWUP_STATE))
+
+    assert events == ["analyzer_start", "analyzer_end", "embed_start"]
+    assert embedded == [_REWRITE]
+    assert result["answer"] == "answer"
+    assert _entry_and_retrieval_edges(graph) == {
+        ("__start__", "query_analyzer"),
+        ("query_analyzer", "retrieval"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_first_question_keeps_the_parallel_topology_and_no_rewrite():
+    """``followup=False`` (the default): two entry nodes from START, the embedding
+    starts while the analyzer is still running, and the tool schema carries no
+    ``standalone_question``."""
+    from mobeats_kb.rag.graph import build_graph
+
+    events: list[str] = []
+    vector_holder = []
+    schemas: list[dict] = []
+
+    async def _generate_tool(*_a, tools, **_k):
+        schemas.append(tools[0]["input_schema"]["properties"])
+        events.append("analyzer_start")
+        await asyncio.sleep(0.05)
+        events.append("analyzer_end")
+        return {"intent": "query", "filters": {}}
+
+    async def _embed(_text):
+        events.append("embed_start")
+        return vector_holder[0]
+
+    embedding, retrieval, search, vector = _ports_with_embed(_embed)
+    vector_holder.append(vector)
+    graph = build_graph(
+        llm=_answering_llm(_generate_tool),
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+    )
+
+    result = await graph.ainvoke(dict(_QUERY_STATE))
+
+    assert events.index("embed_start") < events.index("analyzer_end")
+    assert "standalone_question" not in schemas[0]
+    assert "retrieval_question" not in result
+    assert _entry_and_retrieval_edges(graph) == {
+        ("__start__", "query_analyzer"),
+        ("__start__", "retrieval"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_rewritten_question_survives_the_state_merge_and_feeds_retrieval():
+    """The analyzer's ``retrieval_question`` reaches ``embed`` AND ``lexical_search``
+    through the graph's state merge (an undeclared key would be dropped silently, the
+    ``guard_degraded`` defect); the final ``question`` is still the original."""
+    from mobeats_kb.rag.graph import build_graph
+
+    vector_holder = []
+    embedded: list[str] = []
+
+    async def _generate_tool(*_a, **_k):
+        return {"intent": "query", "filters": {}, "standalone_question": _REWRITE}
+
+    async def _embed(text):
+        embedded.append(text)
+        return vector_holder[0]
+
+    embedding, retrieval, search, vector = _ports_with_embed(_embed)
+    vector_holder.append(vector)
+    graph = build_graph(
+        llm=_answering_llm(_generate_tool),
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+        followup=True,
+    )
+
+    result = await graph.ainvoke(dict(_FOLLOWUP_STATE))
+
+    assert embedded == [_REWRITE]
+    assert search.lexical_search.call_args.args[1] == _REWRITE
+    assert result["question"] == "¿y el segundo?"
+    assert result["retrieval_question"] == _REWRITE
