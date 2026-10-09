@@ -175,6 +175,19 @@ data:
   # values.yaml (aggregateGuardEnabled: true); a missing key renders "" and fails
   # loudly at pod startup (pydantic bool parse error) instead of silently arming.
   AGGREGATE_GUARD_ENABLED: {{ (.Values.appConfig).aggregateGuardEnabled | quote }}
+  # streaming-e-hilo-de-conversacion D7 — the tunables of a query turn, served ONLY
+  # through QueryTuningPort (settings.py: HISTORY_TURNS ... STREAM_MAX_DURATION_S).
+  # SIN `default`, mismo SCOPED-001 que AGGREGATE_GUARD_ENABLED: `streamingEnabled:
+  # false` es la palanca de rollback del streaming y `false | default true` la
+  # haria inapagable; `historyTurns: 0` (sin hilo) caeria igual bajo `0 | default 3`.
+  # Los defaults viven en values.yaml; una clave ausente renderiza "" y el pod muere
+  # al arrancar (parseo de pydantic). Un valor fuera de rango tambien: Settings lo
+  # valida con la misma regla de QueryTuning. Cambiar uno = env + restart del pod.
+  HISTORY_TURNS: {{ (.Values.appConfig).historyTurns | quote }}
+  HISTORY_ANSWER_MAX_CHARS: {{ (.Values.appConfig).historyAnswerMaxChars | quote }}
+  STREAMING_ENABLED: {{ (.Values.appConfig).streamingEnabled | quote }}
+  HEARTBEAT_INTERVAL_S: {{ (.Values.appConfig).heartbeatIntervalS | quote }}
+  STREAM_MAX_DURATION_S: {{ (.Values.appConfig).streamMaxDurationS | quote }}
   LLM_PROVIDER: {{ (.Values.appConfig).llmProvider | default "vertex_gemini" | quote }}
   GCP_PROJECT_ID: {{ ((.Values.appConfig).gcp).projectId | default "" | quote }}
   GCP_REGION: {{ ((.Values.appConfig).gcp).region | default "us-central1" | quote }}
