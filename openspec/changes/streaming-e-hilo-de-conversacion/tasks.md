@@ -123,10 +123,19 @@ orquestador lo decide; por defecto, secuencial `B1 → B2 → B3a → B3b → B4
 
 ## Fase 6 — Gates (una vez, en orden, nunca concurrentes)
 
-- [ ] 6.1 Estáticos backend verbatim de `.gitlab/ci/lint.yml`; lint + typecheck frontend.
-- [ ] 6.2 Suite backend completa UNA vez: `docker version`, `--no-cov`, `KB_REQUIRE_INTEGRATION=1`, partida por lista ordenada de archivos; `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py`, `test_json_time_ceiling.py` en su propio chunk **sin** `-m "not memory"`. Leer `${PIPESTATUS[0]}`; contar archivos y tests.
-- [ ] 6.3 Suite frontend completa UNA vez, después de la de backend, desde cwd `C:/` en mayúscula, en background (~15 min con coverage); contar archivos que reportaron vs total.
+- [x] 6.1 Estáticos backend verbatim de `.gitlab/ci/lint.yml`; lint + typecheck frontend.
+- [x] 6.2 Suite backend completa UNA vez: `docker version`, `--no-cov`, `KB_REQUIRE_INTEGRATION=1`, partida por lista ordenada de archivos; `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py`, `test_json_time_ceiling.py` en su propio chunk **sin** `-m "not memory"`. Leer `${PIPESTATUS[0]}`; contar archivos y tests.
+- [x] 6.3 Suite frontend completa UNA vez, después de la de backend, desde cwd `C:/` en mayúscula, en background (~15 min con coverage); contar archivos que reportaron vs total.
 - [ ] 6.4 Playwright E2E; `python scripts/check-spec-citations.py`; `task ci:validate`.
+
+**Evidencia de gates (2026-10-09):**
+
+- Sync de specs canónicos antes de gates: `6077f5be` (REMOVED de `answer-feedback-persists-in-memory-only-declared-deviation` en `chat-query`; MODIFIED de `feedback-confirmation-is-an-announced-live-region-not-a-tooltip` en `support-agent-answer-experience`). `check-spec-citations` OK.
+- La primera corrida del backend encontró `test_lifespan_opens_an_identity_connection_at_startup` en rojo (`app.state.in_flight_turns` faltaba en un app que corre el lifespan). Corregido en `f5026934`: el registro se crea en el lifespan, la dependencia falla fuerte sin él, y `tests/integration/conftest.py` lo instala para los clientes sin lifespan.
+- 6.1: `ruff check`, `ruff format --check` (501), `mypy src` (222), `lint-imports` (3 kept) rc=0; frontend `lint`, `typecheck`, `typecheck:e2e` rc=0 (después de `846903d3`).
+- 6.2 (después de `f5026934`, `KB_REQUIRE_INTEGRATION=1`, `--no-cov`): A unit sin techos (164 archivos) 2525 passed; B integración 1-35: 506 passed, 1 skipped (skip declarado de `test_e2e_auto_instrumentation`); C integración 36-70: 543 passed; D techos (`xlsx/json_memory`, `json_time`) 16 passed, sin filtro de marker, 25,3 min (camino no tocado por el fix). Todos rc=0.
+- 6.3: 207/207 archivos reportados (cwd `C:\`, `--maxWorkers=3`, con coverage); 2230 passed, 2 skipped, 1 fallido: `test_session_handoff_import_boundaries`, rancio porque B4 movió el import de `authStore` a `authorizedFetch.ts`. Corregido en `846903d3` (mutante `authorizedFetch` importando `sessionHandoff` muere) y re-corrido `tests/unit/lib/auth/` 10/10 archivos, 104 passed. **Coverage no impreso por ese fallo: se mide en verify** con la suite completa.
+- 6.4: `check-spec-citations` y `task ci:validate` rc=0. **Playwright E2E completo NO corrido en gates** (solo el dirigido de B4, 15 passed): queda para verify.
 
 ## Fase 7 — Review, corrección, mutación, verify, archive
 
