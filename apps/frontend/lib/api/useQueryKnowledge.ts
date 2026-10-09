@@ -1,12 +1,31 @@
 /**
- * useQueryKnowledge.ts — TanStack Query mutation hook for POST /query.
+ * useQueryKnowledge.ts — TanStack Query mutation hook for the chat's query request.
  *
- * Architectural boundary: this is the ONLY place that calls apiClient for /query.
- * Components MUST NOT import apiClient directly — they use this hook.
+ * Architectural boundary: this is the ONLY place that calls apiClient for /query, and
+ * the only consumer of the stream reader. Components MUST NOT import either — they
+ * use this hook.
  *
- * Design §3 (AD-B6-7): no streaming; /query responds complete; loading via isPending.
- * Bound by QUERY_TIMEOUT_MS (design.md D1, sources-debt-paydown) — 15x the
- * documented /query P95 SLA of 2000ms.
+ * STREAMING (streaming-e-hilo-de-conversacion, design.md D8/D9). Still a `useMutation`
+ * (chat-query §use-query-knowledge-mutation-solo-en-lib-api): the `mutationFn`
+ * consumes `POST /query/stream` and RESOLVES WITH THE `final` EVENT's `QueryResponse`,
+ * so `onSuccess(data, variables)` — and with it the canonicalization and the
+ * abandonment contract the panel and the page build on — run only at the terminal
+ * event, exactly as they ran at the JSON response before. What the stream adds is
+ * exposed beside the mutation:
+ *   - `streaming: {text, sources} | null` — what the in-flight stream delivered so far
+ *     (`null` before `meta` and after the mutation settles or is aborted).
+ *   - `abort()` — cancels the in-flight stream and resets the mutation. An abort is
+ *     never an error the UI shows: the mutation is reset, not failed.
+ * Every stream event is gated by an EMISSION TOKEN (bumped on each `mutate` and each
+ * `abort`) and by a mounted ref, so an event of an older or abandoned stream can never
+ * write state; the unmount cleanup aborts the stream too (async-after-unmount).
+ *
+ * Transport choice: `POST /query/stream` by default. `POST /query` (JSON, bounded by
+ * QUERY_TIMEOUT_MS — 15x the documented /query P95 SLA of 2000ms) when the build flag
+ * `NEXT_PUBLIC_QUERY_STREAMING=false` (kill switch for failures the server cannot see,
+ * e.g. a buffering proxy), or when the server answered 503 `streaming-disabled` — then
+ * the SAME body is re-sent by JSON and the fallback is remembered for the rest of the
+ * tab session (module state, D8).
  *
  * THE SCOPE IS DECLARED, AND IT IS A VALUE THE CALLER CHOOSES
  * ---------------------------------------------------------------------------
@@ -70,10 +89,50 @@
  * conversation-mutations-invalidate-sidebar-list-query
  */
 
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiClient, QUERY_TIMEOUT_MS } from "@/lib/api/client";
+import {
+  StreamingDisabledError,
+  streamQuery,
+  type QueryStreamEvent,
+} from "@/lib/api/queryStream";
 import { GENERAL_SELECTION, toWire, type QuerySelection } from "@/lib/chat/querySelection";
-import type { QueryRequest, QueryResponse } from "@/types/api";
+import type { QueryRequest, QueryResponse, QuerySource } from "@/types/api";
+
+// ---------------------------------------------------------------------------
+// Transport selection (design.md D8)
+// ---------------------------------------------------------------------------
+
+/**
+ * Set once the server answered `streaming-disabled`: every later query of this tab goes
+ * straight to `POST /query` instead of paying a refused round-trip each time.
+ */
+let streamingUnavailableForSession = false;
+
+/** Test seam: module state outlives a test, so each test starts from a clean tab. */
+export function resetStreamingFallbackForTests(): void {
+  streamingUnavailableForSession = false;
+}
+
+function isStreamingEnabled(): boolean {
+  // Read at call time (Next inlines the literal at build time; tests stub it).
+  return process.env.NEXT_PUBLIC_QUERY_STREAMING !== "false" && !streamingUnavailableForSession;
+}
+
+function postJsonQuery(body: QueryRequest): Promise<QueryResponse> {
+  return apiClient<QueryResponse>(
+    "/query",
+    { method: "POST", body: JSON.stringify(body) },
+    QUERY_TIMEOUT_MS
+  );
+}
+
+/** What the in-flight stream delivered so far. */
+export interface StreamingAnswer {
+  text: string;
+  sources: QuerySource[];
+}
 
 // ---------------------------------------------------------------------------
 // Input type for the mutation. NOTE: these are the MUTATION's inputs, not the
@@ -199,8 +258,27 @@ interface UseQueryKnowledgeOptions {
 
 export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
   const queryClient = useQueryClient();
+  const [streaming, setStreaming] = useState<StreamingAnswer | null>(null);
+  // The emission token: bumped on every `mutate` and every `abort`. An event is
+  // applied only if it carries the CURRENT token, so a late event of an older or
+  // abandoned stream is dropped even if its reader ignored the signal.
+  const emissionRef = useRef(0);
+  const controllerRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(false);
 
-  return useMutation<QueryResponse, Error, QueryInput>({
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      emissionRef.current += 1;
+      // Leaving the screen (or "Nueva consulta", which remounts the panel) stops
+      // reading. The server keeps generating and persists the turn (D4).
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+    };
+  }, []);
+
+  const mutation = useMutation<QueryResponse, Error, QueryInput>({
     mutationFn: async ({ question, conversation_id, selection }) => {
       let body: QueryRequest;
       if (conversation_id !== null) {
@@ -218,11 +296,38 @@ export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
             ? { scope_kind: "general", question, top_k: 10, conversation_id }
             : { scope_kind: "selection", entries: scope.entries, question, top_k: 10, conversation_id };
       }
-      return apiClient<QueryResponse>(
-        "/query",
-        { method: "POST", body: JSON.stringify(body) },
-        QUERY_TIMEOUT_MS
-      );
+      if (!isStreamingEnabled()) return postJsonQuery(body);
+
+      const token = ++emissionRef.current;
+      controllerRef.current?.abort();
+      const controller = new AbortController();
+      controllerRef.current = controller;
+      const isCurrent = () => mountedRef.current && emissionRef.current === token;
+      const onEvent = (event: QueryStreamEvent) => {
+        if (!isCurrent()) return;
+        if (event.event === "meta") {
+          setStreaming({ text: "", sources: [] });
+        } else if (event.event === "sources") {
+          const { sources } = event.data;
+          setStreaming((prev) => ({ text: prev?.text ?? "", sources }));
+        } else if (event.event === "delta") {
+          const { text } = event.data;
+          setStreaming((prev) => ({ text: (prev?.text ?? "") + text, sources: prev?.sources ?? [] }));
+        }
+        // `final` and `error` settle the mutation itself (resolve / reject).
+      };
+      try {
+        return await streamQuery(body, { signal: controller.signal, onEvent });
+      } catch (error) {
+        if (error instanceof StreamingDisabledError) {
+          streamingUnavailableForSession = true;
+          return postJsonQuery(body);
+        }
+        throw error;
+      } finally {
+        if (controllerRef.current === controller) controllerRef.current = null;
+        if (isCurrent()) setStreaming(null);
+      }
     },
     onSuccess: (data, variables) => {
       // The COMPLETE prefix — see the module header. `variables.collection_id` is
@@ -232,4 +337,17 @@ export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
       options.onSuccess?.(data, variables);
     },
   });
+
+  const { reset } = mutation;
+  const abort = useCallback(() => {
+    emissionRef.current += 1;
+    controllerRef.current?.abort();
+    controllerRef.current = null;
+    setStreaming(null);
+    // The aborted mutation rejects with an AbortError; resetting the observer means
+    // that rejection never surfaces as `error` (an abort is not a failure to show).
+    reset();
+  }, [reset]);
+
+  return { ...mutation, streaming, abort };
 }

@@ -1294,7 +1294,9 @@ describe("chat routes — Área de consulta selector (consulta-multi-area-colecc
       await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
 
       const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
-      expect(url).toMatch(/\/query$/);
+      // The query request on either endpoint (streaming-e-hilo-de-conversacion: the
+      // stream by default, the JSON one when streaming is off); the body is the same.
+      expect(url).toMatch(/\/query(\/stream)?$/);
       const raw = String(init.body);
       expect(JSON.parse(raw)).toEqual({
         scope_kind: "selection",

@@ -6,9 +6,16 @@
  *   test_use_query_knowledge_posts_to_query_with_correct_body
  *   test_use_query_knowledge_is_pending_during_request
  *   test_no_component_imports_api_client_directly
+ *
+ * streaming-e-hilo-de-conversacion: the hook has TWO transports — `POST /query/stream`
+ * (`streamQuery`, the default) and `POST /query` (`apiClient`, when streaming is off or
+ * the server answered `streaming-disabled`). Every body assertion reads the request
+ * that was ACTUALLY emitted through `queryRequests()`, which sees both: a test that
+ * watched only one endpoint would turn vacuous the day the client used the other
+ * (chat-query §post-query-en-este-spec-designa-la-request-de-consulta).
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
@@ -30,8 +37,16 @@ vi.mock("@/lib/api/client", () => ({
   },
 }));
 
+// The stream reader: only `streamQuery` is faked; the error classes stay real so the
+// hook's `instanceof StreamingDisabledError` is exercised for real.
+vi.mock("@/lib/api/queryStream", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api/queryStream")>();
+  return { ...actual, streamQuery: vi.fn() };
+});
+
 import { apiClient } from "@/lib/api/client";
-import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
+import { StreamingDisabledError, streamQuery } from "@/lib/api/queryStream";
+import { resetStreamingFallbackForTests, useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
 import type { QueryResponse } from "@/types/api";
 import type { QuerySelection } from "@/lib/chat/querySelection";
 
@@ -60,6 +75,32 @@ const MOCK_RESPONSE: QueryResponse = {
   scope_notice: null,
 };
 
+/** Both transports answer with the same `QueryResponse` (the stream through `final`). */
+function respondWith(response: QueryResponse) {
+  vi.mocked(streamQuery).mockImplementationOnce(async (_body, { onEvent }) => {
+    onEvent({ event: "final", data: response });
+    return response;
+  });
+  vi.mocked(apiClient).mockResolvedValueOnce(response);
+}
+
+/** Every query request emitted, on either endpoint, with its parsed body. */
+function queryRequests(): { path: string; body: Record<string, unknown> }[] {
+  return [
+    ...vi.mocked(streamQuery).mock.calls.map(([body]) => ({
+      path: "/query/stream",
+      body: body as unknown as Record<string, unknown>,
+    })),
+    ...vi
+      .mocked(apiClient)
+      .mock.calls.filter(([path]) => path === "/query")
+      .map(([path, init]) => ({
+        path,
+        body: JSON.parse((init as RequestInit).body as string) as Record<string, unknown>,
+      })),
+  ];
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -67,10 +108,19 @@ const MOCK_RESPONSE: QueryResponse = {
 describe("useQueryKnowledge", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // `mockReset`, not only `clearAllMocks`: `respondWith` queues a once-value on BOTH
+    // transports and only one is consumed; a leftover must not answer the next test.
+    vi.mocked(apiClient).mockReset();
+    vi.mocked(streamQuery).mockReset();
+    resetStreamingFallbackForTests();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it("test_use_query_knowledge_posts_to_query_with_correct_body", async () => {
-    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+    respondWith(MOCK_RESPONSE);
 
     const { result } = renderHook(() => useQueryKnowledge(), {
       wrapper: makeWrapper(),
@@ -86,19 +136,134 @@ describe("useQueryKnowledge", () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-    expect(apiClient).toHaveBeenCalledWith(
-      "/query",
+    // streaming-e-hilo-de-conversacion: the request is the STREAM, and `data` is the
+    // `QueryResponse` its `final` event carried.
+    expect(queryRequests()).toEqual([
       {
-        method: "POST",
-        body: JSON.stringify({
+        path: "/query/stream",
+        body: {
           scope_kind: "general",
           question: "¿qué es un acorde?",
           top_k: 10,
           conversation_id: null,
-        }),
+        },
       },
-      expect.any(Number)
+    ]);
+    expect(result.current.data).toEqual(MOCK_RESPONSE);
+  });
+
+  it("test_use_query_knowledge_posts_to_json_query_when_streaming_is_off", async () => {
+    vi.stubEnv("NEXT_PUBLIC_QUERY_STREAMING", "false");
+    respondWith(MOCK_RESPONSE);
+
+    const { result } = renderHook(() => useQueryKnowledge(), { wrapper: makeWrapper() });
+    await act(async () => {
+      result.current.mutate({ collection_id: "p1", question: "¿qué es un acorde?", conversation_id: null });
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(streamQuery).not.toHaveBeenCalled();
+    expect(queryRequests()).toEqual([
+      {
+        path: "/query",
+        body: { scope_kind: "general", question: "¿qué es un acorde?", top_k: 10, conversation_id: null },
+      },
+    ]);
+    expect(result.current.data).toEqual(MOCK_RESPONSE);
+  });
+
+  it("test_streaming_disabled_falls_back_to_json_and_is_remembered_for_the_session", async () => {
+    vi.mocked(streamQuery).mockRejectedValueOnce(new StreamingDisabledError());
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+    vi.mocked(apiClient).mockResolvedValueOnce({ ...MOCK_RESPONSE, message_id: "msg-2" });
+
+    const { result } = renderHook(() => useQueryKnowledge(), { wrapper: makeWrapper() });
+    await act(async () => {
+      result.current.mutate({ collection_id: "p1", question: "primera", conversation_id: null });
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data).toEqual(MOCK_RESPONSE);
+
+    await act(async () => {
+      result.current.mutate({ collection_id: "p1", question: "segunda", conversation_id: "conv-1" });
+    });
+    await waitFor(() => expect(result.current.data?.message_id).toBe("msg-2"));
+
+    // First question: stream, then the SAME body by JSON. Second: straight to JSON.
+    expect(vi.mocked(streamQuery).mock.calls.map(([body]) => body.question)).toEqual(["primera"]);
+    const jsonCalls = vi.mocked(apiClient).mock.calls.filter(([path]) => path === "/query");
+    expect(jsonCalls.map(([, init]) => JSON.parse((init as RequestInit).body as string))).toEqual([
+      vi.mocked(streamQuery).mock.calls[0][0],
+      { question: "segunda", top_k: 10, conversation_id: "conv-1" },
+    ]);
+    expect(vi.mocked(streamQuery).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(apiClient).mock.invocationCallOrder[0]
     );
+  });
+
+  it("test_abort_cancels_the_in_flight_stream_and_resets_without_an_error", async () => {
+    let signal!: AbortSignal;
+    vi.mocked(streamQuery).mockImplementationOnce((_body, options) => {
+      signal = options.signal;
+      options.onEvent({ event: "delta", data: { text: "Primera parte" } });
+      return new Promise((_resolve, reject) =>
+        options.signal.addEventListener("abort", () =>
+          reject(new DOMException("aborted", "AbortError"))
+        )
+      );
+    });
+
+    const { result } = renderHook(() => useQueryKnowledge(), { wrapper: makeWrapper() });
+    act(() => {
+      result.current.mutate({ collection_id: "p1", question: "q", conversation_id: null });
+    });
+    await waitFor(() => expect(result.current.streaming?.text).toBe("Primera parte"));
+
+    act(() => result.current.abort());
+
+    expect(signal.aborted).toBe(true);
+    await waitFor(() => expect(result.current.isPending).toBe(false));
+    expect(result.current.streaming).toBeNull();
+    expect(result.current.error).toBeNull();
+  });
+
+  it("test_events_delivered_after_abort_never_reach_streaming", async () => {
+    let onEvent!: (e: Parameters<Parameters<typeof streamQuery>[1]["onEvent"]>[0]) => void;
+    vi.mocked(streamQuery).mockImplementationOnce((_body, options) => {
+      onEvent = options.onEvent;
+      return new Promise(() => {});
+    });
+
+    const { result } = renderHook(() => useQueryKnowledge(), { wrapper: makeWrapper() });
+    act(() => {
+      result.current.mutate({ collection_id: "p1", question: "q", conversation_id: null });
+    });
+    await waitFor(() => expect(streamQuery).toHaveBeenCalled());
+    act(() => onEvent({ event: "delta", data: { text: "vieja" } }));
+    expect(result.current.streaming?.text).toBe("vieja");
+
+    act(() => result.current.abort());
+    // A reader that ignored the signal: the hook's emission token still drops it.
+    act(() => onEvent({ event: "delta", data: { text: " y tardía" } }));
+    expect(result.current.streaming).toBeNull();
+  });
+
+  it("test_unmounting_the_hook_aborts_the_in_flight_stream", async () => {
+    let signal!: AbortSignal;
+    vi.mocked(streamQuery).mockImplementationOnce((_body, options) => {
+      signal = options.signal;
+      return new Promise(() => {});
+    });
+
+    const { result, unmount } = renderHook(() => useQueryKnowledge(), { wrapper: makeWrapper() });
+    act(() => {
+      result.current.mutate({ collection_id: "p1", question: "q", conversation_id: null });
+    });
+    await waitFor(() => expect(streamQuery).toHaveBeenCalled());
+    expect(signal.aborted).toBe(false);
+
+    unmount();
+    expect(signal.aborted).toBe(true);
   });
 
   // figma-conversation-chrome, slice a, unit 4 — conversation-mutations-
@@ -107,7 +272,7 @@ describe("useQueryKnowledge", () => {
   // (useDeleteSource.ts:81,85, useUploadSource.ts:107,111); a brand-new
   // conversation never reached the sidebar without this.
   it("test_query_knowledge_success_invalidates_the_whole_conversations_prefix", async () => {
-    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+    respondWith(MOCK_RESPONSE);
 
     const queryClient = new QueryClient({
       defaultOptions: { mutations: { retry: false } },
@@ -145,7 +310,7 @@ describe("useQueryKnowledge", () => {
   // prove TanStack's own prefix matching and pass vacuously regardless of
   // whether useQueryKnowledge invalidates anything at all.
   it("test_conversations_prefix_invalidation_reaches_latest_and_filtered_lists", async () => {
-    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+    respondWith(MOCK_RESPONSE);
 
     const queryClient = new QueryClient({
       defaultOptions: { mutations: { retry: false } },
@@ -188,9 +353,12 @@ describe("useQueryKnowledge", () => {
 
   // Task 2.4 — /query has its own SLA-derived tier (design.md D1: 15x the
   // documented P95 of 2000ms), distinct from the generic default.
+  // streaming-e-hilo-de-conversacion: the tier bounds the JSON transport only — the
+  // stream is bounded by inactivity (`queryStream.ts`), never by total time.
   it("test_use_query_knowledge_passes_query_timeout_ms_to_api_client", async () => {
     const { QUERY_TIMEOUT_MS } = await import("@/lib/api/client");
-    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+    vi.stubEnv("NEXT_PUBLIC_QUERY_STREAMING", "false");
+    respondWith(MOCK_RESPONSE);
 
     const { result } = renderHook(() => useQueryKnowledge(), {
       wrapper: makeWrapper(),
@@ -215,12 +383,24 @@ describe("useQueryKnowledge", () => {
   });
 
   it("test_use_query_knowledge_is_pending_during_request", async () => {
-    // Return a promise that never resolves — keeps mutation in pending state
+    // A stream that delivered `meta` and one `delta` but no terminal yet.
     let resolveRequest!: (v: QueryResponse) => void;
-    const pendingPromise = new Promise<QueryResponse>((res) => {
-      resolveRequest = res;
+    vi.mocked(streamQuery).mockImplementationOnce((_body, { onEvent }) => {
+      onEvent({
+        event: "meta",
+        data: {
+          protocol: 1,
+          conversation_id: "conv-1",
+          conversation_created: true,
+          scope_notice: null,
+          heartbeat_interval_s: 15,
+        },
+      });
+      onEvent({ event: "delta", data: { text: "Un acorde es" } });
+      return new Promise<QueryResponse>((res) => {
+        resolveRequest = res;
+      });
     });
-    vi.mocked(apiClient).mockReturnValueOnce(pendingPromise);
 
     const { result } = renderHook(() => useQueryKnowledge(), {
       wrapper: makeWrapper(),
@@ -236,6 +416,7 @@ describe("useQueryKnowledge", () => {
 
     // isPending should be true while request is in-flight
     await waitFor(() => expect(result.current.isPending).toBe(true));
+    expect(result.current.streaming?.text).toBe("Un acorde es");
 
     // Cleanup — resolve to avoid memory leak in test runner
     resolveRequest(MOCK_RESPONSE);
@@ -244,7 +425,7 @@ describe("useQueryKnowledge", () => {
   // figma-conversation-domain, slice b, task 1.10 —
   // query-request-response-carries-conversation-and-message-id
   it("test_use_query_knowledge_sends_conversation_id_null_for_new_conversation", async () => {
-    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+    respondWith(MOCK_RESPONSE);
 
     const { result } = renderHook(() => useQueryKnowledge(), {
       wrapper: makeWrapper(),
@@ -260,23 +441,16 @@ describe("useQueryKnowledge", () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-    expect(apiClient).toHaveBeenCalledWith(
-      "/query",
+    expect(queryRequests()).toEqual([
       {
-        method: "POST",
-        body: JSON.stringify({
-          scope_kind: "general",
-          question: "¿qué es un acorde?",
-          top_k: 10,
-          conversation_id: null,
-        }),
+        path: "/query/stream",
+        body: { scope_kind: "general", question: "¿qué es un acorde?", top_k: 10, conversation_id: null },
       },
-      expect.any(Number)
-    );
+    ]);
   });
 
   it("test_follow_up_question_reuses_active_conversation_id", async () => {
-    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+    respondWith(MOCK_RESPONSE);
 
     const { result } = renderHook(() => useQueryKnowledge(), {
       wrapper: makeWrapper(),
@@ -292,20 +466,14 @@ describe("useQueryKnowledge", () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-    expect(apiClient).toHaveBeenCalledWith(
-      "/query",
+    // consulta-multi-area-coleccion: a follow-up carries NO scope — the server
+    // reads and re-authorizes the persisted one (D3).
+    expect(queryRequests()).toEqual([
       {
-        method: "POST",
-        // consulta-multi-area-coleccion: a follow-up carries NO scope — the server
-        // reads and re-authorizes the persisted one (D3).
-        body: JSON.stringify({
-          question: "¿y después?",
-          top_k: 10,
-          conversation_id: "conv-1",
-        }),
+        path: "/query/stream",
+        body: { question: "¿y después?", top_k: 10, conversation_id: "conv-1" },
       },
-      expect.any(Number)
-    );
+    ]);
   });
 
   // -------------------------------------------------------------------------
@@ -333,7 +501,7 @@ describe("useQueryKnowledge", () => {
   // the three abandonment tests in `ChatPage.test.tsx` depend on both halves.
   it("test_caller_on_success_receives_the_variables_the_mutation_was_issued_with", async () => {
     let resolveRequest!: (v: QueryResponse) => void;
-    vi.mocked(apiClient).mockReturnValueOnce(
+    vi.mocked(streamQuery).mockReturnValueOnce(
       new Promise<QueryResponse>((res) => {
         resolveRequest = res;
       })
@@ -402,7 +570,7 @@ describe("useQueryKnowledge", () => {
   // marked *a crear*), which is PR6a. What it buys is that an accidental General
   // and a correct one stop being indistinguishable.
   it("test_query_body_declares_general_scope_explicitly", async () => {
-    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+    respondWith(MOCK_RESPONSE);
 
     const { result } = renderHook(() => useQueryKnowledge(), {
       wrapper: makeWrapper(),
@@ -418,13 +586,12 @@ describe("useQueryKnowledge", () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-    const [, init] = vi.mocked(apiClient).mock.calls[0] as [string, RequestInit, number];
-    const body = JSON.parse(init.body as string);
+    const body = bodyOfFirstCall();
     expect(body.scope_kind).toBe("general");
   });
 
   it("test_query_body_does_not_carry_a_scalar_collection_id", async () => {
-    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+    respondWith(MOCK_RESPONSE);
 
     const { result } = renderHook(() => useQueryKnowledge(), {
       wrapper: makeWrapper(),
@@ -440,8 +607,7 @@ describe("useQueryKnowledge", () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-    const [, init] = vi.mocked(apiClient).mock.calls[0] as [string, RequestInit, number];
-    const body = JSON.parse(init.body as string);
+    const body = bodyOfFirstCall();
     // `collection_id` is still a mutation INPUT (it keys the cache and identifies the
     // issuing project for a late answer) — it is not a request FIELD.
     expect(Object.keys(body).sort()).toEqual(
@@ -459,12 +625,13 @@ describe("useQueryKnowledge", () => {
   // -------------------------------------------------------------------------
 
   function bodyOfFirstCall(): Record<string, unknown> {
-    const [, init] = vi.mocked(apiClient).mock.calls[0] as [string, RequestInit, number];
-    return JSON.parse(init.body as string);
+    const requests = queryRequests();
+    expect(requests).toHaveLength(1);
+    return requests[0].body;
   }
 
   it("test_query_body_sends_the_selection_as_area_entries", async () => {
-    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+    respondWith(MOCK_RESPONSE);
 
     const { result } = renderHook(() => useQueryKnowledge(), {
       wrapper: makeWrapper(),
@@ -497,7 +664,7 @@ describe("useQueryKnowledge", () => {
   });
 
   it("test_query_body_omits_entries_for_general_scope_even_if_the_caller_passed_them", async () => {
-    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+    respondWith(MOCK_RESPONSE);
 
     const { result } = renderHook(() => useQueryKnowledge(), {
       wrapper: makeWrapper(),
@@ -524,7 +691,7 @@ describe("useQueryKnowledge", () => {
   });
 
   it("test_follow_up_body_carries_no_scope", async () => {
-    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+    respondWith(MOCK_RESPONSE);
 
     const { result } = renderHook(() => useQueryKnowledge(), {
       wrapper: makeWrapper(),
@@ -551,7 +718,7 @@ describe("useQueryKnowledge", () => {
   // D14: `issuing_draft_id` is client-only, like `collection_id` — the first-turn
   // guard reads it off the mutation's `variables`, and the server never sees it.
   it("test_issuing_draft_id_never_reaches_the_body", async () => {
-    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+    respondWith(MOCK_RESPONSE);
 
     const { result } = renderHook(() => useQueryKnowledge(), {
       wrapper: makeWrapper(),
@@ -593,6 +760,7 @@ describe("useQueryKnowledge", () => {
 
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect(apiClient).not.toHaveBeenCalled();
+    expect(streamQuery).not.toHaveBeenCalled();
   });
 
   it("test_no_component_imports_api_client_directly", async () => {
@@ -635,7 +803,10 @@ describe("useQueryKnowledge", () => {
     const violations: string[] = [];
 
     // Only match actual import statements (not comments or doc strings)
-    const importPattern = /^import\s+.*from\s+['"][@./]*lib\/api\/client['"]/m;
+    // streaming-e-hilo-de-conversacion: the stream reader and its pieces are behind
+    // the same boundary as `client.ts` (components use `useQueryKnowledge`).
+    const importPattern =
+      /^import\s+.*from\s+['"][@./]*lib\/api\/(client|queryStream|sse|authorizedFetch)['"]/m;
 
     for (const dir of [componentsDir, appDir]) {
       const files = getAllFiles(dir);
