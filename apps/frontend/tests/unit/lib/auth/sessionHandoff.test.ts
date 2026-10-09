@@ -763,18 +763,25 @@ describe("structure", () => {
   it("test_session_handoff_import_boundaries", () => {
     const handoffImports = importSpecifiers("lib/auth/sessionHandoff.ts");
     const storeImports = importSpecifiers("stores/authStore.ts");
+    // The HTTP layer: streaming-e-hilo-de-conversacion moved the bearer + 401 handling
+    // out of client.ts into authorizedFetch.ts, which client.ts now builds on.
+    const authorizedFetchImports = importSpecifiers("lib/api/authorizedFetch.ts");
     const clientImports = importSpecifiers("lib/api/client.ts");
+    const httpLayerImports = [...authorizedFetchImports, ...clientImports];
 
-    // Anti-vacuity: the scanner reads real imports out of each file.
+    // Anti-vacuity: the scanner reads real imports out of each file, and the HTTP
+    // layer is the one that touches the auth store (where a 401 clears the session).
     expect(handoffImports).toContain("@/stores/authStore");
     expect(storeImports).toContain("zustand/vanilla");
-    expect(clientImports).toContain("@/stores/authStore");
+    expect(authorizedFetchImports).toContain("@/stores/authStore");
+    expect(clientImports).toContain("@/lib/api/authorizedFetch");
 
     // The dev refresh token lives in oidc.ts: the handoff cannot reach it.
     expect(handoffImports.filter((s) => /(^|\/)oidc$/.test(s))).toEqual([]);
-    // A 401 or a refused setSession clears locally and never tells the other tabs.
+    // A 401 or a refused setSession clears locally and never tells the other tabs:
+    // neither the store nor any file of the HTTP layer may import the handoff.
     expect(storeImports.filter((s) => s.includes("sessionHandoff"))).toEqual([]);
-    expect(clientImports.filter((s) => s.includes("sessionHandoff"))).toEqual([]);
+    expect(httpLayerImports.filter((s) => s.includes("sessionHandoff"))).toEqual([]);
   });
 
   it("test_every_auth_group_page_is_in_handoff_excluded_paths", () => {
