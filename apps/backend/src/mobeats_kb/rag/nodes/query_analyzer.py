@@ -17,7 +17,7 @@ from typing import Any
 from opentelemetry import trace
 
 from mobeats_kb.ports.llm_port import LLMPort
-from mobeats_kb.rag.history import history_block
+from mobeats_kb.rag.history import history_block, history_chars
 from mobeats_kb.rag.state import RAGState
 
 _TRACER_NAME = __name__
@@ -131,6 +131,14 @@ def make_query_analyzer(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str
             rewrite = result.get("standalone_question") if history else None
             if isinstance(rewrite, str) and rewrite.strip():
                 update["retrieval_question"] = rewrite
+            # Sizes and a flag only: never the rewrite, the question or history text.
+            # The rewrite has no span of its own (same LLM call); its cost shows as
+            # this span's duration on follow-ups.
+            span.set_attribute(
+                "rag.rewrite.applied", update.get("retrieval_question", question) != question
+            )
+            span.set_attribute("rag.history.turns", len(history))
+            span.set_attribute("rag.history.chars", history_chars(history))
             return update
 
     return query_analyzer

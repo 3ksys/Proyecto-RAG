@@ -93,6 +93,72 @@ async def test_query_analyzer_emits_rag_query_analyzer_span_with_intent(
 
 
 @pytest.mark.asyncio
+async def test_query_analyzer_span_marks_the_rewrite_without_its_text(
+    span_exporter: Any,
+) -> None:
+    """custom-spans-llm-rag §el-span-del-turno-mide-hilo-streaming-y-desenlace: a
+    follow-up's rewrite is marked ``rag.rewrite.applied`` with the history's size, and
+    no attribute carries the rewrite, the question or any history text."""
+    from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
+
+    rewrite = "segundo paso del alta"
+    history = [
+        {"question": "historia-q1", "answer": "historia-a1-xx"},
+        {"question": "historia-q2", "answer": "historia-a2"},
+    ]
+    llm = _make_llm_mock(intent="query")
+    llm.generate_tool = AsyncMock(
+        return_value={"intent": "query", "filters": {}, "standalone_question": rewrite}
+    )
+
+    await make_query_analyzer(llm)(
+        {"question": "¿y el segundo?", "retrieval_question": "¿y el segundo?", "history": history}  # type: ignore[arg-type]
+    )
+
+    span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.query_analyzer")
+    attributes = dict(span.attributes or {})
+    assert attributes.get("rag.rewrite.applied") is True
+    assert attributes.get("rag.history.turns") == 2
+    assert attributes.get("rag.history.chars") == sum(
+        len(t["question"]) + len(t["answer"]) for t in history
+    )
+    rendered = repr(attributes)
+    for secret in (rewrite, "¿y el segundo?", *[v for t in history for v in t.values()]):
+        assert secret not in rendered, f"rag.query_analyzer leaks {secret!r}: {rendered}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state_extra", "tool_extra"),
+    [
+        ({}, {"standalone_question": "ignorada sin historial"}),
+        ({"history": [{"question": "q", "answer": "a"}]}, {"standalone_question": "¿y eso?"}),
+        ({"history": [{"question": "q", "answer": "a"}]}, {}),
+    ],
+    ids=["first-question", "rewrite-equal-to-question", "no-rewrite"],
+)
+async def test_query_analyzer_span_marks_no_rewrite_when_nothing_changed(
+    span_exporter: Any, state_extra: dict[str, Any], tool_extra: dict[str, Any]
+) -> None:
+    """``rag.rewrite.applied`` is true ONLY when the retrieval text differs from the
+    question: a first question, a rewrite identical to the question, and an absent
+    rewrite are all ``False``; a first question reports zero history."""
+    from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
+
+    llm = _make_llm_mock(intent="query")
+    llm.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}, **tool_extra})
+
+    await make_query_analyzer(llm)({"question": "¿y eso?", **state_extra})  # type: ignore[arg-type]
+
+    span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.query_analyzer")
+    attributes = dict(span.attributes or {})
+    assert attributes.get("rag.rewrite.applied") is False
+    assert attributes.get("rag.history.turns") == len(state_extra.get("history", []))
+    if not state_extra:
+        assert attributes.get("rag.history.chars") == 0
+
+
+@pytest.mark.asyncio
 async def test_query_analyzer_works_without_tracer_provider() -> None:
     """query_analyzer sin TracerProvider no lanza (no-op, R3)."""
     from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
@@ -429,8 +495,9 @@ _PIPELINE_SPANS = frozenset(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("followup", [False, True], ids=["first-question", "follow-up"])
 async def test_no_pipeline_span_carries_the_question_or_a_collection_id(
-    span_exporter: Any,
+    span_exporter: Any, followup: bool
 ) -> None:
     """No rag.* span of a full /query run carries the question or a scoped collection id.
 
@@ -438,23 +505,44 @@ async def test_no_pipeline_span_carries_the_question_or_a_collection_id(
     search-span test above only covers the two search branches; a question written
     on ``rag.embedder`` or ``rag.retriever`` would leak the user's text into every
     exported trace and no other test would notice.
+
+    The follow-up run (streaming-e-hilo-de-conversacion) also covers the new
+    attributes: the rewrite and the history's texts MUST NOT leak either, while
+    ``rag.rewrite.applied`` and ``rag.history.*`` are actually written (so the scan
+    reads them instead of passing over their absence).
     """
     from mobeats_kb.rag.graph import build_graph
 
     question = "pregunta-centinela-qlb-7f3a"
     collection_ids = ("col-centinela-1", "col-centinela-2")
-    secrets = (question, *collection_ids)
+    secrets: tuple[str, ...] = (question, *collection_ids)
+    state: dict[str, Any] = {
+        "question": question,
+        "collection_ids": collection_ids,
+        "org_id": "org-1",
+        "top_k": 5,
+    }
+    llm = _make_llm_mock()
+    if followup:
+        rewrite = "reescritura-centinela-9c1d"
+        history = [{"question": "historia-q-centinela", "answer": "historia-a-centinela"}]
+        state.update(retrieval_question=question, history=history)
+        llm.generate_tool = AsyncMock(
+            return_value={"intent": "query", "filters": {}, "standalone_question": rewrite}
+        )
+        secrets = (*secrets, rewrite, history[0]["question"], history[0]["answer"])
 
     embedding, retrieval, search = _slow_search_ports()
     graph = build_graph(
-        llm=_make_llm_mock(), embedding=embedding, search=search, retrieval=retrieval
+        llm=llm, embedding=embedding, search=search, retrieval=retrieval, followup=followup
     )
-    await graph.ainvoke(
-        {"question": question, "collection_ids": collection_ids, "org_id": "org-1", "top_k": 5}
-    )
+    await graph.ainvoke(state)
 
     spans = [s for s in span_exporter.get_finished_spans() if s.name.startswith("rag.")]
     assert _PIPELINE_SPANS <= {s.name for s in spans}
+    analyzer = next(s for s in spans if s.name == "rag.query_analyzer")
+    assert (analyzer.attributes or {}).get("rag.rewrite.applied") is followup
+    assert (analyzer.attributes or {}).get("rag.history.turns") == (1 if followup else 0)
     # The scenario's GIVEN: the lexical adapter DID write opensearch.took_ms, so the
     # leak scan below covers that attribute instead of passing over its absence.
     lexical = next(s for s in spans if s.name == "rag.lexical_search")
