@@ -5,15 +5,49 @@ TDD cycle (F5):
   GREEN — replace the stub with a real implementation that uses build_graph.
 
 Patch target: mobeats_kb.application.use_cases.query_knowledge.build_graph
+
+streaming-e-hilo-de-conversacion: ``execute`` consumes ``stream`` (the graph's
+``astream(stream_mode=["custom", "values"])``), so the patched graphs below answer
+``astream`` and make ``ainvoke`` fail.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from tests.support.llm_stream import scripted_stream
+
+
+def _graph_streaming(
+    final_state: dict[str, Any],
+    *,
+    custom: Sequence[dict[str, Any]] = (),
+    capture: dict[str, Any] | None = None,
+) -> MagicMock:
+    """A compiled-graph stand-in that serves ``astream`` -- and refuses ``ainvoke``.
+
+    Emits the ``custom`` events, an intermediate ``values`` snapshot (the input) and
+    then ``final_state`` as the LAST ``values`` chunk, like LangGraph does.
+    """
+
+    async def _astream(state: dict[str, Any], stream_mode: Any = None, **_kwargs: Any):
+        if capture is not None:
+            capture.update(state)
+            capture["__stream_mode__"] = stream_mode
+        for event in custom:
+            yield ("custom", event)
+        yield ("values", dict(state))
+        yield ("values", final_state)
+
+    graph = MagicMock()
+    graph.astream = MagicMock(side_effect=_astream)
+    graph.ainvoke = AsyncMock(side_effect=AssertionError("the use case must consume astream"))
+    return graph
+
 
 # ---------------------------------------------------------------------------
 # Constructor
@@ -51,8 +85,7 @@ async def test_query_knowledge_use_case_returns_answer_sources_and_confidence():
         "confidence": 0.82,
     }
 
-    fake_graph = MagicMock()
-    fake_graph.ainvoke = AsyncMock(return_value=fake_result)
+    fake_graph = _graph_streaming(fake_result)
 
     with patch(
         "mobeats_kb.application.use_cases.query_knowledge.build_graph",
@@ -84,8 +117,7 @@ async def test_query_knowledge_use_case_propagates_none_confidence():
 
     fake_result = {"answer": "no answer", "sources": [], "confidence": None}
 
-    fake_graph = MagicMock()
-    fake_graph.ainvoke = AsyncMock(return_value=fake_result)
+    fake_graph = _graph_streaming(fake_result)
 
     with patch(
         "mobeats_kb.application.use_cases.query_knowledge.build_graph",
@@ -108,17 +140,13 @@ async def test_query_knowledge_use_case_propagates_none_confidence():
 
 @pytest.mark.asyncio
 async def test_execute_builds_rag_state_with_correct_fields():
-    """The state dict passed to ainvoke MUST have question/collection_ids/org_id/top_k."""
+    """The initial state MUST have question/retrieval_question/history/collection_ids/org_id/top_k."""
     from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
 
     captured_state: dict = {}
-
-    async def _fake_ainvoke(state):
-        captured_state.update(state)
-        return {"answer": "x", "sources": [], "confidence": 0.5}
-
-    fake_graph = MagicMock()
-    fake_graph.ainvoke = _fake_ainvoke
+    fake_graph = _graph_streaming(
+        {"answer": "x", "sources": [], "confidence": 0.5}, capture=captured_state
+    )
 
     with patch(
         "mobeats_kb.application.use_cases.query_knowledge.build_graph",
@@ -145,6 +173,11 @@ async def test_execute_builds_rag_state_with_correct_fields():
     )
     assert captured_state["org_id"] == "o-456"
     assert captured_state["top_k"] == 7
+    # streaming-e-hilo-de-conversacion: the retrieval text starts as the question
+    # (only the analyzer of a follow-up rewrites it), and a first question has no history.
+    assert captured_state["retrieval_question"] == "my question"
+    assert captured_state["history"] == []
+    assert captured_state["__stream_mode__"] == ["custom", "values"]
 
 
 # ---------------------------------------------------------------------------
@@ -168,8 +201,7 @@ async def test_query_knowledge_use_case_propagates_usage_with_cost():
         },
     }
 
-    fake_graph = MagicMock()
-    fake_graph.ainvoke = AsyncMock(return_value=fake_result)
+    fake_graph = _graph_streaming(fake_result)
 
     with patch(
         "mobeats_kb.application.use_cases.query_knowledge.build_graph",
@@ -236,9 +268,7 @@ async def test_query_knowledge_passes_fast_llm_to_analyzer_and_generator():
 
     def _fake_build_graph(**kwargs):
         captured.update(kwargs)
-        g = MagicMock()
-        g.ainvoke = AsyncMock(return_value={"answer": "x", "sources": [], "confidence": 0.5})
-        return g
+        return _graph_streaming({"answer": "x", "sources": [], "confidence": 0.5})
 
     with patch(
         "mobeats_kb.application.use_cases.query_knowledge.build_graph",
@@ -274,8 +304,7 @@ async def test_query_knowledge_usage_cost_uses_haiku_rates():
             "output_tokens": 50,
         },
     }
-    fake_graph = MagicMock()
-    fake_graph.ainvoke = AsyncMock(return_value=fake_result)
+    fake_graph = _graph_streaming(fake_result)
 
     with patch(
         "mobeats_kb.application.use_cases.query_knowledge.build_graph",
@@ -355,9 +384,7 @@ async def test_execute_passes_source_format_reader_and_flag_to_build_graph():
 
     def _fake_build_graph(**kwargs):
         captured.update(kwargs)
-        g = MagicMock()
-        g.ainvoke = AsyncMock(return_value={"answer": "x", "sources": [], "confidence": 0.5})
-        return g
+        return _graph_streaming({"answer": "x", "sources": [], "confidence": 0.5})
 
     with patch(
         "mobeats_kb.application.use_cases.query_knowledge.build_graph",
@@ -418,3 +445,195 @@ async def test_query_use_case_result_never_carries_the_query_embedding():
     assert result["answer"] == "answer"
     assert "query_embedding" not in result
     assert str(round(marker, 4)) not in repr(result)
+
+
+# ---------------------------------------------------------------------------
+# streaming-e-hilo-de-conversacion: stream() -- the turn's event stream
+# (query-answering §el-use-case-expone-un-stream-de-eventos-del-turno)
+# ---------------------------------------------------------------------------
+
+_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _real_graph_ports(
+    *,
+    intent: str = "query",
+    fragments: Sequence[str] = ("Do, Mi ", "y Sol."),
+    error: BaseException | None = None,
+    source_id: str = "",
+) -> dict[str, Any]:
+    """Deterministic fake ports for the REAL graph (no build_graph patch)."""
+    from mobeats_kb.domain.value_objects.embedding import Embedding
+    from mobeats_kb.ports.llm_port import LLMResult
+    from mobeats_kb.ports.retrieval_port import RetrievedChunk
+
+    embedding = AsyncMock()
+    embedding.embed = AsyncMock(return_value=Embedding(values=(0.1,) * 8))
+    retrieval = AsyncMock()
+    retrieval.semantic_search = AsyncMock(
+        return_value=[
+            RetrievedChunk(
+                chunk_id="c1",
+                text="Do mayor: Do, Mi, Sol",
+                source_url="/docs/acordes",
+                chunk_index=3,
+                score=0.9,
+                source_id=source_id,
+            )
+        ]
+    )
+    search = AsyncMock()
+    search.lexical_search = AsyncMock(return_value=[])
+    llm = AsyncMock()
+    llm.generate_tool = AsyncMock(return_value={"intent": intent, "filters": {}})
+    llm.stream_with_usage = scripted_stream(
+        LLMResult(text="".join(fragments), model="m-1", input_tokens=40, output_tokens=6),
+        deltas=list(fragments),
+        error=error,
+    )
+    return {"embedding": embedding, "search": search, "llm": llm, "retrieval": retrieval}
+
+
+async def _collect(uc: Any, **kwargs: Any) -> list[Any]:
+    return [
+        event
+        async for event in uc.stream(
+            question="¿qué notas tiene Do mayor?", collection_ids=("p",), org_id="o", **kwargs
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_use_case_stream_yields_sources_then_deltas_then_completed():
+    """Generator path: Sources, Delta, Delta, Completed; the deltas ARE the final answer."""
+    from mobeats_kb.application.use_cases.query_knowledge import (
+        Completed,
+        Delta,
+        QueryKnowledgeUseCase,
+        Sources,
+    )
+
+    uc = QueryKnowledgeUseCase(**_real_graph_ports())
+    events = await _collect(uc)
+
+    assert [type(e) for e in events] == [Sources, Delta, Delta, Completed]
+    final = events[-1].state
+    assert "".join(e.text for e in events if isinstance(e, Delta)) == final["answer"]
+    assert events[0].sources == final["sources"]
+    assert final["sources"] == [
+        {"source_url": "/docs/acordes", "chunk_index": 3, "text": "Do mayor: Do, Mi, Sol"}
+    ]
+    assert final["usage"]["input_tokens"] == 40  # the shaped result, as execute returns it
+
+
+@pytest.mark.asyncio
+async def test_use_case_stream_aggregate_decline_yields_only_completed():
+    """An aggregate over a tabular source never reaches the LLM: only Completed."""
+    from mobeats_kb.application.use_cases.query_knowledge import Completed, QueryKnowledgeUseCase
+
+    reader = AsyncMock()
+    reader.get_content_types = AsyncMock(return_value={"src-xlsx-1": _XLSX_MIME})
+    ports = _real_graph_ports(intent="aggregate", source_id="src-xlsx-1")
+    uc = QueryKnowledgeUseCase(**ports, source_format_reader=reader)
+
+    events = await _collect(uc)
+
+    assert [type(e) for e in events] == [Completed]
+    assert events[0].state["sources"] == []
+    assert events[0].state["confidence"] is None
+    ports["llm"].stream_with_usage.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_execute_and_stream_yield_the_same_final_state():
+    """Same deterministic ports: execute() returns exactly the state stream() completes with."""
+    from mobeats_kb.application.use_cases.query_knowledge import Completed, QueryKnowledgeUseCase
+
+    executed = await QueryKnowledgeUseCase(**_real_graph_ports()).execute(
+        question="¿qué notas tiene Do mayor?", collection_ids=("p",), org_id="o"
+    )
+    events = await _collect(QueryKnowledgeUseCase(**_real_graph_ports()))
+    completed = events[-1]
+
+    assert isinstance(completed, Completed)
+    assert completed.state == executed
+    for key in ("answer", "sources", "confidence", "usage"):
+        assert completed.state[key] == executed[key], key
+    assert executed["answer"] == "Do, Mi y Sol."
+
+
+@pytest.mark.asyncio
+async def test_use_case_stream_propagates_a_pipeline_exception_with_its_class():
+    """A provider failure mid-answer propagates as itself, after the events already produced."""
+    from mobeats_kb.application.use_cases.query_knowledge import (
+        Delta,
+        QueryKnowledgeUseCase,
+        Sources,
+    )
+    from mobeats_kb.ports.llm_port import LLMUnavailableError
+
+    uc = QueryKnowledgeUseCase(
+        **_real_graph_ports(fragments=("Do, Mi ",), error=LLMUnavailableError("overloaded"))
+    )
+    received: list[Any] = []
+
+    with pytest.raises(LLMUnavailableError):
+        async for event in uc.stream(question="q", collection_ids=("p",), org_id="o"):
+            received.append(event)
+
+    assert [type(e) for e in received] == [Sources, Delta]
+
+
+@pytest.mark.asyncio
+async def test_use_case_stream_passes_the_history_and_selects_the_followup_topology():
+    """With history, the graph is built for a follow-up and the turns reach the initial state."""
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    built: dict[str, Any] = {}
+    state: dict[str, Any] = {}
+
+    def _fake_build_graph(**kwargs: Any) -> MagicMock:
+        built.update(kwargs)
+        return _graph_streaming({"answer": "x", "sources": [], "confidence": 0.5}, capture=state)
+
+    history = [{"question": "¿cómo doy de alta?", "answer": "En tres pasos."}]
+    with patch(
+        "mobeats_kb.application.use_cases.query_knowledge.build_graph",
+        side_effect=_fake_build_graph,
+    ):
+        uc = QueryKnowledgeUseCase(
+            embedding=MagicMock(), search=MagicMock(), llm=MagicMock(), retrieval=MagicMock()
+        )
+        _ = [
+            e
+            async for e in uc.stream(
+                question="¿y el segundo?", collection_ids=("p",), org_id="o", history=history
+            )
+        ]
+
+    assert built["followup"] is True
+    assert state["history"] == history
+    assert state["retrieval_question"] == "¿y el segundo?"
+
+
+@pytest.mark.asyncio
+async def test_a_first_question_builds_the_parallel_topology():
+    """Triangulation: no history -> followup=False (the analyzer runs beside retrieval)."""
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    built: dict[str, Any] = {}
+
+    def _fake_build_graph(**kwargs: Any) -> MagicMock:
+        built.update(kwargs)
+        return _graph_streaming({"answer": "x", "sources": [], "confidence": 0.5})
+
+    with patch(
+        "mobeats_kb.application.use_cases.query_knowledge.build_graph",
+        side_effect=_fake_build_graph,
+    ):
+        uc = QueryKnowledgeUseCase(
+            embedding=MagicMock(), search=MagicMock(), llm=MagicMock(), retrieval=MagicMock()
+        )
+        await uc.execute(question="q", collection_ids=("p",), org_id="o")
+
+    assert built["followup"] is False

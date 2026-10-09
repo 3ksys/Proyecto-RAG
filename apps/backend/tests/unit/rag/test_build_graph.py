@@ -1015,3 +1015,39 @@ async def test_rewritten_question_survives_the_state_merge_and_feeds_retrieval()
     assert search.lexical_search.call_args.args[1] == _REWRITE
     assert result["question"] == "¿y el segundo?"
     assert result["retrieval_question"] == _REWRITE
+
+
+@pytest.mark.asyncio
+async def test_astream_and_ainvoke_reach_the_same_final_state():
+    """The compiled graph reaches the same final state through ainvoke and through astream.
+
+    The use case consumes ``astream(stream_mode=["custom", "values"])`` (its last
+    ``values`` chunk) while ``ainvoke`` was the historical path: they MUST agree.
+    """
+    from mobeats_kb.ports.llm_port import LLMResult
+    from mobeats_kb.rag.graph import build_graph
+
+    async def _generate_tool(*_a, **_k):
+        return {"intent": "query", "filters": {}}
+
+    def _graph():
+        embedding, retrieval, search, vector = _ports_with_embed(None)
+        embedding.embed = AsyncMock(return_value=vector)
+        llm = _answering_llm(_generate_tool)
+        llm.stream_with_usage = scripted_stream(
+            LLMResult(text="a b", model="m", input_tokens=3, output_tokens=2), deltas=["a ", "b"]
+        )
+        return build_graph(llm=llm, embedding=embedding, search=search, retrieval=retrieval)
+
+    invoked = await _graph().ainvoke(dict(_QUERY_STATE))
+    streamed: dict = {}
+    custom: list = []
+    async for mode, chunk in _graph().astream(dict(_QUERY_STATE), stream_mode=["custom", "values"]):
+        if mode == "values":
+            streamed = chunk
+        else:
+            custom.append(chunk)
+
+    assert streamed == invoked
+    assert invoked["answer"] == "a b"
+    assert [event["type"] for event in custom] == ["sources", "delta", "delta"]

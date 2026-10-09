@@ -1,7 +1,14 @@
 """Use case: Query the knowledge base with a natural language question.
 
 Orchestrates the full RAG pipeline by building a LangGraph compiled graph
-and invoking it with the question + context.
+and running it with the question + context.
+
+``stream()`` is the turn as a stream of events (``Sources``, ``Delta``, one final
+``Completed``), read from ``astream(stream_mode=["custom", "values"])``: the
+"custom" chunks are what the generator node emits through the graph's stream
+writer, and the LAST "values" chunk is the final state. ``execute()`` consumes
+``stream()`` and returns the ``Completed`` state, so the JSON and the streamed turn
+cannot drift apart (streaming-e-hilo-de-conversacion, design D3).
 
 Depends only on ports and rag/ (via build_graph). MUST NOT import infrastructure
 or any vendor SDK (anthropic, etc.).
@@ -9,11 +16,41 @@ or any vendor SDK (anthropic, etc.).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import aclosing
+from dataclasses import dataclass
 from typing import Any
 
 from mobeats_kb.application.services.pricing import estimate_generation_cost_usd
 from mobeats_kb.rag.graph import build_graph
+from mobeats_kb.rag.state import HistoryTurn
+
+# The two graph stream modes the turn needs, in the shape LangGraph expects.
+_STREAM_MODES = ["custom", "values"]
+
+
+@dataclass(frozen=True)
+class Sources:
+    """The citations of the answer, emitted BEFORE the model starts writing it."""
+
+    sources: list[dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class Delta:
+    """One fragment of the answer's text, in order."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class Completed:
+    """The turn's final state: exactly what ``execute()`` returns."""
+
+    state: dict[str, Any]
+
+
+TurnEvent = Sources | Delta | Completed
 
 
 class QueryKnowledgeUseCase:
@@ -79,6 +116,58 @@ class QueryKnowledgeUseCase:
         self._source_format_reader = source_format_reader
         self._aggregate_guard_enabled = aggregate_guard_enabled
 
+    async def stream(
+        self,
+        *,
+        question: str,
+        collection_ids: Sequence[str],
+        org_id: str,
+        top_k: int = 10,
+        history: Sequence[HistoryTurn] = (),
+    ) -> AsyncGenerator[TurnEvent, None]:
+        """Run the RAG pipeline as a stream of turn events.
+
+        Yields, in order: ``Sources`` at most once and only on the generator path,
+        zero or more ``Delta``, and exactly one final ``Completed`` whose state is
+        what ``execute()`` returns. The aggregate-decline and validator paths yield
+        only ``Completed``. A pipeline exception propagates as itself (never wrapped
+        in an event). Arguments: see ``execute()``; ``history`` holds the visible
+        prior turns already prepared for a prompt (``rag.history.build_history``) --
+        non-empty selects the follow-up topology (the analyzer rewrites first).
+        """
+        graph = build_graph(
+            llm=self._llm,
+            embedding=self._embedding,
+            search=self._search,
+            retrieval=self._retrieval,
+            query_analyzer_llm=self._fast_llm,
+            generator_llm=self._fast_llm,
+            source_format_reader=self._source_format_reader,
+            aggregate_guard_enabled=self._aggregate_guard_enabled,
+            followup=bool(history),
+        )
+        initial_state = {
+            "question": question,
+            # Retrieval starts on the question as typed; only a follow-up's analyzer
+            # overwrites it with the self-contained rewrite.
+            "retrieval_question": question,
+            "history": list(history),
+            "collection_ids": tuple(collection_ids),
+            "org_id": org_id,
+            "top_k": top_k,
+        }
+        final: dict[str, Any] | None = None
+        async for mode, chunk in graph.astream(initial_state, stream_mode=_STREAM_MODES):
+            if mode == "values":
+                final = chunk
+                continue
+            event = _turn_event(chunk)
+            if event is not None:
+                yield event
+        if final is None:  # pragma: no cover - LangGraph always emits the input values
+            raise RuntimeError("the RAG graph produced no state")
+        yield Completed(_shape_result(final))
+
     async def execute(
         self,
         *,
@@ -86,8 +175,9 @@ class QueryKnowledgeUseCase:
         collection_ids: Sequence[str],
         org_id: str,
         top_k: int = 10,
+        history: Sequence[HistoryTurn] = (),
     ) -> dict[str, Any]:
-        """Execute a RAG query.
+        """Execute a RAG query: consume ``stream()`` and return its ``Completed`` state.
 
         Args:
             question:       Natural language question.
@@ -100,50 +190,61 @@ class QueryKnowledgeUseCase:
                             signature.
             org_id:         Organization identifier (multi-tenant isolation).
             top_k:          Number of chunks to retrieve and rerank.
+            history:        Visible prior turns of the thread, prompt-ready; empty
+                            for a first question.
 
         Returns:
             Dict with keys: answer (str|None), sources (list[dict]), confidence (float|None),
             usage, and source_collection_ids (tuple[str, ...] | None — server-only).
         """
-        graph = build_graph(
-            llm=self._llm,
-            embedding=self._embedding,
-            search=self._search,
-            retrieval=self._retrieval,
-            query_analyzer_llm=self._fast_llm,
-            generator_llm=self._fast_llm,
-            source_format_reader=self._source_format_reader,
-            aggregate_guard_enabled=self._aggregate_guard_enabled,
+        events = self.stream(
+            question=question,
+            collection_ids=collection_ids,
+            org_id=org_id,
+            top_k=top_k,
+            history=history,
         )
-        result = await graph.ainvoke(
-            {
-                "question": question,
-                "collection_ids": tuple(collection_ids),
-                "org_id": org_id,
-                "top_k": top_k,
-            }
-        )
-        usage_raw = result.get("usage")
-        usage: dict[str, Any] | None = None
-        if usage_raw and usage_raw.get("input_tokens") is not None:
-            it: int = usage_raw["input_tokens"]
-            ot: int = usage_raw["output_tokens"]
-            cost = estimate_generation_cost_usd(usage_raw.get("model"), it, ot)
-            usage = {
-                "input_tokens": it,
-                "output_tokens": ot,
-                "total_tokens": it + ot,
-                "cost_usd": round(cost, 6),
-                "model": usage_raw.get("model"),
-            }
-        provenance = result.get("source_collection_ids")
-        return {
-            "answer": result.get("answer"),
-            "sources": result.get("sources", []),
-            # The turn's server-side provenance (design D5), passed through as the
-            # graph produced it. ``None`` when no node produced it: the router then
-            # persists NULL (uncertain -> hidden) for a cited answer, never '{}'.
-            "source_collection_ids": tuple(provenance) if provenance is not None else None,
-            "confidence": result.get("confidence"),
-            "usage": usage,
+        async with aclosing(events):
+            async for event in events:
+                if isinstance(event, Completed):
+                    return event.state
+        raise RuntimeError("the turn stream ended without a Completed event")  # pragma: no cover
+
+
+def _turn_event(chunk: Any) -> Sources | Delta | None:
+    """Map a node's custom stream chunk to a turn event; unknown chunks are not turn events."""
+    if not isinstance(chunk, dict):
+        return None
+    if chunk.get("type") == "sources":
+        return Sources(sources=list(chunk["sources"]))
+    if chunk.get("type") == "delta":
+        return Delta(text=chunk["text"])
+    return None
+
+
+def _shape_result(result: dict[str, Any]) -> dict[str, Any]:
+    """The graph's final state reduced to the use case's result (an explicit whitelist)."""
+    usage_raw = result.get("usage")
+    usage: dict[str, Any] | None = None
+    if usage_raw and usage_raw.get("input_tokens") is not None:
+        it: int = usage_raw["input_tokens"]
+        ot: int = usage_raw["output_tokens"]
+        cost = estimate_generation_cost_usd(usage_raw.get("model"), it, ot)
+        usage = {
+            "input_tokens": it,
+            "output_tokens": ot,
+            "total_tokens": it + ot,
+            "cost_usd": round(cost, 6),
+            "model": usage_raw.get("model"),
         }
+    provenance = result.get("source_collection_ids")
+    return {
+        "answer": result.get("answer"),
+        "sources": result.get("sources", []),
+        # The turn's server-side provenance (design D5), passed through as the
+        # graph produced it. ``None`` when no node produced it: the router then
+        # persists NULL (uncertain -> hidden) for a cited answer, never '{}'.
+        "source_collection_ids": tuple(provenance) if provenance is not None else None,
+        "confidence": result.get("confidence"),
+        "usage": usage,
+    }
