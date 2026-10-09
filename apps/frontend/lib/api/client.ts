@@ -27,9 +27,7 @@
  * (web-source-upload-and-delete).
  */
 
-import { authStore } from "@/stores/authStore";
-import { devRenew } from "@/lib/auth/oidc";
-import type { ProblemDetail } from "@/types/api";
+import { authorizedFetch, throwForErrorResponse } from "@/lib/api/authorizedFetch";
 
 // ---------------------------------------------------------------------------
 // Timeout tiers (design.md D1) — a per-call override with a documented
@@ -165,31 +163,13 @@ export async function apiClient<T = unknown>(
   init: Omit<RequestInit, "signal"> = {},
   timeoutMs: number = DEFAULT_TIMEOUT_MS
 ): Promise<T> {
-  const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
-  const url = `${baseUrl}${path}`;
-
-  // Read token from store — NEVER from localStorage
-  const token = authStore.getState().accessToken;
-
-  // A FormData body must be sent WITHOUT an explicit Content-Type header so
-  // the browser can generate the multipart boundary itself — setting it
-  // manually produces a body the server cannot parse (web-source-upload-and-delete,
-  // design.md client.ts:57-60). Caller-supplied headers still win either way.
-  const isFormData = init.body instanceof FormData;
-
-  const headers: Record<string, string> = {
-    ...(isFormData ? {} : { "Content-Type": "application/json" }),
-    ...(init.headers as Record<string, string>),
-  };
-
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
-  }
-
-  // One AbortController per apiClient invocation, shared by BOTH fetch sites
-  // below (design.md D4). `timedOut` is what makes the abort DISTINGUISHABLE
-  // from any other reason `fetch` might reject (e.g. an offline TypeError,
-  // which must propagate unwrapped — RESIL-102 regression guard).
+  // One AbortController per apiClient invocation, shared by BOTH fetch sites inside
+  // `authorizedFetch` (the main call and the dev-autologin retry, design.md D4).
+  // `timedOut` is what makes the abort DISTINGUISHABLE from any other reason `fetch`
+  // might reject (e.g. an offline TypeError, which must propagate unwrapped —
+  // RESIL-102 regression guard). Bearer, 401 and the problem+json mapping live in
+  // `authorizedFetch.ts` (streaming-e-hilo-de-conversacion, D9), shared with the SSE
+  // reader of `/query/stream`.
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -198,100 +178,22 @@ export async function apiClient<T = unknown>(
   }, timeoutMs);
 
   try {
-    const response = await fetch(url, {
-      ...init,
-      headers,
-      signal: controller.signal,
-    });
+    const response = await authorizedFetch(path, { ...init, signal: controller.signal });
 
     if (response.ok) {
       // 204 No Content — return empty
       if (response.status === 204) return undefined as T;
       return (await response.json()) as T;
     }
-
-    // Error handling
-    const contentType = response.headers.get("Content-Type") ?? "";
-
-    if (response.status === 401) {
-      // Dev auto-login: try a silent refresh + retry the request ONCE before tearing
-      // down the session. This avoids the clear()→AuthGuard→/login flicker when the
-      // 15-min access token lapses. The proactive timer in oidc.ts usually prevents
-      // this, but a throttled background tab can still land on a 401. The retry
-      // reuses `controller.signal`, so it inherits the ORIGINAL request's
-      // remaining time budget rather than getting a fresh one (design.md D4).
-      if (process.env.NEXT_PUBLIC_DEV_AUTOLOGIN === "true" && (await devRenew())) {
-        const newToken = authStore.getState().accessToken;
-        const retryHeaders = { ...headers };
-        if (newToken) retryHeaders["Authorization"] = `Bearer ${newToken}`;
-        const retry = await fetch(url, {
-          ...init,
-          headers: retryHeaders,
-          signal: controller.signal,
-        });
-        if (retry.ok) {
-          if (retry.status === 204) return undefined as T;
-          return (await retry.json()) as T;
-        }
-      }
-      // Clear auth state. There is NO renewal to attempt any more (design D8): a 401
-      // means the session expired or was revoked, and neither is recoverable without a
-      // fresh login. clear() drops the store to 'anon', which is what AuthGuard watches
-      // to redirect — so the bounce still happens, one layer up.
-      //
-      // This is a real behaviour CHANGE, not a cleanup: a 401 used to attempt recovery.
-      authStore.getState().clear();
-      // Throw after handling to allow callers to catch and retry if needed
-      throw new ApiError(401, "Unauthorized", "about:blank", "Unauthorized");
-    }
-
-    if (response.status === 403) {
-      // DO NOT redirect — surface for UI toast (design §2, spec api-client)
-      let detail = "Forbidden";
-      let type = "about:blank";
-
-      if (contentType.includes("application/problem+json")) {
-        try {
-          const problem = (await response.json()) as Partial<ProblemDetail>;
-          detail = problem.detail ?? "Forbidden";
-          type = problem.type ?? "about:blank";
-        } catch {
-          // ignore parse failure
-        }
-      }
-      throw new ApiError(403, detail, type, "Forbidden");
-    }
-
-    // Generic error — parse RFC 7807 if available
-    if (contentType.includes("application/problem+json")) {
-      try {
-        const problem = (await response.json()) as Partial<ProblemDetail>;
-        throw new ApiError(
-          response.status,
-          problem.detail ?? response.statusText,
-          problem.type ?? "about:blank",
-          problem.title,
-          problem as Record<string, unknown>
-        );
-      } catch (e) {
-        if (e instanceof ApiError) throw e;
-      }
-    }
-
-    throw new ApiError(
-      response.status,
-      response.statusText || "Unknown error",
-      "about:blank"
-    );
+    return await throwForErrorResponse(response);
   } catch (e) {
     // Only a timeout-driven abort becomes ApiTimeoutError — verified by BOTH
     // conditions: the timer fired (`timedOut`) AND the caught error IS the
     // abort's own rejection (`isAbortError`), not merely "the timer happened
     // to fire at some point during this call" (RESIL-002 + RISK-002). Any
     // other rejection (a deliberately-thrown ApiError — e.g. a real 401 that
-    // raced a slow, unbounded devRenew() call above — or a raw
-    // offline TypeError from fetch itself) propagates exactly as-is —
-    // RESIL-102 regression guard.
+    // raced a slow, unbounded devRenew() call — or a raw offline TypeError from
+    // fetch itself) propagates exactly as-is — RESIL-102 regression guard.
     if (timedOut && isAbortError(e)) {
       throw new ApiTimeoutError(timeoutMs);
     }
