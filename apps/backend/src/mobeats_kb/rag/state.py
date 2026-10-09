@@ -16,6 +16,18 @@ from typing import Any
 from typing_extensions import TypedDict
 
 
+class HistoryTurn(TypedDict):
+    """One prior VISIBLE turn of the thread, as it enters a prompt.
+
+    ``answer`` is already truncated and stripped of citation markers
+    (``rag.history.build_history``). Built by the caller from turns the reader can
+    still see (D8); a node never fetches history itself.
+    """
+
+    question: str
+    answer: str
+
+
 class RAGState(TypedDict, total=False):
     """Shared state bag passed through every LangGraph RAG node.
 
@@ -24,7 +36,17 @@ class RAGState(TypedDict, total=False):
     dict into the existing state.
 
     F3 keys (retriever + reranker):
-        question:       Raw user question string.
+        question:       Raw user question string, AS TYPED: the generator sees it and
+                        it is what gets persisted.
+        retrieval_question: The text that feeds the embedding and the lexical
+                        search. The caller initialises it to ``question``; the
+                        query_analyzer overwrites it ONLY on a follow-up with history
+                        and a non-empty rewrite. It MUST NOT influence
+                        ``collection_ids`` or any filter: an injection through the
+                        history can change WHAT is searched, never WHERE.
+        history:        Prior visible turns (ascending), each a ``HistoryTurn``;
+                        ``[]`` on a new question. Graph-internal: MUST NOT travel in
+                        any response nor be persisted.
         collection_ids: The caller's RESOLVED scope — the tuple of collections
                         both retrieval branches filter by (design D2). MUST be
                         declared here: langgraph silently DROPS any key a node
@@ -90,6 +112,8 @@ class RAGState(TypedDict, total=False):
     """
 
     question: str
+    retrieval_question: str
+    history: list[HistoryTurn]
     collection_ids: tuple[str, ...]
     org_id: str
     top_k: int
