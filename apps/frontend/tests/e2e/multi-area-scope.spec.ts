@@ -52,7 +52,9 @@ async function toggle(page: Page, name: string) {
 
 async function ask(page: Page, question: string): Promise<Request> {
   const request = page.waitForRequest(
-    (req) => req.method() === "POST" && new URL(req.url()).pathname.endsWith("/query")
+    // The query request on either endpoint (the stream by default, streaming-e-hilo-
+    // de-conversacion); the body is the same.
+    (req) => req.method() === "POST" && /\/query(\/stream)?$/.test(new URL(req.url()).pathname)
   );
   // The placeholder, not the label: "Pregunta" also matches the form's own
   // "Formulario de pregunta" (same locator `analyst-flow.spec.ts` uses).
