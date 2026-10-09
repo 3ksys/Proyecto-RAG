@@ -2430,6 +2430,86 @@ async def test_turn_provenance_never_appears_in_an_api_response(client_factory: 
         assert "source_collection_ids" not in text, f"{label} exposes the provenance field"
 
 
+@contextlib.contextmanager
+def _retrieve_only(*folders: tuple[str, str]) -> Iterator[None]:
+    """The REAL semantic search, narrowed to ``folders``: which chunks a question
+    happens to match, pinned so the test decides what each turn cites."""
+    from mobeats_kb.infrastructure.persistence.postgres.retrieval_adapter import (
+        PgVectorRetrievalAdapter,
+    )
+
+    real = PgVectorRetrievalAdapter.semantic_search
+    allowed = set(_cols(*folders))
+
+    async def _narrowed(self: Any, query_vector: Any, collection_ids: Any, top_k: int = 10) -> Any:
+        narrowed = tuple(c for c in collection_ids if c in allowed)
+        return await real(self, query_vector, narrowed, top_k)
+
+    with patch.object(PgVectorRetrievalAdapter, "semantic_search", _narrowed):
+        yield
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_inherits_the_provenance_of_its_history_end_to_end(
+    client_factory: Any, app_conn: AsyncConnection, pg_container: PostgresEndpoint
+) -> None:
+    """RISK-001: turn 1 cites X, the follow-up retrieves only Y -> the follow-up is {X, Y}.
+
+    Turn 1's answer travels in the follow-up's prompt, so the follow-up can restate
+    X content. Recorded as {Y} it would survive the revocation of X and a share
+    copy to a reader without X. With the union it is hidden on both reads, and it
+    never reaches a later prompt through ``list_history`` either.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    sharer, recipient = await _seed_share_pair(pg_container.owner_url())
+    x, y = (_TEC, _C), (_MKT, _C)
+    client = client_factory(_grants(sharer, x, y))
+
+    with _retrieve_only(x):
+        first = _post_query(client, entries=[_entry(*x), _entry(*y)])
+    assert first.status_code == 200, first.text
+    assert _urls(first) == {_folder_url(*x)}, "precondition: turn 1 cites X only"
+    conversation_id = first.json()["conversation_id"]
+
+    with _retrieve_only(y):
+        follow_up = _post_query(client, conversation_id=conversation_id)
+    assert follow_up.status_code == 200, follow_up.text
+    assert _urls(follow_up) == {_folder_url(*y)}, "precondition: the follow-up cites Y only"
+    follow_up_id = follow_up.json()["message_id"]
+    assert await _provenance(app_conn, sharer, follow_up_id) == list(_cols(x, y))
+
+    # X revoked for the reader: the follow-up is hidden on read...
+    revoked = client_factory(_grants(sharer, y))
+    detail = revoked.get(f"/conversations/{conversation_id}", headers=_BEARER)
+    assert detail.status_code == 200, detail.text
+    by_id = {turn["id"]: turn for turn in detail.json()["turns"]}
+    assert by_id[follow_up_id]["hidden"] is True, "the follow-up restates X: hidden without X"
+
+    # ...and never reaches a later prompt.
+    async with app_conn.begin():
+        await _as_owner(app_conn, sharer)
+        history = await PostgresConversationRepository(app_conn).list_history(
+            conversation_id, 10, readable=_cols(y)
+        )
+    assert history == (), f"no turn of this thread is readable with Y alone: {history}"
+
+    # A share copy to a recipient without X hides it as well.
+    shared = client.post(
+        f"/conversations/{conversation_id}/share",
+        json={"recipient_user_id": recipient},
+        headers=_BEARER,
+    )
+    assert shared.status_code == 201, shared.text
+    copy = client_factory(_grants(recipient, y)).get(
+        f"/conversations/{shared.json()['id']}", headers=_BEARER
+    )
+    assert copy.status_code == 200, copy.text
+    assert [turn["hidden"] for turn in copy.json()["turns"]] == [True, True]
+
+
 # --- 3.3 the initial selection -----------------------------------------------
 
 

@@ -25,6 +25,7 @@ Node contract:
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -446,12 +447,16 @@ async def test_generator_omits_usage_when_no_tokens():
 # ===========================================================================
 
 _HISTORY = [
-    {"question": "¿Cómo es el alta de usuario?", "answer": "Tiene tres pasos."},
-    {"question": "¿Y el primero?", "answer": "Crear la cuenta."},
+    {
+        "question": "¿Cómo es el alta de usuario?",
+        "answer": "Tiene tres pasos.",
+        "source_collection_ids": (),
+    },
+    {"question": "¿Y el primero?", "answer": "Crear la cuenta.", "source_collection_ids": ()},
 ]
 
 
-def _followup_state(history: list[dict[str, str]] | None = None) -> RAGState:
+def _followup_state(history: list[dict[str, Any]] | None = None) -> RAGState:
     state = _make_state(question="¿y el segundo?", reranked_chunks=[_chunk()])
     state["retrieval_question"] = "¿Cuál es el segundo paso del alta de usuario?"
     state["history"] = history if history is not None else list(_HISTORY)  # type: ignore[typeddict-item]
@@ -502,7 +507,11 @@ async def test_generator_passes_an_instruction_inside_a_prior_answer_as_conversa
     llm = _make_llm()
     node = make_generator(llm)
 
-    await node(_followup_state([{"question": "¿Qué dice el manual?", "answer": injected}]))
+    await node(
+        _followup_state(
+            [{"question": "¿Qué dice el manual?", "answer": injected, "source_collection_ids": ()}]
+        )
+    )
 
     kwargs = llm.stream_with_usage.call_args.kwargs
     assert injected not in kwargs["system"]

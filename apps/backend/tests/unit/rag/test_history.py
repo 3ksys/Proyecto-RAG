@@ -10,9 +10,16 @@ from __future__ import annotations
 
 from mobeats_kb.ports.conversation_repository_port import ConversationHistoryTurn
 
+_X = "11111111-0000-0000-0000-00000000000a"
+_Y = "11111111-0000-0000-0000-00000000000b"
 
-def _turn(index: int, question: str, answer: str) -> ConversationHistoryTurn:
-    return ConversationHistoryTurn(turn_index=index, question=question, answer=answer)
+
+def _turn(
+    index: int, question: str, answer: str, provenance: tuple[str, ...] = ()
+) -> ConversationHistoryTurn:
+    return ConversationHistoryTurn(
+        turn_index=index, question=question, answer=answer, source_collection_ids=provenance
+    )
 
 
 def test_history_answers_are_truncated_and_stripped_of_citation_markers() -> None:
@@ -42,7 +49,9 @@ def test_history_strips_every_marker_form_the_frontend_parses() -> None:
 
     history = build_history([_turn(0, "q", answer)], answer_max_chars=2000)
 
-    assert history == [{"question": "q", "answer": "Uno. Dos. Tres. Cuatro. Cinco."}]
+    assert history == [
+        {"question": "q", "answer": "Uno. Dos. Tres. Cuatro. Cinco.", "source_collection_ids": ()}
+    ]
 
 
 def test_history_strips_markers_before_truncating() -> None:
@@ -54,7 +63,7 @@ def test_history_strips_markers_before_truncating() -> None:
 
     history = build_history([_turn(0, "q", answer)], answer_max_chars=12)
 
-    assert history == [{"question": "q", "answer": "abcde fin"}]
+    assert history == [{"question": "q", "answer": "abcde fin", "source_collection_ids": ()}]
 
 
 def test_history_truncation_limit_is_the_given_one_and_short_answers_are_untouched() -> None:
@@ -77,9 +86,9 @@ def test_history_keeps_the_ascending_order_of_the_turns() -> None:
     history = build_history(turns, answer_max_chars=2000)
 
     assert history == [
-        {"question": "q2", "answer": "a2"},
-        {"question": "q3", "answer": "a3"},
-        {"question": "q5", "answer": "a5"},
+        {"question": "q2", "answer": "a2", "source_collection_ids": ()},
+        {"question": "q3", "answer": "a3", "source_collection_ids": ()},
+        {"question": "q5", "answer": "a5", "source_collection_ids": ()},
     ]
 
 
@@ -130,3 +139,48 @@ def test_no_rag_module_fetches_history_itself() -> None:
                 offenders.append(f"{path.relative_to(root)}: {needle}")
 
     assert offenders == []
+
+
+def test_history_carries_the_provenance_of_each_turn() -> None:
+    """Each prompt-ready turn keeps the provenance it was persisted with (RISK-001):
+    the generator adds it to the follow-up's own provenance."""
+    from mobeats_kb.rag.history import build_history
+
+    history = build_history(
+        [_turn(0, "q0", "a0", (_X,)), _turn(1, "q1", "a1", (_X, _Y)), _turn(2, "q2", "a2")],
+        answer_max_chars=2000,
+    )
+
+    assert [t.get("source_collection_ids") for t in history] == [(_X,), (_X, _Y), ()]
+
+
+def test_history_skips_a_turn_whose_answer_is_empty_after_stripping_citations() -> None:
+    """An answer made only of citation markers, or of whitespace, would enter the prompt
+    as an EMPTY assistant message. Anthropic and Bedrock reject it, and since the turn
+    stays in the thread, every later follow-up would fail the same way. The turn is
+    skipped -- and so its provenance does not enter the follow-up's union either."""
+    from mobeats_kb.rag.history import build_history
+
+    turns = [
+        _turn(0, "q0", "[source: a.pdf] [source: b.pdf]", (_X,)),
+        _turn(1, "q1", "  \n\t ", (_X,)),
+        _turn(2, "q2", "Tres pasos [source: c.pdf]", (_Y,)),
+    ]
+
+    history = build_history(turns, answer_max_chars=2000)
+
+    assert history == [{"question": "q2", "answer": "Tres pasos", "source_collection_ids": (_Y,)}]
+
+
+def test_no_prompt_builder_carries_the_history_provenance() -> None:
+    """The provenance rides in each turn for the generator's union, never into a
+    prompt: neither the generator's messages nor the analyzer's quoted block
+    contain the collection ids."""
+    from mobeats_kb.rag.history import build_history, history_block, history_messages
+
+    history = build_history([_turn(0, "q0", "a0", (_X, _Y))], answer_max_chars=2000)
+
+    rendered = history_block(history) + repr(history_messages(history))
+    assert _X not in rendered
+    assert _Y not in rendered
+    assert "source_collection_ids" not in rendered

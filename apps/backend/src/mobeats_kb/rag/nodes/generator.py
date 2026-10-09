@@ -37,7 +37,7 @@ from opentelemetry import trace
 
 from mobeats_kb.ports.llm_port import LLMDelta, LLMPort, LLMResponseError, LLMResult
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
-from mobeats_kb.rag.history import history_messages
+from mobeats_kb.rag.history import history_messages, history_provenance
 from mobeats_kb.rag.state import RAGState
 
 _TRACER_NAME = __name__
@@ -161,10 +161,16 @@ def make_generator(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any
 
             # SEPARATE from `sources` on purpose (D5): `sources` reaches the client
             # verbatim, and a collection id there would ship what D7 keeps server-side.
+            # The UNION with the history's provenance (RISK-001): the prior answers
+            # were in this prompt, so this answer can restate them, and the turn MUST
+            # stay hidden from a reader who cannot read where they came from. With
+            # no citations and a history, that is the history's provenance, never ().
+            cited = turn_provenance(chunks, state.get("collection_ids", ()))
+            provenance = tuple(sorted(set(cited) | history_provenance(history)))
             partial: dict[str, Any] = {
                 "answer": answer,
                 "sources": sources,
-                "source_collection_ids": turn_provenance(chunks, state.get("collection_ids", ())),
+                "source_collection_ids": provenance,
             }
             if result.input_tokens is not None:
                 partial["usage"] = {

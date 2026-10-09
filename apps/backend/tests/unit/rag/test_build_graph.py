@@ -883,7 +883,13 @@ _REWRITE = "¿cuál es el segundo paso del alta?"
 _FOLLOWUP_STATE = {
     "question": "¿y el segundo?",
     "retrieval_question": "¿y el segundo?",
-    "history": [{"question": "¿Cómo es el alta?", "answer": "Tiene tres pasos."}],
+    "history": [
+        {
+            "question": "¿Cómo es el alta?",
+            "answer": "Tiene tres pasos.",
+            "source_collection_ids": (),
+        }
+    ],
     "collection_ids": ("p",),
     "org_id": "o",
     "top_k": 5,

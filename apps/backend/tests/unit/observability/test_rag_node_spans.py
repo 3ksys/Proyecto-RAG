@@ -526,7 +526,13 @@ async def test_no_pipeline_span_carries_the_question_or_a_collection_id(
     llm = _make_llm_mock()
     if followup:
         rewrite = "reescritura-centinela-9c1d"
-        history = [{"question": "historia-q-centinela", "answer": "historia-a-centinela"}]
+        history = [
+            {
+                "question": "historia-q-centinela",
+                "answer": "historia-a-centinela",
+                "source_collection_ids": (),
+            }
+        ]
         state.update(retrieval_question=question, history=history)
         llm.generate_tool = AsyncMock(
             return_value={"intent": "query", "filters": {}, "standalone_question": rewrite}

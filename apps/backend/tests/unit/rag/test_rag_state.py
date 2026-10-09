@@ -53,10 +53,12 @@ def test_ragstate_has_all_required_fields() -> None:
 
 
 def test_ragstate_history_is_a_list_of_question_answer_turns() -> None:
-    """``history`` holds ``{"question", "answer"}`` turns and nothing else.
+    """``history`` holds ``{"question", "answer", "source_collection_ids"}`` turns.
 
-    A third key (an id, a provenance tuple) would be one more thing a prompt
-    builder could leak into a prompt; the turn shape is the contract.
+    The provenance rides along because the generator adds it to the follow-up's
+    own (RISK-001: a prior answer in the prompt can be restated). It is the ONLY
+    extra key, all three are required, and no prompt builder emits it
+    (``test_no_prompt_builder_carries_the_history_provenance``).
     """
     from mobeats_kb.rag.state import HistoryTurn
 
@@ -64,8 +66,9 @@ def test_ragstate_history_is_a_list_of_question_answer_turns() -> None:
 
     assert hints["history"] == list[HistoryTurn]
     assert hints["retrieval_question"] is str
-    assert set(HistoryTurn.__annotations__) == {"question", "answer"}
-    assert HistoryTurn.__required_keys__ == frozenset({"question", "answer"})
+    keys = {"question", "answer", "source_collection_ids"}
+    assert set(HistoryTurn.__annotations__) == keys
+    assert HistoryTurn.__required_keys__ == frozenset(keys)
 
 
 def test_ragstate_query_embedding_is_a_read_only_float_sequence() -> None:

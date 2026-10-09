@@ -207,14 +207,16 @@ def _scope_notice(reauthorization: ScopeReauthorization | None) -> ScopeNotice |
 def _turn_provenance(result: dict[str, Any]) -> tuple[str, ...] | None:
     """The ``source_collection_ids`` the turn is written with (design D5). SERVER-ONLY.
 
-    No citations -> ``()``; citations WITH a provenance -> that provenance;
-    citations WITHOUT one -> ``None`` (uncertain, HIDDEN for every reader). Never
-    ``'{}'`` for cited content: that would show it to readers who cannot read
-    the folder it came from.
+    Citations WITH a provenance -> that provenance; citations WITHOUT one ->
+    ``None`` (uncertain, HIDDEN for every reader). No citations -> the
+    provenance the graph produced, which on a follow-up is the history's that
+    reached the prompt (RISK-001), and ``()`` otherwise (a first question, a
+    failed turn, an aggregate decline). Never ``'{}'`` for content that came
+    from a folder: that would show it to readers who cannot read it.
     """
-    if not result["sources"]:
-        return ()
     provenance = result.get("source_collection_ids")
+    if not result["sources"]:
+        return tuple(provenance or ())
     if not provenance:
         return None
     return tuple(provenance)

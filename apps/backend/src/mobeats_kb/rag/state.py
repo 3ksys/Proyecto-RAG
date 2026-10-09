@@ -22,10 +22,16 @@ class HistoryTurn(TypedDict):
     ``answer`` is already truncated and stripped of citation markers
     (``rag.history.build_history``). Built by the caller from turns the reader can
     still see (D8); a node never fetches history itself.
+
+    ``source_collection_ids`` is that turn's persisted provenance. The generator
+    adds it to the new turn's provenance: an answer placed in the prompt can be
+    restated, so the new turn MUST stay hidden from whoever cannot read it. It
+    never enters a prompt and never leaves the server.
     """
 
     question: str
     answer: str
+    source_collection_ids: tuple[str, ...]
 
 
 class RAGState(TypedDict, total=False):

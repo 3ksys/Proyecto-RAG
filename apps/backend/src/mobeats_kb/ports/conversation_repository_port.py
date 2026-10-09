@@ -221,11 +221,20 @@ class ConversationHistoryTurn:
     The answer is the PERSISTED text, untruncated and with its citation markers
     -- truncation and stripping belong to the prompt builder (``rag/history.py``),
     which is the layer that knows the budget.
+
+    ``source_collection_ids`` is the turn's persisted provenance, never ``None``
+    (a NULL provenance is hidden, so it never reaches this projection). A
+    follow-up whose prompt carries this answer inherits it: the model can
+    restate this turn's content, so the new turn's provenance is the union of
+    its own citations and the provenance of every history turn in its prompt.
+    No default on purpose: a forgotten provenance would contribute nothing to
+    that union, which is the D8 bypass the union exists to close.
     """
 
     turn_index: int
     question: str
     answer: str
+    source_collection_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True)

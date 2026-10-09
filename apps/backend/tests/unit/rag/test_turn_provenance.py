@@ -241,3 +241,91 @@ def test_the_rag_state_declares_the_provenance_key() -> None:
     from mobeats_kb.rag.state import RAGState
 
     assert "source_collection_ids" in get_type_hints(RAGState)
+
+
+# ---------------------------------------------------------------------------
+# A follow-up inherits the provenance of the history in its prompt (RISK-001)
+# ---------------------------------------------------------------------------
+#
+# The prior answers travel in the generator's prompt, so the model can restate
+# them. A follow-up that recorded only its OWN citations could carry collection
+# X content under {Y} -- or under '{}', visible to everybody -- and survive both
+# the revocation of X (D8) and a share copy to a reader without X.
+
+
+def _history_turn(*provenance: str) -> dict[str, Any]:
+    return {
+        "question": "previous question",
+        "answer": "previous answer",
+        "source_collection_ids": tuple(provenance),
+    }
+
+
+def _use_case(chunks: list[RetrievedChunk]) -> Any:
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    retrieval = MagicMock()
+    retrieval.semantic_search = AsyncMock(return_value=chunks)
+    embedding = MagicMock()
+    embedding.embed = AsyncMock(return_value=MagicMock(values=(0.0, 1.0)))
+    search = MagicMock()
+    search.lexical_search = AsyncMock(return_value=[])
+    return QueryKnowledgeUseCase(
+        embedding=embedding,
+        search=search,
+        llm=_llm(),
+        retrieval=retrieval,
+        aggregate_guard_enabled=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_stores_its_citations_and_the_provenance_of_its_history() -> None:
+    """Chunks from C, a history turn from P -> the turn is stored with {P, C}.
+
+    Through the REAL graph and the value the orchestrator writes in T2, so a link
+    that drops the history's provenance anywhere on the way fails here.
+    """
+    from mobeats_kb.api.query_turn import _turn_provenance
+
+    result = await _use_case([_chunk("a", _COLLECTION_C)]).execute(
+        question="q",
+        collection_ids=(_COLLECTION_C,),
+        org_id="org-1",
+        history=[_history_turn(_COLLECTION_P)],  # type: ignore[list-item]
+    )
+
+    assert len(result["sources"]) == 1
+    assert _turn_provenance(result) == tuple(sorted((_COLLECTION_P, _COLLECTION_C)))
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_without_citations_stores_the_provenance_of_its_history() -> None:
+    """Zero chunks, a history turn from P -> {P}, never '{}' (visible to every reader)."""
+    from mobeats_kb.api.query_turn import _turn_provenance
+
+    result = await _use_case([]).execute(
+        question="q",
+        collection_ids=(_COLLECTION_C,),
+        org_id="org-1",
+        history=[_history_turn(_COLLECTION_P), _history_turn()],  # type: ignore[list-item]
+    )
+
+    assert result["sources"] == []
+    assert _turn_provenance(result) == (_COLLECTION_P,)
+
+
+@pytest.mark.asyncio
+async def test_a_first_question_stores_only_the_provenance_of_its_citations() -> None:
+    """No history: the provenance is exactly the cited collections, '{}' without citations."""
+    from mobeats_kb.api.query_turn import _turn_provenance
+
+    cited = await _use_case([_chunk("a", _COLLECTION_M)]).execute(
+        question="q", collection_ids=(_COLLECTION_M, _COLLECTION_C), org_id="org-1"
+    )
+    uncited = await _use_case([]).execute(
+        question="q", collection_ids=(_COLLECTION_M,), org_id="org-1"
+    )
+
+    assert _turn_provenance(cited) == (_COLLECTION_M,)
+    assert _turn_provenance(uncited) == ()

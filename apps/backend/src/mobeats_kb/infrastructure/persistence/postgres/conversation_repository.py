@@ -758,7 +758,7 @@ _LIST_TURNS_SQL = sa.text(
 # (``answer IS NULL``) is visible under D8 when it cites nothing, so only the
 # second condition keeps it out of a prompt.
 _LIST_HISTORY_SQL = sa.text(
-    "SELECT m.turn_index, m.question, m.answer "  # noqa: S608 - only module constants are interpolated
+    "SELECT m.turn_index, m.question, m.answer, m.source_collection_ids::text[] "  # noqa: S608 - only module constants are interpolated
     "FROM conversation_messages m "
     "WHERE m.conversation_id = :conversation_id "
     "AND m.answer IS NOT NULL "
@@ -1367,7 +1367,13 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             )
         ).fetchall()
         return tuple(
-            ConversationHistoryTurn(turn_index=int(row[0]), question=row[1], answer=row[2])
+            ConversationHistoryTurn(
+                turn_index=int(row[0]),
+                question=row[1],
+                answer=row[2],
+                # NOT NULL here: `_visible_turn` already excluded a NULL provenance.
+                source_collection_ids=tuple(row[3]),
+            )
             for row in reversed(page)
         )
 

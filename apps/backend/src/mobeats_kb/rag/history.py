@@ -9,7 +9,14 @@ module only decides HOW they enter a prompt:
 - each answer is truncated to ``answer_max_chars`` (characters, not tokens: there is
   no tokenizer in process, and a token figure would be invented);
 - stripping happens BEFORE truncating, otherwise the cut could leave half a marker
-  (``[source: a.p``) that no pattern recognises any more.
+  (``[source: a.p``) that no pattern recognises any more;
+- a turn whose answer is EMPTY after that (only markers, or only whitespace) is
+  skipped: it would become an empty ``assistant`` message, which Anthropic and
+  Bedrock reject -- and since the turn stays in the thread, every later
+  follow-up would fail the same way;
+- each turn keeps its persisted provenance, which the generator adds to the
+  follow-up's own (``history_provenance``). A skipped turn never reached the
+  prompt, so its provenance does not count.
 
 Nothing here fetches history: the caller hands it in through the state.
 
@@ -45,11 +52,33 @@ def _prompt_answer(answer: str, max_chars: int) -> str:
 def build_history(
     turns: Sequence[ConversationHistoryTurn], *, answer_max_chars: int
 ) -> list[HistoryTurn]:
-    """The prompt-ready history: same turns, same order, answers stripped then truncated."""
-    return [
-        HistoryTurn(question=t.question, answer=_prompt_answer(t.answer, answer_max_chars))
-        for t in turns
-    ]
+    """The prompt-ready history: same order, answers stripped then truncated, and
+    every turn whose answer ends up empty or whitespace-only left out."""
+    history: list[HistoryTurn] = []
+    for turn in turns:
+        answer = _prompt_answer(turn.answer, answer_max_chars)
+        if not answer.strip():
+            continue
+        history.append(
+            HistoryTurn(
+                question=turn.question,
+                answer=answer,
+                source_collection_ids=tuple(turn.source_collection_ids),
+            )
+        )
+    return history
+
+
+def history_provenance(history: Sequence[HistoryTurn]) -> frozenset[str]:
+    """The collections whose content entered the prompt through the history (RISK-001).
+
+    The model can restate a prior answer, so a follow-up's provenance is its own
+    citations PLUS this set. Every turn here was D8-visible to the reader in T0, so
+    the union never exceeds what the reader can read. Read with ``[...]``, not
+    ``.get``: a history turn without its provenance is a bug, and a silent ``()``
+    would be exactly the bypass this closes.
+    """
+    return frozenset(c for turn in history for c in turn["source_collection_ids"])
 
 
 def history_chars(history: Sequence[HistoryTurn]) -> int:
