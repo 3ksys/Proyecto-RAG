@@ -12,6 +12,8 @@ Features:
 - ``generate_tool()``: calls the Messages API with ``tools`` and ``tool_choice``;
   returns the ``.input`` dict of the first ``tool_use`` block.
   Raises ``LLMResponseError`` if no ``tool_use`` block is present.
+- ``stream_with_usage()``: native ``messages.stream``; shared with BedrockAdapter
+  in ``_anthropic_stream`` (deltas, final usage, mid-stream error mapping).
 - Error mapping (fail-explicit, never fail-open):
     ``anthropic.RateLimitError``    → ``LLMUnavailableError``
     ``anthropic.APITimeoutError``   → ``LLMUnavailableError``
@@ -21,13 +23,21 @@ Features:
 from __future__ import annotations
 
 import time
+from collections.abc import AsyncIterator
 from typing import Any
 
 import anthropic as _anthropic_errors
 from anthropic import AsyncAnthropic
 from opentelemetry import trace
 
-from mobeats_kb.ports.llm_port import LLMPort, LLMResponseError, LLMUnavailableError
+from mobeats_kb.infrastructure.adapters.llm import _anthropic_stream
+from mobeats_kb.ports.llm_port import (
+    LLMDelta,
+    LLMPort,
+    LLMResponseError,
+    LLMResult,
+    LLMUnavailableError,
+)
 
 _TRACER_NAME = "mobeats_kb.llm.claude"
 
@@ -103,6 +113,28 @@ class ClaudeAdapter(LLMPort):
                 span.record_exception(exc)
                 span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
                 raise LLMResponseError(str(exc)) from exc
+
+    def stream_with_usage(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int | None = None,
+        temperature: float = 0.0,
+    ) -> AsyncIterator[LLMDelta | LLMResult]:
+        """Stream natively (``messages.stream``): deltas, then the result with the final usage.
+
+        Returns the shared generator itself instead of re-yielding from it: a
+        wrapping ``async for`` would NOT close the inner generator when the consumer
+        closes the outer one, leaving the SDK stream (and its connection) open.
+        """
+        return _anthropic_stream.stream_with_usage(
+            self._client,
+            model=self._model,
+            system=self._system_with_cache(system),
+            messages=messages,
+            max_tokens=max_tokens if max_tokens is not None else self._max_tokens,
+            temperature=temperature,
+        )
 
     async def generate_tool(
         self,
