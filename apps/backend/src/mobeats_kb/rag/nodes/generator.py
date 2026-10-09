@@ -16,6 +16,14 @@ Citation marker: the prompt names the EXACT marker the chat renders as a chip,
 ``[source: <source_url>]`` (``CITATION_MARKER``), and every context chunk is
 labelled with that same marker so the model copies the form it sees. A
 parenthesized marker reaches the reader as raw text.
+
+Streaming (design D3): the node emits, through the graph's stream writer, a
+``{"type": "sources", "sources": [...]}`` event BEFORE calling the LLM and one
+``{"type": "delta", "text": ...}`` event per fragment of ``stream_with_usage``.
+The writer is LangGraph's own ``StreamWriter``, injected as the ``writer`` keyword
+argument -- the same object ``get_stream_writer()`` returns. Outside the "custom"
+stream mode (``ainvoke``, the JSON ``/query``) LangGraph injects a no-op writer, and a
+direct call (no graph) gets ``_discard``; either way the node's return is identical.
 """
 
 from __future__ import annotations
@@ -24,9 +32,10 @@ from collections.abc import Awaitable, Callable
 from contextlib import aclosing
 from typing import Any
 
+from langgraph.types import StreamWriter
 from opentelemetry import trace
 
-from mobeats_kb.ports.llm_port import LLMPort, LLMResponseError, LLMResult
+from mobeats_kb.ports.llm_port import LLMDelta, LLMPort, LLMResponseError, LLMResult
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
 from mobeats_kb.rag.history import history_messages
 from mobeats_kb.rag.state import RAGState
@@ -81,6 +90,10 @@ def turn_provenance(
     return tuple(sorted({chunk.collection_id for chunk in chunks}))
 
 
+def _discard(_event: Any) -> None:
+    """The writer of a direct call outside any graph run: emits nowhere."""
+
+
 def make_generator(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any]]]:
     """Return an async RAG node that generates a grounded answer.
 
@@ -95,7 +108,7 @@ def make_generator(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any
         Confidence is NOT set here — it is already set by the reranker node.
     """
 
-    async def generator(state: RAGState) -> dict[str, Any]:
+    async def generator(state: RAGState, writer: StreamWriter = _discard) -> dict[str, Any]:
         with trace.get_tracer(_TRACER_NAME).start_as_current_span("rag.generator") as span:
             span.set_attribute("rag.node", "generator")
 
@@ -119,20 +132,6 @@ def make_generator(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any
             system = _MULTI_TURN_SYSTEM_PROMPT if history else _GROUNDING_SYSTEM_PROMPT
             messages = [*history_messages(history), {"role": "user", "content": user_msg}]
 
-            # The adapter's llm.generate span nests under this one: it takes the span
-            # that is current when the stream opens, although it never makes itself
-            # current (AD-B7-2, design D2). `aclosing` closes the stream -- and the
-            # provider connection -- on every exit, including a cancellation.
-            result: LLMResult | None = None
-            async with aclosing(llm.stream_with_usage(system=system, messages=messages)) as stream:
-                async for item in stream:
-                    if isinstance(item, LLMResult):
-                        result = item
-            if result is None:
-                # Port contract: the LAST item is always the LLMResult. Fail closed.
-                raise LLMResponseError("stream_with_usage ended without an LLMResult")
-            answer = result.text
-
             # `text` is the SAME `c.text` placed in the prompt above, untouched: the
             # reader sees exactly what the model saw. No internal id (chunk_id,
             # source_id, collection_id) goes here -- `sources` ships to the client.
@@ -140,6 +139,25 @@ def make_generator(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any
                 {"source_url": c.source_url, "chunk_index": c.chunk_index, "text": c.text}
                 for c in chunks
             ]
+            # The citations go out BEFORE the provider call: the client can show them
+            # while the model is still thinking (design D3).
+            writer({"type": "sources", "sources": sources})
+
+            # The adapter's llm.generate span nests under this one: it takes the span
+            # that is current when the stream opens, although it never makes itself
+            # current (AD-B7-2, design D2). `aclosing` closes the stream -- and the
+            # provider connection -- on every exit, including a cancellation.
+            result: LLMResult | None = None
+            async with aclosing(llm.stream_with_usage(system=system, messages=messages)) as stream:
+                async for item in stream:
+                    if isinstance(item, LLMDelta):
+                        writer({"type": "delta", "text": item.text})
+                    elif isinstance(item, LLMResult):
+                        result = item
+            if result is None:
+                # Port contract: the LAST item is always the LLMResult. Fail closed.
+                raise LLMResponseError("stream_with_usage ended without an LLMResult")
+            answer = result.text
 
             # SEPARATE from `sources` on purpose (D5): `sources` reaches the client
             # verbatim, and a collection id there would ship what D7 keeps server-side.

@@ -17,6 +17,9 @@ Node contract:
   - Propagates LLMResponseError (fail-closed), also when it arrives mid-stream
   - When the stream's final LLMResult reports tokens → "usage" key present in result
   - When it reports no tokens → "usage" key absent
+  - Emits through the graph's stream writer a "sources" event BEFORE calling the
+    LLM and one "delta" event per fragment; outside a custom stream (ainvoke) the
+    writer is a no-op and the node's result is identical
 """
 
 from __future__ import annotations
@@ -526,3 +529,111 @@ async def test_generator_without_history_sends_a_single_user_message_and_the_bas
         kwargs = llm.stream_with_usage.call_args.kwargs
         assert kwargs["system"] == _GROUNDING_SYSTEM_PROMPT
         assert [m["role"] for m in kwargs["messages"]] == ["user"]
+
+
+# ===========================================================================
+# Requirement: generator (rag-graph) — stream writer events
+# ===========================================================================
+
+
+def _timeline_llm(timeline: list[object], fragments: list[str]) -> AsyncMock:
+    """An LLM whose stream records on ``timeline`` when the provider call starts."""
+    from unittest.mock import MagicMock
+
+    from mobeats_kb.ports.llm_port import LLMDelta
+
+    async def _stream(*_a, **_k):
+        timeline.append("llm-start")
+        for fragment in fragments:
+            yield LLMDelta(text=fragment)
+        yield LLMResult(text="".join(fragments), model="m", input_tokens=9, output_tokens=2)
+
+    llm = AsyncMock(spec=LLMPort)
+    llm.stream_with_usage = MagicMock(side_effect=_stream)
+    return llm
+
+
+@pytest.mark.asyncio
+async def test_generator_emits_sources_before_the_first_text_delta():
+    """Writer order: the sources event, THEN the provider call, then one delta per fragment."""
+    from mobeats_kb.rag.nodes.generator import make_generator
+
+    timeline: list[object] = []
+    llm = _timeline_llm(timeline, ["Do, Mi ", "y Sol."])
+    node = make_generator(llm)
+
+    result = await node(_make_state(reranked_chunks=[_chunk()]), writer=timeline.append)
+
+    expected_sources = [
+        {"source_url": "/docs/teoria/acordes", "chunk_index": 3, "text": "Do mayor: Do, Mi, Sol"}
+    ]
+    assert timeline == [
+        {"type": "sources", "sources": expected_sources},
+        "llm-start",
+        {"type": "delta", "text": "Do, Mi "},
+        {"type": "delta", "text": "y Sol."},
+    ]
+    # The streamed text and the node's answer are the same text.
+    assert result["answer"] == "Do, Mi y Sol."
+    assert result["sources"] == expected_sources
+
+
+@pytest.mark.asyncio
+async def test_generator_emits_an_empty_sources_event_when_nothing_was_retrieved():
+    """Triangulation: no chunks -> the sources event still precedes the text, and is empty."""
+    from mobeats_kb.rag.nodes.generator import make_generator
+
+    timeline: list[object] = []
+    node = make_generator(_timeline_llm(timeline, ["No hay informacion suficiente."]))
+
+    await node(_make_state(reranked_chunks=[]), writer=timeline.append)
+
+    assert timeline == [
+        {"type": "sources", "sources": []},
+        "llm-start",
+        {"type": "delta", "text": "No hay informacion suficiente."},
+    ]
+
+
+def _generator_only_graph(llm: object):
+    """START -> generator -> END: the node as LangGraph runs it, nothing else."""
+    from langgraph.graph import END, START, StateGraph
+
+    from mobeats_kb.rag.nodes.generator import make_generator
+
+    graph = StateGraph(RAGState)
+    graph.add_node("generator", make_generator(llm))  # type: ignore[arg-type]
+    graph.add_edge(START, "generator")
+    graph.add_edge("generator", END)
+    return graph.compile()
+
+
+@pytest.mark.asyncio
+async def test_generator_stream_writer_is_a_no_op_under_ainvoke():
+    """Under ainvoke the writer is a no-op: same answer, sources and usage as under astream.
+
+    Verifies the design's open risk against the installed LangGraph: outside the
+    "custom" stream mode the runtime's writer is a ``pass`` function
+    (langgraph/pregel/main.py, ``astream``: ``else: def stream_writer(c): pass``),
+    so emitting is harmless on the JSON path.
+    """
+    state = _make_state(reranked_chunks=[_chunk()])
+
+    invoked = await _generator_only_graph(_timeline_llm([], ["Do, Mi ", "y Sol."])).ainvoke(
+        dict(state)
+    )
+
+    custom: list[object] = []
+    streamed: dict[str, object] = {}
+    graph = _generator_only_graph(_timeline_llm([], ["Do, Mi ", "y Sol."]))
+    async for mode, chunk in graph.astream(dict(state), stream_mode=["custom", "values"]):
+        if mode == "custom":
+            custom.append(chunk)
+        else:
+            streamed = chunk
+
+    for key in ("answer", "sources", "usage"):
+        assert invoked[key] == streamed[key], key
+    assert invoked["usage"] == {"model": "m", "input_tokens": 9, "output_tokens": 2}
+    # The same node DID emit in custom mode, so the no-op above is not an absence of code.
+    assert [event["type"] for event in custom] == ["sources", "delta", "delta"]  # type: ignore[index]
