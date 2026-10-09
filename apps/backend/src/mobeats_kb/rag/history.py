@@ -1,8 +1,8 @@
 """Thread history as it enters a prompt (design D5).
 
-The repository (``list_history``) already decided WHICH turns a follow-up may see:
-visible to the reader (D8), answered, last N, ascending. This module only decides
-HOW they enter a prompt:
+The repository's history read, in the caller's T0, already decided WHICH turns a
+follow-up may see: visible to the reader (D8), answered, last N, ascending. This
+module only decides HOW they enter a prompt:
 
 - each answer loses its citation markers, so the model cannot copy a citation to a
   source that is absent from this turn's ``sources``;

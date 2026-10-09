@@ -109,3 +109,24 @@ def test_history_messages_alternate_user_and_assistant_in_order() -> None:
         {"role": "assistant", "content": "a2"},
     ]
     assert history_messages([]) == []
+
+
+def test_no_rag_module_fetches_history_itself() -> None:
+    """D8 is decided ONCE, by ``list_history`` in the caller's T0: the graph only
+    formats what it is handed in the state. A node that read history on its own
+    would bypass the visibility predicate the caller applied, so no rag module may
+    reference the repository's read methods or the repository port itself (the
+    turn TYPE is the one allowed import, in rag/history.py)."""
+    import pathlib
+
+    import mobeats_kb.rag as rag_pkg
+
+    root = pathlib.Path(rag_pkg.__file__).parent
+    offenders = []
+    for path in sorted(root.rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        for needle in ("list_history", "ConversationRepository", "list_turns", "find_own"):
+            if needle in source:
+                offenders.append(f"{path.relative_to(root)}: {needle}")
+
+    assert offenders == []
