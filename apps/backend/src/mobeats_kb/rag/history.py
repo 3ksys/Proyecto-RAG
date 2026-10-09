@@ -18,6 +18,7 @@ Hexagonal rule: MUST NOT import mobeats_kb.infrastructure or any vendor SDK.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Sequence
 
@@ -67,3 +68,23 @@ def history_messages(history: Sequence[HistoryTurn]) -> list[dict[str, str]]:
         messages.append({"role": "user", "content": turn["question"]})
         messages.append({"role": "assistant", "content": turn["answer"]})
     return messages
+
+
+HISTORY_OPEN_TAG = "<conversation_history>"
+HISTORY_CLOSE_TAG = "</conversation_history>"
+
+
+def history_block(history: Sequence[HistoryTurn]) -> str:
+    """The history as ONE delimited, quoted data block (for the analyzer's user message).
+
+    The turns are serialised as JSON and every ``<``/``>`` is escaped, so no prior
+    answer can close the block early and have what follows read as being outside
+    it: whatever a prior answer says stays quoted content.
+    """
+    payload = json.dumps(
+        [{"question": t["question"], "answer": t["answer"]} for t in history],
+        ensure_ascii=False,
+        indent=1,
+    )
+    escaped = payload.replace("<", r"\u003c").replace(">", r"\u003e")
+    return f"{HISTORY_OPEN_TAG}\n{escaped}\n{HISTORY_CLOSE_TAG}"
