@@ -299,13 +299,27 @@ class ConversationSummary:
 
 
 @dataclass(frozen=True)
+class TurnFeedback:
+    """The owner's vote on one VISIBLE turn, as the detail read reports it (design D6).
+
+    ``value`` is ``"up"`` or ``"down"``; ``comment`` exists only next to
+    ``"down"``. A turn without a vote carries ``feedback=None``, never a
+    ``TurnFeedback`` with a ``None`` value. The vote's date is not projected.
+    """
+
+    value: str
+    comment: str | None
+
+
+@dataclass(frozen=True)
 class ConversationTurn:
     """One persisted turn as the detail read returns it — or its hidden marker (D8).
 
     ``hidden`` DISCRIMINATES THE TWO SHAPES. A turn whose provenance is not
     contained in the reader's current readable set (or is NULL) comes back with
-    ``hidden=True`` and its six content fields — ``question``, ``answer``,
-    ``confidence``, ``retrieval_agreement``, ``sources``, ``usage`` — ``None``,
+    ``hidden=True`` and its content fields — ``question``, ``answer``,
+    ``confidence``, ``retrieval_agreement``, ``sources``, ``usage`` and, since
+    streaming-e-hilo-de-conversacion, the owner's ``feedback`` — ``None``,
     nulled IN THE SQL so the content never leaves the database. ``id``,
     ``turn_index`` and ``created_at`` survive, so the marker keeps its place in
     the ``limit``/``before`` window. ``sources`` is ``None`` on a marker, not
@@ -328,6 +342,7 @@ class ConversationTurn:
     sources: list[dict[str, object]] | None
     usage: dict[str, object] | None
     created_at: datetime
+    feedback: TurnFeedback | None
 
 
 @dataclass(frozen=True)

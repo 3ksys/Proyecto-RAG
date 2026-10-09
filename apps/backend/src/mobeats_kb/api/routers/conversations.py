@@ -196,6 +196,7 @@ from mobeats_kb.api.schemas.conversations import (
     RenameConversationRequest,
     ShareConversationRequest,
     ShareConversationResponse,
+    TurnFeedbackOut,
 )
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.application.services.access_resolution import is_permission_granted
@@ -438,6 +439,11 @@ def _to_detail(
                 sources=None if turn.sources is None else list(turn.sources),
                 usage=turn.usage if can_view_usage else None,
                 created_at=turn.created_at,
+                feedback=(
+                    None
+                    if turn.feedback is None
+                    else TurnFeedbackOut(value=turn.feedback.value, comment=turn.feedback.comment)
+                ),
             )
             for turn in detail.turns
         ],

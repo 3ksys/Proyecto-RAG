@@ -171,6 +171,21 @@ class ListConversationsResponse(BaseModel):
     conversations: list[ConversationSummaryOut]
 
 
+#: The two values a vote can take (answer-feedback); "no vote" is ``null``.
+FeedbackValue = Literal["up", "down"]
+
+
+class TurnFeedbackOut(BaseModel):
+    """The owner's vote on one visible turn (answer-feedback, design D6).
+
+    ``comment`` exists only next to ``"down"``. The vote's DATE is deliberately
+    not part of the contract.
+    """
+
+    value: FeedbackValue
+    comment: str | None
+
+
 class ConversationTurnOut(BaseModel):
     """One persisted turn — or, with ``hidden: true``, its marker (design D8).
 
@@ -211,6 +226,10 @@ class ConversationTurnOut(BaseModel):
     sources: list[dict[str, Any]] | None
     usage: dict[str, Any] | None
     created_at: datetime
+    #: streaming-e-hilo-de-conversacion D6: ``null`` when there is no vote AND on a
+    #: hidden marker (nulled in SQL with the rest of the content). Required, never
+    #: defaulted: an absent key would read as "the server forgot" on the client.
+    feedback: TurnFeedbackOut | None
 
 
 class ConversationDetailResponse(BaseModel):

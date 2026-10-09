@@ -378,6 +378,9 @@ def test_a_hidden_turn_is_a_marker_that_carries_no_content() -> None:
         "sources",
         "usage",
         "created_at",
+        # streaming-e-hilo-de-conversacion D6: the owner's vote, nulled IN SQL on a
+        # marker like the other content fields.
+        "feedback",
     }, f"unexpected ConversationTurn fields: {sorted(names)!r}"
     marker = ConversationTurn(
         id="m1",
@@ -390,8 +393,9 @@ def test_a_hidden_turn_is_a_marker_that_carries_no_content() -> None:
         sources=None,
         usage=None,
         created_at=_A_DATETIME,
+        feedback=None,
     )
-    assert marker.hidden is True and marker.sources is None
+    assert marker.hidden is True and marker.sources is None and marker.feedback is None
 
 
 def test_conversation_detail_carries_the_access_state_and_the_scope_entries() -> None:
@@ -466,6 +470,7 @@ def _a_turn() -> ConversationTurn:
         sources=[],
         usage=None,
         created_at=_A_DATETIME,
+        feedback=None,
     )
 
 
@@ -647,7 +652,7 @@ def _canned_results() -> list[list[tuple[object, ...]]]:
         [],
         # get_own_detail page — id, turn_index, hidden, then the six content
         # columns (NULL when hidden) and created_at.
-        [(_MESSAGE, 0, False, "q", "a", 0.5, 0.5, [], None, _A_DATETIME)],
+        [(_MESSAGE, 0, False, "q", "a", 0.5, 0.5, [], None, _A_DATETIME, None, None)],
         # rename — same 8-column shape as list_own.
         [(_CONVERSATION, "New title", _A_DATETIME, 3, None, "general", [], 3)],
         [("5000",)],  # delete_own: the lock_timeout bound (RESI-001)
@@ -957,7 +962,7 @@ async def test_get_own_detail_binds_before_as_a_parameter_on_both_shapes() -> No
     )
 
     header = [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", 1, 1)]
-    turns = [("m1", 0, False, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME)]
+    turns = [("m1", 0, False, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME, None, None)]
 
     for cursor in (7, None):
         conn = _RecordingConnection([list(header), [], list(turns)])
@@ -998,9 +1003,9 @@ async def test_get_own_detail_returns_turns_in_ascending_order() -> None:
 
     header = [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", 3, 3)]
     turns_desc = [
-        ("m3", 2, False, "q3", "a3", 0.5, 0.5, [], None, _A_DATETIME),
-        ("m2", 1, False, "q2", "a2", 0.5, 0.5, [], None, _A_DATETIME),
-        ("m1", 0, False, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME),
+        ("m3", 2, False, "q3", "a3", 0.5, 0.5, [], None, _A_DATETIME, None, None),
+        ("m2", 1, False, "q2", "a2", 0.5, 0.5, [], None, _A_DATETIME, None, None),
+        ("m1", 0, False, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME, None, None),
     ]
     conn = _RecordingConnection([header, [], turns_desc])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
@@ -1058,8 +1063,8 @@ async def test_get_own_detail_projects_the_scope_entries_and_the_hidden_markers(
     header = [(_CONVERSATION, "Consulta de área", _A_DATETIME, "selection", 2, 1)]
     entries = [(area_id, None, "Tecnología"), (other_area, ["confidencial"], "Marketing")]
     page_desc = [
-        ("m2", 1, True, None, None, None, None, None, None, _A_DATETIME),
-        ("m1", 0, False, "q1", "a1", 0.5, 0.5, [{"id": "c"}], None, _A_DATETIME),
+        ("m2", 1, True, None, None, None, None, None, None, _A_DATETIME, None, None),
+        ("m1", 0, False, "q1", "a1", 0.5, 0.5, [{"id": "c"}], None, _A_DATETIME, None, None),
     ]
     conn = _RecordingConnection([header, entries, page_desc])
     detail = await PostgresConversationRepository(conn).get_own_detail(  # type: ignore[arg-type]
@@ -2020,3 +2025,46 @@ async def test_set_feedback_reports_the_persisted_state_or_none() -> None:
         _CONVERSATION, _MESSAGE, value=None, comment=None, readable=(_PROJECT,)
     )
     assert missing is None, "zero rows affected MUST be reported as None, never as a state"
+
+
+async def test_get_own_detail_projects_the_vote_of_a_visible_turn_only() -> None:
+    """D6: the page carries ``feedback_value``/``feedback_comment`` (already NULL on a
+    hidden marker, by the SQL); the adapter builds ``TurnFeedback`` from them and
+    ``None`` when there is no vote. ``feedback_updated_at`` is never read.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+    from mobeats_kb.ports.conversation_repository_port import TurnFeedback
+
+    header = [(_CONVERSATION, "Onboarding", _A_DATETIME, "general", 3, 2)]
+    page = [
+        ("m3", 2, True, None, None, None, None, None, None, _A_DATETIME, None, None),
+        ("m2", 1, False, "q2", "a2", 0.5, 0.5, [], None, _A_DATETIME, None, None),
+        ("m1", 0, False, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME, "down", "why"),
+    ]
+    conn = _RecordingConnection([header, [], page])
+
+    detail = await PostgresConversationRepository(conn).get_own_detail(  # type: ignore[arg-type]
+        _CONVERSATION, 10, None, readable=()
+    )
+
+    assert detail is not None
+    assert [turn.feedback for turn in detail.turns] == [
+        TurnFeedback(value="down", comment="why"),
+        None,
+        None,
+    ]
+
+
+def test_list_turns_sql_nulls_the_vote_of_a_hidden_turn_in_sql() -> None:
+    """D6 + D8: the two vote columns go through ``CASE WHEN v.visible`` like the
+    rest of the content, and the vote's date is not projected at all."""
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _LIST_TURNS_SQL,
+    )
+
+    sql = " ".join(str(_LIST_TURNS_SQL).split())
+    for column in ("feedback_value", "feedback_comment"):
+        assert f"CASE WHEN v.visible THEN {column} END AS {column}" in sql, sql
+    assert "feedback_updated_at" not in sql, sql

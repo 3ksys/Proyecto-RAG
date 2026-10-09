@@ -229,6 +229,7 @@ from mobeats_kb.ports.conversation_repository_port import (
     DeletedConversationRef,
     InsertedMessageRef,
     RecordedFeedback,
+    TurnFeedback,
 )
 
 
@@ -716,6 +717,11 @@ _GET_CONVERSATION_SQL = sa.text(
 # NULL-tolerant predicate rather than by branching into a ninth statement: one
 # constant, one plan, and no second copy of the projection to drift.
 #
+# THE OWNER'S VOTE (streaming-e-hilo-de-conversacion D6) is two more content
+# columns, appended LAST so every existing column keeps its index, and nulled by
+# the same ``CASE WHEN v.visible`` -- a hidden turn's comment never leaves the
+# database either. ``feedback_updated_at`` is not projected at all.
+#
 # A HIDDEN TURN IS A MARKER, NULLED HERE (D8). ``v.visible`` is evaluated once
 # per row; ``hidden`` reports it, and each of the six content columns goes
 # through ``CASE WHEN v.visible`` so a hidden turn's question, answer,
@@ -730,7 +736,9 @@ _LIST_TURNS_SQL = sa.text(
     "CASE WHEN v.visible THEN retrieval_agreement END AS retrieval_agreement, "
     "CASE WHEN v.visible THEN sources END AS sources, "
     "CASE WHEN v.visible THEN usage END AS usage, "
-    "created_at "
+    "created_at, "
+    "CASE WHEN v.visible THEN feedback_value END AS feedback_value, "
+    "CASE WHEN v.visible THEN feedback_comment END AS feedback_comment "
     "FROM conversation_messages "
     f"CROSS JOIN LATERAL (SELECT {_visible_turn('conversation_messages')} AS visible) v "
     "WHERE conversation_id = :conversation_id "
@@ -1311,6 +1319,9 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                 sources=None if row[2] else list(row[7] or []),
                 usage=row[8],
                 created_at=row[9],
+                feedback=(
+                    None if row[10] is None else TurnFeedback(value=row[10], comment=row[11])
+                ),
             )
             for row in reversed(page)
         )

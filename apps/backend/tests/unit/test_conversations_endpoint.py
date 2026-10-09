@@ -131,6 +131,9 @@ _TURN_ROW = (
     [{"id": "chunk-1", "text": "..."}],
     {"total_tokens": 42},
     _STAMP,
+    # streaming-e-hilo-de-conversacion D6: feedback_value, feedback_comment (no vote).
+    None,
+    None,
 )
 
 
@@ -880,7 +883,7 @@ def test_detail_reports_access_state_scope_availability_and_hidden_markers() -> 
     )
     header = (_CONVERSATION_ID, "Mixta", _STAMP, "selection", 2, 1)
     entries = [(_AREA_TEC, None, "Tecnología"), (_AREA_MKT, ["confidencial"], "Marketing")]
-    hidden_row = ("m-hidden", 1, True, None, None, None, None, None, None, _STAMP)
+    hidden_row = ("m-hidden", 1, True, None, None, None, None, None, None, _STAMP, None, None)
     client, _ = _make_client(
         _claims_with_access(reader), results=[[header], entries, [hidden_row, _TURN_ROW]]
     )
@@ -925,6 +928,8 @@ def test_detail_reports_access_state_scope_availability_and_hidden_markers() -> 
         "sources": None,
         "usage": None,
         "created_at": hidden["created_at"],
+        # streaming-e-hilo-de-conversacion D6: a marker carries no vote either.
+        "feedback": None,
     }, hidden
 
 

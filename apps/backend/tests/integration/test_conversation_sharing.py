@@ -2405,3 +2405,73 @@ async def test_share_recipient_search_filters_server_side(
         assert excluded not in filtered_ids, (
             f"the recipient search MUST NOT return {why} — {excluded} is in {filtered_ids!r}"
         )
+
+
+# ===========================================================================
+# streaming-e-hilo-de-conversacion D6 — a copy is born without votes
+# ===========================================================================
+
+
+async def _feedback_columns(
+    owner_conn: AsyncConnection, *, conversation_id: str
+) -> list[tuple[object, object, object]]:
+    """The three feedback columns of every turn, read as the (superuser) owner."""
+    rows = (
+        await owner_conn.execute(
+            sa.text(
+                "SELECT feedback_value, feedback_comment, feedback_updated_at "
+                "FROM conversation_messages WHERE conversation_id = :c ORDER BY turn_index"
+            ),
+            {"c": conversation_id},
+        )
+    ).fetchall()
+    await owner_conn.commit()
+    return [tuple(row) for row in rows]
+
+
+async def test_shared_copy_insert_does_not_copy_feedback_columns(
+    owner_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec conversation-persistence §Scenario: la copia nace con las columnas de feedback nulas.
+
+    The vote belongs to the original owner: the share copy's ``INSERT`` lists
+    its columns explicitly and none of the three feedback columns is among
+    them. The original keeps its vote.
+    """
+    project_id = await _insert_project(owner_conn, name="Share without votes")
+    sharer = await _insert_user(owner_conn, email="sharer-votes@example.com")
+    recipient = await _insert_user(owner_conn, email="recipient-votes@example.com")
+    await _insert_collection_grant(owner_conn, user_id=sharer, project_id=project_id)
+    await _insert_collection_grant(owner_conn, user_id=recipient, project_id=project_id)
+    conversation_id = await _seed_conversation(
+        owner_conn, owner_user_id=sharer, project_id=project_id, title="Voted conversation"
+    )
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=0,
+        question="q0",
+        provenance=(),
+    )
+    await owner_conn.execute(
+        sa.text(
+            "UPDATE conversation_messages SET feedback_value = 'down', "
+            "feedback_comment = 'faltó el paso 3', feedback_updated_at = now() "
+            "WHERE conversation_id = :c"
+        ),
+        {"c": conversation_id},
+    )
+    await owner_conn.commit()
+
+    resp = client_factory(_claims(sub=sharer, project_ids=(project_id,))).post(
+        _share_path(conversation_id), json={"recipient_user_id": recipient}, headers=_BEARER
+    )
+
+    assert resp.status_code == 201, resp.text
+    copy = await _feedback_columns(owner_conn, conversation_id=resp.json()["id"])
+    assert copy == [(None, None, None)], f"the copy MUST be born without votes; got {copy!r}"
+    original = await _feedback_columns(owner_conn, conversation_id=conversation_id)
+    assert [(value, comment) for value, comment, _at in original] == [
+        ("down", "faltó el paso 3")
+    ], f"the original keeps its vote: {original!r}"
