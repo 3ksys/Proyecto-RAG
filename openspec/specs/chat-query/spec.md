@@ -1679,28 +1679,6 @@ defaults `mutations: { retry: false }` que vivían en el provider anidado MUST m
 
 ---
 
-### Requirement: answer-feedback-persists-in-memory-only-declared-deviation (agregado por `figma-conversation-domain`)
-
-**Desviación declarada (D6), no un descubrimiento.** El voto de feedback por turno (`up`/`down`)
-MUST permanecer en estado de componente (`Record<string, "up" | "down">` en `ChatPanel`, llaveado
-por el `id` string del turno) para esta slice. `localStorage` MUST NOT usarse (rechazado ya por la
-slice (a)). Persistencia durable del feedback (columna + endpoint) queda explícitamente fuera de
-esta slice y se abre como un change de backend propio.
-
-**Consecuencia conocida y aceptada, no un bug:** al recargar la página con historial cargado del
-servidor, el `answer` de un turno sobrevive pero su voto de feedback vuelve a `null` — una
-inconsistencia real entre respuesta y voto que no existía cuando todo el historial era efímero.
-
-#### Scenario: recargar la página conserva el answer pero pierde el voto de feedback
-
-- GIVEN un turno con un voto `"up"` registrado en `feedback`
-- WHEN la página se recarga y `ChatPanel` vuelve a montar cargando el historial del servidor
-- THEN el `answer` de ese turno sigue visible
-- AND `feedback[turnId]` es `null` (sin voto), no `"up"`
-- _Verificación vitest:_ `test_reload_preserves_answer_but_loses_feedback_vote_declared_deviation`
-
----
-
 ### Requirement: null-answer-turn-renders-retry-affordance (agregado por `figma-conversation-domain`)
 
 Un turno persistido con `answer === null` (el pipeline RAG falló al generar respuesta) MUST

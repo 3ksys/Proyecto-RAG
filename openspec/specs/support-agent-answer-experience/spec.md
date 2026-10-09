@@ -291,8 +291,12 @@ Al hacer click en thumb-up o thumb-down MUST aparecer una confirmación con `rol
 copy verbatim "Gracias, tu feedback nos ayuda a mejorar las respuestas" (visual de `Rich
 Tooltip`, tokens `bg-accent`/`text-accent-foreground` ya existentes) — MUST NOT implementarse
 con la primitiva `Plain Tooltip`: MUST NOT requerir hover/foco para permanecer visible y MUST
-NOT cerrarse por blur. El feedback es únicamente visual en este lote (sin persistencia): el
-click MUST NOT disparar ninguna llamada de red.
+NOT cerrarse por blur. El click MUST persistir el voto con **exactamente una** request
+`PUT /conversations/{id}/messages/{mid}/feedback` a través de `useAnswerFeedback`
+(`chat-query §use-answer-feedback-persiste-el-voto-desde-lib-api`); el componente MUST NOT llamar a
+la red por su cuenta. Si el `PUT` falla, la confirmación MUST retirarse junto con el voto optimista.
+(Previously: "El feedback es únicamente visual en este lote (sin persistencia): el click MUST NOT
+disparar ninguna llamada de red", verificado por `test_thumb_click_makes_no_network_request`.)
 
 #### Scenario: click en un thumb muestra la confirmación anunciada
 
@@ -308,23 +312,30 @@ click MUST NOT disparar ninguna llamada de red.
 - **THEN** la confirmación sigue en el DOM (no se comporta como un tooltip)
 - _Verificación vitest:_ `test_feedback_confirmation_persists_after_blur_unlike_a_tooltip`
 
-#### Scenario: el click de feedback no hace ninguna llamada de red
+#### Scenario: el click de feedback envía exactamente un PUT con el voto
 
-- **GIVEN** un control thumb-up o thumb-down
-- **WHEN** el usuario hace click
-- **THEN** no se invoca ningún cliente HTTP ni mutation — el efecto es puramente visual
-- _Verificación vitest:_ `test_thumb_click_makes_no_network_request`
+- **GIVEN** un turno respondido con `message_id = "m-1"` en la conversación `c-1`, y un spy sobre la red
+- **WHEN** el usuario hace click en thumb-up
+- **THEN** se emite exactamente una request `PUT /conversations/c-1/messages/m-1/feedback` con body `{value: "up"}`, y ninguna otra request
+- _Verificación vitest:_ `test_thumb_click_sends_exactly_one_feedback_put` — **a crear**; **reemplaza** a `test_thumb_click_makes_no_network_request`, que MUST borrarse en el mismo commit (afirma la conducta que este cambio revierte)
+
+#### Scenario: un PUT fallido retira la confirmación
+
+- **GIVEN** un `PUT` de feedback que responde 404
+- **WHEN** el usuario hace click en thumb-down
+- **THEN** la confirmación no queda en el DOM y el pulgar no queda marcado
+- _Verificación vitest:_ `test_feedback_confirmation_is_withdrawn_when_the_put_fails` — **a crear**
 
 > **Interacción con el invariante de un único `role="status"`, descubierta al cablear.** Esta
-> confirmación (que por Decisión 7 nunca se autodescarta) y el `Spinner` de la fila «Procesando»
-> de `ChatPanel` (ver `spinner-durante-loading` en `chat-query`) SÍ pueden coexistir una vez que
-> un mensaje ya respondido con feedback convive con una pregunta de seguimiento en curso. Se
-> resolvió con la prop aditiva `suppressConfirmation?` en `AnswerFeedbackControls`, que oculta
-> solo la confirmación y deja los controles de pulgar/info interactivos; `ChatPanel` la pasa como
-> `queryPhase === "processing"`. El test de integración
+> confirmación y el `Spinner` de la fila «Procesando» de `ChatPanel` (ver `spinner-durante-loading`
+> en `chat-query`) SÍ pueden coexistir una vez que un mensaje ya respondido con feedback convive con
+> una pregunta de seguimiento en curso. Se resolvió con la prop aditiva `suppressConfirmation?` en
+> `AnswerFeedbackControls`, que oculta solo la confirmación y deja los controles de pulgar/info
+> interactivos; `ChatPanel` la pasa como `queryPhase === "processing"`. El test de integración
 > `test_feedback_confirmation_and_processing_spinner_together_never_exceed_one_role_status`
 > prueba la composición completa — algo que ningún test unitario de los componentes por separado
-> podía ver.
+> podía ver. Con streaming la fase `processing` dura hasta el terminal, también cuando ya se ve
+> texto parcial.
 
 ### Requirement: panel-de-fuentes-contrato-visual-del-rebrand
 
