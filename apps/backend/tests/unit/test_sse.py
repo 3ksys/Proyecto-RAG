@@ -116,3 +116,130 @@ async def test_problem_for_is_shared_by_http_handlers_and_stream_error_events(
     assert json.loads(http_response.body) == stream_body, case
     assert http_response.status_code == stream_body["status"]
     assert "boom" not in json.dumps(stream_body) and "conn reset" not in json.dumps(stream_body)
+
+
+# ---------------------------------------------------------------------------
+# Heartbeat: a controllable clock, never a real sleep
+# ---------------------------------------------------------------------------
+
+
+class _VirtualFeed:
+    """``next_item`` over a VIRTUAL clock: items arrive at scripted instants.
+
+    ``next_item(timeout)`` returns the next item if it arrives within ``timeout``
+    of now (advancing the clock to its arrival) and otherwise advances the clock
+    by exactly ``timeout`` and returns ``None`` -- the same contract as
+    ``TurnChannel.next_item`` over a real queue, minus the wall clock.
+    """
+
+    def __init__(self, arrivals: list[tuple[float, tuple[str, dict[str, Any]]]]) -> None:
+        self.now = 0.0
+        self._arrivals = list(arrivals)
+
+    async def next_item(self, timeout: float) -> tuple[str, dict[str, Any]] | None:
+        if self._arrivals and self._arrivals[0][0] <= self.now + timeout:
+            at, item = self._arrivals.pop(0)
+            self.now = max(self.now, at)
+            return item
+        self.now += timeout
+        return None
+
+
+async def _timeline(feed: _VirtualFeed, interval: float) -> list[tuple[float, str]]:
+    from mobeats_kb.api.sse import sse_frames
+
+    seen: list[tuple[float, str]] = []
+    async for name, _frame in sse_frames(SseEncoder(), {"protocol": 1}, feed.next_item, interval):
+        seen.append((feed.now, name or "ping"))
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_ping_is_sent_once_per_silent_interval() -> None:
+    """interval 5 s, first delta at 12 s: exactly two pings (5, 10), none before 5 s.
+
+    Then the timer RESETS on every frame: after the delta at 12 the next ping is
+    at 17, not at 15 -- a fixed schedule would put it at 15.
+    """
+    feed = _VirtualFeed(
+        [
+            (12.0, ("delta", {"text": "a"})),
+            (19.0, ("final", {"status": "ok"})),
+        ]
+    )
+
+    timeline = await _timeline(feed, interval=5.0)
+
+    assert timeline == [
+        (0.0, "meta"),
+        (5.0, "ping"),
+        (10.0, "ping"),
+        (12.0, "delta"),
+        (17.0, "ping"),
+        (19.0, "final"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_stream_that_never_goes_silent_sends_no_ping() -> None:
+    feed = _VirtualFeed(
+        [(t, ("delta", {"text": "x"})) for t in (4.0, 8.0, 12.0)] + [(16.0, ("error", {}))]
+    )
+
+    timeline = await _timeline(feed, interval=5.0)
+
+    assert [name for _, name in timeline] == ["meta", "delta", "delta", "delta", "error"]
+
+
+# ---------------------------------------------------------------------------
+# No middleware that buffers the body
+# ---------------------------------------------------------------------------
+
+
+def test_query_stream_route_has_no_buffering_middleware() -> None:
+    from starlette.middleware.base import BaseHTTPMiddleware
+    from starlette.middleware.gzip import GZipMiddleware
+
+    from mobeats_kb.api.main import app
+
+    assert any(r.path == "/query/stream" for r in app.routes), "the route is registered"
+    for middleware in app.user_middleware:
+        cls = middleware.cls
+        assert cls is not GZipMiddleware, "GZip buffers the body"
+        assert not (isinstance(cls, type) and issubclass(cls, BaseHTTPMiddleware)), (
+            f"{cls.__name__} is a BaseHTTPMiddleware: it buffers the streamed body"
+        )
+
+
+# ---------------------------------------------------------------------------
+# InFlightTurns: the shutdown drain
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_shutdown_drain_waits_for_turns_and_cancels_what_outlives_the_grace() -> None:
+    import asyncio
+
+    from mobeats_kb.api.in_flight import InFlightTurns
+
+    in_flight = InFlightTurns()
+    finished: list[str] = []
+    release = asyncio.Event()
+
+    async def quick() -> None:
+        await release.wait()
+        finished.append("quick")
+
+    async def endless() -> None:
+        await asyncio.Event().wait()
+
+    quick_task = in_flight.spawn(quick())
+    endless_task = in_flight.spawn(endless())
+    asyncio.get_running_loop().call_soon(release.set)
+
+    await in_flight.drain(0.2)
+
+    assert finished == ["quick"], "a turn that finishes within the grace is waited for"
+    assert quick_task.done() and not quick_task.cancelled()
+    assert endless_task.cancelled(), "what outlives the grace is cancelled (declared loss)"
+    assert len(in_flight) == 0

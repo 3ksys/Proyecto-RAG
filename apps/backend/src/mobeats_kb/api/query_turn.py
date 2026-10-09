@@ -66,22 +66,28 @@ infrastructure adapters; ``rag/`` and ``application/`` MUST NOT.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import HTTPException
+from fastapi.responses import StreamingResponse
 from opentelemetry import trace
 from opentelemetry.trace import Span, Status, StatusCode
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.types import Receive, Scope, Send
 
 from mobeats_kb.api.dependencies.rbac import AuthorizedScope
+from mobeats_kb.api.error_handlers import problem_body, problem_for
+from mobeats_kb.api.in_flight import TurnChannel
 from mobeats_kb.api.schemas.query import QueryRequest, QueryResponse, ScopeNotice
 from mobeats_kb.api.settings import get_settings
+from mobeats_kb.api.sse import SseEncoder, sse_frames
 from mobeats_kb.application.services.conversation_title import derive_title
 from mobeats_kb.application.services.rbac import (
     RbacService,
@@ -90,6 +96,7 @@ from mobeats_kb.application.services.rbac import (
 )
 from mobeats_kb.application.use_cases.query_knowledge import (
     Completed,
+    Delta,
     QueryKnowledgeUseCase,
     Sources,
     TurnEvent,
@@ -121,6 +128,8 @@ from mobeats_kb.ports.query_tuning_port import QueryTuning
 from mobeats_kb.ports.search_port import SearchPort
 from mobeats_kb.rag.history import build_history
 from mobeats_kb.rag.state import HistoryTurn
+
+logger = logging.getLogger("mobeats_kb.api.query_turn")
 
 _PIPELINE_TRACER_NAME = "mobeats_kb.rag.pipeline"
 
@@ -492,3 +501,102 @@ class QueryTurn:
             self.span.record_exception(error)
             self.span.set_status(Status(StatusCode.ERROR, f"{type(error).__name__}: {error}"))
         self.span.end()
+
+
+# ---------------------------------------------------------------------------
+# POST /query/stream: the producer and the response (design D1, D4)
+# ---------------------------------------------------------------------------
+
+#: No proxy may buffer or transform the body (D1); the ALB honours neither, the
+#: ingress does, and a buffered stream is a JSON response with extra steps.
+STREAM_HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
+
+PROTOCOL_VERSION = 1
+
+
+def stream_meta(plan: TurnPlan, tuning: QueryTuning) -> dict[str, Any]:
+    """The first event. ``heartbeat_interval_s`` is THE interval the server pings at.
+
+    ``conversation_id`` lets a client whose stream is cut find the turn again; it
+    is NOT the canonical identity of the turn -- ``final`` is.
+    """
+    notice = plan.scope_notice
+    return {
+        "protocol": PROTOCOL_VERSION,
+        "conversation_id": plan.conversation_id,
+        "conversation_created": plan.conversation_created,
+        "scope_notice": notice.model_dump(mode="json") if notice is not None else None,
+        "heartbeat_interval_s": tuning.heartbeat_interval_s,
+    }
+
+
+def _frame(event: TurnEvent) -> tuple[str, dict[str, Any]]:
+    if isinstance(event, Sources):
+        return "sources", {"sources": event.sources}
+    if isinstance(event, Delta):
+        return "delta", {"text": event.text}
+    raise TypeError(f"not a streamable turn event: {event!r}")  # pragma: no cover
+
+
+async def produce_stream(
+    turn: QueryTurn, plan: TurnPlan, channel: TurnChannel, *, instance: str
+) -> None:
+    """The producer TASK of a streamed turn: T1+T2, then exactly one terminal.
+
+    It does not belong to the response: a client that leaves only detaches the
+    channel, and this keeps generating and persisting. ``final`` is enqueued
+    only after T2's COMMIT (``run`` returns after it); a failure -- already
+    persisted as a failed turn when it came from generation -- becomes the
+    ``error`` event with the SAME ``ProblemDetail`` ``/query`` would answer.
+    """
+    error: BaseException | None = None
+    try:
+        response = await turn.run(plan, emit=lambda event: channel.put(*_frame(event)))
+    except Exception as exc:  # noqa: BLE001 — every failure after the 200 travels in band
+        error = exc
+        logger.warning("query stream: turn failed after the 200: %s", type(exc).__name__)
+        channel.put("error", problem_body(problem_for(exc, instance=instance)))
+    except BaseException as exc:  # cancelled by the shutdown drain: the turn is lost
+        channel.put("error", problem_body(problem_for(exc, instance=instance)))
+        turn.finish(error=exc)
+        raise
+    else:
+        channel.put("final", response.model_dump(mode="json"))
+    await channel.outcome(_CONSUMER_GRACE_HEARTBEATS * turn.tuning.heartbeat_interval_s)
+    turn.finish(error=error)
+
+
+#: How long the producer waits for the response to hand over the terminal before
+#: calling the client gone: the client's own idle timeout (3 heartbeats, D1).
+_CONSUMER_GRACE_HEARTBEATS = 3
+
+
+async def stream_frames(
+    channel: TurnChannel, meta: dict[str, Any], heartbeat_interval_s: float
+) -> AsyncIterator[bytes]:
+    """The response body: the SSE frames of the channel, heartbeats included."""
+    async for name, frame in sse_frames(
+        SseEncoder(), meta, channel.next_item, heartbeat_interval_s
+    ):
+        yield frame
+        channel.frame_sent(name)
+
+
+class TurnStreamResponse(StreamingResponse):
+    """A ``text/event-stream`` response that tells the channel when it is over.
+
+    However the response ends -- terminal sent, client gone (Starlette raises
+    ``ClientDisconnect`` on the next send, or cancels on ``http.disconnect``) --
+    the channel learns it HERE, deterministically, instead of whenever the
+    abandoned body generator is garbage-collected.
+    """
+
+    def __init__(self, content: AsyncIterator[bytes], channel: TurnChannel) -> None:
+        super().__init__(content, media_type="text/event-stream", headers=STREAM_HEADERS)
+        self._channel = channel
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._channel.consumer_finished()

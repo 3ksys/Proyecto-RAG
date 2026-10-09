@@ -33,6 +33,11 @@ from mobeats_kb.infrastructure.persistence.postgres.identity_session import (
 )
 from mobeats_kb.infrastructure.persistence.postgres.session import get_engine, get_sessionmaker
 
+#: How long shutdown waits for turns in flight: Kubernetes' default
+#: ``terminationGracePeriodSeconds`` (30 s; the chart does not override it) minus
+#: 5 s for the rest of the shutdown (design D4).
+_SHUTDOWN_DRAIN_GRACE_S = 25.0
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
@@ -94,6 +99,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     # --- Shutdown ---
+    # FIRST, before the engine goes: turns in flight still need it for T2
+    # (streaming-e-hilo-de-conversacion D4). What outlives the grace is lost,
+    # declared -- the same thing a SIGTERM did to /query before.
+    await app.state.in_flight_turns.drain(_SHUTDOWN_DRAIN_GRACE_S)
     await arq_pool.aclose()
     await engine.dispose()
     await identity_engine.dispose()

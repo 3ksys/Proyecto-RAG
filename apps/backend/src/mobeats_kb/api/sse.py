@@ -21,7 +21,7 @@ one) is a client-visible protocol violation that a quiet ``return`` would hide.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Any
 
 TERMINAL_EVENTS = frozenset({"final", "error"})
@@ -62,3 +62,34 @@ class SseEncoder:
         """The heartbeat: an SSE comment, invisible to an ``EventSource``-style parser."""
         self._guard()
         return _PING
+
+
+#: ``next_item(timeout)``: the next ``(event name, data)`` to send, or ``None``
+#: after ``timeout`` seconds without one.
+NextItem = Callable[[float], Awaitable[tuple[str, Mapping[str, Any]] | None]]
+
+
+async def sse_frames(
+    encoder: SseEncoder,
+    meta: Mapping[str, Any],
+    next_item: NextItem,
+    heartbeat_interval_s: float,
+) -> AsyncIterator[tuple[str | None, bytes]]:
+    """``meta``, then every queued event, with ``: ping`` after each silent interval.
+
+    Yields ``(event name, frame)``; the name is ``None`` for a ping. Stops right
+    after the terminal. The heartbeat timer RESTARTS after every frame, because
+    each wait for the next item begins only once the previous frame was handed
+    over: what the ALB measures is silence on the wire, not a fixed schedule.
+    ``next_item`` is injected so the timing is testable with a virtual clock.
+    """
+    yield "meta", encoder.event("meta", meta)
+    while True:
+        item = await next_item(heartbeat_interval_s)
+        if item is None:
+            yield None, encoder.ping()
+            continue
+        name, data = item
+        yield name, encoder.event(name, data)
+        if name in TERMINAL_EVENTS:
+            return

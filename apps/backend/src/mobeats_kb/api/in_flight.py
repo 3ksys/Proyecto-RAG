@@ -23,10 +23,23 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Coroutine
-from typing import Any
+from typing import Any, Literal
 
 logger = logging.getLogger("mobeats_kb.api.in_flight")
+
+
+#: One frame waiting to be encoded: ``(event name, JSON-able data)``.
+StreamItem = tuple[str, dict[str, Any]]
+
+StreamOutcome = Literal["completed", "error", "disconnected"]
+
+_OUTCOME_BY_TERMINAL: dict[str | None, StreamOutcome] = {
+    "final": "completed",
+    "error": "error",
+    None: "disconnected",
+}
 
 
 class InFlightTurns:
@@ -61,3 +74,52 @@ class InFlightTurns:
         for task in still_running:
             with contextlib.suppress(BaseException):
                 await task
+
+
+class TurnChannel:
+    """The producer -> SSE response pipe of ONE streamed turn."""
+
+    def __init__(self) -> None:
+        self._queue: asyncio.Queue[StreamItem] = asyncio.Queue()
+        self.detached = False
+        self.first_delta_sent_at: float | None = None
+        self._delivered: str | None = None
+        self._consumer_done = asyncio.Event()
+
+    def put(self, name: str, data: dict[str, Any]) -> None:
+        """Enqueue one frame; a no-op once the client is gone."""
+        if not self.detached:
+            self._queue.put_nowait((name, data))
+
+    async def next_item(self, wait_s: float) -> StreamItem | None:
+        """The next frame, or ``None`` after ``wait_s`` seconds of silence (a heartbeat)."""
+        try:
+            return await asyncio.wait_for(self._queue.get(), wait_s)
+        except TimeoutError:
+            return None
+
+    def frame_sent(self, name: str | None) -> None:
+        """The response handed ``name`` to the server (``None`` = a ping)."""
+        if name == "delta" and self.first_delta_sent_at is None:
+            self.first_delta_sent_at = time.perf_counter()
+        if name in ("final", "error"):
+            self._delivered = name
+
+    def consumer_finished(self) -> None:
+        """The response iterator ended: after its terminal, or because the client left."""
+        if self._delivered is None:
+            self.detached = True
+        self._consumer_done.set()
+
+    async def outcome(self, grace_s: float) -> StreamOutcome:
+        """How the stream ended for the client, waiting at most ``grace_s`` for the response.
+
+        A response whose iterator never started (client gone before the first
+        byte) never calls ``consumer_finished``; the bounded wait turns that into
+        ``disconnected`` instead of a producer that never ends its span.
+        """
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._consumer_done.wait(), grace_s)
+        if not self._consumer_done.is_set():
+            self.detached = True
+        return _OUTCOME_BY_TERMINAL[self._delivered]

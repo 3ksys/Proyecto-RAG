@@ -2213,6 +2213,8 @@ _REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE.update(
 _REQUIRE_SCOPE_DECLARING_ITS_SCOPE: frozenset[tuple[str, str]] = frozenset(
     {
         ("POST", "/query"),
+        # streaming-e-hilo-de-conversacion: same QueryRequest, same scope in the body.
+        ("POST", "/query/stream"),
     }
 )
 

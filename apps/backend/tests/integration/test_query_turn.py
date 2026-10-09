@@ -34,14 +34,17 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import socket
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from typing import Any
+from unittest.mock import patch
 
 import httpx
 import pytest
 import sqlalchemy as sa
+import uvicorn
 from sqlalchemy import event as sa_event
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, async_sessionmaker
 from sqlalchemy.ext.asyncio import create_async_engine as _create_async_engine
@@ -57,7 +60,7 @@ from mobeats_kb.api.dependencies import (
 from mobeats_kb.api.dependencies.rbac import get_rbac_service
 from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.ports.auth_port import Claims
-from mobeats_kb.ports.llm_port import LLMPort
+from mobeats_kb.ports.llm_port import LLMDelta, LLMPort, LLMResult, LLMUnavailableError
 from mobeats_kb.ports.query_tuning_port import QueryTuning, QueryTuningPort
 from tests.conftest import make_auth_override
 from tests.integration.test_query_persists_turn import (
@@ -76,6 +79,7 @@ from tests.integration.test_query_persists_turn import (
     _QUESTION,
     _R,
     _TEC,
+    _VEN,
     _claims,
     _FakeEmbedding,
     _FakeLLM,
@@ -460,3 +464,539 @@ async def test_zero_history_turns_disables_history_and_rewrite(
     for prompt in llm.tool_prompts + llm.generation_prompts:
         assert "visible-answer-zero" not in prompt
         assert "<conversation_history>" not in prompt
+
+
+# ---------------------------------------------------------------------------
+# POST /query/stream — harness
+# ---------------------------------------------------------------------------
+
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_VEN_P = _FOLDER_COLLECTIONS[(_VEN, _P)]
+_PIECES = ("Un acorde ", "suspendido ", "reemplaza la tercera.")
+
+
+class _StreamingLLM(_FakeLLM):
+    """``stream_with_usage`` with scripted deltas, an optional gate and an optional failure.
+
+    ``hold_before`` blocks BEFORE emitting delta number ``hold_before`` until
+    ``release`` is set; ``fail_before`` raises ``LLMUnavailableError`` there;
+    ``hang`` never finishes after the last delta. Classification still goes
+    through ``generate_tool`` (intent ``query``, or ``aggregate``).
+    """
+
+    def __init__(
+        self,
+        pieces: tuple[str, ...] = _PIECES,
+        *,
+        hold_before: int | None = None,
+        fail_before: int | None = None,
+        hang: bool = False,
+        intent: str = "query",
+    ) -> None:
+        self.pieces = pieces
+        self.hold_before = hold_before
+        self.fail_before = fail_before
+        self.hang = hang
+        self.intent = intent
+        self.held = asyncio.Event()
+        self.release = asyncio.Event()
+        self.prompts: list[str] = []
+
+    async def generate_tool(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        tool_choice: Any = None,
+    ) -> dict[str, Any]:
+        self.prompts.append(system + "\n" + json.dumps(messages, ensure_ascii=False))
+        return {"intent": self.intent, "filters": {}}
+
+    async def stream_with_usage(  # type: ignore[override]
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int | None = None,
+        temperature: float = 0.0,
+    ) -> AsyncIterator[LLMDelta | LLMResult]:
+        self.prompts.append(system + "\n" + json.dumps(messages, ensure_ascii=False))
+        for index, piece in enumerate(self.pieces):
+            if index == self.hold_before:
+                self.held.set()
+                await self.release.wait()
+            if index == self.fail_before:
+                raise LLMUnavailableError("the provider dropped the stream")
+            yield LLMDelta(piece)
+        if self.hang:
+            await asyncio.Event().wait()
+        yield LLMResult(
+            text="".join(self.pieces), model="fake-stream", input_tokens=7, output_tokens=3
+        )
+
+
+@dataclass
+class _Frame:
+    kind: str  # "ping" or the event name
+    id: str | None = None
+    data: Any = None
+
+
+def _parse_sse(text: str) -> list[_Frame]:
+    frames: list[_Frame] = []
+    for block in text.split("\n\n"):
+        if not block.strip():
+            continue
+        if block.startswith(":"):
+            frames.append(_Frame(kind=block[1:].strip()))
+            continue
+        fields: dict[str, str] = {}
+        for line in block.split("\n"):
+            key, _, value = line.partition(": ")
+            assert key not in fields, f"repeated field {key!r} in {block!r}"
+            fields[key] = value
+        assert {"id", "event", "data"} <= set(fields), f"not an SSE event frame: {block!r}"
+        frames.append(
+            _Frame(kind=fields["event"], id=fields["id"], data=json.loads(fields["data"]))
+        )
+    return frames
+
+
+def _events(frames: list[_Frame]) -> list[_Frame]:
+    return [f for f in frames if f.kind != "ping"]
+
+
+class _Server(uvicorn.Server):
+    """uvicorn in THIS loop, with a readiness event instead of a polling loop."""
+
+    def __init__(self, config: uvicorn.Config) -> None:
+        super().__init__(config)
+        self.ready = asyncio.Event()
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets)
+        self.ready.set()
+
+
+@contextlib.asynccontextmanager
+async def _live_server() -> AsyncIterator[str]:
+    """A REAL HTTP server for the app: bytes arrive as sent, and a client can leave early."""
+    from mobeats_kb.api.main import app
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    server = _Server(uvicorn.Config(app, lifespan="off", log_level="warning"))
+    task = asyncio.create_task(server.serve(sockets=[sock]))
+    try:
+        await asyncio.wait_for(server.ready.wait(), timeout=30)
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        await task
+        sock.close()
+
+
+async def _until_held(llm: _StreamingLLM, request: asyncio.Task[Any]) -> None:
+    """Wait for the LLM gate -- or fail with the response if the request ended first."""
+    held = asyncio.create_task(llm.held.wait())
+    await asyncio.wait({held, request}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+    if not held.done():
+        held.cancel()
+        detail = (await request).text if request.done() else "still running"
+        raise AssertionError(f"the generation gate was never reached: {detail}")
+
+
+async def _drain_turns() -> None:
+    from mobeats_kb.api.main import app
+
+    await app.state.in_flight_turns.drain(30.0)
+
+
+async def _stream(client: httpx.AsyncClient, body: dict[str, Any], **headers: str) -> Any:
+    return await client.post("/query/stream", json=body, headers={**_BEARER, **headers})
+
+
+async def _turns_of(client: httpx.AsyncClient, conversation_id: str) -> list[dict[str, Any]]:
+    detail = await client.get(f"/conversations/{conversation_id}", headers=_BEARER)
+    assert detail.status_code == 200, detail.text
+    return list(detail.json()["turns"])
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _tabular_ventas(pg_container: PostgresEndpoint) -> None:
+    """The Ventas/P folder holds an XLSX source: an aggregate question over it declines."""
+
+    async def _mark() -> None:
+        engine = _create_async_engine(pg_container.owner_url(), poolclass=sa.pool.NullPool)
+        async with engine.begin() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+            )
+            await conn.execute(
+                sa.text(
+                    "UPDATE sources SET config = jsonb_build_object('content_type', "
+                    "CAST(:ct AS text)) WHERE collection_id = :col"
+                ),
+                {"ct": _XLSX, "col": _VEN_P},
+            )
+        await engine.dispose()
+
+    asyncio.run(_mark())
+
+
+# ---------------------------------------------------------------------------
+# POST /query/stream — contract
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_query_stream_opens_with_200_event_stream_and_no_buffering_headers(
+    turns: _Turns,
+) -> None:
+    owner = f"auth0|stream-viewer-{uuid.uuid4()}"
+    claims = _claims(sub=owner, role="viewer", area_collection_ids={_TEC: _TEC_FOLDERS})
+
+    async with turns.client(claims, _StreamingLLM()) as client:
+        response = await _stream(client, _general())
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "no-cache, no-transform"
+    assert response.headers["x-accel-buffering"] == "no"
+
+
+@pytest.mark.asyncio
+async def test_query_stream_emits_meta_sources_deltas_and_one_final(turns: _Turns) -> None:
+    owner = f"auth0|stream-grammar-{uuid.uuid4()}"
+
+    async with turns.client(_tec_reader(owner), _StreamingLLM()) as client:
+        response = await _stream(client, _general())
+
+    frames = _events(_parse_sse(response.text))
+    assert [f.kind for f in frames] == ["meta", "sources", "delta", "delta", "delta", "final"]
+    ids = [int(f.id or 0) for f in frames]
+    assert ids == sorted(ids) and len(set(ids)) == len(ids), f"ids increase: {ids}"
+    assert "".join(f.data["text"] for f in frames if f.kind == "delta") == "".join(_PIECES)
+    assert frames[1].data["sources"], "the generator path cites the Tecnologia chunks"
+    for citation in frames[1].data["sources"]:
+        assert set(citation) == {"source_url", "chunk_index", "text"}
+    meta = frames[0].data
+    assert meta["protocol"] == 1
+    assert meta["conversation_created"] is True
+    assert meta["conversation_id"] == frames[-1].data["conversation_id"]
+
+
+@pytest.mark.asyncio
+async def test_query_stream_aggregate_decline_emits_meta_then_final(turns: _Turns) -> None:
+    owner = f"auth0|stream-decline-{uuid.uuid4()}"
+    claims = _claims(sub=owner, area_collection_ids={_VEN: (_VEN_P,)})
+
+    async with turns.client(claims, _StreamingLLM(intent="aggregate")) as client:
+        response = await _stream(client, _general(question="¿Cuántas filas tiene la planilla?"))
+
+    frames = _events(_parse_sse(response.text))
+    assert [f.kind for f in frames] == ["meta", "final"]
+    assert frames[-1].data["sources"] == []
+
+
+@pytest.mark.asyncio
+async def test_stream_final_event_matches_the_json_query_response_shape(turns: _Turns) -> None:
+    from mobeats_kb.api.schemas.query import QueryResponse
+
+    owner = f"auth0|stream-shape-{uuid.uuid4()}"
+    async with turns.client(_tec_reader(owner), _StreamingLLM()) as client:
+        json_body = (await client.post("/query", json=_general(), headers=_BEARER)).json()
+        final = _events(_parse_sse((await _stream(client, _general())).text))[-1]
+
+    assert final.kind == "final"
+    for body in (json_body, final.data):
+        QueryResponse.model_validate(body)
+    strip = {"conversation_id", "message_id"}
+    assert {k: v for k, v in final.data.items() if k not in strip} == {
+        k: v for k, v in json_body.items() if k not in strip
+    }
+    assert list(final.data) == list(json_body), "same keys, same order"
+
+
+@pytest.mark.asyncio
+async def test_stream_final_is_sent_after_the_turn_commit(turns: _Turns) -> None:
+    owner = f"auth0|final-after-commit-{uuid.uuid4()}"
+    llm = _StreamingLLM()
+    turns.client(_tec_reader(owner), llm)  # installs the overrides on the shared app
+    commits: list[float] = []
+
+    def _commit(conn: Any) -> None:
+        commits.append(asyncio.get_running_loop().time())
+
+    sa_event.listen(turns.engine.sync_engine, "commit", _commit)
+    try:
+        async with _live_server() as base_url, httpx.AsyncClient(base_url=base_url) as http:
+            async with http.stream("POST", "/query/stream", json=_general(), headers=_BEARER) as r:
+                buffer = ""
+                final_at = None
+                async for chunk in r.aiter_text():
+                    buffer += chunk
+                    if "event: final" in buffer:
+                        final_at = asyncio.get_running_loop().time()
+                        commits_at_final = len(commits)
+                        frames = _events(_parse_sse(buffer.rsplit("\n\n", 1)[0] + "\n\n"))
+                        final = frames[-1].data
+                        # Readable the moment `final` is received.
+                        persisted = await _turns_of(http, final["conversation_id"])
+                        break
+    finally:
+        sa_event.remove(turns.engine.sync_engine, "commit", _commit)
+
+    assert final_at is not None
+    assert commits_at_final >= 2, "T1 and T2 committed before `final` was received"
+    assert commits[1] <= final_at
+    assert [t["id"] for t in persisted] == [final["message_id"]]
+
+
+@pytest.mark.asyncio
+async def test_query_stream_foreign_conversation_is_http_404_before_any_event(
+    turns: _Turns, app_conn: AsyncConnection
+) -> None:
+    other = f"auth0|stream-owner-b-{uuid.uuid4()}"
+    foreign = await _seed_general_thread(app_conn, other, [("b answer", ())])
+    owner = f"auth0|stream-owner-a-{uuid.uuid4()}"
+    llm = _StreamingLLM()
+
+    with _statements_by_transaction(turns.engine) as transactions:
+        async with turns.client(_tec_reader(owner), llm) as client:
+            response = await _stream(client, _general(conversation_id=foreign))
+
+    assert response.status_code == 404
+    assert response.headers["content-type"].startswith("application/problem+json")
+    assert llm.prompts == [], "neither the analyzer nor the generator ran"
+    statements = [s.lower() for txn in transactions for s in txn]
+    assert not any(s.startswith(("insert", "update", "delete")) for s in statements)
+    assert not any("from chunks" in s for s in statements), "no retrieval"
+
+
+@pytest.mark.asyncio
+async def test_query_stream_turn_conflict_after_200_is_an_in_band_error_event(
+    turns: _Turns, app_conn: AsyncConnection
+) -> None:
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+    from mobeats_kb.ports.conversation_repository_port import ConversationTurnConflictError
+
+    owner = f"auth0|stream-409-{uuid.uuid4()}"
+    conversation_id = await _seed_general_thread(app_conn, owner, [("first", ())])
+
+    async def _lost_the_race(self: Any, message: Any) -> Any:
+        # What the adapter raises for SQLSTATE 23505 when the other submit committed first.
+        raise ConversationTurnConflictError("turn_index taken")
+
+    with patch.object(PostgresConversationRepository, "insert_message", _lost_the_race):
+        async with turns.client(_tec_reader(owner), _StreamingLLM()) as client:
+            json_409 = await client.post(
+                "/query", json=_general(conversation_id=conversation_id), headers=_BEARER
+            )
+            streamed = await _stream(client, _general(conversation_id=conversation_id))
+
+    assert json_409.status_code == 409
+    assert streamed.status_code == 200
+    terminal = _events(_parse_sse(streamed.text))[-1]
+    assert terminal.kind == "error"
+    assert terminal.data == {**json_409.json(), "instance": "/query/stream"}
+
+
+@pytest.mark.asyncio
+async def test_query_stream_conversation_deleted_mid_generation_is_in_band_410(
+    turns: _Turns, app_conn: AsyncConnection
+) -> None:
+    owner = f"auth0|stream-410-{uuid.uuid4()}"
+    conversation_id = await _seed_general_thread(app_conn, owner, [("first", ())])
+    llm = _StreamingLLM(hold_before=1)
+
+    async with turns.client(_tec_reader(owner), llm) as client:
+        streaming = asyncio.create_task(_stream(client, _general(conversation_id=conversation_id)))
+        await _until_held(llm, streaming)
+        deleted = await client.delete(f"/conversations/{conversation_id}", headers=_BEARER)
+        assert deleted.status_code == 204, deleted.text
+        llm.release.set()
+        response = await streaming
+        gone = await client.get(f"/conversations/{conversation_id}", headers=_BEARER)
+
+    terminal = _events(_parse_sse(response.text))[-1]
+    assert terminal.kind == "error"
+    assert terminal.data["status"] == 410
+    assert terminal.data["type"].endswith("/conversation-vanished")
+    assert gone.status_code == 404, "no turn and no conversation remain"
+
+
+@pytest.mark.asyncio
+async def test_llm_failure_mid_stream_persists_failed_turn_without_partial_text(
+    turns: _Turns, app_conn: AsyncConnection
+) -> None:
+    owner = f"auth0|stream-llm-down-{uuid.uuid4()}"
+    conversation_id = await _seed_general_thread(app_conn, owner, [("first", ())])
+
+    async with turns.client(_tec_reader(owner), _StreamingLLM(fail_before=2)) as client:
+        response = await _stream(client, _general(conversation_id=conversation_id))
+        persisted = await _turns_of(client, conversation_id)
+
+    frames = _events(_parse_sse(response.text))
+    assert [f.kind for f in frames] == ["meta", "sources", "delta", "delta", "error"]
+    assert frames[-1].data["status"] == 503
+    assert len(persisted) == 2
+    assert persisted[-1]["answer"] is None, "the failed turn is persisted with answer NULL"
+    assert _PIECES[0] not in json.dumps(persisted[-1]), "the partial text is discarded"
+
+
+@pytest.mark.asyncio
+async def test_streaming_disabled_returns_503_and_json_query_still_serves(turns: _Turns) -> None:
+    owner = f"auth0|stream-off-{uuid.uuid4()}"
+    turns.tuning.tuning = QueryTuning(streaming_enabled=False)
+
+    async with turns.client(_tec_reader(owner), _StreamingLLM()) as client:
+        refused = await _stream(client, _general())
+        listed_after_refusal = (await client.get("/conversations", headers=_BEARER)).json()
+        served = await client.post("/query", json=_general(), headers=_BEARER)
+
+    assert refused.status_code == 503
+    assert refused.headers["content-type"].startswith("application/problem+json")
+    assert refused.json()["type"].endswith("/streaming-disabled")
+    assert listed_after_refusal["conversations"] == [], "the refusal wrote nothing"
+    assert served.status_code == 200, served.text
+    assert served.json()["message_id"]
+
+
+@pytest.mark.asyncio
+async def test_last_event_id_does_not_resume_a_stream(turns: _Turns) -> None:
+    owner = f"auth0|stream-no-resume-{uuid.uuid4()}"
+
+    async with turns.client(_tec_reader(owner), _StreamingLLM()) as client:
+        first = _events(_parse_sse((await _stream(client, _general())).text))
+        resumed = await _stream(client, _general(), **{"Last-Event-ID": "3"})
+        again = _events(_parse_sse(resumed.text))
+
+    assert again[0].kind == "meta" and again[0].id == "1"
+    assert again[-1].data["message_id"] != first[-1].data["message_id"], "a new turn"
+
+
+@pytest.mark.asyncio
+async def test_query_tuning_is_resolved_once_per_request_from_claims_org(
+    turns: _Turns, app_conn: AsyncConnection
+) -> None:
+    owner = f"auth0|tuning-once-{uuid.uuid4()}"
+    conversation_id = await _seed_general_thread(app_conn, owner, [("first", ())])
+
+    async with turns.client(_tec_reader(owner), _StreamingLLM()) as client:
+        response = await _stream(client, _general(conversation_id=conversation_id))
+
+    assert _events(_parse_sse(response.text))[-1].kind == "final"
+    assert turns.tuning.calls == [_ORG_ID]
+
+
+@pytest.mark.asyncio
+async def test_no_pooled_connection_is_held_during_stream_generation(turns: _Turns) -> None:
+    owner = f"auth0|pool-stream-{uuid.uuid4()}"
+    llm = _StreamingLLM(hold_before=1)
+
+    async with turns.client(_tec_reader(owner), llm) as client:
+        request = asyncio.create_task(_stream(client, _general()))
+        await _until_held(llm, request)
+        held = await _settled_checkouts(turns.engine)
+        llm.release.set()
+        response = await request
+
+    assert _events(_parse_sse(response.text))[-1].kind == "final"
+    assert held == 0, f"{held} pooled connection(s) held during /query/stream generation"
+
+
+@pytest.mark.asyncio
+async def test_a_d8_hidden_turn_never_reaches_a_prompt_through_query_stream(
+    turns: _Turns, app_conn: AsyncConnection
+) -> None:
+    owner = f"auth0|d8-stream-{uuid.uuid4()}"
+    conversation_id = await _seed_general_thread(
+        app_conn,
+        owner,
+        [
+            ("visible-answer-zero", (_TEC_FOLDERS[0],)),
+            (f"the {_SECRET} plan", (_MKT_C,)),
+            ("visible-answer-two", ()),
+        ],
+    )
+    llm = _StreamingLLM()
+
+    async with turns.client(_tec_reader(owner), llm) as client:
+        response = await _stream(client, _general(conversation_id=conversation_id))
+
+    assert _events(_parse_sse(response.text))[-1].kind == "final"
+    assert len(llm.prompts) == 2, "analyzer + generator"
+    assert all(_SECRET not in p for p in llm.prompts)
+    assert all("visible-answer-zero" in p and "visible-answer-two" in p for p in llm.prompts)
+
+
+# ---------------------------------------------------------------------------
+# Heartbeat interval, disconnect and the duration ceiling
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_meta_announces_the_server_heartbeat_interval(turns: _Turns) -> None:
+    owner = f"auth0|meta-interval-{uuid.uuid4()}"
+
+    async with turns.client(_tec_reader(owner), _StreamingLLM()) as client:
+        default = _events(_parse_sse((await _stream(client, _general())).text))[0]
+        turns.tuning.tuning = QueryTuning(heartbeat_interval_s=7.0)
+        tuned = _events(_parse_sse((await _stream(client, _general())).text))[0]
+
+    assert default.data["heartbeat_interval_s"] == 15
+    assert tuned.data["heartbeat_interval_s"] == 7
+
+
+@pytest.mark.asyncio
+async def test_client_disconnect_mid_stream_still_persists_the_full_turn(turns: _Turns) -> None:
+    owner = f"auth0|disconnect-{uuid.uuid4()}"
+    llm = _StreamingLLM(hold_before=2)
+    turns.client(_tec_reader(owner), llm)  # installs the overrides on the shared app
+
+    async with _live_server() as base_url, httpx.AsyncClient(base_url=base_url) as http:
+        seen: list[str] = []
+        conversation_id = None
+        async with http.stream("POST", "/query/stream", json=_general(), headers=_BEARER) as r:
+            assert r.status_code == 200
+            buffer = ""
+            async for chunk in r.aiter_text():
+                buffer += chunk
+                frames = _events(_parse_sse(buffer.rsplit("\n\n", 1)[0] + "\n\n"))
+                seen = [f.kind for f in frames]
+                if frames and frames[0].kind == "meta":
+                    conversation_id = frames[0].data["conversation_id"]
+                if "delta" in seen:
+                    break  # the client leaves after the first delta
+        llm.release.set()
+        await _drain_turns()
+        persisted = await _turns_of(http, str(conversation_id))
+
+    assert "delta" in seen and "final" not in seen
+    assert len(persisted) == 1
+    assert persisted[0]["answer"] == "".join(_PIECES), "the FULL answer, not the part sent"
+
+
+@pytest.mark.asyncio
+async def test_stream_max_duration_persists_a_failed_turn(
+    turns: _Turns, app_conn: AsyncConnection
+) -> None:
+    owner = f"auth0|ceiling-{uuid.uuid4()}"
+    conversation_id = await _seed_general_thread(app_conn, owner, [("first", ())])
+    tuning = QueryTuning()
+    # The real minimum is 30 s. The ceiling is a VALUE the producer reads, so the
+    # test shrinks it past validation instead of waiting half a minute.
+    object.__setattr__(tuning, "stream_max_duration_s", 0.5)
+    turns.tuning.tuning = tuning
+
+    async with turns.client(_tec_reader(owner), _StreamingLLM(hang=True)) as client:
+        response = await _stream(client, _general(conversation_id=conversation_id))
+        persisted = await _turns_of(client, conversation_id)
+
+    terminal = _events(_parse_sse(response.text))[-1]
+    assert terminal.kind == "error"
+    assert terminal.data["status"] == 503
+    assert persisted[-1]["answer"] is None
