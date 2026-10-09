@@ -16,6 +16,13 @@ spec:
         {{- include "mobeats-kb.componentLabels" (dict "component" "api" "root" .) | nindent 8 }}
     spec:
       serviceAccountName: {{ include "mobeats-kb.serviceAccountName" . }}
+      # RESILIENCE-002 (streaming-e-hilo-de-conversacion): on SIGTERM uvicorn waits
+      # for open streams up to --timeout-graceful-shutdown (315 s, Dockerfile), THEN
+      # the lifespan drains detached turns up to ceiling + T2 (<= 310 s). 640 s >
+      # 315 + 310: the SIGKILL never lands mid-drain, for any accepted
+      # TURN_MAX_DURATION_S (<= 300). Only a pod with turns in flight waits; an
+      # idle one exits at once. tests/unit/test_shutdown_budget.py pins this.
+      terminationGracePeriodSeconds: 640
       containers:
         - name: api
           image: "{{ .Values.image.repository }}/api:{{ include "mobeats-kb.imageTag" . }}"

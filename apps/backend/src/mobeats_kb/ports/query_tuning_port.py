@@ -32,12 +32,17 @@ from __future__ import annotations
 import abc
 from dataclasses import dataclass, fields
 
+#: The accepted range of ``turn_max_duration_s``. Its TOP sizes the api pod's
+#: shutdown budget (Dockerfile + chart, ``tests/unit/test_shutdown_budget.py``):
+#: raising it means re-sizing that budget.
+TURN_MAX_DURATION_RANGE_S: tuple[float, float] = (30.0, 300.0)
+
 #: ``(minimum, maximum)``, both inclusive, per bounded field (design D7).
 _BOUNDS: dict[str, tuple[float, float]] = {
     "history_turns": (0, 10),
     "history_answer_max_chars": (200, 8000),
     "heartbeat_interval_s": (5.0, 20.0),
-    "turn_max_duration_s": (30.0, 300.0),
+    "turn_max_duration_s": TURN_MAX_DURATION_RANGE_S,
 }
 
 _INTEGER_FIELDS = frozenset({"history_turns", "history_answer_max_chars"})

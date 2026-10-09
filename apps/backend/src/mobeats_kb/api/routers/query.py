@@ -64,6 +64,10 @@ async def _run_to_response(turn: QueryTurn, plan: TurnPlan) -> QueryResponse:
     """The JSON producer: T1+T2, then end the span -- also after a disconnect."""
     try:
         response = await turn.run(plan)
+    except asyncio.CancelledError as exc:
+        # Shielded from the request: only the shutdown drain cancels it (RESILIENCE-002).
+        turn.abandon(exc)
+        raise
     except BaseException as exc:
         turn.finish(error=exc)
         raise

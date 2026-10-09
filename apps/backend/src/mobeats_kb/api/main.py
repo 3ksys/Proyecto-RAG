@@ -23,7 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from mobeats_kb import __version__
 from mobeats_kb.api.error_handlers import register_exception_handlers
-from mobeats_kb.api.in_flight import InFlightTurns
+from mobeats_kb.api.in_flight import InFlightTurns, shutdown_drain_grace_s
 from mobeats_kb.api.logging_config import configure_logging
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.api.telemetry import configure_otel
@@ -32,11 +32,6 @@ from mobeats_kb.infrastructure.persistence.postgres.identity_session import (
     get_identity_sessionmaker,
 )
 from mobeats_kb.infrastructure.persistence.postgres.session import get_engine, get_sessionmaker
-
-#: How long shutdown waits for turns in flight: Kubernetes' default
-#: ``terminationGracePeriodSeconds`` (30 s; the chart does not override it) minus
-#: 5 s for the rest of the shutdown (design D4).
-_SHUTDOWN_DRAIN_GRACE_S = 25.0
 
 
 @asynccontextmanager
@@ -108,9 +103,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # --- Shutdown ---
     # FIRST, before the engine goes: turns in flight still need it for T2
-    # (streaming-e-hilo-de-conversacion D4). What outlives the grace is lost,
-    # declared -- the same thing a SIGTERM did to /query before.
-    await in_flight_turns.drain(_SHUTDOWN_DRAIN_GRACE_S)
+    # (streaming-e-hilo-de-conversacion D4). The grace is a whole turn plus its T2,
+    # derived from the ceiling (RESILIENCE-002); uvicorn's
+    # --timeout-graceful-shutdown and the chart's terminationGracePeriodSeconds are
+    # sized above it. What still outlives it is lost -- logged, and its span ends
+    # with the outcome `shutdown`.
+    await in_flight_turns.drain(shutdown_drain_grace_s(settings.turn_max_duration_s))
     await arq_pool.aclose()
     await engine.dispose()
     await identity_engine.dispose()

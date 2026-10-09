@@ -33,7 +33,26 @@ logger = logging.getLogger("mobeats_kb.api.in_flight")
 #: One frame waiting to be encoded: ``(event name, JSON-able data)``.
 StreamItem = tuple[str, dict[str, Any]]
 
-StreamOutcome = Literal["completed", "error", "disconnected"]
+#: ``shutdown``: the lifespan drain cancelled the turn before T2 -- it is LOST.
+StreamOutcome = Literal["completed", "error", "disconnected", "shutdown"]
+
+#: Seconds a turn may still need AFTER its ceiling (``turn_max_duration_s``): T2
+#: (INSERT + touch + COMMIT) and handing the terminal frame to the client.
+TURN_T2_MARGIN_S = 10.0
+
+
+def shutdown_drain_grace_s(turn_max_duration_s: float) -> float:
+    """How long the lifespan drain waits: a WHOLE turn plus its T2 (RESILIENCE-002).
+
+    A turn that started just before SIGTERM ends, at the latest, at its ceiling
+    plus T2, so this grace never cancels a turn the ceiling still lets finish.
+    Derived, never a second hand-written number: the api pod's budget
+    (``--timeout-graceful-shutdown`` in the Dockerfile and
+    ``terminationGracePeriodSeconds`` in the chart) is sized above it for the
+    longest ceiling the settings accept, and ``tests/unit/test_shutdown_budget.py``
+    pins the relation.
+    """
+    return turn_max_duration_s + TURN_T2_MARGIN_S
 
 _OUTCOME_BY_TERMINAL: dict[str | None, StreamOutcome] = {
     "final": "completed",

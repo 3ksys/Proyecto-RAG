@@ -496,6 +496,19 @@ class QueryTurn:
 
     # ---------------------------------------------------------------- span --
 
+    def abandon(self, error: BaseException) -> None:
+        """The shutdown drain cancelled this turn before T2: it is LOST (RESILIENCE-002).
+
+        The loss is declared, not silent: a WARNING log, and ``rag.pipeline`` ends
+        with the error and, on the stream transport, ``rag.stream.outcome =
+        shutdown`` (``rag.stream.*`` stays stream-only). Only the drain cancels a
+        producer: the request owns neither transport's task.
+        """
+        logger.warning(
+            "shutdown: a %s turn was abandoned before T2 and is not persisted", self.transport
+        )
+        self.finish(error=error, outcome="shutdown")
+
     def finish(
         self,
         *,
@@ -579,7 +592,7 @@ async def produce_stream(
         channel.put("error", problem_body(problem_for(exc, instance=instance)))
     except BaseException as exc:  # cancelled by the shutdown drain: the turn is lost
         channel.put("error", problem_body(problem_for(exc, instance=instance)))
-        turn.finish(error=exc)
+        turn.abandon(exc)
         raise
     else:
         channel.put("final", response.model_dump(mode="json"))

@@ -200,6 +200,35 @@ async def test_lifespan_creates_the_in_flight_registry_and_drains_it_at_shutdown
     assert len(registry) == 0
 
 
+async def test_lifespan_drain_grace_covers_the_configured_turn_ceiling(
+    wired_lifespan: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RESILIENCE-002: the drain waits at least a whole turn (ceiling + T2), derived
+    from ``turn_max_duration_s`` -- a fixed 25 s would cancel a turn that the
+    ceiling still allows to finish."""
+    from mobeats_kb.api.in_flight import InFlightTurns
+    from mobeats_kb.api.settings import get_settings
+
+    graces: list[float] = []
+
+    async def _record(self: InFlightTurns, grace_s: float) -> None:
+        graces.append(grace_s)
+
+    monkeypatch.setattr(InFlightTurns, "drain", _record)
+    lifespan, app, _arq_calls = wired_lifespan(_FakeEngine())
+
+    async with lifespan(app):
+        pass
+
+    ceiling = get_settings().turn_max_duration_s
+    assert len(graces) == 1
+    assert graces[0] > ceiling, f"drain grace {graces[0]} s < the turn ceiling {ceiling} s"
+
+    from mobeats_kb.api.in_flight import shutdown_drain_grace_s
+
+    assert graces == [shutdown_drain_grace_s(ceiling)]
+
+
 def test_in_flight_dependency_fails_loudly_on_an_app_without_the_lifespan() -> None:
     """No silent fallback: a registry nobody drains would lose turns unannounced."""
     from fastapi import FastAPI
