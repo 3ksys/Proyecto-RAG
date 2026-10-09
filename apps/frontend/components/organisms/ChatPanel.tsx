@@ -90,6 +90,7 @@ import {
   ScopeDegradedNotice,
 } from "@/components/molecules/ChatAccessNotices";
 import { chatQueryDraftStore } from "@/stores/chatQueryDraftStore";
+import { chatNavigationIntentStore } from "@/stores/chatNavigationIntentStore";
 import { deriveQueryPhase } from "@/lib/chat/queryPhase";
 import { holdBackPartialCitation } from "@/lib/citations";
 import type {
@@ -485,7 +486,29 @@ function isScopeRevoked(error: Error): boolean {
   );
 }
 
+/**
+ * An abort is the user's own intent ("Nueva consulta", leaving, the sidebar): never a
+ * failure to show (chat-query §nueva-consulta-y-desmontaje-abortan-el-stream-en-vuelo).
+ */
+function isAbortError(error: Error): boolean {
+  return error.name === "AbortError";
+}
+
+/** The stream ended without a terminal event, or went silent past its idle window. */
+function isStreamInterrupted(error: Error): boolean {
+  return (error as Error & { streamInterrupted?: unknown }).streamInterrupted === true;
+}
+
+/**
+ * chat-query §un-corte-del-stream-avisa-y-recarga-sin-navegar: the server keeps going
+ * and persists the turn, so this is NOT "it failed" — the hook already invalidated the
+ * caches that will show it.
+ */
+const STREAM_INTERRUPTED_MESSAGE =
+  "La respuesta se sigue generando y aparecerá en la conversación en unos instantes.";
+
 function resolveErrorMessage(error: Error): string {
+  if (isStreamInterrupted(error)) return STREAM_INTERRUPTED_MESSAGE;
   if (error.name === "ApiError") {
     const apiErr = error as Error & { detail?: string; status?: number };
     return apiErr.detail ?? error.message;
@@ -897,7 +920,7 @@ export function ChatPanel({
       ? latestConversationQuery.isError
       : turnsQuery.isError;
 
-  const { mutate, isPending, error, streaming } = useQueryKnowledge({
+  const { mutate, isPending, error, streaming, abort } = useQueryKnowledge({
     onSuccess(data, variables) {
       // Unmounted: no state to update, nothing to scroll, and no adoption to
       // announce — the page that would act on it is gone too (its own handler
@@ -960,6 +983,33 @@ export function ChatPanel({
       }
     },
   });
+
+  // chat-query §nueva-consulta-y-desmontaje-abortan-el-stream-en-vuelo — the panel
+  // moving to ANOTHER conversation without remounting (`/chat/A` -> `/chat/B`, the same
+  // page file) stops the stream of the one it leaves. The cleanup runs on exactly that:
+  // a change of the `conversationId` PROP (and on unmount, where the hook's own cleanup
+  // aborts too — aborting twice is a no-op). "+ Nueva consulta" needs nothing here: it
+  // starts a new draft and the page remounts this panel (`key={draftId}`).
+  useEffect(() => () => abort(), [conversationId, abort]);
+
+  // ...and the sidebar link to the conversation ALREADY on screen, which changes no
+  // route at all: the click announces the intent (`chatNavigationIntentStore`), and if it
+  // names this conversation the stream in flight is aborted and the pending question
+  // dropped. The turn is not lost — the server persists it, and the hook's abort path
+  // invalidates the caches that will show it.
+  const activeConversationIdRef = useRef(activeConversationId);
+  activeConversationIdRef.current = activeConversationId;
+  useEffect(
+    () =>
+      chatNavigationIntentStore.subscribe((intent, previous) => {
+        if (intent.nonce === previous.nonce) return;
+        if (intent.conversationId === null) return;
+        if (intent.conversationId !== activeConversationIdRef.current) return;
+        abort();
+        setPendingQuestion(null);
+      }),
+    [abort]
+  );
 
   // turn-conflict-shows-generic-toast-and-refetches: a 409 (concurrent-writer race on
   // turn_index, D3) reuses the existing generic toast (no special-cased UI) and MUST
@@ -1229,7 +1279,7 @@ export function ChatPanel({
             is available any more — its own message, not the server detail. */}
         {error && !isPending && isScopeRevoked(error) && <NoAvailableScopeMessage asAlert />}
 
-        {error && !isPending && !is401(error) && !isScopeRevoked(error) && (
+        {error && !isPending && !is401(error) && !isScopeRevoked(error) && !isAbortError(error) && (
           <div
             role="alert"
             className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive"

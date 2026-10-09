@@ -93,10 +93,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiClient, QUERY_TIMEOUT_MS } from "@/lib/api/client";
 import {
+  StreamInterruptedError,
   StreamingDisabledError,
   streamQuery,
   type QueryStreamEvent,
 } from "@/lib/api/queryStream";
+import { conversationTurnsQueryKey } from "@/lib/api/useConversationTurns";
 import { GENERAL_SELECTION, toWire, type QuerySelection } from "@/lib/chat/querySelection";
 import type { QueryRequest, QueryResponse, QuerySource } from "@/types/api";
 
@@ -335,6 +337,20 @@ export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
       // collection, so no narrower key can cover it.
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
       options.onSuccess?.(data, variables);
+    },
+    onError: (error, variables) => {
+      // A cut stream or an abandoned one (chat-query
+      // §un-corte-del-stream-avisa-y-recarga-sin-navegar): the server keeps
+      // generating and persists the turn, so the caches that would show it are
+      // refreshed — never a retry, which would create another turn. Hook-level, so it
+      // also runs after the panel unmounted; it writes cache only, never state.
+      if (!(error instanceof StreamInterruptedError) && error.name !== "AbortError") return;
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      if (variables.conversation_id !== null) {
+        queryClient.invalidateQueries({
+          queryKey: conversationTurnsQueryKey(variables.conversation_id),
+        });
+      }
     },
   });
 

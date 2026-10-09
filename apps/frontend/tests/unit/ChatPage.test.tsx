@@ -126,7 +126,10 @@ vi.mock("@/lib/api/useCollections", () => ({
 // a second instance — `single-query-client-for-app`). This file renders `ChatPage`
 // without a real provider, so `useQueryClient` is stubbed to one spy object whose
 // `prefetchQuery` the tests below drive.
-const queryClientSpies = { prefetchQuery: vi.fn(), setQueryData: vi.fn() };
+// `invalidateQueries`: the REAL `useQueryKnowledge` some tests mount reads this client
+// too, and its settle paths invalidate the conversation caches
+// (streaming-e-hilo-de-conversacion).
+const queryClientSpies = { prefetchQuery: vi.fn(), setQueryData: vi.fn(), invalidateQueries: vi.fn() };
 vi.mock("@tanstack/react-query", async () => {
   const actual = await vi.importActual<typeof import("@tanstack/react-query")>(
     "@tanstack/react-query"
@@ -176,6 +179,8 @@ function mockQueryKnowledge(overrides: Partial<UseQueryKnowledgeReturn> = {}) {
     data: undefined,
     error: null,
     reset: vi.fn(),
+    abort: vi.fn(),
+    streaming: null,
     ...overrides,
   } as UseQueryKnowledgeReturn);
 }
@@ -265,6 +270,8 @@ function mockQueryKnowledgeWithDeferredSubmit(response: QueryResponse) {
       data: undefined,
       error: null,
       reset: vi.fn(),
+      abort: vi.fn(),
+      streaming: null,
     } as unknown as UseQueryKnowledgeReturn;
   });
   return {
@@ -300,6 +307,8 @@ function mockQueryKnowledgeWithAsyncSubmit(response: QueryResponse) {
         data: undefined,
         error: null,
         reset: vi.fn(),
+        abort: vi.fn(),
+        streaming: null,
       } as unknown as UseQueryKnowledgeReturn;
     }
   );
@@ -373,6 +382,8 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
       data: undefined,
       error: null,
       reset: vi.fn(),
+      abort: vi.fn(),
+      streaming: null,
     } as unknown as ReturnType<typeof useAssignConversationToProject>);
   });
 

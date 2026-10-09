@@ -94,6 +94,8 @@ function mockQueryKnowledge(overrides: Partial<UseQueryKnowledgeReturn> = {}) {
     data: undefined,
     error: null,
     reset: vi.fn(),
+    abort: vi.fn(),
+    streaming: null,
     ...overrides,
   } as UseQueryKnowledgeReturn);
 }

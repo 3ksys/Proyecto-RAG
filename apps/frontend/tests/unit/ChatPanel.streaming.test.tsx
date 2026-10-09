@@ -43,6 +43,9 @@ import { useConversationTurns } from "@/lib/api/useConversationTurns";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
 import { useConversations } from "@/lib/api/useConversations";
 import { ChatPanel } from "@/components/organisms/ChatPanel";
+import { ConversationListItem } from "@/components/molecules/ConversationListItem";
+import { chatNavigationIntentStore } from "@/stores/chatNavigationIntentStore";
+import { IntlProvider } from "@/tests/unit/helpers/intl";
 import type { ConversationDetail, QueryResponse } from "@/types/api";
 
 // ---------------------------------------------------------------------------
@@ -143,7 +146,8 @@ function renderPanel(props: Partial<React.ComponentProps<typeof ChatPanel>> = {}
   const utils = render(
     <QueryClientProvider client={queryClient}>
       <ChatPanel collectionId={null} conversationId={null} {...props} />
-    </QueryClientProvider>
+    </QueryClientProvider>,
+    { wrapper: ({ children }) => <IntlProvider locale="es">{children}</IntlProvider> }
   );
   return utils;
 }
@@ -244,5 +248,257 @@ describe("ChatPanel — streamed answer", () => {
       expect(screen.getByRole("alert")).toHaveTextContent("El modelo no está disponible.")
     );
     expect(screen.queryByText("texto parcial")).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5.4 — canonicalization, abort, cut, in-band error
+// ---------------------------------------------------------------------------
+
+const C1_DETAIL: ConversationDetail = {
+  id: "c-1",
+  title: "conversación",
+  updated_at: "2026-10-09T00:00:00Z",
+  access_state: "ok",
+  scope: { kind: "general", entries: [] },
+  turns: [
+    {
+      id: "t-1",
+      hidden: false,
+      turn_index: 0,
+      question: "pregunta anterior",
+      answer: "respuesta anterior",
+      confidence: 0.9,
+      retrieval_agreement: 0.9,
+      sources: [],
+      usage: null,
+      created_at: "2026-10-09T00:00:00Z",
+    },
+  ],
+};
+
+describe("ChatPanel — stream lifecycle", () => {
+  it("test_canonicalization_happens_only_on_the_final_event", async () => {
+    const stream = queueStream();
+    const onConversationAdopted = vi.fn();
+    renderPanel({ onConversationAdopted });
+    await ask("¿qué es un acorde?");
+
+    stream.emit({ event: "meta", data: { ...META, conversation_id: "c-9" } });
+    stream.delta("Un acorde ");
+    stream.delta("es un conjunto");
+    // `meta.conversation_id` names the turn, it does NOT authorize navigating:
+    // `router.replace` would unmount this panel and kill the stream in flight.
+    expect(onConversationAdopted).not.toHaveBeenCalled();
+
+    stream.final(response({ conversation_id: "c-9" }));
+    await waitFor(() => expect(onConversationAdopted).toHaveBeenCalledTimes(1));
+    expect(onConversationAdopted.mock.calls[0][0]).toBe("c-9");
+  });
+
+  it("test_new_query_mid_stream_aborts_and_renders_no_old_tokens", async () => {
+    const stream = queueStream();
+    const onConversationAdopted = vi.fn();
+    // `/chat?new=1` mounts the panel with `key={draftId}`; "+ Nueva consulta" starts a
+    // new draft, so the page REMOUNTS it — even when the URL does not change.
+    const view = (draftId: string) => (
+      <QueryClientProvider client={queryClient}>
+        <ChatPanel
+          key={draftId}
+          collectionId={null}
+          conversationId={null}
+          draftId={draftId}
+          onConversationAdopted={onConversationAdopted}
+        />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(view("draft-1"), {
+      wrapper: ({ children }) => <IntlProvider locale="es">{children}</IntlProvider>,
+    });
+    await ask("primera pregunta");
+    stream.emit({ event: "meta", data: META });
+    stream.delta("Primera parte");
+    expect(screen.getByText("Primera parte")).toBeInTheDocument();
+
+    rerender(view("draft-2"));
+    expect(stream.signal().aborted).toBe(true);
+
+    stream.delta(" segunda parte");
+    stream.final(response({ answer: "el turno del final" }));
+
+    expect(screen.queryByText(/Primera parte/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/segunda parte/)).not.toBeInTheDocument();
+    expect(screen.queryByText("el turno del final")).not.toBeInTheDocument();
+    expect(screen.queryByText("primera pregunta")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(onConversationAdopted).not.toHaveBeenCalled();
+  });
+
+  it("test_unmount_aborts_the_stream_and_drops_late_events", async () => {
+    const consoleError = vi.spyOn(console, "error");
+    mockTurns(C1_DETAIL);
+    const stream = queueStream();
+    const { unmount } = renderPanel({ conversationId: "c-1" });
+    await ask("una repregunta");
+    stream.emit({ event: "meta", data: { ...META, conversation_id: "c-1" } });
+    stream.delta("parcial");
+
+    unmount();
+    expect(stream.signal().aborted).toBe(true);
+    stream.delta(" tardío");
+    stream.final(response({ conversation_id: "c-1" }));
+    await act(async () => {});
+
+    expect(screen.queryByText(/tardío/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it("test_switching_conversation_mid_stream_aborts_it", async () => {
+    mockTurns(C1_DETAIL);
+    const stream = queueStream();
+    const { rerender } = renderPanel({ conversationId: "c-1" });
+    await ask("una repregunta");
+    stream.emit({ event: "meta", data: { ...META, conversation_id: "c-1" } });
+    stream.delta("de la conversación uno");
+
+    // `/chat/c-1` -> `/chat/c-2` is the same page file: the panel re-renders with a
+    // new prop instead of remounting, and the stream of c-1 must stop with it.
+    mockTurns({ ...C1_DETAIL, id: "c-2", turns: [] });
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <ChatPanel collectionId={null} conversationId="c-2" />
+      </QueryClientProvider>
+    );
+    expect(stream.signal().aborted).toBe(true);
+    stream.delta(" y más");
+    expect(screen.queryByText(/de la conversación uno/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("test_sidebar_to_the_conversation_in_flight_aborts_and_resets", async () => {
+    mockTurns(C1_DETAIL);
+    const stream = queueStream();
+    renderPanel({ conversationId: "c-1" });
+    await ask("una repregunta");
+    stream.emit({ event: "meta", data: { ...META, conversation_id: "c-1" } });
+    stream.delta("respuesta en curso");
+
+    // The sidebar link to the conversation already on screen: no route change, so
+    // the intent is the only signal (chat-query
+    // §nueva-consulta-y-desmontaje-abortan-el-stream-en-vuelo).
+    act(() => chatNavigationIntentStore.getState().reopen("c-1"));
+
+    expect(stream.signal().aborted).toBe(true);
+    expect(screen.queryByText(/respuesta en curso/)).not.toBeInTheDocument();
+    expect(screen.queryByText("una repregunta")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /pregunta/i })).not.toBeDisabled();
+  });
+
+  it("test_reopening_another_conversation_does_not_abort_the_stream", async () => {
+    mockTurns(C1_DETAIL);
+    const stream = queueStream();
+    renderPanel({ conversationId: "c-1" });
+    await ask("una repregunta");
+    stream.emit({ event: "meta", data: { ...META, conversation_id: "c-1" } });
+
+    act(() => chatNavigationIntentStore.getState().reopen("c-otra"));
+    expect(stream.signal().aborted).toBe(false);
+  });
+
+  it("test_stream_cut_invalidates_and_warns_without_navigating_or_retrying", async () => {
+    mockTurns(C1_DETAIL);
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const onConversationAdopted = vi.fn();
+    const stream = queueStream();
+    renderPanel({ conversationId: "c-1", onConversationAdopted });
+    await ask("una repregunta");
+    stream.emit({ event: "meta", data: { ...META, conversation_id: "c-1" } });
+    stream.delta("uno ");
+    stream.delta("dos");
+
+    stream.cut();
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(/se sigue generando/i)
+    );
+    expect(screen.queryByText("uno dos")).not.toBeInTheDocument();
+    expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ["conversations"] }));
+    expect(invalidate).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["conversation", "c-1"] })
+    );
+    expect(onConversationAdopted).not.toHaveBeenCalled();
+    expect(streamQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it("test_in_band_409_error_event_shows_toast_and_refetches_turns", async () => {
+    const refetch = vi.fn();
+    vi.mocked(useConversationTurns).mockReturnValue({
+      data: C1_DETAIL,
+      isLoading: false,
+      isError: false,
+      refetch,
+    } as unknown as ReturnType<typeof useConversationTurns>);
+    const stream = queueStream();
+    renderPanel({ conversationId: "c-1" });
+    await ask("una repregunta");
+    stream.emit({ event: "meta", data: { ...META, conversation_id: "c-1" } });
+    stream.delta("parcial");
+
+    stream.error(409, "Otra pestaña respondió primero.");
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent("Otra pestaña respondió primero.")
+    );
+    expect(refetch).toHaveBeenCalled();
+    expect(screen.queryByText("parcial")).not.toBeInTheDocument();
+  });
+
+  it("test_no_query_request_reaches_either_endpoint_when_submit_is_blocked", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    // A selection whose every entry is no longer available: the composer is shut
+    // (`hasNoAvailableEntry`) — the "blocked" submit of this scenario.
+    mockTurns({
+      ...C1_DETAIL,
+      access_state: "blocked",
+      scope: {
+        kind: "selection",
+        entries: [{ area_id: "a-1", area_name: "Tecnología", sensitivities: null, available: false }],
+      },
+    });
+    renderPanel({ conversationId: "c-1" });
+    const user = userEvent.setup();
+    const box = screen.getByRole("textbox", { name: /pregunta/i });
+    expect(box).toBeDisabled();
+    await user.type(box, "algo");
+    await user.keyboard("{Enter}");
+    await user.click(screen.getByRole("button", { name: /enviar/i }));
+
+    expect(streamQuery).not.toHaveBeenCalled();
+    const queryCalls = fetchSpy.mock.calls.filter(([url]) =>
+      /\/query(\/stream)?$/.test(String(url))
+    );
+    expect(queryCalls).toEqual([]);
+  });
+});
+
+describe("ConversationListItem — reopening intent", () => {
+  it("test_clicking_a_sidebar_conversation_announces_the_reopen_intent", async () => {
+    const reopen = vi.spyOn(chatNavigationIntentStore.getState(), "reopen");
+    render(
+      <IntlProvider locale="es">
+        <ConversationListItem
+          id="c-1"
+          title="Conversación en curso"
+          isSelected
+          scopeKind="general"
+          scopeEntries={[]}
+          accessState="ok"
+        />
+      </IntlProvider>
+    );
+    await userEvent.setup().click(screen.getByRole("link", { name: "Conversación en curso" }));
+    expect(reopen).toHaveBeenCalledWith("c-1");
   });
 });

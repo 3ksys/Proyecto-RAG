@@ -114,6 +114,8 @@ function mockHook(overrides: Partial<ReturnType<typeof useQueryKnowledge>>) {
     data: undefined,
     error: null,
     reset: vi.fn(),
+    abort: vi.fn(),
+    streaming: null,
     ...overrides,
   } as ReturnType<typeof useQueryKnowledge>);
 }
@@ -199,6 +201,8 @@ function mockHookWithAsyncSubmit(response: QueryResponse) {
         data: undefined,
         error: null,
         reset: vi.fn(),
+        abort: vi.fn(),
+        streaming: null,
       } as unknown as ReturnType<typeof useQueryKnowledge>;
     }
   );
@@ -260,6 +264,8 @@ function mockHookWithSequentialResponses(responses: QueryResponse[]) {
         data: undefined,
         error: null,
         reset: vi.fn(),
+        abort: vi.fn(),
+        streaming: null,
       } as unknown as ReturnType<typeof useQueryKnowledge>;
     }
   );
@@ -302,6 +308,8 @@ function mockHookWithManuallyResolvedPending() {
       data: undefined,
       error: null,
       reset: vi.fn(),
+      abort: vi.fn(),
+      streaming: null,
     } as unknown as ReturnType<typeof useQueryKnowledge>;
   }
 
@@ -343,6 +351,8 @@ function mockHookWithDeferredSubmit(response: QueryResponse) {
       data: undefined,
       error: null,
       reset: vi.fn(),
+      abort: vi.fn(),
+      streaming: null,
     } as unknown as ReturnType<typeof useQueryKnowledge>;
   });
 
