@@ -160,9 +160,6 @@ class _FakeLLMAdapter(LLMPort):
     ) -> dict[str, Any]:
         return self._tool_return
 
-    async def stream(self, system: str, messages: list[dict[str, str]], **kwargs: Any):
-        yield _GENERATOR_RETURN
-
 
 class _FakeEmbeddingAdapter:
     """Duck-typed EmbeddingPort — returns a fixed 1024-dim zero vector."""

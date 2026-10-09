@@ -505,7 +505,7 @@ class Settings(BaseSettings):
     # as the direct Anthropic path, so it reuses the Claude adapter shape via
     # AsyncAnthropicBedrock. Authentication is the AWS credential chain (IRSA on
     # EKS / instance profile / AWS_PROFILE locally) — NO API key. The pod's IAM
-    # role needs bedrock:InvokeModel (+ ...WithResponseStream for stream()).
+    # role needs bedrock:InvokeModel (+ ...WithResponseStream for stream_with_usage()).
     #   BEDROCK_REGION   : AWS region serving the model (e.g. "us-east-1").
     #   BEDROCK_MODEL_ID : Bedrock model id / inference profile. Override per the
     #                      models enabled in your account ("request model access").

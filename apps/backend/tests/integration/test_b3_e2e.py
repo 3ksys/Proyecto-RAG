@@ -558,9 +558,6 @@ class _FakeLLMAdapterB3(LLMPort):
             return {"is_valid": True, "issues": [], "suggestions": []}
         return self._tool_return
 
-    async def stream(self, system: str, messages: list[dict[str, str]], **kwargs: Any):
-        yield "B3 E2E fake answer."
-
 
 class _FakeEmbeddingAdapterB3:
     """Duck-typed EmbeddingPort — returns a fixed 1024-dim zero vector."""

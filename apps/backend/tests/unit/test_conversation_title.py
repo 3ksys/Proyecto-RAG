@@ -413,10 +413,6 @@ def test_conversation_title_derivation_does_not_invoke_llm_port() -> None:
             calls.append("generate")
             raise AssertionError("derive_title must not call the LLM")
 
-        def stream(self, *args: Any, **kwargs: Any) -> Any:
-            calls.append("stream")
-            raise AssertionError("derive_title must not call the LLM")
-
         async def generate_tool(self, *args: Any, **kwargs: Any) -> Any:
             calls.append("generate_tool")
             raise AssertionError("derive_title must not call the LLM")

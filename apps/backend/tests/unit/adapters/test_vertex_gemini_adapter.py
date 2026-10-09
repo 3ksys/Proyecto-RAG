@@ -149,22 +149,6 @@ async def test_generate_tool_no_function_call_raises_response_error() -> None:
         )
 
 
-@pytest.mark.anyio
-async def test_stream_yields_text_chunks() -> None:
-    a = _adapter()
-
-    async def _agen() -> Any:
-        for t in ["foo", "bar"]:
-            chunk = MagicMock()
-            chunk.text = t
-            yield chunk
-
-    a._client.aio.models.generate_content_stream = AsyncMock(return_value=_agen())
-
-    pieces = [p async for p in a.stream(system="s", messages=[{"role": "user", "content": "q"}])]
-    assert pieces == ["foo", "bar"]
-
-
 @pytest.mark.parametrize(
     ("exc", "expected"),
     [

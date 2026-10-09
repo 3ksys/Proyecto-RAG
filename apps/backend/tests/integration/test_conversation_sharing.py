@@ -841,9 +841,6 @@ class _AnsweringLLM(LLMPort):
     ) -> dict[str, Any]:
         return {"intent": "query", "filters": {}}
 
-    async def stream(self, system: str, messages: list[dict[str, str]], **kwargs: Any) -> Any:
-        yield "An answer for the recipient."
-
 
 class _UnitEmbedding:
     """Duck-typed ``EmbeddingPort``: a fixed unit vector (no chunk is seeded here)."""

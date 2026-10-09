@@ -21,7 +21,6 @@ Features:
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator
 from typing import Any
 
 import anthropic as _anthropic_errors
@@ -104,42 +103,6 @@ class ClaudeAdapter(LLMPort):
                 span.record_exception(exc)
                 span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
                 raise LLMResponseError(str(exc)) from exc
-
-    async def stream(
-        self,
-        system: str,
-        messages: list[dict[str, str]],
-        max_tokens: int = 2048,
-    ) -> AsyncIterator[str]:
-        """Stream a text completion token by token via server-sent events.
-
-        Span llm.generate captura model y latency_ms; tokens NO (el usage de
-        stream llega en message_delta — fuera del hot path MVP, W3).
-        """
-        with trace.get_tracer(_TRACER_NAME).start_as_current_span("llm.generate") as span:
-            span.set_attribute("llm.model", self._model)
-            t0 = time.perf_counter()
-            try:
-                async with self._client.messages.stream(
-                    model=self._model,
-                    # dicts con forma de TextBlockParam / MessageParam del SDK anthropic
-                    system=self._system_with_cache(system),  # type: ignore[arg-type]
-                    messages=messages,  # type: ignore[arg-type]
-                    max_tokens=max_tokens,
-                ) as _stream:
-                    async for text in _stream.text_stream:
-                        yield text
-            except _anthropic_errors.RateLimitError as exc:
-                span.record_exception(exc)
-                raise LLMUnavailableError(str(exc)) from exc
-            except _anthropic_errors.APITimeoutError as exc:
-                span.record_exception(exc)
-                raise LLMUnavailableError(str(exc)) from exc
-            except _anthropic_errors.APIError as exc:
-                span.record_exception(exc)
-                raise LLMResponseError(str(exc)) from exc
-            finally:
-                span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
 
     async def generate_tool(
         self,

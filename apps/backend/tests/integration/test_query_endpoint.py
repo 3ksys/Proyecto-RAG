@@ -238,9 +238,6 @@ class _FakeLLM(LLMPort):
     ) -> dict[str, Any]:
         return {"intent": "query", "filters": {}}
 
-    async def stream(self, system: str, messages: list[dict[str, str]], **kwargs: Any):
-        yield "This is the answer from the fake LLM."
-
 
 class _FakeEmbedding:
     """Duck-typed EmbeddingPort — always returns a fixed 1024-dim zero vector.
@@ -288,10 +285,6 @@ class _AggregateFakeLLM(LLMPort):
         tool_choice: Any = None,
     ) -> dict[str, Any]:
         return {"intent": "aggregate", "filters": {}}
-
-    async def stream(self, system: str, messages: list[dict[str, str]], **kwargs: Any):
-        raise AssertionError("stream() must not be called on the decline path")
-        yield ""  # pragma: no cover — unreachable, satisfies generator typing
 
 
 class _FakeSearch:

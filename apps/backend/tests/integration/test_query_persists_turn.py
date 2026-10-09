@@ -222,9 +222,6 @@ class _FakeLLM(LLMPort):
     ) -> dict[str, Any]:
         return {"intent": "query", "filters": {}}
 
-    async def stream(self, system: str, messages: list[dict[str, str]], **kwargs: Any):
-        yield "A suspended chord replaces the third with a second or a fourth."
-
 
 class _ExplodingLLM(_FakeLLM):
     """Classifies fine and then FAILS TO GENERATE — the hard-failure path.

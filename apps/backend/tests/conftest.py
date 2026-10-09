@@ -718,8 +718,9 @@ def _set_anthropic_api_key_for_tests(monkeypatch: pytest.MonkeyPatch) -> None:
 class _FakeLLM(LLMPort):
     """Configurable LLMPort test double — no anthropic SDK, no network.
 
-    Implements the LLMPort surface that B5 nodes use: generate(), generate_with_usage(),
-    stream() and generate_tool() (the latter is added to the LLMPort ABC in B5.1).
+    Implements the LLMPort surface that B5 nodes use: generate(), generate_with_usage()
+    and generate_tool() (the latter is added to the LLMPort ABC in B5.1).
+    stream_with_usage() is the port's default (generate_with_usage() as one delta).
     Records each call in .calls so graph/node tests can assert call order and arguments.
     The ClaudeAdapter UNIT tests mock the anthropic SDK directly; this fake is for the
     rag/ graph layer (nodes depend on the port surface, not on the concrete adapter).
@@ -779,16 +780,6 @@ class _FakeLLM(LLMPort):
 
         self.calls.append(("generate_with_usage", system, messages))
         return LLMResult(text=self._generate_return)
-
-    async def stream(
-        self,
-        system: str,
-        messages: list[dict[str, str]],
-        max_tokens: int = 2048,
-    ):
-        self.calls.append(("stream", system, messages))
-        for token in self._generate_return.split():
-            yield token
 
     async def generate_tool(
         self,

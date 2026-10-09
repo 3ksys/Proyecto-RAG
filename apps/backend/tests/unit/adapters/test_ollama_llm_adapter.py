@@ -154,19 +154,3 @@ async def test_connect_error_raises_unavailable(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_exception(httpx.ConnectError("connection refused"))
     with pytest.raises(LLMUnavailableError):
         await _adapter().generate(system="s", messages=[{"role": "user", "content": "q"}])
-
-
-@pytest.mark.anyio
-async def test_stream_yields_content_deltas(httpx_mock: HTTPXMock) -> None:
-    ndjson = "\n".join(
-        [
-            json.dumps({"message": {"content": "Hel"}, "done": False}),
-            json.dumps({"message": {"content": "lo"}, "done": False}),
-            json.dumps({"message": {"content": ""}, "done": True}),
-        ]
-    )
-    httpx_mock.add_response(method="POST", url=_CHAT_URL, text=ndjson)
-    pieces = [
-        p async for p in _adapter().stream(system="s", messages=[{"role": "user", "content": "q"}])
-    ]
-    assert "".join(pieces) == "Hello"
