@@ -82,6 +82,7 @@ from functools import lru_cache
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mobeats_kb.api.in_flight import InFlightTurns
 from mobeats_kb.api.settings import Settings, get_settings  # noqa: F401 — re-exported
 from mobeats_kb.infrastructure.adapters.auth.code_exchange_adapter import (
     HttpCodeExchangeAdapter,
@@ -650,6 +651,17 @@ def get_query_tuning() -> QueryTuningPort:
     Tests override this via ``app.dependency_overrides[get_query_tuning]``.
     """
     return EnvQueryTuningProvider.from_settings(get_settings())
+
+
+def get_in_flight_turns(request: Request) -> InFlightTurns:
+    """Return the app's ``InFlightTurns`` registry (streaming-e-hilo-de-conversacion, D4).
+
+    The producer of a turn is a task the request does NOT own; the registry holds
+    the strong reference and is what the lifespan drains on shutdown. Lives on
+    ``app.state`` (set in ``api/main.py``), so one registry per process.
+    """
+    registry: InFlightTurns = request.app.state.in_flight_turns
+    return registry
 
 
 @lru_cache(maxsize=1)

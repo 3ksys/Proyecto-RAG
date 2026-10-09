@@ -842,6 +842,11 @@ def test_set_tenant_guc_called_before_semantic_search(
 
     We patch set_tenant_guc and PgVectorRetrievalAdapter.semantic_search to record
     call order. The GUC must be set BEFORE semantic_search is ever called.
+
+    Body modified for T0/T1/T2 (streaming-e-hilo-de-conversacion D4): the order is
+    taken INSIDE T1 -- the GUC must have been armed on the very connection the
+    retrieval adapter searches on. A GUC armed only in another transaction (T0)
+    dies at its COMMIT and protects nothing here.
     """
     from mobeats_kb.api.dependencies import get_auth_port
     from mobeats_kb.api.main import app
@@ -855,9 +860,12 @@ def test_set_tenant_guc_called_before_semantic_search(
     )
 
     call_order: list[str] = []
+    guc_connections: list[Any] = []
+    search_connections: list[Any] = []
 
     async def spy_set_tenant_guc(conn: Any, claims: Any) -> None:
         call_order.append("set_tenant_guc")
+        guc_connections.append(conn)
         # Still call the real one to set the GUC
         from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import (
             set_tenant_guc as real_guc,
@@ -869,13 +877,14 @@ def test_set_tenant_guc_called_before_semantic_search(
         self: Any, query_vector: Any, project_id: str, top_k: int = 10
     ) -> list:  # type: ignore[return]
         call_order.append("semantic_search")
+        search_connections.append(self._conn)
         return []
 
     client = _make_test_client(auth_adapter=auth_adapter, app_sm=app_sm)
     try:
         with (
             patch(
-                "mobeats_kb.api.routers.query.set_tenant_guc",
+                "mobeats_kb.api.query_turn.set_tenant_guc",
                 side_effect=spy_set_tenant_guc,
             ),
             patch(
@@ -904,6 +913,10 @@ def test_set_tenant_guc_called_before_semantic_search(
     assert guc_idx < search_idx, (
         f"set_tenant_guc (idx={guc_idx}) MUST be called BEFORE semantic_search (idx={search_idx}). "
         f"Call order: {call_order}"
+    )
+    assert search_connections, "semantic_search ran on no connection"
+    assert all(any(c is g for g in guc_connections[:search_idx]) for c in search_connections), (
+        "T1: the GUC MUST be armed on the same connection the retrieval searches on"
     )
 
 

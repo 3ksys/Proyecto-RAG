@@ -1482,6 +1482,10 @@ async def test_set_tenant_guc_called_before_any_conversation_sql(
     matters is that PostgreSQL saw ``set_config`` for ``app.current_user_id``
     before it saw any statement naming a conversation table. A read of
     ``conversations`` with the GUCs unset is a read with no person axis at all.
+
+    Body modified for T0/T1/T2 (streaming-e-hilo-de-conversacion D4): the
+    assertion is PER TRANSACTION. The GUC is LOCAL and dies at each COMMIT, so a
+    GUC armed in T0 says nothing about T2's writes.
     """
     engine = client_factory.engine
     statements: list[str] = []
@@ -1491,6 +1495,10 @@ async def test_set_tenant_guc_called_before_any_conversation_sql(
         con: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
     ) -> None:
         statements.append(statement)
+
+    @sa_event.listens_for(engine.sync_engine, "begin")
+    def _begin(con: Any) -> None:
+        statements.append(_TXN_MARKER)
 
     try:
         owner = f"auth0|guc-order-{uuid.uuid4()}"
@@ -1508,9 +1516,34 @@ async def test_set_tenant_guc_called_before_any_conversation_sql(
         _assert_guc_precedes_conversation_sql(statements)
     finally:
         sa_event.remove(engine.sync_engine, "before_cursor_execute", _spy)
+        sa_event.remove(engine.sync_engine, "begin", _begin)
+
+
+#: Inserted by a ``begin`` listener: splits the captured statements per transaction.
+_TXN_MARKER = "<begin>"
+
+
+def _transactions(statements: list[str]) -> list[list[str]]:
+    groups: list[list[str]] = []
+    for statement in statements:
+        if statement == _TXN_MARKER or not groups:
+            groups.append([])
+        if statement != _TXN_MARKER:
+            groups[-1].append(statement)
+    return groups
 
 
 def _assert_guc_precedes_conversation_sql(statements: list[str]) -> None:
+    """In EVERY transaction that touches a conversation table, the GUC comes first."""
+    touching = [
+        txn for txn in _transactions(statements) if any("conversation" in s.lower() for s in txn)
+    ]
+    assert touching, f"no conversation SQL ran at all: {statements}"
+    for txn in touching:
+        _assert_guc_precedes_conversation_sql_in(txn)
+
+
+def _assert_guc_precedes_conversation_sql_in(statements: list[str]) -> None:
     guc_index = next(
         (i for i, s in enumerate(statements) if "app.current_user_id" in s),
         None,
@@ -1660,6 +1693,10 @@ async def test_updated_at_touch_is_the_last_statement_of_the_query_transaction(
     ) -> None:
         statements.append(statement)
 
+    @sa_event.listens_for(engine.sync_engine, "begin")
+    def _begin(con: Any) -> None:
+        statements.append(_TXN_MARKER)
+
     try:
         second = _post_query(
             client, conversation_id=conversation_id, question="And an added ninth?"
@@ -1667,8 +1704,21 @@ async def test_updated_at_touch_is_the_last_statement_of_the_query_transaction(
         assert second.status_code == 200, second.text
     finally:
         sa_event.remove(engine.sync_engine, "before_cursor_execute", _spy)
+        sa_event.remove(engine.sync_engine, "begin", _begin)
 
-    business = [s for s in statements if _is_business_statement(s)]
+    # Body modified for T0/T1/T2 (streaming-e-hilo-de-conversacion D4): the
+    # recorder is scoped to T2, the WRITE transaction -- the one that INSERTs
+    # the turn. Its last business statement is the touch.
+    t2 = next(
+        (
+            txn
+            for txn in reversed(_transactions(statements))
+            if any("insert into conversation_messages" in s.lower() for s in txn)
+        ),
+        None,
+    )
+    assert t2 is not None, f"no transaction inserted the turn: {statements}"
+    business = [s for s in t2 if _is_business_statement(s)]
     assert business, f"no business statement was captured at all: {statements}"
     last = business[-1]
     assert "update conversations" in last.lower(), (

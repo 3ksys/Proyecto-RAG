@@ -51,6 +51,7 @@ import sqlalchemy as sa
 import sqlalchemy.exc as sa_exc
 
 from mobeats_kb.application.services.rbac import RbacService
+from mobeats_kb.application.use_cases.query_knowledge import Completed
 from mobeats_kb.domain.value_objects.scope import ConversationScope as _PersistedScope
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.conversation_repository_port import (
@@ -72,7 +73,8 @@ _FIND_OWN = "find_own"
 _INSERT_CONVERSATION = "insert_conversation"
 _INSERT_MESSAGE = "insert_message"
 _TOUCH = "touch"
-_GENERATE = "uc.execute"
+_LIST_HISTORY = "list_history"
+_GENERATE = "uc.stream"
 _GUC = "set_tenant_guc"
 _TXN_EXIT_CLEAN = "txn_exit_clean"
 _TXN_EXIT_ERROR = "txn_exit_error"
@@ -149,6 +151,13 @@ class _RecordingRepo:
         self.touched.append(conversation_id)
         return True
 
+    async def list_history(
+        self, conversation_id: str, limit: int, *, readable: tuple[str, ...]
+    ) -> tuple[Any, ...]:
+        # T0 of a follow-up reads the thread (streaming-e-hilo-de-conversacion D5).
+        self.calls.append(_LIST_HISTORY)
+        return ()
+
 
 class _TxnRecorder:
     """Records HOW the ``session.begin()`` block was left, which is the whole point.
@@ -224,14 +233,21 @@ def _uc_result(
 def _make_uc(
     calls: list[str], *, result: dict[str, Any], error: BaseException | None = None
 ) -> Any:
-    async def _execute(**kwargs: Any) -> dict[str, Any]:
+    """A use case whose ``stream()`` runs the pipeline as ONE step (T0/T1/T2, D4).
+
+    The orchestrator consumes ``uc.stream(...)`` -- for ``/query`` too -- and
+    keeps the ``Completed`` state. No ``Sources`` is yielded here, so T1 lasts
+    until the end of the graph, exactly like the validator path.
+    """
+
+    async def _stream(**kwargs: Any) -> Any:
         calls.append(_GENERATE)
         if error is not None:
             raise error
-        return result
+        yield Completed(result)
 
     uc = MagicMock()
-    uc.execute = _execute
+    uc.stream = _stream
     return uc
 
 
@@ -260,6 +276,7 @@ async def _call_handler(
     exercising the same behaviour they always did.
     """
     from mobeats_kb.api.dependencies.rbac import AuthorizedScope
+    from mobeats_kb.api.in_flight import InFlightTurns
     from mobeats_kb.api.routers.query import query_knowledge_base
     from mobeats_kb.domain.value_objects.scope import ConversationScope
     from mobeats_kb.ports.identity_port import AccessProfile
@@ -278,11 +295,11 @@ async def _call_handler(
     )
 
     with (
-        patch("mobeats_kb.api.routers.query.QueryKnowledgeUseCase", return_value=uc),
-        patch("mobeats_kb.api.routers.query.PgVectorRetrievalAdapter"),
-        patch("mobeats_kb.api.routers.query.PostgresSourceFormatReader"),
-        patch("mobeats_kb.api.routers.query.PostgresConversationRepository", return_value=repo),
-        patch("mobeats_kb.api.routers.query.set_tenant_guc", new=_spy_guc),
+        patch("mobeats_kb.api.query_turn.QueryKnowledgeUseCase", return_value=uc),
+        patch("mobeats_kb.api.query_turn.PgVectorRetrievalAdapter"),
+        patch("mobeats_kb.api.query_turn.PostgresSourceFormatReader"),
+        patch("mobeats_kb.api.query_turn.PostgresConversationRepository", return_value=repo),
+        patch("mobeats_kb.api.query_turn.set_tenant_guc", new=_spy_guc),
     ):
         return await query_knowledge_base(
             body=body,
@@ -293,7 +310,18 @@ async def _call_handler(
             fast_llm=MagicMock(),
             embedding=MagicMock(),
             search=MagicMock(),
+            tuning_port=_FixedTuning(),
+            in_flight=InFlightTurns(),
         )
+
+
+class _FixedTuning:
+    """``QueryTuningPort`` stand-in: the defaults, resolved once per request."""
+
+    async def for_org(self, org_id: str) -> Any:
+        from mobeats_kb.ports.query_tuning_port import QueryTuning
+
+        return QueryTuning()
 
 
 # ---------------------------------------------------------------------------
@@ -400,13 +428,14 @@ async def test_returned_ids_come_from_the_database_not_from_the_request() -> Non
 
 @pytest.mark.asyncio
 async def test_new_conversation_writes_after_generation_and_does_not_touch() -> None:
-    """No ``conversation_id`` -> no resolve read, and the writes are LAST.
+    """No ``conversation_id`` -> no T0 at all, and the writes are LAST, in T2.
 
-    Two properties in one order assertion:
-      * ``insert_conversation``/``insert_message`` come AFTER ``uc.execute``,
-        which is what keeps the transaction virtual (no XID, no row lock) for
-        the 5-30 s of generation. Writing the parent early buys zero durability
-        — an abort rolls it back anyway — and costs a long-running WRITER.
+    Since streaming-e-hilo-de-conversacion D4 the turn runs in short
+    transactions: T1 (retrieval + generation) and T2 (writes), each arming the
+    GUC first. Two properties in one order assertion:
+      * ``insert_conversation``/``insert_message`` come AFTER ``uc.stream`` and
+        in their own transaction: no writer transaction is ever open while the
+        model generates, and writing the parent early would buy zero durability.
       * ``touch`` is NOT called: the INSERT already set ``updated_at`` to the
         transaction timestamp, so touching would rewrite an identical value and
         leave a dead tuple behind.
@@ -420,9 +449,11 @@ async def test_new_conversation_writes_after_generation_and_does_not_touch() -> 
     assert calls == [
         _GUC,
         _GENERATE,
+        _TXN_EXIT_CLEAN,  # T1
+        _GUC,
         _INSERT_CONVERSATION,
         _INSERT_MESSAGE,
-        _TXN_EXIT_CLEAN,
+        _TXN_EXIT_CLEAN,  # T2
     ], f"unexpected sequence: {calls}"
     assert _FIND_OWN not in calls, "no conversation_id was sent — nothing to resolve"
     assert _TOUCH not in calls, (
@@ -454,10 +485,15 @@ async def test_existing_conversation_resolves_first_and_touches_last() -> None:
     assert calls == [
         _GUC,
         _FIND_OWN,
+        _LIST_HISTORY,
+        _TXN_EXIT_CLEAN,  # T0: resolve, re-authorize, read the thread
+        _GUC,
         _GENERATE,
+        _TXN_EXIT_CLEAN,  # T1
+        _GUC,
         _INSERT_MESSAGE,
         _TOUCH,
-        _TXN_EXIT_CLEAN,
+        _TXN_EXIT_CLEAN,  # T2: the touch is its LAST statement
     ], f"unexpected sequence: {calls}"
     assert _INSERT_CONVERSATION not in calls, "the conversation already existed"
     # PR3c: `touch` identifies the row by id alone. Asserting the id it was
@@ -594,10 +630,12 @@ async def test_hard_generation_failure_persists_a_null_answer_turn_then_re_raise
     assert calls == [
         _GUC,
         _GENERATE,
+        _TXN_EXIT_ERROR,  # T1 rolls back: it only read
+        _GUC,
         _INSERT_CONVERSATION,
         _INSERT_MESSAGE,
-        _TXN_EXIT_CLEAN,
-    ], f"the failed turn must be written and the block left cleanly; got {calls}"
+        _TXN_EXIT_CLEAN,  # T2 COMMITS the failed turn; the failure is re-raised after
+    ], f"the failed turn must be written and T2 left cleanly; got {calls}"
 
     assert len(repo.inserted_messages) == 1
     persisted = repo.inserted_messages[0]
@@ -1153,13 +1191,13 @@ async def test_the_retrieval_set_is_the_one_the_dependency_authorized() -> None:
     calls: list[str] = []
     seen: dict[str, Any] = {}
 
-    async def _execute(**kwargs: Any) -> dict[str, Any]:
+    async def _stream(**kwargs: Any) -> Any:
         calls.append(_GENERATE)
         seen.update(kwargs)
-        return _uc_result()
+        yield Completed(_uc_result())
 
     uc = MagicMock()
-    uc.execute = _execute
+    uc.stream = _stream
     authorized_set = ("col-1", "col-2", "col-3")
 
     await _call_handler(
@@ -1188,13 +1226,13 @@ async def test_an_authorized_but_empty_set_means_zero_chunks_never_no_filter() -
     calls: list[str] = []
     seen: dict[str, Any] = {}
 
-    async def _execute(**kwargs: Any) -> dict[str, Any]:
+    async def _stream(**kwargs: Any) -> Any:
         calls.append(_GENERATE)
         seen.update(kwargs)
-        return _uc_result(answer=None, confidence=0.0)
+        yield Completed(_uc_result(answer=None, confidence=0.0))
 
     uc = MagicMock()
-    uc.execute = _execute
+    uc.stream = _stream
 
     response = await _call_handler(
         calls=calls, body=_make_body(), uc=uc, repo=_RecordingRepo(calls), collection_ids=()
@@ -1321,13 +1359,13 @@ def _profile_over(area_map: dict[str, tuple[str, ...]], folders: dict[Any, tuple
 
 
 def _capturing_uc(calls: list[str], seen: dict[str, Any], result: dict[str, Any]) -> Any:
-    async def _execute(**kwargs: Any) -> dict[str, Any]:
+    async def _stream(**kwargs: Any) -> Any:
         calls.append(_GENERATE)
         seen.update(kwargs)
-        return result
+        yield Completed(result)
 
     uc = MagicMock()
-    uc.execute = _execute
+    uc.stream = _stream
     return uc
 
 

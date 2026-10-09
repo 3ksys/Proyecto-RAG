@@ -1,0 +1,63 @@
+"""Turns in flight: producer tasks that outlive the HTTP response (design D4).
+
+Spec: query-streaming §una-desconexion-del-cliente-no-pierde-el-turno
+
+WHY A REGISTRY AT ALL
+---------------------
+The producer of a turn (T1 retrieval + generation, T2 writes) runs in its own
+``asyncio`` task, NOT inside the response: Starlette cancels the response's
+iterator when the client disconnects, and a producer that lived inside it would
+roll back T2 and lose a turn the user already paid for. A task created with
+``asyncio.create_task`` is only WEAKLY referenced by the event loop, so a
+fire-and-forget producer can be garbage-collected mid-flight; ``InFlightTurns``
+holds the STRONG reference until the task finishes, and is what the lifespan
+drains on shutdown.
+
+``TurnChannel`` is the producer -> response pipe. It is UNBOUNDED on purpose
+(memory is bounded by the size of one answer), and once the consumer is gone it
+is ``detached``: the producer keeps working and persisting, and stops enqueueing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import Coroutine
+from typing import Any
+
+logger = logging.getLogger("mobeats_kb.api.in_flight")
+
+
+class InFlightTurns:
+    """Strong references to the producer tasks of every turn still running."""
+
+    def __init__(self) -> None:
+        self._tasks: set[asyncio.Task[Any]] = set()
+
+    def __len__(self) -> int:
+        return len(self._tasks)
+
+    def spawn(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
+        """Start ``coro`` as a task the HTTP request does NOT own."""
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def drain(self, grace_s: float) -> None:
+        """Wait up to ``grace_s`` seconds for every turn; cancel what is left.
+
+        A cancelled turn is LOST, and that loss is declared (design D4): the same
+        thing a SIGTERM did to ``/query`` before this change.
+        """
+        pending = set(self._tasks)
+        if not pending:
+            return
+        _, still_running = await asyncio.wait(pending, timeout=grace_s)
+        for task in still_running:
+            logger.warning("shutdown: cancelling a turn still in flight after %.1fs", grace_s)
+            task.cancel()
+        for task in still_running:
+            with contextlib.suppress(BaseException):
+                await task

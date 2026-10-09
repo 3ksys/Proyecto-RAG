@@ -37,8 +37,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from mobeats_kb.api.in_flight import InFlightTurns
 from mobeats_kb.application.services.rbac import RbacService
+from mobeats_kb.application.use_cases.query_knowledge import Completed
 from mobeats_kb.ports.auth_port import Claims
+from mobeats_kb.ports.query_tuning_port import QueryTuning
 
 
 def _make_claims(org_id: str = "org-xyz") -> Claims:
@@ -168,10 +171,27 @@ def _make_conn_mock() -> MagicMock:
     return conn_mock
 
 
+class _FixedTuning:
+    """``QueryTuningPort`` stand-in: the defaults, resolved once per request."""
+
+    async def for_org(self, org_id: str) -> QueryTuning:
+        return QueryTuning()
+
+
+def _completed_stream(result: dict[str, Any]) -> Any:
+    """``uc.stream`` of a pipeline that resolves in one step (T0/T1/T2 consume it)."""
+
+    async def _stream(**kwargs: Any) -> Any:
+        yield Completed(result)
+
+    return _stream
+
+
 def _make_session_mock(result: dict[str, Any]) -> tuple[MagicMock, MagicMock]:
     """Retorna (sessionmaker_mock, uc_mock) para testear el router sin DB."""
     uc_mock = MagicMock()
-    uc_mock.execute = AsyncMock(return_value=result)
+    uc_mock.stream = _completed_stream(result)  # /query (the turn orchestrator)
+    uc_mock.execute = AsyncMock(return_value=result)  # /validate/test-case
 
     conn_mock = _make_conn_mock()
 
@@ -233,11 +253,11 @@ async def test_query_router_emits_rag_pipeline_span_with_scope_and_org(
 
     with (
         patch(
-            "mobeats_kb.api.routers.query.QueryKnowledgeUseCase",
+            "mobeats_kb.api.query_turn.QueryKnowledgeUseCase",
             return_value=uc_mock,
         ),
-        patch("mobeats_kb.api.routers.query.PgVectorRetrievalAdapter"),
-        patch("mobeats_kb.api.routers.query.set_tenant_guc", new=AsyncMock()),
+        patch("mobeats_kb.api.query_turn.PgVectorRetrievalAdapter"),
+        patch("mobeats_kb.api.query_turn.set_tenant_guc", new=AsyncMock()),
     ):
         await query_knowledge_base(
             body=body,
@@ -248,6 +268,8 @@ async def test_query_router_emits_rag_pipeline_span_with_scope_and_org(
             fast_llm=MagicMock(),
             embedding=MagicMock(),
             search=MagicMock(),
+            tuning_port=_FixedTuning(),
+            in_flight=InFlightTurns(),
         )
 
     spans = span_exporter.get_finished_spans()
@@ -334,9 +356,9 @@ async def test_query_router_omits_scope_area_ids_in_general_mode(
         return real_set_attribute(self, key, value)
 
     with (
-        patch("mobeats_kb.api.routers.query.QueryKnowledgeUseCase", return_value=uc_mock),
-        patch("mobeats_kb.api.routers.query.PgVectorRetrievalAdapter"),
-        patch("mobeats_kb.api.routers.query.set_tenant_guc", new=AsyncMock()),
+        patch("mobeats_kb.api.query_turn.QueryKnowledgeUseCase", return_value=uc_mock),
+        patch("mobeats_kb.api.query_turn.PgVectorRetrievalAdapter"),
+        patch("mobeats_kb.api.query_turn.set_tenant_guc", new=AsyncMock()),
         patch.object(SdkSpan, "set_attribute", _recording_set_attribute),
     ):
         response = await query_knowledge_base(
@@ -348,6 +370,8 @@ async def test_query_router_omits_scope_area_ids_in_general_mode(
             fast_llm=MagicMock(),
             embedding=MagicMock(),
             search=MagicMock(),
+            tuning_port=_FixedTuning(),
+            in_flight=InFlightTurns(),
         )
 
     assert response is not None, "el handler MUST retornar, no lanzar, en modo General"
@@ -395,9 +419,9 @@ async def test_query_router_does_not_emit_faithfulness_score(
     body = _make_query_body()
 
     with (
-        patch("mobeats_kb.api.routers.query.QueryKnowledgeUseCase", return_value=uc_mock),
-        patch("mobeats_kb.api.routers.query.PgVectorRetrievalAdapter"),
-        patch("mobeats_kb.api.routers.query.set_tenant_guc", new=AsyncMock()),
+        patch("mobeats_kb.api.query_turn.QueryKnowledgeUseCase", return_value=uc_mock),
+        patch("mobeats_kb.api.query_turn.PgVectorRetrievalAdapter"),
+        patch("mobeats_kb.api.query_turn.set_tenant_guc", new=AsyncMock()),
     ):
         await query_knowledge_base(
             body=body,
@@ -408,6 +432,8 @@ async def test_query_router_does_not_emit_faithfulness_score(
             fast_llm=MagicMock(),
             embedding=MagicMock(),
             search=MagicMock(),
+            tuning_port=_FixedTuning(),
+            in_flight=InFlightTurns(),
         )
 
     spans = span_exporter.get_finished_spans()
@@ -486,9 +512,9 @@ async def test_query_router_works_without_tracer_provider() -> None:
     body = _make_query_body()
 
     with (
-        patch("mobeats_kb.api.routers.query.QueryKnowledgeUseCase", return_value=uc_mock),
-        patch("mobeats_kb.api.routers.query.PgVectorRetrievalAdapter"),
-        patch("mobeats_kb.api.routers.query.set_tenant_guc", new=AsyncMock()),
+        patch("mobeats_kb.api.query_turn.QueryKnowledgeUseCase", return_value=uc_mock),
+        patch("mobeats_kb.api.query_turn.PgVectorRetrievalAdapter"),
+        patch("mobeats_kb.api.query_turn.set_tenant_guc", new=AsyncMock()),
     ):
         response = await query_knowledge_base(
             body=body,
@@ -499,6 +525,8 @@ async def test_query_router_works_without_tracer_provider() -> None:
             fast_llm=MagicMock(),
             embedding=MagicMock(),
             search=MagicMock(),
+            tuning_port=_FixedTuning(),
+            in_flight=InFlightTurns(),
         )
 
     assert response is not None
@@ -546,10 +574,10 @@ async def _invoke_query_router(claims: Claims, body: MagicMock) -> Any:
     sm_mock, uc_mock = _make_session_mock(uc_result)
 
     with (
-        patch("mobeats_kb.api.routers.query.QueryKnowledgeUseCase", return_value=uc_mock),
-        patch("mobeats_kb.api.routers.query.PgVectorRetrievalAdapter"),
-        patch("mobeats_kb.api.routers.query.PostgresSourceFormatReader"),
-        patch("mobeats_kb.api.routers.query.set_tenant_guc", new=AsyncMock()),
+        patch("mobeats_kb.api.query_turn.QueryKnowledgeUseCase", return_value=uc_mock),
+        patch("mobeats_kb.api.query_turn.PgVectorRetrievalAdapter"),
+        patch("mobeats_kb.api.query_turn.PostgresSourceFormatReader"),
+        patch("mobeats_kb.api.query_turn.set_tenant_guc", new=AsyncMock()),
     ):
         from mobeats_kb.api.dependencies.rbac import AuthorizedScope
         from mobeats_kb.domain.value_objects.scope import ConversationScope
@@ -571,6 +599,8 @@ async def _invoke_query_router(claims: Claims, body: MagicMock) -> Any:
             fast_llm=MagicMock(),
             embedding=MagicMock(),
             search=MagicMock(),
+            tuning_port=_FixedTuning(),
+            in_flight=InFlightTurns(),
         )
 
 
@@ -644,6 +674,11 @@ class _FollowUpRepo:
     async def touch(self, conversation_id: str) -> bool:
         return True
 
+    async def list_history(
+        self, conversation_id: str, limit: int, *, readable: tuple[str, ...]
+    ) -> tuple[Any, ...]:
+        return ()
+
 
 def _follow_up_body() -> MagicMock:
     body = _make_query_body()
@@ -659,13 +694,13 @@ async def _run_query(
 
     sm_mock, uc_mock = _make_session_mock(uc_result)
     patches = [
-        patch("mobeats_kb.api.routers.query.QueryKnowledgeUseCase", return_value=uc_mock),
-        patch("mobeats_kb.api.routers.query.PgVectorRetrievalAdapter"),
-        patch("mobeats_kb.api.routers.query.set_tenant_guc", new=AsyncMock()),
+        patch("mobeats_kb.api.query_turn.QueryKnowledgeUseCase", return_value=uc_mock),
+        patch("mobeats_kb.api.query_turn.PgVectorRetrievalAdapter"),
+        patch("mobeats_kb.api.query_turn.set_tenant_guc", new=AsyncMock()),
     ]
     if repo is not None:
         patches.append(
-            patch("mobeats_kb.api.routers.query.PostgresConversationRepository", return_value=repo)
+            patch("mobeats_kb.api.query_turn.PostgresConversationRepository", return_value=repo)
         )
     with contextlib.ExitStack() as stack:
         for p in patches:
@@ -678,6 +713,8 @@ async def _run_query(
             fast_llm=MagicMock(),
             embedding=MagicMock(),
             search=MagicMock(),
+            tuning_port=_FixedTuning(),
+            in_flight=InFlightTurns(),
             rbac=RbacService(),
         )
 

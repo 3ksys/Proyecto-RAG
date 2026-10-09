@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from mobeats_kb import __version__
 from mobeats_kb.api.error_handlers import register_exception_handlers
+from mobeats_kb.api.in_flight import InFlightTurns
 from mobeats_kb.api.logging_config import configure_logging
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.api.telemetry import configure_otel
@@ -112,6 +113,11 @@ app = FastAPI(
     ),
     lifespan=lifespan,
 )
+
+# streaming-e-hilo-de-conversacion D4: the producer tasks of turns in flight. Set
+# at construction (not in the lifespan) so a server started without a lifespan
+# still has it; the lifespan drains it on shutdown.
+app.state.in_flight_turns = InFlightTurns()
 
 # --- CORS (B6, AD-B6-6) -------------------------------------------------------
 # Additive middleware — allows the Next.js frontend origin to make cross-origin
