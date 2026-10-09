@@ -56,7 +56,9 @@ consulta-multi-area-coleccion (design D7) DROPPED ``conversations.area_id`` and
 row per area in ``conversation_scope_entries`` (``position``, ``area_id``,
 ``sensitivities`` — ``NULL`` = the whole area). Three statements joined the
 module for it — ``_LIST_SCOPE_ENTRIES_SQL``, ``_INSERT_SCOPE_ENTRIES_SQL`` and
-``_DELETE_SCOPE_ENTRIES_SQL`` — so the count above is NINETEEN. No statement
+``_DELETE_SCOPE_ENTRIES_SQL`` — so the count above is NINETEEN (TWENTY-ONE
+since streaming-e-hilo-de-conversacion added ``_LIST_HISTORY_SQL`` and
+``_SET_FEEDBACK_SQL``). No statement
 names ``collection_id`` any more; the two sections below are the history of a
 column that no longer exists and are kept because the identity argument they
 make (``id`` alone, the two delete halves equal) still holds.
@@ -226,6 +228,7 @@ from mobeats_kb.ports.conversation_repository_port import (
     ConversationVanishedError,
     DeletedConversationRef,
     InsertedMessageRef,
+    RecordedFeedback,
 )
 
 
@@ -754,6 +757,31 @@ _LIST_HISTORY_SQL = sa.text(
     f"AND {_visible_turn('m')} "
     "ORDER BY m.turn_index DESC "
     "LIMIT :limit"
+)
+
+# THE OWNER'S VOTE (streaming-e-hilo-de-conversacion D6) -- the FIRST runtime
+# UPDATE of ``conversation_messages``, and the app role holds UPDATE on exactly
+# the three columns it writes (migration ``b7c8d9e0f1a2``), so a bug here is a
+# permission error rather than a rewritten answer or provenance.
+#
+# ONE WHERE carries identity (``id`` AND ``conversation_id`` -- ``id`` alone
+# would accept a turn of ANOTHER own conversation), the shared ``_visible_turn``
+# (a turn hidden by D8 accepts no vote and echoes nothing back) and
+# ``answer IS NOT NULL`` (a failed turn is not votable). Zero rows is the single
+# 404 signal for all of them. ``feedback_updated_at`` follows the vote: NULL
+# when it is cleared. Both binds are CAST so asyncpg types the NULL of a
+# cleared vote. There is NO statement on ``conversations``: voting is not
+# activity, and the ``updated_at`` trigger lives on the parent.
+_SET_FEEDBACK_SQL = sa.text(
+    "UPDATE conversation_messages AS m "  # noqa: S608 - only module constants are interpolated
+    "SET feedback_value = CAST(:value AS text), "
+    "feedback_comment = CAST(:comment AS text), "
+    "feedback_updated_at = CASE WHEN CAST(:value AS text) IS NULL THEN NULL ELSE now() END "
+    "WHERE m.id = :message_id "
+    "AND m.conversation_id = :conversation_id "
+    "AND m.answer IS NOT NULL "
+    f"AND {_visible_turn('m')} "
+    "RETURNING m.id::text, m.feedback_value, m.feedback_comment"
 )
 
 # A DATA-MODIFYING CTE, so the rename stays ONE statement and still reports
@@ -1331,6 +1359,36 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             ConversationHistoryTurn(turn_index=int(row[0]), question=row[1], answer=row[2])
             for row in reversed(page)
         )
+
+    async def set_feedback(
+        self,
+        conversation_id: str,
+        message_id: str,
+        *,
+        value: str | None,
+        comment: str | None,
+        readable: tuple[str, ...],
+    ) -> RecordedFeedback | None:
+        """See ``ConversationRepositoryPort.set_feedback``.
+
+        ``None`` when the UPDATE matched no row -- the caller cannot (and must
+        not) tell hidden, foreign, unknown, misplaced and failed apart.
+        """
+        row = (
+            await self._conn.execute(
+                _SET_FEEDBACK_SQL,
+                {
+                    "conversation_id": conversation_id,
+                    "message_id": message_id,
+                    "value": value,
+                    "comment": comment,
+                    "readable": list(readable),
+                },
+            )
+        ).fetchone()
+        if row is None:
+            return None
+        return RecordedFeedback(message_id=str(row[0]), value=row[1], comment=row[2])
 
     async def delete_own(self, conversation_id: str) -> DeletedConversationRef | None:
         """See ``ConversationRepositoryPort.delete_own``.

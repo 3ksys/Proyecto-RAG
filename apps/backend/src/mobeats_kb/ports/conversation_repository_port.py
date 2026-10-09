@@ -229,6 +229,22 @@ class ConversationHistoryTurn:
 
 
 @dataclass(frozen=True)
+class RecordedFeedback:
+    """The vote as PERSISTED by ``set_feedback`` -- read back from ``RETURNING`` (design D6).
+
+    ``value`` is ``"up"``, ``"down"`` or ``None`` (no vote); ``comment`` exists only
+    next to ``"down"`` (a database CHECK holds that too). This is what the
+    feedback endpoint answers with, so the response reflects the row, never
+    the request. ``feedback_updated_at`` is deliberately absent: the date of a
+    vote is not exposed.
+    """
+
+    message_id: str
+    value: str | None
+    comment: str | None
+
+
+@dataclass(frozen=True)
 class ConversationSummary:
     """One row of the activity-ordered list, and of a rename's response.
 
@@ -865,6 +881,37 @@ class ConversationRepositoryPort(abc.ABC):
         ``()``, indistinguishable from an empty thread. ``readable`` is
         keyword-only and without a default, for the same reason as on
         ``get_own_detail``.
+        """
+
+    @abc.abstractmethod
+    async def set_feedback(
+        self,
+        conversation_id: str,
+        message_id: str,
+        *,
+        value: str | None,
+        comment: str | None,
+        readable: tuple[str, ...],
+    ) -> RecordedFeedback | None:
+        """Write (or clear, with ``value=None``) the owner's vote on one turn.
+
+        Runs inside an already-open transaction with the tenant GUCs already
+        set; the caller owns the transaction lifecycle.
+
+        ONE ``UPDATE`` whose WHERE carries the identity (``id`` AND
+        ``conversation_id``), the SAME visibility predicate as the detail read
+        (D8, against ``readable`` = ``authorized.profile.collection_ids``) and
+        ``answer IS NOT NULL``. Ownership is RLS. Zero rows -- hidden, foreign,
+        unknown, of another conversation, or failed -- returns ``None``, and
+        the caller answers ONE indistinguishable 404 for all of them; nothing
+        is written in any of those cases.
+
+        It writes the three feedback columns and nothing else -- the app role
+        holds UPDATE on exactly those (migration ``b7c8d9e0f1a2``) -- and it
+        MUST NOT touch ``conversations``: voting is not activity, so there is
+        no ``touch`` and the sidebar order does not move. ``value``/``comment``
+        arrive already validated (comment only with ``"down"``, 1..1000
+        chars); the database CHECKs hold the same invariant underneath.
         """
 
     @abc.abstractmethod

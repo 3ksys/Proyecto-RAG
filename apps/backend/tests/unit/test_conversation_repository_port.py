@@ -106,6 +106,9 @@ _EXPECTED_METHODS = frozenset(
         # Added by `streaming-e-hilo-de-conversacion` (design D5): the last N
         # VISIBLE answered turns a follow-up may see, oldest first.
         "list_history",
+        # Added by `streaming-e-hilo-de-conversacion` (design D6): the owner's
+        # vote, the FIRST runtime UPDATE of `conversation_messages`.
+        "set_feedback",
     }
 )
 
@@ -130,9 +133,10 @@ def _import_lines(path: pathlib.Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def test_conversation_repository_port_is_abstract_with_eleven_methods() -> None:
-    """Decision 8, plus `delete_own`, `share_as_copy`, `find_own_for_share` and
-    `list_history`: exactly eleven abstract async methods, no more, no fewer.
+def test_conversation_repository_port_is_abstract_with_twelve_methods() -> None:
+    """Decision 8, plus `delete_own`, `share_as_copy`, `find_own_for_share`,
+    `list_history` and `set_feedback`: exactly twelve abstract async methods,
+    no more, no fewer.
 
     Renamed from ``..._with_ten_methods`` (streaming-e-hilo-de-conversacion),
     itself renamed from ``..._with_nine_methods`` (itself renamed from eight, and
@@ -145,7 +149,7 @@ def test_conversation_repository_port_is_abstract_with_eleven_methods() -> None:
     assert set(ConversationRepositoryPort.__abstractmethods__) == _EXPECTED_METHODS, (
         "the port must declare exactly the seven methods of Decision 8, the "
         "hard-delete addition, S3b's share_as_copy, PR3c's find_own_for_share and the "
-        "thread's list_history; got "
+        "thread's list_history and set_feedback; got "
         f"{sorted(ConversationRepositoryPort.__abstractmethods__)}"
     )
     for name in sorted(_EXPECTED_METHODS):
@@ -622,6 +626,8 @@ async def _exercise_every_method(conn: _RecordingConnection) -> None:
     await repo.get_own_detail(_CONVERSATION, 50, None, readable=())
     await repo.rename(_CONVERSATION, "New title", readable=())
     await repo.delete_own(_CONVERSATION)
+    await repo.list_history(_CONVERSATION, 3, readable=())
+    await repo.set_feedback(_CONVERSATION, _MESSAGE, value="down", comment="x", readable=())
 
 
 def _canned_results() -> list[list[tuple[object, ...]]]:
@@ -650,6 +656,8 @@ def _canned_results() -> list[list[tuple[object, ...]]]:
         [],  # delete_own: the scope-entry DELETE RETURNING area_id (General: none)
         # delete_own: parent DELETE RETURNING id::text, scope_kind.
         [(_CONVERSATION, "general")],
+        [(0, "q", "a")],  # list_history: turn_index, question, answer
+        [(_MESSAGE, "down", "x")],  # set_feedback RETURNING id::text, value, comment
     ]
 
 
@@ -667,10 +675,10 @@ async def test_conversation_repository_never_commits_or_rollbacks() -> None:
     assert conn.lifecycle == [], (
         f"the adapter MUST NOT drive the transaction lifecycle; it called: {conn.lifecycle!r}"
     )
-    assert len(conn.statements) == 15, (
-        f"expected 15 statements for the 8 methods (find_own is row + entries, the detail "
-        f"read is header + entries + page, and delete_own is lock_timeout + gate + turns + "
-        f"entries + parent); "
+    assert len(conn.statements) == 17, (
+        f"expected 17 statements for the 10 methods (find_own is row + entries, the detail "
+        f"read is header + entries + page, delete_own is lock_timeout + gate + turns + "
+        f"entries + parent, list_history and set_feedback are one each); "
         f"got {len(conn.statements)}: {conn.statements!r}"
     )
 
@@ -1894,6 +1902,7 @@ def test_detail_history_and_feedback_share_one_visibility_predicate() -> None:
         "detail page": (str(repo._LIST_TURNS_SQL), "conversation_messages"),
         "detail header": (str(repo._GET_CONVERSATION_SQL), "m"),
         "history": (str(repo._LIST_HISTORY_SQL), "m"),
+        "feedback": (str(repo._SET_FEEDBACK_SQL), "m"),
     }
     for name, (sql, alias) in statements.items():
         assert repo._visible_turn(alias) in sql, (
@@ -1945,3 +1954,69 @@ async def test_list_history_returns_the_page_in_ascending_order() -> None:
         "limit": 2,
         "readable": [_PROJECT],
     }
+
+
+def test_set_feedback_sql_carries_identity_visibility_and_non_null_answer() -> None:
+    """spec conversation-persistence §Scenario: el UPDATE de feedback lleva identidad,
+    visibilidad y respuesta no nula en un solo WHERE.
+
+    Frontera de seguridad. ``id`` alone would let a vote land on a turn of
+    ANOTHER conversation of the same owner; without ``_visible_turn`` a turn
+    hidden by D8 would accept a vote (and echo its state back); without
+    ``answer IS NOT NULL`` a failed turn would. All of them MUST sit in the SAME
+    statement's WHERE, so a zero-row result is the single 404 signal. The
+    statement MUST NOT touch ``conversations``: voting is not activity and MUST
+    NOT reorder the sidebar.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _SET_FEEDBACK_SQL,
+        _visible_turn,
+    )
+
+    sql = " ".join(str(_SET_FEEDBACK_SQL).split())
+    assert sql.startswith("UPDATE conversation_messages "), sql
+    where = sql[sql.index(" WHERE ") : sql.index(" RETURNING ")]
+    for term in (
+        "m.id = :message_id",
+        "m.conversation_id = :conversation_id",
+        "m.answer IS NOT NULL",
+        _visible_turn("m"),
+    ):
+        assert term in where, f"the feedback UPDATE's WHERE MUST carry {term!r}; got: {sql}"
+    assert "conversations" not in sql.replace("conversation_messages", ""), (
+        f"the vote MUST NOT touch the parent row (no touch, no updated_at): {sql}"
+    )
+    set_clause = sql[sql.index(" SET ") : sql.index(" WHERE ")]
+    assert set(re.findall(r"(\w+) =", set_clause)) == {
+        "feedback_value",
+        "feedback_comment",
+        "feedback_updated_at",
+    }, f"the vote MUST write the three feedback columns and nothing else: {set_clause}"
+
+
+async def test_set_feedback_reports_the_persisted_state_or_none() -> None:
+    """One row back -> the persisted state; zero rows -> ``None`` (the 404 signal)."""
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[(_MESSAGE, "up", None)], []])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    recorded = await repo.set_feedback(
+        _CONVERSATION, _MESSAGE, value="up", comment=None, readable=(_PROJECT,)
+    )
+    assert recorded is not None
+    assert (recorded.message_id, recorded.value, recorded.comment) == (_MESSAGE, "up", None)
+    assert conn.params[0] == {
+        "conversation_id": _CONVERSATION,
+        "message_id": _MESSAGE,
+        "value": "up",
+        "comment": None,
+        "readable": [_PROJECT],
+    }
+
+    missing = await repo.set_feedback(
+        _CONVERSATION, _MESSAGE, value=None, comment=None, readable=(_PROJECT,)
+    )
+    assert missing is None, "zero rows affected MUST be reported as None, never as a state"
