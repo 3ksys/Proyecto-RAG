@@ -658,9 +658,21 @@ def get_in_flight_turns(request: Request) -> InFlightTurns:
 
     The producer of a turn is a task the request does NOT own; the registry holds
     the strong reference and is what the lifespan drains on shutdown. Lives on
-    ``app.state`` (set in ``api/main.py``), so one registry per process.
+    ``app.state``, created by the lifespan in ``api/main.py``, so one registry per
+    process and it is the one drained on shutdown.
+
+    An app that never ran the lifespan has no registry: that is a wiring error, and
+    it fails loudly here rather than falling back to a registry nothing drains.
     """
-    registry: InFlightTurns = request.app.state.in_flight_turns
+    try:
+        registry: InFlightTurns = request.app.state.in_flight_turns
+    except AttributeError as exc:
+        raise RuntimeError(
+            "app.state.in_flight_turns is missing: the in-flight turn registry is "
+            "created by the application lifespan, and this app was started without "
+            "it. Run the app with its lifespan (or install a registry in the test "
+            "harness) so turns in flight are drained on shutdown."
+        ) from exc
     return registry
 
 

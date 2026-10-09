@@ -96,13 +96,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     arq_pool = await create_arq_pool(settings.redis_url)
     app.state.arq_pool = arq_pool
 
+    # streaming-e-hilo-de-conversacion D4: the producer tasks of turns in flight.
+    # Created HERE, on whatever app runs this lifespan, so the registry requests
+    # register into is exactly the one drained below. A server started without the
+    # lifespan has no registry, and `get_in_flight_turns` refuses loudly instead of
+    # serving turns nobody would ever drain.
+    in_flight_turns = InFlightTurns()
+    app.state.in_flight_turns = in_flight_turns
+
     yield
 
     # --- Shutdown ---
     # FIRST, before the engine goes: turns in flight still need it for T2
     # (streaming-e-hilo-de-conversacion D4). What outlives the grace is lost,
     # declared -- the same thing a SIGTERM did to /query before.
-    await app.state.in_flight_turns.drain(_SHUTDOWN_DRAIN_GRACE_S)
+    await in_flight_turns.drain(_SHUTDOWN_DRAIN_GRACE_S)
     await arq_pool.aclose()
     await engine.dispose()
     await identity_engine.dispose()
@@ -122,11 +130,6 @@ app = FastAPI(
     ),
     lifespan=lifespan,
 )
-
-# streaming-e-hilo-de-conversacion D4: the producer tasks of turns in flight. Set
-# at construction (not in the lifespan) so a server started without a lifespan
-# still has it; the lifespan drains it on shutdown.
-app.state.in_flight_turns = InFlightTurns()
 
 # --- CORS (B6, AD-B6-6) -------------------------------------------------------
 # Additive middleware — allows the Next.js frontend origin to make cross-origin

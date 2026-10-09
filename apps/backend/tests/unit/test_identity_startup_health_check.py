@@ -167,3 +167,47 @@ async def test_identity_failure_message_names_the_role(wired_lifespan: Any) -> N
     with pytest.raises(RuntimeError, match="mobeats_identity"):
         async with lifespan(app):
             pass
+
+
+async def test_lifespan_creates_the_in_flight_registry_and_drains_it_at_shutdown(
+    wired_lifespan: Any,
+) -> None:
+    """streaming-e-hilo-de-conversacion D4: the registry belongs to the lifespan.
+
+    Built on a bare ``FastAPI()`` -- the same path as every test above -- so the
+    registry cannot come from a module-level assignment on ``api.main.app``. A turn
+    spawned while the app is up must still finish when shutdown returns: only the
+    drain waits for it.
+    """
+    import asyncio
+
+    from mobeats_kb.api.in_flight import InFlightTurns
+
+    lifespan, app, _arq_calls = wired_lifespan(_FakeEngine())
+    finished: list[str] = []
+
+    async def _turn() -> None:
+        await asyncio.sleep(0.05)
+        finished.append("t2")
+
+    async with lifespan(app):
+        registry = app.state.in_flight_turns
+        assert isinstance(registry, InFlightTurns), "startup must install the registry"
+        registry.spawn(_turn())
+        assert len(registry) == 1
+
+    assert finished == ["t2"], "shutdown must drain the turn in flight, not drop it"
+    assert len(registry) == 0
+
+
+def test_in_flight_dependency_fails_loudly_on_an_app_without_the_lifespan() -> None:
+    """No silent fallback: a registry nobody drains would lose turns unannounced."""
+    from fastapi import FastAPI
+    from starlette.requests import Request
+
+    from mobeats_kb.api.dependencies import get_in_flight_turns
+
+    request = Request({"type": "http", "app": FastAPI(), "headers": []})
+
+    with pytest.raises(RuntimeError, match="lifespan"):
+        get_in_flight_turns(request)
