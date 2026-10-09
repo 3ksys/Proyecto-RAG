@@ -1840,10 +1840,17 @@ async def _run_query_turn(
     question: str,
     after_insert: Callable[[], Awaitable[None]] | None = None,
 ) -> Any:
-    """Mirrors ``api/routers/query.py``'s PERSISTENCE slice for a
-    PRE-EXISTING conversation: ``find_own`` (no lock) then
-    ``insert_message``, in the SAME transaction — the exact statement pair
-    the design's interleave scenarios are about.
+    """The PERSISTENCE statement pair of a turn on a PRE-EXISTING conversation:
+    ``find_own`` (no lock) then ``insert_message``, here in ONE transaction.
+
+    Production no longer runs them together: ``api/query_turn.py`` reads
+    ``find_own`` in T0 and writes ``insert_message`` in T2, two short
+    transactions with the generation between them. The interleave scenarios
+    still hold, because what they exercise is the INSERT's composite-FK check
+    (its ``FOR KEY SHARE`` lock on the parent) against the delete's gate -- and
+    that check runs at T2's INSERT either way. A delete that commits between T0
+    and T2 is the wider window, covered end to end by
+    ``test_query_stream_conversation_deleted_mid_generation_is_in_band_410``.
 
     ``after_insert``, when given, runs INSIDE the still-open transaction
     right after ``insert_message`` returns — the hook the reverse interleave

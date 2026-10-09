@@ -3,13 +3,14 @@
 Port lives in mobeats_kb.ports so the application layer (rag/ nodes, use cases)
 can depend on it WITHOUT importing anything from infrastructure. The concrete
 implementation (PgVectorRetrievalAdapter) lives in infrastructure/persistence/postgres/
-and is injected by the composition root (api/routers/query.py).
+and is injected by the turn orchestrator (api/query_turn.py), on T1's connection.
 
 Design §3 (B5.3 semantic-retrieval) + D2 (areas-niveles-proyectos-mvp1 PR3):
   - RetrievedChunk: frozen dataclass with cosine similarity score ∈ [0,1]
   - RetrievalPort: ABC with async semantic_search(query_vector, collection_ids, top_k)
   - Decision D-retrieval: ChunkRepositoryPort stays pure-write (ISP)
-  - RLS: caller (router or test fixture) MUST call set_tenant_guc BEFORE semantic_search;
+  - RLS: caller (T1 in api/query_turn.py, or a test fixture) MUST call set_tenant_guc
+    BEFORE semantic_search;
     the adapter MUST NOT call it internally.
 
 Hexagonal rule: this module MUST NOT import sqlalchemy, asyncpg, or any
