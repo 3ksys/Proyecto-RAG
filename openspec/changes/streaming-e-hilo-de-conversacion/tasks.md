@@ -85,13 +85,13 @@ orquestador lo decide; por defecto, secuencial `B1 → B2 → B3a → B3b → B4
 
 ## Fase 3 — B3a: LLM con streaming, generador y use case
 
-- [ ] 3.1 RED: `test_default_stream_with_usage_emits_a_single_delta_then_the_result`, `test_llm_port_and_adapters_retire_stream_and_expose_stream_with_usage`. GREEN: `LLMDelta` + `stream_with_usage` concreto en `ports/llm_port.py`; retirar `stream()` del puerto y de los 4 adaptadores. Grepear `stream(` en `src/`, `tests/` y `openspec/specs/` (requirement que lo nombre normativamente → reportar).
-- [ ] 3.2 RED: `test_claude_stream_with_usage_yields_deltas_then_result_with_usage`, `test_stream_with_usage_maps_a_mid_stream_provider_error`, `test_abandoning_stream_with_usage_closes_the_sdk_stream`. GREEN: nativo en `claude_adapter.py` (`messages.stream` + `get_final_message().usage`).
-- [ ] 3.3 RED: `test_bedrock_stream_with_usage_yields_deltas_then_result_with_usage` (+ mapeo de error y cierre en Bedrock). GREEN: `bedrock_adapter.py`.
-- [ ] 3.4 RED: `test_stream_with_usage_emits_llm_span_with_tokens_and_ttft`, `test_stream_with_usage_span_closes_when_the_consumer_abandons_it`, `test_llm_span_opened_with_start_span_nests_under_rag_generator`. GREEN: span con `start_span` (no current) cerrado en `finally`; consumidor con `contextlib.aclosing`.
-- [ ] 3.5 RED: `test_generator_emits_sources_before_the_first_text_delta`, `test_generator_stream_writer_is_a_no_op_under_ainvoke` (**verifica el riesgo de design**: si NO es no-op, parar y reportar). GREEN: writer custom del generador.
-- [ ] 3.6 RED: `test_use_case_stream_yields_sources_then_deltas_then_completed`, `test_use_case_stream_aggregate_decline_yields_only_completed`, `test_execute_and_stream_yield_the_same_final_state`, `test_astream_and_ainvoke_reach_the_same_final_state`. GREEN: `QueryKnowledgeUseCase.stream()` con `astream(stream_mode=["custom","values"])`; `execute()` como envoltorio.
-- [ ] 3.7 Gates del lote: estáticos + pytest dirigido de adaptadores/generador/use case + `test_lint_imports_forbids_anthropic_outside_llm_adapter` + grep de mocks de `generate_with_usage`/`stream` en `tests/`.
+- [x] 3.1 RED: `test_default_stream_with_usage_emits_a_single_delta_then_the_result`, `test_llm_port_and_adapters_retire_stream_and_expose_stream_with_usage`. GREEN: `LLMDelta` + `stream_with_usage` concreto en `ports/llm_port.py`; retirar `stream()` del puerto y de los 4 adaptadores. Grepear `stream(` en `src/`, `tests/` y `openspec/specs/` (requirement que lo nombre normativamente → reportar).
+- [x] 3.2 RED: `test_claude_stream_with_usage_yields_deltas_then_result_with_usage`, `test_stream_with_usage_maps_a_mid_stream_provider_error`, `test_abandoning_stream_with_usage_closes_the_sdk_stream`. GREEN: nativo en `claude_adapter.py` (`messages.stream` + `get_final_message().usage`).
+- [x] 3.3 RED: `test_bedrock_stream_with_usage_yields_deltas_then_result_with_usage` (+ mapeo de error y cierre en Bedrock). GREEN: `bedrock_adapter.py`.
+- [x] 3.4 RED: `test_stream_with_usage_emits_llm_span_with_tokens_and_ttft`, `test_stream_with_usage_span_closes_when_the_consumer_abandons_it`, `test_llm_span_opened_with_start_span_nests_under_rag_generator`. GREEN: span con `start_span` (no current) cerrado en `finally`; consumidor con `contextlib.aclosing`.
+- [x] 3.5 RED: `test_generator_emits_sources_before_the_first_text_delta`, `test_generator_stream_writer_is_a_no_op_under_ainvoke` (**verifica el riesgo de design**: si NO es no-op, parar y reportar). GREEN: writer custom del generador.
+- [x] 3.6 RED: `test_use_case_stream_yields_sources_then_deltas_then_completed`, `test_use_case_stream_aggregate_decline_yields_only_completed`, `test_execute_and_stream_yield_the_same_final_state`, `test_astream_and_ainvoke_reach_the_same_final_state`. GREEN: `QueryKnowledgeUseCase.stream()` con `astream(stream_mode=["custom","values"])`; `execute()` como envoltorio.
+- [x] 3.7 Gates del lote: estáticos + pytest dirigido de adaptadores/generador/use case + `test_lint_imports_forbids_anthropic_outside_llm_adapter` + grep de mocks de `generate_with_usage`/`stream` en `tests/`.
 
 **Checkpoint del orquestador** antes de B3b.
 
