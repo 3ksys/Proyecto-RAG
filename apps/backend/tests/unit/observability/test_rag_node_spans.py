@@ -129,6 +129,40 @@ async def test_query_analyzer_span_marks_the_rewrite_without_its_text(
 
 
 @pytest.mark.asyncio
+async def test_query_analyzer_ignores_a_rewrite_over_the_limit_and_marks_it(
+    span_exporter: Any,
+) -> None:
+    """The 1000-char limit is enforced IN THE NODE, not only in the tool schema: a
+    provider that does not honour ``maxLength`` must not feed a 1001-char rewrite to
+    both retrieval branches. It is ignored (the question as typed is searched) and
+    the span says so -- with a flag, never the text. 1000 chars exactly is accepted."""
+    from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
+
+    history = [{"question": "historia-q1", "answer": "historia-a1"}]
+    state = {"question": "¿y el segundo?", "retrieval_question": "¿y el segundo?"}
+
+    for rewrite, accepted in (("r" * 1001, False), ("r" * 1000, True)):
+        span_exporter.clear()
+        llm = _make_llm_mock(intent="query")
+        llm.generate_tool = AsyncMock(
+            return_value={"intent": "query", "filters": {}, "standalone_question": rewrite}
+        )
+
+        update = await make_query_analyzer(llm)({**state, "history": history})  # type: ignore[arg-type]
+
+        span = next(s for s in span_exporter.get_finished_spans() if s.name == "rag.query_analyzer")
+        attributes = dict(span.attributes or {})
+        if accepted:
+            assert update.get("retrieval_question") == rewrite
+            assert attributes.get("rag.rewrite.too_long") is False
+        else:
+            assert "retrieval_question" not in update, "an over-limit rewrite MUST be ignored"
+            assert attributes.get("rag.rewrite.too_long") is True
+            assert attributes.get("rag.rewrite.applied") is False
+        assert rewrite not in repr(attributes)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("state_extra", "tool_extra"),
     [

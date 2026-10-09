@@ -57,7 +57,13 @@ _SYSTEM_PROMPT = (
 
 # Follow-ups only (design D5). The rewrite rides in the SAME tool call: no second
 # LLM call, so a follow-up pays the analyzer once, before the retrieval.
-_STANDALONE_QUESTION_PROPERTY: dict[str, Any] = {"type": "string", "maxLength": 1000}
+# ``maxLength`` is a request to the provider, not a guarantee: the node enforces
+# the same limit itself and ignores a longer rewrite.
+_STANDALONE_QUESTION_MAX_CHARS = 1000
+_STANDALONE_QUESTION_PROPERTY: dict[str, Any] = {
+    "type": "string",
+    "maxLength": _STANDALONE_QUESTION_MAX_CHARS,
+}
 
 _FOLLOWUP_SYSTEM_PROMPT = (
     _SYSTEM_PROMPT + "\n\n"
@@ -129,7 +135,10 @@ def make_query_analyzer(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str
             # caller already set retrieval_question = question, so writing nothing
             # keeps the original. `question` itself is never written.
             rewrite = result.get("standalone_question") if history else None
-            if isinstance(rewrite, str) and rewrite.strip():
+            # Over the limit -> ignored, the question as typed is searched: the
+            # schema's maxLength alone does not bind every provider.
+            too_long = isinstance(rewrite, str) and len(rewrite) > _STANDALONE_QUESTION_MAX_CHARS
+            if isinstance(rewrite, str) and rewrite.strip() and not too_long:
                 update["retrieval_question"] = rewrite
             # Sizes and a flag only: never the rewrite, the question or history text.
             # The rewrite has no span of its own (same LLM call); its cost shows as
@@ -137,6 +146,7 @@ def make_query_analyzer(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str
             span.set_attribute(
                 "rag.rewrite.applied", update.get("retrieval_question", question) != question
             )
+            span.set_attribute("rag.rewrite.too_long", too_long)
             span.set_attribute("rag.history.turns", len(history))
             span.set_attribute("rag.history.chars", history_chars(history))
             return update
