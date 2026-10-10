@@ -21,8 +21,10 @@
  *       N fuentes ›" pill opens the SAME drawer, scoped to that message's own sources, and
  *       a citation chip `[n]` opens it on group `n` (fragmentos-en-panel-de-fuentes,
  *       la-cita-inline-abre-el-panel-en-su-grupo)
- *     - owns feedback (`feedback: Record<number, "up" | "down">`), passed to each
- *       message via `MessageBubble`'s `actions` prop as `AnswerFeedbackControls`
+ *     - wires feedback to each message via `MessageBubble`'s `actions` prop as
+ *       `AnswerFeedbackControls`. The vote is PERSISTED, not component state
+ *       (streaming-e-hilo-de-conversacion): `useAnswerFeedback` PUTs it and derives what
+ *       the thumbs show from the turn's own `feedback` plus the in-flight PUT
  *     - user question bubble uses `bg-accent`/`text-accent-foreground` (Decisión 7),
  *       not `bg-nav` — extracted into `UserQuestionBubble` so both render sites (the
  *       history bubble and the "Procesando" row's pending-question echo) share one
@@ -682,8 +684,8 @@ export function ChatPanel({
     };
   }, []);
 
-  // Fase 7 (WU-7b) — one drawer for every message (design.md Decisión 4), and feedback
-  // with the same lifetime as history (design.md Decisión 7).
+  // Fase 7 (WU-7b) — one drawer for every message (design.md Decisión 4). The vote is
+  // not state of this component: it lives on the server turn (`useAnswerFeedback`).
   // figma-conversation-domain, slice b: keyed by the STRING turn id (server-assigned),
   // not the old `Date.now()` number.
   // `group` is set when a citation chip opened the drawer (the drawer focuses it);
@@ -1380,8 +1382,9 @@ export function ChatPanel({
           this ONE leaf clears its own uncontrolled input state exactly when the
           prop changes, discarding an unsent draft on "Nueva consulta" (same
           behavior as Claude Code). Scoped to this leaf, not a `key` on the whole
-          `ChatPanel`: the rest of this component's state (history, the sources
-          drawer, feedback) must NOT be thrown away by every intent change, and
+          `ChatPanel`: the rest of this component's state (history and the sources
+          drawer; votes are persisted per turn, not held here) must NOT be thrown
+          away by every intent change, and
           `activeConversationId` changing internally from a mutation response must
           NOT remount this either — only the PROP identity does. */}
       <div className="flex shrink-0 flex-col gap-2">

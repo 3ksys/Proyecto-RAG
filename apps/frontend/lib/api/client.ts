@@ -41,17 +41,26 @@ export const DEFAULT_TIMEOUT_MS = 10_000;
  *
  * RESIL-004 (review correction) — recorded tradeoff, not a bug: this is a
  * PRODUCT-visible SLA bound, deliberately tighter than the server's own
- * worst-case per-request ceiling for this same endpoint. Depending on
- * `LLM_PROVIDER` the server will keep working well past 30s — the Ollama
- * chat adapter's own timeout is 300s (`settings.ollama_chat_timeout_seconds`,
- * 10x this tier) and the Vertex Gemini adapter's is 120s
- * (`vertex_gemini_adapter.py`, 4x this tier) — so a legitimately slow but
- * eventually-successful self-hosted or Gemini generation CAN be aborted
- * client-side before the server would have given up. Raising this constant
- * to match the server's ceiling was considered and rejected: it would
- * silently widen the P95-driven SLA this number was derived against, for a
- * worst case most requests never hit. Move this number only with a new,
- * equally explicit derivation — never silently to "match the server".
+ * ceiling for a query turn. That ceiling is the turn ceiling tunable
+ * `turn_max_duration_s` (`QueryTuning`, default 120 s, valid range 30-300 s;
+ * renamed from `stream_max_duration_s` by streaming-e-hilo-de-conversacion),
+ * and it bounds BOTH transports, `/query` and `/query/stream`. So a
+ * legitimately slow but eventually-successful generation CAN outlast this
+ * client bound.
+ *
+ * What the client bound does NOT do any more: stop the turn. Since
+ * streaming-e-hilo-de-conversacion the server runs the turn to completion and
+ * persists it whether or not the client is still waiting, so an elapsed bound
+ * here means "the answer is still being generated", not a failure:
+ * `useQueryKnowledge` refreshes the conversation caches and never retries (a
+ * retry would create a second turn) — chat-query
+ * §un-corte-del-stream-avisa-y-recarga-sin-navegar.
+ *
+ * Raising this constant to match the server's ceiling was considered and
+ * rejected: it would silently widen the P95-driven SLA this number was
+ * derived against, for a worst case most requests never hit. Move this number
+ * only with a new, equally explicit derivation — never silently to "match the
+ * server".
  */
 export const QUERY_TIMEOUT_MS = 30_000;
 /** Delete fans out to Postgres + OpenSearch + S3; leaves room for one slow dependency. */
