@@ -245,7 +245,7 @@ reintento del cliente es un turno nuevo.
 
 - **GIVEN** el `CMD` del Dockerfile del api, el deployment del chart y el tope de `turn_max_duration_s`
 - **WHEN** se leen como texto
-- **THEN** uvicorn lleva `--timeout-graceful-shutdown` G; con D = drain del tope (≥ tope + margen de T2) y K = `terminationGracePeriodSeconds`, vale `K > G + D` y `G > D`
+- **THEN** uvicorn lleva `--timeout-graceful-shutdown` G; con D = drain del tope (≥ tope + margen de T2) y K = `terminationGracePeriodSeconds`, vale `K > G + D` y `G > D`, sin relleno (`G − D ≤ 5`, `K − (G + D) ≤ 15`) y con `K ≤ 300`: con el tope de 120 s, D = 130, G = 135 y K = 280
 - **AND** el lifespan drena con la gracia derivada del techo configurado, mayor que el techo
 - _Verificación pytest (unit, mutación de G, de K y del drain fijo):_ `test_the_api_shutdown_budget_is_ordered_and_covers_the_longest_turn`, `test_lifespan_drain_grace_covers_the_configured_turn_ceiling`
 

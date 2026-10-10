@@ -25,7 +25,7 @@ _IN_RANGE_EDGES = {
     "history_turns": (0, 10),
     "history_answer_max_chars": (200, 8000),
     "heartbeat_interval_s": (5.0, 20.0),
-    "turn_max_duration_s": (30.0, 300.0),
+    "turn_max_duration_s": (30.0, 120.0),
 }
 
 _OUT_OF_RANGE = (
@@ -36,7 +36,7 @@ _OUT_OF_RANGE = (
     ("heartbeat_interval_s", 30.0),
     ("heartbeat_interval_s", 4.9),
     ("turn_max_duration_s", 29.0),
-    ("turn_max_duration_s", 301.0),
+    ("turn_max_duration_s", 121.0),
 )
 
 
@@ -139,3 +139,15 @@ def test_the_turn_ceiling_has_a_transport_neutral_name() -> None:
         app_config = yaml.safe_load((chart / profile).read_text(encoding="utf-8"))["appConfig"]
         assert app_config.get("turnMaxDurationS") == 120, profile
         assert "streamMaxDurationS" not in app_config, profile
+
+
+def test_settings_cap_the_turn_ceiling_at_120_seconds() -> None:
+    """User decision (2026-10-09): the turn ceiling's maximum is its default, 120 s.
+    The top of the range sizes the pod's shutdown budget, so 121 MUST stop the pod."""
+    from pydantic import ValidationError
+
+    from mobeats_kb.api.settings import Settings
+
+    assert Settings(turn_max_duration_s=120.0).turn_max_duration_s == 120.0
+    with pytest.raises(ValidationError, match="turn_max_duration_s"):
+        Settings(turn_max_duration_s=121.0)

@@ -75,3 +75,9 @@ def test_the_api_shutdown_budget_is_ordered_and_covers_the_longest_turn() -> Non
         f"terminationGracePeriodSeconds={grace} MUST exceed uvicorn's wait ({graceful}) "
         f"plus the lifespan drain ({drain}), or the SIGKILL lands mid-drain"
     )
+    # Sized, not padded: G is the drain plus a 5 s send margin, K is G + D plus a 15 s
+    # exit margin, and the worst-case wait of a pod stays under 300 s (user decision:
+    # the ceiling's maximum is 120 s, so the budget is ~280 s, not ~640 s).
+    assert graceful - drain <= 5, f"uvicorn waits {graceful - drain} s more than the drain"
+    assert grace - (graceful + drain) <= 15, f"{grace} s grace is padded past G + D"
+    assert grace <= 300, f"worst-case pod termination wait {grace} s"

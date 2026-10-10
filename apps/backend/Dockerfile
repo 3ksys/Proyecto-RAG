@@ -112,8 +112,8 @@ EXPOSE 8000
 
 # --timeout-graceful-shutdown (RESILIENCE-002): without it uvicorn waits for open
 # connections with NO limit before the lifespan shutdown, so the drain of turns in
-# flight never ran before Kubernetes' SIGKILL. 315 s > the longest turn the settings
-# accept (TURN_MAX_DURATION_S <= 300) + its T2 margin (10): an open stream ends by
-# then. The chart's terminationGracePeriodSeconds is sized above this PLUS the
+# flight never ran before Kubernetes' SIGKILL. 135 s = the longest turn the settings
+# accept (TURN_MAX_DURATION_S <= 120) + its T2 margin (10) + 5 s to send the
+# terminal: an open stream ends by then. The chart's terminationGracePeriodSeconds is sized above this PLUS the
 # drain; tests/unit/test_shutdown_budget.py pins the relation.
-CMD ["uvicorn", "mobeats_kb.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "315"]
+CMD ["uvicorn", "mobeats_kb.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "135"]

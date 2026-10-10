@@ -34,8 +34,9 @@ from dataclasses import dataclass, fields
 
 #: The accepted range of ``turn_max_duration_s``. Its TOP sizes the api pod's
 #: shutdown budget (Dockerfile + chart, ``tests/unit/test_shutdown_budget.py``):
-#: raising it means re-sizing that budget.
-TURN_MAX_DURATION_RANGE_S: tuple[float, float] = (30.0, 300.0)
+#: raising it means re-sizing that budget. The top equals the default (120 s) by
+#: user decision: a longer turn is not worth a ~640 s pod termination wait.
+TURN_MAX_DURATION_RANGE_S: tuple[float, float] = (30.0, 120.0)
 
 #: ``(minimum, maximum)``, both inclusive, per bounded field (design D7).
 _BOUNDS: dict[str, tuple[float, float]] = {

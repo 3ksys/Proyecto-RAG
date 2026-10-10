@@ -552,7 +552,7 @@ nueva (sin `conversation_id`) MUST NOT leer historial.
 
 `history_turns` (0..10, default 3), `history_answer_max_chars` (200..8000, default 2000),
 `streaming_enabled` (default `true`), `heartbeat_interval_s` (5..20, default 15) y
-`turn_max_duration_s` (30..300, default 120) MUST obtenerse de un único puerto asíncrono indexado
+`turn_max_duration_s` (30..120, default 120; el máximo es el default por decisión del usuario, porque dimensiona el presupuesto de apagado) MUST obtenerse de un único puerto asíncrono indexado
 por organización (`QueryTuningPort.for_org(org_id)`), resolverse **una vez por request** en el
 handler y pasarse como valor. `turn_max_duration_s` es el techo del turno en los **dos** transportes
 (`/query` y `/query/stream`): el nombre es neutro porque el techo no es del streaming
@@ -564,10 +564,10 @@ La implementación inicial MAY leer variables de entorno.
 
 #### Scenario: un valor fuera de rango falla al construir
 
-- **GIVEN** `history_turns = 11` o `heartbeat_interval_s = 30`
+- **GIVEN** `history_turns = 11`, `heartbeat_interval_s = 30` o `turn_max_duration_s = 121`
 - **WHEN** se construye la configuración del turno
 - **THEN** lanza un error de validación
-- _Verificación pytest (unit):_ `test_query_tuning_rejects_out_of_range_values` — **a crear**
+- _Verificación pytest (unit):_ `test_query_tuning_rejects_out_of_range_values` — **a crear**; en el arranque, `test_settings_cap_the_turn_ceiling_at_120_seconds` (121 rechaza, 120 acepta)
 
 #### Scenario: el techo del turno tiene un nombre neutro de transporte
 

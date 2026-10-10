@@ -25,8 +25,10 @@
      `ConversationHistoryTurn` (la suite de unit la encontró roja después de `d9a82f5f`).
   2. `30eb7c1d` — `stream_max_duration_s` → `turn_max_duration_s` en puerto, settings y chart; test del
      techo en `/query` JSON (RELIABILITY-003).
-  3. `7f6cf1ba` + `b4107b1b` (formato) — presupuesto de apagado: `--timeout-graceful-shutdown 315`,
-     `terminationGracePeriodSeconds: 640`, drain = techo + 10 s; turno abandonado logueado y con
+  3. `7f6cf1ba` + `b4107b1b` (formato) + el commit del techo a 120 s — presupuesto de apagado:
+     primero `--timeout-graceful-shutdown 315` y `terminationGracePeriodSeconds: 640` contra un techo
+     máximo de 300 s; por decisión del usuario el máximo pasó a 120 s (el default) y quedó G = 135,
+     K = 280, drain = techo + 10 s ≤ 130; turno abandonado logueado y con
      `rag.stream.outcome = shutdown` (RESILIENCE-002).
   4. `0b5f8d90` — el analizador aplica el límite de 1000 caracteres de la reescritura (remanente de B2).
   5. `eda31c7a` — la guarda del 410 escanea `query_turn.py` (READABILITY-001).
@@ -50,7 +52,7 @@
 |---|---|---|---|
 | RISK-001 | CRITICAL | La `source_collection_ids` de una repregunta sale sólo de los chunks del turno (`turn_provenance(chunks, ...)`), pero el prompt lleva respuestas previas de otras colecciones: una repregunta puede reexponer contenido de X guardado como `{Y}` o `()`, y saltea D8 al revocar X y en `share_as_copy` | corroborated (lectura del orquestador) → fixed (`d9a82f5f`, `88b4e394`: unión con la procedencia de cada turno del historial que llegó al prompt; `list_history` la proyecta; sin citas y con historial se guarda la del historial. RED por aserción: unit `() == (P,)` y `(C,) == (C, P)`; integración `[Y] == [X, Y]`. GREEN: 4 unit nuevos + e2e `test_a_follow_up_inherits_the_provenance_of_its_history_end_to_end` — revocación oculta la repregunta, `list_history` con `{Y}` no la devuelve, la copia del receptor sin X la muestra oculta) |
 | RESILIENCE-001 | CRITICAL | (frontend) Una caída de red a mitad del cuerpo hace RECHAZAR `reader.read()` (TypeError), que no se convertía en `StreamInterruptedError`: `onError` salía temprano, no se recargaba nada, la UI decía "Error de conexión. Intentá de nuevo." y reintentar duplicaba el turno | corroborated (lectura del orquestador) → fixed (`49a0761a`: rechazo no-abort → `StreamInterruptedError("network")` con `cause`; contrato del corte en la UI. RED por aserción con un `ReadableStream` real cuyo `read()` rechaza: el lector rechazaba con `TypeError` y el panel mostraba "Error de conexión. Intentá de nuevo." contra el lector de HEAD. Mutante "sin chequeo de abort en el catch": muerto, rc=1) |
-| RESILIENCE-002 | WARNING (`info`) | uvicorn espera sin límite las conexiones abiertas antes del `drain(25.0)` del lifespan; la gracia por defecto de k8s es 30 s: un stream largo recibe SIGKILL y el turno se pierde sin log ni span | fixed (`7f6cf1ba`, `b4107b1b`: G = 315 s, K = 640 s, D = techo + 10 s, dimensionados contra el tope 300 del techo; `abandon()` loguea WARNING y cierra `rag.pipeline` con `outcome=shutdown`. RED por aserción en los 4 tests nuevos; 6 mutantes muertos, rc=1: G 315→300, K 640→620, drain fijo 25, `.warning`→`.debug`, `finish` en vez de `abandon` en stream y en JSON) |
+| RESILIENCE-002 | WARNING (`info`) | uvicorn espera sin límite las conexiones abiertas antes del `drain(25.0)` del lifespan; la gracia por defecto de k8s es 30 s: un stream largo recibe SIGKILL y el turno se pierde sin log ni span | fixed (`7f6cf1ba`, `b4107b1b`, más el commit del techo a 120 s: primero G = 315 s y K = 640 s contra el tope 300; por decisión del usuario el tope bajó a 120 s y quedó **G = 135 s, D = techo + 10 s ≤ 130 s, K = 280 s** (K = G + D + 15). RED de ese ajuste: `assert 640 <= 300` en el test de presupuesto y `DID NOT RAISE` con 121 s en `test_settings_cap_the_turn_ceiling_at_120_seconds`; `abandon()` loguea WARNING y cierra `rag.pipeline` con `outcome=shutdown`. RED por aserción en los 4 tests nuevos; 6 mutantes muertos, rc=1: G 315→300, K 640→620, drain fijo 25, `.warning`→`.debug`, `finish` en vez de `abandon` en stream y en JSON) |
 | RELIABILITY-001 | WARNING (`info`) | (frontend) Tras un voto, el refetch reconstruye la transcripción desde el servidor y el `scopeNotice` (sólo cliente) del turno recién recibido desaparece | fixed (`9ea8b0a6`: un turno ya presente conserva sus campos sólo-cliente, por id. RED por aserción: sin `scope-notice` después del refetch. Mutante "aviso copiado a todos los turnos": muerto, rc=1) |
 | RELIABILITY-002 | WARNING (`info`) | (frontend) Un corte en una PRIMERA pregunta descartaba `meta.conversation_id`: la siguiente pregunta abría otra conversación y partía el hilo | fixed (`49a0761a`: el corte lleva el `conversationId` de `meta`; el panel lo adopta y la página canonicaliza; antes de `meta` no navega. RED por aserción: `onConversationAdopted` 0 llamadas, `router.replace` sin llamar. Mutantes "panel no adopta" y "invalidación sin la conversación de meta": muertos, rc=1) |
 | RELIABILITY-003 | WARNING (`info`) | `/query` JSON heredó el techo de 120 s vía `stream_max_duration_s`, sin declararlo | fixed (`30eb7c1d`: decisión del orquestador — el techo se conserva en los dos transportes, renombrado `turn_max_duration_s` en `QueryTuning`, `Settings`, ConfigMap y perfiles; declarado en `query-answering`. RED: `test_the_turn_ceiling_has_a_transport_neutral_name` por aserción y `test_json_query_past_the_turn_ceiling_is_503_and_persists_a_failed_turn` por `pytest.fail` — `/query` no quedaba acotado por el techo nombrado) |
@@ -77,9 +79,10 @@
 - **`test_ragstate_history_is_a_list_of_question_answer_turns`** fijaba la forma `{question, answer}`
   "y nada más", con el argumento de que una procedencia podría filtrarse a un prompt. Se cambia a tres
   claves requeridas y el riesgo se cubre con `test_no_prompt_builder_carries_the_history_provenance`.
-- **El presupuesto de apagado se dimensiona contra el TOPE del techo (300 s), no contra el default
-  (120 s)**: así ningún valor válido de `turn_max_duration_s` rompe la relación sin que nada lo diga.
-  Costo declarado: `terminationGracePeriodSeconds` de 640 s es la espera máxima de un pod con turnos
+- **El presupuesto de apagado se dimensiona contra el TOPE del techo, no contra el default**: así
+  ningún valor válido de `turn_max_duration_s` rompe la relación sin que nada lo diga. Con el tope en
+  300 s eso daba 640 s de gracia; **decisión del usuario**: el tope baja a 120 s (igual al default) y
+  la gracia a 280 s (G = 135, D ≤ 130). Costo declarado: `terminationGracePeriodSeconds` de 280 s es la espera máxima de un pod con turnos
   colgados; un pod sin turnos en vuelo sale enseguida.
 - **Parte 2: `la-canonicalizacion-ocurre-solo-con-el-evento-final` prohibía adoptar `meta.conversation_id`
   sin acotar al stream vivo**, lo que contradecía la adopción tras un corte (RELIABILITY-002). El delta

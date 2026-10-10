@@ -1016,7 +1016,7 @@ class Settings(BaseSettings):
     #   STREAMING_ENABLED        false -> POST /query/stream answers 503 and the
     #                            client falls back to POST /query (rollback level 1)
     #   HEARTBEAT_INTERVAL_S     5..20, SSE ": ping" after this much silence (ALB idle 60 s)
-    #   TURN_MAX_DURATION_S      30..300, hard ceiling of a turn on BOTH transports
+    #   TURN_MAX_DURATION_S      30..120, hard ceiling of a turn on BOTH transports
     #                            (/query and /query/stream; past it: failed turn, 503)
     history_turns: int = 3
     history_answer_max_chars: int = 2000

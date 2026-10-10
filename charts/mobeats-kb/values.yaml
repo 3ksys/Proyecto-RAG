@@ -392,7 +392,7 @@ appConfig:
   # borrar una clave hace que el pod muera al arrancar. Rangos (Settings los
   # rechaza fuera de rango, con la regla de QueryTuning):
   #   historyTurns 0..10 (0 = sin hilo ni reescritura) · historyAnswerMaxChars
-  #   200..8000 · heartbeatIntervalS 5..20 (ALB idle 60 s) · turnMaxDurationS 30..300
+  #   200..8000 · heartbeatIntervalS 5..20 (ALB idle 60 s) · turnMaxDurationS 30..120
   #   (techo del turno en /query Y /query/stream: pasado, turno fallido y 503).
   # `streamingEnabled: false` es el rollback nivel 1: /query/stream responde 503 y
   # el cliente cae a /query. Cambiar cualquiera = env + restart del pod.
