@@ -34,7 +34,13 @@
      (READABILITY-002).
   7. (commit de docs de esta parte) — deltas de `conversation-persistence`, `query-answering`,
      `query-streaming`, `rag-graph` y `custom-spans-llm-rag`; `tasks.md` §2b; este ledger.
-- **Parte 2 (frontend): pendiente.** RESILIENCE-001, RELIABILITY-001/002 y READABILITY-003/004.
+- **Parte 2 (frontend)**, tres unidades de trabajo, cada una con su límite de rollback:
+  1. `49a0761a` — el corte de red a mitad del cuerpo es un corte; el timeout JSON también; una
+     primera pregunta cortada después de `meta` adopta su conversación (RESILIENCE-001,
+     RELIABILITY-002, READABILITY-004 en su parte de comportamiento).
+  2. `9ea8b0a6` — el aviso de alcance sobrevive al refetch tras un voto (RELIABILITY-001).
+  3. `8c6152db` — comentarios rancios de `ChatPanel` y `client.ts` (READABILITY-003, READABILITY-004).
+  4. (commit de docs de esta parte) — delta `chat-query`, `tasks.md` §2b.8, este ledger.
 - Validador acotado del fix-delta: **PENDIENTE** (corre una vez, después de la parte 2).
 - Estado de la transacción: **abierta** (espejo no autoritativo; ver la advertencia de arriba).
 
@@ -43,16 +49,16 @@
 | id | severidad | claim | estado |
 |---|---|---|---|
 | RISK-001 | CRITICAL | La `source_collection_ids` de una repregunta sale sólo de los chunks del turno (`turn_provenance(chunks, ...)`), pero el prompt lleva respuestas previas de otras colecciones: una repregunta puede reexponer contenido de X guardado como `{Y}` o `()`, y saltea D8 al revocar X y en `share_as_copy` | corroborated (lectura del orquestador) → fixed (`d9a82f5f`, `88b4e394`: unión con la procedencia de cada turno del historial que llegó al prompt; `list_history` la proyecta; sin citas y con historial se guarda la del historial. RED por aserción: unit `() == (P,)` y `(C,) == (C, P)`; integración `[Y] == [X, Y]`. GREEN: 4 unit nuevos + e2e `test_a_follow_up_inherits_the_provenance_of_its_history_end_to_end` — revocación oculta la repregunta, `list_history` con `{Y}` no la devuelve, la copia del receptor sin X la muestra oculta) |
-| RESILIENCE-001 | CRITICAL | (frontend) | corroborated (lectura del orquestador) — **pendiente parte 2** |
+| RESILIENCE-001 | CRITICAL | (frontend) Una caída de red a mitad del cuerpo hace RECHAZAR `reader.read()` (TypeError), que no se convertía en `StreamInterruptedError`: `onError` salía temprano, no se recargaba nada, la UI decía "Error de conexión. Intentá de nuevo." y reintentar duplicaba el turno | corroborated (lectura del orquestador) → fixed (`49a0761a`: rechazo no-abort → `StreamInterruptedError("network")` con `cause`; contrato del corte en la UI. RED por aserción con un `ReadableStream` real cuyo `read()` rechaza: el lector rechazaba con `TypeError` y el panel mostraba "Error de conexión. Intentá de nuevo." contra el lector de HEAD. Mutante "sin chequeo de abort en el catch": muerto, rc=1) |
 | RESILIENCE-002 | WARNING (`info`) | uvicorn espera sin límite las conexiones abiertas antes del `drain(25.0)` del lifespan; la gracia por defecto de k8s es 30 s: un stream largo recibe SIGKILL y el turno se pierde sin log ni span | fixed (`7f6cf1ba`, `b4107b1b`: G = 315 s, K = 640 s, D = techo + 10 s, dimensionados contra el tope 300 del techo; `abandon()` loguea WARNING y cierra `rag.pipeline` con `outcome=shutdown`. RED por aserción en los 4 tests nuevos; 6 mutantes muertos, rc=1: G 315→300, K 640→620, drain fijo 25, `.warning`→`.debug`, `finish` en vez de `abandon` en stream y en JSON) |
-| RELIABILITY-001 | WARNING (`info`) | (frontend) | **pendiente parte 2** |
-| RELIABILITY-002 | WARNING (`info`) | (frontend) | **pendiente parte 2** |
+| RELIABILITY-001 | WARNING (`info`) | (frontend) Tras un voto, el refetch reconstruye la transcripción desde el servidor y el `scopeNotice` (sólo cliente) del turno recién recibido desaparece | fixed (`9ea8b0a6`: un turno ya presente conserva sus campos sólo-cliente, por id. RED por aserción: sin `scope-notice` después del refetch. Mutante "aviso copiado a todos los turnos": muerto, rc=1) |
+| RELIABILITY-002 | WARNING (`info`) | (frontend) Un corte en una PRIMERA pregunta descartaba `meta.conversation_id`: la siguiente pregunta abría otra conversación y partía el hilo | fixed (`49a0761a`: el corte lleva el `conversationId` de `meta`; el panel lo adopta y la página canonicaliza; antes de `meta` no navega. RED por aserción: `onConversationAdopted` 0 llamadas, `router.replace` sin llamar. Mutantes "panel no adopta" y "invalidación sin la conversación de meta": muertos, rc=1) |
 | RELIABILITY-003 | WARNING (`info`) | `/query` JSON heredó el techo de 120 s vía `stream_max_duration_s`, sin declararlo | fixed (`30eb7c1d`: decisión del orquestador — el techo se conserva en los dos transportes, renombrado `turn_max_duration_s` en `QueryTuning`, `Settings`, ConfigMap y perfiles; declarado en `query-answering`. RED: `test_the_turn_ceiling_has_a_transport_neutral_name` por aserción y `test_json_query_past_the_turn_ceiling_is_503_and_persists_a_failed_turn` por `pytest.fail` — `/query` no quedaba acotado por el techo nombrado) |
 | RELIABILITY-004 | WARNING (`info`) | Un turno del historial cuya respuesta queda vacía tras quitar las citas se vuelve un mensaje `assistant` vacío que Anthropic/Bedrock rechazan: toda repregunta posterior falla, pegajoso | fixed (`d9a82f5f`: `build_history` omite respuestas vacías o de sólo espacios, y su procedencia no entra a la unión. RED por aserción; GREEN `test_history_skips_a_turn_whose_answer_is_empty_after_stripping_citations`) |
 | READABILITY-001 | WARNING (`info`) | `test_query_router_does_not_catch_conversation_vanished_inline` escanea `routers/query.py`, que ya no persiste | fixed (`eda31c7a`: escanea `query_turn.py` y el router, y exige que `query_turn.py` siga persistiendo. Mutante `except ConversationVanishedError` en `query_turn.py`: test viejo rc=0 (ciego), test nuevo rc=1; revertido con `cp`, sha256 `3a4e8f0ba955…` antes y después) |
 | READABILITY-002 | WARNING (`info`) | Comentarios rancios que nombran a `api/routers/query.py` como dueño del turno / transacción única: `retrieval_port.py:6`, `source_format_reader_port.py:10`, `schemas/query.py:258-263`, docstring de `_run_query_turn` | fixed (`7e3ab2ea`, sólo documentación: apuntan a `query_turn.py` y T0/T1/T2; el docstring de `_run_query_turn` declara que producción separa `find_own` (T0) de `insert_message` (T2)) |
-| READABILITY-003 | WARNING (`info`) | (frontend) | **pendiente parte 2** |
-| READABILITY-004 | WARNING (`info`) | (frontend) | **pendiente parte 2** |
+| READABILITY-003 | WARNING (`info`) | (frontend) `ChatPanel.tsx` describía el feedback como estado del componente (D6) | fixed (`8c6152db`, sólo comentarios) |
+| READABILITY-004 | WARNING (`info`) | (frontend) `client.ts` justificaba `QUERY_TIMEOUT_MS` con los timeouts de Ollama/Gemini; y `ApiTimeoutError` del fallback JSON no se trataba como corte aunque el servidor persiste el turno | fixed (`8c6152db` comentario: techo `turn_max_duration_s`, el abort no detiene el turno; `49a0761a` comportamiento: el timeout JSON es un corte. RED por aserción; mutantes "hook ignora el timeout" y "panel ignora el marcador timeout": muertos, rc=1) |
 
 ## Remanente de apply (no es fila del ledger congelado)
 
@@ -75,3 +81,16 @@
   (120 s)**: así ningún valor válido de `turn_max_duration_s` rompe la relación sin que nada lo diga.
   Costo declarado: `terminationGracePeriodSeconds` de 640 s es la espera máxima de un pod con turnos
   colgados; un pod sin turnos en vuelo sale enseguida.
+- **Parte 2: `la-canonicalizacion-ocurre-solo-con-el-evento-final` prohibía adoptar `meta.conversation_id`
+  sin acotar al stream vivo**, lo que contradecía la adopción tras un corte (RELIABILITY-002). El delta
+  la acota: la prohibición rige mientras el stream está vivo, con la única excepción del corte de una
+  primera pregunta después de `meta`.
+
+## Riesgos abiertos de la parte 2 (no son filas del ledger)
+
+- **El toast del corte no sobrevive a la canonicalización.** El aviso "se sigue generando" es un
+  `role="alert"` del panel; al adoptar tras un corte en `/chat?new=1`, `router.replace` cruza a otro
+  archivo de página y remonta el panel, así que el aviso desaparece. Y como el detalle se invalida una
+  sola vez en el momento del corte, si el servidor todavía no persistió el turno la conversación puede
+  verse sin él hasta el próximo refetch (foco de ventana o recarga). Mismo límite que ya tenía una
+  repregunta cortada; no se agregó UI nueva.

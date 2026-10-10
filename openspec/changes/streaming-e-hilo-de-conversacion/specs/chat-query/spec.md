@@ -492,8 +492,10 @@ parcial MAY verse transitoriamente mal formado. Al llegar `final`, el turno MUST
 
 La adopción de `conversation_id` y la canonicalización `?new=1` → `/chat/{id}`
 (`§new-chat-url-is-canonicalized-after-first-answer`) MUST ocurrir sólo al resolver la mutación con
-`final`. `meta.conversation_id` MUST NOT adoptarse, anunciarse ni usarse para navegar: `router.replace`
-cruza dos archivos de página, desmonta el panel y mataría el stream en vuelo.
+`final`. Mientras el stream está **vivo**, `meta.conversation_id` MUST NOT adoptarse, anunciarse ni
+usarse para navegar: `router.replace` cruza dos archivos de página, desmonta el panel y mataría el
+stream en vuelo. Única excepción, cuando el stream ya terminó: el corte de una primera pregunta
+después de `meta` (`§un-corte-del-stream-avisa-y-recarga-sin-navegar`).
 
 #### Scenario: meta no canonicaliza y final sí
 
@@ -529,18 +531,57 @@ producir un toast de error. El servidor sigue y persiste el turno; la invalidaci
 
 ### Requirement: un-corte-del-stream-avisa-y-recarga-sin-navegar
 
-Si el stream termina sin evento terminal (corte de red o timeout de inactividad), la UI MUST
-descartar el texto parcial, mostrar un toast que diga que la respuesta se sigue generando, e
-invalidar `["conversations"]` y el detalle de la conversación activa para recargar el turno cuando el
-servidor lo persista. MUST NOT navegar: el turno puede no existir todavía. MUST NOT reintentar la
-consulta por su cuenta (un reintento crea otro turno).
+Si el stream termina sin evento terminal (corte de red —`reader.read()` rechaza a mitad del
+cuerpo— , cierre sin terminal o timeout de inactividad), la UI MUST descartar el texto parcial,
+mostrar un toast que diga que la respuesta se sigue generando, e invalidar `["conversations"]` y el
+detalle de la conversación del turno para recargarlo cuando el servidor lo persista. Lo mismo vale
+para `POST /query` (transporte JSON) cuando vence el límite propio del cliente (`ApiTimeoutError`):
+el servidor sigue y persiste el turno. MUST NOT reintentar la consulta por su cuenta (un reintento
+crea otro turno). Un abort NO es un corte: es silencioso.
+
+MUST NOT navegar, con **una sola excepción**: una **primera** pregunta (`conversation_id: null`)
+cortada **después** de `meta` adopta la conversación que `meta` anunció —la que el servidor sigue
+escribiendo— y canonicaliza a `/chat/{id}` con el mismo mecanismo que el `final` (adopción anunciada
+por el panel, la página navega). No contradice `§la-canonicalizacion-ocurre-solo-con-el-evento-final`,
+que protege un stream **vivo**: acá el stream ya terminó y desmontar no corta nada. Sin esta
+adopción la siguiente pregunta abriría una segunda conversación y partiría el hilo. Un corte
+**antes** de `meta` no nombra conversación: no adopta ni navega. Una repregunta ya está en su
+conversación: no navega.
 
 #### Scenario: un corte invalida y avisa sin navegar ni reintentar
 
 - **GIVEN** `/chat/c-1` y un stream que entrega dos `delta` y se corta
 - **WHEN** el lector reporta el corte
 - **THEN** el parcial desaparece, aparece el toast de "se sigue generando", se invalidan `["conversations"]` y `["conversation", "c-1"]`, `router.replace` no fue llamado y no se emitió otra request de consulta
-- _Verificación vitest:_ `test_stream_cut_invalidates_and_warns_without_navigating_or_retrying` — **a crear**
+- _Verificación vitest:_ `test_stream_cut_invalidates_and_warns_without_navigating_or_retrying`
+
+#### Scenario: una caída de red a mitad del cuerpo es un corte, no un error de conexión
+
+- **GIVEN** `/chat/c-1` y un cuerpo cuyo `reader.read()` rechaza (`TypeError`) después de `meta` y un `delta`
+- **WHEN** el lector real procesa el rechazo
+- **THEN** rechaza con `StreamInterruptedError` (`reason: "network"`, con el rechazo original como `cause` y la conversación de `meta` como `conversationId`), y la UI cumple el contrato del corte: toast de "se sigue generando" (nunca "Intentá de nuevo"), invalidaciones, una sola request
+- _Verificación vitest:_ `test_a_network_drop_mid_body_is_an_interruption_that_keeps_its_cause`, `test_a_network_drop_mid_body_warns_refreshes_and_never_retries`, `test_a_body_failure_caused_by_the_abort_is_still_a_silent_abort`
+
+#### Scenario: el timeout del cliente en `POST /query` se trata como un corte
+
+- **GIVEN** el streaming apagado y `POST /query` que vence `QUERY_TIMEOUT_MS`
+- **WHEN** la mutación rechaza con `ApiTimeoutError`
+- **THEN** aparece el toast de "se sigue generando", se invalidan `["conversations"]` y el detalle de la conversación, y no se emite otra request
+- _Verificación vitest:_ `test_a_json_query_that_times_out_warns_and_refreshes_like_a_cut`
+
+#### Scenario: una primera pregunta cortada después de meta adopta su conversación
+
+- **GIVEN** `/chat?new=1`, una primera pregunta y un stream que entrega `meta` con `conversation_id: "c-9"` y se corta
+- **WHEN** el lector reporta el corte
+- **THEN** se invalida `["conversation", "c-9"]`, el panel adopta `c-9` (la siguiente pregunta es una repregunta de `c-9`) y la página canonicaliza con `router.replace("/chat/c-9")`
+- _Verificación vitest:_ `test_a_cut_after_meta_on_a_new_query_adopts_the_announced_conversation`, `test_a_stream_cut_after_meta_canonicalizes_the_new_query_url`
+
+#### Scenario: un corte antes de meta no navega
+
+- **GIVEN** `/chat?new=1` y un stream que se corta antes de `meta`
+- **WHEN** el lector reporta el corte
+- **THEN** el panel no adopta ninguna conversación y `router.replace` no es llamado
+- _Verificación vitest:_ `test_a_cut_before_meta_on_a_new_query_adopts_nothing`, `test_a_stream_cut_before_meta_does_not_navigate`, `test_a_cut_before_meta_names_no_conversation`
 
 ### Requirement: un-evento-error-se-maneja-igual-que-el-error-http-equivalente
 
