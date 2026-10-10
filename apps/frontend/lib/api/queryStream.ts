@@ -12,10 +12,14 @@
  *     hook can fall back to `POST /query` for that request and the rest of the session.
  *   - `error` rejects with the SAME `ApiError` the HTTP problem would produce
  *     (chat-query §un-evento-error-se-maneja-igual-que-el-error-http-equivalente).
- *   - A body that ends without a terminal event, or that stays silent longer than the
- *     idle window, rejects with `StreamInterruptedError` (`reason` "closed" | "idle").
- *     The server keeps generating and persists the turn (D4), so this is NOT a failed
- *     turn: the UI warns and reloads, it never retries (a retry creates another turn).
+ *   - A body that ends without a terminal event, that stays silent longer than the
+ *     idle window, or whose connection drops (`reader.read()` REJECTS — a TypeError in
+ *     browsers) rejects with `StreamInterruptedError` (`reason` "closed" | "idle" |
+ *     "network"; a drop keeps the original rejection as `cause`). The server keeps
+ *     generating and persists the turn (D4), so this is NOT a failed turn: the UI warns
+ *     and reloads, it never retries (a retry creates another turn). The error names the
+ *     conversation `meta` announced (`conversationId`, `null` before `meta`), so a
+ *     first question cut mid-answer can still adopt the conversation the server keeps.
  *
  * NO total time limit: the idle window is `3 x meta.heartbeat_interval_s` (one source
  * of truth for the interval, the server's `meta`), reset by ANY byte received —
@@ -65,21 +69,35 @@ export interface StreamQueryOptions {
   onEvent: (event: QueryStreamEvent) => void;
 }
 
+export type StreamInterruptionReason = "idle" | "closed" | "network";
+
+const INTERRUPTION_MESSAGES: Record<StreamInterruptionReason, string> = {
+  idle: "The answer stream went silent past its idle window",
+  closed: "The answer stream closed without a final event",
+  network: "The answer stream's connection dropped before a final event",
+};
+
 /**
- * The stream ended without a terminal event (`closed`) or went silent past the idle
- * window (`idle`). `streamInterrupted` is a structural marker a component can read
- * through a cast without importing this module.
+ * The stream ended without a terminal event (`closed`), went silent past the idle
+ * window (`idle`), or its connection dropped mid-body (`network`, with the rejection of
+ * `reader.read()` as `cause`). `conversationId` is the one `meta` announced, `null`
+ * when the cut came before it. `streamInterrupted` and `conversationId` are structural
+ * markers a component can read through a cast without importing this module.
  */
 export class StreamInterruptedError extends Error {
   readonly streamInterrupted = true as const;
+  readonly conversationId: string | null;
 
-  constructor(public readonly reason: "idle" | "closed") {
+  constructor(
+    public readonly reason: StreamInterruptionReason,
+    options: { conversationId?: string | null; cause?: unknown } = {}
+  ) {
     super(
-      reason === "idle"
-        ? "The answer stream went silent past its idle window"
-        : "The answer stream closed without a final event"
+      INTERRUPTION_MESSAGES[reason],
+      options.cause === undefined ? undefined : { cause: options.cause }
     );
     this.name = "StreamInterruptedError";
+    this.conversationId = options.conversationId ?? null;
   }
 }
 
@@ -133,6 +151,8 @@ export async function streamQuery(
   let idleMs = IDLE_HEARTBEATS * DEFAULT_HEARTBEAT_INTERVAL_S * 1000;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
+  // The conversation `meta` announced: named by a cut so the caller can adopt it.
+  let announcedConversationId: string | null = null;
   let outcome: { final: QueryResponse } | { error: Error } | null = null;
 
   const armIdleTimer = () => {
@@ -162,6 +182,7 @@ export async function streamQuery(
     switch (message.event) {
       case "meta": {
         const meta = data as QueryStreamMeta;
+        if (typeof meta.conversation_id === "string") announcedConversationId = meta.conversation_id;
         if (typeof meta.heartbeat_interval_s === "number" && meta.heartbeat_interval_s > 0) {
           idleMs = IDLE_HEARTBEATS * meta.heartbeat_interval_s * 1000;
           armIdleTimer();
@@ -194,7 +215,20 @@ export async function streamQuery(
   try {
     armIdleTimer();
     while (outcome === null) {
-      const { value, done } = await reader.read();
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try {
+        chunk = await reader.read();
+      } catch (cause) {
+        // A dropped connection REJECTS the read instead of resolving `done`. Unless the
+        // caller aborted, it is the same cut as a close without a terminal: the server
+        // keeps the turn, so it must never surface as a retryable "connection error".
+        if (signal.aborted) throw abortError();
+        throw new StreamInterruptedError("network", {
+          conversationId: announcedConversationId,
+          cause,
+        });
+      }
+      const { value, done } = chunk;
       if (signal.aborted) throw abortError();
       if (done) break;
       // ANY byte keeps the stream alive, a heartbeat comment included.
@@ -205,7 +239,11 @@ export async function streamQuery(
     // `outcome` is assigned inside the parser callback, which TypeScript's flow
     // analysis cannot see from here.
     const settled = outcome as { final: QueryResponse } | { error: Error } | null;
-    if (settled === null) throw new StreamInterruptedError(timedOut ? "idle" : "closed");
+    if (settled === null) {
+      throw new StreamInterruptedError(timedOut ? "idle" : "closed", {
+        conversationId: announcedConversationId,
+      });
+    }
     if ("error" in settled) throw settled.error;
     return settled.final;
   } finally {

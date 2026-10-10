@@ -75,7 +75,7 @@
 "use client";
 
 import { useState, useRef, useEffect, type RefObject } from "react";
-import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
+import { useQueryKnowledge, type QueryInput } from "@/lib/api/useQueryKnowledge";
 import { useConversationTurns } from "@/lib/api/useConversationTurns";
 import { useAnswerFeedback } from "@/lib/api/useAnswerFeedback";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
@@ -504,9 +504,15 @@ function isAbortError(error: Error): boolean {
   return error.name === "AbortError";
 }
 
-/** The stream ended without a terminal event, or went silent past its idle window. */
-function isStreamInterrupted(error: Error): boolean {
-  return (error as Error & { streamInterrupted?: unknown }).streamInterrupted === true;
+/**
+ * The client stopped waiting and the server did not: the stream ended without a
+ * terminal event, went silent past its idle window or lost its connection
+ * (`streamInterrupted`), or the JSON transport's own time bound elapsed (`timeout`).
+ * Both are structural markers, read without importing `lib/api`'s error classes.
+ */
+function isTurnKeptByTheServer(error: Error): boolean {
+  const marked = error as Error & { streamInterrupted?: unknown; timeout?: unknown };
+  return marked.streamInterrupted === true || marked.timeout === true;
 }
 
 /**
@@ -518,7 +524,7 @@ const STREAM_INTERRUPTED_MESSAGE =
   "La respuesta se sigue generando y aparecerá en la conversación en unos instantes.";
 
 function resolveErrorMessage(error: Error): string {
-  if (isStreamInterrupted(error)) return STREAM_INTERRUPTED_MESSAGE;
+  if (isTurnKeptByTheServer(error)) return STREAM_INTERRUPTED_MESSAGE;
   if (error.name === "ApiError") {
     const apiErr = error as Error & { detail?: string; status?: number };
     return apiErr.detail ?? error.message;
@@ -933,28 +939,72 @@ export function ChatPanel({
       ? latestConversationQuery.isError
       : turnsQuery.isError;
 
+  /**
+   * Is a resolution of the mutation issued with `variables` still this screen's to act
+   * on? Shared by `onSuccess` and `onInterrupted`, which are both hook-level and so can
+   * run after the panel unmounted or moved on.
+   */
+  function belongsToThisScreen(variables: QueryInput): boolean {
+    // Unmounted: no state to update, nothing to scroll, and no adoption to
+    // announce — the page that would act on it is gone too (its own handler
+    // bails on the same condition).
+    if (!isMountedRef.current) return false;
+    // chat-query §la-respuesta-del-primer-turno-no-escribe-la-seleccion-de-otra-
+    // pantalla. The answer belongs to the conversation this panel held when the
+    // question was ISSUED (`variables`); if the panel is on another one now, it is
+    // not this screen's to append, adopt or navigate on.
+    if (variables.conversation_id !== activeConversationId) return false;
+    // D14: and a first turn belongs to the draft that issued it. Compared against
+    // the CURRENT draft (`getState()`), never a value captured in this closure: a
+    // "Nueva consulta" or a home card in between started another intent. The
+    // `["conversations"]` invalidation already ran in the hook, so the sidebar
+    // still lists the conversation the late answer created.
+    return (
+      variables.issuing_draft_id === undefined ||
+      variables.issuing_draft_id === chatQueryDraftStore.getState().draftId
+    );
+  }
+
+  /**
+   * query-request-response-carries-conversation-and-message-id: adopt the
+   * server-assigned conversation id for every subsequent turn in this session.
+   *
+   * chat-url-canonicalization: an adoption is only worth announcing when it
+   * ATTACHES this panel to a conversation it was not already on. Comparing
+   * against `activeConversationId` (not against the prop) is what makes this
+   * fire exactly once: TanStack reads the callbacks from a mutable options ref on
+   * every render, so this closure sees the current value, and by the second turn
+   * the ids are equal. Announcing on every turn instead would have the page
+   * prefetch and re-navigate after every answer.
+   */
+  function adoptConversation(conversationId: string, variables: QueryInput) {
+    const isNewAttachment = conversationId !== activeConversationId;
+    // Unconditional, and NOT gated on `isNewAttachment`: the server answering is
+    // the proof that this panel wrote to this conversation with a scope the
+    // server accepted, which is exactly what `isConversationScopeUnresolved`
+    // needs to know. Gating it on the attachment would leave the flag unset for
+    // the second and later turns of a conversation reached by URL, which is the
+    // opposite of the truth.
+    if (isNewAttachment) createdSelectionRef.current = variables.selection ?? GENERAL_SELECTION;
+    conversationCreatedHereRef.current = conversationId;
+    setActiveConversationId(conversationId);
+    if (isNewAttachment) {
+      // `variables.collection_id`, NOT the `collectionId` prop: this closure is the
+      // LATEST render's, so after a mid-query project switch the prop is already
+      // the project the user switched TO, while `variables` still holds the one
+      // this mutation was issued with. See the prop's own doc above.
+      onConversationAdopted?.(
+        conversationId,
+        variables.collection_id,
+        variables.attach_project_id ?? null,
+        variables.issuing_draft_id ?? null
+      );
+    }
+  }
+
   const { mutate, isPending, error, streaming, abort } = useQueryKnowledge({
     onSuccess(data, variables) {
-      // Unmounted: no state to update, nothing to scroll, and no adoption to
-      // announce — the page that would act on it is gone too (its own handler
-      // bails on the same condition).
-      if (!isMountedRef.current) return;
-      // chat-query §la-respuesta-del-primer-turno-no-escribe-la-seleccion-de-otra-
-      // pantalla. The answer belongs to the conversation this panel held when the
-      // question was ISSUED (`variables`); if the panel is on another one now, it is
-      // not this screen's to append, adopt or navigate on.
-      if (variables.conversation_id !== activeConversationId) return;
-      // D14: and a first turn belongs to the draft that issued it. Compared against
-      // the CURRENT draft (`getState()`), never a value captured in this closure: a
-      // "Nueva consulta" or a home card in between started another intent. The
-      // `["conversations"]` invalidation already ran in the hook, so the sidebar
-      // still lists the conversation the late answer created.
-      if (
-        variables.issuing_draft_id !== undefined &&
-        variables.issuing_draft_id !== chatQueryDraftStore.getState().draftId
-      ) {
-        return;
-      }
+      if (!belongsToThisScreen(variables)) return;
       if (pendingQuestion) {
         setHistory((prev) => [
           ...prev,
@@ -962,38 +1012,19 @@ export function ChatPanel({
         ]);
         setPendingQuestion(null);
       }
-      // query-request-response-carries-conversation-and-message-id: adopt the
-      // server-assigned conversation id for every subsequent turn in this session.
-      //
-      // chat-url-canonicalization: an adoption is only worth announcing when it
-      // ATTACHES this panel to a conversation it was not already on. Comparing
-      // against `activeConversationId` (not against the prop) is what makes this
-      // fire exactly once: TanStack reads `onSuccess` from a mutable options ref on
-      // every render, so this closure sees the current value, and by the second turn
-      // the ids are equal. Announcing on every turn instead would have the page
-      // prefetch and re-navigate after every answer.
-      const isNewAttachment = data.conversation_id !== activeConversationId;
-      // Unconditional, and NOT gated on `isNewAttachment`: a successful
-      // response is the proof that this panel wrote to this conversation with
-      // a scope the server accepted, which is exactly what
-      // `isConversationScopeUnresolved` needs to know. Gating it on the
-      // attachment would leave the flag unset for the second and later turns
-      // of a conversation reached by URL, which is the opposite of the truth.
-      if (isNewAttachment) createdSelectionRef.current = variables.selection ?? GENERAL_SELECTION;
-      conversationCreatedHereRef.current = data.conversation_id;
-      setActiveConversationId(data.conversation_id);
-      if (isNewAttachment) {
-        // `variables.collection_id`, NOT the `collectionId` prop: this closure is the
-        // LATEST render's, so after a mid-query project switch the prop is already
-        // the project the user switched TO, while `variables` still holds the one
-        // this mutation was issued with. See the prop's own doc above.
-        onConversationAdopted?.(
-          data.conversation_id,
-          variables.collection_id,
-          variables.attach_project_id ?? null,
-          variables.issuing_draft_id ?? null
-        );
-      }
+      adoptConversation(data.conversation_id, variables);
+    },
+    // chat-query §un-corte-del-stream-avisa-y-recarga-sin-navegar (RELIABILITY-002): a
+    // FIRST question cut after `meta` adopts the conversation the server keeps writing
+    // — otherwise the next question would open a second conversation and split the
+    // thread. The stream is already over, so the canonicalizing navigation the page
+    // derives from the adoption cannot unmount a LIVE stream (what "canonicalize only
+    // on `final`" protects). A follow-up is already on its conversation, and a cut
+    // before `meta` names none: neither adopts.
+    onInterrupted(announcedConversationId, variables) {
+      if (announcedConversationId === null || variables.conversation_id !== null) return;
+      if (!belongsToThisScreen(variables)) return;
+      adoptConversation(announcedConversationId, variables);
     },
   });
 

@@ -256,6 +256,31 @@ interface UseQueryKnowledgeOptions {
    * `test_caller_on_success_receives_the_variables_the_mutation_was_issued_with`.
    */
   onSuccess?: (data: QueryResponse, variables: QueryInput) => void;
+  /**
+   * Invoked after this hook's own invalidations when the CLIENT stopped waiting but the
+   * server keeps the turn (chat-query §un-corte-del-stream-avisa-y-recarga-sin-navegar):
+   * a cut stream, or a JSON query past `QUERY_TIMEOUT_MS`. NOT for an abort (the
+   * user's own intent).
+   *
+   * `announcedConversationId` is the conversation the stream's `meta` named, `null` when
+   * the cut came before `meta` or on the JSON transport (which announces nothing). It is
+   * what lets a FIRST question cut mid-answer adopt the conversation the server persists
+   * instead of opening a second one on the next question. Hook-level, like `onSuccess`:
+   * it also runs after the caller unmounted, so the caller must check that itself.
+   */
+  onInterrupted?: (announcedConversationId: string | null, variables: QueryInput) => void;
+}
+
+/**
+ * The client stopped waiting, the server did not: a cut stream (D4), or the JSON
+ * transport's own time bound (`ApiTimeoutError`, read through its structural `timeout`
+ * marker) — the server's turn is bounded by its own ceiling, not by this client.
+ */
+function isTurnKeptByTheServer(error: Error): boolean {
+  return (
+    error instanceof StreamInterruptedError ||
+    (error as Error & { timeout?: unknown }).timeout === true
+  );
 }
 
 export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
@@ -339,18 +364,25 @@ export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
       options.onSuccess?.(data, variables);
     },
     onError: (error, variables) => {
-      // A cut stream or an abandoned one (chat-query
+      // A cut stream, a timed-out JSON query, or an abandoned stream (chat-query
       // §un-corte-del-stream-avisa-y-recarga-sin-navegar): the server keeps
       // generating and persists the turn, so the caches that would show it are
       // refreshed — never a retry, which would create another turn. Hook-level, so it
       // also runs after the panel unmounted; it writes cache only, never state.
-      if (!(error instanceof StreamInterruptedError) && error.name !== "AbortError") return;
+      const keptByTheServer = isTurnKeptByTheServer(error);
+      if (!keptByTheServer && error.name !== "AbortError") return;
+      // A first question has no `conversation_id` of its own; the one `meta` announced
+      // is where the server is writing the turn.
+      const announcedConversationId =
+        error instanceof StreamInterruptedError ? error.conversationId : null;
+      const turnConversationId = variables.conversation_id ?? announcedConversationId;
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
-      if (variables.conversation_id !== null) {
+      if (turnConversationId !== null) {
         queryClient.invalidateQueries({
-          queryKey: conversationTurnsQueryKey(variables.conversation_id),
+          queryKey: conversationTurnsQueryKey(turnConversationId),
         });
       }
+      if (keptByTheServer) options.onInterrupted?.(announcedConversationId, variables);
     },
   });
 

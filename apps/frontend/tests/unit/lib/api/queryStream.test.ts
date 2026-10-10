@@ -67,6 +67,8 @@ interface ControlledBody {
   stream: ReadableStream<Uint8Array>;
   push: (chunk: string | Uint8Array) => void;
   close: () => void;
+  /** The body errors like a dropped connection: the pending `read()` REJECTS. */
+  fail: (reason: unknown) => void;
   cancelled: () => boolean;
 }
 
@@ -89,6 +91,9 @@ function controlledBody(): ControlledBody {
     },
     close: () => {
       if (!wasCancelled) controller.close();
+    },
+    fail: (reason) => {
+      if (!wasCancelled) controller.error(reason);
     },
     cancelled: () => wasCancelled,
   };
@@ -253,6 +258,77 @@ describe("streamQuery", () => {
     body.push(frame("delta", { text: "a medias" }));
     body.close();
     await expect(done).rejects.toMatchObject({ name: "StreamInterruptedError", reason: "closed" });
+  });
+
+  // RESILIENCE-001: a dropped connection makes `reader.read()` REJECT (a TypeError in
+  // browsers), it does not resolve `done`. The server keeps generating and persists the
+  // turn, so this is the same cut as a close without a terminal — never a "connection
+  // error" the user would retry (a retry creates another turn).
+  it("test_a_network_drop_mid_body_is_an_interruption_that_keeps_its_cause", async () => {
+    const body = controlledBody();
+    fetchMock.mockResolvedValueOnce(streamResponse(body.stream));
+    const events: string[] = [];
+    const done = streamQuery(BODY, {
+      signal: new AbortController().signal,
+      onEvent: (e) => events.push(e.event),
+    });
+    body.push(frame("meta", META));
+    body.push(frame("delta", { text: "a medias" }));
+    // `error()` drops queued chunks: wait until both were read before cutting.
+    await vi.waitFor(() => expect(events).toEqual(["meta", "delta"]));
+
+    const drop = new TypeError("network error");
+    body.fail(drop);
+
+    const error = await done.catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(StreamInterruptedError);
+    expect(error).toMatchObject({ reason: "network", conversationId: "conv-1" });
+    expect((error as Error).cause).toBe(drop);
+  });
+
+  // RELIABILITY-002: the conversation the server announced in `meta` travels with the
+  // cut, so a first question cut mid-answer can still adopt it. Before `meta` there is
+  // no conversation to name.
+  it("test_a_cut_before_meta_names_no_conversation", async () => {
+    const body = controlledBody();
+    fetchMock.mockResolvedValueOnce(streamResponse(body.stream));
+    const done = streamQuery(BODY, { signal: new AbortController().signal, onEvent: () => {} });
+    body.push(": ping\n\n");
+    body.fail(new TypeError("network error"));
+    await expect(done).rejects.toMatchObject({
+      name: "StreamInterruptedError",
+      reason: "network",
+      conversationId: null,
+    });
+  });
+
+  it("test_a_close_without_a_terminal_after_meta_names_the_announced_conversation", async () => {
+    const body = controlledBody();
+    fetchMock.mockResolvedValueOnce(streamResponse(body.stream));
+    const done = streamQuery(BODY, { signal: new AbortController().signal, onEvent: () => {} });
+    body.push(frame("meta", { ...META, conversation_id: "conv-7" }));
+    body.close();
+    await expect(done).rejects.toMatchObject({ reason: "closed", conversationId: "conv-7" });
+  });
+
+  // A real `fetch` errors its body when its signal aborts, and its listener runs BEFORE
+  // the reader's own: the pending `read()` REJECTS rather than resolving `done`. That
+  // rejection is the caller's abort, never a cut.
+  it("test_a_body_failure_caused_by_the_abort_is_still_a_silent_abort", async () => {
+    const body = controlledBody();
+    fetchMock.mockResolvedValueOnce(streamResponse(body.stream));
+    const controller = new AbortController();
+    controller.signal.addEventListener("abort", () =>
+      body.fail(new DOMException("The user aborted a request.", "AbortError"))
+    );
+    const events: string[] = [];
+    const done = streamQuery(BODY, { signal: controller.signal, onEvent: (e) => events.push(e.event) });
+    body.push(frame("meta", META));
+    await vi.waitFor(() => expect(events).toEqual(["meta"]));
+    controller.abort();
+    const error = await done.catch((e: unknown) => e);
+    expect(error).toMatchObject({ name: "AbortError" });
+    expect(error).not.toBeInstanceOf(StreamInterruptedError);
   });
 
   it("test_error_event_rejects_with_the_same_api_error_as_the_http_problem", async () => {

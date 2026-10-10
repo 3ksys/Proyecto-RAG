@@ -31,8 +31,14 @@ vi.mock("@/lib/api/useConversationTurns", async (importOriginal) => {
 });
 vi.mock("@/lib/api/useLatestConversation");
 vi.mock("@/lib/api/useConversations");
+// The JSON transport stays real by default; one test makes it time out.
+vi.mock("@/lib/api/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api/client")>();
+  return { ...actual, apiClient: vi.fn(actual.apiClient) };
+});
 
-import { ApiError } from "@/lib/api/client";
+import { ApiError, ApiTimeoutError, apiClient } from "@/lib/api/client";
+import { authStore } from "@/stores/authStore";
 import {
   StreamInterruptedError,
   streamQuery,
@@ -57,7 +63,7 @@ interface FakeStream {
   delta: (text: string) => void;
   final: (data: QueryResponse) => void;
   error: (status: number, detail: string) => void;
-  cut: () => void;
+  cut: (conversationId?: string) => void;
   signal: () => AbortSignal;
 }
 
@@ -105,7 +111,8 @@ function queueStream(): FakeStream {
         onEvent?.({ event: "error", data: problem });
         reject?.(new ApiError(status, detail, "about:blank", "Error", problem));
       }),
-    cut: () => act(() => reject?.(new StreamInterruptedError("closed"))),
+    cut: (conversationId) =>
+      act(() => reject?.(new StreamInterruptedError("closed", { conversationId }))),
     signal: () => {
       if (!signal) throw new Error("the stream was never opened");
       return signal;
@@ -175,6 +182,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 // ---------------------------------------------------------------------------
@@ -431,6 +440,119 @@ describe("ChatPanel — stream lifecycle", () => {
     );
     expect(onConversationAdopted).not.toHaveBeenCalled();
     expect(streamQuery).toHaveBeenCalledTimes(1);
+  });
+
+  // RESILIENCE-001: the REAL reader over a body whose `read()` rejects mid-answer, the
+  // way a dropped connection does — not a prebuilt `StreamInterruptedError`. The server
+  // keeps generating and persists the turn, so the panel MUST give the cut contract, not
+  // a retryable "connection error" (a retry duplicates the turn).
+  it("test_a_network_drop_mid_body_warns_refreshes_and_never_retries", async () => {
+    const actual = await vi.importActual<typeof import("@/lib/api/queryStream")>(
+      "@/lib/api/queryStream"
+    );
+    vi.mocked(streamQuery).mockImplementationOnce(actual.streamQuery);
+    authStore.setState({ accessToken: "tok-1", status: "authed", claims: null });
+    const encoder = new TextEncoder();
+    const frames = [
+      `event: meta\ndata: ${JSON.stringify({ ...META, conversation_id: "c-1" })}\n\n`,
+      `event: delta\ndata: ${JSON.stringify({ text: "a medias" })}\n\n`,
+    ];
+    let pulls = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const next = frames[pulls++];
+        if (next !== undefined) controller.enqueue(encoder.encode(next));
+        else controller.error(new TypeError("network error"));
+      },
+    });
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    mockTurns(C1_DETAIL);
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    renderPanel({ conversationId: "c-1" });
+
+    await ask("una repregunta");
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(/se sigue generando/i)
+    );
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/Intentá de nuevo/i);
+    expect(screen.queryByText("a medias")).not.toBeInTheDocument();
+    expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ["conversations"] }));
+    expect(invalidate).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["conversation", "c-1"] })
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  // READABILITY-004: on the JSON fallback the client's own time bound can elapse while
+  // the server keeps the turn — the same cut, not a failure to retry.
+  it("test_a_json_query_that_times_out_warns_and_refreshes_like_a_cut", async () => {
+    vi.stubEnv("NEXT_PUBLIC_QUERY_STREAMING", "false");
+    vi.mocked(apiClient).mockClear();
+    vi.mocked(apiClient).mockRejectedValueOnce(new ApiTimeoutError(30_000));
+    mockTurns(C1_DETAIL);
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    renderPanel({ conversationId: "c-1" });
+
+    await ask("una repregunta");
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(/se sigue generando/i)
+    );
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/Intentá de nuevo/i);
+    expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ["conversations"] }));
+    expect(invalidate).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["conversation", "c-1"] })
+    );
+    const queryCalls = vi.mocked(apiClient).mock.calls.filter(([path]) => path === "/query");
+    expect(queryCalls).toHaveLength(1);
+    expect(streamQuery).not.toHaveBeenCalled();
+  });
+
+  // RELIABILITY-002: a FIRST question cut after `meta` adopts the conversation the
+  // server persists — otherwise the next question opens a second conversation and
+  // splits the thread. The stream is over, so announcing the adoption (which the page
+  // turns into the canonical URL) cannot unmount a live stream.
+  it("test_a_cut_after_meta_on_a_new_query_adopts_the_announced_conversation", async () => {
+    const onConversationAdopted = vi.fn();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const stream = queueStream();
+    renderPanel({ conversationId: null, onConversationAdopted });
+    await ask("primera pregunta");
+    stream.emit({ event: "meta", data: META });
+    stream.delta("parcial");
+
+    stream.cut("c-9");
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(/se sigue generando/i)
+    );
+    expect(onConversationAdopted).toHaveBeenCalledTimes(1);
+    expect(onConversationAdopted).toHaveBeenCalledWith("c-9", null, null, null);
+    expect(invalidate).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["conversation", "c-9"] })
+    );
+    // The panel is now on that conversation: its turns are what it loads.
+    expect(vi.mocked(useConversationTurns)).toHaveBeenLastCalledWith("c-9");
+    expect(streamQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it("test_a_cut_before_meta_on_a_new_query_adopts_nothing", async () => {
+    const onConversationAdopted = vi.fn();
+    const stream = queueStream();
+    renderPanel({ conversationId: null, onConversationAdopted });
+    await ask("primera pregunta");
+
+    stream.cut();
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(/se sigue generando/i)
+    );
+    expect(onConversationAdopted).not.toHaveBeenCalled();
+    expect(vi.mocked(useConversationTurns)).toHaveBeenLastCalledWith(null);
   });
 
   it("test_in_band_409_error_event_shows_toast_and_refetches_turns", async () => {

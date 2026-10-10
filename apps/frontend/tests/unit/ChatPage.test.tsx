@@ -324,6 +324,39 @@ function mockQueryKnowledgeWithAsyncSubmit(response: QueryResponse) {
   );
 }
 
+/**
+ * mockQueryKnowledgeWithInterruptedSubmit — the query's stream is CUT: the hook-level
+ * `onInterrupted` (read from the LATEST render, like `onSuccess`) fires on a microtask
+ * with the conversation `meta` announced, or `null` for a cut before `meta`.
+ */
+function mockQueryKnowledgeWithInterruptedSubmit(announcedConversationId: string | null) {
+  type OnInterrupted = (announced: string | null, variables: QueryInput) => void;
+  const latestOnInterruptedRef: { current?: OnInterrupted } = {};
+  let deliveries = 0;
+  const stableMutate = (variables: QueryInput) => {
+    Promise.resolve().then(() => {
+      deliveries += 1;
+      latestOnInterruptedRef.current?.(announcedConversationId, variables);
+    });
+  };
+  vi.mocked(useQueryKnowledge).mockImplementation(
+    (options?: { onInterrupted?: OnInterrupted }) => {
+      latestOnInterruptedRef.current = options?.onInterrupted;
+      return {
+        mutate: stableMutate,
+        isPending: false,
+        isSuccess: false,
+        data: undefined,
+        error: null,
+        reset: vi.fn(),
+        abort: vi.fn(),
+        streaming: null,
+      } as unknown as UseQueryKnowledgeReturn;
+    }
+  );
+  return { deliveries: () => deliveries };
+}
+
 async function submitQuestion(question: string) {
   const user = userEvent.setup();
   await user.type(screen.getByLabelText("Pregunta"), question);
@@ -629,6 +662,38 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
         `/chat/${ANSWER.conversation_id}`
       )
     );
+  });
+
+  // chat-query §un-corte-del-stream-avisa-y-recarga-sin-navegar (RELIABILITY-002): a
+  // FIRST question whose stream is cut AFTER `meta` canonicalizes to the conversation
+  // `meta` announced — the stream is over, so the navigation unmounts nothing live, and
+  // without it the next question would open a second conversation. Before `meta` there
+  // is no conversation to adopt: no navigation.
+  it("test_a_stream_cut_after_meta_canonicalizes_the_new_query_url", async () => {
+    searchParams = new URLSearchParams("new=1");
+    mockQueryKnowledgeWithInterruptedSubmit("conv-cut-1");
+
+    render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+
+    await waitFor(() => expect(routerSpies.replace).toHaveBeenCalledWith("/chat/conv-cut-1"));
+    expect(routerSpies.replace).toHaveBeenCalledTimes(1);
+    expect(queryClientSpies.prefetchQuery).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["conversation", "conv-cut-1"] })
+    );
+  });
+
+  it("test_a_stream_cut_before_meta_does_not_navigate", async () => {
+    searchParams = new URLSearchParams("new=1");
+    const interrupted = mockQueryKnowledgeWithInterruptedSubmit(null);
+
+    render(<ChatPage />);
+    await submitQuestion("¿qué es un acorde?");
+
+    // Non-vacuity: the cut WAS delivered to the panel, it just named no conversation.
+    await waitFor(() => expect(interrupted.deliveries()).toBe(1));
+    expect(routerSpies.replace).not.toHaveBeenCalled();
+    expect(queryClientSpies.prefetchQuery).not.toHaveBeenCalled();
   });
 
   it("test_bare_chat_does_not_canonicalize_after_first_answer", async () => {
