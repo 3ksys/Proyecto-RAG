@@ -42,7 +42,7 @@ export const DEFAULT_TIMEOUT_MS = 10_000;
  * RESIL-004 (review correction) — recorded tradeoff, not a bug: this is a
  * PRODUCT-visible SLA bound, deliberately tighter than the server's own
  * ceiling for a query turn. That ceiling is the turn ceiling tunable
- * `turn_max_duration_s` (`QueryTuning`, default 120 s, valid range 30-300 s;
+ * `turn_max_duration_s` (`QueryTuning`, default 120 s, valid range 30-120 s;
  * renamed from `stream_max_duration_s` by streaming-e-hilo-de-conversacion),
  * and it bounds BOTH transports, `/query` and `/query/stream`. So a
  * legitimately slow but eventually-successful generation CAN outlast this
