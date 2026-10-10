@@ -126,7 +126,7 @@ orquestador lo decide; por defecto, secuencial `B1 → B2 → B3a → B3b → B4
 - [x] 6.1 Estáticos backend verbatim de `.gitlab/ci/lint.yml`; lint + typecheck frontend.
 - [x] 6.2 Suite backend completa UNA vez: `docker version`, `--no-cov`, `KB_REQUIRE_INTEGRATION=1`, partida por lista ordenada de archivos; `test_xlsx_memory_ceiling.py`, `test_json_memory_ceiling.py`, `test_json_time_ceiling.py` en su propio chunk **sin** `-m "not memory"`. Leer `${PIPESTATUS[0]}`; contar archivos y tests.
 - [x] 6.3 Suite frontend completa UNA vez, después de la de backend, desde cwd `C:/` en mayúscula, en background (~15 min con coverage); contar archivos que reportaron vs total.
-- [ ] 6.4 Playwright E2E; `python scripts/check-spec-citations.py`; `task ci:validate`.
+- [x] 6.4 Playwright E2E; `python scripts/check-spec-citations.py`; `task ci:validate`.
 
 **Evidencia de gates (2026-10-09):**
 
@@ -135,7 +135,7 @@ orquestador lo decide; por defecto, secuencial `B1 → B2 → B3a → B3b → B4
 - 6.1: `ruff check`, `ruff format --check` (501), `mypy src` (222), `lint-imports` (3 kept) rc=0; frontend `lint`, `typecheck`, `typecheck:e2e` rc=0 (después de `846903d3`).
 - 6.2 (después de `f5026934`, `KB_REQUIRE_INTEGRATION=1`, `--no-cov`): A unit sin techos (164 archivos) 2525 passed; B integración 1-35: 506 passed, 1 skipped (skip declarado de `test_e2e_auto_instrumentation`); C integración 36-70: 543 passed; D techos (`xlsx/json_memory`, `json_time`) 16 passed, sin filtro de marker, 25,3 min (camino no tocado por el fix). Todos rc=0.
 - 6.3: 207/207 archivos reportados (cwd `C:\`, `--maxWorkers=3`, con coverage); 2230 passed, 2 skipped, 1 fallido: `test_session_handoff_import_boundaries`, rancio porque B4 movió el import de `authStore` a `authorizedFetch.ts`. Corregido en `846903d3` (mutante `authorizedFetch` importando `sessionHandoff` muere) y re-corrido `tests/unit/lib/auth/` 10/10 archivos, 104 passed. **Coverage no impreso por ese fallo: se mide en verify** con la suite completa.
-- 6.4: `check-spec-citations` y `task ci:validate` rc=0. **Playwright E2E completo NO corrido en gates** (solo el dirigido de B4, 15 passed): queda para verify.
+- 6.4: `check-spec-citations` y `task ci:validate` rc=0. **Playwright E2E completo NO corrido en gates** (solo el dirigido de B4, 15 passed): queda para verify. Cerrada en archive con la corrida de verify (`f94cfa57`): Playwright completo, 34 passed.
 
 ## Fase 7 — Review, corrección, mutación, verify, archive
 
@@ -143,7 +143,7 @@ orquestador lo decide; por defecto, secuencial `B1 → B2 → B3a → B3b → B4
 - [x] 7.2 **4R completo**, los cuatro lentes en paralelo en un mismo mensaje (`review-risk`, `review-resilience`, `review-reliability`, `review-readability`); un único lote de refuter para hallazgos inferenciales.
 - [x] 7.3 Una sola transacción de corrección (unidades atómicas, RED observado por unidad) → **validador acotado siempre**.
 - [x] 7.4 Mutación AL FINAL sobre el código que se embarca (backup re-tomado antes de cada ronda, verificado por hash; revertir con `cp`; cada mutante MUST morir con rc=1, no rc=2): `_visible_turn` y `answer IS NOT NULL` en `list_history`; filtro antes del `LIMIT`; `id`/`conversation_id`/`_visible_turn`/`answer IS NOT NULL` en el UPDATE de feedback; CHECK comentario-solo-en-down; GRANT por columna → GRANT de tabla; cierre de T1 en `Sources`; productor hijo de la respuesta; encoder que admite un segundo terminal; heartbeat (intervalo o reset del timer); reescritura en la primera pregunta / `retrieval_question` sobrescrito siempre; hold-back de cita; canonicalización antes de `final`; sin abort en "Nueva consulta"; sin abort en desmontaje.
-- [ ] 7.5 Verify contra cada escenario de las 12 capacidades; 7.6 archive (sincronizar deltas, notas rancias de `custom-spans-llm-rag` y `auto-instrumentation`).
+- [x] 7.5 Verify contra cada escenario de las 12 capacidades; 7.6 archive (sincronizar deltas, notas rancias de `custom-spans-llm-rag` y `auto-instrumentation`). Verify: `f94cfa57` (pass-with-pending). Archive: deltas sincronizados en `openspec/specs/` (2 capacidades nuevas, 10 modificadas) y notas rancias marcadas resueltas en `custom-spans-llm-rag` y `auto-instrumentation`, en el commit de archivado.
 
 ### 2b corrección — parte 1 (backend)
 

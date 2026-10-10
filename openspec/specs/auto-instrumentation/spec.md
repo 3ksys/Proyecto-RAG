@@ -11,6 +11,8 @@
 > **Modificado por `query-latency-baseline`** (carril Chico, archivado el 2026-10-06). **Modifico 3**: `instrumentors-se-instalan-una-unica-vez-tras-el-provider` (Redis solo si `instrument_redis`; el worker no lo instala), `redis-instrumentor-cubre-el-pool-arq` (cubre el encolado desde el api), `httpx-instrumentor-cubre-embeddings-ollama` (el padre del span httpx pasa a ser `rag.embedder`).
 > Delta de origen: `openspec/changes/archive/2026-10-06-query-latency-baseline/specs/auto-instrumentation/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-06-query-latency-baseline/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/query-latency-baseline/archive-report` (Engram).
+>
+> **Nota ajustada al archivar `streaming-e-hilo-de-conversacion`** (2026-10-10, sin cambio normativo): el ítem "stream() tokens en ClaudeAdapter" de *Comportamientos diferidos* se marca resuelto. Ver `openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/specs/custom-spans-llm-rag/spec.md`.
 
 | Campo | Valor |
 |-------|-------|
@@ -600,4 +602,4 @@ Los siguientes comportamientos estan explicitamente fuera del alcance de `auto-i
 - **B7.4** (OTel frontend, Web Vitals, propagacion de traza browser-backend): change separado.
 - **B7.5** (dashboards + alertas P1/P2/P3 del PRD §7.3): change separado.
 - **CloudWatch / PagerDuty**: diferidos a B8.
-- **stream() tokens en ClaudeAdapter**: F2 captura model/latency pero no tokens de stream; `/query` y `/validate` usan `generate`/`generate_tool` en el MVP (diferido a trabajo futuro).
+- ~~**stream() tokens en ClaudeAdapter**: F2 captura model/latency pero no tokens de stream; `/query` y `/validate` usan `generate`/`generate_tool` en el MVP (diferido a trabajo futuro).~~ **Resuelto por `streaming-e-hilo-de-conversacion` (2026-10-10):** `stream()` se retiró de `LLMPort` y `stream_with_usage` emite tokens (`custom-spans-llm-rag` §`span-llm-en-claude-adapter-captura-tokens-model-latency`).

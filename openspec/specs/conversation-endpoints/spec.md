@@ -37,6 +37,11 @@
 > Delta de origen: `openspec/changes/archive/2026-10-05-sesion-multipestana-y-proyectos-admin/specs/conversation-endpoints/spec.md`. Evidencia, espejo del ledger de review
 > (`openspec/changes/archive/2026-10-05-sesion-multipestana-y-proyectos-admin/reviews/ledger.md`, no es un receipt) y deudas declaradas en `sdd/sesion-multipestana-y-proyectos-admin/archive-report` (Engram).
 > Bloque copiado entero; sin ajustes de archivado.
+>
+> **Modificado por `streaming-e-hilo-de-conversacion`** (carril Grande, archivado el 2026-10-10). **Modificó 3**: `rutas-de-conversacion-propia-sin-coleccion-en-el-path`, `guarda-de-sub-vacio-en-el-borde-antes-de-abrir-la-transaccion`, `la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector`. **Agregó 2**: `el-turno-visible-expone-su-feedback`, `la-ruta-de-feedback-y-el-stream-siguen-las-reglas-de-las-rutas-propias`.
+> Delta de origen: `openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/specs/conversation-endpoints/spec.md`. Evidencia, espejo del ledger de review
+> (`openspec/changes/archive/2026-10-10-streaming-e-hilo-de-conversacion/reviews/ledger.md`, no es un receipt) y trabajo abierto en `sdd/streaming-e-hilo-de-conversacion/archive-report` (Engram).
+> Se quitó la marca "a crear" de los verificadores fusionados: los tests existen.
 
 ---
 
@@ -44,7 +49,7 @@
 
 ### Requirement: rutas-de-conversacion-propia-sin-coleccion-en-el-path
 
-**Ninguna ruta de conversación propia MUST llevar una colección en el path.** Las cinco rutas son:
+**Ninguna ruta de conversación propia MUST llevar una colección en el path.** Las seis rutas son:
 
 | Método y ruta | Auth |
 |---|---|
@@ -52,6 +57,7 @@
 | `GET /conversations/{conversation_id}` | `require_scope()`, sin permiso nombrado |
 | `PATCH /conversations/{conversation_id}` | `require_scope()`, sin permiso nombrado |
 | `DELETE /conversations/{conversation_id}` | `require_scope()`, sin permiso nombrado |
+| `PUT /conversations/{conversation_id}/messages/{message_id}/feedback` | `require_scope()`, sin permiso nombrado |
 | `POST /conversations/{conversation_id}/share` | `require_scope("compartir_conversaciones")` |
 
 `GET /collections/{collection_id}/conversations` MUST NOT existir. No se renombra a `/areas/{area_id}/…`
@@ -62,15 +68,15 @@ la misma promesa son dos lugares donde divergir**.
 el segmento retirado es de COLECCIÓN, así que la prohibición se reformula sobre
 `/collections/{collection_id}/conversations`.)
 
-**Que las cuatro sin permiso nombrado no exijan capacidad NO es una nota de desvío por ruta: es una
+**Que las cinco sin permiso nombrado no exijan capacidad NO es una nota de desvío por ruta: es una
 regla única.** El vocabulario vigente de autorización son las cinco factories —`require(permiso)`,
 `require_org(permiso)`, `require_admin_subject()`, `require_admin_subject_many()`,
-`require_scope(permiso opcional)`— y en las cuatro rutas la demanda MUST ser `require_scope()` **sin**
+`require_scope(permiso opcional)`— y en las cinco rutas la demanda MUST ser `require_scope()` **sin**
 permiso nombrado. El argumento **sobrevive entero**:
-consultar, renombrar o borrar **lo propio** MUST NOT exigir un permiso de escritura ni de borrado. Un
-sujeto que sólo puede leer contenido tiene conversaciones, las nombra y las borra; gatearlas con una
-capacidad lo dejaría con conversaciones imborrables e irrenombrables. Es el mismo criterio —qué acota
-el radio, no qué palabra se nombra— que fija
+consultar, renombrar, votar o borrar **lo propio** MUST NOT exigir un permiso de escritura ni de
+borrado. Un sujeto que sólo puede leer contenido tiene conversaciones, las nombra, las vota y las
+borra; gatearlas con una capacidad lo dejaría con conversaciones imborrables e irrenombrables. Es el
+mismo criterio —qué acota el radio, no qué palabra se nombra— que fija
 `radio-de-destruccion-acotado-y-declarado-en-toda-ruta-destructiva` más abajo.
 
 **Por qué `require_scope()` y por qué las otras cuatro factories MUST NOT usarse acá.** `require()`
@@ -86,7 +92,10 @@ request, y **acepta un scope que resuelve vacío** — que es la propiedad de la
 
 **La frontera del recurso es la RLS de propietario** (`org_id` + `owner_user_id`, `FORCE`), no una
 decisión de autorización sobre una colección. `require_scope()` decide si el sujeto puede operar;
-la política decide sobre qué filas.
+la política decide sobre qué filas. En la ruta de feedback, además, el turno MUST ser visible para
+el lector (`answer-feedback §un-turno-no-votable-responde-404-indistinguible`).
+(Previously, `streaming-e-hilo-de-conversacion`: eran **cinco** rutas, cuatro sin permiso nombrado;
+no existía la ruta de feedback.)
 (Previously: las rutas eran **cuatro** y todas MUST empezaban con `/projects/{project_id}/`, con el
 fundamento de que una ruta sin `project_id` en el path *"daría 403 sistemático salvo construyendo
 maquinaria RBAC nueva que consulte la base antes de autorizar"* — maquinaria que `require_scope()`
@@ -100,42 +109,40 @@ para "su propio cambio", entra en este delta bajo su nombre nuevo.)
 El router MUST cablearse con `include_router` en `api/main.py`. El guardrail de `project_id` opcional
 MUST seguir en verde sin modificarse, y el guardrail generalizado —todo endpoint protegido usa
 exactamente una de `require()` / `require_org()` / `require_admin_subject()` /
-`require_admin_subject_many()` / `require_scope()`, nunca ninguna— MUST cubrir las cinco rutas.
+`require_admin_subject_many()` / `require_scope()`, nunca ninguna— MUST cubrir las seis rutas.
 
-#### Scenario: las cinco rutas de conversación existen sin ningún segmento de colección (A3)
+#### Scenario: las seis rutas de conversación existen sin ningún segmento de colección (A3)
 
 - **GIVEN** la app FastAPI después de este cambio
 - **WHEN** se enumeran las rutas registradas
-- **THEN** existen `GET /conversations`, `GET|PATCH|DELETE /conversations/{conversation_id}` y
+- **THEN** existen `GET /conversations`, `GET|PATCH|DELETE /conversations/{conversation_id}`,
+  `PUT /conversations/{conversation_id}/messages/{message_id}/feedback` y
   `POST /conversations/{conversation_id}/share`
-- **AND** ninguna de las cinco contiene el segmento `{project_id}`
-- _Verificación pytest:_ `test_conversation_routes_carry_no_collection_segment` — **reapuntado** desde
-  `test_conversation_routes_are_nested_under_projects`
+- **AND** ninguna de las seis contiene el segmento `{project_id}` ni `{collection_id}`
+- _Verificación pytest:_ `test_conversation_routes_carry_no_collection_segment` — test EXISTENTE,
+  **cuerpo modificado** (seis rutas)
 
 #### Scenario: no queda ninguna ruta de conversación anidada bajo collections (A3)
 
-Control negativo del anterior. Sin él, **agregar** las cinco rutas y **dejar** las anidadas pasa el
+Control negativo del anterior. Sin él, **agregar** las rutas y **dejar** las anidadas pasa el
 escenario de arriba entero, y el 403 que A3.2 cierra sigue vivo por la ruta vieja.
-(Previously: el prefijo verificado era `/projects/{project_id}/`; tras el rename de `sources` a
-`/collections/{collection_id}/...` ningún backend route sigue empezando con `/projects/`, así que la
-aserción original quedaba vacía — pasaría aunque el bug reapareciera. Se reformula sobre el prefijo
-que sigue teniendo sujeto: `/collections/{collection_id}/`, donde `sources` sigue anidada.)
 
 - **GIVEN** la app FastAPI después de este cambio
 - **WHEN** se enumeran las rutas cuyo path empieza con `/collections/{collection_id}/`
 - **THEN** ninguna de ellas es de conversación — sólo quedan las de `sources`
-- _Verificación pytest:_ `test_no_conversation_route_remains_under_the_collections_prefix` —
-  **renombrado y reescrito** desde `test_no_conversation_route_remains_under_the_projects_prefix`
+- _Verificación pytest:_ `test_no_conversation_route_remains_under_the_collections_prefix` — test
+  EXISTENTE, sin cambios
 
-#### Scenario: las cinco autorizan con require_scope y ninguna con require (A3)
+#### Scenario: las seis autorizan con require_scope y ninguna con require (A3)
 
 - **GIVEN** la app FastAPI después de este cambio
-- **WHEN** se lee la factory de autorización de cada una de las cinco rutas de conversación
-- **THEN** las cinco usan `require_scope`
-- **AND** cuatro de ellas no declaran ningún `permission_key`, y `POST …/share` declara
+- **WHEN** se lee la factory de autorización de cada una de las seis rutas de conversación
+- **THEN** las seis usan `require_scope`
+- **AND** cinco de ellas no declaran ningún `permission_key`, y `POST …/share` declara
   `compartir_conversaciones`
 - **AND** ninguna usa `require`, `require_org` ni `require_admin_subject`
-- _Verificación pytest:_ `test_conversation_routes_all_authorize_with_require_scope`
+- _Verificación pytest:_ `test_conversation_routes_all_authorize_with_require_scope` — test EXISTENTE,
+  **cuerpo modificado** (seis rutas)
 
 #### Scenario: el listado por persona no exige ser administrador
 
@@ -163,16 +170,19 @@ el **fallo ruidoso corresponde al borde**. Por lo tanto MUST existir una guarda 
 único lugar de la capa `api/`, que rechace un `claims.sub` vacío **ANTES de abrir la transacción**,
 con el mismo criterio fail-closed que `_resolve_collection_id` le da a `collection_id=""`.
 
-La guarda MUST aplicarse a los **seis** handlers que leen, escriben o borran conversaciones: las
-**cinco** rutas de conversación y `POST /query`. MUST responder 403 en `application/problem+json` y
-MUST NOT ejecutar ningún SQL de negocio antes de rechazar. Así "una política que raje donde su
-hermana filtra" deja de ser posible: el caso ruidoso nunca llega a la base.
+La guarda MUST aplicarse a los **ocho** handlers que leen, escriben o borran conversaciones: las
+**seis** rutas de conversación, `POST /query` y `POST /query/stream`. MUST responder 403 en
+`application/problem+json` —en `/query/stream`, antes de abrir el stream— y MUST NOT ejecutar ningún
+SQL de negocio antes de rechazar. Así "una política que raje donde su hermana filtra" deja de ser
+posible: el caso ruidoso nunca llega a la base.
 
 **La guarda MUST vivir en las factories, no en los routers, y por eso el desanidado no la mueve.**
 Las cinco factories la tienen —`require_scope()` incluida (`rbac.py::require_scope`, el
 `if not claims.sub` de su `_dep`)—, así que cambiar de
 `require()` a `require_scope()` conserva la cobertura sin copiarla. Copiarla por router serían N
 copias mañana, y quien se olvide de una embarca un artefacto de RLS en vez de un 403.
+(Previously, `streaming-e-hilo-de-conversacion`: la guarda cubría **seis** handlers —las cinco rutas
+de conversación y `POST /query`—; no existían la ruta de feedback ni `POST /query/stream`.)
 (Previously: la guarda cubría **cinco** handlers —las **cuatro** rutas anidadas más `POST /query`— y
 el escenario positivo invocaba `GET /projects/{project_id}/conversations`, una ruta que A3 retira.)
 
@@ -183,14 +193,14 @@ que **sí** es suya.
 #### Scenario: un sub vacío es rechazado con 403 antes de tocar la base
 
 - **GIVEN** un JWT válido cuyo claim `sub` es la cadena vacía
-- **WHEN** se invoca cada una de las seis rutas (las cinco de conversación y `POST /query`)
-- **THEN** la respuesta es HTTP 403 en formato `application/problem+json`
+- **WHEN** se invoca cada una de las ocho rutas (las seis de conversación, `POST /query` y `POST /query/stream`)
+- **THEN** la respuesta es HTTP 403 en formato `application/problem+json`, y en `/query/stream` no se emite ningún evento
 - **AND** no se ejecutó ningún statement de negocio contra PostgreSQL (verificado con un espía de
   statements: sólo pudo correr, como máximo, el arranque de la conexión)
 - **AND** en el caso del `DELETE`, ninguna fila de `conversations` ni de `conversation_messages` fue
-  eliminada
+  eliminada, y en el del `PUT` de feedback ningún voto cambió
 - _Verificación pytest:_ `test_empty_sub_claim_returns_403_before_opening_transaction` — test
-  EXISTENTE, **cuerpo modificado** (misma propiedad, seis rutas, rutas nuevas)
+  EXISTENTE, **cuerpo modificado** (misma propiedad, ocho rutas)
 
 #### Scenario: un sub presente no es afectado por la guarda
 
@@ -199,8 +209,7 @@ Control positivo, sin el cual una guarda que rechace **todo** pasa el escenario 
 - **GIVEN** un JWT válido con `sub` no vacío
 - **WHEN** se invoca `GET /conversations`
 - **THEN** la respuesta es HTTP 200
-- _Verificación pytest:_ `test_non_empty_sub_claim_passes_the_edge_guard` — test EXISTENTE,
-  **cuerpo modificado** (misma propiedad, ruta nueva)
+- _Verificación pytest:_ `test_non_empty_sub_claim_passes_the_edge_guard` — test EXISTENTE, sin cambios
 
 ### Requirement: listado-de-conversaciones-propias-por-persona-ordenado-por-actividad
 
@@ -1779,10 +1788,10 @@ legible del lector:
 Una colección borrada deja en la procedencia un id que ningún perfil contiene: el turno queda oculto.
 
 **Turno oculto.** MUST seguir apareciendo en su posición, como marcador con `id`, `turn_index`,
-`created_at` y `hidden: true`, y con `question`, `answer`, `sources`, `usage`, `confidence` y
-`retrieval_agreement` nulos. El contenido MUST nulificarse en la propia consulta SQL, de modo que no
-salga de la base. Ocupa su lugar en la ventana de `limit`/`before` como cualquier otro turno, y el
-cursor `before` sigue siendo válido.
+`created_at` y `hidden: true`, y con `question`, `answer`, `sources`, `usage`, `confidence`,
+`retrieval_agreement` y `feedback` nulos. El contenido MUST nulificarse en la propia consulta SQL, de
+modo que no salga de la base. Ocupa su lugar en la ventana de `limit`/`before` como cualquier otro
+turno, y el cursor `before` sigue siendo válido.
 
 **Estado de acceso.** El detalle y cada fila del listado MUST traer
 `access_state: "ok" | "partial" | "blocked"`, calculado sobre **todos** los turnos de la
@@ -1806,9 +1815,15 @@ La marca visible de conversación bloqueada la agrega el cliente a partir de `ac
 original —derivado de la primera pregunta, que puede estar oculta— queda visible; se eligió frente a
 un título neutro.
 
-**Un turno oculto MUST NOT alimentar ninguna repregunta.** Hoy el pipeline RAG no usa historial (C4
-de la propuesta); si alguna vez lo usa, los turnos que este requirement oculta para el lector MUST
-NOT llegar al retrieval ni a la generación de su repregunta.
+**Un turno oculto MUST NOT alimentar ninguna repregunta ni aceptar un voto.** El pipeline RAG usa
+historial desde `streaming-e-hilo-de-conversacion`: los turnos que este requirement oculta para el
+lector MUST NOT llegar a la reescritura, al retrieval ni a la generación de su repregunta
+(`query-answering §el-historial-del-hilo-respeta-d8-y-saltea-turnos-fallidos`), y MUST NOT poder
+votarse (`answer-feedback §un-turno-no-votable-responde-404-indistinguible`). El historial, el voto
+y esta lectura MUST usar **el mismo** predicado de visibilidad, no tres copias.
+(Previously: "Hoy el pipeline RAG no usa historial (C4 de la propuesta); si alguna vez lo usa, los
+turnos que este requirement oculta para el lector MUST NOT llegar al retrieval ni a la generación de
+su repregunta"; el marcador oculto no tenía `feedback` porque no existía.)
 
 #### Scenario: un turno propio que cita una carpeta revocada se oculta
 
@@ -1816,11 +1831,11 @@ NOT llegar al retrieval ni a la generación de su repregunta.
   `Tecnología/C` y el tercero `Tecnología/P`
 - **WHEN** el dueño pierde `(Tecnología, C)` y abre el detalle
 - **THEN** HTTP 200, el primero y el tercero vienen completos y el segundo viene con `hidden: true`,
-  su `id`, su `turn_index`, su `created_at` y `question`, `answer` y `sources` nulos
+  su `id`, su `turn_index`, su `created_at` y `question`, `answer`, `sources` y `feedback` nulos
 - **AND** `access_state == "partial"`
 - _Verificación pytest (integración, Postgres real, frontera de seguridad — cubierta también por
   mutación; requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
-  `test_an_own_turn_citing_a_revoked_folder_is_hidden_on_read`
+  `test_an_own_turn_citing_a_revoked_folder_is_hidden_on_read` — test EXISTENTE, **cuerpo modificado** (afirma también `feedback` nulo, con el turno votado de antemano)
 
 #### Scenario: un turno que cita dos carpetas se oculta si falta cualquiera
 
@@ -1889,3 +1904,73 @@ NOT llegar al retrieval ni a la generación de su repregunta.
 - **THEN** vienen los turnos 1 (completo) y 2 (oculto), en ese orden
 - _Verificación pytest (integración, requiere Docker y `KB_REQUIRE_INTEGRATION=1`):_
   `test_hidden_turns_keep_their_place_in_the_detail_window`
+
+#### Scenario: lectura, historial y voto comparten el predicado de visibilidad
+
+Sin este escenario, tres implementaciones del predicado pueden divergir y la que diverge es la que
+fuga: una lectura correcta convive con un historial o un voto que deja pasar el turno oculto.
+
+- **GIVEN** el código del repositorio de conversación
+- **WHEN** se inspeccionan la consulta de detalle, la de historial y el `UPDATE` de feedback
+- **THEN** las tres construyen la condición de visibilidad desde la misma función, y mutarla deja rojos a la vez los tests de lectura oculta, de historial D8 y de feedback D8
+- _Verificación pytest (unit + mutación):_ `test_detail_history_and_feedback_share_one_visibility_predicate`
+
+---
+
+### Requirement: el-turno-visible-expone-su-feedback
+
+Cada turno **visible** del detalle (`GET /conversations/{conversation_id}`) MUST traer
+`feedback: {value: "up" | "down", comment: string | null} | null` con el voto persistido de su dueño
+(`null` sin voto). Un turno oculto MUST traer `feedback: null`
+(`§la-lectura-de-una-conversacion-re-evalua-el-acceso-actual-del-lector`). La fecha del voto MUST NOT
+exponerse. El listado (`GET /conversations`) MUST NOT exponer votos.
+
+#### Scenario: el detalle trae el voto de cada turno visible
+
+- **GIVEN** una conversación con un turno `up`, uno `down` con comentario y uno sin voto
+- **WHEN** el dueño lee el detalle
+- **THEN** los tres traen `feedback` con `{value: "up", comment: null}`, `{value: "down", comment: <texto>}` y `null` respectivamente
+- _Verificación pytest (integración):_ `test_detail_turns_expose_their_feedback`
+
+#### Scenario: el listado no expone votos
+
+- **GIVEN** la misma conversación
+- **WHEN** `GET /conversations`
+- **THEN** ninguna fila tiene la clave `feedback` en ningún nivel
+- _Verificación pytest (integración):_ `test_conversation_list_does_not_expose_feedback`
+
+---
+
+### Requirement: la-ruta-de-feedback-y-el-stream-siguen-las-reglas-de-las-rutas-propias
+
+`PUT /conversations/{conversation_id}/messages/{message_id}/feedback` MUST seguir el patrón de
+composition root de `§handlers-de-conversacion-setean-el-guc-antes-de-cualquier-sql-de-negocio`
+(GUC antes del primer SQL, adaptador por-request, `org_id` y `sub` sólo de los claims), MUST responder
+404 —nunca 403— ante una conversación o turno invisible
+(`§conversacion-invisible-por-rls-responde-404-no-403`), y su respuesta MUST NOT incluir
+`owner_user_id` ni `org_id` (`§esquemas-de-conversacion-no-exponen-owner-user-id-ni-org-id`).
+En el inventario de `§toda-ruta-de-require-scope-declara-su-scope-o-esta-en-una-lista-razonada`, la
+ruta de feedback MUST figurar en la lista razonada con la misma razón que las otras rutas de
+conversación propia, y `POST /query/stream` MUST figurar entre las que declaran su alcance en el body,
+igual que `POST /query`.
+
+#### Scenario: el PUT de feedback setea el GUC antes de su primer SQL
+
+- **GIVEN** espías de `set_tenant_guc` y del adaptador de conversación
+- **WHEN** se vota con éxito
+- **THEN** `set_tenant_guc` se llamó antes del primer método del adaptador
+- _Verificación pytest:_ `test_conversation_handlers_set_guc_before_any_conversation_sql` — test EXISTENTE, **cobertura ampliada** a la ruta de feedback
+
+#### Scenario: el inventario de require_scope incluye las dos rutas nuevas
+
+- **GIVEN** la app de producción
+- **WHEN** corre el guardrail del inventario
+- **THEN** pasa con la ruta de feedback en la lista razonada (razón no vacía) y `POST /query/stream` entre las que declaran scope
+- _Verificación pytest:_ `test_require_scope_routes_declare_a_scope_or_are_allowlisted` — test EXISTENTE, **inventario ampliado**
+
+#### Scenario: la respuesta del voto no filtra identidad ni tenant
+
+- **GIVEN** un `PUT` de feedback exitoso
+- **WHEN** se inspecciona el cuerpo
+- **THEN** no contiene `owner_user_id` ni `org_id`
+- _Verificación pytest:_ `test_conversation_responses_omit_owner_user_id_and_org_id` — test EXISTENTE, **cobertura ampliada** a la ruta de feedback
