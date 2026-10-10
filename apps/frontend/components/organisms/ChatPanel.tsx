@@ -455,6 +455,28 @@ function turnToChatMessage(turn: VisibleConversationTurn): ChatMessage {
   };
 }
 
+/**
+ * chat-query (access notices, §3): the degradation notice is NOT persisted, so a
+ * refetch of the conversation — the one every vote triggers — rebuilds the transcript
+ * from turns that do not carry it. A turn already on screen keeps its client-only
+ * fields, matched by turn id; a turn the panel never received keeps none.
+ */
+function carryClientOnlyFields(
+  previous: TranscriptItem[],
+  rebuilt: TranscriptItem[]
+): TranscriptItem[] {
+  const notices = new Map<string, ScopeNotice>();
+  for (const item of previous) {
+    if (!isHiddenItem(item) && item.scopeNotice) notices.set(item.id, item.scopeNotice);
+  }
+  if (notices.size === 0) return rebuilt;
+  return rebuilt.map((item) => {
+    if (isHiddenItem(item)) return item;
+    const scopeNotice = notices.get(item.id);
+    return scopeNotice ? { ...item, scopeNotice } : item;
+  });
+}
+
 function responseToChatMessage(question: string, data: QueryResponse): ChatMessage {
   return {
     id: data.message_id,
@@ -913,7 +935,8 @@ export function ChatPanel({
       return;
     }
     if (turnsQuery.data) {
-      setHistory(turnsQuery.data.turns.map(turnToTranscriptItem));
+      const serverTurns = turnsQuery.data.turns;
+      setHistory((previous) => carryClientOnlyFields(previous, serverTurns.map(turnToTranscriptItem)));
     }
   }, [activeConversationId, turnsQuery.data]);
 

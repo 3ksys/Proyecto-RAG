@@ -2553,6 +2553,56 @@ describe("ChatPanel — access notices (consulta-multi-area-coleccion 4.10)", ()
     expect(screen.getAllByTestId("scope-notice")).toHaveLength(1);
   });
 
+  // RELIABILITY-001: a vote invalidates the conversation, and its refetch rebuilds the
+  // transcript from the server's turns, which do not carry the notice (it is not
+  // persisted). The notice of the answer just received MUST survive that rebuild.
+  it("test_a_scope_notice_survives_the_refetch_that_follows_a_vote", async () => {
+    mockConversationTurns({ data: accessDetail([visibleTurn(0)], "ok") });
+    mockHookWithAsyncSubmit({
+      ...FULL_RESPONSE,
+      answer: "respuesta degradada",
+      conversation_id: "conv-access",
+      message_id: "msg-degraded",
+      scope_notice: { unavailable_folder_count: 1, unavailable_area_count: 0 },
+    });
+    const view = renderWithIntl(<ChatPanel collectionId="p1" conversationId="conv-access" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Pregunta"), "una de seguimiento");
+    await user.click(screen.getByRole("button", { name: /enviar/i }));
+    await screen.findByText("respuesta degradada");
+    expect(screen.getByTestId("scope-notice")).toBeInTheDocument();
+
+    const upButtons = screen.getAllByRole("button", { name: "Marcar como útil" });
+    await user.click(upButtons[upButtons.length - 1]);
+
+    // The refetch resolves: the persisted turn now comes from the server, with the vote
+    // and WITHOUT the notice.
+    mockConversationTurns({
+      data: accessDetail(
+        [
+          visibleTurn(0),
+          {
+            ...visibleTurn(1),
+            id: "msg-degraded",
+            question: "una de seguimiento",
+            answer: "respuesta degradada",
+            feedback: { value: "up", comment: null },
+          },
+        ],
+        "ok"
+      ),
+    });
+    view.rerender(<ChatPanel collectionId="p1" conversationId="conv-access" />);
+
+    await waitFor(() => expect(screen.getAllByText("respuesta degradada")).toHaveLength(1));
+    const notice = screen.getByTestId("scope-notice");
+    expect(notice).toHaveTextContent(/1 carpeta\b/);
+    // Still only next to the answer that brought it.
+    expect(screen.getAllByTestId("scope-notice")).toHaveLength(1);
+    const answer = screen.getByText("respuesta degradada");
+    expect(answer.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   // Scenario: el rechazo sin carpetas disponibles tiene mensaje propio
   it("test_the_no_available_folder_rejection_has_its_own_message", () => {
     const err = new Error("HTTP 403: scope revoked") as Error & {
