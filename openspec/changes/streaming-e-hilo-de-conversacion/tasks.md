@@ -140,9 +140,9 @@ orquestador lo decide; por defecto, secuencial `B1 → B2 → B3a → B3b → B4
 ## Fase 7 — Review, corrección, mutación, verify, archive
 
 - [ ] 7.1 Preparar `review-start`: árbol sin modificaciones ajenas al cambio, política escrita antes, `--intended-untracked-manifest` con todos los archivos nuevos.
-- [ ] 7.2 **4R completo**, los cuatro lentes en paralelo en un mismo mensaje (`review-risk`, `review-resilience`, `review-reliability`, `review-readability`); un único lote de refuter para hallazgos inferenciales.
-- [ ] 7.3 Una sola transacción de corrección (unidades atómicas, RED observado por unidad) → **validador acotado siempre**.
-- [ ] 7.4 Mutación AL FINAL sobre el código que se embarca (backup re-tomado antes de cada ronda, verificado por hash; revertir con `cp`; cada mutante MUST morir con rc=1, no rc=2): `_visible_turn` y `answer IS NOT NULL` en `list_history`; filtro antes del `LIMIT`; `id`/`conversation_id`/`_visible_turn`/`answer IS NOT NULL` en el UPDATE de feedback; CHECK comentario-solo-en-down; GRANT por columna → GRANT de tabla; cierre de T1 en `Sources`; productor hijo de la respuesta; encoder que admite un segundo terminal; heartbeat (intervalo o reset del timer); reescritura en la primera pregunta / `retrieval_question` sobrescrito siempre; hold-back de cita; canonicalización antes de `final`; sin abort en "Nueva consulta"; sin abort en desmontaje.
+- [x] 7.2 **4R completo**, los cuatro lentes en paralelo en un mismo mensaje (`review-risk`, `review-resilience`, `review-reliability`, `review-readability`); un único lote de refuter para hallazgos inferenciales.
+- [x] 7.3 Una sola transacción de corrección (unidades atómicas, RED observado por unidad) → **validador acotado siempre**.
+- [x] 7.4 Mutación AL FINAL sobre el código que se embarca (backup re-tomado antes de cada ronda, verificado por hash; revertir con `cp`; cada mutante MUST morir con rc=1, no rc=2): `_visible_turn` y `answer IS NOT NULL` en `list_history`; filtro antes del `LIMIT`; `id`/`conversation_id`/`_visible_turn`/`answer IS NOT NULL` en el UPDATE de feedback; CHECK comentario-solo-en-down; GRANT por columna → GRANT de tabla; cierre de T1 en `Sources`; productor hijo de la respuesta; encoder que admite un segundo terminal; heartbeat (intervalo o reset del timer); reescritura en la primera pregunta / `retrieval_question` sobrescrito siempre; hold-back de cita; canonicalización antes de `final`; sin abort en "Nueva consulta"; sin abort en desmontaje.
 - [ ] 7.5 Verify contra cada escenario de las 12 capacidades; 7.6 archive (sincronizar deltas, notas rancias de `custom-spans-llm-rag` y `auto-instrumentation`).
 
 ### 2b corrección — parte 1 (backend)
@@ -163,7 +163,7 @@ unidad (strict TDD), salvo la de comentarios.
   - [x] 2b.8b RELIABILITY-001 — `9ea8b0a6`: al reconstruir la transcripción desde el servidor, un turno ya presente conserva su `scopeNotice` (por id). Test: `test_a_scope_notice_survives_the_refetch_that_follows_a_vote`.
   - [x] 2b.8c READABILITY-003/004 — `8c6152db`: comentarios de `ChatPanel` (voto persistido) y de `QUERY_TIMEOUT_MS` (`turn_max_duration_s`, el abort del cliente no detiene el turno).
   - [x] 2b.8d Delta `chat-query`: `un-corte-del-stream-avisa-y-recarga-sin-navegar` con la excepción de adopción y cuatro escenarios nuevos; `la-canonicalizacion-ocurre-solo-con-el-evento-final` acota la prohibición al stream vivo.
-- [ ] 2b.9 Validador acotado del fix-delta (una pasada, después de la parte 2).
+- [x] 2b.9 Validador acotado del fix-delta (una pasada, después de la parte 2): `approve` sobre `ce810a1e..b5fc345d` (Opus, effort `high`; reanudado una vez tras un corte del watchdog, mismo validador). Agregó SCOPED-001 (WARNING, `info`, limitación conocida; seguimiento en carril Chico): ver `reviews/ledger.md`.
 
 **Evidencia (2026-10-09, `docker version` 28.1.1, `KB_REQUIRE_INTEGRATION=1`, `--no-cov`):**
 
@@ -172,6 +172,63 @@ unidad (strict TDD), salvo la de comentarios.
 - Integración de query y conversación (12 archivos): 302 passed, 0 skipped, rc=0.
 - Mutación dirigida (revertida con `cp`, hash verificado antes y después): 6 mutantes de RESILIENCE-002, 3 del límite de reescritura y el inline-except de READABILITY-001; todos muertos con rc=1.
 - **No corrida**: la suite completa (verify) y los techos de memoria (camino no tocado).
+
+### 7.4 Mutación — evidencia (2026-10-10, sobre el código final, HEAD `4f3a6294` ⊇ `b5fc345d`)
+
+Un mutante por vez: backup con `cp` inmediatamente antes, sha256, aplicación con exactamente un
+match verificado, sólo los archivos de test relevantes, reversión con `cp` y sha256 igual antes y
+después en los 32. Backend con `KB_REQUIRE_INTEGRATION=1` (Docker 28.1.1) y `-o addopts=`; frontend
+con vitest desde `C:/` en mayúscula, `--maxWorkers=3`, 6/6 archivos reportados en cada corrida.
+Líneas base verdes antes de mutar: unit 153 passed, integración 22 passed, `test_query_turn.py -k`
+5 passed, frontend 6 archivos 181 passed 2 skipped. Muerto = fallo de aserción con rc=1 (nunca
+error de colección).
+
+| mutante | test que lo mata | rc |
+|---|---|---|
+| `list_history` sin D8 | `test_history_limit_applies_after_the_visibility_filter` | 1 |
+| `list_history` sin `answer IS NOT NULL` | `test_history_skips_failed_and_null_provenance_turns` | 1 |
+| filtro después del `LIMIT` (subconsulta) | `test_history_limit_applies_after_the_visibility_filter` | 1 |
+| UPDATE de feedback sin D8 | `test_feedback_on_a_d8_hidden_turn_is_404_and_writes_nothing` | 1 |
+| UPDATE de feedback sin `answer IS NOT NULL` | `test_feedback_on_a_failed_turn_is_404` | 1 |
+| UPDATE de feedback sin `conversation_id` | `test_feedback_with_a_message_of_another_conversation_is_404` | 1 |
+| migración sin `REVOKE` | `test_app_role_cannot_update_answer_or_provenance_only_feedback_columns` | 1 |
+| GRANT por columna → GRANT de tabla | `test_app_role_cannot_update_answer_or_provenance_only_feedback_columns` | 1 |
+| CHECK comentario-sólo-en-down neutralizado | `test_feedback_migration_adds_nullable_columns_with_checks` | 1 |
+| procedencia sin la unión del historial (RISK-001) | `test_a_follow_up_stores_its_citations_and_the_provenance_of_its_history` | 1 |
+| sin citas → `()` en vez de la del historial | `test_a_follow_up_without_citations_stores_the_provenance_of_its_history` | 1 |
+| historial sin omitir respuestas vacías | `test_history_skips_a_turn_whose_answer_is_empty_after_stripping_citations` | 1 |
+| T1 sin cerrar en `Sources` | `test_no_pooled_connection_is_held_during_generation` | 1 |
+| productor cancelado al terminar la respuesta | `test_client_disconnect_mid_stream_still_persists_the_full_turn` | 1 |
+| reescritura en la primera pregunta | `test_query_analyzer_never_rewrites_a_first_question` | 1 |
+| retrieval por `question` en vez de `retrieval_question` | `test_embedder_embeds_the_retrieval_question` | 1 |
+| encoder que admite un segundo terminal | `test_sse_encoder_refuses_any_event_after_a_terminal` | 1 |
+| heartbeat del servidor al doble de intervalo | `test_heartbeat_ping_is_sent_once_per_silent_interval` | 1 |
+| techo máximo 300 s | `test_the_api_shutdown_budget_is_ordered_and_covers_the_longest_turn` | 1 |
+| techo máximo 121 s (sólo `test_query_tuning.py`) | `test_query_tuning_rejects_out_of_range_values[turn_max_duration_s-121.0]` | 1 |
+| uvicorn 135 → 125 / k8s 280 → 250 / margen T2 10 → 0 | `test_the_api_shutdown_budget_is_ordered_and_covers_the_longest_turn` (los tres) | 1 |
+| rechazo de red sin `StreamInterruptedError` (RESILIENCE-001) | `test_a_network_drop_mid_body_warns_refreshes_and_never_retries` | 1 |
+| heartbeat sin reiniciar el timer de inactividad | `test_stream_reader_idle_timeout_resets_on_any_byte_including_pings` | 1 |
+| adopción y canonicalización en `meta` (stream vivo) | `test_canonicalization_happens_only_on_the_final_event` | 1 |
+| sin abort al desmontar ("Nueva consulta" remonta el panel) | `test_new_query_mid_stream_aborts_and_renders_no_old_tokens`, `test_unmount_aborts_the_stream_and_drops_late_events` | 1 |
+| sin abort al cambiar de conversación | `test_switching_conversation_mid_stream_aborts_it` | 1 |
+| `scopeNotice` no se conserva | `test_a_scope_notice_survives_the_refetch_that_follows_a_vote` | 1 |
+| sin retener la cita parcial | `test_a_partial_citation_marker_is_held_back_until_complete` | 1 |
+| el hook ignora el timeout JSON | `test_a_json_query_that_times_out_warns_and_refreshes_like_a_cut` | 1 |
+| adopción también en repreguntas | **sobrevive — equivalente** | 0 |
+
+**Equivalente, con razonamiento sobre el código.** Quitar `variables.conversation_id !== null` de
+`onInterrupted` hace que una repregunta cortada llame a `adoptConversation(X)`. `belongsToThisScreen`
+exige `variables.conversation_id === activeConversationId`, y `meta` repite el `conversation_id` de la
+repregunta (`stream_meta` → `plan.conversation_id`), así que `isNewAttachment` es falso: no se anuncia
+adopción, no se navega y `setActiveConversationId` no cambia nada. La única escritura que queda,
+`conversationCreatedHereRef = X`, es la misma que hace `onSuccess` en toda repregunta exitosa, y sólo
+se lee cuando `resolvedPersistedScope === undefined`, un estado en el que `handleSubmit` no deja enviar
+(`if (isConversationScopeUnresolved) return;`). No hay estado alcanzable que lo distinga.
+
+**No distinguible:** "unión sobre TODOS los turnos cargados en vez de los del prompt". El generador
+sólo ve `state["history"]`, que ya es la salida de `build_history`; los únicos turnos cargados que no
+llegan al prompt son los de respuesta vacía, y ese caso es el mutante "historial sin omitir respuestas
+vacías", que muere.
 
 ## Fase 8 — Pasos manuales post-deploy (usuario)
 

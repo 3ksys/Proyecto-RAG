@@ -43,8 +43,11 @@
   2. `9ea8b0a6` — el aviso de alcance sobrevive al refetch tras un voto (RELIABILITY-001).
   3. `8c6152db` — comentarios rancios de `ChatPanel` y `client.ts` (READABILITY-003, READABILITY-004).
   4. (commit de docs de esta parte) — delta `chat-query`, `tasks.md` §2b.8, este ledger.
-- Validador acotado del fix-delta: **PENDIENTE** (corre una vez, después de la parte 2).
-- Estado de la transacción: **abierta** (espejo no autoritativo; ver la advertencia de arriba).
+- Validador acotado del fix-delta: **corrió — `approve`**. Una pasada sobre `ce810a1e..b5fc345d`
+  (reanudada una vez tras un corte del watchdog, mismo validador), Opus, effort `high`. Agregó una
+  fila, SCOPED-001 (WARNING, `info`): limitación conocida aceptada, no se corrige en este cambio.
+- Estado de la transacción: **cerrada con `approve`** (espejo no autoritativo; ver la advertencia de
+  arriba).
 
 ## Hallazgos
 
@@ -61,6 +64,7 @@
 | READABILITY-002 | WARNING (`info`) | Comentarios rancios que nombran a `api/routers/query.py` como dueño del turno / transacción única: `retrieval_port.py:6`, `source_format_reader_port.py:10`, `schemas/query.py:258-263`, docstring de `_run_query_turn` | fixed (`7e3ab2ea`, sólo documentación: apuntan a `query_turn.py` y T0/T1/T2; el docstring de `_run_query_turn` declara que producción separa `find_own` (T0) de `insert_message` (T2)) |
 | READABILITY-003 | WARNING (`info`) | (frontend) `ChatPanel.tsx` describía el feedback como estado del componente (D6) | fixed (`8c6152db`, sólo comentarios) |
 | READABILITY-004 | WARNING (`info`) | (frontend) `client.ts` justificaba `QUERY_TIMEOUT_MS` con los timeouts de Ollama/Gemini; y `ApiTimeoutError` del fallback JSON no se trataba como corte aunque el servidor persiste el turno | fixed (`8c6152db` comentario: techo `turn_max_duration_s`, el abort no detiene el turno; `49a0761a` comportamiento: el timeout JSON es un corte. RED por aserción; mutantes "hook ignora el timeout" y "panel ignora el marcador timeout": muertos, rc=1) |
+| SCOPED-001 | WARNING (`info`) | (frontend, agregado por el validador acotado) Tras un corte a mitad del stream de una PRIMERA pregunta hecha desde un proyecto, adoptar la conversación dispara `assignConversationToProject` antes de que exista la fila de la conversación (T2 todavía sin commitear): aparece "No se pudo agregar la conversación al proyecto." y la conversación queda fuera del proyecto | aceptado como `info` / limitación conocida; no se corrige en este cambio. Seguimiento: cambio de carril Chico |
 
 ## Remanente de apply (no es fila del ledger congelado)
 
