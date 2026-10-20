@@ -585,7 +585,10 @@ async def _live_server() -> AsyncIterator[str]:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
-    server = _Server(uvicorn.Config(app, lifespan="off", log_level="warning"))
+    # log_config=None: the default uvicorn LOGGING_CONFIG adds a StreamHandler to the
+    # process-wide "uvicorn" logger and leaves it there, leaking into later tests
+    # (test_configure_logging_does_not_touch_arq_or_uvicorn_namespaces failed in CI).
+    server = _Server(uvicorn.Config(app, lifespan="off", log_level="warning", log_config=None))
     task = asyncio.create_task(server.serve(sockets=[sock]))
     try:
         await asyncio.wait_for(server.ready.wait(), timeout=30)
